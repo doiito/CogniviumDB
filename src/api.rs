@@ -140,6 +140,8 @@ pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router
         .route("/v1/events/outbox/ack", post(ack_outbox))
         .route("/v1/query", post(query_language))
         .route("/v1/indexes/generations", post(build_index_generation))
+        .route("/v1/indexes/health", get(index_health))
+        .route("/v1/indexes/maintenance/run", post(run_index_maintenance))
         .route("/v1/indexes/{index_id}/generations", get(index_generations))
         .route(
             "/v1/indexes/{index_id}/activate",
@@ -734,6 +736,22 @@ async fn index_generations(
 ) -> Result<Json<Vec<GenerationRecord>>, ApiError> {
     let tenant = state.keys.tenant(&headers)?;
     Ok(Json(state.db.index_generations(&tenant, &index_id)?))
+}
+
+async fn index_health(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<IndexHealthRecord>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.index_health(&tenant)?))
+}
+
+async fn run_index_maintenance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<IndexMaintenanceResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.run_index_maintenance(&tenant)?))
 }
 
 async fn activate_index_generation(

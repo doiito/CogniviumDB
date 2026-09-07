@@ -432,6 +432,20 @@ paths:
         "201": { description: Generation built at a fixed snapshot, artifact-published when persistent, reopened, verified and published ready }
         "403": { description: System administration identity required }
         "409": { description: Provider, generation or build conflict }
+  /v1/indexes/health:
+    get:
+      summary: Report actual runtime and durable catalog index health
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Per-channel health, generations, watermarks, rebuild reason and attempt count }
+        "403": { description: System administration identity required }
+  /v1/indexes/maintenance/run:
+    post:
+      summary: Run one bounded index self-healing maintenance task
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Build and activation outcome, or an idle report }
+        "403": { description: System administration identity required }
   /v1/indexes/{index_id}/generations:
     get:
       summary: List durable generation metadata

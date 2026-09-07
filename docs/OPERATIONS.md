@@ -30,6 +30,8 @@
 
 `POST /v1/indexes/{index_id}/reclaim` 只回收超过 commit-age、保留数量且没有 reader lease 的 retired generation。生产建议至少保留一个 retired generation、1,000 个提交窗口和 24 小时 quarantine grace。响应中的 `leased_generations` 表示仍有查询 pin，应在负载结束后重试；`physical_pending` 非零表示逻辑回收已提交但文件隔离或 purge 尚待重试。`reclaimed` 是终态，不能回滚。禁止绕过接口直接删除 `index-artifacts/generations` 或 `quarantine`；备份与回收由同一管理锁串行化，备份不会引用 reclaimed 制品。
 
+持久全文/向量 delta 超限后，已确认写入仍保留在权威存储，失败 channel 会立即切到精确 oracle 并进入 rebuild queue。用 system 身份读取 `GET /v1/indexes/health` 检查实际 runtime/catalog generation、reason 和 retry 时间；`POST /v1/indexes/maintenance/run` 可执行一个有界任务。服务默认每 1,000ms 调度一次，可用 `COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0` 禁用自动 tick 以配合人工维护窗口。持续 `blocked` 表示 provider config 与当前数据不兼容，需要构建显式新配置；不要反复重启规避。
+
 Context 与 ShapeSet 都是 tenant-scoped、内容寻址的 durable schema。Context 注册时即编译并保存摘要；处理请求必须携带该 tenant 已注册且 active 的 hash。ShapeSet 注册后默认 inactive，必须带 `expected_active_generation` 执行 CAS 激活。激活后所有匹配 target 的 Resource 写入会在 WAL append 前验证，违规请求不会占用 commit sequence。升级前应先注册新 generation、在影子数据上验证，再激活；保留旧 generation 供审计，当前版本尚未提供 ShapeSet 回滚/回收 API。当前 bearer key 拥有其 tenant 内 schema 管理权；需要职责分离的部署必须等待 schema-admin capability/RBAC 门禁完成。
 
 Ontology 与 ProjectionSet 同样按 tenant/generation 隔离。Ontology 激活和回滚使用 `expected_active_generation`；ProjectionSet 必须先在固定 semantic snapshot build，只有零失败的 `ready` generation 能激活。`failed` build 不包含部分 rows。Semantic document 更新关闭旧 canonical、derived 和 typed-row system interval；projection failure 会保留 canonical version 并显式记录失败码。恢复会重新执行 compiler/inference/projection 验证 WAL proof，不能通过手工修改 catalog 跳过状态机。

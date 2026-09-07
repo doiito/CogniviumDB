@@ -19,7 +19,7 @@
 | 备份/恢复/校验/迁移 | Partial | 分段 WAL、checkpoint、持久索引 artifact 强校验复制、backup/verify 与恢复 E2E | 专用 migrate、保留策略与 WAL 安全回收 |
 | Rust/Go/Java 8 SDK/C ABI | Missing | Rust crate 仅为内部 API | 版本化客户端与 ABI 兼容测试 |
 | 查询语言/优化器/Explain | Partial | 独立 parser/binder/logical-plan crate、参数化 Claim/Resource 单节点只读子集、强制 tenant/time/policy 算子、稳定 plan digest、Explain/Analyze、deadline/row budget、HTTP E2E | 关系模式、join/aggregate/path、基于统计的物理规划、完整兼容测试 |
-| 在线索引重建/generation 切换 | Partial | durable catalog、固定快照 shadow build、provider 配置摘要校验、CAS 激活、Arc reader lease/切换并发压力、retained rollback、durable reclaimed 终态、commit-age/保留数策略、两阶段 quarantine/purge、orphan 恢复、provider artifact publish/open/verify、base 后增量追平、WAL/checkpoint/backup 恢复与 HTTP E2E | 自动 rebuild/backpressure、1k generation 扫描基准 |
+| 在线索引重建/generation 切换 | Partial | durable catalog、固定快照 shadow build、provider 配置摘要校验、CAS 激活、Arc reader lease/切换并发压力、retained rollback、durable reclaimed 终态、commit-age/保留数策略、两阶段 quarantine/purge、orphan 恢复、逐索引 sync failure 隔离、精确 fallback、合并 rebuild queue、有界自动/手动 maintenance、失败退避、provider artifact publish/open/verify、WAL/checkpoint/backup 恢复与 HTTP E2E | 磁盘/数据规模 admission backpressure、1k generation 扫描与前台干扰基准 |
 | 高可用/只读副本/分片 | Missing | 单 writer 锁 | 同步协议、fencing、failover 故障矩阵 |
 
 ## 非功能验收
@@ -27,7 +27,7 @@
 | 验收面 | 状态 | 当前证据 | 未完成门禁 |
 |---|---|---|---|
 | strict commit/crash recovery | Partial | frame CRC/marker、sealed hash chain、tail truncation、checkpoint/WAL 对比 | 每个 fsync/rename 故障点矩阵、断电环境 |
-| snapshot/read-your-writes/index lag | Partial | 单提交器、实际 handle watermark 校验、持久 base 后 delta catch-up、reader/activation 并发压测、损坏/落后时权威重建或查询回退 | 大规模 stale generation 与持续写入 rebuild 压测 |
+| snapshot/read-your-writes/index lag | Partial | 单提交器、实际 handle watermark 校验、持久 base 后 delta catch-up、reader/activation 并发压测、delta 超限时精确替换并自动 shadow rebuild、损坏/落后时权威重建或查询回退 | 大规模 stale generation 与持续写入 rebuild 压测 |
 | 安全与治理 | Partial | bearer 租户映射、定长比较、输入上限、远程 Context 拒绝 | capability/RBAC/ABAC、加密/KMS、删除保留、SBOM/签名/渗透 |
 | 可观测/可复现 | Partial | 结构化 trace、全文/向量 generation 与 watermark、artifact open/fallback/quarantine metrics、固定 snapshot | 全链路阶段耗时、policy/config digest、provider 内部访问量 |
 | 性能 | Partial | production profile 的 1k 精确与持久 BM25/ANN 对照基线，含 P50/P95/P99、build time 和 artifact bytes | 10k/100k/1m、超内存、并发、冷缓存、备份/compaction 下 P99 |

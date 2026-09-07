@@ -264,6 +264,8 @@ pub struct RetrievalTrace {
     pub text_index_generation: u64,
     #[serde(default)]
     pub vector_index_generation: u64,
+    #[serde(default)]
+    pub index_degradation_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -499,6 +501,40 @@ pub struct IndexReclaimResponse {
     pub quarantined_bytes: u64,
     pub quarantine_purged: u32,
     pub purged_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexHealthStatus {
+    Healthy,
+    DegradedExact,
+    RebuildPending,
+    Rebuilding,
+    Blocked,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexHealthRecord {
+    pub index_id: String,
+    pub status: IndexHealthStatus,
+    pub runtime_generation: u64,
+    pub runtime_watermark: u64,
+    pub catalog_generation: Option<u64>,
+    pub catalog_watermark: Option<u64>,
+    pub reason_code: Option<String>,
+    pub trigger_seq: Option<u64>,
+    pub attempts: u32,
+    pub next_retry_at: Option<TimestampMillis>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexMaintenanceResponse {
+    pub attempted: bool,
+    pub index_id: Option<String>,
+    pub previous_generation: Option<u64>,
+    pub current_generation: Option<u64>,
+    pub success: bool,
+    pub reason_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

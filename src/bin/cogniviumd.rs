@@ -5,7 +5,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use cogniviumdb::api::{self, ApiKeys};
 use cogniviumdb::{Database, DatabaseConfig};
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -30,6 +30,12 @@ enum Command {
         api_keys: String,
         #[arg(long, env = "COGNIVIUM_MAX_BODY_BYTES", default_value_t = 2 * 1024 * 1024)]
         max_body_bytes: usize,
+        #[arg(
+            long,
+            env = "COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS",
+            default_value_t = 1_000
+        )]
+        index_maintenance_interval_ms: u64,
     },
     Verify {
         #[arg(long)]
@@ -61,16 +67,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             listen,
             api_keys,
             max_body_bytes,
+            index_maintenance_interval_ms,
         } => {
             let database = Arc::new(Database::open(DatabaseConfig::new(data_dir))?);
             let listener = tokio::net::TcpListener::bind(listen).await?;
+            let maintenance = (index_maintenance_interval_ms > 0).then(|| {
+                let database = database.clone();
+                tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_millis(
+                        index_maintenance_interval_ms,
+                    ));
+                    interval.tick().await;
+                    loop {
+                        interval.tick().await;
+                        let database = database.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            database.run_index_maintenance("system")
+                        })
+                        .await
+                        {
+                            Ok(Ok(report)) if !report.success => {
+                                warn!(reason = ?report.reason_code, "index maintenance was deferred");
+                            }
+                            Ok(Err(error)) => warn!(%error, "index maintenance failed"),
+                            Err(error) => warn!(%error, "index maintenance task failed"),
+                            Ok(Ok(_)) => {}
+                        }
+                    }
+                })
+            });
             info!(address = %listen, "CogniviumDB is ready");
-            axum::serve(
+            let result = axum::serve(
                 listener,
                 api::router(database, ApiKeys::parse(&api_keys)?, max_body_bytes),
             )
             .with_graceful_shutdown(shutdown_signal())
-            .await?;
+            .await;
+            if let Some(maintenance) = maintenance {
+                maintenance.abort();
+            }
+            result?;
         }
         Command::Verify { data_dir } => {
             let database = Database::open(DatabaseConfig::new(data_dir))?;

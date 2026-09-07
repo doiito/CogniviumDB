@@ -191,6 +191,7 @@ pub(crate) fn retrieve(
             elapsed_micros,
             text_index_generation: text_index.descriptor().generation.0,
             vector_index_generation: vector_index.descriptor().generation.0,
+            index_degradation_reason: None,
         },
     })
 }

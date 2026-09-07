@@ -16,6 +16,7 @@ port="${COGNIVIUM_E2E_PORT:-18080}"
 data_dir="${test_root}/data"
 log_file="${test_root}/server.log"
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
+  COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \
   target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 
@@ -128,16 +129,33 @@ echo "${reclamation}" | grep -q '"commit_seq":27'
 echo "${reclamation}" | grep -q '"reclaimed_generations":\[2\]'
 echo "${reclamation}" | grep -q '"physical_pending":0'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"reclaimed"'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-build-4-low-overlay' -d '{"index_id":"claim-fulltext","provider":"builtin.bm25","config":{"max_overlay_documents":1}}' | grep -q '"commit_seq":28'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-activate-4-low-overlay' -d '{"generation":4,"expected_active_generation":3}' | grep -q '"commit_seq":29'
+for number in 1 2; do
+  healing_payload="{\"subject\":\"entity:healing-${number}\",\"predicate\":\"status\",\"object\":{\"type\":\"string\",\"value\":\"ready\"},\"valid_from\":0,\"confidence\":0.99,\"evidence\":{\"artifact_uri\":\"urn:healing:${number}\",\"content_hash\":\"sha256:healing${number}\",\"locator\":\"line:${number}\",\"trust\":0.96},\"embedding\":[0.2,0.7,0.1],\"text\":\"self healing delta ${number}\"}"
+  curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/external-observations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H "idempotency-key: self-healing-delta-${number}" -d "${healing_payload}" | grep -q "\"commitSeq\":$((29 + number))"
+done
+curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/health" -H 'authorization: Bearer system-integration-key' | grep -q '"status":"rebuild_pending"'
+degraded_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/graph-rag" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"query":"self healing delta 2","query_vector":[],"max_hops":1,"max_candidates":50,"max_evidence":20,"valid_time":1}')"
+echo "${degraded_bundle}" | grep -q 'entity:healing-2'
+echo "${degraded_bundle}" | grep -q '"text_index_generation":1'
+echo "${degraded_bundle}" | grep -q '"index_degradation_reason":"INDEX_DELTA_LIMIT"'
+maintenance="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/maintenance/run" -H 'authorization: Bearer system-integration-key')"
+echo "${maintenance}" | grep -q '"success":true'
+echo "${maintenance}" | grep -q '"previous_generation":4'
+echo "${maintenance}" | grep -q '"current_generation":5'
+curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/health" -H 'authorization: Bearer system-integration-key' | grep -q '"status":"healthy"'
 
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
 target/production/cogniviumd verify --data-dir "${data_dir}" | grep -q '"valid": true'
-target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 27'
-target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 27'
+target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 33'
+target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 33'
 target/production/cogniviumd verify --data-dir "${test_root}/backup" | grep -q '"valid": true'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
+  COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \
   target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 for _ in $(seq 1 100); do
@@ -159,9 +177,9 @@ curl --fail --silent "http://127.0.0.1:${port}/v1/schema/projections" -H 'author
 curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1" -H 'authorization: Bearer integration-key' | grep -q '"projection_status":"succeeded"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/projections/e2e-person-view/rows" -H 'authorization: Bearer integration-key' | grep -q '"name":"Ada"'
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"resource_index_generation":2'
-curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_index_generation":3'
+curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_index_generation":5'
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_vector_index_generation":2'
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":2'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, lease-aware reclamation, artifact backup and restart recovery'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'

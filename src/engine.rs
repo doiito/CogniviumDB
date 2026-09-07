@@ -118,6 +118,11 @@ pub struct Metrics {
     index_artifact_physical_pending: AtomicU64,
     index_quarantine_purged: AtomicU64,
     index_quarantine_purged_bytes: AtomicU64,
+    index_sync_failures: AtomicU64,
+    index_exact_fallbacks: AtomicU64,
+    index_rebuild_attempts: AtomicU64,
+    index_rebuild_successes: AtomicU64,
+    index_rebuild_failures: AtomicU64,
     ready: AtomicBool,
 }
 
@@ -149,6 +154,13 @@ pub struct MetricsSnapshot {
     pub index_artifact_physical_pending_total: u64,
     pub index_quarantine_purged_total: u64,
     pub index_quarantine_purged_bytes_total: u64,
+    pub index_sync_failures_total: u64,
+    pub index_exact_fallbacks_total: u64,
+    pub index_rebuild_attempts_total: u64,
+    pub index_rebuild_successes_total: u64,
+    pub index_rebuild_failures_total: u64,
+    pub index_rebuild_pending: usize,
+    pub index_rebuild_oldest_lag: u64,
     pub ready: bool,
     pub index_delta_seq: u64,
     pub claim_index_generation: u64,
@@ -209,6 +221,7 @@ pub struct Database {
     index_registry: Arc<IndexRegistry>,
     artifact_store: LocalArtifactStore,
     retained_indexes: Mutex<RetainedIndexHandles>,
+    rebuild_queue: Mutex<BTreeMap<IndexId, PendingRebuild>>,
     storage: LocalStorage,
     _lock: DatabaseLock,
 }
@@ -222,6 +235,7 @@ struct BuiltIndexes {
     artifact_opens: u64,
     artifact_fallbacks: u64,
     artifact_quarantines: u64,
+    pending_rebuilds: BTreeMap<IndexId, PendingRebuild>,
 }
 
 #[derive(Debug, Default)]
@@ -229,6 +243,15 @@ struct ArtifactReconcileReport {
     quarantined: u64,
     quarantined_bytes: u64,
     physical_pending: u64,
+}
+
+#[derive(Debug, Clone)]
+struct PendingRebuild {
+    trigger_seq: u64,
+    reason_code: String,
+    attempts: u32,
+    status: IndexHealthStatus,
+    next_retry_at: TimestampMillis,
 }
 
 impl Database {
@@ -323,6 +346,7 @@ impl Database {
             index_registry: indexes.registry,
             artifact_store,
             retained_indexes: Mutex::new(retained_indexes),
+            rebuild_queue: Mutex::new(indexes.pending_rebuilds),
             storage,
             _lock: lock,
         })
@@ -480,7 +504,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
-        if sync_indexes(&self.retained_indexes, &state, seq).is_err() {
+        if self.synchronize_indexes_after_commit(&state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         match status {
@@ -626,7 +650,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
-        if sync_indexes(&self.retained_indexes, &state, seq).is_err() {
+        if self.synchronize_indexes_after_commit(&state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(response)
@@ -646,13 +670,29 @@ impl Database {
         let state = self.state.read().map_err(lock_error)?;
         let claim_index = self.claim_index.read().map_err(lock_error)?.clone();
         let claim_vector_index = self.claim_vector_index.read().map_err(lock_error)?.clone();
-        retrieval::retrieve(
+        let mut result = retrieval::retrieve(
             &state,
             claim_index.as_ref(),
             claim_vector_index.as_ref(),
             tenant,
             request,
-        )
+        )?;
+        let queue = self.rebuild_queue.lock().map_err(lock_error)?;
+        let mut reasons = ["claim-fulltext", "claim-vector"]
+            .into_iter()
+            .filter_map(|name| IndexId::parse(name).ok())
+            .filter_map(|id| queue.get(&id).map(|item| item.reason_code.clone()))
+            .collect::<Vec<_>>();
+        reasons.sort();
+        reasons.dedup();
+        if !reasons.is_empty() {
+            let reason = reasons.join(",");
+            result.degradation.push(format!(
+                "persistent index degraded to exact retrieval: {reason}"
+            ));
+            result.trace.index_degradation_reason = Some(reason);
+        }
+        Ok(result)
     }
 
     pub fn transition_claim(
@@ -779,7 +819,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_management_record(&mut state, record)?;
-        if sync_indexes(&self.retained_indexes, &state, seq).is_err() {
+        if self.synchronize_indexes_after_commit(&state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(ManagementResponse {
@@ -872,7 +912,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_management_record(&mut state, record)?;
-        if sync_indexes(&self.retained_indexes, &state, seq).is_err() {
+        if self.synchronize_indexes_after_commit(&state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(ManagementResponse {
@@ -1653,7 +1693,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_management_record(&mut state, record)?;
-        if sync_indexes(&self.retained_indexes, &state, seq).is_err() {
+        if self.synchronize_indexes_after_commit(&state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(ManagementResponse {
@@ -2646,6 +2686,193 @@ impl Database {
             .map_err(index_error)
     }
 
+    pub fn index_health(&self, tenant: &str) -> Result<Vec<IndexHealthRecord>> {
+        if tenant != "system" {
+            return Err(Error::Forbidden);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let queue = self.rebuild_queue.lock().map_err(lock_error)?.clone();
+        let runtime = [
+            (
+                "claim-fulltext",
+                self.claim_index.read().map_err(lock_error)?.clone(),
+            ),
+            (
+                "claim-vector",
+                self.claim_vector_index.read().map_err(lock_error)?.clone(),
+            ),
+            (
+                "resource-current",
+                self.resource_index.read().map_err(lock_error)?.clone(),
+            ),
+        ];
+        runtime
+            .into_iter()
+            .map(|(name, runtime)| {
+                let index_id = IndexId::parse(name).map_err(index_error)?;
+                let catalog = state.index_catalog.active(&index_id).map_err(index_error)?;
+                let pending = queue.get(&index_id);
+                Ok(IndexHealthRecord {
+                    index_id: name.into(),
+                    status: pending.map_or(IndexHealthStatus::Healthy, |value| value.status),
+                    runtime_generation: runtime.descriptor().generation.0,
+                    runtime_watermark: runtime.watermark().delta_seq.0,
+                    catalog_generation: catalog
+                        .as_ref()
+                        .map(|record| record.descriptor.generation.0),
+                    catalog_watermark: catalog.as_ref().map(|record| record.watermark.delta_seq.0),
+                    reason_code: pending.map(|value| value.reason_code.clone()),
+                    trigger_seq: pending.map(|value| value.trigger_seq),
+                    attempts: pending.map_or(0, |value| value.attempts),
+                    next_retry_at: pending.map(|value| value.next_retry_at),
+                })
+            })
+            .collect()
+    }
+
+    pub fn run_index_maintenance(&self, tenant: &str) -> Result<IndexMaintenanceResponse> {
+        if tenant != "system" {
+            return Err(Error::Forbidden);
+        }
+        let pending = {
+            let mut queue = self.rebuild_queue.lock().map_err(lock_error)?;
+            let now = now_millis();
+            let Some(index_id) = queue
+                .iter()
+                .find(|(_, pending)| {
+                    pending.status != IndexHealthStatus::Blocked && pending.next_retry_at <= now
+                })
+                .map(|(index_id, _)| index_id.clone())
+            else {
+                return Ok(IndexMaintenanceResponse {
+                    attempted: false,
+                    index_id: None,
+                    previous_generation: None,
+                    current_generation: None,
+                    success: true,
+                    reason_code: None,
+                });
+            };
+            let pending = queue
+                .get_mut(&index_id)
+                .expect("selected queue item exists");
+            pending.status = IndexHealthStatus::Rebuilding;
+            pending.attempts = pending.attempts.saturating_add(1);
+            (index_id, pending.clone())
+        };
+        self.metrics
+            .index_rebuild_attempts
+            .fetch_add(1, Ordering::Relaxed);
+        let (index_id, pending) = pending;
+        let prepared = (|| -> Result<(Generation, Generation)> {
+            let state = self.state.read().map_err(lock_error)?;
+            let active = state
+                .index_catalog
+                .active(&index_id)
+                .map_err(index_error)?
+                .ok_or_else(|| Error::Conflict("rebuild target has no active generation".into()))?;
+            let active_generation = active.descriptor.generation;
+            let ready = state
+                .index_catalog
+                .records(&index_id)
+                .map_err(index_error)?
+                .into_iter()
+                .filter(|record| {
+                    record.state == LifecycleState::Ready
+                        && record.descriptor.generation > active_generation
+                        && record.descriptor.provider == active.descriptor.provider
+                        && record.provider_config == active.provider_config
+                })
+                .max_by_key(|record| record.descriptor.generation);
+            drop(state);
+            let target = if let Some(ready) = ready {
+                ready.descriptor.generation
+            } else {
+                let config = serde_json::from_slice(&active.provider_config)?;
+                let response = self.build_index_generation(
+                    "system",
+                    &format!(
+                        "auto-index/{}/{}/{}/build",
+                        index_id.as_str(),
+                        active_generation.0,
+                        pending.trigger_seq
+                    ),
+                    &IndexBuildRequest {
+                        index_id: index_id.as_str().into(),
+                        provider: active.descriptor.provider.as_str().into(),
+                        config,
+                    },
+                )?;
+                Generation(response.version)
+            };
+            self.activate_index_generation(
+                "system",
+                index_id.as_str(),
+                &format!(
+                    "auto-index/{}/{}/{}/activate/{}",
+                    index_id.as_str(),
+                    active_generation.0,
+                    pending.trigger_seq,
+                    target.0
+                ),
+                &IndexActivationRequest {
+                    generation: target.0,
+                    expected_active_generation: Some(active_generation.0),
+                },
+            )?;
+            Ok((active_generation, target))
+        })();
+        match prepared {
+            Ok((previous, current)) => {
+                self.rebuild_queue
+                    .lock()
+                    .map_err(lock_error)?
+                    .remove(&index_id);
+                self.metrics
+                    .index_rebuild_successes
+                    .fetch_add(1, Ordering::Relaxed);
+                Ok(IndexMaintenanceResponse {
+                    attempted: true,
+                    index_id: Some(index_id.as_str().into()),
+                    previous_generation: Some(previous.0),
+                    current_generation: Some(current.0),
+                    success: true,
+                    reason_code: None,
+                })
+            }
+            Err(error) => {
+                let reason = maintenance_error_code(&error).to_owned();
+                if let Some(item) = self
+                    .rebuild_queue
+                    .lock()
+                    .map_err(lock_error)?
+                    .get_mut(&index_id)
+                {
+                    item.reason_code.clone_from(&reason);
+                    item.status = if matches!(error, Error::InvalidInput(_)) {
+                        IndexHealthStatus::Blocked
+                    } else {
+                        IndexHealthStatus::RebuildPending
+                    };
+                    let exponent = item.attempts.min(8);
+                    let delay = 1_000_i64.saturating_mul(1_i64 << exponent);
+                    item.next_retry_at = now_millis().saturating_add(delay.min(300_000));
+                }
+                self.metrics
+                    .index_rebuild_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                Ok(IndexMaintenanceResponse {
+                    attempted: true,
+                    index_id: Some(index_id.as_str().into()),
+                    previous_generation: None,
+                    current_generation: None,
+                    success: false,
+                    reason_code: Some(reason),
+                })
+            }
+        }
+    }
+
     pub fn query(&self, tenant: &str, request: &QueryRequest) -> Result<QueryResponse> {
         if tenant.trim().is_empty() {
             return Err(Error::Unauthorized);
@@ -2806,6 +3033,68 @@ impl Database {
         }
     }
 
+    fn synchronize_indexes_after_commit(&self, state: &State, seq: u64) -> Result<()> {
+        let failures = sync_indexes(&self.retained_indexes, state, seq)?;
+        if failures.is_empty() {
+            return Ok(());
+        }
+        self.metrics.index_sync_failures.fetch_add(
+            u64::try_from(failures.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        let mut fallback_indexes = Vec::new();
+        {
+            let mut handles = self.retained_indexes.lock().map_err(lock_error)?;
+            for failure in &failures {
+                if matches!(failure.index_id.as_str(), "claim-fulltext" | "claim-vector") {
+                    handles.remove(&(failure.index_id.clone(), failure.generation));
+                }
+            }
+        }
+        for failure in failures {
+            let is_active = state
+                .index_catalog
+                .active(&failure.index_id)
+                .map_err(index_error)?
+                .is_some_and(|record| record.descriptor.generation == failure.generation);
+            if !is_active {
+                continue;
+            }
+            if !matches!(failure.index_id.as_str(), "claim-fulltext" | "claim-vector") {
+                return Err(Error::Conflict(format!(
+                    "authoritative index {} failed to synchronize",
+                    failure.index_id.as_str()
+                )));
+            }
+            fallback_indexes.push((failure.index_id.clone(), failure.reason_code.clone()));
+            let mut queue = self.rebuild_queue.lock().map_err(lock_error)?;
+            queue
+                .entry(failure.index_id)
+                .and_modify(|pending| {
+                    pending.trigger_seq = pending.trigger_seq.max(seq);
+                    pending.reason_code.clone_from(&failure.reason_code);
+                    pending.status = IndexHealthStatus::RebuildPending;
+                    pending.next_retry_at = 0;
+                })
+                .or_insert(PendingRebuild {
+                    trigger_seq: seq,
+                    reason_code: failure.reason_code,
+                    attempts: 0,
+                    status: IndexHealthStatus::RebuildPending,
+                    next_retry_at: 0,
+                });
+        }
+        for (index_id, _) in &fallback_indexes {
+            let fallback = build_exact_claim_fallback(state, &self.index_registry)?;
+            self.set_active_index(index_id, fallback)?;
+        }
+        self.metrics.index_exact_fallbacks.fetch_add(
+            u64::try_from(fallback_indexes.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        Ok(())
+    }
+
     fn integration_replay(
         &self,
         tenant: &str,
@@ -2874,7 +3163,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_integration_record(&mut state, record)?;
-        if sync_indexes(&self.retained_indexes, &state, seq).is_err() {
+        if self.synchronize_indexes_after_commit(&state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(ManagedWriteResponse {
@@ -2982,6 +3271,13 @@ impl Database {
 
     pub fn metrics(&self) -> Result<MetricsSnapshot> {
         let state = self.state.read().map_err(lock_error)?;
+        let rebuild_queue = self.rebuild_queue.lock().map_err(lock_error)?;
+        let index_rebuild_pending = rebuild_queue.len();
+        let index_rebuild_oldest_lag = rebuild_queue
+            .values()
+            .map(|pending| state.commit_seq.saturating_sub(pending.trigger_seq))
+            .max()
+            .unwrap_or(0);
         let now = now_millis();
         let claim_index = self.claim_index.read().map_err(lock_error)?;
         let claim_index_delta_seq = claim_index.watermark().delta_seq.0;
@@ -3065,6 +3361,22 @@ impl Database {
                 .metrics
                 .index_quarantine_purged_bytes
                 .load(Ordering::Relaxed),
+            index_sync_failures_total: self.metrics.index_sync_failures.load(Ordering::Relaxed),
+            index_exact_fallbacks_total: self.metrics.index_exact_fallbacks.load(Ordering::Relaxed),
+            index_rebuild_attempts_total: self
+                .metrics
+                .index_rebuild_attempts
+                .load(Ordering::Relaxed),
+            index_rebuild_successes_total: self
+                .metrics
+                .index_rebuild_successes
+                .load(Ordering::Relaxed),
+            index_rebuild_failures_total: self
+                .metrics
+                .index_rebuild_failures
+                .load(Ordering::Relaxed),
+            index_rebuild_pending,
+            index_rebuild_oldest_lag,
             ready: self.metrics.ready.load(Ordering::Acquire),
             index_delta_seq: claim_index_delta_seq,
             claim_index_generation,
@@ -3313,6 +3625,26 @@ fn reconcile_reclaimed_artifacts(
     Ok(report)
 }
 
+fn build_exact_claim_fallback(
+    state: &State,
+    registry: &IndexRegistry,
+) -> Result<Arc<dyn MutableIndex>> {
+    let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
+    let provider = registry.provider(&provider_id).map_err(index_error)?;
+    let config = b"{}";
+    let descriptor = IndexDescriptor {
+        id: IndexId::parse("claim-current").map_err(index_error)?,
+        provider: provider_id,
+        domain: Domain::Claim,
+        capabilities: provider.capabilities(),
+        format: FormatVersion { major: 1, minor: 0 },
+        generation: Generation(1),
+        config_digest: provider.validate(config).map_err(index_error)?,
+    };
+    let output = build_shadow_index(state, registry, descriptor, config)?;
+    Ok(Arc::from(output.index))
+}
+
 fn build_indexes(state: &State, artifact_store: &dyn ArtifactStore) -> Result<BuiltIndexes> {
     let registry = Arc::new(IndexRegistry::default());
     let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
@@ -3381,6 +3713,7 @@ fn build_indexes(state: &State, artifact_store: &dyn ArtifactStore) -> Result<Bu
     let mut artifact_opens = 0_u64;
     let mut artifact_fallbacks = 0_u64;
     let mut artifact_quarantines = 0_u64;
+    let mut pending_rebuilds = BTreeMap::new();
 
     for (logical_id, target) in [
         ("claim-fulltext", &mut claim_text_index),
@@ -3398,6 +3731,16 @@ fn build_indexes(state: &State, artifact_store: &dyn ArtifactStore) -> Result<Bu
             }
             Err(_) => {
                 artifact_fallbacks = artifact_fallbacks.saturating_add(1);
+                pending_rebuilds.insert(
+                    id.clone(),
+                    PendingRebuild {
+                        trigger_seq: state.commit_seq,
+                        reason_code: "INDEX_OPEN_FAILED".into(),
+                        attempts: 0,
+                        status: IndexHealthStatus::RebuildPending,
+                        next_retry_at: 0,
+                    },
+                );
                 let key = ArtifactKey {
                     index_id: active.descriptor.id.clone(),
                     generation: active.descriptor.generation,
@@ -3459,6 +3802,7 @@ fn build_indexes(state: &State, artifact_store: &dyn ArtifactStore) -> Result<Bu
         artifact_opens,
         artifact_fallbacks,
         artifact_quarantines,
+        pending_rebuilds,
     })
 }
 
@@ -3620,7 +3964,18 @@ fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Result<Domain> 
     }
 }
 
-fn sync_indexes(indexes: &Mutex<RetainedIndexHandles>, state: &State, seq: u64) -> Result<()> {
+#[derive(Debug)]
+struct IndexSyncFailure {
+    index_id: IndexId,
+    generation: Generation,
+    reason_code: String,
+}
+
+fn sync_indexes(
+    indexes: &Mutex<RetainedIndexHandles>,
+    state: &State,
+    seq: u64,
+) -> Result<Vec<IndexSyncFailure>> {
     let claim_delta = state
         .claims
         .values()
@@ -3657,7 +4012,8 @@ fn sync_indexes(indexes: &Mutex<RetainedIndexHandles>, state: &State, seq: u64) 
             },
         )?;
     let indexes = indexes.lock().map_err(lock_error)?;
-    for ((index_id, _), index) in indexes.iter() {
+    let mut failures = Vec::new();
+    for ((index_id, generation), index) in indexes.iter() {
         let delta = match index_id.as_str() {
             "claim-current" | "claim-fulltext" | "claim-vector" => &claim_delta,
             "resource-current" => &resource_delta,
@@ -3667,11 +4023,15 @@ fn sync_indexes(indexes: &Mutex<RetainedIndexHandles>, state: &State, seq: u64) 
                 )));
             }
         };
-        index
-            .apply(std::slice::from_ref(delta))
-            .map_err(index_error)?;
+        if let Err(error) = index.apply(std::slice::from_ref(delta)) {
+            failures.push(IndexSyncFailure {
+                index_id: index_id.clone(),
+                generation: *generation,
+                reason_code: error.code,
+            });
+        }
     }
-    Ok(())
+    Ok(failures)
 }
 
 fn resource_index_delta(
@@ -4206,6 +4566,19 @@ fn resource_valid_at(resource: &ResourceObject, valid_time: i64) -> bool {
 
 fn query_error(error: cognivium_common::StableError) -> Error {
     Error::InvalidInput(format!("query {}: {}", error.code, error.message))
+}
+
+fn maintenance_error_code(error: &Error) -> &'static str {
+    match error {
+        Error::InvalidInput(_) => "INDEX_REBUILD_CONFIG_BLOCKED",
+        Error::Conflict(_) => "INDEX_REBUILD_CONFLICT",
+        Error::Corruption { .. } | Error::IncompatibleFormat(_) => "INDEX_REBUILD_CORRUPTION",
+        Error::Io(_) | Error::Serialization(_) => "INDEX_REBUILD_IO",
+        Error::AlreadyOpen(_) => "INDEX_REBUILD_LOCKED",
+        Error::NotFound => "INDEX_REBUILD_NOT_FOUND",
+        Error::Unauthorized | Error::Forbidden => "INDEX_REBUILD_AUTHORIZATION",
+        Error::DeadlineExceeded => "INDEX_REBUILD_DEADLINE",
+    }
 }
 
 fn validate_index_generation(generation: &GenerationRecord) -> Result<()> {
@@ -7505,6 +7878,126 @@ mod tests {
                 .unwrap()
                 .state,
             LifecycleState::Reclaimed
+        );
+    }
+
+    #[test]
+    fn delta_limit_degrades_to_exact_and_maintenance_rebuilds() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        db.ingest("tenant-a", "self-heal-base", input()).unwrap();
+        db.build_index_generation(
+            "system",
+            "self-heal-build-bm25-2",
+            &IndexBuildRequest {
+                index_id: "claim-fulltext".into(),
+                provider: "builtin.bm25".into(),
+                config: serde_json::json!({"max_overlay_documents": 1}),
+            },
+        )
+        .unwrap();
+        db.activate_index_generation(
+            "system",
+            "claim-fulltext",
+            "self-heal-activate-bm25-2",
+            &IndexActivationRequest {
+                generation: 2,
+                expected_active_generation: None,
+            },
+        )
+        .unwrap();
+        for number in 1..=2 {
+            let mut delta = input();
+            delta.subject = format!("entity:self-heal-{number}");
+            delta.object = TypedValue::Resource(format!("entity:target-{number}"));
+            delta.text = format!("self healing delta {number}");
+            db.ingest("tenant-a", &format!("self-heal-delta-{number}"), delta)
+                .unwrap();
+        }
+        assert!(db.is_ready());
+        let degraded = db
+            .retrieve(
+                "tenant-a",
+                &RetrievalRequest {
+                    query: "self healing delta 2".into(),
+                    query_vector: Vec::new(),
+                    max_hops: 1,
+                    max_candidates: 10,
+                    max_evidence: 10,
+                    valid_time: Some(1),
+                    snapshot_seq: None,
+                },
+            )
+            .unwrap();
+        assert!(
+            degraded
+                .facts
+                .iter()
+                .any(|fact| fact.claim.subject == "entity:self-heal-2")
+        );
+        assert_eq!(degraded.trace.text_index_generation, 1);
+        assert_eq!(
+            degraded.trace.index_degradation_reason.as_deref(),
+            Some("INDEX_DELTA_LIMIT")
+        );
+        let health = db.index_health("system").unwrap();
+        let text_health = health
+            .iter()
+            .find(|record| record.index_id == "claim-fulltext")
+            .unwrap();
+        assert_eq!(text_health.status, IndexHealthStatus::RebuildPending);
+        assert_eq!(text_health.runtime_generation, 1);
+        assert_eq!(text_health.catalog_generation, Some(2));
+        let vector_health = health
+            .iter()
+            .find(|record| record.index_id == "claim-vector")
+            .unwrap();
+        assert_eq!(vector_health.status, IndexHealthStatus::Healthy);
+        assert_eq!(
+            vector_health.runtime_watermark,
+            db.metrics().unwrap().commit_seq
+        );
+
+        let maintenance = db.run_index_maintenance("system").unwrap();
+        assert!(maintenance.attempted);
+        assert!(maintenance.success);
+        assert_eq!(maintenance.previous_generation, Some(2));
+        assert_eq!(maintenance.current_generation, Some(3));
+        let healed = db
+            .retrieve(
+                "tenant-a",
+                &RetrievalRequest {
+                    query: "self healing delta 2".into(),
+                    query_vector: Vec::new(),
+                    max_hops: 1,
+                    max_candidates: 10,
+                    max_evidence: 10,
+                    valid_time: Some(1),
+                    snapshot_seq: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(healed.trace.text_index_generation, 3);
+        assert_eq!(healed.trace.index_degradation_reason, None);
+        let metrics = db.metrics().unwrap();
+        assert_eq!(metrics.index_sync_failures_total, 1);
+        assert_eq!(metrics.index_exact_fallbacks_total, 1);
+        assert_eq!(metrics.index_rebuild_attempts_total, 1);
+        assert_eq!(metrics.index_rebuild_successes_total, 1);
+        assert_eq!(metrics.index_rebuild_pending, 0);
+        drop(db);
+
+        let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        assert_eq!(reopened.metrics().unwrap().claim_index_generation, 3);
+        assert!(
+            reopened
+                .index_health("system")
+                .unwrap()
+                .iter()
+                .all(|record| {
+                    record.index_id != "claim-fulltext"
+                        || record.status == IndexHealthStatus::Healthy
+                })
         );
     }
 
