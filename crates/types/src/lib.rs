@@ -1,0 +1,125 @@
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+macro_rules! string_id {
+    ($name:ident) => {
+        #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn parse(value: impl Into<String>) -> cognivium_common::Result<Self> {
+                let value = value.into();
+                if value.trim().is_empty() || value.len() > 4096 {
+                    return Err(cognivium_common::StableError::new(
+                        "INVALID_ID",
+                        concat!(stringify!($name), " must contain 1..4096 bytes"),
+                    ));
+                }
+                Ok(Self(value))
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+    };
+}
+
+string_id!(TenantId);
+string_id!(ResourceId);
+string_id!(IndexId);
+string_id!(ProviderId);
+
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash, Default,
+)]
+pub struct CommitSeq(pub u64);
+
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash, Default,
+)]
+pub struct Generation(pub u64);
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Domain {
+    Node,
+    Edge,
+    Claim,
+    Chunk,
+    Artifact,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct IdSet {
+    ids: BTreeSet<ResourceId>,
+}
+
+impl IdSet {
+    pub fn insert(&mut self, id: ResourceId) {
+        self.ids.insert(id);
+    }
+
+    pub fn contains(&self, id: &ResourceId) -> bool {
+        self.ids.contains(id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &ResourceId> {
+        self.ids.iter()
+    }
+
+    pub fn intersection(&self, other: &Self) -> Self {
+        Self {
+            ids: self.ids.intersection(&other.ids).cloned().collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ScoredId {
+    pub id: ResourceId,
+    pub score: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct FilterProvenance {
+    pub filters: Vec<String>,
+    pub policy_generation: Generation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CandidateSet {
+    pub domain: Domain,
+    pub snapshot: CommitSeq,
+    pub ids: IdSet,
+    pub scores: Vec<ScoredId>,
+    pub filter_provenance: FilterProvenance,
+    pub authoritative_acl_checked: bool,
+}
+
+impl CandidateSet {
+    pub fn validate(&self) -> cognivium_common::Result<()> {
+        if self
+            .scores
+            .iter()
+            .any(|item| !item.score.is_finite() || !self.ids.contains(&item.id))
+        {
+            return Err(cognivium_common::StableError::new(
+                "INVALID_CANDIDATE_SET",
+                "scores must be finite and aligned with IDs",
+            ));
+        }
+        Ok(())
+    }
+}

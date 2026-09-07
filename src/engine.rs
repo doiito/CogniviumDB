@@ -42,8 +42,12 @@ pub(crate) struct State {
     pub commit_seq: u64,
     pub observations: HashMap<String, Observation>,
     pub claims: HashMap<String, Claim>,
+    pub claim_versions: Vec<Claim>,
     pub evidence: HashMap<String, Evidence>,
     pub idempotency: HashMap<(String, String), IngestResponse>,
+    pub management_idempotency: HashMap<(String, String), ManagementResponse>,
+    pub contexts: HashMap<(String, String), ContextRecord>,
+    pub active_contexts: HashMap<(String, String), String>,
     pub audits: Vec<AuditEvent>,
     pub outbox: Vec<OutboxEvent>,
 }
@@ -128,7 +132,7 @@ impl Database {
         let (wal, records) = Wal::open(&config.data_dir)?;
         let mut state = State::default();
         for record in records {
-            apply_record(&mut state, record)?;
+            apply_durable_record(&mut state, record)?;
         }
         let metrics = Metrics::default();
         metrics.recoveries.store(1, Ordering::Relaxed);
@@ -170,7 +174,22 @@ impl Database {
             return Ok(replay);
         }
 
-        let violations = validate_observation(&self.config, &input);
+        let mut violations = validate_observation(&self.config, &input);
+        if let Some(context_hash) = &input.context_hash
+            && !self
+                .state
+                .read()
+                .map_err(lock_error)?
+                .contexts
+                .contains_key(&(tenant.to_owned(), context_hash.clone()))
+        {
+            violations.push(GateViolation {
+                rule_id: "context.registered".into(),
+                rule_version: 1,
+                reason_code: "INVALID_CONTEXT_HASH".into(),
+                message: "context hash is not registered for this tenant".into(),
+            });
+        }
         let rejected = violations.iter().any(|item| {
             item.reason_code.starts_with("INVALID_") || item.reason_code.starts_with("LIMIT_")
         });
@@ -220,6 +239,7 @@ impl Database {
             embedding: input.embedding.clone(),
             observation_id: observation_id.clone(),
             attributes: input.attributes.clone(),
+            superseded_by: None,
         });
         let observation = Observation {
             id: observation_id.clone(),
@@ -269,7 +289,12 @@ impl Database {
             outbox,
         };
 
-        if let Err(error) = self.wal.lock().map_err(lock_error)?.append(&record) {
+        if let Err(error) = self
+            .wal
+            .lock()
+            .map_err(lock_error)?
+            .append(&DurableRecord::Knowledge(Box::new(record.clone())))
+        {
             self.metrics.ready.store(false, Ordering::Release);
             return Err(error);
         }
@@ -372,6 +397,7 @@ impl Database {
             embedding: observation.input.embedding.clone(),
             observation_id: observation.id.clone(),
             attributes: observation.input.attributes.clone(),
+            superseded_by: None,
         };
         let audit = AuditEvent {
             id: resource_id(tenant, "audit"),
@@ -410,7 +436,10 @@ impl Database {
             audit,
             outbox: Some(outbox),
         };
-        self.wal.lock().map_err(lock_error)?.append(&record)?;
+        self.wal
+            .lock()
+            .map_err(lock_error)?
+            .append(&DurableRecord::Knowledge(Box::new(record.clone())))?;
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
         Ok(response)
@@ -431,6 +460,234 @@ impl Database {
         retrieval::retrieve(&state, tenant, request)
     }
 
+    pub fn transition_claim(
+        &self,
+        tenant: &str,
+        claim_id: &str,
+        idempotency_key: &str,
+        request: &ClaimTransitionRequest,
+    ) -> Result<ManagementResponse> {
+        if idempotency_key.is_empty()
+            || request.actor.trim().is_empty()
+            || request.reason.trim().is_empty()
+        {
+            return Err(Error::InvalidInput(
+                "idempotency key, actor and reason are required".into(),
+            ));
+        }
+        if !matches!(
+            request.new_status,
+            ClaimStatus::Contested
+                | ClaimStatus::Rejected
+                | ClaimStatus::Superseded
+                | ClaimStatus::Expired
+        ) {
+            return Err(Error::InvalidInput(
+                "transition target must be contested, rejected, superseded or expired".into(),
+            ));
+        }
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .management_idempotency
+            .get(&(tenant.to_owned(), idempotency_key.to_owned()))
+        {
+            let mut replay = response.clone();
+            replay.idempotent_replay = true;
+            return Ok(replay);
+        }
+        {
+            let state = self.state.read().map_err(lock_error)?;
+            let claim = state
+                .claims
+                .get(claim_id)
+                .filter(|item| item.tenant_id == tenant)
+                .ok_or(Error::NotFound)?;
+            if claim.system_from != request.expected_system_from {
+                return Err(Error::Conflict(
+                    "claim changed after the transition was prepared".into(),
+                ));
+            }
+            if claim.system_to.is_some()
+                || matches!(
+                    claim.status,
+                    ClaimStatus::Rejected | ClaimStatus::Superseded | ClaimStatus::Expired
+                )
+            {
+                return Err(Error::Conflict("claim is already terminal".into()));
+            }
+            if request.new_status == ClaimStatus::Superseded {
+                let replacement = request
+                    .superseded_by
+                    .as_ref()
+                    .ok_or_else(|| Error::InvalidInput("superseded_by is required".into()))?;
+                if replacement == claim_id
+                    || state
+                        .claims
+                        .get(replacement)
+                        .is_none_or(|item| item.tenant_id != tenant)
+                {
+                    return Err(Error::InvalidInput(
+                        "replacement claim must exist in the same tenant".into(),
+                    ));
+                }
+            }
+        }
+        let now = now_millis();
+        let seq = self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .commit_seq
+            .checked_add(1)
+            .ok_or_else(|| Error::Conflict("commit sequence exhausted".into()))?;
+        let audit = AuditEvent {
+            id: resource_id(tenant, "audit"),
+            tenant_id: tenant.to_owned(),
+            action: "claim.transition".into(),
+            subject: request.actor.clone(),
+            object_ids: vec![claim_id.to_owned()],
+            outcome: format!("{:?}:{}", request.new_status, request.reason).to_lowercase(),
+            timestamp: now,
+            commit_seq: seq,
+        };
+        let outbox = OutboxEvent {
+            id: resource_id(tenant, "outbox"),
+            tenant_id: tenant.to_owned(),
+            event_type: "claim.transitioned".into(),
+            aggregate_id: claim_id.to_owned(),
+            commit_seq: seq,
+            created_at: now,
+        };
+        let record = ManagementRecord {
+            format_version: 1,
+            commit_seq: seq,
+            committed_at: now,
+            tenant_id: tenant.to_owned(),
+            idempotency_key: idempotency_key.to_owned(),
+            operation: ManagementOperation::ClaimTransition {
+                claim_id: claim_id.to_owned(),
+                expected_system_from: request.expected_system_from,
+                new_status: request.new_status,
+                superseded_by: request.superseded_by.clone(),
+                reason: request.reason.clone(),
+            },
+            audit: audit.clone(),
+            outbox,
+        };
+        self.wal
+            .lock()
+            .map_err(lock_error)?
+            .append(&DurableRecord::Management(Box::new(record.clone())))?;
+        let mut state = self.state.write().map_err(lock_error)?;
+        apply_management_record(&mut state, record)?;
+        Ok(ManagementResponse {
+            commit_seq: seq,
+            resource_id: claim_id.to_owned(),
+            trace_id: audit.id,
+            idempotent_replay: false,
+        })
+    }
+
+    pub fn register_context(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &ContextRegistrationRequest,
+    ) -> Result<ManagementResponse> {
+        if tenant.is_empty() || idempotency_key.is_empty() || request.actor.trim().is_empty() {
+            return Err(Error::InvalidInput(
+                "tenant, idempotency key and actor are required".into(),
+            ));
+        }
+        validate_context_document(&request.context_id, &request.document)?;
+        let canonical = serde_json::to_vec(&request.document)?;
+        let content_hash = format!("blake3:{}", blake3::hash(&canonical).to_hex());
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .management_idempotency
+            .get(&(tenant.to_owned(), idempotency_key.to_owned()))
+        {
+            let mut replay = response.clone();
+            replay.idempotent_replay = true;
+            return Ok(replay);
+        }
+        let now = now_millis();
+        let seq = self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .commit_seq
+            .checked_add(1)
+            .ok_or_else(|| Error::Conflict("commit sequence exhausted".into()))?;
+        let context = ContextRecord {
+            context_id: request.context_id.clone(),
+            tenant_id: tenant.to_owned(),
+            content_hash: content_hash.clone(),
+            document: request.document.clone(),
+            generation: seq,
+            registered_at: now,
+            active: true,
+        };
+        let audit = AuditEvent {
+            id: resource_id(tenant, "audit"),
+            tenant_id: tenant.to_owned(),
+            action: "context.register".into(),
+            subject: request.actor.clone(),
+            object_ids: vec![request.context_id.clone(), content_hash.clone()],
+            outcome: "committed".into(),
+            timestamp: now,
+            commit_seq: seq,
+        };
+        let outbox = OutboxEvent {
+            id: resource_id(tenant, "outbox"),
+            tenant_id: tenant.to_owned(),
+            event_type: "context.registered".into(),
+            aggregate_id: content_hash.clone(),
+            commit_seq: seq,
+            created_at: now,
+        };
+        let record = ManagementRecord {
+            format_version: 1,
+            commit_seq: seq,
+            committed_at: now,
+            tenant_id: tenant.to_owned(),
+            idempotency_key: idempotency_key.to_owned(),
+            operation: ManagementOperation::RegisterContext { context },
+            audit: audit.clone(),
+            outbox,
+        };
+        self.wal
+            .lock()
+            .map_err(lock_error)?
+            .append(&DurableRecord::Management(Box::new(record.clone())))?;
+        let mut state = self.state.write().map_err(lock_error)?;
+        apply_management_record(&mut state, record)?;
+        Ok(ManagementResponse {
+            commit_seq: seq,
+            resource_id: content_hash,
+            trace_id: audit.id,
+            idempotent_replay: false,
+        })
+    }
+
+    pub fn contexts(&self, tenant: &str) -> Result<Vec<ContextRecord>> {
+        let state = self.state.read().map_err(lock_error)?;
+        let mut contexts: Vec<_> = state
+            .contexts
+            .values()
+            .filter(|context| context.tenant_id == tenant)
+            .cloned()
+            .collect();
+        contexts.sort_by_key(|context| context.generation);
+        Ok(contexts)
+    }
+
     pub fn current_claims(
         &self,
         tenant: &str,
@@ -446,8 +703,8 @@ impl Database {
             ));
         }
         let mut claims: Vec<_> = state
-            .claims
-            .values()
+            .claim_versions
+            .iter()
             .filter(|claim| claim.tenant_id == tenant && claim.visible_at(snapshot, valid_time))
             .cloned()
             .collect();
@@ -469,8 +726,8 @@ impl Database {
             .cloned()
             .map(|input| {
                 let supporting: Vec<_> = state
-                    .claims
-                    .values()
+                    .claim_versions
+                    .iter()
                     .filter(|claim| {
                         claim.tenant_id == tenant
                             && claim.visible_at(state.commit_seq, valid_time)
@@ -480,7 +737,7 @@ impl Database {
                     })
                     .map(|claim| claim.id.clone())
                     .collect();
-                let contradicted = state.claims.values().any(|claim| {
+                let contradicted = state.claim_versions.iter().any(|claim| {
                     claim.tenant_id == tenant
                         && claim.visible_at(state.commit_seq, valid_time)
                         && claim.subject == input.subject
@@ -656,23 +913,33 @@ fn validate_format(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn apply_record(state: &mut State, record: TransactionRecord) -> Result<()> {
-    if record.format_version != 1 {
+fn apply_durable_record(state: &mut State, record: DurableRecord) -> Result<()> {
+    match record {
+        DurableRecord::Knowledge(record) => apply_record(state, *record),
+        DurableRecord::Management(record) => apply_management_record(state, *record),
+    }
+}
+
+fn validate_next_sequence(state: &State, format_version: u16, commit_seq: u64) -> Result<()> {
+    if format_version != 1 {
         return Err(Error::IncompatibleFormat(format!(
-            "transaction version {}",
-            record.format_version
+            "transaction version {format_version}"
         )));
     }
-    if record.commit_seq != state.commit_seq + 1 {
+    if commit_seq != state.commit_seq + 1 {
         return Err(Error::Corruption {
             offset: 0,
             reason: format!(
-                "non-contiguous commit sequence: expected {}, got {}",
-                state.commit_seq + 1,
-                record.commit_seq
+                "non-contiguous commit sequence: expected {}, got {commit_seq}",
+                state.commit_seq + 1
             ),
         });
     }
+    Ok(())
+}
+
+fn apply_record(state: &mut State, record: TransactionRecord) -> Result<()> {
+    validate_next_sequence(state, record.format_version, record.commit_seq)?;
     let claim_ids = record.claim.iter().map(|item| item.id.clone()).collect();
     let response = IngestResponse {
         status: record.observation.status,
@@ -697,6 +964,7 @@ fn apply_record(state: &mut State, record: TransactionRecord) -> Result<()> {
         state.evidence.insert(evidence.id.clone(), evidence);
     }
     if let Some(claim) = record.claim {
+        state.claim_versions.push(claim.clone());
         state.claims.insert(claim.id.clone(), claim);
     }
     state.audits.push(record.audit);
@@ -704,6 +972,155 @@ fn apply_record(state: &mut State, record: TransactionRecord) -> Result<()> {
         state.outbox.push(outbox);
     }
     state.commit_seq = record.commit_seq;
+    Ok(())
+}
+
+fn apply_management_record(state: &mut State, record: ManagementRecord) -> Result<()> {
+    validate_next_sequence(state, record.format_version, record.commit_seq)?;
+    match &record.operation {
+        ManagementOperation::ClaimTransition {
+            claim_id,
+            expected_system_from,
+            new_status,
+            superseded_by,
+            ..
+        } => {
+            let current = state
+                .claims
+                .get(claim_id)
+                .filter(|claim| claim.tenant_id == record.tenant_id)
+                .cloned()
+                .ok_or_else(|| Error::Corruption {
+                    offset: 0,
+                    reason: format!("transition target {claim_id} does not exist"),
+                })?;
+            if current.system_from != *expected_system_from || current.system_to.is_some() {
+                return Err(Error::Corruption {
+                    offset: 0,
+                    reason: format!("transition target {claim_id} version mismatch"),
+                });
+            }
+            let previous = state
+                .claim_versions
+                .iter_mut()
+                .rev()
+                .find(|claim| claim.id == *claim_id && claim.system_to.is_none())
+                .ok_or_else(|| Error::Corruption {
+                    offset: 0,
+                    reason: format!("transition target {claim_id} has no open history version"),
+                })?;
+            previous.system_to = Some(record.commit_seq);
+            let mut next = current;
+            next.status = *new_status;
+            next.system_from = record.commit_seq;
+            next.system_to = None;
+            next.superseded_by.clone_from(superseded_by);
+            state.claim_versions.push(next.clone());
+            state.claims.insert(claim_id.clone(), next);
+        }
+        ManagementOperation::RegisterContext { context } => {
+            if context.tenant_id != record.tenant_id {
+                return Err(Error::Corruption {
+                    offset: 0,
+                    reason: "context tenant does not match transaction tenant".into(),
+                });
+            }
+            state.active_contexts.insert(
+                (record.tenant_id.clone(), context.context_id.clone()),
+                context.content_hash.clone(),
+            );
+            state.contexts.insert(
+                (record.tenant_id.clone(), context.content_hash.clone()),
+                context.clone(),
+            );
+        }
+    }
+    let response = ManagementResponse {
+        commit_seq: record.commit_seq,
+        resource_id: record.outbox.aggregate_id.clone(),
+        trace_id: record.audit.id.clone(),
+        idempotent_replay: false,
+    };
+    state
+        .management_idempotency
+        .insert((record.tenant_id.clone(), record.idempotency_key), response);
+    state.audits.push(record.audit);
+    state.outbox.push(record.outbox);
+    state.commit_seq = record.commit_seq;
+    Ok(())
+}
+
+fn validate_context_document(context_id: &str, document: &serde_json::Value) -> Result<()> {
+    if context_id.trim().is_empty() || context_id.len() > 1024 {
+        return Err(Error::InvalidInput(
+            "context_id must contain 1..1024 bytes".into(),
+        ));
+    }
+    let bytes = serde_json::to_vec(document)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(Error::InvalidInput("context document exceeds 1 MiB".into()));
+    }
+    let object = document
+        .as_object()
+        .ok_or_else(|| Error::InvalidInput("context document must be an object".into()))?;
+    let context = object
+        .get("@context")
+        .ok_or_else(|| Error::InvalidInput("context document requires @context".into()))?;
+    if context.as_str().is_some()
+        || context
+            .as_array()
+            .is_some_and(|values| values.iter().any(serde_json::Value::is_string))
+    {
+        return Err(Error::InvalidInput(
+            "remote context references are not allowed in a registered document".into(),
+        ));
+    }
+    if let Some(definitions) = context.as_object() {
+        for protected in ["tenant_id", "security_labels", "acl", "purpose"] {
+            if definitions.contains_key(protected) {
+                return Err(Error::InvalidInput(format!(
+                    "security-critical term {protected} cannot be redefined"
+                )));
+            }
+        }
+    }
+    let mut nodes = 0_usize;
+    validate_json_limits(document, 0, &mut nodes)
+}
+
+fn validate_json_limits(value: &serde_json::Value, depth: usize, nodes: &mut usize) -> Result<()> {
+    *nodes = nodes
+        .checked_add(1)
+        .ok_or_else(|| Error::InvalidInput("context node count overflow".into()))?;
+    if depth > 64 || *nodes > 100_000 {
+        return Err(Error::InvalidInput(
+            "context exceeds depth or node-count limit".into(),
+        ));
+    }
+    match value {
+        serde_json::Value::Object(map) => {
+            if map.contains_key("@import") {
+                return Err(Error::InvalidInput(
+                    "@import is not allowed in registered contexts".into(),
+                ));
+            }
+            for (key, child) in map {
+                if key.len() > 4096 {
+                    return Err(Error::InvalidInput("context key exceeds 4096 bytes".into()));
+                }
+                validate_json_limits(child, depth + 1, nodes)?;
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for child in values {
+                validate_json_limits(child, depth + 1, nodes)?;
+            }
+        }
+        serde_json::Value::String(value) if value.len() > 64 * 1024 => {
+            return Err(Error::InvalidInput("context string exceeds 64 KiB".into()));
+        }
+        _ => {}
+    }
     Ok(())
 }
 
@@ -786,37 +1203,34 @@ fn validate_observation(config: &DatabaseConfig, input: &ObservationInput) -> Ve
     violations
 }
 
-fn verify_records(records: &[TransactionRecord]) -> Result<VerificationReport> {
-    let mut claims = 0;
-    let mut evidence = 0;
-    for (index, record) in records.iter().enumerate() {
-        if record.commit_seq != (index as u64) + 1 {
-            return Err(Error::Corruption {
-                offset: 0,
-                reason: "commit sequence has a gap".into(),
-            });
-        }
-        if let Some(claim) = &record.claim {
-            let item = record.evidence.as_ref().ok_or_else(|| Error::Corruption {
-                offset: 0,
-                reason: format!("claim {} has no evidence transaction", claim.id),
-            })?;
+fn verify_records(records: &[DurableRecord]) -> Result<VerificationReport> {
+    let mut state = State::default();
+    for record in records.iter().cloned() {
+        if let DurableRecord::Knowledge(knowledge) = &record
+            && let Some(claim) = &knowledge.claim
+        {
+            let item = knowledge
+                .evidence
+                .as_ref()
+                .ok_or_else(|| Error::Corruption {
+                    offset: 0,
+                    reason: format!("claim {} has no evidence transaction", claim.id),
+                })?;
             if !claim.evidence_ids.contains(&item.id) || claim.tenant_id != item.tenant_id {
                 return Err(Error::Corruption {
                     offset: 0,
                     reason: format!("claim {} evidence linkage invalid", claim.id),
                 });
             }
-            claims += 1;
         }
-        evidence += usize::from(record.evidence.is_some());
+        apply_durable_record(&mut state, record)?;
     }
     Ok(VerificationReport {
         valid: true,
         transaction_count: records.len(),
-        commit_seq: records.last().map_or(0, |item| item.commit_seq),
-        claims,
-        evidence,
+        commit_seq: records.last().map_or(0, DurableRecord::commit_seq),
+        claims: state.claims.len(),
+        evidence: state.evidence.len(),
     })
 }
 
@@ -936,5 +1350,84 @@ mod tests {
         drop(db);
         let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
         assert_eq!(db.current_claims("t", 1, None, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn claim_transition_preserves_time_travel_and_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        let committed = db.ingest("t", "claim", input()).unwrap();
+        let claim_id = committed.claim_ids[0].clone();
+        let transition = db
+            .transition_claim(
+                "t",
+                &claim_id,
+                "expire-1",
+                &ClaimTransitionRequest {
+                    expected_system_from: 1,
+                    new_status: ClaimStatus::Expired,
+                    superseded_by: None,
+                    actor: "retention-worker".into(),
+                    reason: "validity ended".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(transition.commit_seq, 2);
+        assert_eq!(db.current_claims("t", 1, Some(1), 10).unwrap().len(), 1);
+        assert!(db.current_claims("t", 1, Some(2), 10).unwrap().is_empty());
+        drop(db);
+        let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        assert_eq!(db.verify().unwrap().commit_seq, 2);
+        assert_eq!(db.current_claims("t", 1, Some(1), 10).unwrap().len(), 1);
+        assert!(db.current_claims("t", 1, Some(2), 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn context_registry_is_tenant_scoped_durable_and_blocks_remote_contexts() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        let registered = db
+            .register_context(
+                "t",
+                "context-1",
+                &ContextRegistrationRequest {
+                    context_id: "urn:cognivium:context:test:v1".into(),
+                    document: serde_json::json!({
+                        "@context": {"name": "https://schema.example/name"}
+                    }),
+                    actor: "schema-admin".into(),
+                },
+            )
+            .unwrap();
+        let mut contextual = input();
+        contextual.context_hash = Some(registered.resource_id.clone());
+        assert_eq!(
+            db.ingest("t", "with-context", contextual.clone())
+                .unwrap()
+                .status,
+            ObservationStatus::Committed
+        );
+        assert_eq!(
+            db.ingest("other", "cross-tenant", contextual)
+                .unwrap()
+                .status,
+            ObservationStatus::Rejected
+        );
+        assert!(
+            db.register_context(
+                "t",
+                "remote",
+                &ContextRegistrationRequest {
+                    context_id: "urn:bad".into(),
+                    document: serde_json::json!({"@context": "https://remote.example/context"}),
+                    actor: "schema-admin".into(),
+                },
+            )
+            .is_err()
+        );
+        drop(db);
+        let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        assert_eq!(db.contexts("t").unwrap().len(), 1);
+        assert_eq!(db.verify().unwrap().commit_seq, 3);
     }
 }

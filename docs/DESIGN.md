@@ -1,0 +1,158 @@
+# CogniviumDB 模块化详细设计
+
+状态：Approved for implementation
+
+设计版本：1.0
+范围：数据库核心、服务端、维护工具、内置索引和外部扩展。
+
+## 设计原则
+
+CogniviumDB 采用端口与适配器架构。事务、知识语义和安全策略位于稳定内核；磁盘布局、索引算法、协议和后台执行器通过窄接口接入。
+
+1. 每个 crate 只有一个主要变化原因。
+2. 高层模块依赖抽象端口，不依赖具体索引、网络或文件实现。
+3. 公共 crate 只保存跨域稳定原语，不成为任意代码的堆放区。
+4. 索引只返回候选，不能决定事务可见性、租户权限或知识真值。
+5. 持久扩展共享 Catalog、commit sequence、generation 和校验协议。
+6. 核心语义 crate 禁止 unsafe；FFI、mmap、SIMD 只存在于隔离适配器。
+
+## Workspace
+
+~~~text
+crates/
+├── common/                 Error、时钟、deadline、digest、限额、原子文件工具
+├── types/                  ID、值、快照、批次、CandidateSet、公开 DTO
+├── catalog/                Schema、IndexDescriptor、generation、manifest
+├── wal/                    frame codec、segment、recovery、archive
+├── transaction/            snapshot、提交器、冲突验证、outbox
+├── storage-api/            Page/Segment/Delta/ObjectStore 抽象端口
+├── storage-local/          本地 segment、buffer、checkpoint 实现
+├── knowledge/              Claim/Evidence/Observation、双时态、状态机
+├── semantic/               Context、canonical form、Shape、projection rule
+├── policy/                 RBAC/ABAC、purpose、authoritative filter
+├── index-api/              Index SPI、能力、生命周期、候选和统计
+├── index-scalar/           unique/hash/range/bitmap/temporal
+├── index-fulltext/         analyzer、posting、BM25、phrase
+├── index-vector-exact/     精确距离与重排 oracle
+├── index-vector-graph/     可变近似向量索引
+├── index-vector-disk/      稳定磁盘向量索引适配器
+├── index-graph/            CSR/CSC、路径和有界扩展
+├── query/                  AST、binder、逻辑计划、物理计划、执行器
+├── optimizer/              统计、代价模型、规则与后端选择
+├── retrieval/              hybrid fusion、GraphRAG、EvidenceBundle
+├── engine/                 组合根、事务协调和 embedded API
+├── server/                 HTTP/gRPC、鉴权、限流、可观测
+├── maintainer/             checkpoint、compaction、rebuild、backup、verify
+├── plugin-api/             versioned C ABI/WASM manifest 和能力模型
+└── testkit/                临时库、故障点、模型 oracle、数据生成器
+~~~
+
+## 依赖方向
+
+~~~mermaid
+flowchart TB
+  SERVER[server] --> ENGINE[engine]
+  MAINT[maintainer] --> ENGINE
+  ENGINE --> TX[transaction]
+  ENGINE --> QUERY[query and optimizer]
+  ENGINE --> KNOW[knowledge semantic policy]
+  QUERY --> IX[index-api]
+  QUERY --> ST[storage-api]
+  TX --> WAL[wal]
+  TX --> ST
+  KNOW --> TYPES[types]
+  IX --> TYPES
+  ST --> TYPES
+  WAL --> TYPES
+  TYPES --> COMMON[common]
+  BUILTIN[built-in index crates] --> IX
+  LOCAL[storage-local] --> ST
+~~~
+
+强制规则：
+
+- common 不依赖其他产品 crate；types 只依赖 common 和序列化基础库。
+- index-api 不依赖具体索引；query 不直接依赖具体索引实现。
+- engine 是唯一组合根，通过 registry 注入实现。
+- server 不读取存储文件或直接操作索引。
+- knowledge 不依赖 HTTP、CLI 或具体磁盘后端。
+- CI 解析 cargo metadata，禁止环依赖和反向依赖。
+
+## 核心端口
+
+DurableLog 负责 append、scan、seal 和 sync，只理解版本化 commit envelope。StorageEngine 负责 snapshot、prepare、publish 和 checkpoint；prepare 不可见，只有 durable receipt 产生后才能 publish。PolicyEvaluator 负责编译安全上下文、权威授权和输出复核。Clock、Digest、ObjectStore 通过接口注入，测试使用确定性实现。
+
+~~~rust
+pub trait StorageEngine: Send + Sync {
+    fn snapshot(&self, seq: CommitSeq) -> Result<Box<dyn SnapshotReader>>;
+    fn prepare(&self, batch: &MutationBatch) -> Result<Box<dyn PreparedWrite>>;
+    fn publish(&self, write: Box<dyn PreparedWrite>, receipt: CommitReceipt) -> Result<()>;
+    fn checkpoint(&self, target: CommitSeq) -> Result<Checkpoint>;
+}
+~~~
+
+## 事务协调
+
+~~~mermaid
+sequenceDiagram
+  participant E as Engine
+  participant V as Constraint/Gate
+  participant S as StorageEngine
+  participant W as DurableLog
+  participant I as IndexCoordinator
+  E->>V: validate(snapshot, write-set)
+  V-->>E: validated mutations
+  E->>S: prepare
+  E->>W: append CommitBatch
+  W-->>E: durable receipt
+  E->>S: publish(receipt)
+  E->>I: enqueue IndexDelta(commit-seq)
+~~~
+
+一个 commit batch 可包含 Catalog、知识、存储、审计和 outbox mutation。派生索引不进入 durable critical path；唯一索引和权限撤销由事务约束层同步维护。异步索引查询必须比较 watermark，并选择等待、delta 补扫或精确降级。
+
+## 查询模块
+
+查询管线依次为 Parser、Binder、Policy Rewrite、Logical Planner、Optimizer、Executor 和 Output Verifier。物理计划只持有 IndexHandle 与 StorageHandle，不持有具体算法类型。计划缓存键包含 schema、policy、index generation、安全上下文类别和 feature set。
+
+所有算子使用同一绝对 deadline 和 ResourceBudget。输出序列化前必须再次验证 tenant、ACL、双时态、Claim 状态和 Evidence。
+
+## 共通能力
+
+common 只提供：
+
+- AtomicFilePublisher：临时写入、校验、sync、rename、目录 sync。
+- FramedCodec：长度、版本、CRC、commit marker 和大小上限。
+- Deadline/CancellationToken 与 ResourceBudget。
+- 带算法标识的 Digest 和 Generation、CommitSeq、TenantId newtype。
+- 默认禁止日志输出的 Sensitive 类型。
+- 仅测试构建启用的 FaultPoint。
+- 稳定错误码、脱敏 detail 和 retry classification。
+- TestClock、临时数据库 builder、golden record 比较器。
+
+业务规则、索引算法和网络 helper 不得进入 common。
+
+## 扩展等级
+
+- 编译期 Rust provider：内置与高性能首选，与核心同版本编译。
+- 进程内 C ABI provider：仅批量调用，opaque handle，分配方释放。
+- 进程外 provider：高风险或独立扩缩组件，使用 versioned RPC 和批数据协议。
+
+插件 manifest 声明 ABI、provider ID、能力、格式、CPU 特性、资源上限、hash 和签名。插件不能获得 WAL 文件句柄、主数据写权限、密钥或未过滤租户数据。
+
+## 可测试性
+
+每个端口都有内存 fake 和生产实现 contract test。所有 IndexProvider 运行 create/open/close/drop 幂等、mutation/watermark、snapshot/delete/tenant、crash、rebuild、corruption、exact 对拍、deadline/cancel 和 deterministic explain 测试。
+
+架构测试验证 crate 依赖规则；API golden test 验证序列化兼容；磁盘 golden test 验证旧 reader 和未知 feature fail-closed。
+
+## 实施顺序
+
+1. 建立 common、types、index-api、storage-api、testkit，不迁移行为。
+2. 将 WAL、知识状态机和 API 拆入对应 crate，保持 E2E golden 不变。
+3. 引入 IndexRegistry，先接入 exact、fulltext、graph provider。
+4. 增加 generation/watermark、shadow build、dual-read compare 和原子 activate。
+5. 实现 checkpoint/base/delta，再增加可变与磁盘向量 provider。
+6. 扩展 parser/optimizer/executor、语义和治理能力。
+
+每一步都要求旧 E2E、恢复测试和格式兼容测试通过，禁止一次性重写后再补验证。

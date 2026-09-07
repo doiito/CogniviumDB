@@ -81,6 +81,11 @@ pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router
         .route("/metrics", get(metrics))
         .route("/v1/knowledge/external-observations", post(ingest))
         .route("/v1/knowledge/promotions/{observation_id}", post(promote))
+        .route(
+            "/v1/knowledge/claims/{claim_id}/transitions",
+            post(transition_claim),
+        )
+        .route("/v1/schema/contexts", post(register_context).get(contexts))
         .route("/v1/knowledge/claims/current", get(current_claims))
         .route("/v1/knowledge/verify-answer", post(verify_answer))
         .route("/v1/events/outbox", get(outbox))
@@ -180,6 +185,56 @@ async fn promote(
         Json(state.db.promote(&tenant, &observation_id, key, &request)?),
     )
         .into_response())
+}
+
+async fn transition_claim(
+    State(state): State<AppState>,
+    axum::extract::Path(claim_id): axum::extract::Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<ClaimTransitionRequest>,
+) -> Result<Json<ManagementResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
+            ApiError::new(Error::InvalidInput(
+                "Idempotency-Key header is required".into(),
+            ))
+        })?;
+    Ok(Json(
+        state
+            .db
+            .transition_claim(&tenant, &claim_id, key, &request)?,
+    ))
+}
+
+async fn register_context(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ContextRegistrationRequest>,
+) -> Result<(StatusCode, Json<ManagementResponse>), ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
+            ApiError::new(Error::InvalidInput(
+                "Idempotency-Key header is required".into(),
+            ))
+        })?;
+    Ok((
+        StatusCode::CREATED,
+        Json(state.db.register_context(&tenant, key, &request)?),
+    ))
+}
+
+async fn contexts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ContextRecord>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.contexts(&tenant)?))
 }
 
 #[derive(Debug, Deserialize)]

@@ -12,6 +12,8 @@
 
 ## 组件
 
+完整 workspace 边界、依赖方向和扩展约束以 [DESIGN.md](DESIGN.md) 为准；索引能力协商、生命周期和水位协议以 [INDEX_SPI.md](INDEX_SPI.md) 为准。
+
 - `model`：稳定 API 数据模型、ID、状态机、双时态和值类型。
 - `wal`：带 magic/version/length/CRC/commit-marker 的 framed log、严格同步和恢复扫描。
 - `engine`：单提交器、幂等表、内存状态、索引重建、门禁、时态读取、备份与校验。

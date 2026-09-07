@@ -1,0 +1,100 @@
+# Index SPI 与可扩展索引架构
+
+## 原则
+
+Index 是带生命周期的候选加速器，不是平行数据库。主数据、MVCC、ACL、双时态和 Claim 状态由权威存储决定。新算法实现 SPI 与 contract tests，不修改查询语义或事务提交器。
+
+## 稳定类型
+
+~~~rust
+pub struct IndexDescriptor {
+    pub id: IndexId,
+    pub provider: ProviderId,
+    pub domain: Domain,
+    pub capabilities: CapabilitySet,
+    pub format: FormatVersion,
+    pub generation: Generation,
+    pub config_digest: Digest,
+}
+
+pub struct CandidateSet {
+    pub domain: Domain,
+    pub snapshot: CommitSeq,
+    pub ids: IdSet,
+    pub scores: Option<ScoreVector>,
+    pub filter_provenance: FilterProvenance,
+    pub authoritative_acl_checked: bool,
+}
+~~~
+
+IdSet 可选择 small sorted vector、dense bitmap 或 compressed bitmap，语义保持一致。Score 与 ID 通过 ordinal 对齐。
+
+## Provider 契约
+
+~~~rust
+pub trait IndexProvider: Send + Sync {
+    fn provider_id(&self) -> ProviderId;
+    fn capabilities(&self) -> CapabilitySet;
+    fn validate(&self, spec: &IndexSpec, schema: &SchemaSnapshot) -> Result<ValidatedSpec>;
+    fn create(&self, context: BuildContext, spec: ValidatedSpec) -> Result<Box<dyn IndexBuilder>>;
+    fn open(&self, context: OpenContext, descriptor: &IndexDescriptor) -> Result<Box<dyn Index>>;
+}
+
+pub trait Index: Send + Sync {
+    fn descriptor(&self) -> &IndexDescriptor;
+    fn watermark(&self) -> IndexWatermark;
+    fn search(&self, request: &IndexQuery, budget: &ResourceBudget) -> Result<CandidateSet>;
+    fn statistics(&self) -> Result<IndexStatistics>;
+    fn verify(&self, level: VerifyLevel) -> Result<VerifyReport>;
+}
+~~~
+
+MutableIndex 额外提供批量 apply 与 flush；IndexBuilder 提供 ingest、checkpoint 和 finish。查询与变更 envelope 带 type URL 与 schema version；未知类型返回 UNSUPPORTED_CAPABILITY。
+
+## 能力协商
+
+能力是结构化集合：
+
+- domain：Node、Edge、Claim、Chunk、Artifact。
+- query：Exact、Range、Prefix、Phrase、VectorKnn、GraphExpand、Temporal。
+- filter：PreFilter、InlineFilter、PostFilter。
+- consistency：Synchronous、DeltaAware、EventuallyConsistent。
+- score：None、Distance、BM25、CustomMonotonic。
+- storage：Memory、LocalDisk、Remote。
+- mutation：Insert、Update、Delete、BulkReplace。
+
+优化器只生成 provider 明确声明且通过 schema validation 的计划。
+
+## 生命周期
+
+~~~text
+ABSENT -> BUILDING -> STAGED -> VERIFYING -> ACTIVE
+                         |          |          |
+                         v          v          v
+                       FAILED   QUARANTINED   STALE
+                                                |
+                                                v
+                                           RETIRING -> DROPPED
+~~~
+
+Build 读取固定快照并记录 delta 起点；staged artifact 完成校验和、强 hash 和目录 sync；verifying 执行 exact 抽样及安全测试；activate 是单一 Catalog 事务；旧 generation 在查询 lease 释放后删除。失败 generation 永不覆盖 active descriptor。
+
+## 水位与一致性
+
+IndexWatermark 包含 base sequence、delta sequence、schema/policy generation。目标快照为 S：
+
+- delta 等于 S：使用候选后做权威复核。
+- delta 小于 S 且支持 DeltaAware：与缺口 delta 精确补扫合并。
+- Strict 且不可补扫：等待至 deadline，然后精确降级或显式失败。
+- Eventual 可使用旧水位，但删除、ACL 和 tenant 按 S 复核。
+- delta 大于 durable head：立即 quarantine。
+
+## 算法扩展
+
+Analyzer、标量结构、向量 ANN、量化器、图展开后端和 reranker 均为独立 provider 或子 SPI。参数通过版本化 schema 校验并计算 digest。算法参数不进入公共 AST；查询只表达距离空间、召回目标、过滤和预算。
+
+向量 descriptor 固定 dimension、element type、metric 和 embedding generation，维度错误在 bind 阶段失败。缺失 provider 使对应索引 unavailable，主库仍可走精确路径；禁止静默改用语义不同的 provider。
+
+## 注册与发布门禁
+
+IndexRegistry 由 Engine 组合根构建，Provider ID 重复注册失败。新增 provider 必须包含 descriptor schema、contract test、fuzz、exact 对拍、crash/corruption/rebuild 测试、同 Recall 性能报告、资源模型、供应链审计以及降级路径。

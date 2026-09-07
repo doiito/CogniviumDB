@@ -3,7 +3,7 @@ use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::model::TransactionRecord;
+use crate::model::DurableRecord;
 
 const MAGIC: [u8; 4] = *b"CGWL";
 const COMMIT_MARKER: [u8; 8] = *b"COMMIT!!";
@@ -19,7 +19,7 @@ pub struct Wal {
 }
 
 impl Wal {
-    pub fn open(database_dir: &Path) -> Result<(Self, Vec<TransactionRecord>)> {
+    pub fn open(database_dir: &Path) -> Result<(Self, Vec<DurableRecord>)> {
         let wal_dir = database_dir.join("wal");
         fs::create_dir_all(&wal_dir)?;
         let path = wal_dir.join("WAL-000001.log");
@@ -46,7 +46,7 @@ impl Wal {
         ))
     }
 
-    pub fn append(&mut self, record: &TransactionRecord) -> Result<()> {
+    pub fn append(&mut self, record: &DurableRecord) -> Result<()> {
         let payload = serde_json::to_vec(record)?;
         if payload.len() as u64 > MAX_FRAME_BYTES {
             return Err(Error::InvalidInput(
@@ -82,7 +82,7 @@ impl Wal {
     }
 }
 
-fn recover(file: &mut File) -> Result<(Vec<TransactionRecord>, u64)> {
+fn recover(file: &mut File) -> Result<(Vec<DurableRecord>, u64)> {
     file.seek(SeekFrom::Start(0))?;
     let file_len = file.metadata()?.len();
     let mut records = Vec::new();
@@ -121,7 +121,7 @@ fn recover(file: &mut File) -> Result<(Vec<TransactionRecord>, u64)> {
         if crc32fast::hash(&payload) != expected_crc {
             return Err(corruption(offset, "payload checksum mismatch"));
         }
-        let record: TransactionRecord = serde_json::from_slice(&payload).map_err(|error| {
+        let record: DurableRecord = serde_json::from_slice(&payload).map_err(|error| {
             corruption(offset, &format!("invalid transaction payload: {error}"))
         })?;
         records.push(record);
@@ -137,7 +137,7 @@ fn corruption(offset: u64, reason: &str) -> Error {
     }
 }
 
-pub fn verify_file(path: &Path) -> Result<Vec<TransactionRecord>> {
+pub fn verify_file(path: &Path) -> Result<Vec<DurableRecord>> {
     let mut file = OpenOptions::new().read(true).open(path).map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             Error::NotFound
@@ -216,7 +216,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut wal, records) = Wal::open(dir.path()).unwrap();
         assert!(records.is_empty());
-        wal.append(&record(1)).unwrap();
+        wal.append(&DurableRecord::Knowledge(Box::new(record(1))))
+            .unwrap();
         drop(wal);
         let path = dir.path().join("wal/WAL-000001.log");
         let original = fs::metadata(&path).unwrap().len();

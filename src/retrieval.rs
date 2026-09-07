@@ -27,8 +27,8 @@ pub(crate) fn retrieve(
     }
     let valid_time = request.valid_time.unwrap_or_else(now_millis);
     let visible: Vec<&Claim> = state
-        .claims
-        .values()
+        .claim_versions
+        .iter()
         .filter(|claim| claim.tenant_id == tenant && claim.visible_at(snapshot, valid_time))
         .collect();
     let query_terms = analyze(&request.query);

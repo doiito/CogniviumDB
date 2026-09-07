@@ -72,4 +72,4 @@ cargo test --all-targets
 ./scripts/bench.sh
 ```
 
-详细设计、威胁边界与验证证据见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/ASSESSMENT.md](docs/ASSESSMENT.md)、[docs/TESTING.md](docs/TESTING.md) 和 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
+模块化详细设计与 Index SPI 见 [docs/DESIGN.md](docs/DESIGN.md) 和 [docs/INDEX_SPI.md](docs/INDEX_SPI.md)。威胁边界与验证证据见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/ASSESSMENT.md](docs/ASSESSMENT.md)、[docs/TESTING.md](docs/TESTING.md) 和 [docs/OPERATIONS.md](docs/OPERATIONS.md)。

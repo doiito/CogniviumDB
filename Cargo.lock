@@ -220,12 +220,70 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
+name = "cognivium-common"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "cognivium-index-api"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-types",
+ "serde",
+]
+
+[[package]]
+name = "cognivium-index-memory"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+]
+
+[[package]]
+name = "cognivium-storage-api"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-types",
+ "serde",
+]
+
+[[package]]
+name = "cognivium-testkit"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "tempfile",
+]
+
+[[package]]
+name = "cognivium-types"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "serde",
+]
+
+[[package]]
 name = "cogniviumdb"
 version = "0.1.0"
 dependencies = [
  "axum",
  "blake3",
  "clap",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-index-memory",
+ "cognivium-storage-api",
+ "cognivium-testkit",
+ "cognivium-types",
  "crc32fast",
  "serde",
  "serde_json",

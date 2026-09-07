@@ -1,0 +1,153 @@
+#![forbid(unsafe_code)]
+
+use std::fmt;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Clone, Error, Serialize, Deserialize, PartialEq, Eq)]
+#[error("{code}: {message}")]
+pub struct StableError {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+}
+
+impl StableError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            retryable: false,
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, StableError>;
+
+#[derive(Clone, Copy)]
+pub struct Deadline {
+    expires_at: Instant,
+}
+
+impl fmt::Debug for Deadline {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Deadline")
+            .field("remaining", &self.remaining())
+            .finish()
+    }
+}
+
+impl Deadline {
+    pub fn after(duration: Duration) -> Self {
+        Self {
+            expires_at: Instant::now() + duration,
+        }
+    }
+
+    pub fn remaining(self) -> Duration {
+        self.expires_at.saturating_duration_since(Instant::now())
+    }
+
+    pub fn check(self) -> Result<()> {
+        if self.remaining().is_zero() {
+            Err(StableError::new(
+                "DEADLINE_EXCEEDED",
+                "request deadline exceeded",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Digest {
+    pub algorithm: String,
+    pub value: String,
+}
+
+impl Digest {
+    pub fn blake3(bytes: &[u8]) -> Self {
+        Self {
+            algorithm: "blake3".into(),
+            value: blake3::hash(bytes).to_hex().to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ResourceBudget {
+    remaining_candidates: usize,
+    remaining_io_bytes: u64,
+    deadline: Deadline,
+}
+
+impl ResourceBudget {
+    pub fn new(candidates: usize, io_bytes: u64, deadline: Deadline) -> Self {
+        Self {
+            remaining_candidates: candidates,
+            remaining_io_bytes: io_bytes,
+            deadline,
+        }
+    }
+
+    pub fn consume_candidates(&mut self, count: usize) -> Result<()> {
+        self.deadline.check()?;
+        self.remaining_candidates = self
+            .remaining_candidates
+            .checked_sub(count)
+            .ok_or_else(|| StableError::new("BUDGET_EXCEEDED", "candidate budget exceeded"))?;
+        Ok(())
+    }
+
+    pub fn consume_io(&mut self, bytes: u64) -> Result<()> {
+        self.deadline.check()?;
+        self.remaining_io_bytes = self
+            .remaining_io_bytes
+            .checked_sub(bytes)
+            .ok_or_else(|| StableError::new("BUDGET_EXCEEDED", "I/O budget exceeded"))?;
+        Ok(())
+    }
+}
+
+pub struct Sensitive<T>(T);
+
+impl<T> Sensitive<T> {
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+
+    pub fn expose(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> fmt::Debug for Sensitive<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Sensitive([REDACTED])")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digest_is_typed_and_sensitive_debug_is_redacted() {
+        assert_eq!(Digest::blake3(b"x").algorithm, "blake3");
+        assert_eq!(
+            format!("{:?}", Sensitive::new("secret")),
+            "Sensitive([REDACTED])"
+        );
+    }
+
+    #[test]
+    fn budget_fails_closed() {
+        let mut budget = ResourceBudget::new(1, 10, Deadline::after(Duration::from_secs(1)));
+        budget.consume_candidates(1).unwrap();
+        assert!(budget.consume_candidates(1).is_err());
+    }
+}

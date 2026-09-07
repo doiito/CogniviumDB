@@ -141,6 +141,8 @@ pub struct Claim {
     pub embedding: Vec<f32>,
     pub observation_id: String,
     pub attributes: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub superseded_by: Option<String>,
 }
 
 impl Claim {
@@ -283,4 +285,90 @@ pub struct PromotionRequest {
     pub expected_commit_seq: u64,
     pub reviewer: String,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimTransitionRequest {
+    pub expected_system_from: u64,
+    pub new_status: ClaimStatus,
+    #[serde(default)]
+    pub superseded_by: Option<String>,
+    pub actor: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagementResponse {
+    pub commit_seq: u64,
+    pub resource_id: String,
+    pub trace_id: String,
+    pub idempotent_replay: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagementRecord {
+    pub format_version: u16,
+    pub commit_seq: u64,
+    pub committed_at: TimestampMillis,
+    pub tenant_id: String,
+    pub idempotency_key: String,
+    pub operation: ManagementOperation,
+    pub audit: AuditEvent,
+    pub outbox: OutboxEvent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ManagementOperation {
+    ClaimTransition {
+        claim_id: String,
+        expected_system_from: u64,
+        new_status: ClaimStatus,
+        superseded_by: Option<String>,
+        reason: String,
+    },
+    RegisterContext {
+        context: ContextRecord,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextRegistrationRequest {
+    pub context_id: String,
+    pub document: serde_json::Value,
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextRecord {
+    pub context_id: String,
+    pub tenant_id: String,
+    pub content_hash: String,
+    pub document: serde_json::Value,
+    pub generation: u64,
+    pub registered_at: TimestampMillis,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DurableRecord {
+    Knowledge(Box<TransactionRecord>),
+    Management(Box<ManagementRecord>),
+}
+
+impl DurableRecord {
+    pub const fn commit_seq(&self) -> u64 {
+        match self {
+            Self::Knowledge(record) => record.commit_seq,
+            Self::Management(record) => record.commit_seq,
+        }
+    }
+
+    pub const fn format_version(&self) -> u16 {
+        match self {
+            Self::Knowledge(record) => record.format_version,
+            Self::Management(record) => record.format_version,
+        }
+    }
 }
