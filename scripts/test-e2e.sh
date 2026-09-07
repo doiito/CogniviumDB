@@ -170,6 +170,11 @@ echo "${path_query}" | grep -q '"n.subject":"path:1"'
 echo "${path_query}" | grep -q '"n.subject":"entity:server-2"'
 echo "${path_query}" | grep -q '"path_expand"'
 echo "${path_query}" | grep -q '"expanded_edges":'
+sorted_path_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:RELATED*1..2]->(n:Claim) WHERE c.subject = '\''path:2'\'' RETURN c.id, n.subject ORDER BY n.subject ASC SKIP 1 LIMIT 1","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100,"max_path_frontier":100,"max_expanded_edges":1000,"max_sort_rows":100}')"
+echo "${sorted_path_query}" | grep -q '"n.subject":"path:1"'
+echo "${sorted_path_query}" | grep -q '"sort"'
+echo "${sorted_path_query}" | grep -q '"skip"'
+echo "${sorted_path_query}" | grep -q '"sort_rows":2'
 
 kill -TERM "${server_pid}"
 wait "${server_pid}"

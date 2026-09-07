@@ -4,7 +4,7 @@
 
 ## 目标与兼容边界
 
-所有查询入口必须先形成统一 `QueryContext`，再经过 parser、binder、policy rewrite、logical planner 和 executor。v1 提供只读、参数化的单节点 `MATCH`；v2 已增加 `Claim-[:SUBJECT|OBJECT]->Resource`、`Claim-[:EVIDENCED_BY]->Evidence` 和 Claim 间 `RELATED*1..N` 有界路径，以及双侧谓词/安全过滤、稳定投影和 streaming `COUNT(*)`。它们都支持显式 system/valid time、limit、`EXPLAIN` 和 `EXPLAIN ANALYZE`。未声明支持的关系、写子句、无界路径或 procedure 必须稳定拒绝，不能忽略后继续执行。
+所有查询入口必须先形成统一 `QueryContext`，再经过 parser、binder、policy rewrite、logical planner 和 executor。v1 提供只读、参数化的单节点 `MATCH`；v2 已增加 `Claim-[:SUBJECT|OBJECT]->Resource`、`Claim-[:EVIDENCED_BY]->Evidence`、Claim 间 `RELATED*1..N` 有界路径、多键 `ORDER BY` 和 `SKIP`，以及双侧谓词/安全过滤、稳定投影和 streaming `COUNT(*)`。它们都支持显式 system/valid time、limit、`EXPLAIN` 和 `EXPLAIN ANALYZE`。未声明支持的关系、写子句、无界路径或 procedure 必须稳定拒绝，不能忽略后继续执行。
 
 ## 模块边界
 

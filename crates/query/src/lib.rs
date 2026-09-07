@@ -9,6 +9,7 @@ use serde_json::Value;
 const MAX_QUERY_BYTES: usize = 65_536;
 const MAX_TOKENS: usize = 2_048;
 pub const MAX_QUERY_ROWS: usize = 10_000;
+pub const MAX_QUERY_SKIP: usize = 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +49,20 @@ pub enum Projection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum SortDirection {
+    Ascending,
+    Descending,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SortKey {
+    pub alias: String,
+    pub field: String,
+    pub direction: SortDirection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RelationshipKind {
     Subject,
     Object,
@@ -74,6 +89,8 @@ pub struct QueryAst {
     pub system_time: Option<Expression>,
     pub predicates: Vec<Predicate>,
     pub projections: Vec<Projection>,
+    pub order_by: Vec<SortKey>,
+    pub skip: Option<Expression>,
     pub limit: Option<Expression>,
 }
 
@@ -101,6 +118,13 @@ pub struct BoundRelationship {
     pub max_hops: u8,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundSortKey {
+    pub alias: String,
+    pub field: String,
+    pub direction: SortDirection,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoundQuery {
     pub explain: ExplainMode,
@@ -114,6 +138,8 @@ pub struct BoundQuery {
     pub return_entity: bool,
     pub output: Vec<BoundProjection>,
     pub aggregate_count: bool,
+    pub order_by: Vec<BoundSortKey>,
+    pub skip: usize,
     pub limit: usize,
 }
 
@@ -132,6 +158,8 @@ pub enum LogicalOperator {
     PathExpand,
     Aggregate,
     Project,
+    Sort,
+    Skip,
     Limit,
 }
 
@@ -196,6 +224,19 @@ fn bind(
             "limit must be within the QueryContext row budget",
         ));
     }
+    let skip = ast
+        .skip
+        .as_ref()
+        .map(|value| unsigned(value, parameters, "skip"))
+        .transpose()?
+        .unwrap_or(0);
+    let skip =
+        usize::try_from(skip).map_err(|_| error("INVALID_SKIP", "skip exceeds platform range"))?;
+    if skip > MAX_QUERY_SKIP {
+        return Err(error("INVALID_SKIP", "skip must be within 0..1000000"));
+    }
+    skip.checked_add(requested_limit)
+        .ok_or_else(|| error("INVALID_PAGINATION", "skip plus limit overflowed"))?;
     let mut predicates = Vec::with_capacity(ast.predicates.len());
     for predicate in &ast.predicates {
         let entity = entity_for_alias(&ast, &predicate.alias)?;
@@ -243,6 +284,29 @@ fn bind(
             "COUNT cannot be mixed with non-aggregate projections",
         ));
     }
+    if aggregate_count && !ast.order_by.is_empty() {
+        return Err(error(
+            "UNSUPPORTED_AGGREGATION",
+            "COUNT cannot be combined with ORDER BY",
+        ));
+    }
+    let mut order_by = Vec::with_capacity(ast.order_by.len());
+    for sort in &ast.order_by {
+        validate_field(entity_for_alias(&ast, &sort.alias)?, &sort.field)?;
+        if !output.iter().any(|projection| {
+            matches!(projection, BoundProjection::Field { alias, field } if alias == &sort.alias && field == &sort.field)
+        }) {
+            return Err(error(
+                "INVALID_ORDER_BY",
+                "ORDER BY field must be present in RETURN",
+            ));
+        }
+        order_by.push(BoundSortKey {
+            alias: sort.alias.clone(),
+            field: sort.field.clone(),
+            direction: sort.direction,
+        });
+    }
     if ast.relationship.is_none() && return_entity && !projections.is_empty() {
         return Err(error(
             "UNSUPPORTED_QUERY",
@@ -267,6 +331,8 @@ fn bind(
         return_entity,
         output,
         aggregate_count,
+        order_by,
+        skip,
         limit: requested_limit,
     })
 }
@@ -311,6 +377,12 @@ fn plan(query: &BoundQuery) -> Result<LogicalPlan> {
         operators.push(LogicalOperator::Aggregate);
     }
     operators.push(LogicalOperator::Project);
+    if !query.order_by.is_empty() {
+        operators.push(LogicalOperator::Sort);
+    }
+    if query.skip > 0 {
+        operators.push(LogicalOperator::Skip);
+    }
     operators.push(LogicalOperator::Limit);
     let bytes = serde_json::to_vec(&(
         query.entity,
@@ -323,6 +395,8 @@ fn plan(query: &BoundQuery) -> Result<LogicalPlan> {
         query.return_entity,
         &query.output,
         query.aggregate_count,
+        &query.order_by,
+        query.skip,
         query.limit,
         &operators,
     ))
@@ -717,6 +791,32 @@ impl Parser {
                 break;
             }
         }
+        let mut order_by = Vec::new();
+        if self.consume_word("ORDER") {
+            self.expect_word("BY")?;
+            loop {
+                let (owner, field) = self.field()?;
+                let direction = if self.consume_word("DESC") {
+                    SortDirection::Descending
+                } else {
+                    self.consume_word("ASC");
+                    SortDirection::Ascending
+                };
+                order_by.push(SortKey {
+                    alias: owner,
+                    field,
+                    direction,
+                });
+                if !self.consume(Token::Comma) {
+                    break;
+                }
+            }
+        }
+        let skip = if self.consume_word("SKIP") {
+            Some(self.expression()?)
+        } else {
+            None
+        };
         let limit = if self.consume_word("LIMIT") {
             Some(self.expression()?)
         } else {
@@ -738,6 +838,8 @@ impl Parser {
             system_time,
             predicates,
             projections,
+            order_by,
+            skip,
             limit,
         })
     }
@@ -1037,5 +1139,39 @@ mod tests {
         .unwrap();
         assert_eq!(first.digest, second.digest);
         assert_ne!(first.digest, third.digest);
+    }
+
+    #[test]
+    fn binds_projected_multi_key_order_and_parameterized_skip() {
+        let parameters = BTreeMap::from([("offset".into(), Value::from(2))]);
+        let (query, plan) = compile(
+            "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN c.subject, r.id ORDER BY r.id DESC, c.subject ASC SKIP $offset LIMIT 5",
+            &parameters,
+            9,
+            1,
+            10,
+        )
+        .unwrap();
+        assert_eq!(query.skip, 2);
+        assert_eq!(query.order_by.len(), 2);
+        assert_eq!(query.order_by[0].direction, SortDirection::Descending);
+        assert!(plan.operators.contains(&LogicalOperator::Sort));
+        assert!(plan.operators.contains(&LogicalOperator::Skip));
+    }
+
+    #[test]
+    fn rejects_unprojected_entity_and_aggregate_ordering_or_excessive_skip() {
+        for query in [
+            "MATCH (c:Claim) RETURN c.id ORDER BY c.subject",
+            "MATCH (c:Claim) RETURN c ORDER BY c.id",
+            "MATCH (c:Claim) RETURN COUNT(*) ORDER BY c.id",
+            "MATCH (c:Claim) RETURN c.id SKIP 1000001",
+            "MATCH (c:Claim) RETURN c.id ORDER BY missing.id",
+        ] {
+            assert!(
+                compile(query, &BTreeMap::new(), 1, 0, 10).is_err(),
+                "{query}"
+            );
+        }
     }
 }

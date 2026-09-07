@@ -2909,6 +2909,11 @@ impl Database {
                 "max_expanded_edges must be within 1..10000000".into(),
             ));
         }
+        if request.max_sort_rows == 0 || request.max_sort_rows > 1_000_000 {
+            return Err(Error::InvalidInput(
+                "max_sort_rows must be within 1..1000000".into(),
+            ));
+        }
         let state = self.state.read().map_err(lock_error)?;
         let (query, logical_plan) = cognivium_query::compile(
             &request.cypher,
@@ -2937,6 +2942,7 @@ impl Database {
             join_probe_rows: None,
             path_frontier_rows: None,
             expanded_edges: None,
+            sort_rows: None,
             elapsed_micros: None,
             claim_index_generation: claim_index.descriptor().generation.0,
             claim_vector_index_generation: claim_vector_index.descriptor().generation.0,
@@ -2980,6 +2986,7 @@ impl Database {
                 max_join_build_rows: request.max_join_build_rows,
                 max_path_frontier: request.max_path_frontier,
                 max_expanded_edges: request.max_expanded_edges,
+                max_sort_rows: request.max_sort_rows,
             },
         )?;
         let rows = execution.rows;
@@ -2990,6 +2997,7 @@ impl Database {
         trace.join_probe_rows = Some(execution.join_probe_rows);
         trace.path_frontier_rows = Some(execution.path_frontier_rows);
         trace.expanded_edges = Some(execution.expanded_edges);
+        trace.sort_rows = Some(execution.sort_rows);
         trace.elapsed_micros = Some(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX));
         Ok(QueryResponse {
             mode: query.explain,
@@ -4464,6 +4472,7 @@ struct QueryExecution {
     join_probe_rows: usize,
     path_frontier_rows: usize,
     expanded_edges: usize,
+    sort_rows: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -4472,6 +4481,7 @@ struct QueryExecutionLimits {
     max_join_build_rows: usize,
     max_path_frontier: usize,
     max_expanded_edges: usize,
+    max_sort_rows: usize,
 }
 
 fn execute_bound_query(
@@ -4487,43 +4497,17 @@ fn execute_bound_query(
         .as_ref()
         .is_some_and(|relationship| relationship.kind == RelationshipKind::Related)
     {
-        return execute_related_query(
-            state,
-            tenant,
-            query,
-            started,
-            deadline,
-            limits.max_scan_rows,
-            limits.max_join_build_rows,
-            limits.max_path_frontier,
-            limits.max_expanded_edges,
-        );
+        return execute_related_query(state, tenant, query, started, deadline, limits);
     }
     if query
         .relationship
         .as_ref()
         .is_some_and(|relationship| relationship.kind == RelationshipKind::EvidencedBy)
     {
-        return execute_evidence_query(
-            state,
-            tenant,
-            query,
-            started,
-            deadline,
-            limits.max_scan_rows,
-            limits.max_join_build_rows,
-        );
+        return execute_evidence_query(state, tenant, query, started, deadline, limits);
     }
     if query.relationship.is_some() {
-        return execute_relationship_query(
-            state,
-            tenant,
-            query,
-            started,
-            deadline,
-            limits.max_scan_rows,
-            limits.max_join_build_rows,
-        );
+        return execute_relationship_query(state, tenant, query, started, deadline, limits);
     }
     let mut scanned = 0_usize;
     let mut rows = Vec::new();
@@ -4589,25 +4573,128 @@ fn execute_bound_query(
         }
     }
     if query.aggregate_count {
+        let (rows, sort_rows) = finalize_query_rows(
+            vec![("count".into(), serde_json::json!({ "count": count }))],
+            query,
+            limits.max_sort_rows,
+        )?;
         return Ok(QueryExecution {
-            rows: vec![serde_json::json!({ "count": count })],
+            rows,
             scanned_rows: scanned,
             join_build_rows: 0,
             join_probe_rows: 0,
             path_frontier_rows: 0,
             expanded_edges: 0,
+            sort_rows,
         });
     }
-    rows.sort_by(|left, right| left.0.cmp(&right.0));
-    rows.truncate(query.limit);
+    let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
-        rows: rows.into_iter().map(|(_, row)| row).collect(),
+        rows,
         scanned_rows: scanned,
         join_build_rows: 0,
         join_probe_rows: 0,
         path_frontier_rows: 0,
         expanded_edges: 0,
+        sort_rows,
     })
+}
+
+fn finalize_query_rows(
+    mut rows: Vec<(String, serde_json::Value)>,
+    query: &BoundQuery,
+    max_sort_rows: usize,
+) -> Result<(Vec<serde_json::Value>, usize)> {
+    let sort_rows = if query.order_by.is_empty() {
+        rows.sort_by(|left, right| left.0.cmp(&right.0));
+        0
+    } else {
+        if rows.len() > max_sort_rows {
+            return Err(query_budget_exceeded());
+        }
+        rows.sort_by(|left, right| {
+            for sort in &query.order_by {
+                let key = if query.relationship.is_some() {
+                    format!("{}.{}", sort.alias, sort.field)
+                } else {
+                    sort.field.clone()
+                };
+                let mut order = compare_query_values(left.1.get(&key), right.1.get(&key));
+                if sort.direction == cognivium_query::SortDirection::Descending {
+                    order = order.reverse();
+                }
+                if !order.is_eq() {
+                    return order;
+                }
+            }
+            left.0.cmp(&right.0)
+        });
+        rows.len()
+    };
+    Ok((
+        rows.into_iter()
+            .skip(query.skip)
+            .take(query.limit)
+            .map(|(_, row)| row)
+            .collect(),
+        sort_rows,
+    ))
+}
+
+fn should_materialize_query_row(query: &BoundQuery, current_rows: usize) -> bool {
+    !query.order_by.is_empty() || current_rows < query.skip.saturating_add(query.limit)
+}
+
+fn compare_query_values(
+    left: Option<&serde_json::Value>,
+    right: Option<&serde_json::Value>,
+) -> std::cmp::Ordering {
+    let rank = |value: Option<&serde_json::Value>| match value {
+        None | Some(serde_json::Value::Null) => 0_u8,
+        Some(serde_json::Value::Bool(_)) => 1,
+        Some(serde_json::Value::Number(_)) => 2,
+        Some(serde_json::Value::String(_)) => 3,
+        Some(serde_json::Value::Array(_)) => 4,
+        Some(serde_json::Value::Object(_)) => 5,
+    };
+    rank(left)
+        .cmp(&rank(right))
+        .then_with(|| match (left, right) {
+            (Some(serde_json::Value::Bool(left)), Some(serde_json::Value::Bool(right))) => {
+                left.cmp(right)
+            }
+            (Some(serde_json::Value::Number(left)), Some(serde_json::Value::Number(right))) => left
+                .as_f64()
+                .unwrap_or_default()
+                .total_cmp(&right.as_f64().unwrap_or_default()),
+            (Some(serde_json::Value::String(left)), Some(serde_json::Value::String(right))) => {
+                left.cmp(right)
+            }
+            (Some(left), Some(right)) => {
+                canonical_query_value(left).cmp(&canonical_query_value(right))
+            }
+            _ => std::cmp::Ordering::Equal,
+        })
+}
+
+fn canonical_query_value(value: &serde_json::Value) -> Vec<u8> {
+    fn normalize(value: &serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::Array(values) => {
+                serde_json::Value::Array(values.iter().map(normalize).collect())
+            }
+            serde_json::Value::Object(values) => serde_json::Value::Object(
+                values
+                    .iter()
+                    .map(|(key, value)| (key.clone(), normalize(value)))
+                    .collect::<BTreeMap<_, _>>()
+                    .into_iter()
+                    .collect(),
+            ),
+            value => value.clone(),
+        }
+    }
+    serde_json::to_vec(&normalize(value)).unwrap_or_default()
 }
 
 fn execute_relationship_query(
@@ -4616,8 +4703,7 @@ fn execute_relationship_query(
     query: &BoundQuery,
     started: Instant,
     deadline: Duration,
-    max_scan_rows: usize,
-    max_join_build_rows: usize,
+    limits: QueryExecutionLimits,
 ) -> Result<QueryExecution> {
     let relationship = query
         .relationship
@@ -4647,7 +4733,7 @@ fn execute_relationship_query(
         if resource.tenant_id != tenant {
             continue;
         }
-        consume_query_scan(&mut scanned_rows, max_scan_rows)?;
+        consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
         if resource.system_from > query.snapshot
             || resource.system_to.is_some_and(|end| query.snapshot >= end)
             || resource.deleted
@@ -4661,7 +4747,7 @@ fn execute_relationship_query(
         join_build_rows = join_build_rows
             .checked_add(1)
             .ok_or_else(query_budget_exceeded)?;
-        if join_build_rows > max_join_build_rows {
+        if join_build_rows > limits.max_join_build_rows {
             return Err(query_budget_exceeded());
         }
         resources
@@ -4687,7 +4773,7 @@ fn execute_relationship_query(
         if claim.tenant_id != tenant {
             continue;
         }
-        consume_query_scan(&mut scanned_rows, max_scan_rows)?;
+        consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
         if claim.visible_at(query.snapshot, query.valid_time)
             && left_predicates
                 .iter()
@@ -4729,14 +4815,18 @@ fn execute_relationship_query(
         for resource in matches {
             query_deadline(started, deadline)?;
             count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-            if !query.aggregate_count && rows.len() < query.limit {
-                rows.push(project_relationship_row(claim, resource, query)?);
+            if !query.aggregate_count && should_materialize_query_row(query, rows.len()) {
+                rows.push((
+                    format!("{}\0{}", claim.id, resource.id),
+                    project_relationship_row(claim, resource, query)?,
+                ));
             }
         }
     }
     if query.aggregate_count {
-        rows.push(serde_json::json!({ "count": count }));
+        rows.push(("count".into(), serde_json::json!({ "count": count })));
     }
+    let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
         scanned_rows,
@@ -4744,6 +4834,7 @@ fn execute_relationship_query(
         join_probe_rows,
         path_frontier_rows: 0,
         expanded_edges: 0,
+        sort_rows,
     })
 }
 
@@ -4753,8 +4844,7 @@ fn execute_evidence_query(
     query: &BoundQuery,
     started: Instant,
     deadline: Duration,
-    max_scan_rows: usize,
-    max_join_build_rows: usize,
+    limits: QueryExecutionLimits,
 ) -> Result<QueryExecution> {
     let relationship = query
         .relationship
@@ -4786,7 +4876,7 @@ fn execute_evidence_query(
         if evidence.tenant_id != tenant {
             continue;
         }
-        consume_query_scan(&mut scanned_rows, max_scan_rows)?;
+        consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
         if evidence.commit_seq > query.snapshot
             || !right_predicates
                 .iter()
@@ -4797,7 +4887,7 @@ fn execute_evidence_query(
         join_build_rows = join_build_rows
             .checked_add(1)
             .ok_or_else(query_budget_exceeded)?;
-        if join_build_rows > max_join_build_rows {
+        if join_build_rows > limits.max_join_build_rows {
             return Err(query_budget_exceeded());
         }
         evidence_by_id.insert(evidence.id.clone(), evidence);
@@ -4809,7 +4899,7 @@ fn execute_evidence_query(
         if claim.tenant_id != tenant {
             continue;
         }
-        consume_query_scan(&mut scanned_rows, max_scan_rows)?;
+        consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
         if claim.visible_at(query.snapshot, query.valid_time)
             && left_predicates
                 .iter()
@@ -4841,14 +4931,18 @@ fn execute_evidence_query(
                 continue;
             }
             count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-            if !query.aggregate_count && rows.len() < query.limit {
-                rows.push(project_evidence_row(claim, evidence, query)?);
+            if !query.aggregate_count && should_materialize_query_row(query, rows.len()) {
+                rows.push((
+                    format!("{}\0{}", claim.id, evidence.id),
+                    project_evidence_row(claim, evidence, query)?,
+                ));
             }
         }
     }
     if query.aggregate_count {
-        rows.push(serde_json::json!({ "count": count }));
+        rows.push(("count".into(), serde_json::json!({ "count": count })));
     }
+    let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
         scanned_rows,
@@ -4856,20 +4950,17 @@ fn execute_evidence_query(
         join_probe_rows,
         path_frontier_rows: 0,
         expanded_edges: 0,
+        sort_rows,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute_related_query(
     state: &State,
     tenant: &str,
     query: &BoundQuery,
     started: Instant,
     deadline: Duration,
-    max_scan_rows: usize,
-    max_join_build_rows: usize,
-    max_path_frontier: usize,
-    max_expanded_edges: usize,
+    limits: QueryExecutionLimits,
 ) -> Result<QueryExecution> {
     let relationship = query
         .relationship
@@ -4902,13 +4993,13 @@ fn execute_related_query(
         if claim.tenant_id != tenant {
             continue;
         }
-        consume_query_scan(&mut scanned_rows, max_scan_rows)?;
+        consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
         if claim.visible_at(query.snapshot, query.valid_time) {
             claims.push(claim);
         }
     }
     claims.sort_by(|left, right| left.id.cmp(&right.id));
-    if claims.len() > max_join_build_rows {
+    if claims.len() > limits.max_join_build_rows {
         return Err(query_budget_exceeded());
     }
     let mut by_identity: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -4935,7 +5026,7 @@ fn execute_related_query(
         path_frontier_rows = path_frontier_rows
             .checked_add(1)
             .ok_or_else(query_budget_exceeded)?;
-        if path_frontier_rows > max_path_frontier {
+        if path_frontier_rows > limits.max_path_frontier {
             return Err(query_budget_exceeded());
         }
         while let Some((current_index, depth)) = queue.pop_front() {
@@ -4951,7 +5042,7 @@ fn execute_related_query(
                         expanded_edges = expanded_edges
                             .checked_add(1)
                             .ok_or_else(query_budget_exceeded)?;
-                        if expanded_edges > max_expanded_edges {
+                        if expanded_edges > limits.max_expanded_edges {
                             return Err(query_budget_exceeded());
                         }
                         if *neighbor != current_index {
@@ -4968,19 +5059,21 @@ fn execute_related_query(
                         .all(|predicate| claim_predicate_matches(claims[neighbor], predicate))
                 {
                     count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-                    if !query.aggregate_count && rows.len() < query.limit {
-                        rows.push(project_claim_pair_row(
-                            start_claim,
-                            claims[neighbor],
-                            query,
-                        )?);
+                    if !query.aggregate_count && should_materialize_query_row(query, rows.len()) {
+                        rows.push((
+                            format!(
+                                "{}\0{:03}\0{}",
+                                start_claim.id, next_depth, claims[neighbor].id
+                            ),
+                            project_claim_pair_row(start_claim, claims[neighbor], query)?,
+                        ));
                     }
                 }
                 if next_depth < relationship.max_hops && visited.insert((neighbor, next_depth)) {
                     path_frontier_rows = path_frontier_rows
                         .checked_add(1)
                         .ok_or_else(query_budget_exceeded)?;
-                    if path_frontier_rows > max_path_frontier {
+                    if path_frontier_rows > limits.max_path_frontier {
                         return Err(query_budget_exceeded());
                     }
                     queue.push_back((neighbor, next_depth));
@@ -4989,8 +5082,9 @@ fn execute_related_query(
         }
     }
     if query.aggregate_count {
-        rows.push(serde_json::json!({ "count": count }));
+        rows.push(("count".into(), serde_json::json!({ "count": count })));
     }
+    let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
         scanned_rows,
@@ -4998,6 +5092,7 @@ fn execute_related_query(
         join_probe_rows: 0,
         path_frontier_rows,
         expanded_edges,
+        sort_rows,
     })
 }
 
@@ -8775,6 +8870,7 @@ mod tests {
                     max_join_build_rows: 100,
                     max_path_frontier: 1_000,
                     max_expanded_edges: 10_000,
+                    max_sort_rows: 1_000,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -8799,6 +8895,7 @@ mod tests {
                     max_join_build_rows: 100,
                     max_path_frontier: 1_000,
                     max_expanded_edges: 10_000,
+                    max_sort_rows: 1_000,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -8819,6 +8916,7 @@ mod tests {
                     max_join_build_rows: 100,
                     max_path_frontier: 1_000,
                     max_expanded_edges: 10_000,
+                    max_sort_rows: 1_000,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -8839,6 +8937,7 @@ mod tests {
                     max_join_build_rows: 10,
                     max_path_frontier: 1_000,
                     max_expanded_edges: 10_000,
+                    max_sort_rows: 1_000,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -8865,6 +8964,7 @@ mod tests {
                     max_join_build_rows: 10,
                     max_path_frontier: 1_000,
                     max_expanded_edges: 10_000,
+                    max_sort_rows: 1_000,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -8934,6 +9034,7 @@ mod tests {
                     max_join_build_rows: 10,
                     max_path_frontier: 1_000,
                     max_expanded_edges: 10_000,
+                    max_sort_rows: 1_000,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -8957,6 +9058,7 @@ mod tests {
                     max_join_build_rows: 10,
                     max_path_frontier: 1_000,
                     max_expanded_edges: 10_000,
+                    max_sort_rows: 1_000,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -8979,6 +9081,7 @@ mod tests {
                     max_join_build_rows: 10,
                     max_path_frontier: 1_000,
                     max_expanded_edges: 10_000,
+                    max_sort_rows: 1_000,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -8998,6 +9101,7 @@ mod tests {
                     max_join_build_rows: 1,
                     max_path_frontier: 1_000,
                     max_expanded_edges: 10_000,
+                    max_sort_rows: 1_000,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -9016,6 +9120,7 @@ mod tests {
                     max_join_build_rows: 100,
                     max_path_frontier: 1_000,
                     max_expanded_edges: 10_000,
+                    max_sort_rows: 1_000,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -9045,6 +9150,7 @@ mod tests {
                     max_join_build_rows: 100,
                     max_path_frontier: 100,
                     max_expanded_edges: 1_000,
+                    max_sort_rows: 1_000,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -9055,6 +9161,48 @@ mod tests {
         assert_eq!(path.rows[1]["n.subject"], "path:c");
         assert!(path.plan.operators.contains(&LogicalOperator::PathExpand));
         assert!(path.plan.expanded_edges.is_some_and(|edges| edges > 0));
+        let sorted_path = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "MATCH (c:Claim)-[:RELATED*1..2]->(n:Claim) WHERE c.subject = 'path:a' RETURN c.id, n.subject ORDER BY n.subject DESC SKIP 1 LIMIT 1".into(),
+                    parameters: BTreeMap::new(),
+                    valid_time: Some(1),
+                    max_rows: 10,
+                    max_scan_rows: 100,
+                    max_join_build_rows: 100,
+                    max_path_frontier: 100,
+                    max_expanded_edges: 1_000,
+                    max_sort_rows: 10,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(sorted_path.rows.len(), 1);
+        assert_eq!(sorted_path.rows[0]["n.subject"], "path:b");
+        assert_eq!(sorted_path.plan.sort_rows, Some(2));
+        assert!(sorted_path.plan.operators.contains(&LogicalOperator::Sort));
+        assert!(sorted_path.plan.operators.contains(&LogicalOperator::Skip));
+        assert!(
+            db.query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "MATCH (c:Claim)-[:RELATED*1..2]->(n:Claim) WHERE c.subject = 'path:a' RETURN n.subject ORDER BY n.subject LIMIT 1".into(),
+                    parameters: BTreeMap::new(),
+                    valid_time: Some(1),
+                    max_rows: 10,
+                    max_scan_rows: 100,
+                    max_join_build_rows: 100,
+                    max_path_frontier: 100,
+                    max_expanded_edges: 1_000,
+                    max_sort_rows: 1,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .is_err()
+        );
         assert!(
             db.query(
                 "tenant-a",
@@ -9068,6 +9216,7 @@ mod tests {
                     max_join_build_rows: 100,
                     max_path_frontier: 100,
                     max_expanded_edges: 1,
+                    max_sort_rows: 1_000,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
