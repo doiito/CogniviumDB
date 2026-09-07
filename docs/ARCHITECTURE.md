@@ -21,6 +21,7 @@
 - `storage-local`：实现 MVCC version、tombstone、原子 checkpoint 及历史 snapshot；只在 WAL durable receipt 之后发布。
 - `resource-api`：Resource/Entity/Artifact/Chunk、Agent Memory、ExternalProvenanceRef 和 ExecutionReceipt 的稳定契约与有界校验。
 - `index-scalar`：通过 IndexProvider SPI 提供 exact/range/prefix/temporal 候选召回，不拥有权限或可见性真相。
+- `index-catalog`：独立验证 generation 的 building/ready/active/retired/failed 状态机、watermark 门禁、乐观激活与安全回滚。
 - `engine`：单提交器、幂等表、内存状态、索引水位、门禁、时态读取、checkpoint、备份与校验。
 - `retrieval`：Unicode 文本词项/中文二元组、精确余弦、RRF 融合、受预算图扩展、证据打包。
 - `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。

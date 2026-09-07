@@ -23,6 +23,7 @@ crates/
 ├── common/                 Error、时钟、deadline、digest、限额、原子文件工具
 ├── types/                  ID、值、快照、批次、CandidateSet、公开 DTO
 ├── catalog/                Schema、IndexDescriptor、generation、manifest
+├── index-catalog/          generation 状态机、watermark 门禁、activate/rollback
 ├── wal/                    frame codec、segment、recovery、archive
 ├── transaction/            snapshot、提交器、冲突验证、outbox
 ├── storage-api/            Page/Segment/Delta/ObjectStore 抽象端口

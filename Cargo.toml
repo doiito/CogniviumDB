@@ -6,6 +6,7 @@ members = [
     "crates/storage-api",
     "crates/storage-local",
     "crates/index-api",
+    "crates/index-catalog",
     "crates/index-memory",
     "crates/resource-api",
     "crates/index-scalar",
@@ -57,6 +58,7 @@ uuid = { version = "1.26.0", features = ["v7", "serde"] }
 cognivium-common = { path = "crates/common" }
 cognivium-types = { path = "crates/types" }
 cognivium-index-api = { path = "crates/index-api" }
+cognivium-index-catalog = { path = "crates/index-catalog" }
 cognivium-index-memory = { path = "crates/index-memory" }
 cognivium-resource-api = { path = "crates/resource-api" }
 cognivium-index-scalar = { path = "crates/index-scalar" }

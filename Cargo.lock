@@ -238,6 +238,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-index-catalog"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+ "serde",
+]
+
+[[package]]
 name = "cognivium-index-memory"
 version = "0.1.0"
 dependencies = [
@@ -323,6 +333,7 @@ dependencies = [
  "clap",
  "cognivium-common",
  "cognivium-index-api",
+ "cognivium-index-catalog",
  "cognivium-index-memory",
  "cognivium-index-scalar",
  "cognivium-resource-api",

@@ -1,0 +1,383 @@
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::sync::RwLock;
+
+use cognivium_common::{Result, StableError};
+use cognivium_index_api::{IndexDescriptor, IndexWatermark};
+use cognivium_types::{CommitSeq, Generation, IndexId};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LifecycleState {
+    Building,
+    Ready,
+    Active,
+    Retired,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GenerationRecord {
+    pub descriptor: IndexDescriptor,
+    pub state: LifecycleState,
+    pub target_seq: CommitSeq,
+    pub watermark: IndexWatermark,
+    pub activated_at: Option<CommitSeq>,
+    pub failure_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Activation {
+    pub index_id: IndexId,
+    pub previous: Option<Generation>,
+    pub current: Generation,
+    pub commit_seq: CommitSeq,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    entries: BTreeMap<(IndexId, Generation), GenerationRecord>,
+    active: BTreeMap<IndexId, Generation>,
+}
+
+#[derive(Debug, Default)]
+pub struct IndexCatalog {
+    state: RwLock<State>,
+}
+
+impl IndexCatalog {
+    pub fn register(&self, record: GenerationRecord) -> Result<()> {
+        validate_record(&record)?;
+        if record.state != LifecycleState::Building {
+            return Err(invalid_transition("new generation must start as building"));
+        }
+        let key = (record.descriptor.id.clone(), record.descriptor.generation);
+        let mut state = self.write()?;
+        if state.entries.contains_key(&key) {
+            return Err(StableError::new(
+                "GENERATION_EXISTS",
+                "index generation is already registered",
+            ));
+        }
+        if state
+            .entries
+            .keys()
+            .filter(|(id, _)| id == &key.0)
+            .any(|(_, generation)| *generation >= key.1)
+        {
+            return Err(StableError::new(
+                "GENERATION_REGRESSION",
+                "index generation must increase monotonically",
+            ));
+        }
+        state.entries.insert(key, record);
+        Ok(())
+    }
+
+    pub fn mark_ready(
+        &self,
+        index_id: &IndexId,
+        generation: Generation,
+        watermark: IndexWatermark,
+    ) -> Result<()> {
+        let mut state = self.write()?;
+        let record = entry_mut(&mut state, index_id, generation)?;
+        if record.state != LifecycleState::Building {
+            return Err(invalid_transition(
+                "only a building generation can become ready",
+            ));
+        }
+        if watermark.delta_seq < record.target_seq {
+            return Err(StableError::new(
+                "INDEX_STALE",
+                "generation watermark is behind its build target",
+            ));
+        }
+        record.watermark = watermark;
+        record.state = LifecycleState::Ready;
+        Ok(())
+    }
+
+    pub fn mark_failed(
+        &self,
+        index_id: &IndexId,
+        generation: Generation,
+        failure_code: impl Into<String>,
+    ) -> Result<()> {
+        let mut state = self.write()?;
+        let record = entry_mut(&mut state, index_id, generation)?;
+        if matches!(
+            record.state,
+            LifecycleState::Active | LifecycleState::Retired
+        ) {
+            return Err(invalid_transition(
+                "active or retained generations cannot be marked failed",
+            ));
+        }
+        record.state = LifecycleState::Failed;
+        record.failure_code = Some(failure_code.into());
+        Ok(())
+    }
+
+    pub fn activate(
+        &self,
+        index_id: &IndexId,
+        generation: Generation,
+        expected_active: Option<Generation>,
+        commit_seq: CommitSeq,
+    ) -> Result<Activation> {
+        let mut state = self.write()?;
+        let active = state.active.get(index_id).copied();
+        if active != expected_active {
+            return Err(StableError::new(
+                "ACTIVE_GENERATION_CONFLICT",
+                "active generation changed while activation was prepared",
+            ));
+        }
+        let target = entry_mut(&mut state, index_id, generation)?;
+        if target.state != LifecycleState::Ready || target.watermark.delta_seq < commit_seq {
+            return Err(StableError::new(
+                "INDEX_NOT_READY",
+                "generation is not ready at the activation commit",
+            ));
+        }
+        target.state = LifecycleState::Active;
+        target.activated_at = Some(commit_seq);
+        if let Some(previous) = active {
+            entry_mut(&mut state, index_id, previous)?.state = LifecycleState::Retired;
+        }
+        state.active.insert(index_id.clone(), generation);
+        Ok(Activation {
+            index_id: index_id.clone(),
+            previous: active,
+            current: generation,
+            commit_seq,
+        })
+    }
+
+    pub fn rollback(
+        &self,
+        index_id: &IndexId,
+        target_generation: Generation,
+        expected_active: Generation,
+        commit_seq: CommitSeq,
+    ) -> Result<Activation> {
+        let mut state = self.write()?;
+        if state.active.get(index_id) != Some(&expected_active) {
+            return Err(StableError::new(
+                "ACTIVE_GENERATION_CONFLICT",
+                "active generation changed before rollback",
+            ));
+        }
+        let target = entry_mut(&mut state, index_id, target_generation)?;
+        if target.state != LifecycleState::Retired || target.watermark.delta_seq < commit_seq {
+            return Err(StableError::new(
+                "ROLLBACK_UNSAFE",
+                "retained generation is missing or stale",
+            ));
+        }
+        target.state = LifecycleState::Active;
+        target.activated_at = Some(commit_seq);
+        entry_mut(&mut state, index_id, expected_active)?.state = LifecycleState::Retired;
+        state.active.insert(index_id.clone(), target_generation);
+        Ok(Activation {
+            index_id: index_id.clone(),
+            previous: Some(expected_active),
+            current: target_generation,
+            commit_seq,
+        })
+    }
+
+    pub fn active(&self, index_id: &IndexId) -> Result<Option<GenerationRecord>> {
+        let state = self.read()?;
+        Ok(state
+            .active
+            .get(index_id)
+            .and_then(|generation| state.entries.get(&(index_id.clone(), *generation)).cloned()))
+    }
+
+    pub fn get(
+        &self,
+        index_id: &IndexId,
+        generation: Generation,
+    ) -> Result<Option<GenerationRecord>> {
+        Ok(self
+            .read()?
+            .entries
+            .get(&(index_id.clone(), generation))
+            .cloned())
+    }
+
+    fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
+        self.state
+            .read()
+            .map_err(|_| StableError::new("LOCK_POISONED", "index catalog lock poisoned"))
+    }
+
+    fn write(&self) -> Result<std::sync::RwLockWriteGuard<'_, State>> {
+        self.state
+            .write()
+            .map_err(|_| StableError::new("LOCK_POISONED", "index catalog lock poisoned"))
+    }
+}
+
+fn validate_record(record: &GenerationRecord) -> Result<()> {
+    if record.descriptor.generation.0 == 0
+        || record.watermark.delta_seq > record.target_seq
+        || record.activated_at.is_some()
+        || record.failure_code.is_some()
+    {
+        return Err(StableError::new(
+            "INVALID_GENERATION",
+            "new generation metadata is inconsistent",
+        ));
+    }
+    Ok(())
+}
+
+fn entry_mut<'a>(
+    state: &'a mut State,
+    index_id: &IndexId,
+    generation: Generation,
+) -> Result<&'a mut GenerationRecord> {
+    state
+        .entries
+        .get_mut(&(index_id.clone(), generation))
+        .ok_or_else(|| StableError::new("GENERATION_NOT_FOUND", "index generation is missing"))
+}
+
+fn invalid_transition(message: &str) -> StableError {
+    StableError::new("INVALID_INDEX_TRANSITION", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use cognivium_common::Digest;
+    use cognivium_index_api::{
+        CapabilitySet, ConsistencyCapability, FormatVersion, QueryCapability,
+    };
+    use cognivium_types::{Domain, ProviderId};
+
+    use super::*;
+
+    fn record(generation: u64, target: u64) -> GenerationRecord {
+        GenerationRecord {
+            descriptor: IndexDescriptor {
+                id: IndexId::parse("claim-current").unwrap(),
+                provider: ProviderId::parse("builtin.test").unwrap(),
+                domain: Domain::Claim,
+                capabilities: CapabilitySet {
+                    queries: BTreeSet::from([QueryCapability::Exact]),
+                    consistency: ConsistencyCapability::Synchronous,
+                    supports_pre_filter: true,
+                    supports_delete: true,
+                },
+                format: FormatVersion { major: 1, minor: 0 },
+                generation: Generation(generation),
+                config_digest: Digest::blake3(b"{}"),
+            },
+            state: LifecycleState::Building,
+            target_seq: CommitSeq(target),
+            watermark: IndexWatermark {
+                base_seq: CommitSeq(0),
+                delta_seq: CommitSeq(0),
+                schema_generation: Generation(0),
+                policy_generation: Generation(0),
+            },
+            activated_at: None,
+            failure_code: None,
+        }
+    }
+
+    #[test]
+    fn lifecycle_requires_ready_watermark_and_optimistic_activation() {
+        let catalog = IndexCatalog::default();
+        let id = IndexId::parse("claim-current").unwrap();
+        catalog.register(record(1, 10)).unwrap();
+        assert!(
+            catalog
+                .mark_ready(
+                    &id,
+                    Generation(1),
+                    IndexWatermark {
+                        base_seq: CommitSeq(0),
+                        delta_seq: CommitSeq(9),
+                        schema_generation: Generation(0),
+                        policy_generation: Generation(0),
+                    },
+                )
+                .is_err()
+        );
+        catalog
+            .mark_ready(
+                &id,
+                Generation(1),
+                IndexWatermark {
+                    base_seq: CommitSeq(0),
+                    delta_seq: CommitSeq(11),
+                    schema_generation: Generation(0),
+                    policy_generation: Generation(0),
+                },
+            )
+            .unwrap();
+        catalog
+            .activate(&id, Generation(1), None, CommitSeq(11))
+            .unwrap();
+        catalog.register(record(2, 11)).unwrap();
+        catalog
+            .mark_ready(
+                &id,
+                Generation(2),
+                IndexWatermark {
+                    base_seq: CommitSeq(0),
+                    delta_seq: CommitSeq(12),
+                    schema_generation: Generation(0),
+                    policy_generation: Generation(0),
+                },
+            )
+            .unwrap();
+        assert!(
+            catalog
+                .activate(&id, Generation(2), None, CommitSeq(12))
+                .is_err()
+        );
+        catalog
+            .activate(&id, Generation(2), Some(Generation(1)), CommitSeq(12))
+            .unwrap();
+        assert_eq!(
+            catalog.active(&id).unwrap().unwrap().descriptor.generation,
+            Generation(2)
+        );
+    }
+
+    #[test]
+    fn rollback_rejects_a_stale_retained_generation() {
+        let catalog = IndexCatalog::default();
+        let id = IndexId::parse("claim-current").unwrap();
+        catalog.register(record(1, 1)).unwrap();
+        let watermark = IndexWatermark {
+            base_seq: CommitSeq(0),
+            delta_seq: CommitSeq(2),
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        };
+        catalog.mark_ready(&id, Generation(1), watermark).unwrap();
+        catalog
+            .activate(&id, Generation(1), None, CommitSeq(2))
+            .unwrap();
+        catalog.register(record(2, 2)).unwrap();
+        catalog.mark_ready(&id, Generation(2), watermark).unwrap();
+        catalog
+            .activate(&id, Generation(2), Some(Generation(1)), CommitSeq(2))
+            .unwrap();
+        assert!(
+            catalog
+                .rollback(&id, Generation(1), Generation(2), CommitSeq(3))
+                .is_err()
+        );
+    }
+}
