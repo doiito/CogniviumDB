@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub const SEMANTIC_PROFILE: &str = "cognivium-jsonld-safe-1";
+pub const ONTOLOGY_PROFILE: &str = "cognivium-ontology-safe-1";
+pub const PROJECTION_PROFILE: &str = "cognivium-projection-safe-1";
+
+const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
 #[derive(Debug, Clone, Copy)]
 pub struct SemanticLimits {
@@ -676,6 +680,872 @@ pub struct ValidationReport {
     pub violations: Vec<ValidationViolation>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum OntologyAxiomKind {
+    Subclass,
+    Subproperty,
+    Domain,
+    Range,
+    Alias,
+    SameAs,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub struct OntologyAxiom {
+    pub kind: OntologyAxiomKind,
+    pub subject: String,
+    pub object: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OntologyDocument {
+    axioms: Vec<OntologyAxiom>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CompiledOntology {
+    pub profile: String,
+    pub digest: Digest,
+    pub axioms: Vec<OntologyAxiom>,
+    pub superclasses: BTreeMap<String, Vec<String>>,
+    pub superproperties: BTreeMap<String, Vec<String>>,
+    pub domains: BTreeMap<String, Vec<String>>,
+    pub ranges: BTreeMap<String, Vec<String>>,
+    pub aliases: BTreeMap<String, String>,
+    pub same_as: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DerivedStatement {
+    pub statement_id: String,
+    pub subject: String,
+    pub predicate: String,
+    pub object: Value,
+    pub rule: String,
+    pub premises: Vec<String>,
+    pub ontology_digest: Digest,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectionDatatype {
+    String,
+    Integer,
+    Number,
+    Boolean,
+    Iri,
+    Json,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectionCardinality {
+    One,
+    Many,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectionFieldRule {
+    pub source: String,
+    pub target: String,
+    pub datatype: ProjectionDatatype,
+    pub cardinality: ProjectionCardinality,
+    #[serde(default)]
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectionRule {
+    pub rule_id: String,
+    #[serde(default)]
+    pub target_type: Option<String>,
+    pub target_kind: String,
+    pub fields: Vec<ProjectionFieldRule>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectionDocument {
+    rules: Vec<ProjectionRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CompiledProjectionSet {
+    pub profile: String,
+    pub digest: Digest,
+    pub rules: Vec<ProjectionRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProjectedRow {
+    pub row_id: String,
+    pub canonical_node_id: String,
+    pub rule_id: String,
+    pub target_kind: String,
+    pub fields: BTreeMap<String, Value>,
+    pub canonical_dataset_digest: Digest,
+    pub ontology_digest: Option<Digest>,
+    pub projection_digest: Digest,
+}
+
+pub fn compile_ontology(
+    document: &Value,
+    limits: SemanticLimits,
+    deadline: Deadline,
+) -> Result<CompiledOntology> {
+    validate_limits(document, limits)?;
+    deadline.check()?;
+    let parsed: OntologyDocument = serde_json::from_value(document.clone())
+        .map_err(|err| error("INVALID_ONTOLOGY", err.to_string()))?;
+    if parsed.axioms.len() > 10_000 || parsed.axioms.len() > limits.max_nodes {
+        return Err(error("ONTOLOGY_LIMIT", "ontology axiom budget exceeded"));
+    }
+    let mut axioms = parsed.axioms;
+    for axiom in &axioms {
+        deadline.check()?;
+        validate_named_iri(&axiom.subject, "ontology subject")?;
+        validate_named_iri(&axiom.object, "ontology object")?;
+        if axiom.subject == axiom.object && !matches!(axiom.kind, OntologyAxiomKind::SameAs) {
+            return Err(error("ONTOLOGY_CYCLE", "self-referential ontology axiom"));
+        }
+    }
+    axioms.sort();
+    if axioms.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(error("INVALID_ONTOLOGY", "ontology axioms must be unique"));
+    }
+
+    let mut class_graph = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut property_graph = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut direct_domains = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut direct_ranges = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut alias_graph = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut same_graph = BTreeMap::<String, BTreeSet<String>>::new();
+    for axiom in &axioms {
+        let destination = match axiom.kind {
+            OntologyAxiomKind::Subclass => &mut class_graph,
+            OntologyAxiomKind::Subproperty => &mut property_graph,
+            OntologyAxiomKind::Domain => &mut direct_domains,
+            OntologyAxiomKind::Range => &mut direct_ranges,
+            OntologyAxiomKind::Alias => &mut alias_graph,
+            OntologyAxiomKind::SameAs => {
+                same_graph
+                    .entry(axiom.object.clone())
+                    .or_default()
+                    .insert(axiom.subject.clone());
+                &mut same_graph
+            }
+        };
+        destination
+            .entry(axiom.subject.clone())
+            .or_default()
+            .insert(axiom.object.clone());
+    }
+    if alias_graph.values().any(|values| values.len() != 1) {
+        return Err(error(
+            "INVALID_ONTOLOGY",
+            "an alias must have exactly one target",
+        ));
+    }
+    let superclasses =
+        transitive_closure(&class_graph, limits.max_depth, limits.max_values, deadline)?;
+    let superproperties = transitive_closure(
+        &property_graph,
+        limits.max_depth,
+        limits.max_values,
+        deadline,
+    )?;
+    let aliases = resolve_aliases(&alias_graph, limits.max_depth, deadline)?;
+    let same_as = same_as_representatives(&same_graph, limits.max_values, deadline)?;
+    let domains = inherit_property_constraints(
+        &direct_domains,
+        &superproperties,
+        limits.max_values,
+        deadline,
+    )?;
+    let ranges = inherit_property_constraints(
+        &direct_ranges,
+        &superproperties,
+        limits.max_values,
+        deadline,
+    )?;
+    let normalized = serde_json::json!({"axioms": axioms});
+    let digest = Digest::blake3(canonical_json(&normalized, limits)?.as_bytes());
+    Ok(CompiledOntology {
+        profile: ONTOLOGY_PROFILE.into(),
+        digest,
+        axioms,
+        superclasses,
+        superproperties,
+        domains,
+        ranges,
+        aliases,
+        same_as,
+    })
+}
+
+pub fn infer_document(
+    document: &ProcessedDocument,
+    ontology: &CompiledOntology,
+    limits: SemanticLimits,
+    deadline: Deadline,
+) -> Result<Vec<DerivedStatement>> {
+    deadline.check()?;
+    let mut derived = BTreeMap::<String, DerivedStatement>::new();
+    for node in &document.flattened {
+        deadline.check()?;
+        let object = node
+            .as_object()
+            .ok_or_else(|| error("INVALID_CANONICAL_NODE", "canonical node must be an object"))?;
+        let Some(subject) = object.get("@id").and_then(Value::as_str) else {
+            continue;
+        };
+        validate_named_iri(subject, "canonical node ID")?;
+        let canonical_subject = ontology
+            .same_as
+            .get(subject)
+            .cloned()
+            .unwrap_or_else(|| subject.to_owned());
+        for explicit_type in string_values(object.get("@type"))? {
+            if let Some(superclasses) = ontology.superclasses.get(explicit_type) {
+                for superclass in superclasses {
+                    insert_derived(
+                        &mut derived,
+                        &canonical_subject,
+                        RDF_TYPE,
+                        Value::String(superclass.clone()),
+                        "subclass",
+                        vec![fact_digest(
+                            subject,
+                            RDF_TYPE,
+                            &Value::String(explicit_type.into()),
+                        )?],
+                        ontology,
+                        limits,
+                    )?;
+                }
+            }
+        }
+        for (raw_predicate, raw_values) in object {
+            if raw_predicate.starts_with('@') {
+                continue;
+            }
+            let predicate = ontology
+                .aliases
+                .get(raw_predicate)
+                .map_or(raw_predicate.as_str(), String::as_str);
+            let values = array_or_one(raw_values);
+            if predicate != raw_predicate {
+                for value in &values {
+                    insert_derived(
+                        &mut derived,
+                        &canonical_subject,
+                        predicate,
+                        (*value).clone(),
+                        "alias",
+                        vec![fact_digest(subject, raw_predicate, value)?],
+                        ontology,
+                        limits,
+                    )?;
+                }
+            }
+            if let Some(properties) = ontology.superproperties.get(predicate) {
+                for property in properties {
+                    for value in &values {
+                        insert_derived(
+                            &mut derived,
+                            &canonical_subject,
+                            property,
+                            (*value).clone(),
+                            "subproperty",
+                            vec![fact_digest(subject, raw_predicate, value)?],
+                            ontology,
+                            limits,
+                        )?;
+                    }
+                }
+            }
+            if let Some(domains) = ontology.domains.get(predicate) {
+                for domain in domains {
+                    insert_derived(
+                        &mut derived,
+                        &canonical_subject,
+                        RDF_TYPE,
+                        Value::String(domain.clone()),
+                        "domain",
+                        vec![fact_digest(subject, raw_predicate, raw_values)?],
+                        ontology,
+                        limits,
+                    )?;
+                }
+            }
+            if let Some(ranges) = ontology.ranges.get(predicate) {
+                for value in &values {
+                    let Some(target) = value
+                        .as_object()
+                        .and_then(|entry| entry.get("@id"))
+                        .and_then(Value::as_str)
+                    else {
+                        continue;
+                    };
+                    for range in ranges {
+                        insert_derived(
+                            &mut derived,
+                            target,
+                            RDF_TYPE,
+                            Value::String(range.clone()),
+                            "range",
+                            vec![fact_digest(subject, raw_predicate, value)?],
+                            ontology,
+                            limits,
+                        )?;
+                    }
+                }
+            }
+            deadline.check()?;
+        }
+    }
+    Ok(derived.into_values().collect())
+}
+
+pub fn compile_projection(
+    document: &Value,
+    limits: SemanticLimits,
+) -> Result<CompiledProjectionSet> {
+    validate_limits(document, limits)?;
+    let parsed: ProjectionDocument = serde_json::from_value(document.clone())
+        .map_err(|err| error("INVALID_PROJECTION", err.to_string()))?;
+    if parsed.rules.len() > 1_024 {
+        return Err(error("PROJECTION_LIMIT", "projection rule budget exceeded"));
+    }
+    let mut rules = parsed.rules;
+    let mut rule_ids = BTreeSet::new();
+    for rule in &mut rules {
+        validate_identifier(&rule.rule_id, "rule_id")?;
+        validate_identifier(&rule.target_kind, "target_kind")?;
+        if !rule_ids.insert(rule.rule_id.clone()) {
+            return Err(error("INVALID_PROJECTION", "rule IDs must be unique"));
+        }
+        if let Some(target_type) = &rule.target_type {
+            validate_named_iri(target_type, "projection target_type")?;
+        }
+        if rule.fields.is_empty() || rule.fields.len() > 256 {
+            return Err(error(
+                "PROJECTION_LIMIT",
+                "each projection rule requires 1..256 fields",
+            ));
+        }
+        let mut targets = BTreeSet::new();
+        for field in &rule.fields {
+            if !matches!(field.source.as_str(), "@id" | "@type") {
+                validate_named_iri(&field.source, "projection source")?;
+            }
+            validate_identifier(&field.target, "projection target")?;
+            if !targets.insert(field.target.clone()) {
+                return Err(error(
+                    "INVALID_PROJECTION",
+                    "target fields must be unique within a rule",
+                ));
+            }
+        }
+        rule.fields.sort();
+    }
+    rules.sort_by(|left, right| left.rule_id.cmp(&right.rule_id));
+    let normalized = serde_json::json!({"rules": rules});
+    let digest = Digest::blake3(canonical_json(&normalized, limits)?.as_bytes());
+    Ok(CompiledProjectionSet {
+        profile: PROJECTION_PROFILE.into(),
+        digest,
+        rules,
+    })
+}
+
+pub fn execute_projection(
+    document: &ProcessedDocument,
+    ontology: Option<&CompiledOntology>,
+    projection: &CompiledProjectionSet,
+    limits: SemanticLimits,
+    deadline: Deadline,
+) -> Result<Vec<ProjectedRow>> {
+    let mut rows = Vec::new();
+    let mut extracted = 0_usize;
+    let mut node_ids = BTreeSet::new();
+    for node in &document.flattened {
+        deadline.check()?;
+        let object = node
+            .as_object()
+            .ok_or_else(|| error("INVALID_CANONICAL_NODE", "canonical node must be an object"))?;
+        let node_id = object
+            .get("@id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| error("PROJECTION_FAILED", "projected nodes require @id"))?;
+        validate_named_iri(node_id, "canonical node ID")?;
+        if !node_ids.insert(node_id) {
+            return Err(error(
+                "PROJECTION_FAILED",
+                "canonical node IDs must be unique within a document",
+            ));
+        }
+        let types = effective_types(object, ontology)?;
+        for rule in &projection.rules {
+            deadline.check()?;
+            if rule
+                .target_type
+                .as_ref()
+                .is_some_and(|target| !types.contains(target))
+            {
+                continue;
+            }
+            let mut fields = BTreeMap::new();
+            for field in &rule.fields {
+                let raw_values = match field.source.as_str() {
+                    "@id" => object.get("@id").map_or_else(Vec::new, |value| vec![value]),
+                    "@type" => array_or_one(object.get("@type").unwrap_or(&Value::Null)),
+                    source => projection_source_values(object, ontology, source),
+                };
+                extracted = extracted
+                    .checked_add(raw_values.len())
+                    .ok_or_else(|| error("PROJECTION_LIMIT", "value count overflow"))?;
+                if extracted > limits.max_values {
+                    return Err(error("PROJECTION_LIMIT", "extracted value budget exceeded"));
+                }
+                if field.required && raw_values.is_empty() {
+                    return Err(error(
+                        "PROJECTION_FAILED",
+                        format!("required field {} is missing", field.target),
+                    ));
+                }
+                if field.cardinality == ProjectionCardinality::One && raw_values.len() > 1 {
+                    return Err(error(
+                        "PROJECTION_FAILED",
+                        format!("field {} exceeds one value", field.target),
+                    ));
+                }
+                if raw_values.is_empty() {
+                    continue;
+                }
+                let converted = raw_values
+                    .iter()
+                    .map(|value| convert_projection_value(value, field.datatype))
+                    .collect::<Result<Vec<_>>>()?;
+                let output = if field.cardinality == ProjectionCardinality::Many {
+                    Value::Array(converted)
+                } else {
+                    converted.into_iter().next().ok_or_else(|| {
+                        error("PROJECTION_FAILED", "converted value unexpectedly missing")
+                    })?
+                };
+                fields.insert(field.target.clone(), output);
+            }
+            let identity = serde_json::json!({
+                "node": node_id,
+                "rule": rule.rule_id,
+                "fields": fields,
+                "canonical": document.dataset_digest,
+                "ontology": ontology.map(|value| &value.digest),
+                "projection": projection.digest,
+            });
+            let row_id = digest_text(&Digest::blake3(
+                canonical_json(&identity, limits)?.as_bytes(),
+            ));
+            rows.push(ProjectedRow {
+                row_id,
+                canonical_node_id: node_id.into(),
+                rule_id: rule.rule_id.clone(),
+                target_kind: rule.target_kind.clone(),
+                fields,
+                canonical_dataset_digest: document.dataset_digest.clone(),
+                ontology_digest: ontology.map(|value| value.digest.clone()),
+                projection_digest: projection.digest.clone(),
+            });
+            if rows.len() > 10_000 {
+                return Err(error("PROJECTION_LIMIT", "projected row budget exceeded"));
+            }
+        }
+    }
+    rows.sort_by(|left, right| left.row_id.cmp(&right.row_id));
+    Ok(rows)
+}
+
+fn transitive_closure(
+    graph: &BTreeMap<String, BTreeSet<String>>,
+    max_depth: usize,
+    max_edges: usize,
+    deadline: Deadline,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut output = BTreeMap::new();
+    let mut edge_count = 0_usize;
+    for start in graph.keys() {
+        let mut found = BTreeSet::new();
+        let mut visiting = BTreeSet::new();
+        visit_graph(
+            start,
+            start,
+            graph,
+            &mut visiting,
+            &mut found,
+            0,
+            max_depth,
+            deadline,
+        )?;
+        edge_count = edge_count
+            .checked_add(found.len())
+            .ok_or_else(|| error("ONTOLOGY_LIMIT", "closure edge count overflow"))?;
+        if edge_count > max_edges {
+            return Err(error("ONTOLOGY_LIMIT", "ontology closure budget exceeded"));
+        }
+        if !found.is_empty() {
+            output.insert(start.clone(), found.into_iter().collect());
+        }
+    }
+    Ok(output)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit_graph(
+    start: &str,
+    current: &str,
+    graph: &BTreeMap<String, BTreeSet<String>>,
+    visiting: &mut BTreeSet<String>,
+    found: &mut BTreeSet<String>,
+    depth: usize,
+    max_depth: usize,
+    deadline: Deadline,
+) -> Result<()> {
+    deadline.check()?;
+    if depth > max_depth {
+        return Err(error("ONTOLOGY_LIMIT", "ontology closure depth exceeded"));
+    }
+    if !visiting.insert(current.into()) {
+        return Err(error(
+            "ONTOLOGY_CYCLE",
+            "ontology hierarchy contains a cycle",
+        ));
+    }
+    if let Some(parents) = graph.get(current) {
+        for parent in parents {
+            if parent == start || visiting.contains(parent) {
+                return Err(error(
+                    "ONTOLOGY_CYCLE",
+                    "ontology hierarchy contains a cycle",
+                ));
+            }
+            found.insert(parent.clone());
+            visit_graph(
+                start,
+                parent,
+                graph,
+                visiting,
+                found,
+                depth + 1,
+                max_depth,
+                deadline,
+            )?;
+        }
+    }
+    visiting.remove(current);
+    Ok(())
+}
+
+fn resolve_aliases(
+    graph: &BTreeMap<String, BTreeSet<String>>,
+    max_depth: usize,
+    deadline: Deadline,
+) -> Result<BTreeMap<String, String>> {
+    let mut output = BTreeMap::new();
+    for start in graph.keys() {
+        let mut current = start.as_str();
+        let mut visited = BTreeSet::new();
+        for _ in 0..=max_depth {
+            deadline.check()?;
+            if !visited.insert(current.to_owned()) {
+                return Err(error("ONTOLOGY_CYCLE", "ontology alias contains a cycle"));
+            }
+            let Some(target) = graph.get(current).and_then(|values| values.iter().next()) else {
+                output.insert(start.clone(), current.to_owned());
+                break;
+            };
+            current = target;
+        }
+        if !output.contains_key(start) {
+            return Err(error("ONTOLOGY_LIMIT", "ontology alias depth exceeded"));
+        }
+    }
+    Ok(output)
+}
+
+fn same_as_representatives(
+    graph: &BTreeMap<String, BTreeSet<String>>,
+    max_members: usize,
+    deadline: Deadline,
+) -> Result<BTreeMap<String, String>> {
+    let mut all = BTreeSet::new();
+    for (subject, objects) in graph {
+        all.insert(subject.clone());
+        all.extend(objects.iter().cloned());
+    }
+    if all.len() > max_members {
+        return Err(error("ONTOLOGY_LIMIT", "same-as member budget exceeded"));
+    }
+    let mut completed = BTreeSet::new();
+    let mut output = BTreeMap::new();
+    for start in &all {
+        if completed.contains(start) {
+            continue;
+        }
+        let mut component = BTreeSet::new();
+        let mut pending = vec![start.clone()];
+        while let Some(current) = pending.pop() {
+            deadline.check()?;
+            if !component.insert(current.clone()) {
+                continue;
+            }
+            if let Some(neighbors) = graph.get(&current) {
+                pending.extend(neighbors.iter().cloned());
+            }
+        }
+        let representative = component
+            .iter()
+            .next()
+            .cloned()
+            .ok_or_else(|| error("INVALID_ONTOLOGY", "empty same-as component"))?;
+        for member in component {
+            completed.insert(member.clone());
+            output.insert(member, representative.clone());
+        }
+    }
+    Ok(output)
+}
+
+fn inherit_property_constraints(
+    direct: &BTreeMap<String, BTreeSet<String>>,
+    superproperties: &BTreeMap<String, Vec<String>>,
+    max_edges: usize,
+    deadline: Deadline,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut properties: BTreeSet<String> = direct.keys().cloned().collect();
+    properties.extend(superproperties.keys().cloned());
+    let mut output = BTreeMap::new();
+    let mut edge_count = 0_usize;
+    for property in properties {
+        deadline.check()?;
+        let mut values = direct.get(&property).cloned().unwrap_or_default();
+        if let Some(parents) = superproperties.get(&property) {
+            for parent in parents {
+                if let Some(inherited) = direct.get(parent) {
+                    values.extend(inherited.iter().cloned());
+                }
+            }
+        }
+        edge_count = edge_count
+            .checked_add(values.len())
+            .ok_or_else(|| error("ONTOLOGY_LIMIT", "constraint edge count overflow"))?;
+        if edge_count > max_edges {
+            return Err(error(
+                "ONTOLOGY_LIMIT",
+                "constraint closure budget exceeded",
+            ));
+        }
+        if !values.is_empty() {
+            output.insert(property, values.into_iter().collect());
+        }
+    }
+    Ok(output)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_derived(
+    output: &mut BTreeMap<String, DerivedStatement>,
+    subject: &str,
+    predicate: &str,
+    object: Value,
+    rule: &str,
+    premises: Vec<String>,
+    ontology: &CompiledOntology,
+    limits: SemanticLimits,
+) -> Result<()> {
+    if output.len() >= limits.max_values {
+        return Err(error("ONTOLOGY_LIMIT", "derived statement budget exceeded"));
+    }
+    let identity = serde_json::json!({
+        "subject": subject,
+        "predicate": predicate,
+        "object": object,
+        "rule": rule,
+        "premises": premises,
+        "ontology": ontology.digest,
+    });
+    let statement_id = digest_text(&Digest::blake3(
+        canonical_json(&identity, limits)?.as_bytes(),
+    ));
+    output
+        .entry(statement_id.clone())
+        .or_insert(DerivedStatement {
+            statement_id,
+            subject: subject.into(),
+            predicate: predicate.into(),
+            object,
+            rule: rule.into(),
+            premises,
+            ontology_digest: ontology.digest.clone(),
+        });
+    Ok(())
+}
+
+fn fact_digest(subject: &str, predicate: &str, object: &Value) -> Result<String> {
+    let identity = serde_json::json!({
+        "subject": subject,
+        "predicate": predicate,
+        "object": object,
+    });
+    let canonical = canonical_json(&identity, SemanticLimits::default())?;
+    Ok(digest_text(&Digest::blake3(canonical.as_bytes())))
+}
+
+fn effective_types(
+    object: &Map<String, Value>,
+    ontology: Option<&CompiledOntology>,
+) -> Result<BTreeSet<String>> {
+    let mut types: BTreeSet<String> = string_values(object.get("@type"))?
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    if let Some(ontology) = ontology {
+        let explicit: Vec<_> = types.iter().cloned().collect();
+        for value in explicit {
+            if let Some(superclasses) = ontology.superclasses.get(&value) {
+                types.extend(superclasses.iter().cloned());
+            }
+        }
+        for predicate in object.keys().filter(|key| !key.starts_with('@')) {
+            let canonical = ontology
+                .aliases
+                .get(predicate)
+                .map_or(predicate.as_str(), String::as_str);
+            if let Some(domains) = ontology.domains.get(canonical) {
+                types.extend(domains.iter().cloned());
+            }
+        }
+    }
+    Ok(types)
+}
+
+fn projection_source_values<'a>(
+    object: &'a Map<String, Value>,
+    ontology: Option<&CompiledOntology>,
+    source: &str,
+) -> Vec<&'a Value> {
+    if let Some(value) = object.get(source) {
+        return array_or_one(value);
+    }
+    let Some(ontology) = ontology else {
+        return Vec::new();
+    };
+    if let Some(canonical) = ontology.aliases.get(source)
+        && let Some(value) = object.get(canonical)
+    {
+        return array_or_one(value);
+    }
+    let mut values = Vec::new();
+    for (alias, canonical) in &ontology.aliases {
+        if canonical == source
+            && let Some(value) = object.get(alias)
+        {
+            values.extend(array_or_one(value));
+        }
+    }
+    values
+}
+
+fn convert_projection_value(value: &Value, datatype: ProjectionDatatype) -> Result<Value> {
+    let literal = value
+        .as_object()
+        .and_then(|object| object.get("@value"))
+        .unwrap_or(value);
+    let iri = value
+        .as_object()
+        .and_then(|object| object.get("@id"))
+        .unwrap_or(value);
+    let valid = match datatype {
+        ProjectionDatatype::String => literal.as_str().map(|value| Value::String(value.into())),
+        ProjectionDatatype::Integer => {
+            if literal.as_i64().is_some() || literal.as_u64().is_some() {
+                Some(literal.clone())
+            } else {
+                None
+            }
+        }
+        ProjectionDatatype::Number => literal.is_number().then(|| literal.clone()),
+        ProjectionDatatype::Boolean => literal.is_boolean().then(|| literal.clone()),
+        ProjectionDatatype::Iri => iri
+            .as_str()
+            .filter(|value| is_absolute_iri(value) && !value.starts_with("_:"))
+            .map(|value| Value::String(value.into())),
+        ProjectionDatatype::Json => Some(value.clone()),
+    };
+    valid.ok_or_else(|| error("PROJECTION_FAILED", "projection datatype conversion failed"))
+}
+
+fn string_values(value: Option<&Value>) -> Result<Vec<&str>> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(value)) => Ok(vec![value]),
+        Some(Value::Array(values)) => values
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or_else(|| error("INVALID_CANONICAL_NODE", "expected string array"))
+            })
+            .collect(),
+        Some(_) => Err(error(
+            "INVALID_CANONICAL_NODE",
+            "expected string or string array",
+        )),
+    }
+}
+
+fn array_or_one(value: &Value) -> Vec<&Value> {
+    match value {
+        Value::Null => Vec::new(),
+        Value::Array(values) => values.iter().collect(),
+        value => vec![value],
+    }
+}
+
+fn validate_named_iri(value: &str, field: &str) -> Result<()> {
+    if !is_absolute_iri(value) || value.starts_with("_:") || value.len() > 4_096 {
+        return Err(error(
+            "INVALID_ONTOLOGY_IRI",
+            format!("{field} must be an absolute named IRI"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_identifier(value: &str, field: &str) -> Result<()> {
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
+    {
+        return Err(error(
+            "INVALID_PROJECTION",
+            format!("{field} must be a bounded identifier"),
+        ));
+    }
+    Ok(())
+}
+
+fn digest_text(digest: &Digest) -> String {
+    format!("{}:{}", digest.algorithm, digest.value)
+}
+
 pub fn compile_shapes(document: &Value, limits: SemanticLimits) -> Result<CompiledShapeSet> {
     validate_limits(document, limits)?;
     let mut shapes: Vec<NodeShape> = serde_json::from_value(
@@ -1327,6 +2197,167 @@ mod tests {
             compile_shapes(&second, SemanticLimits::default())
                 .unwrap()
                 .digest
+        );
+    }
+
+    fn ontology_document() -> Value {
+        serde_json::json!({
+            "axioms": [
+                {"kind": "subclass", "subject": "urn:type:Employee", "object": "urn:type:Person"},
+                {"kind": "subclass", "subject": "urn:type:Person", "object": "urn:type:Agent"},
+                {"kind": "subproperty", "subject": "urn:worksFor", "object": "urn:memberOf"},
+                {"kind": "domain", "subject": "urn:memberOf", "object": "urn:type:Person"},
+                {"kind": "range", "subject": "urn:memberOf", "object": "urn:type:Organization"},
+                {"kind": "alias", "subject": "urn:legacyName", "object": "urn:name"},
+                {"kind": "same_as", "subject": "urn:employee:alternate", "object": "urn:employee:1"}
+            ]
+        })
+    }
+
+    fn expanded_document() -> ProcessedDocument {
+        let expanded = serde_json::json!({
+            "@id": "urn:employee:alternate",
+            "@type": ["urn:type:Employee"],
+            "urn:legacyName": [{"@value": "Ada"}],
+            "urn:worksFor": [{"@id": "urn:org:1"}]
+        });
+        let canonical = canonical_json(&expanded, SemanticLimits::default()).unwrap();
+        ProcessedDocument {
+            profile: SEMANTIC_PROFILE.into(),
+            context_digest: Digest::blake3(b"context"),
+            expanded: expanded.clone(),
+            flattened: vec![expanded],
+            canonical_json: canonical.clone(),
+            dataset_digest: Digest::blake3(canonical.as_bytes()),
+        }
+    }
+
+    #[test]
+    fn ontology_closure_inference_and_proofs_are_deterministic() {
+        let limits = SemanticLimits::default();
+        let ontology = compile_ontology(
+            &ontology_document(),
+            limits,
+            Deadline::after(Duration::from_secs(1)),
+        )
+        .unwrap();
+        assert_eq!(
+            ontology.superclasses["urn:type:Employee"],
+            vec!["urn:type:Agent", "urn:type:Person"]
+        );
+        assert_eq!(ontology.same_as["urn:employee:alternate"], "urn:employee:1");
+        let derived = infer_document(
+            &expanded_document(),
+            &ontology,
+            limits,
+            Deadline::after(Duration::from_secs(1)),
+        )
+        .unwrap();
+        assert!(derived.iter().any(|statement| {
+            statement.subject == "urn:employee:1"
+                && statement.predicate == RDF_TYPE
+                && statement.object == "urn:type:Agent"
+                && statement.rule == "subclass"
+        }));
+        assert!(derived.iter().any(|statement| {
+            statement.subject == "urn:org:1"
+                && statement.object == "urn:type:Organization"
+                && statement.rule == "range"
+        }));
+        assert!(
+            derived
+                .windows(2)
+                .all(|pair| pair[0].statement_id < pair[1].statement_id)
+        );
+    }
+
+    #[test]
+    fn ontology_digest_is_order_independent_and_cycles_fail_closed() {
+        let limits = SemanticLimits::default();
+        let first = ontology_document();
+        let mut second = ontology_document();
+        second["axioms"].as_array_mut().unwrap().reverse();
+        let deadline = || Deadline::after(Duration::from_secs(1));
+        assert_eq!(
+            compile_ontology(&first, limits, deadline()).unwrap().digest,
+            compile_ontology(&second, limits, deadline())
+                .unwrap()
+                .digest
+        );
+        let cyclic = serde_json::json!({"axioms": [
+            {"kind": "subclass", "subject": "urn:A", "object": "urn:B"},
+            {"kind": "subclass", "subject": "urn:B", "object": "urn:A"}
+        ]});
+        assert_eq!(
+            compile_ontology(&cyclic, limits, deadline())
+                .unwrap_err()
+                .code,
+            "ONTOLOGY_CYCLE"
+        );
+    }
+
+    #[test]
+    fn projection_uses_inherited_type_alias_and_typed_cardinality() {
+        let limits = SemanticLimits::default();
+        let ontology = compile_ontology(
+            &ontology_document(),
+            limits,
+            Deadline::after(Duration::from_secs(1)),
+        )
+        .unwrap();
+        let projection_document = serde_json::json!({"rules": [{
+            "rule_id": "person-v1",
+            "target_type": "urn:type:Person",
+            "target_kind": "entity",
+            "fields": [
+                {"source": "@id", "target": "canonical_id", "datatype": "iri", "cardinality": "one", "required": true},
+                {"source": "urn:legacyName", "target": "name", "datatype": "string", "cardinality": "one", "required": true},
+                {"source": "urn:worksFor", "target": "organizations", "datatype": "iri", "cardinality": "many"}
+            ]
+        }]});
+        let projection = compile_projection(&projection_document, limits).unwrap();
+        let rows = execute_projection(
+            &expanded_document(),
+            Some(&ontology),
+            &projection,
+            limits,
+            Deadline::after(Duration::from_secs(1)),
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].fields["name"], "Ada");
+        assert_eq!(
+            rows[0].fields["organizations"],
+            serde_json::json!(["urn:org:1"])
+        );
+    }
+
+    #[test]
+    fn projection_failure_returns_no_partial_rows() {
+        let limits = SemanticLimits::default();
+        let projection = compile_projection(
+            &serde_json::json!({"rules": [{
+                "rule_id": "required-v1",
+                "target_kind": "entity",
+                "fields": [
+                    {"source": "@id", "target": "id", "datatype": "iri", "cardinality": "one", "required": true},
+                    {"source": "urn:missing", "target": "required", "datatype": "string", "cardinality": "one", "required": true}
+                ]
+            }]}),
+            limits,
+        )
+        .unwrap();
+        assert_eq!(
+            execute_projection(
+                &expanded_document(),
+                None,
+                &projection,
+                limits,
+                Deadline::after(Duration::from_secs(1)),
+            )
+            .unwrap_err()
+            .code,
+            "PROJECTION_FAILED"
         );
     }
 }

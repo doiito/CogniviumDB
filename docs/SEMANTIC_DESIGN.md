@@ -1,6 +1,6 @@
 # JSON-LD、Shape、Ontology 与类型化投影设计
 
-状态：Safe profile 与 ShapeSet v1 已实现；完整标准 profile、Ontology 与 Projection 继续按需求矩阵推进
+状态：Safe profile、ShapeSet v1 及 Ontology/Projection 纯内核已实现；durable catalog/document transaction 与完整标准 profile 继续按需求矩阵推进
 
 ## 目标与边界
 
@@ -51,6 +51,8 @@ Active ShapeSet 用 target kind 选择 Resource/Entity/Artifact/Chunk 或 Observ
 ## Ontology 与推理
 
 Ontology profile 只允许 named IRI 上的 `subClassOf`、`subPropertyOf`、`domain`、`range` 和显式 alias。注册时检测循环、限制边数和闭包大小，生成确定性传递闭包及 digest。推理结果记录 derivation rule、premise IDs、ontology generation 和 commit sequence；它是可重建派生数据，不能覆盖原始 Claim。
+
+详细数据契约、generation 状态机、semantic document 事务和验收门禁见 [Ontology 与类型化投影设计](ONTOLOGY_PROJECTION_DESIGN.md)。
 
 ## 类型化投影
 
