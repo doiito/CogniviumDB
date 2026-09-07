@@ -150,3 +150,21 @@ Evidence 可过滤/投影字段固定为 `id, artifact_uri, content_hash, locato
 执行器先按资源标识构建有序 adjacency，再以每个已过滤起点执行 BFS。frontier 的扩展顺序为 `(depth, claim_id)`；每个起点的 visited key 是 `(claim_id, depth)`，不返回零跳自身行。同一 `(start_id, end_id)` 即使有多条路径也只输出一次，采用最短深度；结果稳定顺序为 `(start_id, shortest_depth, end_id)`。这使当前只投影端点的语法不会因未返回的 path identity 产生重复行。
 
 QueryContext 新增 `max_path_frontier` 与 `max_expanded_edges`，默认分别为 100,000 和 1,000,000，并设置硬上限。构建 adjacency 计入 scan/build，检查每次邻接访问的 edge budget、每次入队的 frontier budget和统一 deadline；任一耗尽时 strict 查询整体失败。Analyze 增加 `expanded_edges` 与 `path_frontier_rows`，不输出 adjacency key 或不可见节点信息。`COUNT(*)` 遍历完整的受预算结果集，普通投影仍只物化 `LIMIT` 行。
+
+## ORDER BY、SKIP 与统一结果终结器
+
+支持语法为 `ORDER BY <alias>.<projected-field> [ASC|DESC] [, ...] [SKIP <integer|$parameter>] [LIMIT ...]`。排序字段必须以完全相同的 alias/field 出现在 RETURN 中；entity projection、`COUNT(*)` 排序、表达式、collation 和未投影字段均 fail-closed。SKIP 默认为 0，上限 1,000,000；`SKIP + LIMIT` 使用 checked arithmetic。参数只在 binder 中解析，plan digest 绑定规范化 sort keys、direction 和 skip。
+
+所有单节点、关系、Evidence 和路径执行器输出内部 `CandidateRow(stable_key, projected_json)`，不得自行应用用户可见分页。统一 result finalizer 按以下顺序执行：aggregate→sort→stable tie-break→skip→limit。无 ORDER BY 时 stable_key 就是既有规范 ID 顺序；有 ORDER BY 时 JSON 标量采用固定全序：missing/null、boolean、number、string、array/object canonical bytes，同类数值用有限 `f64::total_cmp`，最终以 stable_key 断平。
+
+QueryContext 增加 `max_sort_rows`，默认 100,000、硬上限 1,000,000。有排序时每个候选进入 bounded top-window，窗口大小为 `SKIP + LIMIT`，但仍对所有候选计数并在候选超过 `max_sort_rows` 时 strict 失败；不得以 LIMIT 提前停止输入。Analyze 暴露 `sort_rows`，不暴露排序值。无排序时执行器可在已保证 stable_key 单调的情况下只保留 `SKIP + LIMIT` 行。
+
+## StatisticsProvider 与成本物理规划实施决策
+
+`cognivium-query` 定义只读 `StatisticsProvider`、`QueryStatistics`、`PhysicalPlanner`、`PhysicalPlan` 和 versioned `planner_profile`。接口只接受逻辑 domain、snapshot freshness、水位和量化 cardinality/degree，不依赖 Engine 模型或具体 provider。内置 planner 是一种实现；未来注册新 join/index 算法不修改 parser、binder 或逻辑语义。
+
+Engine 在固定 read snapshot 内按当前 tenant 生成统计：可见 Claim/Resource/Evidence 数、关系右侧候选数、subject/object degree 和 index watermark。进入 trace 前 cardinality 向上量化到 16 的桶；成本选择可以使用租户内部精确统计，但 trace 只公开量化估算。统计 snapshot 不等于查询 snapshot或所需 index 水位落后时，计划标记 stale 并选择 authority scan。
+
+首批物理候选为：`ClaimThenIdentityLookup`、`ResourceThenClaimAdjacency`、`EvidenceReferenceLookup`、`BoundedAdjacencyBfs`、`StreamingCount` 与 `StableTopWindow`。成本全部用 checked `u64` 饱和失败；公式版本写入 planner profile。相同成本按固定 operator enum 顺序选择。PhysicalPlan digest 绑定逻辑 digest、profile、统计 snapshot/bucket、水位、所选 operator 和 estimated cost，不绑定 tenant ID 或统计频率 key。
+
+执行器必须按 PhysicalPlan 分派；不能只在 Explain 中声称选择而始终运行同一算法。两种 Resource join 策略用朴素 nested-loop oracle 做随机差分，并分别验证双侧 tenant/time/policy。Explain 增加 `physical_plan_digest`、`planner_profile`、`physical_operators`、`estimated_cost`、`statistics_snapshot`、`statistics_stale`；Analyze 再加入实际 scan/build/probe/sort/path counters。
