@@ -163,6 +163,9 @@ relationship_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/
 echo "${relationship_query}" | grep -q '"r.id":"resource-server-2"'
 echo "${relationship_query}" | grep -q '"relationship_expand"'
 echo "${relationship_query}" | grep -q '"join_probe_rows":1'
+echo "${relationship_query}" | grep -q '"planner_profile":"cognivium-cost-v1"'
+echo "${relationship_query}" | grep -q '"physical_plan_digest":"blake3:'
+echo "${relationship_query}" | grep -q '"statistics_stale":false'
 relationship_count="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN COUNT(*) LIMIT 1","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100}')"
 echo "${relationship_count}" | grep -q '"count":1'
 path_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:RELATED*1..2]->(n:Claim) WHERE c.subject = '\''path:2'\'' RETURN c.id, n.subject LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100,"max_path_frontier":100,"max_expanded_edges":1000}')"

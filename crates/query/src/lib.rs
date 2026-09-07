@@ -169,6 +169,175 @@ pub struct LogicalPlan {
     pub digest: Digest,
 }
 
+pub const BUILTIN_PLANNER_PROFILE: &str = "cognivium-cost-v1";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryStatistics {
+    pub snapshot: u64,
+    pub fresh: bool,
+    pub claim_rows: u64,
+    pub resource_rows: u64,
+    pub evidence_rows: u64,
+    pub left_filtered_rows: u64,
+    pub right_filtered_rows: u64,
+    pub average_degree_milli: u64,
+    pub index_watermark: u64,
+}
+
+pub trait StatisticsProvider: Send + Sync {
+    fn statistics(&self, query: &BoundQuery) -> Result<QueryStatistics>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhysicalOperator {
+    AuthorityClaimScan,
+    AuthorityResourceScan,
+    ClaimThenIdentityLookup,
+    ResourceThenClaimAdjacency,
+    EvidenceReferenceLookup,
+    BoundedAdjacencyBfs,
+    StreamingCount,
+    StableTopWindow,
+    StablePagination,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhysicalPlan {
+    pub planner_profile: String,
+    pub operators: Vec<PhysicalOperator>,
+    pub estimated_rows: u64,
+    pub estimated_cost: u64,
+    pub statistics_snapshot: u64,
+    pub statistics_stale: bool,
+    pub digest: Digest,
+}
+
+pub trait PhysicalPlanner: Send + Sync {
+    fn plan(
+        &self,
+        query: &BoundQuery,
+        logical: &LogicalPlan,
+        statistics: &QueryStatistics,
+    ) -> Result<PhysicalPlan>;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BuiltinCostPlanner;
+
+impl PhysicalPlanner for BuiltinCostPlanner {
+    fn plan(
+        &self,
+        query: &BoundQuery,
+        logical: &LogicalPlan,
+        statistics: &QueryStatistics,
+    ) -> Result<PhysicalPlan> {
+        let stale = !statistics.fresh || statistics.snapshot != query.snapshot;
+        let mut operators = Vec::new();
+        let estimated_rows = if query.relationship.is_some() {
+            statistics
+                .left_filtered_rows
+                .min(statistics.right_filtered_rows)
+        } else {
+            statistics.left_filtered_rows
+        };
+        let base_cost = match query.relationship.as_ref().map(|value| value.kind) {
+            None => {
+                operators.push(match query.entity {
+                    EntityKind::Claim => PhysicalOperator::AuthorityClaimScan,
+                    EntityKind::Resource => PhysicalOperator::AuthorityResourceScan,
+                    EntityKind::Evidence => {
+                        return Err(error(
+                            "INVALID_PHYSICAL_PLAN",
+                            "Evidence cannot be independently scanned",
+                        ));
+                    }
+                });
+                statistics.left_filtered_rows
+            }
+            Some(RelationshipKind::Subject | RelationshipKind::Object) => {
+                let claim_first =
+                    checked_cost(statistics.claim_rows, statistics.left_filtered_rows, 3)?;
+                let resource_first = checked_cost(
+                    statistics.resource_rows,
+                    statistics.right_filtered_rows,
+                    statistics.average_degree_milli.max(1).div_ceil(1_000),
+                )?;
+                if stale || claim_first <= resource_first {
+                    operators.push(PhysicalOperator::ClaimThenIdentityLookup);
+                    claim_first
+                } else {
+                    operators.push(PhysicalOperator::ResourceThenClaimAdjacency);
+                    resource_first
+                }
+            }
+            Some(RelationshipKind::EvidencedBy) => {
+                operators.push(PhysicalOperator::EvidenceReferenceLookup);
+                checked_cost(statistics.claim_rows, statistics.evidence_rows, 2)?
+            }
+            Some(RelationshipKind::Related) => {
+                operators.push(PhysicalOperator::BoundedAdjacencyBfs);
+                checked_cost(
+                    statistics.claim_rows,
+                    statistics.left_filtered_rows,
+                    statistics.average_degree_milli.max(1).div_ceil(1_000),
+                )?
+            }
+        };
+        if query.aggregate_count {
+            operators.push(PhysicalOperator::StreamingCount);
+        }
+        if query.order_by.is_empty() {
+            operators.push(PhysicalOperator::StablePagination);
+        } else {
+            operators.push(PhysicalOperator::StableTopWindow);
+        }
+        let estimated_cost = base_cost
+            .checked_add(query.skip as u64)
+            .and_then(|value| value.checked_add(query.limit as u64))
+            .ok_or_else(|| error("COST_OVERFLOW", "physical cost overflowed"))?;
+        let estimated_rows = quantize_cardinality(estimated_rows);
+        let estimated_cost = quantize_cardinality(estimated_cost);
+        let bytes = serde_json::to_vec(&(
+            &logical.digest,
+            BUILTIN_PLANNER_PROFILE,
+            &operators,
+            estimated_rows,
+            estimated_cost,
+            statistics.snapshot,
+            stale,
+            quantize_cardinality(statistics.claim_rows),
+            quantize_cardinality(statistics.resource_rows),
+            quantize_cardinality(statistics.evidence_rows),
+            statistics.index_watermark,
+        ))
+        .map_err(|_| error("PLAN_SERIALIZATION", "physical plan serialization failed"))?;
+        Ok(PhysicalPlan {
+            planner_profile: BUILTIN_PLANNER_PROFILE.into(),
+            operators,
+            estimated_rows,
+            estimated_cost,
+            statistics_snapshot: statistics.snapshot,
+            statistics_stale: stale,
+            digest: Digest::blake3(&bytes),
+        })
+    }
+}
+
+fn checked_cost(base: u64, rows: u64, per_row: u64) -> Result<u64> {
+    rows.checked_mul(per_row)
+        .and_then(|value| value.checked_add(base))
+        .ok_or_else(|| error("COST_OVERFLOW", "physical cost overflowed"))
+}
+
+pub const fn quantize_cardinality(value: u64) -> u64 {
+    if value == 0 {
+        0
+    } else {
+        value.saturating_add(15) / 16 * 16
+    }
+}
+
 pub fn compile(
     query: &str,
     parameters: &BTreeMap<String, Value>,
@@ -1173,5 +1342,99 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn cost_planner_is_stable_quantized_and_changes_resource_join_order() {
+        let (query, logical) = compile(
+            "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN c.id, r.id LIMIT 5",
+            &BTreeMap::new(),
+            9,
+            1,
+            10,
+        )
+        .unwrap();
+        let claim_selective = QueryStatistics {
+            snapshot: 9,
+            fresh: true,
+            claim_rows: 1_000,
+            resource_rows: 1_000,
+            evidence_rows: 0,
+            left_filtered_rows: 1,
+            right_filtered_rows: 900,
+            average_degree_milli: 2_000,
+            index_watermark: 9,
+        };
+        let first = BuiltinCostPlanner
+            .plan(&query, &logical, &claim_selective)
+            .unwrap();
+        assert_eq!(first.estimated_rows, 16);
+        assert_eq!(
+            first.operators[0],
+            PhysicalOperator::ClaimThenIdentityLookup
+        );
+        assert_eq!(
+            first,
+            BuiltinCostPlanner
+                .plan(&query, &logical, &claim_selective)
+                .unwrap()
+        );
+
+        let resource_selective = QueryStatistics {
+            left_filtered_rows: 900,
+            right_filtered_rows: 1,
+            average_degree_milli: 1_000,
+            ..claim_selective.clone()
+        };
+        let second = BuiltinCostPlanner
+            .plan(&query, &logical, &resource_selective)
+            .unwrap();
+        assert_eq!(
+            second.operators[0],
+            PhysicalOperator::ResourceThenClaimAdjacency
+        );
+        assert_ne!(first.digest, second.digest);
+
+        let stale = QueryStatistics {
+            fresh: false,
+            ..resource_selective
+        };
+        let fallback = BuiltinCostPlanner.plan(&query, &logical, &stale).unwrap();
+        assert!(fallback.statistics_stale);
+        assert_eq!(
+            fallback.operators[0],
+            PhysicalOperator::ClaimThenIdentityLookup
+        );
+    }
+
+    #[test]
+    fn cost_planner_estimates_single_entity_rows_without_a_synthetic_join_side() {
+        let (query, logical) = compile(
+            "MATCH (c:Claim) RETURN c.id LIMIT 5",
+            &BTreeMap::new(),
+            9,
+            1,
+            10,
+        )
+        .unwrap();
+        let statistics = QueryStatistics {
+            snapshot: 9,
+            fresh: true,
+            claim_rows: 1_000,
+            resource_rows: 0,
+            evidence_rows: 0,
+            left_filtered_rows: 33,
+            right_filtered_rows: 0,
+            average_degree_milli: 0,
+            index_watermark: 9,
+        };
+
+        let plan = BuiltinCostPlanner
+            .plan(&query, &logical, &statistics)
+            .unwrap();
+
+        assert_eq!(plan.estimated_rows, 48);
+        assert_eq!(plan.estimated_cost % 16, 0);
+        assert_eq!(plan.operators[0], PhysicalOperator::AuthorityClaimScan);
     }
 }

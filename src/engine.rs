@@ -23,7 +23,9 @@ use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_query::{
-    BoundPredicate, BoundProjection, BoundQuery, EntityKind, ExplainMode, RelationshipKind,
+    BoundPredicate, BoundProjection, BoundQuery, BuiltinCostPlanner, EntityKind, ExplainMode,
+    PhysicalOperator, PhysicalPlan, PhysicalPlanner, QueryStatistics, RelationshipKind,
+    StatisticsProvider,
 };
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
@@ -2926,15 +2928,38 @@ impl Database {
         let claim_index = self.claim_index.read().map_err(lock_error)?;
         let claim_vector_index = self.claim_vector_index.read().map_err(lock_error)?;
         let resource_index = self.resource_index.read().map_err(lock_error)?;
-        // Until tenant-scoped histograms exist, use a non-leaking upper-bound heuristic.
-        let estimated_rows = query.limit;
+        let index_watermark = claim_index
+            .watermark()
+            .delta_seq
+            .0
+            .min(resource_index.watermark().delta_seq.0);
+        let statistics = EngineQueryStatistics {
+            state: &state,
+            tenant,
+            index_watermark,
+        }
+        .statistics(&query)
+        .map_err(query_error)?;
+        let physical_plan = BuiltinCostPlanner
+            .plan(&query, &logical_plan, &statistics)
+            .map_err(query_error)?;
+        let estimated_rows = usize::try_from(physical_plan.estimated_rows).unwrap_or(usize::MAX);
         let mut trace = QueryPlanTrace {
             plan_digest: format!(
                 "{}:{}",
                 logical_plan.digest.algorithm, logical_plan.digest.value
             ),
+            physical_plan_digest: format!(
+                "{}:{}",
+                physical_plan.digest.algorithm, physical_plan.digest.value
+            ),
+            planner_profile: physical_plan.planner_profile.clone(),
             operators: logical_plan.operators,
+            physical_operators: physical_plan.operators.clone(),
             estimated_rows,
+            estimated_cost: physical_plan.estimated_cost,
+            statistics_snapshot: physical_plan.statistics_snapshot,
+            statistics_stale: physical_plan.statistics_stale,
             actual_rows: None,
             filtered_rows: None,
             scanned_rows: None,
@@ -2988,6 +3013,7 @@ impl Database {
                 max_expanded_edges: request.max_expanded_edges,
                 max_sort_rows: request.max_sort_rows,
             },
+            &physical_plan,
         )?;
         let rows = execution.rows;
         trace.actual_rows = Some(rows.len());
@@ -4465,6 +4491,138 @@ fn validate_entity_identity(
     Ok(())
 }
 
+fn query_statistics(
+    state: &State,
+    tenant: &str,
+    query: &BoundQuery,
+    index_watermark: u64,
+) -> QueryStatistics {
+    let claims: Vec<_> = state
+        .claim_versions
+        .iter()
+        .filter(|claim| {
+            claim.tenant_id == tenant && claim.visible_at(query.snapshot, query.valid_time)
+        })
+        .collect();
+    let resources: Vec<_> = state
+        .resource_versions
+        .iter()
+        .filter(|resource| {
+            resource.tenant_id == tenant
+                && resource.system_from <= query.snapshot
+                && resource.system_to.is_none_or(|end| query.snapshot < end)
+                && !resource.deleted
+                && resource_valid_at(resource, query.valid_time)
+        })
+        .collect();
+    let evidence: Vec<_> = state
+        .evidence
+        .values()
+        .filter(|evidence| evidence.tenant_id == tenant && evidence.commit_seq <= query.snapshot)
+        .collect();
+    let left_predicates: Vec<_> = query
+        .predicates
+        .iter()
+        .filter(|predicate| predicate.alias == query.primary_alias)
+        .collect();
+    let left_filtered_rows = match query.entity {
+        EntityKind::Claim => claims
+            .iter()
+            .filter(|claim| {
+                left_predicates
+                    .iter()
+                    .all(|predicate| claim_predicate_matches(claim, predicate))
+            })
+            .count(),
+        EntityKind::Resource => resources
+            .iter()
+            .filter(|resource| {
+                left_predicates
+                    .iter()
+                    .all(|predicate| resource_predicate_matches(resource, predicate))
+            })
+            .count(),
+        EntityKind::Evidence => 0,
+    };
+    let right_filtered_rows = query.relationship.as_ref().map_or(0, |relationship| {
+        let predicates: Vec<_> = query
+            .predicates
+            .iter()
+            .filter(|predicate| predicate.alias == relationship.alias)
+            .collect();
+        match relationship.entity {
+            EntityKind::Claim => claims
+                .iter()
+                .filter(|claim| {
+                    predicates
+                        .iter()
+                        .all(|predicate| claim_predicate_matches(claim, predicate))
+                })
+                .count(),
+            EntityKind::Resource => resources
+                .iter()
+                .filter(|resource| {
+                    predicates
+                        .iter()
+                        .all(|predicate| resource_predicate_matches(resource, predicate))
+                })
+                .count(),
+            EntityKind::Evidence => evidence
+                .iter()
+                .filter(|item| {
+                    predicates
+                        .iter()
+                        .all(|predicate| evidence_predicate_matches(item, predicate))
+                })
+                .count(),
+        }
+    });
+    let mut degrees = BTreeMap::<String, u64>::new();
+    for claim in &claims {
+        for identity in claim_relationship_identities(claim) {
+            let degree = degrees.entry(identity).or_default();
+            *degree = degree.saturating_add(1);
+        }
+    }
+    let total_degree = degrees.values().copied().sum::<u64>();
+    let average_degree_milli = if degrees.is_empty() {
+        0
+    } else {
+        total_degree
+            .saturating_mul(1_000)
+            .checked_div(degrees.len() as u64)
+            .unwrap_or_default()
+    };
+    QueryStatistics {
+        snapshot: query.snapshot,
+        fresh: index_watermark >= query.snapshot,
+        claim_rows: claims.len() as u64,
+        resource_rows: resources.len() as u64,
+        evidence_rows: evidence.len() as u64,
+        left_filtered_rows: left_filtered_rows as u64,
+        right_filtered_rows: right_filtered_rows as u64,
+        average_degree_milli,
+        index_watermark,
+    }
+}
+
+struct EngineQueryStatistics<'a> {
+    state: &'a State,
+    tenant: &'a str,
+    index_watermark: u64,
+}
+
+impl StatisticsProvider for EngineQueryStatistics<'_> {
+    fn statistics(&self, query: &BoundQuery) -> cognivium_common::Result<QueryStatistics> {
+        Ok(query_statistics(
+            self.state,
+            self.tenant,
+            query,
+            self.index_watermark,
+        ))
+    }
+}
+
 struct QueryExecution {
     rows: Vec<serde_json::Value>,
     scanned_rows: usize,
@@ -4491,6 +4649,7 @@ fn execute_bound_query(
     started: Instant,
     deadline: Duration,
     limits: QueryExecutionLimits,
+    physical_plan: &PhysicalPlan,
 ) -> Result<QueryExecution> {
     if query
         .relationship
@@ -4507,7 +4666,15 @@ fn execute_bound_query(
         return execute_evidence_query(state, tenant, query, started, deadline, limits);
     }
     if query.relationship.is_some() {
-        return execute_relationship_query(state, tenant, query, started, deadline, limits);
+        return execute_relationship_query(
+            state,
+            tenant,
+            query,
+            started,
+            deadline,
+            limits,
+            physical_plan,
+        );
     }
     let mut scanned = 0_usize;
     let mut rows = Vec::new();
@@ -4704,7 +4871,16 @@ fn execute_relationship_query(
     started: Instant,
     deadline: Duration,
     limits: QueryExecutionLimits,
+    physical_plan: &PhysicalPlan,
 ) -> Result<QueryExecution> {
+    if physical_plan
+        .operators
+        .contains(&PhysicalOperator::ResourceThenClaimAdjacency)
+    {
+        return execute_resource_then_claim_relationship(
+            state, tenant, query, started, deadline, limits,
+        );
+    }
     let relationship = query
         .relationship
         .as_ref()
@@ -4952,6 +5128,143 @@ fn execute_evidence_query(
         expanded_edges: 0,
         sort_rows,
     })
+}
+
+fn execute_resource_then_claim_relationship(
+    state: &State,
+    tenant: &str,
+    query: &BoundQuery,
+    started: Instant,
+    deadline: Duration,
+    limits: QueryExecutionLimits,
+) -> Result<QueryExecution> {
+    let relationship = query
+        .relationship
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("reverse relationship plan is missing".into()))?;
+    if !matches!(
+        relationship.kind,
+        RelationshipKind::Subject | RelationshipKind::Object
+    ) {
+        return Err(Error::InvalidInput(
+            "reverse relationship strategy requires SUBJECT or OBJECT".into(),
+        ));
+    }
+    let left_predicates: Vec<_> = query
+        .predicates
+        .iter()
+        .filter(|predicate| predicate.alias == query.primary_alias)
+        .collect();
+    let right_predicates: Vec<_> = query
+        .predicates
+        .iter()
+        .filter(|predicate| predicate.alias == relationship.alias)
+        .collect();
+    let mut scanned_rows = 0_usize;
+    let mut join_build_rows = 0_usize;
+    let mut claims_by_identity: BTreeMap<String, Vec<&Claim>> = BTreeMap::new();
+    for claim in &state.claim_versions {
+        query_deadline(started, deadline)?;
+        if claim.tenant_id != tenant {
+            continue;
+        }
+        consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
+        if !claim.visible_at(query.snapshot, query.valid_time)
+            || !left_predicates
+                .iter()
+                .all(|predicate| claim_predicate_matches(claim, predicate))
+        {
+            continue;
+        }
+        let identity = match relationship.kind {
+            RelationshipKind::Subject => Some(claim.subject.as_str()),
+            RelationshipKind::Object => claim.object.resource_id(),
+            _ => None,
+        };
+        let Some(identity) = identity else {
+            continue;
+        };
+        join_build_rows = join_build_rows
+            .checked_add(1)
+            .ok_or_else(query_budget_exceeded)?;
+        if join_build_rows > limits.max_join_build_rows {
+            return Err(query_budget_exceeded());
+        }
+        claims_by_identity
+            .entry(identity.to_owned())
+            .or_default()
+            .push(claim);
+    }
+    for claims in claims_by_identity.values_mut() {
+        claims.sort_by(|left, right| left.id.cmp(&right.id));
+    }
+
+    let mut rows = Vec::new();
+    let mut count = 0_usize;
+    let mut join_probe_rows = 0_usize;
+    let mut emitted = BTreeSet::new();
+    for resource in &state.resource_versions {
+        query_deadline(started, deadline)?;
+        if resource.tenant_id != tenant {
+            continue;
+        }
+        consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
+        if resource.system_from > query.snapshot
+            || resource.system_to.is_some_and(|end| query.snapshot >= end)
+            || resource.deleted
+            || !resource_valid_at(resource, query.valid_time)
+            || !right_predicates
+                .iter()
+                .all(|predicate| resource_predicate_matches(resource, predicate))
+        {
+            continue;
+        }
+        for identity in resource_relationship_identities(resource) {
+            let Some(claims) = claims_by_identity.get(&identity) else {
+                continue;
+            };
+            join_probe_rows = join_probe_rows
+                .checked_add(claims.len())
+                .ok_or_else(query_budget_exceeded)?;
+            for claim in claims {
+                if !emitted.insert((claim.id.clone(), resource.id.clone())) {
+                    continue;
+                }
+                count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
+                if !query.aggregate_count && should_materialize_query_row(query, rows.len()) {
+                    rows.push((
+                        format!("{}\0{}", claim.id, resource.id),
+                        project_relationship_row(claim, resource, query)?,
+                    ));
+                }
+            }
+        }
+    }
+    if query.aggregate_count {
+        rows.push(("count".into(), serde_json::json!({ "count": count })));
+    }
+    let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
+    Ok(QueryExecution {
+        rows,
+        scanned_rows,
+        join_build_rows,
+        join_probe_rows,
+        path_frontier_rows: 0,
+        expanded_edges: 0,
+        sort_rows,
+    })
+}
+
+fn resource_relationship_identities(resource: &ResourceObject) -> Vec<String> {
+    let mut identities = vec![resource.id.clone()];
+    if let ResourcePayload::Entity { canonical_id, .. } = &resource.payload
+        && canonical_id != &resource.id
+    {
+        identities.push(canonical_id.clone());
+    }
+    identities.sort();
+    identities.dedup();
+    identities
 }
 
 fn execute_related_query(
@@ -9184,6 +9497,114 @@ mod tests {
         assert_eq!(sorted_path.plan.sort_rows, Some(2));
         assert!(sorted_path.plan.operators.contains(&LogicalOperator::Sort));
         assert!(sorted_path.plan.operators.contains(&LogicalOperator::Skip));
+
+        db.upsert_resource(
+            "tenant-a",
+            "query-path-resource",
+            &ResourceWriteRequest {
+                id: Some("resource-path-a".into()),
+                payload: ResourcePayload::Entity {
+                    canonical_id: "path:a".into(),
+                    entity_type: "path-node".into(),
+                    state: "ready".into(),
+                    aliases: Vec::new(),
+                },
+                attributes: BTreeMap::new(),
+                expected_version: None,
+            },
+        )
+        .unwrap();
+        let planner_request = |cypher: &str| QueryRequest {
+            cypher: cypher.into(),
+            parameters: BTreeMap::new(),
+            valid_time: Some(1),
+            max_rows: 10,
+            max_scan_rows: 100,
+            max_join_build_rows: 100,
+            max_path_frontier: 100,
+            max_expanded_edges: 1_000,
+            max_sort_rows: 10,
+            deadline_ms: 1_000,
+            consistency: "strict".into(),
+        };
+        let claim_first = db
+            .query(
+                "tenant-a",
+                &planner_request("MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE c.subject = 'path:a' RETURN c.id, r.id LIMIT 10"),
+            )
+            .unwrap();
+        assert_eq!(claim_first.rows.len(), 1);
+        assert!(
+            claim_first
+                .plan
+                .physical_operators
+                .contains(&PhysicalOperator::ClaimThenIdentityLookup)
+        );
+        let resource_first = db
+            .query(
+                "tenant-a",
+                &planner_request("MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE r.id = 'resource-path-a' RETURN c.id, r.id LIMIT 10"),
+            )
+            .unwrap();
+        assert_eq!(resource_first.rows, claim_first.rows);
+        assert!(
+            resource_first
+                .plan
+                .physical_operators
+                .contains(&PhysicalOperator::ResourceThenClaimAdjacency)
+        );
+        assert_eq!(resource_first.plan.planner_profile, "cognivium-cost-v1");
+        assert_eq!(
+            resource_first.plan.statistics_snapshot,
+            resource_first.snapshot_seq
+        );
+        let state = db.state.read().unwrap();
+        let (bound, _) = cognivium_query::compile(
+            "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN c.id, r.id LIMIT 10",
+            &BTreeMap::new(),
+            state.commit_seq,
+            1,
+            10,
+        )
+        .unwrap();
+        let physical = |operator| PhysicalPlan {
+            planner_profile: "test-oracle".into(),
+            operators: vec![operator],
+            estimated_rows: 0,
+            estimated_cost: 0,
+            statistics_snapshot: state.commit_seq,
+            statistics_stale: false,
+            digest: Digest::blake3(format!("{operator:?}").as_bytes()),
+        };
+        let limits = QueryExecutionLimits {
+            max_scan_rows: 1_000,
+            max_join_build_rows: 1_000,
+            max_path_frontier: 1_000,
+            max_expanded_edges: 10_000,
+            max_sort_rows: 1_000,
+        };
+        let claim_oracle = execute_relationship_query(
+            &state,
+            "tenant-a",
+            &bound,
+            Instant::now(),
+            Duration::from_secs(1),
+            limits,
+            &physical(PhysicalOperator::ClaimThenIdentityLookup),
+        )
+        .unwrap();
+        let resource_oracle = execute_relationship_query(
+            &state,
+            "tenant-a",
+            &bound,
+            Instant::now(),
+            Duration::from_secs(1),
+            limits,
+            &physical(PhysicalOperator::ResourceThenClaimAdjacency),
+        )
+        .unwrap();
+        assert_eq!(claim_oracle.rows, resource_oracle.rows);
+        drop(state);
         assert!(
             db.query(
                 "tenant-a",

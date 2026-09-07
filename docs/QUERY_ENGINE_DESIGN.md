@@ -1,6 +1,6 @@
 # 查询语言、Binder、Planner 与 Explain 设计
 
-状态：Implemented v1 + v2 typed 一跳关系纵向切片；其余关系与成本物理规划按需求矩阵推进
+状态：Implemented v1 + v2 typed 关系、排序分页与成本物理规划纵向切片；其余兼容和规模认证按需求矩阵推进
 
 ## 目标与兼容边界
 
@@ -25,7 +25,7 @@ engine executor ── snapshot-pinned authoritative state
 rows + sanitized PlanTrace
 ```
 
-独立 `query` crate 只拥有 AST、tokenizer/parser、参数绑定、逻辑算子与 explain 数据结构，不依赖 Engine、WAL、HTTP 或具体 index provider。Engine 负责把权威 State 映射为行并执行策略过滤。未来成本优化器和新物理后端通过 logical operator 与统计接口扩展，不把 parser 绑定到某个索引算法。
+独立 `query` crate 拥有 AST、tokenizer/parser、参数绑定、逻辑算子、StatisticsProvider/PhysicalPlanner SPI 和 explain 数据结构，不依赖 Engine、WAL、HTTP 或具体 index provider。Engine 负责提供固定 tenant/snapshot 统计、把权威 State 映射为行并执行策略过滤。新物理后端通过 stable physical operator 与统计接口扩展，不把 parser 绑定到某个索引算法。
 
 ## 已实现语法
 
@@ -62,7 +62,7 @@ QueryContext 至少包含 tenant、snapshot、valid time、deadline、max rows�
 
 ## 可扩展 Planner
 
-LogicalPlan 使用枚举树表达 `ClaimCurrentScan`、`ResourceScan`、`TemporalAsOf`、`PredicateFilter`、`RelationshipExpand`、`NestedLoopJoin`、`Aggregate`、`Project`、`Limit`、`PolicyFilter`。当前关系物理执行以受预算约束的 Resource identity map 构建并确定性探测；后续 PhysicalPlanner 接收 provider capability/statistics/watermark，可替换为 scalar、adjacency、hash 或列式实现，但必须保持 snapshot 与 policy proof。成本比较采用显式估计值和稳定 tie-break，不能依赖 provider 注册顺序。
+LogicalPlan 使用枚举树表达语义算子，PhysicalPlan 独立表达访问与 join 算法。内置成本 planner 接收 tenant/snapshot cardinality、degree 和 watermark，在 Claim-first identity lookup 与 Resource-first Claim adjacency 中稳定选择；Engine 按选择真实分派，两者通过同数据 oracle 差分。统计过期回退 authority-safe Claim-first，Explain 只公开 16 行桶估算。后续可替换为 scalar、hash 或列式实现，但必须保持 snapshot 与 policy proof，且不能依赖 provider 注册顺序。
 
 ## 验收门禁
 

@@ -6,7 +6,7 @@ pub use cognivium_index_catalog::{
     Activation as IndexActivation, GenerationRecord, LifecycleState,
     Reclamation as IndexReclamation,
 };
-pub use cognivium_query::{ExplainMode, LogicalOperator};
+pub use cognivium_query::{ExplainMode, LogicalOperator, PhysicalOperator};
 pub use cognivium_resource_api::{
     ExecutionReceipt, ExecutionReceiptWriteRequest, ExternalProvenanceRef, ManagedWriteResponse,
     MemoryKind, MemoryRecord, MemoryWriteRequest, ProvenanceWriteRequest, ResourceFilter,
@@ -597,8 +597,14 @@ fn default_query_consistency() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryPlanTrace {
     pub plan_digest: String,
+    pub physical_plan_digest: String,
+    pub planner_profile: String,
     pub operators: Vec<LogicalOperator>,
+    pub physical_operators: Vec<PhysicalOperator>,
     pub estimated_rows: usize,
+    pub estimated_cost: u64,
+    pub statistics_snapshot: u64,
+    pub statistics_stale: bool,
     pub actual_rows: Option<usize>,
     pub filtered_rows: Option<usize>,
     #[serde(default)]

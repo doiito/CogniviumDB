@@ -48,6 +48,31 @@
 
 在 1,000 条数据上，持久 provider 的固定图搜索、exact rerank 和双通道合并开销高于内存精确路径，因此它不是小数据默认值。本结果的意义是固定正确性、构建/制品体积和延迟回归口径，不是证明加速；是否切换默认值必须由 10k/100k/1m 分层基准和目标工作负载的交叉点决定。
 
+## 10k 成本规划与稳定排序基线
+
+日期：2026-09-08。使用同一台主机、`production` 构建和 `/tmp` tmpfs；串行写入 10,000 条记录后执行 100 次 `Claim` 全集扫描、snapshot/tenant 统计、物理规划、`subject DESC` 稳定 Top-100。每次均校验恰好返回 100 行，且计划必须实际选择 `AuthorityClaimScan + StableTopWindow`。
+
+```json
+{
+  "records": 10000,
+  "persistent_indexes": false,
+  "write_seconds": 0.1554343,
+  "writes_per_second": 64335.86,
+  "query_iterations": 100,
+  "planner_query_p50_micros": 4441,
+  "planner_query_p95_micros": 6119,
+  "planner_query_p99_micros": 7327,
+  "planner_physical_operators": [
+    "AuthorityClaimScan",
+    "StableTopWindow"
+  ],
+  "database_bytes": 21641814,
+  "commit_seq": 10000
+}
+```
+
+此基线覆盖 10k 单表计划与排序窗口，不等同于 10k 多关系 join 容量认证，也不构成持久介质或并发 SLA。后续仍需补齐高/低选择性 join、100k、冷缓存和并发混合负载矩阵。
+
 正确性检查要求每次查询至少返回一个事实，最终提交序列必须等于写入数。该结果验证 CPU 路径和回归阈值，不代表持久介质性能：tmpfs 的 `sync_data` 不等价于 NVMe/HDD 断电耐久。发布性能声明前必须在目标介质上分别进行冷/热缓存、并发、后台备份、故障恢复和 30 天混合负载测试。
 
 精确 provider 最坏复杂度随索引条目数线性增长；持久 provider 已可显式启用，但尚未完成 10k/100k/1m、冷缓存、并发写入和超内存数据认证。在这些门禁完成前，两组基线都只用于发现版本回退，不作为容量承诺。

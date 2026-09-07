@@ -4,8 +4,8 @@ use std::time::Instant;
 
 use clap::Parser;
 use cogniviumdb::model::{
-    EvidenceInput, IndexActivationRequest, IndexBuildRequest, ObservationInput, RetrievalRequest,
-    TypedValue,
+    EvidenceInput, IndexActivationRequest, IndexBuildRequest, ObservationInput, QueryRequest,
+    RetrievalRequest, TypedValue,
 };
 use cogniviumdb::{Database, DatabaseConfig};
 use serde::Serialize;
@@ -34,6 +34,10 @@ struct Report {
     query_p50_micros: u128,
     query_p95_micros: u128,
     query_p99_micros: u128,
+    planner_query_p50_micros: u128,
+    planner_query_p95_micros: u128,
+    planner_query_p99_micros: u128,
+    planner_physical_operators: Vec<String>,
     database_bytes: u64,
     commit_seq: u64,
     text_index_generation: u64,
@@ -136,6 +140,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         latencies.push(started.elapsed().as_micros());
     }
     latencies.sort_unstable();
+    let mut planner_latencies = Vec::with_capacity(query_iterations);
+    let mut planner_physical_operators = Vec::new();
+    for _ in 0..query_iterations {
+        let started = Instant::now();
+        let result = db.query(
+            "benchmark",
+            &QueryRequest {
+                cypher: "MATCH (c:Claim) RETURN c.subject ORDER BY c.subject DESC LIMIT 100".into(),
+                parameters: BTreeMap::new(),
+                valid_time: Some(1),
+                max_rows: 100,
+                max_scan_rows: args.records.saturating_mul(2).clamp(1, 10_000_000),
+                max_join_build_rows: args.records.clamp(1, 1_000_000),
+                max_path_frontier: 100_000,
+                max_expanded_edges: 1_000_000,
+                max_sort_rows: args.records.clamp(1, 1_000_000),
+                deadline_ms: 30_000,
+                consistency: "strict".into(),
+            },
+        )?;
+        if result.rows.len() != args.records.min(100) {
+            return Err("planner benchmark returned an unexpected row count".into());
+        }
+        planner_latencies.push(started.elapsed().as_micros());
+        if planner_physical_operators.is_empty() {
+            planner_physical_operators = result
+                .plan
+                .physical_operators
+                .iter()
+                .map(|operator| format!("{operator:?}"))
+                .collect();
+        }
+    }
+    planner_latencies.sort_unstable();
     let metrics = db.metrics()?;
     let database_bytes = directory_bytes(&args.data_dir)?;
     let report = Report {
@@ -149,6 +187,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         query_p50_micros: latencies[query_iterations / 2],
         query_p95_micros: latencies[query_iterations * 95 / 100],
         query_p99_micros: latencies[query_iterations * 99 / 100],
+        planner_query_p50_micros: planner_latencies[query_iterations / 2],
+        planner_query_p95_micros: planner_latencies[query_iterations * 95 / 100],
+        planner_query_p99_micros: planner_latencies[query_iterations * 99 / 100],
+        planner_physical_operators,
         database_bytes,
         commit_seq: metrics.commit_seq,
         text_index_generation: metrics.claim_index_generation,
