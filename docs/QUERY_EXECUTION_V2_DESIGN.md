@@ -1,0 +1,135 @@
+# 关系查询、聚合、有界路径与成本规划设计
+
+状态：Approved for implementation
+
+## 目标与兼容边界
+
+现有查询内核只支持单个 `Claim` 或 `Resource` 节点、等值谓词和投影。本设计把它扩展为可验证的只读关系子集：二节点关系模式、受限多跳路径、`COUNT` 聚合、排序/分页和基于 tenant-safe 统计的物理选择。已有单节点语法、参数、双时态和 plan digest 保持兼容。
+
+这不是宣称完整语言兼容。未实现的写语句、无界路径、动态 label/type、用户函数和子查询必须以稳定 `UNSUPPORTED_QUERY` 拒绝，不能静默改写为语义不同的扫描。
+
+## 查询模型
+
+首个 v2 支持以下逻辑实体：
+
+- `Claim`：原子事实及其 status、valid/system interval；
+- `Resource`：Entity/Artifact/Chunk/Policy 等类型化资源；
+- `Evidence`：Claim 的证据记录，只能从 Claim 关系进入，不能跨 tenant 独立枚举。
+
+受支持关系：
+
+- `(c:Claim)-[:SUBJECT]->(r:Resource)`：`c.subject` 等于 Resource ID，或等于 Entity 的 canonical ID；
+- `(c:Claim)-[:OBJECT]->(r:Resource)`：Claim object 为匹配 Resource ID/canonical ID；
+- `(c:Claim)-[:EVIDENCED_BY]->(e:Evidence)`：Evidence ID 位于 Claim evidence IDs；
+- `(c:Claim)-[:RELATED*min..max]->(n:Claim)`：通过共享 subject/object Resource 标识做有界事实图扩展。
+
+方向必须显式；首版不接受无向或可变关系类型。`RELATED` 的 `min` 为 1，`max` 为 1..8；缺少上界一律拒绝。
+
+## AST、绑定与类型系统
+
+```text
+QueryAst
+├── NodePattern(alias, label)
+├── optional RelationshipPattern(type, direction, min_hops, max_hops)
+├── optional NodePattern(alias, label)
+├── temporal clauses
+├── typed boolean predicates
+├── ProjectionExpr(alias.field | alias | COUNT(...))
+├── ORDER BY projection ASC|DESC
+├── SKIP
+└── LIMIT
+```
+
+Binder 建立 alias→entity type 映射，并在生成计划前完成：字段白名单、关系两端类型、参数存在性、数值类型、聚合规则、时间范围和预算验证。禁止 alias shadow、未知字段、投影外排序、聚合与非聚合无 group key 混用。所有外部参数保持值绑定，绝不拼接回 query text。
+
+Bound plan 使用稳定、可序列化的 typed expression，不把 parser token 或原始敏感值写入 trace。plan digest 绑定结构、字段、关系、方向、hop、排序、limit、snapshot、valid time 和 planner profile；参数值仅绑定影响结果的规范 JSON digest。
+
+## 强制安全算子
+
+每个扫描分支在任何 join/path 前都必须包含：
+
+```text
+TenantFilter -> TemporalAsOf -> PolicyFilter -> PredicateFilter
+```
+
+Evidence 分支额外验证 Evidence tenant、commit sequence 和 Claim 引用。关系连接不能把一侧通过过滤的 ID 当作另一侧已授权证明；两侧分别过滤。最终投影前再次验证 row 中所有对象属于 QueryContext tenant。
+
+## 逻辑与物理算子
+
+新增逻辑算子：`RelationshipExpand`、`EvidenceJoin`、`HashJoin`、`NestedLoopJoin`、`Aggregate`、`Sort`、`Skip`。物理计划单独表示访问路径，避免把逻辑语义和算法选择混为一体：
+
+- `IdLookup`：唯一 ID/canonical ID；
+- `ScalarIndexScan`：Resource exact/prefix/range/time；
+- `ClaimCurrentScan`：权威当前或历史版本；
+- `AdjacencyExpand`：内存 adjacency map 的有界 BFS；
+- `HashJoin`：较小已过滤侧构建 bounded hash table；
+- `NestedLoopJoin`：小 outer + 唯一 lookup；
+- `StreamingCount`：不物化完整结果；
+- `TopKSort`：有 LIMIT 时保持 bounded heap，否则受 max_rows 限制。
+
+## 统计与成本模型
+
+统计来自当前权威 snapshot，按 logical domain 汇总，不暴露 tenant 名或敏感值：
+
+- visible Claim/Resource/Evidence cardinality；
+- Claim status/predicate 的 capped frequency；
+- Resource kind cardinality和 canonical ID uniqueness；
+- subject/object 平均与 P95 degree；
+- scalar index entries/watermark；
+- estimated predicate selectivity。
+
+首版成本为 checked integer score：`estimated_rows × per_row_cost + lookup_cost + materialization_cost`。候选物理计划至少比较 `filtered Claim -> Resource lookup` 与 `filtered Resource -> Claim adjacency`。相同成本使用稳定枚举顺序，保证相同 snapshot/profile 产生相同 plan digest。统计过期或索引水位不足时选择权威扫描并在 Explain 标记 degradation。
+
+统计必须 tenant-safe：API 只返回估算行数和选择的算子，不返回频率 key、其他 tenant 数量或直方图边界。小基数结果可做固定粒度模糊化，防止 Explain 成为侧信道。
+
+## 执行与资源预算
+
+ExecutionContext 传递单一绝对 deadline，并限制：扫描行、join build rows、path frontier、visited edges、输出行、排序行和估算 JSON bytes。所有乘加使用 checked arithmetic。执行顺序：
+
+1. 获取固定 state read snapshot；
+2. 创建两侧 tenant/time/policy 可见迭代器；
+3. 按物理计划执行 lookup/join/expand；
+4. 每个循环检查 deadline 与预算；
+5. 聚合或投影；
+6. 稳定排序（相同 key 以 canonical row digest 断平）；
+7. SKIP/LIMIT；
+8. 生成不含敏感值的 Analyze 统计。
+
+路径 BFS 的 visited key 为 `(claim_id, depth)`，邻接按 ResourceID/ClaimID 排序，结果确定。达到 frontier/edge/deadline 预算时 strict 查询返回错误；GraphRAG 的部分结果语义不自动套用到通用查询。
+
+## Explain/Analyze
+
+QueryPlanTrace 增加：planner profile、physical operators、estimated cost、join order、scanned rows、join build/probe rows、expanded edges、sort rows、是否使用 stale/fallback index。`EXPLAIN` 不执行且 `actual_*` 为空；`EXPLAIN ANALYZE` 执行并填充实际计数。字段值、tenant、原始 query vector 和证据正文不进入 trace。
+
+## 模块化结构
+
+```text
+cognivium-query
+├── lexer/parser
+├── typed AST + binder
+├── logical rewrite
+├── StatisticsProvider contract
+├── cost planner
+└── immutable logical/physical plan
+
+engine/query-executor
+├── authority-safe scans
+├── relationship adapters
+├── join/aggregate/path operators
+├── budget/deadline
+└── execution counters
+```
+
+查询 crate 不依赖 Engine 模型；通过 schema/field/relationship catalog 和统计 contract 注入能力。新增 join、path 或 index 算法不得修改 parser 的安全边界。
+
+## 验收门禁
+
+- parser：大小写、转义、参数、关系方向、hop 边界、写语句/无界路径拒绝；
+- binder：alias/type/field、聚合混用、排序投影、future snapshot、预算；
+- planner：统计改变 join order、相同输入稳定 digest、stale index 回退；
+- executor：SUBJECT/OBJECT/EVIDENCED_BY、COUNT、排序分页、1..8 hop；
+- 安全：两侧 tenant、valid/system time、deleted/status/policy、Explain 侧信道；
+- 正确性：hash/nested-loop 与朴素 oracle 差分，重复边和环；
+- 非功能：10k/100k 行 join/path，P50/P95/P99、峰值 build rows、deadline；
+- E2E：写入 Resource/Claim/Evidence→关系查询→历史查询→aggregate→Explain Analyze→重启。
+
