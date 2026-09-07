@@ -1,0 +1,633 @@
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
+use std::sync::Mutex;
+
+use cognivium_common::{Digest, Result, StableError};
+use cognivium_index_api::{
+    ArtifactFile, ArtifactKey, ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed,
+    ArtifactSnapshot, ArtifactStore,
+};
+use uuid::Uuid;
+
+const MANIFEST_FILE: &str = "MANIFEST.json";
+const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ARTIFACT_FILES: usize = 4_096;
+
+#[derive(Debug)]
+pub struct LocalArtifactStore {
+    root: PathBuf,
+    max_file_bytes: u64,
+    max_generation_bytes: u64,
+    #[cfg(test)]
+    failure: Mutex<Option<PublishFailurePoint>>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublishFailurePoint {
+    FileSync,
+    TemporaryDirectorySync,
+    Rename,
+    ParentDirectorySync,
+}
+
+impl LocalArtifactStore {
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        fs::create_dir_all(root.join("generations")).map_err(io_error)?;
+        fs::create_dir_all(root.join("quarantine")).map_err(io_error)?;
+        sync_directory(&root)?;
+        Ok(Self {
+            root,
+            max_file_bytes: 256 * 1024 * 1024,
+            max_generation_bytes: 1024 * 1024 * 1024,
+            #[cfg(test)]
+            failure: Mutex::new(None),
+        })
+    }
+
+    pub fn with_limits(mut self, max_file_bytes: u64, max_generation_bytes: u64) -> Result<Self> {
+        if max_file_bytes == 0 || max_generation_bytes == 0 || max_file_bytes > max_generation_bytes
+        {
+            return Err(error(
+                "INVALID_ARTIFACT_LIMIT",
+                "artifact limits are invalid",
+            ));
+        }
+        self.max_file_bytes = max_file_bytes;
+        self.max_generation_bytes = max_generation_bytes;
+        Ok(self)
+    }
+
+    fn generation_path(&self, key: &ArtifactKey) -> Result<PathBuf> {
+        validate_key(key)?;
+        let index_digest = Digest::blake3(key.index_id.as_str().as_bytes());
+        Ok(self.root.join("generations").join(format!(
+            "i-{}-g-{:020}",
+            index_digest.value, key.generation.0
+        )))
+    }
+
+    #[cfg(test)]
+    fn inject_once(&self, point: PublishFailurePoint) {
+        *self.failure.lock().unwrap() = Some(point);
+    }
+
+    #[cfg(test)]
+    fn maybe_fail(&self, point: PublishFailurePoint) -> Result<()> {
+        let mut failure = self.failure.lock().unwrap();
+        if failure.as_ref() == Some(&point) {
+            *failure = None;
+            Err(error(
+                "ARTIFACT_INJECTED_FAILURE",
+                format!("injected artifact I/O failure at {point:?}"),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn quarantine_uncertain_publish(&self, final_path: &Path) {
+        if !final_path.exists() {
+            return;
+        }
+        let destination = self
+            .root
+            .join("quarantine")
+            .join(format!("uncertain-{}", Uuid::now_v7()));
+        if fs::rename(final_path, destination).is_ok() {
+            let _ = sync_directory(&self.root.join("generations"));
+            let _ = sync_directory(&self.root.join("quarantine"));
+        }
+    }
+}
+
+impl ArtifactStore for LocalArtifactStore {
+    fn publish(
+        &self,
+        seed: ArtifactManifestSeed,
+        files: BTreeMap<String, Vec<u8>>,
+    ) -> Result<ArtifactManifest> {
+        validate_key(&seed.key)?;
+        validate_digest(&seed.descriptor_digest)?;
+        validate_digest(&seed.config_digest)?;
+        if files.is_empty() || files.len() > MAX_ARTIFACT_FILES {
+            return Err(error(
+                "INVALID_ARTIFACT",
+                "artifact file count is outside the allowed range",
+            ));
+        }
+        let mut metadata = BTreeMap::new();
+        let mut total_bytes = 0_u64;
+        for (name, bytes) in &files {
+            validate_filename(name)?;
+            let length = u64::try_from(bytes.len())
+                .map_err(|_| error("ARTIFACT_LIMIT", "artifact file length overflow"))?;
+            if length > self.max_file_bytes {
+                return Err(error("ARTIFACT_LIMIT", "artifact file exceeds byte limit"));
+            }
+            total_bytes = total_bytes
+                .checked_add(length)
+                .ok_or_else(|| error("ARTIFACT_LIMIT", "artifact byte count overflow"))?;
+            if total_bytes > self.max_generation_bytes {
+                return Err(error(
+                    "ARTIFACT_LIMIT",
+                    "artifact generation exceeds byte limit",
+                ));
+            }
+            metadata.insert(
+                name.clone(),
+                ArtifactFile {
+                    bytes: length,
+                    digest: Digest::blake3(bytes),
+                },
+            );
+        }
+        let body = ArtifactManifestBody {
+            seed,
+            files: metadata,
+            total_bytes,
+        };
+        let body_bytes = serde_json::to_vec(&body).map_err(json_error)?;
+        let manifest = ArtifactManifest {
+            manifest_digest: Digest::blake3(&body_bytes),
+            body,
+        };
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(json_error)?;
+        if manifest_bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(error(
+                "ARTIFACT_LIMIT",
+                "artifact manifest exceeds byte limit",
+            ));
+        }
+        let final_path = self.generation_path(&manifest.body.seed.key)?;
+        if final_path.exists() {
+            return Err(error(
+                "ARTIFACT_EXISTS",
+                "published artifact generation is immutable",
+            ));
+        }
+        let parent = final_path
+            .parent()
+            .ok_or_else(|| error("INVALID_ARTIFACT_PATH", "artifact parent is missing"))?;
+        let temporary = parent.join(format!(".tmp-{}", Uuid::now_v7()));
+        fs::create_dir(&temporary).map_err(io_error)?;
+        let result = (|| {
+            for (name, bytes) in &files {
+                #[cfg(test)]
+                self.maybe_fail(PublishFailurePoint::FileSync)?;
+                write_new_synced(&temporary.join(name), bytes)?;
+            }
+            #[cfg(test)]
+            self.maybe_fail(PublishFailurePoint::FileSync)?;
+            write_new_synced(&temporary.join(MANIFEST_FILE), &manifest_bytes)?;
+            #[cfg(test)]
+            self.maybe_fail(PublishFailurePoint::TemporaryDirectorySync)?;
+            sync_directory(&temporary)?;
+            #[cfg(test)]
+            self.maybe_fail(PublishFailurePoint::Rename)?;
+            fs::rename(&temporary, &final_path).map_err(io_error)?;
+            #[cfg(test)]
+            self.maybe_fail(PublishFailurePoint::ParentDirectorySync)
+                .inspect_err(|_| self.quarantine_uncertain_publish(&final_path))?;
+            if let Err(value) = sync_directory(parent) {
+                self.quarantine_uncertain_publish(&final_path);
+                return Err(value);
+            }
+            Ok(manifest)
+        })();
+        if result.is_err() && temporary.exists() {
+            let _ = fs::remove_dir_all(&temporary);
+        }
+        result
+    }
+
+    fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot> {
+        let directory = self.generation_path(key)?;
+        validate_digest(expected_manifest)?;
+        let directory_metadata = fs::symlink_metadata(&directory).map_err(io_error)?;
+        if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
+            return Err(error(
+                "ARTIFACT_CORRUPT",
+                "artifact generation is not a regular directory",
+            ));
+        }
+        let manifest_path = directory.join(MANIFEST_FILE);
+        let manifest_metadata = fs::symlink_metadata(&manifest_path).map_err(io_error)?;
+        if manifest_metadata.file_type().is_symlink() || !manifest_metadata.is_file() {
+            return Err(error(
+                "ARTIFACT_CORRUPT",
+                "artifact manifest is not a regular file",
+            ));
+        }
+        if manifest_metadata.len() > MAX_MANIFEST_BYTES as u64 {
+            return Err(error("ARTIFACT_CORRUPT", "artifact manifest exceeds limit"));
+        }
+        let manifest_bytes = fs::read(manifest_path).map_err(io_error)?;
+        if manifest_bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(error("ARTIFACT_CORRUPT", "artifact manifest exceeds limit"));
+        }
+        let manifest: ArtifactManifest = serde_json::from_slice(&manifest_bytes)
+            .map_err(|value| error("ARTIFACT_CORRUPT", value.to_string()))?;
+        if manifest.body.files.is_empty() || manifest.body.files.len() > MAX_ARTIFACT_FILES {
+            return Err(error(
+                "ARTIFACT_CORRUPT",
+                "artifact file count is outside the allowed range",
+            ));
+        }
+        validate_digest(&manifest.manifest_digest)
+            .map_err(|value| error("ARTIFACT_CORRUPT", value.message))?;
+        validate_digest(&manifest.body.seed.descriptor_digest)
+            .map_err(|value| error("ARTIFACT_CORRUPT", value.message))?;
+        validate_digest(&manifest.body.seed.config_digest)
+            .map_err(|value| error("ARTIFACT_CORRUPT", value.message))?;
+        if manifest.body.total_bytes > self.max_generation_bytes {
+            return Err(error(
+                "ARTIFACT_CORRUPT",
+                "artifact generation exceeds limit",
+            ));
+        }
+        let body_bytes = serde_json::to_vec(&manifest.body).map_err(json_error)?;
+        if &manifest.manifest_digest != expected_manifest
+            || Digest::blake3(&body_bytes) != manifest.manifest_digest
+            || &manifest.body.seed.key != key
+        {
+            return Err(error(
+                "ARTIFACT_CORRUPT",
+                "artifact manifest identity or digest mismatch",
+            ));
+        }
+        let mut expected_entries = manifest.body.files.keys().cloned().collect::<BTreeSet<_>>();
+        expected_entries.insert(MANIFEST_FILE.to_owned());
+        let mut actual_entries = BTreeSet::new();
+        for entry in fs::read_dir(&directory).map_err(io_error)? {
+            if actual_entries.len() > MAX_ARTIFACT_FILES {
+                return Err(error(
+                    "ARTIFACT_CORRUPT",
+                    "artifact directory contains too many entries",
+                ));
+            }
+            let entry = entry.map_err(io_error)?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| error("ARTIFACT_CORRUPT", "artifact filename is not UTF-8"))?;
+            actual_entries.insert(name);
+        }
+        if actual_entries != expected_entries {
+            return Err(error(
+                "ARTIFACT_CORRUPT",
+                "artifact directory entries do not match manifest",
+            ));
+        }
+        let mut files = BTreeMap::new();
+        let mut total_bytes = 0_u64;
+        for (name, metadata) in &manifest.body.files {
+            validate_filename(name)?;
+            if metadata.bytes > self.max_file_bytes {
+                return Err(error("ARTIFACT_CORRUPT", "artifact file exceeds limit"));
+            }
+            let path = directory.join(name);
+            let file_metadata = fs::symlink_metadata(&path).map_err(io_error)?;
+            if file_metadata.file_type().is_symlink() || !file_metadata.is_file() {
+                return Err(error(
+                    "ARTIFACT_CORRUPT",
+                    "artifact entry is not a regular file",
+                ));
+            }
+            if file_metadata.len() != metadata.bytes {
+                return Err(error("ARTIFACT_CORRUPT", "artifact file length mismatch"));
+            }
+            let bytes = fs::read(path).map_err(io_error)?;
+            if u64::try_from(bytes.len()).ok() != Some(metadata.bytes)
+                || Digest::blake3(&bytes) != metadata.digest
+            {
+                return Err(error(
+                    "ARTIFACT_CORRUPT",
+                    "artifact file verification failed",
+                ));
+            }
+            total_bytes = total_bytes
+                .checked_add(metadata.bytes)
+                .ok_or_else(|| error("ARTIFACT_CORRUPT", "artifact size overflow"))?;
+            if total_bytes > self.max_generation_bytes {
+                return Err(error(
+                    "ARTIFACT_CORRUPT",
+                    "artifact generation exceeds limit",
+                ));
+            }
+            files.insert(name.clone(), bytes);
+        }
+        if total_bytes != manifest.body.total_bytes {
+            return Err(error("ARTIFACT_CORRUPT", "artifact total size mismatch"));
+        }
+        Ok(ArtifactSnapshot { manifest, files })
+    }
+
+    fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<()> {
+        if reason.trim().is_empty() || reason.len() > 1024 {
+            return Err(error("INVALID_QUARANTINE", "bounded reason is required"));
+        }
+        let source = self.generation_path(key)?;
+        if !source.exists() {
+            return Err(error(
+                "ARTIFACT_NOT_FOUND",
+                "artifact generation is missing",
+            ));
+        }
+        let reason_digest = Digest::blake3(reason.as_bytes());
+        let destination = self.root.join("quarantine").join(format!(
+            "q-{}-g-{:020}-{}",
+            Digest::blake3(key.index_id.as_str().as_bytes()).value,
+            key.generation.0,
+            &reason_digest.value[..16]
+        ));
+        if destination.exists() {
+            return Err(error(
+                "QUARANTINE_EXISTS",
+                "quarantine target already exists",
+            ));
+        }
+        fs::rename(source, destination).map_err(io_error)?;
+        sync_directory(&self.root.join("generations"))?;
+        sync_directory(&self.root.join("quarantine"))
+    }
+}
+
+fn validate_key(key: &ArtifactKey) -> Result<()> {
+    if key.generation.0 == 0 || key.index_id.as_str().len() > 4096 {
+        Err(error("INVALID_ARTIFACT_KEY", "artifact key is invalid"))
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_filename(name: &str) -> Result<()> {
+    let path = Path::new(name);
+    if name.is_empty()
+        || name.len() > 128
+        || path.components().count() != 1
+        || !matches!(path.components().next(), Some(Component::Normal(_)))
+        || name == MANIFEST_FILE
+        || !name
+            .chars()
+            .all(|value| value.is_ascii_alphanumeric() || matches!(value, '.' | '_' | '-'))
+    {
+        Err(error(
+            "INVALID_ARTIFACT_PATH",
+            "artifact filename must be one safe relative component",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_digest(digest: &Digest) -> Result<()> {
+    if digest.algorithm != "blake3"
+        || digest.value.len() != 64
+        || !digest.value.bytes().all(|value| value.is_ascii_hexdigit())
+    {
+        Err(error(
+            "INVALID_ARTIFACT_DIGEST",
+            "artifact digest must be a canonical blake3 digest",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(io_error)?;
+    file.write_all(bytes).map_err(io_error)?;
+    file.sync_all().map_err(io_error)
+}
+
+fn sync_directory(path: &Path) -> Result<()> {
+    OpenOptions::new()
+        .read(true)
+        .open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(io_error)
+}
+
+fn io_error(value: std::io::Error) -> StableError {
+    error("ARTIFACT_IO", value.to_string())
+}
+
+fn json_error(value: serde_json::Error) -> StableError {
+    error("ARTIFACT_FORMAT", value.to_string())
+}
+
+fn error(code: impl Into<String>, message: impl Into<String>) -> StableError {
+    StableError::new(code, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cognivium_index_api::{ArtifactManifestSeed, FormatVersion, IndexWatermark};
+    use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId};
+
+    fn artifact_key(generation: u64) -> ArtifactKey {
+        ArtifactKey {
+            index_id: IndexId::parse("search-primary").unwrap(),
+            generation: Generation(generation),
+        }
+    }
+
+    fn seed(generation: u64) -> ArtifactManifestSeed {
+        ArtifactManifestSeed {
+            format: FormatVersion { major: 1, minor: 0 },
+            key: artifact_key(generation),
+            provider: ProviderId::parse("test.persistent").unwrap(),
+            descriptor_digest: Digest::blake3(b"descriptor"),
+            config_digest: Digest::blake3(b"config"),
+            watermark: IndexWatermark {
+                base_seq: CommitSeq(10),
+                delta_seq: CommitSeq(12),
+                schema_generation: Generation(3),
+                policy_generation: Generation(4),
+            },
+        }
+    }
+
+    fn files() -> BTreeMap<String, Vec<u8>> {
+        BTreeMap::from([
+            ("dictionary.bin".to_owned(), b"alpha\nbeta".to_vec()),
+            ("postings.bin".to_owned(), vec![1, 2, 3, 5, 8]),
+        ])
+    }
+
+    #[test]
+    fn publish_open_is_verified_and_deterministic() {
+        let first_directory = tempfile::tempdir().unwrap();
+        let first_store = LocalArtifactStore::open(first_directory.path()).unwrap();
+        let first = first_store.publish(seed(1), files()).unwrap();
+        let snapshot = first_store
+            .open(&artifact_key(1), &first.manifest_digest)
+            .unwrap();
+        assert_eq!(snapshot.manifest, first);
+        assert_eq!(snapshot.files, files());
+        assert_eq!(snapshot.manifest.body.total_bytes, 15);
+
+        let second_directory = tempfile::tempdir().unwrap();
+        let second_store = LocalArtifactStore::open(second_directory.path()).unwrap();
+        let second = second_store.publish(seed(1), files()).unwrap();
+        assert_eq!(first.manifest_digest, second.manifest_digest);
+    }
+
+    #[test]
+    fn published_generation_is_immutable() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        store.publish(seed(1), files()).unwrap();
+        let error = store.publish(seed(1), files()).unwrap_err();
+        assert_eq!(error.code, "ARTIFACT_EXISTS");
+    }
+
+    #[test]
+    fn injected_publish_failures_never_expose_partial_generations() {
+        for point in [
+            PublishFailurePoint::FileSync,
+            PublishFailurePoint::TemporaryDirectorySync,
+            PublishFailurePoint::Rename,
+            PublishFailurePoint::ParentDirectorySync,
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = LocalArtifactStore::open(directory.path()).unwrap();
+            store.inject_once(point);
+            assert_eq!(
+                store.publish(seed(1), files()).unwrap_err().code,
+                "ARTIFACT_INJECTED_FAILURE"
+            );
+            assert!(
+                fs::read_dir(directory.path().join("generations"))
+                    .unwrap()
+                    .next()
+                    .is_none(),
+                "failure at {point:?} exposed a generation"
+            );
+            let manifest = store.publish(seed(1), files()).unwrap();
+            assert!(
+                store
+                    .open(&artifact_key(1), &manifest.manifest_digest)
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unsafe_names_and_resource_limit_violations() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(directory.path())
+            .unwrap()
+            .with_limits(4, 8)
+            .unwrap();
+        let unsafe_files = BTreeMap::from([("../escape".to_owned(), vec![1])]);
+        assert_eq!(
+            store.publish(seed(1), unsafe_files).unwrap_err().code,
+            "INVALID_ARTIFACT_PATH"
+        );
+        assert_eq!(
+            store.publish(seed(2), files()).unwrap_err().code,
+            "ARTIFACT_LIMIT"
+        );
+    }
+
+    #[test]
+    fn detects_wrong_manifest_file_tampering_and_unexpected_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        let manifest = store.publish(seed(1), files()).unwrap();
+        assert_eq!(
+            store
+                .open(&artifact_key(1), &Digest::blake3(b"wrong"))
+                .unwrap_err()
+                .code,
+            "ARTIFACT_CORRUPT"
+        );
+
+        let path = store.generation_path(&artifact_key(1)).unwrap();
+        fs::write(path.join("postings.bin"), b"tampered").unwrap();
+        assert_eq!(
+            store
+                .open(&artifact_key(1), &manifest.manifest_digest)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_CORRUPT"
+        );
+
+        let second = store.publish(seed(2), files()).unwrap();
+        let second_path = store.generation_path(&artifact_key(2)).unwrap();
+        fs::write(second_path.join("unexpected.bin"), b"extra").unwrap();
+        assert_eq!(
+            store
+                .open(&artifact_key(2), &second.manifest_digest)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_CORRUPT"
+        );
+    }
+
+    #[test]
+    fn open_enforces_current_resource_limits_before_loading_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let writer = LocalArtifactStore::open(directory.path()).unwrap();
+        let manifest = writer.publish(seed(1), files()).unwrap();
+        let constrained = LocalArtifactStore::open(directory.path())
+            .unwrap()
+            .with_limits(4, 8)
+            .unwrap();
+        assert_eq!(
+            constrained
+                .open(&artifact_key(1), &manifest.manifest_digest)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_CORRUPT"
+        );
+    }
+
+    #[test]
+    fn quarantine_removes_generation_from_read_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        let manifest = store.publish(seed(1), files()).unwrap();
+        store
+            .quarantine(&artifact_key(1), "digest mismatch")
+            .unwrap();
+        let error = store
+            .open(&artifact_key(1), &manifest.manifest_digest)
+            .unwrap_err();
+        assert_eq!(error.code, "ARTIFACT_IO");
+        assert!(!store.generation_path(&artifact_key(1)).unwrap().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_artifact_files() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        let manifest = store.publish(seed(1), files()).unwrap();
+        let path = store.generation_path(&artifact_key(1)).unwrap();
+        fs::remove_file(path.join("postings.bin")).unwrap();
+        symlink(path.join("dictionary.bin"), path.join("postings.bin")).unwrap();
+        assert_eq!(
+            store
+                .open(&artifact_key(1), &manifest.manifest_digest)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_CORRUPT"
+        );
+    }
+}

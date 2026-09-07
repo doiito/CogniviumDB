@@ -238,6 +238,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-index-artifact-local"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "cognivium-index-catalog"
 version = "0.1.0"
 dependencies = [

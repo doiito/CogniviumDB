@@ -19,7 +19,7 @@
 | 备份/恢复/校验/迁移 | Partial | 分段 WAL、checkpoint、backup/verify 与 E2E | 专用 migrate、保留策略与 WAL 安全回收 |
 | Rust/Go/Java 8 SDK/C ABI | Missing | Rust crate 仅为内部 API | 版本化客户端与 ABI 兼容测试 |
 | 查询语言/优化器/Explain | Partial | 独立 parser/binder/logical-plan crate、参数化 Claim/Resource 单节点只读子集、强制 tenant/time/policy 算子、稳定 plan digest、Explain/Analyze、deadline/row budget、HTTP E2E | 关系模式、join/aggregate/path、基于统计的物理规划、完整兼容测试 |
-| 在线索引重建/generation 切换 | Partial | durable catalog、固定快照 shadow build、provider 配置摘要校验、CAS 激活、共享 handle 切换、retained rollback、WAL/checkpoint 恢复与 HTTP E2E | 同步故障注入、并发 reader/切换压力、artifact 持久化与安全回收 |
+| 在线索引重建/generation 切换 | Partial | durable catalog、固定快照 shadow build、provider 配置摘要校验、CAS 激活、共享 handle 切换、retained rollback、WAL/checkpoint 恢复与 HTTP E2E；独立 ArtifactStore 已实现 canonical manifest、不可变原子发布、打开强校验、资源上限、quarantine 与 sync/rename 故障注入 | provider artifact open/verify 集成、并发 reader/切换压力、lease-aware 安全回收 |
 | 高可用/只读副本/分片 | Missing | 单 writer 锁 | 同步协议、fencing、failover 故障矩阵 |
 
 ## 非功能验收

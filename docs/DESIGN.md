@@ -33,6 +33,7 @@ crates/
 ├── semantic/               Context、canonical form、Shape、projection rule
 ├── policy/                 RBAC/ABAC、purpose、authoritative filter
 ├── index-api/              Index SPI、能力、生命周期、候选和统计
+├── index-artifact-local/   不可变 generation 制品、canonical manifest、强校验与 quarantine
 ├── index-scalar/           unique/hash/range/bitmap/temporal
 ├── index-fulltext/         analyzer、posting、BM25、phrase
 ├── index-vector-exact/     精确距离与重排 oracle

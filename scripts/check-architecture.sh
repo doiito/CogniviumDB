@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if rg -n 'cognivium-index-memory|cognivium-storage-local|cogniviumdb' \
+if rg -n 'cognivium-index-memory|cognivium-index-catalog|cognivium-storage-local|cogniviumdb' \
   crates/index-api/Cargo.toml \
+  crates/index-artifact-local/Cargo.toml \
   crates/query/Cargo.toml \
   crates/semantic/Cargo.toml \
   crates/resource-api/Cargo.toml \
@@ -20,6 +21,7 @@ if rg -n 'unsafe[[:space:]]*\{' \
   crates/storage-api \
   crates/storage-local \
   crates/index-api \
+  crates/index-artifact-local \
   crates/query \
   crates/semantic \
   crates/index-catalog \

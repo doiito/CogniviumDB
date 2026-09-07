@@ -6,6 +6,7 @@ members = [
     "crates/storage-api",
     "crates/storage-local",
     "crates/index-api",
+    "crates/index-artifact-local",
     "crates/index-catalog",
     "crates/index-memory",
     "crates/resource-api",

@@ -22,6 +22,7 @@
 - `resource-api`：Resource/Entity/Artifact/Chunk、Agent Memory、ExternalProvenanceRef 和 ExecutionReceipt 的稳定契约与有界校验。
 - `index-scalar`：通过 IndexProvider SPI 提供 exact/range/prefix/temporal 候选召回，不拥有权限或可见性真相。
 - `index-catalog`：独立验证 generation 的 building/ready/active/retired/failed 状态机、watermark 门禁、乐观激活与安全回滚。
+- `index-artifact-local`：实现与索引算法解耦的 byte-oriented ArtifactStore；统一生成 manifest，原子发布不可变 generation，打开前校验身份、摘要、长度、目录集合和资源上限，并隔离不可信制品。
 - `engine`：单提交器、幂等表、内存状态、索引水位、门禁、时态读取、checkpoint、备份与校验。
 - `retrieval`：Unicode 文本词项/中文二元组、精确余弦、RRF 融合、受预算图扩展、证据打包。
 - `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。

@@ -140,6 +140,59 @@ pub struct IndexStatistics {
     pub watermark: IndexWatermark,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ArtifactKey {
+    pub index_id: IndexId,
+    pub generation: Generation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactFile {
+    pub bytes: u64,
+    pub digest: Digest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactManifestSeed {
+    pub format: FormatVersion,
+    pub key: ArtifactKey,
+    pub provider: ProviderId,
+    pub descriptor_digest: Digest,
+    pub config_digest: Digest,
+    pub watermark: IndexWatermark,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactManifestBody {
+    pub seed: ArtifactManifestSeed,
+    pub files: BTreeMap<String, ArtifactFile>,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactManifest {
+    pub body: ArtifactManifestBody,
+    pub manifest_digest: Digest,
+}
+
+#[derive(Debug, Clone)]
+pub struct ArtifactSnapshot {
+    pub manifest: ArtifactManifest,
+    pub files: BTreeMap<String, Vec<u8>>,
+}
+
+pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
+    fn publish(
+        &self,
+        seed: ArtifactManifestSeed,
+        files: BTreeMap<String, Vec<u8>>,
+    ) -> Result<ArtifactManifest>;
+
+    fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot>;
+
+    fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<()>;
+}
+
 pub trait Index: Send + Sync + std::fmt::Debug {
     fn descriptor(&self) -> &IndexDescriptor;
     fn watermark(&self) -> IndexWatermark;

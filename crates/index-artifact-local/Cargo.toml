@@ -1,0 +1,19 @@
+[package]
+name = "cognivium-index-artifact-local"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+
+[dependencies]
+cognivium-common = { path = "../common" }
+cognivium-types = { path = "../types" }
+cognivium-index-api = { path = "../index-api" }
+serde_json = "1.0.151"
+uuid = { version = "1.26.0", features = ["v7"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true
