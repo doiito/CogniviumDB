@@ -12,15 +12,16 @@
 
 ## 备份与恢复
 
-`backup` 在固定提交点复制 FORMAT、CURRENT 和 WAL 到新目录，逐文件计算 BLAKE3，并原子发布 `BACKUP-MANIFEST.json`。目标目录必须不存在，避免覆盖历史备份。恢复时把整个备份复制到新的空目录，先运行 `verify`，再切换服务；不要直接覆盖活动数据目录。
+`checkpoint` 在固定 commit sequence 生成不可变 base segment，校验并同步后原子切换 base Manifest。`backup` 在固定提交点复制 FORMAT、CURRENT、WAL Manifest 所引用的 segment 及 base Manifest 所引用的 checkpoint segment，逐文件计算 BLAKE3，并原子发布 `BACKUP-MANIFEST.json`。目标目录必须不存在，避免覆盖历史备份。恢复时把整个备份复制到新的空目录，先运行 `verify`，再切换服务；不要直接覆盖活动数据目录。
 
 ## 故障处置
 
-- 尾部不完整 WAL：启动时忽略并保留原文件，随后 append 前截到最后有效偏移。
-- 中部 CRC/marker 错误：启动失败，保持数据不变；从已验证备份恢复。
+- current segment 尾部不完整 WAL：启动时忽略，随后 append 前截到最后有效偏移。
+- sealed segment hash chain 或任意中部 CRC/marker 错误：启动失败，保持数据不变；从已验证备份恢复。
+- checkpoint 校验失败：不得绕过验证手工提高 watermark；恢复旧的已验证 Manifest 或整库备份。
 - 磁盘只读或同步失败：本次提交失败且不发布内存状态，readiness 变为失败。
 - 索引异常：重启从 WAL 重建；主数据校验失败时不要继续写入。
 
 ## 容量
 
-WAL 是当前 Preview 的主存储，应监控增长并预留备份双份空间。达到百万级长期事实或恢复时间超出 SLO 前，应先交付 checkpoint/compaction 版本，不应无限扩大单 WAL。
+持续监控 WAL segment 数、current segment 大小、`storage_head`、`index_delta_seq` 与 durable commit sequence 之间的差值，并预留至少一份完整备份的额外空间。当恢复时间接近 SLO 时应提前生成 checkpoint。当前实现未自动回收 checkpoint watermark 之前的 WAL；在归档/备份保留策略完成前不得手工删除 segment。

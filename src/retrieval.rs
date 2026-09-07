@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use cognivium_common::{Deadline, ResourceBudget};
+use cognivium_index_api::{Index, IndexQuery};
+use cognivium_types::{CommitSeq, TenantId};
 use uuid::Uuid;
 
 use crate::engine::{State, now_millis};
@@ -15,6 +18,7 @@ struct Candidate {
 
 pub(crate) fn retrieve(
     state: &State,
+    index: &dyn Index,
     tenant: &str,
     request: &RetrievalRequest,
 ) -> Result<EvidenceBundle> {
@@ -36,8 +40,26 @@ pub(crate) fn retrieve(
     let mut text_ranked = Vec::new();
     let mut vector_ranked = Vec::new();
     let mut degradation = Vec::new();
+    let indexed_ids = if snapshot == state.commit_seq {
+        match index_candidates(index, tenant, request, &query_terms, snapshot) {
+            Ok(ids) => Some(ids),
+            Err(error) => {
+                degradation.push(format!("index fallback: {error}"));
+                None
+            }
+        }
+    } else {
+        degradation.push("historical snapshot uses exact retrieval".into());
+        None
+    };
 
     for claim in &visible {
+        if indexed_ids
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(&claim.id))
+        {
+            continue;
+        }
         let searchable = format!(
             "{} {} {} {}",
             claim.subject,
@@ -161,6 +183,49 @@ pub(crate) fn retrieve(
             elapsed_micros,
         },
     })
+}
+
+fn index_candidates(
+    index: &dyn Index,
+    tenant: &str,
+    request: &RetrievalRequest,
+    query_terms: &HashSet<String>,
+    snapshot: u64,
+) -> std::result::Result<HashSet<String>, cognivium_common::StableError> {
+    let tenant = TenantId::parse(tenant)?;
+    let mut budget = ResourceBudget::new(
+        request.max_candidates.saturating_mul(2),
+        64 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(1)),
+    );
+    let mut ids = HashSet::new();
+    if !query_terms.is_empty() {
+        let mut terms: Vec<_> = query_terms.iter().cloned().collect();
+        terms.sort();
+        let result = index.search(
+            &IndexQuery::FullText {
+                tenant: tenant.clone(),
+                terms,
+                limit: request.max_candidates,
+                snapshot: CommitSeq(snapshot),
+            },
+            &mut budget,
+        )?;
+        ids.extend(result.ids.iter().map(|id| id.as_str().to_owned()));
+    }
+    if !request.query_vector.is_empty() {
+        let result = index.search(
+            &IndexQuery::VectorKnn {
+                tenant,
+                vector: request.query_vector.clone(),
+                limit: request.max_candidates,
+                snapshot: CommitSeq(snapshot),
+            },
+            &mut budget,
+        )?;
+        ids.extend(result.ids.iter().map(|id| id.as_str().to_owned()));
+    }
+    Ok(ids)
 }
 
 fn score_order(a: &(String, f32), b: &(String, f32)) -> std::cmp::Ordering {

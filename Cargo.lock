@@ -256,6 +256,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-storage-local"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-storage-api",
+ "cognivium-types",
+ "crc32fast",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cognivium-testkit"
 version = "0.1.0"
 dependencies = [
@@ -272,6 +285,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-wal"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "crc32fast",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cogniviumdb"
 version = "0.1.0"
 dependencies = [
@@ -282,8 +307,10 @@ dependencies = [
  "cognivium-index-api",
  "cognivium-index-memory",
  "cognivium-storage-api",
+ "cognivium-storage-local",
  "cognivium-testkit",
  "cognivium-types",
+ "cognivium-wal",
  "crc32fast",
  "serde",
  "serde_json",

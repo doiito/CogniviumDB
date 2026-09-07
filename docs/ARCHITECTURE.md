@@ -15,11 +15,12 @@
 完整 workspace 边界、依赖方向和扩展约束以 [DESIGN.md](DESIGN.md) 为准；索引能力协商、生命周期和水位协议以 [INDEX_SPI.md](INDEX_SPI.md) 为准。
 
 - `model`：稳定 API 数据模型、ID、状态机、双时态和值类型。
-- `wal`：带 magic/version/length/CRC/commit-marker 的 framed log、严格同步和恢复扫描。
-- `engine`：单提交器、幂等表、内存状态、索引重建、门禁、时态读取、备份与校验。
+- `wal`：带 magic/version/length/CRC/commit-marker 的分段日志、hash chain、Manifest、严格同步和恢复扫描。
+- `storage-local`：实现 MVCC version、tombstone、原子 checkpoint 及历史 snapshot；只在 WAL durable receipt 之后发布。
+- `engine`：单提交器、幂等表、内存状态、索引水位、门禁、时态读取、checkpoint、备份与校验。
 - `retrieval`：Unicode 文本词项/中文二元组、精确余弦、RRF 融合、受预算图扩展、证据打包。
 - `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。
-- `cogniviumd`：serve、verify、backup 管理命令。
+- `cogniviumd`：serve、verify、checkpoint、backup 管理命令。
 
 ## 写路径
 
@@ -33,7 +34,7 @@
 
 ## 磁盘格式
 
-数据库目录包含 `CURRENT`、`wal/WAL-000001.log`、`LOCK` 和 `FORMAT`。WAL frame 为：
+数据库目录包含 `CURRENT`、`FORMAT`、`LOCK`、`wal/MANIFEST.json`、多个 `wal/WAL-<id>.log` 以及可选的 `base/MANIFEST.json` 和 checkpoint segment。WAL Manifest 通过临时文件、file sync、rename 和 directory sync 原子发布；sealed segment 不可变并通过 BLAKE3 hash chain 连接。每个 WAL frame 为：
 
 ```text
 magic[4] | version:u16 | flags:u16 | payload_len:u64 | crc32:u32
@@ -41,7 +42,7 @@ payload: UTF-8 JSON(TransactionRecord)
 commit_marker[8]
 ```
 
-整数使用 little-endian。格式版本不匹配会拒绝打开。恢复只容忍文件末尾的不完整写；校验和错误不会被当成空数据。
+整数使用 little-endian。格式版本不匹配会拒绝打开。恢复先校验 sealed segment 链和 checkpoint，再从 checkpoint watermark 之后重放 WAL。只容忍 current segment 末尾的不完整写；sealed segment 或中部的校验错误使打开失败。具体格式和发布顺序见 [STORAGE_FORMAT.md](STORAGE_FORMAT.md)。
 
 ## 并发与一致性
 
@@ -49,4 +50,4 @@ commit_marker[8]
 
 ## 扩展边界
 
-`Wal` 和派生检索结构不共享事务所有权。后续列式 checkpoint、增量存储、全文和近似向量实现只能通过 generation/watermark 激活；权威过滤仍留在 Engine。任何新索引都必须有精确结果差分、故障恢复和 stale-index 回退测试。
+`Wal`、主存储和派生检索结构不共享事务所有权。StorageEngine 通过 prepare/publish 边界扩展；全文、向量和其他索引通过 IndexProvider/IndexRegistry 注册，只能通过 generation/watermark 激活。权威租户、状态、时态和证据过滤仍留在 Engine。任何新索引都必须有精确结果差分、故障恢复和 stale-index 回退测试。

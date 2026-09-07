@@ -1,0 +1,15 @@
+/target/
+/.git/
+/.github/
+/.idea/
+/.vscode/
+/data/
+/backups/
+/artifacts/
+*.log
+*.tmp
+*.swp
+.DS_Store
+.env
+*.pem
+*.key

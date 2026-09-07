@@ -3,11 +3,23 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use uuid::Uuid;
+
+use cognivium_common::Digest;
+use cognivium_index_api::{
+    DeltaOperation, FormatVersion, IndexDelta, IndexDescriptor, IndexProvider, IndexRegistry,
+    MutableIndex,
+};
+use cognivium_index_memory::MemoryIndexProvider;
+use cognivium_storage_api::{
+    CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
+};
+use cognivium_storage_local::LocalStorage;
+use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 
 use crate::error::{Error, Result};
 use crate::model::*;
@@ -75,6 +87,8 @@ pub struct MetricsSnapshot {
     pub queries_total: u64,
     pub recoveries_total: u64,
     pub ready: bool,
+    pub index_delta_seq: u64,
+    pub storage_head: u64,
 }
 
 #[derive(Debug)]
@@ -121,6 +135,9 @@ pub struct Database {
     wal: Mutex<Wal>,
     commit_lock: Mutex<()>,
     metrics: Metrics,
+    claim_index: Arc<dyn MutableIndex>,
+    _index_registry: Arc<IndexRegistry>,
+    storage: LocalStorage,
     _lock: DatabaseLock,
 }
 
@@ -130,10 +147,51 @@ impl Database {
         let lock = DatabaseLock::acquire(&config.data_dir)?;
         validate_format(&config.data_dir)?;
         let (wal, records) = Wal::open(&config.data_dir)?;
+        let storage = LocalStorage::open(&config.data_dir).map_err(storage_error)?;
+        let storage_head = storage.head().map_err(storage_error)?.0;
+        let wal_head = records.last().map_or(0, DurableRecord::commit_seq);
+        if storage_head > wal_head {
+            return Err(Error::Corruption {
+                offset: 0,
+                reason: "checkpoint head is newer than WAL durable head".into(),
+            });
+        }
         let mut state = State::default();
-        for record in records {
+        let checkpoint_records = load_checkpoint_records(&storage, storage_head)?;
+        let checkpoint_payloads: BTreeMap<_, _> = checkpoint_records
+            .iter()
+            .map(|record| Ok((record.commit_seq(), serde_json::to_vec(record)?)))
+            .collect::<Result<_>>()?;
+        for record in checkpoint_records {
             apply_durable_record(&mut state, record)?;
         }
+        if state.commit_seq != storage_head {
+            return Err(Error::Corruption {
+                offset: 0,
+                reason: format!(
+                    "checkpoint sequence mismatch: expected {storage_head}, recovered {}",
+                    state.commit_seq
+                ),
+            });
+        }
+        for record in records {
+            if record.commit_seq() <= storage_head {
+                let wal_payload = serde_json::to_vec(&record)?;
+                if checkpoint_payloads.get(&record.commit_seq()) != Some(&wal_payload) {
+                    return Err(Error::Corruption {
+                        offset: 0,
+                        reason: format!(
+                            "checkpoint and WAL disagree at commit {}",
+                            record.commit_seq()
+                        ),
+                    });
+                }
+                continue;
+            }
+            publish_storage_record(&storage, &record)?;
+            apply_durable_record(&mut state, record)?;
+        }
+        let (index_registry, claim_index) = build_claim_index(&state)?;
         let metrics = Metrics::default();
         metrics.recoveries.store(1, Ordering::Relaxed);
         metrics.ready.store(true, Ordering::Release);
@@ -143,6 +201,9 @@ impl Database {
             wal: Mutex::new(wal),
             commit_lock: Mutex::new(()),
             metrics,
+            claim_index,
+            _index_registry: index_registry,
+            storage,
             _lock: lock,
         })
     }
@@ -289,17 +350,19 @@ impl Database {
             outbox,
         };
 
-        if let Err(error) = self
-            .wal
-            .lock()
-            .map_err(lock_error)?
-            .append(&DurableRecord::Knowledge(Box::new(record.clone())))
-        {
+        let durable = DurableRecord::Knowledge(Box::new(record.clone()));
+        if let Err(error) = self.wal.lock().map_err(lock_error)?.append(&durable) {
             self.metrics.ready.store(false, Ordering::Release);
             return Err(error);
         }
+        if publish_storage_record(&self.storage, &durable).is_err() {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
+        if sync_claim_index(&self.claim_index, &state, seq).is_err() {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
         match status {
             ObservationStatus::Committed => {
                 self.metrics.ingested.fetch_add(1, Ordering::Relaxed);
@@ -436,12 +499,16 @@ impl Database {
             audit,
             outbox: Some(outbox),
         };
-        self.wal
-            .lock()
-            .map_err(lock_error)?
-            .append(&DurableRecord::Knowledge(Box::new(record.clone())))?;
+        let durable = DurableRecord::Knowledge(Box::new(record.clone()));
+        self.wal.lock().map_err(lock_error)?.append(&durable)?;
+        if publish_storage_record(&self.storage, &durable).is_err() {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
+        if sync_claim_index(&self.claim_index, &state, seq).is_err() {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
         Ok(response)
     }
 
@@ -457,7 +524,7 @@ impl Database {
         }
         self.metrics.queries.fetch_add(1, Ordering::Relaxed);
         let state = self.state.read().map_err(lock_error)?;
-        retrieval::retrieve(&state, tenant, request)
+        retrieval::retrieve(&state, self.claim_index.as_ref(), tenant, request)
     }
 
     pub fn transition_claim(
@@ -577,12 +644,16 @@ impl Database {
             audit: audit.clone(),
             outbox,
         };
-        self.wal
-            .lock()
-            .map_err(lock_error)?
-            .append(&DurableRecord::Management(Box::new(record.clone())))?;
+        let durable = DurableRecord::Management(Box::new(record.clone()));
+        self.wal.lock().map_err(lock_error)?.append(&durable)?;
+        if publish_storage_record(&self.storage, &durable).is_err() {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_management_record(&mut state, record)?;
+        if sync_claim_index(&self.claim_index, &state, seq).is_err() {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
         Ok(ManagementResponse {
             commit_seq: seq,
             resource_id: claim_id.to_owned(),
@@ -662,12 +733,16 @@ impl Database {
             audit: audit.clone(),
             outbox,
         };
-        self.wal
-            .lock()
-            .map_err(lock_error)?
-            .append(&DurableRecord::Management(Box::new(record.clone())))?;
+        let durable = DurableRecord::Management(Box::new(record.clone()));
+        self.wal.lock().map_err(lock_error)?.append(&durable)?;
+        if publish_storage_record(&self.storage, &durable).is_err() {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_management_record(&mut state, record)?;
+        if sync_claim_index(&self.claim_index, &state, seq).is_err() {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
         Ok(ManagementResponse {
             commit_seq: seq,
             resource_id: content_hash,
@@ -796,6 +871,8 @@ impl Database {
             queries_total: self.metrics.queries.load(Ordering::Relaxed),
             recoveries_total: self.metrics.recoveries.load(Ordering::Relaxed),
             ready: self.metrics.ready.load(Ordering::Acquire),
+            index_delta_seq: self.claim_index.watermark().delta_seq.0,
+            storage_head: self.storage.head().map_err(storage_error)?.0,
         })
     }
 
@@ -805,13 +882,34 @@ impl Database {
 
     pub fn verify(&self) -> Result<VerificationReport> {
         self.wal.lock().map_err(lock_error)?.sync()?;
-        let records = wal::verify_file(self.wal.lock().map_err(lock_error)?.path())?;
+        let records = wal::verify_database(&self.config.data_dir)?;
         verify_records(&records)
+    }
+
+    pub fn checkpoint(&self) -> Result<StorageCheckpointReport> {
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let seq = self.state.read().map_err(lock_error)?.commit_seq;
+        let checkpoint = self
+            .storage
+            .checkpoint(CommitSeq(seq))
+            .map_err(storage_error)?;
+        Ok(StorageCheckpointReport {
+            commit_seq: checkpoint.commit_seq.0,
+            manifest_digest: format!(
+                "{}:{}",
+                checkpoint.manifest_digest.algorithm, checkpoint.manifest_digest.value
+            ),
+        })
     }
 
     pub fn backup(&self, output: &Path) -> Result<BackupManifest> {
         let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
-        self.wal.lock().map_err(lock_error)?.sync()?;
+        let wal_files = {
+            let wal = self.wal.lock().map_err(lock_error)?;
+            wal.sync()?;
+            wal.backup_files()
+        };
+        let storage_files = self.storage.backup_files().map_err(storage_error)?;
         fs::create_dir(output).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 Error::Conflict("backup target already exists".into())
@@ -820,14 +918,21 @@ impl Database {
             }
         })?;
         fs::create_dir(output.join("wal"))?;
-        let files = [
+        if !storage_files.is_empty() {
+            fs::create_dir(output.join("base"))?;
+        }
+        let mut files = vec![
             (self.config.data_dir.join("FORMAT"), output.join("FORMAT")),
             (self.config.data_dir.join("CURRENT"), output.join("CURRENT")),
-            (
-                self.config.data_dir.join("wal/WAL-000001.log"),
-                output.join("wal/WAL-000001.log"),
-            ),
         ];
+        files.extend(wal_files.into_iter().map(|source| {
+            let name = source.file_name().expect("WAL file has name");
+            (source.clone(), output.join("wal").join(name))
+        }));
+        files.extend(storage_files.into_iter().map(|source| {
+            let name = source.file_name().expect("storage file has name");
+            (source.clone(), output.join("base").join(name))
+        }));
         let mut entries = BTreeMap::new();
         for (source, target) in files {
             fs::copy(&source, &target)?;
@@ -874,6 +979,12 @@ pub struct VerificationReport {
     pub claims: usize,
     pub evidence: usize,
 }
+
+#[derive(Debug, Serialize)]
+pub struct StorageCheckpointReport {
+    pub commit_seq: u64,
+    pub manifest_digest: String,
+}
 #[derive(Debug, Serialize)]
 pub struct BackupFile {
     pub bytes: u64,
@@ -885,6 +996,156 @@ pub struct BackupManifest {
     pub commit_seq: u64,
     pub created_at: TimestampMillis,
     pub files: BTreeMap<String, BackupFile>,
+}
+
+fn build_claim_index(state: &State) -> Result<(Arc<IndexRegistry>, Arc<dyn MutableIndex>)> {
+    let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
+    let provider = Arc::new(MemoryIndexProvider::new(provider_id.clone()));
+    let registry = Arc::new(IndexRegistry::default());
+    registry.register(provider.clone()).map_err(index_error)?;
+    let descriptor = IndexDescriptor {
+        id: IndexId::parse("claim-current").map_err(index_error)?,
+        provider: provider_id,
+        domain: Domain::Claim,
+        capabilities: provider.capabilities(),
+        format: FormatVersion { major: 1, minor: 0 },
+        generation: Generation(1),
+        config_digest: Digest::blake3(b"{}"),
+    };
+    let mut builder = provider.create(descriptor).map_err(index_error)?;
+    let mut deltas: Vec<_> = state
+        .claims
+        .values()
+        .filter(|claim| matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested))
+        .map(|claim| claim_index_delta(claim, state.commit_seq, DeltaOperation::Upsert))
+        .collect::<Result<_>>()?;
+    if deltas.is_empty() {
+        deltas.push(noop_index_delta(state.commit_seq)?);
+    }
+    builder.ingest(&deltas).map_err(index_error)?;
+    let index = builder.finish().map_err(index_error)?;
+    Ok((registry, Arc::from(index)))
+}
+
+fn sync_claim_index(index: &Arc<dyn MutableIndex>, state: &State, seq: u64) -> Result<()> {
+    let delta = state
+        .claims
+        .values()
+        .find(|claim| claim.system_from == seq)
+        .map_or_else(
+            || noop_index_delta(seq),
+            |claim| {
+                let operation =
+                    if matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested) {
+                        DeltaOperation::Upsert
+                    } else {
+                        DeltaOperation::Delete
+                    };
+                claim_index_delta(claim, seq, operation)
+            },
+        )?;
+    index.apply(&[delta]).map_err(index_error)?;
+    Ok(())
+}
+
+fn claim_index_delta(claim: &Claim, seq: u64, operation: DeltaOperation) -> Result<IndexDelta> {
+    let links = claim
+        .object
+        .resource_id()
+        .and_then(|value| ResourceId::parse(value).ok())
+        .into_iter()
+        .collect();
+    Ok(IndexDelta {
+        commit_seq: CommitSeq(seq),
+        tenant: TenantId::parse(&claim.tenant_id).map_err(index_error)?,
+        resource_id: ResourceId::parse(&claim.id).map_err(index_error)?,
+        operation,
+        fields: BTreeMap::from([
+            ("subject".into(), claim.subject.clone()),
+            ("predicate".into(), claim.predicate.clone()),
+            (
+                "status".into(),
+                format!("{:?}", claim.status).to_lowercase(),
+            ),
+        ]),
+        text: Some(format!(
+            "{} {} {} {}",
+            claim.subject,
+            claim.predicate,
+            claim.object.as_search_text(),
+            claim.text
+        )),
+        vector: (!claim.embedding.is_empty()).then(|| claim.embedding.clone()),
+        links,
+    })
+}
+
+fn noop_index_delta(seq: u64) -> Result<IndexDelta> {
+    Ok(IndexDelta {
+        commit_seq: CommitSeq(seq),
+        tenant: TenantId::parse("system").map_err(index_error)?,
+        resource_id: ResourceId::parse("system:index-watermark").map_err(index_error)?,
+        operation: DeltaOperation::Noop,
+        fields: BTreeMap::new(),
+        text: None,
+        vector: None,
+        links: Vec::new(),
+    })
+}
+
+fn index_error(error: cognivium_common::StableError) -> Error {
+    Error::Conflict(format!("index {}: {}", error.code, error.message))
+}
+
+fn publish_storage_record(storage: &LocalStorage, record: &DurableRecord) -> Result<()> {
+    let seq = record.commit_seq();
+    let batch = MutationBatch {
+        mutations: vec![Mutation {
+            resource_id: ResourceId::parse(format!("system:wal-record:{seq}"))
+                .map_err(storage_error)?,
+            type_url: "cognivium.durable_record".into(),
+            schema_version: 1,
+            operation: MutationOperation::Put,
+            payload: serde_json::to_vec(record)?,
+        }],
+    };
+    let prepared = storage.prepare(&batch).map_err(storage_error)?;
+    storage
+        .publish(
+            prepared,
+            CommitReceipt {
+                commit_seq: CommitSeq(seq),
+                durable_lsn: seq,
+            },
+        )
+        .map_err(storage_error)
+}
+
+fn load_checkpoint_records(storage: &LocalStorage, head: u64) -> Result<Vec<DurableRecord>> {
+    if head == 0 {
+        return Ok(Vec::new());
+    }
+    let snapshot = storage.snapshot(CommitSeq(head)).map_err(storage_error)?;
+    let mut records: Vec<DurableRecord> = snapshot
+        .scan_type("cognivium.durable_record")
+        .map_err(storage_error)?
+        .into_iter()
+        .map(|(_, payload)| {
+            serde_json::from_slice(&payload).map_err(|error| Error::Corruption {
+                offset: 0,
+                reason: format!("checkpoint contains an invalid durable record: {error}"),
+            })
+        })
+        .collect::<Result<_>>()?;
+    records.sort_by_key(DurableRecord::commit_seq);
+    Ok(records)
+}
+
+fn storage_error(error: cognivium_common::StableError) -> Error {
+    Error::Corruption {
+        offset: 0,
+        reason: format!("storage {}: {}", error.code, error.message),
+    }
 }
 
 fn initialize_directory(path: &Path) -> Result<()> {
@@ -899,7 +1160,7 @@ fn initialize_directory(path: &Path) -> Result<()> {
         file.write_all(FORMAT_CONTENT.as_bytes())?;
         file.sync_all()?;
         fs::rename(temporary, &format_path)?;
-        fs::write(path.join("CURRENT"), b"WAL-000001.log\n")?;
+        fs::write(path.join("CURRENT"), b"wal/MANIFEST.json\n")?;
         OpenOptions::new().read(true).open(path)?.sync_all()?;
     }
     Ok(())
@@ -1429,5 +1690,27 @@ mod tests {
         let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
         assert_eq!(db.contexts("t").unwrap().len(), 1);
         assert_eq!(db.verify().unwrap().commit_seq, 3);
+    }
+
+    #[test]
+    fn checkpoint_and_backup_restore_preserve_durable_state() {
+        let source = tempfile::tempdir().unwrap();
+        let backup_parent = tempfile::tempdir().unwrap();
+        let backup = backup_parent.path().join("backup-1");
+        let db = Database::open(DatabaseConfig::new(source.path())).unwrap();
+        for index in 0..3 {
+            db.ingest("t", &format!("key-{index}"), input()).unwrap();
+        }
+        let checkpoint = db.checkpoint().unwrap();
+        assert_eq!(checkpoint.commit_seq, 3);
+        db.ingest("t", "key-after-checkpoint", input()).unwrap();
+        let manifest = db.backup(&backup).unwrap();
+        assert_eq!(manifest.commit_seq, 4);
+        assert!(manifest.files.contains_key("base/MANIFEST.json"));
+        drop(db);
+
+        let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
+        assert_eq!(restored.verify().unwrap().commit_seq, 4);
+        assert_eq!(restored.current_claims("t", 1, None, 10).unwrap().len(), 4);
     }
 }

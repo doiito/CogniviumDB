@@ -7,16 +7,16 @@
 ```json
 {
   "records": 1000,
-  "write_seconds": 0.0074476,
-  "writes_per_second": 134271.44,
+  "write_seconds": 0.0142334,
+  "writes_per_second": 70257.28,
   "query_iterations": 200,
-  "query_p50_micros": 2339,
-  "query_p95_micros": 2658,
-  "database_bytes": 2130234,
+  "query_p50_micros": 1045,
+  "query_p95_micros": 1105,
+  "database_bytes": 2151375,
   "commit_seq": 1000
 }
 ```
 
 正确性检查要求每次查询至少返回一个事实，最终提交序列必须等于写入数。该结果验证 CPU 路径和回归阈值，不代表持久介质性能：tmpfs 的 `sync_data` 不等价于 NVMe/HDD 断电耐久。发布性能声明前必须在目标介质上分别进行冷/热缓存、并发、后台备份、故障恢复和 30 天混合负载测试。
 
-当前精确检索复杂度随可见 Claim 数线性增长。百万级以上生产数据必须启用 generation-aware 倒排与近似向量索引；在此之前，本基线只用于发现版本回退，不作为容量承诺。
+当前内存索引 provider 执行精确检索，最坏复杂度随索引条目数线性增长。百万级以上生产数据必须通过现有 IndexProvider/IndexRegistry SPI 启用 generation-aware 持久化倒排与近似向量索引；在此之前，本基线只用于发现版本回退，不作为容量承诺。

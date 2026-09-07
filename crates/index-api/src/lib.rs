@@ -107,6 +107,7 @@ pub struct IndexDelta {
 pub enum DeltaOperation {
     Upsert,
     Delete,
+    Noop,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,7 +117,7 @@ pub struct IndexStatistics {
     pub watermark: IndexWatermark,
 }
 
-pub trait Index: Send + Sync {
+pub trait Index: Send + Sync + std::fmt::Debug {
     fn descriptor(&self) -> &IndexDescriptor;
     fn watermark(&self) -> IndexWatermark;
     fn search(&self, query: &IndexQuery, budget: &mut ResourceBudget) -> Result<CandidateSet>;

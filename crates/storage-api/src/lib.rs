@@ -9,7 +9,15 @@ pub struct Mutation {
     pub resource_id: ResourceId,
     pub type_url: String,
     pub schema_version: u32,
+    pub operation: MutationOperation,
     pub payload: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MutationOperation {
+    Put,
+    Delete,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -36,6 +44,7 @@ pub trait SnapshotReader: Send + Sync {
 
 pub trait PreparedWrite: Send {
     fn mutation_count(&self) -> usize;
+    fn mutations(&self) -> &MutationBatch;
 }
 
 pub trait StorageEngine: Send + Sync {

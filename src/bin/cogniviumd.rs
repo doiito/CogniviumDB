@@ -41,6 +41,10 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+    Checkpoint {
+        #[arg(long)]
+        data_dir: PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -78,6 +82,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "{}",
                 serde_json::to_string_pretty(&database.backup(&output)?)?
             );
+        }
+        Command::Checkpoint { data_dir } => {
+            let database = Database::open(DatabaseConfig::new(data_dir))?;
+            println!("{}", serde_json::to_string_pretty(&database.checkpoint()?)?);
         }
     }
     Ok(())

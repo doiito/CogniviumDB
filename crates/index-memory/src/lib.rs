@@ -209,6 +209,7 @@ impl MutableIndex for MemoryIndex {
                 DeltaOperation::Delete => {
                     data.documents.remove(&key);
                 }
+                DeltaOperation::Noop => {}
             }
             data.watermark = delta.commit_seq;
         }

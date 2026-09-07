@@ -1,7 +1,10 @@
 # syntax=docker/dockerfile:1.7
 FROM rust:1.94.1-bookworm AS builder
 WORKDIR /build
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+# The builder image already pins the compiler. Keeping rust-toolchain.toml out of
+# the image prevents rustup from performing an unnecessary network update.
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
 COPY src ./src
 RUN cargo build --profile production --locked --bin cogniviumd
 
