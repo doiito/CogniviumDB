@@ -306,11 +306,21 @@ impl IndexProvider for ScalarIndexProvider {
         Ok(Digest::blake3(config))
     }
 
-    fn create(&self, descriptor: IndexDescriptor) -> Result<Box<dyn IndexBuilder>> {
+    fn create(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<Box<dyn IndexBuilder>> {
         if descriptor.provider != self.id {
             return Err(StableError::new(
                 "PROVIDER_MISMATCH",
                 "descriptor provider does not match scalar factory",
+            ));
+        }
+        if self.validate(normalized_config)? != descriptor.config_digest {
+            return Err(StableError::new(
+                "CONFIG_DIGEST_MISMATCH",
+                "provider config does not match the descriptor digest",
             ));
         }
         Ok(Box::new(Builder {
@@ -468,7 +478,7 @@ mod tests {
         let provider_id = ProviderId::parse("scalar").unwrap();
         let provider = ScalarIndexProvider::new(provider_id.clone());
         let index = provider
-            .create(descriptor(provider_id))
+            .create(descriptor(provider_id), b"{}")
             .unwrap()
             .finish()
             .unwrap();
@@ -564,6 +574,17 @@ mod tests {
                 .unwrap()
                 .ids
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn create_rejects_config_digest_mismatch() {
+        let provider_id = ProviderId::parse("scalar").unwrap();
+        let provider = ScalarIndexProvider::new(provider_id.clone());
+        assert!(
+            provider
+                .create(descriptor(provider_id), b"{\"tampered\":true}")
+                .is_err()
         );
     }
 }

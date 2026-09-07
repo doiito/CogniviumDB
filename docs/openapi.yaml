@@ -191,3 +191,93 @@ paths:
       responses:
         "200": { description: Monotonic durable consumer cursor committed }
         "409": { description: Cursor moved backwards or beyond durable head }
+  /v1/indexes/generations:
+    post:
+      summary: Build and durably publish a ready shadow generation
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [index_id, provider]
+              properties:
+                index_id: { type: string, enum: [claim-current, resource-current] }
+                provider: { type: string }
+                config: { type: object, additionalProperties: true }
+      responses:
+        "201": { description: Generation built at a fixed snapshot, verified and published ready }
+        "403": { description: System administration identity required }
+        "409": { description: Provider, generation or build conflict }
+  /v1/indexes/{index_id}/generations:
+    get:
+      summary: List durable generation metadata
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: index_id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Ordered generation records and lifecycle states }
+        "403": { description: System administration identity required }
+  /v1/indexes/{index_id}/activate:
+    post:
+      summary: Atomically activate a ready generation
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: index_id
+          required: true
+          schema: { type: string }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [generation]
+              properties:
+                generation: { type: integer, minimum: 2 }
+                expected_active_generation: { type: [integer, "null"], minimum: 1 }
+      responses:
+        "200": { description: Activation fact committed and query handle switched }
+        "403": { description: System administration identity required }
+        "409": { description: Stale expectation or generation is not ready }
+  /v1/indexes/{index_id}/rollback:
+    post:
+      summary: Atomically reactivate a retained generation
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: index_id
+          required: true
+          schema: { type: string }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_generation, expected_active_generation]
+              properties:
+                target_generation: { type: integer, minimum: 2 }
+                expected_active_generation: { type: integer, minimum: 2 }
+      responses:
+        "200": { description: Retained generation verified and reactivated }
+        "403": { description: System administration identity required }
+        "409": { description: Stale expectation or unsafe rollback target }

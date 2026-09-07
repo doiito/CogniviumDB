@@ -102,6 +102,16 @@ pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router
         .route("/v1/execution-receipts/{id}", get(get_execution))
         .route("/v1/events/outbox", get(outbox))
         .route("/v1/events/outbox/ack", post(ack_outbox))
+        .route("/v1/indexes/generations", post(build_index_generation))
+        .route("/v1/indexes/{index_id}/generations", get(index_generations))
+        .route(
+            "/v1/indexes/{index_id}/activate",
+            post(activate_index_generation),
+        )
+        .route(
+            "/v1/indexes/{index_id}/rollback",
+            post(rollback_index_generation),
+        )
         .route("/v1/audit", get(audit))
         .route("/v1/retrieval/graph-rag", post(graph_rag))
         .layer(DefaultBodyLimit::max(max_body_bytes))
@@ -456,6 +466,54 @@ async fn ack_outbox(
     let tenant = state.keys.tenant(&headers)?;
     let key = idempotency_key(&headers)?;
     Ok(Json(state.db.ack_outbox(&tenant, key, &request)?))
+}
+
+async fn build_index_generation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<IndexBuildRequest>,
+) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(state.db.build_index_generation(&tenant, key, &request)?),
+    ))
+}
+
+async fn index_generations(
+    State(state): State<AppState>,
+    Path(index_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<GenerationRecord>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.index_generations(&tenant, &index_id)?))
+}
+
+async fn activate_index_generation(
+    State(state): State<AppState>,
+    Path(index_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<IndexActivationRequest>,
+) -> Result<Json<ManagedWriteResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.activate_index_generation(
+        &tenant, &index_id, key, &request,
+    )?))
+}
+
+async fn rollback_index_generation(
+    State(state): State<AppState>,
+    Path(index_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<IndexRollbackRequest>,
+) -> Result<Json<ManagedWriteResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.rollback_index_generation(
+        &tenant, &index_id, key, &request,
+    )?))
 }
 async fn audit(
     State(state): State<AppState>,

@@ -2,6 +2,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use cognivium_index_catalog::{
+    Activation as IndexActivation, GenerationRecord, LifecycleState,
+};
 pub use cognivium_resource_api::{
     ExecutionReceipt, ExecutionReceiptWriteRequest, ExternalProvenanceRef, ManagedWriteResponse,
     MemoryKind, MemoryRecord, MemoryWriteRequest, ProvenanceWriteRequest, ResourceFilter,
@@ -375,6 +378,36 @@ pub enum IntegrationOperation {
         consumer: String,
         acknowledged_seq: u64,
     },
+    PublishIndexGeneration {
+        generation: GenerationRecord,
+    },
+    ActivateIndexGeneration {
+        activation: IndexActivation,
+    },
+    RollbackIndexGeneration {
+        activation: IndexActivation,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexBuildRequest {
+    pub index_id: String,
+    pub provider: String,
+    #[serde(default)]
+    pub config: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexActivationRequest {
+    pub generation: u64,
+    #[serde(default)]
+    pub expected_active_generation: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexRollbackRequest {
+    pub target_generation: u64,
+    pub expected_active_generation: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

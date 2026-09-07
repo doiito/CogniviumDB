@@ -162,7 +162,11 @@ pub trait IndexProvider: Send + Sync {
     fn provider_id(&self) -> ProviderId;
     fn capabilities(&self) -> CapabilitySet;
     fn validate(&self, config: &[u8]) -> Result<Digest>;
-    fn create(&self, descriptor: IndexDescriptor) -> Result<Box<dyn IndexBuilder>>;
+    fn create(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<Box<dyn IndexBuilder>>;
 }
 
 #[derive(Default)]
@@ -236,7 +240,11 @@ mod tests {
         fn validate(&self, config: &[u8]) -> Result<Digest> {
             Ok(Digest::blake3(config))
         }
-        fn create(&self, _descriptor: IndexDescriptor) -> Result<Box<dyn IndexBuilder>> {
+        fn create(
+            &self,
+            _descriptor: IndexDescriptor,
+            _normalized_config: &[u8],
+        ) -> Result<Box<dyn IndexBuilder>> {
             Err(StableError::new("NOT_IMPLEMENTED", "stub"))
         }
     }

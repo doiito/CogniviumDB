@@ -21,11 +21,17 @@ pub enum LifecycleState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GenerationRecord {
     pub descriptor: IndexDescriptor,
+    #[serde(default = "default_provider_config")]
+    pub provider_config: Vec<u8>,
     pub state: LifecycleState,
     pub target_seq: CommitSeq,
     pub watermark: IndexWatermark,
     pub activated_at: Option<CommitSeq>,
     pub failure_code: Option<String>,
+}
+
+fn default_provider_config() -> Vec<u8> {
+    b"{}".to_vec()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -73,6 +79,59 @@ impl IndexCatalog {
             ));
         }
         state.entries.insert(key, record);
+        Ok(())
+    }
+
+    pub fn publish_ready(&self, record: GenerationRecord) -> Result<()> {
+        if record.state != LifecycleState::Ready
+            || record.watermark.delta_seq < record.target_seq
+            || record.activated_at.is_some()
+            || record.failure_code.is_some()
+        {
+            return Err(StableError::new(
+                "INVALID_GENERATION",
+                "published generation is not a valid ready artifact",
+            ));
+        }
+        let key = (record.descriptor.id.clone(), record.descriptor.generation);
+        let mut state = self.write()?;
+        if state.entries.contains_key(&key) {
+            return Err(StableError::new(
+                "GENERATION_EXISTS",
+                "index generation is already registered",
+            ));
+        }
+        if state
+            .entries
+            .keys()
+            .filter(|(id, _)| id == &key.0)
+            .any(|(_, generation)| *generation >= key.1)
+        {
+            return Err(StableError::new(
+                "GENERATION_REGRESSION",
+                "index generation must increase monotonically",
+            ));
+        }
+        state.entries.insert(key, record);
+        Ok(())
+    }
+
+    pub fn advance_all(&self, delta_seq: CommitSeq) -> Result<()> {
+        let mut state = self.write()?;
+        for record in state.entries.values_mut().filter(|record| {
+            matches!(
+                record.state,
+                LifecycleState::Ready | LifecycleState::Active | LifecycleState::Retired
+            )
+        }) {
+            if delta_seq < record.watermark.delta_seq {
+                return Err(StableError::new(
+                    "WATERMARK_REGRESSION",
+                    "catalog watermark moved backwards",
+                ));
+            }
+            record.watermark.delta_seq = delta_seq;
+        }
         Ok(())
     }
 
@@ -210,6 +269,16 @@ impl IndexCatalog {
             .cloned())
     }
 
+    pub fn records(&self, index_id: &IndexId) -> Result<Vec<GenerationRecord>> {
+        Ok(self
+            .read()?
+            .entries
+            .iter()
+            .filter(|((id, _), _)| id == index_id)
+            .map(|(_, record)| record.clone())
+            .collect())
+    }
+
     fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
         self.state
             .read()
@@ -280,6 +349,7 @@ mod tests {
                 generation: Generation(generation),
                 config_digest: Digest::blake3(b"{}"),
             },
+            provider_config: b"{}".to_vec(),
             state: LifecycleState::Building,
             target_seq: CommitSeq(target),
             watermark: IndexWatermark {

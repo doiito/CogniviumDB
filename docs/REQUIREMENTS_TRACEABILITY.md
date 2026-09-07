@@ -19,7 +19,7 @@
 | 备份/恢复/校验/迁移 | Partial | 分段 WAL、checkpoint、backup/verify 与 E2E | 专用 migrate、保留策略与 WAL 安全回收 |
 | Rust/Go/Java 8 SDK/C ABI | Missing | Rust crate 仅为内部 API | 版本化客户端与 ABI 兼容测试 |
 | 查询语言/优化器/Explain | Missing | 预定义 REST 查询 | parser/binder、policy rewrite、计划与 explain |
-| 在线索引重建/generation 切换 | Partial | Index SPI、registry、watermark | durable catalog、A/B build、原子切换/回滚 |
+| 在线索引重建/generation 切换 | Partial | durable catalog、固定快照 shadow build、provider 配置摘要校验、CAS 激活、共享 handle 切换、retained rollback、WAL/checkpoint 恢复与 HTTP E2E | 同步故障注入、并发 reader/切换压力、artifact 持久化与安全回收 |
 | 高可用/只读副本/分片 | Missing | 单 writer 锁 | 同步协议、fencing、failover 故障矩阵 |
 
 ## 非功能验收
@@ -27,7 +27,7 @@
 | 验收面 | 状态 | 当前证据 | 未完成门禁 |
 |---|---|---|---|
 | strict commit/crash recovery | Partial | frame CRC/marker、sealed hash chain、tail truncation、checkpoint/WAL 对比 | 每个 fsync/rename 故障点矩阵、断电环境 |
-| snapshot/read-your-writes/index lag | Partial | 单提交器、index watermark、authoritative fallback | stale generation/在线 rebuild 压测 |
+| snapshot/read-your-writes/index lag | Partial | 单提交器、实际 handle watermark 校验、损坏/落后时权威重建或查询回退 | stale generation/在线 rebuild 并发压测 |
 | 安全与治理 | Partial | bearer 租户映射、定长比较、输入上限、远程 Context 拒绝 | capability/RBAC/ABAC、加密/KMS、删除保留、SBOM/签名/渗透 |
 | 可观测/可复现 | Partial | 结构化 trace、核心 metrics、固定 snapshot | 全链路阶段耗时、generation/policy digest、Explain Analyze |
 | 性能 | Partial | production profile 的 1k 回归基线 | 超内存数据、并发、冷缓存、备份/compaction 下 P99 |

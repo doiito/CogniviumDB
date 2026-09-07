@@ -1,6 +1,6 @@
 # Scalar/Temporal IndexProvider 与 Generation 生命周期设计
 
-状态：Approved for implementation
+状态：Implemented v1；持久 artifact 与并发压力门禁仍按需求矩阵推进
 
 ## 目标
 
@@ -30,11 +30,13 @@ upsert 先从二级结构移除旧值，再发布新值；delete 移除所有二
 
 Catalog 对每个逻辑 index ID 保存不可变 descriptor 与状态：`building -> ready -> active -> retired|failed`。
 
+Generation 元数据同时保存 provider 的规范化配置字节与摘要。恢复或重建必须先重新执行 provider 校验并比对摘要，再把配置传给 builder；摘要不一致时 fail-closed，不能用默认配置静默打开。
+
 1. create 创建更高 generation 的 shadow builder，从固定 snapshot 摄取。
 2. catch-up 应用 snapshot 之后的 delta，直到 watermark 不低于 activation target。
 3. activate 是 durable catalog transaction，一次性记录 new active 和 previous generation；不改变主数据。
-4. 读路径在获得 generation handle 后保持至查询结束；旧 generation 在 reader lease 清零后才能回收。
-5. rollback 仅能激活仍通过 verify 且 watermark 满足目标 snapshot 的 retained generation。
+4. 读路径通过共享 handle 的读锁固定 generation，切换只原子替换后续查询使用的 handle；旧查询自然持有旧 handle 至结束。
+5. rollback 仅能激活 retained generation。复用进程内 handle 前必须检查其实际 watermark 与 verify；落后、损坏或重启后 artifact 不存在时，从权威 snapshot 重建到当前 head 后再提交切换。
 
 Index artifact 不进 WAL。WAL 只保存 descriptor、状态、水位声明与激活事实；如果 artifact 缺失或校验失败，打开后使用精确回退并重建，不自动信任 catalog 中的 active 标记。
 

@@ -49,7 +49,7 @@ pub trait Index: Send + Sync {
 }
 ~~~
 
-MutableIndex 额外提供批量 apply 与 flush；IndexBuilder 提供 ingest、checkpoint 和 finish。查询与变更 envelope 带 type URL 与 schema version；未知类型返回 UNSUPPORTED_CAPABILITY。
+MutableIndex 额外提供批量 apply 与 flush；IndexBuilder 提供 ingest 和 finish。`IndexProvider::create` 同时接收 immutable descriptor 与已经规范化的 provider config，并必须重算、比对 `config_digest`。查询与变更 envelope 带 type URL 与 schema version；未知类型返回 UNSUPPORTED_CAPABILITY。
 
 ## 能力协商
 

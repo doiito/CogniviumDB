@@ -280,11 +280,21 @@ impl IndexProvider for MemoryIndexProvider {
         Ok(Digest::blake3(config))
     }
 
-    fn create(&self, descriptor: IndexDescriptor) -> Result<Box<dyn IndexBuilder>> {
+    fn create(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<Box<dyn IndexBuilder>> {
         if descriptor.provider != self.id {
             return Err(StableError::new(
                 "PROVIDER_MISMATCH",
                 "descriptor provider does not match factory",
+            ));
+        }
+        if self.validate(normalized_config)? != descriptor.config_digest {
+            return Err(StableError::new(
+                "CONFIG_DIGEST_MISMATCH",
+                "provider config does not match the descriptor digest",
             ));
         }
         Ok(Box::new(Builder {
@@ -359,15 +369,18 @@ mod tests {
         let provider_id = ProviderId::parse("memory.hybrid").unwrap();
         let provider = MemoryIndexProvider::new(provider_id.clone());
         let mut builder = provider
-            .create(IndexDescriptor {
-                id: IndexId::parse("claims").unwrap(),
-                provider: provider_id,
-                domain: Domain::Claim,
-                capabilities: provider.capabilities(),
-                format: FormatVersion { major: 1, minor: 0 },
-                generation: Generation(1),
-                config_digest: Digest::blake3(b"{}"),
-            })
+            .create(
+                IndexDescriptor {
+                    id: IndexId::parse("claims").unwrap(),
+                    provider: provider_id,
+                    domain: Domain::Claim,
+                    capabilities: provider.capabilities(),
+                    format: FormatVersion { major: 1, minor: 0 },
+                    generation: Generation(1),
+                    config_digest: Digest::blake3(b"{}"),
+                },
+                b"{}",
+            )
             .unwrap();
         let tenant = TenantId::parse("tenant-a").unwrap();
         let id = ResourceId::parse("claim-1").unwrap();
@@ -412,5 +425,21 @@ mod tests {
             .unwrap();
         assert_eq!(index.watermark().delta_seq, CommitSeq(2));
         index.verify().unwrap();
+    }
+
+    #[test]
+    fn create_rejects_config_digest_mismatch() {
+        let provider_id = ProviderId::parse("memory.hybrid").unwrap();
+        let provider = MemoryIndexProvider::new(provider_id.clone());
+        let descriptor = IndexDescriptor {
+            id: IndexId::parse("claims").unwrap(),
+            provider: provider_id,
+            domain: Domain::Claim,
+            capabilities: provider.capabilities(),
+            format: FormatVersion { major: 1, minor: 0 },
+            generation: Generation(1),
+            config_digest: Digest::blake3(b"{}"),
+        };
+        assert!(provider.create(descriptor, b"{\"tampered\":true}").is_err());
     }
 }

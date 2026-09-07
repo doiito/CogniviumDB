@@ -25,3 +25,5 @@
 ## 容量
 
 持续监控 WAL segment 数、current segment 大小、`storage_head`、`index_delta_seq` 与 durable commit sequence 之间的差值，并预留至少一份完整备份的额外空间。当恢复时间接近 SLO 时应提前生成 checkpoint。当前实现未自动回收 checkpoint watermark 之前的 WAL；在归档/备份保留策略完成前不得手工删除 segment。
+
+索引运维接口只允许映射到保留租户 `system` 的 API key。先创建 shadow generation，确认状态为 `ready`，再携带 `expected_active_generation` 激活；该字段是防止并发运维覆盖的 CAS 条件。监控 `claim_index_generation`、`resource_index_generation` 及各自 delta sequence。回滚只接受 catalog 中仍为 `retired` 的 generation，并在提交前验证实际 handle；进程重启或 handle 落后时会从权威状态重建。

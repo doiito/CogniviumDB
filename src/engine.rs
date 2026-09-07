@@ -14,6 +14,7 @@ use cognivium_index_api::{
     DeltaOperation, FormatVersion, IndexDelta, IndexDescriptor, IndexProvider, IndexRegistry,
     MutableIndex,
 };
+use cognivium_index_catalog::IndexCatalog;
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_storage_api::{
@@ -28,6 +29,9 @@ use crate::retrieval;
 use crate::wal::{self, Wal};
 
 const FORMAT_CONTENT: &str = "cogniviumdb\nformat=1\nwal=1\n";
+
+type IndexGenerationKey = (IndexId, Generation);
+type RetainedIndexHandles = BTreeMap<IndexGenerationKey, Arc<dyn MutableIndex>>;
 
 #[derive(Debug, Clone)]
 pub struct DatabaseConfig {
@@ -69,6 +73,7 @@ pub(crate) struct State {
     pub receipts: HashMap<String, ExecutionReceipt>,
     pub integration_idempotency: HashMap<(String, String), ManagedWriteResponse>,
     pub outbox_cursors: HashMap<(String, String), OutboxCursor>,
+    pub index_catalog: IndexCatalog,
     pub audits: Vec<AuditEvent>,
     pub outbox: Vec<OutboxEvent>,
 }
@@ -102,7 +107,9 @@ pub struct MetricsSnapshot {
     pub recoveries_total: u64,
     pub ready: bool,
     pub index_delta_seq: u64,
+    pub claim_index_generation: u64,
     pub resource_index_delta_seq: u64,
+    pub resource_index_generation: u64,
     pub storage_head: u64,
 }
 
@@ -150,9 +157,10 @@ pub struct Database {
     wal: Mutex<Wal>,
     commit_lock: Mutex<()>,
     metrics: Metrics,
-    claim_index: Arc<dyn MutableIndex>,
-    resource_index: Arc<dyn MutableIndex>,
-    _index_registry: Arc<IndexRegistry>,
+    claim_index: RwLock<Arc<dyn MutableIndex>>,
+    resource_index: RwLock<Arc<dyn MutableIndex>>,
+    index_registry: Arc<IndexRegistry>,
+    retained_indexes: Mutex<RetainedIndexHandles>,
     storage: LocalStorage,
     _lock: DatabaseLock,
 }
@@ -215,6 +223,22 @@ impl Database {
             apply_durable_record(&mut state, record)?;
         }
         let indexes = build_indexes(&state)?;
+        let retained_indexes = BTreeMap::from([
+            (
+                (
+                    indexes.claim.descriptor().id.clone(),
+                    indexes.claim.descriptor().generation,
+                ),
+                indexes.claim.clone(),
+            ),
+            (
+                (
+                    indexes.resource.descriptor().id.clone(),
+                    indexes.resource.descriptor().generation,
+                ),
+                indexes.resource.clone(),
+            ),
+        ]);
         let metrics = Metrics::default();
         metrics.recoveries.store(1, Ordering::Relaxed);
         metrics.ready.store(true, Ordering::Release);
@@ -224,9 +248,10 @@ impl Database {
             wal: Mutex::new(wal),
             commit_lock: Mutex::new(()),
             metrics,
-            claim_index: indexes.claim,
-            resource_index: indexes.resource,
-            _index_registry: indexes.registry,
+            claim_index: RwLock::new(indexes.claim),
+            resource_index: RwLock::new(indexes.resource),
+            index_registry: indexes.registry,
+            retained_indexes: Mutex::new(retained_indexes),
             storage,
             _lock: lock,
         })
@@ -384,7 +409,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
-        if sync_indexes(&self.claim_index, &self.resource_index, &state, seq).is_err() {
+        if sync_indexes(&self.retained_indexes, &state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         match status {
@@ -530,7 +555,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
-        if sync_indexes(&self.claim_index, &self.resource_index, &state, seq).is_err() {
+        if sync_indexes(&self.retained_indexes, &state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(response)
@@ -548,7 +573,8 @@ impl Database {
         }
         self.metrics.queries.fetch_add(1, Ordering::Relaxed);
         let state = self.state.read().map_err(lock_error)?;
-        retrieval::retrieve(&state, self.claim_index.as_ref(), tenant, request)
+        let claim_index = self.claim_index.read().map_err(lock_error)?;
+        retrieval::retrieve(&state, claim_index.as_ref(), tenant, request)
     }
 
     pub fn transition_claim(
@@ -675,7 +701,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_management_record(&mut state, record)?;
-        if sync_indexes(&self.claim_index, &self.resource_index, &state, seq).is_err() {
+        if sync_indexes(&self.retained_indexes, &state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(ManagementResponse {
@@ -764,7 +790,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_management_record(&mut state, record)?;
-        if sync_indexes(&self.claim_index, &self.resource_index, &state, seq).is_err() {
+        if sync_indexes(&self.retained_indexes, &state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(ManagementResponse {
@@ -939,6 +965,8 @@ impl Database {
                 Deadline::after(Duration::from_millis(100)),
             );
             self.resource_index
+                .read()
+                .map_err(lock_error)?
                 .search(&query, &mut budget)
                 .ok()
                 .map(|candidates| {
@@ -1313,6 +1341,259 @@ impl Database {
         )
     }
 
+    pub fn build_index_generation(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &IndexBuildRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_index_admin(tenant, idempotency_key)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let index_id = IndexId::parse(&request.index_id).map_err(index_error)?;
+        let provider_id = ProviderId::parse(&request.provider).map_err(index_error)?;
+        let domain = index_domain(&index_id, &provider_id)?;
+        let provider = self
+            .index_registry
+            .provider(&provider_id)
+            .map_err(index_error)?;
+        let config = serde_json::to_vec(&request.config)?;
+        let config_digest = provider.validate(&config).map_err(index_error)?;
+        let state = self.state.read().map_err(lock_error)?;
+        let generation = state
+            .index_catalog
+            .records(&index_id)
+            .map_err(index_error)?
+            .into_iter()
+            .map(|record| record.descriptor.generation.0)
+            .max()
+            .unwrap_or(1)
+            .checked_add(1)
+            .ok_or_else(|| Error::Conflict("index generation exhausted".into()))?;
+        let commit_seq = next_sequence(&state)?;
+        let descriptor = IndexDescriptor {
+            id: index_id.clone(),
+            provider: provider_id,
+            domain,
+            capabilities: provider.capabilities(),
+            format: FormatVersion { major: 1, minor: 0 },
+            generation: Generation(generation),
+            config_digest,
+        };
+        let index = build_shadow_index(&state, &self.index_registry, descriptor.clone(), &config)?;
+        index
+            .apply(&[noop_index_delta(commit_seq)?])
+            .map_err(index_error)?;
+        index.verify().map_err(index_error)?;
+        let record = GenerationRecord {
+            descriptor,
+            provider_config: config,
+            state: LifecycleState::Ready,
+            target_seq: CommitSeq(commit_seq),
+            watermark: index.watermark(),
+            activated_at: None,
+            failure_code: None,
+        };
+        drop(state);
+        self.retained_indexes
+            .lock()
+            .map_err(lock_error)?
+            .insert((index_id.clone(), Generation(generation)), index);
+        let result = self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::PublishIndexGeneration { generation: record },
+            "index.generation.build",
+            "index.generation.ready",
+            index_id.as_str(),
+            generation,
+        );
+        if result.is_err() {
+            self.retained_indexes
+                .lock()
+                .map_err(lock_error)?
+                .remove(&(index_id, Generation(generation)));
+        }
+        result
+    }
+
+    pub fn activate_index_generation(
+        &self,
+        tenant: &str,
+        index_id: &str,
+        idempotency_key: &str,
+        request: &IndexActivationRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_index_admin(tenant, idempotency_key)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let index_id = IndexId::parse(index_id).map_err(index_error)?;
+        let generation = Generation(request.generation);
+        let state = self.state.read().map_err(lock_error)?;
+        let active = state
+            .index_catalog
+            .active(&index_id)
+            .map_err(index_error)?
+            .map(|record| record.descriptor.generation);
+        let expected_matches = if active.is_none() {
+            matches!(request.expected_active_generation, None | Some(1))
+        } else {
+            active.map(|value| value.0) == request.expected_active_generation
+        };
+        if !expected_matches {
+            return Err(Error::Conflict("active index generation changed".into()));
+        }
+        let target = state
+            .index_catalog
+            .get(&index_id, generation)
+            .map_err(index_error)?
+            .filter(|record| record.state == LifecycleState::Ready)
+            .ok_or_else(|| Error::Conflict("target index generation is not ready".into()))?;
+        let commit_seq = next_sequence(&state)?;
+        let index = self.index_handle_or_rebuild(&state, &target)?;
+        index
+            .apply(&[noop_index_delta(commit_seq)?])
+            .map_err(index_error)?;
+        index.verify().map_err(index_error)?;
+        drop(state);
+        self.retained_indexes
+            .lock()
+            .map_err(lock_error)?
+            .insert((index_id.clone(), generation), index.clone());
+        let activation = IndexActivation {
+            index_id: index_id.clone(),
+            previous: active,
+            current: generation,
+            commit_seq: CommitSeq(commit_seq),
+        };
+        let response = self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::ActivateIndexGeneration { activation },
+            "index.generation.activate",
+            "index.generation.activated",
+            index_id.as_str(),
+            generation.0,
+        )?;
+        self.set_active_index(&index_id, index)?;
+        Ok(response)
+    }
+
+    pub fn rollback_index_generation(
+        &self,
+        tenant: &str,
+        index_id: &str,
+        idempotency_key: &str,
+        request: &IndexRollbackRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_index_admin(tenant, idempotency_key)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let index_id = IndexId::parse(index_id).map_err(index_error)?;
+        let target_generation = Generation(request.target_generation);
+        let expected_active = Generation(request.expected_active_generation);
+        let state = self.state.read().map_err(lock_error)?;
+        let active = state
+            .index_catalog
+            .active(&index_id)
+            .map_err(index_error)?
+            .map(|record| record.descriptor.generation);
+        if active != Some(expected_active) {
+            return Err(Error::Conflict("active index generation changed".into()));
+        }
+        let target = state
+            .index_catalog
+            .get(&index_id, target_generation)
+            .map_err(index_error)?
+            .filter(|record| record.state == LifecycleState::Retired)
+            .ok_or_else(|| Error::Conflict("rollback generation is not retained".into()))?;
+        let commit_seq = next_sequence(&state)?;
+        let index = self.index_handle_or_rebuild(&state, &target)?;
+        index
+            .apply(&[noop_index_delta(commit_seq)?])
+            .map_err(index_error)?;
+        index.verify().map_err(index_error)?;
+        drop(state);
+        self.retained_indexes
+            .lock()
+            .map_err(lock_error)?
+            .insert((index_id.clone(), target_generation), index.clone());
+        let activation = IndexActivation {
+            index_id: index_id.clone(),
+            previous: Some(expected_active),
+            current: target_generation,
+            commit_seq: CommitSeq(commit_seq),
+        };
+        let response = self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::RollbackIndexGeneration { activation },
+            "index.generation.rollback",
+            "index.generation.rolled_back",
+            index_id.as_str(),
+            target_generation.0,
+        )?;
+        self.set_active_index(&index_id, index)?;
+        Ok(response)
+    }
+
+    pub fn index_generations(&self, tenant: &str, index_id: &str) -> Result<Vec<GenerationRecord>> {
+        if tenant != "system" {
+            return Err(Error::Forbidden);
+        }
+        let index_id = IndexId::parse(index_id).map_err(index_error)?;
+        self.state
+            .read()
+            .map_err(lock_error)?
+            .index_catalog
+            .records(&index_id)
+            .map_err(index_error)
+    }
+
+    fn index_handle_or_rebuild(
+        &self,
+        state: &State,
+        generation: &GenerationRecord,
+    ) -> Result<Arc<dyn MutableIndex>> {
+        let key = (
+            generation.descriptor.id.clone(),
+            generation.descriptor.generation,
+        );
+        if let Some(index) = self
+            .retained_indexes
+            .lock()
+            .map_err(lock_error)?
+            .get(&key)
+            .cloned()
+        {
+            if index.watermark().delta_seq >= CommitSeq(state.commit_seq) && index.verify().is_ok()
+            {
+                return Ok(index);
+            }
+        }
+        build_shadow_index(
+            state,
+            &self.index_registry,
+            generation.descriptor.clone(),
+            &generation.provider_config,
+        )
+    }
+
+    fn set_active_index(&self, index_id: &IndexId, index: Arc<dyn MutableIndex>) -> Result<()> {
+        match index_id.as_str() {
+            "claim-current" => *self.claim_index.write().map_err(lock_error)? = index,
+            "resource-current" => *self.resource_index.write().map_err(lock_error)? = index,
+            _ => return Err(Error::InvalidInput("unknown logical index".into())),
+        }
+        Ok(())
+    }
+
     fn integration_replay(
         &self,
         tenant: &str,
@@ -1381,7 +1662,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_integration_record(&mut state, record)?;
-        if sync_indexes(&self.claim_index, &self.resource_index, &state, seq).is_err() {
+        if sync_indexes(&self.retained_indexes, &state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(ManagedWriteResponse {
@@ -1490,6 +1771,12 @@ impl Database {
     pub fn metrics(&self) -> Result<MetricsSnapshot> {
         let state = self.state.read().map_err(lock_error)?;
         let now = now_millis();
+        let claim_index = self.claim_index.read().map_err(lock_error)?;
+        let claim_index_delta_seq = claim_index.watermark().delta_seq.0;
+        let claim_index_generation = claim_index.descriptor().generation.0;
+        let resource_index = self.resource_index.read().map_err(lock_error)?;
+        let resource_index_delta_seq = resource_index.watermark().delta_seq.0;
+        let resource_index_generation = resource_index.descriptor().generation.0;
         Ok(MetricsSnapshot {
             commit_seq: state.commit_seq,
             observations: state.observations.len(),
@@ -1520,8 +1807,10 @@ impl Database {
             queries_total: self.metrics.queries.load(Ordering::Relaxed),
             recoveries_total: self.metrics.recoveries.load(Ordering::Relaxed),
             ready: self.metrics.ready.load(Ordering::Acquire),
-            index_delta_seq: self.claim_index.watermark().delta_seq.0,
-            resource_index_delta_seq: self.resource_index.watermark().delta_seq.0,
+            index_delta_seq: claim_index_delta_seq,
+            claim_index_generation,
+            resource_index_delta_seq,
+            resource_index_generation,
             storage_head: self.storage.head().map_err(storage_error)?.0,
         })
     }
@@ -1653,8 +1942,9 @@ fn build_indexes(state: &State) -> Result<BuiltIndexes> {
     let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
     let provider = Arc::new(MemoryIndexProvider::new(provider_id.clone()));
     registry.register(provider.clone()).map_err(index_error)?;
-    let descriptor = IndexDescriptor {
-        id: IndexId::parse("claim-current").map_err(index_error)?,
+    let claim_id = IndexId::parse("claim-current").map_err(index_error)?;
+    let mut descriptor = IndexDescriptor {
+        id: claim_id.clone(),
         provider: provider_id,
         domain: Domain::Claim,
         capabilities: provider.capabilities(),
@@ -1662,7 +1952,15 @@ fn build_indexes(state: &State) -> Result<BuiltIndexes> {
         generation: Generation(1),
         config_digest: Digest::blake3(b"{}"),
     };
-    let mut builder = provider.create(descriptor).map_err(index_error)?;
+    let mut provider_config = b"{}".to_vec();
+    if let Some(active) = state.index_catalog.active(&claim_id).map_err(index_error)? {
+        validate_index_generation(&active)?;
+        descriptor = active.descriptor;
+        provider_config = active.provider_config;
+    }
+    let mut builder = provider
+        .create(descriptor, &provider_config)
+        .map_err(index_error)?;
     let mut deltas: Vec<_> = state
         .claims
         .values()
@@ -1680,8 +1978,9 @@ fn build_indexes(state: &State) -> Result<BuiltIndexes> {
     registry
         .register(scalar_provider.clone())
         .map_err(index_error)?;
-    let descriptor = IndexDescriptor {
-        id: IndexId::parse("resource-current").map_err(index_error)?,
+    let resource_id = IndexId::parse("resource-current").map_err(index_error)?;
+    let mut descriptor = IndexDescriptor {
+        id: resource_id.clone(),
         provider: scalar_provider_id,
         domain: Domain::Resource,
         capabilities: scalar_provider.capabilities(),
@@ -1689,7 +1988,19 @@ fn build_indexes(state: &State) -> Result<BuiltIndexes> {
         generation: Generation(1),
         config_digest: Digest::blake3(b"{}"),
     };
-    let mut builder = scalar_provider.create(descriptor).map_err(index_error)?;
+    let mut provider_config = b"{}".to_vec();
+    if let Some(active) = state
+        .index_catalog
+        .active(&resource_id)
+        .map_err(index_error)?
+    {
+        validate_index_generation(&active)?;
+        descriptor = active.descriptor;
+        provider_config = active.provider_config;
+    }
+    let mut builder = scalar_provider
+        .create(descriptor, &provider_config)
+        .map_err(index_error)?;
     let mut resource_deltas: Vec<_> = state
         .resources
         .values()
@@ -1708,12 +2019,60 @@ fn build_indexes(state: &State) -> Result<BuiltIndexes> {
     })
 }
 
-fn sync_indexes(
-    claim_index: &Arc<dyn MutableIndex>,
-    resource_index: &Arc<dyn MutableIndex>,
+fn build_shadow_index(
     state: &State,
-    seq: u64,
-) -> Result<()> {
+    registry: &IndexRegistry,
+    descriptor: IndexDescriptor,
+    provider_config: &[u8],
+) -> Result<Arc<dyn MutableIndex>> {
+    index_domain(&descriptor.id, &descriptor.provider)?;
+    let provider = registry
+        .provider(&descriptor.provider)
+        .map_err(index_error)?;
+    if provider.capabilities() != descriptor.capabilities {
+        return Err(Error::Conflict(
+            "index descriptor capabilities do not match provider".into(),
+        ));
+    }
+    let index_id = descriptor.id.clone();
+    let mut builder = provider
+        .create(descriptor, provider_config)
+        .map_err(index_error)?;
+    let mut deltas = match index_id.as_str() {
+        "claim-current" => state
+            .claims
+            .values()
+            .filter(|claim| matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested))
+            .map(|claim| claim_index_delta(claim, state.commit_seq, DeltaOperation::Upsert))
+            .collect::<Result<Vec<_>>>()?,
+        "resource-current" => state
+            .resources
+            .values()
+            .filter(|object| !object.deleted)
+            .map(|object| resource_index_delta(object, state.commit_seq, DeltaOperation::Upsert))
+            .collect::<Result<Vec<_>>>()?,
+        _ => return Err(Error::InvalidInput("unknown logical index".into())),
+    };
+    if deltas.is_empty() {
+        deltas.push(noop_index_delta(state.commit_seq)?);
+    }
+    builder.ingest(&deltas).map_err(index_error)?;
+    let index: Arc<dyn MutableIndex> = Arc::from(builder.finish().map_err(index_error)?);
+    index.verify().map_err(index_error)?;
+    Ok(index)
+}
+
+fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Result<Domain> {
+    match (index_id.as_str(), provider_id.as_str()) {
+        ("claim-current", "builtin.memory.hybrid") => Ok(Domain::Claim),
+        ("resource-current", "builtin.scalar") => Ok(Domain::Resource),
+        _ => Err(Error::InvalidInput(
+            "provider is not compatible with the logical index".into(),
+        )),
+    }
+}
+
+fn sync_indexes(indexes: &Mutex<RetainedIndexHandles>, state: &State, seq: u64) -> Result<()> {
     let claim_delta = state
         .claims
         .values()
@@ -1730,7 +2089,6 @@ fn sync_indexes(
                 claim_index_delta(claim, seq, operation)
             },
         )?;
-    claim_index.apply(&[claim_delta]).map_err(index_error)?;
     let resource_delta = state
         .resource_versions
         .iter()
@@ -1750,9 +2108,21 @@ fn sync_indexes(
                 )
             },
         )?;
-    resource_index
-        .apply(&[resource_delta])
-        .map_err(index_error)?;
+    let indexes = indexes.lock().map_err(lock_error)?;
+    for ((index_id, _), index) in indexes.iter() {
+        let delta = match index_id.as_str() {
+            "claim-current" => &claim_delta,
+            "resource-current" => &resource_delta,
+            other => {
+                return Err(Error::Conflict(format!(
+                    "index coordinator does not support logical index {other}"
+                )));
+            }
+        };
+        index
+            .apply(std::slice::from_ref(delta))
+            .map_err(index_error)?;
+    }
     Ok(())
 }
 
@@ -2064,6 +2434,14 @@ fn validate_integration_identity(tenant: &str, idempotency_key: &str) -> Result<
     Ok(())
 }
 
+fn validate_index_admin(tenant: &str, idempotency_key: &str) -> Result<()> {
+    validate_integration_identity(tenant, idempotency_key)?;
+    if tenant != "system" {
+        return Err(Error::Forbidden);
+    }
+    Ok(())
+}
+
 fn next_sequence(state: &State) -> Result<u64> {
     state
         .commit_seq
@@ -2118,6 +2496,26 @@ fn validate_entity_identity(
     Ok(())
 }
 
+fn validate_index_generation(generation: &GenerationRecord) -> Result<()> {
+    let valid = match generation.descriptor.id.as_str() {
+        "claim-current" => {
+            generation.descriptor.provider.as_str() == "builtin.memory.hybrid"
+                && generation.descriptor.domain == Domain::Claim
+        }
+        "resource-current" => {
+            generation.descriptor.provider.as_str() == "builtin.scalar"
+                && generation.descriptor.domain == Domain::Resource
+        }
+        _ => false,
+    };
+    if !valid || generation.descriptor.generation.0 <= 1 {
+        return Err(corrupt_message(
+            "index generation descriptor or lifecycle is invalid",
+        ));
+    }
+    Ok(())
+}
+
 fn initialize_directory(path: &Path) -> Result<()> {
     fs::create_dir_all(path)?;
     let format_path = path.join("FORMAT");
@@ -2145,11 +2543,16 @@ fn validate_format(path: &Path) -> Result<()> {
 }
 
 fn apply_durable_record(state: &mut State, record: DurableRecord) -> Result<()> {
+    let seq = record.commit_seq();
     match record {
         DurableRecord::Knowledge(record) => apply_record(state, *record),
         DurableRecord::Management(record) => apply_management_record(state, *record),
         DurableRecord::Integration(record) => apply_integration_record(state, *record),
-    }
+    }?;
+    state
+        .index_catalog
+        .advance_all(CommitSeq(seq))
+        .map_err(integration_corruption)
 }
 
 fn validate_next_sequence(state: &State, format_version: u16, commit_seq: u64) -> Result<()> {
@@ -2388,6 +2791,64 @@ fn apply_integration_record(state: &mut State, record: IntegrationRecord) -> Res
                 .outbox_cursors
                 .insert((record.tenant_id.clone(), consumer.clone()), cursor);
             (format!("outbox-cursor:{consumer}"), *acknowledged_seq)
+        }
+        IntegrationOperation::PublishIndexGeneration { generation } => {
+            validate_index_generation(generation)?;
+            state
+                .index_catalog
+                .publish_ready(generation.clone())
+                .map_err(integration_corruption)?;
+            (
+                generation.descriptor.id.as_str().to_owned(),
+                generation.descriptor.generation.0,
+            )
+        }
+        IntegrationOperation::ActivateIndexGeneration { activation } => {
+            state
+                .index_catalog
+                .advance_all(CommitSeq(record.commit_seq))
+                .map_err(integration_corruption)?;
+            let actual = state
+                .index_catalog
+                .activate(
+                    &activation.index_id,
+                    activation.current,
+                    activation.previous,
+                    CommitSeq(record.commit_seq),
+                )
+                .map_err(integration_corruption)?;
+            if actual != *activation {
+                return Err(corrupt_message("index activation payload is inconsistent"));
+            }
+            (
+                activation.index_id.as_str().to_owned(),
+                activation.current.0,
+            )
+        }
+        IntegrationOperation::RollbackIndexGeneration { activation } => {
+            let previous = activation.previous.ok_or_else(|| {
+                corrupt_message("index rollback must declare the previous active generation")
+            })?;
+            state
+                .index_catalog
+                .advance_all(CommitSeq(record.commit_seq))
+                .map_err(integration_corruption)?;
+            let actual = state
+                .index_catalog
+                .rollback(
+                    &activation.index_id,
+                    activation.current,
+                    previous,
+                    CommitSeq(record.commit_seq),
+                )
+                .map_err(integration_corruption)?;
+            if actual != *activation {
+                return Err(corrupt_message("index rollback payload is inconsistent"));
+            }
+            (
+                activation.index_id.as_str().to_owned(),
+                activation.current.0,
+            )
         }
     };
     let response = ManagedWriteResponse {
@@ -3193,5 +3654,224 @@ mod tests {
             )
             .unwrap();
         assert!(after_delete.is_empty());
+    }
+
+    #[test]
+    fn index_generation_build_activate_rollback_and_recovery_are_durable() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        assert!(
+            db.build_index_generation(
+                "tenant-a",
+                "forbidden-build",
+                &IndexBuildRequest {
+                    index_id: "resource-current".into(),
+                    provider: "builtin.scalar".into(),
+                    config: serde_json::json!({}),
+                },
+            )
+            .is_err()
+        );
+        db.ingest("tenant-a", "generation-claim", input()).unwrap();
+        db.upsert_resource(
+            "tenant-a",
+            "generation-resource",
+            &ResourceWriteRequest {
+                id: None,
+                payload: ResourcePayload::Resource {
+                    iri: "urn:generation:test".into(),
+                    types: vec!["Test".into()],
+                    scope: "shared".into(),
+                },
+                attributes: BTreeMap::new(),
+                expected_version: None,
+            },
+        )
+        .unwrap();
+        let generation_two = db
+            .build_index_generation(
+                "system",
+                "build-generation-2",
+                &IndexBuildRequest {
+                    index_id: "resource-current".into(),
+                    provider: "builtin.scalar".into(),
+                    config: serde_json::json!({"mode": "scalar"}),
+                },
+            )
+            .unwrap();
+        assert_eq!(generation_two.version, 2);
+        assert!(
+            db.build_index_generation(
+                "system",
+                "build-generation-2",
+                &IndexBuildRequest {
+                    index_id: "resource-current".into(),
+                    provider: "builtin.scalar".into(),
+                    config: serde_json::json!({}),
+                },
+            )
+            .unwrap()
+            .idempotent_replay
+        );
+        db.activate_index_generation(
+            "system",
+            "resource-current",
+            "activate-generation-2",
+            &IndexActivationRequest {
+                generation: 2,
+                expected_active_generation: Some(1),
+            },
+        )
+        .unwrap();
+        let generation_three = db
+            .build_index_generation(
+                "system",
+                "build-generation-3",
+                &IndexBuildRequest {
+                    index_id: "resource-current".into(),
+                    provider: "builtin.scalar".into(),
+                    config: serde_json::json!({"mode": "scalar-v2"}),
+                },
+            )
+            .unwrap();
+        assert_eq!(generation_three.version, 3);
+        assert!(
+            db.activate_index_generation(
+                "system",
+                "resource-current",
+                "stale-activation",
+                &IndexActivationRequest {
+                    generation: 3,
+                    expected_active_generation: Some(1),
+                },
+            )
+            .is_err()
+        );
+        db.activate_index_generation(
+            "system",
+            "resource-current",
+            "activate-generation-3",
+            &IndexActivationRequest {
+                generation: 3,
+                expected_active_generation: Some(2),
+            },
+        )
+        .unwrap();
+        db.rollback_index_generation(
+            "system",
+            "resource-current",
+            "rollback-generation-2",
+            &IndexRollbackRequest {
+                target_generation: 2,
+                expected_active_generation: 3,
+            },
+        )
+        .unwrap();
+        let generations = db.index_generations("system", "resource-current").unwrap();
+        assert_eq!(generations.len(), 2);
+        assert_eq!(
+            generations
+                .iter()
+                .find(|record| record.state == LifecycleState::Active)
+                .unwrap()
+                .descriptor
+                .generation,
+            Generation(2)
+        );
+        let result = db
+            .search_resources(
+                "tenant-a",
+                &ResourceSearchRequest {
+                    filter: ResourceFilter::Exact {
+                        field: "iri".into(),
+                        value: "urn:generation:test".into(),
+                    },
+                    snapshot_seq: None,
+                    limit: 10,
+                },
+            )
+            .unwrap();
+        assert_eq!(result.len(), 1);
+        db.build_index_generation(
+            "system",
+            "build-claim-generation-2",
+            &IndexBuildRequest {
+                index_id: "claim-current".into(),
+                provider: "builtin.memory.hybrid".into(),
+                config: serde_json::json!({}),
+            },
+        )
+        .unwrap();
+        db.activate_index_generation(
+            "system",
+            "claim-current",
+            "activate-claim-generation-2",
+            &IndexActivationRequest {
+                generation: 2,
+                expected_active_generation: Some(1),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            db.retrieve(
+                "tenant-a",
+                &RetrievalRequest {
+                    query: "knowledge graph".into(),
+                    query_vector: vec![1.0, 0.0],
+                    max_hops: 1,
+                    max_candidates: 10,
+                    max_evidence: 10,
+                    valid_time: Some(1),
+                    snapshot_seq: None,
+                },
+            )
+            .unwrap()
+            .facts
+            .len(),
+            1
+        );
+        drop(db);
+
+        let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let generations = reopened
+            .index_generations("system", "resource-current")
+            .unwrap();
+        assert_eq!(
+            generations
+                .iter()
+                .find(|record| record.state == LifecycleState::Active)
+                .unwrap()
+                .descriptor
+                .generation,
+            Generation(2)
+        );
+        assert_eq!(
+            reopened
+                .search_resources(
+                    "tenant-a",
+                    &ResourceSearchRequest {
+                        filter: ResourceFilter::Prefix {
+                            field: "iri".into(),
+                            prefix: "urn:generation".into(),
+                        },
+                        snapshot_seq: None,
+                        limit: 10,
+                    },
+                )
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            reopened
+                .index_generations("system", "claim-current")
+                .unwrap()
+                .iter()
+                .find(|record| record.state == LifecycleState::Active)
+                .unwrap()
+                .descriptor
+                .generation,
+            Generation(2)
+        );
     }
 }

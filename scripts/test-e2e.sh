@@ -15,7 +15,7 @@ trap cleanup EXIT
 port="${COGNIVIUM_E2E_PORT:-18080}"
 data_dir="${test_root}/data"
 log_file="${test_root}/server.log"
-COGNIVIUM_API_KEYS='integration-key=tenant-e2e' \
+COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 
@@ -68,15 +68,25 @@ echo "${ack}" | grep -q '"commit_seq":9'
 test "$(curl --fail --silent "http://127.0.0.1:${port}/v1/events/outbox?consumer=consumer-e2e" -H 'authorization: Bearer integration-key')" = '[]'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
+forbidden_index_status="$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: forbidden-index-build' -d '{"index_id":"resource-current","provider":"builtin.scalar","config":{}}')"
+test "${forbidden_index_status}" = "403"
+index_generation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: resource-index-build-2' -d '{"index_id":"resource-current","provider":"builtin.scalar","config":{"mode":"scalar"}}')"
+echo "${index_generation}" | grep -q '"version":2'
+echo "${index_generation}" | grep -q '"commit_seq":10'
+index_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/resource-current/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: resource-index-activate-2' -d '{"generation":2,"expected_active_generation":1}')"
+echo "${index_activation}" | grep -q '"commit_seq":11'
+curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"prefix","field":"uri","prefix":"urn:e2e"},"limit":10}' | grep -q "${artifact_id}"
+
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
 target/production/cogniviumd verify --data-dir "${data_dir}" | grep -q '"valid": true'
-target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 9'
-target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 9'
+target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 11'
+target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 11'
 target/production/cogniviumd verify --data-dir "${test_root}/backup" | grep -q '"valid": true'
 
-COGNIVIUM_API_KEYS='integration-key=tenant-e2e' \
+COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 for _ in $(seq 1 100); do
@@ -88,5 +98,8 @@ echo "${claims}" | grep -q 'entity:server-1'
 curl --fail --silent "http://127.0.0.1:${port}/v1/resources/${artifact_id}?snapshot_seq=4" -H 'authorization: Bearer integration-key' | grep -q 'urn:e2e:artifact'
 curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-e2e" -H 'authorization: Bearer integration-key' | grep -q '"kind":"episodic"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/execution-receipts/${receipt_id}" -H 'authorization: Bearer integration-key' | grep -q 'inv-e2e'
+curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
+curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"resource_index_generation":2'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, knowledge, resources, memory, provenance, receipts, CDC cursor, checkpoint, backup and restart recovery'
+echo 'E2E PASS: auth, knowledge, resources, memory, provenance, receipts, CDC cursor, index generation activation, checkpoint, backup and restart recovery'
