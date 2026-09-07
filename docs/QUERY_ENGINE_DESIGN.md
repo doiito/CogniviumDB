@@ -64,6 +64,8 @@ QueryContext 至少包含 tenant、snapshot、valid time、deadline、max rows�
 
 LogicalPlan 使用枚举树表达语义算子，PhysicalPlan 独立表达访问与 join 算法。内置成本 planner 接收 tenant/snapshot cardinality、degree 和 watermark，在 Claim-first identity lookup 与 Resource-first Claim adjacency 中稳定选择；Engine 按选择真实分派，两者通过同数据 oracle 差分。统计过期回退 authority-safe Claim-first，Explain 只公开 16 行桶估算。后续可替换为 scalar、hash 或列式实现，但必须保持 snapshot 与 policy proof，且不能依赖 provider 注册顺序。
 
+Provider-neutral index access path 采用 [ADR-0012](adr/0012-provider-neutral-index-access-paths.md)：query crate 只接收算法无关的候选能力、predicate ordinal、成本与水位，Engine 才持有具体 index handle。初始切片限定 current-snapshot Resource exact lookup；候选必须完整取得并回到权威 State 复核 tenant、双时态、删除和全部 predicate，任何陈旧、错误或过预算都丢弃候选并回退 authority scan。
+
 ## 验收门禁
 
 - tokenizer/parser：大小写、空白、转义、参数、非法 token、尾随语句、深度和长度限制。
