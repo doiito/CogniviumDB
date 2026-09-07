@@ -191,6 +191,29 @@ paths:
       responses:
         "200": { description: Monotonic durable consumer cursor committed }
         "409": { description: Cursor moved backwards or beyond durable head }
+  /v1/query:
+    post:
+      summary: Execute or explain a parameterized, snapshot-pinned read query
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cypher]
+              properties:
+                cypher: { type: string, maxLength: 65536 }
+                parameters: { type: object, additionalProperties: true }
+                valid_time: { type: [integer, "null"], format: int64 }
+                max_rows: { type: integer, minimum: 1, maximum: 10000, default: 1000 }
+                deadline_ms: { type: integer, minimum: 1, maximum: 30000, default: 1000 }
+                consistency: { type: string, enum: [strict], default: strict }
+      responses:
+        "200": { description: Stable rows and a sanitized logical plan trace }
+        "400": { description: Invalid, unsupported, unbound or over-budget query }
+        "401": { description: Missing or invalid authentication }
+        "408": { description: Query deadline exceeded }
   /v1/indexes/generations:
     post:
       summary: Build and durably publish a ready shadow generation

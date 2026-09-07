@@ -102,6 +102,7 @@ pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router
         .route("/v1/execution-receipts/{id}", get(get_execution))
         .route("/v1/events/outbox", get(outbox))
         .route("/v1/events/outbox/ack", post(ack_outbox))
+        .route("/v1/query", post(query_language))
         .route("/v1/indexes/generations", post(build_index_generation))
         .route("/v1/indexes/{index_id}/generations", get(index_generations))
         .route(
@@ -466,6 +467,15 @@ async fn ack_outbox(
     let tenant = state.keys.tenant(&headers)?;
     let key = idempotency_key(&headers)?;
     Ok(Json(state.db.ack_outbox(&tenant, key, &request)?))
+}
+
+async fn query_language(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<QueryRequest>,
+) -> Result<Json<QueryResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.query(&tenant, &request)?))
 }
 
 async fn build_index_generation(

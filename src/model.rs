@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub use cognivium_index_catalog::{
     Activation as IndexActivation, GenerationRecord, LifecycleState,
 };
+pub use cognivium_query::{ExplainMode, LogicalOperator};
 pub use cognivium_resource_api::{
     ExecutionReceipt, ExecutionReceiptWriteRequest, ExternalProvenanceRef, ManagedWriteResponse,
     MemoryKind, MemoryRecord, MemoryWriteRequest, ProvenanceWriteRequest, ResourceFilter,
@@ -408,6 +409,57 @@ pub struct IndexActivationRequest {
 pub struct IndexRollbackRequest {
     pub target_generation: u64,
     pub expected_active_generation: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueryRequest {
+    pub cypher: String,
+    #[serde(default)]
+    pub parameters: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub valid_time: Option<TimestampMillis>,
+    #[serde(default = "default_query_rows")]
+    pub max_rows: usize,
+    #[serde(default = "default_query_deadline")]
+    pub deadline_ms: u64,
+    #[serde(default = "default_query_consistency")]
+    pub consistency: String,
+}
+
+const fn default_query_rows() -> usize {
+    1_000
+}
+
+const fn default_query_deadline() -> u64 {
+    1_000
+}
+
+fn default_query_consistency() -> String {
+    "strict".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueryPlanTrace {
+    pub plan_digest: String,
+    pub operators: Vec<LogicalOperator>,
+    pub estimated_rows: usize,
+    pub actual_rows: Option<usize>,
+    pub filtered_rows: Option<usize>,
+    pub elapsed_micros: Option<u64>,
+    pub claim_index_generation: u64,
+    pub resource_index_generation: u64,
+    pub index_watermarks: BTreeMap<String, u64>,
+    pub degraded: bool,
+    pub degradation_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueryResponse {
+    pub mode: ExplainMode,
+    pub snapshot_seq: u64,
+    pub valid_time: TimestampMillis,
+    pub rows: Vec<serde_json::Value>,
+    pub plan: QueryPlanTrace,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -18,7 +18,7 @@
 | CDC/Transactional Outbox | Complete | 与知识事务共提交、tenant+consumer cursor、单调幂等 ack、lag metric、恢复测试 | 持续做多消费者压测 |
 | 备份/恢复/校验/迁移 | Partial | 分段 WAL、checkpoint、backup/verify 与 E2E | 专用 migrate、保留策略与 WAL 安全回收 |
 | Rust/Go/Java 8 SDK/C ABI | Missing | Rust crate 仅为内部 API | 版本化客户端与 ABI 兼容测试 |
-| 查询语言/优化器/Explain | Missing | 预定义 REST 查询 | parser/binder、policy rewrite、计划与 explain |
+| 查询语言/优化器/Explain | Partial | 独立 parser/binder/logical-plan crate、参数化 Claim/Resource 单节点只读子集、强制 tenant/time/policy 算子、稳定 plan digest、Explain/Analyze、deadline/row budget、HTTP E2E | 关系模式、join/aggregate/path、基于统计的物理规划、完整兼容测试 |
 | 在线索引重建/generation 切换 | Partial | durable catalog、固定快照 shadow build、provider 配置摘要校验、CAS 激活、共享 handle 切换、retained rollback、WAL/checkpoint 恢复与 HTTP E2E | 同步故障注入、并发 reader/切换压力、artifact 持久化与安全回收 |
 | 高可用/只读副本/分片 | Missing | 单 writer 锁 | 同步协议、fencing、failover 故障矩阵 |
 

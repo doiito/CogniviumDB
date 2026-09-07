@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use uuid::Uuid;
@@ -17,6 +17,7 @@ use cognivium_index_api::{
 use cognivium_index_catalog::IndexCatalog;
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_scalar::ScalarIndexProvider;
+use cognivium_query::{BoundPredicate, BoundQuery, EntityKind, ExplainMode};
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
 };
@@ -1556,6 +1557,81 @@ impl Database {
             .map_err(index_error)
     }
 
+    pub fn query(&self, tenant: &str, request: &QueryRequest) -> Result<QueryResponse> {
+        if tenant.trim().is_empty() {
+            return Err(Error::Unauthorized);
+        }
+        if request.consistency != "strict" {
+            return Err(Error::InvalidInput(
+                "query v1 supports only strict consistency".into(),
+            ));
+        }
+        if request.deadline_ms == 0 || request.deadline_ms > 30_000 {
+            return Err(Error::InvalidInput(
+                "deadline_ms must be within 1..30000".into(),
+            ));
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let (query, logical_plan) = cognivium_query::compile(
+            &request.cypher,
+            &request.parameters,
+            state.commit_seq,
+            request.valid_time.unwrap_or_else(now_millis),
+            request.max_rows,
+        )
+        .map_err(query_error)?;
+        let claim_index = self.claim_index.read().map_err(lock_error)?;
+        let resource_index = self.resource_index.read().map_err(lock_error)?;
+        // Until tenant-scoped histograms exist, use a non-leaking upper-bound heuristic.
+        let estimated_rows = query.limit;
+        let mut trace = QueryPlanTrace {
+            plan_digest: format!(
+                "{}:{}",
+                logical_plan.digest.algorithm, logical_plan.digest.value
+            ),
+            operators: logical_plan.operators,
+            estimated_rows,
+            actual_rows: None,
+            filtered_rows: None,
+            elapsed_micros: None,
+            claim_index_generation: claim_index.descriptor().generation.0,
+            resource_index_generation: resource_index.descriptor().generation.0,
+            index_watermarks: BTreeMap::from([
+                ("claim-current".into(), claim_index.watermark().delta_seq.0),
+                (
+                    "resource-current".into(),
+                    resource_index.watermark().delta_seq.0,
+                ),
+            ]),
+            degraded: false,
+            degradation_reason: None,
+        };
+        drop(resource_index);
+        drop(claim_index);
+        if query.explain == ExplainMode::Explain {
+            return Ok(QueryResponse {
+                mode: query.explain,
+                snapshot_seq: query.snapshot,
+                valid_time: query.valid_time,
+                rows: Vec::new(),
+                plan: trace,
+            });
+        }
+        let started = Instant::now();
+        let deadline = Duration::from_millis(request.deadline_ms);
+        let (rows, scanned) = execute_bound_query(&state, tenant, &query, started, deadline)?;
+        trace.actual_rows = Some(rows.len());
+        trace.filtered_rows = Some(scanned.saturating_sub(rows.len()));
+        trace.elapsed_micros = Some(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX));
+        Ok(QueryResponse {
+            mode: query.explain,
+            snapshot_seq: query.snapshot,
+            valid_time: query.valid_time,
+            rows,
+            plan: trace,
+        })
+    }
+
     fn index_handle_or_rebuild(
         &self,
         state: &State,
@@ -2494,6 +2570,162 @@ fn validate_entity_identity(
         ));
     }
     Ok(())
+}
+
+fn execute_bound_query(
+    state: &State,
+    tenant: &str,
+    query: &BoundQuery,
+    started: Instant,
+    deadline: Duration,
+) -> Result<(Vec<serde_json::Value>, usize)> {
+    let mut scanned = 0_usize;
+    let mut rows = Vec::new();
+    match query.entity {
+        EntityKind::Claim => {
+            for claim in &state.claim_versions {
+                query_deadline(started, deadline)?;
+                if claim.tenant_id != tenant {
+                    continue;
+                }
+                scanned = scanned.saturating_add(1);
+                if !claim.visible_at(query.snapshot, query.valid_time)
+                    || !query
+                        .predicates
+                        .iter()
+                        .all(|predicate| claim_predicate_matches(claim, predicate))
+                {
+                    continue;
+                }
+                rows.push((
+                    claim.id.clone(),
+                    project_claim(claim, query).map_err(Error::Serialization)?,
+                ));
+            }
+        }
+        EntityKind::Resource => {
+            for resource in &state.resource_versions {
+                query_deadline(started, deadline)?;
+                if resource.tenant_id != tenant {
+                    continue;
+                }
+                scanned = scanned.saturating_add(1);
+                if resource.system_from > query.snapshot
+                    || resource.system_to.is_some_and(|end| query.snapshot >= end)
+                    || resource.deleted
+                    || !resource_valid_at(resource, query.valid_time)
+                    || !query
+                        .predicates
+                        .iter()
+                        .all(|predicate| resource_predicate_matches(resource, predicate))
+                {
+                    continue;
+                }
+                rows.push((
+                    resource.id.clone(),
+                    project_resource(resource, query).map_err(Error::Serialization)?,
+                ));
+            }
+        }
+    }
+    rows.sort_by(|left, right| left.0.cmp(&right.0));
+    rows.truncate(query.limit);
+    Ok((rows.into_iter().map(|(_, row)| row).collect(), scanned))
+}
+
+fn query_deadline(started: Instant, deadline: Duration) -> Result<()> {
+    if started.elapsed() >= deadline {
+        Err(Error::DeadlineExceeded)
+    } else {
+        Ok(())
+    }
+}
+
+fn claim_predicate_matches(claim: &Claim, predicate: &BoundPredicate) -> bool {
+    claim_field(claim, &predicate.field).as_ref() == Some(&predicate.value)
+}
+
+fn resource_predicate_matches(resource: &ResourceObject, predicate: &BoundPredicate) -> bool {
+    resource_field(resource, &predicate.field).as_ref() == Some(&predicate.value)
+}
+
+fn project_claim(claim: &Claim, query: &BoundQuery) -> serde_json::Result<serde_json::Value> {
+    if query.return_entity {
+        return serde_json::to_value(claim);
+    }
+    Ok(serde_json::Value::Object(
+        query
+            .projections
+            .iter()
+            .filter_map(|field| claim_field(claim, field).map(|value| (field.clone(), value)))
+            .collect(),
+    ))
+}
+
+fn project_resource(
+    resource: &ResourceObject,
+    query: &BoundQuery,
+) -> serde_json::Result<serde_json::Value> {
+    if query.return_entity {
+        return serde_json::to_value(resource);
+    }
+    Ok(serde_json::Value::Object(
+        query
+            .projections
+            .iter()
+            .filter_map(|field| resource_field(resource, field).map(|value| (field.clone(), value)))
+            .collect(),
+    ))
+}
+
+fn claim_field(claim: &Claim, field: &str) -> Option<serde_json::Value> {
+    match field {
+        "id" => Some(claim.id.clone().into()),
+        "subject" => Some(claim.subject.clone().into()),
+        "predicate" => Some(claim.predicate.clone().into()),
+        "object" => serde_json::to_value(&claim.object).ok(),
+        "status" => serde_json::to_value(claim.status).ok(),
+        "valid_from" => Some(claim.valid_from.into()),
+        "valid_to" => Some(claim.valid_to.map_or(serde_json::Value::Null, Into::into)),
+        "system_from" => Some(claim.system_from.into()),
+        "system_to" => Some(claim.system_to.map_or(serde_json::Value::Null, Into::into)),
+        _ => None,
+    }
+}
+
+fn resource_field(resource: &ResourceObject, field: &str) -> Option<serde_json::Value> {
+    match field {
+        "id" => Some(resource.id.clone().into()),
+        "kind" => Some(resource.payload.type_name().into()),
+        "version" => Some(resource.version.into()),
+        "system_from" => Some(resource.system_from.into()),
+        "system_to" => Some(
+            resource
+                .system_to
+                .map_or(serde_json::Value::Null, Into::into),
+        ),
+        "deleted" => Some(resource.deleted.into()),
+        _ => field
+            .strip_prefix("attr.")
+            .and_then(|name| resource.attributes.get(name).cloned()),
+    }
+}
+
+fn resource_valid_at(resource: &ResourceObject, valid_time: i64) -> bool {
+    let valid_from = resource
+        .attributes
+        .get("valid_from")
+        .and_then(serde_json::Value::as_i64);
+    let valid_to = resource
+        .attributes
+        .get("valid_to")
+        .and_then(serde_json::Value::as_i64);
+    valid_from.is_none_or(|start| start <= valid_time)
+        && valid_to.is_none_or(|end| valid_time < end)
+}
+
+fn query_error(error: cognivium_common::StableError) -> Error {
+    Error::InvalidInput(format!("query {}: {}", error.code, error.message))
 }
 
 fn validate_index_generation(generation: &GenerationRecord) -> Result<()> {
@@ -3872,6 +4104,117 @@ mod tests {
                 .descriptor
                 .generation,
             Generation(2)
+        );
+    }
+
+    #[test]
+    fn query_pipeline_enforces_tenant_time_policy_parameters_and_explain() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        db.ingest("tenant-a", "query-a", input()).unwrap();
+        db.ingest("tenant-b", "query-b", input()).unwrap();
+        let created = db
+            .upsert_resource(
+                "tenant-a",
+                "query-resource-1",
+                &ResourceWriteRequest {
+                    id: Some("resource-query".into()),
+                    payload: ResourcePayload::Entity {
+                        canonical_id: "entity-query".into(),
+                        entity_type: "service".into(),
+                        state: "ready".into(),
+                        aliases: Vec::new(),
+                    },
+                    attributes: BTreeMap::from([("environment".into(), serde_json::json!("dev"))]),
+                    expected_version: None,
+                },
+            )
+            .unwrap();
+        db.upsert_resource(
+            "tenant-a",
+            "query-resource-2",
+            &ResourceWriteRequest {
+                id: Some("resource-query".into()),
+                payload: ResourcePayload::Entity {
+                    canonical_id: "entity-query".into(),
+                    entity_type: "service".into(),
+                    state: "ready".into(),
+                    aliases: Vec::new(),
+                },
+                attributes: BTreeMap::from([("environment".into(), serde_json::json!("prod"))]),
+                expected_version: Some(1),
+            },
+        )
+        .unwrap();
+
+        let claims = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "MATCH (c:Claim) FOR VALID TIME AS OF $valid AS OF SYSTEM TIME $snapshot WHERE c.status = $status RETURN c.id, c.subject LIMIT 10".into(),
+                    parameters: BTreeMap::from([
+                        ("valid".into(), serde_json::json!(1)),
+                        ("snapshot".into(), serde_json::json!(2)),
+                        ("status".into(), serde_json::json!("verified")),
+                    ]),
+                    valid_time: None,
+                    max_rows: 100,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(claims.rows.len(), 1);
+        assert_eq!(claims.plan.actual_rows, Some(1));
+        assert_eq!(claims.plan.operators[0], LogicalOperator::TenantFilter);
+
+        let historical = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: format!(
+                        "MATCH (r:Resource) AS OF SYSTEM TIME {} WHERE r.attr.environment = 'dev' RETURN r",
+                        created.commit_seq
+                    ),
+                    parameters: BTreeMap::new(),
+                    valid_time: Some(1),
+                    max_rows: 10,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(historical.rows.len(), 1);
+        assert_eq!(historical.rows[0]["attributes"]["environment"], "dev");
+
+        let explain = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "EXPLAIN MATCH (r:Resource) RETURN r LIMIT 5".into(),
+                    parameters: BTreeMap::new(),
+                    valid_time: Some(1),
+                    max_rows: 10,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .unwrap();
+        assert!(explain.rows.is_empty());
+        assert_eq!(explain.plan.actual_rows, None);
+        assert!(
+            db.query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "MATCH (c:Claim)-[:ABOUT]->(r:Resource) RETURN c".into(),
+                    parameters: BTreeMap::new(),
+                    valid_time: None,
+                    max_rows: 10,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .is_err()
         );
     }
 }

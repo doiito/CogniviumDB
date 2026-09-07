@@ -1,0 +1,75 @@
+# 查询语言、Binder、Planner 与 Explain 设计
+
+状态：Implemented v1；关系模式与成本物理规划仍按需求矩阵推进
+
+## 目标与兼容边界
+
+所有查询入口必须先形成统一 `QueryContext`，再经过 parser、binder、policy rewrite、logical planner 和 executor。v1 首个兼容子集提供只读、参数化的单节点 `MATCH`，覆盖 `Claim` 与 `Resource`，支持显式 system/valid time、谓词过滤、投影、稳定排序、limit、`EXPLAIN` 和 `EXPLAIN ANALYZE`。未声明支持的关系模式、写子句、聚合、可变长路径或 procedure 必须返回稳定的 `UNSUPPORTED_QUERY`，不能忽略后继续执行。
+
+## 模块边界
+
+```text
+HTTP / embedded caller
+        │ authenticated tenant + budgets
+        ▼
+query-parser ── AST（不接触数据与身份）
+        ▼
+query-binder ── BoundQuery（参数类型、字段白名单、时间边界）
+        ▼
+policy rewrite ── TenantFilter + 状态/删除/TTL 权威过滤
+        ▼
+logical planner ── Scan → TemporalAsOf → Filter → Project → Limit
+        ▼
+engine executor ── snapshot-pinned authoritative state
+        ▼
+rows + sanitized PlanTrace
+```
+
+独立 `query` crate 只拥有 AST、tokenizer/parser、参数绑定、逻辑算子与 explain 数据结构，不依赖 Engine、WAL、HTTP 或具体 index provider。Engine 负责把权威 State 映射为行并执行策略过滤。未来成本优化器和新物理后端通过 logical operator 与统计接口扩展，不把 parser 绑定到某个索引算法。
+
+## v1 语法
+
+```text
+[EXPLAIN [ANALYZE]]
+MATCH (<alias>:Claim|Resource)
+[FOR VALID TIME AS OF <integer|$parameter>]
+[AS OF SYSTEM TIME <integer|$parameter>]
+[WHERE <predicate> [AND <predicate> ...]]
+RETURN <alias>|<alias>.<field> [, ...]
+[LIMIT <integer|$parameter>]
+```
+
+谓词首版为 `<alias>.<field> = <literal|$parameter>`。字符串只允许单引号并处理反斜杠转义；所有关键字大小写不敏感。默认 snapshot 是请求开始时的 durable head，默认 valid time 是请求中显式值或当前时间。`LIMIT` 默认 100、上限 10,000，且不能超过 QueryContext 的 `max_rows`。
+
+Claim 字段：`id, subject, predicate, object, status, valid_from, valid_to, system_from, system_to`。Resource 字段：`id, kind, version, system_from, system_to, deleted`，以及 `attr.<name>`。字段名与 alias 必须在 binder 中解析，禁止运行时拼接路径。
+
+## QueryContext 与权限
+
+QueryContext 至少包含 tenant、snapshot、valid time、deadline、max rows、consistency、policy generation、当前 index generations 和 trace mode。HTTP tenant 只能来自认证映射，查询文本或 parameters 不能覆盖。Planner 无条件在逻辑计划最前插入 `TenantFilter`；Claim 追加允许状态和双时态过滤，Resource 追加 tombstone 与 system-time 过滤。索引候选永远不等价于授权结果。
+
+错误消息不得泄露其他 tenant 的对象是否存在。Explain 只显示算子、估计/实际行数、耗时、水位和过滤计数，不包含被过滤行内容。
+
+## 一致性、预算和确定性
+
+- 整个执行固定一个 snapshot；高于 durable head 的 system time 拒绝。
+- v1 权威扫描提供 strict 语义；未来物理索引必须声明 watermark，落后时回退、补扫或等待。
+- executor 在每个 operator 检查 deadline 与 row budget；超过预算返回错误，不返回未声明的部分结果。
+- 行按资源 ID 稳定排序后应用 limit；参数、plan、policy和 generation 摘要进入 trace。
+- `EXPLAIN` 不执行数据访问；`EXPLAIN ANALYZE` 执行并返回 sanitized actual rows/timing。
+
+## 可扩展 Planner
+
+LogicalPlan 使用枚举树表达 `ClaimCurrentScan`、`ResourceScan`、`TemporalAsOf`、`PredicateFilter`、`Project`、`Limit`、`PolicyFilter`。PhysicalPlanner 接收 provider capability/statistics/watermark，可将 scan/filter 替换成 scalar、全文、向量、图或列式实现；替换必须保持 snapshot 与 policy proof。成本比较采用显式估计值和稳定 tie-break，不能依赖 provider 注册顺序。
+
+## 验收门禁
+
+- tokenizer/parser：大小写、空白、转义、参数、非法 token、尾随语句、深度和长度限制。
+- binder：未知 label/alias/field、参数缺失/类型错误、future snapshot、limit 上限。
+- planner：tenant filter 永远存在，双时态算子顺序固定，plan digest 稳定。
+- executor：Claim/Resource oracle 对拍、跨租户、历史 snapshot、tombstone、状态过滤、稳定 limit。
+- explain：非 ANALYZE 不读数据；ANALYZE 的 actual rows 与返回结果一致且不泄漏行。
+- HTTP E2E：鉴权、参数化查询、time travel、explain、重启后同 snapshot 结果一致。
+
+## 后续兼容层
+
+关系 pattern、EvidenceJoin、聚合、路径、GraphRAG/verify procedure、写查询、gRPC/Arrow 和完整兼容测试必须逐项进入支持矩阵。在对应 parser、binder、planner、权限和 oracle 测试完成前保持 Unsupported，不使用字符串替换或隐式 REST 转发冒充查询语言实现。
