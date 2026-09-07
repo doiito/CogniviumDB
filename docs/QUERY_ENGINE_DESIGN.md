@@ -4,7 +4,7 @@
 
 ## 目标与兼容边界
 
-所有查询入口必须先形成统一 `QueryContext`，再经过 parser、binder、policy rewrite、logical planner 和 executor。v1 提供只读、参数化的单节点 `MATCH`；v2 首个纵向切片增加 `Claim-[:SUBJECT|OBJECT]->Resource`、双侧谓词/安全过滤、稳定投影和 streaming `COUNT(*)`。两者都支持显式 system/valid time、limit、`EXPLAIN` 和 `EXPLAIN ANALYZE`。未声明支持的关系、写子句、可变长路径或 procedure 必须稳定拒绝，不能忽略后继续执行。
+所有查询入口必须先形成统一 `QueryContext`，再经过 parser、binder、policy rewrite、logical planner 和 executor。v1 提供只读、参数化的单节点 `MATCH`；v2 已增加 `Claim-[:SUBJECT|OBJECT]->Resource`、`Claim-[:EVIDENCED_BY]->Evidence`、双侧谓词/安全过滤、稳定投影和 streaming `COUNT(*)`。它们都支持显式 system/valid time、limit、`EXPLAIN` 和 `EXPLAIN ANALYZE`。未声明支持的关系、写子句、可变长路径或 procedure 必须稳定拒绝，不能忽略后继续执行。
 
 ## 模块边界
 
@@ -32,7 +32,7 @@ rows + sanitized PlanTrace
 ```text
 [EXPLAIN [ANALYZE]]
 MATCH (<alias>:Claim|Resource)
-[ -[:SUBJECT|OBJECT]->(<related-alias>:Resource) ]
+[ -[:SUBJECT|OBJECT]->(<related-alias>:Resource) | -[:EVIDENCED_BY]->(<related-alias>:Evidence) ]
 [FOR VALID TIME AS OF <integer|$parameter>]
 [AS OF SYSTEM TIME <integer|$parameter>]
 [WHERE <predicate> [AND <predicate> ...]]
@@ -42,7 +42,7 @@ RETURN <alias>|<alias>.<field> [, ...]|COUNT(*)
 
 谓词为 `<alias>.<field> = <literal|$parameter>`。字符串只允许单引号并处理反斜杠转义；所有关键字大小写不敏感。默认 snapshot 是请求开始时的 durable head，默认 valid time 是请求中显式值或当前时间。`LIMIT` 默认 100、上限 10,000，且不能超过 QueryContext 的 `max_rows`。聚合只接受单独的 `COUNT(*)`，不允许无 group key 的混合投影。
 
-`SUBJECT` 用 Claim subject 匹配 Resource ID 或 Entity canonical ID；`OBJECT` 仅在 Claim object 是 Resource typed value 时做相同匹配。方向、端点 label 和 alias 都由 binder 验证。关系投影字段使用 `<alias>.<field>` 键，结果按 Claim ID、Resource ID 确定性输出。
+`SUBJECT` 用 Claim subject 匹配 Resource ID 或 Entity canonical ID；`OBJECT` 仅在 Claim object 是 Resource typed value 时做相同匹配。`EVIDENCED_BY` 只允许 Claim 自有 evidence ID，并再次验证 Evidence tenant 与 `commit_seq <= snapshot`。方向、端点 label 和 alias 都由 binder 验证。关系投影字段使用 `<alias>.<field>` 键，结果按 Claim ID、右端 ID 确定性输出。
 
 Claim 字段：`id, subject, predicate, object, status, valid_from, valid_to, system_from, system_to`。Resource 字段：`id, kind, version, system_from, system_to, deleted`，以及 `attr.<name>`。字段名与 alias 必须在 binder 中解析，禁止运行时拼接路径。
 
@@ -69,10 +69,10 @@ LogicalPlan 使用枚举树表达 `ClaimCurrentScan`、`ResourceScan`、`Tempora
 - tokenizer/parser：大小写、空白、转义、参数、非法 token、尾随语句、深度和长度限制。
 - binder：未知 label/alias/field、参数缺失/类型错误、future snapshot、limit 上限。
 - planner：tenant filter 永远存在，双时态算子顺序固定，plan digest 稳定。
-- executor：Claim/Resource 单节点与 `SUBJECT`/`OBJECT`、`COUNT(*)`，跨租户 canonical ID、历史 snapshot、tombstone、状态过滤、稳定 limit、scan/join 超预算。
+- executor：Claim/Resource 单节点与 `SUBJECT`/`OBJECT`/`EVIDENCED_BY`、`COUNT(*)`，跨租户 canonical ID/Evidence、历史 snapshot、tombstone、状态过滤、稳定 limit、scan/join 超预算。
 - explain：非 ANALYZE 不读数据；ANALYZE 的 actual rows 与返回结果一致且不泄漏行。
 - HTTP E2E：鉴权、参数化查询、time travel、relationship/count、explain、checkpoint/backup/重启后结果一致。
 
 ## 后续兼容层
 
-`EVIDENCED_BY`、有界 `RELATED` 路径、排序/SKIP、group 聚合、GraphRAG/verify procedure、写查询、gRPC/Arrow 和完整兼容测试必须逐项进入支持矩阵。在对应 parser、binder、planner、权限和 oracle 测试完成前保持 Unsupported，不使用字符串替换或隐式 REST 转发冒充查询语言实现。
+有界 `RELATED` 路径、排序/SKIP、group 聚合、GraphRAG/verify procedure、写查询、gRPC/Arrow 和完整兼容测试必须逐项进入支持矩阵。在对应 parser、binder、planner、权限和 oracle 测试完成前保持 Unsupported，不使用字符串替换或隐式 REST 转发冒充查询语言实现。

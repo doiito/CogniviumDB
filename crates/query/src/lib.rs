@@ -23,6 +23,7 @@ pub enum ExplainMode {
 pub enum EntityKind {
     Claim,
     Resource,
+    Evidence,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +51,7 @@ pub enum Projection {
 pub enum RelationshipKind {
     Subject,
     Object,
+    EvidencedBy,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -121,6 +123,7 @@ pub enum LogicalOperator {
     PredicateFilter,
     RelationshipExpand,
     NestedLoopJoin,
+    EvidenceJoin,
     Aggregate,
     Project,
     Limit,
@@ -264,6 +267,12 @@ fn plan(query: &BoundQuery) -> Result<LogicalPlan> {
     let scan = match query.entity {
         EntityKind::Claim => LogicalOperator::ClaimCurrentScan,
         EntityKind::Resource => LogicalOperator::ResourceScan,
+        EntityKind::Evidence => {
+            return Err(error(
+                "UNSUPPORTED_QUERY",
+                "Evidence can only be accessed through EVIDENCED_BY",
+            ));
+        }
     };
     let mut operators = vec![
         LogicalOperator::TenantFilter,
@@ -274,7 +283,13 @@ fn plan(query: &BoundQuery) -> Result<LogicalPlan> {
     if !query.predicates.is_empty() {
         operators.push(LogicalOperator::PredicateFilter);
     }
-    if query.relationship.is_some() {
+    if query
+        .relationship
+        .as_ref()
+        .is_some_and(|relationship| relationship.kind == RelationshipKind::EvidencedBy)
+    {
+        operators.push(LogicalOperator::EvidenceJoin);
+    } else if query.relationship.is_some() {
         operators.push(LogicalOperator::RelationshipExpand);
         operators.push(LogicalOperator::NestedLoopJoin);
     }
@@ -336,6 +351,10 @@ fn validate_field(entity: EntityKind, field: &str) -> Result<()> {
                 .strip_prefix("attr.")
                 .is_some_and(|name| !name.is_empty() && name.len() <= 256)
         }
+        EntityKind::Evidence => matches!(
+            field,
+            "id" | "artifact_uri" | "content_hash" | "locator" | "trust" | "commit_seq"
+        ),
     };
     if valid {
         Ok(())
@@ -571,10 +590,11 @@ impl Parser {
             {
                 "subject" => RelationshipKind::Subject,
                 "object" => RelationshipKind::Object,
+                "evidenced_by" => RelationshipKind::EvidencedBy,
                 _ => {
                     return Err(error(
                         "UNKNOWN_RELATIONSHIP",
-                        "only SUBJECT and OBJECT relationships are supported",
+                        "only SUBJECT, OBJECT and EVIDENCED_BY relationships are supported",
                     ));
                 }
             };
@@ -586,16 +606,16 @@ impl Parser {
                 return Err(error("DUPLICATE_ALIAS", "MATCH aliases must be distinct"));
             }
             self.expect(Token::Colon)?;
-            let related_entity = match self
-                .word("related node label")?
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "resource" => EntityKind::Resource,
+            let related_label = self.word("related node label")?.to_ascii_lowercase();
+            let related_entity = match (kind, related_label.as_str()) {
+                (RelationshipKind::Subject | RelationshipKind::Object, "resource") => {
+                    EntityKind::Resource
+                }
+                (RelationshipKind::EvidencedBy, "evidence") => EntityKind::Evidence,
                 _ => {
                     return Err(error(
                         "INVALID_RELATIONSHIP",
-                        "SUBJECT and OBJECT relationships must target Resource",
+                        "relationship endpoint label is incompatible with its type",
                     ));
                 }
             };
@@ -894,6 +914,24 @@ mod tests {
         .unwrap();
         assert!(count.aggregate_count);
         assert!(count_plan.operators.contains(&LogicalOperator::Aggregate));
+
+        let (evidence, evidence_plan) = compile(
+            "MATCH (c:Claim)-[:EVIDENCED_BY]->(e:Evidence) WHERE e.trust = 1 RETURN c.id, e.locator LIMIT 5",
+            &BTreeMap::new(),
+            7,
+            10,
+            100,
+        )
+        .unwrap();
+        assert_eq!(
+            evidence.relationship.unwrap().kind,
+            RelationshipKind::EvidencedBy
+        );
+        assert!(
+            evidence_plan
+                .operators
+                .contains(&LogicalOperator::EvidenceJoin)
+        );
     }
 
     #[test]
@@ -901,6 +939,8 @@ mod tests {
         for query in [
             "MATCH (r:Resource)-[:SUBJECT]->(x:Resource) RETURN r",
             "MATCH (c:Claim)-[:SUBJECT]->(x:Claim) RETURN c",
+            "MATCH (c:Claim)-[:EVIDENCED_BY]->(x:Resource) RETURN c",
+            "MATCH (c:Claim)-[:SUBJECT]->(x:Evidence) RETURN c",
             "MATCH (c:Claim)-[:SUBJECT]->(c:Resource) RETURN c",
             "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN missing.id",
             "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN COUNT(*), r.id",

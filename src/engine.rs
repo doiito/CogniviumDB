@@ -4455,6 +4455,21 @@ fn execute_bound_query(
     max_scan_rows: usize,
     max_join_build_rows: usize,
 ) -> Result<QueryExecution> {
+    if query
+        .relationship
+        .as_ref()
+        .is_some_and(|relationship| relationship.kind == RelationshipKind::EvidencedBy)
+    {
+        return execute_evidence_query(
+            state,
+            tenant,
+            query,
+            started,
+            deadline,
+            max_scan_rows,
+            max_join_build_rows,
+        );
+    }
     if query.relationship.is_some() {
         return execute_relationship_query(
             state,
@@ -4522,6 +4537,11 @@ fn execute_bound_query(
                     ));
                 }
             }
+        }
+        EntityKind::Evidence => {
+            return Err(Error::InvalidInput(
+                "Evidence requires an EVIDENCED_BY relationship".into(),
+            ));
         }
     }
     if query.aggregate_count {
@@ -4638,6 +4658,11 @@ fn execute_relationship_query(
         let identity = match relationship.kind {
             RelationshipKind::Subject => Some(claim.subject.as_str()),
             RelationshipKind::Object => claim.object.resource_id(),
+            RelationshipKind::EvidencedBy => {
+                return Err(Error::InvalidInput(
+                    "EVIDENCED_BY reached the Resource relationship executor".into(),
+                ));
+            }
         };
         let Some(identity) = identity else {
             continue;
@@ -4653,6 +4678,116 @@ fn execute_relationship_query(
             count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
             if !query.aggregate_count && rows.len() < query.limit {
                 rows.push(project_relationship_row(claim, resource, query)?);
+            }
+        }
+    }
+    if query.aggregate_count {
+        rows.push(serde_json::json!({ "count": count }));
+    }
+    Ok(QueryExecution {
+        rows,
+        scanned_rows,
+        join_build_rows,
+        join_probe_rows,
+    })
+}
+
+fn execute_evidence_query(
+    state: &State,
+    tenant: &str,
+    query: &BoundQuery,
+    started: Instant,
+    deadline: Duration,
+    max_scan_rows: usize,
+    max_join_build_rows: usize,
+) -> Result<QueryExecution> {
+    let relationship = query
+        .relationship
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("evidence relationship plan is missing".into()))?;
+    if query.entity != EntityKind::Claim
+        || relationship.entity != EntityKind::Evidence
+        || relationship.kind != RelationshipKind::EvidencedBy
+    {
+        return Err(Error::InvalidInput(
+            "evidence relationship plan has incompatible endpoint types".into(),
+        ));
+    }
+    let right_predicates: Vec<_> = query
+        .predicates
+        .iter()
+        .filter(|predicate| predicate.alias == relationship.alias)
+        .collect();
+    let left_predicates: Vec<_> = query
+        .predicates
+        .iter()
+        .filter(|predicate| predicate.alias == query.primary_alias)
+        .collect();
+    let mut scanned_rows = 0_usize;
+    let mut join_build_rows = 0_usize;
+    let mut evidence_by_id = BTreeMap::new();
+    for evidence in state.evidence.values() {
+        query_deadline(started, deadline)?;
+        if evidence.tenant_id != tenant {
+            continue;
+        }
+        consume_query_scan(&mut scanned_rows, max_scan_rows)?;
+        if evidence.commit_seq > query.snapshot
+            || !right_predicates
+                .iter()
+                .all(|predicate| evidence_predicate_matches(evidence, predicate))
+        {
+            continue;
+        }
+        join_build_rows = join_build_rows
+            .checked_add(1)
+            .ok_or_else(query_budget_exceeded)?;
+        if join_build_rows > max_join_build_rows {
+            return Err(query_budget_exceeded());
+        }
+        evidence_by_id.insert(evidence.id.clone(), evidence);
+    }
+
+    let mut claims = Vec::new();
+    for claim in &state.claim_versions {
+        query_deadline(started, deadline)?;
+        if claim.tenant_id != tenant {
+            continue;
+        }
+        consume_query_scan(&mut scanned_rows, max_scan_rows)?;
+        if claim.visible_at(query.snapshot, query.valid_time)
+            && left_predicates
+                .iter()
+                .all(|predicate| claim_predicate_matches(claim, predicate))
+        {
+            claims.push(claim);
+        }
+    }
+    claims.sort_by(|left, right| left.id.cmp(&right.id));
+
+    let mut rows = Vec::new();
+    let mut count = 0_usize;
+    let mut join_probe_rows = 0_usize;
+    for claim in claims {
+        let mut evidence_ids = claim.evidence_ids.clone();
+        evidence_ids.sort();
+        evidence_ids.dedup();
+        for evidence_id in evidence_ids {
+            query_deadline(started, deadline)?;
+            join_probe_rows = join_probe_rows
+                .checked_add(1)
+                .ok_or_else(query_budget_exceeded)?;
+            let Some(evidence) = evidence_by_id.get(&evidence_id) else {
+                continue;
+            };
+            // The map is not itself an authorization proof: recheck both the
+            // tenant and the claim-owned reference immediately before output.
+            if evidence.tenant_id != tenant || !claim.evidence_ids.contains(&evidence.id) {
+                continue;
+            }
+            count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
+            if !query.aggregate_count && rows.len() < query.limit {
+                rows.push(project_evidence_row(claim, evidence, query)?);
             }
         }
     }
@@ -4716,6 +4851,55 @@ fn project_relationship_row(
     Ok(serde_json::Value::Object(row))
 }
 
+fn project_evidence_row(
+    claim: &Claim,
+    evidence: &Evidence,
+    query: &BoundQuery,
+) -> Result<serde_json::Value> {
+    let relationship = query
+        .relationship
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("evidence projection is missing".into()))?;
+    let mut row = serde_json::Map::new();
+    for projection in &query.output {
+        match projection {
+            BoundProjection::Entity { alias } if alias == &query.primary_alias => {
+                row.insert(
+                    alias.clone(),
+                    serde_json::to_value(claim).map_err(Error::Serialization)?,
+                );
+            }
+            BoundProjection::Entity { alias } if alias == &relationship.alias => {
+                row.insert(
+                    alias.clone(),
+                    serde_json::to_value(evidence).map_err(Error::Serialization)?,
+                );
+            }
+            BoundProjection::Field { alias, field } if alias == &query.primary_alias => {
+                if let Some(value) = claim_field(claim, field) {
+                    row.insert(format!("{alias}.{field}"), value);
+                }
+            }
+            BoundProjection::Field { alias, field } if alias == &relationship.alias => {
+                if let Some(value) = evidence_field(evidence, field) {
+                    row.insert(format!("{alias}.{field}"), value);
+                }
+            }
+            BoundProjection::Count => {
+                return Err(Error::InvalidInput(
+                    "COUNT projection reached evidence row materialization".into(),
+                ));
+            }
+            _ => {
+                return Err(Error::InvalidInput(
+                    "evidence projection contains an unknown alias".into(),
+                ));
+            }
+        }
+    }
+    Ok(serde_json::Value::Object(row))
+}
+
 fn consume_query_scan(scanned: &mut usize, limit: usize) -> Result<()> {
     *scanned = scanned.checked_add(1).ok_or_else(query_budget_exceeded)?;
     if *scanned > limit {
@@ -4743,6 +4927,10 @@ fn claim_predicate_matches(claim: &Claim, predicate: &BoundPredicate) -> bool {
 
 fn resource_predicate_matches(resource: &ResourceObject, predicate: &BoundPredicate) -> bool {
     resource_field(resource, &predicate.field).as_ref() == Some(&predicate.value)
+}
+
+fn evidence_predicate_matches(evidence: &Evidence, predicate: &BoundPredicate) -> bool {
+    evidence_field(evidence, &predicate.field).as_ref() == Some(&predicate.value)
 }
 
 fn project_claim(claim: &Claim, query: &BoundQuery) -> serde_json::Result<serde_json::Value> {
@@ -4804,6 +4992,18 @@ fn resource_field(resource: &ResourceObject, field: &str) -> Option<serde_json::
         _ => field
             .strip_prefix("attr.")
             .and_then(|name| resource.attributes.get(name).cloned()),
+    }
+}
+
+fn evidence_field(evidence: &Evidence, field: &str) -> Option<serde_json::Value> {
+    match field {
+        "id" => Some(evidence.id.clone().into()),
+        "artifact_uri" => Some(evidence.artifact_uri.clone().into()),
+        "content_hash" => Some(evidence.content_hash.clone().into()),
+        "locator" => Some(evidence.locator.clone().into()),
+        "trust" => Some(evidence.trust.into()),
+        "commit_seq" => Some(evidence.commit_seq.into()),
+        _ => None,
     }
 }
 
@@ -8358,6 +8558,47 @@ mod tests {
             .unwrap();
         assert!(explain.rows.is_empty());
         assert_eq!(explain.plan.actual_rows, None);
+
+        let evidence_join = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "EXPLAIN ANALYZE MATCH (c:Claim)-[:EVIDENCED_BY]->(e:Evidence) AS OF SYSTEM TIME 1 WHERE e.locator = 'line:1' RETURN c.id, e.id, e.artifact_uri LIMIT 10".into(),
+                    parameters: BTreeMap::new(),
+                    valid_time: Some(1),
+                    max_rows: 10,
+                    max_scan_rows: 100,
+                    max_join_build_rows: 10,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(evidence_join.rows.len(), 1);
+        assert_eq!(evidence_join.rows[0]["e.artifact_uri"], "urn:test");
+        assert!(
+            evidence_join
+                .plan
+                .operators
+                .contains(&LogicalOperator::EvidenceJoin)
+        );
+        assert_eq!(evidence_join.plan.join_probe_rows, Some(1));
+        let evidence_count = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "MATCH (c:Claim)-[:EVIDENCED_BY]->(e:Evidence) AS OF SYSTEM TIME 1 RETURN COUNT(*) LIMIT 1".into(),
+                    parameters: BTreeMap::new(),
+                    valid_time: Some(1),
+                    max_rows: 10,
+                    max_scan_rows: 100,
+                    max_join_build_rows: 10,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(evidence_count.rows, vec![serde_json::json!({ "count": 1 })]);
 
         let subject_resource = db
             .upsert_resource(

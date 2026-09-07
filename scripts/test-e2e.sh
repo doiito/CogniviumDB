@@ -55,6 +55,10 @@ query_result="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query"
 echo "${query_result}" | grep -q '"mode":"analyze"'
 echo "${query_result}" | grep -q 'entity:server-1'
 echo "${query_result}" | grep -q '"tenant_filter"'
+evidence_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:EVIDENCED_BY]->(e:Evidence) AS OF SYSTEM TIME 1 RETURN c.id, e.id, e.locator LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":100,"max_join_build_rows":10}')"
+echo "${evidence_query}" | grep -q '"e.locator":"line:17"'
+echo "${evidence_query}" | grep -q '"evidence_join"'
+echo "${evidence_query}" | grep -q '"join_probe_rows":1'
 
 artifact="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: artifact-1' -d '{"payload":{"kind":"artifact","uri":"urn:e2e:artifact","content_digest":"sha256:12345678","mime_type":"text/plain"}}')"
 echo "${artifact}" | grep -q '"commit_seq":4'
@@ -192,4 +196,4 @@ curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Beare
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":2'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed relationship join/count, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed resource/evidence relationship join/count, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'

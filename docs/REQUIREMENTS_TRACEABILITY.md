@@ -18,7 +18,7 @@
 | CDC/Transactional Outbox | Complete | 与知识事务共提交、tenant+consumer cursor、单调幂等 ack、lag metric、恢复测试 | 持续做多消费者压测 |
 | 备份/恢复/校验/迁移 | Partial | 分段 WAL、checkpoint、持久索引 artifact 强校验复制、backup/verify 与恢复 E2E | 专用 migrate、保留策略与 WAL 安全回收 |
 | Rust/Go/Java 8 SDK/C ABI | Missing | Rust crate 仅为内部 API | 版本化客户端与 ABI 兼容测试 |
-| 查询语言/优化器/Explain | Partial | 独立 parser/binder/logical-plan crate、参数化 Claim/Resource 单节点查询；typed `SUBJECT`/`OBJECT` 一跳关系、双侧 tenant/time/policy/predicate 过滤、稳定投影、streaming `COUNT(*)`、scan/join-build/deadline 预算与 Analyze counters；稳定 plan digest 与 HTTP/restart E2E | `EVIDENCED_BY`、1..8 有界路径、排序分页、统计成本物理规划、完整兼容与规模认证 |
+| 查询语言/优化器/Explain | Partial | 独立 parser/binder/logical-plan crate、参数化 Claim/Resource 单节点查询；typed `SUBJECT`/`OBJECT`/`EVIDENCED_BY` 一跳关系、Evidence 引用授权、双侧 tenant/time/policy/predicate 过滤、稳定投影、streaming `COUNT(*)`、scan/join-build/deadline 预算与 Analyze counters；稳定 plan digest 与 HTTP/restart E2E | 1..8 有界路径、排序分页、统计成本物理规划、完整兼容与规模认证 |
 | 在线索引重建/generation 切换 | Partial | durable catalog、固定快照 shadow build、provider 配置摘要校验、CAS 激活、Arc reader lease/切换并发压力、retained rollback、durable reclaimed 终态、commit-age/保留数策略、两阶段 quarantine/purge、orphan 恢复、逐索引 sync failure 隔离、精确 fallback、合并 rebuild queue、有界自动/手动 maintenance、失败退避、provider artifact publish/open/verify、WAL/checkpoint/backup 恢复与 HTTP E2E | 磁盘/数据规模 admission backpressure、1k generation 扫描与前台干扰基准 |
 | 高可用/只读副本/分片 | Missing | 单 writer 锁 | 同步协议、fencing、failover 故障矩阵 |
 
