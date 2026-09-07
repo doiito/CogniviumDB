@@ -93,6 +93,81 @@ paths:
       responses:
         "201": { description: Context content registered and pinned }
         "400": { description: Remote, recursive or unsafe context rejected }
+  /v1/semantic/process:
+    post:
+      summary: Expand, flatten and canonicalize a named-node JSON-LD safe profile
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [context_hash, document]
+              properties:
+                context_hash: { type: string }
+                document: { type: [object, array] }
+                deadline_ms: { type: integer, minimum: 1, maximum: 30000, default: 1000 }
+      responses:
+        "200": { description: Expanded document, canonical JSON, dataset digest and processing proof }
+        "400": { description: Unsupported JSON-LD feature, invalid context or resource limit }
+        "404": { description: Context hash is not registered and active for the tenant }
+  /v1/schema/shapes:
+    get:
+      summary: List tenant ShapeSet generations
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: ShapeSet generations and active state }
+    post:
+      summary: Compile and durably register an inactive ShapeSet generation
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shape_set_id, document, actor]
+              properties:
+                shape_set_id: { type: string, maxLength: 1024 }
+                document: { type: object }
+                actor: { type: string, maxLength: 1024 }
+      responses:
+        "201": { description: Compiled ShapeSet generation registered }
+        "400": { description: Ill-formed, unsupported or over-budget ShapeSet }
+  /v1/schema/shapes/{shape_set_id}/activate:
+    post:
+      summary: CAS activate a compiled ShapeSet generation
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: shape_set_id
+          required: true
+          schema: { type: string }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [generation, actor]
+              properties:
+                generation: { type: integer, minimum: 1 }
+                expected_active_generation: { type: [integer, "null"], minimum: 1 }
+                actor: { type: string, maxLength: 1024 }
+      responses:
+        "200": { description: ShapeSet generation atomically activated }
+        "404": { description: Target generation not found in tenant }
+        "409": { description: Active generation changed }
   /v1/resources:
     post:
       security: [{ bearerAuth: [] }]

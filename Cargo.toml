@@ -11,6 +11,7 @@ members = [
     "crates/resource-api",
     "crates/index-scalar",
     "crates/query",
+    "crates/semantic",
     "crates/testkit",
     "crates/wal",
 ]
@@ -64,6 +65,7 @@ cognivium-index-memory = { path = "crates/index-memory" }
 cognivium-resource-api = { path = "crates/resource-api" }
 cognivium-index-scalar = { path = "crates/index-scalar" }
 cognivium-query = { path = "crates/query" }
+cognivium-semantic = { path = "crates/semantic" }
 cognivium-storage-api = { path = "crates/storage-api" }
 cognivium-storage-local = { path = "crates/storage-local" }
 cognivium-wal = { path = "crates/wal" }

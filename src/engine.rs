@@ -18,6 +18,10 @@ use cognivium_index_catalog::IndexCatalog;
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_query::{BoundPredicate, BoundQuery, EntityKind, ExplainMode};
+use cognivium_semantic::{
+    CompiledShapeSet, SemanticLimits, ShapeTarget, compile_context, compile_shapes,
+    process_document, validate_node,
+};
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
 };
@@ -66,6 +70,9 @@ pub(crate) struct State {
     pub management_idempotency: HashMap<(String, String), ManagementResponse>,
     pub contexts: HashMap<(String, String), ContextRecord>,
     pub active_contexts: HashMap<(String, String), String>,
+    pub shape_sets: BTreeMap<(String, String, u64), ShapeSetRecord>,
+    pub active_shape_sets: BTreeMap<(String, String), u64>,
+    pub compiled_shapes: BTreeMap<(String, String, u64), CompiledShapeSet>,
     pub resources: HashMap<String, ResourceObject>,
     pub resource_versions: Vec<ResourceObject>,
     pub memories: HashMap<String, MemoryRecord>,
@@ -725,8 +732,10 @@ impl Database {
             ));
         }
         validate_context_document(&request.context_id, &request.document)?;
-        let canonical = serde_json::to_vec(&request.document)?;
-        let content_hash = format!("blake3:{}", blake3::hash(&canonical).to_hex());
+        let compiled = compile_context(&request.document, SemanticLimits::default())
+            .map_err(semantic_error)?;
+        let content_hash = format!("{}:{}", compiled.digest.algorithm, compiled.digest.value);
+        let compiled_digest = content_hash.clone();
         let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
         if let Some(response) = self
             .state
@@ -752,6 +761,8 @@ impl Database {
             tenant_id: tenant.to_owned(),
             content_hash: content_hash.clone(),
             document: request.document.clone(),
+            compiled_digest,
+            processing_profile: cognivium_semantic::SEMANTIC_PROFILE.into(),
             generation: seq,
             registered_at: now,
             active: true,
@@ -814,6 +825,230 @@ impl Database {
         Ok(contexts)
     }
 
+    pub fn process_semantic_document(
+        &self,
+        tenant: &str,
+        request: &SemanticProcessRequest,
+    ) -> Result<ProcessedDocument> {
+        if tenant.trim().is_empty() {
+            return Err(Error::Unauthorized);
+        }
+        if request.deadline_ms == 0 || request.deadline_ms > 30_000 {
+            return Err(Error::InvalidInput(
+                "deadline_ms must be within 1..30000".into(),
+            ));
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let context = state
+            .contexts
+            .get(&(tenant.to_owned(), request.context_hash.clone()))
+            .filter(|context| context.active)
+            .ok_or(Error::NotFound)?;
+        let compiled = compile_context(&context.document, SemanticLimits::default())
+            .map_err(semantic_error)?;
+        let actual_digest = format!("{}:{}", compiled.digest.algorithm, compiled.digest.value);
+        if actual_digest != context.content_hash
+            || (!context.compiled_digest.is_empty() && actual_digest != context.compiled_digest)
+            || (!context.processing_profile.is_empty()
+                && context.processing_profile != cognivium_semantic::SEMANTIC_PROFILE)
+        {
+            return Err(Error::Corruption {
+                offset: 0,
+                reason: "registered Context compiler proof does not match durable metadata".into(),
+            });
+        }
+        process_document(
+            &request.document,
+            &compiled,
+            SemanticLimits::default(),
+            Deadline::after(Duration::from_millis(request.deadline_ms)),
+        )
+        .map_err(semantic_error)
+    }
+
+    pub fn register_shape_set(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &ShapeSetRegistrationRequest,
+    ) -> Result<ManagementResponse> {
+        validate_schema_identity(
+            tenant,
+            idempotency_key,
+            &request.shape_set_id,
+            &request.actor,
+        )?;
+        let compiled =
+            compile_shapes(&request.document, SemanticLimits::default()).map_err(semantic_error)?;
+        let content_hash = format!("{}:{}", compiled.digest.algorithm, compiled.digest.value);
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .management_idempotency
+            .get(&(tenant.to_owned(), idempotency_key.to_owned()))
+        {
+            let mut replay = response.clone();
+            replay.idempotent_replay = true;
+            return Ok(replay);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let generation = state
+            .shape_sets
+            .keys()
+            .filter(|(owner, id, _)| owner == tenant && id == &request.shape_set_id)
+            .map(|(_, _, generation)| *generation)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| Error::Conflict("ShapeSet generation exhausted".into()))?;
+        drop(state);
+        let shape_set = ShapeSetRecord {
+            shape_set_id: request.shape_set_id.clone(),
+            tenant_id: tenant.to_owned(),
+            document: request.document.clone(),
+            content_hash: content_hash.clone(),
+            compiled_digest: content_hash,
+            processing_profile: compiled.profile,
+            generation,
+            registered_at: now_millis(),
+            active: false,
+        };
+        self.commit_shape_management(
+            tenant,
+            idempotency_key,
+            &request.actor,
+            ManagementOperation::RegisterShapeSet { shape_set },
+            "shape_set.register",
+            "shape_set.registered",
+            &request.shape_set_id,
+        )
+    }
+
+    pub fn activate_shape_set(
+        &self,
+        tenant: &str,
+        shape_set_id: &str,
+        idempotency_key: &str,
+        request: &ShapeSetActivationRequest,
+    ) -> Result<ManagementResponse> {
+        validate_schema_identity(tenant, idempotency_key, shape_set_id, &request.actor)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .management_idempotency
+            .get(&(tenant.to_owned(), idempotency_key.to_owned()))
+        {
+            let mut replay = response.clone();
+            replay.idempotent_replay = true;
+            return Ok(replay);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let key = (
+            tenant.to_owned(),
+            shape_set_id.to_owned(),
+            request.generation,
+        );
+        if !state.shape_sets.contains_key(&key) {
+            return Err(Error::NotFound);
+        }
+        let active = state
+            .active_shape_sets
+            .get(&(tenant.to_owned(), shape_set_id.to_owned()))
+            .copied();
+        if active != request.expected_active_generation {
+            return Err(Error::Conflict("active ShapeSet generation changed".into()));
+        }
+        drop(state);
+        self.commit_shape_management(
+            tenant,
+            idempotency_key,
+            &request.actor,
+            ManagementOperation::ActivateShapeSet {
+                shape_set_id: shape_set_id.to_owned(),
+                generation: request.generation,
+                expected_active_generation: request.expected_active_generation,
+            },
+            "shape_set.activate",
+            "shape_set.activated",
+            shape_set_id,
+        )
+    }
+
+    pub fn shape_sets(&self, tenant: &str) -> Result<Vec<ShapeSetRecord>> {
+        let state = self.state.read().map_err(lock_error)?;
+        Ok(state
+            .shape_sets
+            .values()
+            .filter(|shape_set| shape_set.tenant_id == tenant)
+            .cloned()
+            .collect())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_shape_management(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        actor: &str,
+        operation: ManagementOperation,
+        action: &str,
+        event_type: &str,
+        aggregate_id: &str,
+    ) -> Result<ManagementResponse> {
+        let state = self.state.read().map_err(lock_error)?;
+        let seq = next_sequence(&state)?;
+        drop(state);
+        let now = now_millis();
+        let audit = AuditEvent {
+            id: resource_id(tenant, "audit"),
+            tenant_id: tenant.to_owned(),
+            action: action.into(),
+            subject: actor.into(),
+            object_ids: vec![aggregate_id.into()],
+            outcome: "committed".into(),
+            timestamp: now,
+            commit_seq: seq,
+        };
+        let outbox = OutboxEvent {
+            id: resource_id(tenant, "outbox"),
+            tenant_id: tenant.to_owned(),
+            event_type: event_type.into(),
+            aggregate_id: aggregate_id.into(),
+            commit_seq: seq,
+            created_at: now,
+        };
+        let record = ManagementRecord {
+            format_version: 1,
+            commit_seq: seq,
+            committed_at: now,
+            tenant_id: tenant.to_owned(),
+            idempotency_key: idempotency_key.to_owned(),
+            operation,
+            audit: audit.clone(),
+            outbox,
+        };
+        let durable = DurableRecord::Management(Box::new(record.clone()));
+        self.wal.lock().map_err(lock_error)?.append(&durable)?;
+        if publish_storage_record(&self.storage, &durable).is_err() {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
+        let mut state = self.state.write().map_err(lock_error)?;
+        apply_management_record(&mut state, record)?;
+        if sync_indexes(&self.retained_indexes, &state, seq).is_err() {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
+        Ok(ManagementResponse {
+            commit_seq: seq,
+            resource_id: aggregate_id.into(),
+            trace_id: audit.id,
+            idempotent_replay: false,
+        })
+    }
+
     pub fn upsert_resource(
         &self,
         tenant: &str,
@@ -832,6 +1067,7 @@ impl Database {
             .id
             .clone()
             .unwrap_or_else(|| resource_id(tenant, request.payload.type_name()));
+        validate_resource_shapes(&state, tenant, &id, request)?;
         if state
             .resources
             .get(&id)
@@ -2430,6 +2666,14 @@ fn index_error(error: cognivium_common::StableError) -> Error {
     Error::Conflict(format!("index {}: {}", error.code, error.message))
 }
 
+fn semantic_error(error: cognivium_common::StableError) -> Error {
+    if error.code == "DEADLINE_EXCEEDED" {
+        Error::DeadlineExceeded
+    } else {
+        Error::InvalidInput(format!("semantic {}: {}", error.code, error.message))
+    }
+}
+
 fn publish_storage_record(storage: &LocalStorage, record: &DurableRecord) -> Result<()> {
     let seq = record.commit_seq();
     let batch = MutationBatch {
@@ -2892,6 +3136,7 @@ fn apply_management_record(state: &mut State, record: ManagementRecord) -> Resul
                     reason: "context tenant does not match transaction tenant".into(),
                 });
             }
+            validate_context_record(context)?;
             state.active_contexts.insert(
                 (record.tenant_id.clone(), context.context_id.clone()),
                 context.content_hash.clone(),
@@ -2900,6 +3145,80 @@ fn apply_management_record(state: &mut State, record: ManagementRecord) -> Resul
                 (record.tenant_id.clone(), context.content_hash.clone()),
                 context.clone(),
             );
+        }
+        ManagementOperation::RegisterShapeSet { shape_set } => {
+            if shape_set.tenant_id != record.tenant_id
+                || shape_set.shape_set_id.trim().is_empty()
+                || shape_set.generation == 0
+                || shape_set.active
+            {
+                return Err(corrupt_message(
+                    "ShapeSet registration metadata is inconsistent",
+                ));
+            }
+            let compiled = compile_shapes(&shape_set.document, SemanticLimits::default())
+                .map_err(integration_corruption)?;
+            let actual_digest = format!("{}:{}", compiled.digest.algorithm, compiled.digest.value);
+            if actual_digest != shape_set.content_hash
+                || actual_digest != shape_set.compiled_digest
+                || compiled.profile != shape_set.processing_profile
+            {
+                return Err(corrupt_message(
+                    "ShapeSet compiler proof does not match durable metadata",
+                ));
+            }
+            let key = (
+                record.tenant_id.clone(),
+                shape_set.shape_set_id.clone(),
+                shape_set.generation,
+            );
+            if state.shape_sets.contains_key(&key)
+                || state
+                    .shape_sets
+                    .keys()
+                    .filter(|(owner, id, _)| {
+                        owner == &record.tenant_id && id == &shape_set.shape_set_id
+                    })
+                    .any(|(_, _, generation)| *generation >= shape_set.generation)
+            {
+                return Err(corrupt_message(
+                    "ShapeSet generation is duplicate or non-monotonic",
+                ));
+            }
+            state.compiled_shapes.insert(key.clone(), compiled);
+            state.shape_sets.insert(key, shape_set.clone());
+        }
+        ManagementOperation::ActivateShapeSet {
+            shape_set_id,
+            generation,
+            expected_active_generation,
+        } => {
+            let active_key = (record.tenant_id.clone(), shape_set_id.clone());
+            let actual_active = state.active_shape_sets.get(&active_key).copied();
+            if actual_active != *expected_active_generation {
+                return Err(corrupt_message(
+                    "ShapeSet activation expectation does not match durable state",
+                ));
+            }
+            let target_key = (record.tenant_id.clone(), shape_set_id.clone(), *generation);
+            if !state.compiled_shapes.contains_key(&target_key) {
+                return Err(corrupt_message(
+                    "ShapeSet activation target has no compiled program",
+                ));
+            }
+            if let Some(previous) = actual_active {
+                state
+                    .shape_sets
+                    .get_mut(&(record.tenant_id.clone(), shape_set_id.clone(), previous))
+                    .ok_or_else(|| corrupt_message("active ShapeSet generation record is missing"))?
+                    .active = false;
+            }
+            state
+                .shape_sets
+                .get_mut(&target_key)
+                .ok_or_else(|| corrupt_message("ShapeSet activation target is missing"))?
+                .active = true;
+            state.active_shape_sets.insert(active_key, *generation);
         }
     }
     let response = ManagementResponse {
@@ -3159,6 +3478,154 @@ fn close_memory_version(state: &mut State, next: &MemoryRecord, seq: u64) -> Res
     Ok(())
 }
 
+fn validate_schema_identity(
+    tenant: &str,
+    idempotency_key: &str,
+    schema_id: &str,
+    actor: &str,
+) -> Result<()> {
+    if tenant.trim().is_empty()
+        || idempotency_key.trim().is_empty()
+        || idempotency_key.len() > 512
+        || schema_id.trim().is_empty()
+        || schema_id.len() > 1_024
+        || actor.trim().is_empty()
+        || actor.len() > 1_024
+    {
+        return Err(Error::InvalidInput(
+            "tenant, bounded idempotency key, schema ID and actor are required".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_resource_shapes(
+    state: &State,
+    tenant: &str,
+    resource_id: &str,
+    request: &ResourceWriteRequest,
+) -> Result<()> {
+    if state
+        .active_shape_sets
+        .keys()
+        .all(|(owner, _)| owner != tenant)
+    {
+        return Ok(());
+    }
+    let (node, specific_target) = resource_shape_node(resource_id, request);
+    for ((owner, shape_set_id), generation) in &state.active_shape_sets {
+        if owner != tenant {
+            continue;
+        }
+        let compiled = state
+            .compiled_shapes
+            .get(&(owner.clone(), shape_set_id.clone(), *generation))
+            .ok_or_else(|| Error::Corruption {
+                offset: 0,
+                reason: "active ShapeSet compiled program is missing".into(),
+            })?;
+        let targets = if specific_target == ShapeTarget::Resource {
+            vec![ShapeTarget::Resource]
+        } else {
+            vec![ShapeTarget::Resource, specific_target]
+        };
+        for target in targets {
+            let report = validate_node(
+                compiled,
+                target,
+                &node,
+                SemanticLimits::default(),
+                Deadline::after(Duration::from_millis(100)),
+            )
+            .map_err(semantic_error)?;
+            if let Some(violation) = report.violations.first() {
+                return Err(Error::InvalidInput(format!(
+                    "ShapeSet validation failed at {} ({})",
+                    violation.path, violation.constraint
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resource_shape_node(
+    resource_id: &str,
+    request: &ResourceWriteRequest,
+) -> (serde_json::Value, ShapeTarget) {
+    let mut node = serde_json::Map::from_iter([
+        ("id".into(), serde_json::Value::String(resource_id.into())),
+        (
+            "kind".into(),
+            serde_json::Value::String(request.payload.type_name().into()),
+        ),
+    ]);
+    let target = match &request.payload {
+        ResourcePayload::Resource { iri, types, scope } => {
+            node.insert("iri".into(), iri.clone().into());
+            node.insert(
+                "types".into(),
+                serde_json::Value::Array(types.iter().cloned().map(Into::into).collect()),
+            );
+            node.insert("scope".into(), scope.clone().into());
+            ShapeTarget::Resource
+        }
+        ResourcePayload::Entity {
+            canonical_id,
+            entity_type,
+            state,
+            aliases,
+        } => {
+            node.insert("canonical_id".into(), canonical_id.clone().into());
+            node.insert("entity_type".into(), entity_type.clone().into());
+            node.insert("state".into(), state.clone().into());
+            node.insert(
+                "aliases".into(),
+                serde_json::Value::Array(aliases.iter().cloned().map(Into::into).collect()),
+            );
+            ShapeTarget::Entity
+        }
+        ResourcePayload::Artifact {
+            uri,
+            content_digest,
+            mime_type,
+            license,
+            retention_class,
+            legal_hold,
+        } => {
+            node.insert("uri".into(), uri.clone().into());
+            node.insert("content_digest".into(), content_digest.clone().into());
+            node.insert("mime_type".into(), mime_type.clone().into());
+            node.insert("legal_hold".into(), (*legal_hold).into());
+            if let Some(value) = license {
+                node.insert("license".into(), value.clone().into());
+            }
+            if let Some(value) = retention_class {
+                node.insert("retention_class".into(), value.clone().into());
+            }
+            ShapeTarget::Artifact
+        }
+        ResourcePayload::Chunk {
+            artifact_id,
+            locator,
+            text,
+            content_digest,
+        } => {
+            node.insert("artifact_id".into(), artifact_id.clone().into());
+            node.insert("locator".into(), locator.clone().into());
+            node.insert("text".into(), text.clone().into());
+            if let Some(value) = content_digest {
+                node.insert("content_digest".into(), value.clone().into());
+            }
+            ShapeTarget::Chunk
+        }
+    };
+    for (key, value) in &request.attributes {
+        node.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+    (serde_json::Value::Object(node), target)
+}
+
 fn validate_context_document(context_id: &str, document: &serde_json::Value) -> Result<()> {
     if context_id.trim().is_empty() || context_id.len() > 1024 {
         return Err(Error::InvalidInput(
@@ -3195,6 +3662,22 @@ fn validate_context_document(context_id: &str, document: &serde_json::Value) -> 
     }
     let mut nodes = 0_usize;
     validate_json_limits(document, 0, &mut nodes)
+}
+
+fn validate_context_record(context: &ContextRecord) -> Result<()> {
+    let compiled = compile_context(&context.document, SemanticLimits::default())
+        .map_err(integration_corruption)?;
+    let actual_digest = format!("{}:{}", compiled.digest.algorithm, compiled.digest.value);
+    if actual_digest != context.content_hash
+        || (!context.compiled_digest.is_empty() && actual_digest != context.compiled_digest)
+        || (!context.processing_profile.is_empty()
+            && context.processing_profile != cognivium_semantic::SEMANTIC_PROFILE)
+    {
+        return Err(corrupt_message(
+            "Context compiler proof does not match durable metadata",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_json_limits(value: &serde_json::Value, depth: usize, nodes: &mut usize) -> Result<()> {
@@ -3510,6 +3993,31 @@ mod tests {
             .unwrap();
         let mut contextual = input();
         contextual.context_hash = Some(registered.resource_id.clone());
+        let processed = db
+            .process_semantic_document(
+                "t",
+                &SemanticProcessRequest {
+                    context_hash: registered.resource_id.clone(),
+                    document: serde_json::json!({"name": "Alice"}),
+                    deadline_ms: 1_000,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            processed.expanded["https://schema.example/name"][0]["@value"],
+            "Alice"
+        );
+        assert!(
+            db.process_semantic_document(
+                "other",
+                &SemanticProcessRequest {
+                    context_hash: registered.resource_id.clone(),
+                    document: serde_json::json!({"name": "Alice"}),
+                    deadline_ms: 1_000,
+                },
+            )
+            .is_err()
+        );
         assert_eq!(
             db.ingest("t", "with-context", contextual.clone())
                 .unwrap()
@@ -3538,6 +4046,144 @@ mod tests {
         let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
         assert_eq!(db.contexts("t").unwrap().len(), 1);
         assert_eq!(db.verify().unwrap().commit_seq, 3);
+    }
+
+    #[test]
+    fn shape_set_activation_is_durable_versioned_and_gates_resource_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        let shape_document = serde_json::json!({
+            "shapes": [{
+                "shape_id": "service-shape",
+                "target": "entity",
+                "properties": [{
+                    "path": "state",
+                    "min_count": 1,
+                    "max_count": 1,
+                    "datatype": "string",
+                    "in": ["ready"]
+                }]
+            }]
+        });
+        let registered = db
+            .register_shape_set(
+                "tenant-a",
+                "shape-register-1",
+                &ShapeSetRegistrationRequest {
+                    shape_set_id: "service-contract".into(),
+                    document: shape_document.clone(),
+                    actor: "schema-admin".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(registered.commit_seq, 1);
+        assert!(
+            db.register_shape_set(
+                "tenant-a",
+                "shape-register-1",
+                &ShapeSetRegistrationRequest {
+                    shape_set_id: "changed-request".into(),
+                    document: shape_document.clone(),
+                    actor: "schema-admin".into(),
+                },
+            )
+            .unwrap()
+            .idempotent_replay
+        );
+        db.activate_shape_set(
+            "tenant-a",
+            "service-contract",
+            "shape-activate-1",
+            &ShapeSetActivationRequest {
+                generation: 1,
+                expected_active_generation: None,
+                actor: "schema-admin".into(),
+            },
+        )
+        .unwrap();
+        let entity = |state: &str| ResourceWriteRequest {
+            id: None,
+            payload: ResourcePayload::Entity {
+                canonical_id: format!("entity-{state}"),
+                entity_type: "service".into(),
+                state: state.into(),
+                aliases: Vec::new(),
+            },
+            attributes: BTreeMap::new(),
+            expected_version: None,
+        };
+        assert!(
+            db.upsert_resource("tenant-a", "shape-invalid", &entity("not-allowed"))
+                .is_err()
+        );
+        assert_eq!(
+            db.upsert_resource("tenant-a", "shape-valid", &entity("ready"))
+                .unwrap()
+                .commit_seq,
+            3
+        );
+        assert_eq!(
+            db.upsert_resource("tenant-b", "shape-other-tenant", &entity("not-allowed"))
+                .unwrap()
+                .commit_seq,
+            4
+        );
+        db.register_shape_set(
+            "tenant-a",
+            "shape-register-2",
+            &ShapeSetRegistrationRequest {
+                shape_set_id: "service-contract".into(),
+                document: shape_document,
+                actor: "schema-admin".into(),
+            },
+        )
+        .unwrap();
+        assert!(
+            db.activate_shape_set(
+                "tenant-a",
+                "service-contract",
+                "shape-stale-activate",
+                &ShapeSetActivationRequest {
+                    generation: 2,
+                    expected_active_generation: None,
+                    actor: "schema-admin".into(),
+                },
+            )
+            .is_err()
+        );
+        db.activate_shape_set(
+            "tenant-a",
+            "service-contract",
+            "shape-activate-2",
+            &ShapeSetActivationRequest {
+                generation: 2,
+                expected_active_generation: Some(1),
+                actor: "schema-admin".into(),
+            },
+        )
+        .unwrap();
+        drop(db);
+
+        let reopened = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        let shapes = reopened.shape_sets("tenant-a").unwrap();
+        assert_eq!(shapes.len(), 2);
+        assert_eq!(
+            shapes
+                .iter()
+                .find(|shape| shape.active)
+                .map(|shape| shape.generation),
+            Some(2)
+        );
+        assert!(
+            reopened
+                .upsert_resource(
+                    "tenant-a",
+                    "shape-invalid-after-recovery",
+                    &entity("not-allowed"),
+                )
+                .is_err()
+        );
+        assert_eq!(reopened.verify().unwrap().commit_seq, 6);
     }
 
     #[test]

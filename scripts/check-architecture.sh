@@ -4,6 +4,7 @@ set -euo pipefail
 if rg -n 'cognivium-index-memory|cognivium-storage-local|cogniviumdb' \
   crates/index-api/Cargo.toml \
   crates/query/Cargo.toml \
+  crates/semantic/Cargo.toml \
   crates/resource-api/Cargo.toml \
   crates/storage-api/Cargo.toml \
   crates/types/Cargo.toml \
@@ -20,6 +21,7 @@ if rg -n 'unsafe[[:space:]]*\{' \
   crates/storage-local \
   crates/index-api \
   crates/query \
+  crates/semantic \
   crates/index-catalog \
   crates/index-scalar \
   crates/resource-api \

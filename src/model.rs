@@ -11,6 +11,8 @@ pub use cognivium_resource_api::{
     MemoryKind, MemoryRecord, MemoryWriteRequest, ProvenanceWriteRequest, ResourceFilter,
     ResourceObject, ResourcePayload, ResourceSearchRequest, ResourceWriteRequest,
 };
+pub use cognivium_semantic::ProcessedDocument;
+pub use cognivium_semantic::{CompiledShapeSet, ValidationReport};
 
 pub type TimestampMillis = i64;
 
@@ -340,6 +342,14 @@ pub enum ManagementOperation {
     RegisterContext {
         context: ContextRecord,
     },
+    RegisterShapeSet {
+        shape_set: ShapeSetRecord,
+    },
+    ActivateShapeSet {
+        shape_set_id: String,
+        generation: u64,
+        expected_active_generation: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -495,6 +505,50 @@ pub struct ContextRecord {
     pub tenant_id: String,
     pub content_hash: String,
     pub document: serde_json::Value,
+    #[serde(default)]
+    pub compiled_digest: String,
+    #[serde(default)]
+    pub processing_profile: String,
+    pub generation: u64,
+    pub registered_at: TimestampMillis,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SemanticProcessRequest {
+    pub context_hash: String,
+    pub document: serde_json::Value,
+    #[serde(default = "default_semantic_deadline")]
+    pub deadline_ms: u64,
+}
+
+const fn default_semantic_deadline() -> u64 {
+    1_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShapeSetRegistrationRequest {
+    pub shape_set_id: String,
+    pub document: serde_json::Value,
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShapeSetActivationRequest {
+    pub generation: u64,
+    #[serde(default)]
+    pub expected_active_generation: Option<u64>,
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShapeSetRecord {
+    pub shape_set_id: String,
+    pub tenant_id: String,
+    pub document: serde_json::Value,
+    pub content_hash: String,
+    pub compiled_digest: String,
+    pub processing_profile: String,
     pub generation: u64,
     pub registered_at: TimestampMillis,
     pub active: bool,

@@ -42,6 +42,11 @@ echo "${bundle}" | grep -q 'urn:log:42'
 
 context="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/contexts" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: context-1' -d '{"context_id":"urn:cognivium:context:e2e:v1","document":{"@context":{"name":"https://schema.example/name"}},"actor":"e2e-admin"}')"
 echo "${context}" | grep -q 'blake3:'
+context_hash="$(echo "${context}" | sed -n 's/.*"resource_id":"\([^"]*\)".*/\1/p')"
+test -n "${context_hash}"
+semantic="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/semantic/process" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d "{\"context_hash\":\"${context_hash}\",\"document\":{\"name\":\"Alice\"},\"deadline_ms\":1000}")"
+echo "${semantic}" | grep -q 'https://schema.example/name'
+echo "${semantic}" | grep -q '"dataset_digest"'
 
 transition="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/claims/${claim_id}/transitions" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: expire-1' -d '{"expected_system_from":1,"new_status":"expired","actor":"e2e-admin","reason":"E2E lifecycle check"}')"
 echo "${transition}" | grep -q '"commit_seq":3'
@@ -81,13 +86,19 @@ index_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/in
 echo "${index_activation}" | grep -q '"commit_seq":11'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"prefix","field":"uri","prefix":"urn:e2e"},"limit":10}' | grep -q "${artifact_id}"
+shape_set="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/shapes" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: shape-register-1' -d '{"shape_set_id":"e2e-entity-contract","actor":"e2e-schema-admin","document":{"shapes":[{"shape_id":"e2e-entity-shape","target":"entity","properties":[{"path":"state","min_count":1,"max_count":1,"datatype":"string","in":["ready"]}]}]}}')"
+echo "${shape_set}" | grep -q '"commit_seq":12'
+shape_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/shapes/e2e-entity-contract/activate" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: shape-activate-1' -d '{"generation":1,"expected_active_generation":null,"actor":"e2e-schema-admin"}')"
+echo "${shape_activation}" | grep -q '"commit_seq":13'
+invalid_shape_status="$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: shape-invalid-resource' -d '{"payload":{"kind":"entity","canonical_id":"e2e-invalid-state","entity_type":"service","state":"blocked"}}')"
+test "${invalid_shape_status}" = "400"
 
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
 target/production/cogniviumd verify --data-dir "${data_dir}" | grep -q '"valid": true'
-target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 11'
-target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 11'
+target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 13'
+target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 13'
 target/production/cogniviumd verify --data-dir "${test_root}/backup" | grep -q '"valid": true'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
@@ -104,7 +115,8 @@ curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-e2e" -
 curl --fail --silent "http://127.0.0.1:${port}/v1/execution-receipts/${receipt_id}" -H 'authorization: Bearer integration-key' | grep -q 'inv-e2e'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim) FOR VALID TIME AS OF 1 AS OF SYSTEM TIME 1 RETURN c","max_rows":10}' | grep -q 'entity:server-1'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/schema/shapes" -H 'authorization: Bearer integration-key' | grep -q '"active":true'
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"resource_index_generation":2'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, parameterized time-travel query/explain, knowledge, resources, memory, provenance, receipts, CDC cursor, index generation activation, checkpoint, backup and restart recovery'
+echo 'E2E PASS: auth, semantic processing and Shape gate, parameterized time-travel query/explain, knowledge, resources, memory, provenance, receipts, CDC cursor, index generation activation, checkpoint, backup and restart recovery'

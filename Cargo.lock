@@ -284,6 +284,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-semantic"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-storage-api"
 version = "0.1.0"
 dependencies = [
@@ -347,6 +356,7 @@ dependencies = [
  "cognivium-index-scalar",
  "cognivium-query",
  "cognivium-resource-api",
+ "cognivium-semantic",
  "cognivium-storage-api",
  "cognivium-storage-local",
  "cognivium-testkit",

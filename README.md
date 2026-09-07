@@ -2,7 +2,7 @@
 
 CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原子事实、证据、来源、双时态和检索轨迹放在同一提交序列中，为应用提供可恢复、可审计、可复现的知识读写服务。
 
-当前仓库交付的是可运行的 Production Preview。它已实现分段 WAL、checkpoint 恢复、幂等摄取、租户隔离、确定性知识晋升、双时态查询、证据约束、可预算混合检索、类型化 Resource/Entity/Artifact/Chunk、持久 Agent Memory、外部来源与执行回执、带 durable consumer cursor 的 CDC/Outbox、参数化只读查询与 Explain/Analyze 子集，以及可扩展 provider 的在线 shadow generation 构建、原子激活与回滚。完整关系查询和成本优化、持久近似向量索引、跨语言 SDK、在线副本和长期稳定性认证仍在路线图中；精确状态以 [需求追踪矩阵](docs/REQUIREMENTS_TRACEABILITY.md) 为准。
+当前仓库交付的是可运行的 Production Preview。它已实现分段 WAL、checkpoint 恢复、幂等摄取、租户隔离、确定性知识晋升、双时态查询、证据约束、可预算混合检索、类型化 Resource/Entity/Artifact/Chunk、持久 Agent Memory、外部来源与执行回执、带 durable consumer cursor 的 CDC/Outbox、Context 内容证明与 named-node semantic safe profile、generation 化 Shape 写门禁、参数化只读查询与 Explain/Analyze 子集，以及可扩展 provider 的在线 shadow generation 构建、原子激活与回滚。完整关系查询和成本优化、完整语义标准 profile 与本体投影、持久近似向量索引、跨语言 SDK、在线副本和长期稳定性认证仍在路线图中；精确状态以 [需求追踪矩阵](docs/REQUIREMENTS_TRACEABILITY.md) 为准。
 
 ## 快速开始
 

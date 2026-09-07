@@ -86,6 +86,15 @@ pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router
             post(transition_claim),
         )
         .route("/v1/schema/contexts", post(register_context).get(contexts))
+        .route(
+            "/v1/schema/shapes",
+            post(register_shape_set).get(shape_sets),
+        )
+        .route(
+            "/v1/schema/shapes/{shape_set_id}/activate",
+            post(activate_shape_set),
+        )
+        .route("/v1/semantic/process", post(process_semantic_document))
         .route("/v1/knowledge/claims/current", get(current_claims))
         .route("/v1/knowledge/verify-answer", post(verify_answer))
         .route("/v1/resources", post(upsert_resource))
@@ -259,6 +268,52 @@ async fn contexts(
 ) -> Result<Json<Vec<ContextRecord>>, ApiError> {
     let tenant = state.keys.tenant(&headers)?;
     Ok(Json(state.db.contexts(&tenant)?))
+}
+
+async fn process_semantic_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<SemanticProcessRequest>,
+) -> Result<Json<ProcessedDocument>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.process_semantic_document(&tenant, &request)?))
+}
+
+async fn register_shape_set(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ShapeSetRegistrationRequest>,
+) -> Result<(StatusCode, Json<ManagementResponse>), ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(state.db.register_shape_set(&tenant, key, &request)?),
+    ))
+}
+
+async fn activate_shape_set(
+    State(state): State<AppState>,
+    Path(shape_set_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<ShapeSetActivationRequest>,
+) -> Result<Json<ManagementResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.activate_shape_set(
+        &tenant,
+        &shape_set_id,
+        key,
+        &request,
+    )?))
+}
+
+async fn shape_sets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ShapeSetRecord>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.shape_sets(&tenant)?))
 }
 
 #[derive(Debug, Deserialize)]

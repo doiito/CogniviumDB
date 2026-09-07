@@ -27,3 +27,5 @@
 持续监控 WAL segment 数、current segment 大小、`storage_head`、`index_delta_seq` 与 durable commit sequence 之间的差值，并预留至少一份完整备份的额外空间。当恢复时间接近 SLO 时应提前生成 checkpoint。当前实现未自动回收 checkpoint watermark 之前的 WAL；在归档/备份保留策略完成前不得手工删除 segment。
 
 索引运维接口只允许映射到保留租户 `system` 的 API key。先创建 shadow generation，确认状态为 `ready`，再携带 `expected_active_generation` 激活；该字段是防止并发运维覆盖的 CAS 条件。监控 `claim_index_generation`、`resource_index_generation` 及各自 delta sequence。回滚只接受 catalog 中仍为 `retired` 的 generation，并在提交前验证实际 handle；进程重启或 handle 落后时会从权威状态重建。
+
+Context 与 ShapeSet 都是 tenant-scoped、内容寻址的 durable schema。Context 注册时即编译并保存摘要；处理请求必须携带该 tenant 已注册且 active 的 hash。ShapeSet 注册后默认 inactive，必须带 `expected_active_generation` 执行 CAS 激活。激活后所有匹配 target 的 Resource 写入会在 WAL append 前验证，违规请求不会占用 commit sequence。升级前应先注册新 generation、在影子数据上验证，再激活；保留旧 generation 供审计，当前版本尚未提供 ShapeSet 回滚/回收 API。当前 bearer key 拥有其 tenant 内 schema 管理权；需要职责分离的部署必须等待 schema-admin capability/RBAC 门禁完成。
