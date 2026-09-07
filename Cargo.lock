@@ -220,6 +220,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
+name = "cognivium-analyzer-unicode"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-common"
 version = "0.1.0"
 dependencies = [
@@ -235,6 +245,7 @@ dependencies = [
  "cognivium-common",
  "cognivium-types",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -247,6 +258,20 @@ dependencies = [
  "serde_json",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "cognivium-index-bm25"
+version = "0.1.0"
+dependencies = [
+ "cognivium-analyzer-unicode",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-index-artifact-local",
+ "cognivium-types",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

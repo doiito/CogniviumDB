@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use cognivium_common::{Deadline, ResourceBudget};
-use cognivium_index_api::{Index, IndexQuery};
+use cognivium_index_api::{FullTextMode, Index, IndexQuery};
 use cognivium_types::{CommitSeq, TenantId};
 use uuid::Uuid;
 
@@ -206,6 +206,7 @@ fn index_candidates(
             &IndexQuery::FullText {
                 tenant: tenant.clone(),
                 terms,
+                mode: FullTextMode::Any,
                 limit: request.max_candidates,
                 snapshot: CommitSeq(snapshot),
             },

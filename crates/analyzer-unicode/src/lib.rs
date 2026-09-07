@@ -1,0 +1,310 @@
+#![forbid(unsafe_code)]
+
+use cognivium_common::{Digest, Result, StableError};
+use cognivium_index_api::{AnalyzedToken, Analyzer, AnalyzerLimits, FormatVersion};
+use cognivium_types::ProviderId;
+
+pub const DEFAULT_LIMITS: AnalyzerLimits = AnalyzerLimits {
+    max_input_bytes: 4 * 1024 * 1024,
+    max_tokens: 1_000_000,
+    max_term_bytes: 4_096,
+};
+
+#[derive(Debug)]
+pub struct UnicodeAnalyzer {
+    id: ProviderId,
+    limits: AnalyzerLimits,
+    config_digest: Digest,
+}
+
+impl UnicodeAnalyzer {
+    pub fn new(id: ProviderId, limits: AnalyzerLimits) -> Result<Self> {
+        validate_limits(limits)?;
+        let config = serde_json::to_vec(&(FormatVersion { major: 1, minor: 0 }, limits))
+            .map_err(|value| StableError::new("ANALYZER_CONFIG", value.to_string()))?;
+        Ok(Self {
+            id,
+            limits,
+            config_digest: Digest::blake3(&config),
+        })
+    }
+
+    pub fn standard(id: ProviderId) -> Result<Self> {
+        Self::new(id, DEFAULT_LIMITS)
+    }
+
+    fn push(&self, output: &mut Vec<AnalyzedToken>, token: AnalyzedToken) -> Result<()> {
+        if token.term.len() > usize::try_from(self.limits.max_term_bytes).unwrap_or(usize::MAX) {
+            return Err(StableError::new(
+                "ANALYZER_TERM_LIMIT",
+                "analyzed term exceeds byte limit",
+            ));
+        }
+        if output.len() >= usize::try_from(self.limits.max_tokens).unwrap_or(usize::MAX) {
+            return Err(StableError::new(
+                "ANALYZER_TOKEN_LIMIT",
+                "analyzed token count exceeds limit",
+            ));
+        }
+        output.push(token);
+        Ok(())
+    }
+}
+
+impl Analyzer for UnicodeAnalyzer {
+    fn analyzer_id(&self) -> ProviderId {
+        self.id.clone()
+    }
+
+    fn version(&self) -> FormatVersion {
+        FormatVersion { major: 1, minor: 0 }
+    }
+
+    fn config_digest(&self) -> Digest {
+        self.config_digest.clone()
+    }
+
+    fn analyze(&self, text: &str) -> Result<Vec<AnalyzedToken>> {
+        if u64::try_from(text.len()).unwrap_or(u64::MAX) > self.limits.max_input_bytes {
+            return Err(StableError::new(
+                "ANALYZER_INPUT_LIMIT",
+                "analyzer input exceeds byte limit",
+            ));
+        }
+        let mut output = Vec::new();
+        let mut latin = String::new();
+        let mut latin_start = 0_usize;
+        let mut latin_end = 0_usize;
+        let mut latin_position = 0_u32;
+        let mut position = 0_u32;
+        let mut previous_cjk: Option<(char, usize, u32)> = None;
+
+        let flush_latin = |analyzer: &Self,
+                           output: &mut Vec<AnalyzedToken>,
+                           latin: &mut String,
+                           start: usize,
+                           end: usize,
+                           token_position: u32|
+         -> Result<()> {
+            if latin.is_empty() {
+                return Ok(());
+            }
+            analyzer.push(
+                output,
+                AnalyzedToken {
+                    term: std::mem::take(latin),
+                    position: token_position,
+                    start_offset: offset(start)?,
+                    end_offset: offset(end)?,
+                },
+            )
+        };
+
+        for (start, character) in text.char_indices() {
+            let end = start + character.len_utf8();
+            if is_cjk(character) {
+                if !latin.is_empty() {
+                    flush_latin(
+                        self,
+                        &mut output,
+                        &mut latin,
+                        latin_start,
+                        latin_end,
+                        latin_position,
+                    )?;
+                    position = position.checked_add(1).ok_or_else(position_overflow)?;
+                }
+                self.push(
+                    &mut output,
+                    AnalyzedToken {
+                        term: character.to_string(),
+                        position,
+                        start_offset: offset(start)?,
+                        end_offset: offset(end)?,
+                    },
+                )?;
+                if let Some((previous, previous_start, previous_position)) = previous_cjk {
+                    let mut term =
+                        String::with_capacity(previous.len_utf8() + character.len_utf8());
+                    term.push(previous);
+                    term.push(character);
+                    self.push(
+                        &mut output,
+                        AnalyzedToken {
+                            term,
+                            position: previous_position,
+                            start_offset: offset(previous_start)?,
+                            end_offset: offset(end)?,
+                        },
+                    )?;
+                }
+                previous_cjk = Some((character, start, position));
+                position = position.checked_add(1).ok_or_else(position_overflow)?;
+            } else if character.is_alphanumeric() || matches!(character, '_' | '-') {
+                previous_cjk = None;
+                if latin.is_empty() {
+                    latin_start = start;
+                    latin_position = position;
+                }
+                latin.extend(character.to_lowercase());
+                latin_end = end;
+            } else {
+                previous_cjk = None;
+                if !latin.is_empty() {
+                    flush_latin(
+                        self,
+                        &mut output,
+                        &mut latin,
+                        latin_start,
+                        latin_end,
+                        latin_position,
+                    )?;
+                    position = position.checked_add(1).ok_or_else(position_overflow)?;
+                }
+            }
+        }
+        flush_latin(
+            self,
+            &mut output,
+            &mut latin,
+            latin_start,
+            latin_end,
+            latin_position,
+        )?;
+        Ok(output)
+    }
+}
+
+fn validate_limits(limits: AnalyzerLimits) -> Result<()> {
+    if limits.max_input_bytes == 0 || limits.max_tokens == 0 || limits.max_term_bytes == 0 {
+        Err(StableError::new(
+            "INVALID_ANALYZER_LIMIT",
+            "all analyzer limits must be positive",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn offset(value: usize) -> Result<u32> {
+    u32::try_from(value)
+        .map_err(|_| StableError::new("ANALYZER_OFFSET_LIMIT", "token offset exceeds u32"))
+}
+
+fn position_overflow() -> StableError {
+    StableError::new("ANALYZER_POSITION_LIMIT", "token position exceeds u32")
+}
+
+fn is_cjk(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn analyzer() -> UnicodeAnalyzer {
+        UnicodeAnalyzer::standard(ProviderId::parse("unicode.cjk-latin").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn emits_lowercase_latin_and_cjk_unigrams_bigrams_with_offsets() {
+        let tokens = analyzer().analyze("知识 DB-Agent").unwrap();
+        assert_eq!(
+            tokens,
+            vec![
+                AnalyzedToken {
+                    term: "知".into(),
+                    position: 0,
+                    start_offset: 0,
+                    end_offset: 3,
+                },
+                AnalyzedToken {
+                    term: "识".into(),
+                    position: 1,
+                    start_offset: 3,
+                    end_offset: 6,
+                },
+                AnalyzedToken {
+                    term: "知识".into(),
+                    position: 0,
+                    start_offset: 0,
+                    end_offset: 6,
+                },
+                AnalyzedToken {
+                    term: "db-agent".into(),
+                    position: 2,
+                    start_offset: 7,
+                    end_offset: 15,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn punctuation_breaks_cjk_bigrams_and_positions_are_deterministic() {
+        let tokens = analyzer().analyze("知，识 A B").unwrap();
+        assert_eq!(
+            tokens
+                .iter()
+                .map(|token| token.term.as_str())
+                .collect::<Vec<_>>(),
+            vec!["知", "识", "a", "b"]
+        );
+        assert_eq!(
+            tokens
+                .iter()
+                .map(|token| token.position)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn limits_fail_closed_and_digest_binds_limits() {
+        let id = ProviderId::parse("unicode.cjk-latin").unwrap();
+        let input_limited = UnicodeAnalyzer::new(
+            id.clone(),
+            AnalyzerLimits {
+                max_input_bytes: 2,
+                max_tokens: 10,
+                max_term_bytes: 10,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            input_limited.analyze("abc").unwrap_err().code,
+            "ANALYZER_INPUT_LIMIT"
+        );
+        let token_limited = UnicodeAnalyzer::new(
+            id.clone(),
+            AnalyzerLimits {
+                max_input_bytes: 100,
+                max_tokens: 1,
+                max_term_bytes: 10,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            token_limited.analyze("知识").unwrap_err().code,
+            "ANALYZER_TOKEN_LIMIT"
+        );
+        let term_limited = UnicodeAnalyzer::new(
+            id.clone(),
+            AnalyzerLimits {
+                max_input_bytes: 100,
+                max_tokens: 10,
+                max_term_bytes: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            term_limited.analyze("abc").unwrap_err().code,
+            "ANALYZER_TERM_LIMIT"
+        );
+        assert_ne!(analyzer().config_digest(), input_limited.config_digest());
+    }
+}

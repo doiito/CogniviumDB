@@ -1,0 +1,1297 @@
+#![forbid(unsafe_code)]
+
+mod codec;
+mod config;
+mod model;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
+
+use cognivium_common::{Digest, ResourceBudget, Result, StableError};
+use cognivium_index_api::{
+    Analyzer, AnalyzerRegistry, ArtifactSnapshot, CapabilitySet, ConsistencyCapability,
+    DeltaOperation, FormatVersion, FullTextMode, Index, IndexBuildOutput, IndexBuilder, IndexDelta,
+    IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics, IndexWatermark, MutableIndex,
+    QueryCapability, descriptor_digest,
+};
+use cognivium_types::{
+    CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
+};
+use serde::{Deserialize, Serialize};
+
+pub use config::Bm25Config;
+
+use crate::codec::{build_base, decode, encode_documents, encode_postings};
+use crate::config::{analyzer_id, parse_config};
+use crate::model::{BaseData, DocumentKey, IndexedDocument, OverlayData, Posting};
+
+const META_FILE: &str = "bm25.meta.json";
+const DOCUMENT_FILE: &str = "bm25.documents.bin";
+const POSTING_FILE: &str = "bm25.postings.bin";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ArtifactMetadata {
+    format: FormatVersion,
+    analyzer_id: ProviderId,
+    analyzer_version: FormatVersion,
+    analyzer_config_digest: Digest,
+    k1: f32,
+    b: f32,
+    document_count: u64,
+    posting_term_count: u64,
+}
+
+#[derive(Debug)]
+pub struct Bm25Index {
+    descriptor: IndexDescriptor,
+    analyzer: Arc<dyn Analyzer>,
+    config: Bm25Config,
+    base: Arc<BaseData>,
+    base_watermark: IndexWatermark,
+    overlay: RwLock<OverlayData>,
+    artifact_bytes: u64,
+}
+
+impl Bm25Index {
+    fn overlay(&self) -> Result<RwLockReadGuard<'_, OverlayData>> {
+        self.overlay
+            .read()
+            .map_err(|_| StableError::new("LOCK_POISONED", "BM25 overlay lock poisoned"))
+    }
+
+    fn candidate_set(
+        &self,
+        snapshot: CommitSeq,
+        ranked: Vec<(ResourceId, f32)>,
+    ) -> Result<CandidateSet> {
+        let mut ids = IdSet::default();
+        let scores = ranked
+            .into_iter()
+            .map(|(id, score)| {
+                ids.insert(id.clone());
+                ScoredId { id, score }
+            })
+            .collect();
+        let result = CandidateSet {
+            domain: self.descriptor.domain,
+            snapshot,
+            ids,
+            scores,
+            filter_provenance: FilterProvenance {
+                filters: vec!["tenant".into()],
+                policy_generation: self.base_watermark.policy_generation,
+            },
+            authoritative_acl_checked: false,
+        };
+        result.validate()?;
+        Ok(result)
+    }
+
+    fn search_full_text(
+        &self,
+        tenant: &str,
+        terms: &[String],
+        mode: FullTextMode,
+        limit: usize,
+        snapshot: CommitSeq,
+        budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        let watermark = self.watermark();
+        if snapshot != watermark.delta_seq {
+            return Err(StableError::new(
+                "UNSUPPORTED_SNAPSHOT",
+                "BM25 generation only serves its current watermark",
+            ));
+        }
+        if limit == 0 || terms.is_empty() {
+            return Err(StableError::new(
+                "INVALID_INDEX_QUERY",
+                "full-text terms and positive limit are required",
+            ));
+        }
+        if terms.len() > usize::try_from(self.config.max_query_terms).unwrap_or(usize::MAX)
+            || terms
+                .iter()
+                .any(|term| term.is_empty() || term.len() > 4_096)
+        {
+            return Err(StableError::new(
+                "INDEX_QUERY_LIMIT",
+                "full-text query terms exceed configured limits",
+            ));
+        }
+        let query_terms = normalize_query_terms(terms, mode);
+        let overlay = self.overlay()?;
+        let live_documents = live_documents(&self.base, &overlay, tenant);
+        if live_documents.is_empty() {
+            return self.candidate_set(snapshot, Vec::new());
+        }
+        let document_count = live_documents.len() as f32;
+        let average_length = live_documents
+            .values()
+            .map(|length| *length as f32)
+            .sum::<f32>()
+            / document_count;
+
+        let mut postings_by_term = Vec::with_capacity(query_terms.len());
+        let mut io_bytes = 0_u64;
+        for term in &query_terms {
+            let postings = live_postings(&self.base, &overlay, tenant, term);
+            io_bytes = io_bytes
+                .checked_add(
+                    postings
+                        .values()
+                        .map(|positions| positions.len() as u64 * 4)
+                        .sum::<u64>(),
+                )
+                .ok_or_else(|| StableError::new("BUDGET_EXCEEDED", "postings size overflow"))?;
+            postings_by_term.push(postings);
+        }
+        budget.consume_io(io_bytes)?;
+
+        let candidate_keys = candidate_keys(&postings_by_term, mode);
+        budget.consume_candidates(candidate_keys.len())?;
+        let mut ranked = Vec::new();
+        for key in candidate_keys {
+            if mode == FullTextMode::Phrase && !matches_phrase(&key, &postings_by_term) {
+                continue;
+            }
+            let document_length = *live_documents
+                .get(&key)
+                .ok_or_else(|| StableError::new("INDEX_CORRUPT", "candidate document is missing"))?
+                as f32;
+            let mut score = 0.0_f32;
+            for postings in &postings_by_term {
+                let Some(positions) = postings.get(&key) else {
+                    continue;
+                };
+                let frequency = positions.len() as f32;
+                let document_frequency = postings.len() as f32;
+                let idf = (1.0
+                    + (document_count - document_frequency + 0.5) / (document_frequency + 0.5))
+                    .ln();
+                let denominator = frequency
+                    + self.config.k1
+                        * (1.0 - self.config.b + self.config.b * document_length / average_length);
+                score += idf * (frequency * (self.config.k1 + 1.0)) / denominator;
+            }
+            if !score.is_finite() {
+                return Err(StableError::new(
+                    "INDEX_CORRUPT",
+                    "BM25 produced a non-finite score",
+                ));
+            }
+            ranked.push((resource_id(&key.id)?, score));
+        }
+        ranked.sort_by(|left, right| {
+            right
+                .1
+                .total_cmp(&left.1)
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        ranked.truncate(limit);
+        self.candidate_set(snapshot, ranked)
+    }
+}
+
+impl Index for Bm25Index {
+    fn descriptor(&self) -> &IndexDescriptor {
+        &self.descriptor
+    }
+
+    fn watermark(&self) -> IndexWatermark {
+        let delta_seq = self
+            .overlay()
+            .map_or(self.base_watermark.delta_seq, |overlay| overlay.watermark);
+        IndexWatermark {
+            delta_seq,
+            ..self.base_watermark
+        }
+    }
+
+    fn search(&self, query: &IndexQuery, budget: &mut ResourceBudget) -> Result<CandidateSet> {
+        match query {
+            IndexQuery::FullText {
+                tenant,
+                terms,
+                mode,
+                limit,
+                snapshot,
+            } => self.search_full_text(tenant.as_str(), terms, *mode, *limit, *snapshot, budget),
+            _ => Err(StableError::new(
+                "UNSUPPORTED_CAPABILITY",
+                "BM25 provider only supports full-text queries",
+            )),
+        }
+    }
+
+    fn statistics(&self) -> Result<IndexStatistics> {
+        let overlay = self.overlay()?;
+        let entries = live_document_count(&self.base, &overlay);
+        let overlay_bytes = overlay
+            .changes
+            .iter()
+            .map(|(key, document)| {
+                key.tenant.len()
+                    + key.id.len()
+                    + document.as_ref().map_or(0, |document| {
+                        document
+                            .terms
+                            .iter()
+                            .map(|(term, positions)| term.len() + positions.len() * 4)
+                            .sum::<usize>()
+                    })
+            })
+            .sum::<usize>();
+        Ok(IndexStatistics {
+            entries: u64::try_from(entries)
+                .map_err(|_| StableError::new("INDEX_LIMIT", "document count overflow"))?,
+            bytes: self
+                .artifact_bytes
+                .saturating_add(u64::try_from(overlay_bytes).unwrap_or(u64::MAX)),
+            watermark: self.watermark(),
+        })
+    }
+
+    fn verify(&self) -> Result<()> {
+        if self.descriptor.provider.as_str().is_empty()
+            || !self.config.k1.is_finite()
+            || !self.config.b.is_finite()
+            || self.base.documents.len()
+                > usize::try_from(self.config.max_documents).unwrap_or(usize::MAX)
+        {
+            return Err(StableError::new(
+                "INDEX_CORRUPT",
+                "BM25 descriptor or configuration is invalid",
+            ));
+        }
+        let mut position_counts = BTreeMap::<DocumentKey, usize>::new();
+        for (key, document) in &self.base.documents {
+            if document.length == 0
+                || document.length > self.config.max_positions_per_document
+                || document.source_commit > self.base_watermark.base_seq
+                || ResourceId::parse(key.id.clone()).is_err()
+                || cognivium_types::TenantId::parse(key.tenant.clone()).is_err()
+            {
+                return Err(StableError::new(
+                    "INDEX_CORRUPT",
+                    "BM25 document table is invalid",
+                ));
+            }
+        }
+        for ((tenant, _), postings) in &self.base.postings {
+            let mut previous_id: Option<&str> = None;
+            for posting in postings {
+                if previous_id.is_some_and(|value| value >= posting.document_id.as_str())
+                    || posting.positions.is_empty()
+                    || posting
+                        .positions
+                        .windows(2)
+                        .any(|values| values[0] >= values[1])
+                {
+                    return Err(StableError::new(
+                        "INDEX_CORRUPT",
+                        "BM25 posting ordering is invalid",
+                    ));
+                }
+                let key = DocumentKey {
+                    tenant: tenant.clone(),
+                    id: posting.document_id.clone(),
+                };
+                let document = self.base.documents.get(&key).ok_or_else(|| {
+                    StableError::new("INDEX_CORRUPT", "BM25 posting references missing document")
+                })?;
+                if posting
+                    .positions
+                    .last()
+                    .is_some_and(|position| *position >= document.length)
+                {
+                    return Err(StableError::new(
+                        "INDEX_CORRUPT",
+                        "BM25 position exceeds document length",
+                    ));
+                }
+                let position_count = position_counts.entry(key).or_default();
+                *position_count = position_count
+                    .checked_add(posting.positions.len())
+                    .ok_or_else(|| {
+                        StableError::new("INDEX_CORRUPT", "BM25 position count overflow")
+                    })?;
+                if *position_count
+                    > usize::try_from(self.config.max_positions_per_document).unwrap_or(usize::MAX)
+                {
+                    return Err(StableError::new(
+                        "INDEX_CORRUPT",
+                        "BM25 document exceeds position limit",
+                    ));
+                }
+                previous_id = Some(&posting.document_id);
+            }
+        }
+        let overlay = self.overlay()?;
+        if overlay.changes.len()
+            > usize::try_from(self.config.max_overlay_documents).unwrap_or(usize::MAX)
+            || overlay.watermark < self.base_watermark.base_seq
+            || overlay.changes.values().flatten().any(|document| {
+                document.source_commit > overlay.watermark
+                    || document
+                        .terms
+                        .values()
+                        .try_fold(0_usize, |total, positions| {
+                            total.checked_add(positions.len())
+                        })
+                        .is_none_or(|count| {
+                            count
+                                > usize::try_from(self.config.max_positions_per_document)
+                                    .unwrap_or(usize::MAX)
+                        })
+            })
+        {
+            return Err(StableError::new(
+                "INDEX_CORRUPT",
+                "BM25 overlay exceeds configured limit",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl MutableIndex for Bm25Index {
+    fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
+        let mut overlay = self
+            .overlay
+            .write()
+            .map_err(|_| StableError::new("LOCK_POISONED", "BM25 overlay lock poisoned"))?;
+        let mut next = overlay.clone();
+        for delta in deltas {
+            if delta.commit_seq < next.watermark {
+                return Err(StableError::new(
+                    "WATERMARK_REGRESSION",
+                    "BM25 delta sequence moved backwards",
+                ));
+            }
+            let key = DocumentKey {
+                tenant: delta.tenant.as_str().to_owned(),
+                id: delta.resource_id.as_str().to_owned(),
+            };
+            match delta.operation {
+                DeltaOperation::Upsert => {
+                    let document = index_document(
+                        self.analyzer.as_ref(),
+                        delta.text.as_deref().unwrap_or_default(),
+                        delta.commit_seq,
+                        self.config.max_positions_per_document,
+                    )?;
+                    next.changes.insert(key, Some(document));
+                }
+                DeltaOperation::Delete => {
+                    next.changes.insert(key, None);
+                }
+                DeltaOperation::Noop => {}
+            }
+            next.watermark = delta.commit_seq;
+        }
+        if next.changes.len()
+            > usize::try_from(self.config.max_overlay_documents).unwrap_or(usize::MAX)
+            || live_document_count(&self.base, &next)
+                > usize::try_from(self.config.max_documents).unwrap_or(usize::MAX)
+        {
+            return Err(StableError::new(
+                "INDEX_DELTA_LIMIT",
+                "BM25 delta overlay exceeds configured limits",
+            ));
+        }
+        *overlay = next;
+        drop(overlay);
+        Ok(self.watermark())
+    }
+
+    fn flush(&self) -> Result<IndexWatermark> {
+        Ok(self.watermark())
+    }
+}
+
+#[derive(Debug)]
+struct Builder {
+    descriptor: IndexDescriptor,
+    analyzer: Arc<dyn Analyzer>,
+    config: Bm25Config,
+    documents: BTreeMap<DocumentKey, IndexedDocument>,
+    watermark: CommitSeq,
+}
+
+impl IndexBuilder for Builder {
+    fn ingest(&mut self, deltas: &[IndexDelta]) -> Result<()> {
+        let mut documents = self.documents.clone();
+        let mut watermark = self.watermark;
+        for delta in deltas {
+            if delta.commit_seq < watermark {
+                return Err(StableError::new(
+                    "WATERMARK_REGRESSION",
+                    "BM25 build sequence moved backwards",
+                ));
+            }
+            let key = DocumentKey {
+                tenant: delta.tenant.as_str().to_owned(),
+                id: delta.resource_id.as_str().to_owned(),
+            };
+            match delta.operation {
+                DeltaOperation::Upsert => {
+                    documents.insert(
+                        key,
+                        index_document(
+                            self.analyzer.as_ref(),
+                            delta.text.as_deref().unwrap_or_default(),
+                            delta.commit_seq,
+                            self.config.max_positions_per_document,
+                        )?,
+                    );
+                }
+                DeltaOperation::Delete => {
+                    documents.remove(&key);
+                }
+                DeltaOperation::Noop => {}
+            }
+            watermark = delta.commit_seq;
+        }
+        if documents.len() > usize::try_from(self.config.max_documents).unwrap_or(usize::MAX) {
+            return Err(StableError::new(
+                "INDEX_BUILD_LIMIT",
+                "BM25 document count exceeds configured limit",
+            ));
+        }
+        self.documents = documents;
+        self.watermark = watermark;
+        Ok(())
+    }
+
+    fn finish(self: Box<Self>) -> Result<IndexBuildOutput> {
+        let base = Arc::new(build_base(&self.documents));
+        let document_bytes = encode_documents(&base)?;
+        let posting_bytes = encode_postings(&base)?;
+        let metadata = ArtifactMetadata {
+            format: self.descriptor.format,
+            analyzer_id: self.analyzer.analyzer_id(),
+            analyzer_version: self.analyzer.version(),
+            analyzer_config_digest: self.analyzer.config_digest(),
+            k1: self.config.k1,
+            b: self.config.b,
+            document_count: base.documents.len() as u64,
+            posting_term_count: base.postings.len() as u64,
+        };
+        let metadata_bytes = serde_json::to_vec(&metadata)
+            .map_err(|value| StableError::new("INDEX_FORMAT", value.to_string()))?;
+        let artifact_files = BTreeMap::from([
+            (META_FILE.to_owned(), metadata_bytes),
+            (DOCUMENT_FILE.to_owned(), document_bytes),
+            (POSTING_FILE.to_owned(), posting_bytes),
+        ]);
+        let artifact_bytes = artifact_files
+            .values()
+            .map(|bytes| bytes.len() as u64)
+            .sum();
+        let base_watermark = IndexWatermark {
+            base_seq: self.watermark,
+            delta_seq: self.watermark,
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        };
+        let index = Bm25Index {
+            descriptor: self.descriptor,
+            analyzer: self.analyzer,
+            config: self.config,
+            base,
+            base_watermark,
+            overlay: RwLock::new(OverlayData {
+                changes: BTreeMap::new(),
+                watermark: self.watermark,
+            }),
+            artifact_bytes,
+        };
+        index.verify()?;
+        Ok(IndexBuildOutput {
+            index: Box::new(index),
+            artifact_files,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Bm25IndexProvider {
+    id: ProviderId,
+    analyzers: Arc<AnalyzerRegistry>,
+}
+
+impl Bm25IndexProvider {
+    pub fn new(id: ProviderId, analyzers: Arc<AnalyzerRegistry>) -> Self {
+        Self { id, analyzers }
+    }
+
+    pub fn normalize_config(&self, config: &[u8]) -> Result<Vec<u8>> {
+        parse_config(config).map(|(_, canonical, _)| canonical)
+    }
+
+    fn validated(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<(Bm25Config, Arc<dyn Analyzer>)> {
+        if descriptor.provider != self.id {
+            return Err(StableError::new(
+                "PROVIDER_MISMATCH",
+                "descriptor provider does not match BM25 provider",
+            ));
+        }
+        if descriptor.format.major != 1 {
+            return Err(StableError::new(
+                "UNSUPPORTED_INDEX_FORMAT",
+                "BM25 index format major is unsupported",
+            ));
+        }
+        if descriptor.capabilities != self.capabilities() {
+            return Err(StableError::new(
+                "CAPABILITY_MISMATCH",
+                "descriptor capabilities do not match BM25 provider",
+            ));
+        }
+        let (config, _, digest) = parse_config(normalized_config)?;
+        if digest != descriptor.config_digest {
+            return Err(StableError::new(
+                "CONFIG_DIGEST_MISMATCH",
+                "BM25 config does not match descriptor digest",
+            ));
+        }
+        let analyzer = self.analyzers.analyzer(&analyzer_id(&config)?)?;
+        Ok((config, analyzer))
+    }
+}
+
+impl IndexProvider for Bm25IndexProvider {
+    fn provider_id(&self) -> ProviderId {
+        self.id.clone()
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        CapabilitySet {
+            queries: BTreeSet::from([QueryCapability::FullText, QueryCapability::Phrase]),
+            consistency: ConsistencyCapability::DeltaAware,
+            supports_pre_filter: true,
+            supports_delete: true,
+        }
+    }
+
+    fn validate(&self, config: &[u8]) -> Result<Digest> {
+        let (config, _, digest) = parse_config(config)?;
+        self.analyzers.analyzer(&analyzer_id(&config)?)?;
+        Ok(digest)
+    }
+
+    fn create(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<Box<dyn IndexBuilder>> {
+        let (config, analyzer) = self.validated(&descriptor, normalized_config)?;
+        Ok(Box::new(Builder {
+            descriptor,
+            analyzer,
+            config,
+            documents: BTreeMap::new(),
+            watermark: CommitSeq(0),
+        }))
+    }
+
+    fn open(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+        artifact: ArtifactSnapshot,
+    ) -> Result<Box<dyn MutableIndex>> {
+        let (config, analyzer) = self.validated(&descriptor, normalized_config)?;
+        let seed = &artifact.manifest.body.seed;
+        if seed.key.index_id != descriptor.id
+            || seed.key.generation != descriptor.generation
+            || seed.provider != descriptor.provider
+            || seed.format != descriptor.format
+            || seed.config_digest != descriptor.config_digest
+            || seed.descriptor_digest != descriptor_digest(&descriptor)?
+        {
+            return Err(StableError::new(
+                "ARTIFACT_DESCRIPTOR_MISMATCH",
+                "BM25 artifact is not bound to the requested descriptor",
+            ));
+        }
+        let expected_files = BTreeSet::from([
+            META_FILE.to_owned(),
+            DOCUMENT_FILE.to_owned(),
+            POSTING_FILE.to_owned(),
+        ]);
+        if artifact.files.keys().cloned().collect::<BTreeSet<_>>() != expected_files {
+            return Err(StableError::new(
+                "INDEX_CORRUPT",
+                "BM25 artifact file set is invalid",
+            ));
+        }
+        let metadata: ArtifactMetadata = serde_json::from_slice(
+            artifact
+                .files
+                .get(META_FILE)
+                .ok_or_else(|| StableError::new("INDEX_CORRUPT", "BM25 metadata is missing"))?,
+        )
+        .map_err(|value| StableError::new("INDEX_CORRUPT", value.to_string()))?;
+        if metadata.format != descriptor.format
+            || metadata.analyzer_id != analyzer.analyzer_id()
+            || metadata.analyzer_version != analyzer.version()
+            || metadata.analyzer_config_digest != analyzer.config_digest()
+            || metadata.k1 != config.k1
+            || metadata.b != config.b
+        {
+            return Err(StableError::new(
+                "INDEX_CORRUPT",
+                "BM25 artifact metadata mismatch",
+            ));
+        }
+        let base = Arc::new(decode(
+            artifact.files.get(DOCUMENT_FILE).ok_or_else(|| {
+                StableError::new("INDEX_CORRUPT", "BM25 document table is missing")
+            })?,
+            artifact
+                .files
+                .get(POSTING_FILE)
+                .ok_or_else(|| StableError::new("INDEX_CORRUPT", "BM25 postings are missing"))?,
+        )?);
+        if metadata.document_count != base.documents.len() as u64
+            || metadata.posting_term_count != base.postings.len() as u64
+        {
+            return Err(StableError::new(
+                "INDEX_CORRUPT",
+                "BM25 artifact counts do not match metadata",
+            ));
+        }
+        let watermark = seed.watermark;
+        if watermark.base_seq != watermark.delta_seq {
+            return Err(StableError::new(
+                "INDEX_CORRUPT",
+                "BM25 artifact must contain a closed base watermark",
+            ));
+        }
+        let index = Bm25Index {
+            descriptor,
+            analyzer,
+            config,
+            base,
+            base_watermark: watermark,
+            overlay: RwLock::new(OverlayData {
+                changes: BTreeMap::new(),
+                watermark: watermark.delta_seq,
+            }),
+            artifact_bytes: artifact.manifest.body.total_bytes,
+        };
+        index.verify()?;
+        Ok(Box::new(index))
+    }
+}
+
+fn index_document(
+    analyzer: &dyn Analyzer,
+    text: &str,
+    source_commit: CommitSeq,
+    max_positions: u32,
+) -> Result<IndexedDocument> {
+    let tokens = analyzer.analyze(text)?;
+    if tokens.len() > usize::try_from(max_positions).unwrap_or(usize::MAX) {
+        return Err(StableError::new(
+            "INDEX_BUILD_LIMIT",
+            "document positions exceed configured limit",
+        ));
+    }
+    let length = tokens
+        .iter()
+        .map(|token| token.position)
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| StableError::new("INDEX_BUILD_LIMIT", "document length overflow"))?;
+    let mut terms = BTreeMap::<String, Vec<u32>>::new();
+    for token in tokens {
+        terms.entry(token.term).or_default().push(token.position);
+    }
+    for positions in terms.values_mut() {
+        positions.sort_unstable();
+        positions.dedup();
+    }
+    Ok(IndexedDocument {
+        length,
+        source_commit,
+        terms,
+    })
+}
+
+fn normalize_query_terms(terms: &[String], mode: FullTextMode) -> Vec<String> {
+    if mode == FullTextMode::Phrase {
+        return terms.to_vec();
+    }
+    terms
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn live_documents(
+    base: &BaseData,
+    overlay: &OverlayData,
+    tenant: &str,
+) -> BTreeMap<DocumentKey, u32> {
+    let mut documents = BTreeMap::new();
+    for (key, document) in &base.documents {
+        if key.tenant == tenant && !overlay.changes.contains_key(key) {
+            documents.insert(key.clone(), document.length);
+        }
+    }
+    for (key, document) in &overlay.changes {
+        if key.tenant == tenant {
+            if let Some(document) = document {
+                documents.insert(key.clone(), document.length);
+            }
+        }
+    }
+    documents
+}
+
+fn live_document_count(base: &BaseData, overlay: &OverlayData) -> usize {
+    base.documents
+        .keys()
+        .filter(|key| !overlay.changes.contains_key(*key))
+        .count()
+        + overlay
+            .changes
+            .values()
+            .filter(|document| document.is_some())
+            .count()
+}
+
+fn live_postings(
+    base: &BaseData,
+    overlay: &OverlayData,
+    tenant: &str,
+    term: &str,
+) -> BTreeMap<DocumentKey, Vec<u32>> {
+    let mut values = BTreeMap::new();
+    if let Some(postings) = base.postings.get(&(tenant.to_owned(), term.to_owned())) {
+        for Posting {
+            document_id,
+            positions,
+        } in postings
+        {
+            let key = DocumentKey {
+                tenant: tenant.to_owned(),
+                id: document_id.clone(),
+            };
+            if !overlay.changes.contains_key(&key) {
+                values.insert(key, positions.clone());
+            }
+        }
+    }
+    for (key, document) in &overlay.changes {
+        if key.tenant == tenant {
+            if let Some(positions) = document
+                .as_ref()
+                .and_then(|document| document.terms.get(term))
+            {
+                values.insert(key.clone(), positions.clone());
+            }
+        }
+    }
+    values
+}
+
+fn candidate_keys(
+    postings_by_term: &[BTreeMap<DocumentKey, Vec<u32>>],
+    mode: FullTextMode,
+) -> BTreeSet<DocumentKey> {
+    let Some(first) = postings_by_term.first() else {
+        return BTreeSet::new();
+    };
+    let mut keys = first.keys().cloned().collect::<BTreeSet<_>>();
+    for postings in &postings_by_term[1..] {
+        if mode == FullTextMode::Any {
+            keys.extend(postings.keys().cloned());
+        } else {
+            keys.retain(|key| postings.contains_key(key));
+        }
+    }
+    keys
+}
+
+fn matches_phrase(key: &DocumentKey, postings_by_term: &[BTreeMap<DocumentKey, Vec<u32>>]) -> bool {
+    let Some(first) = postings_by_term
+        .first()
+        .and_then(|postings| postings.get(key))
+    else {
+        return false;
+    };
+    first.iter().any(|start| {
+        postings_by_term
+            .iter()
+            .enumerate()
+            .skip(1)
+            .all(|(offset, postings)| {
+                u32::try_from(offset)
+                    .ok()
+                    .and_then(|offset| start.checked_add(offset))
+                    .is_some_and(|position| {
+                        postings
+                            .get(key)
+                            .is_some_and(|positions| positions.binary_search(&position).is_ok())
+                    })
+            })
+    })
+}
+
+fn resource_id(value: &str) -> Result<ResourceId> {
+    ResourceId::parse(value.to_owned())
+        .map_err(|_| StableError::new("INDEX_CORRUPT", "BM25 resource ID is invalid"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use cognivium_analyzer_unicode::UnicodeAnalyzer;
+    use cognivium_common::{Deadline, ResourceBudget};
+    use cognivium_index_api::{
+        AnalyzerLimits, ArtifactKey, ArtifactManifestSeed, ArtifactStore, IndexBuildOutput,
+    };
+    use cognivium_index_artifact_local::LocalArtifactStore;
+    use cognivium_types::{Domain, IndexId, TenantId};
+
+    use super::*;
+
+    fn setup(config: &[u8]) -> (Bm25IndexProvider, IndexDescriptor, Vec<u8>) {
+        let analyzers = Arc::new(AnalyzerRegistry::default());
+        analyzers
+            .register(Arc::new(
+                UnicodeAnalyzer::standard(ProviderId::parse("builtin.analyzer.unicode").unwrap())
+                    .unwrap(),
+            ))
+            .unwrap();
+        let provider =
+            Bm25IndexProvider::new(ProviderId::parse("builtin.bm25").unwrap(), analyzers);
+        let normalized = provider.normalize_config(config).unwrap();
+        let descriptor = IndexDescriptor {
+            id: IndexId::parse("claims.fulltext").unwrap(),
+            provider: provider.provider_id(),
+            domain: Domain::Claim,
+            capabilities: provider.capabilities(),
+            format: FormatVersion { major: 1, minor: 0 },
+            generation: Generation(1),
+            config_digest: provider.validate(&normalized).unwrap(),
+        };
+        (provider, descriptor, normalized)
+    }
+
+    fn delta(seq: u64, tenant: &str, id: &str, text: &str) -> IndexDelta {
+        IndexDelta {
+            commit_seq: CommitSeq(seq),
+            tenant: TenantId::parse(tenant).unwrap(),
+            resource_id: ResourceId::parse(id).unwrap(),
+            operation: DeltaOperation::Upsert,
+            fields: BTreeMap::new(),
+            text: Some(text.into()),
+            vector: None,
+            links: Vec::new(),
+        }
+    }
+
+    fn build(
+        provider: &Bm25IndexProvider,
+        descriptor: IndexDescriptor,
+        config: &[u8],
+        deltas: &[IndexDelta],
+    ) -> IndexBuildOutput {
+        let mut builder = provider.create(descriptor, config).unwrap();
+        builder.ingest(deltas).unwrap();
+        builder.finish().unwrap()
+    }
+
+    fn budget() -> ResourceBudget {
+        ResourceBudget::new(
+            1_000,
+            16 * 1024 * 1024,
+            Deadline::after(Duration::from_secs(1)),
+        )
+    }
+
+    fn search(
+        index: &dyn Index,
+        tenant: &str,
+        terms: &[&str],
+        mode: FullTextMode,
+        snapshot: u64,
+    ) -> CandidateSet {
+        index
+            .search(
+                &IndexQuery::FullText {
+                    tenant: TenantId::parse(tenant).unwrap(),
+                    terms: terms.iter().map(|term| (*term).into()).collect(),
+                    mode,
+                    limit: 100,
+                    snapshot: CommitSeq(snapshot),
+                },
+                &mut budget(),
+            )
+            .unwrap()
+    }
+
+    fn fixture() -> Vec<IndexDelta> {
+        vec![
+            delta(1, "tenant-a", "doc-1", "rust database database"),
+            delta(1, "tenant-a", "doc-2", "rust agent"),
+            delta(1, "tenant-a", "doc-3", "knowledge database"),
+            delta(1, "tenant-a", "doc-4", "知识数据库"),
+            delta(1, "tenant-b", "doc-5", "rust database"),
+        ]
+    }
+
+    fn exact_ids(
+        analyzer: &dyn Analyzer,
+        documents: &[IndexDelta],
+        tenant: &str,
+        terms: &[&str],
+        mode: FullTextMode,
+    ) -> BTreeSet<String> {
+        documents
+            .iter()
+            .filter(|delta| delta.tenant.as_str() == tenant)
+            .filter_map(|delta| {
+                let document = index_document(
+                    analyzer,
+                    delta.text.as_deref().unwrap_or_default(),
+                    delta.commit_seq,
+                    1_000_000,
+                )
+                .unwrap();
+                let matches = match mode {
+                    FullTextMode::Any => {
+                        terms.iter().any(|term| document.terms.contains_key(*term))
+                    }
+                    FullTextMode::All => {
+                        terms.iter().all(|term| document.terms.contains_key(*term))
+                    }
+                    FullTextMode::Phrase => document.terms.get(terms[0]).is_some_and(|starts| {
+                        starts.iter().any(|start| {
+                            terms.iter().enumerate().skip(1).all(|(offset, term)| {
+                                u32::try_from(offset)
+                                    .ok()
+                                    .and_then(|offset| start.checked_add(offset))
+                                    .is_some_and(|position| {
+                                        document.terms.get(*term).is_some_and(|positions| {
+                                            positions.binary_search(&position).is_ok()
+                                        })
+                                    })
+                            })
+                        })
+                    }),
+                };
+                matches.then(|| delta.resource_id.as_str().to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bm25_any_all_phrase_chinese_tenant_and_stable_ranking() {
+        let (provider, descriptor, config) = setup(b"{}");
+        let output = build(&provider, descriptor, &config, &fixture());
+        let database = search(
+            output.index.as_ref(),
+            "tenant-a",
+            &["database"],
+            FullTextMode::Any,
+            1,
+        );
+        assert_eq!(
+            database
+                .scores
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["doc-1", "doc-3"]
+        );
+        assert!(database.scores[0].score > database.scores[1].score);
+        let all = search(
+            output.index.as_ref(),
+            "tenant-a",
+            &["rust", "database"],
+            FullTextMode::All,
+            1,
+        );
+        assert_eq!(all.ids.len(), 1);
+        assert!(all.ids.contains(&ResourceId::parse("doc-1").unwrap()));
+        let phrase = search(
+            output.index.as_ref(),
+            "tenant-a",
+            &["rust", "database"],
+            FullTextMode::Phrase,
+            1,
+        );
+        assert_eq!(phrase.ids, all.ids);
+        let chinese = search(
+            output.index.as_ref(),
+            "tenant-a",
+            &["知", "识", "数", "据"],
+            FullTextMode::Phrase,
+            1,
+        );
+        assert!(chinese.ids.contains(&ResourceId::parse("doc-4").unwrap()));
+        let other_tenant = search(
+            output.index.as_ref(),
+            "tenant-b",
+            &["database"],
+            FullTextMode::Any,
+            1,
+        );
+        assert_eq!(other_tenant.ids.len(), 1);
+        assert!(
+            other_tenant
+                .ids
+                .contains(&ResourceId::parse("doc-5").unwrap())
+        );
+    }
+
+    #[test]
+    fn candidate_sets_match_exact_scan_oracle_and_formula_vector() {
+        let (provider, descriptor, config) = setup(b"{}");
+        let documents = fixture();
+        let output = build(&provider, descriptor, &config, &documents);
+        let analyzer = provider
+            .analyzers
+            .analyzer(&ProviderId::parse("builtin.analyzer.unicode").unwrap())
+            .unwrap();
+        for (terms, mode) in [
+            (vec!["rust", "database"], FullTextMode::Any),
+            (vec!["rust", "database"], FullTextMode::All),
+            (vec!["rust", "database"], FullTextMode::Phrase),
+            (vec!["知", "识", "数", "据"], FullTextMode::Phrase),
+        ] {
+            let actual = search(output.index.as_ref(), "tenant-a", &terms, mode, 1)
+                .ids
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                actual,
+                exact_ids(analyzer.as_ref(), &documents, "tenant-a", &terms, mode)
+            );
+        }
+
+        let single = build(
+            &provider,
+            output.index.descriptor().clone(),
+            &config,
+            &[delta(1, "tenant-a", "only", "alpha")],
+        );
+        let score = search(
+            single.index.as_ref(),
+            "tenant-a",
+            &["alpha"],
+            FullTextMode::Any,
+            1,
+        )
+        .scores[0]
+            .score;
+        let expected = (1.0_f32 + 0.5 / 1.5).ln();
+        assert!((score - expected).abs() < 0.000_001);
+    }
+
+    #[test]
+    fn delta_overlay_updates_deletes_is_transactional_and_rejects_history() {
+        let config = br#"{"max_overlay_documents":1}"#;
+        let (provider, descriptor, config) = setup(config);
+        let output = build(
+            &provider,
+            descriptor,
+            &config,
+            &[delta(1, "tenant-a", "doc-1", "old database")],
+        );
+        output
+            .index
+            .apply(&[delta(2, "tenant-a", "doc-1", "replacement agent")])
+            .unwrap();
+        assert!(
+            search(
+                output.index.as_ref(),
+                "tenant-a",
+                &["database"],
+                FullTextMode::Any,
+                2
+            )
+            .ids
+            .is_empty()
+        );
+        assert_eq!(
+            output
+                .index
+                .apply(&[delta(3, "tenant-a", "doc-2", "database")])
+                .unwrap_err()
+                .code,
+            "INDEX_DELTA_LIMIT"
+        );
+        assert_eq!(output.index.watermark().delta_seq, CommitSeq(2));
+        let historical_error = output
+            .index
+            .search(
+                &IndexQuery::FullText {
+                    tenant: TenantId::parse("tenant-a").unwrap(),
+                    terms: vec!["agent".into()],
+                    mode: FullTextMode::Any,
+                    limit: 10,
+                    snapshot: CommitSeq(1),
+                },
+                &mut budget(),
+            )
+            .unwrap_err();
+        assert_eq!(historical_error.code, "UNSUPPORTED_SNAPSHOT");
+
+        let mut delete = delta(3, "tenant-a", "doc-1", "");
+        delete.operation = DeltaOperation::Delete;
+        output.index.apply(&[delete]).unwrap();
+        assert!(
+            search(
+                output.index.as_ref(),
+                "tenant-a",
+                &["agent"],
+                FullTextMode::Any,
+                3
+            )
+            .ids
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn artifact_round_trip_is_deterministic_and_query_equivalent() {
+        let (provider, descriptor, config) = setup(b"{}");
+        let output = build(&provider, descriptor.clone(), &config, &fixture());
+        let original = search(
+            output.index.as_ref(),
+            "tenant-a",
+            &["rust", "database"],
+            FullTextMode::Any,
+            1,
+        );
+        let watermark = output.index.watermark();
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        let manifest = store
+            .publish(
+                ArtifactManifestSeed {
+                    format: descriptor.format,
+                    key: ArtifactKey {
+                        index_id: descriptor.id.clone(),
+                        generation: descriptor.generation,
+                    },
+                    provider: descriptor.provider.clone(),
+                    descriptor_digest: descriptor_digest(&descriptor).unwrap(),
+                    config_digest: descriptor.config_digest.clone(),
+                    watermark,
+                },
+                output.artifact_files.clone(),
+            )
+            .unwrap();
+        let artifact = store
+            .open(&manifest.body.seed.key, &manifest.manifest_digest)
+            .unwrap();
+        let reopened = provider
+            .open(descriptor.clone(), &config, artifact)
+            .unwrap();
+        let recovered = search(
+            reopened.as_ref(),
+            "tenant-a",
+            &["rust", "database"],
+            FullTextMode::Any,
+            1,
+        );
+        assert_eq!(original.scores, recovered.scores);
+        reopened.verify().unwrap();
+
+        let reversed = fixture().into_iter().rev().collect::<Vec<_>>();
+        let second = build(&provider, descriptor, &config, &reversed);
+        assert_eq!(output.artifact_files, second.artifact_files);
+    }
+
+    #[test]
+    fn provider_rejects_structurally_corrupt_but_manifest_valid_artifact() {
+        let (provider, descriptor, config) = setup(b"{}");
+        let mut output = build(&provider, descriptor.clone(), &config, &fixture());
+        output.artifact_files.get_mut(DOCUMENT_FILE).unwrap()[0] ^= 0xff;
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        let manifest = store
+            .publish(
+                ArtifactManifestSeed {
+                    format: descriptor.format,
+                    key: ArtifactKey {
+                        index_id: descriptor.id.clone(),
+                        generation: descriptor.generation,
+                    },
+                    provider: descriptor.provider.clone(),
+                    descriptor_digest: descriptor_digest(&descriptor).unwrap(),
+                    config_digest: descriptor.config_digest.clone(),
+                    watermark: output.index.watermark(),
+                },
+                output.artifact_files,
+            )
+            .unwrap();
+        let artifact = store
+            .open(&manifest.body.seed.key, &manifest.manifest_digest)
+            .unwrap();
+        assert_eq!(
+            provider
+                .open(descriptor, &config, artifact)
+                .unwrap_err()
+                .code,
+            "INDEX_CORRUPT"
+        );
+    }
+
+    #[test]
+    fn config_and_analyzer_limits_fail_closed() {
+        let analyzers = Arc::new(AnalyzerRegistry::default());
+        analyzers
+            .register(Arc::new(
+                UnicodeAnalyzer::new(
+                    ProviderId::parse("builtin.analyzer.unicode").unwrap(),
+                    AnalyzerLimits {
+                        max_input_bytes: 4,
+                        max_tokens: 100,
+                        max_term_bytes: 100,
+                    },
+                )
+                .unwrap(),
+            ))
+            .unwrap();
+        let provider =
+            Bm25IndexProvider::new(ProviderId::parse("builtin.bm25").unwrap(), analyzers);
+        assert!(provider.validate(br#"{"k1":0}"#).is_err());
+        let config = provider.normalize_config(b"{}").unwrap();
+        let descriptor = IndexDescriptor {
+            id: IndexId::parse("claims.fulltext").unwrap(),
+            provider: provider.provider_id(),
+            domain: Domain::Claim,
+            capabilities: provider.capabilities(),
+            format: FormatVersion { major: 1, minor: 0 },
+            generation: Generation(1),
+            config_digest: provider.validate(&config).unwrap(),
+        };
+        let mut builder = provider.create(descriptor, &config).unwrap();
+        assert_eq!(
+            builder
+                .ingest(&[delta(1, "tenant-a", "doc-1", "too long")])
+                .unwrap_err()
+                .code,
+            "ANALYZER_INPUT_LIMIT"
+        );
+    }
+}

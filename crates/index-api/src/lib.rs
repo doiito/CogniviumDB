@@ -15,6 +15,7 @@ pub enum QueryCapability {
     Exact,
     Range,
     Prefix,
+    FullText,
     Phrase,
     VectorKnn,
     GraphExpand,
@@ -27,6 +28,14 @@ pub enum ConsistencyCapability {
     Synchronous,
     DeltaAware,
     EventuallyConsistent,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FullTextMode {
+    Any,
+    All,
+    Phrase,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -43,7 +52,7 @@ pub struct FormatVersion {
     pub minor: u16,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IndexDescriptor {
     pub id: IndexId,
     pub provider: ProviderId,
@@ -52,6 +61,12 @@ pub struct IndexDescriptor {
     pub format: FormatVersion,
     pub generation: Generation,
     pub config_digest: Digest,
+}
+
+pub fn descriptor_digest(descriptor: &IndexDescriptor) -> Result<Digest> {
+    serde_json::to_vec(descriptor)
+        .map(|bytes| Digest::blake3(&bytes))
+        .map_err(|value| StableError::new("INDEX_DESCRIPTOR_FORMAT", value.to_string()))
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -96,6 +111,7 @@ pub enum IndexQuery {
     FullText {
         tenant: TenantId,
         terms: Vec<String>,
+        mode: FullTextMode,
         limit: usize,
         snapshot: CommitSeq,
     },
@@ -181,6 +197,69 @@ pub struct ArtifactSnapshot {
     pub files: BTreeMap<String, Vec<u8>>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AnalyzerLimits {
+    pub max_input_bytes: u64,
+    pub max_tokens: u32,
+    pub max_term_bytes: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AnalyzedToken {
+    pub term: String,
+    pub position: u32,
+    pub start_offset: u32,
+    pub end_offset: u32,
+}
+
+pub trait Analyzer: Send + Sync + std::fmt::Debug {
+    fn analyzer_id(&self) -> ProviderId;
+    fn version(&self) -> FormatVersion;
+    fn config_digest(&self) -> Digest;
+    fn analyze(&self, text: &str) -> Result<Vec<AnalyzedToken>>;
+}
+
+#[derive(Default)]
+pub struct AnalyzerRegistry {
+    analyzers: RwLock<BTreeMap<ProviderId, Arc<dyn Analyzer>>>,
+}
+
+impl std::fmt::Debug for AnalyzerRegistry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = self.analyzers.read().map_or(0, |values| values.len());
+        formatter
+            .debug_struct("AnalyzerRegistry")
+            .field("analyzer_count", &count)
+            .finish()
+    }
+}
+
+impl AnalyzerRegistry {
+    pub fn register(&self, analyzer: Arc<dyn Analyzer>) -> Result<()> {
+        let id = analyzer.analyzer_id();
+        let mut analyzers = self
+            .analyzers
+            .write()
+            .map_err(|_| StableError::new("LOCK_POISONED", "analyzer registry lock poisoned"))?;
+        if analyzers.insert(id.clone(), analyzer).is_some() {
+            return Err(StableError::new(
+                "DUPLICATE_ANALYZER",
+                format!("analyzer {} is already registered", id.as_str()),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn analyzer(&self, id: &ProviderId) -> Result<Arc<dyn Analyzer>> {
+        self.analyzers
+            .read()
+            .map_err(|_| StableError::new("LOCK_POISONED", "analyzer registry lock poisoned"))?
+            .get(id)
+            .cloned()
+            .ok_or_else(|| StableError::new("ANALYZER_UNAVAILABLE", id.as_str()))
+    }
+}
+
 pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
     fn publish(
         &self,
@@ -208,7 +287,13 @@ pub trait MutableIndex: Index {
 
 pub trait IndexBuilder: Send {
     fn ingest(&mut self, deltas: &[IndexDelta]) -> Result<()>;
-    fn finish(self: Box<Self>) -> Result<Box<dyn MutableIndex>>;
+    fn finish(self: Box<Self>) -> Result<IndexBuildOutput>;
+}
+
+#[derive(Debug)]
+pub struct IndexBuildOutput {
+    pub index: Box<dyn MutableIndex>,
+    pub artifact_files: BTreeMap<String, Vec<u8>>,
 }
 
 pub trait IndexProvider: Send + Sync {
@@ -220,6 +305,18 @@ pub trait IndexProvider: Send + Sync {
         descriptor: IndexDescriptor,
         normalized_config: &[u8],
     ) -> Result<Box<dyn IndexBuilder>>;
+
+    fn open(
+        &self,
+        _descriptor: IndexDescriptor,
+        _normalized_config: &[u8],
+        _artifact: ArtifactSnapshot,
+    ) -> Result<Box<dyn MutableIndex>> {
+        Err(StableError::new(
+            "UNSUPPORTED_PERSISTENCE",
+            "provider does not support persistent artifacts",
+        ))
+    }
 }
 
 #[derive(Default)]
@@ -277,6 +374,27 @@ impl IndexRegistry {
 mod tests {
     use super::*;
 
+    #[derive(Debug)]
+    struct StubAnalyzer(ProviderId);
+
+    impl Analyzer for StubAnalyzer {
+        fn analyzer_id(&self) -> ProviderId {
+            self.0.clone()
+        }
+
+        fn version(&self) -> FormatVersion {
+            FormatVersion { major: 1, minor: 0 }
+        }
+
+        fn config_digest(&self) -> Digest {
+            Digest::blake3(b"stub")
+        }
+
+        fn analyze(&self, _text: &str) -> Result<Vec<AnalyzedToken>> {
+            Ok(Vec::new())
+        }
+    }
+
     struct StubProvider(ProviderId);
     impl IndexProvider for StubProvider {
         fn provider_id(&self) -> ProviderId {
@@ -310,5 +428,29 @@ mod tests {
             .register(Arc::new(StubProvider(id.clone())))
             .unwrap();
         assert!(registry.register(Arc::new(StubProvider(id))).is_err());
+    }
+
+    #[test]
+    fn analyzer_registry_rejects_duplicate_ids_and_missing_lookup() {
+        let registry = AnalyzerRegistry::default();
+        let id = ProviderId::parse("test.analyzer").unwrap();
+        registry
+            .register(Arc::new(StubAnalyzer(id.clone())))
+            .unwrap();
+        assert_eq!(registry.analyzer(&id).unwrap().analyzer_id(), id);
+        assert_eq!(
+            registry
+                .register(Arc::new(StubAnalyzer(id)))
+                .unwrap_err()
+                .code,
+            "DUPLICATE_ANALYZER"
+        );
+        assert_eq!(
+            registry
+                .analyzer(&ProviderId::parse("missing").unwrap())
+                .unwrap_err()
+                .code,
+            "ANALYZER_UNAVAILABLE"
+        );
     }
 }

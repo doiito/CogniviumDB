@@ -33,7 +33,9 @@ crates/
 ├── semantic/               Context、canonical form、Shape、projection rule
 ├── policy/                 RBAC/ABAC、purpose、authoritative filter
 ├── index-api/              Index SPI、能力、生命周期、候选和统计
+├── analyzer-unicode/       可替换 Analyzer SPI 的 Unicode/CJK+Latin 基线实现
 ├── index-artifact-local/   不可变 generation 制品、canonical manifest、强校验与 quarantine
+├── index-bm25/             tenant 前缀倒排、positions、BM25、delta overlay 与 artifact reopen
 ├── index-scalar/           unique/hash/range/bitmap/temporal
 ├── index-fulltext/         analyzer、posting、BM25、phrase
 ├── index-vector-exact/     精确距离与重排 oracle

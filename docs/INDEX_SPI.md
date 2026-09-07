@@ -49,7 +49,7 @@ pub trait Index: Send + Sync {
 }
 ~~~
 
-MutableIndex 额外提供批量 apply 与 flush；IndexBuilder 提供 ingest 和 finish。`IndexProvider::create` 同时接收 immutable descriptor 与已经规范化的 provider config，并必须重算、比对 `config_digest`。查询与变更 envelope 带 type URL 与 schema version；未知类型返回 UNSUPPORTED_CAPABILITY。
+MutableIndex 额外提供批量 apply 与 flush；IndexBuilder 提供 ingest 和 finish，finish 统一返回运行时 handle 与可选的算法无关 artifact bytes。`IndexProvider::create` 同时接收 immutable descriptor 与已经规范化的 provider config，并必须重算、比对 `config_digest`；支持持久化的 provider 还实现 `open`，从 ArtifactStore 已完成强校验的 bytes 重建 handle。查询与变更 envelope 带 type URL 与 schema version；未知类型返回 UNSUPPORTED_CAPABILITY。
 
 ## 能力协商
 
@@ -91,7 +91,7 @@ IndexWatermark 包含 base sequence、delta sequence、schema/policy generation�
 
 ## 算法扩展
 
-Analyzer、标量结构、向量 ANN、量化器、图展开后端和 reranker 均为独立 provider 或子 SPI。参数通过版本化 schema 校验并计算 digest。算法参数不进入公共 AST；查询只表达距离空间、召回目标、过滤和预算。
+Analyzer、标量结构、向量 ANN、量化器、图展开后端和 reranker 均为独立 provider 或子 SPI。Analyzer 通过独立 registry 注入，输出 term、position 与 byte offsets，并绑定版本和 config digest。参数通过版本化 schema 校验并计算 digest。算法参数不进入公共 AST；查询只表达全文 Any/All/Phrase、距离空间、召回目标、过滤和预算。
 
 向量 descriptor 固定 dimension、element type、metric 和 embedding generation，维度错误在 bind 阶段失败。缺失 provider 使对应索引 unavailable，主库仍可走精确路径；禁止静默改用语义不同的 provider。
 

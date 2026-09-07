@@ -2857,7 +2857,8 @@ fn build_indexes(state: &State) -> Result<BuiltIndexes> {
         deltas.push(noop_index_delta(state.commit_seq)?);
     }
     builder.ingest(&deltas).map_err(index_error)?;
-    let claim_index: Arc<dyn MutableIndex> = Arc::from(builder.finish().map_err(index_error)?);
+    let claim_index: Arc<dyn MutableIndex> =
+        Arc::from(builder.finish().map_err(index_error)?.index);
 
     let scalar_provider_id = ProviderId::parse("builtin.scalar").map_err(index_error)?;
     let scalar_provider = Arc::new(ScalarIndexProvider::new(scalar_provider_id.clone()));
@@ -2897,7 +2898,7 @@ fn build_indexes(state: &State) -> Result<BuiltIndexes> {
         resource_deltas.push(noop_index_delta(state.commit_seq)?);
     }
     builder.ingest(&resource_deltas).map_err(index_error)?;
-    let resource_index = Arc::from(builder.finish().map_err(index_error)?);
+    let resource_index = Arc::from(builder.finish().map_err(index_error)?.index);
     Ok(BuiltIndexes {
         registry,
         claim: claim_index,
@@ -2943,7 +2944,7 @@ fn build_shadow_index(
         deltas.push(noop_index_delta(state.commit_seq)?);
     }
     builder.ingest(&deltas).map_err(index_error)?;
-    let index: Arc<dyn MutableIndex> = Arc::from(builder.finish().map_err(index_error)?);
+    let index: Arc<dyn MutableIndex> = Arc::from(builder.finish().map_err(index_error)?.index);
     index.verify().map_err(index_error)?;
     Ok(index)
 }

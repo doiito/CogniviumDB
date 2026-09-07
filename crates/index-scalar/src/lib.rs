@@ -5,9 +5,9 @@ use std::sync::RwLock;
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
 use cognivium_index_api::{
-    CapabilitySet, ConsistencyCapability, DeltaOperation, Index, IndexBuilder, IndexDelta,
-    IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics, IndexWatermark, MutableIndex,
-    QueryCapability,
+    CapabilitySet, ConsistencyCapability, DeltaOperation, Index, IndexBuildOutput, IndexBuilder,
+    IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics, IndexWatermark,
+    MutableIndex, QueryCapability,
 };
 use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
@@ -265,10 +265,13 @@ impl IndexBuilder for Builder {
         Ok(())
     }
 
-    fn finish(self: Box<Self>) -> Result<Box<dyn MutableIndex>> {
+    fn finish(self: Box<Self>) -> Result<IndexBuildOutput> {
         let index = ScalarIndex::empty(self.descriptor);
         index.apply(&self.deltas)?;
-        Ok(Box::new(index))
+        Ok(IndexBuildOutput {
+            index: Box::new(index),
+            artifact_files: BTreeMap::new(),
+        })
     }
 }
 
@@ -481,7 +484,8 @@ mod tests {
             .create(descriptor(provider_id), b"{}")
             .unwrap()
             .finish()
-            .unwrap();
+            .unwrap()
+            .index;
         index
             .apply(&[
                 delta(

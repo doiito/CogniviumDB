@@ -5,9 +5,9 @@ use std::sync::RwLock;
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
 use cognivium_index_api::{
-    CapabilitySet, ConsistencyCapability, DeltaOperation, Index, IndexBuilder, IndexDelta,
-    IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics, IndexWatermark, MutableIndex,
-    QueryCapability,
+    CapabilitySet, ConsistencyCapability, DeltaOperation, FullTextMode, Index, IndexBuildOutput,
+    IndexBuilder, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
+    IndexWatermark, MutableIndex, QueryCapability,
 };
 use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
@@ -105,7 +105,15 @@ impl Index for MemoryIndex {
                 .filter(|((owner, _), doc)| owner == tenant && doc.fields.get(field) == Some(value))
                 .map(|((_, id), _)| (valid_id(id), 1.0))
                 .collect(),
-            IndexQuery::FullText { terms, limit, .. } => {
+            IndexQuery::FullText {
+                terms, mode, limit, ..
+            } => {
+                if *mode != FullTextMode::Any {
+                    return Err(StableError::new(
+                        "UNSUPPORTED_CAPABILITY",
+                        "memory provider does not implement positional full-text modes",
+                    ));
+                }
                 let terms: Vec<_> = terms.iter().map(|term| term.to_lowercase()).collect();
                 let mut values: Vec<_> = data
                     .documents
@@ -240,10 +248,13 @@ impl IndexBuilder for Builder {
         Ok(())
     }
 
-    fn finish(self: Box<Self>) -> Result<Box<dyn MutableIndex>> {
+    fn finish(self: Box<Self>) -> Result<IndexBuildOutput> {
         let index = MemoryIndex::empty(self.descriptor);
         index.apply(&self.deltas)?;
-        Ok(Box::new(index))
+        Ok(IndexBuildOutput {
+            index: Box::new(index),
+            artifact_files: BTreeMap::new(),
+        })
     }
 }
 
@@ -267,7 +278,7 @@ impl IndexProvider for MemoryIndexProvider {
         CapabilitySet {
             queries: BTreeSet::from([
                 QueryCapability::Exact,
-                QueryCapability::Phrase,
+                QueryCapability::FullText,
                 QueryCapability::VectorKnn,
             ]),
             consistency: ConsistencyCapability::Synchronous,
@@ -396,13 +407,14 @@ mod tests {
                 links: Vec::new(),
             }])
             .unwrap();
-        let index = builder.finish().unwrap();
+        let index = builder.finish().unwrap().index;
         let mut budget = ResourceBudget::new(10, 1024, Deadline::after(Duration::from_secs(1)));
         let found = index
             .search(
                 &IndexQuery::FullText {
                     tenant: tenant.clone(),
                     terms: vec!["知识".into()],
+                    mode: cognivium_index_api::FullTextMode::Any,
                     limit: 10,
                     snapshot: CommitSeq(1),
                 },
