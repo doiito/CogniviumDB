@@ -2,7 +2,7 @@
 
 CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原子事实、证据、来源、双时态和检索轨迹放在同一提交序列中，为应用提供可恢复、可审计、可复现的知识读写服务。
 
-当前仓库交付的是可运行的 Production Preview。它优先实现最难以事后补救的正确性边界：严格 WAL、崩溃恢复、幂等摄取、租户隔离、确定性知识晋升、双时态查询、证据约束和可预算混合检索。高级查询语言、近似向量索引、列式 checkpoint、跨语言 SDK、在线副本和长期稳定性认证仍在路线图中；本项目不会把未验证的目标写成已实现能力。
+当前仓库交付的是可运行的 Production Preview。它已实现分段 WAL、checkpoint 恢复、幂等摄取、租户隔离、确定性知识晋升、双时态查询、证据约束、可预算混合检索、类型化 Resource/Entity/Artifact/Chunk、持久 Agent Memory、外部来源与执行回执、以及带 durable consumer cursor 的 CDC/Outbox。高级查询语言、持久近似向量索引、跨语言 SDK、在线副本和长期稳定性认证仍在路线图中；精确状态以 [需求追踪矩阵](docs/REQUIREMENTS_TRACEABILITY.md) 为准。
 
 ## 快速开始
 
@@ -73,4 +73,4 @@ cargo test --all-targets
 ./scripts/bench.sh
 ```
 
-模块化详细设计与 Index SPI 见 [docs/DESIGN.md](docs/DESIGN.md) 和 [docs/INDEX_SPI.md](docs/INDEX_SPI.md)。威胁边界与验证证据见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/ASSESSMENT.md](docs/ASSESSMENT.md)、[docs/TESTING.md](docs/TESTING.md) 和 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
+模块化详细设计与 Index SPI 见 [docs/DESIGN.md](docs/DESIGN.md)、[docs/INDEX_SPI.md](docs/INDEX_SPI.md) 和 [docs/RESOURCE_MEMORY_DESIGN.md](docs/RESOURCE_MEMORY_DESIGN.md)。威胁边界与验证证据见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/ASSESSMENT.md](docs/ASSESSMENT.md)、[docs/TESTING.md](docs/TESTING.md)、[docs/OPERATIONS.md](docs/OPERATIONS.md) 和 [docs/REQUIREMENTS_TRACEABILITY.md](docs/REQUIREMENTS_TRACEABILITY.md)。

@@ -1,0 +1,363 @@
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+
+use cognivium_common::{Result, StableError};
+use serde::{Deserialize, Serialize};
+
+pub type TimestampMillis = i64;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResourcePayload {
+    Resource {
+        iri: String,
+        #[serde(default)]
+        types: Vec<String>,
+        scope: String,
+    },
+    Entity {
+        canonical_id: String,
+        entity_type: String,
+        state: String,
+        #[serde(default)]
+        aliases: Vec<String>,
+    },
+    Artifact {
+        uri: String,
+        content_digest: String,
+        mime_type: String,
+        #[serde(default)]
+        license: Option<String>,
+        #[serde(default)]
+        retention_class: Option<String>,
+        #[serde(default)]
+        legal_hold: bool,
+    },
+    Chunk {
+        artifact_id: String,
+        locator: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        content_digest: Option<String>,
+    },
+}
+
+impl ResourcePayload {
+    pub const fn type_name(&self) -> &'static str {
+        match self {
+            Self::Resource { .. } => "resource",
+            Self::Entity { .. } => "entity",
+            Self::Artifact { .. } => "artifact",
+            Self::Chunk { .. } => "chunk",
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Resource { iri, types, scope } => {
+                non_empty(iri, "resource IRI")?;
+                non_empty(scope, "resource scope")?;
+                bounded_strings(types, "resource type")
+            }
+            Self::Entity {
+                canonical_id,
+                entity_type,
+                state,
+                aliases,
+            } => {
+                non_empty(canonical_id, "canonical ID")?;
+                non_empty(entity_type, "entity type")?;
+                non_empty(state, "entity state")?;
+                bounded_strings(aliases, "entity alias")
+            }
+            Self::Artifact {
+                uri,
+                content_digest,
+                mime_type,
+                ..
+            } => {
+                non_empty(uri, "artifact URI")?;
+                digest(content_digest)?;
+                non_empty(mime_type, "artifact MIME type")
+            }
+            Self::Chunk {
+                artifact_id,
+                locator,
+                text,
+                content_digest,
+            } => {
+                non_empty(artifact_id, "chunk artifact ID")?;
+                non_empty(locator, "chunk locator")?;
+                if text.len() > 1024 * 1024 {
+                    return Err(invalid("chunk text exceeds 1 MiB"));
+                }
+                if let Some(value) = content_digest {
+                    digest(value)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ResourceWriteRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub payload: ResourcePayload,
+    #[serde(default)]
+    pub attributes: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub expected_version: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ResourceObject {
+    pub id: String,
+    pub tenant_id: String,
+    pub payload: ResourcePayload,
+    pub attributes: BTreeMap<String, serde_json::Value>,
+    pub version: u64,
+    pub system_from: u64,
+    pub system_to: Option<u64>,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryKind {
+    Working,
+    Episodic,
+    Procedural,
+    Reflective,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MemoryWriteRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub kind: MemoryKind,
+    pub agent_id: String,
+    pub content: serde_json::Value,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub source_digest: Option<String>,
+    #[serde(default)]
+    pub provenance_ids: Vec<String>,
+    #[serde(default)]
+    pub expires_at: Option<TimestampMillis>,
+    #[serde(default)]
+    pub expected_version: Option<u64>,
+}
+
+impl MemoryWriteRequest {
+    pub fn validate(&self, now: TimestampMillis) -> Result<()> {
+        non_empty(&self.agent_id, "agent ID")?;
+        if self.content.is_null() {
+            return Err(invalid("memory content is required"));
+        }
+        if self.text.len() > 1024 * 1024 {
+            return Err(invalid("memory text exceeds 1 MiB"));
+        }
+        if self.kind == MemoryKind::Working {
+            let expiry = self
+                .expires_at
+                .ok_or_else(|| invalid("working memory requires expires_at"))?;
+            if expiry <= now {
+                return Err(invalid("working memory expiry must be in the future"));
+            }
+        }
+        if let Some(value) = &self.source_digest {
+            digest(value)?;
+        }
+        if self.kind != MemoryKind::Working
+            && self.source_digest.is_none()
+            && self.provenance_ids.is_empty()
+        {
+            return Err(invalid(
+                "non-working memory requires a source digest or provenance reference",
+            ));
+        }
+        bounded_strings(&self.provenance_ids, "provenance ID")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MemoryRecord {
+    pub id: String,
+    pub tenant_id: String,
+    pub kind: MemoryKind,
+    pub agent_id: String,
+    pub content: serde_json::Value,
+    pub text: String,
+    pub source_digest: Option<String>,
+    pub provenance_ids: Vec<String>,
+    pub expires_at: Option<TimestampMillis>,
+    pub version: u64,
+    pub system_from: u64,
+    pub system_to: Option<u64>,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProvenanceWriteRequest {
+    pub kind: String,
+    pub external_id: String,
+    pub version: String,
+    pub digest: String,
+    #[serde(default)]
+    pub uri: Option<String>,
+    pub producer_system: String,
+}
+
+impl ProvenanceWriteRequest {
+    pub fn validate(&self) -> Result<()> {
+        non_empty(&self.kind, "provenance kind")?;
+        non_empty(&self.external_id, "external ID")?;
+        non_empty(&self.version, "provenance version")?;
+        non_empty(&self.producer_system, "producer system")?;
+        digest(&self.digest)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ExternalProvenanceRef {
+    pub id: String,
+    pub tenant_id: String,
+    pub kind: String,
+    pub external_id: String,
+    pub version: String,
+    pub digest: String,
+    pub uri: Option<String>,
+    pub producer_system: String,
+    pub commit_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ExecutionReceiptWriteRequest {
+    pub invocation_id: String,
+    pub producer_system: String,
+    pub started_at: TimestampMillis,
+    pub finished_at: TimestampMillis,
+    pub input_digest: String,
+    pub output_digest: String,
+    #[serde(default)]
+    pub external_provenance_ids: Vec<String>,
+    #[serde(default)]
+    pub knowledge_snapshot: Option<u64>,
+    pub status: String,
+    #[serde(default)]
+    pub signature: Option<String>,
+}
+
+impl ExecutionReceiptWriteRequest {
+    pub fn validate(&self) -> Result<()> {
+        non_empty(&self.invocation_id, "invocation ID")?;
+        non_empty(&self.producer_system, "producer system")?;
+        non_empty(&self.status, "execution status")?;
+        if self.finished_at < self.started_at {
+            return Err(invalid("finished_at is before started_at"));
+        }
+        digest(&self.input_digest)?;
+        digest(&self.output_digest)?;
+        bounded_strings(&self.external_provenance_ids, "provenance ID")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ExecutionReceipt {
+    pub id: String,
+    pub tenant_id: String,
+    pub invocation_id: String,
+    pub producer_system: String,
+    pub started_at: TimestampMillis,
+    pub finished_at: TimestampMillis,
+    pub input_digest: String,
+    pub output_digest: String,
+    pub external_provenance_ids: Vec<String>,
+    pub knowledge_snapshot: Option<u64>,
+    pub status: String,
+    pub signature: Option<String>,
+    pub commit_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ManagedWriteResponse {
+    pub id: String,
+    pub version: u64,
+    pub commit_seq: u64,
+    pub trace_id: String,
+    pub idempotent_replay: bool,
+}
+
+fn non_empty(value: &str, field: &str) -> Result<()> {
+    if value.trim().is_empty() || value.len() > 4096 {
+        return Err(invalid(format!("{field} is empty or exceeds 4096 bytes")));
+    }
+    Ok(())
+}
+
+fn bounded_strings(values: &[String], field: &str) -> Result<()> {
+    if values.len() > 1024 {
+        return Err(invalid(format!("too many {field} values")));
+    }
+    for value in values {
+        non_empty(value, field)?;
+    }
+    Ok(())
+}
+
+fn digest(value: &str) -> Result<()> {
+    let Some((algorithm, encoded)) = value.split_once(':') else {
+        return Err(invalid("digest must include an algorithm prefix"));
+    };
+    if algorithm.is_empty() || encoded.len() < 8 || encoded.len() > 512 {
+        return Err(invalid("digest format is invalid"));
+    }
+    Ok(())
+}
+
+fn invalid(message: impl Into<String>) -> StableError {
+    StableError::new("INVALID_RESOURCE", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn working_memory_requires_future_expiry() {
+        let request = MemoryWriteRequest {
+            id: None,
+            kind: MemoryKind::Working,
+            agent_id: "agent-a".into(),
+            content: serde_json::json!({"task": "inspect"}),
+            text: String::new(),
+            source_digest: None,
+            provenance_ids: Vec::new(),
+            expires_at: Some(99),
+            expected_version: None,
+        };
+        assert!(request.validate(100).is_err());
+    }
+
+    #[test]
+    fn receipt_rejects_reversed_time() {
+        let request = ExecutionReceiptWriteRequest {
+            invocation_id: "inv-1".into(),
+            producer_system: "runtime".into(),
+            started_at: 2,
+            finished_at: 1,
+            input_digest: "sha256:12345678".into(),
+            output_digest: "sha256:12345678".into(),
+            external_provenance_ids: Vec::new(),
+            knowledge_snapshot: None,
+            status: "failed".into(),
+            signature: None,
+        };
+        assert!(request.validate().is_err());
+    }
+}

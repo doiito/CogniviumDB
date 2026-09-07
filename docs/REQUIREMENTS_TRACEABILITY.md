@@ -1,0 +1,40 @@
+# 需求追踪与验收矩阵
+
+状态：Living document。每个 `Complete` 必须同时有实现、自动化测试和运维边界；只有 SPI 或设计不得标记完成。
+
+## 功能验收
+
+| 需求域 | 状态 | 当前证据 | 下一硬门禁 |
+|---|---|---|---|
+| Claim/Evidence/Observation 账本 | Complete | durable transaction、状态迁移、证据回读、恢复测试 | 继续扩展质量维度 |
+| Resource/Entity/Artifact/Chunk 生命周期 | Partial | durable object、乐观版本、tombstone、历史快照、Chunk→Artifact 同租户约束 | 保留策略 worker、Artifact 与 Evidence 直接关联 |
+| 双时态当前与历史读 | Complete | Claim version interval 与 snapshot/valid-time 测试 | 新资源类型复用相同语义 |
+| staging/review/晋升/撤销/替代 | Partial | review、promotion、claim transition 已持久化 | 批量撤销、冲突边、quarantine TTL |
+| JSON-LD/Context/Shape/Ontology | Partial | 租户 Context 固定 hash、远程/递归拒绝 | JSON-LD 1.1 canonical round-trip、Shape Core、类型化投影 |
+| 图/中文全文/向量/时间联合检索 | Partial | 中文词项、精确向量、有界图扩展、时态过滤 | BM25 倒排、持久 ANN、CSR/CSC、联合成本模型 |
+| EvidenceBundle/answer verification | Complete | strict evidence linkage、conflict/missing/degradation、verify-answer | 评测集持续回归 |
+| ExternalProvenanceRef/ExecutionReceipt | Complete | 不透明来源、digest/时间/快照校验、同租户引用、回读与恢复测试 | 持续做兼容回归 |
+| durable Agent memory | Partial | Working/Episodic/Procedural/Reflective 类型、TTL 权威过滤、来源、版本/tombstone/恢复 | 记忆全文和时间索引、历史查询 |
+| CDC/Transactional Outbox | Complete | 与知识事务共提交、tenant+consumer cursor、单调幂等 ack、lag metric、恢复测试 | 持续做多消费者压测 |
+| 备份/恢复/校验/迁移 | Partial | 分段 WAL、checkpoint、backup/verify 与 E2E | 专用 migrate、保留策略与 WAL 安全回收 |
+| Rust/Go/Java 8 SDK/C ABI | Missing | Rust crate 仅为内部 API | 版本化客户端与 ABI 兼容测试 |
+| 查询语言/优化器/Explain | Missing | 预定义 REST 查询 | parser/binder、policy rewrite、计划与 explain |
+| 在线索引重建/generation 切换 | Partial | Index SPI、registry、watermark | durable catalog、A/B build、原子切换/回滚 |
+| 高可用/只读副本/分片 | Missing | 单 writer 锁 | 同步协议、fencing、failover 故障矩阵 |
+
+## 非功能验收
+
+| 验收面 | 状态 | 当前证据 | 未完成门禁 |
+|---|---|---|---|
+| strict commit/crash recovery | Partial | frame CRC/marker、sealed hash chain、tail truncation、checkpoint/WAL 对比 | 每个 fsync/rename 故障点矩阵、断电环境 |
+| snapshot/read-your-writes/index lag | Partial | 单提交器、index watermark、authoritative fallback | stale generation/在线 rebuild 压测 |
+| 安全与治理 | Partial | bearer 租户映射、定长比较、输入上限、远程 Context 拒绝 | capability/RBAC/ABAC、加密/KMS、删除保留、SBOM/签名/渗透 |
+| 可观测/可复现 | Partial | 结构化 trace、核心 metrics、固定 snapshot | 全链路阶段耗时、generation/policy digest、Explain Analyze |
+| 性能 | Partial | production profile 的 1k 回归基线 | 超内存数据、并发、冷缓存、备份/compaction 下 P99 |
+| 长稳和升级 | Missing | CI 单次门禁 | 30 天 soak、磁盘满、密钥轮换、上一版本升级/回滚 |
+
+## 完成规则
+
+1. 以本矩阵而非 README 功能列表判定范围。
+2. 一个功能只有在正常路径、跨租户、幂等、恢复、损坏和限额测试都具备时才能转为 `Complete`。
+3. 30 天 soak、独立安全审计和目标介质性能证据必须保留原始报告，不得用单元测试替代。

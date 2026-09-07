@@ -2,6 +2,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use cognivium_resource_api::{
+    ExecutionReceipt, ExecutionReceiptWriteRequest, ExternalProvenanceRef, ManagedWriteResponse,
+    MemoryKind, MemoryRecord, MemoryWriteRequest, ProvenanceWriteRequest, ResourceObject,
+    ResourcePayload, ResourceWriteRequest,
+};
+
 pub type TimestampMillis = i64;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -333,6 +339,65 @@ pub enum ManagementOperation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IntegrationRecord {
+    pub format_version: u16,
+    pub commit_seq: u64,
+    pub committed_at: TimestampMillis,
+    pub tenant_id: String,
+    pub idempotency_key: String,
+    pub operation: IntegrationOperation,
+    pub audit: AuditEvent,
+    pub outbox: Option<OutboxEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum IntegrationOperation {
+    UpsertResource {
+        object: ResourceObject,
+    },
+    DeleteResource {
+        object: ResourceObject,
+    },
+    UpsertMemory {
+        memory: MemoryRecord,
+    },
+    DeleteMemory {
+        memory: MemoryRecord,
+    },
+    RegisterProvenance {
+        reference: ExternalProvenanceRef,
+    },
+    RecordExecution {
+        receipt: ExecutionReceipt,
+    },
+    AckOutbox {
+        consumer: String,
+        acknowledged_seq: u64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteRequest {
+    pub expected_version: u64,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxAckRequest {
+    pub consumer: String,
+    pub acknowledged_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxCursor {
+    pub consumer: String,
+    pub acknowledged_seq: u64,
+    pub commit_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextRegistrationRequest {
     pub context_id: String,
     pub document: serde_json::Value,
@@ -355,6 +420,7 @@ pub struct ContextRecord {
 pub enum DurableRecord {
     Knowledge(Box<TransactionRecord>),
     Management(Box<ManagementRecord>),
+    Integration(Box<IntegrationRecord>),
 }
 
 impl DurableRecord {
@@ -362,6 +428,7 @@ impl DurableRecord {
         match self {
             Self::Knowledge(record) => record.commit_seq,
             Self::Management(record) => record.commit_seq,
+            Self::Integration(record) => record.commit_seq,
         }
     }
 
@@ -369,6 +436,7 @@ impl DurableRecord {
         match self {
             Self::Knowledge(record) => record.format_version,
             Self::Management(record) => record.format_version,
+            Self::Integration(record) => record.format_version,
         }
     }
 }

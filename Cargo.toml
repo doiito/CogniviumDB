@@ -7,6 +7,7 @@ members = [
     "crates/storage-local",
     "crates/index-api",
     "crates/index-memory",
+    "crates/resource-api",
     "crates/testkit",
     "crates/wal",
 ]
@@ -56,6 +57,7 @@ cognivium-common = { path = "crates/common" }
 cognivium-types = { path = "crates/types" }
 cognivium-index-api = { path = "crates/index-api" }
 cognivium-index-memory = { path = "crates/index-memory" }
+cognivium-resource-api = { path = "crates/resource-api" }
 cognivium-storage-api = { path = "crates/storage-api" }
 cognivium-storage-local = { path = "crates/storage-local" }
 cognivium-wal = { path = "crates/wal" }

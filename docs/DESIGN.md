@@ -28,6 +28,7 @@ crates/
 ├── storage-api/            Page/Segment/Delta/ObjectStore 抽象端口
 ├── storage-local/          本地 segment、buffer、checkpoint 实现
 ├── knowledge/              Claim/Evidence/Observation、双时态、状态机
+├── resource-api/           Resource/Artifact/Chunk、Memory、Provenance 稳定契约
 ├── semantic/               Context、canonical form、Shape、projection rule
 ├── policy/                 RBAC/ABAC、purpose、authoritative filter
 ├── index-api/              Index SPI、能力、生命周期、候选和统计
@@ -61,6 +62,8 @@ flowchart TB
   TX --> WAL[wal]
   TX --> ST
   KNOW --> TYPES[types]
+  ENGINE --> RES[resource-api]
+  RES --> COMMON
   IX --> TYPES
   ST --> TYPES
   WAL --> TYPES

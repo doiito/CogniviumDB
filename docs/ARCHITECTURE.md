@@ -9,6 +9,8 @@
 5. verified current view 同时满足状态、系统快照和有效时间约束。
 6. 返回的每个事实至少关联一个可定位 Evidence；向量相似度和文本命中都只负责候选召回。
 7. 索引是 WAL 状态的派生物，可以丢弃并从头重建。
+8. Resource、Memory、外部来源、执行回执、CDC cursor 与审计/outbox 共享同一 durable commit sequence。
+9. tombstone、TTL 和 consumer cursor 都由权威状态复核，不依赖派生索引的即时回收。
 
 ## 组件
 
@@ -17,6 +19,7 @@
 - `model`：稳定 API 数据模型、ID、状态机、双时态和值类型。
 - `wal`：带 magic/version/length/CRC/commit-marker 的分段日志、hash chain、Manifest、严格同步和恢复扫描。
 - `storage-local`：实现 MVCC version、tombstone、原子 checkpoint 及历史 snapshot；只在 WAL durable receipt 之后发布。
+- `resource-api`：Resource/Entity/Artifact/Chunk、Agent Memory、ExternalProvenanceRef 和 ExecutionReceipt 的稳定契约与有界校验。
 - `engine`：单提交器、幂等表、内存状态、索引水位、门禁、时态读取、checkpoint、备份与校验。
 - `retrieval`：Unicode 文本词项/中文二元组、精确余弦、RRF 融合、受预算图扩展、证据打包。
 - `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。

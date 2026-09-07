@@ -60,6 +60,14 @@ pub(crate) struct State {
     pub management_idempotency: HashMap<(String, String), ManagementResponse>,
     pub contexts: HashMap<(String, String), ContextRecord>,
     pub active_contexts: HashMap<(String, String), String>,
+    pub resources: HashMap<String, ResourceObject>,
+    pub resource_versions: Vec<ResourceObject>,
+    pub memories: HashMap<String, MemoryRecord>,
+    pub memory_versions: Vec<MemoryRecord>,
+    pub provenance: HashMap<String, ExternalProvenanceRef>,
+    pub receipts: HashMap<String, ExecutionReceipt>,
+    pub integration_idempotency: HashMap<(String, String), ManagedWriteResponse>,
+    pub outbox_cursors: HashMap<(String, String), OutboxCursor>,
     pub audits: Vec<AuditEvent>,
     pub outbox: Vec<OutboxEvent>,
 }
@@ -80,7 +88,12 @@ pub struct MetricsSnapshot {
     pub observations: usize,
     pub claims: usize,
     pub evidence: usize,
+    pub resources: usize,
+    pub memories: usize,
+    pub provenance_refs: usize,
+    pub execution_receipts: usize,
     pub outbox_pending: usize,
+    pub outbox_consumer_lag_max: u64,
     pub ingested_total: u64,
     pub rejected_total: u64,
     pub reviewed_total: u64,
@@ -763,6 +776,559 @@ impl Database {
         Ok(contexts)
     }
 
+    pub fn upsert_resource(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &ResourceWriteRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_integration_identity(tenant, idempotency_key)?;
+        request.payload.validate().map_err(resource_error)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        validate_resource_references(&state, tenant, &request.payload)?;
+        let id = request
+            .id
+            .clone()
+            .unwrap_or_else(|| resource_id(tenant, request.payload.type_name()));
+        if state
+            .resources
+            .get(&id)
+            .is_some_and(|item| item.tenant_id != tenant)
+        {
+            return Err(Error::NotFound);
+        }
+        let existing = state
+            .resources
+            .get(&id)
+            .filter(|item| item.tenant_id == tenant);
+        let version = match (existing, request.expected_version) {
+            (None, None) => 1,
+            (Some(item), Some(expected)) if !item.deleted && item.version == expected => {
+                expected + 1
+            }
+            (None, Some(_)) => return Err(Error::NotFound),
+            _ => return Err(Error::Conflict("resource expected_version mismatch".into())),
+        };
+        validate_entity_identity(&state, tenant, &id, &request.payload)?;
+        let seq = next_sequence(&state)?;
+        drop(state);
+        let object = ResourceObject {
+            id: id.clone(),
+            tenant_id: tenant.to_owned(),
+            payload: request.payload.clone(),
+            attributes: request.attributes.clone(),
+            version,
+            system_from: seq,
+            system_to: None,
+            deleted: false,
+        };
+        self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::UpsertResource { object },
+            "resource.upsert",
+            "resource.changed",
+            &id,
+            version,
+        )
+    }
+
+    pub fn delete_resource(
+        &self,
+        tenant: &str,
+        id: &str,
+        idempotency_key: &str,
+        request: &DeleteRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_integration_identity(tenant, idempotency_key)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let current = state
+            .resources
+            .get(id)
+            .filter(|item| item.tenant_id == tenant && !item.deleted)
+            .cloned()
+            .ok_or(Error::NotFound)?;
+        if current.version != request.expected_version {
+            return Err(Error::Conflict("resource expected_version mismatch".into()));
+        }
+        let seq = next_sequence(&state)?;
+        drop(state);
+        let object = ResourceObject {
+            version: current.version + 1,
+            system_from: seq,
+            system_to: None,
+            deleted: true,
+            ..current
+        };
+        self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::DeleteResource { object },
+            "resource.delete",
+            "resource.deleted",
+            id,
+            request.expected_version + 1,
+        )
+    }
+
+    pub fn resource(
+        &self,
+        tenant: &str,
+        id: &str,
+        snapshot_seq: Option<u64>,
+    ) -> Result<ResourceObject> {
+        let state = self.state.read().map_err(lock_error)?;
+        let snapshot = snapshot_seq.unwrap_or(state.commit_seq);
+        if snapshot > state.commit_seq {
+            return Err(Error::InvalidInput(
+                "snapshot is newer than durable head".into(),
+            ));
+        }
+        state
+            .resource_versions
+            .iter()
+            .rev()
+            .find(|item| {
+                item.id == id
+                    && item.tenant_id == tenant
+                    && item.system_from <= snapshot
+                    && item.system_to.is_none_or(|end| snapshot < end)
+                    && !item.deleted
+            })
+            .cloned()
+            .ok_or(Error::NotFound)
+    }
+
+    pub fn upsert_memory(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &MemoryWriteRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_integration_identity(tenant, idempotency_key)?;
+        let now = now_millis();
+        request.validate(now).map_err(resource_error)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        for provenance_id in &request.provenance_ids {
+            if state
+                .provenance
+                .get(provenance_id)
+                .is_none_or(|item| item.tenant_id != tenant)
+            {
+                return Err(Error::InvalidInput(
+                    "memory provenance reference does not exist in tenant".into(),
+                ));
+            }
+        }
+        let id = request
+            .id
+            .clone()
+            .unwrap_or_else(|| resource_id(tenant, "memory"));
+        if state
+            .memories
+            .get(&id)
+            .is_some_and(|item| item.tenant_id != tenant)
+        {
+            return Err(Error::NotFound);
+        }
+        let existing = state
+            .memories
+            .get(&id)
+            .filter(|item| item.tenant_id == tenant);
+        let version = match (existing, request.expected_version) {
+            (None, None) => 1,
+            (Some(item), Some(expected)) if !item.deleted && item.version == expected => {
+                expected + 1
+            }
+            (None, Some(_)) => return Err(Error::NotFound),
+            _ => return Err(Error::Conflict("memory expected_version mismatch".into())),
+        };
+        let seq = next_sequence(&state)?;
+        drop(state);
+        let memory = MemoryRecord {
+            id: id.clone(),
+            tenant_id: tenant.to_owned(),
+            kind: request.kind,
+            agent_id: request.agent_id.clone(),
+            content: request.content.clone(),
+            text: request.text.clone(),
+            source_digest: request.source_digest.clone(),
+            provenance_ids: request.provenance_ids.clone(),
+            expires_at: request.expires_at,
+            version,
+            system_from: seq,
+            system_to: None,
+            deleted: false,
+        };
+        self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::UpsertMemory { memory },
+            "memory.upsert",
+            "memory.changed",
+            &id,
+            version,
+        )
+    }
+
+    pub fn memories(&self, tenant: &str, agent_id: Option<&str>) -> Result<Vec<MemoryRecord>> {
+        let now = now_millis();
+        let state = self.state.read().map_err(lock_error)?;
+        let mut values: Vec<_> = state
+            .memories
+            .values()
+            .filter(|item| {
+                item.tenant_id == tenant
+                    && !item.deleted
+                    && item.expires_at.is_none_or(|expiry| now < expiry)
+                    && agent_id.is_none_or(|expected| item.agent_id == expected)
+            })
+            .cloned()
+            .collect();
+        values.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(values)
+    }
+
+    pub fn delete_memory(
+        &self,
+        tenant: &str,
+        id: &str,
+        idempotency_key: &str,
+        request: &DeleteRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_integration_identity(tenant, idempotency_key)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let current = state
+            .memories
+            .get(id)
+            .filter(|item| item.tenant_id == tenant && !item.deleted)
+            .cloned()
+            .ok_or(Error::NotFound)?;
+        if current.version != request.expected_version {
+            return Err(Error::Conflict("memory expected_version mismatch".into()));
+        }
+        let seq = next_sequence(&state)?;
+        drop(state);
+        let memory = MemoryRecord {
+            version: current.version + 1,
+            system_from: seq,
+            system_to: None,
+            deleted: true,
+            ..current
+        };
+        self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::DeleteMemory { memory },
+            "memory.delete",
+            "memory.deleted",
+            id,
+            request.expected_version + 1,
+        )
+    }
+
+    pub fn register_provenance(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &ProvenanceWriteRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_integration_identity(tenant, idempotency_key)?;
+        request.validate().map_err(resource_error)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        if state.provenance.values().any(|item| {
+            item.tenant_id == tenant
+                && item.kind == request.kind
+                && item.external_id == request.external_id
+                && item.version == request.version
+        }) {
+            return Err(Error::Conflict(
+                "provenance kind/external_id/version already exists".into(),
+            ));
+        }
+        let seq = next_sequence(&state)?;
+        drop(state);
+        let id = resource_id(tenant, "provenance");
+        let reference = ExternalProvenanceRef {
+            id: id.clone(),
+            tenant_id: tenant.to_owned(),
+            kind: request.kind.clone(),
+            external_id: request.external_id.clone(),
+            version: request.version.clone(),
+            digest: request.digest.clone(),
+            uri: request.uri.clone(),
+            producer_system: request.producer_system.clone(),
+            commit_seq: seq,
+        };
+        self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::RegisterProvenance { reference },
+            "provenance.register",
+            "provenance.registered",
+            &id,
+            1,
+        )
+    }
+
+    pub fn record_execution(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &ExecutionReceiptWriteRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_integration_identity(tenant, idempotency_key)?;
+        request.validate().map_err(resource_error)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        for id in &request.external_provenance_ids {
+            if state
+                .provenance
+                .get(id)
+                .is_none_or(|item| item.tenant_id != tenant)
+            {
+                return Err(Error::InvalidInput(
+                    "execution provenance reference does not exist in tenant".into(),
+                ));
+            }
+        }
+        if request
+            .knowledge_snapshot
+            .is_some_and(|snapshot| snapshot > state.commit_seq)
+        {
+            return Err(Error::InvalidInput(
+                "execution knowledge snapshot is newer than durable head".into(),
+            ));
+        }
+        if state
+            .receipts
+            .values()
+            .any(|item| item.tenant_id == tenant && item.invocation_id == request.invocation_id)
+        {
+            return Err(Error::Conflict("invocation ID already exists".into()));
+        }
+        let seq = next_sequence(&state)?;
+        drop(state);
+        let id = resource_id(tenant, "execution");
+        let receipt = ExecutionReceipt {
+            id: id.clone(),
+            tenant_id: tenant.to_owned(),
+            invocation_id: request.invocation_id.clone(),
+            producer_system: request.producer_system.clone(),
+            started_at: request.started_at,
+            finished_at: request.finished_at,
+            input_digest: request.input_digest.clone(),
+            output_digest: request.output_digest.clone(),
+            external_provenance_ids: request.external_provenance_ids.clone(),
+            knowledge_snapshot: request.knowledge_snapshot,
+            status: request.status.clone(),
+            signature: request.signature.clone(),
+            commit_seq: seq,
+        };
+        self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::RecordExecution { receipt },
+            "execution.record",
+            "execution.recorded",
+            &id,
+            1,
+        )
+    }
+
+    pub fn provenance_ref(&self, tenant: &str, id: &str) -> Result<ExternalProvenanceRef> {
+        self.state
+            .read()
+            .map_err(lock_error)?
+            .provenance
+            .get(id)
+            .filter(|item| item.tenant_id == tenant)
+            .cloned()
+            .ok_or(Error::NotFound)
+    }
+
+    pub fn execution_receipt(&self, tenant: &str, id: &str) -> Result<ExecutionReceipt> {
+        self.state
+            .read()
+            .map_err(lock_error)?
+            .receipts
+            .get(id)
+            .filter(|item| item.tenant_id == tenant)
+            .cloned()
+            .ok_or(Error::NotFound)
+    }
+
+    pub fn outbox_for_consumer(
+        &self,
+        tenant: &str,
+        consumer: &str,
+        after_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<OutboxEvent>> {
+        if consumer.trim().is_empty() || consumer.len() > 512 {
+            return Err(Error::InvalidInput(
+                "consumer must contain 1..512 bytes".into(),
+            ));
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let cursor = state
+            .outbox_cursors
+            .get(&(tenant.to_owned(), consumer.to_owned()))
+            .map_or(0, |item| item.acknowledged_seq);
+        let start = after_seq.map_or(cursor, |requested| requested.max(cursor));
+        Ok(state
+            .outbox
+            .iter()
+            .filter(|item| item.tenant_id == tenant && item.commit_seq > start)
+            .take(limit.min(10_000))
+            .cloned()
+            .collect())
+    }
+
+    pub fn ack_outbox(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &OutboxAckRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_integration_identity(tenant, idempotency_key)?;
+        if request.consumer.trim().is_empty() || request.consumer.len() > 512 {
+            return Err(Error::InvalidInput(
+                "consumer must contain 1..512 bytes".into(),
+            ));
+        }
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let current = state
+            .outbox_cursors
+            .get(&(tenant.to_owned(), request.consumer.clone()))
+            .map_or(0, |item| item.acknowledged_seq);
+        if request.acknowledged_seq < current || request.acknowledged_seq > state.commit_seq {
+            return Err(Error::Conflict(
+                "outbox acknowledgement must be monotonic and not exceed durable head".into(),
+            ));
+        }
+        drop(state);
+        self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::AckOutbox {
+                consumer: request.consumer.clone(),
+                acknowledged_seq: request.acknowledged_seq,
+            },
+            "outbox.ack",
+            "",
+            &format!("outbox-cursor:{}", request.consumer),
+            request.acknowledged_seq,
+        )
+    }
+
+    fn integration_replay(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+    ) -> Result<Option<ManagedWriteResponse>> {
+        Ok(self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .integration_idempotency
+            .get(&(tenant.to_owned(), idempotency_key.to_owned()))
+            .cloned()
+            .map(|mut response| {
+                response.idempotent_replay = true;
+                response
+            }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_integration(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        operation: IntegrationOperation,
+        action: &str,
+        event_type: &str,
+        aggregate_id: &str,
+        version: u64,
+    ) -> Result<ManagedWriteResponse> {
+        let state = self.state.read().map_err(lock_error)?;
+        let seq = next_sequence(&state)?;
+        drop(state);
+        let now = now_millis();
+        let audit = AuditEvent {
+            id: resource_id(tenant, "audit"),
+            tenant_id: tenant.to_owned(),
+            action: action.to_owned(),
+            subject: tenant.to_owned(),
+            object_ids: vec![aggregate_id.to_owned()],
+            outcome: "committed".into(),
+            timestamp: now,
+            commit_seq: seq,
+        };
+        let outbox = (!event_type.is_empty()).then(|| OutboxEvent {
+            id: resource_id(tenant, "outbox"),
+            tenant_id: tenant.to_owned(),
+            event_type: event_type.to_owned(),
+            aggregate_id: aggregate_id.to_owned(),
+            commit_seq: seq,
+            created_at: now,
+        });
+        let record = IntegrationRecord {
+            format_version: 1,
+            commit_seq: seq,
+            committed_at: now,
+            tenant_id: tenant.to_owned(),
+            idempotency_key: idempotency_key.to_owned(),
+            operation,
+            audit: audit.clone(),
+            outbox,
+        };
+        let durable = DurableRecord::Integration(Box::new(record.clone()));
+        self.wal.lock().map_err(lock_error)?.append(&durable)?;
+        if publish_storage_record(&self.storage, &durable).is_err() {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
+        let mut state = self.state.write().map_err(lock_error)?;
+        apply_integration_record(&mut state, record)?;
+        if sync_claim_index(&self.claim_index, &state, seq).is_err() {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
+        Ok(ManagedWriteResponse {
+            id: aggregate_id.to_owned(),
+            version,
+            commit_seq: seq,
+            trace_id: audit.id,
+            idempotent_replay: false,
+        })
+    }
+
     pub fn current_claims(
         &self,
         tenant: &str,
@@ -859,12 +1425,31 @@ impl Database {
 
     pub fn metrics(&self) -> Result<MetricsSnapshot> {
         let state = self.state.read().map_err(lock_error)?;
+        let now = now_millis();
         Ok(MetricsSnapshot {
             commit_seq: state.commit_seq,
             observations: state.observations.len(),
             claims: state.claims.len(),
             evidence: state.evidence.len(),
+            resources: state
+                .resources
+                .values()
+                .filter(|item| !item.deleted)
+                .count(),
+            memories: state
+                .memories
+                .values()
+                .filter(|item| !item.deleted && item.expires_at.is_none_or(|expiry| now < expiry))
+                .count(),
+            provenance_refs: state.provenance.len(),
+            execution_receipts: state.receipts.len(),
             outbox_pending: state.outbox.len(),
+            outbox_consumer_lag_max: state
+                .outbox_cursors
+                .values()
+                .map(|cursor| state.commit_seq.saturating_sub(cursor.acknowledged_seq))
+                .max()
+                .unwrap_or(0),
             ingested_total: self.metrics.ingested.load(Ordering::Relaxed),
             rejected_total: self.metrics.rejected.load(Ordering::Relaxed),
             reviewed_total: self.metrics.reviewed.load(Ordering::Relaxed),
@@ -1148,6 +1733,89 @@ fn storage_error(error: cognivium_common::StableError) -> Error {
     }
 }
 
+fn resource_error(error: cognivium_common::StableError) -> Error {
+    Error::InvalidInput(format!("{}: {}", error.code, error.message))
+}
+
+fn integration_corruption(error: cognivium_common::StableError) -> Error {
+    corrupt_message(format!("{}: {}", error.code, error.message))
+}
+
+fn as_corruption(error: Error) -> Error {
+    corrupt_message(error.to_string())
+}
+
+fn corrupt_message(reason: impl Into<String>) -> Error {
+    Error::Corruption {
+        offset: 0,
+        reason: reason.into(),
+    }
+}
+
+fn validate_integration_identity(tenant: &str, idempotency_key: &str) -> Result<()> {
+    if tenant.trim().is_empty() || idempotency_key.trim().is_empty() || idempotency_key.len() > 512
+    {
+        return Err(Error::InvalidInput(
+            "tenant and idempotency key are required; key max is 512 bytes".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn next_sequence(state: &State) -> Result<u64> {
+    state
+        .commit_seq
+        .checked_add(1)
+        .ok_or_else(|| Error::Conflict("commit sequence exhausted".into()))
+}
+
+fn validate_resource_references(
+    state: &State,
+    tenant: &str,
+    payload: &ResourcePayload,
+) -> Result<()> {
+    if let ResourcePayload::Chunk { artifact_id, .. } = payload {
+        let valid = state.resources.get(artifact_id).is_some_and(|item| {
+            item.tenant_id == tenant
+                && !item.deleted
+                && matches!(item.payload, ResourcePayload::Artifact { .. })
+        });
+        if !valid {
+            return Err(Error::InvalidInput(
+                "chunk artifact does not exist in tenant".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_entity_identity(
+    state: &State,
+    tenant: &str,
+    id: &str,
+    payload: &ResourcePayload,
+) -> Result<()> {
+    if let ResourcePayload::Entity { canonical_id, .. } = payload
+        && state.resources.values().any(|item| {
+            item.id != id
+                && item.tenant_id == tenant
+                && !item.deleted
+                && matches!(
+                    &item.payload,
+                    ResourcePayload::Entity {
+                        canonical_id: existing,
+                        ..
+                    } if existing == canonical_id
+                )
+        })
+    {
+        return Err(Error::Conflict(
+            "entity canonical_id already exists in tenant".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn initialize_directory(path: &Path) -> Result<()> {
     fs::create_dir_all(path)?;
     let format_path = path.join("FORMAT");
@@ -1178,6 +1846,7 @@ fn apply_durable_record(state: &mut State, record: DurableRecord) -> Result<()> 
     match record {
         DurableRecord::Knowledge(record) => apply_record(state, *record),
         DurableRecord::Management(record) => apply_management_record(state, *record),
+        DurableRecord::Integration(record) => apply_integration_record(state, *record),
     }
 }
 
@@ -1308,6 +1977,190 @@ fn apply_management_record(state: &mut State, record: ManagementRecord) -> Resul
     state.audits.push(record.audit);
     state.outbox.push(record.outbox);
     state.commit_seq = record.commit_seq;
+    Ok(())
+}
+
+fn apply_integration_record(state: &mut State, record: IntegrationRecord) -> Result<()> {
+    validate_next_sequence(state, record.format_version, record.commit_seq)?;
+    let (id, version) = match &record.operation {
+        IntegrationOperation::UpsertResource { object }
+        | IntegrationOperation::DeleteResource { object } => {
+            validate_owned(&record.tenant_id, &object.tenant_id, &object.id)?;
+            object.payload.validate().map_err(integration_corruption)?;
+            if !object.deleted {
+                validate_resource_references(state, &record.tenant_id, &object.payload)
+                    .map_err(as_corruption)?;
+            }
+            validate_entity_identity(state, &record.tenant_id, &object.id, &object.payload)
+                .map_err(as_corruption)?;
+            close_resource_version(state, object, record.commit_seq)?;
+            state.resource_versions.push(object.clone());
+            state.resources.insert(object.id.clone(), object.clone());
+            (object.id.clone(), object.version)
+        }
+        IntegrationOperation::UpsertMemory { memory }
+        | IntegrationOperation::DeleteMemory { memory } => {
+            validate_owned(&record.tenant_id, &memory.tenant_id, &memory.id)?;
+            for id in &memory.provenance_ids {
+                if state
+                    .provenance
+                    .get(id)
+                    .is_none_or(|item| item.tenant_id != record.tenant_id)
+                {
+                    return Err(corrupt_message(format!(
+                        "memory {} has an invalid provenance reference",
+                        memory.id
+                    )));
+                }
+            }
+            close_memory_version(state, memory, record.commit_seq)?;
+            state.memory_versions.push(memory.clone());
+            state.memories.insert(memory.id.clone(), memory.clone());
+            (memory.id.clone(), memory.version)
+        }
+        IntegrationOperation::RegisterProvenance { reference } => {
+            validate_owned(&record.tenant_id, &reference.tenant_id, &reference.id)?;
+            if state.provenance.contains_key(&reference.id) {
+                return Err(Error::Corruption {
+                    offset: 0,
+                    reason: format!("duplicate provenance reference {}", reference.id),
+                });
+            }
+            if state.provenance.values().any(|item| {
+                item.tenant_id == reference.tenant_id
+                    && item.kind == reference.kind
+                    && item.external_id == reference.external_id
+                    && item.version == reference.version
+            }) {
+                return Err(corrupt_message("duplicate provenance identity"));
+            }
+            state
+                .provenance
+                .insert(reference.id.clone(), reference.clone());
+            (reference.id.clone(), 1)
+        }
+        IntegrationOperation::RecordExecution { receipt } => {
+            validate_owned(&record.tenant_id, &receipt.tenant_id, &receipt.id)?;
+            if state.receipts.contains_key(&receipt.id) {
+                return Err(Error::Corruption {
+                    offset: 0,
+                    reason: format!("duplicate execution receipt {}", receipt.id),
+                });
+            }
+            if receipt.finished_at < receipt.started_at
+                || receipt
+                    .knowledge_snapshot
+                    .is_some_and(|snapshot| snapshot >= record.commit_seq)
+                || receipt.external_provenance_ids.iter().any(|id| {
+                    state
+                        .provenance
+                        .get(id)
+                        .is_none_or(|item| item.tenant_id != record.tenant_id)
+                })
+            {
+                return Err(corrupt_message(format!(
+                    "execution receipt {} has invalid time, snapshot or provenance",
+                    receipt.id
+                )));
+            }
+            state.receipts.insert(receipt.id.clone(), receipt.clone());
+            (receipt.id.clone(), 1)
+        }
+        IntegrationOperation::AckOutbox {
+            consumer,
+            acknowledged_seq,
+        } => {
+            let previous = state
+                .outbox_cursors
+                .get(&(record.tenant_id.clone(), consumer.clone()))
+                .map_or(0, |item| item.acknowledged_seq);
+            if *acknowledged_seq < previous || *acknowledged_seq >= record.commit_seq {
+                return Err(corrupt_message("outbox cursor is not monotonic"));
+            }
+            let cursor = OutboxCursor {
+                consumer: consumer.clone(),
+                acknowledged_seq: *acknowledged_seq,
+                commit_seq: record.commit_seq,
+            };
+            state
+                .outbox_cursors
+                .insert((record.tenant_id.clone(), consumer.clone()), cursor);
+            (format!("outbox-cursor:{consumer}"), *acknowledged_seq)
+        }
+    };
+    let response = ManagedWriteResponse {
+        id,
+        version,
+        commit_seq: record.commit_seq,
+        trace_id: record.audit.id.clone(),
+        idempotent_replay: false,
+    };
+    state
+        .integration_idempotency
+        .insert((record.tenant_id.clone(), record.idempotency_key), response);
+    state.audits.push(record.audit);
+    if let Some(outbox) = record.outbox {
+        state.outbox.push(outbox);
+    }
+    state.commit_seq = record.commit_seq;
+    Ok(())
+}
+
+fn validate_owned(tenant: &str, object_tenant: &str, id: &str) -> Result<()> {
+    if tenant != object_tenant {
+        return Err(Error::Corruption {
+            offset: 0,
+            reason: format!("object {id} tenant does not match transaction tenant"),
+        });
+    }
+    Ok(())
+}
+
+fn close_resource_version(state: &mut State, next: &ResourceObject, seq: u64) -> Result<()> {
+    let current = state.resources.get(&next.id);
+    let expected_version = current.map_or(1, |item| item.version + 1);
+    if next.version != expected_version || next.system_from != seq || next.system_to.is_some() {
+        return Err(Error::Corruption {
+            offset: 0,
+            reason: format!("resource {} version interval is invalid", next.id),
+        });
+    }
+    if current.is_some() {
+        let previous = state
+            .resource_versions
+            .iter_mut()
+            .rev()
+            .find(|item| item.id == next.id && item.system_to.is_none())
+            .ok_or_else(|| Error::Corruption {
+                offset: 0,
+                reason: format!("resource {} has no open version", next.id),
+            })?;
+        previous.system_to = Some(seq);
+    }
+    Ok(())
+}
+
+fn close_memory_version(state: &mut State, next: &MemoryRecord, seq: u64) -> Result<()> {
+    let current = state.memories.get(&next.id);
+    let expected_version = current.map_or(1, |item| item.version + 1);
+    if next.version != expected_version || next.system_from != seq || next.system_to.is_some() {
+        return Err(Error::Corruption {
+            offset: 0,
+            reason: format!("memory {} version interval is invalid", next.id),
+        });
+    }
+    if current.is_some() {
+        let previous = state
+            .memory_versions
+            .iter_mut()
+            .rev()
+            .find(|item| item.id == next.id && item.system_to.is_none())
+            .ok_or_else(|| Error::Corruption {
+                offset: 0,
+                reason: format!("memory {} has no open version", next.id),
+            })?;
+        previous.system_to = Some(seq);
+    }
     Ok(())
 }
 
@@ -1712,5 +2565,223 @@ mod tests {
         let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
         assert_eq!(restored.verify().unwrap().commit_seq, 4);
         assert_eq!(restored.current_claims("t", 1, None, 10).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn resource_lifecycle_is_versioned_tenant_scoped_and_recovers() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let create = ResourceWriteRequest {
+            id: None,
+            payload: ResourcePayload::Artifact {
+                uri: "urn:artifact:1".into(),
+                content_digest: "sha256:12345678".into(),
+                mime_type: "text/plain".into(),
+                license: None,
+                retention_class: Some("standard".into()),
+                legal_hold: false,
+            },
+            attributes: BTreeMap::new(),
+            expected_version: None,
+        };
+        let artifact = db
+            .upsert_resource("tenant-a", "artifact-1", &create)
+            .unwrap();
+        assert_eq!(artifact.version, 1);
+        assert!(db.resource("tenant-b", &artifact.id, None).is_err());
+        let mut cross_tenant_overwrite = create.clone();
+        cross_tenant_overwrite.id = Some(artifact.id.clone());
+        assert!(
+            db.upsert_resource(
+                "tenant-b",
+                "cross-tenant-overwrite",
+                &cross_tenant_overwrite,
+            )
+            .is_err()
+        );
+        assert!(
+            db.upsert_resource("tenant-a", "artifact-1", &create)
+                .unwrap()
+                .idempotent_replay
+        );
+
+        let chunk = ResourceWriteRequest {
+            id: None,
+            payload: ResourcePayload::Chunk {
+                artifact_id: artifact.id.clone(),
+                locator: "line:1".into(),
+                text: "durable source".into(),
+                content_digest: Some("sha256:abcdefgh".into()),
+            },
+            attributes: BTreeMap::new(),
+            expected_version: None,
+        };
+        assert!(
+            db.upsert_resource("tenant-b", "bad-cross-tenant", &chunk)
+                .is_err()
+        );
+        let chunk_response = db.upsert_resource("tenant-a", "chunk-1", &chunk).unwrap();
+
+        let mut update = create;
+        update.id = Some(artifact.id.clone());
+        update.expected_version = Some(1);
+        let updated = db
+            .upsert_resource("tenant-a", "artifact-2", &update)
+            .unwrap();
+        assert_eq!(updated.version, 2);
+        db.delete_resource(
+            "tenant-a",
+            &artifact.id,
+            "artifact-delete",
+            &DeleteRequest {
+                expected_version: 2,
+                reason: "retention request".into(),
+            },
+        )
+        .unwrap();
+        assert!(db.resource("tenant-a", &artifact.id, None).is_err());
+        assert_eq!(
+            db.resource("tenant-a", &artifact.id, Some(artifact.commit_seq))
+                .unwrap()
+                .version,
+            1
+        );
+        drop(db);
+
+        let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        assert!(reopened.resource("tenant-a", &artifact.id, None).is_err());
+        assert_eq!(
+            reopened
+                .resource("tenant-a", &chunk_response.id, None)
+                .unwrap()
+                .payload
+                .type_name(),
+            "chunk"
+        );
+    }
+
+    #[test]
+    fn memory_provenance_receipt_and_cdc_cursor_are_durable() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let provenance = db
+            .register_provenance(
+                "tenant-a",
+                "prov-1",
+                &ProvenanceWriteRequest {
+                    kind: "tool".into(),
+                    external_id: "extractor".into(),
+                    version: "1".into(),
+                    digest: "sha256:12345678".into(),
+                    uri: Some("urn:tool:extractor".into()),
+                    producer_system: "runtime-a".into(),
+                },
+            )
+            .unwrap();
+        let memory = db
+            .upsert_memory(
+                "tenant-a",
+                "memory-1",
+                &MemoryWriteRequest {
+                    id: None,
+                    kind: MemoryKind::Episodic,
+                    agent_id: "agent-a".into(),
+                    content: serde_json::json!({"result": "ok"}),
+                    text: "completed inspection".into(),
+                    source_digest: None,
+                    provenance_ids: vec![provenance.id.clone()],
+                    expires_at: None,
+                    expected_version: None,
+                },
+            )
+            .unwrap();
+        let receipt = db
+            .record_execution(
+                "tenant-a",
+                "receipt-1",
+                &ExecutionReceiptWriteRequest {
+                    invocation_id: "invocation-1".into(),
+                    producer_system: "runtime-a".into(),
+                    started_at: 10,
+                    finished_at: 20,
+                    input_digest: "sha256:12345678".into(),
+                    output_digest: "sha256:abcdefgh".into(),
+                    external_provenance_ids: vec![provenance.id],
+                    knowledge_snapshot: Some(memory.commit_seq),
+                    status: "succeeded".into(),
+                    signature: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(db.memories("tenant-a", Some("agent-a")).unwrap().len(), 1);
+        assert!(db.execution_receipt("tenant-b", &receipt.id).is_err());
+        assert_eq!(
+            db.outbox_for_consumer("tenant-a", "consumer-a", None, 100)
+                .unwrap()
+                .len(),
+            3
+        );
+        db.ack_outbox(
+            "tenant-a",
+            "ack-1",
+            &OutboxAckRequest {
+                consumer: "consumer-a".into(),
+                acknowledged_seq: 1,
+            },
+        )
+        .unwrap();
+        assert!(
+            db.ack_outbox(
+                "tenant-a",
+                "ack-backwards",
+                &OutboxAckRequest {
+                    consumer: "consumer-a".into(),
+                    acknowledged_seq: 0,
+                },
+            )
+            .is_err()
+        );
+        drop(db);
+
+        let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        assert_eq!(
+            reopened
+                .execution_receipt("tenant-a", &receipt.id)
+                .unwrap()
+                .invocation_id,
+            "invocation-1"
+        );
+        assert_eq!(
+            reopened
+                .outbox_for_consumer("tenant-a", "consumer-a", None, 100)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn working_memory_expires_on_authoritative_read_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        db.upsert_memory(
+            "tenant-a",
+            "working-1",
+            &MemoryWriteRequest {
+                id: None,
+                kind: MemoryKind::Working,
+                agent_id: "agent-a".into(),
+                content: serde_json::json!({"temporary": true}),
+                text: String::new(),
+                source_digest: None,
+                provenance_ids: Vec::new(),
+                expires_at: Some(now_millis() + 20),
+                expected_version: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(db.memories("tenant-a", None).unwrap().len(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(db.memories("tenant-a", None).unwrap().is_empty());
     }
 }

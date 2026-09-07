@@ -3,6 +3,7 @@ set -euo pipefail
 
 if rg -n 'cognivium-index-memory|cognivium-storage-local|cogniviumdb' \
   crates/index-api/Cargo.toml \
+  crates/resource-api/Cargo.toml \
   crates/storage-api/Cargo.toml \
   crates/types/Cargo.toml \
   crates/common/Cargo.toml \
@@ -17,6 +18,7 @@ if rg -n 'unsafe[[:space:]]*\{' \
   crates/storage-api \
   crates/storage-local \
   crates/index-api \
+  crates/resource-api \
   crates/wal; then
   echo 'architecture violation: unsafe block in a safe foundation crate' >&2
   exit 1

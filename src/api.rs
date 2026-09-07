@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tower_http::catch_panic::CatchPanicLayer;
@@ -88,7 +88,19 @@ pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router
         .route("/v1/schema/contexts", post(register_context).get(contexts))
         .route("/v1/knowledge/claims/current", get(current_claims))
         .route("/v1/knowledge/verify-answer", post(verify_answer))
+        .route("/v1/resources", post(upsert_resource))
+        .route(
+            "/v1/resources/{id}",
+            get(get_resource).delete(delete_resource),
+        )
+        .route("/v1/memories", post(upsert_memory).get(memories))
+        .route("/v1/memories/{id}", delete(delete_memory))
+        .route("/v1/provenance/refs", post(register_provenance))
+        .route("/v1/provenance/refs/{id}", get(get_provenance))
+        .route("/v1/execution-receipts", post(record_execution))
+        .route("/v1/execution-receipts/{id}", get(get_execution))
         .route("/v1/events/outbox", get(outbox))
+        .route("/v1/events/outbox/ack", post(ack_outbox))
         .route("/v1/audit", get(audit))
         .route("/v1/retrieval/graph-rag", post(graph_rag))
         .layer(DefaultBodyLimit::max(max_body_bytes))
@@ -266,10 +278,143 @@ async fn verify_answer(
     Ok(Json(state.db.verify_answer(&tenant, &request)?))
 }
 
+fn idempotency_key(headers: &HeaderMap) -> Result<&str, ApiError> {
+    headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
+            ApiError::new(Error::InvalidInput(
+                "Idempotency-Key header is required".into(),
+            ))
+        })
+}
+
+async fn upsert_resource(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ResourceWriteRequest>,
+) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(state.db.upsert_resource(&tenant, key, &request)?),
+    ))
+}
+
+async fn get_resource(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<ResourceQuery>,
+) -> Result<Json<ResourceObject>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.resource(&tenant, &id, query.snapshot_seq)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct ResourceQuery {
+    snapshot_seq: Option<u64>,
+}
+
+async fn delete_resource(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<DeleteRequest>,
+) -> Result<Json<ManagedWriteResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.delete_resource(&tenant, &id, key, &request)?))
+}
+
+async fn upsert_memory(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<MemoryWriteRequest>,
+) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(state.db.upsert_memory(&tenant, key, &request)?),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct MemoryQuery {
+    agent_id: Option<String>,
+}
+
+async fn memories(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<MemoryQuery>,
+) -> Result<Json<Vec<MemoryRecord>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.memories(&tenant, query.agent_id.as_deref())?))
+}
+
+async fn delete_memory(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<DeleteRequest>,
+) -> Result<Json<ManagedWriteResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.delete_memory(&tenant, &id, key, &request)?))
+}
+
+async fn register_provenance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ProvenanceWriteRequest>,
+) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(state.db.register_provenance(&tenant, key, &request)?),
+    ))
+}
+
+async fn get_provenance(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ExternalProvenanceRef>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.provenance_ref(&tenant, &id)?))
+}
+
+async fn record_execution(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ExecutionReceiptWriteRequest>,
+) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(state.db.record_execution(&tenant, key, &request)?),
+    ))
+}
+
+async fn get_execution(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ExecutionReceipt>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.execution_receipt(&tenant, &id)?))
+}
+
 #[derive(Debug, Deserialize)]
 struct CursorQuery {
     after_seq: Option<u64>,
     limit: Option<usize>,
+    consumer: Option<String>,
 }
 async fn outbox(
     State(state): State<AppState>,
@@ -277,11 +422,30 @@ async fn outbox(
     Query(query): Query<CursorQuery>,
 ) -> Result<Json<Vec<OutboxEvent>>, ApiError> {
     let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.outbox(
-        &tenant,
-        query.after_seq.unwrap_or(0),
-        query.limit.unwrap_or(100),
-    )?))
+    Ok(Json(if let Some(consumer) = query.consumer {
+        state.db.outbox_for_consumer(
+            &tenant,
+            &consumer,
+            query.after_seq,
+            query.limit.unwrap_or(100),
+        )?
+    } else {
+        state.db.outbox(
+            &tenant,
+            query.after_seq.unwrap_or(0),
+            query.limit.unwrap_or(100),
+        )?
+    }))
+}
+
+async fn ack_outbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<OutboxAckRequest>,
+) -> Result<Json<ManagedWriteResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.ack_outbox(&tenant, key, &request)?))
 }
 async fn audit(
     State(state): State<AppState>,

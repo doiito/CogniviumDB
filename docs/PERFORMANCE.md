@@ -7,12 +7,12 @@
 ```json
 {
   "records": 1000,
-  "write_seconds": 0.0142334,
-  "writes_per_second": 70257.28,
+  "write_seconds": 0.012986,
+  "writes_per_second": 77006.01,
   "query_iterations": 200,
-  "query_p50_micros": 1045,
-  "query_p95_micros": 1105,
-  "database_bytes": 2151375,
+  "query_p50_micros": 1067,
+  "query_p95_micros": 1249,
+  "database_bytes": 2151378,
   "commit_seq": 1000
 }
 ```

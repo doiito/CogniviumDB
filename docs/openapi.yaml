@@ -93,3 +93,96 @@ paths:
       responses:
         "201": { description: Context content registered and pinned }
         "400": { description: Remote, recursive or unsafe context rejected }
+  /v1/resources:
+    post:
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      responses:
+        "201": { description: Resource, Entity, Artifact or Chunk version committed }
+        "409": { description: Expected version or canonical identity conflict }
+  /v1/resources/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string }
+    get:
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: snapshot_seq
+          schema: { type: integer, format: int64 }
+      responses:
+        "200": { description: Tenant-authorized resource version }
+        "404": { description: Missing, deleted or cross-tenant resource }
+    delete:
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      responses:
+        "200": { description: Durable tombstone committed }
+        "409": { description: Expected version conflict }
+  /v1/memories:
+    post:
+      security: [{ bearerAuth: [] }]
+      responses:
+        "201": { description: Working, episodic, procedural or reflective memory committed }
+    get:
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Non-expired tenant memory records }
+  /v1/memories/{id}:
+    delete:
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Durable memory tombstone committed }
+  /v1/provenance/refs:
+    post:
+      security: [{ bearerAuth: [] }]
+      responses:
+        "201": { description: Opaque external provenance reference registered }
+  /v1/provenance/refs/{id}:
+    get:
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Tenant-authorized external provenance reference }
+        "404": { description: Missing or cross-tenant reference }
+  /v1/execution-receipts:
+    post:
+      security: [{ bearerAuth: [] }]
+      responses:
+        "201": { description: Protocol-neutral execution receipt committed }
+  /v1/execution-receipts/{id}:
+    get:
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Tenant-authorized execution receipt }
+        "404": { description: Missing or cross-tenant receipt }
+  /v1/events/outbox:
+    get:
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: consumer
+          schema: { type: string, maxLength: 512 }
+        - in: query
+          name: after_seq
+          schema: { type: integer, format: int64 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 10000 }
+      responses:
+        "200": { description: Ordered tenant outbox events after effective cursor }
+  /v1/events/outbox/ack:
+    post:
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Monotonic durable consumer cursor committed }
+        "409": { description: Cursor moved backwards or beyond durable head }

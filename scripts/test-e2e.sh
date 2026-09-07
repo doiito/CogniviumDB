@@ -46,12 +46,33 @@ echo "${context}" | grep -q 'blake3:'
 transition="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/claims/${claim_id}/transitions" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: expire-1' -d '{"expected_system_from":1,"new_status":"expired","actor":"e2e-admin","reason":"E2E lifecycle check"}')"
 echo "${transition}" | grep -q '"commit_seq":3'
 
+artifact="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: artifact-1' -d '{"payload":{"kind":"artifact","uri":"urn:e2e:artifact","content_digest":"sha256:12345678","mime_type":"text/plain"}}')"
+echo "${artifact}" | grep -q '"commit_seq":4'
+artifact_id="$(echo "${artifact}" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')"
+test -n "${artifact_id}"
+chunk="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: chunk-1' -d "{\"payload\":{\"kind\":\"chunk\",\"artifact_id\":\"${artifact_id}\",\"locator\":\"line:1\",\"text\":\"durable source\"}}")"
+echo "${chunk}" | grep -q '"commit_seq":5'
+
+provenance="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/provenance/refs" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: provenance-1' -d '{"kind":"tool","external_id":"extractor","version":"1","digest":"sha256:12345678","producer_system":"e2e-runtime"}')"
+echo "${provenance}" | grep -q '"commit_seq":6'
+provenance_id="$(echo "${provenance}" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')"
+test -n "${provenance_id}"
+memory="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: memory-1' -d "{\"kind\":\"episodic\",\"agent_id\":\"agent-e2e\",\"content\":{\"result\":\"ok\"},\"provenance_ids\":[\"${provenance_id}\"]}")"
+echo "${memory}" | grep -q '"commit_seq":7'
+receipt="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/execution-receipts" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: receipt-1' -d "{\"invocation_id\":\"inv-e2e\",\"producer_system\":\"e2e-runtime\",\"started_at\":1,\"finished_at\":2,\"input_digest\":\"sha256:12345678\",\"output_digest\":\"sha256:abcdefgh\",\"external_provenance_ids\":[\"${provenance_id}\"],\"knowledge_snapshot\":7,\"status\":\"succeeded\"}")"
+echo "${receipt}" | grep -q '"commit_seq":8'
+receipt_id="$(echo "${receipt}" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')"
+test -n "${receipt_id}"
+ack="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/events/outbox/ack" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: ack-1' -d '{"consumer":"consumer-e2e","acknowledged_seq":8}')"
+echo "${ack}" | grep -q '"commit_seq":9'
+test "$(curl --fail --silent "http://127.0.0.1:${port}/v1/events/outbox?consumer=consumer-e2e" -H 'authorization: Bearer integration-key')" = '[]'
+
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
 target/production/cogniviumd verify --data-dir "${data_dir}" | grep -q '"valid": true'
-target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 3'
-target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 3'
+target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 9'
+target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 9'
 target/production/cogniviumd verify --data-dir "${test_root}/backup" | grep -q '"valid": true'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e' \
@@ -63,5 +84,8 @@ for _ in $(seq 1 100); do
 done
 claims="$(curl --fail --silent "http://127.0.0.1:${port}/v1/knowledge/claims/current?valid_time=1&snapshot_seq=1" -H 'authorization: Bearer integration-key')"
 echo "${claims}" | grep -q 'entity:server-1'
+curl --fail --silent "http://127.0.0.1:${port}/v1/resources/${artifact_id}?snapshot_seq=4" -H 'authorization: Bearer integration-key' | grep -q 'urn:e2e:artifact'
+curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-e2e" -H 'authorization: Bearer integration-key' | grep -q '"kind":"episodic"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/execution-receipts/${receipt_id}" -H 'authorization: Bearer integration-key' | grep -q 'inv-e2e'
 
-echo 'E2E PASS: auth, ingest, idempotency, retrieval, context registry, claim lifecycle, time travel, restart recovery'
+echo 'E2E PASS: auth, knowledge, resources, memory, provenance, receipts, CDC cursor, checkpoint, backup and restart recovery'
