@@ -140,3 +140,13 @@ engine/query-executor
 Evidence 可过滤/投影字段固定为 `id, artifact_uri, content_hash, locator, trust, commit_seq`。Binder 拒绝 Resource 字段套用、反向/无向关系、Evidence 单节点扫描和未知 alias。物理执行先只收集已经通过 Claim tenant/双时态/policy/predicate 的引用 ID，再对 Evidence 做 tenant/snapshot/predicate 二次校验；join build 与 probe 共用显式预算并逐循环检查同一个 deadline。
 
 结果按 Claim ID、Evidence ID 稳定排序。`COUNT(*)` 统计通过两侧校验的关系行，不因 `LIMIT` 截断输入；普通投影最多物化 `LIMIT` 行。Analyze 只暴露扫描、build/probe 行数，不暴露 evidence locator/content hash 的频率或被拒绝 ID。
+
+## RELATED 有界路径实施决策
+
+唯一接受的路径语法为 `(c:Claim)-[:RELATED*<min>..<max>]->(n:Claim)`，其中 `min` 必须为 1，`max` 必须处于 1..8。省略范围、仅写 `*`、反向/无向、动态 hop 参数以及非 Claim 端点均 fail-closed。BoundRelationship 必须携带规范化的 `min_hops/max_hops`，并纳入 plan digest。
+
+两个可见 Claim 在其资源标识集合有交集时相邻；集合由 `subject` 与 Resource typed `object` 组成，空值忽略。所有起点、终点和中间节点都必须分别通过 tenant、snapshot、valid-time 与 Claim status policy。WHERE 中起点 alias 的谓词只筛起点，终点 alias 的谓词只筛最终输出节点，不用于剪掉中间节点。
+
+执行器先按资源标识构建有序 adjacency，再以每个已过滤起点执行 BFS。frontier 的扩展顺序为 `(depth, claim_id)`；每个起点的 visited key 是 `(claim_id, depth)`，不返回零跳自身行。同一 `(start_id, end_id)` 即使有多条路径也只输出一次，采用最短深度；结果稳定顺序为 `(start_id, shortest_depth, end_id)`。这使当前只投影端点的语法不会因未返回的 path identity 产生重复行。
+
+QueryContext 新增 `max_path_frontier` 与 `max_expanded_edges`，默认分别为 100,000 和 1,000,000，并设置硬上限。构建 adjacency 计入 scan/build，检查每次邻接访问的 edge budget、每次入队的 frontier budget和统一 deadline；任一耗尽时 strict 查询整体失败。Analyze 增加 `expanded_edges` 与 `path_frontier_rows`，不输出 adjacency key 或不可见节点信息。`COUNT(*)` 遍历完整的受预算结果集，普通投影仍只物化 `LIMIT` 行。
