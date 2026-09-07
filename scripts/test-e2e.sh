@@ -136,12 +136,19 @@ curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generat
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-build-4-low-overlay' -d '{"index_id":"claim-fulltext","provider":"builtin.bm25","config":{"max_overlay_documents":1}}' | grep -q '"commit_seq":28'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-activate-4-low-overlay' -d '{"generation":4,"expected_active_generation":3}' | grep -q '"commit_seq":29'
 for number in 1 2; do
-  healing_payload="{\"subject\":\"entity:healing-${number}\",\"predicate\":\"status\",\"object\":{\"type\":\"string\",\"value\":\"ready\"},\"valid_from\":0,\"confidence\":0.99,\"evidence\":{\"artifact_uri\":\"urn:healing:${number}\",\"content_hash\":\"sha256:healing${number}\",\"locator\":\"line:${number}\",\"trust\":0.96},\"embedding\":[0.2,0.7,0.1],\"text\":\"self healing delta ${number}\"}"
+  if [[ "${number}" = "1" ]]; then
+    healing_subject="path:1"
+    healing_object="entity:server-2"
+  else
+    healing_subject="path:2"
+    healing_object="path:1"
+  fi
+  healing_payload="{\"subject\":\"${healing_subject}\",\"predicate\":\"status\",\"object\":{\"type\":\"resource\",\"value\":\"${healing_object}\"},\"valid_from\":0,\"confidence\":0.99,\"evidence\":{\"artifact_uri\":\"urn:healing:${number}\",\"content_hash\":\"sha256:healing${number}\",\"locator\":\"line:${number}\",\"trust\":0.96},\"embedding\":[0.2,0.7,0.1],\"text\":\"self healing delta ${number}\"}"
   curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/external-observations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H "idempotency-key: self-healing-delta-${number}" -d "${healing_payload}" | grep -q "\"commitSeq\":$((29 + number))"
 done
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/health" -H 'authorization: Bearer system-integration-key' | grep -q '"status":"rebuild_pending"'
 degraded_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/graph-rag" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"query":"self healing delta 2","query_vector":[],"max_hops":1,"max_candidates":50,"max_evidence":20,"valid_time":1}')"
-echo "${degraded_bundle}" | grep -q 'entity:healing-2'
+echo "${degraded_bundle}" | grep -q 'path:2'
 echo "${degraded_bundle}" | grep -q '"text_index_generation":1'
 echo "${degraded_bundle}" | grep -q '"index_degradation_reason":"INDEX_DELTA_LIMIT"'
 maintenance="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/maintenance/run" -H 'authorization: Bearer system-integration-key')"
@@ -158,6 +165,11 @@ echo "${relationship_query}" | grep -q '"relationship_expand"'
 echo "${relationship_query}" | grep -q '"join_probe_rows":1'
 relationship_count="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN COUNT(*) LIMIT 1","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100}')"
 echo "${relationship_count}" | grep -q '"count":1'
+path_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:RELATED*1..2]->(n:Claim) WHERE c.subject = '\''path:2'\'' RETURN c.id, n.subject LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100,"max_path_frontier":100,"max_expanded_edges":1000}')"
+echo "${path_query}" | grep -q '"n.subject":"path:1"'
+echo "${path_query}" | grep -q '"n.subject":"entity:server-2"'
+echo "${path_query}" | grep -q '"path_expand"'
+echo "${path_query}" | grep -q '"expanded_edges":'
 
 kill -TERM "${server_pid}"
 wait "${server_pid}"
@@ -182,6 +194,7 @@ curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-e2e" -
 curl --fail --silent "http://127.0.0.1:${port}/v1/execution-receipts/${receipt_id}" -H 'authorization: Bearer integration-key' | grep -q 'inv-e2e'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim) FOR VALID TIME AS OF 1 AS OF SYSTEM TIME 1 RETURN c","max_rows":10}' | grep -q 'entity:server-1'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN c.id, r.id LIMIT 10","valid_time":1,"max_rows":10}' | grep -q 'resource-server-2'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim)-[:RELATED*1..2]->(n:Claim) WHERE c.subject = '\''path:2'\'' RETURN n.subject LIMIT 10","valid_time":1,"max_rows":10}' | grep -q 'entity:server-2'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-vector/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
@@ -196,4 +209,4 @@ curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Beare
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":2'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed resource/evidence relationship join/count, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'

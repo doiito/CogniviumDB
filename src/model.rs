@@ -550,6 +550,10 @@ pub struct QueryRequest {
     pub max_scan_rows: usize,
     #[serde(default = "default_query_join_build_rows")]
     pub max_join_build_rows: usize,
+    #[serde(default = "default_query_path_frontier")]
+    pub max_path_frontier: usize,
+    #[serde(default = "default_query_expanded_edges")]
+    pub max_expanded_edges: usize,
     #[serde(default = "default_query_deadline")]
     pub deadline_ms: u64,
     #[serde(default = "default_query_consistency")]
@@ -566,6 +570,14 @@ const fn default_query_scan_rows() -> usize {
 
 const fn default_query_join_build_rows() -> usize {
     100_000
+}
+
+const fn default_query_path_frontier() -> usize {
+    100_000
+}
+
+const fn default_query_expanded_edges() -> usize {
+    1_000_000
 }
 
 const fn default_query_deadline() -> u64 {
@@ -589,6 +601,10 @@ pub struct QueryPlanTrace {
     pub join_build_rows: Option<usize>,
     #[serde(default)]
     pub join_probe_rows: Option<usize>,
+    #[serde(default)]
+    pub path_frontier_rows: Option<usize>,
+    #[serde(default)]
+    pub expanded_edges: Option<usize>,
     pub elapsed_micros: Option<u64>,
     pub claim_index_generation: u64,
     #[serde(default)]

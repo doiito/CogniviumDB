@@ -4,7 +4,7 @@
 
 ## 目标与兼容边界
 
-所有查询入口必须先形成统一 `QueryContext`，再经过 parser、binder、policy rewrite、logical planner 和 executor。v1 提供只读、参数化的单节点 `MATCH`；v2 已增加 `Claim-[:SUBJECT|OBJECT]->Resource`、`Claim-[:EVIDENCED_BY]->Evidence`、双侧谓词/安全过滤、稳定投影和 streaming `COUNT(*)`。它们都支持显式 system/valid time、limit、`EXPLAIN` 和 `EXPLAIN ANALYZE`。未声明支持的关系、写子句、可变长路径或 procedure 必须稳定拒绝，不能忽略后继续执行。
+所有查询入口必须先形成统一 `QueryContext`，再经过 parser、binder、policy rewrite、logical planner 和 executor。v1 提供只读、参数化的单节点 `MATCH`；v2 已增加 `Claim-[:SUBJECT|OBJECT]->Resource`、`Claim-[:EVIDENCED_BY]->Evidence` 和 Claim 间 `RELATED*1..N` 有界路径，以及双侧谓词/安全过滤、稳定投影和 streaming `COUNT(*)`。它们都支持显式 system/valid time、limit、`EXPLAIN` 和 `EXPLAIN ANALYZE`。未声明支持的关系、写子句、无界路径或 procedure 必须稳定拒绝，不能忽略后继续执行。
 
 ## 模块边界
 
@@ -32,7 +32,7 @@ rows + sanitized PlanTrace
 ```text
 [EXPLAIN [ANALYZE]]
 MATCH (<alias>:Claim|Resource)
-[ -[:SUBJECT|OBJECT]->(<related-alias>:Resource) | -[:EVIDENCED_BY]->(<related-alias>:Evidence) ]
+[ -[:SUBJECT|OBJECT]->(<related-alias>:Resource) | -[:EVIDENCED_BY]->(<related-alias>:Evidence) | -[:RELATED*1..<1..8>]->(<related-alias>:Claim) ]
 [FOR VALID TIME AS OF <integer|$parameter>]
 [AS OF SYSTEM TIME <integer|$parameter>]
 [WHERE <predicate> [AND <predicate> ...]]
@@ -75,4 +75,4 @@ LogicalPlan 使用枚举树表达 `ClaimCurrentScan`、`ResourceScan`、`Tempora
 
 ## 后续兼容层
 
-有界 `RELATED` 路径、排序/SKIP、group 聚合、GraphRAG/verify procedure、写查询、gRPC/Arrow 和完整兼容测试必须逐项进入支持矩阵。在对应 parser、binder、planner、权限和 oracle 测试完成前保持 Unsupported，不使用字符串替换或隐式 REST 转发冒充查询语言实现。
+排序/SKIP、group 聚合、GraphRAG/verify procedure、写查询、gRPC/Arrow 和完整兼容测试必须逐项进入支持矩阵。在对应 parser、binder、planner、权限和 oracle 测试完成前保持 Unsupported，不使用字符串替换或隐式 REST 转发冒充查询语言实现。

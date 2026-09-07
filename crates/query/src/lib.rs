@@ -52,6 +52,7 @@ pub enum RelationshipKind {
     Subject,
     Object,
     EvidencedBy,
+    Related,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +60,8 @@ pub struct RelationshipPattern {
     pub kind: RelationshipKind,
     pub alias: String,
     pub entity: EntityKind,
+    pub min_hops: u8,
+    pub max_hops: u8,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -94,6 +97,8 @@ pub struct BoundRelationship {
     pub kind: RelationshipKind,
     pub alias: String,
     pub entity: EntityKind,
+    pub min_hops: u8,
+    pub max_hops: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124,6 +129,7 @@ pub enum LogicalOperator {
     RelationshipExpand,
     NestedLoopJoin,
     EvidenceJoin,
+    PathExpand,
     Aggregate,
     Project,
     Limit,
@@ -251,6 +257,8 @@ fn bind(
             kind: value.kind,
             alias: value.alias,
             entity: value.entity,
+            min_hops: value.min_hops,
+            max_hops: value.max_hops,
         }),
         valid_time,
         snapshot,
@@ -289,6 +297,12 @@ fn plan(query: &BoundQuery) -> Result<LogicalPlan> {
         .is_some_and(|relationship| relationship.kind == RelationshipKind::EvidencedBy)
     {
         operators.push(LogicalOperator::EvidenceJoin);
+    } else if query
+        .relationship
+        .as_ref()
+        .is_some_and(|relationship| relationship.kind == RelationshipKind::Related)
+    {
+        operators.push(LogicalOperator::PathExpand);
     } else if query.relationship.is_some() {
         operators.push(LogicalOperator::RelationshipExpand);
         operators.push(LogicalOperator::NestedLoopJoin);
@@ -591,12 +605,29 @@ impl Parser {
                 "subject" => RelationshipKind::Subject,
                 "object" => RelationshipKind::Object,
                 "evidenced_by" => RelationshipKind::EvidencedBy,
+                "related" => RelationshipKind::Related,
                 _ => {
                     return Err(error(
                         "UNKNOWN_RELATIONSHIP",
-                        "only SUBJECT, OBJECT and EVIDENCED_BY relationships are supported",
+                        "only SUBJECT, OBJECT, EVIDENCED_BY and RELATED relationships are supported",
                     ));
                 }
+            };
+            let (min_hops, max_hops) = if kind == RelationshipKind::Related {
+                self.expect(Token::Star)?;
+                let min_hops = self.integer("minimum hop count")?;
+                self.expect(Token::Dot)?;
+                self.expect(Token::Dot)?;
+                let max_hops = self.integer("maximum hop count")?;
+                if min_hops != 1 || !(1..=8).contains(&max_hops) {
+                    return Err(error(
+                        "INVALID_PATH_BOUNDS",
+                        "RELATED requires bounds *1..N where N is within 1..8",
+                    ));
+                }
+                (min_hops as u8, max_hops as u8)
+            } else {
+                (1, 1)
             };
             self.expect(Token::RightBracket)?;
             self.expect(Token::ArrowRight)?;
@@ -612,6 +643,7 @@ impl Parser {
                     EntityKind::Resource
                 }
                 (RelationshipKind::EvidencedBy, "evidence") => EntityKind::Evidence,
+                (RelationshipKind::Related, "claim") => EntityKind::Claim,
                 _ => {
                     return Err(error(
                         "INVALID_RELATIONSHIP",
@@ -624,6 +656,8 @@ impl Parser {
                 kind,
                 alias: related_alias,
                 entity: related_entity,
+                min_hops,
+                max_hops,
             })
         } else {
             None
@@ -735,6 +769,13 @@ impl Parser {
     fn word(&mut self, label: &str) -> Result<String> {
         match self.next() {
             Some(Token::Word(value)) => Ok(value),
+            _ => Err(error("INVALID_QUERY", format!("expected {label}"))),
+        }
+    }
+
+    fn integer(&mut self, label: &str) -> Result<u64> {
+        match self.next() {
+            Some(Token::Integer(value)) => Ok(value),
             _ => Err(error("INVALID_QUERY", format!("expected {label}"))),
         }
     }
@@ -932,6 +973,19 @@ mod tests {
                 .operators
                 .contains(&LogicalOperator::EvidenceJoin)
         );
+
+        let (path, path_plan) = compile(
+            "MATCH (c:Claim)-[:RELATED*1..3]->(n:Claim) RETURN c.id, n.id LIMIT 5",
+            &BTreeMap::new(),
+            7,
+            10,
+            100,
+        )
+        .unwrap();
+        let path = path.relationship.unwrap();
+        assert_eq!(path.kind, RelationshipKind::Related);
+        assert_eq!((path.min_hops, path.max_hops), (1, 3));
+        assert!(path_plan.operators.contains(&LogicalOperator::PathExpand));
     }
 
     #[test]
@@ -941,6 +995,9 @@ mod tests {
             "MATCH (c:Claim)-[:SUBJECT]->(x:Claim) RETURN c",
             "MATCH (c:Claim)-[:EVIDENCED_BY]->(x:Resource) RETURN c",
             "MATCH (c:Claim)-[:SUBJECT]->(x:Evidence) RETURN c",
+            "MATCH (c:Claim)-[:RELATED]->(x:Claim) RETURN c",
+            "MATCH (c:Claim)-[:RELATED*1..9]->(x:Claim) RETURN c",
+            "MATCH (c:Claim)-[:RELATED*2..3]->(x:Claim) RETURN c",
             "MATCH (c:Claim)-[:SUBJECT]->(c:Resource) RETURN c",
             "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN missing.id",
             "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN COUNT(*), r.id",
