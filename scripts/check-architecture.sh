@@ -5,6 +5,9 @@ if rg -n 'cognivium-index-memory|cognivium-index-catalog|cognivium-storage-local
   crates/index-api/Cargo.toml \
   crates/analyzer-unicode/Cargo.toml \
   crates/index-artifact-local/Cargo.toml \
+  crates/index-bm25/Cargo.toml \
+  crates/vector-graph/Cargo.toml \
+  crates/index-ann/Cargo.toml \
   crates/query/Cargo.toml \
   crates/semantic/Cargo.toml \
   crates/resource-api/Cargo.toml \
@@ -25,6 +28,8 @@ if rg -n 'unsafe[[:space:]]*\{' \
   crates/analyzer-unicode \
   crates/index-artifact-local \
   crates/index-bm25 \
+  crates/vector-graph \
+  crates/index-ann \
   crates/query \
   crates/semantic \
   crates/index-catalog \

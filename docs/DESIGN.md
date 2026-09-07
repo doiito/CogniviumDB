@@ -36,6 +36,8 @@ crates/
 ├── analyzer-unicode/       可替换 Analyzer SPI 的 Unicode/CJK+Latin 基线实现
 ├── index-artifact-local/   不可变 generation 制品、canonical manifest、强校验与 quarantine
 ├── index-bm25/             tenant 前缀倒排、positions、BM25、delta overlay 与 artifact reopen
+├── vector-graph/           VectorAlgorithm SPI 的确定性分层邻接图实现
+├── index-ann/              持久向量表、ANN 候选、exact rerank、delta exact 与 Recall gate
 ├── index-scalar/           unique/hash/range/bitmap/temporal
 ├── index-fulltext/         analyzer、posting、BM25、phrase
 ├── index-vector-exact/     精确距离与重排 oracle

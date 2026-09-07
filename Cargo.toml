@@ -9,6 +9,8 @@ members = [
     "crates/analyzer-unicode",
     "crates/index-artifact-local",
     "crates/index-bm25",
+    "crates/vector-graph",
+    "crates/index-ann",
     "crates/index-catalog",
     "crates/index-memory",
     "crates/resource-api",

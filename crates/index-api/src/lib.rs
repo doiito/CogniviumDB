@@ -219,6 +219,154 @@ pub trait Analyzer: Send + Sync + std::fmt::Debug {
     fn analyze(&self, text: &str) -> Result<Vec<AnalyzedToken>>;
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorMetric {
+    Cosine,
+    L2,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VectorPoint {
+    pub tenant: TenantId,
+    pub resource_id: ResourceId,
+    pub vector: Vec<f32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VectorBuildSpec {
+    pub dimension: u32,
+    pub metric: VectorMetric,
+    pub max_neighbors: u16,
+    pub max_layers: u8,
+    pub build_seed: u64,
+}
+
+pub trait VectorCandidateIndex: Send + Sync + std::fmt::Debug {
+    fn search(
+        &self,
+        tenant: &TenantId,
+        query: &[f32],
+        max_visits: u32,
+        limit: u32,
+    ) -> Result<Vec<ResourceId>>;
+    fn point_count(&self) -> u64;
+    fn vector_digest(&self, tenant: &TenantId, resource_id: &ResourceId) -> Result<Option<Digest>>;
+    fn verify(&self) -> Result<()>;
+}
+
+pub trait VectorAlgorithm: Send + Sync + std::fmt::Debug {
+    fn algorithm_id(&self) -> ProviderId;
+    fn version(&self) -> FormatVersion;
+    fn validate(&self, spec: &VectorBuildSpec) -> Result<()>;
+    fn build(&self, spec: &VectorBuildSpec, points: &[VectorPoint]) -> Result<Vec<u8>>;
+    fn open(
+        &self,
+        spec: &VectorBuildSpec,
+        artifact: &[u8],
+    ) -> Result<Box<dyn VectorCandidateIndex>>;
+}
+
+#[derive(Default)]
+pub struct VectorAlgorithmRegistry {
+    algorithms: RwLock<BTreeMap<ProviderId, Arc<dyn VectorAlgorithm>>>,
+}
+
+impl std::fmt::Debug for VectorAlgorithmRegistry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = self.algorithms.read().map_or(0, |values| values.len());
+        formatter
+            .debug_struct("VectorAlgorithmRegistry")
+            .field("algorithm_count", &count)
+            .finish()
+    }
+}
+
+impl VectorAlgorithmRegistry {
+    pub fn register(&self, algorithm: Arc<dyn VectorAlgorithm>) -> Result<()> {
+        let id = algorithm.algorithm_id();
+        let mut algorithms = self.algorithms.write().map_err(|_| {
+            StableError::new("LOCK_POISONED", "vector algorithm registry lock poisoned")
+        })?;
+        if algorithms.insert(id.clone(), algorithm).is_some() {
+            return Err(StableError::new(
+                "DUPLICATE_VECTOR_ALGORITHM",
+                format!("vector algorithm {} is already registered", id.as_str()),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn algorithm(&self, id: &ProviderId) -> Result<Arc<dyn VectorAlgorithm>> {
+        self.algorithms
+            .read()
+            .map_err(|_| {
+                StableError::new("LOCK_POISONED", "vector algorithm registry lock poisoned")
+            })?
+            .get(id)
+            .cloned()
+            .ok_or_else(|| StableError::new("VECTOR_ALGORITHM_UNAVAILABLE", id.as_str()))
+    }
+}
+
+pub fn vector_distance(metric: VectorMetric, left: &[f32], right: &[f32]) -> Result<f32> {
+    if left.is_empty()
+        || left.len() != right.len()
+        || left.iter().chain(right).any(|value| !value.is_finite())
+    {
+        return Err(StableError::new(
+            "INVALID_VECTOR",
+            "vectors must have equal positive dimensions and finite values",
+        ));
+    }
+    match metric {
+        VectorMetric::Cosine => {
+            let (mut dot, mut left_norm, mut right_norm) = (0.0_f32, 0.0_f32, 0.0_f32);
+            for (left, right) in left.iter().zip(right) {
+                dot += left * right;
+                left_norm += left * left;
+                right_norm += right * right;
+            }
+            let divisor = left_norm.sqrt() * right_norm.sqrt();
+            if !divisor.is_finite() || divisor <= f32::EPSILON {
+                return Err(StableError::new(
+                    "INVALID_VECTOR",
+                    "cosine vectors must have a finite non-zero norm",
+                ));
+            }
+            let distance = 1.0 - dot / divisor;
+            if distance.is_finite() {
+                Ok(distance.clamp(0.0, 2.0))
+            } else {
+                Err(StableError::new(
+                    "INVALID_VECTOR",
+                    "cosine distance is non-finite",
+                ))
+            }
+        }
+        VectorMetric::L2 => {
+            let squared = left
+                .iter()
+                .zip(right)
+                .try_fold(0.0_f32, |total, (left, right)| {
+                    let difference = left - right;
+                    let next = total + difference * difference;
+                    next.is_finite().then_some(next)
+                })
+                .ok_or_else(|| StableError::new("INVALID_VECTOR", "L2 distance is non-finite"))?;
+            let distance = squared.sqrt();
+            if distance.is_finite() {
+                Ok(distance)
+            } else {
+                Err(StableError::new(
+                    "INVALID_VECTOR",
+                    "L2 distance is non-finite",
+                ))
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AnalyzerRegistry {
     analyzers: RwLock<BTreeMap<ProviderId, Arc<dyn Analyzer>>>,
@@ -451,6 +599,34 @@ mod tests {
                 .unwrap_err()
                 .code,
             "ANALYZER_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn vector_distance_has_stable_metric_and_numeric_guards() {
+        assert_eq!(
+            vector_distance(VectorMetric::Cosine, &[1.0, 0.0], &[1.0, 0.0]).unwrap(),
+            0.0
+        );
+        assert_eq!(
+            vector_distance(VectorMetric::Cosine, &[1.0, 0.0], &[-1.0, 0.0]).unwrap(),
+            2.0
+        );
+        assert_eq!(
+            vector_distance(VectorMetric::L2, &[0.0, 0.0], &[3.0, 4.0]).unwrap(),
+            5.0
+        );
+        assert_eq!(
+            vector_distance(VectorMetric::L2, &[f32::MAX], &[-f32::MAX])
+                .unwrap_err()
+                .code,
+            "INVALID_VECTOR"
+        );
+        assert_eq!(
+            vector_distance(VectorMetric::Cosine, &[0.0], &[0.0])
+                .unwrap_err()
+                .code,
+            "INVALID_VECTOR"
         );
     }
 }

@@ -239,6 +239,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-index-ann"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-index-artifact-local",
+ "cognivium-types",
+ "cognivium-vector-graph",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cognivium-index-api"
 version = "0.1.0"
 dependencies = [
@@ -365,6 +379,15 @@ version = "0.1.0"
 dependencies = [
  "cognivium-common",
  "serde",
+]
+
+[[package]]
+name = "cognivium-vector-graph"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
 ]
 
 [[package]]

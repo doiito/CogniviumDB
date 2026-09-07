@@ -1,0 +1,231 @@
+use cognivium_common::Result;
+use cognivium_index_api::{VectorBuildSpec, VectorMetric};
+use cognivium_types::{ResourceId, TenantId};
+
+use crate::{Graph, Node, corrupt, entries, invalid_spec, lookup, validate_spec};
+
+const MAGIC: &[u8; 8] = b"CGVGRPH1";
+const MAX_STRING_BYTES: usize = 4_096;
+
+pub(crate) fn encode(graph: &Graph) -> Result<Vec<u8>> {
+    let mut output = MAGIC.to_vec();
+    put_u32(&mut output, graph.spec.dimension);
+    output.push(match graph.spec.metric {
+        VectorMetric::Cosine => 0,
+        VectorMetric::L2 => 1,
+    });
+    put_u16(&mut output, graph.spec.max_neighbors);
+    output.push(graph.spec.max_layers);
+    put_u64(&mut output, graph.spec.build_seed);
+    put_u32(
+        &mut output,
+        u32::try_from(graph.nodes.len()).map_err(|_| invalid_spec())?,
+    );
+    for node in &graph.nodes {
+        put_string(&mut output, node.tenant.as_str())?;
+        put_string(&mut output, node.resource_id.as_str())?;
+        output.push(node.level);
+        for value in &node.vector {
+            put_u32(&mut output, value.to_bits());
+        }
+        for neighbors in &node.neighbors {
+            put_u16(
+                &mut output,
+                u16::try_from(neighbors.len()).map_err(|_| invalid_spec())?,
+            );
+            for neighbor in neighbors {
+                put_u32(&mut output, *neighbor);
+            }
+        }
+    }
+    Ok(output)
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> Result<Graph> {
+    let mut reader = Reader::new(bytes)?;
+    let dimension = reader.u32()?;
+    let metric = match reader.u8()? {
+        0 => VectorMetric::Cosine,
+        1 => VectorMetric::L2,
+        _ => return Err(corrupt()),
+    };
+    let spec = VectorBuildSpec {
+        dimension,
+        metric,
+        max_neighbors: reader.u16()?,
+        max_layers: reader.u8()?,
+        build_seed: reader.u64()?,
+    };
+    validate_spec(&spec).map_err(|_| corrupt())?;
+    let node_count = usize::try_from(reader.u32()?).map_err(|_| corrupt())?;
+    validate_minimum_size(reader.remaining(), node_count, &spec)?;
+    let dimension = usize::try_from(dimension).map_err(|_| corrupt())?;
+    let mut nodes = Vec::new();
+    for _ in 0..node_count {
+        let tenant = TenantId::parse(reader.string()?).map_err(|_| corrupt())?;
+        let resource_id = ResourceId::parse(reader.string()?).map_err(|_| corrupt())?;
+        let level = reader.u8()?;
+        if level >= spec.max_layers {
+            return Err(corrupt());
+        }
+        let mut vector = Vec::new();
+        for _ in 0..dimension {
+            vector.push(f32::from_bits(reader.u32()?));
+        }
+        let mut neighbors = Vec::new();
+        for _ in 0..=level {
+            let count = usize::from(reader.u16()?);
+            if count > usize::from(spec.max_neighbors) {
+                return Err(corrupt());
+            }
+            let mut layer = Vec::new();
+            for _ in 0..count {
+                layer.push(reader.u32()?);
+            }
+            neighbors.push(layer);
+        }
+        nodes.push(Node {
+            tenant,
+            resource_id,
+            vector,
+            level,
+            neighbors,
+        });
+    }
+    reader.finish()?;
+    Ok(Graph {
+        spec,
+        entries: entries(&nodes)?,
+        lookup: lookup(&nodes)?,
+        nodes,
+    })
+}
+
+fn validate_minimum_size(
+    remaining: usize,
+    node_count: usize,
+    spec: &VectorBuildSpec,
+) -> Result<()> {
+    let vector_bytes = usize::try_from(spec.dimension)
+        .ok()
+        .and_then(|dimension| dimension.checked_mul(4))
+        .ok_or_else(corrupt)?;
+    let minimum_per_node = vector_bytes
+        .checked_add(2 + 1 + 2 + 1)
+        .ok_or_else(corrupt)?;
+    if node_count
+        .checked_mul(minimum_per_node)
+        .is_none_or(|minimum| minimum > remaining)
+    {
+        Err(corrupt())
+    } else {
+        Ok(())
+    }
+}
+
+fn put_string(output: &mut Vec<u8>, value: &str) -> Result<()> {
+    if value.is_empty() || value.len() > MAX_STRING_BYTES {
+        return Err(invalid_spec());
+    }
+    put_u16(
+        output,
+        u16::try_from(value.len()).map_err(|_| invalid_spec())?,
+    );
+    output.extend_from_slice(value.as_bytes());
+    Ok(())
+}
+
+fn put_u16(output: &mut Vec<u8>, value: u16) {
+    output.extend_from_slice(&value.to_le_bytes());
+}
+
+fn put_u32(output: &mut Vec<u8>, value: u32) {
+    output.extend_from_slice(&value.to_le_bytes());
+}
+
+fn put_u64(output: &mut Vec<u8>, value: u64) {
+    output.extend_from_slice(&value.to_le_bytes());
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    position: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8]) -> Result<Self> {
+        if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
+            return Err(corrupt());
+        }
+        Ok(Self {
+            bytes,
+            position: MAGIC.len(),
+        })
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.position)
+    }
+
+    fn take(&mut self, length: usize) -> Result<&'a [u8]> {
+        let end = self.position.checked_add(length).ok_or_else(corrupt)?;
+        let value = self.bytes.get(self.position..end).ok_or_else(corrupt)?;
+        self.position = end;
+        Ok(value)
+    }
+
+    fn u8(&mut self) -> Result<u8> {
+        self.take(1)?.first().copied().ok_or_else(corrupt)
+    }
+
+    fn u16(&mut self) -> Result<u16> {
+        Ok(u16::from_le_bytes(
+            self.take(2)?.try_into().map_err(|_| corrupt())?,
+        ))
+    }
+
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(
+            self.take(4)?.try_into().map_err(|_| corrupt())?,
+        ))
+    }
+
+    fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(
+            self.take(8)?.try_into().map_err(|_| corrupt())?,
+        ))
+    }
+
+    fn string(&mut self) -> Result<String> {
+        let length = usize::from(self.u16()?);
+        if length == 0 || length > MAX_STRING_BYTES {
+            return Err(corrupt());
+        }
+        String::from_utf8(self.take(length)?.to_vec()).map_err(|_| corrupt())
+    }
+
+    fn finish(self) -> Result<()> {
+        if self.position == self.bytes.len() {
+            Ok(())
+        } else {
+            Err(corrupt())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn impossible_count_is_rejected_before_allocation() {
+        let mut bytes = MAGIC.to_vec();
+        put_u32(&mut bytes, 2);
+        bytes.push(1);
+        put_u16(&mut bytes, 4);
+        bytes.push(3);
+        put_u64(&mut bytes, 7);
+        put_u32(&mut bytes, u32::MAX);
+        assert_eq!(decode(&bytes).unwrap_err().code, "VECTOR_INDEX_CORRUPT");
+    }
+}

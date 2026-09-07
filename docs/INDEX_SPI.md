@@ -93,6 +93,8 @@ IndexWatermark 包含 base sequence、delta sequence、schema/policy generation�
 
 Analyzer、标量结构、向量 ANN、量化器、图展开后端和 reranker 均为独立 provider 或子 SPI。Analyzer 通过独立 registry 注入，输出 term、position 与 byte offsets，并绑定版本和 config digest。参数通过版本化 schema 校验并计算 digest。算法参数不进入公共 AST；查询只表达全文 Any/All/Phrase、距离空间、召回目标、过滤和预算。
 
+VectorAlgorithm 通过独立 registry 注入，只负责候选图的 build/open/search；ANN provider 拥有精确向量表、delta 合并、rerank 和 Recall gate。候选图必须报告 point count，并按 tenant/resource 返回内嵌向量摘要，provider 在打开和 verify 时与精确表逐项交叉验证，防止两个结构分别合法但集合或向量不一致。
+
 向量 descriptor 固定 dimension、element type、metric 和 embedding generation，维度错误在 bind 阶段失败。缺失 provider 使对应索引 unavailable，主库仍可走精确路径；禁止静默改用语义不同的 provider。
 
 ## 注册与发布门禁
