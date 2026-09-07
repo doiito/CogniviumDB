@@ -442,6 +442,16 @@ pub trait IndexBuilder: Send {
 pub struct IndexBuildOutput {
     pub index: Box<dyn MutableIndex>,
     pub artifact_files: BTreeMap<String, Vec<u8>>,
+    pub verification: IndexVerificationReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct IndexVerificationReport {
+    pub checked_files: u32,
+    pub checked_entries: u64,
+    pub exact_samples: u32,
+    pub recall_at_k: Option<f32>,
+    pub recall_k: Option<u32>,
 }
 
 pub trait IndexProvider: Send + Sync {

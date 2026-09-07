@@ -11,8 +11,8 @@ use cognivium_common::{Digest, ResourceBudget, Result, StableError};
 use cognivium_index_api::{
     Analyzer, AnalyzerRegistry, ArtifactSnapshot, CapabilitySet, ConsistencyCapability,
     DeltaOperation, FormatVersion, FullTextMode, Index, IndexBuildOutput, IndexBuilder, IndexDelta,
-    IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics, IndexWatermark, MutableIndex,
-    QueryCapability, descriptor_digest,
+    IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics, IndexVerificationReport,
+    IndexWatermark, MutableIndex, QueryCapability, descriptor_digest,
 };
 use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
@@ -490,6 +490,7 @@ impl IndexBuilder for Builder {
             .values()
             .map(|bytes| bytes.len() as u64)
             .sum();
+        let checked_entries = base.documents.len() as u64;
         let base_watermark = IndexWatermark {
             base_seq: self.watermark,
             delta_seq: self.watermark,
@@ -512,6 +513,13 @@ impl IndexBuilder for Builder {
         Ok(IndexBuildOutput {
             index: Box::new(index),
             artifact_files,
+            verification: IndexVerificationReport {
+                checked_files: 3,
+                checked_entries,
+                exact_samples: 0,
+                recall_at_k: None,
+                recall_k: None,
+            },
         })
     }
 }

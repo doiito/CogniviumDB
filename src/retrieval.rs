@@ -18,7 +18,8 @@ struct Candidate {
 
 pub(crate) fn retrieve(
     state: &State,
-    index: &dyn Index,
+    text_index: &dyn Index,
+    vector_index: &dyn Index,
     tenant: &str,
     request: &RetrievalRequest,
 ) -> Result<EvidenceBundle> {
@@ -41,7 +42,14 @@ pub(crate) fn retrieve(
     let mut vector_ranked = Vec::new();
     let mut degradation = Vec::new();
     let indexed_ids = if snapshot == state.commit_seq {
-        match index_candidates(index, tenant, request, &query_terms, snapshot) {
+        match index_candidates(
+            text_index,
+            vector_index,
+            tenant,
+            request,
+            &query_terms,
+            snapshot,
+        ) {
             Ok(ids) => Some(ids),
             Err(error) => {
                 degradation.push(format!("index fallback: {error}"));
@@ -181,12 +189,15 @@ pub(crate) fn retrieve(
             expanded_candidates: expanded,
             filtered_candidates: seed_count,
             elapsed_micros,
+            text_index_generation: text_index.descriptor().generation.0,
+            vector_index_generation: vector_index.descriptor().generation.0,
         },
     })
 }
 
 fn index_candidates(
-    index: &dyn Index,
+    text_index: &dyn Index,
+    vector_index: &dyn Index,
     tenant: &str,
     request: &RetrievalRequest,
     query_terms: &HashSet<String>,
@@ -202,7 +213,7 @@ fn index_candidates(
     if !query_terms.is_empty() {
         let mut terms: Vec<_> = query_terms.iter().cloned().collect();
         terms.sort();
-        let result = index.search(
+        let result = text_index.search(
             &IndexQuery::FullText {
                 tenant: tenant.clone(),
                 terms,
@@ -215,7 +226,7 @@ fn index_candidates(
         ids.extend(result.ids.iter().map(|id| id.as_str().to_owned()));
     }
     if !request.query_vector.is_empty() {
-        let result = index.search(
+        let result = vector_index.search(
             &IndexQuery::VectorKnn {
                 tenant,
                 vector: request.query_vector.clone(),

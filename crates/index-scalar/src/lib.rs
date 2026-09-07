@@ -6,8 +6,8 @@ use std::sync::RwLock;
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
 use cognivium_index_api::{
     CapabilitySet, ConsistencyCapability, DeltaOperation, Index, IndexBuildOutput, IndexBuilder,
-    IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics, IndexWatermark,
-    MutableIndex, QueryCapability,
+    IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
+    IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability,
 };
 use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
@@ -271,6 +271,7 @@ impl IndexBuilder for Builder {
         Ok(IndexBuildOutput {
             index: Box::new(index),
             artifact_files: BTreeMap::new(),
+            verification: IndexVerificationReport::default(),
         })
     }
 }

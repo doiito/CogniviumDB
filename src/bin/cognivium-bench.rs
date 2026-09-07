@@ -3,7 +3,10 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use clap::Parser;
-use cogniviumdb::model::{EvidenceInput, ObservationInput, RetrievalRequest, TypedValue};
+use cogniviumdb::model::{
+    EvidenceInput, IndexActivationRequest, IndexBuildRequest, ObservationInput, RetrievalRequest,
+    TypedValue,
+};
 use cogniviumdb::{Database, DatabaseConfig};
 use serde::Serialize;
 
@@ -13,18 +16,28 @@ struct Args {
     data_dir: PathBuf,
     #[arg(long, default_value_t = 10_000)]
     records: usize,
+    #[arg(long, default_value_t = 200)]
+    query_iterations: usize,
+    #[arg(long)]
+    persistent_indexes: bool,
 }
 
 #[derive(Debug, Serialize)]
 struct Report {
     records: usize,
+    persistent_indexes: bool,
     write_seconds: f64,
     writes_per_second: f64,
+    index_build_millis: Option<u128>,
+    artifact_bytes: u64,
     query_iterations: usize,
     query_p50_micros: u128,
     query_p95_micros: u128,
+    query_p99_micros: u128,
     database_bytes: u64,
     commit_seq: u64,
+    text_index_generation: u64,
+    vector_index_generation: u64,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -56,14 +69,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
     let write_seconds = started.elapsed().as_secs_f64();
-    let query_iterations = 200;
+    let index_build_millis = if args.persistent_indexes {
+        let started = Instant::now();
+        db.build_index_generation(
+            "system",
+            "benchmark-bm25-build",
+            &IndexBuildRequest {
+                index_id: "claim-fulltext".into(),
+                provider: "builtin.bm25".into(),
+                config: serde_json::json!({}),
+            },
+        )?;
+        db.activate_index_generation(
+            "system",
+            "claim-fulltext",
+            "benchmark-bm25-activate",
+            &IndexActivationRequest {
+                generation: 2,
+                expected_active_generation: None,
+            },
+        )?;
+        db.build_index_generation(
+            "system",
+            "benchmark-ann-build",
+            &IndexBuildRequest {
+                index_id: "claim-vector".into(),
+                provider: "builtin.ann".into(),
+                config: serde_json::json!({"dimension": 3}),
+            },
+        )?;
+        db.activate_index_generation(
+            "system",
+            "claim-vector",
+            "benchmark-ann-activate",
+            &IndexActivationRequest {
+                generation: 2,
+                expected_active_generation: None,
+            },
+        )?;
+        Some(started.elapsed().as_millis())
+    } else {
+        None
+    };
+    if args.query_iterations == 0 {
+        return Err("query_iterations must be positive".into());
+    }
+    let query_iterations = args.query_iterations;
     let mut latencies = Vec::with_capacity(query_iterations);
     for _ in 0..query_iterations {
         let started = Instant::now();
         let result = db.retrieve(
             "benchmark",
             &RetrievalRequest {
-                query: "设备状态知识".into(),
+                query: "42".into(),
                 query_vector: vec![1.0, 1.0, 0.5],
                 max_hops: 2,
                 max_candidates: 100,
@@ -82,13 +140,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let database_bytes = directory_bytes(&args.data_dir)?;
     let report = Report {
         records: args.records,
+        persistent_indexes: args.persistent_indexes,
         write_seconds,
         writes_per_second: args.records as f64 / write_seconds,
+        index_build_millis,
+        artifact_bytes: directory_bytes(&args.data_dir.join("index-artifacts"))?,
         query_iterations,
         query_p50_micros: latencies[query_iterations / 2],
         query_p95_micros: latencies[query_iterations * 95 / 100],
+        query_p99_micros: latencies[query_iterations * 99 / 100],
         database_bytes,
         commit_seq: metrics.commit_seq,
+        text_index_generation: metrics.claim_index_generation,
+        vector_index_generation: metrics.claim_vector_index_generation,
     };
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())

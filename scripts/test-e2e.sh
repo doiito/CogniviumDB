@@ -86,24 +86,38 @@ index_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/in
 echo "${index_activation}" | grep -q '"commit_seq":11'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"prefix","field":"uri","prefix":"urn:e2e"},"limit":10}' | grep -q "${artifact_id}"
+bm25_generation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-build-2' -d '{"index_id":"claim-fulltext","provider":"builtin.bm25","config":{}}')"
+echo "${bm25_generation}" | grep -q '"commit_seq":12'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-activate-2' -d '{"generation":2,"expected_active_generation":null}' | grep -q '"commit_seq":13'
+ann_generation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-ann-build-2' -d '{"index_id":"claim-vector","provider":"builtin.ann","config":{"dimension":3}}')"
+echo "${ann_generation}" | grep -q '"commit_seq":14'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-vector/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-ann-activate-2' -d '{"generation":2,"expected_active_generation":null}' | grep -q '"commit_seq":15'
+delta_payload='{"subject":"entity:server-2","predicate":"status","object":{"type":"string","value":"recovering"},"valid_from":0,"confidence":0.99,"evidence":{"artifact_uri":"urn:log:43","content_hash":"sha256:def","locator":"line:9","trust":0.96},"embedding":[0.1,0.9,0.1],"text":"持久索引增量 persistent delta"}'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/external-observations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: persistent-index-delta-1' -d "${delta_payload}" | grep -q '"commitSeq":16'
+persistent_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/graph-rag" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"query":"persistent delta","query_vector":[0.1,0.9,0.1],"max_hops":1,"max_candidates":50,"max_evidence":20,"valid_time":1}')"
+echo "${persistent_bundle}" | grep -q 'entity:server-2'
+echo "${persistent_bundle}" | grep -q '"text_index_generation":2'
+echo "${persistent_bundle}" | grep -q '"vector_index_generation":2'
+curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"artifact":{"manifest_digest"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-vector/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"recall_at_k"'
 shape_set="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/shapes" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: shape-register-1' -d '{"shape_set_id":"e2e-entity-contract","actor":"e2e-schema-admin","document":{"shapes":[{"shape_id":"e2e-entity-shape","target":"entity","properties":[{"path":"state","min_count":1,"max_count":1,"datatype":"string","in":["ready"]}]}]}}')"
-echo "${shape_set}" | grep -q '"commit_seq":12'
+echo "${shape_set}" | grep -q '"commit_seq":17'
 shape_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/shapes/e2e-entity-contract/activate" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: shape-activate-1' -d '{"generation":1,"expected_active_generation":null,"actor":"e2e-schema-admin"}')"
-echo "${shape_activation}" | grep -q '"commit_seq":13'
+echo "${shape_activation}" | grep -q '"commit_seq":18'
 invalid_shape_status="$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: shape-invalid-resource' -d '{"payload":{"kind":"entity","canonical_id":"e2e-invalid-state","entity_type":"service","state":"blocked"}}')"
 test "${invalid_shape_status}" = "400"
 ontology="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/ontologies" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: ontology-register-1' -d '{"ontology_id":"e2e-people","actor":"e2e-schema-admin","deadline_ms":1000,"document":{"axioms":[{"kind":"subclass","subject":"urn:type:Employee","object":"urn:type:Person"}]}}')"
-echo "${ontology}" | grep -q '"commit_seq":14'
+echo "${ontology}" | grep -q '"commit_seq":19'
 ontology_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/ontologies/e2e-people/activate" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: ontology-activate-1' -d '{"generation":1,"expected_active_generation":null,"actor":"e2e-schema-admin"}')"
-echo "${ontology_activation}" | grep -q '"commit_seq":15'
+echo "${ontology_activation}" | grep -q '"commit_seq":20'
 projection_set="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/projections" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: projection-register-1' -d '{"projection_set_id":"e2e-person-view","actor":"e2e-schema-admin","document":{"rules":[{"rule_id":"person-v1","target_type":"urn:type:Person","target_kind":"entity","fields":[{"source":"@id","target":"id","datatype":"iri","cardinality":"one","required":true},{"source":"https://schema.example/name","target":"name","datatype":"string","cardinality":"one","required":true}]}]}}')"
-echo "${projection_set}" | grep -q '"commit_seq":16'
+echo "${projection_set}" | grep -q '"commit_seq":21'
 projection_build="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/projections/e2e-person-view/build" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: projection-build-1' -d '{"generation":1,"actor":"e2e-schema-admin","deadline_ms":1000}')"
-echo "${projection_build}" | grep -q '"commit_seq":17'
+echo "${projection_build}" | grep -q '"commit_seq":22'
 projection_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/projections/e2e-person-view/activate" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: projection-activate-1' -d '{"generation":1,"expected_active_generation":null,"actor":"e2e-schema-admin"}')"
-echo "${projection_activation}" | grep -q '"commit_seq":18'
+echo "${projection_activation}" | grep -q '"commit_seq":23'
 semantic_document="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/semantic/documents" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: semantic-document-1' -d "{\"id\":\"semantic-e2e-1\",\"context_hash\":\"${context_hash}\",\"document\":{\"@id\":\"urn:employee:1\",\"@type\":\"urn:type:Employee\",\"name\":\"Ada\"},\"ontology_id\":\"e2e-people\",\"projection_set_id\":\"e2e-person-view\",\"deadline_ms\":1000}")"
-echo "${semantic_document}" | grep -q '"commit_seq":19'
+echo "${semantic_document}" | grep -q '"commit_seq":24'
 curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1" -H 'authorization: Bearer integration-key' | grep -q '"projection_status":"succeeded"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1/derived" -H 'authorization: Bearer integration-key' | grep -q 'urn:type:Person'
 curl --fail --silent "http://127.0.0.1:${port}/v1/projections/e2e-person-view/rows" -H 'authorization: Bearer integration-key' | grep -q '"name":"Ada"'
@@ -112,8 +126,8 @@ kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
 target/production/cogniviumd verify --data-dir "${data_dir}" | grep -q '"valid": true'
-target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 19'
-target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 19'
+target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 24'
+target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 24'
 target/production/cogniviumd verify --data-dir "${test_root}/backup" | grep -q '"valid": true'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
@@ -130,12 +144,17 @@ curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-e2e" -
 curl --fail --silent "http://127.0.0.1:${port}/v1/execution-receipts/${receipt_id}" -H 'authorization: Bearer integration-key' | grep -q 'inv-e2e'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim) FOR VALID TIME AS OF 1 AS OF SYSTEM TIME 1 RETURN c","max_rows":10}' | grep -q 'entity:server-1'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-vector/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/schema/shapes" -H 'authorization: Bearer integration-key' | grep -q '"active":true'
 curl --fail --silent "http://127.0.0.1:${port}/v1/schema/ontologies" -H 'authorization: Bearer integration-key' | grep -q '"active":true'
 curl --fail --silent "http://127.0.0.1:${port}/v1/schema/projections" -H 'authorization: Bearer integration-key' | grep -q '"status":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1" -H 'authorization: Bearer integration-key' | grep -q '"projection_status":"succeeded"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/projections/e2e-person-view/rows" -H 'authorization: Bearer integration-key' | grep -q '"name":"Ada"'
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"resource_index_generation":2'
+curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_index_generation":2'
+curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_vector_index_generation":2'
+curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":2'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, knowledge, resources, memory, provenance, receipts, CDC cursor, index generation activation, checkpoint, backup and restart recovery'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, artifact backup and restart recovery'

@@ -69,6 +69,11 @@ uuid = { version = "1.26.0", features = ["v7", "serde"] }
 cognivium-common = { path = "crates/common" }
 cognivium-types = { path = "crates/types" }
 cognivium-index-api = { path = "crates/index-api" }
+cognivium-analyzer-unicode = { path = "crates/analyzer-unicode" }
+cognivium-index-artifact-local = { path = "crates/index-artifact-local" }
+cognivium-index-bm25 = { path = "crates/index-bm25" }
+cognivium-vector-graph = { path = "crates/vector-graph" }
+cognivium-index-ann = { path = "crates/index-ann" }
 cognivium-index-catalog = { path = "crates/index-catalog" }
 cognivium-index-memory = { path = "crates/index-memory" }
 cognivium-resource-api = { path = "crates/resource-api" }

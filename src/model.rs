@@ -259,6 +259,10 @@ pub struct RetrievalTrace {
     pub expanded_candidates: usize,
     pub filtered_candidates: usize,
     pub elapsed_micros: u64,
+    #[serde(default)]
+    pub text_index_generation: u64,
+    #[serde(default)]
+    pub vector_index_generation: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -489,6 +493,8 @@ pub struct QueryPlanTrace {
     pub filtered_rows: Option<usize>,
     pub elapsed_micros: Option<u64>,
     pub claim_index_generation: u64,
+    #[serde(default)]
+    pub claim_vector_index_generation: u64,
     pub resource_index_generation: u64,
     pub index_watermarks: BTreeMap<String, u64>,
     pub degraded: bool,

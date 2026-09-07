@@ -11,15 +11,15 @@
 | 双时态当前与历史读 | Complete | Claim version interval 与 snapshot/valid-time 测试 | 新资源类型复用相同语义 |
 | staging/review/晋升/撤销/替代 | Partial | review、promotion、claim transition 已持久化 | 批量撤销、冲突边、quarantine TTL |
 | JSON-LD/Context/Shape/Ontology | Partial | tenant Context 编译证明、named-node safe-profile、ShapeSet 门禁；Ontology DAG/闭包/alias/same-as/domain/range 推理；versioned canonical document、派生证明；ProjectionSet shadow build、failed/ready/active/retired、CAS、typed rows、A/B read、WAL/checkpoint/backup recovery | 标准全量用例、blank-node dataset canonicalization、完整 Shape Core/标准语法、选定规则增量 dependency tracking、compacted/N-Quads export |
-| 图/中文全文/向量/标量/时间联合检索 | Partial | 可注册 Analyzer 和 VectorAlgorithm 子 SPI；中文 unigram/bigram 与 Latin position/offset；持久 BM25 provider 的 tenant postings、Any/All/Phrase、delta overlay、delete、稳定评分、artifact reopen 与 exact oracle；持久 ANN provider 的 tenant 分层图、独立精确向量表、base+delta exact merge、exact rerank、Recall@K gate、artifact reopen 与交叉摘要证明；精确向量、有界图扩展、可扩展 exact/range/prefix/temporal provider、权威时态过滤 | BM25/ANN Engine generation 集成、CSR/CSC、联合成本模型 |
+| 图/中文全文/向量/标量/时间联合检索 | Partial | 可注册 Analyzer 和 VectorAlgorithm 子 SPI；中文 unigram/bigram 与 Latin position/offset；持久 BM25 provider 的 tenant postings、Any/All/Phrase、delta overlay、delete、稳定评分、artifact reopen 与 exact oracle；持久 ANN provider 的 tenant 分层图、独立精确向量表、base+delta exact merge、exact rerank、Recall@K gate、artifact reopen 与交叉摘要证明；Engine generation build/open/catch-up/activation/rollback/backup/fallback 已集成；精确向量、有界图扩展、可扩展 exact/range/prefix/temporal provider、权威时态过滤 | CSR/CSC 图存储、联合成本模型、分层规模认证 |
 | EvidenceBundle/answer verification | Complete | strict evidence linkage、conflict/missing/degradation、verify-answer | 评测集持续回归 |
 | ExternalProvenanceRef/ExecutionReceipt | Complete | 不透明来源、digest/时间/快照校验、同租户引用、回读与恢复测试 | 持续做兼容回归 |
 | durable Agent memory | Partial | Working/Episodic/Procedural/Reflective 类型、TTL 权威过滤、来源、版本/tombstone/恢复 | 记忆全文和时间索引、历史查询 |
 | CDC/Transactional Outbox | Complete | 与知识事务共提交、tenant+consumer cursor、单调幂等 ack、lag metric、恢复测试 | 持续做多消费者压测 |
-| 备份/恢复/校验/迁移 | Partial | 分段 WAL、checkpoint、backup/verify 与 E2E | 专用 migrate、保留策略与 WAL 安全回收 |
+| 备份/恢复/校验/迁移 | Partial | 分段 WAL、checkpoint、持久索引 artifact 强校验复制、backup/verify 与恢复 E2E | 专用 migrate、保留策略与 WAL 安全回收 |
 | Rust/Go/Java 8 SDK/C ABI | Missing | Rust crate 仅为内部 API | 版本化客户端与 ABI 兼容测试 |
 | 查询语言/优化器/Explain | Partial | 独立 parser/binder/logical-plan crate、参数化 Claim/Resource 单节点只读子集、强制 tenant/time/policy 算子、稳定 plan digest、Explain/Analyze、deadline/row budget、HTTP E2E | 关系模式、join/aggregate/path、基于统计的物理规划、完整兼容测试 |
-| 在线索引重建/generation 切换 | Partial | durable catalog、固定快照 shadow build、provider 配置摘要校验、CAS 激活、共享 handle 切换、retained rollback、WAL/checkpoint 恢复与 HTTP E2E；独立 ArtifactStore 已实现 canonical manifest、不可变原子发布、打开强校验、资源上限、quarantine 与 sync/rename 故障注入 | provider artifact open/verify 集成、并发 reader/切换压力、lease-aware 安全回收 |
+| 在线索引重建/generation 切换 | Partial | durable catalog、固定快照 shadow build、provider 配置摘要校验、CAS 激活、Arc reader pin/切换并发压力、retained rollback、provider artifact publish/open/verify、base 后增量追平、WAL/checkpoint/backup 恢复与 HTTP E2E；ArtifactStore 提供 canonical manifest、不可变原子发布、强校验、资源上限、quarantine 与 sync/rename 故障注入 | lease/snapshot/backup-aware 安全回收与自动 rebuild/backpressure |
 | 高可用/只读副本/分片 | Missing | 单 writer 锁 | 同步协议、fencing、failover 故障矩阵 |
 
 ## 非功能验收
@@ -27,10 +27,10 @@
 | 验收面 | 状态 | 当前证据 | 未完成门禁 |
 |---|---|---|---|
 | strict commit/crash recovery | Partial | frame CRC/marker、sealed hash chain、tail truncation、checkpoint/WAL 对比 | 每个 fsync/rename 故障点矩阵、断电环境 |
-| snapshot/read-your-writes/index lag | Partial | 单提交器、实际 handle watermark 校验、损坏/落后时权威重建或查询回退 | stale generation/在线 rebuild 并发压测 |
+| snapshot/read-your-writes/index lag | Partial | 单提交器、实际 handle watermark 校验、持久 base 后 delta catch-up、reader/activation 并发压测、损坏/落后时权威重建或查询回退 | 大规模 stale generation 与持续写入 rebuild 压测 |
 | 安全与治理 | Partial | bearer 租户映射、定长比较、输入上限、远程 Context 拒绝 | capability/RBAC/ABAC、加密/KMS、删除保留、SBOM/签名/渗透 |
-| 可观测/可复现 | Partial | 结构化 trace、核心 metrics、固定 snapshot | 全链路阶段耗时、generation/policy digest、Explain Analyze |
-| 性能 | Partial | production profile 的 1k 回归基线 | 超内存数据、并发、冷缓存、备份/compaction 下 P99 |
+| 可观测/可复现 | Partial | 结构化 trace、全文/向量 generation 与 watermark、artifact open/fallback/quarantine metrics、固定 snapshot | 全链路阶段耗时、policy/config digest、provider 内部访问量 |
+| 性能 | Partial | production profile 的 1k 精确与持久 BM25/ANN 对照基线，含 P50/P95/P99、build time 和 artifact bytes | 10k/100k/1m、超内存、并发、冷缓存、备份/compaction 下 P99 |
 | 长稳和升级 | Missing | CI 单次门禁 | 30 天 soak、磁盘满、密钥轮换、上一版本升级/回滚 |
 
 ## 完成规则

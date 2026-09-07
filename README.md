@@ -2,7 +2,7 @@
 
 CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原子事实、证据、来源、双时态和检索轨迹放在同一提交序列中，为应用提供可恢复、可审计、可复现的知识读写服务。
 
-当前仓库交付的是可运行的 Production Preview。它已实现分段 WAL、checkpoint 恢复、幂等摄取、租户隔离、确定性知识晋升、双时态查询、证据约束、可预算混合检索、类型化 Resource/Entity/Artifact/Chunk、持久 Agent Memory、外部来源与执行回执、带 durable consumer cursor 的 CDC/Outbox、Context 内容证明与 named-node semantic safe profile、generation 化 Shape 写门禁、受控 Ontology 闭包/推理、versioned canonical semantic document，以及 typed projection shadow build/CAS/materialization/A-B read、参数化只读查询与 Explain/Analyze 子集、可扩展 provider 的在线索引 generation 构建、激活与回滚。完整关系查询和成本优化、完整语义标准 profile、持久近似向量索引、跨语言 SDK、在线副本和长期稳定性认证仍在路线图中；精确状态以 [需求追踪矩阵](docs/REQUIREMENTS_TRACEABILITY.md) 为准。
+当前仓库交付的是可运行的 Production Preview。它已实现分段 WAL、checkpoint 恢复、幂等摄取、租户隔离、确定性知识晋升、双时态查询、证据约束、可预算混合检索、类型化 Resource/Entity/Artifact/Chunk、持久 Agent Memory、外部来源与执行回执、带 durable consumer cursor 的 CDC/Outbox、Context 内容证明与 named-node semantic safe profile、generation 化 Shape 写门禁、受控 Ontology 闭包/推理、versioned canonical semantic document，以及 typed projection shadow build/CAS/materialization/A-B read、参数化只读查询与 Explain/Analyze 子集。索引层提供可注册 Analyzer、VectorAlgorithm、IndexProvider 和 ArtifactStore，支持持久 BM25/ANN generation 的不可变发布、校验打开、增量追平、原子切换、回滚、备份恢复、损坏隔离与精确降级。完整关系查询和成本优化、完整语义标准 profile、跨语言 SDK、在线副本和长期稳定性认证仍在路线图中；精确状态以 [需求追踪矩阵](docs/REQUIREMENTS_TRACEABILITY.md) 为准。
 
 ## 快速开始
 
@@ -72,5 +72,7 @@ cargo test --all-targets
 ./scripts/test-e2e.sh
 ./scripts/bench.sh
 ```
+
+持久 BM25/ANN 目前必须由 system 管理身份显式 build/activate；默认精确 provider 是正确性 oracle 和小数据降级路径。未完成目标数据规模和目标介质容量认证前，不应把本仓库的 smoke benchmark 当作容量承诺。
 
 模块化详细设计与 Index SPI 见 [docs/DESIGN.md](docs/DESIGN.md)、[docs/INDEX_SPI.md](docs/INDEX_SPI.md)、[docs/SCALAR_INDEX_DESIGN.md](docs/SCALAR_INDEX_DESIGN.md)、[docs/PERSISTENT_RETRIEVAL_INDEX_DESIGN.md](docs/PERSISTENT_RETRIEVAL_INDEX_DESIGN.md) 和 [docs/RESOURCE_MEMORY_DESIGN.md](docs/RESOURCE_MEMORY_DESIGN.md)。威胁边界与验证证据见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/ASSESSMENT.md](docs/ASSESSMENT.md)、[docs/TESTING.md](docs/TESTING.md)、[docs/OPERATIONS.md](docs/OPERATIONS.md) 和 [docs/REQUIREMENTS_TRACEABILITY.md](docs/REQUIREMENTS_TRACEABILITY.md)。

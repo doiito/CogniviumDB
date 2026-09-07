@@ -9,12 +9,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use uuid::Uuid;
 
+use cognivium_analyzer_unicode::UnicodeAnalyzer;
 use cognivium_common::{Deadline, Digest, ResourceBudget};
+use cognivium_index_ann::AnnIndexProvider;
 use cognivium_index_api::{
-    DeltaOperation, FormatVersion, IndexDelta, IndexDescriptor, IndexProvider, IndexRegistry,
-    MutableIndex,
+    AnalyzerRegistry, ArtifactKey, ArtifactManifestSeed, ArtifactStore, DeltaOperation,
+    FormatVersion, IndexBuildOutput, IndexDelta, IndexDescriptor, IndexProvider, IndexRegistry,
+    MutableIndex, VectorAlgorithmRegistry, descriptor_digest,
 };
-use cognivium_index_catalog::IndexCatalog;
+use cognivium_index_artifact_local::LocalArtifactStore;
+use cognivium_index_bm25::Bm25IndexProvider;
+use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_query::{BoundPredicate, BoundQuery, EntityKind, ExplainMode};
@@ -28,6 +33,7 @@ use cognivium_storage_api::{
 };
 use cognivium_storage_local::LocalStorage;
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
+use cognivium_vector_graph::DeterministicLayeredGraph;
 
 use crate::error::{Error, Result};
 use crate::model::*;
@@ -104,6 +110,9 @@ pub struct Metrics {
     reviewed: AtomicU64,
     queries: AtomicU64,
     recoveries: AtomicU64,
+    index_artifact_opens: AtomicU64,
+    index_artifact_fallbacks: AtomicU64,
+    index_artifact_quarantines: AtomicU64,
     ready: AtomicBool,
 }
 
@@ -127,9 +136,14 @@ pub struct MetricsSnapshot {
     pub reviewed_total: u64,
     pub queries_total: u64,
     pub recoveries_total: u64,
+    pub index_artifact_opens_total: u64,
+    pub index_artifact_fallbacks_total: u64,
+    pub index_artifact_quarantines_total: u64,
     pub ready: bool,
     pub index_delta_seq: u64,
     pub claim_index_generation: u64,
+    pub claim_vector_index_delta_seq: u64,
+    pub claim_vector_index_generation: u64,
     pub resource_index_delta_seq: u64,
     pub resource_index_generation: u64,
     pub storage_head: u64,
@@ -180,8 +194,10 @@ pub struct Database {
     commit_lock: Mutex<()>,
     metrics: Metrics,
     claim_index: RwLock<Arc<dyn MutableIndex>>,
+    claim_vector_index: RwLock<Arc<dyn MutableIndex>>,
     resource_index: RwLock<Arc<dyn MutableIndex>>,
     index_registry: Arc<IndexRegistry>,
+    artifact_store: LocalArtifactStore,
     retained_indexes: Mutex<RetainedIndexHandles>,
     storage: LocalStorage,
     _lock: DatabaseLock,
@@ -191,7 +207,11 @@ pub struct Database {
 struct BuiltIndexes {
     registry: Arc<IndexRegistry>,
     claim: Arc<dyn MutableIndex>,
+    claim_vector: Arc<dyn MutableIndex>,
     resource: Arc<dyn MutableIndex>,
+    artifact_opens: u64,
+    artifact_fallbacks: u64,
+    artifact_quarantines: u64,
 }
 
 impl Database {
@@ -201,6 +221,8 @@ impl Database {
         validate_format(&config.data_dir)?;
         let (wal, records) = Wal::open(&config.data_dir)?;
         let storage = LocalStorage::open(&config.data_dir).map_err(storage_error)?;
+        let artifact_store = LocalArtifactStore::open(config.data_dir.join("index-artifacts"))
+            .map_err(index_error)?;
         let storage_head = storage.head().map_err(storage_error)?.0;
         let wal_head = records.last().map_or(0, DurableRecord::commit_seq);
         if storage_head > wal_head {
@@ -244,25 +266,25 @@ impl Database {
             publish_storage_record(&storage, &record)?;
             apply_durable_record(&mut state, record)?;
         }
-        let indexes = build_indexes(&state)?;
-        let retained_indexes = BTreeMap::from([
-            (
-                (
-                    indexes.claim.descriptor().id.clone(),
-                    indexes.claim.descriptor().generation,
-                ),
-                indexes.claim.clone(),
-            ),
-            (
-                (
-                    indexes.resource.descriptor().id.clone(),
-                    indexes.resource.descriptor().generation,
-                ),
-                indexes.resource.clone(),
-            ),
-        ]);
+        let indexes = build_indexes(&state, &artifact_store)?;
+        let mut retained_indexes = BTreeMap::new();
+        for index in [&indexes.claim, &indexes.claim_vector, &indexes.resource] {
+            retained_indexes.insert(
+                (index.descriptor().id.clone(), index.descriptor().generation),
+                index.clone(),
+            );
+        }
         let metrics = Metrics::default();
         metrics.recoveries.store(1, Ordering::Relaxed);
+        metrics
+            .index_artifact_opens
+            .store(indexes.artifact_opens, Ordering::Relaxed);
+        metrics
+            .index_artifact_fallbacks
+            .store(indexes.artifact_fallbacks, Ordering::Relaxed);
+        metrics
+            .index_artifact_quarantines
+            .store(indexes.artifact_quarantines, Ordering::Relaxed);
         metrics.ready.store(true, Ordering::Release);
         Ok(Self {
             config,
@@ -271,8 +293,10 @@ impl Database {
             commit_lock: Mutex::new(()),
             metrics,
             claim_index: RwLock::new(indexes.claim),
+            claim_vector_index: RwLock::new(indexes.claim_vector),
             resource_index: RwLock::new(indexes.resource),
             index_registry: indexes.registry,
+            artifact_store,
             retained_indexes: Mutex::new(retained_indexes),
             storage,
             _lock: lock,
@@ -595,8 +619,15 @@ impl Database {
         }
         self.metrics.queries.fetch_add(1, Ordering::Relaxed);
         let state = self.state.read().map_err(lock_error)?;
-        let claim_index = self.claim_index.read().map_err(lock_error)?;
-        retrieval::retrieve(&state, claim_index.as_ref(), tenant, request)
+        let claim_index = self.claim_index.read().map_err(lock_error)?.clone();
+        let claim_vector_index = self.claim_vector_index.read().map_err(lock_error)?.clone();
+        retrieval::retrieve(
+            &state,
+            claim_index.as_ref(),
+            claim_vector_index.as_ref(),
+            tenant,
+            request,
+        )
     }
 
     pub fn transition_claim(
@@ -2178,21 +2209,80 @@ impl Database {
             generation: Generation(generation),
             config_digest,
         };
-        let index = build_shadow_index(&state, &self.index_registry, descriptor.clone(), &config)?;
-        index
+        let output = build_shadow_index(&state, &self.index_registry, descriptor.clone(), &config)?;
+        let artifact_base_watermark = output.index.watermark();
+        let verification = output.verification;
+        let mut published_key = None;
+        let (index, artifact) = if output.artifact_files.is_empty() {
+            (output.index, None)
+        } else {
+            let key = ArtifactKey {
+                index_id: index_id.clone(),
+                generation: Generation(generation),
+            };
+            let manifest = self
+                .artifact_store
+                .publish(
+                    ArtifactManifestSeed {
+                        format: descriptor.format,
+                        key: key.clone(),
+                        provider: descriptor.provider.clone(),
+                        descriptor_digest: descriptor_digest(&descriptor).map_err(index_error)?,
+                        config_digest: descriptor.config_digest.clone(),
+                        watermark: artifact_base_watermark,
+                    },
+                    output.artifact_files,
+                )
+                .map_err(index_error)?;
+            published_key = Some(key.clone());
+            let snapshot = match self.artifact_store.open(&key, &manifest.manifest_digest) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    self.quarantine_artifact(&key, "post-publish open failed");
+                    return Err(index_error(error));
+                }
+            };
+            let reopened = match provider.open(descriptor.clone(), &config, snapshot) {
+                Ok(index) => index,
+                Err(error) => {
+                    self.quarantine_artifact(&key, "post-publish provider verify failed");
+                    return Err(index_error(error));
+                }
+            };
+            self.metrics
+                .index_artifact_opens
+                .fetch_add(1, Ordering::Relaxed);
+            (
+                reopened,
+                Some(GenerationArtifact {
+                    manifest_digest: manifest.manifest_digest,
+                    watermark: artifact_base_watermark,
+                    total_bytes: manifest.body.total_bytes,
+                    verification,
+                }),
+            )
+        };
+        if let Err(error) = index
             .apply(&[noop_index_delta(commit_seq)?])
-            .map_err(index_error)?;
-        index.verify().map_err(index_error)?;
+            .and_then(|_| index.verify())
+        {
+            if let Some(key) = &published_key {
+                self.quarantine_artifact(key, "post-publish catch-up or verification failed");
+            }
+            return Err(index_error(error));
+        }
         let record = GenerationRecord {
             descriptor,
             provider_config: config,
             state: LifecycleState::Ready,
             target_seq: CommitSeq(commit_seq),
             watermark: index.watermark(),
+            artifact,
             activated_at: None,
             failure_code: None,
         };
         drop(state);
+        let index: Arc<dyn MutableIndex> = Arc::from(index);
         self.retained_indexes
             .lock()
             .map_err(lock_error)?
@@ -2211,6 +2301,9 @@ impl Database {
                 .lock()
                 .map_err(lock_error)?
                 .remove(&(index_id, Generation(generation)));
+            if let Some(key) = published_key {
+                self.quarantine_artifact(&key, "catalog commit failed");
+            }
         }
         result
     }
@@ -2376,6 +2469,7 @@ impl Database {
         )
         .map_err(query_error)?;
         let claim_index = self.claim_index.read().map_err(lock_error)?;
+        let claim_vector_index = self.claim_vector_index.read().map_err(lock_error)?;
         let resource_index = self.resource_index.read().map_err(lock_error)?;
         // Until tenant-scoped histograms exist, use a non-leaking upper-bound heuristic.
         let estimated_rows = query.limit;
@@ -2390,9 +2484,14 @@ impl Database {
             filtered_rows: None,
             elapsed_micros: None,
             claim_index_generation: claim_index.descriptor().generation.0,
+            claim_vector_index_generation: claim_vector_index.descriptor().generation.0,
             resource_index_generation: resource_index.descriptor().generation.0,
             index_watermarks: BTreeMap::from([
                 ("claim-current".into(), claim_index.watermark().delta_seq.0),
+                (
+                    "claim-vector".into(),
+                    claim_vector_index.watermark().delta_seq.0,
+                ),
                 (
                     "resource-current".into(),
                     resource_index.watermark().delta_seq.0,
@@ -2402,6 +2501,7 @@ impl Database {
             degradation_reason: None,
         };
         drop(resource_index);
+        drop(claim_vector_index);
         drop(claim_index);
         if query.explain == ExplainMode::Explain {
             return Ok(QueryResponse {
@@ -2448,21 +2548,61 @@ impl Database {
                 return Ok(index);
             }
         }
-        build_shadow_index(
+        if generation.artifact.is_some() {
+            match open_persistent_generation(
+                state,
+                &self.index_registry,
+                &self.artifact_store,
+                generation,
+            ) {
+                Ok(index) => {
+                    self.metrics
+                        .index_artifact_opens
+                        .fetch_add(1, Ordering::Relaxed);
+                    return Ok(index);
+                }
+                Err(error) => {
+                    self.metrics
+                        .index_artifact_fallbacks
+                        .fetch_add(1, Ordering::Relaxed);
+                    let key = ArtifactKey {
+                        index_id: generation.descriptor.id.clone(),
+                        generation: generation.descriptor.generation,
+                    };
+                    self.quarantine_artifact(&key, "activation open or verify failed");
+                    return Err(error);
+                }
+            }
+        }
+        let output = build_shadow_index(
             state,
             &self.index_registry,
             generation.descriptor.clone(),
             &generation.provider_config,
-        )
+        )?;
+        Ok(Arc::from(output.index))
     }
 
     fn set_active_index(&self, index_id: &IndexId, index: Arc<dyn MutableIndex>) -> Result<()> {
         match index_id.as_str() {
-            "claim-current" => *self.claim_index.write().map_err(lock_error)? = index,
+            "claim-current" => {
+                *self.claim_index.write().map_err(lock_error)? = index.clone();
+                *self.claim_vector_index.write().map_err(lock_error)? = index;
+            }
+            "claim-fulltext" => *self.claim_index.write().map_err(lock_error)? = index,
+            "claim-vector" => *self.claim_vector_index.write().map_err(lock_error)? = index,
             "resource-current" => *self.resource_index.write().map_err(lock_error)? = index,
             _ => return Err(Error::InvalidInput("unknown logical index".into())),
         }
         Ok(())
+    }
+
+    fn quarantine_artifact(&self, key: &ArtifactKey, reason: &str) {
+        if self.artifact_store.quarantine(key, reason).is_ok() {
+            self.metrics
+                .index_artifact_quarantines
+                .fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     fn integration_replay(
@@ -2645,6 +2785,9 @@ impl Database {
         let claim_index = self.claim_index.read().map_err(lock_error)?;
         let claim_index_delta_seq = claim_index.watermark().delta_seq.0;
         let claim_index_generation = claim_index.descriptor().generation.0;
+        let claim_vector_index = self.claim_vector_index.read().map_err(lock_error)?;
+        let claim_vector_index_delta_seq = claim_vector_index.watermark().delta_seq.0;
+        let claim_vector_index_generation = claim_vector_index.descriptor().generation.0;
         let resource_index = self.resource_index.read().map_err(lock_error)?;
         let resource_index_delta_seq = resource_index.watermark().delta_seq.0;
         let resource_index_generation = resource_index.descriptor().generation.0;
@@ -2692,9 +2835,20 @@ impl Database {
             reviewed_total: self.metrics.reviewed.load(Ordering::Relaxed),
             queries_total: self.metrics.queries.load(Ordering::Relaxed),
             recoveries_total: self.metrics.recoveries.load(Ordering::Relaxed),
+            index_artifact_opens_total: self.metrics.index_artifact_opens.load(Ordering::Relaxed),
+            index_artifact_fallbacks_total: self
+                .metrics
+                .index_artifact_fallbacks
+                .load(Ordering::Relaxed),
+            index_artifact_quarantines_total: self
+                .metrics
+                .index_artifact_quarantines
+                .load(Ordering::Relaxed),
             ready: self.metrics.ready.load(Ordering::Acquire),
             index_delta_seq: claim_index_delta_seq,
             claim_index_generation,
+            claim_vector_index_delta_seq,
+            claim_vector_index_generation,
             resource_index_delta_seq,
             resource_index_generation,
             storage_head: self.storage.head().map_err(storage_error)?.0,
@@ -2746,6 +2900,43 @@ impl Database {
         if !storage_files.is_empty() {
             fs::create_dir(output.join("base"))?;
         }
+        let backup_artifact_store =
+            LocalArtifactStore::open(output.join("index-artifacts")).map_err(index_error)?;
+        let artifact_records = {
+            let state = self.state.read().map_err(lock_error)?;
+            ["claim-fulltext", "claim-vector"]
+                .into_iter()
+                .map(|id| {
+                    state
+                        .index_catalog
+                        .records(&IndexId::parse(id).map_err(index_error)?)
+                        .map_err(index_error)
+                })
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+                .filter(|record| record.artifact.is_some())
+                .collect::<Vec<_>>()
+        };
+        for record in artifact_records {
+            let binding = record.artifact.as_ref().expect("filtered artifact binding");
+            let key = ArtifactKey {
+                index_id: record.descriptor.id,
+                generation: record.descriptor.generation,
+            };
+            let snapshot = self
+                .artifact_store
+                .open(&key, &binding.manifest_digest)
+                .map_err(index_error)?;
+            let copied = backup_artifact_store
+                .publish(snapshot.manifest.body.seed, snapshot.files)
+                .map_err(index_error)?;
+            if copied.manifest_digest != binding.manifest_digest {
+                return Err(corrupt_message(
+                    "backup artifact manifest changed during replication",
+                ));
+            }
+        }
         let mut files = vec![
             (self.config.data_dir.join("FORMAT"), output.join("FORMAT")),
             (self.config.data_dir.join("CURRENT"), output.join("CURRENT")),
@@ -2761,6 +2952,20 @@ impl Database {
         let mut entries = BTreeMap::new();
         for (source, target) in files {
             fs::copy(&source, &target)?;
+            let bytes = fs::read(&target)?;
+            entries.insert(
+                target
+                    .strip_prefix(output)
+                    .unwrap_or(&target)
+                    .display()
+                    .to_string(),
+                BackupFile {
+                    bytes: bytes.len() as u64,
+                    blake3: blake3::hash(&bytes).to_hex().to_string(),
+                },
+            );
+        }
+        for target in regular_files_below(&output.join("index-artifacts/generations"))? {
             let bytes = fs::read(&target)?;
             entries.insert(
                 target
@@ -2823,11 +3028,64 @@ pub struct BackupManifest {
     pub files: BTreeMap<String, BackupFile>,
 }
 
-fn build_indexes(state: &State) -> Result<BuiltIndexes> {
+fn regular_files_below(root: &Path) -> Result<Vec<PathBuf>> {
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut directories = vec![root.to_owned()];
+    let mut files = Vec::new();
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.file_type().is_symlink() {
+                return Err(corrupt_message("backup tree contains a symbolic link"));
+            }
+            if metadata.is_dir() {
+                directories.push(entry.path());
+            } else if metadata.is_file() {
+                files.push(entry.path());
+            } else {
+                return Err(corrupt_message("backup tree contains a special file"));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn build_indexes(state: &State, artifact_store: &dyn ArtifactStore) -> Result<BuiltIndexes> {
     let registry = Arc::new(IndexRegistry::default());
     let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
     let provider = Arc::new(MemoryIndexProvider::new(provider_id.clone()));
     registry.register(provider.clone()).map_err(index_error)?;
+    let analyzers = Arc::new(AnalyzerRegistry::default());
+    analyzers
+        .register(Arc::new(
+            UnicodeAnalyzer::standard(
+                ProviderId::parse("builtin.analyzer.unicode").map_err(index_error)?,
+            )
+            .map_err(index_error)?,
+        ))
+        .map_err(index_error)?;
+    registry
+        .register(Arc::new(Bm25IndexProvider::new(
+            ProviderId::parse("builtin.bm25").map_err(index_error)?,
+            analyzers,
+        )))
+        .map_err(index_error)?;
+    let vector_algorithms = Arc::new(VectorAlgorithmRegistry::default());
+    vector_algorithms
+        .register(Arc::new(DeterministicLayeredGraph::new(
+            ProviderId::parse("builtin.vector.graph").map_err(index_error)?,
+        )))
+        .map_err(index_error)?;
+    registry
+        .register(Arc::new(AnnIndexProvider::new(
+            ProviderId::parse("builtin.ann").map_err(index_error)?,
+            vector_algorithms,
+        )))
+        .map_err(index_error)?;
     let claim_id = IndexId::parse("claim-current").map_err(index_error)?;
     let mut descriptor = IndexDescriptor {
         id: claim_id.clone(),
@@ -2859,6 +3117,41 @@ fn build_indexes(state: &State) -> Result<BuiltIndexes> {
     builder.ingest(&deltas).map_err(index_error)?;
     let claim_index: Arc<dyn MutableIndex> =
         Arc::from(builder.finish().map_err(index_error)?.index);
+    let mut claim_text_index = claim_index.clone();
+    let mut claim_vector_index = claim_index;
+    let mut artifact_opens = 0_u64;
+    let mut artifact_fallbacks = 0_u64;
+    let mut artifact_quarantines = 0_u64;
+
+    for (logical_id, target) in [
+        ("claim-fulltext", &mut claim_text_index),
+        ("claim-vector", &mut claim_vector_index),
+    ] {
+        let id = IndexId::parse(logical_id).map_err(index_error)?;
+        let Some(active) = state.index_catalog.active(&id).map_err(index_error)? else {
+            continue;
+        };
+        validate_index_generation(&active)?;
+        match open_persistent_generation(state, &registry, artifact_store, &active) {
+            Ok(index) => {
+                *target = index;
+                artifact_opens = artifact_opens.saturating_add(1);
+            }
+            Err(_) => {
+                artifact_fallbacks = artifact_fallbacks.saturating_add(1);
+                let key = ArtifactKey {
+                    index_id: active.descriptor.id.clone(),
+                    generation: active.descriptor.generation,
+                };
+                if artifact_store
+                    .quarantine(&key, "startup open or verify failed")
+                    .is_ok()
+                {
+                    artifact_quarantines = artifact_quarantines.saturating_add(1);
+                }
+            }
+        }
+    }
 
     let scalar_provider_id = ProviderId::parse("builtin.scalar").map_err(index_error)?;
     let scalar_provider = Arc::new(ScalarIndexProvider::new(scalar_provider_id.clone()));
@@ -2901,9 +3194,116 @@ fn build_indexes(state: &State) -> Result<BuiltIndexes> {
     let resource_index = Arc::from(builder.finish().map_err(index_error)?.index);
     Ok(BuiltIndexes {
         registry,
-        claim: claim_index,
+        claim: claim_text_index,
+        claim_vector: claim_vector_index,
         resource: resource_index,
+        artifact_opens,
+        artifact_fallbacks,
+        artifact_quarantines,
     })
+}
+
+fn open_persistent_generation(
+    state: &State,
+    registry: &IndexRegistry,
+    artifact_store: &dyn ArtifactStore,
+    generation: &GenerationRecord,
+) -> Result<Arc<dyn MutableIndex>> {
+    let binding = generation
+        .artifact
+        .as_ref()
+        .ok_or_else(|| Error::Conflict("persistent generation has no artifact binding".into()))?;
+    if binding.watermark.base_seq > CommitSeq(state.commit_seq) {
+        return Err(corrupt_message(
+            "index artifact base watermark exceeds durable head",
+        ));
+    }
+    let key = ArtifactKey {
+        index_id: generation.descriptor.id.clone(),
+        generation: generation.descriptor.generation,
+    };
+    let artifact = artifact_store
+        .open(&key, &binding.manifest_digest)
+        .map_err(index_error)?;
+    if artifact.manifest.body.seed.watermark != binding.watermark
+        || artifact.manifest.body.total_bytes != binding.total_bytes
+    {
+        return Err(corrupt_message(
+            "catalog and artifact manifest binding disagree",
+        ));
+    }
+    let provider = registry
+        .provider(&generation.descriptor.provider)
+        .map_err(index_error)?;
+    let index = provider
+        .open(
+            generation.descriptor.clone(),
+            &generation.provider_config,
+            artifact,
+        )
+        .map_err(index_error)?;
+    catch_up_index(state, generation.descriptor.id.as_str(), index.as_ref())?;
+    index.verify().map_err(index_error)?;
+    if index.watermark().delta_seq < generation.watermark.delta_seq {
+        return Err(corrupt_message(
+            "recovered index watermark is behind durable catalog",
+        ));
+    }
+    Ok(Arc::from(index))
+}
+
+fn catch_up_index(state: &State, index_id: &str, index: &dyn MutableIndex) -> Result<()> {
+    let base_seq = index.watermark().delta_seq.0;
+    if base_seq > state.commit_seq {
+        return Err(corrupt_message("index watermark exceeds durable head"));
+    }
+    let mut deltas = match index_id {
+        "claim-fulltext" | "claim-vector" => state
+            .claims
+            .values()
+            .filter(|claim| claim.system_from > base_seq)
+            .map(|claim| {
+                let operation =
+                    if matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested) {
+                        DeltaOperation::Upsert
+                    } else {
+                        DeltaOperation::Delete
+                    };
+                claim_index_delta(claim, claim.system_from, operation)
+            })
+            .collect::<Result<Vec<_>>>()?,
+        "resource-current" => state
+            .resources
+            .values()
+            .filter(|object| object.system_from > base_seq)
+            .map(|object| {
+                resource_index_delta(
+                    object,
+                    object.system_from,
+                    if object.deleted {
+                        DeltaOperation::Delete
+                    } else {
+                        DeltaOperation::Upsert
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>>>()?,
+        _ => Vec::new(),
+    };
+    deltas.sort_by(|left, right| {
+        left.commit_seq
+            .cmp(&right.commit_seq)
+            .then_with(|| left.resource_id.cmp(&right.resource_id))
+    });
+    for delta in deltas {
+        index.apply(&[delta]).map_err(index_error)?;
+    }
+    if index.watermark().delta_seq < CommitSeq(state.commit_seq) {
+        index
+            .apply(&[noop_index_delta(state.commit_seq)?])
+            .map_err(index_error)?;
+    }
+    Ok(())
 }
 
 fn build_shadow_index(
@@ -2911,7 +3311,7 @@ fn build_shadow_index(
     registry: &IndexRegistry,
     descriptor: IndexDescriptor,
     provider_config: &[u8],
-) -> Result<Arc<dyn MutableIndex>> {
+) -> Result<IndexBuildOutput> {
     index_domain(&descriptor.id, &descriptor.provider)?;
     let provider = registry
         .provider(&descriptor.provider)
@@ -2926,7 +3326,7 @@ fn build_shadow_index(
         .create(descriptor, provider_config)
         .map_err(index_error)?;
     let mut deltas = match index_id.as_str() {
-        "claim-current" => state
+        "claim-current" | "claim-fulltext" | "claim-vector" => state
             .claims
             .values()
             .filter(|claim| matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested))
@@ -2944,14 +3344,16 @@ fn build_shadow_index(
         deltas.push(noop_index_delta(state.commit_seq)?);
     }
     builder.ingest(&deltas).map_err(index_error)?;
-    let index: Arc<dyn MutableIndex> = Arc::from(builder.finish().map_err(index_error)?.index);
-    index.verify().map_err(index_error)?;
-    Ok(index)
+    let output = builder.finish().map_err(index_error)?;
+    output.index.verify().map_err(index_error)?;
+    Ok(output)
 }
 
 fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Result<Domain> {
     match (index_id.as_str(), provider_id.as_str()) {
         ("claim-current", "builtin.memory.hybrid") => Ok(Domain::Claim),
+        ("claim-fulltext", "builtin.bm25") => Ok(Domain::Claim),
+        ("claim-vector", "builtin.ann") => Ok(Domain::Claim),
         ("resource-current", "builtin.scalar") => Ok(Domain::Resource),
         _ => Err(Error::InvalidInput(
             "provider is not compatible with the logical index".into(),
@@ -2998,7 +3400,7 @@ fn sync_indexes(indexes: &Mutex<RetainedIndexHandles>, state: &State, seq: u64) 
     let indexes = indexes.lock().map_err(lock_error)?;
     for ((index_id, _), index) in indexes.iter() {
         let delta = match index_id.as_str() {
-            "claim-current" => &claim_delta,
+            "claim-current" | "claim-fulltext" | "claim-vector" => &claim_delta,
             "resource-current" => &resource_delta,
             other => {
                 return Err(Error::Conflict(format!(
@@ -3552,6 +3954,16 @@ fn validate_index_generation(generation: &GenerationRecord) -> Result<()> {
         "claim-current" => {
             generation.descriptor.provider.as_str() == "builtin.memory.hybrid"
                 && generation.descriptor.domain == Domain::Claim
+        }
+        "claim-fulltext" => {
+            generation.descriptor.provider.as_str() == "builtin.bm25"
+                && generation.descriptor.domain == Domain::Claim
+                && generation.artifact.is_some()
+        }
+        "claim-vector" => {
+            generation.descriptor.provider.as_str() == "builtin.ann"
+                && generation.descriptor.domain == Domain::Claim
+                && generation.artifact.is_some()
         }
         "resource-current" => {
             generation.descriptor.provider.as_str() == "builtin.scalar"
@@ -6327,6 +6739,320 @@ mod tests {
         assert_eq!(
             reopened
                 .index_generations("system", "claim-current")
+                .unwrap()
+                .iter()
+                .find(|record| record.state == LifecycleState::Active)
+                .unwrap()
+                .descriptor
+                .generation,
+            Generation(2)
+        );
+    }
+
+    #[test]
+    fn persistent_bm25_and_ann_activate_catch_up_restart_and_backup_restore() {
+        let directory = tempfile::tempdir().unwrap();
+        let backup_parent = tempfile::tempdir().unwrap();
+        let backup = backup_parent.path().join("backup");
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        db.ingest("tenant-a", "persistent-base", input()).unwrap();
+
+        db.build_index_generation(
+            "system",
+            "build-bm25-2",
+            &IndexBuildRequest {
+                index_id: "claim-fulltext".into(),
+                provider: "builtin.bm25".into(),
+                config: serde_json::json!({}),
+            },
+        )
+        .unwrap();
+        db.activate_index_generation(
+            "system",
+            "claim-fulltext",
+            "activate-bm25-2",
+            &IndexActivationRequest {
+                generation: 2,
+                expected_active_generation: None,
+            },
+        )
+        .unwrap();
+        db.build_index_generation(
+            "system",
+            "build-ann-2",
+            &IndexBuildRequest {
+                index_id: "claim-vector".into(),
+                provider: "builtin.ann".into(),
+                config: serde_json::json!({"dimension": 2}),
+            },
+        )
+        .unwrap();
+        db.activate_index_generation(
+            "system",
+            "claim-vector",
+            "activate-ann-2",
+            &IndexActivationRequest {
+                generation: 2,
+                expected_active_generation: None,
+            },
+        )
+        .unwrap();
+
+        let mut delta = input();
+        delta.subject = "entity:delta".into();
+        delta.object = TypedValue::Resource("entity:target".into());
+        delta.text = "增量索引 delta retrieval".into();
+        delta.embedding = vec![0.0, 1.0];
+        let delta_claim = db
+            .ingest("tenant-a", "persistent-delta", delta)
+            .unwrap()
+            .claim_ids[0]
+            .clone();
+        let request = RetrievalRequest {
+            query: "delta retrieval".into(),
+            query_vector: vec![0.0, 1.0],
+            max_hops: 1,
+            max_candidates: 10,
+            max_evidence: 10,
+            valid_time: Some(1),
+            snapshot_seq: None,
+        };
+        let result = db.retrieve("tenant-a", &request).unwrap();
+        assert!(result.facts.iter().any(|fact| fact.claim.id == delta_claim));
+        assert_eq!(result.trace.text_index_generation, 2);
+        assert_eq!(result.trace.vector_index_generation, 2);
+        assert!(
+            db.index_generations("system", "claim-fulltext")
+                .unwrap()
+                .iter()
+                .any(|record| record.state == LifecycleState::Active && record.artifact.is_some())
+        );
+        assert!(
+            db.index_generations("system", "claim-vector")
+                .unwrap()
+                .iter()
+                .any(|record| record.state == LifecycleState::Active && record.artifact.is_some())
+        );
+
+        let backup_manifest = db.backup(&backup).unwrap();
+        assert!(
+            backup_manifest
+                .files
+                .keys()
+                .any(|path| path.starts_with("index-artifacts/generations/"))
+        );
+        drop(db);
+
+        let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let metrics = reopened.metrics().unwrap();
+        assert_eq!(metrics.index_artifact_opens_total, 2);
+        assert_eq!(metrics.index_artifact_fallbacks_total, 0);
+        assert_eq!(metrics.claim_index_generation, 2);
+        assert_eq!(metrics.claim_vector_index_generation, 2);
+        assert!(
+            reopened
+                .retrieve("tenant-a", &request)
+                .unwrap()
+                .facts
+                .iter()
+                .any(|fact| fact.claim.id == delta_claim)
+        );
+        drop(reopened);
+
+        let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
+        let metrics = restored.metrics().unwrap();
+        assert_eq!(metrics.index_artifact_opens_total, 2);
+        assert_eq!(metrics.claim_index_generation, 2);
+        assert_eq!(metrics.claim_vector_index_generation, 2);
+        assert!(
+            restored
+                .retrieve("tenant-a", &request)
+                .unwrap()
+                .facts
+                .iter()
+                .any(|fact| fact.claim.id == delta_claim)
+        );
+    }
+
+    #[test]
+    fn corrupt_active_artifact_is_quarantined_and_exact_fallback_remains_correct() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        db.ingest("tenant-a", "corrupt-artifact-claim", input())
+            .unwrap();
+        db.build_index_generation(
+            "system",
+            "corrupt-build-bm25-2",
+            &IndexBuildRequest {
+                index_id: "claim-fulltext".into(),
+                provider: "builtin.bm25".into(),
+                config: serde_json::json!({}),
+            },
+        )
+        .unwrap();
+        db.activate_index_generation(
+            "system",
+            "claim-fulltext",
+            "corrupt-activate-bm25-2",
+            &IndexActivationRequest {
+                generation: 2,
+                expected_active_generation: None,
+            },
+        )
+        .unwrap();
+        drop(db);
+
+        let artifact_root = directory.path().join("index-artifacts");
+        let document_file = regular_files_below(&artifact_root.join("generations"))
+            .unwrap()
+            .into_iter()
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|name| name == "bm25.documents.bin")
+            })
+            .unwrap();
+        fs::write(document_file, b"tampered").unwrap();
+
+        let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let metrics = reopened.metrics().unwrap();
+        assert_eq!(metrics.index_artifact_fallbacks_total, 1);
+        assert_eq!(metrics.index_artifact_quarantines_total, 1);
+        assert_eq!(metrics.claim_index_generation, 1);
+        let result = reopened
+            .retrieve(
+                "tenant-a",
+                &RetrievalRequest {
+                    query: "knowledge graph".into(),
+                    query_vector: Vec::new(),
+                    max_hops: 1,
+                    max_candidates: 10,
+                    max_evidence: 10,
+                    valid_time: Some(1),
+                    snapshot_seq: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(result.facts.len(), 1);
+        assert!(
+            regular_files_below(&artifact_root.join("quarantine"))
+                .unwrap()
+                .iter()
+                .any(|path| path.file_name().is_some_and(|name| name == "MANIFEST.json"))
+        );
+    }
+
+    #[test]
+    fn persistent_index_reader_pins_survive_switch_and_rollback() {
+        use std::sync::Barrier;
+
+        let directory = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(directory.path())).unwrap());
+        db.ingest("tenant-a", "concurrent-index-claim", input())
+            .unwrap();
+        db.build_index_generation(
+            "system",
+            "concurrent-build-bm25-2",
+            &IndexBuildRequest {
+                index_id: "claim-fulltext".into(),
+                provider: "builtin.bm25".into(),
+                config: serde_json::json!({}),
+            },
+        )
+        .unwrap();
+
+        let barrier = Arc::new(Barrier::new(9));
+        let seen_generations = Arc::new(Mutex::new(Vec::new()));
+        let mut readers = Vec::new();
+        for _ in 0..8 {
+            let db = db.clone();
+            let barrier = barrier.clone();
+            let seen_generations = seen_generations.clone();
+            readers.push(std::thread::spawn(move || {
+                barrier.wait();
+                for _ in 0..50 {
+                    let result = db
+                        .retrieve(
+                            "tenant-a",
+                            &RetrievalRequest {
+                                query: "knowledge graph".into(),
+                                query_vector: Vec::new(),
+                                max_hops: 1,
+                                max_candidates: 10,
+                                max_evidence: 10,
+                                valid_time: Some(1),
+                                snapshot_seq: None,
+                            },
+                        )
+                        .unwrap();
+                    assert_eq!(result.facts.len(), 1);
+                    seen_generations
+                        .lock()
+                        .unwrap()
+                        .push(result.trace.text_index_generation);
+                }
+            }));
+        }
+        barrier.wait();
+        db.activate_index_generation(
+            "system",
+            "claim-fulltext",
+            "concurrent-activate-bm25-2",
+            &IndexActivationRequest {
+                generation: 2,
+                expected_active_generation: None,
+            },
+        )
+        .unwrap();
+        for reader in readers {
+            reader.join().unwrap();
+        }
+        assert!(
+            seen_generations
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|generation| matches!(generation, 1 | 2))
+        );
+        assert_eq!(db.metrics().unwrap().claim_index_generation, 2);
+
+        db.build_index_generation(
+            "system",
+            "concurrent-build-bm25-3",
+            &IndexBuildRequest {
+                index_id: "claim-fulltext".into(),
+                provider: "builtin.bm25".into(),
+                config: serde_json::json!({"k1": 1.5}),
+            },
+        )
+        .unwrap();
+        db.activate_index_generation(
+            "system",
+            "claim-fulltext",
+            "concurrent-activate-bm25-3",
+            &IndexActivationRequest {
+                generation: 3,
+                expected_active_generation: Some(2),
+            },
+        )
+        .unwrap();
+        db.rollback_index_generation(
+            "system",
+            "claim-fulltext",
+            "concurrent-rollback-bm25-2",
+            &IndexRollbackRequest {
+                target_generation: 2,
+                expected_active_generation: 3,
+            },
+        )
+        .unwrap();
+        assert_eq!(db.metrics().unwrap().claim_index_generation, 2);
+        drop(db);
+
+        let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        assert_eq!(reopened.metrics().unwrap().claim_index_generation, 2);
+        assert_eq!(
+            reopened
+                .index_generations("system", "claim-fulltext")
                 .unwrap()
                 .iter()
                 .find(|record| record.state == LifecycleState::Active)

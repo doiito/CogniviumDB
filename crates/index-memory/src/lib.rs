@@ -7,7 +7,7 @@ use cognivium_common::{Digest, ResourceBudget, Result, StableError};
 use cognivium_index_api::{
     CapabilitySet, ConsistencyCapability, DeltaOperation, FullTextMode, Index, IndexBuildOutput,
     IndexBuilder, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
-    IndexWatermark, MutableIndex, QueryCapability,
+    IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability,
 };
 use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
@@ -254,6 +254,7 @@ impl IndexBuilder for Builder {
         Ok(IndexBuildOutput {
             index: Box::new(index),
             artifact_files: BTreeMap::new(),
+            verification: IndexVerificationReport::default(),
         })
     }
 }

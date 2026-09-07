@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 
-use cognivium_common::{Result, StableError};
-use cognivium_index_api::{IndexDescriptor, IndexWatermark};
+use cognivium_common::{Digest, Result, StableError};
+use cognivium_index_api::{IndexDescriptor, IndexVerificationReport, IndexWatermark};
 use cognivium_types::{CommitSeq, Generation, IndexId};
 use serde::{Deserialize, Serialize};
 
@@ -26,8 +26,18 @@ pub struct GenerationRecord {
     pub state: LifecycleState,
     pub target_seq: CommitSeq,
     pub watermark: IndexWatermark,
+    #[serde(default)]
+    pub artifact: Option<GenerationArtifact>,
     pub activated_at: Option<CommitSeq>,
     pub failure_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GenerationArtifact {
+    pub manifest_digest: Digest,
+    pub watermark: IndexWatermark,
+    pub total_bytes: u64,
+    pub verification: IndexVerificationReport,
 }
 
 fn default_provider_config() -> Vec<u8> {
@@ -303,6 +313,26 @@ fn validate_record(record: &GenerationRecord) -> Result<()> {
             "new generation metadata is inconsistent",
         ));
     }
+    if let Some(artifact) = &record.artifact {
+        let digest = &artifact.manifest_digest;
+        if digest.algorithm != "blake3"
+            || digest.value.len() != 64
+            || !digest.value.bytes().all(|value| value.is_ascii_hexdigit())
+            || artifact.total_bytes == 0
+            || artifact.watermark.base_seq != artifact.watermark.delta_seq
+            || artifact.watermark.delta_seq > record.watermark.delta_seq
+            || artifact.verification.checked_files == 0
+            || artifact
+                .verification
+                .recall_at_k
+                .is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value))
+        {
+            return Err(StableError::new(
+                "INVALID_GENERATION",
+                "generation artifact metadata is inconsistent",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -358,6 +388,7 @@ mod tests {
                 schema_generation: Generation(0),
                 policy_generation: Generation(0),
             },
+            artifact: None,
             activated_at: None,
             failure_code: None,
         }

@@ -18,4 +18,6 @@
 
 已纳入：严格提交、分段 WAL 与 checkpoint 恢复、幂等写、Claim/Evidence、双时态 current view、租户隔离、确定性门禁、全文/向量/图混合检索、答案验证、Resource/Entity/Artifact/Chunk 账本、持久 Memory、ExternalProvenanceRef、ExecutionReceipt、带 durable consumer cursor 的 CDC/Outbox、审计、离线校验、备份、HTTP E2E 和基准脚本。
 
-未宣称完成：完整通用查询语言、JSON-LD 规范全覆盖、列式基座与 compaction、持久近似向量索引、在线副本、加密存储、多语言 SDK、30 天 soak 认证以及独立安全审计。精确状态和每项门禁见 [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md)。
+持久 BM25/ANN 已作为显式启用的 generation provider 完成不可变制品发布、重开校验、增量追平、并发切换、回滚、备份恢复、损坏隔离和精确降级闭环；默认仍保持精确 oracle，直到分层规模与目标介质认证完成。
+
+未宣称完成：完整通用查询语言、JSON-LD 规范全覆盖、列式基座与 compaction、在线副本、加密存储、多语言 SDK、30 天 soak 认证以及独立安全审计。精确状态和每项门禁见 [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md)。
