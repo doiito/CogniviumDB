@@ -10,7 +10,7 @@
 | Resource/Entity/Artifact/Chunk 生命周期 | Partial | durable object、乐观版本、tombstone、历史快照、Chunk→Artifact 同租户约束 | 保留策略 worker、Artifact 与 Evidence 直接关联 |
 | 双时态当前与历史读 | Complete | Claim version interval 与 snapshot/valid-time 测试 | 新资源类型复用相同语义 |
 | staging/review/晋升/撤销/替代 | Partial | review、promotion、claim transition 已持久化 | 批量撤销、冲突边、quarantine TTL |
-| JSON-LD/Context/Shape/Ontology | Partial | tenant Context 编译证明、named-node safe-profile、ShapeSet 门禁；无 I/O Ontology DAG/闭包/alias/same-as/domain/range 推理与 typed projection compiler/executor；Ontology/ProjectionSet durable registration proof、generation/CAS 与 recovery | 标准全量用例、blank-node dataset canonicalization、完整 Shape Core、semantic document transaction 与 projection generation shadow build/activation |
+| JSON-LD/Context/Shape/Ontology | Partial | tenant Context 编译证明、named-node safe-profile、ShapeSet 门禁；Ontology DAG/闭包/alias/same-as/domain/range 推理；versioned canonical document、派生证明；ProjectionSet shadow build、failed/ready/active/retired、CAS、typed rows、A/B read、WAL/checkpoint/backup recovery | 标准全量用例、blank-node dataset canonicalization、完整 Shape Core/标准语法、选定规则增量 dependency tracking、compacted/N-Quads export |
 | 图/中文全文/向量/标量/时间联合检索 | Partial | 中文词项、精确向量、有界图扩展、可扩展 exact/range/prefix/temporal provider、权威时态过滤 | BM25 倒排、持久 ANN、CSR/CSC、联合成本模型 |
 | EvidenceBundle/answer verification | Complete | strict evidence linkage、conflict/missing/degradation、verify-answer | 评测集持续回归 |
 | ExternalProvenanceRef/ExecutionReceipt | Complete | 不透明来源、digest/时间/快照校验、同租户引用、回读与恢复测试 | 持续做兼容回归 |

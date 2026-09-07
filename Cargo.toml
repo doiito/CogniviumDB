@@ -44,6 +44,10 @@ path = "src/bin/cogniviumd.rs"
 name = "cognivium-bench"
 path = "src/bin/cognivium-bench.rs"
 
+[[bin]]
+name = "cognivium-semantic-bench"
+path = "src/bin/cognivium-semantic-bench.rs"
+
 [dependencies]
 axum = "0.8.9"
 blake3 = "1.8.5"

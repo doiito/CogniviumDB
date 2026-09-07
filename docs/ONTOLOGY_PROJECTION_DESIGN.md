@@ -1,6 +1,6 @@
 # Ontology 与类型化投影设计
 
-状态：Approved；无 I/O compiler/inference/executor 和 durable registration catalog 已实现，Projection shadow build 与 semantic document transaction 待集成
+状态：Implemented for the documented bounded profile；完整标准 profile 与长期规模认证仍按需求矩阵推进
 
 ## 目标与非目标
 
@@ -133,7 +133,7 @@ Catalog、document 和 row API 都从 bearer 映射 tenant，不接受请求体 
 ## 资源与安全上限
 
 - Ontology：最多 10,000 axioms、100,000 closure edges、1,024 inference depth、100,000 derived statements；
-- Projection：最多 1,024 rules、每规则 256 fields、每文档 10,000 rows、100,000 extracted values；
+- Projection：最多 1,024 rules、每规则 256 fields、每文档及单次 shadow generation 最多 10,000 rows、100,000 extracted values，durable build payload 小于 WAL frame 上限；
 - schema document 与 semantic document 沿用 1 MiB、64 层和 deadline 上限；
 - 所有 checked arithmetic 溢出、预算耗尽和未知字段均 fail-closed；
 - 错误不回显完整用户 payload，日志与 metrics 不包含 canonical 文本。

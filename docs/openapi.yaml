@@ -219,6 +219,70 @@ paths:
       responses:
         "201": { description: ProjectionSet compiler proof durably registered }
         "400": { description: Invalid mapping, datatype, cardinality or resource budget }
+  /v1/schema/projections/{projection_set_id}/build:
+    post:
+      summary: Shadow-build a ProjectionSet generation at a fixed semantic snapshot
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: projection_set_id
+          required: true
+          schema: { type: string }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      responses:
+        "200": { description: Durable ready or failed build report }
+        "409": { description: Generation is not in registered state }
+  /v1/schema/projections/{projection_set_id}/activate:
+    post:
+      summary: CAS activate or roll back to a ready ProjectionSet generation
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: ProjectionSet generation atomically activated }
+        "409": { description: Generation is failed, unbuilt or active generation changed }
+  /v1/semantic/documents:
+    post:
+      summary: Commit a versioned canonical semantic document and generation-proven derived state
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      responses:
+        "201": { description: Canonical version committed; projection status reports derived success or failure }
+        "400": { description: Context, Shape, inference or resource gate rejected before WAL append }
+        "409": { description: Semantic document expected version changed }
+  /v1/semantic/documents/{id}:
+    get:
+      summary: Read a tenant-authorized canonical semantic document version
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: snapshot_seq
+          schema: { type: integer, format: int64 }
+      responses:
+        "200": { description: Canonical document and Context/Shape/Ontology/Projection proofs }
+        "404": { description: Missing or cross-tenant document }
+  /v1/semantic/documents/{id}/derived:
+    get:
+      summary: Read generation-proven Ontology derivations for a semantic document
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Derived statements visible at the requested snapshot }
+  /v1/projections/{projection_set_id}/rows:
+    get:
+      summary: Read active or explicitly selected A/B ProjectionSet typed rows
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: generation
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200": { description: Current typed rows with canonical and generation proof }
+        "404": { description: No active or requested tenant generation }
   /v1/resources:
     post:
       security: [{ bearerAuth: [] }]

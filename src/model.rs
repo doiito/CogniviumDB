@@ -364,6 +364,14 @@ pub enum ManagementOperation {
     RegisterProjectionSet {
         projection_set: ProjectionSetRecord,
     },
+    BuildProjectionSet {
+        projection_set_id: String,
+        generation: u64,
+        snapshot_seq: u64,
+        rows: Vec<TypedProjectionRecord>,
+        failure_count: usize,
+        result_digest: String,
+    },
     ActivateProjectionSet {
         projection_set_id: String,
         generation: u64,
@@ -416,6 +424,11 @@ pub enum IntegrationOperation {
     },
     RollbackIndexGeneration {
         activation: IndexActivation,
+    },
+    UpsertSemanticDocument {
+        document: Box<SemanticDocumentRecord>,
+        derived: Vec<DerivedSemanticRecord>,
+        rows: Vec<TypedProjectionRecord>,
     },
 }
 
@@ -629,6 +642,14 @@ pub struct ProjectionSetActivationRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectionSetBuildRequest {
+    pub generation: u64,
+    pub actor: String,
+    #[serde(default = "default_semantic_deadline")]
+    pub deadline_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectionSetRecord {
     pub projection_set_id: String,
     pub tenant_id: String,
@@ -647,6 +668,77 @@ pub struct ProjectionSetRecord {
     pub failure_count: usize,
     #[serde(default)]
     pub result_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SemanticProjectionStatus {
+    NotRequested,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SemanticDocumentWriteRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub context_hash: String,
+    pub document: serde_json::Value,
+    #[serde(default)]
+    pub ontology_id: Option<String>,
+    #[serde(default)]
+    pub projection_set_id: Option<String>,
+    #[serde(default)]
+    pub expected_version: Option<u64>,
+    #[serde(default = "default_semantic_deadline")]
+    pub deadline_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SemanticDocumentRecord {
+    pub id: String,
+    pub tenant_id: String,
+    pub source_document: serde_json::Value,
+    pub context_hash: String,
+    pub context_generation: u64,
+    pub processed: ProcessedDocument,
+    pub shape_generations: BTreeMap<String, u64>,
+    pub ontology_id: Option<String>,
+    pub ontology_generation: Option<u64>,
+    pub ontology_digest: Option<String>,
+    pub projection_set_id: Option<String>,
+    pub projection_generation: Option<u64>,
+    pub projection_digest: Option<String>,
+    pub projection_status: SemanticProjectionStatus,
+    pub projection_error_code: Option<String>,
+    pub version: u64,
+    pub system_from: u64,
+    pub system_to: Option<u64>,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DerivedSemanticRecord {
+    pub tenant_id: String,
+    pub semantic_document_id: String,
+    pub semantic_document_version: u64,
+    pub ontology_id: String,
+    pub ontology_generation: u64,
+    pub statement: DerivedStatement,
+    pub system_from: u64,
+    pub system_to: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TypedProjectionRecord {
+    pub tenant_id: String,
+    pub semantic_document_id: String,
+    pub semantic_document_version: u64,
+    pub projection_set_id: String,
+    pub projection_generation: u64,
+    pub row: ProjectedRow,
+    pub system_from: u64,
+    pub system_to: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

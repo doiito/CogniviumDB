@@ -96,15 +96,24 @@ ontology="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/ont
 echo "${ontology}" | grep -q '"commit_seq":14'
 ontology_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/ontologies/e2e-people/activate" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: ontology-activate-1' -d '{"generation":1,"expected_active_generation":null,"actor":"e2e-schema-admin"}')"
 echo "${ontology_activation}" | grep -q '"commit_seq":15'
-projection_set="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/projections" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: projection-register-1' -d '{"projection_set_id":"e2e-person-view","actor":"e2e-schema-admin","document":{"rules":[{"rule_id":"person-v1","target_type":"urn:type:Person","target_kind":"entity","fields":[{"source":"@id","target":"id","datatype":"iri","cardinality":"one","required":true}]}]}}')"
+projection_set="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/projections" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: projection-register-1' -d '{"projection_set_id":"e2e-person-view","actor":"e2e-schema-admin","document":{"rules":[{"rule_id":"person-v1","target_type":"urn:type:Person","target_kind":"entity","fields":[{"source":"@id","target":"id","datatype":"iri","cardinality":"one","required":true},{"source":"https://schema.example/name","target":"name","datatype":"string","cardinality":"one","required":true}]}]}}')"
 echo "${projection_set}" | grep -q '"commit_seq":16'
+projection_build="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/projections/e2e-person-view/build" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: projection-build-1' -d '{"generation":1,"actor":"e2e-schema-admin","deadline_ms":1000}')"
+echo "${projection_build}" | grep -q '"commit_seq":17'
+projection_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/projections/e2e-person-view/activate" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: projection-activate-1' -d '{"generation":1,"expected_active_generation":null,"actor":"e2e-schema-admin"}')"
+echo "${projection_activation}" | grep -q '"commit_seq":18'
+semantic_document="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/semantic/documents" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: semantic-document-1' -d "{\"id\":\"semantic-e2e-1\",\"context_hash\":\"${context_hash}\",\"document\":{\"@id\":\"urn:employee:1\",\"@type\":\"urn:type:Employee\",\"name\":\"Ada\"},\"ontology_id\":\"e2e-people\",\"projection_set_id\":\"e2e-person-view\",\"deadline_ms\":1000}")"
+echo "${semantic_document}" | grep -q '"commit_seq":19'
+curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1" -H 'authorization: Bearer integration-key' | grep -q '"projection_status":"succeeded"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1/derived" -H 'authorization: Bearer integration-key' | grep -q 'urn:type:Person'
+curl --fail --silent "http://127.0.0.1:${port}/v1/projections/e2e-person-view/rows" -H 'authorization: Bearer integration-key' | grep -q '"name":"Ada"'
 
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
 target/production/cogniviumd verify --data-dir "${data_dir}" | grep -q '"valid": true'
-target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 16'
-target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 16'
+target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 19'
+target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 19'
 target/production/cogniviumd verify --data-dir "${test_root}/backup" | grep -q '"valid": true'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
@@ -123,8 +132,10 @@ curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-typ
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/schema/shapes" -H 'authorization: Bearer integration-key' | grep -q '"active":true'
 curl --fail --silent "http://127.0.0.1:${port}/v1/schema/ontologies" -H 'authorization: Bearer integration-key' | grep -q '"active":true'
-curl --fail --silent "http://127.0.0.1:${port}/v1/schema/projections" -H 'authorization: Bearer integration-key' | grep -q '"status":"registered"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/schema/projections" -H 'authorization: Bearer integration-key' | grep -q '"status":"active"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1" -H 'authorization: Bearer integration-key' | grep -q '"projection_status":"succeeded"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/projections/e2e-person-view/rows" -H 'authorization: Bearer integration-key' | grep -q '"name":"Ada"'
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"resource_index_generation":2'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, semantic processing, Shape gate, Ontology/Projection catalogs, parameterized time-travel query/explain, knowledge, resources, memory, provenance, receipts, CDC cursor, index generation activation, checkpoint, backup and restart recovery'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, knowledge, resources, memory, provenance, receipts, CDC cursor, index generation activation, checkpoint, backup and restart recovery'

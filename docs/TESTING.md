@@ -6,7 +6,7 @@
 - 状态机：幂等、提交序列、review/reject/verified、资源版本/tombstone、Memory TTL、CDC cursor、Ontology/ProjectionSet generation 与 CAS、租户隔离。
 - 恢复：正常重放、尾部半帧、CRC 损坏、重启后索引一致性。
 - 集成：真实临时目录中的 ingest、查询、verify、backup/restore。
-- E2E：启动服务进程，用 HTTP 完成鉴权、Context 证明与 semantic processing、ShapeSet 激活/写门禁、参数化双时态查询/Explain、知识、Resource/Artifact/Chunk、Memory、Provenance、ExecutionReceipt、CDC cursor、shadow index build/activate、checkpoint、backup 和重启恢复。
+- E2E：启动服务进程，用 HTTP 完成鉴权、Context 证明、canonical semantic transaction、ShapeSet 写门禁、Ontology inference、Projection shadow build/activate/materialization、参数化双时态查询/Explain、知识、Resource/Artifact/Chunk、Memory、Provenance、ExecutionReceipt、CDC cursor、shadow index build/activate、checkpoint、backup 和重启恢复。
 - 非功能：固定数据集的写入和查询吞吐、P50/P95、恢复时间与数据库尺寸。
 
 ## 合并门禁

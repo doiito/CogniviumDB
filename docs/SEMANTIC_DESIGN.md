@@ -1,6 +1,6 @@
 # JSON-LD、Shape、Ontology 与类型化投影设计
 
-状态：Safe profile、ShapeSet v1、Ontology/Projection 纯内核与 registration catalog 已实现；Projection shadow build、document transaction 与完整标准 profile 继续按需求矩阵推进
+状态：Safe profile、ShapeSet v1、Ontology/Projection kernel、durable catalog、shadow build 与 canonical document transaction 已实现；完整标准 profile 继续按需求矩阵推进
 
 ## 目标与边界
 
@@ -64,8 +64,11 @@ ProjectionRule 将 canonical IRI 映射到目标 kind/field/datatype/cardinality
 - `POST /v1/schema/shapes`、`GET /v1/schema/shapes`：注册/list ShapeSet。
 - `POST /v1/schema/shapes/{id}/activate`：CAS 激活。
 - `POST /v1/semantic/process`：按已注册 context hash expand/flatten/canonicalize，不持久化。
-- `POST /v1/semantic/documents`：验证后持久化 canonical truth。
-- `GET /v1/semantic/documents/{id}`：返回 canonical/compacted 表示与 generation proof。
+- `POST /v1/semantic/documents`：验证后持久化 canonical truth、派生证明和 projection 状态。
+- `GET /v1/semantic/documents/{id}`：返回 canonical 表示与 generation proof。
+- `GET /v1/semantic/documents/{id}/derived`：返回 snapshot 可见的本体派生。
+- `POST /v1/schema/projections/{id}/build` 与 `/activate`：固定快照 shadow build 和 CAS 切换。
+- `GET /v1/projections/{id}/rows`：读取 active 或显式 A/B generation 的 typed rows。
 
 目标权限模型要求独立 schema capability。当前 bearer 模型只能证明 tenant，因此 v1 允许 tenant 管理自己的 Context/ShapeSet，不能管理其他 tenant；细粒度 schema-admin capability 在安全追踪矩阵中仍是发布门禁，未实现前不得把 tenant key 当作职责分离证明。
 

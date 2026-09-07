@@ -106,7 +106,22 @@ pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router
             "/v1/schema/projections",
             post(register_projection_set).get(projection_sets),
         )
+        .route(
+            "/v1/schema/projections/{projection_set_id}/build",
+            post(build_projection_set),
+        )
+        .route(
+            "/v1/schema/projections/{projection_set_id}/activate",
+            post(activate_projection_set),
+        )
         .route("/v1/semantic/process", post(process_semantic_document))
+        .route("/v1/semantic/documents", post(upsert_semantic_document))
+        .route("/v1/semantic/documents/{id}", get(semantic_document))
+        .route("/v1/semantic/documents/{id}/derived", get(semantic_derived))
+        .route(
+            "/v1/projections/{projection_set_id}/rows",
+            get(projection_rows),
+        )
         .route("/v1/knowledge/claims/current", get(current_claims))
         .route("/v1/knowledge/verify-answer", post(verify_answer))
         .route("/v1/resources", post(upsert_resource))
@@ -384,6 +399,98 @@ async fn projection_sets(
 ) -> Result<Json<Vec<ProjectionSetRecord>>, ApiError> {
     let tenant = state.keys.tenant(&headers)?;
     Ok(Json(state.db.projection_sets(&tenant)?))
+}
+
+async fn build_projection_set(
+    State(state): State<AppState>,
+    Path(projection_set_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<ProjectionSetBuildRequest>,
+) -> Result<Json<ManagementResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.build_projection_set(
+        &tenant,
+        &projection_set_id,
+        key,
+        &request,
+    )?))
+}
+
+async fn activate_projection_set(
+    State(state): State<AppState>,
+    Path(projection_set_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<ProjectionSetActivationRequest>,
+) -> Result<Json<ManagementResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.activate_projection_set(
+        &tenant,
+        &projection_set_id,
+        key,
+        &request,
+    )?))
+}
+
+async fn upsert_semantic_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<SemanticDocumentWriteRequest>,
+) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(state.db.upsert_semantic_document(&tenant, key, &request)?),
+    ))
+}
+
+async fn semantic_document(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<ResourceQuery>,
+) -> Result<Json<SemanticDocumentRecord>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.semantic_document(
+        &tenant,
+        &id,
+        query.snapshot_seq,
+    )?))
+}
+
+async fn semantic_derived(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<ResourceQuery>,
+) -> Result<Json<Vec<DerivedSemanticRecord>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.semantic_derived(
+        &tenant,
+        &id,
+        query.snapshot_seq,
+    )?))
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectionRowsQuery {
+    generation: Option<u64>,
+}
+
+async fn projection_rows(
+    State(state): State<AppState>,
+    Path(projection_set_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<ProjectionRowsQuery>,
+) -> Result<Json<Vec<TypedProjectionRecord>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.projection_rows(
+        &tenant,
+        &projection_set_id,
+        query.generation,
+    )?))
 }
 
 #[derive(Debug, Deserialize)]

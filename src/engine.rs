@@ -20,8 +20,8 @@ use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_query::{BoundPredicate, BoundQuery, EntityKind, ExplainMode};
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
-    compile_context, compile_ontology, compile_projection, compile_shapes, process_document,
-    validate_node,
+    canonical_json, compile_context, compile_ontology, compile_projection, compile_shapes,
+    execute_projection, infer_document, process_document, validate_node,
 };
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
@@ -80,6 +80,10 @@ pub(crate) struct State {
     pub projection_sets: BTreeMap<(String, String, u64), ProjectionSetRecord>,
     pub active_projection_sets: BTreeMap<(String, String), u64>,
     pub compiled_projection_sets: BTreeMap<(String, String, u64), CompiledProjectionSet>,
+    pub semantic_documents: HashMap<String, SemanticDocumentRecord>,
+    pub semantic_document_versions: Vec<SemanticDocumentRecord>,
+    pub derived_semantics: Vec<DerivedSemanticRecord>,
+    pub projection_rows: Vec<TypedProjectionRecord>,
     pub resources: HashMap<String, ResourceObject>,
     pub resource_versions: Vec<ResourceObject>,
     pub memories: HashMap<String, MemoryRecord>,
@@ -113,6 +117,9 @@ pub struct MetricsSnapshot {
     pub memories: usize,
     pub provenance_refs: usize,
     pub execution_receipts: usize,
+    pub semantic_documents: usize,
+    pub derived_semantics: usize,
+    pub projection_rows: usize,
     pub outbox_pending: usize,
     pub outbox_consumer_lag_max: u64,
     pub ingested_total: u64,
@@ -1162,6 +1169,380 @@ impl Database {
             .projection_sets
             .values()
             .filter(|record| record.tenant_id == tenant)
+            .cloned()
+            .collect())
+    }
+
+    pub fn build_projection_set(
+        &self,
+        tenant: &str,
+        projection_set_id: &str,
+        idempotency_key: &str,
+        request: &ProjectionSetBuildRequest,
+    ) -> Result<ManagementResponse> {
+        validate_schema_identity(tenant, idempotency_key, projection_set_id, &request.actor)?;
+        validate_semantic_deadline(request.deadline_ms)?;
+        let deadline = Deadline::after(Duration::from_millis(request.deadline_ms));
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = management_replay(&self.state, tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let key = (tenant.into(), projection_set_id.into(), request.generation);
+        let metadata = state.projection_sets.get(&key).ok_or(Error::NotFound)?;
+        if metadata.status != ProjectionGenerationStatus::Registered {
+            return Err(Error::Conflict(
+                "ProjectionSet generation is not registered".into(),
+            ));
+        }
+        let compiled = state
+            .compiled_projection_sets
+            .get(&key)
+            .ok_or_else(|| corrupt_message("ProjectionSet compiled program is missing"))?;
+        let snapshot_seq = state.commit_seq;
+        let seq = next_sequence(&state)?;
+        let (rows, failure_count) = project_snapshot(
+            &state,
+            tenant,
+            projection_set_id,
+            request.generation,
+            compiled,
+            seq,
+            deadline,
+        )?;
+        let result_digest = projection_result_digest(&rows)?;
+        drop(state);
+        self.commit_schema_management(
+            tenant,
+            idempotency_key,
+            &request.actor,
+            ManagementOperation::BuildProjectionSet {
+                projection_set_id: projection_set_id.into(),
+                generation: request.generation,
+                snapshot_seq,
+                rows,
+                failure_count,
+                result_digest,
+            },
+            "projection_set.build",
+            "projection_set.built",
+            projection_set_id,
+        )
+    }
+
+    pub fn activate_projection_set(
+        &self,
+        tenant: &str,
+        projection_set_id: &str,
+        idempotency_key: &str,
+        request: &ProjectionSetActivationRequest,
+    ) -> Result<ManagementResponse> {
+        validate_schema_identity(tenant, idempotency_key, projection_set_id, &request.actor)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = management_replay(&self.state, tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let key = (tenant.into(), projection_set_id.into(), request.generation);
+        let target = state.projection_sets.get(&key).ok_or(Error::NotFound)?;
+        if !matches!(
+            target.status,
+            ProjectionGenerationStatus::Ready | ProjectionGenerationStatus::Retired
+        ) {
+            return Err(Error::Conflict(
+                "ProjectionSet generation is not ready".into(),
+            ));
+        }
+        let active = state
+            .active_projection_sets
+            .get(&(tenant.into(), projection_set_id.into()))
+            .copied();
+        if active != request.expected_active_generation {
+            return Err(Error::Conflict(
+                "active ProjectionSet generation changed".into(),
+            ));
+        }
+        drop(state);
+        self.commit_schema_management(
+            tenant,
+            idempotency_key,
+            &request.actor,
+            ManagementOperation::ActivateProjectionSet {
+                projection_set_id: projection_set_id.into(),
+                generation: request.generation,
+                expected_active_generation: request.expected_active_generation,
+            },
+            "projection_set.activate",
+            "projection_set.activated",
+            projection_set_id,
+        )
+    }
+
+    pub fn upsert_semantic_document(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &SemanticDocumentWriteRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_integration_identity(tenant, idempotency_key)?;
+        validate_semantic_deadline(request.deadline_ms)?;
+        let deadline = Deadline::after(Duration::from_millis(request.deadline_ms));
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let id = request
+            .id
+            .clone()
+            .unwrap_or_else(|| resource_id(tenant, "semantic-document"));
+        if id.trim().is_empty() || id.len() > 1_024 {
+            return Err(Error::InvalidInput(
+                "semantic document ID must contain 1..1024 bytes".into(),
+            ));
+        }
+        let existing = state
+            .semantic_documents
+            .get(&id)
+            .filter(|record| record.tenant_id == tenant);
+        if state
+            .semantic_documents
+            .get(&id)
+            .is_some_and(|record| record.tenant_id != tenant)
+        {
+            return Err(Error::NotFound);
+        }
+        let version = next_object_version(
+            existing.map(|record| record.version),
+            request.expected_version,
+        )?;
+        let context_record = state
+            .contexts
+            .get(&(tenant.into(), request.context_hash.clone()))
+            .filter(|record| record.active)
+            .ok_or(Error::NotFound)?;
+        let context = compile_context(&context_record.document, SemanticLimits::default())
+            .map_err(semantic_error)?;
+        if digest_string(&context.digest) != context_record.compiled_digest {
+            return Err(corrupt_message("Context compiler proof changed"));
+        }
+        let processed = process_document(
+            &request.document,
+            &context,
+            SemanticLimits::default(),
+            deadline,
+        )
+        .map_err(semantic_error)?;
+        let shape_generations = validate_semantic_shapes(&state, tenant, &processed, deadline)?;
+        let ontology_entry = active_ontology(&state, tenant, request.ontology_id.as_deref())?;
+        let derived_kernel = ontology_entry
+            .as_ref()
+            .map(|(_, _, compiled)| {
+                infer_document(&processed, compiled, SemanticLimits::default(), deadline)
+                    .map_err(semantic_error)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let projection_entry =
+            active_projection(&state, tenant, request.projection_set_id.as_deref())?;
+        let (projected_kernel, projection_error_code) =
+            if let Some((_, _, compiled)) = projection_entry.as_ref() {
+                match execute_projection(
+                    &processed,
+                    ontology_entry.as_ref().map(|(_, _, value)| *value),
+                    compiled,
+                    SemanticLimits::default(),
+                    deadline,
+                ) {
+                    Ok(rows) => (rows, None),
+                    Err(error) => (Vec::new(), Some(error.code)),
+                }
+            } else {
+                (Vec::new(), None)
+            };
+        let seq = next_sequence(&state)?;
+        let derived = ontology_entry
+            .as_ref()
+            .map_or_else(Vec::new, |(record, _, _)| {
+                derived_kernel
+                    .into_iter()
+                    .map(|statement| DerivedSemanticRecord {
+                        tenant_id: tenant.into(),
+                        semantic_document_id: id.clone(),
+                        semantic_document_version: version,
+                        ontology_id: record.ontology_id.clone(),
+                        ontology_generation: record.generation,
+                        statement,
+                        system_from: seq,
+                        system_to: None,
+                    })
+                    .collect()
+            });
+        let rows = projection_entry
+            .as_ref()
+            .map_or_else(Vec::new, |(record, _, _)| {
+                projected_kernel
+                    .into_iter()
+                    .map(|row| TypedProjectionRecord {
+                        tenant_id: tenant.into(),
+                        semantic_document_id: id.clone(),
+                        semantic_document_version: version,
+                        projection_set_id: record.projection_set_id.clone(),
+                        projection_generation: record.generation,
+                        row,
+                        system_from: seq,
+                        system_to: None,
+                    })
+                    .collect()
+            });
+        let document = SemanticDocumentRecord {
+            id: id.clone(),
+            tenant_id: tenant.into(),
+            source_document: request.document.clone(),
+            context_hash: request.context_hash.clone(),
+            context_generation: context_record.generation,
+            processed,
+            shape_generations,
+            ontology_id: ontology_entry
+                .as_ref()
+                .map(|(record, _, _)| record.ontology_id.clone()),
+            ontology_generation: ontology_entry
+                .as_ref()
+                .map(|(record, _, _)| record.generation),
+            ontology_digest: ontology_entry
+                .as_ref()
+                .map(|(_, compiled, _)| digest_string(compiled)),
+            projection_set_id: projection_entry
+                .as_ref()
+                .map(|(record, _, _)| record.projection_set_id.clone()),
+            projection_generation: projection_entry
+                .as_ref()
+                .map(|(record, _, _)| record.generation),
+            projection_digest: projection_entry
+                .as_ref()
+                .map(|(_, compiled, _)| digest_string(compiled)),
+            projection_status: if projection_entry.is_none() {
+                SemanticProjectionStatus::NotRequested
+            } else if projection_error_code.is_some() {
+                SemanticProjectionStatus::Failed
+            } else {
+                SemanticProjectionStatus::Succeeded
+            },
+            projection_error_code,
+            version,
+            system_from: seq,
+            system_to: None,
+            deleted: false,
+        };
+        drop(state);
+        self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::UpsertSemanticDocument {
+                document: Box::new(document),
+                derived,
+                rows,
+            },
+            "semantic_document.upsert",
+            "semantic_document.changed",
+            &id,
+            version,
+        )
+    }
+
+    pub fn semantic_document(
+        &self,
+        tenant: &str,
+        id: &str,
+        snapshot_seq: Option<u64>,
+    ) -> Result<SemanticDocumentRecord> {
+        let state = self.state.read().map_err(lock_error)?;
+        let snapshot = snapshot_seq.unwrap_or(state.commit_seq);
+        if snapshot > state.commit_seq {
+            return Err(Error::InvalidInput(
+                "snapshot is newer than durable head".into(),
+            ));
+        }
+        state
+            .semantic_document_versions
+            .iter()
+            .rev()
+            .find(|record| {
+                record.tenant_id == tenant
+                    && record.id == id
+                    && record.system_from <= snapshot
+                    && record.system_to.is_none_or(|end| snapshot < end)
+                    && !record.deleted
+            })
+            .cloned()
+            .ok_or(Error::NotFound)
+    }
+
+    pub fn semantic_derived(
+        &self,
+        tenant: &str,
+        id: &str,
+        snapshot_seq: Option<u64>,
+    ) -> Result<Vec<DerivedSemanticRecord>> {
+        let state = self.state.read().map_err(lock_error)?;
+        let snapshot = snapshot_seq.unwrap_or(state.commit_seq);
+        if snapshot > state.commit_seq {
+            return Err(Error::InvalidInput(
+                "snapshot is newer than durable head".into(),
+            ));
+        }
+        if !state.semantic_document_versions.iter().any(|record| {
+            record.tenant_id == tenant
+                && record.id == id
+                && record.system_from <= snapshot
+                && record.system_to.is_none_or(|end| snapshot < end)
+                && !record.deleted
+        }) {
+            return Err(Error::NotFound);
+        }
+        Ok(state
+            .derived_semantics
+            .iter()
+            .filter(|record| {
+                record.tenant_id == tenant
+                    && record.semantic_document_id == id
+                    && record.system_from <= snapshot
+                    && record.system_to.is_none_or(|end| snapshot < end)
+            })
+            .cloned()
+            .collect())
+    }
+
+    pub fn projection_rows(
+        &self,
+        tenant: &str,
+        projection_set_id: &str,
+        generation: Option<u64>,
+    ) -> Result<Vec<TypedProjectionRecord>> {
+        let state = self.state.read().map_err(lock_error)?;
+        let generation = generation.or_else(|| {
+            state
+                .active_projection_sets
+                .get(&(tenant.into(), projection_set_id.into()))
+                .copied()
+        });
+        let generation = generation.ok_or(Error::NotFound)?;
+        if !state.projection_sets.contains_key(&(
+            tenant.into(),
+            projection_set_id.into(),
+            generation,
+        )) {
+            return Err(Error::NotFound);
+        }
+        Ok(state
+            .projection_rows
+            .iter()
+            .filter(|record| {
+                record.tenant_id == tenant
+                    && record.projection_set_id == projection_set_id
+                    && record.projection_generation == generation
+                    && record.system_to.is_none()
+            })
             .cloned()
             .collect())
     }
@@ -2284,6 +2665,21 @@ impl Database {
                 .count(),
             provenance_refs: state.provenance.len(),
             execution_receipts: state.receipts.len(),
+            semantic_documents: state
+                .semantic_documents
+                .values()
+                .filter(|item| !item.deleted)
+                .count(),
+            derived_semantics: state
+                .derived_semantics
+                .iter()
+                .filter(|item| item.system_to.is_none())
+                .count(),
+            projection_rows: state
+                .projection_rows
+                .iter()
+                .filter(|item| item.system_to.is_none())
+                .count(),
             outbox_pending: state.outbox.len(),
             outbox_consumer_lag_max: state
                 .outbox_cursors
@@ -3506,6 +3902,75 @@ fn apply_management_record(state: &mut State, record: ManagementRecord) -> Resul
             state.compiled_projection_sets.insert(key.clone(), compiled);
             state.projection_sets.insert(key, projection_set.clone());
         }
+        ManagementOperation::BuildProjectionSet {
+            projection_set_id,
+            generation,
+            snapshot_seq,
+            rows,
+            failure_count,
+            result_digest,
+        } => {
+            if *snapshot_seq != state.commit_seq {
+                return Err(corrupt_message(
+                    "ProjectionSet build snapshot does not match durable head",
+                ));
+            }
+            let key = (
+                record.tenant_id.clone(),
+                projection_set_id.clone(),
+                *generation,
+            );
+            let compiled = state
+                .compiled_projection_sets
+                .get(&key)
+                .ok_or_else(|| corrupt_message("ProjectionSet build target is missing"))?;
+            if state
+                .projection_sets
+                .get(&key)
+                .is_none_or(|value| value.status != ProjectionGenerationStatus::Registered)
+            {
+                return Err(corrupt_message(
+                    "ProjectionSet build target is not registered",
+                ));
+            }
+            let (expected_rows, expected_failures) = project_snapshot(
+                state,
+                &record.tenant_id,
+                projection_set_id,
+                *generation,
+                compiled,
+                record.commit_seq,
+                Deadline::after(Duration::from_secs(30)),
+            )?;
+            if expected_failures != *failure_count
+                || projection_result_digest(&expected_rows)? != *result_digest
+                || projection_result_digest(rows)? != *result_digest
+            {
+                return Err(corrupt_message(
+                    "ProjectionSet build proof does not match canonical snapshot",
+                ));
+            }
+            let target = state
+                .projection_sets
+                .get_mut(&key)
+                .ok_or_else(|| corrupt_message("ProjectionSet build target is missing"))?;
+            target.build_snapshot = Some(*snapshot_seq);
+            target.row_count = rows.len();
+            target.failure_count = *failure_count;
+            target.result_digest = Some(result_digest.clone());
+            target.status = if *failure_count == 0 {
+                ProjectionGenerationStatus::Ready
+            } else {
+                ProjectionGenerationStatus::Failed
+            };
+            if *failure_count == 0 {
+                state.projection_rows.extend(rows.iter().cloned());
+            } else if !rows.is_empty() {
+                return Err(corrupt_message(
+                    "failed ProjectionSet build contains partial rows",
+                ));
+            }
+        }
         ManagementOperation::ActivateProjectionSet {
             projection_set_id,
             generation,
@@ -3573,6 +4038,21 @@ fn apply_management_record(state: &mut State, record: ManagementRecord) -> Resul
 fn apply_integration_record(state: &mut State, record: IntegrationRecord) -> Result<()> {
     validate_next_sequence(state, record.format_version, record.commit_seq)?;
     let (id, version) = match &record.operation {
+        IntegrationOperation::UpsertSemanticDocument {
+            document,
+            derived,
+            rows,
+        } => {
+            apply_semantic_document(
+                state,
+                &record.tenant_id,
+                document,
+                derived,
+                rows,
+                record.commit_seq,
+            )?;
+            (document.id.clone(), document.version)
+        }
         IntegrationOperation::UpsertResource { object }
         | IntegrationOperation::DeleteResource { object } => {
             validate_owned(&record.tenant_id, &object.tenant_id, &object.id)?;
@@ -3812,6 +4292,256 @@ fn close_memory_version(state: &mut State, next: &MemoryRecord, seq: u64) -> Res
     Ok(())
 }
 
+fn apply_semantic_document(
+    state: &mut State,
+    tenant: &str,
+    document: &SemanticDocumentRecord,
+    derived: &[DerivedSemanticRecord],
+    rows: &[TypedProjectionRecord],
+    seq: u64,
+) -> Result<()> {
+    validate_owned(tenant, &document.tenant_id, &document.id)?;
+    if document.system_from != seq || document.system_to.is_some() || document.deleted {
+        return Err(corrupt_message(
+            "semantic document version interval is inconsistent",
+        ));
+    }
+    let current = state.semantic_documents.get(&document.id);
+    let actual_next = current
+        .map_or(0, |value| value.version)
+        .checked_add(1)
+        .ok_or_else(|| corrupt_message("semantic document version exhausted"))?;
+    if document.version != actual_next
+        || current.is_some_and(|value| value.tenant_id != tenant || value.deleted)
+    {
+        return Err(corrupt_message(
+            "semantic document version is duplicate or non-monotonic",
+        ));
+    }
+    let context_record = state
+        .contexts
+        .get(&(tenant.into(), document.context_hash.clone()))
+        .filter(|record| record.generation == document.context_generation)
+        .ok_or_else(|| corrupt_message("semantic document Context proof is missing"))?;
+    let context = compile_context(&context_record.document, SemanticLimits::default())
+        .map_err(integration_corruption)?;
+    let processed = process_document(
+        &document.source_document,
+        &context,
+        SemanticLimits::default(),
+        Deadline::after(Duration::from_secs(30)),
+    )
+    .map_err(integration_corruption)?;
+    if processed != document.processed {
+        return Err(corrupt_message(
+            "semantic document canonical proof does not reproduce",
+        ));
+    }
+    let active_shapes: BTreeMap<_, _> = state
+        .active_shape_sets
+        .iter()
+        .filter(|((owner, _), _)| owner == tenant)
+        .map(|((_, id), generation)| (id.clone(), *generation))
+        .collect();
+    if active_shapes != document.shape_generations {
+        return Err(corrupt_message(
+            "semantic document ShapeSet proof does not match active generations",
+        ));
+    }
+    validate_semantic_shapes(
+        state,
+        tenant,
+        &processed,
+        Deadline::after(Duration::from_secs(30)),
+    )
+    .map_err(as_corruption)?;
+    let ontology = match (
+        document.ontology_id.as_deref(),
+        document.ontology_generation,
+        document.ontology_digest.as_deref(),
+    ) {
+        (None, None, None) => None,
+        (Some(id), Some(generation), Some(digest)) => {
+            if state
+                .active_ontologies
+                .get(&(tenant.into(), id.into()))
+                .copied()
+                != Some(generation)
+            {
+                return Err(corrupt_message(
+                    "semantic document Ontology generation was not active",
+                ));
+            }
+            let compiled = state
+                .compiled_ontologies
+                .get(&(tenant.into(), id.into(), generation))
+                .ok_or_else(|| corrupt_message("semantic document Ontology is missing"))?;
+            if digest_string(&compiled.digest) != digest {
+                return Err(corrupt_message(
+                    "semantic document Ontology digest does not match",
+                ));
+            }
+            Some((id, generation, compiled))
+        }
+        _ => {
+            return Err(corrupt_message(
+                "semantic document Ontology proof is incomplete",
+            ));
+        }
+    };
+    let expected_derived = ontology
+        .map(|(id, generation, compiled)| {
+            infer_document(
+                &processed,
+                compiled,
+                SemanticLimits::default(),
+                Deadline::after(Duration::from_secs(30)),
+            )
+            .map_err(integration_corruption)
+            .map(|statements| {
+                statements
+                    .into_iter()
+                    .map(|statement| DerivedSemanticRecord {
+                        tenant_id: tenant.into(),
+                        semantic_document_id: document.id.clone(),
+                        semantic_document_version: document.version,
+                        ontology_id: id.into(),
+                        ontology_generation: generation,
+                        statement,
+                        system_from: seq,
+                        system_to: None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .transpose()?
+        .unwrap_or_default();
+    if semantic_value_digest(&expected_derived)? != semantic_value_digest(derived)? {
+        return Err(corrupt_message(
+            "semantic document derived proof does not reproduce",
+        ));
+    }
+    match (
+        document.projection_set_id.as_deref(),
+        document.projection_generation,
+        document.projection_digest.as_deref(),
+        document.projection_status,
+    ) {
+        (None, None, None, SemanticProjectionStatus::NotRequested) if rows.is_empty() => {}
+        (Some(id), Some(generation), Some(digest), status) => {
+            if state
+                .active_projection_sets
+                .get(&(tenant.into(), id.into()))
+                .copied()
+                != Some(generation)
+            {
+                return Err(corrupt_message(
+                    "semantic document ProjectionSet generation was not active",
+                ));
+            }
+            let compiled = state
+                .compiled_projection_sets
+                .get(&(tenant.into(), id.into(), generation))
+                .ok_or_else(|| corrupt_message("semantic document ProjectionSet is missing"))?;
+            if digest_string(&compiled.digest) != digest {
+                return Err(corrupt_message(
+                    "semantic document ProjectionSet digest does not match",
+                ));
+            }
+            let result = execute_projection(
+                &processed,
+                ontology.map(|(_, _, compiled)| compiled),
+                compiled,
+                SemanticLimits::default(),
+                Deadline::after(Duration::from_secs(30)),
+            );
+            match (status, result) {
+                (SemanticProjectionStatus::Succeeded, Ok(projected)) => {
+                    let expected_rows: Vec<_> = projected
+                        .into_iter()
+                        .map(|row| TypedProjectionRecord {
+                            tenant_id: tenant.into(),
+                            semantic_document_id: document.id.clone(),
+                            semantic_document_version: document.version,
+                            projection_set_id: id.into(),
+                            projection_generation: generation,
+                            row,
+                            system_from: seq,
+                            system_to: None,
+                        })
+                        .collect();
+                    if projection_result_digest(&expected_rows)? != projection_result_digest(rows)?
+                        || document.projection_error_code.is_some()
+                    {
+                        return Err(corrupt_message(
+                            "semantic document projection proof does not reproduce",
+                        ));
+                    }
+                }
+                (SemanticProjectionStatus::Failed, Err(error))
+                    if rows.is_empty()
+                        && document.projection_error_code.as_deref() == Some(&error.code) => {}
+                _ => {
+                    return Err(corrupt_message(
+                        "semantic document projection status is inconsistent",
+                    ));
+                }
+            }
+        }
+        _ => {
+            return Err(corrupt_message(
+                "semantic document ProjectionSet proof is incomplete",
+            ));
+        }
+    }
+    if current.is_some() {
+        state
+            .semantic_document_versions
+            .iter_mut()
+            .rev()
+            .find(|value| value.id == document.id && value.system_to.is_none())
+            .ok_or_else(|| corrupt_message("semantic document open history is missing"))?
+            .system_to = Some(seq);
+        for value in state
+            .derived_semantics
+            .iter_mut()
+            .filter(|value| value.semantic_document_id == document.id && value.system_to.is_none())
+        {
+            value.system_to = Some(seq);
+        }
+        for value in state
+            .projection_rows
+            .iter_mut()
+            .filter(|value| value.semantic_document_id == document.id && value.system_to.is_none())
+        {
+            value.system_to = Some(seq);
+        }
+    }
+    state.semantic_document_versions.push(document.clone());
+    state
+        .semantic_documents
+        .insert(document.id.clone(), document.clone());
+    state.derived_semantics.extend(derived.iter().cloned());
+    state.projection_rows.extend(rows.iter().cloned());
+    Ok(())
+}
+
+fn semantic_value_digest<T: Serialize + ?Sized>(value: &T) -> Result<String> {
+    let value = serde_json::to_value(value)?;
+    let canonical = canonical_json(&value, derived_result_limits()).map_err(semantic_error)?;
+    Ok(digest_string(&Digest::blake3(canonical.as_bytes())))
+}
+
+fn derived_result_limits() -> SemanticLimits {
+    SemanticLimits {
+        max_bytes: 60 * 1024 * 1024,
+        max_depth: 64,
+        max_nodes: 2_000_000,
+        max_terms: 4_096,
+        max_values: 1_000_000,
+    }
+}
+
 fn validate_schema_identity(
     tenant: &str,
     idempotency_key: &str,
@@ -3887,6 +4617,177 @@ fn management_replay(
             response.idempotent_replay = true;
             response
         }))
+}
+
+fn next_object_version(current: Option<u64>, expected: Option<u64>) -> Result<u64> {
+    match (current, expected) {
+        (None, None) => Ok(1),
+        (Some(actual), Some(expected)) if actual == expected => actual
+            .checked_add(1)
+            .ok_or_else(|| Error::Conflict("object version exhausted".into())),
+        (None, Some(_)) => Err(Error::NotFound),
+        _ => Err(Error::Conflict("expected_version mismatch".into())),
+    }
+}
+
+fn active_ontology<'a>(
+    state: &'a State,
+    tenant: &str,
+    ontology_id: Option<&str>,
+) -> Result<Option<(&'a OntologyRecord, &'a Digest, &'a CompiledOntology)>> {
+    let Some(ontology_id) = ontology_id else {
+        return Ok(None);
+    };
+    let generation = state
+        .active_ontologies
+        .get(&(tenant.into(), ontology_id.into()))
+        .copied()
+        .ok_or(Error::NotFound)?;
+    let key = (tenant.into(), ontology_id.into(), generation);
+    let record = state
+        .ontologies
+        .get(&key)
+        .ok_or_else(|| corrupt_message("active Ontology generation record is missing"))?;
+    let compiled = state
+        .compiled_ontologies
+        .get(&key)
+        .ok_or_else(|| corrupt_message("active Ontology compiled program is missing"))?;
+    Ok(Some((record, &compiled.digest, compiled)))
+}
+
+fn active_projection<'a>(
+    state: &'a State,
+    tenant: &str,
+    projection_set_id: Option<&str>,
+) -> Result<
+    Option<(
+        &'a ProjectionSetRecord,
+        &'a Digest,
+        &'a CompiledProjectionSet,
+    )>,
+> {
+    let Some(projection_set_id) = projection_set_id else {
+        return Ok(None);
+    };
+    let generation = state
+        .active_projection_sets
+        .get(&(tenant.into(), projection_set_id.into()))
+        .copied()
+        .ok_or(Error::NotFound)?;
+    let key = (tenant.into(), projection_set_id.into(), generation);
+    let record = state
+        .projection_sets
+        .get(&key)
+        .ok_or_else(|| corrupt_message("active ProjectionSet generation record is missing"))?;
+    let compiled = state
+        .compiled_projection_sets
+        .get(&key)
+        .ok_or_else(|| corrupt_message("active ProjectionSet compiled program is missing"))?;
+    Ok(Some((record, &compiled.digest, compiled)))
+}
+
+fn validate_semantic_shapes(
+    state: &State,
+    tenant: &str,
+    processed: &ProcessedDocument,
+    deadline: Deadline,
+) -> Result<BTreeMap<String, u64>> {
+    let mut generations = BTreeMap::new();
+    for ((owner, shape_set_id), generation) in &state.active_shape_sets {
+        if owner != tenant {
+            continue;
+        }
+        let compiled = state
+            .compiled_shapes
+            .get(&(owner.clone(), shape_set_id.clone(), *generation))
+            .ok_or_else(|| corrupt_message("active ShapeSet compiled program is missing"))?;
+        for node in &processed.flattened {
+            let report = validate_node(
+                compiled,
+                ShapeTarget::Observation,
+                node,
+                SemanticLimits::default(),
+                deadline,
+            )
+            .map_err(semantic_error)?;
+            if let Some(violation) = report.violations.first() {
+                return Err(Error::InvalidInput(format!(
+                    "ShapeSet validation failed at {} ({})",
+                    violation.path, violation.constraint
+                )));
+            }
+        }
+        generations.insert(shape_set_id.clone(), *generation);
+    }
+    Ok(generations)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_snapshot(
+    state: &State,
+    tenant: &str,
+    projection_set_id: &str,
+    projection_generation: u64,
+    compiled: &CompiledProjectionSet,
+    system_from: u64,
+    deadline: Deadline,
+) -> Result<(Vec<TypedProjectionRecord>, usize)> {
+    let mut rows = Vec::new();
+    let mut failure_count = 0_usize;
+    for document in state
+        .semantic_documents
+        .values()
+        .filter(|document| document.tenant_id == tenant && !document.deleted)
+    {
+        deadline.check().map_err(semantic_error)?;
+        let ontology = match (&document.ontology_id, document.ontology_generation) {
+            (Some(ontology_id), Some(generation)) => {
+                state
+                    .compiled_ontologies
+                    .get(&(tenant.into(), ontology_id.clone(), generation))
+            }
+            _ => None,
+        };
+        match execute_projection(
+            &document.processed,
+            ontology,
+            compiled,
+            SemanticLimits::default(),
+            deadline,
+        ) {
+            Ok(projected) => rows.extend(projected.into_iter().map(|row| TypedProjectionRecord {
+                tenant_id: tenant.into(),
+                semantic_document_id: document.id.clone(),
+                semantic_document_version: document.version,
+                projection_set_id: projection_set_id.into(),
+                projection_generation,
+                row,
+                system_from,
+                system_to: None,
+            })),
+            Err(_) => {
+                failure_count = failure_count.checked_add(1).ok_or_else(|| {
+                    Error::InvalidInput("projection failure count overflow".into())
+                })?;
+            }
+        }
+        if rows.len() > 10_000 {
+            return Err(Error::InvalidInput(
+                "ProjectionSet shadow row budget exceeded".into(),
+            ));
+        }
+    }
+    if failure_count > 0 {
+        rows.clear();
+    }
+    rows.sort_by(|left, right| left.row.row_id.cmp(&right.row.row_id));
+    Ok((rows, failure_count))
+}
+
+fn projection_result_digest(rows: &[TypedProjectionRecord]) -> Result<String> {
+    let value = serde_json::to_value(rows)?;
+    let canonical = canonical_json(&value, derived_result_limits()).map_err(semantic_error)?;
+    Ok(digest_string(&Digest::blake3(canonical.as_bytes())))
 }
 
 fn validate_resource_shapes(
@@ -4644,7 +5545,10 @@ mod tests {
                         "rule_id": "person-v1",
                         "target_type": "urn:type:Person",
                         "target_kind": "entity",
-                        "fields": [{"source": "@id", "target": "id", "datatype": "iri", "cardinality": "one", "required": true}]
+                        "fields": [
+                            {"source": "@id", "target": "id", "datatype": "iri", "cardinality": "one", "required": true},
+                            {"source": "urn:name", "target": "name", "datatype": "string", "cardinality": "one", "required": true}
+                        ]
                     }]}),
                     actor: "schema-admin".into(),
                 },
@@ -4671,13 +5575,189 @@ mod tests {
             .is_err()
         );
         assert_eq!(db.metrics().unwrap().commit_seq, before_invalid);
+        db.build_projection_set(
+            "tenant-a",
+            "people-view",
+            "projection-build-1",
+            &ProjectionSetBuildRequest {
+                generation: 1,
+                actor: "schema-admin".into(),
+                deadline_ms: 1_000,
+            },
+        )
+        .unwrap();
+        db.activate_projection_set(
+            "tenant-a",
+            "people-view",
+            "projection-activate-1",
+            &ProjectionSetActivationRequest {
+                generation: 1,
+                expected_active_generation: None,
+                actor: "schema-admin".into(),
+            },
+        )
+        .unwrap();
+        let context = db
+            .register_context(
+                "tenant-a",
+                "semantic-context",
+                &ContextRegistrationRequest {
+                    context_id: "people-context".into(),
+                    document: serde_json::json!({"@context": {
+                        "@vocab": "urn:type:",
+                        "name": "urn:name"
+                    }}),
+                    actor: "schema-admin".into(),
+                },
+            )
+            .unwrap();
+        let semantic = db
+            .upsert_semantic_document(
+                "tenant-a",
+                "semantic-document-1",
+                &SemanticDocumentWriteRequest {
+                    id: Some("employee-1".into()),
+                    context_hash: context.resource_id.clone(),
+                    document: serde_json::json!({
+                        "@id": "urn:employee:1",
+                        "@type": "Employee",
+                        "name": "Ada"
+                    }),
+                    ontology_id: Some("people".into()),
+                    projection_set_id: Some("people-view".into()),
+                    expected_version: None,
+                    deadline_ms: 1_000,
+                },
+            )
+            .unwrap();
+        assert_eq!(semantic.version, 1);
+        assert_eq!(semantic.commit_seq, 7);
+        assert_eq!(
+            db.semantic_document("tenant-a", "employee-1", None)
+                .unwrap()
+                .projection_status,
+            SemanticProjectionStatus::Succeeded
+        );
+        assert!(
+            db.semantic_derived("tenant-a", "employee-1", None)
+                .unwrap()
+                .iter()
+                .any(|record| record.statement.object == "urn:type:Person")
+        );
+        assert_eq!(
+            db.projection_rows("tenant-a", "people-view", None)
+                .unwrap()
+                .len(),
+            1
+        );
+        let failed_projection = db
+            .upsert_semantic_document(
+                "tenant-a",
+                "semantic-document-2",
+                &SemanticDocumentWriteRequest {
+                    id: Some("employee-1".into()),
+                    context_hash: context.resource_id,
+                    document: serde_json::json!({
+                        "@id": "urn:employee:1",
+                        "@type": "Employee"
+                    }),
+                    ontology_id: Some("people".into()),
+                    projection_set_id: Some("people-view".into()),
+                    expected_version: Some(1),
+                    deadline_ms: 1_000,
+                },
+            )
+            .unwrap();
+        assert_eq!(failed_projection.commit_seq, 8);
+        assert_eq!(
+            db.semantic_document("tenant-a", "employee-1", None)
+                .unwrap()
+                .projection_status,
+            SemanticProjectionStatus::Failed
+        );
+        assert_eq!(
+            db.semantic_document("tenant-a", "employee-1", Some(7))
+                .unwrap()
+                .version,
+            1
+        );
+        assert!(
+            db.projection_rows("tenant-a", "people-view", None)
+                .unwrap()
+                .is_empty()
+        );
+        db.register_projection_set(
+            "tenant-a",
+            "projection-register-2",
+            &ProjectionSetRegistrationRequest {
+                projection_set_id: "people-view".into(),
+                document: serde_json::json!({"rules": [{
+                    "rule_id": "person-required-v2",
+                    "target_type": "urn:type:Person",
+                    "target_kind": "entity",
+                    "fields": [{"source": "urn:never", "target": "required", "datatype": "string", "cardinality": "one", "required": true}]
+                }]}),
+                actor: "schema-admin".into(),
+            },
+        )
+        .unwrap();
+        db.build_projection_set(
+            "tenant-a",
+            "people-view",
+            "projection-build-2",
+            &ProjectionSetBuildRequest {
+                generation: 2,
+                actor: "schema-admin".into(),
+                deadline_ms: 1_000,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            db.projection_sets("tenant-a")
+                .unwrap()
+                .iter()
+                .find(|record| record.generation == 2)
+                .map(|record| record.status),
+            Some(ProjectionGenerationStatus::Failed)
+        );
+        assert!(
+            db.activate_projection_set(
+                "tenant-a",
+                "people-view",
+                "projection-activate-failed",
+                &ProjectionSetActivationRequest {
+                    generation: 2,
+                    expected_active_generation: Some(1),
+                    actor: "schema-admin".into(),
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            db.semantic_document("tenant-b", "employee-1", None)
+                .is_err()
+        );
         drop(db);
 
         let reopened = Database::open(DatabaseConfig::new(dir.path())).unwrap();
         let ontologies = reopened.ontologies("tenant-a").unwrap();
         assert_eq!(ontologies.len(), 1);
         assert!(ontologies[0].active);
-        assert_eq!(reopened.projection_sets("tenant-a").unwrap().len(), 1);
+        assert_eq!(reopened.projection_sets("tenant-a").unwrap().len(), 2);
+        assert_eq!(
+            reopened
+                .semantic_document("tenant-a", "employee-1", None)
+                .unwrap()
+                .processed
+                .expanded["@id"],
+            "urn:employee:1"
+        );
+        assert!(
+            reopened
+                .projection_rows("tenant-a", "people-view", None)
+                .unwrap()
+                .is_empty()
+        );
         let state = reopened.state.read().unwrap();
         assert_eq!(
             state
@@ -4686,7 +5766,7 @@ mod tests {
             Some(&1)
         );
         assert_eq!(state.compiled_ontologies.len(), 1);
-        assert_eq!(state.compiled_projection_sets.len(), 1);
+        assert_eq!(state.compiled_projection_sets.len(), 2);
     }
 
     #[test]

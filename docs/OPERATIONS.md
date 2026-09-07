@@ -29,3 +29,5 @@
 索引运维接口只允许映射到保留租户 `system` 的 API key。先创建 shadow generation，确认状态为 `ready`，再携带 `expected_active_generation` 激活；该字段是防止并发运维覆盖的 CAS 条件。监控 `claim_index_generation`、`resource_index_generation` 及各自 delta sequence。回滚只接受 catalog 中仍为 `retired` 的 generation，并在提交前验证实际 handle；进程重启或 handle 落后时会从权威状态重建。
 
 Context 与 ShapeSet 都是 tenant-scoped、内容寻址的 durable schema。Context 注册时即编译并保存摘要；处理请求必须携带该 tenant 已注册且 active 的 hash。ShapeSet 注册后默认 inactive，必须带 `expected_active_generation` 执行 CAS 激活。激活后所有匹配 target 的 Resource 写入会在 WAL append 前验证，违规请求不会占用 commit sequence。升级前应先注册新 generation、在影子数据上验证，再激活；保留旧 generation 供审计，当前版本尚未提供 ShapeSet 回滚/回收 API。当前 bearer key 拥有其 tenant 内 schema 管理权；需要职责分离的部署必须等待 schema-admin capability/RBAC 门禁完成。
+
+Ontology 与 ProjectionSet 同样按 tenant/generation 隔离。Ontology 激活和回滚使用 `expected_active_generation`；ProjectionSet 必须先在固定 semantic snapshot build，只有零失败的 `ready` generation 能激活。`failed` build 不包含部分 rows。Semantic document 更新关闭旧 canonical、derived 和 typed-row system interval；projection failure 会保留 canonical version 并显式记录失败码。恢复会重新执行 compiler/inference/projection 验证 WAL proof，不能通过手工修改 catalog 跳过状态机。
