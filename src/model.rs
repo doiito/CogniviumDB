@@ -546,6 +546,10 @@ pub struct QueryRequest {
     pub valid_time: Option<TimestampMillis>,
     #[serde(default = "default_query_rows")]
     pub max_rows: usize,
+    #[serde(default = "default_query_scan_rows")]
+    pub max_scan_rows: usize,
+    #[serde(default = "default_query_join_build_rows")]
+    pub max_join_build_rows: usize,
     #[serde(default = "default_query_deadline")]
     pub deadline_ms: u64,
     #[serde(default = "default_query_consistency")]
@@ -554,6 +558,14 @@ pub struct QueryRequest {
 
 const fn default_query_rows() -> usize {
     1_000
+}
+
+const fn default_query_scan_rows() -> usize {
+    1_000_000
+}
+
+const fn default_query_join_build_rows() -> usize {
+    100_000
 }
 
 const fn default_query_deadline() -> u64 {
@@ -571,6 +583,12 @@ pub struct QueryPlanTrace {
     pub estimated_rows: usize,
     pub actual_rows: Option<usize>,
     pub filtered_rows: Option<usize>,
+    #[serde(default)]
+    pub scanned_rows: Option<usize>,
+    #[serde(default)]
+    pub join_build_rows: Option<usize>,
+    #[serde(default)]
+    pub join_probe_rows: Option<usize>,
     pub elapsed_micros: Option<u64>,
     pub claim_index_generation: u64,
     #[serde(default)]

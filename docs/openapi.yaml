@@ -397,6 +397,8 @@ paths:
                 parameters: { type: object, additionalProperties: true }
                 valid_time: { type: [integer, "null"], format: int64 }
                 max_rows: { type: integer, minimum: 1, maximum: 10000, default: 1000 }
+                max_scan_rows: { type: integer, minimum: 1, maximum: 10000000, default: 1000000 }
+                max_join_build_rows: { type: integer, minimum: 1, maximum: 1000000, default: 100000 }
                 deadline_ms: { type: integer, minimum: 1, maximum: 30000, default: 1000 }
                 consistency: { type: string, enum: [strict], default: strict }
       responses:

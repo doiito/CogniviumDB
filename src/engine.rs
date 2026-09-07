@@ -22,7 +22,9 @@ use cognivium_index_bm25::Bm25IndexProvider;
 use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_scalar::ScalarIndexProvider;
-use cognivium_query::{BoundPredicate, BoundQuery, EntityKind, ExplainMode};
+use cognivium_query::{
+    BoundPredicate, BoundProjection, BoundQuery, EntityKind, ExplainMode, RelationshipKind,
+};
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
     canonical_json, compile_context, compile_ontology, compile_projection, compile_shapes,
@@ -2887,6 +2889,16 @@ impl Database {
                 "deadline_ms must be within 1..30000".into(),
             ));
         }
+        if request.max_scan_rows == 0 || request.max_scan_rows > 10_000_000 {
+            return Err(Error::InvalidInput(
+                "max_scan_rows must be within 1..10000000".into(),
+            ));
+        }
+        if request.max_join_build_rows == 0 || request.max_join_build_rows > 1_000_000 {
+            return Err(Error::InvalidInput(
+                "max_join_build_rows must be within 1..1000000".into(),
+            ));
+        }
         let state = self.state.read().map_err(lock_error)?;
         let (query, logical_plan) = cognivium_query::compile(
             &request.cypher,
@@ -2910,6 +2922,9 @@ impl Database {
             estimated_rows,
             actual_rows: None,
             filtered_rows: None,
+            scanned_rows: None,
+            join_build_rows: None,
+            join_probe_rows: None,
             elapsed_micros: None,
             claim_index_generation: claim_index.descriptor().generation.0,
             claim_vector_index_generation: claim_vector_index.descriptor().generation.0,
@@ -2942,9 +2957,21 @@ impl Database {
         }
         let started = Instant::now();
         let deadline = Duration::from_millis(request.deadline_ms);
-        let (rows, scanned) = execute_bound_query(&state, tenant, &query, started, deadline)?;
+        let execution = execute_bound_query(
+            &state,
+            tenant,
+            &query,
+            started,
+            deadline,
+            request.max_scan_rows,
+            request.max_join_build_rows,
+        )?;
+        let rows = execution.rows;
         trace.actual_rows = Some(rows.len());
-        trace.filtered_rows = Some(scanned.saturating_sub(rows.len()));
+        trace.filtered_rows = Some(execution.scanned_rows.saturating_sub(rows.len()));
+        trace.scanned_rows = Some(execution.scanned_rows);
+        trace.join_build_rows = Some(execution.join_build_rows);
+        trace.join_probe_rows = Some(execution.join_probe_rows);
         trace.elapsed_micros = Some(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX));
         Ok(QueryResponse {
             mode: query.explain,
@@ -4412,15 +4439,36 @@ fn validate_entity_identity(
     Ok(())
 }
 
+struct QueryExecution {
+    rows: Vec<serde_json::Value>,
+    scanned_rows: usize,
+    join_build_rows: usize,
+    join_probe_rows: usize,
+}
+
 fn execute_bound_query(
     state: &State,
     tenant: &str,
     query: &BoundQuery,
     started: Instant,
     deadline: Duration,
-) -> Result<(Vec<serde_json::Value>, usize)> {
+    max_scan_rows: usize,
+    max_join_build_rows: usize,
+) -> Result<QueryExecution> {
+    if query.relationship.is_some() {
+        return execute_relationship_query(
+            state,
+            tenant,
+            query,
+            started,
+            deadline,
+            max_scan_rows,
+            max_join_build_rows,
+        );
+    }
     let mut scanned = 0_usize;
     let mut rows = Vec::new();
+    let mut count = 0_usize;
     match query.entity {
         EntityKind::Claim => {
             for claim in &state.claim_versions {
@@ -4428,7 +4476,7 @@ fn execute_bound_query(
                 if claim.tenant_id != tenant {
                     continue;
                 }
-                scanned = scanned.saturating_add(1);
+                consume_query_scan(&mut scanned, max_scan_rows)?;
                 if !claim.visible_at(query.snapshot, query.valid_time)
                     || !query
                         .predicates
@@ -4437,10 +4485,14 @@ fn execute_bound_query(
                 {
                     continue;
                 }
-                rows.push((
-                    claim.id.clone(),
-                    project_claim(claim, query).map_err(Error::Serialization)?,
-                ));
+                if query.aggregate_count {
+                    count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
+                } else {
+                    rows.push((
+                        claim.id.clone(),
+                        project_claim(claim, query).map_err(Error::Serialization)?,
+                    ));
+                }
             }
         }
         EntityKind::Resource => {
@@ -4449,7 +4501,7 @@ fn execute_bound_query(
                 if resource.tenant_id != tenant {
                     continue;
                 }
-                scanned = scanned.saturating_add(1);
+                consume_query_scan(&mut scanned, max_scan_rows)?;
                 if resource.system_from > query.snapshot
                     || resource.system_to.is_some_and(|end| query.snapshot >= end)
                     || resource.deleted
@@ -4461,16 +4513,220 @@ fn execute_bound_query(
                 {
                     continue;
                 }
-                rows.push((
-                    resource.id.clone(),
-                    project_resource(resource, query).map_err(Error::Serialization)?,
+                if query.aggregate_count {
+                    count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
+                } else {
+                    rows.push((
+                        resource.id.clone(),
+                        project_resource(resource, query).map_err(Error::Serialization)?,
+                    ));
+                }
+            }
+        }
+    }
+    if query.aggregate_count {
+        return Ok(QueryExecution {
+            rows: vec![serde_json::json!({ "count": count })],
+            scanned_rows: scanned,
+            join_build_rows: 0,
+            join_probe_rows: 0,
+        });
+    }
+    rows.sort_by(|left, right| left.0.cmp(&right.0));
+    rows.truncate(query.limit);
+    Ok(QueryExecution {
+        rows: rows.into_iter().map(|(_, row)| row).collect(),
+        scanned_rows: scanned,
+        join_build_rows: 0,
+        join_probe_rows: 0,
+    })
+}
+
+fn execute_relationship_query(
+    state: &State,
+    tenant: &str,
+    query: &BoundQuery,
+    started: Instant,
+    deadline: Duration,
+    max_scan_rows: usize,
+    max_join_build_rows: usize,
+) -> Result<QueryExecution> {
+    let relationship = query
+        .relationship
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("relationship plan is missing".into()))?;
+    if query.entity != EntityKind::Claim || relationship.entity != EntityKind::Resource {
+        return Err(Error::InvalidInput(
+            "relationship plan has incompatible endpoint types".into(),
+        ));
+    }
+
+    let right_predicates: Vec<_> = query
+        .predicates
+        .iter()
+        .filter(|predicate| predicate.alias == relationship.alias)
+        .collect();
+    let left_predicates: Vec<_> = query
+        .predicates
+        .iter()
+        .filter(|predicate| predicate.alias == query.primary_alias)
+        .collect();
+    let mut scanned_rows = 0_usize;
+    let mut join_build_rows = 0_usize;
+    let mut resources: BTreeMap<String, Vec<&ResourceObject>> = BTreeMap::new();
+    for resource in &state.resource_versions {
+        query_deadline(started, deadline)?;
+        if resource.tenant_id != tenant {
+            continue;
+        }
+        consume_query_scan(&mut scanned_rows, max_scan_rows)?;
+        if resource.system_from > query.snapshot
+            || resource.system_to.is_some_and(|end| query.snapshot >= end)
+            || resource.deleted
+            || !resource_valid_at(resource, query.valid_time)
+            || !right_predicates
+                .iter()
+                .all(|predicate| resource_predicate_matches(resource, predicate))
+        {
+            continue;
+        }
+        join_build_rows = join_build_rows
+            .checked_add(1)
+            .ok_or_else(query_budget_exceeded)?;
+        if join_build_rows > max_join_build_rows {
+            return Err(query_budget_exceeded());
+        }
+        resources
+            .entry(resource.id.clone())
+            .or_default()
+            .push(resource);
+        if let ResourcePayload::Entity { canonical_id, .. } = &resource.payload
+            && canonical_id != &resource.id
+        {
+            resources
+                .entry(canonical_id.clone())
+                .or_default()
+                .push(resource);
+        }
+    }
+    for values in resources.values_mut() {
+        values.sort_by(|left, right| left.id.cmp(&right.id));
+    }
+
+    let mut claims = Vec::new();
+    for claim in &state.claim_versions {
+        query_deadline(started, deadline)?;
+        if claim.tenant_id != tenant {
+            continue;
+        }
+        consume_query_scan(&mut scanned_rows, max_scan_rows)?;
+        if claim.visible_at(query.snapshot, query.valid_time)
+            && left_predicates
+                .iter()
+                .all(|predicate| claim_predicate_matches(claim, predicate))
+        {
+            claims.push(claim);
+        }
+    }
+    claims.sort_by(|left, right| left.id.cmp(&right.id));
+
+    let mut rows = Vec::new();
+    let mut count = 0_usize;
+    let mut join_probe_rows = 0_usize;
+    for claim in claims {
+        query_deadline(started, deadline)?;
+        let identity = match relationship.kind {
+            RelationshipKind::Subject => Some(claim.subject.as_str()),
+            RelationshipKind::Object => claim.object.resource_id(),
+        };
+        let Some(identity) = identity else {
+            continue;
+        };
+        let Some(matches) = resources.get(identity) else {
+            continue;
+        };
+        join_probe_rows = join_probe_rows
+            .checked_add(matches.len())
+            .ok_or_else(query_budget_exceeded)?;
+        for resource in matches {
+            query_deadline(started, deadline)?;
+            count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
+            if !query.aggregate_count && rows.len() < query.limit {
+                rows.push(project_relationship_row(claim, resource, query)?);
+            }
+        }
+    }
+    if query.aggregate_count {
+        rows.push(serde_json::json!({ "count": count }));
+    }
+    Ok(QueryExecution {
+        rows,
+        scanned_rows,
+        join_build_rows,
+        join_probe_rows,
+    })
+}
+
+fn project_relationship_row(
+    claim: &Claim,
+    resource: &ResourceObject,
+    query: &BoundQuery,
+) -> Result<serde_json::Value> {
+    let relationship = query
+        .relationship
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("relationship projection is missing".into()))?;
+    let mut row = serde_json::Map::new();
+    for projection in &query.output {
+        match projection {
+            BoundProjection::Entity { alias } if alias == &query.primary_alias => {
+                row.insert(
+                    alias.clone(),
+                    serde_json::to_value(claim).map_err(Error::Serialization)?,
+                );
+            }
+            BoundProjection::Entity { alias } if alias == &relationship.alias => {
+                row.insert(
+                    alias.clone(),
+                    serde_json::to_value(resource).map_err(Error::Serialization)?,
+                );
+            }
+            BoundProjection::Field { alias, field } if alias == &query.primary_alias => {
+                if let Some(value) = claim_field(claim, field) {
+                    row.insert(format!("{alias}.{field}"), value);
+                }
+            }
+            BoundProjection::Field { alias, field } if alias == &relationship.alias => {
+                if let Some(value) = resource_field(resource, field) {
+                    row.insert(format!("{alias}.{field}"), value);
+                }
+            }
+            BoundProjection::Count => {
+                return Err(Error::InvalidInput(
+                    "COUNT projection reached row materialization".into(),
+                ));
+            }
+            _ => {
+                return Err(Error::InvalidInput(
+                    "relationship projection contains an unknown alias".into(),
                 ));
             }
         }
     }
-    rows.sort_by(|left, right| left.0.cmp(&right.0));
-    rows.truncate(query.limit);
-    Ok((rows.into_iter().map(|(_, row)| row).collect(), scanned))
+    Ok(serde_json::Value::Object(row))
+}
+
+fn consume_query_scan(scanned: &mut usize, limit: usize) -> Result<()> {
+    *scanned = scanned.checked_add(1).ok_or_else(query_budget_exceeded)?;
+    if *scanned > limit {
+        Err(query_budget_exceeded())
+    } else {
+        Ok(())
+    }
+}
+
+fn query_budget_exceeded() -> Error {
+    Error::InvalidInput("query execution budget exceeded".into())
 }
 
 fn query_deadline(started: Instant, deadline: Duration) -> Result<()> {
@@ -8053,6 +8309,8 @@ mod tests {
                     ]),
                     valid_time: None,
                     max_rows: 100,
+                    max_scan_rows: 1_000,
+                    max_join_build_rows: 100,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -8073,6 +8331,8 @@ mod tests {
                     parameters: BTreeMap::new(),
                     valid_time: Some(1),
                     max_rows: 10,
+                    max_scan_rows: 1_000,
+                    max_join_build_rows: 100,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -8089,6 +8349,8 @@ mod tests {
                     parameters: BTreeMap::new(),
                     valid_time: Some(1),
                     max_rows: 10,
+                    max_scan_rows: 1_000,
+                    max_join_build_rows: 100,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },
@@ -8096,6 +8358,131 @@ mod tests {
             .unwrap();
         assert!(explain.rows.is_empty());
         assert_eq!(explain.plan.actual_rows, None);
+
+        let subject_resource = db
+            .upsert_resource(
+                "tenant-a",
+                "query-subject-resource",
+                &ResourceWriteRequest {
+                    id: Some("resource-subject".into()),
+                    payload: ResourcePayload::Entity {
+                        canonical_id: "entity:a".into(),
+                        entity_type: "person".into(),
+                        state: "ready".into(),
+                        aliases: Vec::new(),
+                    },
+                    attributes: BTreeMap::new(),
+                    expected_version: None,
+                },
+            )
+            .unwrap();
+        db.upsert_resource(
+            "tenant-a",
+            "query-object-resource",
+            &ResourceWriteRequest {
+                id: Some("resource-object".into()),
+                payload: ResourcePayload::Entity {
+                    canonical_id: "entity:b".into(),
+                    entity_type: "person".into(),
+                    state: "ready".into(),
+                    aliases: Vec::new(),
+                },
+                attributes: BTreeMap::new(),
+                expected_version: None,
+            },
+        )
+        .unwrap();
+        db.upsert_resource(
+            "tenant-b",
+            "query-cross-tenant-resource",
+            &ResourceWriteRequest {
+                id: Some("resource-cross-tenant".into()),
+                payload: ResourcePayload::Entity {
+                    canonical_id: "entity:a".into(),
+                    entity_type: "person".into(),
+                    state: "ready".into(),
+                    aliases: Vec::new(),
+                },
+                attributes: BTreeMap::new(),
+                expected_version: None,
+            },
+        )
+        .unwrap();
+
+        let relationship = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "EXPLAIN ANALYZE MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE c.status = 'verified' AND r.kind = 'entity' RETURN c.id, r.id LIMIT 10".into(),
+                    parameters: BTreeMap::new(),
+                    valid_time: Some(1),
+                    max_rows: 10,
+                    max_scan_rows: 100,
+                    max_join_build_rows: 10,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(relationship.rows.len(), 1);
+        assert_eq!(relationship.rows[0]["r.id"], "resource-subject");
+        assert!(relationship.plan.scanned_rows.is_some_and(|rows| rows > 0));
+        assert_eq!(relationship.plan.join_probe_rows, Some(1));
+
+        let object_count = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "MATCH (c:Claim)-[:OBJECT]->(r:Resource) RETURN COUNT(*) LIMIT 1"
+                        .into(),
+                    parameters: BTreeMap::new(),
+                    valid_time: Some(1),
+                    max_rows: 10,
+                    max_scan_rows: 100,
+                    max_join_build_rows: 10,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(object_count.rows, vec![serde_json::json!({ "count": 1 })]);
+
+        let historical_relationship = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: format!(
+                        "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) AS OF SYSTEM TIME {} RETURN c.id, r.id LIMIT 10",
+                        subject_resource.commit_seq - 1
+                    ),
+                    parameters: BTreeMap::new(),
+                    valid_time: Some(1),
+                    max_rows: 10,
+                    max_scan_rows: 100,
+                    max_join_build_rows: 10,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .unwrap();
+        assert!(historical_relationship.rows.is_empty());
+        assert!(
+            db.query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN c.id, r.id LIMIT 10"
+                        .into(),
+                    parameters: BTreeMap::new(),
+                    valid_time: Some(1),
+                    max_rows: 10,
+                    max_scan_rows: 100,
+                    max_join_build_rows: 1,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .is_err()
+        );
         assert!(
             db.query(
                 "tenant-a",
@@ -8104,6 +8491,8 @@ mod tests {
                     parameters: BTreeMap::new(),
                     valid_time: None,
                     max_rows: 10,
+                    max_scan_rows: 1_000,
+                    max_join_build_rows: 100,
                     deadline_ms: 1_000,
                     consistency: "strict".into(),
                 },

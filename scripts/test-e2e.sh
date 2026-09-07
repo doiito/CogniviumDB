@@ -146,12 +146,21 @@ echo "${maintenance}" | grep -q '"previous_generation":4'
 echo "${maintenance}" | grep -q '"current_generation":5'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/health" -H 'authorization: Bearer system-integration-key' | grep -q '"status":"healthy"'
 
+relationship_resource="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: relationship-resource-1' -d '{"id":"resource-server-2","payload":{"kind":"entity","canonical_id":"entity:server-2","entity_type":"service","state":"ready"}}')"
+echo "${relationship_resource}" | grep -q '"commit_seq":34'
+relationship_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE r.kind = '\''entity'\'' RETURN c.id, r.id LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100,"deadline_ms":1000,"consistency":"strict"}')"
+echo "${relationship_query}" | grep -q '"r.id":"resource-server-2"'
+echo "${relationship_query}" | grep -q '"relationship_expand"'
+echo "${relationship_query}" | grep -q '"join_probe_rows":1'
+relationship_count="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN COUNT(*) LIMIT 1","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100}')"
+echo "${relationship_count}" | grep -q '"count":1'
+
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
 target/production/cogniviumd verify --data-dir "${data_dir}" | grep -q '"valid": true'
-target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 33'
-target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 33'
+target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 34'
+target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 34'
 target/production/cogniviumd verify --data-dir "${test_root}/backup" | grep -q '"valid": true'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
@@ -168,6 +177,7 @@ curl --fail --silent "http://127.0.0.1:${port}/v1/resources/${artifact_id}?snaps
 curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-e2e" -H 'authorization: Bearer integration-key' | grep -q '"kind":"episodic"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/execution-receipts/${receipt_id}" -H 'authorization: Bearer integration-key' | grep -q 'inv-e2e'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim) FOR VALID TIME AS OF 1 AS OF SYSTEM TIME 1 RETURN c","max_rows":10}' | grep -q 'entity:server-1'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN c.id, r.id LIMIT 10","valid_time":1,"max_rows":10}' | grep -q 'resource-server-2'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-vector/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
@@ -182,4 +192,4 @@ curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Beare
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":2'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed relationship join/count, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'

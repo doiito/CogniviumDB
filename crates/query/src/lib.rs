@@ -33,14 +33,30 @@ pub enum Expression {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Predicate {
+    pub alias: String,
     pub field: String,
     pub value: Expression,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Projection {
-    Entity,
-    Field(String),
+    Entity(String),
+    Field { alias: String, field: String },
+    Count,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationshipKind {
+    Subject,
+    Object,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelationshipPattern {
+    pub kind: RelationshipKind,
+    pub alias: String,
+    pub entity: EntityKind,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +64,7 @@ pub struct QueryAst {
     pub explain: ExplainMode,
     pub alias: String,
     pub entity: EntityKind,
+    pub relationship: Option<RelationshipPattern>,
     pub valid_time: Option<Expression>,
     pub system_time: Option<Expression>,
     pub predicates: Vec<Predicate>,
@@ -57,19 +74,39 @@ pub struct QueryAst {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoundPredicate {
+    pub alias: String,
     pub field: String,
     pub value: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BoundProjection {
+    Entity { alias: String },
+    Field { alias: String, field: String },
+    Count,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoundRelationship {
+    pub kind: RelationshipKind,
+    pub alias: String,
+    pub entity: EntityKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoundQuery {
     pub explain: ExplainMode,
+    pub primary_alias: String,
     pub entity: EntityKind,
+    pub relationship: Option<BoundRelationship>,
     pub valid_time: i64,
     pub snapshot: u64,
     pub predicates: Vec<BoundPredicate>,
     pub projections: Vec<String>,
     pub return_entity: bool,
+    pub output: Vec<BoundProjection>,
+    pub aggregate_count: bool,
     pub limit: usize,
 }
 
@@ -82,6 +119,9 @@ pub enum LogicalOperator {
     TemporalAsOf,
     PolicyFilter,
     PredicateFilter,
+    RelationshipExpand,
+    NestedLoopJoin,
+    Aggregate,
     Project,
     Limit,
 }
@@ -148,25 +188,53 @@ fn bind(
         ));
     }
     let mut predicates = Vec::with_capacity(ast.predicates.len());
-    for predicate in ast.predicates {
-        validate_field(ast.entity, &predicate.field)?;
+    for predicate in &ast.predicates {
+        let entity = entity_for_alias(&ast, &predicate.alias)?;
+        validate_field(entity, &predicate.field)?;
         predicates.push(BoundPredicate {
-            field: predicate.field,
+            alias: predicate.alias.clone(),
+            field: predicate.field.clone(),
             value: resolve(&predicate.value, parameters)?,
         });
     }
     let mut projections = Vec::new();
     let mut return_entity = false;
-    for projection in ast.projections {
+    let mut output = Vec::new();
+    let mut aggregate_count = false;
+    for projection in &ast.projections {
         match projection {
-            Projection::Entity => return_entity = true,
-            Projection::Field(field) => {
-                validate_field(ast.entity, &field)?;
-                projections.push(field);
+            Projection::Entity(alias) => {
+                entity_for_alias(&ast, alias)?;
+                if ast.relationship.is_none() && alias == &ast.alias {
+                    return_entity = true;
+                }
+                output.push(BoundProjection::Entity {
+                    alias: alias.clone(),
+                });
+            }
+            Projection::Field { alias, field } => {
+                validate_field(entity_for_alias(&ast, alias)?, field)?;
+                if ast.relationship.is_none() && alias == &ast.alias {
+                    projections.push(field.clone());
+                }
+                output.push(BoundProjection::Field {
+                    alias: alias.clone(),
+                    field: field.clone(),
+                });
+            }
+            Projection::Count => {
+                aggregate_count = true;
+                output.push(BoundProjection::Count);
             }
         }
     }
-    if return_entity && !projections.is_empty() {
+    if aggregate_count && output.len() != 1 {
+        return Err(error(
+            "UNSUPPORTED_AGGREGATION",
+            "COUNT cannot be mixed with non-aggregate projections",
+        ));
+    }
+    if ast.relationship.is_none() && return_entity && !projections.is_empty() {
         return Err(error(
             "UNSUPPORTED_QUERY",
             "entity and field projections cannot be mixed in this query version",
@@ -174,12 +242,20 @@ fn bind(
     }
     Ok(BoundQuery {
         explain: ast.explain,
+        primary_alias: ast.alias,
         entity: ast.entity,
+        relationship: ast.relationship.map(|value| BoundRelationship {
+            kind: value.kind,
+            alias: value.alias,
+            entity: value.entity,
+        }),
         valid_time,
         snapshot,
         predicates,
         projections,
         return_entity,
+        output,
+        aggregate_count,
         limit: requested_limit,
     })
 }
@@ -198,15 +274,26 @@ fn plan(query: &BoundQuery) -> Result<LogicalPlan> {
     if !query.predicates.is_empty() {
         operators.push(LogicalOperator::PredicateFilter);
     }
+    if query.relationship.is_some() {
+        operators.push(LogicalOperator::RelationshipExpand);
+        operators.push(LogicalOperator::NestedLoopJoin);
+    }
+    if query.aggregate_count {
+        operators.push(LogicalOperator::Aggregate);
+    }
     operators.push(LogicalOperator::Project);
     operators.push(LogicalOperator::Limit);
     let bytes = serde_json::to_vec(&(
         query.entity,
+        &query.primary_alias,
+        &query.relationship,
         query.valid_time,
         query.snapshot,
         &query.predicates,
         &query.projections,
         query.return_entity,
+        &query.output,
+        query.aggregate_count,
         query.limit,
         &operators,
     ))
@@ -215,6 +302,17 @@ fn plan(query: &BoundQuery) -> Result<LogicalPlan> {
         operators,
         digest: Digest::blake3(&bytes),
     })
+}
+
+fn entity_for_alias(ast: &QueryAst, alias: &str) -> Result<EntityKind> {
+    if alias == ast.alias {
+        return Ok(ast.entity);
+    }
+    ast.relationship
+        .as_ref()
+        .filter(|relationship| relationship.alias == alias)
+        .map(|relationship| relationship.entity)
+        .ok_or_else(|| error("UNKNOWN_ALIAS", "field alias is not declared by MATCH"))
 }
 
 fn validate_field(entity: EntityKind, field: &str) -> Result<()> {
@@ -292,10 +390,15 @@ enum Token {
     Integer(u64),
     LeftParen,
     RightParen,
+    LeftBracket,
+    RightBracket,
     Colon,
     Dot,
     Comma,
     Equal,
+    Minus,
+    ArrowRight,
+    Star,
     Semicolon,
 }
 
@@ -321,10 +424,18 @@ fn lex(input: &str) -> Result<Vec<Token>> {
         let token = match value {
             '(' => Token::LeftParen,
             ')' => Token::RightParen,
+            '[' => Token::LeftBracket,
+            ']' => Token::RightBracket,
             ':' => Token::Colon,
             '.' => Token::Dot,
             ',' => Token::Comma,
             '=' => Token::Equal,
+            '*' => Token::Star,
+            '-' if chars.get(cursor + 1) == Some(&'>') => {
+                cursor += 1;
+                Token::ArrowRight
+            }
+            '-' => Token::Minus,
             ';' => Token::Semicolon,
             '$' => {
                 cursor += 1;
@@ -444,6 +555,59 @@ impl Parser {
             }
         };
         self.expect(Token::RightParen)?;
+        let relationship = if self.consume(Token::Minus) {
+            if entity != EntityKind::Claim {
+                return Err(error(
+                    "INVALID_RELATIONSHIP",
+                    "relationship traversal must start from Claim",
+                ));
+            }
+            self.expect(Token::LeftBracket)?;
+            self.expect(Token::Colon)?;
+            let kind = match self
+                .word("relationship type")?
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "subject" => RelationshipKind::Subject,
+                "object" => RelationshipKind::Object,
+                _ => {
+                    return Err(error(
+                        "UNKNOWN_RELATIONSHIP",
+                        "only SUBJECT and OBJECT relationships are supported",
+                    ));
+                }
+            };
+            self.expect(Token::RightBracket)?;
+            self.expect(Token::ArrowRight)?;
+            self.expect(Token::LeftParen)?;
+            let related_alias = self.word("related node alias")?;
+            if related_alias == alias {
+                return Err(error("DUPLICATE_ALIAS", "MATCH aliases must be distinct"));
+            }
+            self.expect(Token::Colon)?;
+            let related_entity = match self
+                .word("related node label")?
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "resource" => EntityKind::Resource,
+                _ => {
+                    return Err(error(
+                        "INVALID_RELATIONSHIP",
+                        "SUBJECT and OBJECT relationships must target Resource",
+                    ));
+                }
+            };
+            self.expect(Token::RightParen)?;
+            Some(RelationshipPattern {
+                kind,
+                alias: related_alias,
+                entity: related_entity,
+            })
+        } else {
+            None
+        };
         let valid_time = if self.consume_word("FOR") {
             self.expect_word("VALID")?;
             self.expect_word("TIME")?;
@@ -465,14 +629,9 @@ impl Parser {
         if self.consume_word("WHERE") {
             loop {
                 let (owner, field) = self.field()?;
-                if owner != alias {
-                    return Err(error(
-                        "UNKNOWN_ALIAS",
-                        "predicate alias does not match MATCH",
-                    ));
-                }
                 self.expect(Token::Equal)?;
                 predicates.push(Predicate {
+                    alias: owner,
                     field,
                     value: self.expression()?,
                 });
@@ -484,17 +643,21 @@ impl Parser {
         self.expect_word("RETURN")?;
         let mut projections = Vec::new();
         loop {
-            let owner = self.word("projection alias")?;
-            if owner != alias {
-                return Err(error(
-                    "UNKNOWN_ALIAS",
-                    "projection alias does not match MATCH",
-                ));
-            }
-            if self.consume(Token::Dot) {
-                projections.push(Projection::Field(self.field_tail()?));
+            if self.consume_word("COUNT") {
+                self.expect(Token::LeftParen)?;
+                self.expect(Token::Star)?;
+                self.expect(Token::RightParen)?;
+                projections.push(Projection::Count);
             } else {
-                projections.push(Projection::Entity);
+                let owner = self.word("projection alias")?;
+                if self.consume(Token::Dot) {
+                    projections.push(Projection::Field {
+                        alias: owner,
+                        field: self.field_tail()?,
+                    });
+                } else {
+                    projections.push(Projection::Entity(owner));
+                }
             }
             if !self.consume(Token::Comma) {
                 break;
@@ -516,6 +679,7 @@ impl Parser {
             explain,
             alias,
             entity,
+            relationship,
             valid_time,
             system_time,
             predicates,
@@ -698,6 +862,54 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn compiles_typed_relationship_filters_projections_and_count() {
+        let (query, plan) = compile(
+            "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE c.status = 'verified' AND r.kind = 'entity' RETURN c.id, r.id LIMIT 20",
+            &BTreeMap::new(),
+            7,
+            10,
+            100,
+        )
+        .unwrap();
+        assert_eq!(query.primary_alias, "c");
+        assert_eq!(query.predicates.len(), 2);
+        assert_eq!(query.output.len(), 2);
+        assert_eq!(query.relationship.unwrap().kind, RelationshipKind::Subject);
+        assert!(
+            plan.operators
+                .contains(&LogicalOperator::RelationshipExpand)
+        );
+        assert!(plan.operators.contains(&LogicalOperator::NestedLoopJoin));
+
+        let (count, count_plan) = compile(
+            "MATCH (c:Claim)-[:OBJECT]->(r:Resource) RETURN COUNT(*) LIMIT 1",
+            &BTreeMap::new(),
+            7,
+            10,
+            100,
+        )
+        .unwrap();
+        assert!(count.aggregate_count);
+        assert!(count_plan.operators.contains(&LogicalOperator::Aggregate));
+    }
+
+    #[test]
+    fn rejects_invalid_relationship_shapes_aliases_and_mixed_aggregation() {
+        for query in [
+            "MATCH (r:Resource)-[:SUBJECT]->(x:Resource) RETURN r",
+            "MATCH (c:Claim)-[:SUBJECT]->(x:Claim) RETURN c",
+            "MATCH (c:Claim)-[:SUBJECT]->(c:Resource) RETURN c",
+            "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN missing.id",
+            "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN COUNT(*), r.id",
+        ] {
+            assert!(
+                compile(query, &BTreeMap::new(), 1, 0, 10).is_err(),
+                "{query}"
+            );
+        }
     }
 
     #[test]
