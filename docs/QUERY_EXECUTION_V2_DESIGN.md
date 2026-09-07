@@ -133,3 +133,10 @@ engine/query-executor
 - 非功能：10k/100k 行 join/path，P50/P95/P99、峰值 build rows、deadline；
 - E2E：写入 Resource/Claim/Evidence→关系查询→历史查询→aggregate→Explain Analyze→重启。
 
+## EvidenceJoin 实施决策
+
+`EVIDENCED_BY` 的右端只允许 `Evidence`，左端只允许 `Claim`。Evidence 是创建后不可变的账本对象，没有独立 valid interval；其可见条件为 tenant 相同、`commit_seq <= snapshot` 且 Evidence ID 出现在当前查询可见 Claim 的 `evidence_ids` 中。即使 Evidence map 中存在对象，也不能绕过 Claim 引用单独进入关系结果。
+
+Evidence 可过滤/投影字段固定为 `id, artifact_uri, content_hash, locator, trust, commit_seq`。Binder 拒绝 Resource 字段套用、反向/无向关系、Evidence 单节点扫描和未知 alias。物理执行先只收集已经通过 Claim tenant/双时态/policy/predicate 的引用 ID，再对 Evidence 做 tenant/snapshot/predicate 二次校验；join build 与 probe 共用显式预算并逐循环检查同一个 deadline。
+
+结果按 Claim ID、Evidence ID 稳定排序。`COUNT(*)` 统计通过两侧校验的关系行，不因 `LIMIT` 截断输入；普通投影最多物化 `LIMIT` 行。Analyze 只暴露扫描、build/probe 行数，不暴露 evidence locator/content hash 的频率或被拒绝 ID。
