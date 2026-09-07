@@ -18,6 +18,7 @@ if rg -n 'unsafe[[:space:]]*\{' \
   crates/storage-api \
   crates/storage-local \
   crates/index-api \
+  crates/index-scalar \
   crates/resource-api \
   crates/wal; then
   echo 'architecture violation: unsafe block in a safe foundation crate' >&2

@@ -66,6 +66,7 @@ test -n "${receipt_id}"
 ack="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/events/outbox/ack" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: ack-1' -d '{"consumer":"consumer-e2e","acknowledged_seq":8}')"
 echo "${ack}" | grep -q '"commit_seq":9'
 test "$(curl --fail --silent "http://127.0.0.1:${port}/v1/events/outbox?consumer=consumer-e2e" -H 'authorization: Bearer integration-key')" = '[]'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
 kill -TERM "${server_pid}"
 wait "${server_pid}"

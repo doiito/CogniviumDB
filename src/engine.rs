@@ -4,17 +4,18 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use uuid::Uuid;
 
-use cognivium_common::Digest;
+use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_index_api::{
     DeltaOperation, FormatVersion, IndexDelta, IndexDescriptor, IndexProvider, IndexRegistry,
     MutableIndex,
 };
 use cognivium_index_memory::MemoryIndexProvider;
+use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
 };
@@ -101,6 +102,7 @@ pub struct MetricsSnapshot {
     pub recoveries_total: u64,
     pub ready: bool,
     pub index_delta_seq: u64,
+    pub resource_index_delta_seq: u64,
     pub storage_head: u64,
 }
 
@@ -149,9 +151,17 @@ pub struct Database {
     commit_lock: Mutex<()>,
     metrics: Metrics,
     claim_index: Arc<dyn MutableIndex>,
+    resource_index: Arc<dyn MutableIndex>,
     _index_registry: Arc<IndexRegistry>,
     storage: LocalStorage,
     _lock: DatabaseLock,
+}
+
+#[derive(Debug)]
+struct BuiltIndexes {
+    registry: Arc<IndexRegistry>,
+    claim: Arc<dyn MutableIndex>,
+    resource: Arc<dyn MutableIndex>,
 }
 
 impl Database {
@@ -204,7 +214,7 @@ impl Database {
             publish_storage_record(&storage, &record)?;
             apply_durable_record(&mut state, record)?;
         }
-        let (index_registry, claim_index) = build_claim_index(&state)?;
+        let indexes = build_indexes(&state)?;
         let metrics = Metrics::default();
         metrics.recoveries.store(1, Ordering::Relaxed);
         metrics.ready.store(true, Ordering::Release);
@@ -214,8 +224,9 @@ impl Database {
             wal: Mutex::new(wal),
             commit_lock: Mutex::new(()),
             metrics,
-            claim_index,
-            _index_registry: index_registry,
+            claim_index: indexes.claim,
+            resource_index: indexes.resource,
+            _index_registry: indexes.registry,
             storage,
             _lock: lock,
         })
@@ -373,7 +384,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
-        if sync_claim_index(&self.claim_index, &state, seq).is_err() {
+        if sync_indexes(&self.claim_index, &self.resource_index, &state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         match status {
@@ -519,7 +530,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
-        if sync_claim_index(&self.claim_index, &state, seq).is_err() {
+        if sync_indexes(&self.claim_index, &self.resource_index, &state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(response)
@@ -664,7 +675,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_management_record(&mut state, record)?;
-        if sync_claim_index(&self.claim_index, &state, seq).is_err() {
+        if sync_indexes(&self.claim_index, &self.resource_index, &state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(ManagementResponse {
@@ -753,7 +764,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_management_record(&mut state, record)?;
-        if sync_claim_index(&self.claim_index, &state, seq).is_err() {
+        if sync_indexes(&self.claim_index, &self.resource_index, &state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(ManagementResponse {
@@ -905,6 +916,59 @@ impl Database {
             })
             .cloned()
             .ok_or(Error::NotFound)
+    }
+
+    pub fn search_resources(
+        &self,
+        tenant: &str,
+        request: &ResourceSearchRequest,
+    ) -> Result<Vec<ResourceObject>> {
+        let state = self.state.read().map_err(lock_error)?;
+        let snapshot = request.snapshot_seq.unwrap_or(state.commit_seq);
+        if snapshot > state.commit_seq {
+            return Err(Error::InvalidInput(
+                "snapshot is newer than durable head".into(),
+            ));
+        }
+        let limit = request.limit.clamp(1, 10_000);
+        let query = resource_query(tenant, snapshot, limit, &request.filter)?;
+        let candidate_ids = if snapshot == state.commit_seq {
+            let mut budget = ResourceBudget::new(
+                limit.saturating_mul(4).max(100),
+                8 * 1024 * 1024,
+                Deadline::after(Duration::from_millis(100)),
+            );
+            self.resource_index
+                .search(&query, &mut budget)
+                .ok()
+                .map(|candidates| {
+                    candidates
+                        .ids
+                        .iter()
+                        .map(|id| id.as_str().to_owned())
+                        .collect::<std::collections::BTreeSet<_>>()
+                })
+        } else {
+            None
+        };
+        let mut values: Vec<_> = state
+            .resource_versions
+            .iter()
+            .filter(|item| {
+                item.tenant_id == tenant
+                    && item.system_from <= snapshot
+                    && item.system_to.is_none_or(|end| snapshot < end)
+                    && !item.deleted
+                    && candidate_ids
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&item.id))
+                    && resource_matches(item, &request.filter)
+            })
+            .cloned()
+            .collect();
+        values.sort_by(|left, right| left.id.cmp(&right.id));
+        values.truncate(limit);
+        Ok(values)
     }
 
     pub fn upsert_memory(
@@ -1317,7 +1381,7 @@ impl Database {
         }
         let mut state = self.state.write().map_err(lock_error)?;
         apply_integration_record(&mut state, record)?;
-        if sync_claim_index(&self.claim_index, &state, seq).is_err() {
+        if sync_indexes(&self.claim_index, &self.resource_index, &state, seq).is_err() {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(ManagedWriteResponse {
@@ -1457,6 +1521,7 @@ impl Database {
             recoveries_total: self.metrics.recoveries.load(Ordering::Relaxed),
             ready: self.metrics.ready.load(Ordering::Acquire),
             index_delta_seq: self.claim_index.watermark().delta_seq.0,
+            resource_index_delta_seq: self.resource_index.watermark().delta_seq.0,
             storage_head: self.storage.head().map_err(storage_error)?.0,
         })
     }
@@ -1583,10 +1648,10 @@ pub struct BackupManifest {
     pub files: BTreeMap<String, BackupFile>,
 }
 
-fn build_claim_index(state: &State) -> Result<(Arc<IndexRegistry>, Arc<dyn MutableIndex>)> {
+fn build_indexes(state: &State) -> Result<BuiltIndexes> {
+    let registry = Arc::new(IndexRegistry::default());
     let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
     let provider = Arc::new(MemoryIndexProvider::new(provider_id.clone()));
-    let registry = Arc::new(IndexRegistry::default());
     registry.register(provider.clone()).map_err(index_error)?;
     let descriptor = IndexDescriptor {
         id: IndexId::parse("claim-current").map_err(index_error)?,
@@ -1608,12 +1673,48 @@ fn build_claim_index(state: &State) -> Result<(Arc<IndexRegistry>, Arc<dyn Mutab
         deltas.push(noop_index_delta(state.commit_seq)?);
     }
     builder.ingest(&deltas).map_err(index_error)?;
-    let index = builder.finish().map_err(index_error)?;
-    Ok((registry, Arc::from(index)))
+    let claim_index: Arc<dyn MutableIndex> = Arc::from(builder.finish().map_err(index_error)?);
+
+    let scalar_provider_id = ProviderId::parse("builtin.scalar").map_err(index_error)?;
+    let scalar_provider = Arc::new(ScalarIndexProvider::new(scalar_provider_id.clone()));
+    registry
+        .register(scalar_provider.clone())
+        .map_err(index_error)?;
+    let descriptor = IndexDescriptor {
+        id: IndexId::parse("resource-current").map_err(index_error)?,
+        provider: scalar_provider_id,
+        domain: Domain::Resource,
+        capabilities: scalar_provider.capabilities(),
+        format: FormatVersion { major: 1, minor: 0 },
+        generation: Generation(1),
+        config_digest: Digest::blake3(b"{}"),
+    };
+    let mut builder = scalar_provider.create(descriptor).map_err(index_error)?;
+    let mut resource_deltas: Vec<_> = state
+        .resources
+        .values()
+        .filter(|object| !object.deleted)
+        .map(|object| resource_index_delta(object, state.commit_seq, DeltaOperation::Upsert))
+        .collect::<Result<_>>()?;
+    if resource_deltas.is_empty() {
+        resource_deltas.push(noop_index_delta(state.commit_seq)?);
+    }
+    builder.ingest(&resource_deltas).map_err(index_error)?;
+    let resource_index = Arc::from(builder.finish().map_err(index_error)?);
+    Ok(BuiltIndexes {
+        registry,
+        claim: claim_index,
+        resource: resource_index,
+    })
 }
 
-fn sync_claim_index(index: &Arc<dyn MutableIndex>, state: &State, seq: u64) -> Result<()> {
-    let delta = state
+fn sync_indexes(
+    claim_index: &Arc<dyn MutableIndex>,
+    resource_index: &Arc<dyn MutableIndex>,
+    state: &State,
+    seq: u64,
+) -> Result<()> {
+    let claim_delta = state
         .claims
         .values()
         .find(|claim| claim.system_from == seq)
@@ -1629,8 +1730,209 @@ fn sync_claim_index(index: &Arc<dyn MutableIndex>, state: &State, seq: u64) -> R
                 claim_index_delta(claim, seq, operation)
             },
         )?;
-    index.apply(&[delta]).map_err(index_error)?;
+    claim_index.apply(&[claim_delta]).map_err(index_error)?;
+    let resource_delta = state
+        .resource_versions
+        .iter()
+        .rev()
+        .find(|object| object.system_from == seq)
+        .map_or_else(
+            || noop_index_delta(seq),
+            |object| {
+                resource_index_delta(
+                    object,
+                    seq,
+                    if object.deleted {
+                        DeltaOperation::Delete
+                    } else {
+                        DeltaOperation::Upsert
+                    },
+                )
+            },
+        )?;
+    resource_index
+        .apply(&[resource_delta])
+        .map_err(index_error)?;
     Ok(())
+}
+
+fn resource_index_delta(
+    object: &ResourceObject,
+    seq: u64,
+    operation: DeltaOperation,
+) -> Result<IndexDelta> {
+    let fields = resource_fields(object);
+    Ok(IndexDelta {
+        commit_seq: CommitSeq(seq),
+        tenant: TenantId::parse(&object.tenant_id).map_err(index_error)?,
+        resource_id: ResourceId::parse(&object.id).map_err(index_error)?,
+        operation,
+        fields,
+        text: None,
+        vector: None,
+        links: Vec::new(),
+    })
+}
+
+fn resource_fields(object: &ResourceObject) -> BTreeMap<String, String> {
+    let mut fields = BTreeMap::from([("kind".into(), object.payload.type_name().into())]);
+    match &object.payload {
+        ResourcePayload::Resource { iri, types, scope } => {
+            fields.insert("iri".into(), iri.clone());
+            fields.insert("types".into(), types.join(" "));
+            fields.insert("scope".into(), scope.clone());
+        }
+        ResourcePayload::Entity {
+            canonical_id,
+            entity_type,
+            state,
+            aliases,
+        } => {
+            fields.insert("canonical_id".into(), canonical_id.clone());
+            fields.insert("entity_type".into(), entity_type.clone());
+            fields.insert("state".into(), state.clone());
+            fields.insert("aliases".into(), aliases.join(" "));
+        }
+        ResourcePayload::Artifact {
+            uri,
+            content_digest,
+            mime_type,
+            license,
+            retention_class,
+            legal_hold,
+        } => {
+            fields.insert("uri".into(), uri.clone());
+            fields.insert("content_digest".into(), content_digest.clone());
+            fields.insert("mime_type".into(), mime_type.clone());
+            fields.insert("legal_hold".into(), legal_hold.to_string());
+            if let Some(value) = license {
+                fields.insert("license".into(), value.clone());
+            }
+            if let Some(value) = retention_class {
+                fields.insert("retention_class".into(), value.clone());
+            }
+        }
+        ResourcePayload::Chunk {
+            artifact_id,
+            locator,
+            content_digest,
+            ..
+        } => {
+            fields.insert("artifact_id".into(), artifact_id.clone());
+            fields.insert("locator".into(), locator.clone());
+            if let Some(value) = content_digest {
+                fields.insert("content_digest".into(), value.clone());
+            }
+        }
+    }
+    for (key, value) in &object.attributes {
+        if let Some(value) = scalar_value(value) {
+            fields.insert(format!("attr.{key}"), value.clone());
+            if matches!(key.as_str(), "valid_from" | "valid_to") {
+                fields.insert(key.clone(), value);
+            }
+        }
+    }
+    fields
+}
+
+fn scalar_value(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(value) => Some(value.clone()),
+        serde_json::Value::Number(value) => Some(value.to_string()),
+        serde_json::Value::Bool(value) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
+fn resource_query(
+    tenant: &str,
+    snapshot: u64,
+    limit: usize,
+    filter: &ResourceFilter,
+) -> Result<cognivium_index_api::IndexQuery> {
+    let tenant = TenantId::parse(tenant).map_err(index_error)?;
+    let snapshot = CommitSeq(snapshot);
+    Ok(match filter {
+        ResourceFilter::Exact { field, value } => cognivium_index_api::IndexQuery::Exact {
+            tenant,
+            field: field.clone(),
+            value: value.clone(),
+            snapshot,
+        },
+        ResourceFilter::Range {
+            field,
+            lower,
+            upper,
+            include_lower,
+            include_upper,
+        } => cognivium_index_api::IndexQuery::Range {
+            tenant,
+            field: field.clone(),
+            lower: lower.clone(),
+            upper: upper.clone(),
+            include_lower: *include_lower,
+            include_upper: *include_upper,
+            limit,
+            snapshot,
+        },
+        ResourceFilter::Prefix { field, prefix } => cognivium_index_api::IndexQuery::Prefix {
+            tenant,
+            field: field.clone(),
+            prefix: prefix.clone(),
+            limit,
+            snapshot,
+        },
+        ResourceFilter::Temporal { valid_at } => cognivium_index_api::IndexQuery::Temporal {
+            tenant,
+            valid_at: *valid_at,
+            limit,
+            snapshot,
+        },
+    })
+}
+
+fn resource_matches(object: &ResourceObject, filter: &ResourceFilter) -> bool {
+    let fields = resource_fields(object);
+    match filter {
+        ResourceFilter::Exact { field, value } => fields.get(field) == Some(value),
+        ResourceFilter::Prefix { field, prefix } => fields
+            .get(field)
+            .is_some_and(|value| value.starts_with(prefix)),
+        ResourceFilter::Range {
+            field,
+            lower,
+            upper,
+            include_lower,
+            include_upper,
+        } => fields.get(field).is_some_and(|value| {
+            let lower_matches = lower.as_ref().is_none_or(|bound| {
+                if *include_lower {
+                    value >= bound
+                } else {
+                    value > bound
+                }
+            });
+            let upper_matches = upper.as_ref().is_none_or(|bound| {
+                if *include_upper {
+                    value <= bound
+                } else {
+                    value < bound
+                }
+            });
+            lower_matches && upper_matches
+        }),
+        ResourceFilter::Temporal { valid_at } => fields
+            .get("attr.valid_from")
+            .and_then(|value| value.parse::<i64>().ok())
+            .is_some_and(|start| {
+                start <= *valid_at
+                    && fields
+                        .get("attr.valid_to")
+                        .and_then(|value| value.parse::<i64>().ok())
+                        .is_none_or(|end| *valid_at < end)
+            }),
+    }
 }
 
 fn claim_index_delta(claim: &Claim, seq: u64, operation: DeltaOperation) -> Result<IndexDelta> {
@@ -2783,5 +3085,113 @@ mod tests {
         assert_eq!(db.memories("tenant-a", None).unwrap().len(), 1);
         std::thread::sleep(std::time::Duration::from_millis(30));
         assert!(db.memories("tenant-a", None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn scalar_resource_queries_use_candidates_and_authoritative_filtering() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let create = |iri: &str, valid_from: i64, valid_to: Option<i64>| ResourceWriteRequest {
+            id: None,
+            payload: ResourcePayload::Resource {
+                iri: iri.into(),
+                types: vec!["Device".into()],
+                scope: "shared".into(),
+            },
+            attributes: BTreeMap::from([
+                ("valid_from".into(), serde_json::json!(valid_from)),
+                (
+                    "valid_to".into(),
+                    valid_to.map_or(serde_json::Value::Null, serde_json::Value::from),
+                ),
+            ]),
+            expected_version: None,
+        };
+        let alpha = db
+            .upsert_resource(
+                "tenant-a",
+                "scalar-alpha",
+                &create("urn:alpha", 10, Some(20)),
+            )
+            .unwrap();
+        db.upsert_resource("tenant-a", "scalar-beta", &create("urn:beta", 15, None))
+            .unwrap();
+        let exact = db
+            .search_resources(
+                "tenant-a",
+                &ResourceSearchRequest {
+                    filter: ResourceFilter::Exact {
+                        field: "scope".into(),
+                        value: "shared".into(),
+                    },
+                    snapshot_seq: None,
+                    limit: 10,
+                },
+            )
+            .unwrap();
+        assert_eq!(exact.len(), 2);
+        let prefix = db
+            .search_resources(
+                "tenant-a",
+                &ResourceSearchRequest {
+                    filter: ResourceFilter::Prefix {
+                        field: "iri".into(),
+                        prefix: "urn:a".into(),
+                    },
+                    snapshot_seq: None,
+                    limit: 10,
+                },
+            )
+            .unwrap();
+        assert_eq!(prefix.len(), 1);
+        let historical = db
+            .search_resources(
+                "tenant-a",
+                &ResourceSearchRequest {
+                    filter: ResourceFilter::Exact {
+                        field: "scope".into(),
+                        value: "shared".into(),
+                    },
+                    snapshot_seq: Some(alpha.commit_seq),
+                    limit: 10,
+                },
+            )
+            .unwrap();
+        assert_eq!(historical.len(), 1);
+        let temporal = db
+            .search_resources(
+                "tenant-a",
+                &ResourceSearchRequest {
+                    filter: ResourceFilter::Temporal { valid_at: 20 },
+                    snapshot_seq: None,
+                    limit: 10,
+                },
+            )
+            .unwrap();
+        assert_eq!(temporal.len(), 1);
+        db.delete_resource(
+            "tenant-a",
+            &alpha.id,
+            "scalar-delete",
+            &DeleteRequest {
+                expected_version: 1,
+                reason: "test".into(),
+            },
+        )
+        .unwrap();
+        let after_delete = db
+            .search_resources(
+                "tenant-a",
+                &ResourceSearchRequest {
+                    filter: ResourceFilter::Prefix {
+                        field: "iri".into(),
+                        prefix: "urn:a".into(),
+                    },
+                    snapshot_seq: None,
+                    limit: 10,
+                },
+            )
+            .unwrap();
+        assert!(after_delete.is_empty());
     }
 }

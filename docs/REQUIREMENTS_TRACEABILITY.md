@@ -11,7 +11,7 @@
 | 双时态当前与历史读 | Complete | Claim version interval 与 snapshot/valid-time 测试 | 新资源类型复用相同语义 |
 | staging/review/晋升/撤销/替代 | Partial | review、promotion、claim transition 已持久化 | 批量撤销、冲突边、quarantine TTL |
 | JSON-LD/Context/Shape/Ontology | Partial | 租户 Context 固定 hash、远程/递归拒绝 | JSON-LD 1.1 canonical round-trip、Shape Core、类型化投影 |
-| 图/中文全文/向量/时间联合检索 | Partial | 中文词项、精确向量、有界图扩展、时态过滤 | BM25 倒排、持久 ANN、CSR/CSC、联合成本模型 |
+| 图/中文全文/向量/标量/时间联合检索 | Partial | 中文词项、精确向量、有界图扩展、可扩展 exact/range/prefix/temporal provider、权威时态过滤 | BM25 倒排、持久 ANN、CSR/CSC、联合成本模型 |
 | EvidenceBundle/answer verification | Complete | strict evidence linkage、conflict/missing/degradation、verify-answer | 评测集持续回归 |
 | ExternalProvenanceRef/ExecutionReceipt | Complete | 不透明来源、digest/时间/快照校验、同租户引用、回读与恢复测试 | 持续做兼容回归 |
 | durable Agent memory | Partial | Working/Episodic/Procedural/Reflective 类型、TTL 权威过滤、来源、版本/tombstone/恢复 | 记忆全文和时间索引、历史查询 |

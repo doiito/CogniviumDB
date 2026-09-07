@@ -1,0 +1,51 @@
+# Scalar/Temporal IndexProvider 与 Generation 生命周期设计
+
+状态：Approved for implementation
+
+## 目标
+
+在不改变事务真相和权限边界的前提下，为精确、范围、前缀和时态候选召回提供可替换 provider。该 provider 与全文、向量、图 provider 共用 Index SPI、CandidateSet、ResourceBudget 和 watermark。
+
+## 查询 envelope
+
+- `Exact(field, value)`：完全相等。
+- `Range(field, lower, upper, include_lower, include_upper, limit)`：UTF-8 bytewise 稳定顺序；类型化数值必须在 binder 层转换为可排序编码。
+- `Prefix(field, prefix, limit)`：字段值前缀，不代替全文 phrase 检索。
+- `Temporal(valid_at, limit)`：使用 delta 的 `valid_from` 与可选 `valid_to`，语义为左闭右开。
+
+所有 envelope 必须携带 tenant、snapshot 和 limit。provider 在 snapshot 高于 delta watermark 时返回 `INDEX_STALE`；历史 snapshot 能力未声明时，planner 必须精确回退。
+
+## 物理结构
+
+v1 scalar provider 是可重建内存实现：
+
+- 权威 document table：`(tenant, resource_id) -> fields`;
+- exact table：`(tenant, field, value) -> ordered ResourceId set`;
+- range table：`(tenant, field, value) -> ordered ResourceId set`;
+- temporal table：以 document 中已验证的边界执行有界过滤。
+
+upsert 先从二级结构移除旧值，再发布新值；delete 移除所有二级项；noop 只推进 watermark。同一 delta 重放幂等，commit sequence 倒退拒绝。
+
+## Generation Catalog
+
+Catalog 对每个逻辑 index ID 保存不可变 descriptor 与状态：`building -> ready -> active -> retired|failed`。
+
+1. create 创建更高 generation 的 shadow builder，从固定 snapshot 摄取。
+2. catch-up 应用 snapshot 之后的 delta，直到 watermark 不低于 activation target。
+3. activate 是 durable catalog transaction，一次性记录 new active 和 previous generation；不改变主数据。
+4. 读路径在获得 generation handle 后保持至查询结束；旧 generation 在 reader lease 清零后才能回收。
+5. rollback 仅能激活仍通过 verify 且 watermark 满足目标 snapshot 的 retained generation。
+
+Index artifact 不进 WAL。WAL 只保存 descriptor、状态、水位声明与激活事实；如果 artifact 缺失或校验失败，打开后使用精确回退并重建，不自动信任 catalog 中的 active 标记。
+
+## 权限与正确性
+
+CandidateSet 中的 tenant 过滤只是候选削减，`authoritative_acl_checked=false`。Engine 返回前必须重新检查 tenant、tombstone、TTL、Claim status、valid/system time 和 Evidence。索引错误、超时、损坏或水位落后都不得导致 false negative；strict 读要等待、delta 补扫或精确回退。
+
+## 测试门禁
+
+- exact/range/prefix/temporal 与精确 oracle 差分。
+- update/delete/noop、tenant 隔离、limit、budget、stale watermark。
+- generation create/catch-up/activate/rollback 的恢复和故障点。
+- 旧 generation reader lease 与回收竞态。
+- 损坏 provider 的权威 fallback 不泄露删除、过期或跨租户对象。

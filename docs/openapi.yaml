@@ -129,6 +129,11 @@ paths:
       responses:
         "200": { description: Durable tombstone committed }
         "409": { description: Expected version conflict }
+  /v1/resources/search:
+    post:
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Scalar-index candidates after authoritative tenant, snapshot and tombstone filtering }
   /v1/memories:
     post:
       security: [{ bearerAuth: [] }]

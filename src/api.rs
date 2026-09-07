@@ -89,6 +89,7 @@ pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router
         .route("/v1/knowledge/claims/current", get(current_claims))
         .route("/v1/knowledge/verify-answer", post(verify_answer))
         .route("/v1/resources", post(upsert_resource))
+        .route("/v1/resources/search", post(search_resources))
         .route(
             "/v1/resources/{id}",
             get(get_resource).delete(delete_resource),
@@ -300,6 +301,15 @@ async fn upsert_resource(
         StatusCode::CREATED,
         Json(state.db.upsert_resource(&tenant, key, &request)?),
     ))
+}
+
+async fn search_resources(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ResourceSearchRequest>,
+) -> Result<Json<Vec<ResourceObject>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.search_resources(&tenant, &request)?))
 }
 
 async fn get_resource(

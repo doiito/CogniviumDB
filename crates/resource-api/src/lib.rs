@@ -125,6 +125,50 @@ pub struct ResourceObject {
     pub deleted: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "operator", rename_all = "snake_case")]
+pub enum ResourceFilter {
+    Exact {
+        field: String,
+        value: String,
+    },
+    Range {
+        field: String,
+        #[serde(default)]
+        lower: Option<String>,
+        #[serde(default)]
+        upper: Option<String>,
+        #[serde(default = "yes")]
+        include_lower: bool,
+        #[serde(default = "yes")]
+        include_upper: bool,
+    },
+    Prefix {
+        field: String,
+        prefix: String,
+    },
+    Temporal {
+        valid_at: TimestampMillis,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ResourceSearchRequest {
+    pub filter: ResourceFilter,
+    #[serde(default)]
+    pub snapshot_seq: Option<u64>,
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+}
+
+const fn yes() -> bool {
+    true
+}
+
+const fn default_limit() -> usize {
+    100
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryKind {

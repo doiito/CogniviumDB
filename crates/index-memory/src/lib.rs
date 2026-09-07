@@ -141,6 +141,12 @@ impl Index for MemoryIndex {
                     "this provider does not implement graph expansion",
                 ));
             }
+            IndexQuery::Range { .. } | IndexQuery::Prefix { .. } | IndexQuery::Temporal { .. } => {
+                return Err(StableError::new(
+                    "UNSUPPORTED_CAPABILITY",
+                    "this provider does not implement scalar range queries",
+                ));
+            }
         };
         rank_and_limit(&mut ranked, usize::MAX);
         drop(data);
@@ -300,6 +306,15 @@ fn query_context(query: &IndexQuery) -> (&str, CommitSeq) {
             tenant, snapshot, ..
         }
         | IndexQuery::GraphExpand {
+            tenant, snapshot, ..
+        }
+        | IndexQuery::Range {
+            tenant, snapshot, ..
+        }
+        | IndexQuery::Prefix {
+            tenant, snapshot, ..
+        }
+        | IndexQuery::Temporal {
             tenant, snapshot, ..
         } => (tenant.as_str(), *snapshot),
     }

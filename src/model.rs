@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 pub use cognivium_resource_api::{
     ExecutionReceipt, ExecutionReceiptWriteRequest, ExternalProvenanceRef, ManagedWriteResponse,
-    MemoryKind, MemoryRecord, MemoryWriteRequest, ProvenanceWriteRequest, ResourceObject,
-    ResourcePayload, ResourceWriteRequest,
+    MemoryKind, MemoryRecord, MemoryWriteRequest, ProvenanceWriteRequest, ResourceFilter,
+    ResourceObject, ResourcePayload, ResourceSearchRequest, ResourceWriteRequest,
 };
 
 pub type TimestampMillis = i64;
