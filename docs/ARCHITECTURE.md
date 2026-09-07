@@ -1,0 +1,50 @@
+# CogniviumDB Production Preview 架构设计
+
+## 不变量
+
+1. 客户端收到 strict 成功前，完整事务帧已经写入并同步到稳定介质。
+2. WAL 中只有校验和正确且带提交标记的完整帧可见；尾部半帧被安全忽略，中部损坏使启动失败。
+3. `commit_seq` 单调递增，所有主数据、outbox 和审计事件共享该序列。
+4. 租户来自鉴权上下文，不来自请求体；跨租户对象永远不进入候选集。
+5. verified current view 同时满足状态、系统快照和有效时间约束。
+6. 返回的每个事实至少关联一个可定位 Evidence；向量相似度和文本命中都只负责候选召回。
+7. 索引是 WAL 状态的派生物，可以丢弃并从头重建。
+
+## 组件
+
+- `model`：稳定 API 数据模型、ID、状态机、双时态和值类型。
+- `wal`：带 magic/version/length/CRC/commit-marker 的 framed log、严格同步和恢复扫描。
+- `engine`：单提交器、幂等表、内存状态、索引重建、门禁、时态读取、备份与校验。
+- `retrieval`：Unicode 文本词项/中文二元组、精确余弦、RRF 融合、受预算图扩展、证据打包。
+- `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。
+- `cogniviumd`：serve、verify、backup 管理命令。
+
+## 写路径
+
+请求先由 API 完成鉴权和大小限制，再由 Engine 校验字段、置信度、证据定位和向量合法性。门禁不通过的请求以 rejected/review 响应返回且不污染 verified view。通过的事务生成资源 ID、Evidence 和 Claim，连同审计与 outbox 放入一个 WAL frame；`sync_data` 成功后才发布内存状态并响应 commit sequence。
+
+幂等键作用域为 `(tenant, key)`。重放返回原始结果，不创建新 commit。单提交锁保证验证、序列分配、WAL append 和发布顺序一致。
+
+## 读路径
+
+查询固定当前 `snapshot_seq`。文本、向量和精确实体种子各自产生候选，RRF 进行确定性融合；随后按 Claim 主体/对象执行有限跳扩展。所有候选在打包前应用权威租户、状态、系统时间、有效时间和 Evidence 检查。预算触发时返回 `truncated` 与降级原因，不绕过权限或证据检查。
+
+## 磁盘格式
+
+数据库目录包含 `CURRENT`、`wal/WAL-000001.log`、`LOCK` 和 `FORMAT`。WAL frame 为：
+
+```text
+magic[4] | version:u16 | flags:u16 | payload_len:u64 | crc32:u32
+payload: UTF-8 JSON(TransactionRecord)
+commit_marker[8]
+```
+
+整数使用 little-endian。格式版本不匹配会拒绝打开。恢复只容忍文件末尾的不完整写；校验和错误不会被当成空数据。
+
+## 并发与一致性
+
+写入串行提交，读取通过 `RwLock` 获取一致的已发布状态快照。当前 Preview 不提供长事务或任意读写事务 API；每个 ingest 是一个原子事务。此取舍缩小了恢复证明面，批量/group commit 将作为下一阶段优化。
+
+## 扩展边界
+
+`Wal` 和派生检索结构不共享事务所有权。后续列式 checkpoint、增量存储、全文和近似向量实现只能通过 generation/watermark 激活；权威过滤仍留在 Engine。任何新索引都必须有精确结果差分、故障恢复和 stale-index 回退测试。

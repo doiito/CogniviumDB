@@ -1,0 +1,70 @@
+openapi: 3.1.0
+info:
+  title: CogniviumDB API
+  version: 0.1.0
+servers:
+  - url: http://127.0.0.1:8080
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+paths:
+  /health/live:
+    get:
+      responses:
+        "200": { description: Process is live }
+  /health/ready:
+    get:
+      responses:
+        "200": { description: Database is ready }
+        "503": { description: Database cannot safely serve }
+  /v1/knowledge/external-observations:
+    post:
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+          application/ld+json:
+            schema: { type: object }
+      responses:
+        "201": { description: Verified claim committed }
+        "202": { description: Observation retained for review }
+        "422": { description: Deterministic gate rejection }
+  /v1/retrieval/graph-rag:
+    post:
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Evidence bundle }
+  /v1/knowledge/promotions/{observation_id}:
+    post:
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: observation_id
+          required: true
+          schema: { type: string }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      responses:
+        "201": { description: Reviewed observation promoted atomically }
+        "409": { description: Observation version changed }
+  /v1/knowledge/claims/current:
+    get:
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Current bitemporal claims }
+  /v1/knowledge/verify-answer:
+    post:
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Atomic claim verdicts }

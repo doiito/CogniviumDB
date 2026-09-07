@@ -1,0 +1,310 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Instant;
+
+use uuid::Uuid;
+
+use crate::engine::{State, now_millis};
+use crate::error::{Error, Result};
+use crate::model::*;
+
+#[derive(Debug, Default)]
+struct Candidate {
+    score: f32,
+    channels: HashSet<String>,
+}
+
+pub(crate) fn retrieve(
+    state: &State,
+    tenant: &str,
+    request: &RetrievalRequest,
+) -> Result<EvidenceBundle> {
+    let started = Instant::now();
+    let snapshot = request.snapshot_seq.unwrap_or(state.commit_seq);
+    if snapshot > state.commit_seq {
+        return Err(Error::InvalidInput(
+            "snapshot is newer than durable head".into(),
+        ));
+    }
+    let valid_time = request.valid_time.unwrap_or_else(now_millis);
+    let visible: Vec<&Claim> = state
+        .claims
+        .values()
+        .filter(|claim| claim.tenant_id == tenant && claim.visible_at(snapshot, valid_time))
+        .collect();
+    let query_terms = analyze(&request.query);
+    let mut candidates: HashMap<String, Candidate> = HashMap::new();
+    let mut text_ranked = Vec::new();
+    let mut vector_ranked = Vec::new();
+    let mut degradation = Vec::new();
+
+    for claim in &visible {
+        let searchable = format!(
+            "{} {} {} {}",
+            claim.subject,
+            claim.predicate,
+            claim.object.as_search_text(),
+            claim.text
+        );
+        let document_terms = analyze(&searchable);
+        let overlap = query_terms
+            .iter()
+            .filter(|term| document_terms.contains(*term))
+            .count();
+        if overlap > 0 || searchable == request.query {
+            text_ranked.push((
+                claim.id.clone(),
+                overlap as f32 / query_terms.len().max(1) as f32,
+            ));
+        }
+        if !request.query_vector.is_empty() && claim.embedding.len() == request.query_vector.len() {
+            if let Some(score) = cosine(&request.query_vector, &claim.embedding) {
+                vector_ranked.push((claim.id.clone(), score));
+            }
+        }
+    }
+    text_ranked.sort_by(score_order);
+    vector_ranked.sort_by(score_order);
+    text_ranked.truncate(request.max_candidates);
+    vector_ranked.truncate(request.max_candidates);
+    rrf_merge(&mut candidates, &text_ranked, "fulltext");
+    rrf_merge(&mut candidates, &vector_ranked, "vector_exact");
+
+    for claim in &visible {
+        if claim.subject == request.query
+            || claim.object.resource_id() == Some(request.query.as_str())
+        {
+            let entry = candidates.entry(claim.id.clone()).or_default();
+            entry.score += 1.0;
+            entry.channels.insert("entity_exact".into());
+        }
+    }
+    if !request.query_vector.is_empty() && vector_ranked.is_empty() {
+        degradation.push("no compatible vector dimension; vector channel skipped".into());
+    }
+
+    let seed_count = candidates.len();
+    let expanded = graph_expand(
+        &visible,
+        &mut candidates,
+        request.max_hops,
+        request.max_candidates,
+    );
+    let truncated = candidates.len() >= request.max_candidates;
+    let mut ranked: Vec<_> = candidates
+        .into_iter()
+        .filter_map(|(id, candidate)| {
+            state
+                .claims
+                .get(&id)
+                .filter(|claim| claim.tenant_id == tenant && claim.visible_at(snapshot, valid_time))
+                .map(|claim| {
+                    let mut channels: Vec<_> = candidate.channels.into_iter().collect();
+                    channels.sort();
+                    RankedFact {
+                        claim: claim.clone(),
+                        score: candidate.score,
+                        channels,
+                    }
+                })
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.claim.id.cmp(&b.claim.id))
+    });
+    ranked.truncate(request.max_candidates);
+
+    let selected_ids: HashSet<_> = ranked
+        .iter()
+        .flat_map(|item| item.claim.evidence_ids.iter().cloned())
+        .take(request.max_evidence)
+        .collect();
+    let mut evidence: Vec<_> = selected_ids
+        .iter()
+        .filter_map(|id| state.evidence.get(id))
+        .filter(|item| item.tenant_id == tenant && item.commit_seq <= snapshot)
+        .cloned()
+        .collect();
+    evidence.sort_by(|a, b| a.id.cmp(&b.id));
+    let evidence_set: HashSet<_> = evidence.iter().map(|item| item.id.as_str()).collect();
+    let missing_evidence = ranked
+        .iter()
+        .filter(|item| {
+            !item
+                .claim
+                .evidence_ids
+                .iter()
+                .any(|id| evidence_set.contains(id.as_str()))
+        })
+        .map(|item| item.claim.id.clone())
+        .collect();
+    let conflicts = find_conflicts(&ranked);
+    let elapsed_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+
+    Ok(EvidenceBundle {
+        snapshot_seq: snapshot,
+        valid_time,
+        facts: ranked,
+        evidence,
+        conflicts,
+        missing_evidence,
+        truncated,
+        degradation,
+        trace: RetrievalTrace {
+            trace_id: Uuid::now_v7().to_string(),
+            snapshot_seq: snapshot,
+            text_candidates: text_ranked.len(),
+            vector_candidates: vector_ranked.len(),
+            expanded_candidates: expanded,
+            filtered_candidates: seed_count,
+            elapsed_micros,
+        },
+    })
+}
+
+fn score_order(a: &(String, f32), b: &(String, f32)) -> std::cmp::Ordering {
+    b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+}
+
+fn rrf_merge(candidates: &mut HashMap<String, Candidate>, ranked: &[(String, f32)], channel: &str) {
+    for (index, (id, raw)) in ranked.iter().enumerate() {
+        let candidate = candidates.entry(id.clone()).or_default();
+        candidate.score += (1.0 / (60.0 + index as f32)) + raw.max(0.0) * 0.01;
+        candidate.channels.insert(channel.into());
+    }
+}
+
+fn graph_expand(
+    visible: &[&Claim],
+    candidates: &mut HashMap<String, Candidate>,
+    max_hops: u8,
+    max_candidates: usize,
+) -> usize {
+    let mut entity_to_claims: HashMap<&str, Vec<&Claim>> = HashMap::new();
+    for claim in visible {
+        entity_to_claims
+            .entry(&claim.subject)
+            .or_default()
+            .push(claim);
+        if let Some(object) = claim.object.resource_id() {
+            entity_to_claims.entry(object).or_default().push(claim);
+        }
+    }
+    let claim_by_id: HashMap<&str, &Claim> = visible
+        .iter()
+        .map(|claim| (claim.id.as_str(), *claim))
+        .collect();
+    let mut queue: VecDeque<(String, u8)> = candidates.keys().cloned().map(|id| (id, 0)).collect();
+    let mut visited = HashSet::new();
+    let initial = candidates.len();
+    while let Some((id, depth)) = queue.pop_front() {
+        if depth >= max_hops || !visited.insert(id.clone()) || candidates.len() >= max_candidates {
+            continue;
+        }
+        let Some(claim) = claim_by_id.get(id.as_str()) else {
+            continue;
+        };
+        let mut entities = vec![claim.subject.as_str()];
+        if let Some(object) = claim.object.resource_id() {
+            entities.push(object);
+        }
+        for entity in entities {
+            for neighbor in entity_to_claims.get(entity).into_iter().flatten() {
+                if candidates.len() >= max_candidates {
+                    break;
+                }
+                let entry = candidates.entry(neighbor.id.clone()).or_default();
+                entry.score += 0.005 / f32::from(depth + 1);
+                entry.channels.insert("graph".into());
+                queue.push_back((neighbor.id.clone(), depth + 1));
+            }
+        }
+    }
+    candidates.len().saturating_sub(initial)
+}
+
+fn find_conflicts(ranked: &[RankedFact]) -> Vec<String> {
+    let mut seen: HashMap<(&str, &str), &TypedValue> = HashMap::new();
+    let mut conflicts = Vec::new();
+    for fact in ranked {
+        let key = (fact.claim.subject.as_str(), fact.claim.predicate.as_str());
+        if let Some(existing) = seen.insert(key, &fact.claim.object) {
+            if existing != &fact.claim.object {
+                conflicts.push(format!("{}:{}", key.0, key.1));
+            }
+        }
+    }
+    conflicts.sort();
+    conflicts.dedup();
+    conflicts
+}
+
+pub fn analyze(text: &str) -> HashSet<String> {
+    let mut terms = HashSet::new();
+    let mut latin = String::new();
+    let mut cjk = Vec::new();
+    let flush_latin = |latin: &mut String, terms: &mut HashSet<String>| {
+        if !latin.is_empty() {
+            terms.insert(std::mem::take(latin));
+        }
+    };
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        if is_cjk(ch) {
+            flush_latin(&mut latin, &mut terms);
+            terms.insert(ch.to_string());
+            cjk.push(ch);
+        } else if ch.is_alphanumeric() || ch == '_' || ch == '-' {
+            latin.push(ch);
+            cjk.clear();
+        } else {
+            flush_latin(&mut latin, &mut terms);
+            cjk.clear();
+        }
+        if cjk.len() >= 2 {
+            terms.insert(cjk[cjk.len() - 2..].iter().collect());
+        }
+        if cjk.len() >= 3 {
+            terms.insert(cjk[cjk.len() - 3..].iter().collect());
+        }
+    }
+    flush_latin(&mut latin, &mut terms);
+    terms
+}
+
+fn is_cjk(ch: char) -> bool {
+    matches!(ch as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
+    if a.len() != b.len() || a.is_empty() {
+        return None;
+    }
+    let (mut dot, mut aa, mut bb) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for (left, right) in a.iter().zip(b) {
+        dot += left * right;
+        aa += left * left;
+        bb += right * right;
+    }
+    let denominator = aa.sqrt() * bb.sqrt();
+    (denominator > f32::EPSILON).then_some(dot / denominator)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analyzer_supports_contiguous_chinese_and_latin() {
+        let terms = analyze("知识数据库 Agent-OS");
+        assert!(terms.contains("知识"));
+        assert!(terms.contains("数据库"));
+        assert!(terms.contains("agent-os"));
+    }
+
+    #[test]
+    fn cosine_is_exact_and_rejects_zero_vector() {
+        assert_eq!(cosine(&[1.0, 0.0], &[1.0, 0.0]), Some(1.0));
+        assert_eq!(cosine(&[0.0], &[1.0]), None);
+    }
+}

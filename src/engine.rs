@@ -1,0 +1,940 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::error::{Error, Result};
+use crate::model::*;
+use crate::retrieval;
+use crate::wal::{self, Wal};
+
+const FORMAT_CONTENT: &str = "cogniviumdb\nformat=1\nwal=1\n";
+
+#[derive(Debug, Clone)]
+pub struct DatabaseConfig {
+    pub data_dir: PathBuf,
+    pub max_text_bytes: usize,
+    pub max_embedding_dimensions: usize,
+    pub auto_promote_confidence: f32,
+    pub min_source_trust: f32,
+}
+
+impl DatabaseConfig {
+    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+            max_text_bytes: 1024 * 1024,
+            max_embedding_dimensions: 4096,
+            auto_promote_confidence: 0.80,
+            min_source_trust: 0.60,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct State {
+    pub commit_seq: u64,
+    pub observations: HashMap<String, Observation>,
+    pub claims: HashMap<String, Claim>,
+    pub evidence: HashMap<String, Evidence>,
+    pub idempotency: HashMap<(String, String), IngestResponse>,
+    pub audits: Vec<AuditEvent>,
+    pub outbox: Vec<OutboxEvent>,
+}
+
+#[derive(Debug, Default)]
+pub struct Metrics {
+    ingested: AtomicU64,
+    rejected: AtomicU64,
+    reviewed: AtomicU64,
+    queries: AtomicU64,
+    recoveries: AtomicU64,
+    ready: AtomicBool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MetricsSnapshot {
+    pub commit_seq: u64,
+    pub observations: usize,
+    pub claims: usize,
+    pub evidence: usize,
+    pub outbox_pending: usize,
+    pub ingested_total: u64,
+    pub rejected_total: u64,
+    pub reviewed_total: u64,
+    pub queries_total: u64,
+    pub recoveries_total: u64,
+    pub ready: bool,
+}
+
+#[derive(Debug)]
+struct DatabaseLock {
+    path: PathBuf,
+}
+
+impl DatabaseLock {
+    fn acquire(data_dir: &Path) -> Result<Self> {
+        let path = data_dir.join("LOCK");
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                writeln!(file, "{}", std::process::id())?;
+                file.sync_all()?;
+                Ok(Self { path })
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let active = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|value| value.trim().parse::<u32>().ok())
+                    .is_some_and(|pid| Path::new("/proc").join(pid.to_string()).exists());
+                if active {
+                    Err(Error::AlreadyOpen(path.display().to_string()))
+                } else {
+                    fs::remove_file(&path)?;
+                    Self::acquire(data_dir)
+                }
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+impl Drop for DatabaseLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[derive(Debug)]
+pub struct Database {
+    config: DatabaseConfig,
+    state: RwLock<State>,
+    wal: Mutex<Wal>,
+    commit_lock: Mutex<()>,
+    metrics: Metrics,
+    _lock: DatabaseLock,
+}
+
+impl Database {
+    pub fn open(config: DatabaseConfig) -> Result<Self> {
+        initialize_directory(&config.data_dir)?;
+        let lock = DatabaseLock::acquire(&config.data_dir)?;
+        validate_format(&config.data_dir)?;
+        let (wal, records) = Wal::open(&config.data_dir)?;
+        let mut state = State::default();
+        for record in records {
+            apply_record(&mut state, record)?;
+        }
+        let metrics = Metrics::default();
+        metrics.recoveries.store(1, Ordering::Relaxed);
+        metrics.ready.store(true, Ordering::Release);
+        Ok(Self {
+            config,
+            state: RwLock::new(state),
+            wal: Mutex::new(wal),
+            commit_lock: Mutex::new(()),
+            metrics,
+            _lock: lock,
+        })
+    }
+
+    pub fn ingest(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        input: ObservationInput,
+    ) -> Result<IngestResponse> {
+        if tenant.is_empty() || idempotency_key.is_empty() || idempotency_key.len() > 512 {
+            return Err(Error::InvalidInput(
+                "tenant and idempotency key are required; key max is 512 bytes".into(),
+            ));
+        }
+        let _commit_guard = self
+            .commit_lock
+            .lock()
+            .map_err(|_| Error::Conflict("commit lock poisoned".into()))?;
+        if let Some(response) = self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .idempotency
+            .get(&(tenant.to_owned(), idempotency_key.to_owned()))
+        {
+            let mut replay = response.clone();
+            replay.idempotent_replay = true;
+            return Ok(replay);
+        }
+
+        let violations = validate_observation(&self.config, &input);
+        let rejected = violations.iter().any(|item| {
+            item.reason_code.starts_with("INVALID_") || item.reason_code.starts_with("LIMIT_")
+        });
+        let requires_review = !rejected
+            && (input.confidence < self.config.auto_promote_confidence
+                || input.evidence.trust < self.config.min_source_trust);
+        let status = if rejected {
+            ObservationStatus::Rejected
+        } else if requires_review {
+            ObservationStatus::ReviewRequired
+        } else {
+            ObservationStatus::Committed
+        };
+        let now = now_millis();
+        let seq = self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .commit_seq
+            .checked_add(1)
+            .ok_or_else(|| Error::Conflict("commit sequence exhausted".into()))?;
+        let observation_id = resource_id(tenant, "observation");
+        let trace_id = Uuid::now_v7().to_string();
+        let evidence = matches!(status, ObservationStatus::Committed).then(|| Evidence {
+            id: resource_id(tenant, "evidence"),
+            tenant_id: tenant.to_owned(),
+            artifact_uri: input.evidence.artifact_uri.clone(),
+            content_hash: input.evidence.content_hash.clone(),
+            locator: input.evidence.locator.clone(),
+            trust: input.evidence.trust,
+            commit_seq: seq,
+        });
+        let claim = evidence.as_ref().map(|evidence| Claim {
+            id: resource_id(tenant, "claim"),
+            tenant_id: tenant.to_owned(),
+            subject: input.subject.clone(),
+            predicate: input.predicate.clone(),
+            object: input.object.clone(),
+            status: ClaimStatus::Verified,
+            valid_from: input.valid_from,
+            valid_to: input.valid_to,
+            system_from: seq,
+            system_to: None,
+            evidence_ids: vec![evidence.id.clone()],
+            confidence: input.confidence,
+            text: input.text.clone(),
+            embedding: input.embedding.clone(),
+            observation_id: observation_id.clone(),
+            attributes: input.attributes.clone(),
+        });
+        let observation = Observation {
+            id: observation_id.clone(),
+            tenant_id: tenant.to_owned(),
+            idempotency_key: idempotency_key.to_owned(),
+            status,
+            input,
+            violations: violations.clone(),
+            created_at: now,
+            commit_seq: seq,
+        };
+        let audit = AuditEvent {
+            id: resource_id(tenant, "audit"),
+            tenant_id: tenant.to_owned(),
+            action: "knowledge.ingest".into(),
+            subject: "api-client".into(),
+            object_ids: vec![observation_id.clone()],
+            outcome: format!("{status:?}").to_lowercase(),
+            timestamp: now,
+            commit_seq: seq,
+        };
+        let outbox = claim.as_ref().map(|claim| OutboxEvent {
+            id: resource_id(tenant, "outbox"),
+            tenant_id: tenant.to_owned(),
+            event_type: "claim.verified".into(),
+            aggregate_id: claim.id.clone(),
+            commit_seq: seq,
+            created_at: now,
+        });
+        let response = IngestResponse {
+            status,
+            external_observation_id: observation_id,
+            claim_ids: claim.iter().map(|item| item.id.clone()).collect(),
+            commit_seq: seq,
+            violations,
+            trace_id,
+            idempotent_replay: false,
+        };
+        let record = TransactionRecord {
+            format_version: 1,
+            commit_seq: seq,
+            committed_at: now,
+            observation,
+            evidence,
+            claim,
+            audit,
+            outbox,
+        };
+
+        if let Err(error) = self.wal.lock().map_err(lock_error)?.append(&record) {
+            self.metrics.ready.store(false, Ordering::Release);
+            return Err(error);
+        }
+        let mut state = self.state.write().map_err(lock_error)?;
+        apply_record(&mut state, record)?;
+        match status {
+            ObservationStatus::Committed => {
+                self.metrics.ingested.fetch_add(1, Ordering::Relaxed);
+            }
+            ObservationStatus::ReviewRequired => {
+                self.metrics.reviewed.fetch_add(1, Ordering::Relaxed);
+            }
+            ObservationStatus::Rejected => {
+                self.metrics.rejected.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        Ok(response)
+    }
+
+    pub fn promote(
+        &self,
+        tenant: &str,
+        observation_id: &str,
+        idempotency_key: &str,
+        request: &PromotionRequest,
+    ) -> Result<IngestResponse> {
+        if request.reviewer.trim().is_empty()
+            || request.reason.trim().is_empty()
+            || idempotency_key.is_empty()
+        {
+            return Err(Error::InvalidInput(
+                "reviewer, reason and idempotency key are required".into(),
+            ));
+        }
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .idempotency
+            .get(&(tenant.to_owned(), idempotency_key.to_owned()))
+        {
+            let mut replay = response.clone();
+            replay.idempotent_replay = true;
+            return Ok(replay);
+        }
+        let mut observation = self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .observations
+            .get(observation_id)
+            .filter(|item| item.tenant_id == tenant)
+            .cloned()
+            .ok_or(Error::NotFound)?;
+        if observation.commit_seq != request.expected_commit_seq {
+            return Err(Error::Conflict(
+                "observation changed after review began".into(),
+            ));
+        }
+        if observation.status != ObservationStatus::ReviewRequired {
+            return Err(Error::Conflict(
+                "only review-required observations can be promoted".into(),
+            ));
+        }
+        let now = now_millis();
+        let seq = self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .commit_seq
+            .checked_add(1)
+            .ok_or_else(|| Error::Conflict("commit sequence exhausted".into()))?;
+        observation.status = ObservationStatus::Committed;
+        observation.commit_seq = seq;
+        observation.idempotency_key = idempotency_key.to_owned();
+        let evidence = Evidence {
+            id: resource_id(tenant, "evidence"),
+            tenant_id: tenant.to_owned(),
+            artifact_uri: observation.input.evidence.artifact_uri.clone(),
+            content_hash: observation.input.evidence.content_hash.clone(),
+            locator: observation.input.evidence.locator.clone(),
+            trust: observation.input.evidence.trust,
+            commit_seq: seq,
+        };
+        let claim = Claim {
+            id: resource_id(tenant, "claim"),
+            tenant_id: tenant.to_owned(),
+            subject: observation.input.subject.clone(),
+            predicate: observation.input.predicate.clone(),
+            object: observation.input.object.clone(),
+            status: ClaimStatus::Verified,
+            valid_from: observation.input.valid_from,
+            valid_to: observation.input.valid_to,
+            system_from: seq,
+            system_to: None,
+            evidence_ids: vec![evidence.id.clone()],
+            confidence: observation.input.confidence,
+            text: observation.input.text.clone(),
+            embedding: observation.input.embedding.clone(),
+            observation_id: observation.id.clone(),
+            attributes: observation.input.attributes.clone(),
+        };
+        let audit = AuditEvent {
+            id: resource_id(tenant, "audit"),
+            tenant_id: tenant.to_owned(),
+            action: "knowledge.promote".into(),
+            subject: request.reviewer.clone(),
+            object_ids: vec![observation.id.clone(), claim.id.clone()],
+            outcome: format!("committed:{}", request.reason),
+            timestamp: now,
+            commit_seq: seq,
+        };
+        let outbox = OutboxEvent {
+            id: resource_id(tenant, "outbox"),
+            tenant_id: tenant.to_owned(),
+            event_type: "claim.verified".into(),
+            aggregate_id: claim.id.clone(),
+            commit_seq: seq,
+            created_at: now,
+        };
+        let response = IngestResponse {
+            status: ObservationStatus::Committed,
+            external_observation_id: observation.id.clone(),
+            claim_ids: vec![claim.id.clone()],
+            commit_seq: seq,
+            violations: observation.violations.clone(),
+            trace_id: audit.id.clone(),
+            idempotent_replay: false,
+        };
+        let record = TransactionRecord {
+            format_version: 1,
+            commit_seq: seq,
+            committed_at: now,
+            observation,
+            evidence: Some(evidence),
+            claim: Some(claim),
+            audit,
+            outbox: Some(outbox),
+        };
+        self.wal.lock().map_err(lock_error)?.append(&record)?;
+        let mut state = self.state.write().map_err(lock_error)?;
+        apply_record(&mut state, record)?;
+        Ok(response)
+    }
+
+    pub fn retrieve(&self, tenant: &str, request: &RetrievalRequest) -> Result<EvidenceBundle> {
+        if request.max_hops > 8
+            || request.max_candidates == 0
+            || request.max_candidates > 100_000
+            || request.max_evidence > 10_000
+        {
+            return Err(Error::InvalidInput(
+                "retrieval budget is outside allowed bounds".into(),
+            ));
+        }
+        self.metrics.queries.fetch_add(1, Ordering::Relaxed);
+        let state = self.state.read().map_err(lock_error)?;
+        retrieval::retrieve(&state, tenant, request)
+    }
+
+    pub fn current_claims(
+        &self,
+        tenant: &str,
+        valid_time: TimestampMillis,
+        snapshot: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<Claim>> {
+        let state = self.state.read().map_err(lock_error)?;
+        let snapshot = snapshot.unwrap_or(state.commit_seq);
+        if snapshot > state.commit_seq {
+            return Err(Error::InvalidInput(
+                "snapshot is newer than durable head".into(),
+            ));
+        }
+        let mut claims: Vec<_> = state
+            .claims
+            .values()
+            .filter(|claim| claim.tenant_id == tenant && claim.visible_at(snapshot, valid_time))
+            .cloned()
+            .collect();
+        claims.sort_by(|a, b| a.id.cmp(&b.id));
+        claims.truncate(limit.min(10_000));
+        Ok(claims)
+    }
+
+    pub fn verify_answer(
+        &self,
+        tenant: &str,
+        request: &VerifyAnswerRequest,
+    ) -> Result<Vec<VerifyAnswerItem>> {
+        let state = self.state.read().map_err(lock_error)?;
+        let valid_time = request.valid_time.unwrap_or_else(now_millis);
+        Ok(request
+            .claims
+            .iter()
+            .cloned()
+            .map(|input| {
+                let supporting: Vec<_> = state
+                    .claims
+                    .values()
+                    .filter(|claim| {
+                        claim.tenant_id == tenant
+                            && claim.visible_at(state.commit_seq, valid_time)
+                            && claim.subject == input.subject
+                            && claim.predicate == input.predicate
+                            && claim.object == input.object
+                    })
+                    .map(|claim| claim.id.clone())
+                    .collect();
+                let contradicted = state.claims.values().any(|claim| {
+                    claim.tenant_id == tenant
+                        && claim.visible_at(state.commit_seq, valid_time)
+                        && claim.subject == input.subject
+                        && claim.predicate == input.predicate
+                        && claim.object != input.object
+                });
+                let verdict = if !supporting.is_empty() {
+                    "supported"
+                } else if contradicted {
+                    "contradicted"
+                } else {
+                    "unknown"
+                };
+                VerifyAnswerItem {
+                    input,
+                    verdict: verdict.into(),
+                    supporting_claim_ids: supporting,
+                }
+            })
+            .collect())
+    }
+
+    pub fn outbox(&self, tenant: &str, after_seq: u64, limit: usize) -> Result<Vec<OutboxEvent>> {
+        let state = self.state.read().map_err(lock_error)?;
+        Ok(state
+            .outbox
+            .iter()
+            .filter(|item| item.tenant_id == tenant && item.commit_seq > after_seq)
+            .take(limit.min(10_000))
+            .cloned()
+            .collect())
+    }
+
+    pub fn audit(&self, tenant: &str, after_seq: u64, limit: usize) -> Result<Vec<AuditEvent>> {
+        let state = self.state.read().map_err(lock_error)?;
+        Ok(state
+            .audits
+            .iter()
+            .filter(|item| item.tenant_id == tenant && item.commit_seq > after_seq)
+            .take(limit.min(10_000))
+            .cloned()
+            .collect())
+    }
+
+    pub fn metrics(&self) -> Result<MetricsSnapshot> {
+        let state = self.state.read().map_err(lock_error)?;
+        Ok(MetricsSnapshot {
+            commit_seq: state.commit_seq,
+            observations: state.observations.len(),
+            claims: state.claims.len(),
+            evidence: state.evidence.len(),
+            outbox_pending: state.outbox.len(),
+            ingested_total: self.metrics.ingested.load(Ordering::Relaxed),
+            rejected_total: self.metrics.rejected.load(Ordering::Relaxed),
+            reviewed_total: self.metrics.reviewed.load(Ordering::Relaxed),
+            queries_total: self.metrics.queries.load(Ordering::Relaxed),
+            recoveries_total: self.metrics.recoveries.load(Ordering::Relaxed),
+            ready: self.metrics.ready.load(Ordering::Acquire),
+        })
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.metrics.ready.load(Ordering::Acquire)
+    }
+
+    pub fn verify(&self) -> Result<VerificationReport> {
+        self.wal.lock().map_err(lock_error)?.sync()?;
+        let records = wal::verify_file(self.wal.lock().map_err(lock_error)?.path())?;
+        verify_records(&records)
+    }
+
+    pub fn backup(&self, output: &Path) -> Result<BackupManifest> {
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        self.wal.lock().map_err(lock_error)?.sync()?;
+        fs::create_dir(output).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                Error::Conflict("backup target already exists".into())
+            } else {
+                error.into()
+            }
+        })?;
+        fs::create_dir(output.join("wal"))?;
+        let files = [
+            (self.config.data_dir.join("FORMAT"), output.join("FORMAT")),
+            (self.config.data_dir.join("CURRENT"), output.join("CURRENT")),
+            (
+                self.config.data_dir.join("wal/WAL-000001.log"),
+                output.join("wal/WAL-000001.log"),
+            ),
+        ];
+        let mut entries = BTreeMap::new();
+        for (source, target) in files {
+            fs::copy(&source, &target)?;
+            let bytes = fs::read(&target)?;
+            entries.insert(
+                target
+                    .strip_prefix(output)
+                    .unwrap_or(&target)
+                    .display()
+                    .to_string(),
+                BackupFile {
+                    bytes: bytes.len() as u64,
+                    blake3: blake3::hash(&bytes).to_hex().to_string(),
+                },
+            );
+        }
+        let seq = self.state.read().map_err(lock_error)?.commit_seq;
+        let manifest = BackupManifest {
+            format_version: 1,
+            commit_seq: seq,
+            created_at: now_millis(),
+            files: entries,
+        };
+        let bytes = serde_json::to_vec_pretty(&manifest)?;
+        let temporary = output.join("BACKUP-MANIFEST.json.tmp");
+        let final_path = output.join("BACKUP-MANIFEST.json");
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(temporary, final_path)?;
+        OpenOptions::new().read(true).open(output)?.sync_all()?;
+        Ok(manifest)
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct VerificationReport {
+    pub valid: bool,
+    pub transaction_count: usize,
+    pub commit_seq: u64,
+    pub claims: usize,
+    pub evidence: usize,
+}
+#[derive(Debug, Serialize)]
+pub struct BackupFile {
+    pub bytes: u64,
+    pub blake3: String,
+}
+#[derive(Debug, Serialize)]
+pub struct BackupManifest {
+    pub format_version: u16,
+    pub commit_seq: u64,
+    pub created_at: TimestampMillis,
+    pub files: BTreeMap<String, BackupFile>,
+}
+
+fn initialize_directory(path: &Path) -> Result<()> {
+    fs::create_dir_all(path)?;
+    let format_path = path.join("FORMAT");
+    if !format_path.exists() {
+        let temporary = path.join("FORMAT.tmp");
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(FORMAT_CONTENT.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(temporary, &format_path)?;
+        fs::write(path.join("CURRENT"), b"WAL-000001.log\n")?;
+        OpenOptions::new().read(true).open(path)?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn validate_format(path: &Path) -> Result<()> {
+    let actual = fs::read_to_string(path.join("FORMAT"))?;
+    if actual != FORMAT_CONTENT {
+        return Err(Error::IncompatibleFormat(actual));
+    }
+    Ok(())
+}
+
+fn apply_record(state: &mut State, record: TransactionRecord) -> Result<()> {
+    if record.format_version != 1 {
+        return Err(Error::IncompatibleFormat(format!(
+            "transaction version {}",
+            record.format_version
+        )));
+    }
+    if record.commit_seq != state.commit_seq + 1 {
+        return Err(Error::Corruption {
+            offset: 0,
+            reason: format!(
+                "non-contiguous commit sequence: expected {}, got {}",
+                state.commit_seq + 1,
+                record.commit_seq
+            ),
+        });
+    }
+    let claim_ids = record.claim.iter().map(|item| item.id.clone()).collect();
+    let response = IngestResponse {
+        status: record.observation.status,
+        external_observation_id: record.observation.id.clone(),
+        claim_ids,
+        commit_seq: record.commit_seq,
+        violations: record.observation.violations.clone(),
+        trace_id: record.audit.id.clone(),
+        idempotent_replay: false,
+    };
+    state.idempotency.insert(
+        (
+            record.observation.tenant_id.clone(),
+            record.observation.idempotency_key.clone(),
+        ),
+        response,
+    );
+    state
+        .observations
+        .insert(record.observation.id.clone(), record.observation);
+    if let Some(evidence) = record.evidence {
+        state.evidence.insert(evidence.id.clone(), evidence);
+    }
+    if let Some(claim) = record.claim {
+        state.claims.insert(claim.id.clone(), claim);
+    }
+    state.audits.push(record.audit);
+    if let Some(outbox) = record.outbox {
+        state.outbox.push(outbox);
+    }
+    state.commit_seq = record.commit_seq;
+    Ok(())
+}
+
+fn validate_observation(config: &DatabaseConfig, input: &ObservationInput) -> Vec<GateViolation> {
+    let mut violations = Vec::new();
+    let mut add = |rule: &str, code: &str, message: &str| {
+        violations.push(GateViolation {
+            rule_id: rule.into(),
+            rule_version: 1,
+            reason_code: code.into(),
+            message: message.into(),
+        })
+    };
+    if input.subject.trim().is_empty() || input.subject.len() > 4096 {
+        add(
+            "schema.subject",
+            "INVALID_SUBJECT",
+            "subject must contain 1..4096 bytes",
+        );
+    }
+    if input.predicate.trim().is_empty() || input.predicate.len() > 1024 {
+        add(
+            "schema.predicate",
+            "INVALID_PREDICATE",
+            "predicate must contain 1..1024 bytes",
+        );
+    }
+    if input.text.len() > config.max_text_bytes {
+        add(
+            "limits.text",
+            "LIMIT_TEXT_BYTES",
+            "text exceeds configured byte limit",
+        );
+    }
+    if input.evidence.artifact_uri.trim().is_empty()
+        || input.evidence.content_hash.trim().is_empty()
+        || input.evidence.locator.trim().is_empty()
+    {
+        add(
+            "evidence.locator",
+            "INVALID_EVIDENCE",
+            "artifact URI, content hash and locator are required",
+        );
+    }
+    if !input.confidence.is_finite() || !(0.0..=1.0).contains(&input.confidence) {
+        add(
+            "quality.confidence",
+            "INVALID_CONFIDENCE",
+            "confidence must be finite in [0,1]",
+        );
+    }
+    if !input.evidence.trust.is_finite() || !(0.0..=1.0).contains(&input.evidence.trust) {
+        add(
+            "quality.trust",
+            "INVALID_TRUST",
+            "source trust must be finite in [0,1]",
+        );
+    }
+    if input.valid_to.is_some_and(|end| end <= input.valid_from) {
+        add(
+            "temporal.interval",
+            "INVALID_VALID_TIME",
+            "valid_to must be greater than valid_from",
+        );
+    }
+    if input.embedding.len() > config.max_embedding_dimensions {
+        add(
+            "limits.embedding",
+            "LIMIT_VECTOR_DIMENSION",
+            "embedding exceeds configured dimensions",
+        );
+    }
+    if input.embedding.iter().any(|value| !value.is_finite()) {
+        add(
+            "vector.values",
+            "INVALID_VECTOR",
+            "embedding values must be finite",
+        );
+    }
+    violations
+}
+
+fn verify_records(records: &[TransactionRecord]) -> Result<VerificationReport> {
+    let mut claims = 0;
+    let mut evidence = 0;
+    for (index, record) in records.iter().enumerate() {
+        if record.commit_seq != (index as u64) + 1 {
+            return Err(Error::Corruption {
+                offset: 0,
+                reason: "commit sequence has a gap".into(),
+            });
+        }
+        if let Some(claim) = &record.claim {
+            let item = record.evidence.as_ref().ok_or_else(|| Error::Corruption {
+                offset: 0,
+                reason: format!("claim {} has no evidence transaction", claim.id),
+            })?;
+            if !claim.evidence_ids.contains(&item.id) || claim.tenant_id != item.tenant_id {
+                return Err(Error::Corruption {
+                    offset: 0,
+                    reason: format!("claim {} evidence linkage invalid", claim.id),
+                });
+            }
+            claims += 1;
+        }
+        evidence += usize::from(record.evidence.is_some());
+    }
+    Ok(VerificationReport {
+        valid: true,
+        transaction_count: records.len(),
+        commit_seq: records.last().map_or(0, |item| item.commit_seq),
+        claims,
+        evidence,
+    })
+}
+
+pub fn now_millis() -> TimestampMillis {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+fn resource_id(tenant: &str, kind: &str) -> String {
+    format!("cv:{tenant}:{kind}:{}", Uuid::now_v7())
+}
+
+fn lock_error<T>(_: std::sync::PoisonError<T>) -> Error {
+    Error::Conflict("internal state lock poisoned".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input() -> ObservationInput {
+        ObservationInput {
+            subject: "entity:a".into(),
+            predicate: "knows".into(),
+            object: TypedValue::Resource("entity:b".into()),
+            valid_from: 0,
+            valid_to: None,
+            confidence: 0.95,
+            evidence: EvidenceInput {
+                artifact_uri: "urn:test".into(),
+                content_hash: "sha256:test".into(),
+                locator: "line:1".into(),
+                trust: 0.9,
+            },
+            text: "甲认识乙 knowledge graph".into(),
+            embedding: vec![1.0, 0.0],
+            context_hash: None,
+            attributes: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn commit_is_idempotent_and_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        let first = db.ingest("tenant-a", "key-1", input()).unwrap();
+        let second = db.ingest("tenant-a", "key-1", input()).unwrap();
+        assert_eq!(first.commit_seq, second.commit_seq);
+        assert!(second.idempotent_replay);
+        drop(db);
+        let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        assert_eq!(db.metrics().unwrap().claims, 1);
+        assert_eq!(db.verify().unwrap().commit_seq, 1);
+    }
+
+    #[test]
+    fn tenant_and_bitemporal_visibility_are_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        db.ingest("tenant-a", "key-1", input()).unwrap();
+        assert_eq!(db.current_claims("tenant-a", 1, None, 10).unwrap().len(), 1);
+        assert!(
+            db.current_claims("tenant-b", 1, None, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            db.current_claims("tenant-a", -1, None, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn invalid_and_low_trust_inputs_do_not_enter_verified_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        let mut invalid = input();
+        invalid.valid_to = Some(0);
+        assert_eq!(
+            db.ingest("t", "bad", invalid).unwrap().status,
+            ObservationStatus::Rejected
+        );
+        let mut review = input();
+        review.evidence.trust = 0.2;
+        assert_eq!(
+            db.ingest("t", "review", review).unwrap().status,
+            ObservationStatus::ReviewRequired
+        );
+        assert!(db.current_claims("t", 1, None, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn review_promotion_is_version_checked_and_durable() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        let mut reviewed = input();
+        reviewed.confidence = 0.7;
+        let staged = db.ingest("t", "stage", reviewed).unwrap();
+        let promoted = db
+            .promote(
+                "t",
+                &staged.external_observation_id,
+                "promote-1",
+                &PromotionRequest {
+                    expected_commit_seq: staged.commit_seq,
+                    reviewer: "reviewer@example".into(),
+                    reason: "manual evidence review".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(promoted.status, ObservationStatus::Committed);
+        assert_eq!(promoted.commit_seq, 2);
+        drop(db);
+        let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        assert_eq!(db.current_claims("t", 1, None, 10).unwrap().len(), 1);
+    }
+}

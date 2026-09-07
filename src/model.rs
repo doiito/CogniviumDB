@@ -1,0 +1,286 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub type TimestampMillis = i64;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum TypedValue {
+    String(String),
+    Integer(i64),
+    Float(f64),
+    Boolean(bool),
+    Resource(String),
+    Json(serde_json::Value),
+}
+
+impl TypedValue {
+    pub fn as_search_text(&self) -> String {
+        match self {
+            Self::String(v) | Self::Resource(v) => v.clone(),
+            Self::Integer(v) => v.to_string(),
+            Self::Float(v) => v.to_string(),
+            Self::Boolean(v) => v.to_string(),
+            Self::Json(v) => v.to_string(),
+        }
+    }
+
+    pub fn resource_id(&self) -> Option<&str> {
+        match self {
+            Self::Resource(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EvidenceInput {
+    pub artifact_uri: String,
+    pub content_hash: String,
+    pub locator: String,
+    #[serde(default = "default_trust")]
+    pub trust: f32,
+}
+
+const fn default_trust() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ObservationInput {
+    pub subject: String,
+    pub predicate: String,
+    pub object: TypedValue,
+    #[serde(default)]
+    pub valid_from: TimestampMillis,
+    #[serde(default)]
+    pub valid_to: Option<TimestampMillis>,
+    #[serde(default = "default_confidence")]
+    pub confidence: f32,
+    pub evidence: EvidenceInput,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub embedding: Vec<f32>,
+    #[serde(default)]
+    pub context_hash: Option<String>,
+    #[serde(default)]
+    pub attributes: BTreeMap<String, serde_json::Value>,
+}
+
+const fn default_confidence() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservationStatus {
+    Committed,
+    ReviewRequired,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimStatus {
+    Proposed,
+    Verified,
+    Contested,
+    Rejected,
+    Superseded,
+    Expired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GateViolation {
+    pub rule_id: String,
+    pub rule_version: u32,
+    pub reason_code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Observation {
+    pub id: String,
+    pub tenant_id: String,
+    pub idempotency_key: String,
+    pub status: ObservationStatus,
+    pub input: ObservationInput,
+    pub violations: Vec<GateViolation>,
+    pub created_at: TimestampMillis,
+    pub commit_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Evidence {
+    pub id: String,
+    pub tenant_id: String,
+    pub artifact_uri: String,
+    pub content_hash: String,
+    pub locator: String,
+    pub trust: f32,
+    pub commit_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Claim {
+    pub id: String,
+    pub tenant_id: String,
+    pub subject: String,
+    pub predicate: String,
+    pub object: TypedValue,
+    pub status: ClaimStatus,
+    pub valid_from: TimestampMillis,
+    pub valid_to: Option<TimestampMillis>,
+    pub system_from: u64,
+    pub system_to: Option<u64>,
+    pub evidence_ids: Vec<String>,
+    pub confidence: f32,
+    pub text: String,
+    pub embedding: Vec<f32>,
+    pub observation_id: String,
+    pub attributes: BTreeMap<String, serde_json::Value>,
+}
+
+impl Claim {
+    pub fn visible_at(&self, snapshot: u64, valid_time: TimestampMillis) -> bool {
+        self.system_from <= snapshot
+            && self.system_to.is_none_or(|end| snapshot < end)
+            && self.valid_from <= valid_time
+            && self.valid_to.is_none_or(|end| valid_time < end)
+            && matches!(self.status, ClaimStatus::Verified | ClaimStatus::Contested)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditEvent {
+    pub id: String,
+    pub tenant_id: String,
+    pub action: String,
+    pub subject: String,
+    pub object_ids: Vec<String>,
+    pub outcome: String,
+    pub timestamp: TimestampMillis,
+    pub commit_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxEvent {
+    pub id: String,
+    pub tenant_id: String,
+    pub event_type: String,
+    pub aggregate_id: String,
+    pub commit_seq: u64,
+    pub created_at: TimestampMillis,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransactionRecord {
+    pub format_version: u16,
+    pub commit_seq: u64,
+    pub committed_at: TimestampMillis,
+    pub observation: Observation,
+    pub evidence: Option<Evidence>,
+    pub claim: Option<Claim>,
+    pub audit: AuditEvent,
+    pub outbox: Option<OutboxEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngestResponse {
+    pub status: ObservationStatus,
+    pub external_observation_id: String,
+    pub claim_ids: Vec<String>,
+    pub commit_seq: u64,
+    pub violations: Vec<GateViolation>,
+    pub trace_id: String,
+    pub idempotent_replay: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetrievalRequest {
+    pub query: String,
+    #[serde(default)]
+    pub query_vector: Vec<f32>,
+    #[serde(default = "default_hops")]
+    pub max_hops: u8,
+    #[serde(default = "default_candidates")]
+    pub max_candidates: usize,
+    #[serde(default = "default_evidence")]
+    pub max_evidence: usize,
+    #[serde(default)]
+    pub valid_time: Option<TimestampMillis>,
+    #[serde(default)]
+    pub snapshot_seq: Option<u64>,
+}
+
+const fn default_hops() -> u8 {
+    2
+}
+const fn default_candidates() -> usize {
+    500
+}
+const fn default_evidence() -> usize {
+    30
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RankedFact {
+    pub claim: Claim,
+    pub score: f32,
+    pub channels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetrievalTrace {
+    pub trace_id: String,
+    pub snapshot_seq: u64,
+    pub text_candidates: usize,
+    pub vector_candidates: usize,
+    pub expanded_candidates: usize,
+    pub filtered_candidates: usize,
+    pub elapsed_micros: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvidenceBundle {
+    pub snapshot_seq: u64,
+    pub valid_time: TimestampMillis,
+    pub facts: Vec<RankedFact>,
+    pub evidence: Vec<Evidence>,
+    pub conflicts: Vec<String>,
+    pub missing_evidence: Vec<String>,
+    pub truncated: bool,
+    pub degradation: Vec<String>,
+    pub trace: RetrievalTrace,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyClaimInput {
+    pub subject: String,
+    pub predicate: String,
+    pub object: TypedValue,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyAnswerRequest {
+    pub claims: Vec<VerifyClaimInput>,
+    #[serde(default)]
+    pub valid_time: Option<TimestampMillis>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyAnswerItem {
+    pub input: VerifyClaimInput,
+    pub verdict: String,
+    pub supporting_claim_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromotionRequest {
+    pub expected_commit_seq: u64,
+    pub reviewer: String,
+    pub reason: String,
+}

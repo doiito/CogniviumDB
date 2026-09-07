@@ -1,0 +1,26 @@
+services:
+  cogniviumdb:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1770
+    volumes:
+      - cognivium-data:/var/lib/cognivium
+    environment:
+      COGNIVIUM_API_KEYS: ${COGNIVIUM_API_KEYS:?set COGNIVIUM_API_KEYS}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "127.0.0.1:8080:8080"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: "4"
+
+volumes:
+  cognivium-data: {}

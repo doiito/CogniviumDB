@@ -1,0 +1,330 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use tower_http::catch_panic::CatchPanicLayer;
+use tower_http::trace::TraceLayer;
+use uuid::Uuid;
+
+use crate::engine::{Database, now_millis};
+use crate::error::Error;
+use crate::model::*;
+
+#[derive(Debug, Clone)]
+pub struct ApiKeys {
+    entries: Vec<([u8; 32], String)>,
+}
+
+impl ApiKeys {
+    pub fn parse(specification: &str) -> Result<Self, Error> {
+        let mut entries = Vec::new();
+        for item in specification
+            .split(',')
+            .filter(|item| !item.trim().is_empty())
+        {
+            let (key, tenant) = item.split_once('=').ok_or_else(|| {
+                Error::InvalidInput("API key configuration must use key=tenant".into())
+            })?;
+            if key.len() < 8 || tenant.trim().is_empty() {
+                return Err(Error::InvalidInput(
+                    "API keys require at least 8 characters and a non-empty tenant".into(),
+                ));
+            }
+            entries.push((*blake3::hash(key.as_bytes()).as_bytes(), tenant.to_owned()));
+        }
+        if entries.is_empty() {
+            return Err(Error::InvalidInput(
+                "at least one API key is required".into(),
+            ));
+        }
+        Ok(Self { entries })
+    }
+
+    fn tenant(&self, headers: &HeaderMap) -> Result<String, ApiError> {
+        let value = headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .ok_or_else(|| ApiError::new(Error::Unauthorized))?;
+        let digest = blake3::hash(value.as_bytes());
+        self.entries
+            .iter()
+            .find(|(expected, _)| constant_time_equal(expected, digest.as_bytes()))
+            .map(|(_, tenant)| tenant.clone())
+            .ok_or_else(|| ApiError::new(Error::Unauthorized))
+    }
+}
+
+fn constant_time_equal(left: &[u8; 32], right: &[u8; 32]) -> bool {
+    left.iter()
+        .zip(right)
+        .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
+        == 0
+}
+
+#[derive(Debug, Clone)]
+struct AppState {
+    db: Arc<Database>,
+    keys: ApiKeys,
+}
+
+pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router {
+    let state = AppState { db, keys };
+    Router::new()
+        .route("/health/live", get(live))
+        .route("/health/ready", get(ready))
+        .route("/metrics", get(metrics))
+        .route("/v1/knowledge/external-observations", post(ingest))
+        .route("/v1/knowledge/promotions/{observation_id}", post(promote))
+        .route("/v1/knowledge/claims/current", get(current_claims))
+        .route("/v1/knowledge/verify-answer", post(verify_answer))
+        .route("/v1/events/outbox", get(outbox))
+        .route("/v1/audit", get(audit))
+        .route("/v1/retrieval/graph-rag", post(graph_rag))
+        .layer(DefaultBodyLimit::max(max_body_bytes))
+        .layer(CatchPanicLayer::new())
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+async fn live() -> Json<Health> {
+    Json(Health {
+        status: "ok",
+        commit_seq: None,
+    })
+}
+async fn ready(State(state): State<AppState>) -> Response {
+    let metrics = state.db.metrics();
+    match metrics {
+        Ok(metrics) if state.db.is_ready() => (
+            StatusCode::OK,
+            Json(Health {
+                status: "ready",
+                commit_seq: Some(metrics.commit_seq),
+            }),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(Health {
+                status: "not_ready",
+                commit_seq: None,
+            }),
+        )
+            .into_response(),
+    }
+}
+
+async fn metrics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<crate::engine::MetricsSnapshot>, ApiError> {
+    let _tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.metrics()?))
+}
+
+async fn ingest(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<ObservationInput>,
+) -> Result<Response, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
+            ApiError::new(Error::InvalidInput(
+                "Idempotency-Key header is required".into(),
+            ))
+        })?;
+    let response = state.db.ingest(&tenant, key, input)?;
+    let status = match response.status {
+        ObservationStatus::Committed => StatusCode::CREATED,
+        ObservationStatus::ReviewRequired => StatusCode::ACCEPTED,
+        ObservationStatus::Rejected => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    Ok((status, Json(response)).into_response())
+}
+
+async fn graph_rag(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<RetrievalRequest>,
+) -> Result<Json<EvidenceBundle>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.retrieve(&tenant, &request)?))
+}
+
+async fn promote(
+    State(state): State<AppState>,
+    axum::extract::Path(observation_id): axum::extract::Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<PromotionRequest>,
+) -> Result<Response, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
+            ApiError::new(Error::InvalidInput(
+                "Idempotency-Key header is required".into(),
+            ))
+        })?;
+    Ok((
+        StatusCode::CREATED,
+        Json(state.db.promote(&tenant, &observation_id, key, &request)?),
+    )
+        .into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct ClaimsQuery {
+    valid_time: Option<TimestampMillis>,
+    snapshot_seq: Option<u64>,
+    limit: Option<usize>,
+}
+async fn current_claims(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ClaimsQuery>,
+) -> Result<Json<Vec<Claim>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.current_claims(
+        &tenant,
+        query.valid_time.unwrap_or_else(now_millis),
+        query.snapshot_seq,
+        query.limit.unwrap_or(100),
+    )?))
+}
+
+async fn verify_answer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<VerifyAnswerRequest>,
+) -> Result<Json<Vec<VerifyAnswerItem>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.verify_answer(&tenant, &request)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct CursorQuery {
+    after_seq: Option<u64>,
+    limit: Option<usize>,
+}
+async fn outbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<CursorQuery>,
+) -> Result<Json<Vec<OutboxEvent>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.outbox(
+        &tenant,
+        query.after_seq.unwrap_or(0),
+        query.limit.unwrap_or(100),
+    )?))
+}
+async fn audit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<CursorQuery>,
+) -> Result<Json<Vec<AuditEvent>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.audit(
+        &tenant,
+        query.after_seq.unwrap_or(0),
+        query.limit.unwrap_or(100),
+    )?))
+}
+
+#[derive(Debug, Serialize)]
+struct Health {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit_seq: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct ApiError {
+    error: Error,
+    trace_id: String,
+}
+impl ApiError {
+    fn new(error: Error) -> Self {
+        Self {
+            error,
+            trace_id: Uuid::now_v7().to_string(),
+        }
+    }
+}
+impl From<Error> for ApiError {
+    fn from(error: Error) -> Self {
+        Self::new(error)
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct ErrorEnvelope {
+    code: &'static str,
+    message: String,
+    trace_id: String,
+    details: HashMap<String, String>,
+}
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, code) = match self.error {
+            Error::Unauthorized => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED"),
+            Error::Forbidden => (StatusCode::FORBIDDEN, "FORBIDDEN"),
+            Error::NotFound => (StatusCode::NOT_FOUND, "NOT_FOUND"),
+            Error::InvalidInput(_) | Error::Serialization(_) => {
+                (StatusCode::BAD_REQUEST, "INVALID_REQUEST")
+            }
+            Error::Conflict(_) | Error::AlreadyOpen(_) => (StatusCode::CONFLICT, "CONFLICT"),
+            Error::DeadlineExceeded => (StatusCode::REQUEST_TIMEOUT, "DEADLINE_EXCEEDED"),
+            Error::Io(_) | Error::Corruption { .. } | Error::IncompatibleFormat(_) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
+            }
+        };
+        (
+            status,
+            Json(ErrorEnvelope {
+                code,
+                message: self.error.to_string(),
+                trace_id: self.trace_id,
+                details: HashMap::new(),
+            }),
+        )
+            .into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::DatabaseConfig;
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn authentication_and_ingest_work_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let app = router(
+            db,
+            ApiKeys::parse("test-key=tenant-a").unwrap(),
+            1024 * 1024,
+        );
+        let request = Request::builder().method("POST").uri("/v1/knowledge/external-observations")
+            .header("content-type", "application/json").header("authorization", "Bearer test-key").header("idempotency-key", "k1")
+            .body(Body::from(r#"{"subject":"e:a","predicate":"p","object":{"type":"string","value":"v"},"confidence":0.9,"evidence":{"artifact_uri":"urn:a","content_hash":"sha256:a","locator":"line:1","trust":0.9}}"#)).unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert!(std::str::from_utf8(&body).unwrap().contains("commitSeq"));
+    }
+}

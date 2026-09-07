@@ -1,0 +1,13 @@
+/target/
+/.idea/
+/.vscode/
+*.log
+*.tmp
+*.swp
+.DS_Store
+/data/
+/backups/
+/artifacts/
+*.pem
+*.key
+.env

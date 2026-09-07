@@ -1,0 +1,75 @@
+# CogniviumDB
+
+CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原子事实、证据、来源、双时态和检索轨迹放在同一提交序列中，为应用提供可恢复、可审计、可复现的知识读写服务。
+
+当前仓库交付的是可运行的 Production Preview。它优先实现最难以事后补救的正确性边界：严格 WAL、崩溃恢复、幂等摄取、租户隔离、确定性知识晋升、双时态查询、证据约束和可预算混合检索。高级查询语言、近似向量索引、列式 checkpoint、跨语言 SDK、在线副本和长期稳定性认证仍在路线图中；本项目不会把未验证的目标写成已实现能力。
+
+## 快速开始
+
+```bash
+cargo build --release
+COGNIVIUM_API_KEYS='demo-key=tenant-a' \
+  cargo run --release --bin cogniviumd -- serve --data-dir ./data --listen 127.0.0.1:8080
+```
+
+健康检查：
+
+```bash
+curl http://127.0.0.1:8080/health/live
+curl http://127.0.0.1:8080/health/ready
+```
+
+写入观测：
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/knowledge/external-observations \
+  -H 'content-type: application/json' -H 'authorization: Bearer demo-key' \
+  -H 'idempotency-key: example-001' \
+  -d '{
+    "subject":"entity:server-1",
+    "predicate":"status",
+    "object":{"type":"string","value":"degraded"},
+    "valid_from":0,
+    "valid_to":null,
+    "confidence":0.98,
+    "evidence":{"artifact_uri":"urn:log:incident-42","content_hash":"sha256:abc","locator":"line:17","trust":0.95},
+    "embedding":[0.8,0.2,0.1],
+    "text":"server-1 degraded because disk pressure"
+  }'
+```
+
+检索：
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/retrieval/graph-rag \
+  -H 'content-type: application/json' -H 'authorization: Bearer demo-key' \
+  -d '{"query":"disk pressure","query_vector":[0.8,0.2,0.1],"max_hops":2,"max_candidates":50,"max_evidence":20}'
+```
+
+离线校验与备份：
+
+```bash
+cargo run --release --bin cogniviumd -- verify --data-dir ./data
+cargo run --release --bin cogniviumd -- backup --data-dir ./data --output ./backups/snapshot-1
+```
+
+## 安全默认值
+
+- 除健康检查外，所有 API 都要求 bearer token；token 只映射到单一租户。
+- 请求体中的租户字段不被信任，租户只由鉴权上下文决定。
+- 未携带可定位证据、字段非法或置信度不足的观测不会进入 verified current view。
+- 检索始终二次检查租户、状态、有效时间和系统快照。
+- 服务仅监听显式地址；生产部署应在受管 TLS/mTLS 入口后运行并使用外部密钥管理。
+- 日志不记录 token、原文或向量。
+
+## 工程质量
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-targets
+./scripts/test-e2e.sh
+./scripts/bench.sh
+```
+
+详细设计、威胁边界与验证证据见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/ASSESSMENT.md](docs/ASSESSMENT.md)、[docs/TESTING.md](docs/TESTING.md) 和 [docs/OPERATIONS.md](docs/OPERATIONS.md)。

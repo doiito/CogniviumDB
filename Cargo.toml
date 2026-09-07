@@ -1,0 +1,56 @@
+[package]
+name = "cogniviumdb"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Evidence-first knowledge database for agents"
+
+[lib]
+name = "cogniviumdb"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cogniviumd"
+path = "src/bin/cogniviumd.rs"
+
+[[bin]]
+name = "cognivium-bench"
+path = "src/bin/cognivium-bench.rs"
+
+[dependencies]
+axum = "0.8.9"
+blake3 = "1.8.5"
+clap = { version = "4.6.6", features = ["derive", "env"] }
+crc32fast = "1.5.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+thiserror = "2.0.20"
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tower-http = { version = "0.7.0", features = ["catch-panic", "request-id", "trace"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+uuid = { version = "1.26.0", features = ["v7", "serde"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.production]
+inherits = "release"
+panic = "abort"
+overflow-checks = true
+
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = "warn"
