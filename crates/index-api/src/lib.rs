@@ -198,6 +198,18 @@ pub struct ArtifactSnapshot {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactQuarantineReceipt {
+    pub moved_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactSweepReport {
+    pub scanned: u32,
+    pub purged: u32,
+    pub purged_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AnalyzerLimits {
     pub max_input_bytes: u64,
     pub max_tokens: u32,
@@ -417,7 +429,11 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
 
     fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot>;
 
-    fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<()>;
+    fn contains(&self, key: &ArtifactKey) -> Result<bool>;
+
+    fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<ArtifactQuarantineReceipt>;
+
+    fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport>;
 }
 
 pub trait Index: Send + Sync + std::fmt::Debug {

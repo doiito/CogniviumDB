@@ -15,6 +15,7 @@ pub enum LifecycleState {
     Ready,
     Active,
     Retired,
+    Reclaimed,
     Failed,
 }
 
@@ -29,6 +30,10 @@ pub struct GenerationRecord {
     #[serde(default)]
     pub artifact: Option<GenerationArtifact>,
     pub activated_at: Option<CommitSeq>,
+    #[serde(default)]
+    pub retired_at: Option<CommitSeq>,
+    #[serde(default)]
+    pub reclaimed_at: Option<CommitSeq>,
     pub failure_code: Option<String>,
 }
 
@@ -49,6 +54,13 @@ pub struct Activation {
     pub index_id: IndexId,
     pub previous: Option<Generation>,
     pub current: Generation,
+    pub commit_seq: CommitSeq,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Reclamation {
+    pub index_id: IndexId,
+    pub generations: Vec<Generation>,
     pub commit_seq: CommitSeq,
 }
 
@@ -214,8 +226,12 @@ impl IndexCatalog {
         }
         target.state = LifecycleState::Active;
         target.activated_at = Some(commit_seq);
+        target.retired_at = None;
+        target.reclaimed_at = None;
         if let Some(previous) = active {
-            entry_mut(&mut state, index_id, previous)?.state = LifecycleState::Retired;
+            let previous = entry_mut(&mut state, index_id, previous)?;
+            previous.state = LifecycleState::Retired;
+            previous.retired_at = Some(commit_seq);
         }
         state.active.insert(index_id.clone(), generation);
         Ok(Activation {
@@ -249,12 +265,60 @@ impl IndexCatalog {
         }
         target.state = LifecycleState::Active;
         target.activated_at = Some(commit_seq);
-        entry_mut(&mut state, index_id, expected_active)?.state = LifecycleState::Retired;
+        target.retired_at = None;
+        target.reclaimed_at = None;
+        let previous = entry_mut(&mut state, index_id, expected_active)?;
+        previous.state = LifecycleState::Retired;
+        previous.retired_at = Some(commit_seq);
         state.active.insert(index_id.clone(), target_generation);
         Ok(Activation {
             index_id: index_id.clone(),
             previous: Some(expected_active),
             current: target_generation,
+            commit_seq,
+        })
+    }
+
+    pub fn reclaim(
+        &self,
+        index_id: &IndexId,
+        generations: &[Generation],
+        commit_seq: CommitSeq,
+    ) -> Result<Reclamation> {
+        let mut ordered = generations.to_vec();
+        ordered.sort();
+        ordered.dedup();
+        if ordered.len() != generations.len() {
+            return Err(StableError::new(
+                "INVALID_RECLAMATION",
+                "reclamation generations must be unique",
+            ));
+        }
+        let mut state = self.write()?;
+        for generation in &ordered {
+            let record = state
+                .entries
+                .get(&(index_id.clone(), *generation))
+                .ok_or_else(|| {
+                    StableError::new("GENERATION_NOT_FOUND", "index generation is missing")
+                })?;
+            if record.state != LifecycleState::Retired
+                || record.retired_at.is_none_or(|value| value >= commit_seq)
+                || record.reclaimed_at.is_some()
+            {
+                return Err(invalid_transition(
+                    "only a previously retired generation can be reclaimed",
+                ));
+            }
+        }
+        for generation in &ordered {
+            let record = entry_mut(&mut state, index_id, *generation)?;
+            record.state = LifecycleState::Reclaimed;
+            record.reclaimed_at = Some(commit_seq);
+        }
+        Ok(Reclamation {
+            index_id: index_id.clone(),
+            generations: ordered,
             commit_seq,
         })
     }
@@ -289,6 +353,10 @@ impl IndexCatalog {
             .collect())
     }
 
+    pub fn all_records(&self) -> Result<Vec<GenerationRecord>> {
+        Ok(self.read()?.entries.values().cloned().collect())
+    }
+
     fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
         self.state
             .read()
@@ -306,6 +374,8 @@ fn validate_record(record: &GenerationRecord) -> Result<()> {
     if record.descriptor.generation.0 == 0
         || record.watermark.delta_seq > record.target_seq
         || record.activated_at.is_some()
+        || record.retired_at.is_some()
+        || record.reclaimed_at.is_some()
         || record.failure_code.is_some()
     {
         return Err(StableError::new(
@@ -390,6 +460,8 @@ mod tests {
             },
             artifact: None,
             activated_at: None,
+            retired_at: None,
+            reclaimed_at: None,
             failure_code: None,
         }
     }
@@ -453,6 +525,8 @@ mod tests {
             catalog.active(&id).unwrap().unwrap().descriptor.generation,
             Generation(2)
         );
+        let retired = catalog.get(&id, Generation(1)).unwrap().unwrap();
+        assert_eq!(retired.retired_at, Some(CommitSeq(12)));
     }
 
     #[test]
@@ -480,5 +554,56 @@ mod tests {
                 .rollback(&id, Generation(1), Generation(2), CommitSeq(3))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn reclaimed_is_a_terminal_generation_state() {
+        let catalog = IndexCatalog::default();
+        let id = IndexId::parse("claim-current").unwrap();
+        catalog.register(record(1, 1)).unwrap();
+        let watermark = IndexWatermark {
+            base_seq: CommitSeq(0),
+            delta_seq: CommitSeq(4),
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        };
+        catalog.mark_ready(&id, Generation(1), watermark).unwrap();
+        catalog
+            .activate(&id, Generation(1), None, CommitSeq(2))
+            .unwrap();
+        catalog.register(record(2, 2)).unwrap();
+        catalog.mark_ready(&id, Generation(2), watermark).unwrap();
+        catalog
+            .activate(&id, Generation(2), Some(Generation(1)), CommitSeq(3))
+            .unwrap();
+        let reclaimed = catalog
+            .reclaim(&id, &[Generation(1)], CommitSeq(4))
+            .unwrap();
+        assert_eq!(reclaimed.generations, vec![Generation(1)]);
+        let first = catalog.get(&id, Generation(1)).unwrap().unwrap();
+        assert_eq!(first.state, LifecycleState::Reclaimed);
+        assert_eq!(first.reclaimed_at, Some(CommitSeq(4)));
+        assert!(
+            catalog
+                .rollback(&id, Generation(1), Generation(2), CommitSeq(5))
+                .is_err()
+        );
+        assert!(
+            catalog
+                .reclaim(&id, &[Generation(1)], CommitSeq(5))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn legacy_generation_json_defaults_lifecycle_timestamps() {
+        let value = serde_json::to_value(record(1, 1)).unwrap();
+        let mut object = value.as_object().unwrap().clone();
+        object.remove("retired_at");
+        object.remove("reclaimed_at");
+        let decoded: GenerationRecord =
+            serde_json::from_value(serde_json::Value::Object(object)).unwrap();
+        assert_eq!(decoded.retired_at, None);
+        assert_eq!(decoded.reclaimed_at, None);
     }
 }

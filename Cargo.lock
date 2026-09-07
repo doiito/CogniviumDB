@@ -296,6 +296,7 @@ dependencies = [
  "cognivium-index-api",
  "cognivium-types",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

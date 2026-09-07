@@ -6,17 +6,19 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 #[cfg(test)]
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::{
     ArtifactFile, ArtifactKey, ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed,
-    ArtifactSnapshot, ArtifactStore,
+    ArtifactQuarantineReceipt, ArtifactSnapshot, ArtifactStore, ArtifactSweepReport,
 };
 use uuid::Uuid;
 
 const MANIFEST_FILE: &str = "MANIFEST.json";
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ARTIFACT_FILES: usize = 4_096;
+const MAX_SWEEP_ENTRIES: u32 = 4_096;
 
 #[derive(Debug)]
 pub struct LocalArtifactStore {
@@ -329,7 +331,20 @@ impl ArtifactStore for LocalArtifactStore {
         Ok(ArtifactSnapshot { manifest, files })
     }
 
-    fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<()> {
+    fn contains(&self, key: &ArtifactKey) -> Result<bool> {
+        let path = self.generation_path(key)?;
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(true),
+            Ok(_) => Err(error(
+                "ARTIFACT_CORRUPT",
+                "artifact generation is not a regular directory",
+            )),
+            Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(value) => Err(io_error(value)),
+        }
+    }
+
+    fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<ArtifactQuarantineReceipt> {
         if reason.trim().is_empty() || reason.len() > 1024 {
             return Err(error("INVALID_QUARANTINE", "bounded reason is required"));
         }
@@ -353,10 +368,118 @@ impl ArtifactStore for LocalArtifactStore {
                 "quarantine target already exists",
             ));
         }
-        fs::rename(source, destination).map_err(io_error)?;
+        fs::rename(source, &destination).map_err(io_error)?;
         sync_directory(&self.root.join("generations"))?;
-        sync_directory(&self.root.join("quarantine"))
+        sync_directory(&self.root.join("quarantine"))?;
+        // The namespace transition is authoritative even when a corrupt tree cannot be sized.
+        let moved_bytes = checked_tree_bytes(&destination).unwrap_or(0);
+        Ok(ArtifactQuarantineReceipt { moved_bytes })
     }
+
+    fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport> {
+        if limit == 0 || limit > MAX_SWEEP_ENTRIES {
+            return Err(error(
+                "INVALID_SWEEP_LIMIT",
+                "quarantine sweep limit is outside the allowed range",
+            ));
+        }
+        let now = system_time_millis(SystemTime::now())?;
+        if before_unix_millis > now {
+            return Err(error(
+                "INVALID_SWEEP_TIME",
+                "quarantine sweep boundary is in the future",
+            ));
+        }
+        let quarantine = self.root.join("quarantine");
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&quarantine).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            let metadata = fs::symlink_metadata(entry.path()).map_err(io_error)?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(error(
+                    "ARTIFACT_CORRUPT",
+                    "quarantine contains an unsafe entry",
+                ));
+            }
+            let modified = system_time_millis(metadata.modified().map_err(io_error)?)?;
+            entries.push((modified, entry.file_name(), entry.path()));
+        }
+        entries.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        let scanned = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+        let mut purged = 0_u32;
+        let mut purged_bytes = 0_u64;
+        for (modified, _, path) in entries {
+            if modified > before_unix_millis || purged >= limit {
+                continue;
+            }
+            let bytes = checked_tree_bytes(&path)?;
+            fs::remove_dir_all(path).map_err(io_error)?;
+            sync_directory(&quarantine)?;
+            purged = purged.saturating_add(1);
+            purged_bytes = purged_bytes
+                .checked_add(bytes)
+                .ok_or_else(|| error("ARTIFACT_LIMIT", "purged byte count overflow"))?;
+        }
+        Ok(ArtifactSweepReport {
+            scanned,
+            purged,
+            purged_bytes,
+        })
+    }
+}
+
+fn checked_tree_bytes(root: &Path) -> Result<u64> {
+    let metadata = fs::symlink_metadata(root).map_err(io_error)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(error(
+            "ARTIFACT_CORRUPT",
+            "artifact tree root is not a regular directory",
+        ));
+    }
+    let mut pending = vec![root.to_owned()];
+    let mut total = 0_u64;
+    let mut entries = 0_usize;
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            entries = entries.saturating_add(1);
+            if entries > MAX_ARTIFACT_FILES.saturating_add(1) {
+                return Err(error(
+                    "ARTIFACT_LIMIT",
+                    "artifact tree contains too many entries",
+                ));
+            }
+            let metadata = fs::symlink_metadata(entry.path()).map_err(io_error)?;
+            if metadata.file_type().is_symlink() {
+                return Err(error(
+                    "ARTIFACT_CORRUPT",
+                    "artifact tree contains a symbolic link",
+                ));
+            }
+            if metadata.is_dir() {
+                pending.push(entry.path());
+            } else if metadata.is_file() {
+                total = total
+                    .checked_add(metadata.len())
+                    .ok_or_else(|| error("ARTIFACT_LIMIT", "artifact byte count overflow"))?;
+            } else {
+                return Err(error(
+                    "ARTIFACT_CORRUPT",
+                    "artifact tree contains a special file",
+                ));
+            }
+        }
+    }
+    Ok(total)
+}
+
+fn system_time_millis(value: SystemTime) -> Result<u64> {
+    value
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| error("ARTIFACT_TIME", "filesystem time is before the Unix epoch"))?
+        .as_millis()
+        .try_into()
+        .map_err(|_| error("ARTIFACT_TIME", "filesystem time exceeds u64 milliseconds"))
 }
 
 fn validate_key(key: &ArtifactKey) -> Result<()> {
@@ -601,14 +724,39 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = LocalArtifactStore::open(directory.path()).unwrap();
         let manifest = store.publish(seed(1), files()).unwrap();
-        store
+        let receipt = store
             .quarantine(&artifact_key(1), "digest mismatch")
             .unwrap();
+        assert!(receipt.moved_bytes > 0);
+        assert!(!store.contains(&artifact_key(1)).unwrap());
         let error = store
             .open(&artifact_key(1), &manifest.manifest_digest)
             .unwrap_err();
         assert_eq!(error.code, "ARTIFACT_IO");
         assert!(!store.generation_path(&artifact_key(1)).unwrap().exists());
+    }
+
+    #[test]
+    fn contains_and_bounded_quarantine_sweep_are_deterministic() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        store.publish(seed(1), files()).unwrap();
+        store.publish(seed(2), files()).unwrap();
+        assert!(store.contains(&artifact_key(1)).unwrap());
+        assert!(!store.contains(&artifact_key(3)).unwrap());
+        store.quarantine(&artifact_key(1), "retired").unwrap();
+        store.quarantine(&artifact_key(2), "retired").unwrap();
+
+        let boundary = system_time_millis(SystemTime::now()).unwrap();
+        let first = store.sweep_quarantine(boundary, 1).unwrap();
+        assert_eq!(first.scanned, 2);
+        assert_eq!(first.purged, 1);
+        assert!(first.purged_bytes > 0);
+        let second = store.sweep_quarantine(boundary, 1).unwrap();
+        assert_eq!(second.scanned, 1);
+        assert_eq!(second.purged, 1);
+        assert!(store.sweep_quarantine(boundary, 0).is_err());
+        assert!(store.sweep_quarantine(u64::MAX, 1).is_err());
     }
 
     #[cfg(unix)]
@@ -627,6 +775,25 @@ mod tests {
                 .open(&artifact_key(1), &manifest.manifest_digest)
                 .unwrap_err()
                 .code,
+            "ARTIFACT_CORRUPT"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quarantine_sweep_rejects_symbolic_links() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        symlink(
+            directory.path().join("generations"),
+            directory.path().join("quarantine").join("unsafe-link"),
+        )
+        .unwrap();
+        let boundary = system_time_millis(SystemTime::now()).unwrap();
+        assert_eq!(
+            store.sweep_quarantine(boundary, 1).unwrap_err().code,
             "ARTIFACT_CORRUPT"
         );
     }

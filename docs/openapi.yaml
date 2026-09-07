@@ -498,3 +498,31 @@ paths:
         "200": { description: Retained generation verified and reactivated }
         "403": { description: System administration identity required }
         "409": { description: Stale expectation or unsafe rollback target }
+  /v1/indexes/{index_id}/reclaim:
+    post:
+      summary: Durably reclaim eligible retired generations and quarantine their artifacts
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: index_id
+          required: true
+          schema: { type: string }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                retain_retired_generations: { type: integer, minimum: 0, maximum: 64, default: 1 }
+                minimum_retired_commits: { type: integer, minimum: 0, default: 1000 }
+                max_reclaims: { type: integer, minimum: 1, maximum: 256, default: 16 }
+                quarantine_grace_seconds: { type: integer, minimum: 3600, maximum: 31536000, default: 86400 }
+      responses:
+        "200": { description: Logical reclamation, lease skips, physical pending and bounded purge report }
+        "403": { description: System administration identity required }
+        "409": { description: Generation lifecycle changed while reclamation was prepared }

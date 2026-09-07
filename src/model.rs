@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub use cognivium_index_catalog::{
     Activation as IndexActivation, GenerationRecord, LifecycleState,
+    Reclamation as IndexReclamation,
 };
 pub use cognivium_query::{ExplainMode, LogicalOperator};
 pub use cognivium_resource_api::{
@@ -429,6 +430,9 @@ pub enum IntegrationOperation {
     RollbackIndexGeneration {
         activation: IndexActivation,
     },
+    ReclaimIndexGenerations {
+        reclamation: IndexReclamation,
+    },
     UpsertSemanticDocument {
         document: Box<SemanticDocumentRecord>,
         derived: Vec<DerivedSemanticRecord>,
@@ -455,6 +459,46 @@ pub struct IndexActivationRequest {
 pub struct IndexRollbackRequest {
     pub target_generation: u64,
     pub expected_active_generation: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexReclaimRequest {
+    #[serde(default = "default_retired_generations")]
+    pub retain_retired_generations: usize,
+    #[serde(default = "default_retired_commits")]
+    pub minimum_retired_commits: u64,
+    #[serde(default = "default_reclaims")]
+    pub max_reclaims: usize,
+    #[serde(default = "default_quarantine_grace_seconds")]
+    pub quarantine_grace_seconds: u64,
+}
+
+const fn default_retired_generations() -> usize {
+    1
+}
+
+const fn default_retired_commits() -> u64 {
+    1_000
+}
+
+const fn default_reclaims() -> usize {
+    16
+}
+
+const fn default_quarantine_grace_seconds() -> u64 {
+    86_400
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexReclaimResponse {
+    pub transaction: ManagedWriteResponse,
+    pub reclaimed_generations: Vec<u64>,
+    pub leased_generations: Vec<u64>,
+    pub retained_by_policy: usize,
+    pub physical_pending: usize,
+    pub quarantined_bytes: u64,
+    pub quarantine_purged: u32,
+    pub purged_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

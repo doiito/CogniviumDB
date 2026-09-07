@@ -149,6 +149,10 @@ pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router
             "/v1/indexes/{index_id}/rollback",
             post(rollback_index_generation),
         )
+        .route(
+            "/v1/indexes/{index_id}/reclaim",
+            post(reclaim_index_generations),
+        )
         .route("/v1/audit", get(audit))
         .route("/v1/retrieval/graph-rag", post(graph_rag))
         .layer(DefaultBodyLimit::max(max_body_bytes))
@@ -754,6 +758,19 @@ async fn rollback_index_generation(
     let tenant = state.keys.tenant(&headers)?;
     let key = idempotency_key(&headers)?;
     Ok(Json(state.db.rollback_index_generation(
+        &tenant, &index_id, key, &request,
+    )?))
+}
+
+async fn reclaim_index_generations(
+    State(state): State<AppState>,
+    Path(index_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<IndexReclaimRequest>,
+) -> Result<Json<IndexReclaimResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.reclaim_index_generations(
         &tenant, &index_id, key, &request,
     )?))
 }

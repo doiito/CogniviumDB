@@ -113,6 +113,11 @@ pub struct Metrics {
     index_artifact_opens: AtomicU64,
     index_artifact_fallbacks: AtomicU64,
     index_artifact_quarantines: AtomicU64,
+    index_generations_reclaimed: AtomicU64,
+    index_reclaim_lease_skips: AtomicU64,
+    index_artifact_physical_pending: AtomicU64,
+    index_quarantine_purged: AtomicU64,
+    index_quarantine_purged_bytes: AtomicU64,
     ready: AtomicBool,
 }
 
@@ -139,6 +144,11 @@ pub struct MetricsSnapshot {
     pub index_artifact_opens_total: u64,
     pub index_artifact_fallbacks_total: u64,
     pub index_artifact_quarantines_total: u64,
+    pub index_generations_reclaimed_total: u64,
+    pub index_reclaim_lease_skips_total: u64,
+    pub index_artifact_physical_pending_total: u64,
+    pub index_quarantine_purged_total: u64,
+    pub index_quarantine_purged_bytes_total: u64,
     pub ready: bool,
     pub index_delta_seq: u64,
     pub claim_index_generation: u64,
@@ -214,6 +224,13 @@ struct BuiltIndexes {
     artifact_quarantines: u64,
 }
 
+#[derive(Debug, Default)]
+struct ArtifactReconcileReport {
+    quarantined: u64,
+    quarantined_bytes: u64,
+    physical_pending: u64,
+}
+
 impl Database {
     pub fn open(config: DatabaseConfig) -> Result<Self> {
         initialize_directory(&config.data_dir)?;
@@ -266,6 +283,8 @@ impl Database {
             publish_storage_record(&storage, &record)?;
             apply_durable_record(&mut state, record)?;
         }
+        let artifact_recovery =
+            reconcile_reclaimed_artifacts(&state, &artifact_store, None).map_err(index_error)?;
         let indexes = build_indexes(&state, &artifact_store)?;
         let mut retained_indexes = BTreeMap::new();
         for index in [&indexes.claim, &indexes.claim_vector, &indexes.resource] {
@@ -282,9 +301,15 @@ impl Database {
         metrics
             .index_artifact_fallbacks
             .store(indexes.artifact_fallbacks, Ordering::Relaxed);
+        metrics.index_artifact_quarantines.store(
+            indexes
+                .artifact_quarantines
+                .saturating_add(artifact_recovery.quarantined),
+            Ordering::Relaxed,
+        );
         metrics
-            .index_artifact_quarantines
-            .store(indexes.artifact_quarantines, Ordering::Relaxed);
+            .index_artifact_physical_pending
+            .store(artifact_recovery.physical_pending, Ordering::Relaxed);
         metrics.ready.store(true, Ordering::Release);
         Ok(Self {
             config,
@@ -2279,6 +2304,8 @@ impl Database {
             watermark: index.watermark(),
             artifact,
             activated_at: None,
+            retired_at: None,
+            reclaimed_at: None,
             failure_code: None,
         };
         drop(state);
@@ -2430,6 +2457,180 @@ impl Database {
         )?;
         self.set_active_index(&index_id, index)?;
         Ok(response)
+    }
+
+    pub fn reclaim_index_generations(
+        &self,
+        tenant: &str,
+        index_id: &str,
+        idempotency_key: &str,
+        request: &IndexReclaimRequest,
+    ) -> Result<IndexReclaimResponse> {
+        validate_index_admin(tenant, idempotency_key)?;
+        if request.retain_retired_generations > 64
+            || request.max_reclaims == 0
+            || request.max_reclaims > 256
+            || !(3_600..=31_536_000).contains(&request.quarantine_grace_seconds)
+        {
+            return Err(Error::InvalidInput(
+                "index reclamation policy is outside allowed bounds".into(),
+            ));
+        }
+        let index_id = IndexId::parse(index_id).map_err(index_error)?;
+        if !matches!(
+            index_id.as_str(),
+            "claim-current" | "claim-fulltext" | "claim-vector" | "resource-current"
+        ) {
+            return Err(Error::InvalidInput("unknown logical index".into()));
+        }
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(transaction) = self.integration_replay(tenant, idempotency_key)? {
+            let reclaimed_generations = self
+                .state
+                .read()
+                .map_err(lock_error)?
+                .index_catalog
+                .records(&index_id)
+                .map_err(index_error)?
+                .into_iter()
+                .filter(|record| record.reclaimed_at == Some(CommitSeq(transaction.commit_seq)))
+                .map(|record| record.descriptor.generation.0)
+                .collect();
+            return self.finish_index_reclamation(
+                transaction,
+                &index_id,
+                reclaimed_generations,
+                Vec::new(),
+                0,
+                request.quarantine_grace_seconds,
+            );
+        }
+
+        let state = self.state.read().map_err(lock_error)?;
+        let mut retired = state
+            .index_catalog
+            .records(&index_id)
+            .map_err(index_error)?
+            .into_iter()
+            .filter(|record| record.state == LifecycleState::Retired)
+            .collect::<Vec<_>>();
+        retired.sort_by(|left, right| right.descriptor.generation.cmp(&left.descriptor.generation));
+        let mut retained_by_policy = retired.len().min(request.retain_retired_generations);
+        let mut eligible = Vec::new();
+        let mut leased = Vec::new();
+        let handles = self.retained_indexes.lock().map_err(lock_error)?;
+        for record in retired.into_iter().skip(request.retain_retired_generations) {
+            let retired_at = record
+                .retired_at
+                .ok_or_else(|| corrupt_message("retired index generation has no retirement"))?;
+            if state.commit_seq.saturating_sub(retired_at.0) < request.minimum_retired_commits
+                || eligible.len() >= request.max_reclaims
+            {
+                retained_by_policy = retained_by_policy.saturating_add(1);
+                continue;
+            }
+            let key = (index_id.clone(), record.descriptor.generation);
+            if handles
+                .get(&key)
+                .is_some_and(|handle| Arc::strong_count(handle) > 1)
+            {
+                leased.push(record.descriptor.generation.0);
+            } else {
+                eligible.push(record.descriptor.generation);
+            }
+        }
+        drop(handles);
+        let commit_seq = next_sequence(&state)?;
+        drop(state);
+        let reclamation = IndexReclamation {
+            index_id: index_id.clone(),
+            generations: eligible.clone(),
+            commit_seq: CommitSeq(commit_seq),
+        };
+        let transaction = self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::ReclaimIndexGenerations { reclamation },
+            "index.generation.reclaim",
+            "index.generation.reclaimed",
+            index_id.as_str(),
+            u64::try_from(eligible.len()).unwrap_or(u64::MAX),
+        )?;
+        let reclaimed_generations = eligible.iter().map(|value| value.0).collect::<Vec<_>>();
+        let mut handles = self.retained_indexes.lock().map_err(lock_error)?;
+        for generation in &eligible {
+            handles.remove(&(index_id.clone(), *generation));
+        }
+        drop(handles);
+        self.metrics.index_generations_reclaimed.fetch_add(
+            u64::try_from(eligible.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        self.metrics.index_reclaim_lease_skips.fetch_add(
+            u64::try_from(leased.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        self.finish_index_reclamation(
+            transaction,
+            &index_id,
+            reclaimed_generations,
+            leased,
+            retained_by_policy,
+            request.quarantine_grace_seconds,
+        )
+    }
+
+    fn finish_index_reclamation(
+        &self,
+        transaction: ManagedWriteResponse,
+        index_id: &IndexId,
+        reclaimed_generations: Vec<u64>,
+        leased_generations: Vec<u64>,
+        retained_by_policy: usize,
+        quarantine_grace_seconds: u64,
+    ) -> Result<IndexReclaimResponse> {
+        let state = self.state.read().map_err(lock_error)?;
+        let reconciliation =
+            reconcile_reclaimed_artifacts(&state, &self.artifact_store, Some(index_id))
+                .map_err(index_error)?;
+        drop(state);
+        self.metrics
+            .index_artifact_quarantines
+            .fetch_add(reconciliation.quarantined, Ordering::Relaxed);
+        self.metrics
+            .index_artifact_physical_pending
+            .fetch_add(reconciliation.physical_pending, Ordering::Relaxed);
+        let now = u64::try_from(now_millis()).unwrap_or(0);
+        let before = now.saturating_sub(quarantine_grace_seconds.saturating_mul(1_000));
+        let (quarantine_purged, purged_bytes, sweep_pending) = self
+            .artifact_store
+            .sweep_quarantine(before, 256)
+            .map_or((0, 0, 1_usize), |report| {
+                (report.purged, report.purged_bytes, 0)
+            });
+        if sweep_pending > 0 {
+            self.metrics
+                .index_artifact_physical_pending
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        self.metrics
+            .index_quarantine_purged
+            .fetch_add(u64::from(quarantine_purged), Ordering::Relaxed);
+        self.metrics
+            .index_quarantine_purged_bytes
+            .fetch_add(purged_bytes, Ordering::Relaxed);
+        Ok(IndexReclaimResponse {
+            transaction,
+            reclaimed_generations,
+            leased_generations,
+            retained_by_policy,
+            physical_pending: usize::try_from(reconciliation.physical_pending)
+                .unwrap_or(usize::MAX)
+                .saturating_add(sweep_pending),
+            quarantined_bytes: reconciliation.quarantined_bytes,
+            quarantine_purged,
+            purged_bytes,
+        })
     }
 
     pub fn index_generations(&self, tenant: &str, index_id: &str) -> Result<Vec<GenerationRecord>> {
@@ -2844,6 +3045,26 @@ impl Database {
                 .metrics
                 .index_artifact_quarantines
                 .load(Ordering::Relaxed),
+            index_generations_reclaimed_total: self
+                .metrics
+                .index_generations_reclaimed
+                .load(Ordering::Relaxed),
+            index_reclaim_lease_skips_total: self
+                .metrics
+                .index_reclaim_lease_skips
+                .load(Ordering::Relaxed),
+            index_artifact_physical_pending_total: self
+                .metrics
+                .index_artifact_physical_pending
+                .load(Ordering::Relaxed),
+            index_quarantine_purged_total: self
+                .metrics
+                .index_quarantine_purged
+                .load(Ordering::Relaxed),
+            index_quarantine_purged_bytes_total: self
+                .metrics
+                .index_quarantine_purged_bytes
+                .load(Ordering::Relaxed),
             ready: self.metrics.ready.load(Ordering::Acquire),
             index_delta_seq: claim_index_delta_seq,
             claim_index_generation,
@@ -2915,7 +3136,9 @@ impl Database {
                 .collect::<Result<Vec<_>>>()?
                 .into_iter()
                 .flatten()
-                .filter(|record| record.artifact.is_some())
+                .filter(|record| {
+                    record.artifact.is_some() && record.state != LifecycleState::Reclaimed
+                })
                 .collect::<Vec<_>>()
         };
         for record in artifact_records {
@@ -3052,6 +3275,42 @@ fn regular_files_below(root: &Path) -> Result<Vec<PathBuf>> {
     }
     files.sort();
     Ok(files)
+}
+
+fn reconcile_reclaimed_artifacts(
+    state: &State,
+    artifact_store: &dyn ArtifactStore,
+    index_id: Option<&IndexId>,
+) -> cognivium_common::Result<ArtifactReconcileReport> {
+    let mut report = ArtifactReconcileReport::default();
+    for record in state
+        .index_catalog
+        .all_records()?
+        .into_iter()
+        .filter(|record| {
+            record.state == LifecycleState::Reclaimed
+                && record.artifact.is_some()
+                && index_id.is_none_or(|id| id == &record.descriptor.id)
+        })
+    {
+        let key = ArtifactKey {
+            index_id: record.descriptor.id,
+            generation: record.descriptor.generation,
+        };
+        match artifact_store.contains(&key) {
+            Ok(true) => match artifact_store.quarantine(&key, "catalog reclaimed") {
+                Ok(receipt) => {
+                    report.quarantined = report.quarantined.saturating_add(1);
+                    report.quarantined_bytes =
+                        report.quarantined_bytes.saturating_add(receipt.moved_bytes);
+                }
+                Err(_) => report.physical_pending = report.physical_pending.saturating_add(1),
+            },
+            Ok(false) => {}
+            Err(_) => report.physical_pending = report.physical_pending.saturating_add(1),
+        }
+    }
+    Ok(report)
 }
 
 fn build_indexes(state: &State, artifact_store: &dyn ArtifactStore) -> Result<BuiltIndexes> {
@@ -4626,6 +4885,32 @@ fn apply_integration_record(state: &mut State, record: IntegrationRecord) -> Res
             (
                 activation.index_id.as_str().to_owned(),
                 activation.current.0,
+            )
+        }
+        IntegrationOperation::ReclaimIndexGenerations { reclamation } => {
+            if reclamation.commit_seq != CommitSeq(record.commit_seq) {
+                return Err(corrupt_message(
+                    "index reclamation payload has an invalid commit sequence",
+                ));
+            }
+            state
+                .index_catalog
+                .advance_all(CommitSeq(record.commit_seq))
+                .map_err(integration_corruption)?;
+            let actual = state
+                .index_catalog
+                .reclaim(
+                    &reclamation.index_id,
+                    &reclamation.generations,
+                    CommitSeq(record.commit_seq),
+                )
+                .map_err(integration_corruption)?;
+            if actual != *reclamation {
+                return Err(corrupt_message("index reclamation payload is inconsistent"));
+            }
+            (
+                reclamation.index_id.as_str().to_owned(),
+                u64::try_from(reclamation.generations.len()).unwrap_or(u64::MAX),
             )
         }
     };
@@ -7060,6 +7345,166 @@ mod tests {
                 .descriptor
                 .generation,
             Generation(2)
+        );
+    }
+
+    #[test]
+    fn artifact_reclamation_respects_reader_lease_and_is_durable() {
+        let directory = tempfile::tempdir().unwrap();
+        let backup_parent = tempfile::tempdir().unwrap();
+        let backup = backup_parent.path().join("backup");
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        db.ingest("tenant-a", "reclaim-index-claim", input())
+            .unwrap();
+        for generation in 2..=3 {
+            db.build_index_generation(
+                "system",
+                &format!("reclaim-build-bm25-{generation}"),
+                &IndexBuildRequest {
+                    index_id: "claim-fulltext".into(),
+                    provider: "builtin.bm25".into(),
+                    config: serde_json::json!({"k1": 1.0 + generation as f32 / 10.0}),
+                },
+            )
+            .unwrap();
+            db.activate_index_generation(
+                "system",
+                "claim-fulltext",
+                &format!("reclaim-activate-bm25-{generation}"),
+                &IndexActivationRequest {
+                    generation,
+                    expected_active_generation: (generation > 2).then_some(generation - 1),
+                },
+            )
+            .unwrap();
+        }
+        let id = IndexId::parse("claim-fulltext").unwrap();
+        let lease = db
+            .retained_indexes
+            .lock()
+            .unwrap()
+            .get(&(id.clone(), Generation(2)))
+            .unwrap()
+            .clone();
+        let policy = IndexReclaimRequest {
+            retain_retired_generations: 0,
+            minimum_retired_commits: 0,
+            max_reclaims: 16,
+            quarantine_grace_seconds: 3_600,
+        };
+        let leased = db
+            .reclaim_index_generations(
+                "system",
+                "claim-fulltext",
+                "reclaim-leased-generation",
+                &policy,
+            )
+            .unwrap();
+        assert!(leased.reclaimed_generations.is_empty());
+        assert_eq!(leased.leased_generations, vec![2]);
+        assert_eq!(
+            db.index_generations("system", "claim-fulltext")
+                .unwrap()
+                .into_iter()
+                .find(|record| record.descriptor.generation == Generation(2))
+                .unwrap()
+                .state,
+            LifecycleState::Retired
+        );
+
+        drop(lease);
+        let reclaimed = db
+            .reclaim_index_generations(
+                "system",
+                "claim-fulltext",
+                "reclaim-released-generation",
+                &policy,
+            )
+            .unwrap();
+        assert_eq!(reclaimed.reclaimed_generations, vec![2]);
+        assert!(reclaimed.leased_generations.is_empty());
+        assert_eq!(reclaimed.physical_pending, 0);
+        assert!(reclaimed.quarantined_bytes > 0);
+        assert!(
+            db.reclaim_index_generations(
+                "system",
+                "claim-fulltext",
+                "reclaim-released-generation",
+                &policy,
+            )
+            .unwrap()
+            .transaction
+            .idempotent_replay
+        );
+        assert!(
+            db.rollback_index_generation(
+                "system",
+                "claim-fulltext",
+                "rollback-reclaimed-generation",
+                &IndexRollbackRequest {
+                    target_generation: 2,
+                    expected_active_generation: 3,
+                },
+            )
+            .is_err()
+        );
+        let metrics = db.metrics().unwrap();
+        assert_eq!(metrics.index_generations_reclaimed_total, 1);
+        assert_eq!(metrics.index_reclaim_lease_skips_total, 1);
+        assert_eq!(metrics.index_artifact_physical_pending_total, 0);
+        assert!(
+            regular_files_below(&directory.path().join("index-artifacts/quarantine"))
+                .unwrap()
+                .iter()
+                .any(|path| path.file_name().is_some_and(|name| name == "MANIFEST.json"))
+        );
+        db.backup(&backup).unwrap();
+        let artifact_root = directory.path().join("index-artifacts");
+        let quarantined_generation = fs::read_dir(artifact_root.join("quarantine"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let recovered_orphan = artifact_root.join("generations").join(format!(
+            "i-{}-g-{:020}",
+            Digest::blake3(b"claim-fulltext").value,
+            2
+        ));
+        fs::rename(quarantined_generation, &recovered_orphan).unwrap();
+        drop(db);
+
+        let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        assert!(!recovered_orphan.exists());
+        assert_eq!(
+            reopened.metrics().unwrap().index_artifact_quarantines_total,
+            1
+        );
+        let records = reopened
+            .index_generations("system", "claim-fulltext")
+            .unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .find(|record| record.descriptor.generation == Generation(2))
+                .unwrap()
+                .state,
+            LifecycleState::Reclaimed
+        );
+        assert_eq!(reopened.metrics().unwrap().claim_index_generation, 3);
+        drop(reopened);
+
+        let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
+        assert_eq!(restored.metrics().unwrap().claim_index_generation, 3);
+        assert_eq!(
+            restored
+                .index_generations("system", "claim-fulltext")
+                .unwrap()
+                .iter()
+                .find(|record| record.descriptor.generation == Generation(2))
+                .unwrap()
+                .state,
+            LifecycleState::Reclaimed
         );
     }
 
