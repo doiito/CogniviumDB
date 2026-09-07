@@ -94,6 +94,18 @@ pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router
             "/v1/schema/shapes/{shape_set_id}/activate",
             post(activate_shape_set),
         )
+        .route(
+            "/v1/schema/ontologies",
+            post(register_ontology).get(ontologies),
+        )
+        .route(
+            "/v1/schema/ontologies/{ontology_id}/activate",
+            post(activate_ontology),
+        )
+        .route(
+            "/v1/schema/projections",
+            post(register_projection_set).get(projection_sets),
+        )
         .route("/v1/semantic/process", post(process_semantic_document))
         .route("/v1/knowledge/claims/current", get(current_claims))
         .route("/v1/knowledge/verify-answer", post(verify_answer))
@@ -314,6 +326,64 @@ async fn shape_sets(
 ) -> Result<Json<Vec<ShapeSetRecord>>, ApiError> {
     let tenant = state.keys.tenant(&headers)?;
     Ok(Json(state.db.shape_sets(&tenant)?))
+}
+
+async fn register_ontology(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<OntologyRegistrationRequest>,
+) -> Result<(StatusCode, Json<ManagementResponse>), ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(state.db.register_ontology(&tenant, key, &request)?),
+    ))
+}
+
+async fn activate_ontology(
+    State(state): State<AppState>,
+    Path(ontology_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<OntologyActivationRequest>,
+) -> Result<Json<ManagementResponse>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.activate_ontology(
+        &tenant,
+        &ontology_id,
+        key,
+        &request,
+    )?))
+}
+
+async fn ontologies(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<OntologyRecord>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.ontologies(&tenant)?))
+}
+
+async fn register_projection_set(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ProjectionSetRegistrationRequest>,
+) -> Result<(StatusCode, Json<ManagementResponse>), ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    let key = idempotency_key(&headers)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(state.db.register_projection_set(&tenant, key, &request)?),
+    ))
+}
+
+async fn projection_sets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ProjectionSetRecord>>, ApiError> {
+    let tenant = state.keys.tenant(&headers)?;
+    Ok(Json(state.db.projection_sets(&tenant)?))
 }
 
 #[derive(Debug, Deserialize)]

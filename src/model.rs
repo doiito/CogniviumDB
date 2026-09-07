@@ -12,7 +12,10 @@ pub use cognivium_resource_api::{
     ResourceObject, ResourcePayload, ResourceSearchRequest, ResourceWriteRequest,
 };
 pub use cognivium_semantic::ProcessedDocument;
-pub use cognivium_semantic::{CompiledShapeSet, ValidationReport};
+pub use cognivium_semantic::{
+    CompiledOntology, CompiledProjectionSet, CompiledShapeSet, DerivedStatement, ProjectedRow,
+    ValidationReport,
+};
 
 pub type TimestampMillis = i64;
 
@@ -350,6 +353,22 @@ pub enum ManagementOperation {
         generation: u64,
         expected_active_generation: Option<u64>,
     },
+    RegisterOntology {
+        ontology: OntologyRecord,
+    },
+    ActivateOntology {
+        ontology_id: String,
+        generation: u64,
+        expected_active_generation: Option<u64>,
+    },
+    RegisterProjectionSet {
+        projection_set: ProjectionSetRecord,
+    },
+    ActivateProjectionSet {
+        projection_set_id: String,
+        generation: u64,
+        expected_active_generation: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -552,6 +571,82 @@ pub struct ShapeSetRecord {
     pub generation: u64,
     pub registered_at: TimestampMillis,
     pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OntologyRegistrationRequest {
+    pub ontology_id: String,
+    pub document: serde_json::Value,
+    pub actor: String,
+    #[serde(default = "default_semantic_deadline")]
+    pub deadline_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OntologyActivationRequest {
+    pub generation: u64,
+    #[serde(default)]
+    pub expected_active_generation: Option<u64>,
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OntologyRecord {
+    pub ontology_id: String,
+    pub tenant_id: String,
+    pub document: serde_json::Value,
+    pub content_hash: String,
+    pub compiled_digest: String,
+    pub processing_profile: String,
+    pub generation: u64,
+    pub registered_at: TimestampMillis,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectionGenerationStatus {
+    Registered,
+    Ready,
+    Active,
+    Retired,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectionSetRegistrationRequest {
+    pub projection_set_id: String,
+    pub document: serde_json::Value,
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectionSetActivationRequest {
+    pub generation: u64,
+    #[serde(default)]
+    pub expected_active_generation: Option<u64>,
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectionSetRecord {
+    pub projection_set_id: String,
+    pub tenant_id: String,
+    pub document: serde_json::Value,
+    pub content_hash: String,
+    pub compiled_digest: String,
+    pub processing_profile: String,
+    pub generation: u64,
+    pub registered_at: TimestampMillis,
+    pub status: ProjectionGenerationStatus,
+    #[serde(default)]
+    pub build_snapshot: Option<u64>,
+    #[serde(default)]
+    pub row_count: usize,
+    #[serde(default)]
+    pub failure_count: usize,
+    #[serde(default)]
+    pub result_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

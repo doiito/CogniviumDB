@@ -1,6 +1,6 @@
 # JSON-LD、Shape、Ontology 与类型化投影设计
 
-状态：Safe profile、ShapeSet v1 及 Ontology/Projection 纯内核已实现；durable catalog/document transaction 与完整标准 profile 继续按需求矩阵推进
+状态：Safe profile、ShapeSet v1、Ontology/Projection 纯内核与 registration catalog 已实现；Projection shadow build、document transaction 与完整标准 profile 继续按需求矩阵推进
 
 ## 目标与边界
 

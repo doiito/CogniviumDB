@@ -19,8 +19,9 @@ use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_query::{BoundPredicate, BoundQuery, EntityKind, ExplainMode};
 use cognivium_semantic::{
-    CompiledShapeSet, SemanticLimits, ShapeTarget, compile_context, compile_shapes,
-    process_document, validate_node,
+    CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
+    compile_context, compile_ontology, compile_projection, compile_shapes, process_document,
+    validate_node,
 };
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
@@ -73,6 +74,12 @@ pub(crate) struct State {
     pub shape_sets: BTreeMap<(String, String, u64), ShapeSetRecord>,
     pub active_shape_sets: BTreeMap<(String, String), u64>,
     pub compiled_shapes: BTreeMap<(String, String, u64), CompiledShapeSet>,
+    pub ontologies: BTreeMap<(String, String, u64), OntologyRecord>,
+    pub active_ontologies: BTreeMap<(String, String), u64>,
+    pub compiled_ontologies: BTreeMap<(String, String, u64), CompiledOntology>,
+    pub projection_sets: BTreeMap<(String, String, u64), ProjectionSetRecord>,
+    pub active_projection_sets: BTreeMap<(String, String), u64>,
+    pub compiled_projection_sets: BTreeMap<(String, String, u64), CompiledProjectionSet>,
     pub resources: HashMap<String, ResourceObject>,
     pub resource_versions: Vec<ResourceObject>,
     pub memories: HashMap<String, MemoryRecord>,
@@ -915,7 +922,7 @@ impl Database {
             registered_at: now_millis(),
             active: false,
         };
-        self.commit_shape_management(
+        self.commit_schema_management(
             tenant,
             idempotency_key,
             &request.actor,
@@ -963,7 +970,7 @@ impl Database {
             return Err(Error::Conflict("active ShapeSet generation changed".into()));
         }
         drop(state);
-        self.commit_shape_management(
+        self.commit_schema_management(
             tenant,
             idempotency_key,
             &request.actor,
@@ -988,8 +995,179 @@ impl Database {
             .collect())
     }
 
+    pub fn register_ontology(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &OntologyRegistrationRequest,
+    ) -> Result<ManagementResponse> {
+        validate_schema_identity(
+            tenant,
+            idempotency_key,
+            &request.ontology_id,
+            &request.actor,
+        )?;
+        validate_semantic_deadline(request.deadline_ms)?;
+        let compiled = compile_ontology(
+            &request.document,
+            SemanticLimits::default(),
+            Deadline::after(Duration::from_millis(request.deadline_ms)),
+        )
+        .map_err(semantic_error)?;
+        let content_hash = digest_string(&compiled.digest);
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = management_replay(&self.state, tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let generation = next_schema_generation(
+            state
+                .ontologies
+                .keys()
+                .filter(|(owner, id, _)| owner == tenant && id == &request.ontology_id)
+                .map(|(_, _, generation)| *generation),
+            "Ontology",
+        )?;
+        drop(state);
+        let ontology = OntologyRecord {
+            ontology_id: request.ontology_id.clone(),
+            tenant_id: tenant.into(),
+            document: request.document.clone(),
+            content_hash: content_hash.clone(),
+            compiled_digest: content_hash,
+            processing_profile: compiled.profile,
+            generation,
+            registered_at: now_millis(),
+            active: false,
+        };
+        self.commit_schema_management(
+            tenant,
+            idempotency_key,
+            &request.actor,
+            ManagementOperation::RegisterOntology { ontology },
+            "ontology.register",
+            "ontology.registered",
+            &request.ontology_id,
+        )
+    }
+
+    pub fn activate_ontology(
+        &self,
+        tenant: &str,
+        ontology_id: &str,
+        idempotency_key: &str,
+        request: &OntologyActivationRequest,
+    ) -> Result<ManagementResponse> {
+        validate_schema_identity(tenant, idempotency_key, ontology_id, &request.actor)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = management_replay(&self.state, tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let key = (tenant.into(), ontology_id.into(), request.generation);
+        if !state.ontologies.contains_key(&key) {
+            return Err(Error::NotFound);
+        }
+        let active = state
+            .active_ontologies
+            .get(&(tenant.into(), ontology_id.into()))
+            .copied();
+        if active != request.expected_active_generation {
+            return Err(Error::Conflict("active Ontology generation changed".into()));
+        }
+        drop(state);
+        self.commit_schema_management(
+            tenant,
+            idempotency_key,
+            &request.actor,
+            ManagementOperation::ActivateOntology {
+                ontology_id: ontology_id.into(),
+                generation: request.generation,
+                expected_active_generation: request.expected_active_generation,
+            },
+            "ontology.activate",
+            "ontology.activated",
+            ontology_id,
+        )
+    }
+
+    pub fn ontologies(&self, tenant: &str) -> Result<Vec<OntologyRecord>> {
+        let state = self.state.read().map_err(lock_error)?;
+        Ok(state
+            .ontologies
+            .values()
+            .filter(|record| record.tenant_id == tenant)
+            .cloned()
+            .collect())
+    }
+
+    pub fn register_projection_set(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &ProjectionSetRegistrationRequest,
+    ) -> Result<ManagementResponse> {
+        validate_schema_identity(
+            tenant,
+            idempotency_key,
+            &request.projection_set_id,
+            &request.actor,
+        )?;
+        let compiled = compile_projection(&request.document, SemanticLimits::default())
+            .map_err(semantic_error)?;
+        let content_hash = digest_string(&compiled.digest);
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = management_replay(&self.state, tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let generation = next_schema_generation(
+            state
+                .projection_sets
+                .keys()
+                .filter(|(owner, id, _)| owner == tenant && id == &request.projection_set_id)
+                .map(|(_, _, generation)| *generation),
+            "ProjectionSet",
+        )?;
+        drop(state);
+        let projection_set = ProjectionSetRecord {
+            projection_set_id: request.projection_set_id.clone(),
+            tenant_id: tenant.into(),
+            document: request.document.clone(),
+            content_hash: content_hash.clone(),
+            compiled_digest: content_hash,
+            processing_profile: compiled.profile,
+            generation,
+            registered_at: now_millis(),
+            status: ProjectionGenerationStatus::Registered,
+            build_snapshot: None,
+            row_count: 0,
+            failure_count: 0,
+            result_digest: None,
+        };
+        self.commit_schema_management(
+            tenant,
+            idempotency_key,
+            &request.actor,
+            ManagementOperation::RegisterProjectionSet { projection_set },
+            "projection_set.register",
+            "projection_set.registered",
+            &request.projection_set_id,
+        )
+    }
+
+    pub fn projection_sets(&self, tenant: &str) -> Result<Vec<ProjectionSetRecord>> {
+        let state = self.state.read().map_err(lock_error)?;
+        Ok(state
+            .projection_sets
+            .values()
+            .filter(|record| record.tenant_id == tenant)
+            .cloned()
+            .collect())
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn commit_shape_management(
+    fn commit_schema_management(
         &self,
         tenant: &str,
         idempotency_key: &str,
@@ -3220,6 +3398,162 @@ fn apply_management_record(state: &mut State, record: ManagementRecord) -> Resul
                 .active = true;
             state.active_shape_sets.insert(active_key, *generation);
         }
+        ManagementOperation::RegisterOntology { ontology } => {
+            if ontology.tenant_id != record.tenant_id
+                || ontology.ontology_id.trim().is_empty()
+                || ontology.generation == 0
+                || ontology.active
+            {
+                return Err(corrupt_message(
+                    "Ontology registration metadata is inconsistent",
+                ));
+            }
+            let compiled = compile_ontology(
+                &ontology.document,
+                SemanticLimits::default(),
+                Deadline::after(Duration::from_secs(30)),
+            )
+            .map_err(integration_corruption)?;
+            let actual_digest = digest_string(&compiled.digest);
+            if actual_digest != ontology.content_hash
+                || actual_digest != ontology.compiled_digest
+                || compiled.profile != ontology.processing_profile
+            {
+                return Err(corrupt_message(
+                    "Ontology compiler proof does not match durable metadata",
+                ));
+            }
+            let key = (
+                record.tenant_id.clone(),
+                ontology.ontology_id.clone(),
+                ontology.generation,
+            );
+            validate_new_schema_generation(
+                state.ontologies.keys(),
+                &key,
+                "Ontology generation is duplicate or non-monotonic",
+            )?;
+            state.compiled_ontologies.insert(key.clone(), compiled);
+            state.ontologies.insert(key, ontology.clone());
+        }
+        ManagementOperation::ActivateOntology {
+            ontology_id,
+            generation,
+            expected_active_generation,
+        } => {
+            let active_key = (record.tenant_id.clone(), ontology_id.clone());
+            let actual_active = state.active_ontologies.get(&active_key).copied();
+            if actual_active != *expected_active_generation {
+                return Err(corrupt_message(
+                    "Ontology activation expectation does not match durable state",
+                ));
+            }
+            let target_key = (record.tenant_id.clone(), ontology_id.clone(), *generation);
+            if !state.compiled_ontologies.contains_key(&target_key) {
+                return Err(corrupt_message(
+                    "Ontology activation target has no compiled program",
+                ));
+            }
+            if let Some(previous) = actual_active {
+                state
+                    .ontologies
+                    .get_mut(&(record.tenant_id.clone(), ontology_id.clone(), previous))
+                    .ok_or_else(|| corrupt_message("active Ontology generation is missing"))?
+                    .active = false;
+            }
+            state
+                .ontologies
+                .get_mut(&target_key)
+                .ok_or_else(|| corrupt_message("Ontology activation target is missing"))?
+                .active = true;
+            state.active_ontologies.insert(active_key, *generation);
+        }
+        ManagementOperation::RegisterProjectionSet { projection_set } => {
+            if projection_set.tenant_id != record.tenant_id
+                || projection_set.projection_set_id.trim().is_empty()
+                || projection_set.generation == 0
+                || projection_set.status != ProjectionGenerationStatus::Registered
+                || projection_set.build_snapshot.is_some()
+                || projection_set.row_count != 0
+                || projection_set.failure_count != 0
+                || projection_set.result_digest.is_some()
+            {
+                return Err(corrupt_message(
+                    "ProjectionSet registration metadata is inconsistent",
+                ));
+            }
+            let compiled = compile_projection(&projection_set.document, SemanticLimits::default())
+                .map_err(integration_corruption)?;
+            let actual_digest = digest_string(&compiled.digest);
+            if actual_digest != projection_set.content_hash
+                || actual_digest != projection_set.compiled_digest
+                || compiled.profile != projection_set.processing_profile
+            {
+                return Err(corrupt_message(
+                    "ProjectionSet compiler proof does not match durable metadata",
+                ));
+            }
+            let key = (
+                record.tenant_id.clone(),
+                projection_set.projection_set_id.clone(),
+                projection_set.generation,
+            );
+            validate_new_schema_generation(
+                state.projection_sets.keys(),
+                &key,
+                "ProjectionSet generation is duplicate or non-monotonic",
+            )?;
+            state.compiled_projection_sets.insert(key.clone(), compiled);
+            state.projection_sets.insert(key, projection_set.clone());
+        }
+        ManagementOperation::ActivateProjectionSet {
+            projection_set_id,
+            generation,
+            expected_active_generation,
+        } => {
+            let active_key = (record.tenant_id.clone(), projection_set_id.clone());
+            let actual_active = state.active_projection_sets.get(&active_key).copied();
+            if actual_active != *expected_active_generation {
+                return Err(corrupt_message(
+                    "ProjectionSet activation expectation does not match durable state",
+                ));
+            }
+            let target_key = (
+                record.tenant_id.clone(),
+                projection_set_id.clone(),
+                *generation,
+            );
+            let target_status = state
+                .projection_sets
+                .get(&target_key)
+                .map(|value| value.status)
+                .ok_or_else(|| corrupt_message("ProjectionSet activation target is missing"))?;
+            if !matches!(
+                target_status,
+                ProjectionGenerationStatus::Ready | ProjectionGenerationStatus::Retired
+            ) {
+                return Err(corrupt_message(
+                    "ProjectionSet activation target is not ready",
+                ));
+            }
+            if let Some(previous) = actual_active {
+                state
+                    .projection_sets
+                    .get_mut(&(
+                        record.tenant_id.clone(),
+                        projection_set_id.clone(),
+                        previous,
+                    ))
+                    .ok_or_else(|| corrupt_message("active ProjectionSet is missing"))?
+                    .status = ProjectionGenerationStatus::Retired;
+            }
+            state
+                .projection_sets
+                .get_mut(&target_key)
+                .ok_or_else(|| corrupt_message("ProjectionSet activation target is missing"))?
+                .status = ProjectionGenerationStatus::Active;
+            state.active_projection_sets.insert(active_key, *generation);
+        }
     }
     let response = ManagementResponse {
         commit_seq: record.commit_seq,
@@ -3497,6 +3831,62 @@ fn validate_schema_identity(
         ));
     }
     Ok(())
+}
+
+fn validate_semantic_deadline(deadline_ms: u64) -> Result<()> {
+    if deadline_ms == 0 || deadline_ms > 30_000 {
+        Err(Error::InvalidInput(
+            "deadline_ms must be within 1..30000".into(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn digest_string(digest: &Digest) -> String {
+    format!("{}:{}", digest.algorithm, digest.value)
+}
+
+fn next_schema_generation(
+    generations: impl Iterator<Item = u64>,
+    schema_kind: &str,
+) -> Result<u64> {
+    generations
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| Error::Conflict(format!("{schema_kind} generation exhausted")))
+}
+
+fn validate_new_schema_generation<'a>(
+    mut keys: impl Iterator<Item = &'a (String, String, u64)>,
+    candidate: &(String, String, u64),
+    message: &str,
+) -> Result<()> {
+    if keys.any(|(tenant, schema_id, generation)| {
+        tenant == &candidate.0 && schema_id == &candidate.1 && generation >= &candidate.2
+    }) {
+        Err(corrupt_message(message))
+    } else {
+        Ok(())
+    }
+}
+
+fn management_replay(
+    state: &RwLock<State>,
+    tenant: &str,
+    idempotency_key: &str,
+) -> Result<Option<ManagementResponse>> {
+    Ok(state
+        .read()
+        .map_err(lock_error)?
+        .management_idempotency
+        .get(&(tenant.into(), idempotency_key.into()))
+        .cloned()
+        .map(|mut response| {
+            response.idempotent_replay = true;
+            response
+        }))
 }
 
 fn validate_resource_shapes(
@@ -4184,6 +4574,119 @@ mod tests {
                 .is_err()
         );
         assert_eq!(reopened.verify().unwrap().commit_seq, 6);
+    }
+
+    #[test]
+    fn ontology_and_projection_catalogs_are_durable_tenant_scoped_and_cas_guarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        let ontology_document = serde_json::json!({"axioms": [
+            {"kind": "subclass", "subject": "urn:type:Employee", "object": "urn:type:Person"},
+            {"kind": "domain", "subject": "urn:worksFor", "object": "urn:type:Employee"}
+        ]});
+        let registered = db
+            .register_ontology(
+                "tenant-a",
+                "ontology-register-1",
+                &OntologyRegistrationRequest {
+                    ontology_id: "people".into(),
+                    document: ontology_document.clone(),
+                    actor: "schema-admin".into(),
+                    deadline_ms: 1_000,
+                },
+            )
+            .unwrap();
+        assert_eq!(registered.commit_seq, 1);
+        let replay = db
+            .register_ontology(
+                "tenant-a",
+                "ontology-register-1",
+                &OntologyRegistrationRequest {
+                    ontology_id: "people".into(),
+                    document: ontology_document,
+                    actor: "schema-admin".into(),
+                    deadline_ms: 1_000,
+                },
+            )
+            .unwrap();
+        assert!(replay.idempotent_replay);
+        db.activate_ontology(
+            "tenant-a",
+            "people",
+            "ontology-activate-1",
+            &OntologyActivationRequest {
+                generation: 1,
+                expected_active_generation: None,
+                actor: "schema-admin".into(),
+            },
+        )
+        .unwrap();
+        assert!(
+            db.activate_ontology(
+                "tenant-a",
+                "people",
+                "ontology-stale-cas",
+                &OntologyActivationRequest {
+                    generation: 1,
+                    expected_active_generation: None,
+                    actor: "schema-admin".into(),
+                },
+            )
+            .is_err()
+        );
+        let projection = db
+            .register_projection_set(
+                "tenant-a",
+                "projection-register-1",
+                &ProjectionSetRegistrationRequest {
+                    projection_set_id: "people-view".into(),
+                    document: serde_json::json!({"rules": [{
+                        "rule_id": "person-v1",
+                        "target_type": "urn:type:Person",
+                        "target_kind": "entity",
+                        "fields": [{"source": "@id", "target": "id", "datatype": "iri", "cardinality": "one", "required": true}]
+                    }]}),
+                    actor: "schema-admin".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(projection.commit_seq, 3);
+        assert!(db.ontologies("tenant-b").unwrap().is_empty());
+        assert!(db.projection_sets("tenant-b").unwrap().is_empty());
+        let before_invalid = db.metrics().unwrap().commit_seq;
+        assert!(
+            db.register_ontology(
+                "tenant-a",
+                "ontology-cycle",
+                &OntologyRegistrationRequest {
+                    ontology_id: "invalid".into(),
+                    document: serde_json::json!({"axioms": [
+                        {"kind": "subclass", "subject": "urn:A", "object": "urn:B"},
+                        {"kind": "subclass", "subject": "urn:B", "object": "urn:A"}
+                    ]}),
+                    actor: "schema-admin".into(),
+                    deadline_ms: 1_000,
+                },
+            )
+            .is_err()
+        );
+        assert_eq!(db.metrics().unwrap().commit_seq, before_invalid);
+        drop(db);
+
+        let reopened = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        let ontologies = reopened.ontologies("tenant-a").unwrap();
+        assert_eq!(ontologies.len(), 1);
+        assert!(ontologies[0].active);
+        assert_eq!(reopened.projection_sets("tenant-a").unwrap().len(), 1);
+        let state = reopened.state.read().unwrap();
+        assert_eq!(
+            state
+                .active_ontologies
+                .get(&("tenant-a".into(), "people".into())),
+            Some(&1)
+        );
+        assert_eq!(state.compiled_ontologies.len(), 1);
+        assert_eq!(state.compiled_projection_sets.len(), 1);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Ontology 与类型化投影设计
 
-状态：Approved；无 I/O compiler/inference/executor 已实现，durable Engine catalog 与 document transaction 待集成
+状态：Approved；无 I/O compiler/inference/executor 和 durable registration catalog 已实现，Projection shadow build 与 semantic document transaction 待集成
 
 ## 目标与非目标
 

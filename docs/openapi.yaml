@@ -168,6 +168,57 @@ paths:
         "200": { description: ShapeSet generation atomically activated }
         "404": { description: Target generation not found in tenant }
         "409": { description: Active generation changed }
+  /v1/schema/ontologies:
+    get:
+      summary: List tenant Ontology generations
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Ontology generations and active state }
+    post:
+      summary: Compile and durably register a bounded Ontology generation
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      responses:
+        "201": { description: Ontology compiler proof durably registered }
+        "400": { description: Invalid IRI, cycle, deadline or closure budget }
+  /v1/schema/ontologies/{ontology_id}/activate:
+    post:
+      summary: CAS activate or roll back to a compiled Ontology generation
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: ontology_id
+          required: true
+          schema: { type: string }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      responses:
+        "200": { description: Ontology generation atomically activated }
+        "404": { description: Target generation not found in tenant }
+        "409": { description: Active generation changed }
+  /v1/schema/projections:
+    get:
+      summary: List tenant ProjectionSet generations
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: ProjectionSet generations and lifecycle state }
+    post:
+      summary: Compile and durably register an unbuilt ProjectionSet generation
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      responses:
+        "201": { description: ProjectionSet compiler proof durably registered }
+        "400": { description: Invalid mapping, datatype, cardinality or resource budget }
   /v1/resources:
     post:
       security: [{ bearerAuth: [] }]
