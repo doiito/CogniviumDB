@@ -25,7 +25,7 @@ use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_query::{
     AccessMethod, AccessPathCandidate, BoundPredicate, BoundProjection, BoundQuery,
     BuiltinCostPlanner, EntityKind, ExplainMode, PhysicalOperator, PhysicalPlan, PhysicalPlanner,
-    QueryStatistics, RelationshipKind, StatisticsProvider,
+    QueryStatistics, RelationshipKind, StatisticsProvider, StatisticsSource,
 };
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
@@ -42,6 +42,7 @@ use cognivium_vector_graph::DeterministicLayeredGraph;
 use crate::error::{Error, Result};
 use crate::model::*;
 use crate::retrieval;
+use crate::statistics::{StatisticsCatalog, StatisticsDocument, StatisticsDomain};
 use crate::wal::{self, Wal};
 
 const FORMAT_CONTENT: &str = "cogniviumdb\nformat=1\nwal=1\n";
@@ -103,6 +104,7 @@ pub(crate) struct State {
     pub integration_idempotency: HashMap<(String, String), ManagedWriteResponse>,
     pub outbox_cursors: HashMap<(String, String), OutboxCursor>,
     pub index_catalog: IndexCatalog,
+    pub statistics: StatisticsCatalog,
     pub audits: Vec<AuditEvent>,
     pub outbox: Vec<OutboxEvent>,
 }
@@ -2968,6 +2970,7 @@ impl Database {
             estimated_cost: physical_plan.estimated_cost,
             statistics_snapshot: physical_plan.statistics_snapshot,
             statistics_stale: physical_plan.statistics_stale,
+            statistics_source: physical_plan.statistics_source,
             actual_rows: None,
             filtered_rows: None,
             actual_access_operator: None,
@@ -4508,7 +4511,110 @@ fn validate_entity_identity(
     Ok(())
 }
 
+fn statistics_value(value: &serde_json::Value) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "null".into())
+}
+
+fn claim_statistics_document(claim: &Claim) -> Option<StatisticsDocument> {
+    if claim.system_to.is_some()
+        || !matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested)
+    {
+        return None;
+    }
+    let fields = [
+        "id",
+        "subject",
+        "predicate",
+        "object",
+        "status",
+        "valid_from",
+        "valid_to",
+        "system_from",
+        "system_to",
+    ]
+    .into_iter()
+    .filter_map(|field| {
+        claim_field(claim, field).map(|value| (field.into(), statistics_value(&value)))
+    })
+    .collect();
+    Some(StatisticsDocument {
+        fields,
+        identities: claim_relationship_identities(claim).into_iter().collect(),
+    })
+}
+
+fn resource_statistics_document(resource: &ResourceObject) -> Option<StatisticsDocument> {
+    if resource.deleted || resource.system_to.is_some() {
+        return None;
+    }
+    let mut fields = BTreeMap::new();
+    for field in [
+        "id",
+        "kind",
+        "version",
+        "system_from",
+        "system_to",
+        "deleted",
+    ] {
+        if let Some(value) = resource_field(resource, field) {
+            fields.insert(field.into(), statistics_value(&value));
+        }
+    }
+    for (name, value) in &resource.attributes {
+        fields.insert(format!("attr.{name}"), statistics_value(value));
+    }
+    Some(StatisticsDocument {
+        fields,
+        identities: BTreeSet::new(),
+    })
+}
+
+fn evidence_statistics_document(evidence: &Evidence) -> StatisticsDocument {
+    let fields = [
+        "id",
+        "artifact_uri",
+        "content_hash",
+        "locator",
+        "trust",
+        "commit_seq",
+    ]
+    .into_iter()
+    .filter_map(|field| {
+        evidence_field(evidence, field).map(|value| (field.into(), statistics_value(&value)))
+    })
+    .collect();
+    StatisticsDocument {
+        fields,
+        identities: BTreeSet::new(),
+    }
+}
+
 fn query_statistics(
+    state: &State,
+    tenant: &str,
+    query: &BoundQuery,
+    index_watermark: u64,
+    resource_exact_watermark: Option<u64>,
+) -> QueryStatistics {
+    if query.snapshot == state.commit_seq && state.statistics.watermark() == state.commit_seq {
+        return catalog_query_statistics(
+            state,
+            tenant,
+            query,
+            index_watermark,
+            resource_exact_watermark,
+        );
+    }
+    scan_query_statistics(
+        state,
+        tenant,
+        query,
+        index_watermark,
+        resource_exact_watermark,
+    )
+}
+
+fn scan_query_statistics(
     state: &State,
     tenant: &str,
     query: &BoundQuery,
@@ -4643,6 +4749,7 @@ fn query_statistics(
     QueryStatistics {
         snapshot: query.snapshot,
         fresh: index_watermark >= query.snapshot,
+        source: StatisticsSource::AuthorityScan,
         claim_rows: claims.len() as u64,
         resource_rows: resources.len() as u64,
         evidence_rows: evidence.len() as u64,
@@ -4651,6 +4758,82 @@ fn query_statistics(
         average_degree_milli,
         index_watermark,
         access_paths,
+    }
+}
+
+fn catalog_query_statistics(
+    state: &State,
+    tenant: &str,
+    query: &BoundQuery,
+    index_watermark: u64,
+    resource_exact_watermark: Option<u64>,
+) -> QueryStatistics {
+    let estimate = |alias: &str, entity: EntityKind| {
+        let values: Vec<_> = query
+            .predicates
+            .iter()
+            .filter(|predicate| predicate.alias == alias)
+            .map(|predicate| (predicate.field.as_str(), statistics_value(&predicate.value)))
+            .collect();
+        state.statistics.estimate_conjunction(
+            tenant,
+            statistics_domain(entity),
+            values.iter().map(|(field, value)| (*field, value.as_str())),
+        )
+    };
+    let left_filtered_rows = estimate(&query.primary_alias, query.entity);
+    let right_filtered_rows = query.relationship.as_ref().map_or(0, |relationship| {
+        estimate(&relationship.alias, relationship.entity)
+    });
+    let mut access_paths = Vec::new();
+    if query.entity == EntityKind::Resource
+        && query.relationship.is_none()
+        && let Some(watermark) =
+            resource_exact_watermark.filter(|watermark| *watermark >= query.snapshot)
+    {
+        for (ordinal, predicate) in query.predicates.iter().enumerate() {
+            if query_scalar_key(predicate).is_none() {
+                continue;
+            }
+            let estimated_rows = state.statistics.frequency(
+                tenant,
+                StatisticsDomain::Resource,
+                &predicate.field,
+                &statistics_value(&predicate.value),
+            );
+            if let Ok(predicate_ordinal) = u32::try_from(ordinal) {
+                access_paths.push(AccessPathCandidate {
+                    method: AccessMethod::ExactLookup,
+                    entity: EntityKind::Resource,
+                    alias: query.primary_alias.clone(),
+                    predicate_ordinal,
+                    estimated_rows,
+                    estimated_cost: estimated_rows.saturating_add(1),
+                    watermark,
+                });
+            }
+        }
+    }
+    QueryStatistics {
+        snapshot: query.snapshot,
+        fresh: true,
+        source: StatisticsSource::IncrementalCatalog,
+        claim_rows: state.statistics.rows(tenant, StatisticsDomain::Claim),
+        resource_rows: state.statistics.rows(tenant, StatisticsDomain::Resource),
+        evidence_rows: state.statistics.rows(tenant, StatisticsDomain::Evidence),
+        left_filtered_rows,
+        right_filtered_rows,
+        average_degree_milli: state.statistics.average_claim_degree_milli(tenant),
+        index_watermark,
+        access_paths,
+    }
+}
+
+const fn statistics_domain(entity: EntityKind) -> StatisticsDomain {
+    match entity {
+        EntityKind::Claim => StatisticsDomain::Claim,
+        EntityKind::Resource => StatisticsDomain::Resource,
+        EntityKind::Evidence => StatisticsDomain::Evidence,
     }
 }
 
@@ -6066,8 +6249,33 @@ fn apply_record(state: &mut State, record: TransactionRecord) -> Result<()> {
     state
         .observations
         .insert(record.observation.id.clone(), record.observation);
+    if let Some(evidence) = &record.evidence {
+        let document = evidence_statistics_document(evidence);
+        state
+            .statistics
+            .replace(
+                &evidence.tenant_id,
+                StatisticsDomain::Evidence,
+                None,
+                Some(&document),
+            )
+            .map_err(integration_corruption)?;
+    }
     if let Some(evidence) = record.evidence {
         state.evidence.insert(evidence.id.clone(), evidence);
+    }
+    if let Some(claim) = &record.claim
+        && let Some(document) = claim_statistics_document(claim)
+    {
+        state
+            .statistics
+            .replace(
+                &claim.tenant_id,
+                StatisticsDomain::Claim,
+                None,
+                Some(&document),
+            )
+            .map_err(integration_corruption)?;
     }
     if let Some(claim) = record.claim {
         state.claim_versions.push(claim.clone());
@@ -6077,6 +6285,10 @@ fn apply_record(state: &mut State, record: TransactionRecord) -> Result<()> {
     if let Some(outbox) = record.outbox {
         state.outbox.push(outbox);
     }
+    state
+        .statistics
+        .advance(record.commit_seq)
+        .map_err(integration_corruption)?;
     state.commit_seq = record.commit_seq;
     Ok(())
 }
@@ -6106,6 +6318,7 @@ fn apply_management_record(state: &mut State, record: ManagementRecord) -> Resul
                     reason: format!("transition target {claim_id} version mismatch"),
                 });
             }
+            let before_statistics = claim_statistics_document(&current);
             let previous = state
                 .claim_versions
                 .iter_mut()
@@ -6121,6 +6334,16 @@ fn apply_management_record(state: &mut State, record: ManagementRecord) -> Resul
             next.system_from = record.commit_seq;
             next.system_to = None;
             next.superseded_by.clone_from(superseded_by);
+            let after_statistics = claim_statistics_document(&next);
+            state
+                .statistics
+                .replace(
+                    &record.tenant_id,
+                    StatisticsDomain::Claim,
+                    before_statistics.as_ref(),
+                    after_statistics.as_ref(),
+                )
+                .map_err(integration_corruption)?;
             state.claim_versions.push(next.clone());
             state.claims.insert(claim_id.clone(), next);
         }
@@ -6452,6 +6675,10 @@ fn apply_management_record(state: &mut State, record: ManagementRecord) -> Resul
         .insert((record.tenant_id.clone(), record.idempotency_key), response);
     state.audits.push(record.audit);
     state.outbox.push(record.outbox);
+    state
+        .statistics
+        .advance(record.commit_seq)
+        .map_err(integration_corruption)?;
     state.commit_seq = record.commit_seq;
     Ok(())
 }
@@ -6484,9 +6711,23 @@ fn apply_integration_record(state: &mut State, record: IntegrationRecord) -> Res
             }
             validate_entity_identity(state, &record.tenant_id, &object.id, &object.payload)
                 .map_err(as_corruption)?;
+            let before_statistics = state
+                .resources
+                .get(&object.id)
+                .and_then(resource_statistics_document);
+            let after_statistics = resource_statistics_document(object);
             close_resource_version(state, object, record.commit_seq)?;
             state.resource_versions.push(object.clone());
             state.resources.insert(object.id.clone(), object.clone());
+            state
+                .statistics
+                .replace(
+                    &record.tenant_id,
+                    StatisticsDomain::Resource,
+                    before_statistics.as_ref(),
+                    after_statistics.as_ref(),
+                )
+                .map_err(integration_corruption)?;
             (object.id.clone(), object.version)
         }
         IntegrationOperation::UpsertMemory { memory }
@@ -6677,6 +6918,10 @@ fn apply_integration_record(state: &mut State, record: IntegrationRecord) -> Res
     if let Some(outbox) = record.outbox {
         state.outbox.push(outbox);
     }
+    state
+        .statistics
+        .advance(record.commit_seq)
+        .map_err(integration_corruption)?;
     state.commit_seq = record.commit_seq;
     Ok(())
 }
@@ -9824,6 +10069,7 @@ mod tests {
             estimated_cost: 0,
             statistics_snapshot: state.commit_seq,
             statistics_stale: false,
+            statistics_source: StatisticsSource::IncrementalCatalog,
             access_path: None,
             digest: Digest::blake3(format!("{operator:?}").as_bytes()),
         };
@@ -9976,6 +10222,10 @@ mod tests {
         );
         assert_eq!(indexed.plan.candidate_rows, Some(1));
         assert_eq!(indexed.plan.scanned_rows, Some(1));
+        assert_eq!(
+            indexed.plan.statistics_source,
+            StatisticsSource::IncrementalCatalog
+        );
         assert!(!indexed.plan.degraded);
 
         let count = db
@@ -10013,6 +10263,10 @@ mod tests {
             historical.plan.actual_access_operator,
             Some(PhysicalOperator::AuthorityResourceScan)
         );
+        assert_eq!(
+            historical.plan.statistics_source,
+            StatisticsSource::AuthorityScan
+        );
 
         {
             let state = db.state.read().unwrap();
@@ -10031,6 +10285,23 @@ mod tests {
                 &bound,
                 index.watermark().delta_seq.0,
                 Some(index.watermark().delta_seq.0),
+            );
+            let scan_statistics = scan_query_statistics(
+                &state,
+                "tenant-a",
+                &bound,
+                index.watermark().delta_seq.0,
+                Some(index.watermark().delta_seq.0),
+            );
+            assert_eq!(statistics.claim_rows, scan_statistics.claim_rows);
+            assert_eq!(statistics.resource_rows, scan_statistics.resource_rows);
+            assert_eq!(
+                statistics.left_filtered_rows,
+                scan_statistics.left_filtered_rows
+            );
+            assert_eq!(
+                statistics.access_paths[0].estimated_rows,
+                scan_statistics.access_paths[0].estimated_rows
             );
             let plan = BuiltinCostPlanner
                 .plan(&bound, &logical, &statistics)
@@ -10099,9 +10370,14 @@ mod tests {
                 Some(PhysicalOperator::AuthorityResourceScan)
             );
         }
+        let statistics_digest = db.state.read().unwrap().statistics.digest().unwrap();
         drop(db);
 
         let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        assert_eq!(
+            reopened.state.read().unwrap().statistics.digest().unwrap(),
+            statistics_digest
+        );
         let restarted = reopened.query("tenant-a", &request).unwrap();
         assert_eq!(restarted.rows, indexed.rows);
         assert_eq!(

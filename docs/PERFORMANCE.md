@@ -79,12 +79,12 @@
 
 | 路径 | P50 | P95 | P99 | Candidate | 权威复核/扫描 |
 |---|---:|---:|---:|---:|---:|
-| ExactIndexLookup | 1,547 µs | 1,792 µs | 3,808 µs | 1 | 1 |
-| AuthorityResourceScan | 5,190 µs | 7,218 µs | 7,843 µs | — | 10,000 |
+| ExactIndexLookup + incremental statistics | 3 µs | 13 µs | 57 µs | 1 | 1 |
+| AuthorityResourceScan + incremental statistics | 4,365 µs | 5,847 µs | 7,464 µs | — | 10,000 |
 
-写入耗时 0.113982099 秒（87,733.07 writes/s），数据库 9,762,432 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。
+写入耗时 0.1307215 秒（76,498.51 writes/s），数据库 9,762,432 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。在相同主机、独立空目录的前一实现中，exact P50/P95/P99 为 1,547/1,792/3,808 µs；移除 current-snapshot 规划全扫描后，本次降为 3/13/57 µs。该对比来自两次独立进程运行，包含系统抖动，不作为微基准因果分解。
 
-该结果证明访问路径被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。当前统计仍在查询热路径读取固定 snapshot；100k、并发、冷缓存和持久统计目录完成前，不外推该比值。
+该结果证明访问路径与增量统计目录被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。100k、并发、冷缓存、valid-time 分桶和目标持久介质认证完成前，不外推该比值。
 
 正确性检查要求每次查询至少返回一个事实，最终提交序列必须等于写入数。该结果验证 CPU 路径和回归阈值，不代表持久介质性能：tmpfs 的 `sync_data` 不等价于 NVMe/HDD 断电耐久。发布性能声明前必须在目标介质上分别进行冷/热缓存、并发、后台备份、故障恢复和 30 天混合负载测试。
 

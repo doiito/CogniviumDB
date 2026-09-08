@@ -6,7 +6,7 @@ pub use cognivium_index_catalog::{
     Activation as IndexActivation, GenerationRecord, LifecycleState,
     Reclamation as IndexReclamation,
 };
-pub use cognivium_query::{ExplainMode, LogicalOperator, PhysicalOperator};
+pub use cognivium_query::{ExplainMode, LogicalOperator, PhysicalOperator, StatisticsSource};
 pub use cognivium_resource_api::{
     ExecutionReceipt, ExecutionReceiptWriteRequest, ExternalProvenanceRef, ManagedWriteResponse,
     MemoryKind, MemoryRecord, MemoryWriteRequest, ProvenanceWriteRequest, ResourceFilter,
@@ -605,6 +605,7 @@ pub struct QueryPlanTrace {
     pub estimated_cost: u64,
     pub statistics_snapshot: u64,
     pub statistics_stale: bool,
+    pub statistics_source: StatisticsSource,
     pub actual_rows: Option<usize>,
     pub filtered_rows: Option<usize>,
     #[serde(default)]

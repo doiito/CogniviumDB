@@ -171,10 +171,18 @@ pub struct LogicalPlan {
 
 pub const BUILTIN_PLANNER_PROFILE: &str = "cognivium-cost-v1";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatisticsSource {
+    IncrementalCatalog,
+    AuthorityScan,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryStatistics {
     pub snapshot: u64,
     pub fresh: bool,
+    pub source: StatisticsSource,
     pub claim_rows: u64,
     pub resource_rows: u64,
     pub evidence_rows: u64,
@@ -240,6 +248,7 @@ pub struct PhysicalPlan {
     pub estimated_cost: u64,
     pub statistics_snapshot: u64,
     pub statistics_stale: bool,
+    pub statistics_source: StatisticsSource,
     pub access_path: Option<SelectedAccessPath>,
     pub digest: Digest,
 }
@@ -382,6 +391,7 @@ impl PhysicalPlanner for BuiltinCostPlanner {
             estimated_cost,
             statistics.snapshot,
             stale,
+            statistics.source,
             &access_path,
             quantize_cardinality(statistics.claim_rows),
             quantize_cardinality(statistics.resource_rows),
@@ -396,6 +406,7 @@ impl PhysicalPlanner for BuiltinCostPlanner {
             estimated_cost,
             statistics_snapshot: statistics.snapshot,
             statistics_stale: stale,
+            statistics_source: statistics.source,
             access_path,
             digest: Digest::blake3(&bytes),
         })
@@ -1435,6 +1446,7 @@ mod tests {
         let claim_selective = QueryStatistics {
             snapshot: 9,
             fresh: true,
+            source: StatisticsSource::IncrementalCatalog,
             claim_rows: 1_000,
             resource_rows: 1_000,
             evidence_rows: 0,
@@ -1499,6 +1511,7 @@ mod tests {
         let statistics = QueryStatistics {
             snapshot: 9,
             fresh: true,
+            source: StatisticsSource::IncrementalCatalog,
             claim_rows: 1_000,
             resource_rows: 0,
             evidence_rows: 0,
@@ -1540,6 +1553,7 @@ mod tests {
         let statistics = QueryStatistics {
             snapshot: 9,
             fresh: true,
+            source: StatisticsSource::IncrementalCatalog,
             claim_rows: 0,
             resource_rows: 1_000,
             evidence_rows: 0,

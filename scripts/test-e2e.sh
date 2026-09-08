@@ -164,6 +164,7 @@ echo "${index_access_query}" | grep -q "${artifact_id}"
 echo "${index_access_query}" | grep -q '"physical_operators":\["exact_index_lookup"'
 echo "${index_access_query}" | grep -q '"actual_access_operator":"exact_index_lookup"'
 echo "${index_access_query}" | grep -q '"candidate_rows":1'
+echo "${index_access_query}" | grep -q '"statistics_source":"incremental_catalog"'
 echo "${index_access_query}" | grep -q '"degraded":false'
 relationship_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE r.kind = '\''entity'\'' RETURN c.id, r.id LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${relationship_query}" | grep -q '"r.id":"resource-server-2"'
