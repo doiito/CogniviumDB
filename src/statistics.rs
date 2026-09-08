@@ -21,11 +21,45 @@ pub struct StatisticsDocument {
     pub identities: BTreeSet<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct TenantStatistics {
     rows: BTreeMap<StatisticsDomain, u64>,
     frequencies: BTreeMap<(StatisticsDomain, String, String), u64>,
     identity_degrees: BTreeMap<String, u64>,
+    #[serde(default)]
+    identity_degree_total: Option<u64>,
+}
+
+impl Default for TenantStatistics {
+    fn default() -> Self {
+        Self {
+            rows: BTreeMap::new(),
+            frequencies: BTreeMap::new(),
+            identity_degrees: BTreeMap::new(),
+            identity_degree_total: Some(0),
+        }
+    }
+}
+
+type FrequencyKey = (StatisticsDomain, String, String);
+
+#[derive(Debug, Default)]
+struct StatisticsDelta {
+    domain: Option<StatisticsDomain>,
+    row: i8,
+    frequencies: BTreeMap<FrequencyKey, i8>,
+    identity_degrees: BTreeMap<String, i8>,
+    required_row: bool,
+    required_frequencies: BTreeSet<FrequencyKey>,
+    required_identities: BTreeSet<String>,
+}
+
+#[derive(Debug, Default)]
+struct PreparedStatisticsDelta {
+    row: Option<(StatisticsDomain, u64)>,
+    frequencies: BTreeMap<FrequencyKey, u64>,
+    identity_degrees: BTreeMap<String, u64>,
+    identity_degree_total: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,30 +108,9 @@ impl StatisticsCatalog {
                 "statistics tenant must not be empty",
             ));
         }
-        let mut values = self.tenants.get(tenant).cloned().unwrap_or_default();
-        if let Some(before) = before {
-            decrement(values.rows.entry(domain).or_default())?;
-            for (field, value) in &before.fields {
-                decrement_frequency(&mut values, domain, field, value)?;
-            }
-            if domain == StatisticsDomain::Claim {
-                for identity in &before.identities {
-                    decrement_identity(&mut values, identity)?;
-                }
-            }
-        }
-        if let Some(after) = after {
-            increment(values.rows.entry(domain).or_default())?;
-            for (field, value) in &after.fields {
-                increment_frequency(&mut values, domain, field, value)?;
-            }
-            if domain == StatisticsDomain::Claim {
-                for identity in &after.identities {
-                    increment_identity(&mut values, identity)?;
-                }
-            }
-        }
-        self.tenants.insert(tenant.to_owned(), values);
+        let delta = StatisticsDelta::between(domain, before, after);
+        let prepared = delta.prepare(self.tenants.get(tenant))?;
+        prepared.commit(self.tenants.entry(tenant.to_owned()).or_default());
         Ok(())
     }
 
@@ -205,13 +218,37 @@ impl StatisticsCatalog {
             return 0;
         }
         values
-            .identity_degrees
-            .values()
-            .copied()
-            .sum::<u64>()
+            .identity_degree_total
+            .unwrap_or_else(|| {
+                values
+                    .identity_degrees
+                    .values()
+                    .fold(0_u64, |total, count| total.saturating_add(*count))
+            })
             .saturating_mul(1_000)
             .checked_div(values.identity_degrees.len() as u64)
             .unwrap_or_default()
+    }
+
+    fn encoded_frequencies<'a>(
+        &'a self,
+        tenant: &'a str,
+        domain: StatisticsDomain,
+        field: &'a str,
+    ) -> impl Iterator<Item = (&'a str, u64)> + 'a {
+        let lower = (domain, field.to_owned(), String::new());
+        self.tenants
+            .get(tenant)
+            .into_iter()
+            .flat_map(move |values| {
+                values
+                    .frequencies
+                    .range(lower.clone()..)
+                    .take_while(move |((entry_domain, entry_field, _), _)| {
+                        *entry_domain == domain && entry_field == field
+                    })
+                    .map(|((_, _, encoded), count)| (encoded.as_str(), *count))
+            })
     }
 
     fn string_frequencies<'a>(
@@ -220,17 +257,11 @@ impl StatisticsCatalog {
         domain: StatisticsDomain,
         field: &'a str,
     ) -> impl Iterator<Item = (String, u64)> + 'a {
-        self.tenants
-            .get(tenant)
-            .into_iter()
-            .flat_map(move |values| values.frequencies.iter())
-            .filter(move |((entry_domain, entry_field, _), _)| {
-                *entry_domain == domain && entry_field == field
-            })
-            .filter_map(|((_, _, encoded), count)| {
+        self.encoded_frequencies(tenant, domain, field)
+            .filter_map(|(encoded, count)| {
                 serde_json::from_str::<String>(encoded)
                     .ok()
-                    .map(|value| (value, *count))
+                    .map(|value| (value, count))
             })
     }
 
@@ -240,17 +271,11 @@ impl StatisticsCatalog {
         domain: StatisticsDomain,
         field: &'a str,
     ) -> impl Iterator<Item = (i64, u64)> + 'a {
-        self.tenants
-            .get(tenant)
-            .into_iter()
-            .flat_map(move |values| values.frequencies.iter())
-            .filter(move |((entry_domain, entry_field, _), _)| {
-                *entry_domain == domain && entry_field == field
-            })
-            .filter_map(|((_, _, encoded), count)| {
+        self.encoded_frequencies(tenant, domain, field)
+            .filter_map(|(encoded, count)| {
                 serde_json::from_str::<i64>(encoded)
                     .ok()
-                    .map(|value| (value, *count))
+                    .map(|value| (value, count))
             })
     }
 
@@ -279,71 +304,213 @@ impl StatisticsCatalog {
     }
 }
 
-fn increment(value: &mut u64) -> Result<()> {
-    *value = value
-        .checked_add(1)
-        .ok_or_else(|| error("STATISTICS_OVERFLOW", "statistics counter overflowed"))?;
-    Ok(())
-}
+impl StatisticsDelta {
+    fn between(
+        domain: StatisticsDomain,
+        before: Option<&StatisticsDocument>,
+        after: Option<&StatisticsDocument>,
+    ) -> Self {
+        let mut delta = Self {
+            domain: Some(domain),
+            ..Self::default()
+        };
+        if let Some(before) = before {
+            delta.required_row = true;
+            delta.row -= 1;
+            for (field, value) in &before.fields {
+                let key = (domain, field.clone(), value.clone());
+                delta.required_frequencies.insert(key.clone());
+                add_signed_delta(&mut delta.frequencies, key, -1);
+            }
+            if domain == StatisticsDomain::Claim {
+                for identity in &before.identities {
+                    delta.required_identities.insert(identity.clone());
+                    add_signed_delta(&mut delta.identity_degrees, identity.clone(), -1);
+                }
+            }
+        }
+        if let Some(after) = after {
+            delta.row += 1;
+            for (field, value) in &after.fields {
+                add_signed_delta(
+                    &mut delta.frequencies,
+                    (domain, field.clone(), value.clone()),
+                    1,
+                );
+            }
+            if domain == StatisticsDomain::Claim {
+                for identity in &after.identities {
+                    add_signed_delta(&mut delta.identity_degrees, identity.clone(), 1);
+                }
+            }
+        }
+        delta
+    }
 
-fn decrement(value: &mut u64) -> Result<()> {
-    *value = value
-        .checked_sub(1)
-        .ok_or_else(|| error("STATISTICS_UNDERFLOW", "statistics counter underflowed"))?;
-    Ok(())
-}
+    fn prepare(&self, current: Option<&TenantStatistics>) -> Result<PreparedStatisticsDelta> {
+        let domain = self.domain.ok_or_else(|| {
+            error(
+                "INVALID_STATISTICS_DELTA",
+                "statistics delta domain is missing",
+            )
+        })?;
+        let current_row = current
+            .and_then(|values| values.rows.get(&domain))
+            .copied()
+            .unwrap_or_default();
+        if self.required_row && current_row == 0 {
+            return Err(error("STATISTICS_UNDERFLOW", "statistics row is missing"));
+        }
+        for key in &self.required_frequencies {
+            if current
+                .and_then(|values| values.frequencies.get(key))
+                .copied()
+                .unwrap_or_default()
+                == 0
+            {
+                return Err(error(
+                    "STATISTICS_UNDERFLOW",
+                    "statistics frequency is missing",
+                ));
+            }
+        }
+        for identity in &self.required_identities {
+            if current
+                .and_then(|values| values.identity_degrees.get(identity))
+                .copied()
+                .unwrap_or_default()
+                == 0
+            {
+                return Err(error(
+                    "STATISTICS_UNDERFLOW",
+                    "statistics identity is missing",
+                ));
+            }
+        }
 
-fn increment_frequency(
-    values: &mut TenantStatistics,
-    domain: StatisticsDomain,
-    field: &str,
-    value: &str,
-) -> Result<()> {
-    increment(
-        values
+        let row = (self.row != 0)
+            .then(|| checked_counter_delta(current_row, self.row).map(|value| (domain, value)))
+            .transpose()?;
+        let frequencies = self
             .frequencies
-            .entry((domain, field.to_owned(), value.to_owned()))
-            .or_default(),
-    )
-}
-
-fn decrement_frequency(
-    values: &mut TenantStatistics,
-    domain: StatisticsDomain,
-    field: &str,
-    value: &str,
-) -> Result<()> {
-    let key = (domain, field.to_owned(), value.to_owned());
-    let count = values
-        .frequencies
-        .get_mut(&key)
-        .ok_or_else(|| error("STATISTICS_UNDERFLOW", "statistics frequency is missing"))?;
-    decrement(count)?;
-    if *count == 0 {
-        values.frequencies.remove(&key);
-    }
-    Ok(())
-}
-
-fn increment_identity(values: &mut TenantStatistics, identity: &str) -> Result<()> {
-    increment(
-        values
+            .iter()
+            .map(|(key, change)| {
+                let current = current
+                    .and_then(|values| values.frequencies.get(key))
+                    .copied()
+                    .unwrap_or_default();
+                checked_counter_delta(current, *change).map(|value| (key.clone(), value))
+            })
+            .collect::<Result<_>>()?;
+        let identity_degrees: BTreeMap<String, u64> = self
             .identity_degrees
-            .entry(identity.to_owned())
-            .or_default(),
-    )
+            .iter()
+            .map(|(identity, change)| {
+                let current = current
+                    .and_then(|values| values.identity_degrees.get(identity))
+                    .copied()
+                    .unwrap_or_default();
+                checked_counter_delta(current, *change).map(|value| (identity.clone(), value))
+            })
+            .collect::<Result<_>>()?;
+        let identity_degree_total = (!identity_degrees.is_empty())
+            .then(|| prepare_identity_total(current, &identity_degrees))
+            .transpose()?;
+        Ok(PreparedStatisticsDelta {
+            row,
+            frequencies,
+            identity_degrees,
+            identity_degree_total,
+        })
+    }
 }
 
-fn decrement_identity(values: &mut TenantStatistics, identity: &str) -> Result<()> {
-    let count = values
-        .identity_degrees
-        .get_mut(identity)
-        .ok_or_else(|| error("STATISTICS_UNDERFLOW", "statistics identity is missing"))?;
-    decrement(count)?;
-    if *count == 0 {
-        values.identity_degrees.remove(identity);
+impl PreparedStatisticsDelta {
+    fn commit(self, values: &mut TenantStatistics) {
+        if let Some((domain, count)) = self.row {
+            values.rows.insert(domain, count);
+        }
+        for (key, count) in self.frequencies {
+            if count == 0 {
+                values.frequencies.remove(&key);
+            } else {
+                values.frequencies.insert(key, count);
+            }
+        }
+        for (identity, count) in self.identity_degrees {
+            if count == 0 {
+                values.identity_degrees.remove(&identity);
+            } else {
+                values.identity_degrees.insert(identity, count);
+            }
+        }
+        if let Some(total) = self.identity_degree_total {
+            values.identity_degree_total = Some(total);
+        }
     }
-    Ok(())
+}
+
+fn prepare_identity_total(
+    current: Option<&TenantStatistics>,
+    updated: &BTreeMap<String, u64>,
+) -> Result<u64> {
+    let current_total = current.map_or(0, |values| {
+        values.identity_degree_total.unwrap_or_else(|| {
+            values
+                .identity_degrees
+                .values()
+                .fold(0_u64, |total, count| total.saturating_add(*count))
+        })
+    });
+    let replaced_total = updated.keys().try_fold(0_u64, |total, identity| {
+        total
+            .checked_add(
+                current
+                    .and_then(|values| values.identity_degrees.get(identity))
+                    .copied()
+                    .unwrap_or_default(),
+            )
+            .ok_or_else(|| error("STATISTICS_OVERFLOW", "statistics counter overflowed"))
+    })?;
+    let updated_total = updated.values().try_fold(0_u64, |total, count| {
+        total
+            .checked_add(*count)
+            .ok_or_else(|| error("STATISTICS_OVERFLOW", "statistics counter overflowed"))
+    })?;
+    let retained = current_total.checked_sub(replaced_total).ok_or_else(|| {
+        error(
+            "STATISTICS_UNDERFLOW",
+            "statistics identity total underflowed",
+        )
+    })?;
+    retained
+        .checked_add(updated_total)
+        .ok_or_else(|| error("STATISTICS_OVERFLOW", "statistics counter overflowed"))
+}
+
+fn add_signed_delta<Key: Ord>(changes: &mut BTreeMap<Key, i8>, key: Key, change: i8) {
+    let updated = changes.get(&key).copied().unwrap_or_default() + change;
+    if updated == 0 {
+        changes.remove(&key);
+    } else {
+        changes.insert(key, updated);
+    }
+}
+
+fn checked_counter_delta(current: u64, change: i8) -> Result<u64> {
+    match change {
+        -1 => current
+            .checked_sub(1)
+            .ok_or_else(|| error("STATISTICS_UNDERFLOW", "statistics counter underflowed")),
+        0 => Ok(current),
+        1 => current
+            .checked_add(1)
+            .ok_or_else(|| error("STATISTICS_OVERFLOW", "statistics counter overflowed")),
+        _ => Err(error(
+            "INVALID_STATISTICS_DELTA",
+            "statistics delta is outside the supported range",
+        )),
+    }
 }
 
 fn error(code: &'static str, message: &'static str) -> StableError {
@@ -389,8 +556,23 @@ mod tests {
             1
         );
         assert_eq!(catalog.average_claim_degree_milli("tenant-a"), 1_000);
+        assert_eq!(
+            catalog
+                .tenants
+                .get("tenant-a")
+                .unwrap()
+                .identity_degree_total,
+            Some(1)
+        );
         assert_eq!(catalog.rows("tenant-b", StatisticsDomain::Claim), 0);
         assert_eq!(catalog.digest().unwrap(), catalog.clone().digest().unwrap());
+
+        catalog
+            .tenants
+            .get_mut("tenant-a")
+            .unwrap()
+            .identity_degree_total = None;
+        assert_eq!(catalog.average_claim_degree_milli("tenant-a"), 1_000);
 
         catalog
             .replace("tenant-a", StatisticsDomain::Claim, Some(&stopped), None)
@@ -398,12 +580,21 @@ mod tests {
         catalog.advance(3).unwrap();
         assert_eq!(catalog.rows("tenant-a", StatisticsDomain::Claim), 0);
         assert_eq!(catalog.average_claim_degree_milli("tenant-a"), 0);
+        assert_eq!(
+            catalog
+                .tenants
+                .get("tenant-a")
+                .unwrap()
+                .identity_degree_total,
+            Some(0)
+        );
     }
 
     #[test]
     fn invalid_watermarks_and_underflow_fail_closed() {
         let mut catalog = StatisticsCatalog::default();
         assert!(catalog.advance(2).is_err());
+        let before = catalog.digest().unwrap();
         assert!(
             catalog
                 .replace(
@@ -414,6 +605,91 @@ mod tests {
                 )
                 .is_err()
         );
+        assert_eq!(catalog.digest().unwrap(), before);
+
+        let missing = document("missing", &["entity:missing"]);
+        assert!(
+            catalog
+                .replace(
+                    "tenant-a",
+                    StatisticsDomain::Claim,
+                    Some(&missing),
+                    Some(&missing),
+                )
+                .is_err()
+        );
+        assert_eq!(catalog.digest().unwrap(), before);
+    }
+
+    #[test]
+    fn identical_replacement_is_a_digest_preserving_atomic_noop() {
+        let mut catalog = StatisticsCatalog::default();
+        let ready = document("ready", &["entity:a", "entity:b"]);
+        catalog
+            .replace("tenant-a", StatisticsDomain::Claim, None, Some(&ready))
+            .unwrap();
+        let before = catalog.digest().unwrap();
+
+        catalog
+            .replace(
+                "tenant-a",
+                StatisticsDomain::Claim,
+                Some(&ready),
+                Some(&ready),
+            )
+            .unwrap();
+
+        assert_eq!(catalog.digest().unwrap(), before);
+        assert_eq!(catalog.rows("tenant-a", StatisticsDomain::Claim), 1);
+        assert_eq!(catalog.average_claim_degree_milli("tenant-a"), 1_000);
+    }
+
+    #[test]
+    fn overflow_preflight_does_not_partially_commit_other_counters() {
+        let mut catalog = StatisticsCatalog::default();
+        catalog.tenants.insert(
+            "tenant-a".into(),
+            TenantStatistics {
+                frequencies: BTreeMap::from([(
+                    (
+                        StatisticsDomain::Resource,
+                        "state".into(),
+                        "\"ready\"".into(),
+                    ),
+                    u64::MAX,
+                )]),
+                ..TenantStatistics::default()
+            },
+        );
+        let before = catalog.digest().unwrap();
+
+        assert!(
+            catalog
+                .replace(
+                    "tenant-a",
+                    StatisticsDomain::Resource,
+                    None,
+                    Some(&document("ready", &[])),
+                )
+                .is_err()
+        );
+        assert_eq!(catalog.digest().unwrap(), before);
+        assert_eq!(catalog.rows("tenant-a", StatisticsDomain::Resource), 0);
+    }
+
+    #[test]
+    fn legacy_statistics_without_degree_total_use_rebuildable_fallback() {
+        let legacy: TenantStatistics = serde_json::from_value(serde_json::json!({
+            "rows": {},
+            "frequencies": {},
+            "identity_degrees": {"entity:legacy": 2}
+        }))
+        .unwrap();
+        assert_eq!(legacy.identity_degree_total, None);
+
+        let mut catalog = StatisticsCatalog::default();
+        catalog.tenants.insert("tenant-legacy".into(), legacy);
+        assert_eq!(catalog.average_claim_degree_milli("tenant-legacy"), 2_000);
     }
 
     #[test]

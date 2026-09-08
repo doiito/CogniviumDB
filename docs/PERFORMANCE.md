@@ -90,6 +90,23 @@
 
 该结果证明访问路径与增量统计目录被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。100k、并发、冷缓存、valid-time 分桶和目标持久介质认证完成前，不外推该比值。
 
+## 10k 双向关系端点 access path 基线
+
+日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。先写入 10,000 个 Resource，再写入 10,000 个一一对应且 `subject == object ResourceID` 的 verified Claim；分别执行 100 次选择性 `SUBJECT` Claim-driven 和 `OBJECT` Resource-driven 查询。每个 current 查询都必须实际选择 `ExactIndexLookup + RelationshipEndpointLookup`，每路候选为 `[1,1]`、最终候选为 1、权威复核为 2 行。相同目标再以 `current snapshot - 1` 执行 historical authority 查询，每轮都要求结果 JSON 与 current 索引结果完全相同。
+
+| 路径 | P50 | P95 | P99 | Candidate | 权威复核/扫描 | Join build/probe |
+|---|---:|---:|---:|---:|---:|---:|
+| SUBJECT Claim-driven endpoint seek | 6 µs | 9 µs | 53 µs | `[1,1]` → 1 | 2 | 1 / 1 |
+| SUBJECT historical authority oracle | 6,966 µs | 8,900 µs | 9,976 µs | — | 20,000 | 10,000 / 1 |
+| OBJECT Resource-driven endpoint seek | 6 µs | 10 µs | 47 µs | `[1,1]` → 1 | 2 | 1 / 1 |
+| OBJECT historical authority oracle | 6,949 µs | 8,929 µs | 10,046 µs | — | 20,000 | 9,999 / 1 |
+
+命令：`target/production/cognivium-relationship-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。最终数据库为 35,087,992 bytes，commit sequence 为 20,000。Resource 写入耗时 0.154556401 秒，Claim 写入耗时 0.424621804 秒，总吞吐为 34,531.69 writes/s。
+
+首次运行该基准同时发现增量统计每次写入克隆全 tenant 映射，Claim 阶段耗时 294.2030102 秒。ADR-0017 的 checked preflight + 原地 delta 将相同阶段降至约 0.4 秒；随后 ADR-0018 的 Claim exact posting 和 ADR-0019 的统计字段范围/degree 聚合把两种索引查询的 P50 从毫秒级降至 6 µs。优化前后的基准都执行相同结果、算子、候选与 authority oracle 门禁，避免以跳过正确性工作换取数字。
+
+该数据集是单租户、热缓存、单线程和单行高选择性关系，不代表混合负载 SLA。100k/1m、高 degree、热点 identity、并发读写、冷缓存与后台 generation build 的交叉测试仍是容量认证门禁。
+
 正确性检查要求每次查询至少返回一个事实，最终提交序列必须等于写入数。该结果验证 CPU 路径和回归阈值，不代表持久介质性能：tmpfs 的 `sync_data` 不等价于 NVMe/HDD 断电耐久。发布性能声明前必须在目标介质上分别进行冷/热缓存、并发、后台备份、故障恢复和 30 天混合负载测试。
 
 精确 provider 最坏复杂度随索引条目数线性增长；持久 provider 已可显式启用，但尚未完成 10k/100k/1m、冷缓存、并发写入和超内存数据认证。在这些门禁完成前，两组基线都只用于发现版本回退，不作为容量承诺。

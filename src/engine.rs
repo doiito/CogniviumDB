@@ -25,8 +25,8 @@ use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_query::{
     AccessConstraint, AccessMethod, AccessPathCandidate, BoundPredicate, BoundProjection,
     BoundQuery, BuiltinCostPlanner, EntityKind, ExplainMode, PhysicalOperator, PhysicalPlan,
-    PhysicalPlanner, PredicateOperator, QueryStatistics, RelationshipKind, StatisticsProvider,
-    StatisticsSource,
+    PhysicalPlanner, PredicateOperator, QueryStatistics, RelationshipAccessStrategy,
+    RelationshipKind, RelationshipSeekCandidate, StatisticsProvider, StatisticsSource,
 };
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,

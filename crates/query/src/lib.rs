@@ -19,7 +19,7 @@ pub enum ExplainMode {
     Analyze,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntityKind {
     Claim,
@@ -73,7 +73,7 @@ pub struct SortKey {
     pub direction: SortDirection,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelationshipKind {
     Subject,
@@ -204,6 +204,7 @@ pub struct QueryStatistics {
     pub average_degree_milli: u64,
     pub index_watermark: u64,
     pub access_paths: Vec<AccessPathCandidate>,
+    pub relationship_seeks: Vec<RelationshipSeekCandidate>,
 }
 
 pub trait StatisticsProvider: Send + Sync {
@@ -250,6 +251,50 @@ pub struct SelectedAccessPath {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum RelationshipAccessStrategy {
+    ClaimDriven,
+    ResourceDriven,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationshipSeekCandidate {
+    pub strategy: RelationshipAccessStrategy,
+    pub relationship: RelationshipKind,
+    pub source_entity: EntityKind,
+    pub source_alias: String,
+    pub target_entity: EntityKind,
+    pub target_alias: String,
+    pub method: AccessMethod,
+    pub estimated_lookups: u64,
+    pub estimated_rows: u64,
+    pub estimated_cost: u64,
+    pub watermark: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedRelationshipSeek {
+    pub strategy: RelationshipAccessStrategy,
+    pub relationship: RelationshipKind,
+    pub source_entity: EntityKind,
+    pub source_alias: String,
+    pub target_entity: EntityKind,
+    pub target_alias: String,
+    pub method: AccessMethod,
+    pub estimated_lookups: u64,
+    pub estimated_rows: u64,
+    pub estimated_cost: u64,
+    pub watermark: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationshipAccessPlan {
+    pub strategy: RelationshipAccessStrategy,
+    pub driver_paths: Vec<SelectedAccessPath>,
+    pub seek: SelectedRelationshipSeek,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PhysicalOperator {
     AuthorityClaimScan,
     AuthorityResourceScan,
@@ -258,6 +303,7 @@ pub enum PhysicalOperator {
     PrefixIndexLookup,
     TemporalIndexLookup,
     CandidateIntersect,
+    RelationshipEndpointLookup,
     ClaimThenIdentityLookup,
     ResourceThenClaimAdjacency,
     EvidenceReferenceLookup,
@@ -277,6 +323,7 @@ pub struct PhysicalPlan {
     pub statistics_stale: bool,
     pub statistics_source: StatisticsSource,
     pub access_paths: Vec<SelectedAccessPath>,
+    pub relationship_access: Option<RelationshipAccessPlan>,
     pub digest: Digest,
 }
 
@@ -309,6 +356,7 @@ impl PhysicalPlanner for BuiltinCostPlanner {
             statistics.left_filtered_rows
         };
         let mut access_paths = Vec::new();
+        let mut relationship_access = None;
         let base_cost = match query.relationship.as_ref().map(|value| value.kind) {
             None => {
                 let authority_operator = match query.entity {
@@ -328,7 +376,15 @@ impl PhysicalPlanner for BuiltinCostPlanner {
                 };
                 let authority_cost = authority_rows.saturating_mul(AUTHORITY_ROW_COST);
                 if let Some(selected) = (!stale)
-                    .then(|| select_access_paths(query, statistics, authority_rows))
+                    .then(|| {
+                        select_access_paths(
+                            query,
+                            statistics,
+                            query.entity,
+                            &query.primary_alias,
+                            authority_rows,
+                        )
+                    })
                     .flatten()
                     .filter(|choice| choice.estimated_cost < authority_cost)
                 {
@@ -345,20 +401,20 @@ impl PhysicalPlanner for BuiltinCostPlanner {
                 }
             }
             Some(RelationshipKind::Subject | RelationshipKind::Object) => {
-                let claim_first =
-                    checked_cost(statistics.claim_rows, statistics.left_filtered_rows, 3)?;
-                let resource_first = checked_cost(
-                    statistics.resource_rows,
-                    statistics.right_filtered_rows,
-                    statistics.average_degree_milli.max(1).div_ceil(1_000),
-                )?;
-                if stale || claim_first <= resource_first {
-                    operators.push(PhysicalOperator::ClaimThenIdentityLookup);
-                    claim_first
-                } else {
-                    operators.push(PhysicalOperator::ResourceThenClaimAdjacency);
-                    resource_first
+                let selected = select_relationship_access(query, statistics, stale)?;
+                operators.push(relationship_strategy_operator(selected.strategy));
+                if let Some(access) = selected.access {
+                    if !access.driver_paths.is_empty() {
+                        operators.push(if access.driver_paths.len() == 1 {
+                            access_operator(access.driver_paths[0].method)
+                        } else {
+                            PhysicalOperator::CandidateIntersect
+                        });
+                    }
+                    operators.push(PhysicalOperator::RelationshipEndpointLookup);
+                    relationship_access = Some(access);
                 }
+                selected.estimated_cost
             }
             Some(RelationshipKind::EvidencedBy) => {
                 operators.push(PhysicalOperator::EvidenceReferenceLookup);
@@ -397,6 +453,7 @@ impl PhysicalPlanner for BuiltinCostPlanner {
             stale,
             statistics.source,
             &access_paths,
+            &relationship_access,
             quantize_cardinality(statistics.claim_rows),
             quantize_cardinality(statistics.resource_rows),
             quantize_cardinality(statistics.evidence_rows),
@@ -412,6 +469,7 @@ impl PhysicalPlanner for BuiltinCostPlanner {
             statistics_stale: stale,
             statistics_source: statistics.source,
             access_paths,
+            relationship_access,
             digest: Digest::blake3(&bytes),
         })
     }
@@ -431,12 +489,14 @@ struct AccessChoice {
 fn select_access_paths(
     query: &BoundQuery,
     statistics: &QueryStatistics,
+    entity: EntityKind,
+    alias: &str,
     authority_rows: u64,
 ) -> Option<AccessChoice> {
     let mut candidates: Vec<_> = statistics
         .access_paths
         .iter()
-        .filter(|candidate| access_candidate_matches(query, candidate))
+        .filter(|candidate| access_candidate_matches(query, candidate, entity, alias))
         .collect();
     candidates.sort_by_key(|candidate| {
         (
@@ -524,9 +584,14 @@ fn select_access_paths(
         })
 }
 
-fn access_candidate_matches(query: &BoundQuery, candidate: &AccessPathCandidate) -> bool {
-    if candidate.entity != query.entity
-        || candidate.alias != query.primary_alias
+fn access_candidate_matches(
+    query: &BoundQuery,
+    candidate: &AccessPathCandidate,
+    entity: EntityKind,
+    alias: &str,
+) -> bool {
+    if candidate.entity != entity
+        || candidate.alias != alias
         || candidate.watermark < query.snapshot
     {
         return false;
@@ -543,6 +608,176 @@ fn access_candidate_matches(query: &BoundQuery, candidate: &AccessPathCandidate)
             candidate.method == AccessMethod::TemporalLookup
                 && candidate.entity == EntityKind::Resource
         }
+    }
+}
+
+struct RelationshipChoice {
+    strategy: RelationshipAccessStrategy,
+    access: Option<RelationshipAccessPlan>,
+    estimated_cost: u64,
+}
+
+fn select_relationship_access(
+    query: &BoundQuery,
+    statistics: &QueryStatistics,
+    stale: bool,
+) -> Result<RelationshipChoice> {
+    let relationship = query.relationship.as_ref().ok_or_else(|| {
+        error(
+            "INVALID_PHYSICAL_PLAN",
+            "relationship access requires a bound relationship",
+        )
+    })?;
+    let authority_scan_cost = statistics
+        .claim_rows
+        .checked_add(statistics.resource_rows)
+        .and_then(|rows| rows.checked_mul(AUTHORITY_ROW_COST))
+        .ok_or_else(|| error("COST_OVERFLOW", "relationship scan cost overflowed"))?;
+    let claim_authority_cost = checked_cost(
+        authority_scan_cost,
+        statistics.left_filtered_rows,
+        RELATIONSHIP_PROBE_COST,
+    )?;
+    let resource_authority_cost = checked_cost(
+        authority_scan_cost,
+        statistics.right_filtered_rows,
+        statistics
+            .average_degree_milli
+            .max(1)
+            .div_ceil(1_000)
+            .saturating_mul(RELATIONSHIP_PROBE_COST),
+    )?;
+    if stale {
+        return Ok(RelationshipChoice {
+            strategy: RelationshipAccessStrategy::ClaimDriven,
+            access: None,
+            estimated_cost: claim_authority_cost,
+        });
+    }
+    let mut best = if claim_authority_cost <= resource_authority_cost {
+        RelationshipChoice {
+            strategy: RelationshipAccessStrategy::ClaimDriven,
+            access: None,
+            estimated_cost: claim_authority_cost,
+        }
+    } else {
+        RelationshipChoice {
+            strategy: RelationshipAccessStrategy::ResourceDriven,
+            access: None,
+            estimated_cost: resource_authority_cost,
+        }
+    };
+    let mut seeks: Vec<_> = statistics
+        .relationship_seeks
+        .iter()
+        .filter(|candidate| relationship_seek_matches(query, relationship, candidate))
+        .collect();
+    seeks.sort_by_key(|seek| {
+        (
+            seek.strategy,
+            seek.source_entity,
+            seek.source_alias.as_str(),
+            seek.target_entity,
+            seek.target_alias.as_str(),
+            seek.relationship,
+            seek.method,
+            seek.estimated_cost,
+            seek.estimated_rows,
+            std::cmp::Reverse(seek.watermark),
+        )
+    });
+    for seek in seeks {
+        let (driver_rows, driver_filtered_rows) = match seek.strategy {
+            RelationshipAccessStrategy::ClaimDriven => {
+                (statistics.claim_rows, statistics.left_filtered_rows)
+            }
+            RelationshipAccessStrategy::ResourceDriven => {
+                (statistics.resource_rows, statistics.right_filtered_rows)
+            }
+        };
+        let authority_driver_cost = driver_rows.saturating_mul(AUTHORITY_ROW_COST);
+        let driver = select_access_paths(
+            query,
+            statistics,
+            seek.source_entity,
+            &seek.source_alias,
+            driver_rows,
+        )
+        .filter(|choice| choice.estimated_cost < authority_driver_cost);
+        let driver_cost = driver
+            .as_ref()
+            .map_or(authority_driver_cost, |choice| choice.estimated_cost);
+        let estimated_cost = driver_cost
+            .checked_add(seek.estimated_cost)
+            .and_then(|cost| {
+                cost.checked_add(
+                    driver_filtered_rows
+                        .min(seek.estimated_rows)
+                        .saturating_mul(RELATIONSHIP_PROBE_COST),
+                )
+            })
+            .ok_or_else(|| error("COST_OVERFLOW", "relationship seek cost overflowed"))?;
+        let access = RelationshipAccessPlan {
+            strategy: seek.strategy,
+            driver_paths: driver.map_or_else(Vec::new, |choice| choice.paths),
+            seek: SelectedRelationshipSeek {
+                strategy: seek.strategy,
+                relationship: seek.relationship,
+                source_entity: seek.source_entity,
+                source_alias: seek.source_alias.clone(),
+                target_entity: seek.target_entity,
+                target_alias: seek.target_alias.clone(),
+                method: seek.method,
+                estimated_lookups: quantize_cardinality(seek.estimated_lookups),
+                estimated_rows: quantize_cardinality(seek.estimated_rows),
+                estimated_cost: quantize_cardinality(seek.estimated_cost),
+                watermark: seek.watermark,
+            },
+        };
+        if estimated_cost < best.estimated_cost {
+            best = RelationshipChoice {
+                strategy: seek.strategy,
+                access: Some(access),
+                estimated_cost,
+            };
+        }
+    }
+    Ok(best)
+}
+
+fn relationship_seek_matches(
+    query: &BoundQuery,
+    relationship: &BoundRelationship,
+    candidate: &RelationshipSeekCandidate,
+) -> bool {
+    if candidate.watermark < query.snapshot
+        || candidate.relationship != relationship.kind
+        || candidate.method != AccessMethod::ExactLookup
+    {
+        return false;
+    }
+    match candidate.strategy {
+        RelationshipAccessStrategy::ClaimDriven => {
+            candidate.source_entity == query.entity
+                && candidate.source_alias == query.primary_alias
+                && candidate.target_entity == relationship.entity
+                && candidate.target_alias == relationship.alias
+        }
+        RelationshipAccessStrategy::ResourceDriven => {
+            candidate.source_entity == relationship.entity
+                && candidate.source_alias == relationship.alias
+                && candidate.target_entity == query.entity
+                && candidate.target_alias == query.primary_alias
+        }
+    }
+}
+
+const RELATIONSHIP_PROBE_COST: u64 = 3;
+
+const fn relationship_strategy_operator(strategy: RelationshipAccessStrategy) -> PhysicalOperator {
+    match strategy {
+        RelationshipAccessStrategy::ClaimDriven => PhysicalOperator::ClaimThenIdentityLookup,
+        RelationshipAccessStrategy::ResourceDriven => PhysicalOperator::ResourceThenClaimAdjacency,
     }
 }
 
@@ -1742,6 +1977,7 @@ mod tests {
             average_degree_milli: 2_000,
             index_watermark: 9,
             access_paths: Vec::new(),
+            relationship_seeks: Vec::new(),
         };
         let first = BuiltinCostPlanner
             .plan(&query, &logical, &claim_selective)
@@ -1786,6 +2022,132 @@ mod tests {
     }
 
     #[test]
+    fn cost_planner_selects_stable_relationship_driver_and_endpoint_seek() {
+        let (query, logical) = compile(
+            "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE c.subject = 'entity:one' RETURN c.id, r.id LIMIT 5",
+            &BTreeMap::new(),
+            9,
+            1,
+            10,
+        )
+        .unwrap();
+        let claim_driver = AccessPathCandidate {
+            method: AccessMethod::ExactLookup,
+            entity: EntityKind::Claim,
+            alias: "c".into(),
+            constraint: AccessConstraint::Predicate { ordinal: 0 },
+            estimated_rows: 1,
+            estimated_cost: 2,
+            watermark: 9,
+        };
+        let claim_seek = RelationshipSeekCandidate {
+            strategy: RelationshipAccessStrategy::ClaimDriven,
+            relationship: RelationshipKind::Subject,
+            source_entity: EntityKind::Claim,
+            source_alias: "c".into(),
+            target_entity: EntityKind::Resource,
+            target_alias: "r".into(),
+            method: AccessMethod::ExactLookup,
+            estimated_lookups: 2,
+            estimated_rows: 1,
+            estimated_cost: 6,
+            watermark: 9,
+        };
+        let resource_seek = RelationshipSeekCandidate {
+            strategy: RelationshipAccessStrategy::ResourceDriven,
+            relationship: RelationshipKind::Subject,
+            source_entity: EntityKind::Resource,
+            source_alias: "r".into(),
+            target_entity: EntityKind::Claim,
+            target_alias: "c".into(),
+            method: AccessMethod::ExactLookup,
+            estimated_lookups: 1_800,
+            estimated_rows: 900,
+            estimated_cost: 5_400,
+            watermark: 9,
+        };
+        let statistics = QueryStatistics {
+            snapshot: 9,
+            fresh: true,
+            source: StatisticsSource::IncrementalCatalog,
+            claim_rows: 1_000,
+            resource_rows: 1_000,
+            evidence_rows: 0,
+            left_filtered_rows: 1,
+            right_filtered_rows: 900,
+            average_degree_milli: 2_000,
+            index_watermark: 9,
+            access_paths: vec![claim_driver],
+            relationship_seeks: vec![resource_seek.clone(), claim_seek.clone()],
+        };
+
+        let selected = BuiltinCostPlanner
+            .plan(&query, &logical, &statistics)
+            .unwrap();
+        let access = selected.relationship_access.as_ref().unwrap();
+        assert_eq!(access.strategy, RelationshipAccessStrategy::ClaimDriven);
+        assert_eq!(access.driver_paths.len(), 1);
+        assert_eq!(access.seek.relationship, RelationshipKind::Subject);
+        assert_eq!(
+            selected.operators,
+            vec![
+                PhysicalOperator::ClaimThenIdentityLookup,
+                PhysicalOperator::ExactIndexLookup,
+                PhysicalOperator::RelationshipEndpointLookup,
+                PhysicalOperator::StablePagination,
+            ]
+        );
+
+        let reversed = QueryStatistics {
+            relationship_seeks: vec![claim_seek.clone(), resource_seek],
+            ..statistics.clone()
+        };
+        assert_eq!(
+            selected,
+            BuiltinCostPlanner
+                .plan(&query, &logical, &reversed)
+                .unwrap()
+        );
+
+        let small_driver = QueryStatistics {
+            claim_rows: 1,
+            resource_rows: 100,
+            right_filtered_rows: 1,
+            relationship_seeks: vec![claim_seek.clone()],
+            ..statistics.clone()
+        };
+        let small_selected = BuiltinCostPlanner
+            .plan(&query, &logical, &small_driver)
+            .unwrap();
+        let small_access = small_selected.relationship_access.as_ref().unwrap();
+        assert_eq!(
+            small_access.strategy,
+            RelationshipAccessStrategy::ClaimDriven
+        );
+        assert!(small_access.driver_paths.is_empty());
+        assert_eq!(
+            small_selected.operators,
+            vec![
+                PhysicalOperator::ClaimThenIdentityLookup,
+                PhysicalOperator::RelationshipEndpointLookup,
+                PhysicalOperator::StablePagination,
+            ]
+        );
+
+        let stale = QueryStatistics {
+            fresh: false,
+            ..statistics
+        };
+        assert!(
+            BuiltinCostPlanner
+                .plan(&query, &logical, &stale)
+                .unwrap()
+                .relationship_access
+                .is_none()
+        );
+    }
+
+    #[test]
     fn cost_planner_estimates_single_entity_rows_without_a_synthetic_join_side() {
         let (query, logical) = compile(
             "MATCH (c:Claim) RETURN c.id LIMIT 5",
@@ -1807,6 +2169,7 @@ mod tests {
             average_degree_milli: 0,
             index_watermark: 9,
             access_paths: Vec::new(),
+            relationship_seeks: Vec::new(),
         };
 
         let plan = BuiltinCostPlanner
@@ -1849,6 +2212,7 @@ mod tests {
             average_degree_milli: 0,
             index_watermark: 9,
             access_paths: vec![candidate.clone()],
+            relationship_seeks: Vec::new(),
         };
 
         let indexed = BuiltinCostPlanner
@@ -1942,6 +2306,7 @@ mod tests {
                     estimated_cost: 4,
                     watermark: 9,
                 }],
+                relationship_seeks: Vec::new(),
             };
 
             let plan = BuiltinCostPlanner
@@ -1978,6 +2343,7 @@ mod tests {
                 estimated_cost: 4,
                 watermark: 9,
             }],
+            relationship_seeks: Vec::new(),
         };
         assert_eq!(
             BuiltinCostPlanner

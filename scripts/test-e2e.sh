@@ -178,13 +178,20 @@ echo "${typed_prefix_query}" | grep -q "${artifact_id}"
 echo "${typed_prefix_query}" | grep -q '"physical_operators":\["prefix_index_lookup"'
 echo "${typed_prefix_query}" | grep -q '"actual_access_operator":"prefix_index_lookup"'
 echo "${typed_prefix_query}" | grep -q '"candidate_rows":1'
-relationship_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE r.kind = '\''entity'\'' RETURN c.id, r.id LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100,"deadline_ms":1000,"consistency":"strict"}')"
+relationship_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE c.subject = '\''entity:server-2'\'' AND r.kind = '\''entity'\'' RETURN c.id, r.id LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${relationship_query}" | grep -q '"r.id":"resource-server-2"'
 echo "${relationship_query}" | grep -q '"relationship_expand"'
 echo "${relationship_query}" | grep -q '"join_probe_rows":1'
 echo "${relationship_query}" | grep -q '"planner_profile":"cognivium-cost-v1"'
 echo "${relationship_query}" | grep -q '"physical_plan_digest":"blake3:'
 echo "${relationship_query}" | grep -q '"statistics_stale":false'
+echo "${relationship_query}" | grep -q '"relationship_endpoint_lookup"'
+echo "${relationship_query}" | grep -q '"actual_access_operator":"relationship_endpoint_lookup"'
+echo "${relationship_query}" | grep -q '"candidate_rows_by_path":\[1\]'
+object_relationship_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:OBJECT]->(r:Resource) WHERE r.id = '\''resource-server-2'\'' RETURN c.id, r.id LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100,"deadline_ms":1000,"consistency":"strict"}')"
+echo "${object_relationship_query}" | grep -q '"r.id":"resource-server-2"'
+echo "${object_relationship_query}" | grep -Eq '"(claim_then_identity_lookup|resource_then_claim_adjacency)"'
+echo "${object_relationship_query}" | grep -q '"actual_access_operator":"relationship_endpoint_lookup"'
 relationship_count="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN COUNT(*) LIMIT 1","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100}')"
 echo "${relationship_count}" | grep -q '"count":1'
 path_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:RELATED*1..2]->(n:Claim) WHERE c.subject = '\''path:2'\'' RETURN c.id, n.subject LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100,"max_path_frontier":100,"max_expanded_edges":1000}')"
@@ -241,7 +248,9 @@ curl --fail --silent "http://127.0.0.1:${port}/v1/resources/${artifact_id}?snaps
 curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-e2e" -H 'authorization: Bearer integration-key' | grep -q '"kind":"episodic"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/execution-receipts/${receipt_id}" -H 'authorization: Bearer integration-key' | grep -q 'inv-e2e'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim) FOR VALID TIME AS OF 1 AS OF SYSTEM TIME 1 RETURN c","max_rows":10}' | grep -q 'entity:server-1'
-curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN c.id, r.id LIMIT 10","valid_time":1,"max_rows":10}' | grep -q 'resource-server-2'
+restarted_relationship_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE c.subject = '\''entity:server-2'\'' AND r.kind = '\''entity'\'' RETURN c.id, r.id LIMIT 10","valid_time":1,"max_rows":10}')"
+echo "${restarted_relationship_query}" | grep -q 'resource-server-2'
+echo "${restarted_relationship_query}" | grep -q '"actual_access_operator":"relationship_endpoint_lookup"'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim)-[:RELATED*1..2]->(n:Claim) WHERE c.subject = '\''path:2'\'' RETURN n.subject LIMIT 10","valid_time":1,"max_rows":10}' | grep -q 'entity:server-2'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
@@ -257,4 +266,4 @@ curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Beare
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":2'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/range/prefix/temporal/intersection access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'

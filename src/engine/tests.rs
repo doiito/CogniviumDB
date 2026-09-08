@@ -2065,8 +2065,8 @@ fn query_pipeline_enforces_tenant_time_policy_parameters_and_explain() {
         )
         .unwrap();
     assert!(historical_relationship.rows.is_empty());
-    assert!(
-        db.query(
+    let bounded_relationship = db
+        .query(
             "tenant-a",
             &QueryRequest {
                 cypher: "MATCH (c:Claim)-[:SUBJECT]->(r:Resource) RETURN c.id, r.id LIMIT 10"
@@ -2083,7 +2083,12 @@ fn query_pipeline_enforces_tenant_time_policy_parameters_and_explain() {
                 consistency: "strict".into(),
             },
         )
-        .is_err()
+        .unwrap();
+    assert!(
+        bounded_relationship
+            .plan
+            .join_build_rows
+            .is_some_and(|rows| rows <= 1)
     );
     assert!(
         db.query(
@@ -2240,6 +2245,7 @@ fn query_pipeline_enforces_tenant_time_policy_parameters_and_explain() {
         statistics_stale: false,
         statistics_source: StatisticsSource::IncrementalCatalog,
         access_paths: Vec::new(),
+        relationship_access: None,
         digest: Digest::blake3(format!("{operator:?}").as_bytes()),
     };
     let limits = QueryExecutionLimits {
@@ -2249,24 +2255,29 @@ fn query_pipeline_enforces_tenant_time_policy_parameters_and_explain() {
         max_expanded_edges: 10_000,
         max_sort_rows: 1_000,
     };
+    let claim_index = db.claim_index.read().unwrap();
+    let resource_index = db.resource_index.read().unwrap();
+    let context = || QueryExecutionContext {
+        started: Instant::now(),
+        deadline: Duration::from_secs(1),
+        limits,
+        claim_index: claim_index.as_ref(),
+        resource_index: resource_index.as_ref(),
+    };
     let claim_oracle = execute_relationship_query(
         &state,
         "tenant-a",
         &bound,
-        Instant::now(),
-        Duration::from_secs(1),
-        limits,
         &physical(PhysicalOperator::ClaimThenIdentityLookup),
+        context(),
     )
     .unwrap();
     let resource_oracle = execute_relationship_query(
         &state,
         "tenant-a",
         &bound,
-        Instant::now(),
-        Duration::from_secs(1),
-        limits,
         &physical(PhysicalOperator::ResourceThenClaimAdjacency),
+        context(),
     )
     .unwrap();
     assert_eq!(claim_oracle.rows, resource_oracle.rows);

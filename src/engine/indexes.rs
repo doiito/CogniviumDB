@@ -1258,6 +1258,7 @@ pub(super) fn resource_index_delta(
 
 pub(super) fn resource_fields(object: &ResourceObject) -> BTreeMap<String, String> {
     let mut fields = BTreeMap::from([
+        ("id".into(), object.id.clone()),
         ("kind".into(), object.payload.type_name().into()),
         ("valid_from".into(), i64::MIN.to_string()),
     ]);
@@ -1431,19 +1432,23 @@ pub(super) fn claim_index_delta(
         .and_then(|value| ResourceId::parse(value).ok())
         .into_iter()
         .collect();
+    let mut fields = BTreeMap::from([
+        ("subject".into(), claim.subject.clone()),
+        ("predicate".into(), claim.predicate.clone()),
+        (
+            "status".into(),
+            format!("{:?}", claim.status).to_lowercase(),
+        ),
+    ]);
+    if let Some(resource_id) = claim.object.resource_id() {
+        fields.insert("object_resource_id".into(), resource_id.to_owned());
+    }
     Ok(IndexDelta {
         commit_seq: CommitSeq(seq),
         tenant: TenantId::parse(&claim.tenant_id).map_err(index_error)?,
         resource_id: ResourceId::parse(&claim.id).map_err(index_error)?,
         operation,
-        fields: BTreeMap::from([
-            ("subject".into(), claim.subject.clone()),
-            ("predicate".into(), claim.predicate.clone()),
-            (
-                "status".into(),
-                format!("{:?}", claim.status).to_lowercase(),
-            ),
-        ]),
+        fields,
         text: Some(format!(
             "{} {} {} {}",
             claim.subject,

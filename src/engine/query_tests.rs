@@ -32,6 +32,27 @@ fn resource_request(
     }
 }
 
+fn relationship_observation(number: usize) -> ObservationInput {
+    ObservationInput {
+        subject: format!("query-access-{number:03}"),
+        predicate: "references".into(),
+        object: TypedValue::Resource(format!("query-access-{number:03}")),
+        valid_from: 0,
+        valid_to: None,
+        confidence: 0.99,
+        evidence: EvidenceInput {
+            artifact_uri: format!("urn:query-access:evidence:{number}"),
+            content_hash: format!("sha256:query-access-{number:03}"),
+            locator: "record:1".into(),
+            trust: 0.99,
+        },
+        text: format!("relationship access {number}"),
+        embedding: Vec::new(),
+        context_hash: None,
+        attributes: BTreeMap::new(),
+    }
+}
+
 #[test]
 fn temporal_access_path_is_current_tenant_safe_and_restartable() {
     let directory = tempfile::tempdir().unwrap();
@@ -247,4 +268,219 @@ fn candidate_intersection_matches_authority_and_falls_back_as_a_unit() {
         fallback.actual_access_operator,
         Some(PhysicalOperator::AuthorityResourceScan)
     );
+}
+
+#[test]
+fn relationship_endpoint_seeks_cover_both_directions_canonical_identity_and_fallback() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for number in 0..64 {
+        db.upsert_resource(
+            "tenant-a",
+            &format!("relationship-resource-{number}"),
+            &resource_request(number, BTreeMap::new()),
+        )
+        .unwrap();
+        db.ingest(
+            "tenant-a",
+            &format!("relationship-claim-{number}"),
+            relationship_observation(number),
+        )
+        .unwrap();
+    }
+    db.upsert_resource(
+        "tenant-a",
+        "relationship-canonical-resource",
+        &ResourceWriteRequest {
+            id: Some("relationship-canonical-id".into()),
+            payload: ResourcePayload::Entity {
+                canonical_id: "relationship:canonical".into(),
+                entity_type: "test".into(),
+                state: "active".into(),
+                aliases: Vec::new(),
+            },
+            attributes: BTreeMap::new(),
+            expected_version: None,
+        },
+    )
+    .unwrap();
+    let mut canonical_claim = relationship_observation(900);
+    canonical_claim.subject = "relationship:canonical".into();
+    canonical_claim.object = TypedValue::String("not-a-resource".into());
+    db.ingest("tenant-a", "relationship-canonical-claim", canonical_claim)
+        .unwrap();
+    db.upsert_resource(
+        "tenant-b",
+        "relationship-cross-tenant-resource",
+        &ResourceWriteRequest {
+            id: Some("query-access-cross-tenant".into()),
+            payload: ResourcePayload::Resource {
+                iri: "urn:query-access:cross-tenant".into(),
+                types: vec!["query-access".into()],
+                scope: "test".into(),
+            },
+            attributes: BTreeMap::new(),
+            expected_version: None,
+        },
+    )
+    .unwrap();
+    let mut cross_tenant_claim = relationship_observation(0);
+    cross_tenant_claim.object = TypedValue::String("tenant-b-only".into());
+    db.ingest(
+        "tenant-b",
+        "relationship-cross-tenant-claim",
+        cross_tenant_claim,
+    )
+    .unwrap();
+
+    let subject_request = query_request(
+        "EXPLAIN ANALYZE MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE c.subject = 'query-access-000' RETURN c.id, r.id LIMIT 100",
+        1,
+    );
+    let subject = db.query("tenant-a", &subject_request).unwrap();
+    assert_eq!(subject.rows.len(), 1);
+    assert_eq!(subject.rows[0]["r.id"], "query-access-000");
+    assert_eq!(
+        subject.plan.actual_access_operator,
+        Some(PhysicalOperator::RelationshipEndpointLookup)
+    );
+    assert!(
+        subject
+            .plan
+            .physical_operators
+            .contains(&PhysicalOperator::ClaimThenIdentityLookup)
+    );
+    assert_eq!(subject.plan.candidate_rows_by_path, vec![1, 1]);
+    assert_eq!(subject.plan.scanned_rows, Some(2));
+
+    let object_request = query_request(
+        "EXPLAIN ANALYZE MATCH (c:Claim)-[:OBJECT]->(r:Resource) WHERE r.id = 'query-access-000' RETURN c.id, r.id LIMIT 100",
+        1,
+    );
+    let object = db.query("tenant-a", &object_request).unwrap();
+    assert_eq!(object.rows.len(), 1);
+    assert_eq!(object.rows[0]["r.id"], "query-access-000");
+    assert_eq!(
+        object.plan.actual_access_operator,
+        Some(PhysicalOperator::RelationshipEndpointLookup)
+    );
+    assert!(
+        object
+            .plan
+            .physical_operators
+            .contains(&PhysicalOperator::ResourceThenClaimAdjacency)
+    );
+    assert_eq!(object.plan.candidate_rows_by_path, vec![1, 1]);
+
+    let canonical = db
+        .query(
+            "tenant-a",
+            &query_request(
+                "EXPLAIN ANALYZE MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE c.subject = 'relationship:canonical' RETURN c.id, r.id LIMIT 100",
+                1,
+            ),
+        )
+        .unwrap();
+    assert_eq!(canonical.rows.len(), 1);
+    assert_eq!(canonical.rows[0]["r.id"], "relationship-canonical-id");
+    assert_eq!(
+        canonical.plan.actual_access_operator,
+        Some(PhysicalOperator::RelationshipEndpointLookup)
+    );
+
+    let historical = db
+        .query(
+            "tenant-a",
+            &query_request(
+                "EXPLAIN ANALYZE MATCH (c:Claim)-[:SUBJECT]->(r:Resource) AS OF SYSTEM TIME 2 WHERE c.subject = 'query-access-000' RETURN c.id, r.id LIMIT 100",
+                1,
+            ),
+        )
+        .unwrap();
+    assert_eq!(historical.rows.len(), 1);
+    assert!(
+        !historical
+            .plan
+            .physical_operators
+            .contains(&PhysicalOperator::RelationshipEndpointLookup)
+    );
+    assert_ne!(
+        historical.plan.actual_access_operator,
+        Some(PhysicalOperator::RelationshipEndpointLookup)
+    );
+
+    let mut over_budget = subject_request.clone();
+    over_budget.max_scan_rows = 1;
+    assert!(db.query("tenant-a", &over_budget).is_err());
+
+    let state = db.state.read().unwrap();
+    let claim_index = db.claim_index.read().unwrap();
+    let resource_index = db.resource_index.read().unwrap();
+    let (bound, logical) = cognivium_query::compile(
+        &subject_request.cypher,
+        &subject_request.parameters,
+        state.commit_seq,
+        1,
+        subject_request.max_rows,
+    )
+    .unwrap();
+    let statistics = query_statistics(
+        &state,
+        "tenant-a",
+        &bound,
+        resource_index.watermark().delta_seq.0,
+        QueryAccessCapabilities::from_indexes(claim_index.as_ref(), resource_index.as_ref()),
+    );
+    let plan = BuiltinCostPlanner
+        .plan(&bound, &logical, &statistics)
+        .unwrap();
+    assert!(plan.relationship_access.is_some());
+    let failing_resource = FailAfterFirstIndex {
+        inner: resource_index.as_ref(),
+        searches: AtomicU64::new(0),
+    };
+    let fallback = execute_bound_query(
+        &state,
+        "tenant-a",
+        &bound,
+        &plan,
+        QueryExecutionContext {
+            started: Instant::now(),
+            deadline: Duration::from_secs(1),
+            limits: QueryExecutionLimits {
+                max_scan_rows: 2_000,
+                max_join_build_rows: 1_000,
+                max_path_frontier: 1_000,
+                max_expanded_edges: 10_000,
+                max_sort_rows: 1_000,
+            },
+            claim_index: claim_index.as_ref(),
+            resource_index: &failing_resource,
+        },
+    )
+    .unwrap();
+    assert_eq!(fallback.rows, subject.rows);
+    assert!(fallback.degraded);
+    assert_eq!(
+        fallback.degradation_reason.as_deref(),
+        Some("INDEX_ACCESS_FAILED")
+    );
+    assert_eq!(
+        fallback.actual_access_operator,
+        Some(PhysicalOperator::ClaimThenIdentityLookup)
+    );
+    drop(resource_index);
+    drop(claim_index);
+    drop(state);
+    drop(db);
+
+    let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for request in [&subject_request, &object_request] {
+        let result = reopened.query("tenant-a", request).unwrap();
+        assert_eq!(result.rows.len(), 1);
+        assert_eq!(
+            result.plan.actual_access_operator,
+            Some(PhysicalOperator::RelationshipEndpointLookup)
+        );
+    }
 }

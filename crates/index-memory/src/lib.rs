@@ -13,6 +13,9 @@ use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
 };
 
+type DocumentKey = (String, String);
+type ExactKey = (String, String, String);
+
 #[derive(Debug, Clone)]
 struct Document {
     fields: BTreeMap<String, String>,
@@ -22,7 +25,8 @@ struct Document {
 
 #[derive(Debug, Default)]
 struct Data {
-    documents: HashMap<(String, String), Document>,
+    documents: HashMap<DocumentKey, Document>,
+    exact: BTreeMap<ExactKey, BTreeSet<String>>,
     watermark: CommitSeq,
 }
 
@@ -100,10 +104,11 @@ impl Index for MemoryIndex {
         }
         let mut ranked: Vec<(ResourceId, f32)> = match query {
             IndexQuery::Exact { field, value, .. } => data
-                .documents
-                .iter()
-                .filter(|((owner, _), doc)| owner == tenant && doc.fields.get(field) == Some(value))
-                .map(|((_, id), _)| (valid_id(id), 1.0))
+                .exact
+                .get(&(tenant.to_owned(), field.clone(), value.clone()))
+                .into_iter()
+                .flatten()
+                .map(|id| (valid_id(id), 1.0))
                 .collect(),
             IndexQuery::FullText {
                 terms, mode, limit, ..
@@ -163,32 +168,86 @@ impl Index for MemoryIndex {
 
     fn statistics(&self) -> Result<IndexStatistics> {
         let data = self.data()?;
+        let document_bytes = data
+            .documents
+            .iter()
+            .map(|((tenant, id), doc)| {
+                tenant.len()
+                    + id.len()
+                    + doc
+                        .fields
+                        .iter()
+                        .map(|(field, value)| field.len() + value.len())
+                        .sum::<usize>()
+                    + doc.text.len()
+                    + doc.vector.len() * std::mem::size_of::<f32>()
+            })
+            .sum::<usize>();
+        let posting_bytes = data
+            .exact
+            .iter()
+            .map(|((tenant, field, value), ids)| {
+                tenant.len()
+                    + field.len()
+                    + value.len()
+                    + ids.iter().map(String::len).sum::<usize>()
+            })
+            .sum::<usize>();
         Ok(IndexStatistics {
             entries: data.documents.len() as u64,
-            bytes: data
-                .documents
-                .values()
-                .map(|doc| doc.text.len() + doc.vector.len() * std::mem::size_of::<f32>())
-                .sum::<usize>() as u64,
-            watermark: self.watermark(),
+            bytes: document_bytes.saturating_add(posting_bytes) as u64,
+            watermark: IndexWatermark {
+                base_seq: CommitSeq(0),
+                delta_seq: data.watermark,
+                schema_generation: Generation(0),
+                policy_generation: Generation(0),
+            },
         })
     }
 
     fn verify(&self) -> Result<()> {
-        if self
-            .data()?
+        let data = self.data()?;
+        if data
             .documents
             .values()
             .flat_map(|doc| &doc.vector)
             .any(|value| !value.is_finite())
         {
-            Err(StableError::new(
+            return Err(StableError::new(
                 "INDEX_CORRUPT",
                 "vector contains a non-finite value",
-            ))
-        } else {
-            Ok(())
+            ));
         }
+        for ((tenant, id), document) in &data.documents {
+            for (field, value) in &document.fields {
+                if !data
+                    .exact
+                    .get(&(tenant.clone(), field.clone(), value.clone()))
+                    .is_some_and(|ids| ids.contains(id))
+                {
+                    return Err(StableError::new(
+                        "INDEX_CORRUPT",
+                        "exact posting is missing",
+                    ));
+                }
+            }
+        }
+        for ((tenant, field, value), ids) in &data.exact {
+            if ids.is_empty()
+                || ids.iter().any(|id| {
+                    data.documents
+                        .get(&(tenant.clone(), id.clone()))
+                        .and_then(|document| document.fields.get(field))
+                        != Some(value)
+                })
+            {
+                return Err(StableError::new(
+                    "INDEX_CORRUPT",
+                    "exact posting does not match its document",
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -198,30 +257,38 @@ impl MutableIndex for MemoryIndex {
             .data
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "index write lock poisoned"))?;
+        let mut next_watermark = data.watermark;
         for delta in deltas {
-            if delta.commit_seq < data.watermark {
+            if delta.commit_seq < next_watermark {
                 return Err(StableError::new(
                     "WATERMARK_REGRESSION",
                     "delta sequence moved backwards",
                 ));
             }
+            next_watermark = delta.commit_seq;
+        }
+        for delta in deltas {
             let key = (
                 delta.tenant.as_str().to_owned(),
                 delta.resource_id.as_str().to_owned(),
             );
             match delta.operation {
                 DeltaOperation::Upsert => {
-                    data.documents.insert(
-                        key,
-                        Document {
-                            fields: delta.fields.clone(),
-                            text: delta.text.clone().unwrap_or_default(),
-                            vector: delta.vector.clone().unwrap_or_default(),
-                        },
-                    );
+                    if let Some(previous) = data.documents.remove(&key) {
+                        remove_exact_postings(&mut data.exact, &key, &previous);
+                    }
+                    let document = Document {
+                        fields: delta.fields.clone(),
+                        text: delta.text.clone().unwrap_or_default(),
+                        vector: delta.vector.clone().unwrap_or_default(),
+                    };
+                    add_exact_postings(&mut data.exact, &key, &document);
+                    data.documents.insert(key, document);
                 }
                 DeltaOperation::Delete => {
-                    data.documents.remove(&key);
+                    if let Some(previous) = data.documents.remove(&key) {
+                        remove_exact_postings(&mut data.exact, &key, &previous);
+                    }
                 }
                 DeltaOperation::Noop => {}
             }
@@ -233,6 +300,39 @@ impl MutableIndex for MemoryIndex {
 
     fn flush(&self) -> Result<IndexWatermark> {
         Ok(self.watermark())
+    }
+}
+
+fn add_exact_postings(
+    exact: &mut BTreeMap<ExactKey, BTreeSet<String>>,
+    key: &DocumentKey,
+    document: &Document,
+) {
+    for (field, value) in &document.fields {
+        exact
+            .entry((key.0.clone(), field.clone(), value.clone()))
+            .or_default()
+            .insert(key.1.clone());
+    }
+}
+
+fn remove_exact_postings(
+    exact: &mut BTreeMap<ExactKey, BTreeSet<String>>,
+    key: &DocumentKey,
+    document: &Document,
+) {
+    let posting_keys: Vec<_> = document
+        .fields
+        .iter()
+        .map(|(field, value)| (key.0.clone(), field.clone(), value.clone()))
+        .collect();
+    for posting_key in posting_keys {
+        if let Some(ids) = exact.get_mut(&posting_key) {
+            ids.remove(&key.1);
+            if ids.is_empty() {
+                exact.remove(&posting_key);
+            }
+        }
     }
 }
 
@@ -279,6 +379,7 @@ impl IndexProvider for MemoryIndexProvider {
         CapabilitySet {
             queries: BTreeSet::from([
                 QueryCapability::Exact,
+                QueryCapability::RelationshipSeek,
                 QueryCapability::FullText,
                 QueryCapability::VectorKnn,
             ]),
@@ -402,7 +503,7 @@ mod tests {
                 tenant: tenant.clone(),
                 resource_id: id.clone(),
                 operation: DeltaOperation::Upsert,
-                fields: BTreeMap::new(),
+                fields: BTreeMap::from([("subject".into(), "entity:old".into())]),
                 text: Some("可验证知识 database".into()),
                 vector: Some(vec![1.0, 0.0]),
                 links: Vec::new(),
@@ -424,9 +525,61 @@ mod tests {
             .unwrap();
         assert!(found.ids.contains(&id));
         assert!(!found.authoritative_acl_checked);
+
+        let exact = index
+            .search(
+                &IndexQuery::Exact {
+                    tenant: tenant.clone(),
+                    field: "subject".into(),
+                    value: "entity:old".into(),
+                    snapshot: CommitSeq(1),
+                },
+                &mut budget,
+            )
+            .unwrap();
+        assert_eq!(exact.ids.len(), 1);
+        let other_tenant = index
+            .search(
+                &IndexQuery::Exact {
+                    tenant: TenantId::parse("tenant-b").unwrap(),
+                    field: "subject".into(),
+                    value: "entity:old".into(),
+                    snapshot: CommitSeq(1),
+                },
+                &mut budget,
+            )
+            .unwrap();
+        assert!(other_tenant.ids.is_empty());
+
         index
             .apply(&[IndexDelta {
                 commit_seq: CommitSeq(2),
+                tenant: tenant.clone(),
+                resource_id: id.clone(),
+                operation: DeltaOperation::Upsert,
+                fields: BTreeMap::from([("subject".into(), "entity:new".into())]),
+                text: Some("updated".into()),
+                vector: Some(vec![0.0, 1.0]),
+                links: Vec::new(),
+            }])
+            .unwrap();
+        for (value, expected) in [("entity:old", 0), ("entity:new", 1)] {
+            let found = index
+                .search(
+                    &IndexQuery::Exact {
+                        tenant: tenant.clone(),
+                        field: "subject".into(),
+                        value: value.into(),
+                        snapshot: CommitSeq(2),
+                    },
+                    &mut budget,
+                )
+                .unwrap();
+            assert_eq!(found.ids.len(), expected);
+        }
+        index
+            .apply(&[IndexDelta {
+                commit_seq: CommitSeq(3),
                 tenant,
                 resource_id: id,
                 operation: DeltaOperation::Delete,
@@ -436,7 +589,58 @@ mod tests {
                 links: Vec::new(),
             }])
             .unwrap();
+        assert_eq!(index.watermark().delta_seq, CommitSeq(3));
+        index.verify().unwrap();
+    }
+
+    #[test]
+    fn non_monotonic_batch_fails_before_document_or_posting_mutation() {
+        let provider_id = ProviderId::parse("memory.hybrid").unwrap();
+        let provider = MemoryIndexProvider::new(provider_id.clone());
+        let descriptor = IndexDescriptor {
+            id: IndexId::parse("claims").unwrap(),
+            provider: provider_id,
+            domain: Domain::Claim,
+            capabilities: provider.capabilities(),
+            format: FormatVersion { major: 1, minor: 0 },
+            generation: Generation(1),
+            config_digest: Digest::blake3(b"{}"),
+        };
+        let index = MemoryIndex::empty(descriptor);
+        let tenant = TenantId::parse("tenant-a").unwrap();
+        let id = ResourceId::parse("claim-atomic").unwrap();
+        let delta = |seq, value: &str| IndexDelta {
+            commit_seq: CommitSeq(seq),
+            tenant: tenant.clone(),
+            resource_id: id.clone(),
+            operation: DeltaOperation::Upsert,
+            fields: BTreeMap::from([("subject".into(), value.into())]),
+            text: None,
+            vector: None,
+            links: Vec::new(),
+        };
+        index.apply(&[delta(2, "entity:stable")]).unwrap();
+
+        assert!(
+            index
+                .apply(&[delta(3, "entity:partial"), delta(2, "entity:invalid")])
+                .is_err()
+        );
         assert_eq!(index.watermark().delta_seq, CommitSeq(2));
+        let mut budget =
+            ResourceBudget::new(10, 1024, Deadline::after(std::time::Duration::from_secs(1)));
+        let stable = index
+            .search(
+                &IndexQuery::Exact {
+                    tenant,
+                    field: "subject".into(),
+                    value: "entity:stable".into(),
+                    snapshot: CommitSeq(2),
+                },
+                &mut budget,
+            )
+            .unwrap();
+        assert!(stable.ids.contains(&id));
         index.verify().unwrap();
     }
 

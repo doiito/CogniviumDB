@@ -1,5 +1,11 @@
 use super::*;
 
+mod access;
+mod relationship_access;
+
+use access::*;
+use relationship_access::*;
+
 impl Database {
     pub fn query(&self, tenant: &str, request: &QueryRequest) -> Result<QueryResponse> {
         if tenant.trim().is_empty() {
@@ -185,6 +191,8 @@ pub(super) struct QueryAccessCapabilities {
     resource_range: Option<u64>,
     resource_prefix: Option<u64>,
     resource_temporal: Option<u64>,
+    claim_relationship_seek: Option<u64>,
+    resource_relationship_seek: Option<u64>,
 }
 
 impl QueryAccessCapabilities {
@@ -211,8 +219,25 @@ impl QueryAccessCapabilities {
                 Domain::Resource,
                 QueryCapability::Temporal,
             ),
+            claim_relationship_seek: relationship_seek_watermark(claim, Domain::Claim),
+            resource_relationship_seek: relationship_seek_watermark(resource, Domain::Resource),
         }
     }
+}
+
+fn relationship_seek_watermark(index: &dyn Index, domain: Domain) -> Option<u64> {
+    (index.descriptor().domain == domain
+        && index
+            .descriptor()
+            .capabilities
+            .queries
+            .contains(&QueryCapability::Exact)
+        && index
+            .descriptor()
+            .capabilities
+            .queries
+            .contains(&QueryCapability::RelationshipSeek))
+    .then_some(index.watermark().delta_seq.0)
 }
 
 pub(super) fn capability_watermark(
@@ -352,10 +377,13 @@ pub(super) fn scan_query_statistics(
             .unwrap_or_default()
     };
     let mut access_paths = Vec::new();
-    if query.relationship.is_none() && query.snapshot == state.commit_seq {
+    if supports_scalar_access(query) && query.snapshot == state.commit_seq {
         for (ordinal, predicate) in query.predicates.iter().enumerate() {
+            let Some(entity) = predicate_entity(query, predicate) else {
+                continue;
+            };
             let Some((method, watermark)) =
-                predicate_access_method(query.entity, predicate, access_capabilities)
+                predicate_access_method(entity, predicate, access_capabilities)
             else {
                 continue;
             };
@@ -365,23 +393,22 @@ pub(super) fn scan_query_statistics(
             let estimated_rows = resources
                 .iter()
                 .filter(|resource| {
-                    query.entity == EntityKind::Resource
+                    entity == EntityKind::Resource
                         && resource_predicate_matches(resource, predicate)
                 })
                 .count() as u64
                 + claims
                     .iter()
                     .filter(|claim| {
-                        query.entity == EntityKind::Claim
-                            && claim_predicate_matches(claim, predicate)
+                        entity == EntityKind::Claim && claim_predicate_matches(claim, predicate)
                     })
                     .count() as u64;
             let estimated_cost = estimated_index_lookup_cost(estimated_rows);
             if let Ok(predicate_ordinal) = u32::try_from(ordinal) {
                 access_paths.push(AccessPathCandidate {
                     method,
-                    entity: query.entity,
-                    alias: query.primary_alias.clone(),
+                    entity,
+                    alias: predicate.alias.clone(),
                     constraint: AccessConstraint::Predicate {
                         ordinal: predicate_ordinal,
                     },
@@ -391,7 +418,7 @@ pub(super) fn scan_query_statistics(
                 });
             }
         }
-        if query.entity == EntityKind::Resource
+        if let Some(alias) = resource_endpoint_alias(query)
             && let Some(watermark) = access_capabilities
                 .resource_temporal
                 .filter(|watermark| *watermark >= query.snapshot)
@@ -403,7 +430,7 @@ pub(super) fn scan_query_statistics(
             access_paths.push(AccessPathCandidate {
                 method: AccessMethod::TemporalLookup,
                 entity: EntityKind::Resource,
-                alias: query.primary_alias.clone(),
+                alias: alias.to_owned(),
                 constraint: AccessConstraint::ValidTime,
                 estimated_rows,
                 estimated_cost: estimated_index_lookup_cost(estimated_rows),
@@ -411,6 +438,17 @@ pub(super) fn scan_query_statistics(
             });
         }
     }
+    let relationship_seeks = if query.snapshot == state.commit_seq {
+        relationship_seek_candidates(
+            query,
+            access_capabilities,
+            left_filtered_rows as u64,
+            right_filtered_rows as u64,
+            average_degree_milli,
+        )
+    } else {
+        Vec::new()
+    };
     QueryStatistics {
         snapshot: query.snapshot,
         fresh: index_watermark >= query.snapshot,
@@ -423,6 +461,7 @@ pub(super) fn scan_query_statistics(
         average_degree_milli,
         index_watermark,
         access_paths,
+        relationship_seeks,
     }
 }
 
@@ -476,10 +515,13 @@ pub(super) fn catalog_query_statistics(
         estimate(&relationship.alias, relationship.entity)
     });
     let mut access_paths = Vec::new();
-    if query.relationship.is_none() {
+    if supports_scalar_access(query) {
         for (ordinal, predicate) in query.predicates.iter().enumerate() {
+            let Some(entity) = predicate_entity(query, predicate) else {
+                continue;
+            };
             let Some((method, watermark)) =
-                predicate_access_method(query.entity, predicate, access_capabilities)
+                predicate_access_method(entity, predicate, access_capabilities)
             else {
                 continue;
             };
@@ -489,14 +531,14 @@ pub(super) fn catalog_query_statistics(
             let estimated_rows = catalog_predicate_rows(
                 &state.statistics,
                 tenant,
-                statistics_domain(query.entity),
+                statistics_domain(entity),
                 predicate,
             );
             if let Ok(predicate_ordinal) = u32::try_from(ordinal) {
                 access_paths.push(AccessPathCandidate {
                     method,
-                    entity: query.entity,
-                    alias: query.primary_alias.clone(),
+                    entity,
+                    alias: predicate.alias.clone(),
                     constraint: AccessConstraint::Predicate {
                         ordinal: predicate_ordinal,
                     },
@@ -506,7 +548,7 @@ pub(super) fn catalog_query_statistics(
                 });
             }
         }
-        if query.entity == EntityKind::Resource
+        if let Some(alias) = resource_endpoint_alias(query)
             && let Some(watermark) = access_capabilities
                 .resource_temporal
                 .filter(|watermark| *watermark >= query.snapshot)
@@ -519,7 +561,7 @@ pub(super) fn catalog_query_statistics(
             access_paths.push(AccessPathCandidate {
                 method: AccessMethod::TemporalLookup,
                 entity: EntityKind::Resource,
-                alias: query.primary_alias.clone(),
+                alias: alias.to_owned(),
                 constraint: AccessConstraint::ValidTime,
                 estimated_rows,
                 estimated_cost: estimated_index_lookup_cost(estimated_rows),
@@ -527,6 +569,13 @@ pub(super) fn catalog_query_statistics(
             });
         }
     }
+    let relationship_seeks = relationship_seek_candidates(
+        query,
+        access_capabilities,
+        left_filtered_rows,
+        right_filtered_rows,
+        state.statistics.average_claim_degree_milli(tenant),
+    );
     QueryStatistics {
         snapshot: query.snapshot,
         fresh: true,
@@ -539,7 +588,99 @@ pub(super) fn catalog_query_statistics(
         average_degree_milli: state.statistics.average_claim_degree_milli(tenant),
         index_watermark,
         access_paths,
+        relationship_seeks,
     }
+}
+
+fn supports_scalar_access(query: &BoundQuery) -> bool {
+    query.relationship.as_ref().is_none_or(|relationship| {
+        matches!(
+            relationship.kind,
+            RelationshipKind::Subject | RelationshipKind::Object
+        )
+    })
+}
+
+fn predicate_entity(query: &BoundQuery, predicate: &BoundPredicate) -> Option<EntityKind> {
+    if predicate.alias == query.primary_alias {
+        return Some(query.entity);
+    }
+    query
+        .relationship
+        .as_ref()
+        .filter(|relationship| relationship.alias == predicate.alias)
+        .map(|relationship| relationship.entity)
+}
+
+fn resource_endpoint_alias(query: &BoundQuery) -> Option<&str> {
+    if query.entity == EntityKind::Resource {
+        return Some(&query.primary_alias);
+    }
+    query
+        .relationship
+        .as_ref()
+        .filter(|relationship| relationship.entity == EntityKind::Resource)
+        .map(|relationship| relationship.alias.as_str())
+}
+
+fn relationship_seek_candidates(
+    query: &BoundQuery,
+    capabilities: QueryAccessCapabilities,
+    left_filtered_rows: u64,
+    right_filtered_rows: u64,
+    average_degree_milli: u64,
+) -> Vec<RelationshipSeekCandidate> {
+    let Some(relationship) = query.relationship.as_ref().filter(|relationship| {
+        query.entity == EntityKind::Claim
+            && relationship.entity == EntityKind::Resource
+            && matches!(
+                relationship.kind,
+                RelationshipKind::Subject | RelationshipKind::Object
+            )
+    }) else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    if let Some(watermark) = capabilities.resource_relationship_seek {
+        let estimated_lookups = left_filtered_rows.saturating_mul(2);
+        let estimated_rows = left_filtered_rows
+            .saturating_mul(2)
+            .min(right_filtered_rows);
+        candidates.push(RelationshipSeekCandidate {
+            strategy: RelationshipAccessStrategy::ClaimDriven,
+            relationship: relationship.kind,
+            source_entity: EntityKind::Claim,
+            source_alias: query.primary_alias.clone(),
+            target_entity: EntityKind::Resource,
+            target_alias: relationship.alias.clone(),
+            method: AccessMethod::ExactLookup,
+            estimated_lookups,
+            estimated_rows,
+            estimated_cost: estimated_lookups.saturating_add(estimated_rows.saturating_mul(4)),
+            watermark,
+        });
+    }
+    if let Some(watermark) = capabilities.claim_relationship_seek {
+        let identities = right_filtered_rows.saturating_mul(2);
+        let estimated_rows = identities
+            .saturating_mul(average_degree_milli.max(1))
+            .div_ceil(1_000)
+            .min(left_filtered_rows);
+        candidates.push(RelationshipSeekCandidate {
+            strategy: RelationshipAccessStrategy::ResourceDriven,
+            relationship: relationship.kind,
+            source_entity: EntityKind::Resource,
+            source_alias: relationship.alias.clone(),
+            target_entity: EntityKind::Claim,
+            target_alias: query.primary_alias.clone(),
+            method: AccessMethod::ExactLookup,
+            estimated_lookups: identities,
+            estimated_rows,
+            estimated_cost: identities.saturating_add(estimated_rows.saturating_mul(4)),
+            watermark,
+        });
+    }
+    candidates
 }
 
 const fn statistics_domain(entity: EntityKind) -> StatisticsDomain {
@@ -595,7 +736,7 @@ fn estimated_index_lookup_cost(estimated_rows: u64) -> u64 {
 }
 
 pub(super) fn resource_scalar_field(field: &str) -> bool {
-    field == "kind"
+    matches!(field, "id" | "kind")
         || field
             .strip_prefix("attr.")
             .is_some_and(|name| !name.is_empty())
@@ -658,7 +799,7 @@ pub(super) fn catalog_predicate_rows(
 
 pub(super) fn query_scalar_key(predicate: &BoundPredicate) -> Option<(String, String)> {
     if predicate.operator != PredicateOperator::Equal
-        || predicate.field != "kind"
+        || !matches!(predicate.field.as_str(), "id" | "kind")
             && predicate
                 .field
                 .strip_prefix("attr.")
@@ -758,15 +899,7 @@ pub(super) fn execute_bound_query(
         return execute_evidence_query(state, tenant, query, started, deadline, limits);
     }
     if query.relationship.is_some() {
-        return execute_relationship_query(
-            state,
-            tenant,
-            query,
-            started,
-            deadline,
-            limits,
-            physical_plan,
-        );
+        return execute_relationship_query(state, tenant, query, physical_plan, context);
     }
     let mut degradation_reason = None;
     if !physical_plan.access_paths.is_empty() {
@@ -925,47 +1058,21 @@ pub(super) fn try_execute_index_query(
         8 * 1024 * 1024,
         Deadline::after(remaining),
     );
-    let mut intersection: Option<cognivium_types::IdSet> = None;
-    let mut candidate_rows_by_path = Vec::with_capacity(accesses.len());
-    let mut single_operator = None;
-    for access in accesses {
-        if access.entity != query.entity || access.alias != query.primary_alias {
-            return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
-        }
-        let Some((index_query, capability, operator)) =
-            index_query_for_access(access, query, tenant_id.clone())
-        else {
-            return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
-        };
-        if !index
-            .descriptor()
-            .capabilities
-            .queries
-            .contains(&capability)
-            || index.watermark().delta_seq.0 < query.snapshot
-        {
-            return Ok(IndexAccessAttempt::Fallback("INDEX_ACCESS_UNAVAILABLE"));
-        }
-        let candidates = match index.search(&index_query, &mut budget) {
-            Ok(candidates) => candidates,
-            Err(_) => return Ok(IndexAccessAttempt::Fallback("INDEX_ACCESS_FAILED")),
-        };
-        if candidates.validate().is_err()
-            || candidates.domain != expected_domain
-            || candidates.snapshot != CommitSeq(query.snapshot)
-            || candidates.ids.len() > limits.max_scan_rows
-        {
-            return Ok(IndexAccessAttempt::Fallback("INDEX_CANDIDATE_CONTRACT"));
-        }
-        candidate_rows_by_path.push(candidates.ids.len());
-        intersection = Some(match intersection {
-            Some(current) => current.intersection(&candidates.ids),
-            None => candidates.ids,
-        });
-        single_operator = Some(operator);
-    }
-
-    let candidates = intersection.unwrap_or_default();
+    let fetched = match AccessSession::new(
+        index,
+        expected_domain,
+        query,
+        &tenant_id,
+        &mut budget,
+        limits.max_scan_rows,
+    )
+    .fetch_selected(query.entity, &query.primary_alias, accesses)
+    {
+        Ok(fetched) => fetched,
+        Err(AccessFailure::Deadline) => return Err(Error::DeadlineExceeded),
+        Err(error) => return Ok(IndexAccessAttempt::Fallback(error.degradation_code())),
+    };
+    let candidates = fetched.ids;
     let candidate_rows = candidates.len();
     let mut scanned_rows = 0_usize;
     let mut count = 0_usize;
@@ -1036,13 +1143,9 @@ pub(super) fn try_execute_index_query(
         path_frontier_rows: 0,
         expanded_edges: 0,
         sort_rows,
-        actual_access_operator: Some(if accesses.len() == 1 {
-            single_operator.expect("validated access path has an operator")
-        } else {
-            PhysicalOperator::CandidateIntersect
-        }),
+        actual_access_operator: Some(fetched.operator),
         candidate_rows: Some(candidate_rows),
-        candidate_rows_by_path,
+        candidate_rows_by_path: fetched.rows_by_path,
         degraded: false,
         degradation_reason: None,
     }))
@@ -1252,18 +1355,36 @@ pub(super) fn execute_relationship_query(
     state: &State,
     tenant: &str,
     query: &BoundQuery,
-    started: Instant,
-    deadline: Duration,
-    limits: QueryExecutionLimits,
     physical_plan: &PhysicalPlan,
+    context: QueryExecutionContext<'_>,
 ) -> Result<QueryExecution> {
+    let mut degradation_reason = None;
+    if physical_plan.relationship_access.is_some() {
+        match try_execute_relationship_index(state, tenant, query, physical_plan, context)? {
+            RelationshipAccessAttempt::Executed(execution) => return Ok(execution),
+            RelationshipAccessAttempt::Fallback(reason) => {
+                degradation_reason = Some(reason.to_owned())
+            }
+        }
+    }
+    let QueryExecutionContext {
+        started,
+        deadline,
+        limits,
+        claim_index: _,
+        resource_index: _,
+    } = context;
     if physical_plan
         .operators
         .contains(&PhysicalOperator::ResourceThenClaimAdjacency)
     {
-        return execute_resource_then_claim_relationship(
+        let mut execution = execute_resource_then_claim_relationship(
             state, tenant, query, started, deadline, limits,
-        );
+        )?;
+        execution.actual_access_operator = Some(PhysicalOperator::ResourceThenClaimAdjacency);
+        execution.degraded = degradation_reason.is_some();
+        execution.degradation_reason = degradation_reason;
+        return Ok(execution);
     }
     let relationship = query
         .relationship
@@ -1395,11 +1516,11 @@ pub(super) fn execute_relationship_query(
         path_frontier_rows: 0,
         expanded_edges: 0,
         sort_rows,
-        actual_access_operator: None,
+        actual_access_operator: Some(PhysicalOperator::ClaimThenIdentityLookup),
         candidate_rows: None,
         candidate_rows_by_path: Vec::new(),
-        degraded: false,
-        degradation_reason: None,
+        degraded: degradation_reason.is_some(),
+        degradation_reason,
     })
 }
 

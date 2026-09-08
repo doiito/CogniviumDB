@@ -20,6 +20,7 @@ pub enum QueryCapability {
     VectorKnn,
     GraphExpand,
     Temporal,
+    RelationshipSeek,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

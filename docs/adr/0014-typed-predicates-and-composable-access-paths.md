@@ -1,6 +1,6 @@
 # ADR-0014：Typed predicate 与可组合访问路径
 
-状态：Accepted（typed predicate、current Claim exact、Resource exact/range/prefix/temporal 与最多三路同 ID 域交集已实现；关系端点下推与 typed number ordered codec 待实现）
+状态：Accepted（typed predicate、current Claim exact、Resource exact/range/prefix/temporal、最多三路同 ID 域交集与关系端点 seek 已实现；typed number ordered codec 待实现）
 
 ## 背景
 

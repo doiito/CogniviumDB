@@ -1,6 +1,6 @@
 # 查询语言、Binder、Planner 与 Explain 设计
 
-状态：Implemented v1 + v2 typed 关系、排序分页与成本物理规划纵向切片；其余兼容和规模认证按需求矩阵推进
+状态：Implemented v1 + v2 typed 关系、排序分页、组合 access path 与关系端点物理规划纵向切片；其余兼容和规模认证按需求矩阵推进
 
 ## 目标与兼容边界
 
@@ -55,7 +55,7 @@ QueryContext 至少包含 tenant、snapshot、valid time、deadline、max rows�
 ## 一致性、预算和确定性
 
 - 整个执行固定一个 snapshot；高于 durable head 的 system time 拒绝。
-- v1 权威扫描提供 strict 语义；未来物理索引必须声明 watermark，落后时回退、补扫或等待。
+- 权威扫描提供 strict 语义；所有物理索引必须声明 watermark，落后时回退、补扫或等待。
 - executor 在每个 operator 检查 deadline、scan 和 join-build budget；超过预算返回错误，不返回未声明的部分结果。
 - 行按资源 ID 稳定排序后应用 limit；参数、plan、policy和 generation 摘要进入 trace。
 - `EXPLAIN` 不执行数据访问；`EXPLAIN ANALYZE` 执行并返回 sanitized actual rows/timing。
@@ -66,19 +66,21 @@ LogicalPlan 使用枚举树表达语义算子，PhysicalPlan 独立表达访问�
 
 Provider-neutral index access path 采用 [ADR-0012](adr/0012-provider-neutral-index-access-paths.md)：query crate 只接收算法无关的候选能力、constraint、成本与水位，Engine 才持有具体 index handle。已实现 current-snapshot Claim exact 与 Resource exact/range/prefix/temporal lookup；Planner 在可编码谓词与 valid-time 约束中稳定枚举单路径和最多三路同 ID 域交集，并把选择写入 physical digest。执行器完整取得所有分支候选后才交集，再回到权威 State 复核 tenant、双时态、删除和全部 predicate；任一分支陈旧、错误或过预算都丢弃整个组合并回退 authority scan。trace 分离 planned/actual operator、每路候选数、交集后候选数和 degradation reason。
 
-热路径统计目录采用 [ADR-0013](adr/0013-versioned-incremental-statistics-catalog.md)：以 durable record 的 before/after mutation 同步维护 tenant/domain 行数、typed exact frequency 和 Claim identity degree，watermark 与 commit sequence 同步推进；current snapshot 使用 O(predicate count) 目录读取，历史或不一致水位回退 snapshot scan。统计只影响成本，不能替代任何权威过滤。
+关系访问采用 [ADR-0016](adr/0016-relationship-endpoint-index-seeks.md)：`RelationshipAccessPlan` 独立表达 Claim/Resource 驱动策略、0..3 路驱动候选与动态端点 seek。`SUBJECT`/`OBJECT` 可按 Resource ID 或 Entity canonical identity 双向定位；只有 descriptor 同时声明 `Exact` 与 `RelationshipSeek` 且 watermark 覆盖 current snapshot 时才参与成本比较。执行器在发出结果前完成全部 seek 和权威复核，任一分支失败丢弃整组中间状态；历史查询继续使用 authority join。
 
-Typed comparison 与 access path 组合采用 [ADR-0014](adr/0014-typed-predicates-and-composable-access-paths.md)：公共谓词冻结等值、有序比较和 string prefix 语义；算法无关 constraint 表达 predicate/valid-time；Planner 已能稳定选择单路径或同 ID 域候选交集。关系端点下推和同字段 range bound 合并是下一扩展点。number range 在 typed ordered codec 完成前只执行 authority path，禁止用字符串字典序索引近似。
+热路径统计目录采用 [ADR-0013](adr/0013-versioned-incremental-statistics-catalog.md)、[ADR-0017](adr/0017-atomic-in-place-statistics-deltas.md) 与 [ADR-0019](adr/0019-indexed-statistics-reads.md)：durable record 的 before/after mutation 被规范化为 checked delta，全部 preflight 成功后只原地提交受影响计数；field frequency 通过 `(domain, field, value)` 范围读取，Claim degree 使用可重建聚合。watermark 与 commit sequence 同步推进；历史或不一致水位回退 snapshot scan。统计只影响成本，不能替代任何权威过滤。
+
+Typed comparison 与 access path 组合采用 [ADR-0014](adr/0014-typed-predicates-and-composable-access-paths.md)：公共谓词冻结等值、有序比较和 string prefix 语义；算法无关 constraint 表达 predicate/valid-time；Planner 已能稳定选择单路径、同 ID 域候选交集或关系端点 seek。同字段 range bound 合并是下一扩展点。number range 在 typed ordered codec 完成前只执行 authority path，禁止用字符串字典序索引近似。
 
 ## 验收门禁
 
 - tokenizer/parser：大小写、空白、转义、参数、非法 token、尾随语句、深度和长度限制。
 - binder：未知 label/alias/field、参数缺失/类型错误、future snapshot、limit 上限。
-- planner：tenant filter 永远存在，双时态算子顺序固定，plan digest 稳定。
-- executor：Claim/Resource 单节点与 `SUBJECT`/`OBJECT`/`EVIDENCED_BY`、`COUNT(*)`，跨租户 canonical ID/Evidence、历史 snapshot、tombstone、状态过滤、稳定 limit、scan/join 超预算。
+- planner：tenant filter 永远存在，双时态算子顺序固定，单路/交集/双向关系 seek 成本选择与 plan digest 稳定。
+- executor：Claim/Resource 单节点与 `SUBJECT`/`OBJECT`/`EVIDENCED_BY`、`COUNT(*)`，跨租户 canonical ID/Evidence、历史 snapshot、tombstone、状态过滤、关系 seek 整组回退、稳定 limit、scan/join 超预算。
 - explain：非 ANALYZE 不读数据；ANALYZE 的 actual rows 与返回结果一致且不泄漏行。
 - HTTP E2E：鉴权、参数化查询、time travel、relationship/count、explain、checkpoint/backup/重启后结果一致。
 
 ## 后续兼容层
 
-排序/SKIP、group 聚合、GraphRAG/verify procedure、写查询、gRPC/Arrow 和完整兼容测试必须逐项进入支持矩阵。在对应 parser、binder、planner、权限和 oracle 测试完成前保持 Unsupported，不使用字符串替换或隐式 REST 转发冒充查询语言实现。
+group 聚合、GraphRAG/verify procedure、写查询、gRPC/Arrow 和完整兼容测试必须逐项进入支持矩阵。在对应 parser、binder、planner、权限和 oracle 测试完成前保持 Unsupported，不使用字符串替换或隐式 REST 转发冒充查询语言实现。

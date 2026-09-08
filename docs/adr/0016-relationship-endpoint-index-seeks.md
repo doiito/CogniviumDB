@@ -1,6 +1,6 @@
 # ADR-0016：关系端点索引 Seek 与整组回退
 
-状态：Accepted（待实现）
+状态：Accepted（Implemented）
 
 ## 背景
 
@@ -29,7 +29,7 @@ Claim-driven `SUBJECT`/`OBJECT` 以每个可见 Claim 的 relationship identity 
 
 ### 3. 成本与选择
 
-StatisticsProvider 为 current `SUBJECT`/`OBJECT` 计划产生两个 relationship seek candidate，前提是目标索引声明 `Exact`、watermark 覆盖 snapshot，且字段 codec 已启用。Planner 分别枚举：
+StatisticsProvider 为 current `SUBJECT`/`OBJECT` 计划产生两个 relationship seek candidate，前提是目标索引同时声明 `Exact` 与 `RelationshipSeek`、watermark 覆盖 snapshot，且字段 codec 已启用。`RelationshipSeek` 也是字段 schema 能力证明：旧 generation 没有该 capability 时必须安全回退，不能假定旧 artifact 已包含新字段。Planner 分别枚举：
 
 - Claim-driven：Claim 权威扫描或 Claim 谓词候选交集 + 每个驱动行的 Resource exact seek + 预估候选权威复核；
 - Resource-driven：Resource 权威扫描或 Resource 谓词/temporal 候选交集 + 每个驱动行的 Claim exact seek + 按 identity degree 预估的权威复核。
@@ -87,3 +87,10 @@ deadline 到期不伪装成降级，直接返回稳定超时。索引故障回�
 ## 后果
 
 关系查询将复用统一 IndexProvider capability、watermark、CandidateSet 和 authority recheck 协议，新的 hash/B-tree/bitmap 实现可替换默认 exact provider，不修改关系语义。代价是物理计划和 trace 需要显式表达驱动端与 seek，并且每个新关系必须提供完整性、授权、回退和性能证明，不能只注册一个字段名。
+
+## 实施证据
+
+- `engine/query/access.rs` 提供共享候选会话，`engine/query/relationship_access.rs` 编排双向驱动、请求内 exact cache、整组回退和权威复核。
+- query crate 的结构化 relationship candidate/plan/operator 进入稳定 physical digest；旧 generation 未声明 `RelationshipSeek` 时安全回退。
+- 单元/集成测试覆盖双向策略、ResourceID/canonical identity、历史回退、跨租户、预算、故障注入、restart 和 authority oracle；HTTP E2E 覆盖两个关系方向与重启。
+- 10k Resource + 10k Claim、100 轮 production 基准中，两种索引计划均只产生 `[1,1]` 候选并复核 2 行；对应 historical authority 路径扫描 20,000 行。完整分位见 `PERFORMANCE.md`。

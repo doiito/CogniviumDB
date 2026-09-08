@@ -296,6 +296,7 @@ impl IndexProvider for ScalarIndexProvider {
         CapabilitySet {
             queries: BTreeSet::from([
                 QueryCapability::Exact,
+                QueryCapability::RelationshipSeek,
                 QueryCapability::Range,
                 QueryCapability::Prefix,
                 QueryCapability::Temporal,
