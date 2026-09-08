@@ -32,7 +32,49 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-targets
       - run: cargo build --locked --workspace --profile production
-      - run: ./scripts/test-e2e.sh
+      - name: Run E2E and export verified backup
+        env:
+          COGNIVIUM_E2E_EXPORT_BACKUP: ${{ runner.temp }}/cognivium-portable-backup
+        run: ./scripts/test-e2e.sh
+      - name: Upload portable backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-backup-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/cognivium-portable-backup
+          if-no-files-found: error
+          retention-days: 1
+
+  portable-backup-interchange:
+    name: portable-${{ matrix.source }}-to-${{ matrix.target }}
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - source: x86-64
+            target: arm64
+            runner: ubuntu-24.04-arm
+          - source: arm64
+            target: x86-64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.94.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Download peer-architecture backup
+        uses: actions/download-artifact@v4
+        with:
+          name: portable-backup-${{ matrix.source }}
+          path: ${{ runner.temp }}/peer-backup
+      - run: cargo build --locked --profile production --bin cogniviumd
+      - name: Verify and query peer-architecture backup
+        env:
+          COGNIVIUM_PORTABLE_SOURCE: ${{ matrix.source }}
+        run: ./scripts/test-portable-backup.sh "${{ runner.temp }}/peer-backup"
 
   audit:
     runs-on: ubuntu-24.04

@@ -3,6 +3,7 @@ set -euo pipefail
 
 test_parent="${TMPDIR:-/tmp}"
 test_root="$(mktemp -d "${test_parent%/}/cognivium-e2e.XXXXXX")"
+export_backup="${COGNIVIUM_E2E_EXPORT_BACKUP:-}"
 server_pid=""
 cleanup() {
   if [[ -n "${server_pid}" ]]; then
@@ -321,5 +322,18 @@ restarted_graph_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}
 echo "${restarted_graph_bundle}" | grep -q 'path:1'
 echo "${restarted_graph_bundle}" | grep -q '"graph_access_operator":"CsrCscGraphExpand"'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
+
+kill -TERM "${server_pid}"
+wait "${server_pid}"
+server_pid=""
+if [[ -n "${export_backup}" ]]; then
+  if [[ "${export_backup}" != /* || "${export_backup}" = "/" || -e "${export_backup}" ]]; then
+    echo 'COGNIVIUM_E2E_EXPORT_BACKUP must be an absolute nonexistent non-root path' >&2
+    exit 1
+  fi
+  cp -a "${test_root}/backup" "${export_backup}"
+  exported_verify_output="$(target/production/cogniviumd verify --data-dir "${export_backup}")"
+  assert_contains "${exported_verify_output}" '"valid": true' 'exported backup verify'
+fi
 
 echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN and CSR/CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'
