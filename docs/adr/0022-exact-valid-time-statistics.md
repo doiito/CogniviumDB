@@ -46,8 +46,8 @@ active(t) = prefix_inclusive(starts, t) - prefix_inclusive(ends, t)
 
 current system snapshot 且 statistics watermark 等于 durable head 时：
 
-- Claim 和 Resource 的 domain rows 都使用请求 valid-time 的累计分布估算；
-- alias 谓词估算与 temporal estimate 取保守最小值；
+- Claim 和 Resource 的 authority scan 输入行数继续使用 system-current domain rows，因为扫描器仍需检查最终被 valid-time 排除的行；
+- Claim 和 Resource 的 alias 输出基数使用请求 valid-time 的累计分布，谓词估算与 temporal estimate 取保守最小值；
 - Temporal access candidate 复用同一估算；
 - Evidence 继续使用提交可见行数，不伪造 valid-time；
 - trace 继续只公开量化后的行数与 `incremental_catalog` 来源。
@@ -58,7 +58,7 @@ current system snapshot 且 statistics watermark 等于 durable head 时：
 
 1. 先交付 `crates/ordered-statistics` 及 BTree oracle、排列、边界、序列化、溢出和结构损坏测试。
 2. 再把 typed interval 和 endpoint delta 接入独立 `statistics` 模块，保留 legacy exact frequency 回退。
-3. 然后修正 Planner 的 Claim/Resource valid-time cardinality，并补 recovery/digest/oracle 测试。
+3. 然后修正 Planner 的 Claim/Resource valid-time 输出 cardinality，同时保留 authority scan 输入成本，并补 recovery/digest/oracle 测试。
 4. 最后增加 100k unique interval production 基准与 HTTP E2E，更新设计、测试、性能和需求矩阵后执行完整发布门禁。
 
 所有新增 Rust 文件受 3,000 行门禁；有序树、统计目录、Planner 编排和 temporal provider 不合并进同一文件。
@@ -85,4 +85,4 @@ current system snapshot 且 statistics watermark 等于 durable head 时：
 
 ## 后果
 
-valid-time 估算从 `O(endpoint NDV)` 解码降为 `O(log endpoint NDV)` 精确累计查询，Claim 与 Resource 使用一致的请求时间基数。代价是每个 current 区间最多增加两个平衡树节点及旋转维护；它们是可重建派生状态，不扩展 durable record 格式。精确端点分布比固定采样占用更多内存，但复用已存在的 distinct 时间域且没有估算误差；超内存压缩必须作为可验证的新统计 provider 单独设计和认证。
+valid-time 输出估算从 `O(endpoint NDV)` 解码降为 `O(log endpoint NDV)` 精确累计查询，Claim 与 Resource 使用一致的请求时间基数，同时 authority scan 成本仍反映其输入工作量。代价是每个 current 区间最多增加两个平衡树节点及旋转维护；它们是可重建派生状态，不扩展 durable record 格式。精确端点分布比固定采样占用更多内存，但复用已存在的 distinct 时间域且没有估算误差；超内存压缩必须作为可验证的新统计 provider 单独设计和认证。
