@@ -1,6 +1,6 @@
 # ADR-0012：Provider-neutral 查询索引访问路径
 
-状态：Accepted（实现待本 ADR 合入后开始）
+状态：Accepted
 
 ## 背景
 

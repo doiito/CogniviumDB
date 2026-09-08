@@ -14,8 +14,8 @@ use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_index_ann::AnnIndexProvider;
 use cognivium_index_api::{
     AnalyzerRegistry, ArtifactKey, ArtifactManifestSeed, ArtifactStore, DeltaOperation,
-    FormatVersion, IndexBuildOutput, IndexDelta, IndexDescriptor, IndexProvider, IndexRegistry,
-    MutableIndex, VectorAlgorithmRegistry, descriptor_digest,
+    FormatVersion, Index, IndexBuildOutput, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery,
+    IndexRegistry, MutableIndex, QueryCapability, VectorAlgorithmRegistry, descriptor_digest,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_bm25::Bm25IndexProvider;
@@ -23,9 +23,9 @@ use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_query::{
-    BoundPredicate, BoundProjection, BoundQuery, BuiltinCostPlanner, EntityKind, ExplainMode,
-    PhysicalOperator, PhysicalPlan, PhysicalPlanner, QueryStatistics, RelationshipKind,
-    StatisticsProvider,
+    AccessMethod, AccessPathCandidate, BoundPredicate, BoundProjection, BoundQuery,
+    BuiltinCostPlanner, EntityKind, ExplainMode, PhysicalOperator, PhysicalPlan, PhysicalPlanner,
+    QueryStatistics, RelationshipKind, StatisticsProvider,
 };
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
@@ -2928,6 +2928,7 @@ impl Database {
         let claim_index = self.claim_index.read().map_err(lock_error)?;
         let claim_vector_index = self.claim_vector_index.read().map_err(lock_error)?;
         let resource_index = self.resource_index.read().map_err(lock_error)?;
+        let resource_index_handle = Arc::clone(&resource_index);
         let index_watermark = claim_index
             .watermark()
             .delta_seq
@@ -2937,6 +2938,13 @@ impl Database {
             state: &state,
             tenant,
             index_watermark,
+            resource_exact_watermark: (resource_index.descriptor().domain == Domain::Resource
+                && resource_index
+                    .descriptor()
+                    .capabilities
+                    .queries
+                    .contains(&QueryCapability::Exact))
+            .then_some(resource_index.watermark().delta_seq.0),
         }
         .statistics(&query)
         .map_err(query_error)?;
@@ -2962,6 +2970,8 @@ impl Database {
             statistics_stale: physical_plan.statistics_stale,
             actual_rows: None,
             filtered_rows: None,
+            actual_access_operator: None,
+            candidate_rows: None,
             scanned_rows: None,
             join_build_rows: None,
             join_probe_rows: None,
@@ -3004,20 +3014,25 @@ impl Database {
             &state,
             tenant,
             &query,
-            started,
-            deadline,
-            QueryExecutionLimits {
-                max_scan_rows: request.max_scan_rows,
-                max_join_build_rows: request.max_join_build_rows,
-                max_path_frontier: request.max_path_frontier,
-                max_expanded_edges: request.max_expanded_edges,
-                max_sort_rows: request.max_sort_rows,
-            },
             &physical_plan,
+            QueryExecutionContext {
+                started,
+                deadline,
+                limits: QueryExecutionLimits {
+                    max_scan_rows: request.max_scan_rows,
+                    max_join_build_rows: request.max_join_build_rows,
+                    max_path_frontier: request.max_path_frontier,
+                    max_expanded_edges: request.max_expanded_edges,
+                    max_sort_rows: request.max_sort_rows,
+                },
+                resource_index: resource_index_handle.as_ref(),
+            },
         )?;
         let rows = execution.rows;
         trace.actual_rows = Some(rows.len());
         trace.filtered_rows = Some(execution.scanned_rows.saturating_sub(rows.len()));
+        trace.actual_access_operator = execution.actual_access_operator;
+        trace.candidate_rows = execution.candidate_rows;
         trace.scanned_rows = Some(execution.scanned_rows);
         trace.join_build_rows = Some(execution.join_build_rows);
         trace.join_probe_rows = Some(execution.join_probe_rows);
@@ -3025,6 +3040,8 @@ impl Database {
         trace.expanded_edges = Some(execution.expanded_edges);
         trace.sort_rows = Some(execution.sort_rows);
         trace.elapsed_micros = Some(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX));
+        trace.degraded = execution.degraded;
+        trace.degradation_reason = execution.degradation_reason;
         Ok(QueryResponse {
             mode: query.explain,
             snapshot_seq: query.snapshot,
@@ -4496,6 +4513,7 @@ fn query_statistics(
     tenant: &str,
     query: &BoundQuery,
     index_watermark: u64,
+    resource_exact_watermark: Option<u64>,
 ) -> QueryStatistics {
     let claims: Vec<_> = state
         .claim_versions
@@ -4593,6 +4611,35 @@ fn query_statistics(
             .checked_div(degrees.len() as u64)
             .unwrap_or_default()
     };
+    let mut access_paths = Vec::new();
+    if query.entity == EntityKind::Resource
+        && query.relationship.is_none()
+        && query.snapshot == state.commit_seq
+        && let Some(watermark) =
+            resource_exact_watermark.filter(|watermark| *watermark >= query.snapshot)
+    {
+        for (ordinal, predicate) in query.predicates.iter().enumerate() {
+            if query_scalar_key(predicate).is_none() {
+                continue;
+            }
+            let estimated_rows = resources
+                .iter()
+                .filter(|resource| resource_predicate_matches(resource, predicate))
+                .count() as u64;
+            let estimated_cost = estimated_rows.saturating_add(1);
+            if let Ok(predicate_ordinal) = u32::try_from(ordinal) {
+                access_paths.push(AccessPathCandidate {
+                    method: AccessMethod::ExactLookup,
+                    entity: EntityKind::Resource,
+                    alias: query.primary_alias.clone(),
+                    predicate_ordinal,
+                    estimated_rows,
+                    estimated_cost,
+                    watermark,
+                });
+            }
+        }
+    }
     QueryStatistics {
         snapshot: query.snapshot,
         fresh: index_watermark >= query.snapshot,
@@ -4603,13 +4650,35 @@ fn query_statistics(
         right_filtered_rows: right_filtered_rows as u64,
         average_degree_milli,
         index_watermark,
+        access_paths,
     }
+}
+
+fn query_scalar_key(predicate: &BoundPredicate) -> Option<(String, String)> {
+    if predicate.field != "kind"
+        && predicate
+            .field
+            .strip_prefix("attr.")
+            .is_none_or(|name| name.is_empty())
+    {
+        return None;
+    }
+    let value = match &predicate.value {
+        serde_json::Value::String(value) => value.clone(),
+        serde_json::Value::Number(value) => value.to_string(),
+        serde_json::Value::Bool(value) => value.to_string(),
+        serde_json::Value::Null | serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+            return None;
+        }
+    };
+    Some((predicate.field.clone(), value))
 }
 
 struct EngineQueryStatistics<'a> {
     state: &'a State,
     tenant: &'a str,
     index_watermark: u64,
+    resource_exact_watermark: Option<u64>,
 }
 
 impl StatisticsProvider for EngineQueryStatistics<'_> {
@@ -4619,6 +4688,7 @@ impl StatisticsProvider for EngineQueryStatistics<'_> {
             self.tenant,
             query,
             self.index_watermark,
+            self.resource_exact_watermark,
         ))
     }
 }
@@ -4631,6 +4701,10 @@ struct QueryExecution {
     path_frontier_rows: usize,
     expanded_edges: usize,
     sort_rows: usize,
+    actual_access_operator: Option<PhysicalOperator>,
+    candidate_rows: Option<usize>,
+    degraded: bool,
+    degradation_reason: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -4642,15 +4716,27 @@ struct QueryExecutionLimits {
     max_sort_rows: usize,
 }
 
+#[derive(Clone, Copy)]
+struct QueryExecutionContext<'a> {
+    started: Instant,
+    deadline: Duration,
+    limits: QueryExecutionLimits,
+    resource_index: &'a dyn Index,
+}
+
 fn execute_bound_query(
     state: &State,
     tenant: &str,
     query: &BoundQuery,
-    started: Instant,
-    deadline: Duration,
-    limits: QueryExecutionLimits,
     physical_plan: &PhysicalPlan,
+    context: QueryExecutionContext<'_>,
 ) -> Result<QueryExecution> {
+    let QueryExecutionContext {
+        started,
+        deadline,
+        limits,
+        resource_index: _,
+    } = context;
     if query
         .relationship
         .as_ref()
@@ -4675,6 +4761,13 @@ fn execute_bound_query(
             limits,
             physical_plan,
         );
+    }
+    let mut degradation_reason = None;
+    if physical_plan.access_path.is_some() {
+        match try_execute_resource_exact_query(state, tenant, query, physical_plan, context)? {
+            IndexAccessAttempt::Executed(execution) => return Ok(execution),
+            IndexAccessAttempt::Fallback(reason) => degradation_reason = Some(reason.into()),
+        }
     }
     let mut scanned = 0_usize;
     let mut rows = Vec::new();
@@ -4753,6 +4846,14 @@ fn execute_bound_query(
             path_frontier_rows: 0,
             expanded_edges: 0,
             sort_rows,
+            actual_access_operator: Some(match query.entity {
+                EntityKind::Claim => PhysicalOperator::AuthorityClaimScan,
+                EntityKind::Resource => PhysicalOperator::AuthorityResourceScan,
+                EntityKind::Evidence => unreachable!("evidence scan was rejected"),
+            }),
+            candidate_rows: None,
+            degraded: degradation_reason.is_some(),
+            degradation_reason,
         });
     }
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
@@ -4764,7 +4865,140 @@ fn execute_bound_query(
         path_frontier_rows: 0,
         expanded_edges: 0,
         sort_rows,
+        actual_access_operator: Some(match query.entity {
+            EntityKind::Claim => PhysicalOperator::AuthorityClaimScan,
+            EntityKind::Resource => PhysicalOperator::AuthorityResourceScan,
+            EntityKind::Evidence => unreachable!("evidence scan was rejected"),
+        }),
+        candidate_rows: None,
+        degraded: degradation_reason.is_some(),
+        degradation_reason,
     })
+}
+
+enum IndexAccessAttempt {
+    Executed(QueryExecution),
+    Fallback(&'static str),
+}
+
+fn try_execute_resource_exact_query(
+    state: &State,
+    tenant: &str,
+    query: &BoundQuery,
+    physical_plan: &PhysicalPlan,
+    context: QueryExecutionContext<'_>,
+) -> Result<IndexAccessAttempt> {
+    let QueryExecutionContext {
+        started,
+        deadline,
+        limits,
+        resource_index,
+    } = context;
+    let Some(access) = &physical_plan.access_path else {
+        return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
+    };
+    if access.method != AccessMethod::ExactLookup
+        || access.entity != EntityKind::Resource
+        || query.entity != EntityKind::Resource
+        || query.relationship.is_some()
+        || query.snapshot != state.commit_seq
+        || access.alias != query.primary_alias
+    {
+        return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
+    }
+    let Some(predicate) = usize::try_from(access.predicate_ordinal)
+        .ok()
+        .and_then(|ordinal| query.predicates.get(ordinal))
+    else {
+        return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
+    };
+    let Some((field, value)) = query_scalar_key(predicate) else {
+        return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
+    };
+    if resource_index.descriptor().domain != Domain::Resource
+        || !resource_index
+            .descriptor()
+            .capabilities
+            .queries
+            .contains(&QueryCapability::Exact)
+        || resource_index.watermark().delta_seq.0 < query.snapshot
+    {
+        return Ok(IndexAccessAttempt::Fallback("INDEX_ACCESS_UNAVAILABLE"));
+    }
+    let tenant_id = TenantId::parse(tenant).map_err(index_error)?;
+    let remaining = deadline.saturating_sub(started.elapsed());
+    let mut budget = ResourceBudget::new(
+        limits.max_scan_rows,
+        8 * 1024 * 1024,
+        Deadline::after(remaining),
+    );
+    let candidates = match resource_index.search(
+        &IndexQuery::Exact {
+            tenant: tenant_id,
+            field,
+            value,
+            snapshot: CommitSeq(query.snapshot),
+        },
+        &mut budget,
+    ) {
+        Ok(candidates) => candidates,
+        Err(_) => return Ok(IndexAccessAttempt::Fallback("INDEX_ACCESS_FAILED")),
+    };
+    if candidates.domain != Domain::Resource
+        || candidates.snapshot != CommitSeq(query.snapshot)
+        || candidates.ids.len() > limits.max_scan_rows
+    {
+        return Ok(IndexAccessAttempt::Fallback("INDEX_CANDIDATE_CONTRACT"));
+    }
+
+    let candidate_rows = candidates.ids.len();
+    let mut scanned_rows = 0_usize;
+    let mut count = 0_usize;
+    let mut rows = Vec::new();
+    for id in candidates.ids.iter() {
+        query_deadline(started, deadline)?;
+        consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
+        let Some(resource) = state.resources.get(id.as_str()) else {
+            continue;
+        };
+        if resource.tenant_id != tenant
+            || resource.system_from > query.snapshot
+            || resource.system_to.is_some_and(|end| query.snapshot >= end)
+            || resource.deleted
+            || !resource_valid_at(resource, query.valid_time)
+            || !query
+                .predicates
+                .iter()
+                .all(|predicate| resource_predicate_matches(resource, predicate))
+        {
+            continue;
+        }
+        if query.aggregate_count {
+            count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
+        } else {
+            rows.push((
+                resource.id.clone(),
+                project_resource(resource, query).map_err(Error::Serialization)?,
+            ));
+        }
+    }
+    if query.aggregate_count {
+        rows.push(("count".into(), serde_json::json!({ "count": count })));
+    }
+    let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
+    Ok(IndexAccessAttempt::Executed(QueryExecution {
+        rows,
+        scanned_rows,
+        join_build_rows: 0,
+        join_probe_rows: 0,
+        path_frontier_rows: 0,
+        expanded_edges: 0,
+        sort_rows,
+        actual_access_operator: Some(PhysicalOperator::ExactIndexLookup),
+        candidate_rows: Some(candidate_rows),
+        degraded: false,
+        degradation_reason: None,
+    }))
 }
 
 fn finalize_query_rows(
@@ -5011,6 +5245,10 @@ fn execute_relationship_query(
         path_frontier_rows: 0,
         expanded_edges: 0,
         sort_rows,
+        actual_access_operator: None,
+        candidate_rows: None,
+        degraded: false,
+        degradation_reason: None,
     })
 }
 
@@ -5127,6 +5365,10 @@ fn execute_evidence_query(
         path_frontier_rows: 0,
         expanded_edges: 0,
         sort_rows,
+        actual_access_operator: None,
+        candidate_rows: None,
+        degraded: false,
+        degradation_reason: None,
     })
 }
 
@@ -5252,6 +5494,10 @@ fn execute_resource_then_claim_relationship(
         path_frontier_rows: 0,
         expanded_edges: 0,
         sort_rows,
+        actual_access_operator: None,
+        candidate_rows: None,
+        degraded: false,
+        degradation_reason: None,
     })
 }
 
@@ -5406,6 +5652,10 @@ fn execute_related_query(
         path_frontier_rows,
         expanded_edges,
         sort_rows,
+        actual_access_operator: None,
+        candidate_rows: None,
+        degraded: false,
+        degradation_reason: None,
     })
 }
 
@@ -9574,6 +9824,7 @@ mod tests {
             estimated_cost: 0,
             statistics_snapshot: state.commit_seq,
             statistics_stale: false,
+            access_path: None,
             digest: Digest::blake3(format!("{operator:?}").as_bytes()),
         };
         let limits = QueryExecutionLimits {
@@ -9643,6 +9894,219 @@ mod tests {
                 },
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn exact_resource_access_path_matches_authority_and_degrades_safely() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        for number in 0..64 {
+            db.upsert_resource(
+                "tenant-a",
+                &format!("access-resource-{number}"),
+                &ResourceWriteRequest {
+                    id: Some(format!("resource-access-{number:02}")),
+                    payload: ResourcePayload::Resource {
+                        iri: format!("urn:access:{number}"),
+                        types: vec!["benchmark".into()],
+                        scope: "test".into(),
+                    },
+                    attributes: BTreeMap::from([
+                        (
+                            "group".into(),
+                            serde_json::json!(if number == 7 { "rare" } else { "common" }),
+                        ),
+                        ("rank".into(), serde_json::json!(number)),
+                        ("enabled".into(), serde_json::json!(number == 7)),
+                    ]),
+                    expected_version: None,
+                },
+            )
+            .unwrap();
+        }
+        db.upsert_resource(
+            "tenant-b",
+            "access-cross-tenant",
+            &ResourceWriteRequest {
+                id: Some("resource-access-cross-tenant".into()),
+                payload: ResourcePayload::Resource {
+                    iri: "urn:access:cross-tenant".into(),
+                    types: vec!["benchmark".into()],
+                    scope: "test".into(),
+                },
+                attributes: BTreeMap::from([
+                    ("group".into(), serde_json::json!("rare")),
+                    ("rank".into(), serde_json::json!(7)),
+                    ("enabled".into(), serde_json::json!(true)),
+                ]),
+                expected_version: None,
+            },
+        )
+        .unwrap();
+        let request = QueryRequest {
+            cypher: "EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.group = $group AND r.attr.rank = $rank AND r.attr.enabled = $enabled RETURN r.id, r.attr.rank ORDER BY r.id DESC LIMIT 10".into(),
+            parameters: BTreeMap::from([
+                ("group".into(), serde_json::json!("rare")),
+                ("rank".into(), serde_json::json!(7)),
+                ("enabled".into(), serde_json::json!(true)),
+            ]),
+            valid_time: Some(1),
+            max_rows: 10,
+            max_scan_rows: 1_000,
+            max_join_build_rows: 100,
+            max_path_frontier: 100,
+            max_expanded_edges: 1_000,
+            max_sort_rows: 100,
+            deadline_ms: 1_000,
+            consistency: "strict".into(),
+        };
+        let indexed = db.query("tenant-a", &request).unwrap();
+        assert_eq!(
+            indexed.rows,
+            vec![serde_json::json!({"id": "resource-access-07", "attr.rank": 7})]
+        );
+        assert_eq!(
+            indexed.plan.physical_operators[0],
+            PhysicalOperator::ExactIndexLookup
+        );
+        assert_eq!(
+            indexed.plan.actual_access_operator,
+            Some(PhysicalOperator::ExactIndexLookup)
+        );
+        assert_eq!(indexed.plan.candidate_rows, Some(1));
+        assert_eq!(indexed.plan.scanned_rows, Some(1));
+        assert!(!indexed.plan.degraded);
+
+        let count = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher:
+                        "MATCH (r:Resource) WHERE r.attr.group = 'rare' RETURN COUNT(*) LIMIT 1"
+                            .into(),
+                    ..request.clone()
+                },
+            )
+            .unwrap();
+        assert_eq!(count.rows, vec![serde_json::json!({"count": 1})]);
+        assert_eq!(count.plan.candidate_rows, Some(1));
+
+        let head = db.metrics().unwrap().commit_seq;
+        let historical = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: format!(
+                        "MATCH (r:Resource) AS OF SYSTEM TIME {} WHERE r.attr.group = 'rare' RETURN r.id LIMIT 10",
+                        head - 1
+                    ),
+                    ..request.clone()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            historical.plan.physical_operators[0],
+            PhysicalOperator::AuthorityResourceScan
+        );
+        assert_eq!(
+            historical.plan.actual_access_operator,
+            Some(PhysicalOperator::AuthorityResourceScan)
+        );
+
+        {
+            let state = db.state.read().unwrap();
+            let index = db.resource_index.read().unwrap();
+            let (bound, logical) = cognivium_query::compile(
+                &request.cypher,
+                &request.parameters,
+                state.commit_seq,
+                1,
+                request.max_rows,
+            )
+            .unwrap();
+            let statistics = query_statistics(
+                &state,
+                "tenant-a",
+                &bound,
+                index.watermark().delta_seq.0,
+                Some(index.watermark().delta_seq.0),
+            );
+            let plan = BuiltinCostPlanner
+                .plan(&bound, &logical, &statistics)
+                .unwrap();
+            let limits = QueryExecutionLimits {
+                max_scan_rows: 1_000,
+                max_join_build_rows: 100,
+                max_path_frontier: 100,
+                max_expanded_edges: 1_000,
+                max_sort_rows: 100,
+            };
+            let exact = execute_bound_query(
+                &state,
+                "tenant-a",
+                &bound,
+                &plan,
+                QueryExecutionContext {
+                    started: Instant::now(),
+                    deadline: Duration::from_secs(1),
+                    limits,
+                    resource_index: index.as_ref(),
+                },
+            )
+            .unwrap();
+            let mut scan_plan = plan.clone();
+            scan_plan.access_path = None;
+            scan_plan.operators[0] = PhysicalOperator::AuthorityResourceScan;
+            let scan = execute_bound_query(
+                &state,
+                "tenant-a",
+                &bound,
+                &scan_plan,
+                QueryExecutionContext {
+                    started: Instant::now(),
+                    deadline: Duration::from_secs(1),
+                    limits,
+                    resource_index: index.as_ref(),
+                },
+            )
+            .unwrap();
+            assert_eq!(exact.rows, scan.rows);
+
+            let stale_index =
+                cognivium_index_scalar::ScalarIndex::empty(index.descriptor().clone());
+            let fallback = execute_bound_query(
+                &state,
+                "tenant-a",
+                &bound,
+                &plan,
+                QueryExecutionContext {
+                    started: Instant::now(),
+                    deadline: Duration::from_secs(1),
+                    limits,
+                    resource_index: &stale_index,
+                },
+            )
+            .unwrap();
+            assert_eq!(fallback.rows, scan.rows);
+            assert!(fallback.degraded);
+            assert_eq!(
+                fallback.degradation_reason.as_deref(),
+                Some("INDEX_ACCESS_UNAVAILABLE")
+            );
+            assert_eq!(
+                fallback.actual_access_operator,
+                Some(PhysicalOperator::AuthorityResourceScan)
+            );
+        }
+        drop(db);
+
+        let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let restarted = reopened.query("tenant-a", &request).unwrap();
+        assert_eq!(restarted.rows, indexed.rows);
+        assert_eq!(
+            restarted.plan.actual_access_operator,
+            Some(PhysicalOperator::ExactIndexLookup)
         );
     }
 }

@@ -73,6 +73,19 @@
 
 此基线覆盖 10k 单表计划与排序窗口，不等同于 10k 多关系 join 容量认证，也不构成持久介质或并发 SLA。后续仍需补齐高/低选择性 join、100k、冷缓存和并发混合负载矩阵。
 
+## 10k provider-neutral access path 基线
+
+日期：2026-09-08。同一主机、`production` 构建和 `/tmp` tmpfs。写入 10,000 个 current Resource，其中低选择性 key 仅命中 1 行；分别执行 100 次低选择性 exact lookup 与命中全集的 authority scan。基准每轮强制校验结果数、planned/actual operator、无降级、候选数和权威复核行数。
+
+| 路径 | P50 | P95 | P99 | Candidate | 权威复核/扫描 |
+|---|---:|---:|---:|---:|---:|
+| ExactIndexLookup | 1,547 µs | 1,792 µs | 3,808 µs | 1 | 1 |
+| AuthorityResourceScan | 5,190 µs | 7,218 µs | 7,843 µs | — | 10,000 |
+
+写入耗时 0.113982099 秒（87,733.07 writes/s），数据库 9,762,432 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。
+
+该结果证明访问路径被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。当前统计仍在查询热路径读取固定 snapshot；100k、并发、冷缓存和持久统计目录完成前，不外推该比值。
+
 正确性检查要求每次查询至少返回一个事实，最终提交序列必须等于写入数。该结果验证 CPU 路径和回归阈值，不代表持久介质性能：tmpfs 的 `sync_data` 不等价于 NVMe/HDD 断电耐久。发布性能声明前必须在目标介质上分别进行冷/热缓存、并发、后台备份、故障恢复和 30 天混合负载测试。
 
 精确 provider 最坏复杂度随索引条目数线性增长；持久 provider 已可显式启用，但尚未完成 10k/100k/1m、冷缓存、并发写入和超内存数据认证。在这些门禁完成前，两组基线都只用于发现版本回退，不作为容量承诺。

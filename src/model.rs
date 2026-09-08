@@ -608,6 +608,10 @@ pub struct QueryPlanTrace {
     pub actual_rows: Option<usize>,
     pub filtered_rows: Option<usize>,
     #[serde(default)]
+    pub actual_access_operator: Option<PhysicalOperator>,
+    #[serde(default)]
+    pub candidate_rows: Option<usize>,
+    #[serde(default)]
     pub scanned_rows: Option<usize>,
     #[serde(default)]
     pub join_build_rows: Option<usize>,

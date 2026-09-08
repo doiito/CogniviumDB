@@ -182,6 +182,7 @@ pub struct QueryStatistics {
     pub right_filtered_rows: u64,
     pub average_degree_milli: u64,
     pub index_watermark: u64,
+    pub access_paths: Vec<AccessPathCandidate>,
 }
 
 pub trait StatisticsProvider: Send + Sync {
@@ -190,9 +191,38 @@ pub trait StatisticsProvider: Send + Sync {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum AccessMethod {
+    ExactLookup,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessPathCandidate {
+    pub method: AccessMethod,
+    pub entity: EntityKind,
+    pub alias: String,
+    pub predicate_ordinal: u32,
+    pub estimated_rows: u64,
+    pub estimated_cost: u64,
+    pub watermark: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedAccessPath {
+    pub method: AccessMethod,
+    pub entity: EntityKind,
+    pub alias: String,
+    pub predicate_ordinal: u32,
+    pub estimated_rows: u64,
+    pub estimated_cost: u64,
+    pub watermark: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PhysicalOperator {
     AuthorityClaimScan,
     AuthorityResourceScan,
+    ExactIndexLookup,
     ClaimThenIdentityLookup,
     ResourceThenClaimAdjacency,
     EvidenceReferenceLookup,
@@ -210,6 +240,7 @@ pub struct PhysicalPlan {
     pub estimated_cost: u64,
     pub statistics_snapshot: u64,
     pub statistics_stale: bool,
+    pub access_path: Option<SelectedAccessPath>,
     pub digest: Digest,
 }
 
@@ -241,9 +272,10 @@ impl PhysicalPlanner for BuiltinCostPlanner {
         } else {
             statistics.left_filtered_rows
         };
+        let mut access_path = None;
         let base_cost = match query.relationship.as_ref().map(|value| value.kind) {
             None => {
-                operators.push(match query.entity {
+                let authority_operator = match query.entity {
                     EntityKind::Claim => PhysicalOperator::AuthorityClaimScan,
                     EntityKind::Resource => PhysicalOperator::AuthorityResourceScan,
                     EntityKind::Evidence => {
@@ -252,8 +284,52 @@ impl PhysicalPlanner for BuiltinCostPlanner {
                             "Evidence cannot be independently scanned",
                         ));
                     }
-                });
-                statistics.left_filtered_rows
+                };
+                let authority_cost = match query.entity {
+                    EntityKind::Claim => statistics.claim_rows,
+                    EntityKind::Resource => statistics.resource_rows,
+                    EntityKind::Evidence => 0,
+                };
+                let selected = statistics
+                    .access_paths
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.entity == query.entity
+                            && candidate.alias == query.primary_alias
+                            && candidate.watermark >= query.snapshot
+                            && usize::try_from(candidate.predicate_ordinal)
+                                .ok()
+                                .and_then(|ordinal| query.predicates.get(ordinal))
+                                .is_some_and(|predicate| predicate.alias == candidate.alias)
+                    })
+                    .min_by_key(|candidate| {
+                        (
+                            candidate.estimated_cost,
+                            candidate.estimated_rows,
+                            candidate.method,
+                            candidate.alias.as_str(),
+                            candidate.predicate_ordinal,
+                            candidate.watermark,
+                        )
+                    });
+                if let Some(selected) =
+                    selected.filter(|value| !stale && value.estimated_cost < authority_cost)
+                {
+                    operators.push(PhysicalOperator::ExactIndexLookup);
+                    access_path = Some(SelectedAccessPath {
+                        method: selected.method,
+                        entity: selected.entity,
+                        alias: selected.alias.clone(),
+                        predicate_ordinal: selected.predicate_ordinal,
+                        estimated_rows: quantize_cardinality(selected.estimated_rows),
+                        estimated_cost: quantize_cardinality(selected.estimated_cost),
+                        watermark: selected.watermark,
+                    });
+                    selected.estimated_cost
+                } else {
+                    operators.push(authority_operator);
+                    authority_cost
+                }
             }
             Some(RelationshipKind::Subject | RelationshipKind::Object) => {
                 let claim_first =
@@ -306,6 +382,7 @@ impl PhysicalPlanner for BuiltinCostPlanner {
             estimated_cost,
             statistics.snapshot,
             stale,
+            &access_path,
             quantize_cardinality(statistics.claim_rows),
             quantize_cardinality(statistics.resource_rows),
             quantize_cardinality(statistics.evidence_rows),
@@ -319,6 +396,7 @@ impl PhysicalPlanner for BuiltinCostPlanner {
             estimated_cost,
             statistics_snapshot: statistics.snapshot,
             statistics_stale: stale,
+            access_path,
             digest: Digest::blake3(&bytes),
         })
     }
@@ -1364,6 +1442,7 @@ mod tests {
             right_filtered_rows: 900,
             average_degree_milli: 2_000,
             index_watermark: 9,
+            access_paths: Vec::new(),
         };
         let first = BuiltinCostPlanner
             .plan(&query, &logical, &claim_selective)
@@ -1427,6 +1506,7 @@ mod tests {
             right_filtered_rows: 0,
             average_degree_milli: 0,
             index_watermark: 9,
+            access_paths: Vec::new(),
         };
 
         let plan = BuiltinCostPlanner
@@ -1436,5 +1516,74 @@ mod tests {
         assert_eq!(plan.estimated_rows, 48);
         assert_eq!(plan.estimated_cost % 16, 0);
         assert_eq!(plan.operators[0], PhysicalOperator::AuthorityClaimScan);
+    }
+
+    #[test]
+    fn cost_planner_selects_only_fresh_compatible_and_cheaper_access_paths() {
+        let (query, logical) = compile(
+            "MATCH (r:Resource) WHERE r.attr.state = $state RETURN r.id LIMIT 5",
+            &BTreeMap::from([("state".into(), Value::String("active".into()))]),
+            9,
+            1,
+            10,
+        )
+        .unwrap();
+        let candidate = AccessPathCandidate {
+            method: AccessMethod::ExactLookup,
+            entity: EntityKind::Resource,
+            alias: "r".into(),
+            predicate_ordinal: 0,
+            estimated_rows: 3,
+            estimated_cost: 11,
+            watermark: 9,
+        };
+        let statistics = QueryStatistics {
+            snapshot: 9,
+            fresh: true,
+            claim_rows: 0,
+            resource_rows: 1_000,
+            evidence_rows: 0,
+            left_filtered_rows: 3,
+            right_filtered_rows: 0,
+            average_degree_milli: 0,
+            index_watermark: 9,
+            access_paths: vec![candidate.clone()],
+        };
+
+        let indexed = BuiltinCostPlanner
+            .plan(&query, &logical, &statistics)
+            .unwrap();
+        assert_eq!(indexed.operators[0], PhysicalOperator::ExactIndexLookup);
+        assert_eq!(indexed.access_path.as_ref().unwrap().predicate_ordinal, 0);
+
+        let stale = QueryStatistics {
+            access_paths: vec![AccessPathCandidate {
+                watermark: 8,
+                ..candidate.clone()
+            }],
+            ..statistics.clone()
+        };
+        assert_eq!(
+            BuiltinCostPlanner
+                .plan(&query, &logical, &stale)
+                .unwrap()
+                .operators[0],
+            PhysicalOperator::AuthorityResourceScan
+        );
+
+        let expensive = QueryStatistics {
+            access_paths: vec![AccessPathCandidate {
+                estimated_cost: 1_000,
+                ..candidate
+            }],
+            ..statistics
+        };
+        assert_eq!(
+            BuiltinCostPlanner
+                .plan(&query, &logical, &expensive)
+                .unwrap()
+                .operators[0],
+            PhysicalOperator::AuthorityResourceScan
+        );
     }
 }
