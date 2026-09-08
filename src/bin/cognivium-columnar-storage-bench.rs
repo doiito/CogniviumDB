@@ -27,6 +27,10 @@ struct Arguments {
     freeze_rows: usize,
     #[arg(long, default_value_t = 4)]
     compaction_fan_in: usize,
+    #[arg(long, default_value_t = 250_000)]
+    base_segment_rows: usize,
+    #[arg(long, default_value_t = 256 * 1024 * 1024)]
+    base_segment_bytes: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -38,15 +42,30 @@ struct Latency {
 
 #[derive(Debug, Serialize)]
 struct Report {
+    architecture: &'static str,
+    operating_system: &'static str,
     records: usize,
     payload_bytes: usize,
     freeze_rows: usize,
     compaction_fan_in: usize,
+    base_segment_target_rows: usize,
+    base_segment_target_bytes: usize,
     publish_seconds: f64,
     publishes_per_second: f64,
     delta_flush_micros: u128,
     freezes_total: u64,
     compactions_total: u64,
+    last_compaction_input_rows: usize,
+    last_compaction_input_bytes: usize,
+    last_compaction_output_rows: usize,
+    last_compaction_output_bytes: usize,
+    last_compaction_max_buffered_rows: usize,
+    last_compaction_max_buffered_bytes: usize,
+    last_compaction_elapsed_micros: u64,
+    compaction_max_input_rows: usize,
+    compaction_max_input_bytes: usize,
+    compaction_max_buffered_rows: usize,
+    compaction_max_buffered_bytes: usize,
     run_levels: Vec<RunLevelMetrics>,
     run_artifact_bytes: u64,
     run_managed_bytes: u64,
@@ -57,6 +76,23 @@ struct Report {
     run_point_get: Latency,
     run_full_batch_scan: Latency,
     checkpoint_micros: u128,
+    checkpoint_internal_micros: u64,
+    checkpoint_input_rows: usize,
+    checkpoint_base_segments: usize,
+    checkpoint_base_rows: u64,
+    checkpoint_base_bytes: u64,
+    checkpoint_min_segment_rows: u64,
+    checkpoint_max_segment_rows: u64,
+    checkpoint_average_segment_rows: u64,
+    checkpoint_min_segment_bytes: u64,
+    checkpoint_max_segment_bytes: u64,
+    checkpoint_average_segment_bytes: u64,
+    checkpoint_max_buffered_rows: usize,
+    checkpoint_max_buffered_bytes: usize,
+    checkpoint_encoded_bytes: usize,
+    checkpoint_row_group_cache_groups: usize,
+    checkpoint_row_group_cache_estimated_bytes: usize,
+    checkpoint_row_group_cache_evictions: u64,
     checkpoint_managed_bytes_before_reclaim: u64,
     reclaim_micros: u128,
     reclaimed_files: usize,
@@ -67,11 +103,33 @@ struct Report {
     segment_bytes: u64,
     reopen_micros: u128,
     point_get: Latency,
+    point_gets_measured: u64,
+    point_base_readers_touched: u64,
+    point_cache_groups: usize,
+    point_cache_estimated_bytes: usize,
+    point_cache_evictions: u64,
     full_batch_scan: Latency,
     scan_rows: usize,
     scan_digest: String,
     delta_apply_micros: u128,
     post_delta_rows: usize,
+    rss_after_publish_kib: Option<u64>,
+    rss_after_run_query_kib: Option<u64>,
+    rss_after_checkpoint_kib: Option<u64>,
+    rss_after_reclaim_kib: Option<u64>,
+    rss_after_base_query_kib: Option<u64>,
+    peak_rss_kib: Option<u64>,
+    process_io: Option<ProcessIo>,
+}
+
+#[derive(Debug, Serialize)]
+struct ProcessIo {
+    read_characters: u64,
+    write_characters: u64,
+    read_syscalls: u64,
+    write_syscalls: u64,
+    storage_read_bytes: u64,
+    storage_write_bytes: u64,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -84,9 +142,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || arguments.payload_bytes > 1024 * 1024
         || arguments.freeze_rows < 1_000
         || arguments.freeze_rows > 250_000
+        || arguments.base_segment_rows == 0
+        || arguments.base_segment_rows > 10_000_000
+        || arguments.base_segment_bytes < 1024 * 1024
+        || arguments.base_segment_bytes > 1024 * 1024 * 1024
         || !(2..=16).contains(&arguments.compaction_fan_in)
     {
-        return Err("records must be 10..=1000000, iterations positive, payload 1..=1MiB, freeze rows 1000..=250000 and fan-in 2..=16".into());
+        return Err("records must be 10..=1000000, iterations positive, payload 1..=1MiB, freeze rows 1000..=250000, base rows 1..=10m, base bytes 1MiB..=1GiB and fan-in 2..=16".into());
     }
     let report = run(&arguments)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
@@ -99,6 +161,8 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     config.compaction_fan_in = arguments.compaction_fan_in;
     config.l0_hard_runs = (arguments.compaction_fan_in * 2).max(16);
     config.max_active_runs = config.l0_hard_runs.max(128);
+    config.base_segment_target_rows = arguments.base_segment_rows;
+    config.base_segment_target_bytes = arguments.base_segment_bytes;
     let storage = LocalStorage::open_with_config(&arguments.data_dir, config.clone())?;
     if storage.head()? != CommitSeq(0) {
         return Err("benchmark data directory must be empty".into());
@@ -124,6 +188,7 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         return Err("delta flush did not make the published head durable".into());
     }
     let run_artifact_bytes = active_bytes(&storage)?;
+    let rss_after_publish_kib = process_status_kib("VmRSS:");
     drop(storage);
 
     let run_reopen_started = Instant::now();
@@ -136,6 +201,7 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     if run_rows != arguments.records || run_digest != expected_digest {
         return Err("persistent run scan disagrees with benchmark oracle".into());
     }
+    let rss_after_run_query_kib = process_status_kib("VmRSS:");
     let checkpoint_started = Instant::now();
     storage.checkpoint(CommitSeq(u64::try_from(arguments.records)?))?;
     let checkpoint_micros = checkpoint_started.elapsed().as_micros();
@@ -143,6 +209,7 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     if before_reclaim.retired_pending == 0 {
         return Err("pinned run snapshot did not defer retired file reclamation".into());
     }
+    let rss_after_checkpoint_kib = process_status_kib("VmRSS:");
     drop(run_snapshot);
     let reclaim_started = Instant::now();
     let reclaimed = storage.reclaim_storage()?;
@@ -153,6 +220,7 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     {
         return Err("storage reclamation did not converge to the active view".into());
     }
+    let rss_after_reclaim_kib = process_status_kib("VmRSS:");
     let segment_bytes = storage
         .backup_files()?
         .iter()
@@ -170,6 +238,14 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     if scan_rows != arguments.records || scan_digest != expected_digest {
         return Err("base scan disagrees with benchmark oracle".into());
     }
+    let base_query_state = storage.maintenance_snapshot()?;
+    if base_query_state.point_gets_total != u64::try_from(arguments.point_iterations)?
+        || base_query_state.point_base_readers_touched_total
+            != u64::try_from(arguments.point_iterations)?
+    {
+        return Err("multi-base point routing touched an unexpected number of readers".into());
+    }
+    let rss_after_base_query_kib = process_status_kib("VmRSS:");
 
     let midpoint = arguments.records / 2;
     let delta_started = Instant::now();
@@ -202,15 +278,30 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     }
 
     Ok(Report {
+        architecture: std::env::consts::ARCH,
+        operating_system: std::env::consts::OS,
         records: arguments.records,
         payload_bytes: arguments.payload_bytes,
         freeze_rows: arguments.freeze_rows,
         compaction_fan_in: arguments.compaction_fan_in,
+        base_segment_target_rows: arguments.base_segment_rows,
+        base_segment_target_bytes: arguments.base_segment_bytes,
         publish_seconds: publish_elapsed.as_secs_f64(),
         publishes_per_second: arguments.records as f64 / publish_elapsed.as_secs_f64(),
         delta_flush_micros,
         freezes_total: run_state.freezes_total,
         compactions_total: run_state.compactions_total,
+        last_compaction_input_rows: run_state.last_compaction_input_rows,
+        last_compaction_input_bytes: run_state.last_compaction_input_bytes,
+        last_compaction_output_rows: run_state.last_compaction_output_rows,
+        last_compaction_output_bytes: run_state.last_compaction_output_bytes,
+        last_compaction_max_buffered_rows: run_state.last_compaction_max_buffered_rows,
+        last_compaction_max_buffered_bytes: run_state.last_compaction_max_buffered_bytes,
+        last_compaction_elapsed_micros: run_state.last_compaction_elapsed_micros,
+        compaction_max_input_rows: run_state.compaction_max_input_rows,
+        compaction_max_input_bytes: run_state.compaction_max_input_bytes,
+        compaction_max_buffered_rows: run_state.compaction_max_buffered_rows,
+        compaction_max_buffered_bytes: run_state.compaction_max_buffered_bytes,
         run_levels: run_state.levels,
         run_artifact_bytes,
         run_managed_bytes: run_state.managed_bytes,
@@ -221,6 +312,23 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         run_point_get,
         run_full_batch_scan,
         checkpoint_micros,
+        checkpoint_internal_micros: before_reclaim.last_checkpoint_elapsed_micros,
+        checkpoint_input_rows: before_reclaim.last_checkpoint_input_rows,
+        checkpoint_base_segments: before_reclaim.base_segments,
+        checkpoint_base_rows: before_reclaim.base_rows,
+        checkpoint_base_bytes: before_reclaim.base_bytes,
+        checkpoint_min_segment_rows: before_reclaim.base_min_segment_rows,
+        checkpoint_max_segment_rows: before_reclaim.base_max_segment_rows,
+        checkpoint_average_segment_rows: before_reclaim.base_average_segment_rows,
+        checkpoint_min_segment_bytes: before_reclaim.base_min_segment_bytes,
+        checkpoint_max_segment_bytes: before_reclaim.base_max_segment_bytes,
+        checkpoint_average_segment_bytes: before_reclaim.base_average_segment_bytes,
+        checkpoint_max_buffered_rows: before_reclaim.last_checkpoint_max_buffered_rows,
+        checkpoint_max_buffered_bytes: before_reclaim.last_checkpoint_max_buffered_bytes,
+        checkpoint_encoded_bytes: before_reclaim.last_checkpoint_encoded_bytes,
+        checkpoint_row_group_cache_groups: before_reclaim.row_group_cache_groups,
+        checkpoint_row_group_cache_estimated_bytes: before_reclaim.row_group_cache_estimated_bytes,
+        checkpoint_row_group_cache_evictions: before_reclaim.row_group_cache_evictions,
         checkpoint_managed_bytes_before_reclaim: before_reclaim.managed_bytes,
         reclaim_micros,
         reclaimed_files: reclaimed.purged_files,
@@ -231,11 +339,56 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         segment_bytes,
         reopen_micros,
         point_get,
+        point_gets_measured: base_query_state.point_gets_total,
+        point_base_readers_touched: base_query_state.point_base_readers_touched_total,
+        point_cache_groups: base_query_state.row_group_cache_groups,
+        point_cache_estimated_bytes: base_query_state.row_group_cache_estimated_bytes,
+        point_cache_evictions: base_query_state.row_group_cache_evictions,
         full_batch_scan,
         scan_rows,
         scan_digest,
         delta_apply_micros,
         post_delta_rows,
+        rss_after_publish_kib,
+        rss_after_run_query_kib,
+        rss_after_checkpoint_kib,
+        rss_after_reclaim_kib,
+        rss_after_base_query_kib,
+        peak_rss_kib: peak_rss_kib(),
+        process_io: process_io(),
+    })
+}
+
+fn peak_rss_kib() -> Option<u64> {
+    process_status_kib("VmHWM:")
+}
+
+fn process_status_kib(name: &str) -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    status.lines().find_map(|line| {
+        line.strip_prefix(name)?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    })
+}
+
+fn process_io() -> Option<ProcessIo> {
+    let io = std::fs::read_to_string("/proc/self/io").ok()?;
+    let value = |name: &str| {
+        io.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            (key == name).then(|| value.trim().parse().ok()).flatten()
+        })
+    };
+    Some(ProcessIo {
+        read_characters: value("rchar")?,
+        write_characters: value("wchar")?,
+        read_syscalls: value("syscr")?,
+        write_syscalls: value("syscw")?,
+        storage_read_bytes: value("read_bytes")?,
+        storage_write_bytes: value("write_bytes")?,
     })
 }
 

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod checkpoint;
+mod checkpoint_writer;
 mod config;
 mod lifecycle;
 mod maintenance;
@@ -11,6 +12,7 @@ mod snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 use cognivium_common::{Result, StableError};
@@ -41,9 +43,40 @@ pub struct StorageMaintenanceSnapshot {
     pub durable_delta_watermark: CommitSeq,
     pub memtable_rows: usize,
     pub memtable_bytes: usize,
+    pub base_segments: usize,
+    pub base_rows: u64,
+    pub base_bytes: u64,
+    pub base_min_segment_rows: u64,
+    pub base_max_segment_rows: u64,
+    pub base_average_segment_rows: u64,
+    pub base_min_segment_bytes: u64,
+    pub base_max_segment_bytes: u64,
+    pub base_average_segment_bytes: u64,
+    pub point_gets_total: u64,
+    pub point_base_readers_touched_total: u64,
+    pub last_checkpoint_input_rows: usize,
+    pub last_checkpoint_output_segments: usize,
+    pub last_checkpoint_max_buffered_rows: usize,
+    pub last_checkpoint_max_buffered_bytes: usize,
+    pub last_checkpoint_encoded_bytes: usize,
+    pub last_checkpoint_elapsed_micros: u64,
+    pub row_group_cache_groups: usize,
+    pub row_group_cache_estimated_bytes: usize,
+    pub row_group_cache_evictions: u64,
     pub levels: Vec<RunLevelMetrics>,
     pub freezes_total: u64,
     pub compactions_total: u64,
+    pub last_compaction_input_rows: usize,
+    pub last_compaction_input_bytes: usize,
+    pub last_compaction_output_rows: usize,
+    pub last_compaction_output_bytes: usize,
+    pub last_compaction_max_buffered_rows: usize,
+    pub last_compaction_max_buffered_bytes: usize,
+    pub last_compaction_elapsed_micros: u64,
+    pub compaction_max_input_rows: usize,
+    pub compaction_max_input_bytes: usize,
+    pub compaction_max_buffered_rows: usize,
+    pub compaction_max_buffered_bytes: usize,
     pub last_error_code: Option<String>,
     pub retired_pending: usize,
     pub lease_skips_total: u64,
@@ -84,11 +117,22 @@ impl StorageBackupLease<'_> {
 pub(crate) struct State {
     head: CommitSeq,
     manifest: Manifest,
-    base: Option<Arc<SegmentReader>>,
+    bases: Vec<Arc<SegmentReader>>,
     runs: Vec<Arc<ImmutableRun>>,
     delta: DeltaMemTable,
     freezes_total: u64,
     compactions_total: u64,
+    last_compaction_input_rows: usize,
+    last_compaction_input_bytes: usize,
+    last_compaction_output_rows: usize,
+    last_compaction_output_bytes: usize,
+    last_compaction_max_buffered_rows: usize,
+    last_compaction_max_buffered_bytes: usize,
+    last_compaction_elapsed_micros: u64,
+    compaction_max_input_rows: usize,
+    compaction_max_input_bytes: usize,
+    compaction_max_buffered_rows: usize,
+    compaction_max_buffered_bytes: usize,
     last_error_code: Option<String>,
     retired: Vec<lifecycle::RetiredFile>,
     lease_skips_total: u64,
@@ -97,6 +141,12 @@ pub(crate) struct State {
     purged_files_total: u64,
     purged_bytes_total: u64,
     orphan_reconciled_total: u64,
+    last_checkpoint_input_rows: usize,
+    last_checkpoint_output_segments: usize,
+    last_checkpoint_max_buffered_rows: usize,
+    last_checkpoint_max_buffered_bytes: usize,
+    last_checkpoint_encoded_bytes: usize,
+    last_checkpoint_elapsed_micros: u64,
 }
 
 #[derive(Debug)]
@@ -105,6 +155,8 @@ pub struct LocalStorage {
     config: LocalStorageConfig,
     state: RwLock<State>,
     maintenance: Mutex<()>,
+    point_gets_total: Arc<AtomicU64>,
+    point_base_readers_touched_total: Arc<AtomicU64>,
 }
 
 impl LocalStorage {
@@ -121,12 +173,12 @@ impl LocalStorage {
             return Err(corrupt("storage base path is not a directory"));
         }
         let opened = manifest::open(&directory, &config)?;
-        let (manifest, base, runs) = opened.map_or_else(
-            || (Manifest::empty(), None, Vec::new()),
+        let (manifest, bases, runs) = opened.map_or_else(
+            || (Manifest::empty(), Vec::new(), Vec::new()),
             |opened| {
                 (
                     opened.manifest,
-                    opened.base.map(Arc::new),
+                    opened.bases.into_iter().map(Arc::new).collect(),
                     opened.runs.into_iter().map(Arc::new).collect(),
                 )
             },
@@ -140,11 +192,22 @@ impl LocalStorage {
             state: RwLock::new(State {
                 head,
                 manifest,
-                base,
+                bases,
                 runs,
                 delta,
                 freezes_total: 0,
                 compactions_total: 0,
+                last_compaction_input_rows: 0,
+                last_compaction_input_bytes: 0,
+                last_compaction_output_rows: 0,
+                last_compaction_output_bytes: 0,
+                last_compaction_max_buffered_rows: 0,
+                last_compaction_max_buffered_bytes: 0,
+                last_compaction_elapsed_micros: 0,
+                compaction_max_input_rows: 0,
+                compaction_max_input_bytes: 0,
+                compaction_max_buffered_rows: 0,
+                compaction_max_buffered_bytes: 0,
                 last_error_code: None,
                 retired: Vec::new(),
                 lease_skips_total: 0,
@@ -153,8 +216,16 @@ impl LocalStorage {
                 purged_files_total: usize_to_u64(startup.purged_files)?,
                 purged_bytes_total: startup.purged_bytes,
                 orphan_reconciled_total: usize_to_u64(startup.orphan_reconciled)?,
+                last_checkpoint_input_rows: 0,
+                last_checkpoint_output_segments: 0,
+                last_checkpoint_max_buffered_rows: 0,
+                last_checkpoint_max_buffered_bytes: 0,
+                last_checkpoint_encoded_bytes: 0,
+                last_checkpoint_elapsed_micros: 0,
             }),
             maintenance: Mutex::new(()),
+            point_gets_total: Arc::new(AtomicU64::new(0)),
+            point_base_readers_touched_total: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -192,6 +263,68 @@ impl LocalStorage {
                 .ok_or_else(|| limit("run metric byte count overflow"))?;
         }
         let active_bytes = lifecycle::active_bytes(&self.directory, &state.manifest)?;
+        let base_segments = state.manifest.bases.len();
+        let base_rows = state.manifest.bases.iter().try_fold(0u64, |total, base| {
+            total
+                .checked_add(base.file.row_count)
+                .ok_or_else(|| limit("base metric row count overflow"))
+        })?;
+        let base_bytes = state.manifest.bases.iter().try_fold(0u64, |total, base| {
+            total
+                .checked_add(base.file.bytes)
+                .ok_or_else(|| limit("base metric byte count overflow"))
+        })?;
+        let base_min_segment_rows = state
+            .manifest
+            .bases
+            .iter()
+            .map(|base| base.file.row_count)
+            .min()
+            .unwrap_or(0);
+        let base_max_segment_rows = state
+            .manifest
+            .bases
+            .iter()
+            .map(|base| base.file.row_count)
+            .max()
+            .unwrap_or(0);
+        let base_min_segment_bytes = state
+            .manifest
+            .bases
+            .iter()
+            .map(|base| base.file.bytes)
+            .min()
+            .unwrap_or(0);
+        let base_max_segment_bytes = state
+            .manifest
+            .bases
+            .iter()
+            .map(|base| base.file.bytes)
+            .max()
+            .unwrap_or(0);
+        let (row_group_cache_groups, row_group_cache_estimated_bytes, row_group_cache_evictions) =
+            state
+                .bases
+                .iter()
+                .map(|reader| reader.cache_usage())
+                .chain(state.runs.iter().map(|run| run.reader().cache_usage()))
+                .try_fold((0usize, 0usize, 0u64), |totals, usage| {
+                    let usage = usage?;
+                    Ok::<_, StableError>((
+                        totals
+                            .0
+                            .checked_add(usage.groups)
+                            .ok_or_else(|| limit("row-group cache count overflow"))?,
+                        totals
+                            .1
+                            .checked_add(usage.estimated_bytes)
+                            .ok_or_else(|| limit("row-group cache byte count overflow"))?,
+                        totals
+                            .2
+                            .checked_add(usage.evictions)
+                            .ok_or_else(|| limit("row-group cache eviction count overflow"))?,
+                    ))
+                })?;
         let physical_amplification_millis = if active_bytes == 0 {
             0
         } else {
@@ -206,12 +339,49 @@ impl LocalStorage {
             durable_delta_watermark: state.manifest.durable_delta_watermark,
             memtable_rows: state.delta.len(),
             memtable_bytes: state.delta.logical_bytes(),
+            base_segments,
+            base_rows,
+            base_bytes,
+            base_min_segment_rows,
+            base_max_segment_rows,
+            base_average_segment_rows: base_rows
+                .checked_div(usize_to_u64(base_segments)?)
+                .unwrap_or(0),
+            base_min_segment_bytes,
+            base_max_segment_bytes,
+            base_average_segment_bytes: base_bytes
+                .checked_div(usize_to_u64(base_segments)?)
+                .unwrap_or(0),
+            point_gets_total: self.point_gets_total.load(Ordering::Relaxed),
+            point_base_readers_touched_total: self
+                .point_base_readers_touched_total
+                .load(Ordering::Relaxed),
+            last_checkpoint_input_rows: state.last_checkpoint_input_rows,
+            last_checkpoint_output_segments: state.last_checkpoint_output_segments,
+            last_checkpoint_max_buffered_rows: state.last_checkpoint_max_buffered_rows,
+            last_checkpoint_max_buffered_bytes: state.last_checkpoint_max_buffered_bytes,
+            last_checkpoint_encoded_bytes: state.last_checkpoint_encoded_bytes,
+            last_checkpoint_elapsed_micros: state.last_checkpoint_elapsed_micros,
+            row_group_cache_groups,
+            row_group_cache_estimated_bytes,
+            row_group_cache_evictions,
             levels: levels
                 .into_iter()
                 .map(|(level, (runs, bytes))| RunLevelMetrics { level, runs, bytes })
                 .collect(),
             freezes_total: state.freezes_total,
             compactions_total: state.compactions_total,
+            last_compaction_input_rows: state.last_compaction_input_rows,
+            last_compaction_input_bytes: state.last_compaction_input_bytes,
+            last_compaction_output_rows: state.last_compaction_output_rows,
+            last_compaction_output_bytes: state.last_compaction_output_bytes,
+            last_compaction_max_buffered_rows: state.last_compaction_max_buffered_rows,
+            last_compaction_max_buffered_bytes: state.last_compaction_max_buffered_bytes,
+            last_compaction_elapsed_micros: state.last_compaction_elapsed_micros,
+            compaction_max_input_rows: state.compaction_max_input_rows,
+            compaction_max_input_bytes: state.compaction_max_input_bytes,
+            compaction_max_buffered_rows: state.compaction_max_buffered_rows,
+            compaction_max_buffered_bytes: state.compaction_max_buffered_bytes,
             last_error_code: state.last_error_code.clone(),
             retired_pending: state.retired.len(),
             lease_skips_total: state.lease_skips_total,
@@ -316,9 +486,11 @@ impl StorageEngine for LocalStorage {
         }
         Ok(Box::new(LocalSnapshot {
             seq,
-            base: state.base.clone(),
+            bases: state.bases.clone(),
             runs: state.runs.clone(),
             delta: state.delta.snapshot(),
+            point_gets_total: self.point_gets_total.clone(),
+            point_base_readers_touched_total: self.point_base_readers_touched_total.clone(),
         }))
     }
 

@@ -17,6 +17,13 @@ pub struct LocalStorageConfig {
     pub compaction_fan_in: usize,
     pub max_run_level: u8,
     pub max_compaction_bytes: usize,
+    pub base_segment_target_rows: usize,
+    pub base_segment_target_bytes: usize,
+    pub max_base_segments: usize,
+    pub max_base_segment_rows: usize,
+    pub max_base_segment_bytes: usize,
+    pub max_active_base_rows: usize,
+    pub max_active_base_bytes: usize,
     pub max_manifest_bytes: usize,
     pub max_storage_directory_bytes: u64,
     pub max_directory_entries: usize,
@@ -41,6 +48,13 @@ impl Default for LocalStorageConfig {
             compaction_fan_in: 4,
             max_run_level: 8,
             max_compaction_bytes: 4 * 1024 * 1024 * 1024,
+            base_segment_target_rows: 250_000,
+            base_segment_target_bytes: 256 * 1024 * 1024,
+            max_base_segments: 128,
+            max_base_segment_rows: 10_000_000,
+            max_base_segment_bytes: 1024 * 1024 * 1024,
+            max_active_base_rows: 1_000_000_000,
+            max_active_base_bytes: 24 * 1024 * 1024 * 1024,
             max_manifest_bytes: 16 * 1024 * 1024,
             max_storage_directory_bytes: 64 * 1024 * 1024 * 1024,
             max_directory_entries: 100_000,
@@ -70,6 +84,17 @@ impl LocalStorageConfig {
             || self.max_run_level == 0
             || self.max_run_level > MAX_RUN_LEVEL
             || self.max_compaction_bytes == 0
+            || self.base_segment_target_rows == 0
+            || self.base_segment_target_bytes == 0
+            || self.max_base_segments == 0
+            || self.max_base_segment_rows == 0
+            || self.max_base_segment_bytes == 0
+            || self.max_active_base_rows < self.max_base_segment_rows
+            || self.max_active_base_bytes < self.max_base_segment_bytes
+            || self.base_segment_target_rows > self.max_base_segment_rows
+            || self.base_segment_target_bytes > self.max_base_segment_bytes
+            || self.max_base_segment_rows > self.columnar.max_rows
+            || self.max_base_segment_bytes > self.columnar.max_segment_bytes
             || self.max_manifest_bytes == 0
             || self.max_storage_directory_bytes == 0
             || self.max_purge_files == 0
@@ -79,22 +104,36 @@ impl LocalStorageConfig {
         {
             return Err(StableError::new(
                 "INVALID_STORAGE_CONFIG",
-                "storage freeze, run, compaction or manifest limits are invalid",
+                "storage freeze, run, compaction, base segment or manifest limits are invalid",
             ));
         }
-        let minimum_entries = self.max_active_runs.checked_add(6).ok_or_else(|| {
-            StableError::new(
-                "INVALID_STORAGE_CONFIG",
-                "active run count exceeds the storage address space",
-            )
-        })?;
+        let minimum_entries = self
+            .max_active_runs
+            .checked_add(self.max_base_segments.checked_mul(2).ok_or_else(|| {
+                StableError::new(
+                    "INVALID_STORAGE_CONFIG",
+                    "base segment count exceeds the storage address space",
+                )
+            })?)
+            .and_then(|value| value.checked_add(5))
+            .ok_or_else(|| {
+                StableError::new(
+                    "INVALID_STORAGE_CONFIG",
+                    "active file count exceeds the storage address space",
+                )
+            })?;
         if self.max_directory_entries < minimum_entries {
             return Err(StableError::new(
                 "INVALID_STORAGE_CONFIG",
                 "storage directory entry limit is too small for the active view and checkpoint",
             ));
         }
-        let maximum_segment = u64::try_from(self.columnar.max_segment_bytes).map_err(|_| {
+        let maximum_segment = u64::try_from(
+            self.columnar
+                .max_segment_bytes
+                .max(self.max_base_segment_bytes),
+        )
+        .map_err(|_| {
             StableError::new(
                 "INVALID_STORAGE_CONFIG",
                 "columnar segment limit exceeds the storage address space",

@@ -1,17 +1,19 @@
 use std::fs;
 use std::sync::Arc;
+use std::time::Instant;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_storage_api::Checkpoint;
-use cognivium_storage_columnar::SegmentReader;
-use cognivium_storage_delta::{ImmutableRun, merge_physical_rows_through, rows_after};
+use cognivium_storage_delta::{ImmutableRun, rows_after};
 use cognivium_types::CommitSeq;
 
+use crate::checkpoint_writer;
 use crate::{LocalStorage, corrupt, lifecycle, limit};
 use crate::{manifest, publisher};
 
 impl LocalStorage {
     pub(crate) fn checkpoint_locked(&self, target: CommitSeq) -> Result<Checkpoint> {
+        let started = Instant::now();
         self.best_effort_reclaim_locked();
         let capture = {
             let state = self.read_state()?;
@@ -32,32 +34,38 @@ impl LocalStorage {
             (
                 state.head,
                 state.manifest.clone(),
-                state.base.clone(),
+                state.bases.clone(),
                 state.runs.clone(),
                 state.delta.snapshot().rows_through(target),
                 next_delta,
             )
         };
-        let (head, old_manifest, old_base, old_runs, delta_rows, next_delta) = capture;
+        let (head, old_manifest, old_bases, old_runs, delta_rows, next_delta) = capture;
         let crossing = old_manifest
             .runs
             .iter()
             .position(|run| run.coverage_start <= target && target < run.coverage_end);
-        let output_files = 1usize + usize::from(crossing.is_some());
-        lifecycle::ensure_output_space(
-            &self.directory,
-            lifecycle::maximum_output_bytes(output_files, &self.config)?,
-            output_files,
-            &self.config,
-        )?;
-        let readers = old_base
+        let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
+        let readers = old_bases
             .iter()
             .map(Arc::as_ref)
-            .chain(old_runs.iter().map(|run| run.reader()))
+            .chain(
+                old_manifest
+                    .runs
+                    .iter()
+                    .zip(&old_runs)
+                    .filter(|(binding, _)| binding.coverage_start <= target)
+                    .map(|(_, run)| run.reader()),
+            )
             .collect::<Vec<_>>();
-        let base_rows = merge_physical_rows_through(&readers, delta_rows, target)?;
-        let (base_bytes, built_base) =
-            SegmentReader::build_sorted(base_rows, self.config.columnar.clone())?;
+        let published = checkpoint_writer::publish_bases(
+            &self.directory,
+            generation,
+            &readers,
+            delta_rows,
+            target,
+            &self.config,
+        )?;
 
         let residual = crossing
             .map(|index| {
@@ -80,40 +88,6 @@ impl LocalStorage {
             .transpose()?
             .flatten();
 
-        let actual_output_bytes =
-            residual
-                .as_ref()
-                .map_or(Ok(base_bytes.len()), |(bytes, _)| {
-                    base_bytes
-                        .len()
-                        .checked_add(bytes.len())
-                        .ok_or_else(|| limit("checkpoint output byte count overflow"))
-                })?;
-        lifecycle::ensure_output_space(
-            &self.directory,
-            crate::usize_to_u64(actual_output_bytes)?,
-            output_files,
-            &self.config,
-        )?;
-
-        let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
-        let base_name = publisher::base_name(generation);
-        let base_path = publisher::publish_immutable(&self.directory, &base_name, &base_bytes)?;
-        let reopened_base_bytes = fs::read(base_path).map_err(manifest::io_error)?;
-        let reopened_base =
-            SegmentReader::open(reopened_base_bytes.clone(), self.config.columnar.clone())?;
-        if reopened_base.all_rows()? != built_base.all_rows()? {
-            return Err(corrupt(
-                "published checkpoint differs from constructed base",
-            ));
-        }
-        let base_binding = manifest::bind_base(
-            publisher::file_id(generation, 0),
-            base_name,
-            &reopened_base_bytes,
-            &reopened_base,
-        )?;
-
         let mut next_bindings = Vec::new();
         let mut next_runs = Vec::new();
         for (index, (binding, run)) in old_manifest.runs.iter().zip(&old_runs).enumerate() {
@@ -124,18 +98,25 @@ impl LocalStorage {
                 let (residual_bytes, built_run) = residual
                     .as_ref()
                     .ok_or_else(|| corrupt("checkpoint residual run is missing"))?;
-                let name = publisher::run_name(generation, 1);
+                lifecycle::ensure_output_space(
+                    &self.directory,
+                    crate::usize_to_u64(residual_bytes.len())?,
+                    1,
+                    &self.config,
+                )?;
+                let ordinal = published.bindings.len();
+                let name = publisher::run_name(generation, ordinal);
                 let path = publisher::publish_immutable(&self.directory, &name, residual_bytes)?;
                 let reopened_bytes = fs::read(path).map_err(manifest::io_error)?;
                 let reopened =
                     ImmutableRun::open(reopened_bytes.clone(), self.config.columnar.clone())?;
-                if reopened.all_rows()? != built_run.all_rows()? {
+                if reopened.encoded_bytes().as_ref() != built_run.encoded_bytes().as_ref() {
                     return Err(corrupt(
-                        "published residual run differs from constructed run",
+                        "published residual run differs from constructed bytes",
                     ));
                 }
                 next_bindings.push(manifest::bind_run(
-                    publisher::file_id(generation, 1),
+                    publisher::file_id(generation, ordinal),
                     name,
                     &reopened_bytes,
                     &reopened,
@@ -148,22 +129,29 @@ impl LocalStorage {
         }
         let durable = std::cmp::max(target, old_manifest.durable_delta_watermark);
         let next_manifest = manifest::Manifest {
-            format_version: 3,
+            format_version: 4,
             generation,
             base_watermark: target,
             durable_delta_watermark: durable,
-            base: Some(base_binding),
+            bases: published.bindings.clone(),
             runs: next_bindings,
         };
-        let retired = lifecycle::retired_between(
-            &old_manifest,
-            old_base.as_ref(),
-            &old_runs,
-            &next_manifest,
-        )?;
+        let retired =
+            lifecycle::retired_between(&old_manifest, &old_bases, &old_runs, &next_manifest)?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
+        lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config)?;
         publisher::publish_manifest(&self.directory, &manifest_bytes)?;
 
+        let elapsed_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let encoded_bytes =
+            residual
+                .as_ref()
+                .map_or(Ok(published.encoded_bytes), |(bytes, _)| {
+                    published
+                        .encoded_bytes
+                        .checked_add(bytes.len())
+                        .ok_or_else(|| limit("checkpoint encoded byte count overflow"))
+                })?;
         let mut state = self
             .state
             .write()
@@ -176,10 +164,16 @@ impl LocalStorage {
             return Err(corrupt("storage state changed during checkpoint"));
         }
         state.manifest = next_manifest;
-        state.base = Some(Arc::new(reopened_base));
+        state.bases = published.readers;
         state.runs = next_runs;
         state.retired.extend(retired);
         state.delta = next_delta;
+        state.last_checkpoint_input_rows = published.input_rows;
+        state.last_checkpoint_output_segments = state.bases.len();
+        state.last_checkpoint_max_buffered_rows = published.maximum_buffered_rows;
+        state.last_checkpoint_max_buffered_bytes = published.maximum_buffered_bytes;
+        state.last_checkpoint_encoded_bytes = encoded_bytes;
+        state.last_checkpoint_elapsed_micros = elapsed_micros;
         state.last_error_code = None;
         Ok(Checkpoint {
             commit_seq: target,

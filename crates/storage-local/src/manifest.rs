@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_storage_columnar::{PhysicalRow, RowOperation, SegmentReader};
 use cognivium_storage_delta::ImmutableRun;
-use cognivium_types::CommitSeq;
+use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::config::LocalStorageConfig;
 
-pub(crate) use model::{FileBinding, FileFormat, FileRole, Manifest, RunBinding};
-use model::{LegacyManifest, LegacySegment};
+pub(crate) use model::{BaseBinding, FileBinding, FileFormat, FileRole, Manifest, RunBinding};
+use model::{LegacyManifest, LegacySegment, ManifestV3};
 pub(crate) use verify::io_error;
 
 const LEGACY_MAGIC: &str = "COGNIVIUM-BASE-1";
@@ -20,7 +20,7 @@ const LEGACY_MAGIC: &str = "COGNIVIUM-BASE-1";
 #[derive(Debug)]
 pub(crate) struct OpenedManifest {
     pub manifest: Manifest,
-    pub base: Option<SegmentReader>,
+    pub bases: Vec<SegmentReader>,
     pub runs: Vec<ImmutableRun>,
 }
 
@@ -49,6 +49,7 @@ pub(crate) fn open(
     match version {
         1 | 2 => open_legacy_manifest(directory, &bytes, config),
         3 => open_v3(directory, &bytes, config),
+        4 => open_v4(directory, &bytes, config),
         _ => Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
             "unsupported storage manifest",
@@ -96,7 +97,7 @@ fn open_legacy_manifest(
             "legacy base contains rows newer than its watermark",
         ));
     }
-    let base = binding_from_reader(
+    let file = binding_from_reader(
         provisional.file_id,
         provisional.name,
         provisional.file_format,
@@ -105,28 +106,44 @@ fn open_legacy_manifest(
         provisional.crc32,
         &reader,
     )?;
+    let base = base_binding_from_file(file, &reader)?;
     Ok(OpenedManifest {
         manifest: Manifest {
-            format_version: 3,
+            format_version: 4,
             generation: legacy.generation,
             base_watermark: legacy.commit_seq,
             durable_delta_watermark: legacy.commit_seq,
-            base: Some(base),
+            bases: vec![base],
             runs: Vec::new(),
         },
-        base: Some(reader),
+        bases: vec![reader],
         runs: Vec::new(),
     })
 }
 
 fn open_v3(directory: &Path, bytes: &[u8], config: &LocalStorageConfig) -> Result<OpenedManifest> {
-    let manifest: Manifest = serde_json::from_slice(bytes).map_err(json_error)?;
-    verify::validate_structure(&manifest, config)?;
-    let base = manifest
+    let legacy: ManifestV3 = serde_json::from_slice(bytes).map_err(json_error)?;
+    verify::validate_v3_structure(&legacy, config)?;
+    let opened_base = legacy
         .base
         .as_ref()
-        .map(|binding| open_base(directory, binding, manifest.base_watermark, config))
+        .map(|binding| open_base(directory, binding, legacy.base_watermark, config))
         .transpose()?;
+    let bases = legacy
+        .base
+        .into_iter()
+        .zip(opened_base.iter())
+        .map(|(binding, reader)| base_binding_from_file(binding, reader))
+        .collect::<Result<Vec<_>>>()?;
+    let manifest = Manifest {
+        format_version: 4,
+        generation: legacy.generation,
+        base_watermark: legacy.base_watermark,
+        durable_delta_watermark: legacy.durable_delta_watermark,
+        bases,
+        runs: legacy.runs,
+    };
+    verify::validate_structure(&manifest, config)?;
     let runs = manifest
         .runs
         .iter()
@@ -134,7 +151,31 @@ fn open_v3(directory: &Path, bytes: &[u8], config: &LocalStorageConfig) -> Resul
         .collect::<Result<Vec<_>>>()?;
     Ok(OpenedManifest {
         manifest,
-        base,
+        bases: opened_base.into_iter().collect(),
+        runs,
+    })
+}
+
+fn open_v4(directory: &Path, bytes: &[u8], config: &LocalStorageConfig) -> Result<OpenedManifest> {
+    let manifest: Manifest = serde_json::from_slice(bytes).map_err(json_error)?;
+    verify::validate_structure(&manifest, config)?;
+    let bases = manifest
+        .bases
+        .iter()
+        .map(|binding| {
+            let reader = open_base(directory, &binding.file, manifest.base_watermark, config)?;
+            validate_base_range(&reader, binding)?;
+            Ok(reader)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let runs = manifest
+        .runs
+        .iter()
+        .map(|binding| open_run(directory, binding, config))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(OpenedManifest {
+        manifest,
+        bases,
         runs,
     })
 }
@@ -218,8 +259,8 @@ pub(crate) fn bind_base(
     name: String,
     bytes: &[u8],
     reader: &SegmentReader,
-) -> Result<FileBinding> {
-    binding_from_reader(
+) -> Result<BaseBinding> {
+    let file = binding_from_reader(
         file_id,
         name,
         FileFormat::ColumnarV2,
@@ -227,7 +268,8 @@ pub(crate) fn bind_base(
         Digest::blake3(bytes),
         crc32fast::hash(bytes),
         reader,
-    )
+    )?;
+    base_binding_from_file(file, reader)
 }
 
 pub(crate) fn bind_run(
@@ -276,6 +318,34 @@ fn binding_from_reader(
         min_commit: reader.min_commit(),
         max_commit: reader.max_commit(),
     })
+}
+
+fn base_binding_from_file(file: FileBinding, reader: &SegmentReader) -> Result<BaseBinding> {
+    let (min_resource_id, max_resource_id) = match reader.resource_range() {
+        Some((min, max)) => (
+            Some(ResourceId::parse(min).map_err(|_| corrupt("base minimum ID is invalid"))?),
+            Some(ResourceId::parse(max).map_err(|_| corrupt("base maximum ID is invalid"))?),
+        ),
+        None => (None, None),
+    };
+    Ok(BaseBinding {
+        file,
+        min_resource_id,
+        max_resource_id,
+    })
+}
+
+fn validate_base_range(reader: &SegmentReader, binding: &BaseBinding) -> Result<()> {
+    let actual = reader.resource_range();
+    let expected = binding
+        .min_resource_id
+        .as_ref()
+        .zip(binding.max_resource_id.as_ref())
+        .map(|(min, max)| (min.as_str(), max.as_str()));
+    if actual != expected {
+        return Err(corrupt("base segment range does not match its binding"));
+    }
+    Ok(())
 }
 
 fn validate_reader_binding(reader: &SegmentReader, binding: &FileBinding) -> Result<()> {

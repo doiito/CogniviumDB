@@ -194,6 +194,28 @@ point P99 包含 25 个 row group 的首次惰性解码，后续共享 cache 与
 
 命令：`target/production/cognivium-columnar-storage-bench --data-dir <同一持久工作盘上的空目录> --records <100000|1000000> --point-iterations 1000 --scan-iterations <5|3> --payload-bytes 128 --freeze-rows 10000 --compaction-fan-in 4`。这些结果不是并发、冷缓存、裸盘或指定 HDD 型号 SLA；发布容量承诺前仍需在目标机型执行冷/热缓存、并发、备份/compaction 干扰与长稳矩阵。
 
+## Phase 4：multi-Base、选择性点查与流式维护
+
+日期：2026-09-08。与 Phase 2/3 相同的 `/dev-data` ext4、`ROTA=1` WSL Virtual Disk 持久工作路径，production profile、1m 不同 ID、128-byte payload、10k freeze、fan-in 4、5,000 次 point、5 次全扫描。未 drop cache，因此只称 warm/OS-cache-unknown component profile，不称裸 HDD 或 cold SLA。每轮 point payload、1m scan rows/BLAKE3、checkpoint snapshot、post-delta update/delete、Manifest range、reader touch 和 reclaim 都通过 oracle。
+
+按单变量顺序得到以下决策证据：
+
+| 版本 | publish | checkpoint | Base point P50/P95/P99 | 峰值 RSS |
+|---|---:|---:|---:|---:|
+| multi-Base、无界 decoded row cache | 37.5k/s | 2,730,649 µs | 5/391/419 µs | 1,803,624 KiB |
+| 64 group/64 MiB 有界全组解码 | 36.6k/s | 2,751,928 µs | 5/525/611 µs | 1,576,548 KiB |
+| 删除双份逻辑发布验证 | 36.8k/s | 3,103,740 µs | 84/98/122 µs | 1,280,908 KiB |
+| 流式 compaction | 45.1k/s | 3,290,875 µs | 86/100/109 µs | 1,058,372 KiB |
+| 流式 checkpoint + owned cursor | 46.0k/s | 2,690,924 µs | 84/97/112 µs | 1,053,812 KiB |
+
+最终版本的 Run point 为 P50/P95/P99 `78/94/104 µs`，Run scan 为 `318,229/318,499/318,499 µs`；Base scan 为 `327,285/328,633/328,633 µs`。point P95 相对发生 cache thrash 的全组解码版本改善超过 80%；峰值 RSS 相对无界 profile 下降约 41.6%。小 reader 可完整放入 hard limit 时仍保留热 cache：100k/4 Base 的 Run 与 Base point P50/P95 都为 `1/3 µs`，峰值 RSS 132,324 KiB。
+
+1m 最大一次 compaction 输入 640,000 行/112,096,386 bytes，incremental encoder 最大只保留 4,096 行/1,110,272 estimated bytes。checkpoint 输出 4×250k Base，总计 175,158,402 bytes，最大实际 row buffer 同为 4,096/1,110,272，耗时 2,690,924 µs；pinned view 回收后活动/受管 bytes 都为 175,160,950，物理放大 1.000×。64k Base target 虽把 checkpoint 后 RSS 降低，但 checkpoint 回退约 18%，故未采用；250k target 配合流式 encoder 同时保留吞吐和有界 row ownership。
+
+owned uncached cursor 已避免临时 group 的二次深 clone，但 1m 重复 scan 相比无界热 row-object cache 仍有 codec 重解码成本，尚未通过 ≤3% scan 回归门禁。下一优化必须在固定总内存预算下缓存轻量 decoded columns或证明 SIMD kernel收益，不能重新引入无界 `PhysicalRow` cache。当前 `/proc/self/io` 的实际 storage read bytes 接近零，说明该运行受 OS cache 影响；它不能支持启用 `io_uring`。异步 I/O 保持关闭，等待独占目标 HDD/NVMe 的受控 cold/queue-depth 数据。
+
+最终复现实例：`target/production/cognivium-columnar-storage-bench --data-dir <持久工作盘空目录> --records 1000000 --point-iterations 5000 --scan-iterations 5 --payload-bytes 128 --freeze-rows 10000 --compaction-fan-in 4 --base-segment-rows 250000 --base-segment-bytes 268435456`。单次诊断数据用于架构裁决，不替代 ADR-0031 要求的 30 样本置信区间、并发/偏斜/大 payload/超内存、原生 x86-64/ARM64 与指定介质发布认证。
+
 ## Semantic kernel 基线
 
 同日、同一 production 构建执行 10,000 次 663-byte named-node document。每次包含 64 个多值 tag；Ontology 产生 5 条 subclass/subproperty/domain/range 派生，Projection 产生 1 行并检查 IRI/string/many cardinality。单位为纳秒：

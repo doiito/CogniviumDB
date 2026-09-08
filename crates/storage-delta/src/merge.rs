@@ -3,7 +3,7 @@ use cognivium_storage_columnar::{PhysicalRow, RowOperation, SegmentReader};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::DeltaSnapshot;
-use crate::cursor::KWayCursor;
+use crate::cursor::PhysicalMergeCursor;
 
 pub fn visible_row(
     base: Option<&SegmentReader>,
@@ -21,12 +21,19 @@ pub fn visible_row_sources(
     id: &ResourceId,
     snapshot: CommitSeq,
 ) -> Result<Option<PhysicalRow>> {
-    let mut visible = match base {
-        Some(base) => base.visible(id, snapshot)?,
-        None => None,
-    };
-    for run in runs {
-        merge_candidate(&mut visible, run.visible(id, snapshot)?)?;
+    let readers = readers(base, runs);
+    visible_row_readers(&readers, delta, id, snapshot)
+}
+
+pub fn visible_row_readers(
+    readers: &[&SegmentReader],
+    delta: &DeltaSnapshot,
+    id: &ResourceId,
+    snapshot: CommitSeq,
+) -> Result<Option<PhysicalRow>> {
+    let mut visible = None;
+    for reader in readers {
+        merge_candidate(&mut visible, reader.visible(id, snapshot)?)?;
     }
     merge_candidate(&mut visible, delta.visible(id, snapshot).cloned())?;
     Ok(visible)
@@ -47,7 +54,15 @@ pub fn visible_rows_sources(
     snapshot: CommitSeq,
 ) -> Result<Vec<PhysicalRow>> {
     let readers = readers(base, runs);
-    let mut cursor = KWayCursor::new(&readers, delta.all_rows())?;
+    visible_rows_readers(&readers, delta, snapshot)
+}
+
+pub fn visible_rows_readers(
+    readers: &[&SegmentReader],
+    delta: &DeltaSnapshot,
+    snapshot: CommitSeq,
+) -> Result<Vec<PhysicalRow>> {
+    let mut cursor = PhysicalMergeCursor::new(readers, delta.all_rows())?;
     let mut output = Vec::new();
     let mut current_id = None;
     let mut visible = None;
@@ -111,14 +126,25 @@ pub fn visit_visible_puts_of_type_sources(
     batch_rows: usize,
     visitor: &mut dyn FnMut(&[PhysicalRow]) -> Result<bool>,
 ) -> Result<()> {
+    let readers = readers(base, runs);
+    visit_visible_puts_of_type_readers(&readers, delta, type_url, snapshot, batch_rows, visitor)
+}
+
+pub fn visit_visible_puts_of_type_readers(
+    readers: &[&SegmentReader],
+    delta: &DeltaSnapshot,
+    type_url: &str,
+    snapshot: CommitSeq,
+    batch_rows: usize,
+    visitor: &mut dyn FnMut(&[PhysicalRow]) -> Result<bool>,
+) -> Result<()> {
     if type_url.trim().is_empty() || batch_rows == 0 {
         return Err(StableError::new(
             "INVALID_DELTA_SCAN",
             "type URL and a positive batch size are required",
         ));
     }
-    let readers = readers(base, runs);
-    let mut cursor = KWayCursor::new(&readers, delta.all_rows())?;
+    let mut cursor = PhysicalMergeCursor::new(readers, delta.all_rows())?;
     let mut batch = Vec::with_capacity(batch_rows.min(65_536));
     let mut current_id = None;
     let mut visible = None;

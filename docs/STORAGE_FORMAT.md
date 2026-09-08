@@ -1,6 +1,6 @@
 # WAL、Manifest 与 Checkpoint 格式设计
 
-状态：WAL v1 + Columnar Base v2 + Delta Run v1 + Base Manifest v3 implemented
+状态：WAL v1 + Columnar Base v2 + Delta Run v1 + Base Manifest v4 implemented
 
 ## 不变量
 
@@ -24,12 +24,13 @@ database/
 │   ├── WAL-000002.log
 ├── base/
 │   ├── MANIFEST.json
-│   ├── BASE-00000000000000000001.cvseg
+│   ├── BASE-00000000000000000001-0000.cvseg
+│   ├── BASE-00000000000000000001-0001.cvseg
 │   └── RUN-00000000000000000002-0000.cvdelta
 └── LOCK
 ~~~
 
-CURRENT 只包含 `wal/MANIFEST.json` 和换行，用于显式标识 durable truth 入口。WAL Manifest 包含 format、generation、当前 WAL ID、durable head 和 sealed segment 元数据。Base Manifest v3 独立包含 generation、base/durable-delta watermark、Base binding 和按 coverage 排序的 run binding；每个 binding 保存文件角色、格式、row/commit range、长度、BLAKE3 与 CRC。WAL 是提交真相，因此两个 Manifest 无需跨文件原子提交；base/run 是经 WAL overlap 对拍的物化恢复层。
+CURRENT 只包含 `wal/MANIFEST.json` 和换行，用于显式标识 durable truth 入口。WAL Manifest 包含 format、generation、当前 WAL ID、durable head 和 sealed segment 元数据。Base Manifest v4 独立包含 generation、base/durable-delta watermark、按互斥 ResourceID 范围排序的 Base binding 数组和按 coverage 排序的 run binding；每个 binding 保存文件角色、格式、row/commit/resource range、长度、BLAKE3 与 CRC。WAL 是提交真相，因此两个 Manifest 无需跨文件原子提交；base/run 是经 WAL overlap 对拍的物化恢复层。
 
 ## WAL frame
 
@@ -61,16 +62,16 @@ checkpoint writer 从固定 snapshot 生成带 CRC 的临时 segment，完成内
 
 Base v2 以 `(resource_id, commit_seq)` 严格升序保存通用 MVCC physical row，并按最多 4,096 行分成 row group。每个 group 的列为 resource/type dictionary+ordinal、per-ID commit delta-varint、schema RLE、Put/Delete bitmap、payload offsets/data。文件固定 little-endian magic、major/minor、feature bitmap 和 row-group directory；header、每个 block 与 footer分别带 CRC，footer 还绑定前缀 BLAKE3，Base Manifest 再绑定完整文件摘要与长度。
 
-reader 在任何业务行可见前验证 count/offset/ordinal/RLE/bitmap padding、payload boundary、block/global MVCC 顺序、commit range、CRC 和强摘要。row group 首次访问后进入 reader 共享惰性 cache；同 group 的 ResourceID/commit 使用二分点查。snapshot 固定 `Arc` base view 和当时有界 delta，checkpoint 切换不会复制或改变旧 base。
+reader 在任何业务行可见前验证 count/offset/ordinal/RLE/bitmap padding、payload boundary、block/global MVCC 顺序、commit range、CRC 和强摘要。decoded row-group cache 同时受 group 数和 estimated bytes hard limit；只有整个 reader 可完整驻留时，普通 point/scan 才填充 cache，更大的 reader 使用单 group owned cursor。point miss 无分配扫描 ID dictionary，在 ordinal 上二分，只解码目标 snapshot 行的 commit/type/schema/operation/payload。snapshot 固定 `Arc` multi-Base view 和当时有界 delta，checkpoint 切换不会复制或改变旧 view。
 
 Storage API 的 `scan_type_batches` 使用 1..=65,536 行的显式 batch，并允许 visitor 提前停止；收集型 `scan_type` 是兼容 helper。Base、多个 run 和 captured memtable 通过每 source 一个 cursor 的稳定最小堆归并，选出每个 ResourceID 在 snapshot 的最新版本后才执行 tombstone/type 过滤，不再物化完整 visible-ID map。
 
-## Delta Run v1 与 Manifest v3
+## Delta Run v1 与 Manifest v4
 
 memtable 达到 soft row/byte 阈值后按 MVCC key 有序冻结。run 外层保存独立 magic/version/feature、level、连续 coverage start/end、row count、inner length、header CRC、内部列式 segment、BLAKE3 和 footer CRC。空 run 可证明没有 mutation 的 commit 区间；任何非空行必须位于 coverage 内。
 
-Manifest v3 的 run coverage 必须从 `base_watermark + 1` 无缝连接到 `durable_delta_watermark`。恢复以 durable delta watermark 作为 storage head，先与 WAL 重叠部分逐 commit 对拍，再重放尾部。达到 fan-in 的相邻同层 run 稳定归并到下一层；没有 oldest-safe-snapshot 水位时保留全部版本和 tombstone。checkpoint 可落在 run 内，此时原子发布新 Base 和 `target + 1` 开始的 residual run。被新 Manifest 淘汰的文件等待 reader lease，随后移入 `base/quarantine/` 并按 grace、文件数和字节预算删除；重启只协调严格受管且未引用的完整文件，未知文件或 symlink fail-closed。当前 checkpoint 仍构建单个 Base；multi-Base streaming writer 是下一阶段。
+Manifest v4 的 run coverage 必须从 `base_watermark + 1` 无缝连接到 `durable_delta_watermark`。恢复以 durable delta watermark 作为 storage head，先与 WAL 重叠部分逐 commit 对拍，再重放尾部。达到 fan-in 的相邻同层 run 通过流式 k-way cursor 与 incremental sorted encoder 稳定归并到下一层；没有 oldest-safe-snapshot 水位时保留全部版本和 tombstone。checkpoint 可落在 run 内，此时原子发布新的有序 Base 数组和 `target + 1` 开始的 residual run。Base 仅在 ResourceID history 边界按 soft row/byte target 切分，单历史受 hard limit；point 通过 Manifest 范围二分最多触碰一个 Base。被新 Manifest 淘汰的每个文件等待 reader lease，随后移入 `base/quarantine/` 并按 grace、文件数和字节预算删除；重启只协调严格受管且未引用的完整文件，未知文件或 symlink fail-closed。
 
 ## 兼容
 
-新建 checkpoint 写 Manifest v3 与 Columnar Base v2；reader 仍能打开 v1 JSON checkpoint 和扁平 v2 Manifest，并只在下一次 freeze/checkpoint 发布 v3，绝不原地改写。reader 遇到未知 major、required feature、文件角色或 coverage 缺口时 fail-closed。格式变更需要 golden fixture、旧版本只读和故障点矩阵。自更早单 WAL 预览格式的在线迁移和已 checkpoint WAL 回收尚未启用，两者在专用迁移/保留策略落地前保持 fail-closed。
+新建 checkpoint 写 Manifest v4 与一个或多个 Columnar Base v2；reader 仍能打开 v1 JSON checkpoint、扁平 v2 和单 Base v3 Manifest，并只在下一次 freeze/checkpoint 发布 v4，绝不原地改写。reader 遇到未知 major、required feature、文件角色、重叠/无序 Base range 或 coverage 缺口时 fail-closed。格式变更需要 golden fixture、旧版本只读和故障点矩阵。自更早单 WAL 预览格式的在线迁移和已 checkpoint WAL 回收尚未启用，两者在专用迁移/保留策略落地前保持 fail-closed。

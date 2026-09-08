@@ -97,9 +97,9 @@ fn contract_preserves_snapshots_delete_batch_scan_and_columnar_reopen() {
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.path().join("base/MANIFEST.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest["format_version"], 3);
+    assert_eq!(manifest["format_version"], 4);
     assert!(
-        manifest["base"]["name"]
+        manifest["bases"][0]["file"]["name"]
             .as_str()
             .unwrap()
             .ends_with(".cvseg")
@@ -119,6 +119,37 @@ fn contract_preserves_snapshots_delete_batch_scan_and_columnar_reopen() {
             .scan_type("cognivium.test")
             .unwrap()
             .is_empty()
+    );
+}
+
+#[test]
+fn empty_logical_checkpoint_uses_an_empty_v4_base_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = LocalStorage::open(directory.path()).unwrap();
+    let prepared = storage.prepare(&MutationBatch::default()).unwrap();
+    storage
+        .publish(
+            prepared,
+            CommitReceipt {
+                commit_seq: CommitSeq(1),
+                durable_lsn: 1,
+            },
+        )
+        .unwrap();
+    storage.checkpoint(CommitSeq(1)).unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.path().join("base/MANIFEST.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["format_version"], 4);
+    assert!(manifest["bases"].as_array().unwrap().is_empty());
+    assert_eq!(storage.maintenance_snapshot().unwrap().base_segments, 0);
+    drop(storage);
+    assert_eq!(
+        LocalStorage::open(directory.path())
+            .unwrap()
+            .head()
+            .unwrap(),
+        CommitSeq(1)
     );
 }
 
@@ -153,6 +184,160 @@ fn post_checkpoint_delta_merges_and_early_batch_stop_is_honored() {
         snapshot
             .scan_type_batches("cognivium.test", 0, &mut |_| Ok(true))
             .is_err()
+    );
+}
+
+#[test]
+fn multi_base_checkpoint_routes_points_streams_scans_and_reclaims_each_segment() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = LocalStorageConfig {
+        base_segment_target_rows: 2,
+        base_segment_target_bytes: 1_000_000,
+        max_base_segments: 8,
+        ..LocalStorageConfig::default()
+    };
+    let storage = LocalStorage::open_with_config(directory.path(), config.clone()).unwrap();
+    for (seq, id) in [(1, "a"), (2, "a"), (3, "b"), (4, "c"), (5, "c"), (6, "d")] {
+        publish(
+            &storage,
+            seq,
+            &ResourceId::parse(id).unwrap(),
+            "multi.type",
+            MutationOperation::Put,
+            format!("{id}-{seq}").as_bytes(),
+        );
+    }
+    storage.checkpoint(CommitSeq(6)).unwrap();
+    let manifest_bytes = fs::read(directory.path().join("base/MANIFEST.json")).unwrap();
+    assert_eq!(
+        cognivium_common::Digest::blake3(&manifest_bytes).value,
+        "326897a3168e9ff013f6800a15f284762e8e87897e77e6bdab1eabcef4993be5"
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).unwrap();
+    assert_eq!(manifest["format_version"], 4);
+    assert_eq!(manifest["bases"].as_array().unwrap().len(), 3);
+    assert_eq!(manifest["bases"][0]["min_resource_id"], "a");
+    assert_eq!(manifest["bases"][0]["max_resource_id"], "a");
+    assert_eq!(manifest["bases"][1]["min_resource_id"], "b");
+    assert_eq!(manifest["bases"][1]["max_resource_id"], "c");
+    assert_eq!(manifest["bases"][2]["min_resource_id"], "d");
+    assert_eq!(manifest["bases"][2]["max_resource_id"], "d");
+
+    let pinned = storage.snapshot(CommitSeq(6)).unwrap();
+    for id in ["a", "b", "c", "d", "bb"] {
+        let result = pinned.get(&ResourceId::parse(id).unwrap()).unwrap();
+        assert_eq!(result.is_some(), id != "bb");
+    }
+    for id in ["0", "z"] {
+        assert_eq!(pinned.get(&ResourceId::parse(id).unwrap()).unwrap(), None);
+    }
+    let metrics = storage.maintenance_snapshot().unwrap();
+    assert_eq!(metrics.base_segments, 3);
+    assert_eq!(metrics.base_rows, 6);
+    assert_eq!(metrics.base_min_segment_rows, 1);
+    assert_eq!(metrics.base_max_segment_rows, 3);
+    assert_eq!(metrics.last_checkpoint_input_rows, 6);
+    assert_eq!(metrics.last_checkpoint_output_segments, 3);
+    assert!(metrics.last_checkpoint_max_buffered_rows <= 3);
+    assert_eq!(metrics.point_gets_total, 7);
+    assert_eq!(metrics.point_base_readers_touched_total, 5);
+    assert_eq!(pinned.scan_type("multi.type").unwrap().len(), 4);
+
+    publish(
+        &storage,
+        7,
+        &ResourceId::parse("d").unwrap(),
+        "multi.type",
+        MutationOperation::Put,
+        b"d-7",
+    );
+    storage.checkpoint(CommitSeq(7)).unwrap();
+    assert_eq!(storage.maintenance_snapshot().unwrap().retired_pending, 3);
+    assert_eq!(
+        pinned.get(&ResourceId::parse("d").unwrap()).unwrap(),
+        Some(b"d-6".to_vec())
+    );
+    drop(pinned);
+    storage.reclaim_storage().unwrap();
+    assert_eq!(storage.maintenance_snapshot().unwrap().retired_pending, 0);
+    drop(storage);
+
+    let reopened = LocalStorage::open_with_config(directory.path(), config).unwrap();
+    assert_eq!(
+        reopened
+            .snapshot(CommitSeq(7))
+            .unwrap()
+            .scan_type("multi.type")
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn multi_base_range_corruption_and_one_id_hard_limit_fail_closed() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = LocalStorageConfig {
+        base_segment_target_rows: 1,
+        base_segment_target_bytes: 1_000_000,
+        max_base_segments: 8,
+        ..LocalStorageConfig::default()
+    };
+    let storage = LocalStorage::open_with_config(directory.path(), config.clone()).unwrap();
+    for (seq, id) in [(1, "a"), (2, "b"), (3, "c")] {
+        publish(
+            &storage,
+            seq,
+            &ResourceId::parse(id).unwrap(),
+            "range.type",
+            MutationOperation::Put,
+            b"value",
+        );
+    }
+    storage.checkpoint(CommitSeq(3)).unwrap();
+    drop(storage);
+    let path = directory.path().join("base/MANIFEST.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["bases"][1]["min_resource_id"] = serde_json::json!("a");
+    fs::write(&path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+    assert_eq!(
+        LocalStorage::open_with_config(directory.path(), config)
+            .unwrap_err()
+            .code,
+        "STORAGE_CORRUPT"
+    );
+
+    let hard_directory = tempfile::tempdir().unwrap();
+    let hard_config = LocalStorageConfig {
+        base_segment_target_rows: 1,
+        max_base_segment_rows: 2,
+        max_active_base_rows: 10,
+        ..LocalStorageConfig::default()
+    };
+    let hard = LocalStorage::open_with_config(hard_directory.path(), hard_config).unwrap();
+    let id = ResourceId::parse("skewed").unwrap();
+    for seq in 1..=3 {
+        publish(
+            &hard,
+            seq,
+            &id,
+            "range.type",
+            MutationOperation::Put,
+            format!("v{seq}").as_bytes(),
+        );
+    }
+    assert_eq!(
+        hard.checkpoint(CommitSeq(3)).unwrap_err().code,
+        "STORAGE_LIMIT"
+    );
+    assert_eq!(
+        hard.maintenance_snapshot().unwrap().base_watermark,
+        CommitSeq(0)
+    );
+    assert_eq!(
+        hard.snapshot(CommitSeq(3)).unwrap().get(&id).unwrap(),
+        Some(b"v3".to_vec())
     );
 }
 
@@ -212,7 +397,7 @@ fn invalid_batch_sequence_and_manifest_corruption_fail_closed() {
 }
 
 #[test]
-fn legacy_json_checkpoint_opens_and_next_checkpoint_migrates_to_v3() {
+fn legacy_json_checkpoint_opens_and_next_checkpoint_migrates_to_v4() {
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().join("base");
     fs::create_dir(&base).unwrap();
@@ -268,7 +453,7 @@ fn legacy_json_checkpoint_opens_and_next_checkpoint_migrates_to_v3() {
     drop(storage);
     let migrated: serde_json::Value =
         serde_json::from_slice(&fs::read(base.join("MANIFEST.json")).unwrap()).unwrap();
-    assert_eq!(migrated["format_version"], 3);
+    assert_eq!(migrated["format_version"], 4);
     assert_eq!(
         LocalStorage::open(directory.path())
             .unwrap()
@@ -328,7 +513,7 @@ fn flat_v2_columnar_manifest_opens_and_migrates_without_rewrite() {
     drop(storage);
     let migrated: serde_json::Value =
         serde_json::from_slice(&fs::read(base.join("MANIFEST.json")).unwrap()).unwrap();
-    assert_eq!(migrated["format_version"], 3);
+    assert_eq!(migrated["format_version"], 4);
     assert_eq!(
         LocalStorage::open(directory.path())
             .unwrap()
@@ -336,6 +521,45 @@ fn flat_v2_columnar_manifest_opens_and_migrates_without_rewrite() {
             .unwrap(),
         CommitSeq(2)
     );
+}
+
+#[test]
+fn v3_manifest_opens_and_next_checkpoint_migrates_to_v4() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = LocalStorage::open(directory.path()).unwrap();
+    let id = ResourceId::parse("v3-resource").unwrap();
+    publish(
+        &storage,
+        1,
+        &id,
+        "v3.type",
+        MutationOperation::Put,
+        b"value",
+    );
+    storage.checkpoint(CommitSeq(1)).unwrap();
+    drop(storage);
+
+    let path = directory.path().join("base/MANIFEST.json");
+    let v4: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let v3 = serde_json::json!({
+        "format_version": 3,
+        "generation": v4["generation"],
+        "base_watermark": v4["base_watermark"],
+        "durable_delta_watermark": v4["durable_delta_watermark"],
+        "base": v4["bases"][0]["file"],
+        "runs": v4["runs"],
+    });
+    fs::write(&path, serde_json::to_vec_pretty(&v3).unwrap()).unwrap();
+
+    let migrated = LocalStorage::open(directory.path()).unwrap();
+    assert_eq!(
+        migrated.snapshot(CommitSeq(1)).unwrap().get(&id).unwrap(),
+        Some(b"value".to_vec())
+    );
+    migrated.checkpoint(CommitSeq(1)).unwrap();
+    drop(migrated);
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(value["format_version"], 4);
 }
 
 #[test]
@@ -364,6 +588,13 @@ fn automatic_freeze_cascades_compaction_and_reopens_without_wal_tail() {
     assert_eq!(metrics.memtable_rows, 0);
     assert_eq!(metrics.freezes_total, 4);
     assert_eq!(metrics.compactions_total, 3);
+    assert_eq!(metrics.last_compaction_input_rows, 8);
+    assert_eq!(metrics.last_compaction_output_rows, 8);
+    assert_eq!(metrics.compaction_max_input_rows, 8);
+    assert!(metrics.last_compaction_input_bytes >= metrics.last_compaction_output_bytes);
+    assert!(metrics.last_compaction_max_buffered_rows <= config.columnar.row_group_rows);
+    assert!(metrics.compaction_max_buffered_rows <= config.columnar.row_group_rows);
+    assert!(metrics.compaction_max_buffered_bytes > 0);
     assert_eq!(
         metrics.levels,
         vec![RunLevelMetrics {
@@ -746,6 +977,7 @@ fn storage_space_admission_preserves_view_and_recovers_after_lease_release() {
     columnar.max_payload_bytes = 500_000;
     columnar.max_total_payload_bytes = 1_500_000;
     columnar.max_segment_bytes = 2_000_000;
+    columnar.max_cached_row_group_bytes = 1_000_000;
     let config = LocalStorageConfig {
         columnar,
         max_batch_rows: 2,
@@ -754,6 +986,8 @@ fn storage_space_admission_preserves_view_and_recovers_after_lease_release() {
         freeze_bytes: 1_000_000,
         memtable_hard_rows: 20,
         memtable_hard_bytes: 2_000_000,
+        base_segment_target_bytes: 1_000_000,
+        max_base_segment_bytes: 2_000_000,
         max_manifest_bytes: 50_000,
         max_storage_directory_bytes: 2_650_000,
         max_purge_bytes: 2_000_000,
@@ -940,6 +1174,8 @@ fn startup_enforces_total_entry_limit() {
     let config = LocalStorageConfig {
         max_directory_entries: 70,
         max_purge_files: 70,
+        max_base_segments: 1,
+        max_active_runs: 63,
         ..LocalStorageConfig::default()
     };
     assert_eq!(

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
-use cognivium_storage_columnar::{ColumnarLimits, PhysicalRow, SegmentCursor, SegmentReader};
+use cognivium_storage_columnar::{
+    ColumnarLimits, PhysicalRow, SegmentCursor, SegmentReader, SortedSegmentEncoder,
+};
 use cognivium_types::{CommitSeq, ResourceId};
 
 const RUN_MAGIC: &[u8; 8] = b"CVDLRN01";
@@ -26,16 +28,16 @@ pub struct ImmutableRun {
 
 impl ImmutableRun {
     pub fn build(
-        rows: Vec<PhysicalRow>,
+        mut rows: Vec<PhysicalRow>,
         coverage_start: CommitSeq,
         coverage_end: CommitSeq,
         level: u8,
         limits: ColumnarLimits,
     ) -> Result<(Vec<u8>, Self)> {
-        validate_envelope(coverage_start, coverage_end, level)?;
-        validate_row_coverage(&rows, coverage_start, coverage_end)?;
-        let (inner, _) = SegmentReader::build(rows, limits.clone())?;
-        build_envelope(inner, coverage_start, coverage_end, level, limits)
+        rows.sort_by(|left, right| {
+            (&left.resource_id, left.commit_seq).cmp(&(&right.resource_id, right.commit_seq))
+        });
+        Self::build_sorted(rows, coverage_start, coverage_end, level, limits)
     }
 
     pub fn build_sorted(
@@ -45,10 +47,26 @@ impl ImmutableRun {
         level: u8,
         limits: ColumnarLimits,
     ) -> Result<(Vec<u8>, Self)> {
+        let bytes = Self::encode_sorted(rows, coverage_start, coverage_end, level, limits.clone())?;
+        let run = Self::open(bytes.clone(), limits)?;
+        Ok((bytes, run))
+    }
+
+    pub fn encode_sorted(
+        rows: Vec<PhysicalRow>,
+        coverage_start: CommitSeq,
+        coverage_end: CommitSeq,
+        level: u8,
+        limits: ColumnarLimits,
+    ) -> Result<Vec<u8>> {
         validate_envelope(coverage_start, coverage_end, level)?;
         validate_row_coverage(&rows, coverage_start, coverage_end)?;
-        let (inner, _) = SegmentReader::build_sorted(rows, limits.clone())?;
-        build_envelope(inner, coverage_start, coverage_end, level, limits)
+        let mut encoder = SortedSegmentEncoder::new(limits)?;
+        for row in rows {
+            encoder.push(row)?;
+        }
+        let (inner, stats) = encoder.finish()?;
+        Self::envelope_sorted_segment(inner, stats.rows, coverage_start, coverage_end, level)
     }
 
     pub fn open(bytes: Vec<u8>, limits: ColumnarLimits) -> Result<Self> {
@@ -171,17 +189,26 @@ impl ImmutableRun {
         }
         Ok(())
     }
+
+    pub(crate) fn envelope_sorted_segment(
+        inner: Vec<u8>,
+        row_count: usize,
+        coverage_start: CommitSeq,
+        coverage_end: CommitSeq,
+        level: u8,
+    ) -> Result<Vec<u8>> {
+        validate_envelope(coverage_start, coverage_end, level)?;
+        build_envelope_bytes(inner, row_count, coverage_start, coverage_end, level)
+    }
 }
 
-fn build_envelope(
+fn build_envelope_bytes(
     inner: Vec<u8>,
+    row_count: usize,
     coverage_start: CommitSeq,
     coverage_end: CommitSeq,
     level: u8,
-    limits: ColumnarLimits,
-) -> Result<(Vec<u8>, ImmutableRun)> {
-    let reader = SegmentReader::open(inner.clone(), limits.clone())?;
-    validate_reader_coverage(&reader, coverage_start, coverage_end)?;
+) -> Result<Vec<u8>> {
     let capacity = HEADER_LEN
         .checked_add(inner.len())
         .and_then(|value| value.checked_add(FOOTER_LEN))
@@ -194,7 +221,7 @@ fn build_envelope(
     bytes[20] = level;
     put_u64(&mut bytes, 24, coverage_start.0);
     put_u64(&mut bytes, 32, coverage_end.0);
-    put_u64(&mut bytes, 40, to_u64(reader.row_count())?);
+    put_u64(&mut bytes, 40, to_u64(row_count)?);
     put_u64(&mut bytes, 48, to_u64(inner.len())?);
     let header_crc = crc32fast::hash(&bytes[..64]);
     put_u32(&mut bytes, 64, header_crc);
@@ -207,8 +234,7 @@ fn build_envelope(
     let footer_crc = crc32fast::hash(&bytes[footer_offset..]);
     push_u32(&mut bytes, footer_crc);
     debug_assert_eq!(bytes.len(), capacity);
-    let run = ImmutableRun::open(bytes.clone(), limits)?;
-    Ok((bytes, run))
+    Ok(bytes)
 }
 
 fn validate_envelope(start: CommitSeq, end: CommitSeq, level: u8) -> Result<()> {

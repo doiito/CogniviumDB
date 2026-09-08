@@ -12,11 +12,11 @@
 
 ## 备份与恢复
 
-`checkpoint` 在固定 commit sequence 生成不可变 base segment，校验并同步后原子切换 base Manifest。`backup` 在固定提交点复制 FORMAT、CURRENT、WAL Manifest 所引用的 segment 及 base Manifest 所引用的 checkpoint segment，逐文件计算 BLAKE3，并原子发布 `BACKUP-MANIFEST.json`。目标目录必须不存在，避免覆盖历史备份。恢复时把整个备份复制到新的空目录，先运行 `verify`，再切换服务；不要直接覆盖活动数据目录。
+`checkpoint` 在固定 commit sequence 生成按 ResourceID 范围排序的不可变 Base segments，逐个校验并同步后原子切换 base Manifest。`backup` 在固定提交点复制 FORMAT、CURRENT、WAL Manifest 所引用的 segment 及 base Manifest 所引用的全部 Base/run，逐文件计算 BLAKE3，并原子发布 `BACKUP-MANIFEST.json`。目标目录必须不存在，避免覆盖历史备份。恢复时把整个备份复制到新的空目录，先运行 `verify`，再切换服务；不要直接覆盖活动数据目录。
 
-新 checkpoint 使用 Columnar Base v2 与 Manifest v3。发布前会重开并深度校验 row group，先发布不可变 `.cvseg`/必要 residual run，再原子替换 `base/MANIFEST.json`；旧 snapshot 通过 `Arc` view 继续读取原视图。备份开始前重新验证 Manifest 的精确 Base/run 集合、文件类型、coverage、长度、CRC 和强摘要，损坏时 fail-closed。v1 JSON 和扁平 v2 Manifest 可打开，并在下一次 freeze/checkpoint 迁移 v3。
+新 checkpoint 使用 Columnar Base v2 与 Manifest v4。incremental encoder 内存只保留一个 row group，按 ResourceID history 原子切段；发布前会逐个重开并深度校验 row group，先发布不可变 `.cvseg`/必要 residual run，再原子替换 `base/MANIFEST.json`；旧 snapshot 通过 `Arc` view 继续读取原视图。备份开始前重新验证 Manifest 的精确 Base/run 集合、文件类型、resource/commit coverage、长度、CRC 和强摘要，损坏时 fail-closed。v1 JSON、扁平 v2 和单 Base v3 Manifest 可打开，并在下一次 checkpoint 迁移 v4。
 
-post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run；相邻同层 run 达到 fan-in 后级联压实。维护快照区分 logical head、Base watermark、durable delta watermark、memtable rows/bytes、各 level 文件、retired debt、lease skip、quarantine/purge、活动/受管 bytes、物理放大和最近错误。新 Manifest 切换后，旧 Base/run 等 reader lease 释放才移入 `base/quarantine/`，再按 grace、文件数和字节预算有界删除；启动会协调严格受管 orphan，未知文件、symlink、特殊文件或目录使启动 fail-closed。备份在复制完整活动集合期间持有 maintenance lease。达到 memtable/run 或目录 bytes/entry hard limit 时返回可重试 backpressure，失败维护不改变活动 Manifest。不得手工删除 Base/run/quarantine/WAL 文件或编辑 Manifest。
+post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run；相邻同层 run 达到 fan-in 后由流式 k-way compaction 级联合并。维护快照区分 logical head、Base watermark、durable delta watermark、Base 段/行/bytes 分布、point 路由触碰数、row-group cache occupancy/eviction、checkpoint 与 compaction 输入/输出/缓冲/耗时、各 level 文件、retired debt、lease skip、quarantine/purge、活动/受管 bytes、物理放大和最近错误。新 Manifest 切换后，旧 Base/run 等 reader lease 释放才移入 `base/quarantine/`，再按 grace、文件数和字节预算有界删除；启动会协调严格受管 orphan，未知文件、symlink、特殊文件或目录使启动 fail-closed。备份在复制完整活动集合期间持有 maintenance lease。达到 memtable/run/Base 或目录 bytes/entry hard limit 时返回可重试 backpressure，失败维护不改变活动 Manifest。不得手工删除 Base/run/quarantine/WAL 文件或编辑 Manifest。
 
 ## 故障处置
 

@@ -75,6 +75,92 @@ pub(crate) fn decode(
     Ok(values)
 }
 
+pub(crate) fn find_ordinal(
+    bytes: &[u8],
+    needle: &str,
+    max_values: usize,
+    max_value_bytes: usize,
+) -> Result<(usize, Option<u32>)> {
+    let mut cursor = 0;
+    let count = read_u32(bytes, &mut cursor)? as usize;
+    if count > max_values {
+        return Err(limit());
+    }
+    let mut found = None;
+    let mut previous = None;
+    for ordinal in 0..count {
+        let value = read_value(bytes, &mut cursor, max_value_bytes)?;
+        if previous.is_some_and(|prior| prior >= value) {
+            return Err(corrupt("dictionary is not in canonical order"));
+        }
+        if value == needle {
+            found = Some(u32::try_from(ordinal).map_err(|_| limit())?);
+        }
+        previous = Some(value);
+    }
+    if cursor != bytes.len() {
+        return Err(corrupt("dictionary has trailing bytes"));
+    }
+    Ok((count, found))
+}
+
+pub(crate) fn value_at(
+    bytes: &[u8],
+    ordinal: u32,
+    max_values: usize,
+    max_value_bytes: usize,
+) -> Result<String> {
+    let mut cursor = 0;
+    let count = read_u32(bytes, &mut cursor)? as usize;
+    let ordinal = ordinal as usize;
+    if count > max_values || ordinal >= count {
+        return Err(limit());
+    }
+    let mut selected = None;
+    let mut previous = None;
+    for index in 0..count {
+        let value = read_value(bytes, &mut cursor, max_value_bytes)?;
+        if previous.is_some_and(|prior| prior >= value) {
+            return Err(corrupt("dictionary is not in canonical order"));
+        }
+        if index == ordinal {
+            selected = Some(value.to_owned());
+        }
+        previous = Some(value);
+    }
+    if cursor != bytes.len() {
+        return Err(corrupt("dictionary has trailing bytes"));
+    }
+    selected.ok_or_else(limit)
+}
+
+pub(crate) fn entry_count(bytes: &[u8], max_values: usize) -> Result<usize> {
+    let mut cursor = 0;
+    let count = read_u32(bytes, &mut cursor)? as usize;
+    if count > max_values {
+        return Err(limit());
+    }
+    Ok(count)
+}
+
+fn read_value<'a>(bytes: &'a [u8], cursor: &mut usize, max_value_bytes: usize) -> Result<&'a str> {
+    let length = read_u32(bytes, cursor)? as usize;
+    if length == 0 || length > max_value_bytes {
+        return Err(corrupt("dictionary string length is invalid"));
+    }
+    let end = cursor
+        .checked_add(length)
+        .ok_or_else(|| corrupt("dictionary offset overflow"))?;
+    let value = std::str::from_utf8(
+        bytes
+            .get(*cursor..end)
+            .ok_or_else(|| corrupt("dictionary string is truncated"))?,
+    )
+    .map_err(|_| corrupt("dictionary string is not UTF-8"))?;
+    *cursor = end;
+    Ok(value)
+}
+
 fn push_u32(bytes: &mut Vec<u8>, value: u32) {
     bytes.extend_from_slice(&value.to_le_bytes());
 }

@@ -34,6 +34,14 @@ pub(crate) struct FileBinding {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct BaseBinding {
+    pub file: FileBinding,
+    pub min_resource_id: Option<ResourceId>,
+    pub max_resource_id: Option<ResourceId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RunBinding {
     pub file: FileBinding,
     pub level: u8,
@@ -48,21 +56,32 @@ pub(crate) struct Manifest {
     pub generation: u64,
     pub base_watermark: CommitSeq,
     pub durable_delta_watermark: CommitSeq,
-    pub base: Option<FileBinding>,
+    pub bases: Vec<BaseBinding>,
     pub runs: Vec<RunBinding>,
 }
 
 impl Manifest {
     pub const fn empty() -> Self {
         Self {
-            format_version: 3,
+            format_version: 4,
             generation: 0,
             base_watermark: CommitSeq(0),
             durable_delta_watermark: CommitSeq(0),
-            base: None,
+            bases: Vec::new(),
             runs: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ManifestV3 {
+    pub format_version: u16,
+    pub generation: u64,
+    pub base_watermark: CommitSeq,
+    pub durable_delta_watermark: CommitSeq,
+    pub base: Option<FileBinding>,
+    pub runs: Vec<RunBinding>,
 }
 
 #[derive(Debug, Deserialize)]

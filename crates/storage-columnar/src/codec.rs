@@ -17,6 +17,16 @@ const DIRECTORY_HEADER_LEN: usize = 16;
 const DIRECTORY_ENTRY_LEN: usize = 32;
 const FOOTER_LEN: usize = 60;
 const COLUMN_COUNT: usize = 9;
+const ROW_DECODED_ESTIMATE: usize = 96;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EncodedGroupEntry {
+    pub offset: usize,
+    pub length: usize,
+    pub first_row: usize,
+    pub row_count: usize,
+    pub block_crc: u32,
+}
 
 #[derive(Debug)]
 pub(crate) struct ParsedSegment {
@@ -24,6 +34,7 @@ pub(crate) struct ParsedSegment {
     pub row_count: usize,
     pub min_commit: CommitSeq,
     pub max_commit: CommitSeq,
+    pub decoded_estimated_bytes: usize,
 }
 
 pub(crate) fn encode(mut rows: Vec<PhysicalRow>, limits: &ColumnarLimits) -> Result<Vec<u8>> {
@@ -35,82 +46,69 @@ pub(crate) fn encode(mut rows: Vec<PhysicalRow>, limits: &ColumnarLimits) -> Res
 }
 
 pub(crate) fn encode_sorted(rows: Vec<PhysicalRow>, limits: &ColumnarLimits) -> Result<Vec<u8>> {
-    limits.validate()?;
-    if rows.len() > limits.max_rows {
-        return Err(limit("row count exceeds configured maximum"));
+    let mut encoder = crate::stream_encoder::SortedSegmentEncoder::new(limits.clone())?;
+    for row in rows {
+        encoder.push(row)?;
     }
-    let mut total_payload = 0usize;
-    let mut conservative_encoded_bytes = HEADER_LEN
+    encoder.finish().map(|(bytes, _)| bytes)
+}
+
+pub(crate) fn segment_prefix() -> Vec<u8> {
+    vec![0; HEADER_LEN]
+}
+
+pub(crate) fn segment_fixed_estimate() -> Result<usize> {
+    HEADER_LEN
         .checked_add(DIRECTORY_HEADER_LEN)
         .and_then(|value| value.checked_add(FOOTER_LEN))
-        .ok_or_else(|| limit("segment size estimate overflow"))?;
-    let mut previous = None;
-    for row in &rows {
-        limits.validate_row(row)?;
-        total_payload = total_payload
-            .checked_add(row.payload.len())
-            .ok_or_else(|| limit("payload byte count overflow"))?;
-        if total_payload > limits.max_total_payload_bytes {
-            return Err(limit("payload bytes exceed configured maximum"));
-        }
-        conservative_encoded_bytes = conservative_encoded_bytes
-            .checked_add(row.resource_id.as_str().len())
-            .and_then(|value| value.checked_add(row.type_url.len()))
-            .and_then(|value| value.checked_add(row.payload.len()))
-            .and_then(|value| value.checked_add(64))
-            .ok_or_else(|| limit("segment size estimate overflow"))?;
-        if conservative_encoded_bytes > limits.max_segment_bytes {
-            return Err(limit("segment size estimate exceeds configured maximum"));
-        }
-        let key = (row.resource_id.as_str(), row.commit_seq);
-        if previous.is_some_and(|value| value >= key) {
-            return Err(corrupt("MVCC rows are not strictly ordered"));
-        }
-        previous = Some(key);
-    }
+        .ok_or_else(|| limit("segment size estimate overflow"))
+}
 
-    let group_count = rows.len().div_ceil(limits.row_group_rows);
-    if group_count > limits.max_row_groups {
-        return Err(limit("row group count exceeds configured maximum"));
-    }
-    let min_commit = rows
-        .iter()
-        .map(|row| row.commit_seq)
-        .min()
-        .unwrap_or_default();
-    let max_commit = rows
-        .iter()
-        .map(|row| row.commit_seq)
-        .max()
-        .unwrap_or_default();
-    let mut bytes = vec![0; HEADER_LEN];
-    let mut entries = Vec::with_capacity(group_count);
-    let mut first_row = 0usize;
-    for group in rows.chunks(limits.row_group_rows) {
-        let offset = bytes.len();
-        let block = encode_group(group)?;
-        let block_crc = crc32fast::hash(&block[..block.len() - 4]);
-        bytes.extend_from_slice(&block);
-        entries.push((offset, block.len(), first_row, group.len(), block_crc));
-        first_row += group.len();
-    }
+pub(crate) fn encode_group_into(
+    bytes: &mut Vec<u8>,
+    entries: &mut Vec<EncodedGroupEntry>,
+    group: &[PhysicalRow],
+    first_row: usize,
+) -> Result<()> {
+    let offset = bytes.len();
+    let block = encode_group(group)?;
+    let block_crc = crc32fast::hash(&block[..block.len() - 4]);
+    bytes.extend_from_slice(&block);
+    entries.push(EncodedGroupEntry {
+        offset,
+        length: block.len(),
+        first_row,
+        row_count: group.len(),
+        block_crc,
+    });
+    Ok(())
+}
+
+pub(crate) fn finish_encoded_segment(
+    mut bytes: Vec<u8>,
+    entries: &[EncodedGroupEntry],
+    row_count: usize,
+    min_commit: CommitSeq,
+    max_commit: CommitSeq,
+    limits: &ColumnarLimits,
+) -> Result<Vec<u8>> {
     let directory_offset = bytes.len();
     bytes.extend_from_slice(DIRECTORY_MAGIC);
-    push_u32(&mut bytes, to_u32(group_count)?);
+    push_u32(&mut bytes, to_u32(entries.len())?);
     push_u32(&mut bytes, 0);
-    for (offset, length, first_row, row_count, block_crc) in &entries {
-        push_u64(&mut bytes, to_u64(*offset)?);
-        push_u64(&mut bytes, to_u64(*length)?);
-        push_u64(&mut bytes, to_u64(*first_row)?);
-        push_u32(&mut bytes, to_u32(*row_count)?);
-        push_u32(&mut bytes, *block_crc);
+    for entry in entries {
+        push_u64(&mut bytes, to_u64(entry.offset)?);
+        push_u64(&mut bytes, to_u64(entry.length)?);
+        push_u64(&mut bytes, to_u64(entry.first_row)?);
+        push_u32(&mut bytes, to_u32(entry.row_count)?);
+        push_u32(&mut bytes, entry.block_crc);
     }
     bytes[..8].copy_from_slice(FILE_MAGIC);
     put_u16(&mut bytes, 8, MAJOR);
     put_u16(&mut bytes, 10, MINOR);
     put_u64(&mut bytes, 12, FEATURES);
-    put_u32(&mut bytes, 20, to_u32(group_count)?);
-    put_u64(&mut bytes, 24, to_u64(rows.len())?);
+    put_u32(&mut bytes, 20, to_u32(entries.len())?);
+    put_u64(&mut bytes, 24, to_u64(row_count)?);
     put_u64(&mut bytes, 32, min_commit.0);
     put_u64(&mut bytes, 40, max_commit.0);
     put_u64(&mut bytes, 48, to_u64(directory_offset)?);
@@ -256,6 +254,7 @@ pub(crate) fn parse(bytes: &[u8], limits: &ColumnarLimits) -> Result<ParsedSegme
     }
     let mut groups = Vec::with_capacity(group_count);
     let mut total_payload = 0usize;
+    let mut decoded_estimated_bytes = 0usize;
     let mut expected_offset = HEADER_LEN;
     let mut expected_first_row = 0usize;
     for index in 0..group_count {
@@ -296,6 +295,8 @@ pub(crate) fn parse(bytes: &[u8], limits: &ColumnarLimits) -> Result<ParsedSegme
         if total_payload > limits.max_total_payload_bytes {
             return Err(limit("decoded payload bytes exceed configured maximum"));
         }
+        decoded_estimated_bytes =
+            decoded_rows_estimate_from(decoded_estimated_bytes, &decoded_rows)?;
         expected_offset = end;
         expected_first_row = expected_first_row
             .checked_add(declared_rows)
@@ -324,7 +325,24 @@ pub(crate) fn parse(bytes: &[u8], limits: &ColumnarLimits) -> Result<ParsedSegme
         row_count,
         min_commit,
         max_commit,
+        decoded_estimated_bytes,
     })
+}
+
+pub(crate) fn decoded_rows_estimate(rows: &[PhysicalRow]) -> Result<usize> {
+    decoded_rows_estimate_from(0, rows)
+}
+
+fn decoded_rows_estimate_from(mut total: usize, rows: &[PhysicalRow]) -> Result<usize> {
+    for row in rows {
+        total = total
+            .checked_add(row.resource_id.as_str().len())
+            .and_then(|value| value.checked_add(row.type_url.len()))
+            .and_then(|value| value.checked_add(row.payload.len()))
+            .and_then(|value| value.checked_add(ROW_DECODED_ESTIMATE))
+            .ok_or_else(|| limit("decoded row byte estimate overflow"))?;
+    }
+    Ok(total)
 }
 
 fn verify_footer(bytes: &[u8], offset: usize, directory_offset: usize) -> Result<()> {
@@ -439,6 +457,251 @@ pub(crate) fn decode_group(
         },
         rows,
     ))
+}
+
+pub(crate) fn decode_visible(
+    block: &[u8],
+    limits: &ColumnarLimits,
+    resource_id: &ResourceId,
+    snapshot: CommitSeq,
+) -> Result<Option<PhysicalRow>> {
+    let (row_count, columns) = point_columns(block, limits)?;
+    let (id_count, Some(target_ordinal)) = dictionary::find_ordinal(
+        columns[0],
+        resource_id.as_str(),
+        row_count,
+        limits.max_resource_id_bytes,
+    )?
+    else {
+        return Ok(None);
+    };
+    validate_fixed_ordinals(columns[1], row_count, id_count, true)?;
+    let first = ordinal_partition_point(columns[1], row_count, target_ordinal, false)?;
+    let end = ordinal_partition_point(columns[1], row_count, target_ordinal, true)?;
+    if first == end {
+        return Ok(None);
+    }
+
+    let mut commit_cursor = 0usize;
+    let mut previous_id = None;
+    let mut previous_commit = 0u64;
+    let mut selected = None;
+    for index in 0..end {
+        let id = fixed_ordinal_at(columns[1], index)?;
+        let encoded = decode_varint(columns[4], &mut commit_cursor)?;
+        let commit = if previous_id == Some(id) {
+            previous_commit
+                .checked_add(encoded)
+                .filter(|_| encoded > 0)
+                .ok_or_else(|| corrupt("commit delta is invalid"))?
+        } else {
+            encoded
+        };
+        if index >= first && commit <= snapshot.0 {
+            selected = Some((index, commit));
+        }
+        previous_id = Some(id);
+        previous_commit = commit;
+    }
+    let Some((index, commit)) = selected else {
+        return Ok(None);
+    };
+
+    let type_count = dictionary::entry_count(columns[2], row_count)?;
+    validate_fixed_ordinals(columns[3], row_count, type_count, false)?;
+    let type_ordinal = fixed_ordinal_at(columns[3], index)?;
+    let type_url = dictionary::value_at(
+        columns[2],
+        type_ordinal,
+        row_count,
+        limits.max_type_url_bytes,
+    )?;
+    let schema_version = schema_at(columns[5], row_count, index)?;
+    let operation = operation_at(columns[6], row_count, index)?;
+    let payload_range = payload_range_at(columns[7], columns[8].len(), row_count, index)?;
+    let row = PhysicalRow {
+        resource_id: resource_id.clone(),
+        commit_seq: CommitSeq(commit),
+        type_url,
+        schema_version,
+        operation,
+        payload: columns[8][payload_range].to_vec(),
+    };
+    limits
+        .validate_row(&row)
+        .map_err(|_| corrupt("stored row is invalid"))?;
+    Ok(Some(row))
+}
+
+fn point_columns<'a>(
+    block: &'a [u8],
+    limits: &ColumnarLimits,
+) -> Result<(usize, [&'a [u8]; COLUMN_COUNT])> {
+    if block.len() < BLOCK_HEADER_LEN + 4
+        || block.get(..8) != Some(BLOCK_MAGIC.as_slice())
+        || read_u32_at(block, 12)? != 0
+        || read_u32_at(block, 104)? != crc32fast::hash(&block[..104])
+    {
+        return Err(corrupt("row group header is invalid"));
+    }
+    let row_count = to_usize(read_u32_at(block, 8)?.into())?;
+    if row_count == 0 || row_count > limits.row_group_rows {
+        return Err(corrupt("row group row count is invalid"));
+    }
+    let mut lengths = [0usize; COLUMN_COUNT];
+    for (index, length) in lengths.iter_mut().enumerate() {
+        *length = to_usize(read_u64_at(block, 32 + index * 8)?)?;
+    }
+    let data_end = lengths
+        .iter()
+        .try_fold(BLOCK_HEADER_LEN, |offset, length| {
+            offset
+                .checked_add(*length)
+                .ok_or_else(|| corrupt("row group column range overflow"))
+        })?;
+    if data_end.checked_add(4) != Some(block.len()) {
+        return Err(corrupt("row group column lengths are inconsistent"));
+    }
+    Ok((row_count, split_columns(block, &lengths)?))
+}
+
+fn validate_fixed_ordinals(
+    bytes: &[u8],
+    rows: usize,
+    dictionary_len: usize,
+    require_ordered: bool,
+) -> Result<()> {
+    if dictionary_len == 0
+        || bytes.len()
+            != rows
+                .checked_mul(4)
+                .ok_or_else(|| corrupt("ordinal size overflow"))?
+    {
+        return Err(corrupt("ordinal column length is invalid"));
+    }
+    let mut previous = None;
+    for index in 0..rows {
+        let value = fixed_ordinal_at(bytes, index)?;
+        if value as usize >= dictionary_len
+            || require_ordered && previous.is_some_and(|prior| prior > value)
+        {
+            return Err(corrupt("dictionary ordinal is out of range or unordered"));
+        }
+        previous = Some(value);
+    }
+    Ok(())
+}
+
+fn fixed_ordinal_at(bytes: &[u8], index: usize) -> Result<u32> {
+    let offset = index
+        .checked_mul(4)
+        .ok_or_else(|| corrupt("ordinal offset overflow"))?;
+    read_u32_at(bytes, offset)
+}
+
+fn ordinal_partition_point(
+    bytes: &[u8],
+    rows: usize,
+    target: u32,
+    include_equal: bool,
+) -> Result<usize> {
+    let mut left = 0usize;
+    let mut right = rows;
+    while left < right {
+        let middle = left + (right - left) / 2;
+        let value = fixed_ordinal_at(bytes, middle)?;
+        if value < target || include_equal && value == target {
+            left = middle + 1;
+        } else {
+            right = middle;
+        }
+    }
+    Ok(left)
+}
+
+fn schema_at(bytes: &[u8], row_count: usize, selected: usize) -> Result<u32> {
+    if bytes.len() < 4 {
+        return Err(corrupt("schema RLE column is truncated"));
+    }
+    let runs = to_usize(read_u32_at(bytes, 0)?.into())?;
+    if bytes.len()
+        != 4usize
+            .checked_add(
+                runs.checked_mul(8)
+                    .ok_or_else(|| corrupt("RLE size overflow"))?,
+            )
+            .ok_or_else(|| corrupt("RLE size overflow"))?
+    {
+        return Err(corrupt("schema RLE column length is invalid"));
+    }
+    let mut covered = 0usize;
+    let mut previous = None;
+    let mut result = None;
+    for run in 0..runs {
+        let value = read_u32_at(bytes, 4 + run * 8)?;
+        let count = to_usize(read_u32_at(bytes, 8 + run * 8)?.into())?;
+        let end = covered
+            .checked_add(count)
+            .ok_or_else(|| corrupt("RLE row count overflow"))?;
+        if value == 0 || count == 0 || previous == Some(value) || end > row_count {
+            return Err(corrupt("schema RLE run is non-canonical"));
+        }
+        if covered <= selected && selected < end {
+            result = Some(value);
+        }
+        covered = end;
+        previous = Some(value);
+    }
+    if covered != row_count {
+        return Err(corrupt("schema RLE rows do not match row count"));
+    }
+    result.ok_or_else(|| corrupt("selected schema row is out of range"))
+}
+
+fn operation_at(bytes: &[u8], row_count: usize, selected: usize) -> Result<RowOperation> {
+    if selected >= row_count || bytes.len() != row_count.div_ceil(8) {
+        return Err(corrupt("operation bitmap length is invalid"));
+    }
+    let used = row_count % 8;
+    if used != 0
+        && bytes
+            .last()
+            .is_some_and(|value| *value & !((1u8 << used) - 1) != 0)
+    {
+        return Err(corrupt("operation bitmap padding is non-zero"));
+    }
+    Ok(if bytes[selected / 8] & (1 << (selected % 8)) == 0 {
+        RowOperation::Delete
+    } else {
+        RowOperation::Put
+    })
+}
+
+fn payload_range_at(
+    bytes: &[u8],
+    data_len: usize,
+    rows: usize,
+    selected: usize,
+) -> Result<std::ops::Range<usize>> {
+    let count = rows
+        .checked_add(1)
+        .ok_or_else(|| corrupt("payload offset count overflow"))?;
+    if selected >= rows
+        || bytes.len()
+            != count
+                .checked_mul(8)
+                .ok_or_else(|| corrupt("payload offset size overflow"))?
+        || to_usize(read_u64_at(bytes, 0)?)? != 0
+        || to_usize(read_u64_at(bytes, rows * 8)?)? != data_len
+    {
+        return Err(corrupt("payload offsets are invalid"));
+    }
+    let start = to_usize(read_u64_at(bytes, selected * 8)?)?;
+    let end = to_usize(read_u64_at(bytes, (selected + 1) * 8)?)?;
+    if start > end || end > data_len {
+        return Err(corrupt("selected payload range is invalid"));
+    }
+    Ok(start..end)
 }
 
 fn split_columns<'a>(

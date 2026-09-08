@@ -1,0 +1,219 @@
+use cognivium_common::{Result, StableError};
+use cognivium_types::{CommitSeq, ResourceId};
+
+use crate::codec::{
+    EncodedGroupEntry, encode_group_into, finish_encoded_segment, segment_fixed_estimate,
+    segment_prefix,
+};
+use crate::{ColumnarLimits, PhysicalRow};
+
+const BUFFER_FIXED_ESTIMATE: usize = 256;
+const ROW_BUFFER_ESTIMATE: usize = 96;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SegmentEncodeStats {
+    pub rows: usize,
+    pub groups: usize,
+    pub encoded_bytes: usize,
+    pub maximum_buffered_rows: usize,
+    pub maximum_buffered_estimated_bytes: usize,
+}
+
+#[derive(Debug)]
+pub struct SortedSegmentEncoder {
+    limits: ColumnarLimits,
+    bytes: Vec<u8>,
+    entries: Vec<EncodedGroupEntry>,
+    group: Vec<PhysicalRow>,
+    row_count: usize,
+    total_payload_bytes: usize,
+    conservative_encoded_bytes: usize,
+    logical_estimated_bytes: usize,
+    current_buffered_estimated_bytes: usize,
+    maximum_buffered_rows: usize,
+    maximum_buffered_estimated_bytes: usize,
+    min_commit: Option<CommitSeq>,
+    max_commit: Option<CommitSeq>,
+    previous: Option<(ResourceId, CommitSeq)>,
+    failed: bool,
+}
+
+impl SortedSegmentEncoder {
+    pub fn new(limits: ColumnarLimits) -> Result<Self> {
+        limits.validate()?;
+        let row_group_rows = limits.row_group_rows;
+        Ok(Self {
+            limits,
+            bytes: segment_prefix(),
+            entries: Vec::new(),
+            group: Vec::with_capacity(row_group_rows),
+            row_count: 0,
+            total_payload_bytes: 0,
+            conservative_encoded_bytes: segment_fixed_estimate()?,
+            logical_estimated_bytes: BUFFER_FIXED_ESTIMATE,
+            current_buffered_estimated_bytes: BUFFER_FIXED_ESTIMATE,
+            maximum_buffered_rows: 0,
+            maximum_buffered_estimated_bytes: BUFFER_FIXED_ESTIMATE,
+            min_commit: None,
+            max_commit: None,
+            previous: None,
+            failed: false,
+        })
+    }
+
+    pub fn push(&mut self, row: PhysicalRow) -> Result<()> {
+        if self.failed {
+            return Err(state_error());
+        }
+        let result = self.push_inner(row);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    pub fn finish(mut self) -> Result<(Vec<u8>, SegmentEncodeStats)> {
+        if self.failed {
+            return Err(state_error());
+        }
+        self.flush_group()?;
+        let min_commit = self.min_commit.unwrap_or_default();
+        let max_commit = self.max_commit.unwrap_or_default();
+        let bytes = finish_encoded_segment(
+            self.bytes,
+            &self.entries,
+            self.row_count,
+            min_commit,
+            max_commit,
+            &self.limits,
+        )?;
+        let stats = SegmentEncodeStats {
+            rows: self.row_count,
+            groups: self.entries.len(),
+            encoded_bytes: bytes.len(),
+            maximum_buffered_rows: self.maximum_buffered_rows,
+            maximum_buffered_estimated_bytes: self.maximum_buffered_estimated_bytes,
+        };
+        Ok((bytes, stats))
+    }
+
+    pub const fn rows(&self) -> usize {
+        self.row_count
+    }
+
+    pub const fn logical_estimated_bytes(&self) -> usize {
+        self.logical_estimated_bytes
+    }
+
+    fn push_inner(&mut self, row: PhysicalRow) -> Result<()> {
+        self.limits.validate_row(&row)?;
+        let next_rows = self
+            .row_count
+            .checked_add(1)
+            .ok_or_else(|| limit("row count overflow"))?;
+        if next_rows > self.limits.max_rows {
+            return Err(limit("row count exceeds configured maximum"));
+        }
+        let next_payload = self
+            .total_payload_bytes
+            .checked_add(row.payload.len())
+            .ok_or_else(|| limit("payload byte count overflow"))?;
+        if next_payload > self.limits.max_total_payload_bytes {
+            return Err(limit("payload bytes exceed configured maximum"));
+        }
+        let next_conservative = self
+            .conservative_encoded_bytes
+            .checked_add(row.resource_id.as_str().len())
+            .and_then(|value| value.checked_add(row.type_url.len()))
+            .and_then(|value| value.checked_add(row.payload.len()))
+            .and_then(|value| value.checked_add(64))
+            .ok_or_else(|| limit("segment size estimate overflow"))?;
+        if next_conservative > self.limits.max_segment_bytes {
+            return Err(limit("segment size estimate exceeds configured maximum"));
+        }
+        let key = (&row.resource_id, row.commit_seq);
+        if self
+            .previous
+            .as_ref()
+            .is_some_and(|(id, commit)| (id, *commit) >= key)
+        {
+            return Err(corrupt("MVCC rows are not strictly ordered"));
+        }
+        let row_estimate = buffered_row_estimate(&row)?;
+        let next_buffered = self
+            .current_buffered_estimated_bytes
+            .checked_add(row_estimate)
+            .ok_or_else(|| limit("row group buffer estimate overflow"))?;
+        let next_logical = self
+            .logical_estimated_bytes
+            .checked_add(row_estimate)
+            .ok_or_else(|| limit("segment logical estimate overflow"))?;
+        self.previous = Some((row.resource_id.clone(), row.commit_seq));
+        self.min_commit = Some(
+            self.min_commit
+                .map_or(row.commit_seq, |value| value.min(row.commit_seq)),
+        );
+        self.max_commit = Some(
+            self.max_commit
+                .map_or(row.commit_seq, |value| value.max(row.commit_seq)),
+        );
+        self.row_count = next_rows;
+        self.total_payload_bytes = next_payload;
+        self.conservative_encoded_bytes = next_conservative;
+        self.current_buffered_estimated_bytes = next_buffered;
+        self.logical_estimated_bytes = next_logical;
+        self.group.push(row);
+        self.maximum_buffered_rows = self.maximum_buffered_rows.max(self.group.len());
+        self.maximum_buffered_estimated_bytes =
+            self.maximum_buffered_estimated_bytes.max(next_buffered);
+        if self.group.len() == self.limits.row_group_rows {
+            self.flush_group()?;
+        }
+        Ok(())
+    }
+
+    fn flush_group(&mut self) -> Result<()> {
+        if self.group.is_empty() {
+            return Ok(());
+        }
+        if self.entries.len() >= self.limits.max_row_groups {
+            return Err(limit("row group count exceeds configured maximum"));
+        }
+        let group = std::mem::replace(
+            &mut self.group,
+            Vec::with_capacity(self.limits.row_group_rows),
+        );
+        let first_row = self
+            .row_count
+            .checked_sub(group.len())
+            .ok_or_else(|| corrupt("row group start underflow"))?;
+        encode_group_into(&mut self.bytes, &mut self.entries, &group, first_row)?;
+        self.current_buffered_estimated_bytes = BUFFER_FIXED_ESTIMATE;
+        Ok(())
+    }
+}
+
+fn buffered_row_estimate(row: &PhysicalRow) -> Result<usize> {
+    row.resource_id
+        .as_str()
+        .len()
+        .checked_add(row.type_url.len())
+        .and_then(|value| value.checked_add(row.payload.len()))
+        .and_then(|value| value.checked_add(ROW_BUFFER_ESTIMATE))
+        .ok_or_else(|| limit("row group buffer estimate overflow"))
+}
+
+fn state_error() -> StableError {
+    StableError::new(
+        "COLUMNAR_ENCODER_STATE",
+        "failed columnar encoder cannot accept or finish rows",
+    )
+}
+
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("COLUMNAR_CORRUPT", message)
+}
+
+fn limit(message: impl Into<String>) -> StableError {
+    StableError::new("COLUMNAR_LIMIT", message)
+}

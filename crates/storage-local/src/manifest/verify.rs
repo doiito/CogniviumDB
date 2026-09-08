@@ -7,16 +7,94 @@ use cognivium_types::CommitSeq;
 
 use crate::config::LocalStorageConfig;
 
-use super::model::{FileBinding, FileFormat, FileRole, Manifest};
+use super::model::{FileBinding, FileFormat, FileRole, Manifest, ManifestV3, RunBinding};
 
 pub(crate) fn validate_structure(manifest: &Manifest, config: &LocalStorageConfig) -> Result<()> {
+    if manifest.format_version != 4
+        || manifest.generation == 0
+        || manifest.durable_delta_watermark < manifest.base_watermark
+        || manifest.bases.len() > config.max_base_segments
+        || manifest.runs.len() > config.max_active_runs
+    {
+        return Err(corrupt(
+            "storage manifest header, base count or run count is invalid",
+        ));
+    }
+    let mut names = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    let mut base_rows = 0usize;
+    let mut base_bytes = 0usize;
+    let mut previous_max = None;
+    for base in &manifest.bases {
+        validate_binding(&base.file)?;
+        base_rows = base_rows
+            .checked_add(to_usize(base.file.row_count)?)
+            .ok_or_else(|| limit("active base row count overflow"))?;
+        base_bytes = base_bytes
+            .checked_add(to_usize(base.file.bytes)?)
+            .ok_or_else(|| limit("active base byte count overflow"))?;
+        let range_is_empty = base.min_resource_id.is_none() && base.max_resource_id.is_none();
+        let range_is_valid = base
+            .min_resource_id
+            .as_ref()
+            .zip(base.max_resource_id.as_ref())
+            .is_some_and(|(min, max)| min <= max);
+        if base.file.role != FileRole::Base
+            || !matches!(
+                base.file.file_format,
+                FileFormat::LegacyJsonV1 | FileFormat::ColumnarV2
+            )
+            || base.file.row_count > 0 && base.file.max_commit > manifest.base_watermark
+            || base.file.row_count == 0 && !range_is_empty
+            || base.file.row_count > 0 && !range_is_valid
+            || to_usize(base.file.row_count)? > config.max_base_segment_rows
+            || to_usize(base.file.bytes)? > config.max_base_segment_bytes
+            || !names.insert(base.file.name.as_str())
+            || !ids.insert(base.file.file_id.as_str())
+        {
+            return Err(corrupt("storage base binding is inconsistent"));
+        }
+        if let Some((min, max)) = base
+            .min_resource_id
+            .as_ref()
+            .zip(base.max_resource_id.as_ref())
+        {
+            if previous_max.is_some_and(|previous: &cognivium_types::ResourceId| previous >= min) {
+                return Err(corrupt("storage base ranges overlap or are out of order"));
+            }
+            previous_max = Some(max);
+        } else if manifest.bases.len() != 1 {
+            return Err(corrupt("an empty compatibility base must be the only base"));
+        }
+    }
+    if base_rows > config.max_active_base_rows || base_bytes > config.max_active_base_bytes {
+        return Err(limit("active base rows or bytes exceed configured limit"));
+    }
+    validate_runs(
+        manifest.base_watermark,
+        manifest.durable_delta_watermark,
+        &manifest.runs,
+        &mut names,
+        &mut ids,
+        config,
+    )
+}
+
+pub(crate) fn validate_v3_structure(
+    manifest: &ManifestV3,
+    config: &LocalStorageConfig,
+) -> Result<()> {
     if manifest.format_version != 3
         || manifest.generation == 0
         || manifest.durable_delta_watermark < manifest.base_watermark
         || manifest.runs.len() > config.max_active_runs
     {
-        return Err(corrupt("storage manifest header or run count is invalid"));
+        return Err(corrupt(
+            "storage v3 manifest header or run count is invalid",
+        ));
     }
+    let mut names = BTreeSet::new();
+    let mut ids = BTreeSet::new();
     match &manifest.base {
         Some(base) => {
             validate_binding(base)?;
@@ -26,25 +104,40 @@ pub(crate) fn validate_structure(manifest: &Manifest, config: &LocalStorageConfi
                     FileFormat::LegacyJsonV1 | FileFormat::ColumnarV2
                 )
                 || base.row_count > 0 && base.max_commit > manifest.base_watermark
+                || to_usize(base.row_count)? > config.max_active_base_rows
+                || to_usize(base.bytes)? > config.max_active_base_bytes
             {
-                return Err(corrupt("storage base binding is inconsistent"));
+                return Err(corrupt("storage v3 base binding is inconsistent"));
             }
+            names.insert(base.name.as_str());
+            ids.insert(base.file_id.as_str());
         }
         None if manifest.base_watermark != CommitSeq(0) => {
-            return Err(corrupt("non-zero base watermark requires a base file"));
+            return Err(corrupt("non-zero v3 base watermark requires a base file"));
         }
         None => {}
     }
+    validate_runs(
+        manifest.base_watermark,
+        manifest.durable_delta_watermark,
+        &manifest.runs,
+        &mut names,
+        &mut ids,
+        config,
+    )
+}
 
-    let mut names = BTreeSet::new();
-    let mut ids = BTreeSet::new();
-    if let Some(base) = &manifest.base {
-        names.insert(base.name.as_str());
-        ids.insert(base.file_id.as_str());
-    }
-    let mut expected_start = manifest.base_watermark.0.checked_add(1).map(CommitSeq);
+fn validate_runs<'a>(
+    base_watermark: CommitSeq,
+    durable_delta_watermark: CommitSeq,
+    runs: &'a [RunBinding],
+    names: &mut BTreeSet<&'a str>,
+    ids: &mut BTreeSet<&'a str>,
+    config: &LocalStorageConfig,
+) -> Result<()> {
+    let mut expected_start = base_watermark.0.checked_add(1).map(CommitSeq);
     let mut run_bytes = 0usize;
-    for run in &manifest.runs {
+    for run in runs {
         validate_binding(&run.file)?;
         run_bytes = run_bytes
             .checked_add(to_usize(run.file.bytes)?)
@@ -67,13 +160,11 @@ pub(crate) fn validate_structure(manifest: &Manifest, config: &LocalStorageConfi
     if run_bytes > config.max_active_run_bytes {
         return Err(limit("active run bytes exceed configured limit"));
     }
-    if manifest.runs.is_empty() {
-        if manifest.durable_delta_watermark != manifest.base_watermark {
+    if runs.is_empty() {
+        if durable_delta_watermark != base_watermark {
             return Err(corrupt("delta watermark requires a run coverage"));
         }
-    } else if manifest.runs.last().map(|run| run.coverage_end)
-        != Some(manifest.durable_delta_watermark)
-    {
+    } else if runs.last().map(|run| run.coverage_end) != Some(durable_delta_watermark) {
         return Err(corrupt("run coverage does not reach the durable watermark"));
     }
     Ok(())
@@ -124,9 +215,12 @@ pub(crate) fn read_bound_file(
 
 pub(crate) fn active_paths(directory: &Path, manifest: &Manifest) -> Vec<PathBuf> {
     let mut paths = vec![directory.join("MANIFEST.json")];
-    if let Some(base) = &manifest.base {
-        paths.push(directory.join(&base.name));
-    }
+    paths.extend(
+        manifest
+            .bases
+            .iter()
+            .map(|base| directory.join(&base.file.name)),
+    );
     paths.extend(
         manifest
             .runs

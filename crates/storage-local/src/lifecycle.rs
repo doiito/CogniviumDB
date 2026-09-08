@@ -46,27 +46,25 @@ struct ReclaimOutcome {
 
 pub(crate) fn retired_between(
     old_manifest: &Manifest,
-    old_base: Option<&Arc<SegmentReader>>,
+    old_bases: &[Arc<SegmentReader>],
     old_runs: &[Arc<ImmutableRun>],
     next_manifest: &Manifest,
 ) -> Result<Vec<RetiredFile>> {
-    if old_manifest.runs.len() != old_runs.len()
-        || old_base.is_some() && old_manifest.base.is_none()
-    {
+    if old_manifest.runs.len() != old_runs.len() || old_manifest.bases.len() != old_bases.len() {
         return Err(corrupt(
             "retirement view does not match the active manifest",
         ));
     }
     let active = active_names(next_manifest);
     let mut retired = Vec::new();
-    if let (Some(binding), Some(reader)) = (&old_manifest.base, old_base)
-        && !active.contains(binding.name.as_str())
-    {
-        retired.push(RetiredFile {
-            name: binding.name.clone(),
-            retired_generation: next_manifest.generation,
-            lease: ReaderLease::Base(Arc::downgrade(reader)),
-        });
+    for (binding, reader) in old_manifest.bases.iter().zip(old_bases) {
+        if !active.contains(binding.file.name.as_str()) {
+            retired.push(RetiredFile {
+                name: binding.file.name.clone(),
+                retired_generation: next_manifest.generation,
+                lease: ReaderLease::Base(Arc::downgrade(reader)),
+            });
+        }
     }
     for (binding, reader) in old_manifest.runs.iter().zip(old_runs) {
         if !active.contains(binding.file.name.as_str()) {
@@ -121,8 +119,8 @@ pub(crate) fn reconcile_startup(
 
 pub(crate) fn active_bytes(directory: &Path, manifest: &Manifest) -> Result<u64> {
     let mut bytes = metadata_len_if_file(&directory.join(MANIFEST_NAME))?;
-    if let Some(base) = &manifest.base {
-        bytes = checked_add_u64(bytes, metadata_len(&directory.join(&base.name))?)?;
+    for base in &manifest.bases {
+        bytes = checked_add_u64(bytes, metadata_len(&directory.join(&base.file.name))?)?;
     }
     for run in &manifest.runs {
         bytes = checked_add_u64(bytes, metadata_len(&directory.join(&run.file.name))?)?;
@@ -181,9 +179,6 @@ pub(crate) fn ensure_output_space(
     output_files: usize,
     config: &LocalStorageConfig,
 ) -> Result<()> {
-    if output_files == 0 {
-        return Err(limit("storage output admission requires a file"));
-    }
     let (managed_bytes, managed_entries) = managed_directory_usage(directory, config)?;
     let manifest_reserve = usize_to_u64(config.max_manifest_bytes)?;
     let peak_bytes = output_bytes
@@ -489,15 +484,14 @@ fn read_entries_bounded(
 
 fn active_names(manifest: &Manifest) -> BTreeSet<&str> {
     let mut active = BTreeSet::new();
-    if let Some(base) = &manifest.base {
-        active.insert(base.name.as_str());
-    }
+    active.extend(manifest.bases.iter().map(|base| base.file.name.as_str()));
     active.extend(manifest.runs.iter().map(|run| run.file.name.as_str()));
     active
 }
 
 fn is_managed_name(name: &str) -> bool {
     is_numbered(name, "BASE-", ".cvseg", 20)
+        || is_segmented_base_name(name)
         || is_run_name(name)
         || name
             .strip_prefix("CHECKPOINT-")
@@ -505,6 +499,22 @@ fn is_managed_name(name: &str) -> bool {
             .is_some_and(|value| {
                 !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
             })
+}
+
+fn is_segmented_base_name(name: &str) -> bool {
+    let Some(body) = name
+        .strip_prefix("BASE-")
+        .and_then(|value| value.strip_suffix(".cvseg"))
+    else {
+        return false;
+    };
+    let Some((generation, ordinal)) = body.split_once('-') else {
+        return false;
+    };
+    generation.len() == 20
+        && ordinal.len() == 4
+        && generation.bytes().all(|byte| byte.is_ascii_digit())
+        && ordinal.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn is_run_name(name: &str) -> bool {

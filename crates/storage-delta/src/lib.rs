@@ -6,12 +6,15 @@ mod memtable;
 mod merge;
 mod run;
 
-pub use compact::compact_runs;
-pub use cursor::{merge_physical_rows, merge_physical_rows_through, rows_after};
+pub use compact::{CompactionBuildStats, compact_run_bytes, compact_runs};
+pub use cursor::{
+    PhysicalMergeCursor, merge_physical_rows, merge_physical_rows_through, rows_after,
+};
 pub use memtable::{DeltaLimits, DeltaMemTable, DeltaSnapshot};
 pub use merge::{
-    visible_puts_of_type, visible_puts_of_type_sources, visible_row, visible_row_sources,
-    visible_rows, visible_rows_sources, visit_visible_puts_of_type_sources,
+    visible_puts_of_type, visible_puts_of_type_sources, visible_row, visible_row_readers,
+    visible_row_sources, visible_rows, visible_rows_readers, visible_rows_sources,
+    visit_visible_puts_of_type_readers, visit_visible_puts_of_type_sources,
 };
 pub use run::{ImmutableRun, MAX_RUN_LEVEL};
 
@@ -45,6 +48,8 @@ mod tests {
                 row_group_rows: 2,
                 max_rows: max_rows.max(1_000),
                 max_row_groups: max_rows.max(1_000),
+                max_cached_row_groups: 2,
+                max_cached_row_group_bytes: 100_000,
                 max_resource_id_bytes: 100,
                 max_type_url_bytes: 100,
                 max_payload_bytes: 1_000,
@@ -141,6 +146,10 @@ mod tests {
             columnar.clone(),
         )
         .unwrap();
+        assert_eq!(
+            blake3::hash(&bytes).to_hex().as_str(),
+            "5a127c229f15bf0c2712faac861fa219855b18e1a016ae4f7c5d3015f6d97ba4"
+        );
         let reordered = ImmutableRun::build(
             rows.into_iter().rev().collect(),
             CommitSeq(2),
@@ -301,6 +310,40 @@ mod tests {
             .unwrap_err()
             .code,
             "DELTA_MERGE_CORRUPT"
+        );
+    }
+
+    #[test]
+    fn public_physical_cursor_streams_a_commit_upper_bound() {
+        let columnar = limits(10).columnar;
+        let (_, first) = SegmentReader::build_sorted(
+            vec![
+                row("a", 1, RowOperation::Put),
+                row("a", 4, RowOperation::Put),
+                row("c", 2, RowOperation::Put),
+            ],
+            columnar.clone(),
+        )
+        .unwrap();
+        let (_, second) =
+            SegmentReader::build_sorted(vec![row("b", 5, RowOperation::Put)], columnar).unwrap();
+        let mut cursor = PhysicalMergeCursor::through(
+            &[&first, &second],
+            vec![row("d", 3, RowOperation::Put)],
+            CommitSeq(3),
+        )
+        .unwrap();
+        let mut keys = Vec::new();
+        while let Some(value) = cursor.next_row().unwrap() {
+            keys.push((value.resource_id.as_str().to_owned(), value.commit_seq));
+        }
+        assert_eq!(
+            keys,
+            vec![
+                ("a".into(), CommitSeq(1)),
+                ("c".into(), CommitSeq(2)),
+                ("d".into(), CommitSeq(3)),
+            ]
         );
     }
 

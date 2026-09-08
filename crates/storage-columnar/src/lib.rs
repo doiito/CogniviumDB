@@ -4,9 +4,11 @@ mod codec;
 mod dictionary;
 mod model;
 mod reader;
+mod stream_encoder;
 
 pub use model::{ColumnarLimits, PhysicalRow, RowOperation};
-pub use reader::{SegmentCursor, SegmentReader};
+pub use reader::{RowGroupCacheUsage, SegmentCursor, SegmentReader};
+pub use stream_encoder::{SegmentEncodeStats, SortedSegmentEncoder};
 
 #[cfg(test)]
 mod tests {
@@ -36,6 +38,8 @@ mod tests {
             row_group_rows: 3,
             max_rows: 1_000,
             max_row_groups: 1_000,
+            max_cached_row_groups: 2,
+            max_cached_row_group_bytes: 100_000,
             max_resource_id_bytes: 100,
             max_type_url_bytes: 100,
             max_payload_bytes: 1_000,
@@ -55,6 +59,10 @@ mod tests {
             row("a", 2, "type.a", RowOperation::Put),
         ];
         let (bytes, reader) = SegmentReader::build(rows.clone(), limits()).unwrap();
+        assert_eq!(
+            blake3::hash(&bytes).to_hex().as_str(),
+            "67dc1420ab04446610aea72267fd2de05a53aaaaefe28bf8814c9f6980ba8fa8"
+        );
         let (reordered, reopened) =
             SegmentReader::build(rows.into_iter().rev().collect(), limits()).unwrap();
         assert_eq!(bytes, reordered);
@@ -139,6 +147,7 @@ mod tests {
             streamed.push(row);
         }
         assert_eq!(streamed, rows);
+        assert_eq!(reader.resource_range(), Some(("a", "c")));
 
         assert_eq!(
             SegmentReader::build_sorted(
@@ -152,6 +161,52 @@ mod tests {
             .code,
             "COLUMNAR_CORRUPT"
         );
+
+        let (_, empty) = SegmentReader::build_sorted(Vec::new(), limits()).unwrap();
+        assert_eq!(empty.resource_range(), None);
+    }
+
+    #[test]
+    fn streaming_encoder_is_canonical_bounded_and_terminal_after_failure() {
+        let rows = vec![
+            row("a", 1, "type.one", RowOperation::Put),
+            row("a", 2, "type.two", RowOperation::Delete),
+            row("b", 3, "type.one", RowOperation::Put),
+            row("c", 4, "type.three", RowOperation::Put),
+            row("d", 5, "type.one", RowOperation::Put),
+        ];
+        let expected = SegmentReader::build_sorted(rows.clone(), limits())
+            .unwrap()
+            .0;
+        let mut encoder = SortedSegmentEncoder::new(limits()).unwrap();
+        for value in rows {
+            encoder.push(value).unwrap();
+        }
+        let (actual, stats) = encoder.finish().unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(stats.rows, 5);
+        assert_eq!(stats.groups, 2);
+        assert_eq!(stats.encoded_bytes, actual.len());
+        assert_eq!(stats.maximum_buffered_rows, 3);
+        assert!(stats.maximum_buffered_estimated_bytes > 0);
+
+        let mut failed = SortedSegmentEncoder::new(limits()).unwrap();
+        failed.push(row("b", 1, "type", RowOperation::Put)).unwrap();
+        assert_eq!(
+            failed
+                .push(row("a", 2, "type", RowOperation::Put))
+                .unwrap_err()
+                .code,
+            "COLUMNAR_CORRUPT"
+        );
+        assert_eq!(
+            failed
+                .push(row("c", 3, "type", RowOperation::Put))
+                .unwrap_err()
+                .code,
+            "COLUMNAR_ENCODER_STATE"
+        );
+        assert_eq!(failed.finish().unwrap_err().code, "COLUMNAR_ENCODER_STATE");
     }
 
     #[test]
@@ -186,6 +241,113 @@ mod tests {
             SegmentReader::open(bytes, narrow).unwrap_err().code,
             "COLUMNAR_LIMIT"
         );
+    }
+
+    #[test]
+    fn decoded_row_group_cache_is_lru_byte_bounded_and_clone_shared() {
+        let mut bounded = limits();
+        bounded.row_group_rows = 1;
+        bounded.max_cached_row_groups = 2;
+        bounded.max_cached_row_group_bytes = 1_000;
+        let rows = (0..6)
+            .map(|index| {
+                row(
+                    &format!("cache-{index}"),
+                    index + 1,
+                    "cache.type",
+                    RowOperation::Put,
+                )
+            })
+            .collect::<Vec<_>>();
+        let (_, reader) = SegmentReader::build_sorted(rows, bounded.clone()).unwrap();
+        assert_eq!(reader.all_rows().unwrap().len(), 6);
+        let scanned = reader.cache_usage().unwrap();
+        assert_eq!(scanned.groups, 2);
+        assert!(scanned.estimated_bytes <= bounded.max_cached_row_group_bytes);
+        assert_eq!(scanned.evictions, 4);
+
+        let shared = std::sync::Arc::new(reader);
+        let handles = (0..8)
+            .map(|index| {
+                let reader = shared.clone();
+                std::thread::spawn(move || {
+                    let id = ResourceId::parse(format!("cache-{}", index % 6)).unwrap();
+                    reader.visible(&id, CommitSeq(6)).unwrap()
+                })
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            assert!(handle.join().unwrap().is_some());
+        }
+        let concurrent = shared.cache_usage().unwrap();
+        assert!(concurrent.groups <= 2);
+        assert!(concurrent.estimated_bytes <= bounded.max_cached_row_group_bytes);
+
+        bounded.max_cached_row_group_bytes = 1;
+        let (_, bypass) = SegmentReader::build_sorted(
+            vec![row("oversized", 1, "cache.type", RowOperation::Put)],
+            bounded,
+        )
+        .unwrap();
+        assert!(
+            bypass
+                .visible(&ResourceId::parse("oversized").unwrap(), CommitSeq(1))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(bypass.cache_usage().unwrap().groups, 0);
+    }
+
+    #[test]
+    fn selective_point_reads_match_materialized_oracle_across_groups_without_caching() {
+        let mut point_limits = limits();
+        point_limits.row_group_rows = 2;
+        let rows = vec![
+            row("a", 1, "type.one", RowOperation::Put),
+            row("a", 2, "type.two", RowOperation::Put),
+            row("a", 4, "type.two", RowOperation::Delete),
+            row("b", 3, "type.one", RowOperation::Put),
+            row("c", 5, "type.three", RowOperation::Put),
+        ];
+        let (_, reader) = SegmentReader::build_sorted(rows.clone(), point_limits).unwrap();
+        let ids = ["a", "b", "c", "missing"];
+        for snapshot in 0..=6 {
+            for id in ids {
+                let parsed = ResourceId::parse(id).unwrap();
+                let expected = rows
+                    .iter()
+                    .filter(|row| {
+                        row.resource_id == parsed && row.commit_seq <= CommitSeq(snapshot)
+                    })
+                    .max_by_key(|row| row.commit_seq)
+                    .cloned();
+                assert_eq!(
+                    reader.visible(&parsed, CommitSeq(snapshot)).unwrap(),
+                    expected
+                );
+            }
+        }
+        assert_eq!(reader.cache_usage().unwrap(), RowGroupCacheUsage::default());
+
+        assert_eq!(reader.all_rows().unwrap(), rows);
+        let populated = reader.cache_usage().unwrap();
+        assert_eq!(populated.groups, 2);
+        for snapshot in 0..=6 {
+            for id in ids {
+                let parsed = ResourceId::parse(id).unwrap();
+                let expected = rows
+                    .iter()
+                    .filter(|row| {
+                        row.resource_id == parsed && row.commit_seq <= CommitSeq(snapshot)
+                    })
+                    .max_by_key(|row| row.commit_seq)
+                    .cloned();
+                assert_eq!(
+                    reader.visible(&parsed, CommitSeq(snapshot)).unwrap(),
+                    expected
+                );
+            }
+        }
     }
 
     #[test]

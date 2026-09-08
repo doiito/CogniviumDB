@@ -5,6 +5,7 @@ use cognivium_common::{Result, StableError};
 use cognivium_storage_columnar::{PhysicalRow, SegmentCursor, SegmentReader};
 use cognivium_types::{CommitSeq, ResourceId};
 
+#[derive(Debug)]
 enum SourceCursor {
     Segment(SegmentCursor),
     Rows(std::vec::IntoIter<PhysicalRow>),
@@ -39,14 +40,32 @@ impl PartialOrd for HeapEntry {
     }
 }
 
-pub(crate) struct KWayCursor {
+#[derive(Debug)]
+pub struct PhysicalMergeCursor {
     sources: Vec<SourceCursor>,
     heap: BinaryHeap<HeapEntry>,
     previous: Option<(ResourceId, CommitSeq)>,
+    upper_commit: Option<CommitSeq>,
 }
 
-impl KWayCursor {
-    pub(crate) fn new(readers: &[&SegmentReader], tail: Vec<PhysicalRow>) -> Result<Self> {
+impl PhysicalMergeCursor {
+    pub fn new(readers: &[&SegmentReader], tail: Vec<PhysicalRow>) -> Result<Self> {
+        Self::with_upper_commit(readers, tail, None)
+    }
+
+    pub fn through(
+        readers: &[&SegmentReader],
+        tail: Vec<PhysicalRow>,
+        upper_commit: CommitSeq,
+    ) -> Result<Self> {
+        Self::with_upper_commit(readers, tail, Some(upper_commit))
+    }
+
+    fn with_upper_commit(
+        readers: &[&SegmentReader],
+        tail: Vec<PhysicalRow>,
+        upper_commit: Option<CommitSeq>,
+    ) -> Result<Self> {
         let mut sources = readers
             .iter()
             .map(|reader| SourceCursor::Segment(reader.cursor()))
@@ -59,6 +78,7 @@ impl KWayCursor {
             sources,
             heap: BinaryHeap::new(),
             previous: None,
+            upper_commit,
         };
         for source in 0..cursor.sources.len() {
             if let Some(row) = cursor.sources[source].next_row()? {
@@ -68,35 +88,42 @@ impl KWayCursor {
         Ok(cursor)
     }
 
-    pub(crate) fn next_row(&mut self) -> Result<Option<PhysicalRow>> {
-        let Some(entry) = self.heap.pop() else {
-            return Ok(None);
-        };
-        if let Some(row) = self.sources[entry.source].next_row()? {
-            self.heap.push(HeapEntry {
-                row,
-                source: entry.source,
-            });
+    pub fn next_row(&mut self) -> Result<Option<PhysicalRow>> {
+        loop {
+            let Some(entry) = self.heap.pop() else {
+                return Ok(None);
+            };
+            if let Some(row) = self.sources[entry.source].next_row()? {
+                self.heap.push(HeapEntry {
+                    row,
+                    source: entry.source,
+                });
+            }
+            let key = (entry.row.resource_id.clone(), entry.row.commit_seq);
+            if self.previous.as_ref() == Some(&key) {
+                return Err(StableError::new(
+                    "DELTA_MERGE_CORRUPT",
+                    "MVCC key occurs in more than one merge source",
+                ));
+            }
+            if self
+                .previous
+                .as_ref()
+                .is_some_and(|previous| previous > &key)
+            {
+                return Err(StableError::new(
+                    "DELTA_MERGE_CORRUPT",
+                    "merge source order regressed",
+                ));
+            }
+            self.previous = Some(key);
+            if self
+                .upper_commit
+                .is_none_or(|upper| entry.row.commit_seq <= upper)
+            {
+                return Ok(Some(entry.row));
+            }
         }
-        let key = (entry.row.resource_id.clone(), entry.row.commit_seq);
-        if self.previous.as_ref() == Some(&key) {
-            return Err(StableError::new(
-                "DELTA_MERGE_CORRUPT",
-                "MVCC key occurs in more than one merge source",
-            ));
-        }
-        if self
-            .previous
-            .as_ref()
-            .is_some_and(|previous| previous > &key)
-        {
-            return Err(StableError::new(
-                "DELTA_MERGE_CORRUPT",
-                "merge source order regressed",
-            ));
-        }
-        self.previous = Some(key);
-        Ok(Some(entry.row))
     }
 }
 
@@ -110,7 +137,7 @@ pub fn merge_physical_rows(
             rows.checked_add(reader.row_count())
         })
         .ok_or_else(|| StableError::new("DELTA_MERGE_LIMIT", "merge row count overflow"))?;
-    let mut cursor = KWayCursor::new(readers, tail)?;
+    let mut cursor = PhysicalMergeCursor::new(readers, tail)?;
     let mut rows = Vec::with_capacity(capacity);
     while let Some(row) = cursor.next_row()? {
         rows.push(row);
@@ -123,12 +150,10 @@ pub fn merge_physical_rows_through(
     tail: Vec<PhysicalRow>,
     target: CommitSeq,
 ) -> Result<Vec<PhysicalRow>> {
-    let mut cursor = KWayCursor::new(readers, tail)?;
+    let mut cursor = PhysicalMergeCursor::through(readers, tail, target)?;
     let mut rows = Vec::new();
     while let Some(row) = cursor.next_row()? {
-        if row.commit_seq <= target {
-            rows.push(row);
-        }
+        rows.push(row);
     }
     Ok(rows)
 }

@@ -1,6 +1,6 @@
 # ADR 0030：流式 multi-Base checkpoint 与范围路由
 
-- 状态：Accepted，待实现
+- 状态：Implemented
 - 日期：2026-09-08
 - 上位决策：[ADR-0027](0027-columnar-base-and-delta-store.md)、[ADR-0028](0028-persistent-delta-runs-and-tiered-compaction.md)、[ADR-0029](0029-storage-file-leases-quarantine-and-space-admission.md)
 
@@ -142,7 +142,7 @@ CAPTURE IMMUTABLE VIEW
 
 ### 非功能
 
-- 单元和集成测试记录最大 accumulator，不得随全库行数增长；1m 默认配置必须生成多个 Base；
+- 单元和集成测试记录最大实际 row-group buffer，不得随全库行数增长；1m 默认配置必须生成多个 Base；
 - 在 `/dev-data` 的持久工作盘运行 production 100k/1m oracle，报告 checkpoint、reopen、point、scan、peak RSS、段数、活动/受管 bytes 和回收；`/tmp`/tmpfs 只可作算法对照；
 - point benchmark 同时验证每次 Base reader touch 数不超过 1；scan 与单 Base 历史结果逐轮 digest 相同；
 - 增加多 reader、checkpoint/backup 并发 P50/P95/P99；冷缓存只有在具备可审计 cache drop 权限和独占测试机时才可宣称，普通 reopen 不能冒充冷缓存；
@@ -151,3 +151,7 @@ CAPTURE IMMUTABLE VIEW
 ## 后果
 
 该设计移除 checkpoint 全库行物化和单 Base 文件扩展上限，同时保留 deterministic 编码、Manifest 原子性与 reader lease。代价是 Manifest、备份和回收从单 Base 变为文件集合，scan heap source 数随 Base 段数增长。`max_base_segments` 对该成本设硬界；point 范围路由避免随段数线性退化。未来 typed property column、并行 segment encode 或远端 object provider 可复用同一 range directory 和发布状态机，不得绕过本 ADR 的范围、空间与恢复证明。
+
+## 实现记录
+
+Manifest v4、v1/v2/v3 归一化、范围/文件交叉校验、二分 point routing、k-way scan、ResourceID 原子切段、逐段 sync/deep reopen/admission、全 Base lease/reclaim、空逻辑 Base 和固定 golden digest 已实现。随后 checkpoint writer 复用 ADR-0034 incremental encoder，1m/4×250k 输出的最大实际 row buffer 为 4,096 行/1,110,272 estimated bytes。

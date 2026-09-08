@@ -19,7 +19,10 @@ pub(crate) fn next_generation(directory: &Path, start_generation: u64) -> Result
                 .file_name()
                 .into_string()
                 .map_err(|_| StableError::new("STORAGE_CORRUPT", "non-UTF-8 storage file name"))?;
-            if name == format!("BASE-{token}.cvseg") || name.starts_with(&format!("RUN-{token}-")) {
+            if name == format!("BASE-{token}.cvseg")
+                || name.starts_with(&format!("BASE-{token}-"))
+                || name.starts_with(&format!("RUN-{token}-"))
+            {
                 occupied = true;
                 break;
             }
@@ -30,8 +33,8 @@ pub(crate) fn next_generation(directory: &Path, start_generation: u64) -> Result
     }
 }
 
-pub(crate) fn base_name(generation: u64) -> String {
-    format!("BASE-{generation:020}.cvseg")
+pub(crate) fn base_name(generation: u64, ordinal: usize) -> String {
+    format!("BASE-{generation:020}-{ordinal:04}.cvseg")
 }
 
 pub(crate) fn run_name(generation: u64, ordinal: usize) -> String {
