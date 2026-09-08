@@ -1,6 +1,6 @@
 # ADR 0026：持久 CSR/CSC 图 provider 与 delta-aware 展开
 
-- 状态：Accepted
+- 状态：Implemented
 - 日期：2026-09-08
 
 ## 背景
@@ -106,3 +106,9 @@ GraphRAG 仅在 current snapshot、水位覆盖且 capability 匹配时使用 gr
 ## 后果
 
 该决策首先闭环 Claim 关系的生产图纵向切片，并建立可复用物理拓扑、持久双向校验和 delta-aware provider。它不把派生拓扑提升为事务真相，也不宣称已完成任意 property graph schema、bitmap/matrix 后端或超内存分段；这些能力可沿同一 SPI、edge delta 和 lifecycle 增量扩展。
+
+## 实现记录
+
+`graph-topology`、`index-graph`、typed graph delta、Engine generation 生命周期、GraphRAG current-snapshot 接入、权威回退、trace、HTTP 重启 E2E 和 100k 正确性性能基线已于 2026-09-08 实现。实现保持六个 provider 职责模块和独立拓扑 foundation，全部 Rust 源文件低于 3,000 行。
+
+当前完成的是 Claim incidence 图纵向切片。任意属性图 schema、跨 domain 边、bitmap/matrix 后端、超内存分段、高并发与冷缓存容量认证仍是后续门禁，因此需求矩阵继续标记联合检索为 `Partial`。

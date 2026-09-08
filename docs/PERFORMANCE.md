@@ -127,6 +127,24 @@
 
 精确 provider 最坏复杂度随索引条目数线性增长；持久 provider 已可显式启用，但尚未完成 10k/100k/1m、冷缓存、并发写入和超内存数据认证。在这些门禁完成前，两组基线都只用于发现版本回退，不作为容量承诺。
 
+## 100k Claim 持久 CSR/CSC 图访问基线
+
+日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。构造 100,000 条低度链式 Claim 与 100,001 个 tenant-qualified vertex，发布并强校验三文件图 artifact 后重开。执行 100 次持久 provider 2-hop 查询和 10 次每轮重新扫描全部 edge、重建双向 adjacency 的独立 oracle；每轮必须返回相同 4 个候选。随后追加一条 delta edge，验证同步 overlay 后返回 5 个候选。
+
+| 指标 | 结果 |
+|---|---:|
+| build | 217,263 µs |
+| artifact | 18,966,914 bytes |
+| reopen + decode + verify | 132,779 µs |
+| indexed 2-hop P50/P95/P99 | 4/6/14 µs |
+| full-adjacency oracle P50/P95/P99 | 36,943/39,459/39,459 µs |
+| indexed candidates / adjacency visits | 4 / 15 |
+| delta apply / post-delta candidates | 22 µs / 5 |
+
+命令：`target/production/cognivium-graph-access-bench --data-dir <empty-dir> --records 100000 --query-iterations 100 --oracle-iterations 10`。基准同时验证 artifact publish/open、结果 oracle、访问量和 delta 可见性；不是只计时的微基准。
+
+该数据集是单租户、低度链、热缓存、单线程和 tmpfs 基线。它证明选择性图访问避免每请求构造全量 adjacency，但不代表真实知识图谱的容量 SLA；偏斜高出度、并发读写、冷缓存、持久介质、后台 generation rebuild、1m 和超内存分段仍须独立认证。
+
 ## Semantic kernel 基线
 
 同日、同一 production 构建执行 10,000 次 663-byte named-node document。每次包含 64 个多值 tag；Ontology 产生 5 条 subclass/subproperty/domain/range 派生，Projection 产生 1 行并检查 IRI/string/many cardinality。单位为纳秒：

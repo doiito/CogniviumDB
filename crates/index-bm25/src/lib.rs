@@ -911,6 +911,7 @@ mod tests {
             text: Some(text.into()),
             vector: None,
             links: Vec::new(),
+            graph: None,
         }
     }
 

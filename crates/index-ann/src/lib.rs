@@ -863,6 +863,7 @@ mod tests {
             text: None,
             vector,
             links: Vec::new(),
+            graph: None,
         }
     }
 

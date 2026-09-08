@@ -67,6 +67,8 @@ MutableIndex 额外提供批量 apply 与 flush；IndexBuilder 提供 ingest 和
 
 `Range` envelope 使用 `OrderedScalar` typed bound；string range 要求 `Range`，number range 同时要求 `Range + NumericRange`。`IndexDelta` 分离用于 exact/prefix 兼容的显示 `fields` 与用于有序访问的 `ordered_fields`。旧 generation 未声明 `NumericRange` 时只能使用权威路径，不能根据当前 provider 二进制能力越过 descriptor。
 
+`GraphExpand` envelope 显式携带 tenant、Claim edge seeds、关系类型集合、有效时间、最大 hop、limit 和 snapshot。`GraphEdgeDelta` 显式携带 source、可选 destination、relationship type 与半开有效区间；不得从通用 links 或文本字段猜测方向和类型。首个 `index-graph` 实现使用可复用 CSR/CSC foundation，并在公共 envelope 后保持 provider 算法可替换。
+
 ## 生命周期
 
 ~~~text
@@ -96,6 +98,8 @@ IndexWatermark 包含 base sequence、delta sequence、schema/policy generation�
 Analyzer、标量结构、向量 ANN、量化器、图展开后端和 reranker 均为独立 provider 或子 SPI。Analyzer 通过独立 registry 注入，输出 term、position 与 byte offsets，并绑定版本和 config digest。参数通过版本化 schema 校验并计算 digest。算法参数不进入公共 AST；查询只表达全文 Any/All/Phrase、距离空间、召回目标、过滤和预算。
 
 VectorAlgorithm 通过独立 registry 注入，只负责候选图的 build/open/search；ANN provider 拥有精确向量表、delta 合并、rerank 和 Recall gate。候选图必须报告 point count，并按 tenant/resource 返回内嵌向量摘要，provider 在打开和 verify 时与精确表逐项交叉验证，防止两个结构分别合法但集合或向量不一致。
+
+知识关系图与 ANN 候选图是两个独立语义域。Claim graph provider 保存 tenant-qualified 原始 edge incidence，声明 `GraphExpand`、同步 delta 和持久 artifact 能力；其他图算法可注册新的 provider ID，但必须保持同一稳定遍历、完整回退、水位和权威复核契约。
 
 向量 descriptor 固定 dimension、element type、metric 和 embedding generation，维度错误在 bind 阶段失败。缺失 provider 使对应索引 unavailable，主库仍可走精确路径；禁止静默改用语义不同的 provider。
 

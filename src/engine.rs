@@ -14,12 +14,14 @@ use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_index_ann::AnnIndexProvider;
 use cognivium_index_api::{
     AnalyzerRegistry, ArtifactKey, ArtifactManifestSeed, ArtifactStore, DeltaOperation,
-    FormatVersion, Index, IndexBuildOutput, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery,
-    IndexRegistry, MutableIndex, QueryCapability, VectorAlgorithmRegistry, descriptor_digest,
+    FormatVersion, GraphEdgeDelta, Index, IndexBuildOutput, IndexDelta, IndexDescriptor,
+    IndexProvider, IndexQuery, IndexRegistry, MutableIndex, QueryCapability,
+    VectorAlgorithmRegistry, descriptor_digest,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_bm25::Bm25IndexProvider;
 use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
+use cognivium_index_graph::GraphIndexProvider;
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_query::{
@@ -48,6 +50,8 @@ use crate::statistics::{
 };
 use crate::wal::{self, Wal};
 
+#[cfg(test)]
+mod graph_tests;
 mod indexes;
 mod knowledge;
 mod operations;
@@ -193,6 +197,8 @@ pub struct MetricsSnapshot {
     pub claim_index_generation: u64,
     pub claim_vector_index_delta_seq: u64,
     pub claim_vector_index_generation: u64,
+    pub claim_graph_index_delta_seq: u64,
+    pub claim_graph_index_generation: u64,
     pub resource_index_delta_seq: u64,
     pub resource_index_generation: u64,
     pub storage_head: u64,
@@ -244,6 +250,7 @@ pub struct Database {
     metrics: Metrics,
     claim_index: RwLock<Arc<dyn MutableIndex>>,
     claim_vector_index: RwLock<Arc<dyn MutableIndex>>,
+    claim_graph_index: RwLock<Arc<dyn MutableIndex>>,
     resource_index: RwLock<Arc<dyn MutableIndex>>,
     index_registry: Arc<IndexRegistry>,
     artifact_store: LocalArtifactStore,
@@ -258,6 +265,7 @@ struct BuiltIndexes {
     registry: Arc<IndexRegistry>,
     claim: Arc<dyn MutableIndex>,
     claim_vector: Arc<dyn MutableIndex>,
+    claim_graph: Arc<dyn MutableIndex>,
     resource: Arc<dyn MutableIndex>,
     artifact_opens: u64,
     artifact_fallbacks: u64,
@@ -337,7 +345,12 @@ impl Database {
             reconcile_reclaimed_artifacts(&state, &artifact_store, None).map_err(index_error)?;
         let indexes = build_indexes(&state, &artifact_store)?;
         let mut retained_indexes = BTreeMap::new();
-        for index in [&indexes.claim, &indexes.claim_vector, &indexes.resource] {
+        for index in [
+            &indexes.claim,
+            &indexes.claim_vector,
+            &indexes.claim_graph,
+            &indexes.resource,
+        ] {
             retained_indexes.insert(
                 (index.descriptor().id.clone(), index.descriptor().generation),
                 index.clone(),
@@ -369,6 +382,7 @@ impl Database {
             metrics,
             claim_index: RwLock::new(indexes.claim),
             claim_vector_index: RwLock::new(indexes.claim_vector),
+            claim_graph_index: RwLock::new(indexes.claim_graph),
             resource_index: RwLock::new(indexes.resource),
             index_registry: indexes.registry,
             artifact_store,

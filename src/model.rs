@@ -265,6 +265,12 @@ pub struct RetrievalTrace {
     #[serde(default)]
     pub vector_index_generation: u64,
     #[serde(default)]
+    pub graph_index_generation: u64,
+    #[serde(default)]
+    pub graph_access_operator: Option<String>,
+    #[serde(default)]
+    pub graph_adjacency_visits: Option<u64>,
+    #[serde(default)]
     pub index_degradation_reason: Option<String>,
 }
 

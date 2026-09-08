@@ -234,12 +234,22 @@ echo "${intersection_query}" | grep -q '"actual_access_operator":"candidate_inte
 echo "${intersection_query}" | grep -q '"candidate_rows_by_path":\[8,8\]'
 echo "${intersection_query}" | grep -q '"candidate_rows":1'
 
+graph_generation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-graph-build-2' -d '{"index_id":"claim-graph","provider":"builtin.graph.csr-csc","config":{}}')"
+echo "${graph_generation}" | grep -q '"commit_seq":55'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-graph/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-graph-activate-2' -d '{"generation":2,"expected_active_generation":null}' | grep -q '"commit_seq":56'
+graph_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/graph-rag" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"query":"persistent delta","query_vector":[],"max_hops":2,"max_candidates":50,"max_evidence":20,"valid_time":1}')"
+echo "${graph_bundle}" | grep -q 'path:1'
+echo "${graph_bundle}" | grep -q '"graph_index_generation":2'
+echo "${graph_bundle}" | grep -q '"graph_access_operator":"CsrCscGraphExpand"'
+echo "${graph_bundle}" | grep -q '"graph_adjacency_visits":'
+curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-graph/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"artifact":{"manifest_digest"'
+
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
 target/production/cogniviumd verify --data-dir "${data_dir}" | grep -q '"valid": true'
-target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 54'
-target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 54'
+target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 56'
+target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 56'
 target/production/cogniviumd verify --data-dir "${test_root}/backup" | grep -q '"valid": true'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
@@ -271,6 +281,7 @@ curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-typ
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-vector/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-graph/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/schema/shapes" -H 'authorization: Bearer integration-key' | grep -q '"active":true'
 curl --fail --silent "http://127.0.0.1:${port}/v1/schema/ontologies" -H 'authorization: Bearer integration-key' | grep -q '"active":true'
 curl --fail --silent "http://127.0.0.1:${port}/v1/schema/projections" -H 'authorization: Bearer integration-key' | grep -q '"status":"active"'
@@ -279,7 +290,11 @@ curl --fail --silent "http://127.0.0.1:${port}/v1/projections/e2e-person-view/ro
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"resource_index_generation":2'
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_index_generation":5'
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_vector_index_generation":2'
-curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":2'
+curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_graph_index_generation":2'
+curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":3'
+restarted_graph_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/graph-rag" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"query":"persistent delta","query_vector":[],"max_hops":2,"max_candidates":50,"max_evidence":20,"valid_time":1}')"
+echo "${restarted_graph_bundle}" | grep -q 'path:1'
+echo "${restarted_graph_bundle}" | grep -q '"graph_access_operator":"CsrCscGraphExpand"'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN and CSR/CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'

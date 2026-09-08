@@ -287,7 +287,11 @@ impl Database {
         let index_id = IndexId::parse(index_id).map_err(index_error)?;
         if !matches!(
             index_id.as_str(),
-            "claim-current" | "claim-fulltext" | "claim-vector" | "resource-current"
+            "claim-current"
+                | "claim-fulltext"
+                | "claim-vector"
+                | "claim-graph"
+                | "resource-current"
         ) {
             return Err(Error::InvalidInput("unknown logical index".into()));
         }
@@ -468,6 +472,10 @@ impl Database {
             (
                 "claim-vector",
                 self.claim_vector_index.read().map_err(lock_error)?.clone(),
+            ),
+            (
+                "claim-graph",
+                self.claim_graph_index.read().map_err(lock_error)?.clone(),
             ),
             (
                 "resource-current",
@@ -709,6 +717,7 @@ impl Database {
             }
             "claim-fulltext" => *self.claim_index.write().map_err(lock_error)? = index,
             "claim-vector" => *self.claim_vector_index.write().map_err(lock_error)? = index,
+            "claim-graph" => *self.claim_graph_index.write().map_err(lock_error)? = index,
             "resource-current" => *self.resource_index.write().map_err(lock_error)? = index,
             _ => return Err(Error::InvalidInput("unknown logical index".into())),
         }
@@ -736,7 +745,10 @@ impl Database {
         {
             let mut handles = self.retained_indexes.lock().map_err(lock_error)?;
             for failure in &failures {
-                if matches!(failure.index_id.as_str(), "claim-fulltext" | "claim-vector") {
+                if matches!(
+                    failure.index_id.as_str(),
+                    "claim-fulltext" | "claim-vector" | "claim-graph"
+                ) {
                     handles.remove(&(failure.index_id.clone(), failure.generation));
                 }
             }
@@ -750,7 +762,10 @@ impl Database {
             if !is_active {
                 continue;
             }
-            if !matches!(failure.index_id.as_str(), "claim-fulltext" | "claim-vector") {
+            if !matches!(
+                failure.index_id.as_str(),
+                "claim-fulltext" | "claim-vector" | "claim-graph"
+            ) {
                 return Err(Error::Conflict(format!(
                     "authoritative index {} failed to synchronize",
                     failure.index_id.as_str()
@@ -850,6 +865,11 @@ pub(super) fn build_indexes(
     let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
     let provider = Arc::new(MemoryIndexProvider::new(provider_id.clone()));
     registry.register(provider.clone()).map_err(index_error)?;
+    let graph_provider_id = ProviderId::parse("builtin.graph.csr-csc").map_err(index_error)?;
+    let graph_provider = Arc::new(GraphIndexProvider::new(graph_provider_id.clone()));
+    registry
+        .register(graph_provider.clone())
+        .map_err(index_error)?;
     let analyzers = Arc::new(AnalyzerRegistry::default());
     analyzers
         .register(Arc::new(
@@ -955,6 +975,67 @@ pub(super) fn build_indexes(
         }
     }
 
+    let graph_id = IndexId::parse("claim-graph").map_err(index_error)?;
+    let graph_config = b"{}".to_vec();
+    let graph_descriptor = IndexDescriptor {
+        id: graph_id.clone(),
+        provider: graph_provider_id,
+        domain: Domain::Claim,
+        capabilities: graph_provider.capabilities(),
+        format: FormatVersion { major: 1, minor: 0 },
+        generation: Generation(1),
+        config_digest: graph_provider
+            .validate(&graph_config)
+            .map_err(index_error)?,
+    };
+    let mut graph_builder = graph_provider
+        .create(graph_descriptor, &graph_config)
+        .map_err(index_error)?;
+    let mut graph_deltas = state
+        .claims
+        .values()
+        .filter(|claim| matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested))
+        .map(|claim| claim_index_delta(claim, state.commit_seq, DeltaOperation::Upsert))
+        .collect::<Result<Vec<_>>>()?;
+    if graph_deltas.is_empty() {
+        graph_deltas.push(noop_index_delta(state.commit_seq)?);
+    }
+    graph_builder.ingest(&graph_deltas).map_err(index_error)?;
+    let mut claim_graph_index: Arc<dyn MutableIndex> =
+        Arc::from(graph_builder.finish().map_err(index_error)?.index);
+    if let Some(active) = state.index_catalog.active(&graph_id).map_err(index_error)? {
+        validate_index_generation(&active)?;
+        match open_persistent_generation(state, &registry, artifact_store, &active) {
+            Ok(index) => {
+                claim_graph_index = index;
+                artifact_opens = artifact_opens.saturating_add(1);
+            }
+            Err(_) => {
+                artifact_fallbacks = artifact_fallbacks.saturating_add(1);
+                pending_rebuilds.insert(
+                    graph_id.clone(),
+                    PendingRebuild {
+                        trigger_seq: state.commit_seq,
+                        reason_code: "INDEX_OPEN_FAILED".into(),
+                        attempts: 0,
+                        status: IndexHealthStatus::RebuildPending,
+                        next_retry_at: 0,
+                    },
+                );
+                let key = ArtifactKey {
+                    index_id: active.descriptor.id.clone(),
+                    generation: active.descriptor.generation,
+                };
+                if artifact_store
+                    .quarantine(&key, "startup open or verify failed")
+                    .is_ok()
+                {
+                    artifact_quarantines = artifact_quarantines.saturating_add(1);
+                }
+            }
+        }
+    }
+
     let scalar_provider_id = ProviderId::parse("builtin.scalar").map_err(index_error)?;
     let scalar_provider = Arc::new(ScalarIndexProvider::new(scalar_provider_id.clone()));
     registry
@@ -998,6 +1079,7 @@ pub(super) fn build_indexes(
         registry,
         claim: claim_text_index,
         claim_vector: claim_vector_index,
+        claim_graph: claim_graph_index,
         resource: resource_index,
         artifact_opens,
         artifact_fallbacks,
@@ -1065,7 +1147,7 @@ pub(super) fn catch_up_index(
         return Err(corrupt_message("index watermark exceeds durable head"));
     }
     let mut deltas = match index_id {
-        "claim-fulltext" | "claim-vector" => state
+        "claim-fulltext" | "claim-vector" | "claim-graph" => state
             .claims
             .values()
             .filter(|claim| claim.system_from > base_seq)
@@ -1133,7 +1215,7 @@ pub(super) fn build_shadow_index(
         .create(descriptor, provider_config)
         .map_err(index_error)?;
     let mut deltas = match index_id.as_str() {
-        "claim-current" | "claim-fulltext" | "claim-vector" => state
+        "claim-current" | "claim-fulltext" | "claim-vector" | "claim-graph" => state
             .claims
             .values()
             .filter(|claim| matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested))
@@ -1161,6 +1243,7 @@ pub(super) fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Resu
         ("claim-current", "builtin.memory.hybrid") => Ok(Domain::Claim),
         ("claim-fulltext", "builtin.bm25") => Ok(Domain::Claim),
         ("claim-vector", "builtin.ann") => Ok(Domain::Claim),
+        ("claim-graph", "builtin.graph.csr-csc") => Ok(Domain::Claim),
         ("resource-current", "builtin.scalar") => Ok(Domain::Resource),
         _ => Err(Error::InvalidInput(
             "provider is not compatible with the logical index".into(),
@@ -1219,7 +1302,7 @@ pub(super) fn sync_indexes(
     let mut failures = Vec::new();
     for ((index_id, generation), index) in indexes.iter() {
         let delta = match index_id.as_str() {
-            "claim-current" | "claim-fulltext" | "claim-vector" => &claim_delta,
+            "claim-current" | "claim-fulltext" | "claim-vector" | "claim-graph" => &claim_delta,
             "resource-current" => &resource_delta,
             other => {
                 return Err(Error::Conflict(format!(
@@ -1255,6 +1338,7 @@ pub(super) fn resource_index_delta(
         text: None,
         vector: None,
         links: Vec::new(),
+        graph: None,
     })
 }
 
@@ -1505,6 +1589,18 @@ pub(super) fn claim_index_delta(
         )),
         vector: (!claim.embedding.is_empty()).then(|| claim.embedding.clone()),
         links,
+        graph: Some(GraphEdgeDelta {
+            source: ResourceId::parse(&claim.subject).map_err(index_error)?,
+            destination: claim
+                .object
+                .resource_id()
+                .map(ResourceId::parse)
+                .transpose()
+                .map_err(index_error)?,
+            relationship_type: claim.predicate.clone(),
+            valid_from: claim.valid_from,
+            valid_to: claim.valid_to,
+        }),
     })
 }
 
@@ -1519,6 +1615,7 @@ pub(super) fn noop_index_delta(seq: u64) -> Result<IndexDelta> {
         text: None,
         vector: None,
         links: Vec::new(),
+        graph: None,
     })
 }
 
@@ -1568,6 +1665,11 @@ pub(super) fn validate_index_generation(generation: &GenerationRecord) -> Result
         }
         "claim-vector" => {
             generation.descriptor.provider.as_str() == "builtin.ann"
+                && generation.descriptor.domain == Domain::Claim
+                && generation.artifact.is_some()
+        }
+        "claim-graph" => {
+            generation.descriptor.provider.as_str() == "builtin.graph.csr-csc"
                 && generation.descriptor.domain == Domain::Claim
                 && generation.artifact.is_some()
         }

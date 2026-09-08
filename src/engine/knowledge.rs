@@ -319,15 +319,17 @@ impl Database {
         let state = self.state.read().map_err(lock_error)?;
         let claim_index = self.claim_index.read().map_err(lock_error)?.clone();
         let claim_vector_index = self.claim_vector_index.read().map_err(lock_error)?.clone();
+        let claim_graph_index = self.claim_graph_index.read().map_err(lock_error)?.clone();
         let mut result = retrieval::retrieve(
             &state,
             claim_index.as_ref(),
             claim_vector_index.as_ref(),
+            claim_graph_index.as_ref(),
             tenant,
             request,
         )?;
         let queue = self.rebuild_queue.lock().map_err(lock_error)?;
-        let mut reasons = ["claim-fulltext", "claim-vector"]
+        let mut reasons = ["claim-fulltext", "claim-vector", "claim-graph"]
             .into_iter()
             .filter_map(|name| IndexId::parse(name).ok())
             .filter_map(|id| queue.get(&id).map(|item| item.reason_code.clone()))

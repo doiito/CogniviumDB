@@ -26,7 +26,9 @@
 
 持续监控 WAL segment 数、current segment 大小、`storage_head`、`index_delta_seq` 与 durable commit sequence 之间的差值，并预留至少一份完整备份的额外空间。当恢复时间接近 SLO 时应提前生成 checkpoint。当前实现未自动回收 checkpoint watermark 之前的 WAL；在归档/备份保留策略完成前不得手工删除 segment。
 
-索引运维接口只允许映射到保留租户 `system` 的 API key。先创建 shadow generation，确认状态为 `ready`，再携带 `expected_active_generation` 激活；该字段是防止并发运维覆盖的 CAS 条件。监控全文/向量/资源 generation、各自 delta sequence，以及 artifact open/fallback/quarantine 指标。回滚只接受 catalog 中仍为 `retired` 的 generation，并在提交前验证实际 handle；进程重启或 handle 落后时会从已校验制品追平或从权威状态降级。
+索引运维接口只允许映射到保留租户 `system` 的 API key。先创建 shadow generation，确认状态为 `ready`，再携带 `expected_active_generation` 激活；该字段是防止并发运维覆盖的 CAS 条件。监控全文/向量/资源/Claim 图 generation、各自 delta sequence，以及 artifact open/fallback/quarantine 指标。回滚只接受 catalog 中仍为 `retired` 的 generation，并在提交前验证实际 handle；进程重启或 handle 落后时会从已校验制品追平或从权威状态降级。
+
+Claim 图逻辑索引名为 `claim-graph`。生产环境应显式 build/activate 持久 generation；健康输出中的 runtime/catalog generation、水位和 rebuild reason 必须一致。GraphRAG trace 的 `graph_index_generation`、`graph_access_operator` 和 `graph_adjacency_visits` 可用于区分 `CsrCscGraphExpand` 与 `AuthorityGraphExpand`。当前图 artifact 只保存可重建 Claim incidence，不保存 Evidence、ACL 或正文；备份和恢复后仍须由 Engine 对候选执行 tenant、状态、system/valid-time 与 Evidence 权威复核。
 
 `POST /v1/indexes/{index_id}/reclaim` 只回收超过 commit-age、保留数量且没有 reader lease 的 retired generation。生产建议至少保留一个 retired generation、1,000 个提交窗口和 24 小时 quarantine grace。响应中的 `leased_generations` 表示仍有查询 pin，应在负载结束后重试；`physical_pending` 非零表示逻辑回收已提交但文件隔离或 purge 尚待重试。`reclaimed` 是终态，不能回滚。禁止绕过接口直接删除 `index-artifacts/generations` 或 `quarantine`；备份与回收由同一管理锁串行化，备份不会引用 reclaimed 制品。
 

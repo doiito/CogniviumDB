@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use cognivium_common::{Deadline, ResourceBudget};
-use cognivium_index_api::{FullTextMode, Index, IndexQuery};
-use cognivium_types::{CommitSeq, TenantId};
+use cognivium_index_api::{FullTextMode, Index, IndexQuery, QueryCapability};
+use cognivium_types::{CommitSeq, ResourceId, TenantId};
 use uuid::Uuid;
 
 use crate::engine::{State, now_millis};
@@ -20,6 +20,7 @@ pub(crate) fn retrieve(
     state: &State,
     text_index: &dyn Index,
     vector_index: &dyn Index,
+    graph_index: &dyn Index,
     tenant: &str,
     request: &RetrievalRequest,
 ) -> Result<EvidenceBundle> {
@@ -113,12 +114,52 @@ pub(crate) fn retrieve(
     }
 
     let seed_count = candidates.len();
-    let expanded = graph_expand(
-        &visible,
-        &mut candidates,
-        request.max_hops,
-        request.max_candidates,
-    );
+    let (expanded, graph_access_operator, graph_adjacency_visits) = if snapshot == state.commit_seq
+        && graph_index
+            .descriptor()
+            .capabilities
+            .queries
+            .contains(&QueryCapability::GraphExpand)
+        && graph_index.watermark().delta_seq == CommitSeq(snapshot)
+    {
+        match indexed_graph_expand(
+            graph_index,
+            tenant,
+            snapshot,
+            valid_time,
+            request,
+            &mut candidates,
+        ) {
+            Ok((expanded, visits)) => (expanded, "CsrCscGraphExpand".into(), visits),
+            Err(error) => {
+                degradation.push(format!("graph index fallback: {error}"));
+                (
+                    graph_expand(
+                        &visible,
+                        &mut candidates,
+                        request.max_hops,
+                        request.max_candidates,
+                    ),
+                    "AuthorityGraphExpand".into(),
+                    None,
+                )
+            }
+        }
+    } else {
+        if snapshot == state.commit_seq && request.max_hops > 0 {
+            degradation.push("graph index capability or watermark unavailable".into());
+        }
+        (
+            graph_expand(
+                &visible,
+                &mut candidates,
+                request.max_hops,
+                request.max_candidates,
+            ),
+            "AuthorityGraphExpand".into(),
+            None,
+        )
+    };
     let truncated = candidates.len() >= request.max_candidates;
     let mut ranked: Vec<_> = candidates
         .into_iter()
@@ -191,9 +232,70 @@ pub(crate) fn retrieve(
             elapsed_micros,
             text_index_generation: text_index.descriptor().generation.0,
             vector_index_generation: vector_index.descriptor().generation.0,
+            graph_index_generation: graph_index.descriptor().generation.0,
+            graph_access_operator: Some(graph_access_operator),
+            graph_adjacency_visits,
             index_degradation_reason: None,
         },
     })
+}
+
+fn indexed_graph_expand(
+    graph_index: &dyn Index,
+    tenant: &str,
+    snapshot: u64,
+    valid_time: i64,
+    request: &RetrievalRequest,
+    candidates: &mut HashMap<String, Candidate>,
+) -> std::result::Result<(usize, Option<u64>), cognivium_common::StableError> {
+    let remaining = request.max_candidates.saturating_sub(candidates.len());
+    if remaining == 0 || request.max_hops == 0 || candidates.is_empty() {
+        return Ok((0, Some(0)));
+    }
+    let seeds = candidates
+        .keys()
+        .map(|id| ResourceId::parse(id.clone()))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut budget = ResourceBudget::new(
+        remaining,
+        64 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(1)),
+    );
+    let result = graph_index.search(
+        &IndexQuery::GraphExpand {
+            tenant: TenantId::parse(tenant)?,
+            seeds,
+            relationship_types: BTreeSet::new(),
+            max_hops: request.max_hops,
+            limit: remaining,
+            valid_at: valid_time,
+            snapshot: CommitSeq(snapshot),
+        },
+        &mut budget,
+    )?;
+    if result.domain != graph_index.descriptor().domain
+        || result.snapshot != CommitSeq(snapshot)
+        || result.authoritative_acl_checked
+    {
+        return Err(cognivium_common::StableError::new(
+            "INVALID_CANDIDATE_SET",
+            "graph candidate metadata is invalid",
+        ));
+    }
+    result.validate()?;
+    let adjacency_visits = result
+        .filter_provenance
+        .filters
+        .iter()
+        .find_map(|value| value.strip_prefix("adjacency_visits:"))
+        .and_then(|value| value.parse().ok());
+    let before = candidates.len();
+    for scored in result.scores {
+        let candidate = candidates.entry(scored.id.as_str().to_owned()).or_default();
+        candidate.score += scored.score * 0.005;
+        candidate.channels.insert("graph".into());
+    }
+    Ok((candidates.len().saturating_sub(before), adjacency_visits))
 }
 
 fn index_candidates(
@@ -259,7 +361,7 @@ fn graph_expand(
     max_hops: u8,
     max_candidates: usize,
 ) -> usize {
-    let mut entity_to_claims: HashMap<&str, Vec<&Claim>> = HashMap::new();
+    let mut entity_to_claims: BTreeMap<&str, Vec<&Claim>> = BTreeMap::new();
     for claim in visible {
         entity_to_claims
             .entry(&claim.subject)
@@ -269,12 +371,21 @@ fn graph_expand(
             entity_to_claims.entry(object).or_default().push(claim);
         }
     }
-    let claim_by_id: HashMap<&str, &Claim> = visible
+    for claims in entity_to_claims.values_mut() {
+        claims.sort_by(|left, right| left.id.cmp(&right.id));
+    }
+    let claim_by_id: BTreeMap<&str, &Claim> = visible
         .iter()
         .map(|claim| (claim.id.as_str(), *claim))
         .collect();
-    let mut queue: VecDeque<(String, u8)> = candidates.keys().cloned().map(|id| (id, 0)).collect();
-    let mut visited = HashSet::new();
+    let mut queue: VecDeque<(String, u8)> = candidates
+        .keys()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|id| (id, 0))
+        .collect();
+    let mut visited = BTreeSet::new();
     let initial = candidates.len();
     while let Some((id, depth)) = queue.pop_front() {
         if depth >= max_hops || !visited.insert(id.clone()) || candidates.len() >= max_candidates {

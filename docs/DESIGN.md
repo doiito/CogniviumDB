@@ -36,6 +36,7 @@ crates/
 ├── scalar/                 string/number 类型域与精确十进制有序 codec
 ├── interval/               半开区间增广 AVL、maximum-end 剪枝、visitor 与 verify
 ├── ordered-statistics/     可验证带权 AVL、原子 delta、prefix/range aggregate
+├── graph-topology/         泛型稠密 ordinal、CSR/CSC 构建/重开/结构证明
 ├── index-api/              Index SPI、能力、生命周期、候选和统计
 ├── analyzer-unicode/       可替换 Analyzer SPI 的 Unicode/CJK+Latin 基线实现
 ├── index-artifact-local/   不可变 generation 制品、canonical manifest、强校验与 quarantine
@@ -145,7 +146,7 @@ common 只提供：
 
 业务规则、索引算法和网络 helper 不得进入 common。
 
-`scalar` 是独立 foundation crate，定义可序列化的 `OrderedScalar`、不经浮点近似的 `OrderedNumber` 全序和 Unicode lexical prefix exclusive upper bound；Index SPI、标量 provider、统计目录和权威查询 evaluator 共用该契约。`ordered-statistics` 以泛型 key 提供稳定逻辑序列化、原子 batch 和 `O(log NDV)` 带权 prefix/range aggregate；statistics 的独立 scalar/temporal 子模块分别组合它维护 typed field 与 valid-time endpoint 分布，并以覆盖标记对旧状态精确回退、字段级惰性补建。`interval` 以泛型 value 提供按 `(start, value)` 排序、缓存 subtree maximum end 的半开区间 AVL，point visitor 为 `O(log N + K)` 且可按预算提前终止。三个 foundation crate 都不依赖 Engine 或具体 provider；新增数值、统计或区间算法不得复制比较规则和树结构，也不得让具体容器进入公共查询 envelope。标量 provider 内部再以独立 prefix adapter 和稳定 ID collector 隔离访问算法与资源协议，避免主分派文件增长及不同索引错误语义分叉。
+`scalar` 是独立 foundation crate，定义可序列化的 `OrderedScalar`、不经浮点近似的 `OrderedNumber` 全序和 Unicode lexical prefix exclusive upper bound；Index SPI、标量 provider、统计目录和权威查询 evaluator 共用该契约。`ordered-statistics` 以泛型 key 提供稳定逻辑序列化、原子 batch 和 `O(log NDV)` 带权 prefix/range aggregate；statistics 的独立 scalar/temporal 子模块分别组合它维护 typed field 与 valid-time endpoint 分布，并以覆盖标记对旧状态精确回退、字段级惰性补建。`interval` 以泛型 value 提供按 `(start, value)` 排序、缓存 subtree maximum end 的半开区间 AVL，point visitor 为 `O(log N + K)` 且可按预算提前终止。`graph-topology` 以泛型 vertex/edge 提供确定性稠密 ordinal、CSR/CSC 双向 slice、受校验 parts 重开和结构证明。四个 foundation crate 都不依赖 Engine 或具体 provider；新增数值、统计、区间或图算法不得复制比较规则和结构不变量，也不得让具体容器进入公共查询 envelope。标量 provider 内部以独立 prefix adapter 和稳定 ID collector 隔离访问算法与资源协议；图 provider 以 config/model/codec/traversal/verify 模块隔离 admission、存储、执行与校验，避免主分派文件增长及不同索引错误语义分叉。
 
 ## 扩展等级
 

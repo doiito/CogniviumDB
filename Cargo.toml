@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/common",
+    "crates/graph-topology",
     "crates/interval",
     "crates/ordered-statistics",
     "crates/scalar",
@@ -15,6 +16,7 @@ members = [
     "crates/vector-graph",
     "crates/index-ann",
     "crates/index-catalog",
+    "crates/index-graph",
     "crates/index-memory",
     "crates/resource-api",
     "crates/index-scalar",
@@ -68,6 +70,10 @@ path = "src/bin/cognivium-relationship-access-bench.rs"
 name = "cognivium-valid-time-statistics-bench"
 path = "src/bin/cognivium-valid-time-statistics-bench.rs"
 
+[[bin]]
+name = "cognivium-graph-access-bench"
+path = "src/bin/cognivium-graph-access-bench.rs"
+
 [dependencies]
 axum = "0.8.9"
 blake3 = "1.8.5"
@@ -92,6 +98,7 @@ cognivium-index-bm25 = { path = "crates/index-bm25" }
 cognivium-vector-graph = { path = "crates/vector-graph" }
 cognivium-index-ann = { path = "crates/index-ann" }
 cognivium-index-catalog = { path = "crates/index-catalog" }
+cognivium-index-graph = { path = "crates/index-graph" }
 cognivium-index-memory = { path = "crates/index-memory" }
 cognivium-resource-api = { path = "crates/resource-api" }
 cognivium-index-scalar = { path = "crates/index-scalar" }

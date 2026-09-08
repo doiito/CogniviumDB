@@ -239,6 +239,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-graph-topology"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+]
+
+[[package]]
 name = "cognivium-index-ann"
 version = "0.1.0"
 dependencies = [
@@ -298,6 +305,20 @@ dependencies = [
  "cognivium-types",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "cognivium-index-graph"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-graph-topology",
+ "cognivium-index-api",
+ "cognivium-index-artifact-local",
+ "cognivium-types",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -440,6 +461,7 @@ dependencies = [
  "cognivium-index-artifact-local",
  "cognivium-index-bm25",
  "cognivium-index-catalog",
+ "cognivium-index-graph",
  "cognivium-index-memory",
  "cognivium-index-scalar",
  "cognivium-ordered-statistics",

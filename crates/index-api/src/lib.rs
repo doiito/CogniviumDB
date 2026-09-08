@@ -127,10 +127,21 @@ pub enum IndexQuery {
     GraphExpand {
         tenant: TenantId,
         seeds: Vec<ResourceId>,
+        relationship_types: BTreeSet<String>,
         max_hops: u8,
         limit: usize,
+        valid_at: i64,
         snapshot: CommitSeq,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphEdgeDelta {
+    pub source: ResourceId,
+    pub destination: Option<ResourceId>,
+    pub relationship_type: String,
+    pub valid_from: i64,
+    pub valid_to: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +155,7 @@ pub struct IndexDelta {
     pub text: Option<String>,
     pub vector: Option<Vec<f32>>,
     pub links: Vec<ResourceId>,
+    pub graph: Option<GraphEdgeDelta>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

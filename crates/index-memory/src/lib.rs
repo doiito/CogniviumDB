@@ -508,6 +508,7 @@ mod tests {
                 text: Some("可验证知识 database".into()),
                 vector: Some(vec![1.0, 0.0]),
                 links: Vec::new(),
+                graph: None,
             }])
             .unwrap();
         let index = builder.finish().unwrap().index;
@@ -563,6 +564,7 @@ mod tests {
                 text: Some("updated".into()),
                 vector: Some(vec![0.0, 1.0]),
                 links: Vec::new(),
+                graph: None,
             }])
             .unwrap();
         for (value, expected) in [("entity:old", 0), ("entity:new", 1)] {
@@ -590,6 +592,7 @@ mod tests {
                 text: None,
                 vector: None,
                 links: Vec::new(),
+                graph: None,
             }])
             .unwrap();
         assert_eq!(index.watermark().delta_seq, CommitSeq(3));
@@ -622,6 +625,7 @@ mod tests {
             text: None,
             vector: None,
             links: Vec::new(),
+            graph: None,
         };
         index.apply(&[delta(2, "entity:stable")]).unwrap();
 

@@ -1,6 +1,6 @@
 # Claim 图索引详细设计
 
-状态：Accepted；实现按 [ADR-0026](adr/0026-persistent-csr-csc-graph-provider.md) 推进
+状态：Implemented；实现决策与验收范围见 [ADR-0026](adr/0026-persistent-csr-csc-graph-provider.md)
 
 ## 目标与边界
 
@@ -103,4 +103,4 @@ shadow build 固定 durable head，将所有 current verified/contested Claim �
 
 正确性以独立 `BTreeMap<endpoint, edges>` oracle 为准，覆盖固定 fixtures 与确定 seed 随机操作序列。每个 provider 结果在 Engine 再与现有权威 GraphRAG 遍历结果对拍。持久性测试必须在 build 后追加 upsert/delete/noop，重开 artifact、catch-up 后再次对拍。
 
-性能基准使用至少 100k Claim，分别构造低度链、偏斜高度 endpoint 和包含 delta 的混合图。每轮校验结果而不仅计时，报告 build、artifact size、write overlay throughput、1-hop/2-hop P50/P95/P99、访问 ordinal、candidate、重启与旧权威全量邻接构造耗时。单线程热缓存数字不外推为并发或持久介质 SLA。
+首个已落盘基准使用 100k Claim 低度链和追加 delta，每轮以独立全量 adjacency oracle 对拍，并报告 build、artifact size、reopen、2-hop P50/P95/P99、访问 ordinal、candidate 和 delta apply。偏斜高出度、并发读写、冷缓存、超内存分段与后台重建干扰仍须独立认证。单线程热缓存数字不外推为并发或持久介质 SLA；具体结果见 [性能验证报告](PERFORMANCE.md)。
