@@ -37,7 +37,19 @@ pub enum Expression {
 pub struct Predicate {
     pub alias: String,
     pub field: String,
+    pub operator: PredicateOperator,
     pub value: Expression,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PredicateOperator {
+    Equal,
+    LessThan,
+    LessThanOrEqual,
+    GreaterThan,
+    GreaterThanOrEqual,
+    StartsWith,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -98,6 +110,7 @@ pub struct QueryAst {
 pub struct BoundPredicate {
     pub alias: String,
     pub field: String,
+    pub operator: PredicateOperator,
     pub value: Value,
 }
 
@@ -502,7 +515,11 @@ fn bind(
         predicates.push(BoundPredicate {
             alias: predicate.alias.clone(),
             field: predicate.field.clone(),
-            value: resolve(&predicate.value, parameters)?,
+            operator: predicate.operator,
+            value: validate_predicate_value(
+                predicate.operator,
+                resolve(&predicate.value, parameters)?,
+            )?,
         });
     }
     let mut projections = Vec::new();
@@ -724,6 +741,25 @@ fn resolve(expression: &Expression, parameters: &BTreeMap<String, Value>) -> Res
     }
 }
 
+fn validate_predicate_value(operator: PredicateOperator, value: Value) -> Result<Value> {
+    let valid = match operator {
+        PredicateOperator::Equal => true,
+        PredicateOperator::StartsWith => value.is_string(),
+        PredicateOperator::LessThan
+        | PredicateOperator::LessThanOrEqual
+        | PredicateOperator::GreaterThan
+        | PredicateOperator::GreaterThanOrEqual => value.is_string() || value.is_number(),
+    };
+    if valid {
+        Ok(value)
+    } else {
+        Err(error(
+            "PARAMETER_TYPE",
+            "predicate value is incompatible with its operator",
+        ))
+    }
+}
+
 fn unsigned(
     expression: &Expression,
     parameters: &BTreeMap<String, Value>,
@@ -761,6 +797,10 @@ enum Token {
     Dot,
     Comma,
     Equal,
+    LessThan,
+    LessThanOrEqual,
+    GreaterThan,
+    GreaterThanOrEqual,
     Minus,
     ArrowRight,
     Star,
@@ -795,6 +835,16 @@ fn lex(input: &str) -> Result<Vec<Token>> {
             '.' => Token::Dot,
             ',' => Token::Comma,
             '=' => Token::Equal,
+            '<' if chars.get(cursor + 1) == Some(&'=') => {
+                cursor += 1;
+                Token::LessThanOrEqual
+            }
+            '<' => Token::LessThan,
+            '>' if chars.get(cursor + 1) == Some(&'=') => {
+                cursor += 1;
+                Token::GreaterThanOrEqual
+            }
+            '>' => Token::GreaterThan,
             '*' => Token::Star,
             '-' if chars.get(cursor + 1) == Some(&'>') => {
                 cursor += 1;
@@ -1015,10 +1065,26 @@ impl Parser {
         if self.consume_word("WHERE") {
             loop {
                 let (owner, field) = self.field()?;
-                self.expect(Token::Equal)?;
+                let operator = if self.consume(Token::Equal) {
+                    PredicateOperator::Equal
+                } else if self.consume(Token::LessThan) {
+                    PredicateOperator::LessThan
+                } else if self.consume(Token::LessThanOrEqual) {
+                    PredicateOperator::LessThanOrEqual
+                } else if self.consume(Token::GreaterThan) {
+                    PredicateOperator::GreaterThan
+                } else if self.consume(Token::GreaterThanOrEqual) {
+                    PredicateOperator::GreaterThanOrEqual
+                } else if self.consume_word("STARTS") {
+                    self.expect_word("WITH")?;
+                    PredicateOperator::StartsWith
+                } else {
+                    return Err(error("INVALID_QUERY", "predicate operator is missing"));
+                };
                 predicates.push(Predicate {
                     alias: owner,
                     field,
+                    operator,
                     value: self.expression()?,
                 });
                 if !self.consume_word("AND") {
@@ -1415,6 +1481,60 @@ mod tests {
         assert_eq!(query.order_by[0].direction, SortDirection::Descending);
         assert!(plan.operators.contains(&LogicalOperator::Sort));
         assert!(plan.operators.contains(&LogicalOperator::Skip));
+    }
+
+    #[test]
+    fn binds_typed_comparison_and_prefix_predicates() {
+        let parameters = BTreeMap::from([
+            ("prefix".into(), Value::String("prod-".into())),
+            ("lower".into(), Value::from(10)),
+            ("upper".into(), Value::from(20)),
+        ]);
+        let (query, first_plan) = compile(
+            "MATCH (r:Resource) WHERE r.attr.name STARTS WITH $prefix AND r.attr.rank >= $lower AND r.attr.rank < $upper RETURN r.id LIMIT 10",
+            &parameters,
+            7,
+            0,
+            10,
+        )
+        .unwrap();
+        assert_eq!(query.predicates[0].operator, PredicateOperator::StartsWith);
+        assert_eq!(
+            query.predicates[1].operator,
+            PredicateOperator::GreaterThanOrEqual
+        );
+        assert_eq!(query.predicates[2].operator, PredicateOperator::LessThan);
+
+        let (_, second_plan) = compile(
+            "MATCH (r:Resource) WHERE r.attr.name STARTS WITH $prefix AND r.attr.rank > $lower AND r.attr.rank <= $upper RETURN r.id LIMIT 10",
+            &parameters,
+            7,
+            0,
+            10,
+        )
+        .unwrap();
+        assert_ne!(first_plan.digest, second_plan.digest);
+
+        assert!(
+            compile(
+                "MATCH (r:Resource) WHERE r.attr.name STARTS WITH $prefix RETURN r.id",
+                &BTreeMap::from([("prefix".into(), Value::from(1))]),
+                7,
+                0,
+                10,
+            )
+            .is_err()
+        );
+        assert!(
+            compile(
+                "MATCH (r:Resource) WHERE r.attr.rank > $value RETURN r.id",
+                &BTreeMap::from([("value".into(), Value::Bool(true))]),
+                7,
+                0,
+                10,
+            )
+            .is_err()
+        );
     }
 
     #[test]

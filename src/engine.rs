@@ -25,7 +25,7 @@ use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_query::{
     AccessMethod, AccessPathCandidate, BoundPredicate, BoundProjection, BoundQuery,
     BuiltinCostPlanner, EntityKind, ExplainMode, PhysicalOperator, PhysicalPlan, PhysicalPlanner,
-    QueryStatistics, RelationshipKind, StatisticsProvider, StatisticsSource,
+    PredicateOperator, QueryStatistics, RelationshipKind, StatisticsProvider, StatisticsSource,
 };
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
@@ -4772,7 +4772,9 @@ fn catalog_query_statistics(
         let values: Vec<_> = query
             .predicates
             .iter()
-            .filter(|predicate| predicate.alias == alias)
+            .filter(|predicate| {
+                predicate.alias == alias && predicate.operator == PredicateOperator::Equal
+            })
             .map(|predicate| (predicate.field.as_str(), statistics_value(&predicate.value)))
             .collect();
         state.statistics.estimate_conjunction(
@@ -4838,11 +4840,12 @@ const fn statistics_domain(entity: EntityKind) -> StatisticsDomain {
 }
 
 fn query_scalar_key(predicate: &BoundPredicate) -> Option<(String, String)> {
-    if predicate.field != "kind"
-        && predicate
-            .field
-            .strip_prefix("attr.")
-            .is_none_or(|name| name.is_empty())
+    if predicate.operator != PredicateOperator::Equal
+        || predicate.field != "kind"
+            && predicate
+                .field
+                .strip_prefix("attr.")
+                .is_none_or(|name| name.is_empty())
     {
         return None;
     }
@@ -6025,15 +6028,75 @@ fn query_deadline(started: Instant, deadline: Duration) -> Result<()> {
 }
 
 fn claim_predicate_matches(claim: &Claim, predicate: &BoundPredicate) -> bool {
-    claim_field(claim, &predicate.field).as_ref() == Some(&predicate.value)
+    predicate_matches(claim_field(claim, &predicate.field).as_ref(), predicate)
 }
 
 fn resource_predicate_matches(resource: &ResourceObject, predicate: &BoundPredicate) -> bool {
-    resource_field(resource, &predicate.field).as_ref() == Some(&predicate.value)
+    predicate_matches(
+        resource_field(resource, &predicate.field).as_ref(),
+        predicate,
+    )
 }
 
 fn evidence_predicate_matches(evidence: &Evidence, predicate: &BoundPredicate) -> bool {
-    evidence_field(evidence, &predicate.field).as_ref() == Some(&predicate.value)
+    predicate_matches(
+        evidence_field(evidence, &predicate.field).as_ref(),
+        predicate,
+    )
+}
+
+fn predicate_matches(value: Option<&serde_json::Value>, predicate: &BoundPredicate) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    match predicate.operator {
+        PredicateOperator::Equal => value == &predicate.value,
+        PredicateOperator::StartsWith => value
+            .as_str()
+            .zip(predicate.value.as_str())
+            .is_some_and(|(value, prefix)| value.starts_with(prefix)),
+        PredicateOperator::LessThan
+        | PredicateOperator::LessThanOrEqual
+        | PredicateOperator::GreaterThan
+        | PredicateOperator::GreaterThanOrEqual => ordered_predicate_matches(
+            compare_predicate_values(value, &predicate.value),
+            predicate.operator,
+        ),
+    }
+}
+
+fn compare_predicate_values(
+    left: &serde_json::Value,
+    right: &serde_json::Value,
+) -> Option<std::cmp::Ordering> {
+    match (left, right) {
+        (serde_json::Value::String(left), serde_json::Value::String(right)) => {
+            Some(left.cmp(right))
+        }
+        (serde_json::Value::Number(left), serde_json::Value::Number(right)) => {
+            match (left.as_i64(), right.as_i64()) {
+                (Some(left), Some(right)) => Some(left.cmp(&right)),
+                _ => left
+                    .as_f64()
+                    .zip(right.as_f64())
+                    .map(|(left, right)| left.total_cmp(&right)),
+            }
+        }
+        _ => None,
+    }
+}
+
+fn ordered_predicate_matches(
+    order: Option<std::cmp::Ordering>,
+    operator: PredicateOperator,
+) -> bool {
+    order.is_some_and(|order| match operator {
+        PredicateOperator::LessThan => order.is_lt(),
+        PredicateOperator::LessThanOrEqual => order.is_le(),
+        PredicateOperator::GreaterThan => order.is_gt(),
+        PredicateOperator::GreaterThanOrEqual => order.is_ge(),
+        PredicateOperator::Equal | PredicateOperator::StartsWith => false,
+    })
 }
 
 fn project_claim(claim: &Claim, query: &BoundQuery) -> serde_json::Result<serde_json::Value> {
@@ -10241,6 +10304,53 @@ mod tests {
             .unwrap();
         assert_eq!(count.rows, vec![serde_json::json!({"count": 1})]);
         assert_eq!(count.plan.candidate_rows, Some(1));
+
+        let ranged = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "MATCH (r:Resource) WHERE r.attr.rank >= $lower AND r.attr.rank < $upper RETURN r.id ORDER BY r.id LIMIT 10".into(),
+                    parameters: BTreeMap::from([
+                        ("lower".into(), serde_json::json!(7)),
+                        ("upper".into(), serde_json::json!(10)),
+                    ]),
+                    ..request.clone()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            ranged.rows,
+            vec![
+                serde_json::json!({"id": "resource-access-07"}),
+                serde_json::json!({"id": "resource-access-08"}),
+                serde_json::json!({"id": "resource-access-09"}),
+            ]
+        );
+        assert_eq!(
+            ranged.plan.actual_access_operator,
+            Some(PhysicalOperator::AuthorityResourceScan)
+        );
+
+        let prefixed = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "MATCH (r:Resource) WHERE r.attr.group STARTS WITH $prefix RETURN r.id ORDER BY r.id LIMIT 3".into(),
+                    parameters: BTreeMap::from([(
+                        "prefix".into(),
+                        serde_json::json!("com"),
+                    )]),
+                    ..request.clone()
+                },
+            )
+            .unwrap();
+        assert_eq!(prefixed.rows.len(), 3);
+        assert!(
+            prefixed
+                .rows
+                .iter()
+                .all(|row| row["id"] != "resource-access-07")
+        );
 
         let head = db.metrics().unwrap().commit_seq;
         let historical = db

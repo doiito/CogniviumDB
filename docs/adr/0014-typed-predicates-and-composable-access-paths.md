@@ -1,6 +1,6 @@
 # ADR-0014：Typed predicate 与可组合访问路径
 
-状态：Accepted（实现待本 ADR 合入后开始）
+状态：Accepted（typed predicate 阶段已实现；组合访问路径阶段待实现）
 
 ## 背景
 
