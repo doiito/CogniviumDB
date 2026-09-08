@@ -5,7 +5,7 @@ use clap::Parser;
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, SnapshotReader, StorageEngine,
 };
-use cognivium_storage_local::LocalStorage;
+use cognivium_storage_local::{LocalStorage, LocalStorageConfig, RunLevelMetrics};
 use cognivium_types::{CommitSeq, ResourceId};
 use serde::Serialize;
 
@@ -23,6 +23,10 @@ struct Arguments {
     scan_iterations: usize,
     #[arg(long, default_value_t = 128)]
     payload_bytes: usize,
+    #[arg(long, default_value_t = 10_000)]
+    freeze_rows: usize,
+    #[arg(long, default_value_t = 4)]
+    compaction_fan_in: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -36,8 +40,18 @@ struct Latency {
 struct Report {
     records: usize,
     payload_bytes: usize,
+    freeze_rows: usize,
+    compaction_fan_in: usize,
     publish_seconds: f64,
     publishes_per_second: f64,
+    delta_flush_micros: u128,
+    freezes_total: u64,
+    compactions_total: u64,
+    run_levels: Vec<RunLevelMetrics>,
+    run_artifact_bytes: u64,
+    run_reopen_micros: u128,
+    run_point_get: Latency,
+    run_full_batch_scan: Latency,
     checkpoint_micros: u128,
     segment_bytes: u64,
     reopen_micros: u128,
@@ -57,10 +71,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || arguments.scan_iterations == 0
         || arguments.payload_bytes == 0
         || arguments.payload_bytes > 1024 * 1024
+        || arguments.freeze_rows < 1_000
+        || arguments.freeze_rows > 250_000
+        || !(2..=16).contains(&arguments.compaction_fan_in)
     {
-        return Err(
-            "records must be 10..=1000000, iterations positive and payload 1..=1MiB".into(),
-        );
+        return Err("records must be 10..=1000000, iterations positive, payload 1..=1MiB, freeze rows 1000..=250000 and fan-in 2..=16".into());
     }
     let report = run(&arguments)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
@@ -68,7 +83,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
-    let storage = LocalStorage::open(&arguments.data_dir)?;
+    let mut config = LocalStorageConfig::default();
+    config.freeze_rows = arguments.freeze_rows;
+    config.compaction_fan_in = arguments.compaction_fan_in;
+    config.l0_hard_runs = (arguments.compaction_fan_in * 2).max(16);
+    config.max_active_runs = config.l0_hard_runs.max(128);
+    let storage = LocalStorage::open_with_config(&arguments.data_dir, config.clone())?;
     if storage.head()? != CommitSeq(0) {
         return Err("benchmark data directory must be empty".into());
     }
@@ -83,6 +103,30 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         )?;
     }
     let publish_elapsed = started.elapsed();
+    let flush_started = Instant::now();
+    storage.flush_delta()?;
+    let delta_flush_micros = flush_started.elapsed().as_micros();
+    let run_state = storage.maintenance_snapshot()?;
+    if run_state.durable_delta_watermark != CommitSeq(u64::try_from(arguments.records)?)
+        || run_state.memtable_rows != 0
+    {
+        return Err("delta flush did not make the published head durable".into());
+    }
+    let run_artifact_bytes = active_bytes(&storage)?;
+    drop(storage);
+
+    let run_reopen_started = Instant::now();
+    let storage = LocalStorage::open_with_config(&arguments.data_dir, config.clone())?;
+    let run_snapshot = storage.snapshot(CommitSeq(u64::try_from(arguments.records)?))?;
+    let run_reopen_micros = run_reopen_started.elapsed().as_micros();
+    let expected_digest = expected_scan_digest(arguments.records, arguments.payload_bytes)?;
+    let (run_point_get, run_full_batch_scan, run_rows, run_digest) =
+        measure_snapshot(&*run_snapshot, arguments)?;
+    if run_rows != arguments.records || run_digest != expected_digest {
+        return Err("persistent run scan disagrees with benchmark oracle".into());
+    }
+    drop(run_snapshot);
+
     let checkpoint_started = Instant::now();
     storage.checkpoint(CommitSeq(u64::try_from(arguments.records)?))?;
     let checkpoint_micros = checkpoint_started.elapsed().as_micros();
@@ -95,34 +139,13 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     drop(storage);
 
     let reopen_started = Instant::now();
-    let storage = LocalStorage::open(&arguments.data_dir)?;
+    let storage = LocalStorage::open_with_config(&arguments.data_dir, config)?;
     let snapshot = storage.snapshot(CommitSeq(u64::try_from(arguments.records)?))?;
     let reopen_micros = reopen_started.elapsed().as_micros();
-    let mut point_latencies = Vec::with_capacity(arguments.point_iterations);
-    for iteration in 0..arguments.point_iterations {
-        let ordinal = iteration.wrapping_mul(7_919) % arguments.records;
-        let id = resource_id(ordinal)?;
-        let started = Instant::now();
-        let actual = snapshot.get(&id)?.ok_or("point lookup missed a row")?;
-        point_latencies.push(started.elapsed());
-        if actual != payload(ordinal, arguments.payload_bytes) {
-            return Err("point lookup disagrees with benchmark oracle".into());
-        }
-    }
-
-    let expected_digest = expected_scan_digest(arguments.records, arguments.payload_bytes)?;
-    let mut scan_latencies = Vec::with_capacity(arguments.scan_iterations);
-    let mut scan_rows = 0;
-    let mut scan_digest = String::new();
-    for _ in 0..arguments.scan_iterations {
-        let started = Instant::now();
-        let (rows, digest) = scan(&*snapshot)?;
-        scan_latencies.push(started.elapsed());
-        if rows != arguments.records || digest != expected_digest {
-            return Err("batch scan disagrees with benchmark oracle".into());
-        }
-        scan_rows = rows;
-        scan_digest = digest;
+    let (point_get, full_batch_scan, scan_rows, scan_digest) =
+        measure_snapshot(&*snapshot, arguments)?;
+    if scan_rows != arguments.records || scan_digest != expected_digest {
+        return Err("base scan disagrees with benchmark oracle".into());
     }
 
     let midpoint = arguments.records / 2;
@@ -158,18 +181,76 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     Ok(Report {
         records: arguments.records,
         payload_bytes: arguments.payload_bytes,
+        freeze_rows: arguments.freeze_rows,
+        compaction_fan_in: arguments.compaction_fan_in,
         publish_seconds: publish_elapsed.as_secs_f64(),
         publishes_per_second: arguments.records as f64 / publish_elapsed.as_secs_f64(),
+        delta_flush_micros,
+        freezes_total: run_state.freezes_total,
+        compactions_total: run_state.compactions_total,
+        run_levels: run_state.levels,
+        run_artifact_bytes,
+        run_reopen_micros,
+        run_point_get,
+        run_full_batch_scan,
         checkpoint_micros,
         segment_bytes,
         reopen_micros,
-        point_get: latency(&mut point_latencies),
-        full_batch_scan: latency(&mut scan_latencies),
+        point_get,
+        full_batch_scan,
         scan_rows,
         scan_digest,
         delta_apply_micros,
         post_delta_rows,
     })
+}
+
+fn measure_snapshot(
+    snapshot: &dyn SnapshotReader,
+    arguments: &Arguments,
+) -> Result<(Latency, Latency, usize, String), Box<dyn std::error::Error>> {
+    let mut point_latencies = Vec::with_capacity(arguments.point_iterations);
+    for iteration in 0..arguments.point_iterations {
+        let ordinal = iteration.wrapping_mul(7_919) % arguments.records;
+        let id = resource_id(ordinal)?;
+        let started = Instant::now();
+        let actual = snapshot.get(&id)?.ok_or("point lookup missed a row")?;
+        point_latencies.push(started.elapsed());
+        if actual != payload(ordinal, arguments.payload_bytes) {
+            return Err("point lookup disagrees with benchmark oracle".into());
+        }
+    }
+    let expected_digest = expected_scan_digest(arguments.records, arguments.payload_bytes)?;
+    let mut scan_latencies = Vec::with_capacity(arguments.scan_iterations);
+    let mut scan_rows = 0;
+    let mut scan_digest = String::new();
+    for _ in 0..arguments.scan_iterations {
+        let started = Instant::now();
+        let (rows, digest) = scan(snapshot)?;
+        scan_latencies.push(started.elapsed());
+        if rows != arguments.records || digest != expected_digest {
+            return Err("batch scan disagrees with benchmark oracle".into());
+        }
+        scan_rows = rows;
+        scan_digest = digest;
+    }
+    Ok((
+        latency(&mut point_latencies),
+        latency(&mut scan_latencies),
+        scan_rows,
+        scan_digest,
+    ))
+}
+
+fn active_bytes(storage: &LocalStorage) -> Result<u64, Box<dyn std::error::Error>> {
+    storage
+        .backup_files()?
+        .iter()
+        .try_fold(0u64, |bytes, path| {
+            std::fs::metadata(path)
+                .map(|metadata| bytes.saturating_add(metadata.len()))
+                .map_err(Into::into)
+        })
 }
 
 fn publish(

@@ -1,97 +1,195 @@
+mod model;
+mod verify;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use cognivium_common::{Digest, Result, StableError};
-use cognivium_storage_columnar::{ColumnarLimits, PhysicalRow, RowOperation, SegmentReader};
-use cognivium_types::{CommitSeq, ResourceId};
-use serde::{Deserialize, Serialize};
+use cognivium_storage_columnar::{PhysicalRow, RowOperation, SegmentReader};
+use cognivium_storage_delta::ImmutableRun;
+use cognivium_types::CommitSeq;
+
+use crate::config::LocalStorageConfig;
+
+pub(crate) use model::{FileBinding, FileFormat, FileRole, Manifest, RunBinding};
+use model::{LegacyManifest, LegacySegment};
+pub(crate) use verify::io_error;
 
 const LEGACY_MAGIC: &str = "COGNIVIUM-BASE-1";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct Manifest {
-    pub format_version: u16,
-    pub generation: u64,
-    pub commit_seq: CommitSeq,
-    pub segment: String,
-    pub bytes: u64,
-    pub digest: Digest,
-    pub crc32: u32,
-    #[serde(default)]
-    pub row_count: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct LegacyVersion {
-    commit_seq: CommitSeq,
-    type_url: String,
-    schema_version: u32,
-    operation: cognivium_storage_api::MutationOperation,
-    payload: Vec<u8>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct LegacySegment {
-    magic: String,
-    commit_seq: CommitSeq,
-    versions: std::collections::BTreeMap<ResourceId, Vec<LegacyVersion>>,
-}
-
+#[derive(Debug)]
 pub(crate) struct OpenedManifest {
     pub manifest: Manifest,
-    pub reader: SegmentReader,
+    pub base: Option<SegmentReader>,
+    pub runs: Vec<ImmutableRun>,
 }
 
-pub(crate) fn open(directory: &Path, limits: &ColumnarLimits) -> Result<Option<OpenedManifest>> {
+pub(crate) fn open(
+    directory: &Path,
+    config: &LocalStorageConfig,
+) -> Result<Option<OpenedManifest>> {
     let manifest_path = directory.join("MANIFEST.json");
     if !manifest_path.exists() {
         return Ok(None);
     }
-    require_regular_file(&manifest_path)?;
-    let manifest: Manifest =
-        serde_json::from_slice(&fs::read(&manifest_path).map_err(io_error)?).map_err(json_error)?;
-    if !matches!(manifest.format_version, 1 | 2) {
-        return Err(StableError::new(
+    verify::require_regular_file(&manifest_path)?;
+    let metadata = fs::metadata(&manifest_path).map_err(io_error)?;
+    if usize::try_from(metadata.len())
+        .ok()
+        .is_none_or(|bytes| bytes == 0 || bytes > config.max_manifest_bytes)
+    {
+        return Err(limit("storage manifest exceeds configured byte limit"));
+    }
+    let bytes = fs::read(&manifest_path).map_err(io_error)?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(json_error)?;
+    let version = value
+        .get("format_version")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| corrupt("storage manifest has no format version"))?;
+    match version {
+        1 | 2 => open_legacy_manifest(directory, &bytes, config),
+        3 => open_v3(directory, &bytes, config),
+        _ => Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
             "unsupported storage manifest",
-        ));
+        )),
     }
-    validate_name(&manifest.segment)?;
-    let path = directory.join(&manifest.segment);
-    require_regular_file(&path)?;
-    let metadata = fs::metadata(&path).map_err(io_error)?;
-    if metadata.len() != manifest.bytes
-        || metadata.len() > u64::try_from(limits.max_segment_bytes).unwrap_or(u64::MAX)
-    {
-        return Err(corrupt("checkpoint size is invalid"));
-    }
-    let bytes = fs::read(path).map_err(io_error)?;
-    if Digest::blake3(&bytes) != manifest.digest || crc32fast::hash(&bytes) != manifest.crc32 {
-        return Err(corrupt("checkpoint checksum mismatch"));
-    }
-    let reader = if manifest.format_version == 1 {
-        open_legacy(&bytes, &manifest, limits)?
-    } else {
-        let reader = SegmentReader::open(bytes, limits.clone())?;
-        validate_v2_reader(&reader, &manifest)?;
-        reader
-    };
-    Ok(Some(OpenedManifest { manifest, reader }))
+    .map(Some)
 }
 
-fn open_legacy(
+fn open_legacy_manifest(
+    directory: &Path,
     bytes: &[u8],
-    manifest: &Manifest,
-    limits: &ColumnarLimits,
+    config: &LocalStorageConfig,
+) -> Result<OpenedManifest> {
+    let legacy: LegacyManifest = serde_json::from_slice(bytes).map_err(json_error)?;
+    if !matches!(legacy.format_version, 1 | 2) || legacy.generation == 0 {
+        return Err(corrupt("legacy storage manifest header is invalid"));
+    }
+    let provisional = FileBinding {
+        file_id: format!("legacy-{:020}", legacy.generation),
+        name: legacy.segment,
+        role: FileRole::Base,
+        file_format: if legacy.format_version == 1 {
+            FileFormat::LegacyJsonV1
+        } else {
+            FileFormat::ColumnarV2
+        },
+        bytes: legacy.bytes,
+        digest: legacy.digest,
+        crc32: legacy.crc32,
+        row_count: legacy.row_count,
+        min_commit: CommitSeq(0),
+        max_commit: CommitSeq(0),
+    };
+    let segment = verify::read_bound_file(directory, &provisional, config)?;
+    let reader = if legacy.format_version == 1 {
+        open_legacy_segment(&segment, legacy.commit_seq, config)?
+    } else {
+        SegmentReader::open(segment, config.columnar.clone())?
+    };
+    if legacy.format_version == 2 && legacy.row_count != reader.row_count() as u64 {
+        return Err(corrupt("legacy v2 row count does not match its segment"));
+    }
+    if reader.row_count() > 0 && reader.max_commit() > legacy.commit_seq {
+        return Err(corrupt(
+            "legacy base contains rows newer than its watermark",
+        ));
+    }
+    let base = binding_from_reader(
+        provisional.file_id,
+        provisional.name,
+        provisional.file_format,
+        provisional.bytes,
+        provisional.digest,
+        provisional.crc32,
+        &reader,
+    )?;
+    Ok(OpenedManifest {
+        manifest: Manifest {
+            format_version: 3,
+            generation: legacy.generation,
+            base_watermark: legacy.commit_seq,
+            durable_delta_watermark: legacy.commit_seq,
+            base: Some(base),
+            runs: Vec::new(),
+        },
+        base: Some(reader),
+        runs: Vec::new(),
+    })
+}
+
+fn open_v3(directory: &Path, bytes: &[u8], config: &LocalStorageConfig) -> Result<OpenedManifest> {
+    let manifest: Manifest = serde_json::from_slice(bytes).map_err(json_error)?;
+    verify::validate_structure(&manifest, config)?;
+    let base = manifest
+        .base
+        .as_ref()
+        .map(|binding| open_base(directory, binding, manifest.base_watermark, config))
+        .transpose()?;
+    let runs = manifest
+        .runs
+        .iter()
+        .map(|binding| open_run(directory, binding, config))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(OpenedManifest {
+        manifest,
+        base,
+        runs,
+    })
+}
+
+fn open_base(
+    directory: &Path,
+    binding: &FileBinding,
+    watermark: CommitSeq,
+    config: &LocalStorageConfig,
+) -> Result<SegmentReader> {
+    let bytes = verify::read_bound_file(directory, binding, config)?;
+    let reader = match binding.file_format {
+        FileFormat::LegacyJsonV1 => open_legacy_segment(&bytes, watermark, config)?,
+        FileFormat::ColumnarV2 => SegmentReader::open(bytes, config.columnar.clone())?,
+        FileFormat::DeltaRunV1 => return Err(corrupt("base binding references a delta run")),
+    };
+    validate_reader_binding(&reader, binding)?;
+    if reader.row_count() > 0 && reader.max_commit() > watermark {
+        return Err(corrupt("base rows exceed the base watermark"));
+    }
+    Ok(reader)
+}
+
+fn open_run(
+    directory: &Path,
+    binding: &RunBinding,
+    config: &LocalStorageConfig,
+) -> Result<ImmutableRun> {
+    let bytes = verify::read_bound_file(directory, &binding.file, config)?;
+    let run = ImmutableRun::open(bytes, config.columnar.clone())?;
+    if run.level() != binding.level
+        || run.coverage_start() != binding.coverage_start
+        || run.coverage_end() != binding.coverage_end
+        || run.row_count() as u64 != binding.file.row_count
+        || run.min_commit() != binding.file.min_commit
+        || run.max_commit() != binding.file.max_commit
+    {
+        return Err(corrupt("delta run does not match its manifest binding"));
+    }
+    Ok(run)
+}
+
+fn open_legacy_segment(
+    bytes: &[u8],
+    watermark: CommitSeq,
+    config: &LocalStorageConfig,
 ) -> Result<SegmentReader> {
     let segment: LegacySegment = serde_json::from_slice(bytes).map_err(json_error)?;
-    if segment.magic != LEGACY_MAGIC || segment.commit_seq != manifest.commit_seq {
+    if segment.magic != LEGACY_MAGIC || segment.commit_seq != watermark {
         return Err(corrupt("legacy checkpoint header does not match manifest"));
     }
     let mut rows = Vec::new();
     for (id, versions) in segment.versions {
         for version in versions {
-            if version.commit_seq > manifest.commit_seq {
+            if version.commit_seq > watermark {
                 return Err(corrupt("legacy checkpoint contains a future row"));
             }
             let operation = match version.operation {
@@ -112,64 +210,109 @@ fn open_legacy(
             });
         }
     }
-    SegmentReader::build(rows, limits.clone()).map(|(_, reader)| reader)
+    SegmentReader::build(rows, config.columnar.clone()).map(|(_, reader)| reader)
 }
 
-fn validate_v2_reader(reader: &SegmentReader, manifest: &Manifest) -> Result<()> {
-    if u64::try_from(reader.row_count()).ok() != Some(manifest.row_count)
-        || reader.max_commit() > manifest.commit_seq
-        || reader.row_count() > 0 && reader.min_commit() > reader.max_commit()
+pub(crate) fn bind_base(
+    file_id: String,
+    name: String,
+    bytes: &[u8],
+    reader: &SegmentReader,
+) -> Result<FileBinding> {
+    binding_from_reader(
+        file_id,
+        name,
+        FileFormat::ColumnarV2,
+        to_u64(bytes.len())?,
+        Digest::blake3(bytes),
+        crc32fast::hash(bytes),
+        reader,
+    )
+}
+
+pub(crate) fn bind_run(
+    file_id: String,
+    name: String,
+    bytes: &[u8],
+    run: &ImmutableRun,
+) -> Result<RunBinding> {
+    Ok(RunBinding {
+        file: FileBinding {
+            file_id,
+            name,
+            role: FileRole::DeltaRun,
+            file_format: FileFormat::DeltaRunV1,
+            bytes: to_u64(bytes.len())?,
+            digest: Digest::blake3(bytes),
+            crc32: crc32fast::hash(bytes),
+            row_count: to_u64(run.row_count())?,
+            min_commit: run.min_commit(),
+            max_commit: run.max_commit(),
+        },
+        level: run.level(),
+        coverage_start: run.coverage_start(),
+        coverage_end: run.coverage_end(),
+    })
+}
+
+fn binding_from_reader(
+    file_id: String,
+    name: String,
+    file_format: FileFormat,
+    bytes: u64,
+    digest: Digest,
+    crc32: u32,
+    reader: &SegmentReader,
+) -> Result<FileBinding> {
+    Ok(FileBinding {
+        file_id,
+        name,
+        role: FileRole::Base,
+        file_format,
+        bytes,
+        digest,
+        crc32,
+        row_count: to_u64(reader.row_count())?,
+        min_commit: reader.min_commit(),
+        max_commit: reader.max_commit(),
+    })
+}
+
+fn validate_reader_binding(reader: &SegmentReader, binding: &FileBinding) -> Result<()> {
+    if reader.row_count() as u64 != binding.row_count
+        || reader.min_commit() != binding.min_commit
+        || reader.max_commit() != binding.max_commit
     {
-        return Err(corrupt(
-            "columnar checkpoint metadata does not match manifest",
-        ));
+        return Err(corrupt("base segment does not match its manifest binding"));
     }
     reader.verify()
 }
 
-pub(crate) fn encode(manifest: &Manifest) -> Result<Vec<u8>> {
-    serde_json::to_vec_pretty(manifest).map_err(json_error)
+pub(crate) fn encode(manifest: &Manifest, config: &LocalStorageConfig) -> Result<Vec<u8>> {
+    verify::validate_structure(manifest, config)?;
+    let bytes = serde_json::to_vec_pretty(manifest).map_err(json_error)?;
+    if bytes.len() > config.max_manifest_bytes {
+        return Err(limit("encoded storage manifest exceeds configured limit"));
+    }
+    Ok(bytes)
 }
 
-pub(crate) fn active_files(directory: &Path) -> Result<Vec<PathBuf>> {
-    let manifest_path = directory.join("MANIFEST.json");
-    if !manifest_path.exists() {
-        return Ok(Vec::new());
-    }
-    require_regular_file(&manifest_path)?;
-    let manifest: Manifest =
-        serde_json::from_slice(&fs::read(&manifest_path).map_err(io_error)?).map_err(json_error)?;
-    validate_name(&manifest.segment)?;
-    let segment = directory.join(manifest.segment);
-    require_regular_file(&segment)?;
-    Ok(vec![manifest_path, segment])
+pub(crate) fn active_files(directory: &Path, config: &LocalStorageConfig) -> Result<Vec<PathBuf>> {
+    Ok(open(directory, config)?.map_or_else(Vec::new, |opened| {
+        verify::active_paths(directory, &opened.manifest)
+    }))
 }
 
-fn validate_name(name: &str) -> Result<()> {
-    let path = Path::new(name);
-    if name.is_empty()
-        || path.components().count() != 1
-        || path.file_name().and_then(|value| value.to_str()) != Some(name)
-    {
-        return Err(corrupt("storage manifest contains an unsafe segment name"));
-    }
-    Ok(())
-}
-
-fn require_regular_file(path: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(path).map_err(io_error)?;
-    if !metadata.file_type().is_file() {
-        return Err(corrupt("storage manifest references a non-regular file"));
-    }
-    Ok(())
+fn to_u64(value: usize) -> Result<u64> {
+    u64::try_from(value).map_err(|_| limit("storage count exceeds u64"))
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("STORAGE_CORRUPT", message)
 }
 
-pub(crate) fn io_error(error: std::io::Error) -> StableError {
-    StableError::new("IO_ERROR", error.to_string())
+fn limit(message: impl Into<String>) -> StableError {
+    StableError::new("STORAGE_LIMIT", message)
 }
 
 fn json_error(error: serde_json::Error) -> StableError {

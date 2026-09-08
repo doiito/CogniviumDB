@@ -1,0 +1,243 @@
+use std::fs;
+use std::sync::Arc;
+
+use cognivium_common::{Result, StableError};
+use cognivium_storage_delta::{ImmutableRun, compact_runs};
+use cognivium_types::CommitSeq;
+
+use crate::{LocalStorage, corrupt, limit};
+use crate::{manifest, publisher};
+
+impl LocalStorage {
+    pub(crate) fn freeze_locked(&self) -> Result<bool> {
+        let capture = {
+            let state = self.read_state()?;
+            if state.head == state.manifest.durable_delta_watermark {
+                return Ok(false);
+            }
+            let l0_runs = state
+                .manifest
+                .runs
+                .iter()
+                .filter(|run| run.level == 0)
+                .count();
+            if state.runs.len() >= self.config.max_active_runs
+                || l0_runs >= self.config.l0_hard_runs
+            {
+                return Err(backpressure("active delta runs reached their hard limit"));
+            }
+            let start = state
+                .manifest
+                .durable_delta_watermark
+                .0
+                .checked_add(1)
+                .map(CommitSeq)
+                .ok_or_else(|| limit("delta coverage sequence exhausted"))?;
+            let end = state.head;
+            let rows = state.delta.snapshot().rows_through(end);
+            let mut next_delta = state.delta.clone();
+            next_delta.remove_through(end)?;
+            (
+                state.manifest.clone(),
+                start,
+                end,
+                rows,
+                next_delta,
+                state.runs.clone(),
+            )
+        };
+        let (old_manifest, start, end, rows, next_delta, old_runs) = capture;
+        let (bytes, built) =
+            ImmutableRun::build_sorted(rows, start, end, 0, self.config.columnar.clone())?;
+        let active_bytes = old_runs.iter().try_fold(bytes.len(), |total, run| {
+            total
+                .checked_add(run.encoded_bytes().len())
+                .ok_or_else(|| limit("active run byte count overflow"))
+        })?;
+        if active_bytes > self.config.max_active_run_bytes {
+            return Err(backpressure(
+                "active delta run bytes reached their hard limit",
+            ));
+        }
+        let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
+        let name = publisher::run_name(generation, 0);
+        let published = publisher::publish_immutable(&self.directory, &name, &bytes)?;
+        let reopened_bytes = fs::read(published).map_err(manifest::io_error)?;
+        let reopened = ImmutableRun::open(reopened_bytes.clone(), self.config.columnar.clone())?;
+        if reopened.all_rows()? != built.all_rows()? {
+            return Err(corrupt("published delta run differs from constructed run"));
+        }
+        let binding = manifest::bind_run(
+            publisher::file_id(generation, 0),
+            name,
+            &reopened_bytes,
+            &reopened,
+        )?;
+        let mut next_manifest = old_manifest.clone();
+        next_manifest.generation = generation;
+        next_manifest.durable_delta_watermark = end;
+        next_manifest.runs.push(binding);
+        let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
+        publisher::publish_manifest(&self.directory, &manifest_bytes)?;
+
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?;
+        if state.manifest.generation != old_manifest.generation
+            || state.manifest.base_watermark != old_manifest.base_watermark
+            || state.manifest.durable_delta_watermark != old_manifest.durable_delta_watermark
+            || state.head != end
+        {
+            return Err(corrupt("storage state changed during delta freeze"));
+        }
+        state.manifest = next_manifest;
+        state.runs.push(Arc::new(reopened));
+        state.delta = next_delta;
+        state.freezes_total = state
+            .freezes_total
+            .checked_add(1)
+            .ok_or_else(|| limit("freeze counter overflow"))?;
+        state.last_error_code = None;
+        Ok(true)
+    }
+
+    pub(crate) fn compact_until_stable_locked(&self) -> Result<usize> {
+        let mut compacted = 0usize;
+        while self.compact_once_locked()? {
+            compacted = compacted
+                .checked_add(1)
+                .ok_or_else(|| limit("compaction count overflow"))?;
+        }
+        Ok(compacted)
+    }
+
+    fn compact_once_locked(&self) -> Result<bool> {
+        let capture = {
+            let state = self.read_state()?;
+            let Some((start, end, level)) = self.select_compaction(&state)? else {
+                return Ok(false);
+            };
+            (
+                state.manifest.clone(),
+                state.runs.clone(),
+                start,
+                end,
+                level,
+            )
+        };
+        let (old_manifest, old_runs, start, end, level) = capture;
+        let inputs = old_runs[start..end]
+            .iter()
+            .map(Arc::as_ref)
+            .collect::<Vec<_>>();
+        let output_level = level
+            .checked_add(1)
+            .ok_or_else(|| limit("compaction level exhausted"))?;
+        let (bytes, built) = compact_runs(&inputs, output_level, self.config.columnar.clone())?;
+        let old_total = old_runs.iter().try_fold(0usize, |total, run| {
+            total
+                .checked_add(run.encoded_bytes().len())
+                .ok_or_else(|| limit("active run byte count overflow"))
+        })?;
+        let input_total = old_runs[start..end].iter().try_fold(0usize, |total, run| {
+            total
+                .checked_add(run.encoded_bytes().len())
+                .ok_or_else(|| limit("compaction input byte count overflow"))
+        })?;
+        let next_total = old_total
+            .checked_sub(input_total)
+            .and_then(|value| value.checked_add(bytes.len()))
+            .ok_or_else(|| limit("compaction output byte count overflow"))?;
+        if next_total > self.config.max_active_run_bytes {
+            return Err(backpressure(
+                "compaction output exceeds active run byte limit",
+            ));
+        }
+        let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
+        let name = publisher::run_name(generation, 0);
+        let published = publisher::publish_immutable(&self.directory, &name, &bytes)?;
+        let reopened_bytes = fs::read(published).map_err(manifest::io_error)?;
+        let reopened = ImmutableRun::open(reopened_bytes.clone(), self.config.columnar.clone())?;
+        if reopened.all_rows()? != built.all_rows()? {
+            return Err(corrupt(
+                "published compacted run differs from constructed run",
+            ));
+        }
+        let binding = manifest::bind_run(
+            publisher::file_id(generation, 0),
+            name,
+            &reopened_bytes,
+            &reopened,
+        )?;
+        let mut next_manifest = old_manifest.clone();
+        next_manifest.generation = generation;
+        next_manifest.runs.splice(start..end, [binding]);
+        let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
+        publisher::publish_manifest(&self.directory, &manifest_bytes)?;
+
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?;
+        if state.manifest.generation != old_manifest.generation
+            || state.manifest.base_watermark != old_manifest.base_watermark
+            || state.manifest.durable_delta_watermark != old_manifest.durable_delta_watermark
+        {
+            return Err(corrupt("storage state changed during delta compaction"));
+        }
+        state.manifest = next_manifest;
+        state.runs.splice(start..end, [Arc::new(reopened)]);
+        state.compactions_total = state
+            .compactions_total
+            .checked_add(1)
+            .ok_or_else(|| limit("compaction counter overflow"))?;
+        state.last_error_code = None;
+        Ok(true)
+    }
+
+    fn select_compaction(&self, state: &crate::State) -> Result<Option<(usize, usize, u8)>> {
+        let fan_in = self.config.compaction_fan_in;
+        if state.runs.len() < fan_in || state.runs.len() != state.manifest.runs.len() {
+            return Ok(None);
+        }
+        for start in 0..=state.runs.len() - fan_in {
+            let level = state.manifest.runs[start].level;
+            let end = start + fan_in;
+            if level >= self.config.max_run_level
+                || state.manifest.runs[start..end]
+                    .iter()
+                    .any(|run| run.level != level)
+            {
+                continue;
+            }
+            let bytes = state.runs[start..end]
+                .iter()
+                .try_fold(0usize, |total, run| {
+                    total
+                        .checked_add(run.encoded_bytes().len())
+                        .ok_or_else(|| limit("compaction input byte count overflow"))
+                })?;
+            if bytes <= self.config.max_compaction_bytes {
+                return Ok(Some((start, end, level)));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn record_maintenance_error(&self, error: &StableError) -> Result<()> {
+        self.state
+            .write()
+            .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?
+            .last_error_code = Some(error.code.clone());
+        Ok(())
+    }
+}
+
+fn backpressure(message: impl Into<String>) -> StableError {
+    StableError {
+        code: "STORAGE_BACKPRESSURE".into(),
+        message: message.into(),
+        retryable: true,
+    }
+}

@@ -145,7 +145,7 @@
 
 该数据集是单租户、低度链、热缓存、单线程和 tmpfs 基线。它证明选择性图访问避免每请求构造全量 adjacency，但不代表真实知识图谱的容量 SLA；偏斜高出度、并发读写、冷缓存、持久介质、后台 generation rebuild、1m 和超内存分段仍须独立认证。
 
-## 100k Columnar Base v2 与 MVCC delta 基线
+## Phase 1：100k Columnar Base v2 与 MVCC delta 基线
 
 日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。串行 publish 100,000 个不同 ID、每行 128-byte payload 到有界 delta，显式 checkpoint 为 Columnar Base v2，关闭并重开后执行 1,000 次分散 point get 与 5 次 4,096-row batch 全扫描；每次点查校验 payload，每次扫描校验 row count 和全量 BLAKE3。最后对 base 中间 ID 做 update 和相邻 ID delete，验证旧 snapshot 不变且 current scan 为 99,999 行。
 
@@ -161,7 +161,33 @@
 
 point P99 包含 25 个 row group 的首次惰性解码，后续共享 cache 与 group 内二分查找构成 P50/P95；没有用预热排除冷 group 成本。命令：`target/production/cognivium-columnar-storage-bench --data-dir <empty-dir> --records 100000 --point-iterations 1000 --scan-iterations 5 --payload-bytes 128`。
 
-这是单线程、单 type、固定 payload、tmpfs、单 base segment 的正确性基线，不代表持久介质 SLA。当前 scan 仍物化 visible-ID merge map，checkpoint 仍构建单 segment；1m、mixed update ratio、多 type 列裁剪、persistent sorted run、流式多 segment compaction、并发 snapshot、冷缓存和后台任务干扰仍是 ADR-0027 后续门禁。
+这是 Phase 1 的单线程、单 type、固定 payload、tmpfs、单 base segment 历史基线，不代表持久介质 SLA。其 visible-ID map 扫描已经在 Phase 2 被稳定 k-way streaming batch 替代，原始数字保留用于回归比较。
+
+## Phase 2：100k/1m 持久 Delta Run 与分层 Compaction
+
+日期：2026-09-08。同一主机、`production` 构建、单线程、单 type、128-byte payload、10,000-row freeze 和 fan-in 4。基准先逐条 publish，强制 flush 后关闭并从纯 run Manifest v3 重开，执行分散 point get 与 4,096-row k-way batch 全扫描；再 checkpoint 为单 Columnar Base，重开并重复 point/scan，最后验证 update/delete 与 pinned old snapshot。所有 point payload、每轮 row count 和全量 BLAKE3 均与独立 oracle 一致。
+
+| 指标 | 100k | 1m |
+|---|---:|---:|
+| publish | 0.551 s / 181,390 ops/s | 26.610 s / 37,580 ops/s |
+| freeze / compaction | 10 / 2 | 100 / 32 |
+| 最终活动 run | 4（L0×2, L1×2） | 4（L1×1, L2×2, L3×1） |
+| 活动 run Manifest + files | 17,504,663 bytes | 175,161,165 bytes |
+| run reopen + deep verify | 57,392 µs | 642,904 µs |
+| run point P50/P95/P99 | 2/4/5 µs | 5/6/9 µs |
+| run k-way scan | 26,290/26,490/26,490 µs | 260,713 µs |
+| checkpoint | 193,491 µs | 4,632,248 µs |
+| Base Manifest + segment | 17,501,644 bytes | 175,157,930 bytes |
+| Base reopen + deep verify | 62,800 µs | 598,854 µs |
+| Base point P50/P95/P99 | 1/4/372 µs | 5/380/400 µs |
+| Base scan | 27,592/30,741/30,741 µs | 238,970 µs |
+| two-row post-checkpoint delta | 11 µs | 18 µs |
+
+100k run scan 相比 Phase 1 的约 69 ms visible-map 扫描降至约 26 ms。1m point 的 Base P95/P99 包含惰性 row-group 首次解码，而 4-run key range 将冷访问分散到更小文件。1m checkpoint 当前仍物化目标行并生成单 Base，因此 4.63 s 和峰值内存需要在 multi-segment streaming writer 阶段继续优化。
+
+命令：`target/production/cognivium-columnar-storage-bench --data-dir <empty-dir> --records <100000|1000000> --point-iterations 1000 --scan-iterations <5|3> --payload-bytes 128 --freeze-rows 10000 --compaction-fan-in 4`。
+
+1m 测试结束后目录实际占用 769 MiB，而活动 Manifest 文件约 167 MiB，约 4.4× 空间放大来自尚未回收的旧 run/Base generation。该结果把 lease-aware quarantine/purge 明确提升为下一阶段硬门禁；在其完成前不能把空间有界标为 Complete。上述结果来自工作盘缓存状态，不代表 NVMe/HDD、并发或冷缓存 SLA。
 
 ## Semantic kernel 基线
 

@@ -27,14 +27,18 @@ pub(crate) struct ParsedSegment {
 }
 
 pub(crate) fn encode(mut rows: Vec<PhysicalRow>, limits: &ColumnarLimits) -> Result<Vec<u8>> {
-    limits.validate()?;
-    if rows.len() > limits.max_rows {
-        return Err(limit("row count exceeds configured maximum"));
-    }
     rows.sort_by(|left, right| {
         (left.resource_id.as_str(), left.commit_seq)
             .cmp(&(right.resource_id.as_str(), right.commit_seq))
     });
+    encode_sorted(rows, limits)
+}
+
+pub(crate) fn encode_sorted(rows: Vec<PhysicalRow>, limits: &ColumnarLimits) -> Result<Vec<u8>> {
+    limits.validate()?;
+    if rows.len() > limits.max_rows {
+        return Err(limit("row count exceeds configured maximum"));
+    }
     let mut total_payload = 0usize;
     let mut conservative_encoded_bytes = HEADER_LEN
         .checked_add(DIRECTORY_HEADER_LEN)
@@ -59,8 +63,8 @@ pub(crate) fn encode(mut rows: Vec<PhysicalRow>, limits: &ColumnarLimits) -> Res
             return Err(limit("segment size estimate exceeds configured maximum"));
         }
         let key = (row.resource_id.as_str(), row.commit_seq);
-        if previous == Some(key) {
-            return Err(corrupt("duplicate MVCC row key"));
+        if previous.is_some_and(|value| value >= key) {
+            return Err(corrupt("MVCC rows are not strictly ordered"));
         }
         previous = Some(key);
     }

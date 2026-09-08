@@ -5,17 +5,41 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cognivium_common::{Result, StableError};
 
-pub(crate) fn next_segment_name(directory: &Path, start_generation: u64) -> Result<(u64, String)> {
+pub(crate) fn next_generation(directory: &Path, start_generation: u64) -> Result<u64> {
     let mut generation = start_generation;
     loop {
         generation = generation
             .checked_add(1)
-            .ok_or_else(|| StableError::new("STORAGE_LIMIT", "base generation exhausted"))?;
-        let name = format!("BASE-{generation:020}.cvseg");
-        if !directory.join(&name).exists() {
-            return Ok((generation, name));
+            .ok_or_else(|| StableError::new("STORAGE_LIMIT", "manifest generation exhausted"))?;
+        let token = format!("{generation:020}");
+        let mut occupied = false;
+        for entry in fs::read_dir(directory).map_err(io_error)? {
+            let name = entry
+                .map_err(io_error)?
+                .file_name()
+                .into_string()
+                .map_err(|_| StableError::new("STORAGE_CORRUPT", "non-UTF-8 storage file name"))?;
+            if name == format!("BASE-{token}.cvseg") || name.starts_with(&format!("RUN-{token}-")) {
+                occupied = true;
+                break;
+            }
+        }
+        if !occupied {
+            return Ok(generation);
         }
     }
+}
+
+pub(crate) fn base_name(generation: u64) -> String {
+    format!("BASE-{generation:020}.cvseg")
+}
+
+pub(crate) fn run_name(generation: u64, ordinal: usize) -> String {
+    format!("RUN-{generation:020}-{ordinal:04}.cvdelta")
+}
+
+pub(crate) fn file_id(generation: u64, ordinal: usize) -> String {
+    format!("{generation:020}-{ordinal:04}")
 }
 
 pub(crate) fn publish_immutable(directory: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {

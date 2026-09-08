@@ -6,9 +6,11 @@ rust-version = "1.85"
 license = "Apache-2.0"
 
 [dependencies]
+blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
 cognivium-storage-columnar = { path = "../storage-columnar" }
 cognivium-types = { path = "../types" }
+crc32fast = "1.5.0"
 
 [lints]
 workspace = true

@@ -1,0 +1,330 @@
+use std::sync::Arc;
+
+use cognivium_common::{Result, StableError};
+use cognivium_storage_columnar::{ColumnarLimits, PhysicalRow, SegmentCursor, SegmentReader};
+use cognivium_types::{CommitSeq, ResourceId};
+
+const RUN_MAGIC: &[u8; 8] = b"CVDLRN01";
+const FOOTER_MAGIC: &[u8; 8] = b"CVDLFT01";
+const MAJOR: u16 = 1;
+const MINOR: u16 = 0;
+const FEATURES: u64 = 0;
+const HEADER_LEN: usize = 72;
+const FOOTER_LEN: usize = 52;
+
+pub const MAX_RUN_LEVEL: u8 = 31;
+
+#[derive(Debug, Clone)]
+pub struct ImmutableRun {
+    bytes: Arc<[u8]>,
+    reader: SegmentReader,
+    limits: ColumnarLimits,
+    coverage_start: CommitSeq,
+    coverage_end: CommitSeq,
+    level: u8,
+}
+
+impl ImmutableRun {
+    pub fn build(
+        rows: Vec<PhysicalRow>,
+        coverage_start: CommitSeq,
+        coverage_end: CommitSeq,
+        level: u8,
+        limits: ColumnarLimits,
+    ) -> Result<(Vec<u8>, Self)> {
+        validate_envelope(coverage_start, coverage_end, level)?;
+        validate_row_coverage(&rows, coverage_start, coverage_end)?;
+        let (inner, _) = SegmentReader::build(rows, limits.clone())?;
+        build_envelope(inner, coverage_start, coverage_end, level, limits)
+    }
+
+    pub fn build_sorted(
+        rows: Vec<PhysicalRow>,
+        coverage_start: CommitSeq,
+        coverage_end: CommitSeq,
+        level: u8,
+        limits: ColumnarLimits,
+    ) -> Result<(Vec<u8>, Self)> {
+        validate_envelope(coverage_start, coverage_end, level)?;
+        validate_row_coverage(&rows, coverage_start, coverage_end)?;
+        let (inner, _) = SegmentReader::build_sorted(rows, limits.clone())?;
+        build_envelope(inner, coverage_start, coverage_end, level, limits)
+    }
+
+    pub fn open(bytes: Vec<u8>, limits: ColumnarLimits) -> Result<Self> {
+        limits.validate()?;
+        let maximum = limits
+            .max_segment_bytes
+            .checked_add(HEADER_LEN + FOOTER_LEN)
+            .ok_or_else(|| limit("run byte limit overflow"))?;
+        if bytes.len() > maximum {
+            return Err(limit("run exceeds configured byte limit"));
+        }
+        if bytes.len() < HEADER_LEN + FOOTER_LEN {
+            return Err(corrupt("run is truncated"));
+        }
+        if bytes.get(..8) != Some(RUN_MAGIC.as_slice()) {
+            return Err(corrupt("run magic is invalid"));
+        }
+        if read_u16(&bytes, 8)? != MAJOR || read_u16(&bytes, 10)? > MINOR {
+            return Err(StableError::new(
+                "INCOMPATIBLE_FORMAT",
+                "delta run version is unsupported",
+            ));
+        }
+        if read_u64(&bytes, 12)? != FEATURES {
+            return Err(StableError::new(
+                "INCOMPATIBLE_FORMAT",
+                "delta run requires unknown features",
+            ));
+        }
+        if bytes.get(21..24) != Some(&[0, 0, 0])
+            || bytes.get(56..64) != Some(&[0; 8])
+            || read_u32(&bytes, 68)? != 0
+            || read_u32(&bytes, 64)? != crc32fast::hash(&bytes[..64])
+        {
+            return Err(corrupt("run header checksum or reserved bytes are invalid"));
+        }
+        let level = bytes[20];
+        let coverage_start = CommitSeq(read_u64(&bytes, 24)?);
+        let coverage_end = CommitSeq(read_u64(&bytes, 32)?);
+        validate_envelope(coverage_start, coverage_end, level)?;
+        let row_count = to_usize(read_u64(&bytes, 40)?)?;
+        let inner_length = to_usize(read_u64(&bytes, 48)?)?;
+        if row_count > limits.max_rows || inner_length > limits.max_segment_bytes {
+            return Err(limit("run declared size exceeds configured limits"));
+        }
+        let footer_offset = HEADER_LEN
+            .checked_add(inner_length)
+            .ok_or_else(|| corrupt("run inner range overflow"))?;
+        if footer_offset.checked_add(FOOTER_LEN) != Some(bytes.len()) {
+            return Err(corrupt("run inner length is inconsistent"));
+        }
+        verify_footer(&bytes, footer_offset)?;
+        let reader =
+            SegmentReader::open(bytes[HEADER_LEN..footer_offset].to_vec(), limits.clone())?;
+        if reader.row_count() != row_count {
+            return Err(corrupt("run row count does not match inner segment"));
+        }
+        validate_reader_coverage(&reader, coverage_start, coverage_end)?;
+        Ok(Self {
+            bytes: Arc::from(bytes),
+            reader,
+            limits,
+            coverage_start,
+            coverage_end,
+            level,
+        })
+    }
+
+    pub const fn coverage_start(&self) -> CommitSeq {
+        self.coverage_start
+    }
+
+    pub const fn coverage_end(&self) -> CommitSeq {
+        self.coverage_end
+    }
+
+    pub const fn level(&self) -> u8 {
+        self.level
+    }
+
+    pub const fn row_count(&self) -> usize {
+        self.reader.row_count()
+    }
+
+    pub const fn min_commit(&self) -> CommitSeq {
+        self.reader.min_commit()
+    }
+
+    pub const fn max_commit(&self) -> CommitSeq {
+        self.reader.max_commit()
+    }
+
+    pub fn encoded_bytes(&self) -> Arc<[u8]> {
+        self.bytes.clone()
+    }
+
+    pub fn reader(&self) -> &SegmentReader {
+        &self.reader
+    }
+
+    pub fn cursor(&self) -> SegmentCursor {
+        self.reader.cursor()
+    }
+
+    pub fn visible(&self, id: &ResourceId, snapshot: CommitSeq) -> Result<Option<PhysicalRow>> {
+        self.reader.visible(id, snapshot)
+    }
+
+    pub fn all_rows(&self) -> Result<Vec<PhysicalRow>> {
+        self.reader.all_rows()
+    }
+
+    pub fn verify(&self) -> Result<()> {
+        let reopened = Self::open(self.bytes.to_vec(), self.limits.clone())?;
+        if reopened.coverage_start != self.coverage_start
+            || reopened.coverage_end != self.coverage_end
+            || reopened.level != self.level
+        {
+            return Err(corrupt("run verification metadata changed"));
+        }
+        Ok(())
+    }
+}
+
+fn build_envelope(
+    inner: Vec<u8>,
+    coverage_start: CommitSeq,
+    coverage_end: CommitSeq,
+    level: u8,
+    limits: ColumnarLimits,
+) -> Result<(Vec<u8>, ImmutableRun)> {
+    let reader = SegmentReader::open(inner.clone(), limits.clone())?;
+    validate_reader_coverage(&reader, coverage_start, coverage_end)?;
+    let capacity = HEADER_LEN
+        .checked_add(inner.len())
+        .and_then(|value| value.checked_add(FOOTER_LEN))
+        .ok_or_else(|| limit("run size overflow"))?;
+    let mut bytes = vec![0; HEADER_LEN];
+    bytes[..8].copy_from_slice(RUN_MAGIC);
+    put_u16(&mut bytes, 8, MAJOR);
+    put_u16(&mut bytes, 10, MINOR);
+    put_u64(&mut bytes, 12, FEATURES);
+    bytes[20] = level;
+    put_u64(&mut bytes, 24, coverage_start.0);
+    put_u64(&mut bytes, 32, coverage_end.0);
+    put_u64(&mut bytes, 40, to_u64(reader.row_count())?);
+    put_u64(&mut bytes, 48, to_u64(inner.len())?);
+    let header_crc = crc32fast::hash(&bytes[..64]);
+    put_u32(&mut bytes, 64, header_crc);
+    bytes.reserve(capacity.saturating_sub(bytes.len()));
+    bytes.extend_from_slice(&inner);
+    let footer_offset = bytes.len();
+    bytes.extend_from_slice(FOOTER_MAGIC);
+    push_u64(&mut bytes, to_u64(capacity)?);
+    bytes.extend_from_slice(blake3::hash(&bytes[..footer_offset]).as_bytes());
+    let footer_crc = crc32fast::hash(&bytes[footer_offset..]);
+    push_u32(&mut bytes, footer_crc);
+    debug_assert_eq!(bytes.len(), capacity);
+    let run = ImmutableRun::open(bytes.clone(), limits)?;
+    Ok((bytes, run))
+}
+
+fn validate_envelope(start: CommitSeq, end: CommitSeq, level: u8) -> Result<()> {
+    if start.0 == 0 || start > end || level > MAX_RUN_LEVEL {
+        return Err(StableError::new(
+            "INVALID_DELTA_RUN",
+            "delta run coverage or level is invalid",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_row_coverage(rows: &[PhysicalRow], start: CommitSeq, end: CommitSeq) -> Result<()> {
+    if rows
+        .iter()
+        .any(|row| row.commit_seq < start || row.commit_seq > end)
+    {
+        return Err(StableError::new(
+            "INVALID_DELTA_RUN",
+            "delta run row is outside its coverage",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_reader_coverage(
+    reader: &SegmentReader,
+    start: CommitSeq,
+    end: CommitSeq,
+) -> Result<()> {
+    if reader.row_count() > 0 && (reader.min_commit() < start || reader.max_commit() > end) {
+        return Err(corrupt("run rows are outside the declared coverage"));
+    }
+    let mut cursor = reader.cursor();
+    let mut count = 0usize;
+    while let Some(row) = cursor.next_row()? {
+        if row.commit_seq < start || row.commit_seq > end {
+            return Err(corrupt("run row is outside the declared coverage"));
+        }
+        count = count
+            .checked_add(1)
+            .ok_or_else(|| corrupt("run row count overflow"))?;
+    }
+    if count != reader.row_count() {
+        return Err(corrupt("run cursor count is inconsistent"));
+    }
+    Ok(())
+}
+
+fn verify_footer(bytes: &[u8], offset: usize) -> Result<()> {
+    if bytes.get(offset..offset + 8) != Some(FOOTER_MAGIC.as_slice())
+        || to_usize(read_u64(bytes, offset + 8)?)? != bytes.len()
+        || bytes.get(offset + 16..offset + 48)
+            != Some(blake3::hash(&bytes[..offset]).as_bytes().as_slice())
+        || read_u32(bytes, offset + 48)? != crc32fast::hash(&bytes[offset..offset + 48])
+    {
+        return Err(corrupt("run footer or strong digest is invalid"));
+    }
+    Ok(())
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> Result<u16> {
+    Ok(u16::from_le_bytes(read_array(bytes, offset)?))
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Result<u32> {
+    Ok(u32::from_le_bytes(read_array(bytes, offset)?))
+}
+
+fn read_u64(bytes: &[u8], offset: usize) -> Result<u64> {
+    Ok(u64::from_le_bytes(read_array(bytes, offset)?))
+}
+
+fn read_array<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N]> {
+    let end = offset
+        .checked_add(N)
+        .ok_or_else(|| corrupt("run offset overflow"))?;
+    bytes
+        .get(offset..end)
+        .ok_or_else(|| corrupt("run integer is truncated"))?
+        .try_into()
+        .map_err(|_| corrupt("run integer has invalid length"))
+}
+
+fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
+    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn push_u32(bytes: &mut Vec<u8>, value: u32) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_u64(bytes: &mut Vec<u8>, value: u64) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn to_u64(value: usize) -> Result<u64> {
+    u64::try_from(value).map_err(|_| limit("run value exceeds u64"))
+}
+
+fn to_usize(value: u64) -> Result<usize> {
+    usize::try_from(value).map_err(|_| limit("run value exceeds address space"))
+}
+
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("DELTA_RUN_CORRUPT", message)
+}
+
+fn limit(message: impl Into<String>) -> StableError {
+    StableError::new("DELTA_RUN_LIMIT", message)
+}

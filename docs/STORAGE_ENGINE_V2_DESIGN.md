@@ -1,6 +1,6 @@
 # Storage Engine v2 模块化详细设计
 
-状态：Phase 1 implemented；Phase 2 persistent run/compaction detailed design approved
+状态：Phase 1/2 implemented；Phase 3 lease-aware reclaim/streaming checkpoint 待设计
 
 决策来源：[ADR-0027](adr/0027-columnar-base-and-delta-store.md)
 

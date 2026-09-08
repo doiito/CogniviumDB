@@ -3,20 +3,24 @@ use std::sync::Arc;
 use cognivium_common::{Result, StableError};
 use cognivium_storage_api::{SnapshotBatchVisitor, SnapshotReader, SnapshotRow};
 use cognivium_storage_columnar::{RowOperation, SegmentReader};
-use cognivium_storage_delta::{DeltaSnapshot, visible_puts_of_type, visible_row};
+use cognivium_storage_delta::{
+    DeltaSnapshot, ImmutableRun, visible_row_sources, visit_visible_puts_of_type_sources,
+};
 use cognivium_types::{CommitSeq, ResourceId};
 
 #[derive(Debug)]
 pub(crate) struct LocalSnapshot {
     pub seq: CommitSeq,
     pub base: Option<Arc<SegmentReader>>,
+    pub runs: Vec<Arc<ImmutableRun>>,
     pub delta: DeltaSnapshot,
 }
 
 impl SnapshotReader for LocalSnapshot {
     fn get(&self, id: &ResourceId) -> Result<Option<Vec<u8>>> {
+        let runs = self.runs.iter().map(|run| run.reader()).collect::<Vec<_>>();
         Ok(
-            visible_row(self.base.as_deref(), &self.delta, id, self.seq)?
+            visible_row_sources(self.base.as_deref(), &runs, &self.delta, id, self.seq)?
                 .and_then(|row| (row.operation == RowOperation::Put).then_some(row.payload)),
         )
     }
@@ -33,19 +37,24 @@ impl SnapshotReader for LocalSnapshot {
                 "type URL is required and scan batch rows must be between 1 and 65536",
             ));
         }
-        let rows = visible_puts_of_type(self.base.as_deref(), &self.delta, type_url, self.seq)?;
-        for batch in rows.chunks(batch_rows) {
-            let projected = batch
-                .iter()
-                .map(|row| SnapshotRow {
-                    resource_id: row.resource_id.clone(),
-                    payload: row.payload.clone(),
-                })
-                .collect::<Vec<_>>();
-            if !visitor(&projected)? {
-                break;
-            }
-        }
-        Ok(())
+        let runs = self.runs.iter().map(|run| run.reader()).collect::<Vec<_>>();
+        visit_visible_puts_of_type_sources(
+            self.base.as_deref(),
+            &runs,
+            &self.delta,
+            type_url,
+            self.seq,
+            batch_rows,
+            &mut |batch| {
+                let projected = batch
+                    .iter()
+                    .map(|row| SnapshotRow {
+                        resource_id: row.resource_id.clone(),
+                        payload: row.payload.clone(),
+                    })
+                    .collect::<Vec<_>>();
+                visitor(&projected)
+            },
+        )
     }
 }

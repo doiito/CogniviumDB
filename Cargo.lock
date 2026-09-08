@@ -411,9 +411,11 @@ dependencies = [
 name = "cognivium-storage-delta"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "cognivium-common",
  "cognivium-storage-columnar",
  "cognivium-types",
+ "crc32fast",
 ]
 
 [[package]]

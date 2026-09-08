@@ -6,7 +6,7 @@ mod model;
 mod reader;
 
 pub use model::{ColumnarLimits, PhysicalRow, RowOperation};
-pub use reader::SegmentReader;
+pub use reader::{SegmentCursor, SegmentReader};
 
 #[cfg(test)]
 mod tests {
@@ -111,6 +111,40 @@ mod tests {
                 vec![
                     row("a", 1, "type", RowOperation::Put),
                     row("a", 1, "type", RowOperation::Put),
+                ],
+                limits(),
+            )
+            .unwrap_err()
+            .code,
+            "COLUMNAR_CORRUPT"
+        );
+    }
+
+    #[test]
+    fn sorted_builder_and_cursor_preserve_order_and_reject_unsorted_input() {
+        let rows = vec![
+            row("a", 1, "type", RowOperation::Put),
+            row("a", 2, "type", RowOperation::Put),
+            row("b", 3, "type", RowOperation::Put),
+            row("c", 4, "type", RowOperation::Delete),
+        ];
+        let (bytes, reader) = SegmentReader::build_sorted(rows.clone(), limits()).unwrap();
+        assert_eq!(
+            bytes,
+            SegmentReader::build(rows.clone(), limits()).unwrap().0
+        );
+        let mut cursor = reader.cursor();
+        let mut streamed = Vec::new();
+        while let Some(row) = cursor.next_row().unwrap() {
+            streamed.push(row);
+        }
+        assert_eq!(streamed, rows);
+
+        assert_eq!(
+            SegmentReader::build_sorted(
+                vec![
+                    row("b", 1, "type", RowOperation::Put),
+                    row("a", 2, "type", RowOperation::Put),
                 ],
                 limits(),
             )

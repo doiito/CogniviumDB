@@ -1,10 +1,19 @@
 #![forbid(unsafe_code)]
 
+mod compact;
+mod cursor;
 mod memtable;
 mod merge;
+mod run;
 
+pub use compact::compact_runs;
+pub use cursor::{merge_physical_rows, merge_physical_rows_through, rows_after};
 pub use memtable::{DeltaLimits, DeltaMemTable, DeltaSnapshot};
-pub use merge::{visible_puts_of_type, visible_row, visible_rows};
+pub use merge::{
+    visible_puts_of_type, visible_puts_of_type_sources, visible_row, visible_row_sources,
+    visible_rows, visible_rows_sources, visit_visible_puts_of_type_sources,
+};
+pub use run::{ImmutableRun, MAX_RUN_LEVEL};
 
 #[cfg(test)]
 mod tests {
@@ -31,16 +40,16 @@ mod tests {
     fn limits(max_rows: usize) -> DeltaLimits {
         DeltaLimits {
             max_rows,
-            max_bytes: 10_000,
+            max_bytes: 1_000_000,
             columnar: ColumnarLimits {
                 row_group_rows: 2,
-                max_rows: 100,
-                max_row_groups: 100,
+                max_rows: max_rows.max(1_000),
+                max_row_groups: max_rows.max(1_000),
                 max_resource_id_bytes: 100,
                 max_type_url_bytes: 100,
                 max_payload_bytes: 1_000,
-                max_total_payload_bytes: 10_000,
-                max_segment_bytes: 100_000,
+                max_total_payload_bytes: 1_000_000,
+                max_segment_bytes: 2_000_000,
             },
         }
     }
@@ -114,5 +123,250 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["b", "c"]
         );
+    }
+
+    #[test]
+    fn run_envelope_is_deterministic_and_fails_closed_on_corruption() {
+        let rows = vec![
+            row("b", 3, RowOperation::Put),
+            row("a", 2, RowOperation::Put),
+            row("a", 4, RowOperation::Delete),
+        ];
+        let columnar = limits(10).columnar;
+        let (bytes, run) = ImmutableRun::build(
+            rows.clone(),
+            CommitSeq(2),
+            CommitSeq(5),
+            0,
+            columnar.clone(),
+        )
+        .unwrap();
+        let reordered = ImmutableRun::build(
+            rows.into_iter().rev().collect(),
+            CommitSeq(2),
+            CommitSeq(5),
+            0,
+            columnar.clone(),
+        )
+        .unwrap()
+        .0;
+        assert_eq!(bytes, reordered);
+        assert_eq!(run.coverage_start(), CommitSeq(2));
+        assert_eq!(run.coverage_end(), CommitSeq(5));
+        assert_eq!(run.row_count(), 3);
+        run.verify().unwrap();
+
+        let (empty_bytes, empty) =
+            ImmutableRun::build(Vec::new(), CommitSeq(6), CommitSeq(7), 0, columnar.clone())
+                .unwrap();
+        assert_eq!(empty.row_count(), 0);
+        assert!(ImmutableRun::open(empty_bytes, columnar.clone()).is_ok());
+        assert_eq!(
+            ImmutableRun::build(
+                vec![row("outside", 8, RowOperation::Put)],
+                CommitSeq(2),
+                CommitSeq(7),
+                0,
+                columnar.clone(),
+            )
+            .unwrap_err()
+            .code,
+            "INVALID_DELTA_RUN"
+        );
+
+        for offset in [0, 24, 64, 72, bytes.len() - 1] {
+            let mut damaged = bytes.clone();
+            damaged[offset] ^= 0x40;
+            assert!(ImmutableRun::open(damaged, columnar.clone()).is_err());
+        }
+        let mut unknown_feature = bytes;
+        unknown_feature[12] = 1;
+        let header_crc = crc32fast::hash(&unknown_feature[..64]);
+        unknown_feature[64..68].copy_from_slice(&header_crc.to_le_bytes());
+        assert_eq!(
+            ImmutableRun::open(unknown_feature, columnar)
+                .unwrap_err()
+                .code,
+            "INCOMPATIBLE_FORMAT"
+        );
+    }
+
+    #[test]
+    fn multi_source_merge_streams_batches_and_compaction_preserves_versions() {
+        let columnar = limits(100).columnar;
+        let (_, base) = SegmentReader::build(
+            vec![
+                row("a", 1, RowOperation::Put),
+                row("b", 2, RowOperation::Put),
+            ],
+            columnar.clone(),
+        )
+        .unwrap();
+        let (_, first) = ImmutableRun::build(
+            vec![
+                row("a", 3, RowOperation::Put),
+                row("c", 4, RowOperation::Put),
+            ],
+            CommitSeq(3),
+            CommitSeq(4),
+            0,
+            columnar.clone(),
+        )
+        .unwrap();
+        let (_, second) = ImmutableRun::build(
+            vec![
+                row("b", 5, RowOperation::Delete),
+                row("d", 6, RowOperation::Put),
+            ],
+            CommitSeq(5),
+            CommitSeq(6),
+            0,
+            columnar.clone(),
+        )
+        .unwrap();
+        let mut table = DeltaMemTable::new(limits(100)).unwrap();
+        table
+            .apply(&[
+                row("a", 7, RowOperation::Delete),
+                row("e", 8, RowOperation::Put),
+            ])
+            .unwrap();
+        let run_readers = [first.reader(), second.reader()];
+        assert_eq!(
+            visible_puts_of_type_sources(
+                Some(&base),
+                &run_readers,
+                &table.snapshot(),
+                "test",
+                CommitSeq(8),
+            )
+            .unwrap()
+            .into_iter()
+            .map(|row| row.resource_id.as_str().to_owned())
+            .collect::<Vec<_>>(),
+            vec!["c", "d", "e"]
+        );
+        let mut calls = 0;
+        visit_visible_puts_of_type_sources(
+            Some(&base),
+            &run_readers,
+            &table.snapshot(),
+            "test",
+            CommitSeq(8),
+            1,
+            &mut |batch| {
+                calls += 1;
+                assert_eq!(batch.len(), 1);
+                Ok(false)
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 1);
+
+        let (_, compacted) = compact_runs(&[&first, &second], 1, columnar.clone()).unwrap();
+        assert_eq!(compacted.coverage_start(), CommitSeq(3));
+        assert_eq!(compacted.coverage_end(), CommitSeq(6));
+        assert_eq!(compacted.level(), 1);
+        let mut expected = [first.all_rows().unwrap(), second.all_rows().unwrap()].concat();
+        expected.sort_by(|left, right| {
+            (&left.resource_id, left.commit_seq).cmp(&(&right.resource_id, right.commit_seq))
+        });
+        assert_eq!(compacted.all_rows().unwrap(), expected);
+        assert!(compact_runs(&[&first, &second], 2, columnar).is_err());
+    }
+
+    #[test]
+    fn duplicate_cross_source_key_is_rejected() {
+        let columnar = limits(10).columnar;
+        let (_, base) = SegmentReader::build(
+            vec![row("duplicate", 1, RowOperation::Put)],
+            columnar.clone(),
+        )
+        .unwrap();
+        let (_, run) = ImmutableRun::build(
+            vec![row("duplicate", 1, RowOperation::Put)],
+            CommitSeq(1),
+            CommitSeq(1),
+            0,
+            columnar,
+        )
+        .unwrap();
+        assert_eq!(
+            visible_rows_sources(
+                Some(&base),
+                &[run.reader()],
+                &DeltaSnapshot::default(),
+                CommitSeq(1),
+            )
+            .unwrap_err()
+            .code,
+            "DELTA_MERGE_CORRUPT"
+        );
+    }
+
+    #[test]
+    fn randomized_base_runs_and_memtable_match_mvcc_oracle() {
+        use std::collections::BTreeMap;
+
+        let limits = limits(500);
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut all = Vec::new();
+        let mut oracle = BTreeMap::<String, Vec<PhysicalRow>>::new();
+        for seq in 1..=300 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let id = format!("resource-{:02}", seed % 37);
+            let value = row(
+                &id,
+                seq,
+                if seed % 9 == 0 {
+                    RowOperation::Delete
+                } else {
+                    RowOperation::Put
+                },
+            );
+            oracle.entry(id).or_default().push(value.clone());
+            all.push(value);
+        }
+        let (_, base) = SegmentReader::build(all[..100].to_vec(), limits.columnar.clone()).unwrap();
+        let (_, first) = ImmutableRun::build(
+            all[100..170].to_vec(),
+            CommitSeq(101),
+            CommitSeq(170),
+            0,
+            limits.columnar.clone(),
+        )
+        .unwrap();
+        let (_, second) = ImmutableRun::build(
+            all[170..240].to_vec(),
+            CommitSeq(171),
+            CommitSeq(240),
+            0,
+            limits.columnar.clone(),
+        )
+        .unwrap();
+        let mut table = DeltaMemTable::new(limits).unwrap();
+        table.apply(&all[240..]).unwrap();
+        for snapshot in [0, 1, 99, 100, 169, 240, 277, 300] {
+            let expected = oracle
+                .values()
+                .filter_map(|versions| {
+                    versions
+                        .iter()
+                        .rev()
+                        .find(|row| row.commit_seq <= CommitSeq(snapshot))
+                        .cloned()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                visible_rows_sources(
+                    Some(&base),
+                    &[first.reader(), second.reader()],
+                    &table.snapshot(),
+                    CommitSeq(snapshot),
+                )
+                .unwrap(),
+                expected
+            );
+        }
     }
 }

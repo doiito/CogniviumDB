@@ -5,7 +5,7 @@ use std::sync::RwLock;
 use cognivium_common::{Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
-use crate::codec::{decode_group, encode, parse};
+use crate::codec::{decode_group, encode, encode_sorted, parse};
 use crate::model::{ColumnarLimits, GroupMetadata, PhysicalRow, RowOperation};
 
 #[derive(Debug, Clone)]
@@ -22,6 +22,12 @@ pub struct SegmentReader {
 impl SegmentReader {
     pub fn build(rows: Vec<PhysicalRow>, limits: ColumnarLimits) -> Result<(Vec<u8>, Self)> {
         let bytes = encode(rows, &limits)?;
+        let reader = Self::open(bytes.clone(), limits)?;
+        Ok((bytes, reader))
+    }
+
+    pub fn build_sorted(rows: Vec<PhysicalRow>, limits: ColumnarLimits) -> Result<(Vec<u8>, Self)> {
+        let bytes = encode_sorted(rows, &limits)?;
         let reader = Self::open(bytes.clone(), limits)?;
         Ok((bytes, reader))
     }
@@ -65,6 +71,15 @@ impl SegmentReader {
             rows.extend(self.decode(group)?.iter().cloned());
         }
         Ok(rows)
+    }
+
+    pub fn cursor(&self) -> SegmentCursor {
+        SegmentCursor {
+            reader: self.clone(),
+            group_index: 0,
+            row_index: 0,
+            rows: None,
+        }
     }
 
     pub fn visible(&self, id: &ResourceId, snapshot: CommitSeq) -> Result<Option<PhysicalRow>> {
@@ -141,6 +156,33 @@ impl SegmentReader {
             .entry(group.first_row)
             .or_insert_with(|| decoded.clone())
             .clone())
+    }
+}
+
+#[derive(Debug)]
+pub struct SegmentCursor {
+    reader: SegmentReader,
+    group_index: usize,
+    row_index: usize,
+    rows: Option<Arc<[PhysicalRow]>>,
+}
+
+impl SegmentCursor {
+    pub fn next_row(&mut self) -> Result<Option<PhysicalRow>> {
+        loop {
+            if let Some(rows) = &self.rows
+                && let Some(row) = rows.get(self.row_index)
+            {
+                self.row_index += 1;
+                return Ok(Some(row.clone()));
+            }
+            let Some(group) = self.reader.groups.get(self.group_index) else {
+                return Ok(None);
+            };
+            self.rows = Some(self.reader.decode(group)?);
+            self.group_index += 1;
+            self.row_index = 0;
+        }
     }
 }
 
