@@ -49,10 +49,21 @@ struct Report {
     compactions_total: u64,
     run_levels: Vec<RunLevelMetrics>,
     run_artifact_bytes: u64,
+    run_managed_bytes: u64,
+    run_physical_amplification_millis: u64,
+    run_purged_files_total: u64,
+    run_purged_bytes_total: u64,
     run_reopen_micros: u128,
     run_point_get: Latency,
     run_full_batch_scan: Latency,
     checkpoint_micros: u128,
+    checkpoint_managed_bytes_before_reclaim: u64,
+    reclaim_micros: u128,
+    reclaimed_files: usize,
+    reclaimed_bytes: u64,
+    post_reclaim_active_bytes: u64,
+    post_reclaim_managed_bytes: u64,
+    post_reclaim_physical_amplification_millis: u64,
     segment_bytes: u64,
     reopen_micros: u128,
     point_get: Latency,
@@ -125,11 +136,23 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     if run_rows != arguments.records || run_digest != expected_digest {
         return Err("persistent run scan disagrees with benchmark oracle".into());
     }
-    drop(run_snapshot);
-
     let checkpoint_started = Instant::now();
     storage.checkpoint(CommitSeq(u64::try_from(arguments.records)?))?;
     let checkpoint_micros = checkpoint_started.elapsed().as_micros();
+    let before_reclaim = storage.maintenance_snapshot()?;
+    if before_reclaim.retired_pending == 0 {
+        return Err("pinned run snapshot did not defer retired file reclamation".into());
+    }
+    drop(run_snapshot);
+    let reclaim_started = Instant::now();
+    let reclaimed = storage.reclaim_storage()?;
+    let reclaim_micros = reclaim_started.elapsed().as_micros();
+    let after_reclaim = storage.maintenance_snapshot()?;
+    if after_reclaim.retired_pending != 0
+        || after_reclaim.managed_bytes != after_reclaim.active_bytes
+    {
+        return Err("storage reclamation did not converge to the active view".into());
+    }
     let segment_bytes = storage
         .backup_files()?
         .iter()
@@ -190,10 +213,21 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         compactions_total: run_state.compactions_total,
         run_levels: run_state.levels,
         run_artifact_bytes,
+        run_managed_bytes: run_state.managed_bytes,
+        run_physical_amplification_millis: run_state.physical_amplification_millis,
+        run_purged_files_total: run_state.purged_files_total,
+        run_purged_bytes_total: run_state.purged_bytes_total,
         run_reopen_micros,
         run_point_get,
         run_full_batch_scan,
         checkpoint_micros,
+        checkpoint_managed_bytes_before_reclaim: before_reclaim.managed_bytes,
+        reclaim_micros,
+        reclaimed_files: reclaimed.purged_files,
+        reclaimed_bytes: reclaimed.purged_bytes,
+        post_reclaim_active_bytes: after_reclaim.active_bytes,
+        post_reclaim_managed_bytes: after_reclaim.managed_bytes,
+        post_reclaim_physical_amplification_millis: after_reclaim.physical_amplification_millis,
         segment_bytes,
         reopen_micros,
         point_get,

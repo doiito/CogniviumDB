@@ -163,31 +163,36 @@ point P99 包含 25 个 row group 的首次惰性解码，后续共享 cache 与
 
 这是 Phase 1 的单线程、单 type、固定 payload、tmpfs、单 base segment 历史基线，不代表持久介质 SLA。其 visible-ID map 扫描已经在 Phase 2 被稳定 k-way streaming batch 替代，原始数字保留用于回归比较。
 
-## Phase 2：100k/1m 持久 Delta Run 与分层 Compaction
+## Phase 2/3：100k/1m 持久 Delta Run、Compaction 与物理回收
 
-日期：2026-09-08。同一主机、`production` 构建、单线程、单 type、128-byte payload、10,000-row freeze 和 fan-in 4。基准先逐条 publish，强制 flush 后关闭并从纯 run Manifest v3 重开，执行分散 point get 与 4,096-row k-way batch 全扫描；再 checkpoint 为单 Columnar Base，重开并重复 point/scan，最后验证 update/delete 与 pinned old snapshot。所有 point payload、每轮 row count 和全量 BLAKE3 均与独立 oracle 一致。
+日期：2026-09-08。`production` 构建、单线程、单 type、128-byte payload、10,000-row freeze 和 fan-in 4。本轮按真实持久路径要求在 `/dev-data` ext4 工作盘执行；Linux 将承载块设备报告为 `ROTA=1`，但 WSL 只暴露 `Virtual Disk`，因此记录为旋转介质路径而不推断具体物理 HDD 型号。未执行影响整机的全局 drop-cache，重开读延迟包含 OS/宿主页缓存。
+
+基准先逐条 publish，强制 flush 后关闭并从纯 run Manifest v3 重开，执行分散 point get 与 4,096-row k-way batch 全扫描。随后故意保持该 run snapshot，checkpoint 为单 Columnar Base，验证所有 retired run 因 lease 暂缓；释放 snapshot 后显式回收，再重开并重复 point/scan，最后验证 update/delete 与旧 Base snapshot。所有 point payload、每轮 row count 和全量 BLAKE3 均与独立 oracle 一致。
 
 | 指标 | 100k | 1m |
 |---|---:|---:|
-| publish | 0.551 s / 181,390 ops/s | 26.610 s / 37,580 ops/s |
+| publish | 1.943 s / 51,460 ops/s | 27.811 s / 35,957 ops/s |
 | freeze / compaction | 10 / 2 | 100 / 32 |
 | 最终活动 run | 4（L0×2, L1×2） | 4（L1×1, L2×2, L3×1） |
-| 活动 run Manifest + files | 17,504,663 bytes | 175,161,165 bytes |
-| run reopen + deep verify | 57,392 µs | 642,904 µs |
-| run point P50/P95/P99 | 2/4/5 µs | 5/6/9 µs |
-| run k-way scan | 26,290/26,490/26,490 µs | 260,713 µs |
-| checkpoint | 193,491 µs | 4,632,248 µs |
-| Base Manifest + segment | 17,501,644 bytes | 175,157,930 bytes |
-| Base reopen + deep verify | 62,800 µs | 598,854 µs |
-| Base point P50/P95/P99 | 1/4/372 µs | 5/380/400 µs |
-| Base scan | 27,592/30,741/30,741 µs | 238,970 µs |
-| two-row post-checkpoint delta | 11 µs | 18 µs |
+| compaction 已 purge 文件/bytes | 8 / 14,000,378 | 128 / 455,448,562 |
+| run 活动/受管 bytes / 放大 | 17,504,663 / 17,504,663 / 1.000× | 175,161,165 / 175,161,165 / 1.000× |
+| run reopen + deep verify | 48,548 µs | 603,711 µs |
+| run point P50/P95/P99 | 1/3/5 µs | 5/7/10 µs |
+| run k-way scan P50/P95/P99 | 27,141/28,241/28,241 µs | 261,778/261,778/261,778 µs |
+| checkpoint（pinned run 不回收） | 343,008 µs | 3,208,014 µs |
+| pinned 后受管 bytes | 35,003,864 | 350,316,629 |
+| lease 释放后 reclaim | 43,235 µs / 4 files / 17,502,220 bytes | 41,894 µs / 4 files / 175,158,699 bytes |
+| 回收后活动/受管 bytes / 放大 | 17,501,644 / 17,501,644 / 1.000× | 175,157,930 / 175,157,930 / 1.000× |
+| Base reopen + deep verify | 58,607 µs | 577,786 µs |
+| Base point P50/P95/P99 | 1/3/364 µs | 5/379/411 µs |
+| Base scan P50/P95/P99 | 24,649/24,670/24,670 µs | 240,270/240,270/240,270 µs |
+| two-row post-checkpoint delta | 9 µs | 10 µs |
 
-100k run scan 相比 Phase 1 的约 69 ms visible-map 扫描降至约 26 ms。1m point 的 Base P95/P99 包含惰性 row-group 首次解码，而 4-run key range 将冷访问分散到更小文件。1m checkpoint 当前仍物化目标行并生成单 Base，因此 4.63 s 和峰值内存需要在 multi-segment streaming writer 阶段继续优化。
+1m 结束后的物理目录为 168 MiB，只有活动 `MANIFEST.json` 和一个 Base 文件；纯 run 与回收后 Base 两个稳定点都精确收敛到 1.000×。无物理回收版本在相同逻辑规模曾留下 769 MiB/134 个文件，现只作为回归对照。checkpoint 的约 2× pinned 峰值是明确 reader lease 所需，不是泄漏；空间 admission 会在编码前按最大输出、Manifest reserve 和临时 entry 拒绝无法容纳该峰值的操作。
 
-命令：`target/production/cognivium-columnar-storage-bench --data-dir <empty-dir> --records <100000|1000000> --point-iterations 1000 --scan-iterations <5|3> --payload-bytes 128 --freeze-rows 10000 --compaction-fan-in 4`。
+100k run scan 相比 Phase 1 的约 69 ms visible-map 扫描降至约 27 ms。1m point 的 Base P95/P99 包含惰性 row-group 首次解码，而 4-run key range 将冷访问分散到更小文件。1m checkpoint 仍物化目标行并生成单 Base，因此 3.21 s 和峰值内存需要在 multi-segment streaming writer 阶段继续优化。
 
-1m 测试结束后目录实际占用 769 MiB，而活动 Manifest 文件约 167 MiB，约 4.4× 空间放大来自尚未回收的旧 run/Base generation。该结果把 lease-aware quarantine/purge 明确提升为下一阶段硬门禁；在其完成前不能把空间有界标为 Complete。上述结果来自工作盘缓存状态，不代表 NVMe/HDD、并发或冷缓存 SLA。
+命令：`target/production/cognivium-columnar-storage-bench --data-dir <同一持久工作盘上的空目录> --records <100000|1000000> --point-iterations 1000 --scan-iterations <5|3> --payload-bytes 128 --freeze-rows 10000 --compaction-fan-in 4`。这些结果不是并发、冷缓存、裸盘或指定 HDD 型号 SLA；发布容量承诺前仍需在目标机型执行冷/热缓存、并发、备份/compaction 干扰与长稳矩阵。
 
 ## Semantic kernel 基线
 

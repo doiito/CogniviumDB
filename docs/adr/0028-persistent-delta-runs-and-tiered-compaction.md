@@ -1,6 +1,6 @@
 # ADR 0028：持久 Delta Run、连续覆盖 Manifest 与分层压实
 
-- 状态：Implemented（逻辑 freeze/compaction；物理回收按后续 ADR 推进）
+- 状态：Implemented（逻辑 freeze/compaction 与 ADR-0029 物理回收均完成）
 - 日期：2026-09-08
 - 上位决策：[ADR-0027](0027-columnar-base-and-delta-store.md)
 
@@ -109,7 +109,7 @@ scan 使用每个 source 的有序 cursor 和最小堆进行 k-way merge：
 
 run 按 `(coverage_start, coverage_end)` 保持时间连续，level 仅用于选择策略。L0 数达到 `fan_in` 时选择最早一组相邻同层 run，稳定 k-way merge 为一个 `level + 1` run；更高层用同一规则级联。选择和输出受单次输入文件数、输入字节、输出字节及最大 level 限制。
 
-当前没有由事务管理器提供的 oldest-safe-snapshot 水位，因此压实保留所有版本和 tombstone，只消除文件边界和重复物理开销，不做语义 GC。输出必须与输入逐 PhysicalRow 对拍，再深度重开；新 Manifest 用一个输出原子替换完整输入集合。旧 snapshot 持有 reader `Arc`，所以内存语义不受切换影响；物理文件在后续 lease-aware quarantine 阶段回收，本切片不直接删除。
+当前没有由事务管理器提供的 oldest-safe-snapshot 水位，因此压实保留所有版本和 tombstone，只消除文件边界和重复物理开销，不做语义 GC。输出必须与输入逐 PhysicalRow 对拍，再深度重开；新 Manifest 用一个输出原子替换完整输入集合。旧 snapshot 持有 reader `Arc`，所以内存语义不受切换影响；物理文件现由 ADR-0029 的 lease-aware quarantine/purge 在 Manifest 切换后有界回收。
 
 ### 7. 任意 target checkpoint
 
@@ -150,10 +150,10 @@ Storage maintenance 快照至少给出 base/durable/logical 三个水位、memta
 
 ## 后果
 
-该方案把 WAL 尾部物化从一次性 checkpoint 升级为有界、可恢复且可压实的增量层，显著降低重启重放量并控制读取 source 数。代价是 Manifest 覆盖证明、任意 target run 拆分和 maintenance CAS 增加实现复杂度。旧文件的物理回收、后台线程和 typed property 列仍必须在后续独立设计中完成，不能因本 ADR 的完成而把整个 Storage Engine v2 标记为 Complete。
+该方案把 WAL 尾部物化从一次性 checkpoint 升级为有界、可恢复且可压实的增量层，显著降低重启重放量并控制读取 source 数。代价是 Manifest 覆盖证明、任意 target run 拆分和 maintenance CAS 增加实现复杂度。旧文件物理回收已由 ADR-0029 完成；后台调度、typed property 列与 multi-Base segment 仍须独立设计。
 
 ## 实现记录
 
 2026-09-08 已实现独立 run magic/envelope、内外 checksum 与强摘要、无二次排序的 sorted build、惰性 row-group cursor、最小堆 k-way MVCC merge、流式 bounded batch、Manifest v3 canonical model/连续 coverage/角色与文件交叉验证、v1/v2 compatibility、自动 soft freeze、hard backpressure、L0 级联 compaction、维护指标和任意 target checkpoint residual run。单元与集成测试覆盖随机 oracle、跨 source 重复 key、损坏/未知 feature、pinned snapshot、L0→L1→L2、重开、checkpoint 位于 run 内/持久水位后以及达到 run hard limit 后的原子反压。
 
-100k/1m production benchmark 均逐点及逐轮扫描校验 oracle。1m、128-byte payload、10k freeze、fan-in 4 产生 100 次 freeze 和 32 次 compaction，最终 4 个活动 run；run 点查 P50/P95/P99 为 5/6/9 µs，全扫描约 261 ms。测试目录包含未回收旧 generation 时为 769 MiB，而活动文件约 167 MiB，证明物理回收仍是下一阶段硬门禁。
+100k/1m production benchmark 均逐点及逐轮扫描校验 oracle。工作盘 1m、128-byte payload、10k freeze、fan-in 4 产生 100 次 freeze 和 32 次 compaction，最终 4 个活动 run；run 点查 P50/P95/P99 为 5/7/10 µs，全扫描约 262 ms。ADR-0029 实现后纯 run 的活动/受管文件均为 175,161,165 bytes，checkpoint 回收后均为 175,157,930 bytes（1.000×）；此前无物理回收实现的 769 MiB 历史结果仅作为回归对照。

@@ -20,7 +20,7 @@
 - `wal`：带 magic/version/length/CRC/commit-marker 的分段日志、hash chain、Manifest、严格同步和恢复扫描。
 - `storage-columnar`：无 Engine/WAL/文件系统依赖的不可变列式 row-group foundation，提供字典、delta/RLE/bitmap/offset codec、块级校验、惰性 reader 和稳定 MVCC 点查。
 - `storage-delta`：无 Engine/WAL 依赖的有界有序 MVCC memtable、独立自校验 immutable run、惰性 source cursor、稳定 k-way merge 和无版本回收的分层 compaction foundation。
-- `storage-local`：组合列式 base、持久 run 与 bounded memtable；Manifest v3 用连续 commit coverage 原子绑定活动文件，兼容 v1/v2，提供自动 freeze、分层压实、任意 target checkpoint、流式批量 scan、pinned snapshot、反压和维护快照；只在 WAL durable receipt 之后发布。
+- `storage-local`：组合列式 base、持久 run 与 bounded memtable；Manifest v3 用连续 commit coverage 原子绑定活动文件，兼容 v1/v2，提供自动 freeze、分层压实、任意 target checkpoint、流式批量 scan、pinned snapshot、backup maintenance lease、启动 orphan 协调、两阶段有界回收、bytes/entry admission 和维护快照；只在 WAL durable receipt 之后发布。
 - `resource-api`：Resource/Entity/Artifact/Chunk、Agent Memory、ExternalProvenanceRef 和 ExecutionReceipt 的稳定契约与有界校验。
 - `scalar`：提供 string/number 显式类型域和精确十进制全序，供 SPI、统计、provider 与权威 evaluator 共同复用。
 - `interval`：无数据库依赖的 safe augmented AVL，按 `(start, value)` 排序并缓存 subtree maximum end，提供半开区间点刺访问、visitor 中止和结构校验。

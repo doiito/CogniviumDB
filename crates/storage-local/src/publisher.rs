@@ -97,7 +97,7 @@ fn temporary_path(directory: &Path, name: &str) -> PathBuf {
     directory.join(format!(".{name}.tmp-{}-{nonce}", std::process::id()))
 }
 
-fn sync_directory(directory: &Path) -> Result<()> {
+pub(crate) fn sync_directory(directory: &Path) -> Result<()> {
     OpenOptions::new()
         .read(true)
         .open(directory)

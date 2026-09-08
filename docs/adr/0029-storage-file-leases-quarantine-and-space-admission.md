@@ -1,6 +1,6 @@
 # ADR 0029：存储文件 Lease、两阶段回收与空间 Admission
 
-- 状态：Approved for implementation
+- 状态：Implemented
 - 日期：2026-09-08
 - 上位决策：[ADR-0027](0027-columnar-base-and-delta-store.md)、[ADR-0028](0028-persistent-delta-runs-and-tiered-compaction.md)
 
@@ -68,10 +68,11 @@ quarantine purge 同时受以下条件限制：
 
 ### 5. 空间 admission
 
-配置新增 `max_storage_directory_bytes`、`max_directory_entries`、purge files/bytes/grace。每次构建新 Base/run 前统计 `base/` 与 `quarantine/` 的 regular file bytes，并以 checked arithmetic 验证：
+配置新增 `max_storage_directory_bytes`、`max_directory_entries`、purge files/bytes/grace。每次构建新 Base/run 前统计 `base/` 与 `quarantine/` 的 regular file bytes/entry，并以 checked arithmetic 按配置允许的最大输出和 Manifest 临时文件保留峰值 headroom；编码完成后再按实际输出复核：
 
 ```text
-current_managed_bytes + conservative_output_bytes <= max_storage_directory_bytes
+current_managed_bytes + maximum_output_bytes + manifest_reserve <= max_storage_directory_bytes
+current_entries + output_files + temporary_entry <= max_directory_entries
 ```
 
 超过限制返回 retryable `STORAGE_BACKPRESSURE`，不构建文件、不修改 head/Manifest。该逻辑提供应用级上界，不能替代文件系统 free-space 监控；实际 `ENOSPC` 仍作为 I/O 错误 fail-closed，并由下次启动协调清理未引用完整文件。
@@ -94,14 +95,11 @@ freeze soft threshold需为一次最大 batch 和一次 compaction output 留 he
 - backup/recovery：回收前后 backup 文件集合一致、恢复结果与 WAL oracle 相同；
 - performance：重跑 100k/1m，报告活动/实际 bytes、放大倍数、reclaim 时间和前台 publish/checkpoint 变化；1m 结束后受管目录应接近活动 view + 当次输出 headroom，不再保留全部 132 个历史 run generation。
 
-## 实施顺序
+## 实施记录
 
-1. lifecycle model、受管目录 scanner、Weak lease 与确定性 quarantine/purge 单元测试。
-2. Manifest transition 差集接入 freeze/compaction/checkpoint，补 pinned snapshot 和重启 orphan 集成测试。
-3. 空间 admission、结构化指标与运维文档。
-4. 全量测试、100k/1m production benchmark、架构与 HTTP E2E。
+2026-09-08 已完成独立 lifecycle 模块、Base/run `Weak` reader lease、Manifest view 差集、确定性 quarantine/purge、启动 orphan 协调、总 entry/bytes admission、显式 backup maintenance lease 和结构化指标。定向测试覆盖 Base/run pinned view、释放后回收、grace、file/byte budget、未知文件、base/entry symlink、非 UTF-8、总 entry 上限、重启 orphan、反压原子性及释放空间后重试。
 
-设计提交通过后才进入第 1 步。
+同日 production 1m 基准在 `/dev-data` ext4、块设备报告 `ROTA=1` 的工作盘执行 100 次 freeze、32 次 compaction，过程中删除 128 个历史文件/455,448,562 bytes；纯 run 阶段活动与受管文件均为 175,161,165 bytes。checkpoint 在故意 pinned 四个 run 时峰值为 350,316,629 bytes，释放 lease 后 41,894 µs 回收 175,158,699 bytes，活动与受管文件均收敛到 175,157,930 bytes（1.000×），目录最终只有 Manifest 与活动 Base。100k 显式回收耗时 43,235 µs。该设备由 WSL 报告为 Virtual Disk，结果包含 OS/宿主页缓存，不宣称裸盘或冷缓存 HDD SLA。
 
 ## 后果
 

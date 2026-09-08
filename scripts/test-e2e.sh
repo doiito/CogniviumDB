@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-test_root="$(mktemp -d /tmp/cognivium-e2e.XXXXXX)"
+test_parent="${TMPDIR:-/tmp}"
+test_root="$(mktemp -d "${test_parent%/}/cognivium-e2e.XXXXXX")"
 server_pid=""
 cleanup() {
   if [[ -n "${server_pid}" ]]; then

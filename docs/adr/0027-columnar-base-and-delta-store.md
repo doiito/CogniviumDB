@@ -1,6 +1,6 @@
 # ADR 0027：列式 Base Segment 与 WAL 派生 DeltaStore
 
-- 状态：Implemented phase 1/2（列式 base + persistent delta run + compaction）；物理回收、多 Base segment 与 typed property 列继续推进
+- 状态：Implemented phase 1/2/3（列式 base、persistent delta run/compaction、lease-aware 物理回收）；multi-Base segment 与 typed property 列继续推进
 - 日期：2026-09-08
 
 ## 背景
@@ -127,4 +127,4 @@ metrics/inspect 至少报告 base generation/watermark/segments/bytes、delta wa
 
 实现测试覆盖随机 MVCC oracle、base/delta update/delete/type merge、批次提前停止、失败 admission 不变、sequence gap、pinned snapshot、Manifest/segment 损坏、v1→v2 与 Engine/图 artifact 备份恢复。100k production 基线已经记录。
 
-Phase 2 已按 [ADR-0028](0028-persistent-delta-runs-and-tiered-compaction.md) 完成 persistent run、自动 freeze、Manifest v3、稳定 k-way scan、分层 compaction、hard backpressure、v1/v2 兼容和 100k/1m oracle。流式多 Base segment checkpoint、lease-aware 物理回收和 typed property 列尚未完成，因此本 ADR 不标记全部完成。
+Phase 2 已按 [ADR-0028](0028-persistent-delta-runs-and-tiered-compaction.md) 完成 persistent run、自动 freeze、Manifest v3、稳定 k-way scan、分层 compaction、hard backpressure、v1/v2 兼容和 100k/1m oracle。Phase 3 已按 [ADR-0029](0029-storage-file-leases-quarantine-and-space-admission.md) 完成 reader/backup lease、启动 orphan 协调、两阶段有界回收、空间 admission 与物理放大指标。流式 multi-Base segment checkpoint 和 typed property 列尚未完成，因此整个 Storage Engine v2 仍不标记全部完成。

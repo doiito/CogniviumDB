@@ -1,12 +1,12 @@
 # Storage Engine v2 模块化详细设计
 
-状态：Phase 1/2 implemented；Phase 3 lease-aware reclaim detailed design approved
+状态：Phase 1/2/3 implemented；multi-Base streaming 与 typed property columns 待独立设计
 
 决策来源：[ADR-0027](adr/0027-columnar-base-and-delta-store.md)
 
 Phase 2 的 run envelope、Manifest v3 连续覆盖、自动 freeze、稳定 k-way merge、分层 compaction 和任意 target checkpoint 协议以 [ADR-0028](adr/0028-persistent-delta-runs-and-tiered-compaction.md) 为准。该阶段先完成设计门禁，再按 foundation、Manifest、maintenance、非功能验证的顺序实现。
 
-Phase 3 的 retired reader lease、启动 orphan 协调、两阶段 quarantine/purge、目录空间 admission 和物理放大指标以 [ADR-0029](adr/0029-storage-file-leases-quarantine-and-space-admission.md) 为准。多 Base segment streaming checkpoint 与 typed property projection 在该物理回收门禁完成后另行设计。
+Phase 3 的 retired reader lease、启动 orphan 协调、两阶段 quarantine/purge、目录空间 admission、backup maintenance lease 和物理放大指标已按 [ADR-0029](adr/0029-storage-file-leases-quarantine-and-space-admission.md) 完成。多 Base segment streaming checkpoint 与 typed property projection 在该物理回收门禁完成后另行设计。
 
 ## 目标与非目标
 
@@ -37,13 +37,13 @@ storage-delta/
   compact.rs        stable k-way compaction
 
 storage-local/
-  lib.rs            StorageEngine facade
-  manifest.rs       generation/CAS/format compatibility
+  lib.rs            StorageEngine facade 与维护指标
+  manifest/         generation model、结构/文件验证与格式兼容
   publisher.rs      file+directory durability
   snapshot.rs       pinned ManifestView + captured delta
   checkpoint.rs     streaming materialization
-  maintenance.rs    debt/quarantine/purge
-  legacy.rs         v1 JSON read-only adapter
+  maintenance.rs    freeze、compaction 与维护 debt
+  lifecycle.rs      reader/backup lease、orphan、quarantine/purge 与 admission
 ```
 
 依赖方向固定为 `storage-columnar <- storage-delta <- storage-local` 和 `storage-api <- storage-local`；两个 foundation crate 不依赖 Engine、WAL、HTTP 或具体文件系统。若实现中单个模块逼近 2,500 行就提前按 codec/reader/verify 等职责拆分，不等待越过 3,000 行硬门禁。
@@ -93,7 +93,7 @@ checkpoint 只在 Engine commit lock 下选择 target，但 StorageEngine 本身
 
 若构建期间出现新 commit，它们保留在新 base target 之后的 memtable。安装前以 generation/base watermark CAS 验证捕获仍有效；失败时丢弃未引用输出并重试，不覆盖更新的 Manifest。
 
-run compaction 按 `(level, min_commit, file_id)` 稳定选取输入，以流式 k-way merge 生成非重叠输出。没有安全 GC watermark 时保留全部版本和 tombstone。旧文件先从新 Manifest 移除，再等 reader/backup lease 释放并 rename 到 quarantine；purge 单独受 grace 与字节预算控制。
+run compaction 按 `(level, min_commit, file_id)` 稳定选取输入，以流式 k-way merge 生成非重叠输出。没有安全 GC watermark 时保留全部版本和 tombstone。旧文件先从新 Manifest 移除，再等 reader lease 释放并 rename 到 quarantine；purge 单独受 grace、文件数与字节预算控制。`StorageBackupLease` 在复制完整活动集合期间持有 maintenance mutex，因此 Manifest 切换和物理回收不能越过进行中的备份。
 
 ## Admission 与反压
 

@@ -18,6 +18,11 @@ pub struct LocalStorageConfig {
     pub max_run_level: u8,
     pub max_compaction_bytes: usize,
     pub max_manifest_bytes: usize,
+    pub max_storage_directory_bytes: u64,
+    pub max_directory_entries: usize,
+    pub quarantine_grace_seconds: u64,
+    pub max_purge_files: usize,
+    pub max_purge_bytes: u64,
 }
 
 impl Default for LocalStorageConfig {
@@ -37,6 +42,11 @@ impl Default for LocalStorageConfig {
             max_run_level: 8,
             max_compaction_bytes: 4 * 1024 * 1024 * 1024,
             max_manifest_bytes: 16 * 1024 * 1024,
+            max_storage_directory_bytes: 64 * 1024 * 1024 * 1024,
+            max_directory_entries: 100_000,
+            quarantine_grace_seconds: 0,
+            max_purge_files: 256,
+            max_purge_bytes: 32 * 1024 * 1024 * 1024,
         }
     }
 }
@@ -61,10 +71,48 @@ impl LocalStorageConfig {
             || self.max_run_level > MAX_RUN_LEVEL
             || self.max_compaction_bytes == 0
             || self.max_manifest_bytes == 0
+            || self.max_storage_directory_bytes == 0
+            || self.max_purge_files == 0
+            || self.max_purge_files > self.max_directory_entries
+            || self.max_purge_bytes == 0
+            || self.max_purge_bytes > self.max_storage_directory_bytes
         {
             return Err(StableError::new(
                 "INVALID_STORAGE_CONFIG",
                 "storage freeze, run, compaction or manifest limits are invalid",
+            ));
+        }
+        let minimum_entries = self.max_active_runs.checked_add(6).ok_or_else(|| {
+            StableError::new(
+                "INVALID_STORAGE_CONFIG",
+                "active run count exceeds the storage address space",
+            )
+        })?;
+        if self.max_directory_entries < minimum_entries {
+            return Err(StableError::new(
+                "INVALID_STORAGE_CONFIG",
+                "storage directory entry limit is too small for the active view and checkpoint",
+            ));
+        }
+        let maximum_segment = u64::try_from(self.columnar.max_segment_bytes).map_err(|_| {
+            StableError::new(
+                "INVALID_STORAGE_CONFIG",
+                "columnar segment limit exceeds the storage address space",
+            )
+        })?;
+        let minimum_storage = maximum_segment
+            .checked_add(1_024)
+            .and_then(|value| value.checked_add(self.max_manifest_bytes as u64))
+            .ok_or_else(|| {
+                StableError::new(
+                    "INVALID_STORAGE_CONFIG",
+                    "storage file limits exceed the byte address space",
+                )
+            })?;
+        if self.max_storage_directory_bytes <= minimum_storage {
+            return Err(StableError::new(
+                "INVALID_STORAGE_CONFIG",
+                "storage directory limit must leave headroom for a segment and manifest",
             ));
         }
         Ok(())

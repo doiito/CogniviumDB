@@ -1,0 +1,583 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, SystemTime};
+
+use cognivium_common::{Result, StableError};
+use cognivium_storage_columnar::SegmentReader;
+use cognivium_storage_delta::ImmutableRun;
+
+use crate::config::LocalStorageConfig;
+use crate::manifest::Manifest;
+use crate::{LocalStorage, StorageReclaimReport, limit, publisher, usize_to_u64};
+
+const MANIFEST_NAME: &str = "MANIFEST.json";
+const QUARANTINE_NAME: &str = "quarantine";
+
+#[derive(Debug)]
+enum ReaderLease {
+    Base(Weak<SegmentReader>),
+    Run(Weak<ImmutableRun>),
+}
+
+impl ReaderLease {
+    fn is_live(&self) -> bool {
+        match self {
+            Self::Base(reader) => reader.strong_count() > 0,
+            Self::Run(reader) => reader.strong_count() > 0,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct RetiredFile {
+    name: String,
+    retired_generation: u64,
+    lease: ReaderLease,
+}
+
+#[derive(Debug)]
+struct ReclaimOutcome {
+    report: StorageReclaimReport,
+    pending: Vec<RetiredFile>,
+    error: Option<StableError>,
+}
+
+pub(crate) fn retired_between(
+    old_manifest: &Manifest,
+    old_base: Option<&Arc<SegmentReader>>,
+    old_runs: &[Arc<ImmutableRun>],
+    next_manifest: &Manifest,
+) -> Result<Vec<RetiredFile>> {
+    if old_manifest.runs.len() != old_runs.len()
+        || old_base.is_some() && old_manifest.base.is_none()
+    {
+        return Err(corrupt(
+            "retirement view does not match the active manifest",
+        ));
+    }
+    let active = active_names(next_manifest);
+    let mut retired = Vec::new();
+    if let (Some(binding), Some(reader)) = (&old_manifest.base, old_base)
+        && !active.contains(binding.name.as_str())
+    {
+        retired.push(RetiredFile {
+            name: binding.name.clone(),
+            retired_generation: next_manifest.generation,
+            lease: ReaderLease::Base(Arc::downgrade(reader)),
+        });
+    }
+    for (binding, reader) in old_manifest.runs.iter().zip(old_runs) {
+        if !active.contains(binding.file.name.as_str()) {
+            retired.push(RetiredFile {
+                name: binding.file.name.clone(),
+                retired_generation: next_manifest.generation,
+                lease: ReaderLease::Run(Arc::downgrade(reader)),
+            });
+        }
+    }
+    Ok(retired)
+}
+
+pub(crate) fn reconcile_startup(
+    directory: &Path,
+    manifest: &Manifest,
+    config: &LocalStorageConfig,
+) -> Result<StorageReclaimReport> {
+    let quarantine = require_quarantine(directory)?;
+    let active = active_names(manifest);
+    let mut report = StorageReclaimReport::default();
+    let mut entries = read_entries_bounded(directory, config.max_directory_entries)?;
+    let remaining_entries = config
+        .max_directory_entries
+        .checked_sub(entries.len())
+        .ok_or_else(|| limit("storage directory entry limit exceeded"))?;
+    read_entries_bounded(&quarantine, remaining_entries)?;
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    for (name, path, file_type) in entries {
+        if name == MANIFEST_NAME || name == QUARANTINE_NAME || active.contains(name.as_str()) {
+            continue;
+        }
+        if !file_type.is_file() {
+            return Err(corrupt(
+                "storage directory contains an unexpected non-regular entry",
+            ));
+        }
+        if !is_managed_name(&name) && !is_temporary_name(&name) {
+            return Err(corrupt("storage directory contains an unmanaged file"));
+        }
+        let bytes = fs::symlink_metadata(&path).map_err(io_error)?.len();
+        move_to_quarantine(directory, &quarantine, &path, &name, 0)?;
+        report.quarantined_files = checked_add_usize(report.quarantined_files, 1)?;
+        report.quarantined_bytes = checked_add_u64(report.quarantined_bytes, bytes)?;
+        report.orphan_reconciled = checked_add_usize(report.orphan_reconciled, 1)?;
+    }
+    let purge = purge_quarantine(&quarantine, config)?;
+    report.purged_files = purge.purged_files;
+    report.purged_bytes = purge.purged_bytes;
+    Ok(report)
+}
+
+pub(crate) fn active_bytes(directory: &Path, manifest: &Manifest) -> Result<u64> {
+    let mut bytes = metadata_len_if_file(&directory.join(MANIFEST_NAME))?;
+    if let Some(base) = &manifest.base {
+        bytes = checked_add_u64(bytes, metadata_len(&directory.join(&base.name))?)?;
+    }
+    for run in &manifest.runs {
+        bytes = checked_add_u64(bytes, metadata_len(&directory.join(&run.file.name))?)?;
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn managed_directory_bytes(
+    directory: &Path,
+    config: &LocalStorageConfig,
+) -> Result<u64> {
+    Ok(managed_directory_usage(directory, config)?.0)
+}
+
+fn managed_directory_usage(directory: &Path, config: &LocalStorageConfig) -> Result<(u64, usize)> {
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for (name, path, file_type) in read_entries_bounded(directory, config.max_directory_entries)? {
+        count = checked_add_usize(count, 1)?;
+        if name == QUARANTINE_NAME {
+            if !file_type.is_dir() {
+                return Err(corrupt("storage quarantine is not a directory"));
+            }
+            continue;
+        }
+        if !file_type.is_file() {
+            return Err(corrupt(
+                "storage directory contains an unexpected non-regular entry",
+            ));
+        }
+        bytes = checked_add_u64(bytes, metadata_len(&path)?)?;
+    }
+    let quarantine = directory.join(QUARANTINE_NAME);
+    if quarantine.exists() {
+        for (_, path, file_type) in read_entries_bounded(
+            &quarantine,
+            config.max_directory_entries.saturating_sub(count),
+        )? {
+            count = checked_add_usize(count, 1)?;
+            if count > config.max_directory_entries || !file_type.is_file() {
+                return Err(if count > config.max_directory_entries {
+                    limit("storage directory entry limit exceeded")
+                } else {
+                    corrupt("storage quarantine contains a non-regular entry")
+                });
+            }
+            bytes = checked_add_u64(bytes, metadata_len(&path)?)?;
+        }
+    }
+    Ok((bytes, count))
+}
+
+pub(crate) fn ensure_output_space(
+    directory: &Path,
+    output_bytes: u64,
+    output_files: usize,
+    config: &LocalStorageConfig,
+) -> Result<()> {
+    if output_files == 0 {
+        return Err(limit("storage output admission requires a file"));
+    }
+    let (managed_bytes, managed_entries) = managed_directory_usage(directory, config)?;
+    let manifest_reserve = usize_to_u64(config.max_manifest_bytes)?;
+    let peak_bytes = output_bytes
+        .checked_add(manifest_reserve)
+        .ok_or_else(|| limit("storage output admission byte count overflow"))?;
+    let peak_entries = managed_entries
+        .checked_add(output_files)
+        .and_then(|entries| entries.checked_add(1))
+        .ok_or_else(|| limit("storage output admission entry count overflow"))?;
+    if managed_bytes
+        .checked_add(peak_bytes)
+        .is_none_or(|total| total > config.max_storage_directory_bytes)
+        || peak_entries > config.max_directory_entries
+    {
+        return Err(StableError {
+            code: "STORAGE_BACKPRESSURE".into(),
+            message: "storage directory byte or entry admission limit reached".into(),
+            retryable: true,
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn maximum_output_bytes(
+    output_files: usize,
+    config: &LocalStorageConfig,
+) -> Result<u64> {
+    let maximum_file = usize_to_u64(config.columnar.max_segment_bytes)?
+        .checked_add(1_024)
+        .ok_or_else(|| limit("storage output file limit overflow"))?;
+    maximum_file
+        .checked_mul(usize_to_u64(output_files)?)
+        .ok_or_else(|| limit("storage output estimate overflow"))
+}
+
+impl LocalStorage {
+    pub(crate) fn reclaim_locked(&self) -> Result<StorageReclaimReport> {
+        let retired = {
+            let mut state = self
+                .state
+                .write()
+                .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?;
+            std::mem::take(&mut state.retired)
+        };
+        let outcome = reclaim_records(&self.directory, retired, &self.config);
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?;
+        state.retired.extend(outcome.pending);
+        state.lease_skips_total = checked_add_u64(
+            state.lease_skips_total,
+            usize_to_u64(outcome.report.leased_skipped)?,
+        )?;
+        state.quarantined_files_total = checked_add_u64(
+            state.quarantined_files_total,
+            usize_to_u64(outcome.report.quarantined_files)?,
+        )?;
+        state.quarantined_bytes_total = checked_add_u64(
+            state.quarantined_bytes_total,
+            outcome.report.quarantined_bytes,
+        )?;
+        state.purged_files_total = checked_add_u64(
+            state.purged_files_total,
+            usize_to_u64(outcome.report.purged_files)?,
+        )?;
+        state.purged_bytes_total =
+            checked_add_u64(state.purged_bytes_total, outcome.report.purged_bytes)?;
+        let mut report = outcome.report;
+        report.retired_pending = state.retired.len();
+        if let Some(error) = outcome.error {
+            state.last_error_code = Some(error.code.clone());
+            return Err(error);
+        }
+        Ok(report)
+    }
+
+    pub(crate) fn best_effort_reclaim_locked(&self) {
+        if let Err(error) = self.reclaim_locked() {
+            let _ = self.record_maintenance_error(&error);
+        }
+    }
+}
+
+fn reclaim_records(
+    directory: &Path,
+    retired: Vec<RetiredFile>,
+    config: &LocalStorageConfig,
+) -> ReclaimOutcome {
+    let mut report = StorageReclaimReport::default();
+    let mut pending = Vec::new();
+    let quarantine = match require_quarantine(directory) {
+        Ok(path) => path,
+        Err(error) => {
+            return ReclaimOutcome {
+                report,
+                pending: retired,
+                error: Some(error),
+            };
+        }
+    };
+    let mut iterator = retired.into_iter();
+    while let Some(record) = iterator.next() {
+        if record.lease.is_live() {
+            report.leased_skipped = match checked_add_usize(report.leased_skipped, 1) {
+                Ok(value) => value,
+                Err(error) => {
+                    pending.push(record);
+                    pending.extend(iterator);
+                    return ReclaimOutcome {
+                        report,
+                        pending,
+                        error: Some(error),
+                    };
+                }
+            };
+            pending.push(record);
+            continue;
+        }
+        let source = directory.join(&record.name);
+        match fs::symlink_metadata(&source) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                pending.push(record);
+                pending.extend(iterator);
+                return ReclaimOutcome {
+                    report,
+                    pending,
+                    error: Some(io_error(error)),
+                };
+            }
+        }
+        let bytes = match move_to_quarantine(
+            directory,
+            &quarantine,
+            &source,
+            &record.name,
+            record.retired_generation,
+        ) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                pending.push(record);
+                pending.extend(iterator);
+                return ReclaimOutcome {
+                    report,
+                    pending,
+                    error: Some(error),
+                };
+            }
+        };
+        report.quarantined_files = match checked_add_usize(report.quarantined_files, 1) {
+            Ok(value) => value,
+            Err(error) => {
+                return ReclaimOutcome {
+                    report,
+                    pending,
+                    error: Some(error),
+                };
+            }
+        };
+        report.quarantined_bytes = match checked_add_u64(report.quarantined_bytes, bytes) {
+            Ok(value) => value,
+            Err(error) => {
+                return ReclaimOutcome {
+                    report,
+                    pending,
+                    error: Some(error),
+                };
+            }
+        };
+    }
+    match purge_quarantine(&quarantine, config) {
+        Ok(purge) => {
+            report.purged_files = purge.purged_files;
+            report.purged_bytes = purge.purged_bytes;
+            ReclaimOutcome {
+                report,
+                pending,
+                error: None,
+            }
+        }
+        Err(error) => ReclaimOutcome {
+            report,
+            pending,
+            error: Some(error),
+        },
+    }
+}
+
+fn purge_quarantine(
+    quarantine: &Path,
+    config: &LocalStorageConfig,
+) -> Result<StorageReclaimReport> {
+    let mut report = StorageReclaimReport::default();
+    let mut entries = read_entries_bounded(quarantine, config.max_directory_entries)?;
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    let grace = Duration::from_secs(config.quarantine_grace_seconds);
+    let now = SystemTime::now();
+    let purge_result = (|| {
+        for (_, path, file_type) in entries {
+            if !file_type.is_file() {
+                return Err(corrupt("storage quarantine contains a non-regular entry"));
+            }
+            if report.purged_files >= config.max_purge_files {
+                break;
+            }
+            let metadata = fs::symlink_metadata(&path).map_err(io_error)?;
+            let age = metadata
+                .modified()
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok());
+            if age.is_none_or(|elapsed| elapsed < grace) {
+                continue;
+            }
+            let next_bytes = report
+                .purged_bytes
+                .checked_add(metadata.len())
+                .ok_or_else(|| limit("quarantine purge byte count overflow"))?;
+            if next_bytes > config.max_purge_bytes {
+                continue;
+            }
+            fs::remove_file(&path).map_err(io_error)?;
+            report.purged_files = checked_add_usize(report.purged_files, 1)?;
+            report.purged_bytes = next_bytes;
+        }
+        Ok(())
+    })();
+    let sync_result = if report.purged_files > 0 {
+        publisher::sync_directory(quarantine)
+    } else {
+        Ok(())
+    };
+    sync_result?;
+    purge_result?;
+    Ok(report)
+}
+
+fn move_to_quarantine(
+    directory: &Path,
+    quarantine: &Path,
+    source: &Path,
+    original_name: &str,
+    retired_generation: u64,
+) -> Result<u64> {
+    let metadata = fs::symlink_metadata(source).map_err(io_error)?;
+    if !metadata.file_type().is_file() {
+        return Err(corrupt("retired storage entry is not a regular file"));
+    }
+    let mut ordinal = 0u64;
+    let target = loop {
+        let name = format!("retired-{retired_generation:020}-{ordinal:020}-{original_name}");
+        let candidate = quarantine.join(name);
+        match fs::symlink_metadata(&candidate) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break candidate,
+            Ok(_) => {}
+            Err(error) => return Err(io_error(error)),
+        }
+        ordinal = ordinal
+            .checked_add(1)
+            .ok_or_else(|| limit("quarantine name space exhausted"))?;
+    };
+    fs::rename(source, target).map_err(io_error)?;
+    let directory_sync = publisher::sync_directory(directory);
+    let quarantine_sync = publisher::sync_directory(quarantine);
+    directory_sync?;
+    quarantine_sync?;
+    Ok(metadata.len())
+}
+
+fn require_quarantine(directory: &Path) -> Result<PathBuf> {
+    let path = directory.join(QUARANTINE_NAME);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => return Err(corrupt("storage quarantine is not a directory")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&path).map_err(io_error)?;
+            publisher::sync_directory(directory)?;
+        }
+        Err(error) => return Err(io_error(error)),
+    }
+    Ok(path)
+}
+
+fn read_entries_bounded(
+    directory: &Path,
+    maximum: usize,
+) -> Result<Vec<(String, PathBuf, fs::FileType)>> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(directory).map_err(io_error)? {
+        if entries.len() >= maximum {
+            return Err(limit("storage directory entry limit exceeded"));
+        }
+        let entry = entry.map_err(io_error)?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| corrupt("storage directory contains a non-UTF-8 name"))?;
+        entries.push((name, entry.path(), entry.file_type().map_err(io_error)?));
+    }
+    Ok(entries)
+}
+
+fn active_names(manifest: &Manifest) -> BTreeSet<&str> {
+    let mut active = BTreeSet::new();
+    if let Some(base) = &manifest.base {
+        active.insert(base.name.as_str());
+    }
+    active.extend(manifest.runs.iter().map(|run| run.file.name.as_str()));
+    active
+}
+
+fn is_managed_name(name: &str) -> bool {
+    is_numbered(name, "BASE-", ".cvseg", 20)
+        || is_run_name(name)
+        || name
+            .strip_prefix("CHECKPOINT-")
+            .and_then(|value| value.strip_suffix(".segment"))
+            .is_some_and(|value| {
+                !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
+            })
+}
+
+fn is_run_name(name: &str) -> bool {
+    let Some(body) = name
+        .strip_prefix("RUN-")
+        .and_then(|value| value.strip_suffix(".cvdelta"))
+    else {
+        return false;
+    };
+    let Some((generation, ordinal)) = body.split_once('-') else {
+        return false;
+    };
+    generation.len() == 20
+        && ordinal.len() == 4
+        && generation.bytes().all(|byte| byte.is_ascii_digit())
+        && ordinal.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_numbered(name: &str, prefix: &str, suffix: &str, digits: usize) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|value| value.strip_suffix(suffix))
+        .is_some_and(|value| {
+            value.len() == digits && value.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn is_temporary_name(name: &str) -> bool {
+    let Some((target, nonce)) = name
+        .strip_prefix('.')
+        .and_then(|value| value.split_once(".tmp-"))
+    else {
+        return false;
+    };
+    (target == MANIFEST_NAME || is_managed_name(target))
+        && !nonce.is_empty()
+        && nonce
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'-')
+}
+
+fn metadata_len(path: &Path) -> Result<u64> {
+    let metadata = fs::symlink_metadata(path).map_err(io_error)?;
+    if !metadata.file_type().is_file() {
+        return Err(corrupt(
+            "storage byte accounting encountered a non-regular file",
+        ));
+    }
+    Ok(metadata.len())
+}
+
+fn metadata_len_if_file(path: &Path) -> Result<u64> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(metadata.len()),
+        Ok(_) => Err(corrupt("storage manifest is not a regular file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+fn checked_add_usize(left: usize, right: usize) -> Result<usize> {
+    left.checked_add(right)
+        .ok_or_else(|| limit("storage count overflow"))
+}
+
+fn checked_add_u64(left: u64, right: u64) -> Result<u64> {
+    left.checked_add(right)
+        .ok_or_else(|| limit("storage byte count overflow"))
+}
+
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("STORAGE_CORRUPT", message)
+}
+
+fn io_error(error: std::io::Error) -> StableError {
+    StableError::new("IO_ERROR", error.to_string())
+}

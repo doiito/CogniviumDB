@@ -117,6 +117,15 @@ impl Database {
         let resource_index = self.resource_index.read().map_err(lock_error)?;
         let resource_index_delta_seq = resource_index.watermark().delta_seq.0;
         let resource_index_generation = resource_index.descriptor().generation.0;
+        let storage = self.storage.maintenance_snapshot().map_err(storage_error)?;
+        let storage_active_runs = storage.levels.iter().try_fold(0usize, |total, level| {
+            total
+                .checked_add(level.runs)
+                .ok_or_else(|| Error::Corruption {
+                    offset: 0,
+                    reason: "storage run metric overflow".into(),
+                })
+        })?;
         Ok(MetricsSnapshot {
             commit_seq: state.commit_seq,
             observations: state.observations.len(),
@@ -215,7 +224,25 @@ impl Database {
             claim_graph_index_generation,
             resource_index_delta_seq,
             resource_index_generation,
-            storage_head: self.storage.head().map_err(storage_error)?.0,
+            storage_head: storage.logical_head.0,
+            storage_base_watermark: storage.base_watermark.0,
+            storage_durable_delta_watermark: storage.durable_delta_watermark.0,
+            storage_memtable_rows: storage.memtable_rows,
+            storage_memtable_bytes: storage.memtable_bytes,
+            storage_active_runs,
+            storage_freezes_total: storage.freezes_total,
+            storage_compactions_total: storage.compactions_total,
+            storage_retired_pending: storage.retired_pending,
+            storage_reclaim_lease_skips_total: storage.lease_skips_total,
+            storage_quarantined_files_total: storage.quarantined_files_total,
+            storage_quarantined_bytes_total: storage.quarantined_bytes_total,
+            storage_purged_files_total: storage.purged_files_total,
+            storage_purged_bytes_total: storage.purged_bytes_total,
+            storage_orphan_reconciled_total: storage.orphan_reconciled_total,
+            storage_active_bytes: storage.active_bytes,
+            storage_managed_bytes: storage.managed_bytes,
+            storage_physical_amplification_millis: storage.physical_amplification_millis,
+            storage_maintenance_last_error_code: storage.last_error_code,
         })
     }
 
@@ -252,7 +279,7 @@ impl Database {
             wal.sync()?;
             wal.backup_files()
         };
-        let storage_files = self.storage.backup_files().map_err(storage_error)?;
+        let storage_backup = self.storage.backup_view().map_err(storage_error)?;
         fs::create_dir(output).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 Error::Conflict("backup target already exists".into())
@@ -261,7 +288,7 @@ impl Database {
             }
         })?;
         fs::create_dir(output.join("wal"))?;
-        if !storage_files.is_empty() {
+        if !storage_backup.files().is_empty() {
             fs::create_dir(output.join("base"))?;
         }
         let backup_artifact_store =
@@ -311,7 +338,7 @@ impl Database {
             let name = source.file_name().expect("WAL file has name");
             (source.clone(), output.join("wal").join(name))
         }));
-        files.extend(storage_files.into_iter().map(|source| {
+        files.extend(storage_backup.files().iter().map(|source| {
             let name = source.file_name().expect("storage file has name");
             (source.clone(), output.join("base").join(name))
         }));

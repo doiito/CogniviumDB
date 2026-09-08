@@ -5,11 +5,12 @@ use cognivium_common::{Result, StableError};
 use cognivium_storage_delta::{ImmutableRun, compact_runs};
 use cognivium_types::CommitSeq;
 
-use crate::{LocalStorage, corrupt, limit};
+use crate::{LocalStorage, corrupt, lifecycle, limit};
 use crate::{manifest, publisher};
 
 impl LocalStorage {
     pub(crate) fn freeze_locked(&self) -> Result<bool> {
+        self.best_effort_reclaim_locked();
         let capture = {
             let state = self.read_state()?;
             if state.head == state.manifest.durable_delta_watermark {
@@ -47,8 +48,20 @@ impl LocalStorage {
             )
         };
         let (old_manifest, start, end, rows, next_delta, old_runs) = capture;
+        lifecycle::ensure_output_space(
+            &self.directory,
+            lifecycle::maximum_output_bytes(1, &self.config)?,
+            1,
+            &self.config,
+        )?;
         let (bytes, built) =
             ImmutableRun::build_sorted(rows, start, end, 0, self.config.columnar.clone())?;
+        lifecycle::ensure_output_space(
+            &self.directory,
+            crate::usize_to_u64(bytes.len())?,
+            1,
+            &self.config,
+        )?;
         let active_bytes = old_runs.iter().try_fold(bytes.len(), |total, run| {
             total
                 .checked_add(run.encoded_bytes().len())
@@ -103,12 +116,15 @@ impl LocalStorage {
     }
 
     pub(crate) fn compact_until_stable_locked(&self) -> Result<usize> {
+        self.best_effort_reclaim_locked();
         let mut compacted = 0usize;
         while self.compact_once_locked()? {
             compacted = compacted
                 .checked_add(1)
                 .ok_or_else(|| limit("compaction count overflow"))?;
+            self.best_effort_reclaim_locked();
         }
+        self.best_effort_reclaim_locked();
         Ok(compacted)
     }
 
@@ -127,6 +143,17 @@ impl LocalStorage {
             )
         };
         let (old_manifest, old_runs, start, end, level) = capture;
+        lifecycle::ensure_output_space(
+            &self.directory,
+            lifecycle::maximum_output_bytes(1, &self.config)?,
+            1,
+            &self.config,
+        )?;
+        let input_total = old_runs[start..end].iter().try_fold(0usize, |total, run| {
+            total
+                .checked_add(run.encoded_bytes().len())
+                .ok_or_else(|| limit("compaction input byte count overflow"))
+        })?;
         let inputs = old_runs[start..end]
             .iter()
             .map(Arc::as_ref)
@@ -135,15 +162,16 @@ impl LocalStorage {
             .checked_add(1)
             .ok_or_else(|| limit("compaction level exhausted"))?;
         let (bytes, built) = compact_runs(&inputs, output_level, self.config.columnar.clone())?;
+        lifecycle::ensure_output_space(
+            &self.directory,
+            crate::usize_to_u64(bytes.len())?,
+            1,
+            &self.config,
+        )?;
         let old_total = old_runs.iter().try_fold(0usize, |total, run| {
             total
                 .checked_add(run.encoded_bytes().len())
                 .ok_or_else(|| limit("active run byte count overflow"))
-        })?;
-        let input_total = old_runs[start..end].iter().try_fold(0usize, |total, run| {
-            total
-                .checked_add(run.encoded_bytes().len())
-                .ok_or_else(|| limit("compaction input byte count overflow"))
         })?;
         let next_total = old_total
             .checked_sub(input_total)
@@ -173,6 +201,7 @@ impl LocalStorage {
         let mut next_manifest = old_manifest.clone();
         next_manifest.generation = generation;
         next_manifest.runs.splice(start..end, [binding]);
+        let retired = lifecycle::retired_between(&old_manifest, None, &old_runs, &next_manifest)?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
         publisher::publish_manifest(&self.directory, &manifest_bytes)?;
 
@@ -188,6 +217,7 @@ impl LocalStorage {
         }
         state.manifest = next_manifest;
         state.runs.splice(start..end, [Arc::new(reopened)]);
+        state.retired.extend(retired);
         state.compactions_total = state
             .compactions_total
             .checked_add(1)

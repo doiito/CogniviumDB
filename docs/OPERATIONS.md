@@ -16,7 +16,7 @@
 
 新 checkpoint 使用 Columnar Base v2 与 Manifest v3。发布前会重开并深度校验 row group，先发布不可变 `.cvseg`/必要 residual run，再原子替换 `base/MANIFEST.json`；旧 snapshot 通过 `Arc` view 继续读取原视图。备份开始前重新验证 Manifest 的精确 Base/run 集合、文件类型、coverage、长度、CRC 和强摘要，损坏时 fail-closed。v1 JSON 和扁平 v2 Manifest 可打开，并在下一次 freeze/checkpoint 迁移 v3。
 
-post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run；相邻同层 run 达到 fan-in 后级联压实。维护快照区分 logical head、Base watermark、durable delta watermark、memtable rows/bytes、各 level 文件和最近错误。达到 memtable/run hard limit 会保留已进入内存的 WAL commit 并记录 debt；无法再 admission 时返回可重试 backpressure，Engine readiness 降级。应保留 WAL 并执行受控 checkpoint；不得手工删除 Base/run/WAL 文件或编辑 Manifest。旧 generation 尚未自动物理回收，容量规划必须计入 compaction 写放大。
+post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run；相邻同层 run 达到 fan-in 后级联压实。维护快照区分 logical head、Base watermark、durable delta watermark、memtable rows/bytes、各 level 文件、retired debt、lease skip、quarantine/purge、活动/受管 bytes、物理放大和最近错误。新 Manifest 切换后，旧 Base/run 等 reader lease 释放才移入 `base/quarantine/`，再按 grace、文件数和字节预算有界删除；启动会协调严格受管 orphan，未知文件、symlink、特殊文件或目录使启动 fail-closed。备份在复制完整活动集合期间持有 maintenance lease。达到 memtable/run 或目录 bytes/entry hard limit 时返回可重试 backpressure，失败维护不改变活动 Manifest。不得手工删除 Base/run/quarantine/WAL 文件或编辑 Manifest。
 
 ## 故障处置
 
@@ -28,7 +28,7 @@ post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run
 
 ## 容量
 
-持续监控 WAL segment 数、current segment 大小、`storage_head`、`index_delta_seq` 与 durable commit sequence 之间的差值，并预留至少一份完整备份的额外空间。当恢复时间接近 SLO 时应提前生成 checkpoint。当前实现未自动回收 checkpoint watermark 之前的 WAL；在归档/备份保留策略完成前不得手工删除 segment。
+持续监控 WAL segment 数、current segment 大小、`storage_head`、`storage_durable_delta_watermark`、`storage_retired_pending`、`storage_managed_bytes`、`storage_physical_amplification_millis`、`index_delta_seq` 与 durable commit sequence 之间的差值。`max_storage_directory_bytes` 必须至少容纳活动 view、一次配置上限输出和 Manifest 临时文件；`max_directory_entries` 还要容纳活动 run、输出与临时 entry。持续 lease 会使物理放大暂时高于 1×，应定位长查询或备份，而非绕过 lease 删除。仍需预留至少一份完整备份的额外空间。当前实现未自动回收 checkpoint watermark 之前的 WAL；在归档/备份保留策略完成前不得手工删除 segment。
 
 索引运维接口只允许映射到保留租户 `system` 的 API key。先创建 shadow generation，确认状态为 `ready`，再携带 `expected_active_generation` 激活；该字段是防止并发运维覆盖的 CAS 条件。监控全文/向量/资源/Claim 图 generation、各自 delta sequence，以及 artifact open/fallback/quarantine 指标。回滚只接受 catalog 中仍为 `retired` 的 generation，并在提交前验证实际 handle；进程重启或 handle 落后时会从已校验制品追平或从权威状态降级。
 

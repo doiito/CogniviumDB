@@ -551,6 +551,406 @@ fn hard_run_limit_keeps_committed_rows_in_memory_then_backpressures_atomically()
 }
 
 #[test]
+fn run_reclamation_waits_for_pinned_snapshot_and_then_purges() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = maintenance_config(2);
+    let storage = LocalStorage::open_with_config(directory.path(), config).unwrap();
+    for seq in 1..=2 {
+        publish(
+            &storage,
+            seq,
+            &ResourceId::parse(format!("leased-{seq}")).unwrap(),
+            "lease.type",
+            MutationOperation::Put,
+            b"value",
+        );
+    }
+    let first_manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.path().join("base/MANIFEST.json")).unwrap())
+            .unwrap();
+    let first_run = first_manifest["runs"][0]["file"]["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pinned = storage.snapshot(CommitSeq(2)).unwrap();
+
+    for seq in 3..=4 {
+        publish(
+            &storage,
+            seq,
+            &ResourceId::parse(format!("leased-{seq}")).unwrap(),
+            "lease.type",
+            MutationOperation::Put,
+            b"value",
+        );
+    }
+    let before = storage.maintenance_snapshot().unwrap();
+    assert_eq!(before.retired_pending, 1);
+    assert!(before.lease_skips_total >= 1);
+    assert!(directory.path().join("base").join(&first_run).exists());
+    assert_eq!(pinned.scan_type("lease.type").unwrap().len(), 2);
+
+    drop(pinned);
+    let reclaimed = storage.reclaim_storage().unwrap();
+    assert_eq!(reclaimed.retired_pending, 0);
+    assert_eq!(reclaimed.quarantined_files, 1);
+    assert_eq!(reclaimed.purged_files, 1);
+    assert!(!directory.path().join("base").join(first_run).exists());
+    let after = storage.maintenance_snapshot().unwrap();
+    assert_eq!(after.managed_bytes, after.active_bytes);
+    assert_eq!(after.physical_amplification_millis, 1_000);
+}
+
+#[test]
+fn base_reclamation_waits_for_pinned_snapshot() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = LocalStorage::open(directory.path()).unwrap();
+    publish(
+        &storage,
+        1,
+        &ResourceId::parse("base-lease-1").unwrap(),
+        "lease.type",
+        MutationOperation::Put,
+        b"one",
+    );
+    storage.checkpoint(CommitSeq(1)).unwrap();
+    let old_base = storage
+        .backup_files()
+        .unwrap()
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|value| value == "cvseg"))
+        .unwrap();
+    let pinned = storage.snapshot(CommitSeq(1)).unwrap();
+    publish(
+        &storage,
+        2,
+        &ResourceId::parse("base-lease-2").unwrap(),
+        "lease.type",
+        MutationOperation::Put,
+        b"two",
+    );
+    storage.checkpoint(CommitSeq(2)).unwrap();
+    assert!(old_base.exists());
+    assert_eq!(storage.maintenance_snapshot().unwrap().retired_pending, 1);
+    assert_eq!(pinned.scan_type("lease.type").unwrap().len(), 1);
+    drop(pinned);
+    storage.reclaim_storage().unwrap();
+    assert!(!old_base.exists());
+    assert_eq!(storage.maintenance_snapshot().unwrap().retired_pending, 0);
+}
+
+#[test]
+fn startup_reconciles_managed_orphan_with_bounded_purge() {
+    let directory = tempfile::tempdir().unwrap();
+    let base = directory.path().join("base");
+    fs::create_dir(&base).unwrap();
+    fs::write(base.join("BASE-00000000000000000001.cvseg"), b"orphan-one").unwrap();
+    fs::write(
+        base.join("RUN-00000000000000000002-0000.cvdelta"),
+        b"orphan-two",
+    )
+    .unwrap();
+    let config = LocalStorageConfig {
+        max_purge_files: 1,
+        ..LocalStorageConfig::default()
+    };
+
+    let storage = LocalStorage::open_with_config(directory.path(), config).unwrap();
+    let opened = storage.maintenance_snapshot().unwrap();
+    assert_eq!(opened.orphan_reconciled_total, 2);
+    assert_eq!(opened.quarantined_files_total, 2);
+    assert_eq!(opened.purged_files_total, 1);
+    assert_eq!(
+        fs::read_dir(base.join("quarantine"))
+            .unwrap()
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap()
+            .len(),
+        1
+    );
+    let next = storage.reclaim_storage().unwrap();
+    assert_eq!(next.purged_files, 1);
+    assert!(
+        fs::read_dir(base.join("quarantine"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn startup_rejects_unmanaged_files_and_symbolic_links() {
+    let unknown = tempfile::tempdir().unwrap();
+    fs::create_dir(unknown.path().join("base")).unwrap();
+    fs::write(unknown.path().join("base/notes.txt"), b"do not delete").unwrap();
+    assert_eq!(
+        LocalStorage::open(unknown.path()).unwrap_err().code,
+        "STORAGE_CORRUPT"
+    );
+    assert_eq!(
+        fs::read(unknown.path().join("base/notes.txt")).unwrap(),
+        b"do not delete"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        use std::os::unix::fs::symlink;
+
+        let linked = tempfile::tempdir().unwrap();
+        fs::create_dir(linked.path().join("base")).unwrap();
+        let target = linked.path().join("outside");
+        fs::write(&target, b"outside").unwrap();
+        symlink(
+            &target,
+            linked.path().join("base/BASE-00000000000000000001.cvseg"),
+        )
+        .unwrap();
+        assert_eq!(
+            LocalStorage::open(linked.path()).unwrap_err().code,
+            "STORAGE_CORRUPT"
+        );
+        assert_eq!(fs::read(target).unwrap(), b"outside");
+
+        let linked_base = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        symlink(external.path(), linked_base.path().join("base")).unwrap();
+        assert_eq!(
+            LocalStorage::open(linked_base.path()).unwrap_err().code,
+            "STORAGE_CORRUPT"
+        );
+        assert!(fs::read_dir(external.path()).unwrap().next().is_none());
+
+        let non_utf = tempfile::tempdir().unwrap();
+        fs::create_dir(non_utf.path().join("base")).unwrap();
+        fs::write(
+            non_utf
+                .path()
+                .join("base")
+                .join(OsString::from_vec(vec![0xff])),
+            b"unknown",
+        )
+        .unwrap();
+        assert_eq!(
+            LocalStorage::open(non_utf.path()).unwrap_err().code,
+            "STORAGE_CORRUPT"
+        );
+    }
+}
+
+#[test]
+fn storage_space_admission_preserves_view_and_recovers_after_lease_release() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut columnar = LocalStorageConfig::default().columnar;
+    columnar.max_payload_bytes = 500_000;
+    columnar.max_total_payload_bytes = 1_500_000;
+    columnar.max_segment_bytes = 2_000_000;
+    let config = LocalStorageConfig {
+        columnar,
+        max_batch_rows: 2,
+        max_batch_bytes: 500_000,
+        freeze_rows: 10,
+        freeze_bytes: 1_000_000,
+        memtable_hard_rows: 20,
+        memtable_hard_bytes: 2_000_000,
+        max_manifest_bytes: 50_000,
+        max_storage_directory_bytes: 2_650_000,
+        max_purge_bytes: 2_000_000,
+        ..LocalStorageConfig::default()
+    };
+    let storage = LocalStorage::open_with_config(directory.path(), config).unwrap();
+    publish(
+        &storage,
+        1,
+        &ResourceId::parse("large-base").unwrap(),
+        "space.type",
+        MutationOperation::Put,
+        &vec![7; 400_000],
+    );
+    storage.checkpoint(CommitSeq(1)).unwrap();
+    let pinned = storage.snapshot(CommitSeq(1)).unwrap();
+    publish(
+        &storage,
+        2,
+        &ResourceId::parse("small-2").unwrap(),
+        "space.type",
+        MutationOperation::Put,
+        b"two",
+    );
+    storage.checkpoint(CommitSeq(2)).unwrap();
+    publish(
+        &storage,
+        3,
+        &ResourceId::parse("small-3").unwrap(),
+        "space.type",
+        MutationOperation::Put,
+        b"three",
+    );
+    let before = storage.backup_files().unwrap();
+    let error = storage.checkpoint(CommitSeq(3)).unwrap_err();
+    assert_eq!(error.code, "STORAGE_BACKPRESSURE");
+    assert!(error.retryable);
+    assert_eq!(storage.backup_files().unwrap(), before);
+    assert_eq!(
+        storage.maintenance_snapshot().unwrap().base_watermark,
+        CommitSeq(2)
+    );
+    assert_eq!(
+        storage
+            .snapshot(CommitSeq(3))
+            .unwrap()
+            .scan_type("space.type")
+            .unwrap()
+            .len(),
+        3
+    );
+
+    drop(pinned);
+    storage.reclaim_storage().unwrap();
+    storage.checkpoint(CommitSeq(3)).unwrap();
+    assert_eq!(
+        storage.maintenance_snapshot().unwrap().base_watermark,
+        CommitSeq(3)
+    );
+}
+
+#[test]
+fn backup_view_holds_the_maintenance_lease() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = LocalStorage::open(directory.path()).unwrap();
+    let backup = storage.backup_view().unwrap();
+    assert!(storage.maintenance.try_lock().is_err());
+    assert!(backup.files().is_empty());
+    drop(backup);
+    assert!(storage.maintenance.try_lock().is_ok());
+}
+
+#[test]
+fn restart_preserves_active_view_and_removes_completed_orphan() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = maintenance_config(2);
+    let storage = LocalStorage::open_with_config(directory.path(), config.clone()).unwrap();
+    for seq in 1..=2 {
+        publish(
+            &storage,
+            seq,
+            &ResourceId::parse(format!("restart-{seq}")).unwrap(),
+            "restart.type",
+            MutationOperation::Put,
+            b"value",
+        );
+    }
+    let active_run = storage
+        .backup_files()
+        .unwrap()
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|value| value == "cvdelta"))
+        .unwrap();
+    let orphan = directory
+        .path()
+        .join("base/RUN-99999999999999999999-0000.cvdelta");
+    fs::copy(active_run, &orphan).unwrap();
+    drop(storage);
+
+    let reopened = LocalStorage::open_with_config(directory.path(), config).unwrap();
+    assert!(!orphan.exists());
+    let metrics = reopened.maintenance_snapshot().unwrap();
+    assert_eq!(metrics.orphan_reconciled_total, 1);
+    assert_eq!(metrics.purged_files_total, 1);
+    assert_eq!(metrics.managed_bytes, metrics.active_bytes);
+    assert_eq!(
+        reopened
+            .snapshot(CommitSeq(2))
+            .unwrap()
+            .scan_type("restart.type")
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn quarantine_grace_and_byte_budget_are_enforced() {
+    let grace_directory = tempfile::tempdir().unwrap();
+    let grace_base = grace_directory.path().join("base");
+    fs::create_dir(&grace_base).unwrap();
+    fs::write(
+        grace_base.join("BASE-00000000000000000001.cvseg"),
+        b"retained",
+    )
+    .unwrap();
+    let grace_config = LocalStorageConfig {
+        quarantine_grace_seconds: 3_600,
+        ..LocalStorageConfig::default()
+    };
+    let grace_storage =
+        LocalStorage::open_with_config(grace_directory.path(), grace_config).unwrap();
+    assert_eq!(
+        grace_storage
+            .maintenance_snapshot()
+            .unwrap()
+            .purged_files_total,
+        0
+    );
+    assert_eq!(grace_storage.reclaim_storage().unwrap().purged_files, 0);
+    assert_eq!(
+        fs::read_dir(grace_base.join("quarantine")).unwrap().count(),
+        1
+    );
+
+    let budget_directory = tempfile::tempdir().unwrap();
+    let budget_base = budget_directory.path().join("base");
+    fs::create_dir(&budget_base).unwrap();
+    fs::write(
+        budget_base.join("BASE-00000000000000000001.cvseg"),
+        b"larger-than-budget",
+    )
+    .unwrap();
+    let budget_config = LocalStorageConfig {
+        max_purge_bytes: 4,
+        ..LocalStorageConfig::default()
+    };
+    let budget_storage =
+        LocalStorage::open_with_config(budget_directory.path(), budget_config).unwrap();
+    assert_eq!(
+        budget_storage
+            .maintenance_snapshot()
+            .unwrap()
+            .purged_files_total,
+        0
+    );
+    assert_eq!(budget_storage.reclaim_storage().unwrap().purged_files, 0);
+    assert_eq!(
+        fs::read_dir(budget_base.join("quarantine"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn startup_enforces_total_entry_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let base = directory.path().join("base");
+    fs::create_dir(&base).unwrap();
+    for ordinal in 0..70 {
+        fs::write(base.join(format!("BASE-{ordinal:020}.cvseg")), b"orphan").unwrap();
+    }
+    let config = LocalStorageConfig {
+        max_directory_entries: 70,
+        max_purge_files: 70,
+        ..LocalStorageConfig::default()
+    };
+    assert_eq!(
+        LocalStorage::open_with_config(directory.path(), config)
+            .unwrap_err()
+            .code,
+        "STORAGE_LIMIT"
+    );
+}
+
+#[test]
 fn v3_manifest_rejects_broken_coverage_and_invalid_config_fails_fast() {
     let directory = tempfile::tempdir().unwrap();
     let config = maintenance_config(2);

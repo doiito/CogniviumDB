@@ -69,7 +69,7 @@ Storage API 的 `scan_type_batches` 使用 1..=65,536 行的显式 batch，并�
 
 memtable 达到 soft row/byte 阈值后按 MVCC key 有序冻结。run 外层保存独立 magic/version/feature、level、连续 coverage start/end、row count、inner length、header CRC、内部列式 segment、BLAKE3 和 footer CRC。空 run 可证明没有 mutation 的 commit 区间；任何非空行必须位于 coverage 内。
 
-Manifest v3 的 run coverage 必须从 `base_watermark + 1` 无缝连接到 `durable_delta_watermark`。恢复以 durable delta watermark 作为 storage head，先与 WAL 重叠部分逐 commit 对拍，再重放尾部。达到 fan-in 的相邻同层 run 稳定归并到下一层；没有 oldest-safe-snapshot 水位时保留全部版本和 tombstone。checkpoint 可落在 run 内，此时原子发布新 Base 和 `target + 1` 开始的 residual run。当前 checkpoint 仍构建单个 Base；多 Base segment streaming writer 和旧文件物理回收是下一阶段。
+Manifest v3 的 run coverage 必须从 `base_watermark + 1` 无缝连接到 `durable_delta_watermark`。恢复以 durable delta watermark 作为 storage head，先与 WAL 重叠部分逐 commit 对拍，再重放尾部。达到 fan-in 的相邻同层 run 稳定归并到下一层；没有 oldest-safe-snapshot 水位时保留全部版本和 tombstone。checkpoint 可落在 run 内，此时原子发布新 Base 和 `target + 1` 开始的 residual run。被新 Manifest 淘汰的文件等待 reader lease，随后移入 `base/quarantine/` 并按 grace、文件数和字节预算删除；重启只协调严格受管且未引用的完整文件，未知文件或 symlink fail-closed。当前 checkpoint 仍构建单个 Base；multi-Base streaming writer 是下一阶段。
 
 ## 兼容
 

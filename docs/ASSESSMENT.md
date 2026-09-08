@@ -20,6 +20,6 @@
 
 持久 BM25/ANN/Claim 图已作为显式启用的 generation provider 完成不可变制品发布、重开校验、增量追平、并发切换、回滚、备份恢复、损坏隔离和精确降级闭环；默认仍保持精确或权威 oracle，直到分层规模与目标介质认证完成。
 
-Storage Engine v2 已把单文件 JSON checkpoint 替换为可验证列式 row group，并完成独立持久 run envelope、自动 freeze、Manifest v3 连续覆盖证明、稳定 k-way MVCC 批量 scan、分层 compaction、任意 target run 拆分、v1/v2 迁移、pinned view、结构化反压和 100k/1m oracle 基线。checkpoint 仍输出单个 Base 且编码阶段物化全部目标行；旧 generation 物理回收、typed property 列和目标介质并发/冷缓存认证继续推进。
+Storage Engine v2 已把单文件 JSON checkpoint 替换为可验证列式 row group，并完成独立持久 run envelope、自动 freeze、Manifest v3 连续覆盖证明、稳定 k-way MVCC 批量 scan、分层 compaction、任意 target run 拆分、v1/v2 迁移、pinned view、reader/backup lease、启动 orphan 协调、两阶段物理回收、bytes/entry admission、结构化指标和 100k/1m oracle 基线。checkpoint 仍输出单个 Base 且编码阶段物化全部目标行；typed property 列和目标介质并发/冷缓存认证继续推进。
 
-未宣称完成：完整通用查询语言、JSON-LD 规范全覆盖、列式存储旧文件物理回收/多 Base segment/typed projection、在线副本、加密存储、多语言 SDK、30 天 soak 认证以及独立安全审计。精确状态和每项门禁见 [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md)。
+未宣称完成：完整通用查询语言、JSON-LD 规范全覆盖、列式存储 multi-Base segment/typed projection、在线副本、加密存储、多语言 SDK、30 天 soak 认证以及独立安全审计。精确状态和每项门禁见 [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md)。

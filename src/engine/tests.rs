@@ -867,24 +867,31 @@ fn memory_provenance_receipt_and_cdc_cursor_are_durable() {
 fn working_memory_expires_on_authoritative_read_path() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
-    db.upsert_memory(
-        "tenant-a",
-        "working-1",
-        &MemoryWriteRequest {
-            id: None,
-            kind: MemoryKind::Working,
-            agent_id: "agent-a".into(),
-            content: serde_json::json!({"temporary": true}),
-            text: String::new(),
-            source_digest: None,
-            provenance_ids: Vec::new(),
-            expires_at: Some(now_millis() + 20),
-            expected_version: None,
-        },
-    )
-    .unwrap();
+    let created = db
+        .upsert_memory(
+            "tenant-a",
+            "working-1",
+            &MemoryWriteRequest {
+                id: None,
+                kind: MemoryKind::Working,
+                agent_id: "agent-a".into(),
+                content: serde_json::json!({"temporary": true}),
+                text: String::new(),
+                source_digest: None,
+                provenance_ids: Vec::new(),
+                expires_at: Some(now_millis() + 60_000),
+                expected_version: None,
+            },
+        )
+        .unwrap();
     assert_eq!(db.memories("tenant-a", None).unwrap().len(), 1);
-    std::thread::sleep(std::time::Duration::from_millis(30));
+    db.state
+        .write()
+        .unwrap()
+        .memories
+        .get_mut(&created.id)
+        .unwrap()
+        .expires_at = Some(now_millis() - 1);
     assert!(db.memories("tenant-a", None).unwrap().is_empty());
 }
 

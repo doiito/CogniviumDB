@@ -2,6 +2,7 @@
 
 mod checkpoint;
 mod config;
+mod lifecycle;
 mod maintenance;
 mod manifest;
 mod publisher;
@@ -44,6 +45,39 @@ pub struct StorageMaintenanceSnapshot {
     pub freezes_total: u64,
     pub compactions_total: u64,
     pub last_error_code: Option<String>,
+    pub retired_pending: usize,
+    pub lease_skips_total: u64,
+    pub quarantined_files_total: u64,
+    pub quarantined_bytes_total: u64,
+    pub purged_files_total: u64,
+    pub purged_bytes_total: u64,
+    pub orphan_reconciled_total: u64,
+    pub active_bytes: u64,
+    pub managed_bytes: u64,
+    pub physical_amplification_millis: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct StorageReclaimReport {
+    pub retired_pending: usize,
+    pub leased_skipped: usize,
+    pub quarantined_files: usize,
+    pub quarantined_bytes: u64,
+    pub purged_files: usize,
+    pub purged_bytes: u64,
+    pub orphan_reconciled: usize,
+}
+
+#[derive(Debug)]
+pub struct StorageBackupLease<'a> {
+    _maintenance: MutexGuard<'a, ()>,
+    files: Vec<PathBuf>,
+}
+
+impl StorageBackupLease<'_> {
+    pub fn files(&self) -> &[PathBuf] {
+        &self.files
+    }
 }
 
 #[derive(Debug)]
@@ -56,6 +90,13 @@ pub(crate) struct State {
     freezes_total: u64,
     compactions_total: u64,
     last_error_code: Option<String>,
+    retired: Vec<lifecycle::RetiredFile>,
+    lease_skips_total: u64,
+    quarantined_files_total: u64,
+    quarantined_bytes_total: u64,
+    purged_files_total: u64,
+    purged_bytes_total: u64,
+    orphan_reconciled_total: u64,
 }
 
 #[derive(Debug)]
@@ -75,6 +116,10 @@ impl LocalStorage {
         config.validate()?;
         let directory = database_dir.join("base");
         fs::create_dir_all(&directory).map_err(manifest::io_error)?;
+        let directory_metadata = fs::symlink_metadata(&directory).map_err(manifest::io_error)?;
+        if !directory_metadata.file_type().is_dir() {
+            return Err(corrupt("storage base path is not a directory"));
+        }
         let opened = manifest::open(&directory, &config)?;
         let (manifest, base, runs) = opened.map_or_else(
             || (Manifest::empty(), None, Vec::new()),
@@ -86,6 +131,7 @@ impl LocalStorage {
                 )
             },
         );
+        let startup = lifecycle::reconcile_startup(&directory, &manifest, &config)?;
         let head = manifest.durable_delta_watermark;
         let delta = DeltaMemTable::new(config.delta_limits())?;
         Ok(Self {
@@ -100,6 +146,13 @@ impl LocalStorage {
                 freezes_total: 0,
                 compactions_total: 0,
                 last_error_code: None,
+                retired: Vec::new(),
+                lease_skips_total: 0,
+                quarantined_files_total: usize_to_u64(startup.quarantined_files)?,
+                quarantined_bytes_total: startup.quarantined_bytes,
+                purged_files_total: usize_to_u64(startup.purged_files)?,
+                purged_bytes_total: startup.purged_bytes,
+                orphan_reconciled_total: usize_to_u64(startup.orphan_reconciled)?,
             }),
             maintenance: Mutex::new(()),
         })
@@ -110,11 +163,21 @@ impl LocalStorage {
     }
 
     pub fn backup_files(&self) -> Result<Vec<PathBuf>> {
-        let _maintenance = self.lock_maintenance()?;
-        manifest::active_files(&self.directory, &self.config)
+        Ok(self.backup_view()?.files)
+    }
+
+    pub fn backup_view(&self) -> Result<StorageBackupLease<'_>> {
+        let maintenance = self.lock_maintenance()?;
+        let files = manifest::active_files(&self.directory, &self.config)?;
+        Ok(StorageBackupLease {
+            _maintenance: maintenance,
+            files,
+        })
     }
 
     pub fn maintenance_snapshot(&self) -> Result<StorageMaintenanceSnapshot> {
+        let _maintenance = self.lock_maintenance()?;
+        let managed_bytes = lifecycle::managed_directory_bytes(&self.directory, &self.config)?;
         let state = self.read_state()?;
         let mut levels = BTreeMap::<u8, (usize, usize)>::new();
         for (binding, run) in state.manifest.runs.iter().zip(&state.runs) {
@@ -128,6 +191,15 @@ impl LocalStorage {
                 .checked_add(run.encoded_bytes().len())
                 .ok_or_else(|| limit("run metric byte count overflow"))?;
         }
+        let active_bytes = lifecycle::active_bytes(&self.directory, &state.manifest)?;
+        let physical_amplification_millis = if active_bytes == 0 {
+            0
+        } else {
+            managed_bytes
+                .checked_mul(1_000)
+                .and_then(|bytes| bytes.checked_div(active_bytes))
+                .unwrap_or(u64::MAX)
+        };
         Ok(StorageMaintenanceSnapshot {
             logical_head: state.head,
             base_watermark: state.manifest.base_watermark,
@@ -141,6 +213,16 @@ impl LocalStorage {
             freezes_total: state.freezes_total,
             compactions_total: state.compactions_total,
             last_error_code: state.last_error_code.clone(),
+            retired_pending: state.retired.len(),
+            lease_skips_total: state.lease_skips_total,
+            quarantined_files_total: state.quarantined_files_total,
+            quarantined_bytes_total: state.quarantined_bytes_total,
+            purged_files_total: state.purged_files_total,
+            purged_bytes_total: state.purged_bytes_total,
+            orphan_reconciled_total: state.orphan_reconciled_total,
+            active_bytes,
+            managed_bytes,
+            physical_amplification_millis,
         })
     }
 
@@ -154,6 +236,11 @@ impl LocalStorage {
     pub fn compact_delta(&self) -> Result<usize> {
         let _maintenance = self.lock_maintenance()?;
         self.compact_until_stable_locked()
+    }
+
+    pub fn reclaim_storage(&self) -> Result<StorageReclaimReport> {
+        let _maintenance = self.lock_maintenance()?;
+        self.reclaim_locked()
     }
 
     pub(crate) fn read_state(&self) -> Result<RwLockReadGuard<'_, State>> {
@@ -311,7 +398,9 @@ impl StorageEngine for LocalStorage {
 
     fn checkpoint(&self, target: CommitSeq) -> Result<Checkpoint> {
         let _maintenance = self.lock_maintenance()?;
-        self.checkpoint_locked(target)
+        let checkpoint = self.checkpoint_locked(target)?;
+        self.best_effort_reclaim_locked();
+        Ok(checkpoint)
     }
 }
 
@@ -328,6 +417,10 @@ pub(crate) fn corrupt(message: impl Into<String>) -> StableError {
 
 pub(crate) fn limit(message: impl Into<String>) -> StableError {
     StableError::new("STORAGE_LIMIT", message)
+}
+
+pub(crate) fn usize_to_u64(value: usize) -> Result<u64> {
+    u64::try_from(value).map_err(|_| limit("storage count exceeds u64"))
 }
 
 #[cfg(test)]

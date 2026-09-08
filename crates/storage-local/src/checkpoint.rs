@@ -7,11 +7,12 @@ use cognivium_storage_columnar::SegmentReader;
 use cognivium_storage_delta::{ImmutableRun, merge_physical_rows_through, rows_after};
 use cognivium_types::CommitSeq;
 
-use crate::{LocalStorage, corrupt};
+use crate::{LocalStorage, corrupt, lifecycle, limit};
 use crate::{manifest, publisher};
 
 impl LocalStorage {
     pub(crate) fn checkpoint_locked(&self, target: CommitSeq) -> Result<Checkpoint> {
+        self.best_effort_reclaim_locked();
         let capture = {
             let state = self.read_state()?;
             if target > state.head {
@@ -38,6 +39,17 @@ impl LocalStorage {
             )
         };
         let (head, old_manifest, old_base, old_runs, delta_rows, next_delta) = capture;
+        let crossing = old_manifest
+            .runs
+            .iter()
+            .position(|run| run.coverage_start <= target && target < run.coverage_end);
+        let output_files = 1usize + usize::from(crossing.is_some());
+        lifecycle::ensure_output_space(
+            &self.directory,
+            lifecycle::maximum_output_bytes(output_files, &self.config)?,
+            output_files,
+            &self.config,
+        )?;
         let readers = old_base
             .iter()
             .map(Arc::as_ref)
@@ -47,10 +59,6 @@ impl LocalStorage {
         let (base_bytes, built_base) =
             SegmentReader::build_sorted(base_rows, self.config.columnar.clone())?;
 
-        let crossing = old_manifest
-            .runs
-            .iter()
-            .position(|run| run.coverage_start <= target && target < run.coverage_end);
         let residual = crossing
             .map(|index| {
                 let binding = &old_manifest.runs[index];
@@ -71,6 +79,22 @@ impl LocalStorage {
             })
             .transpose()?
             .flatten();
+
+        let actual_output_bytes =
+            residual
+                .as_ref()
+                .map_or(Ok(base_bytes.len()), |(bytes, _)| {
+                    base_bytes
+                        .len()
+                        .checked_add(bytes.len())
+                        .ok_or_else(|| limit("checkpoint output byte count overflow"))
+                })?;
+        lifecycle::ensure_output_space(
+            &self.directory,
+            crate::usize_to_u64(actual_output_bytes)?,
+            output_files,
+            &self.config,
+        )?;
 
         let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
         let base_name = publisher::base_name(generation);
@@ -131,6 +155,12 @@ impl LocalStorage {
             base: Some(base_binding),
             runs: next_bindings,
         };
+        let retired = lifecycle::retired_between(
+            &old_manifest,
+            old_base.as_ref(),
+            &old_runs,
+            &next_manifest,
+        )?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
         publisher::publish_manifest(&self.directory, &manifest_bytes)?;
 
@@ -148,6 +178,7 @@ impl LocalStorage {
         state.manifest = next_manifest;
         state.base = Some(Arc::new(reopened_base));
         state.runs = next_runs;
+        state.retired.extend(retired);
         state.delta = next_delta;
         state.last_error_code = None;
         Ok(Checkpoint {
