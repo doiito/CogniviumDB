@@ -12,6 +12,8 @@ Phase 4 的 Manifest v4 有序 Base 范围目录、ResourceID 原子分段、可
 
 跨 x86-64/ARM64 的 canonical 格式、CPU kernel registry、SIMD runtime dispatch、可选 Linux 异步 I/O、durability 顺序、精细 workload/统计方法和默认启用阈值由 [ADR-0031](adr/0031-cross-architecture-performance-and-io-acceleration.md) 约束。multi-Base scalar/blocking 基线和 profile 先完成；任何硬件 backend 在独立测量通过前不得直接成为生产默认。
 
+首轮 1m multi-Base profile 发现无界 decoded row-group cache 仍使峰值 RSS 随全库增长；根因、双维度 limit、LRU 并发协议、oversized bypass 和复测门禁见 [ADR-0032](adr/0032-bounded-row-group-cache.md)。该 cache 门禁必须先于 SIMD 和异步 I/O，以免用硬件吞吐掩盖无界资源所有权。
+
 ## 目标与非目标
 
 Storage Engine v2 提供 WAL 派生的列式 base、有序 delta、批量 MVCC merge、原子 checkpoint/compaction、格式迁移和有界维护。它不改变 Engine 的知识语义，不让 storage 判断 ACL/Claim 真值，也不为 DeltaStore 建立独立事务提交。
