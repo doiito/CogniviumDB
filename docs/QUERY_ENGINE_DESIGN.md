@@ -66,6 +66,8 @@ LogicalPlan 使用枚举树表达语义算子，PhysicalPlan 独立表达访问�
 
 Provider-neutral index access path 采用 [ADR-0012](adr/0012-provider-neutral-index-access-paths.md)：query crate 只接收算法无关的候选能力、predicate ordinal、成本与水位，Engine 才持有具体 index handle。已实现 current-snapshot Resource exact lookup；Planner 在多个可编码谓词中稳定选择最低成本驱动项，并把选择写入 physical digest。执行器完整取得候选后回到权威 State 复核 tenant、双时态、删除和全部 predicate，任何陈旧、错误或过预算都丢弃候选并回退 authority scan；trace 分离 planned/actual operator、candidate rows 和 degradation reason。
 
+热路径统计目录采用 [ADR-0013](adr/0013-versioned-incremental-statistics-catalog.md)：以 durable record 的 before/after mutation 同步维护 tenant/domain 行数、typed exact frequency 和 Claim identity degree，watermark 与 commit sequence 同步推进；current snapshot 使用 O(predicate count) 目录读取，历史或不一致水位回退 snapshot scan。统计只影响成本，不能替代任何权威过滤。
+
 ## 验收门禁
 
 - tokenizer/parser：大小写、空白、转义、参数、非法 token、尾随语句、深度和长度限制。
