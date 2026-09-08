@@ -3,7 +3,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
-use cognivium_storage_columnar::{PhysicalRow, SegmentReader, SortedSegmentEncoder};
+use cognivium_storage_columnar::{
+    PhysicalRow, RowGroupCachePool, SegmentReader, SortedSegmentEncoder,
+};
 use cognivium_storage_delta::PhysicalMergeCursor;
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -118,6 +120,7 @@ pub(crate) fn publish_bases(
     tail: Vec<PhysicalRow>,
     target: CommitSeq,
     config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
 ) -> Result<PublishedBases> {
     let mut cursor = PhysicalMergeCursor::through(readers, tail, target)?;
     let mut accumulator = SegmentAccumulator::new(config)?;
@@ -134,6 +137,7 @@ pub(crate) fn publish_bases(
                 &mut accumulator,
                 &mut outputs,
                 config,
+                cache,
             )?;
         }
         accumulator.push(row, config)?;
@@ -145,6 +149,7 @@ pub(crate) fn publish_bases(
             &mut accumulator,
             &mut outputs,
             config,
+            cache,
         )?;
     }
     Ok(PublishedBases {
@@ -163,6 +168,7 @@ fn publish_accumulated(
     accumulator: &mut SegmentAccumulator,
     outputs: &mut BaseOutputs,
     config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
 ) -> Result<()> {
     if outputs.bindings.len() >= config.max_base_segments {
         return Err(limit("checkpoint exceeds the active base segment limit"));
@@ -213,7 +219,8 @@ fn publish_accumulated(
         ));
     }
     drop(bytes);
-    let reopened = SegmentReader::open(reopened_bytes.clone(), base_limits(config))?;
+    let reopened =
+        SegmentReader::open_with_cache(reopened_bytes.clone(), base_limits(config), cache.clone())?;
     if reopened.row_count() != stats.rows {
         return Err(corrupt(
             "published checkpoint segment row count changed after reopen",

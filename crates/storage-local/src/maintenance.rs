@@ -81,7 +81,11 @@ impl LocalStorage {
             return Err(corrupt("published delta run differs from constructed run"));
         }
         drop(bytes);
-        let reopened = ImmutableRun::open(reopened_bytes.clone(), self.config.columnar.clone())?;
+        let reopened = ImmutableRun::open_with_cache(
+            reopened_bytes.clone(),
+            self.config.columnar.clone(),
+            self.row_group_cache.clone(),
+        )?;
         let binding = manifest::bind_run(
             publisher::file_id(generation, 0),
             name,
@@ -201,7 +205,11 @@ impl LocalStorage {
             ));
         }
         drop(bytes);
-        let reopened = ImmutableRun::open(reopened_bytes.clone(), self.config.columnar.clone())?;
+        let reopened = ImmutableRun::open_with_cache(
+            reopened_bytes.clone(),
+            self.config.columnar.clone(),
+            self.row_group_cache.clone(),
+        )?;
         let binding = manifest::bind_run(
             publisher::file_id(generation, 0),
             name,

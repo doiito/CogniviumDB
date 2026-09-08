@@ -65,6 +65,7 @@ impl LocalStorage {
             delta_rows,
             target,
             &self.config,
+            &self.row_group_cache,
         )?;
 
         let residual = crossing
@@ -108,8 +109,11 @@ impl LocalStorage {
                 let name = publisher::run_name(generation, ordinal);
                 let path = publisher::publish_immutable(&self.directory, &name, residual_bytes)?;
                 let reopened_bytes = fs::read(path).map_err(manifest::io_error)?;
-                let reopened =
-                    ImmutableRun::open(reopened_bytes.clone(), self.config.columnar.clone())?;
+                let reopened = ImmutableRun::open_with_cache(
+                    reopened_bytes.clone(),
+                    self.config.columnar.clone(),
+                    self.row_group_cache.clone(),
+                )?;
                 if reopened.encoded_bytes().as_ref() != built_run.encoded_bytes().as_ref() {
                     return Err(corrupt(
                         "published residual run differs from constructed bytes",

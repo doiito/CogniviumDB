@@ -35,6 +35,7 @@ pub(crate) struct ParsedSegment {
     pub min_commit: CommitSeq,
     pub max_commit: CommitSeq,
     pub decoded_estimated_bytes: usize,
+    pub content_digest: [u8; 32],
 }
 
 pub(crate) fn encode(mut rows: Vec<PhysicalRow>, limits: &ColumnarLimits) -> Result<Vec<u8>> {
@@ -234,6 +235,9 @@ pub(crate) fn parse(bytes: &[u8], limits: &ColumnarLimits) -> Result<ParsedSegme
         .checked_sub(FOOTER_LEN)
         .ok_or_else(|| corrupt("segment footer is truncated"))?;
     verify_footer(bytes, footer_offset, directory_offset)?;
+    let content_digest = bytes[footer_offset + 24..footer_offset + 56]
+        .try_into()
+        .map_err(|_| corrupt("segment content digest is truncated"))?;
     let expected_directory_len = DIRECTORY_HEADER_LEN
         .checked_add(
             group_count
@@ -326,6 +330,7 @@ pub(crate) fn parse(bytes: &[u8], limits: &ColumnarLimits) -> Result<ParsedSegme
         min_commit,
         max_commit,
         decoded_estimated_bytes,
+        content_digest,
     })
 }
 

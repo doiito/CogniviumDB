@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cognivium_common::{Digest, Result, StableError};
-use cognivium_storage_columnar::{PhysicalRow, RowOperation, SegmentReader};
+use cognivium_storage_columnar::{PhysicalRow, RowGroupCachePool, RowOperation, SegmentReader};
 use cognivium_storage_delta::ImmutableRun;
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -27,6 +27,7 @@ pub(crate) struct OpenedManifest {
 pub(crate) fn open(
     directory: &Path,
     config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
 ) -> Result<Option<OpenedManifest>> {
     let manifest_path = directory.join("MANIFEST.json");
     if !manifest_path.exists() {
@@ -47,9 +48,9 @@ pub(crate) fn open(
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| corrupt("storage manifest has no format version"))?;
     match version {
-        1 | 2 => open_legacy_manifest(directory, &bytes, config),
-        3 => open_v3(directory, &bytes, config),
-        4 => open_v4(directory, &bytes, config),
+        1 | 2 => open_legacy_manifest(directory, &bytes, config, cache),
+        3 => open_v3(directory, &bytes, config, cache),
+        4 => open_v4(directory, &bytes, config, cache),
         _ => Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
             "unsupported storage manifest",
@@ -62,6 +63,7 @@ fn open_legacy_manifest(
     directory: &Path,
     bytes: &[u8],
     config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
 ) -> Result<OpenedManifest> {
     let legacy: LegacyManifest = serde_json::from_slice(bytes).map_err(json_error)?;
     if !matches!(legacy.format_version, 1 | 2) || legacy.generation == 0 {
@@ -85,9 +87,9 @@ fn open_legacy_manifest(
     };
     let segment = verify::read_bound_file(directory, &provisional, config)?;
     let reader = if legacy.format_version == 1 {
-        open_legacy_segment(&segment, legacy.commit_seq, config)?
+        open_legacy_segment(&segment, legacy.commit_seq, config, cache)?
     } else {
-        SegmentReader::open(segment, config.columnar.clone())?
+        SegmentReader::open_with_cache(segment, config.columnar.clone(), cache.clone())?
     };
     if legacy.format_version == 2 && legacy.row_count != reader.row_count() as u64 {
         return Err(corrupt("legacy v2 row count does not match its segment"));
@@ -121,13 +123,18 @@ fn open_legacy_manifest(
     })
 }
 
-fn open_v3(directory: &Path, bytes: &[u8], config: &LocalStorageConfig) -> Result<OpenedManifest> {
+fn open_v3(
+    directory: &Path,
+    bytes: &[u8],
+    config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
+) -> Result<OpenedManifest> {
     let legacy: ManifestV3 = serde_json::from_slice(bytes).map_err(json_error)?;
     verify::validate_v3_structure(&legacy, config)?;
     let opened_base = legacy
         .base
         .as_ref()
-        .map(|binding| open_base(directory, binding, legacy.base_watermark, config))
+        .map(|binding| open_base(directory, binding, legacy.base_watermark, config, cache))
         .transpose()?;
     let bases = legacy
         .base
@@ -147,7 +154,7 @@ fn open_v3(directory: &Path, bytes: &[u8], config: &LocalStorageConfig) -> Resul
     let runs = manifest
         .runs
         .iter()
-        .map(|binding| open_run(directory, binding, config))
+        .map(|binding| open_run(directory, binding, config, cache))
         .collect::<Result<Vec<_>>>()?;
     Ok(OpenedManifest {
         manifest,
@@ -156,14 +163,25 @@ fn open_v3(directory: &Path, bytes: &[u8], config: &LocalStorageConfig) -> Resul
     })
 }
 
-fn open_v4(directory: &Path, bytes: &[u8], config: &LocalStorageConfig) -> Result<OpenedManifest> {
+fn open_v4(
+    directory: &Path,
+    bytes: &[u8],
+    config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
+) -> Result<OpenedManifest> {
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(json_error)?;
     verify::validate_structure(&manifest, config)?;
     let bases = manifest
         .bases
         .iter()
         .map(|binding| {
-            let reader = open_base(directory, &binding.file, manifest.base_watermark, config)?;
+            let reader = open_base(
+                directory,
+                &binding.file,
+                manifest.base_watermark,
+                config,
+                cache,
+            )?;
             validate_base_range(&reader, binding)?;
             Ok(reader)
         })
@@ -171,7 +189,7 @@ fn open_v4(directory: &Path, bytes: &[u8], config: &LocalStorageConfig) -> Resul
     let runs = manifest
         .runs
         .iter()
-        .map(|binding| open_run(directory, binding, config))
+        .map(|binding| open_run(directory, binding, config, cache))
         .collect::<Result<Vec<_>>>()?;
     Ok(OpenedManifest {
         manifest,
@@ -185,11 +203,14 @@ fn open_base(
     binding: &FileBinding,
     watermark: CommitSeq,
     config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
 ) -> Result<SegmentReader> {
     let bytes = verify::read_bound_file(directory, binding, config)?;
     let reader = match binding.file_format {
-        FileFormat::LegacyJsonV1 => open_legacy_segment(&bytes, watermark, config)?,
-        FileFormat::ColumnarV2 => SegmentReader::open(bytes, config.columnar.clone())?,
+        FileFormat::LegacyJsonV1 => open_legacy_segment(&bytes, watermark, config, cache)?,
+        FileFormat::ColumnarV2 => {
+            SegmentReader::open_with_cache(bytes, config.columnar.clone(), cache.clone())?
+        }
         FileFormat::DeltaRunV1 => return Err(corrupt("base binding references a delta run")),
     };
     validate_reader_binding(&reader, binding)?;
@@ -203,9 +224,10 @@ fn open_run(
     directory: &Path,
     binding: &RunBinding,
     config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
 ) -> Result<ImmutableRun> {
     let bytes = verify::read_bound_file(directory, &binding.file, config)?;
-    let run = ImmutableRun::open(bytes, config.columnar.clone())?;
+    let run = ImmutableRun::open_with_cache(bytes, config.columnar.clone(), cache.clone())?;
     if run.level() != binding.level
         || run.coverage_start() != binding.coverage_start
         || run.coverage_end() != binding.coverage_end
@@ -222,6 +244,7 @@ fn open_legacy_segment(
     bytes: &[u8],
     watermark: CommitSeq,
     config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
 ) -> Result<SegmentReader> {
     let segment: LegacySegment = serde_json::from_slice(bytes).map_err(json_error)?;
     if segment.magic != LEGACY_MAGIC || segment.commit_seq != watermark {
@@ -251,7 +274,8 @@ fn open_legacy_segment(
             });
         }
     }
-    SegmentReader::build(rows, config.columnar.clone()).map(|(_, reader)| reader)
+    let (encoded, _) = SegmentReader::build(rows, config.columnar.clone())?;
+    SegmentReader::open_with_cache(encoded, config.columnar.clone(), cache.clone())
 }
 
 pub(crate) fn bind_base(
@@ -367,10 +391,16 @@ pub(crate) fn encode(manifest: &Manifest, config: &LocalStorageConfig) -> Result
     Ok(bytes)
 }
 
-pub(crate) fn active_files(directory: &Path, config: &LocalStorageConfig) -> Result<Vec<PathBuf>> {
-    Ok(open(directory, config)?.map_or_else(Vec::new, |opened| {
-        verify::active_paths(directory, &opened.manifest)
-    }))
+pub(crate) fn active_files(
+    directory: &Path,
+    config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
+) -> Result<Vec<PathBuf>> {
+    Ok(
+        open(directory, config, cache)?.map_or_else(Vec::new, |opened| {
+            verify::active_paths(directory, &opened.manifest)
+        }),
+    )
 }
 
 fn to_u64(value: usize) -> Result<u64> {

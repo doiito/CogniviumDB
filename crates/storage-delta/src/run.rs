@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
 use cognivium_storage_columnar::{
-    ColumnarLimits, PhysicalRow, SegmentCursor, SegmentReader, SortedSegmentEncoder,
+    ColumnarLimits, PhysicalRow, RowGroupCachePool, SegmentCursor, SegmentReader,
+    SortedSegmentEncoder,
 };
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -70,6 +71,15 @@ impl ImmutableRun {
     }
 
     pub fn open(bytes: Vec<u8>, limits: ColumnarLimits) -> Result<Self> {
+        let cache = RowGroupCachePool::from_limits(&limits)?;
+        Self::open_with_cache(bytes, limits, cache)
+    }
+
+    pub fn open_with_cache(
+        bytes: Vec<u8>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+    ) -> Result<Self> {
         limits.validate()?;
         let maximum = limits
             .max_segment_bytes
@@ -119,8 +129,11 @@ impl ImmutableRun {
             return Err(corrupt("run inner length is inconsistent"));
         }
         verify_footer(&bytes, footer_offset)?;
-        let reader =
-            SegmentReader::open(bytes[HEADER_LEN..footer_offset].to_vec(), limits.clone())?;
+        let reader = SegmentReader::open_with_cache(
+            bytes[HEADER_LEN..footer_offset].to_vec(),
+            limits.clone(),
+            cache,
+        )?;
         if reader.row_count() != row_count {
             return Err(corrupt("run row count does not match inner segment"));
         }

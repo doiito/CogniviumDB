@@ -216,6 +216,29 @@ owned uncached cursor 已避免临时 group 的二次深 clone，但 1m 重复 s
 
 最终复现实例：`target/production/cognivium-columnar-storage-bench --data-dir <持久工作盘空目录> --records 1000000 --point-iterations 5000 --scan-iterations 5 --payload-bytes 128 --freeze-rows 10000 --compaction-fan-in 4 --base-segment-rows 250000 --base-segment-bytes 268435456`。单次诊断数据用于架构裁决，不替代 ADR-0031 要求的 30 样本置信区间、并发/偏斜/大 payload/超内存、原生 x86-64/ARM64 与指定介质发布认证。
 
+## Phase 5：数据库级 cache 与有序 group seek
+
+日期：2026-09-08。构建、数据生成、校验 oracle、`/dev-data` 持久工作路径和 1m 参数与 Phase 4 最终复现实例相同。该轮将 decoded row-group 预算从每个 reader 收敛为每个数据库唯一 pool；key 使用已强校验 segment 的完整内容摘要和首行 ordinal，相同内容的重复 reader 不重复占用。pool 对当前全部唯一内容做整体准入：工作集超过 64 groups 或 64 MiB 时 point 走 selective decoder，scan 走 owned streaming，避免多个各自可放入、合计不可放入的 segment 相互驱逐。准入结论通过 release/acquire 原子 fast path 发布，resident 仍在同一 accounting 锁下执行双限制。
+
+首个候选版本错误地按“每个 reader 自己可放入”准入。1m 峰值 RSS 虽降为 895,408 KiB，但两个约 43 MiB reader 在 64 MiB pool 内交替驱逐，Run point P50/P95/P99 回退到 `86/496/590 µs`；该版本被性能门禁拒绝。整体准入修正后的第一次样本得到 Run P95 101 µs，仍未满足相对 94 µs 基线不超过 3%的门限。进一步检查发现 point 每次线性检查一个 segment 的所有 group 范围，随后按 ADR-0037 改为在单调 `max_id` 上 lower-bound，并只续扫同 ID 实际跨越的 group，复杂度由 `O(G)` 降为 `O(log G + K)`。
+
+| 指标 | 100k（整体准入） | 1m（整体 bypass） |
+|---|---:|---:|
+| publish | 1.582 s / 63.21k/s | 22.050 s / 45.35k/s |
+| Run point P50/P95/P99 | 3/4/6 µs | 82/95/114 µs |
+| Run scan P50/P95/P99 | 25,901/26,092/26,092 µs | 332,842/332,935/332,935 µs |
+| checkpoint | 339,241 µs | 2,555,283 µs |
+| Base point P50/P95/P99 | 2/4/378 µs | 82/98/115 µs |
+| Base scan P50/P95/P99 | 24,657/24,752/24,752 µs | 327,819/330,196/330,196 µs |
+| checkpoint registered groups/estimate | 51 / 54,200,000 bytes | 495 / 542,000,000 bytes |
+| 最终 resident groups/estimate | 25 / 27,100,000 bytes | 0 / 0 bytes |
+| hits/misses/inserts/evictions | 1,100/25/25/0 | 0/0/0/0 |
+| 峰值 RSS | 145,544 KiB | 869,072 KiB |
+
+1m 相对 Phase 4 最终基线：Run/Base point P95 从 `94/97` 变为 `95/98 µs`，分别回退 1.1%/1.0%，通过 3% 门限；checkpoint 从 2,690,924 降为 2,555,283 µs，通过 5% 门限；峰值 RSS 从 1,053,812 降到 869,072 KiB，约下降 17.5%。最终活动/受管 bytes 均为 175,160,950，物理放大保持 1.000×。100k 证明可容纳集合会实际复用共享 cache 且零 eviction；1m 证明超预算集合不会产生 resident 或 LRU thrash。
+
+这些是单次架构裁决样本，不是容量 SLA。1m `/proc/self/io` 的 storage read 仅 8,192 bytes，数据路径虽位于持久盘但读阶段主要命中 OS/宿主页缓存；它继续否决据此启用 `io_uring`。scan P95 相对 Phase 4 仍无改善，下一阶段必须在相同数据库级硬预算内设计 decoded-column batch 或 file-backed reader，并执行 30 样本置信区间、并发、冷缓存、指定 HDD/NVMe 和原生 x86-64/ARM64 分架构门禁。
+
 ## Semantic kernel 基线
 
 同日、同一 production 构建执行 10,000 次 663-byte named-node document。每次包含 64 个多值 tag；Ontology 产生 5 条 subclass/subproperty/domain/range 派生，Projection 产生 1 行并检查 IRI/string/many cardinality。单位为纳秒：

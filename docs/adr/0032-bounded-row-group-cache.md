@@ -1,6 +1,6 @@
 # ADR 0032：有界 row-group 解码缓存
 
-- 状态：Implemented；decoded-column cache 为后续独立优化
+- 状态：Implemented；per-reader ownership 已由 ADR-0036 的数据库级 pool 取代，局部 hard-limit/eviction 原则保留
 - 日期：2026-09-08
 - 关联决策：[ADR-0030](0030-streaming-multi-base-checkpoint.md)、[ADR-0031](0031-cross-architecture-performance-and-io-acceleration.md)
 

@@ -8,11 +8,11 @@ Phase 2 的 run envelope、Manifest v3 连续覆盖、自动 freeze、稳定 k-w
 
 Phase 3 的 retired reader lease、启动 orphan 协调、两阶段 quarantine/purge、目录空间 admission、backup maintenance lease 和物理放大指标已按 [ADR-0029](adr/0029-storage-file-leases-quarantine-and-space-admission.md) 完成。多 Base segment streaming checkpoint 与 typed property projection 在该物理回收门禁完成后另行设计。
 
-Phase 4 的 Manifest v4 有序 Base 范围目录、ResourceID 原子分段、可复用物理 merge cursor、二分 point routing、逐段发布/验证/admission 和旧格式迁移协议已按 [ADR-0030](adr/0030-streaming-multi-base-checkpoint.md) 完成。checkpoint 与 compaction 共用 incremental sorted encoder，内存最多保留一个 row group；选择性 point decode 与有界自适应 cache 分别由 [ADR-0033](adr/0033-selective-columnar-point-read.md) 和 [ADR-0032](adr/0032-bounded-row-group-cache.md) 约束。
+Phase 4 的 Manifest v4 有序 Base 范围目录、ResourceID 原子分段、可复用物理 merge cursor、二分 point routing、逐段发布/验证/admission 和旧格式迁移协议已按 [ADR-0030](adr/0030-streaming-multi-base-checkpoint.md) 完成。checkpoint 与 compaction 共用 incremental sorted encoder，内存最多保留一个 row group；选择性 point decode、数据库级 decoded cache 所有权和 group 目录 lower-bound 分别由 [ADR-0033](adr/0033-selective-columnar-point-read.md)、[ADR-0036](adr/0036-database-wide-decoded-row-group-cache.md) 与 [ADR-0037](adr/0037-ordered-row-group-directory-seek.md) 约束。
 
 跨 x86-64/ARM64 的 canonical 格式、CPU kernel registry、SIMD runtime dispatch、可选 Linux 异步 I/O、durability 顺序、精细 workload/统计方法和默认启用阈值由 [ADR-0031](adr/0031-cross-architecture-performance-and-io-acceleration.md) 约束。multi-Base scalar/blocking 基线和 profile 先完成；任何硬件 backend 在独立测量通过前不得直接成为生产默认。
 
-首轮 1m multi-Base profile 发现无界 decoded row-group cache 仍使峰值 RSS 随全库增长；根因、双维度 limit、LRU 并发协议、oversized bypass 和复测门禁见 [ADR-0032](adr/0032-bounded-row-group-cache.md)。随后 profile 又定位 compaction 全量 merge/双份逻辑验证，已按 [ADR-0034](adr/0034-streaming-delta-compaction.md) 改为 canonical byte identity、deep reopen 与流式编码。file-backed sink、SIMD 与异步 I/O 仍须分别通过真实介质收益门禁。
+首轮 1m multi-Base profile 发现无界 decoded row-group cache 仍使峰值 RSS 随全库增长；局部双维度 limit、LRU 并发协议和 oversized bypass 见 [ADR-0032](adr/0032-bounded-row-group-cache.md)，当前生产所有权已由 ADR-0036 收敛为数据库级 pool 和活动集合整体准入。随后 profile 又定位 compaction 全量 merge/双份逻辑验证，已按 [ADR-0034](adr/0034-streaming-delta-compaction.md) 改为 canonical byte identity、deep reopen 与流式编码。file-backed sink、SIMD 与异步 I/O 仍须分别通过真实介质收益门禁。
 
 ## 目标与非目标
 

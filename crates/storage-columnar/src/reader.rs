@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::Result;
 use cognivium_types::{CommitSeq, ResourceId};
 
+use crate::cache::{
+    RowGroupCacheKey, RowGroupCachePool, RowGroupCacheRegistration, RowGroupCacheUsage,
+};
 use crate::codec::{
     decode_group, decode_visible, decoded_rows_estimate, encode, encode_sorted, parse,
 };
@@ -17,30 +20,9 @@ pub struct SegmentReader {
     row_count: usize,
     min_commit: CommitSeq,
     max_commit: CommitSeq,
-    decoded_estimated_bytes: usize,
-    decoded_groups: Arc<Mutex<RowGroupCache>>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RowGroupCacheUsage {
-    pub groups: usize,
-    pub estimated_bytes: usize,
-    pub evictions: u64,
-}
-
-#[derive(Debug)]
-struct CacheEntry {
-    rows: Arc<[PhysicalRow]>,
-    estimated_bytes: usize,
-    last_access: u64,
-}
-
-#[derive(Debug, Default)]
-struct RowGroupCache {
-    entries: BTreeMap<usize, CacheEntry>,
-    estimated_bytes: usize,
-    logical_clock: u64,
-    evictions: u64,
+    content_digest: [u8; 32],
+    decoded_groups: RowGroupCachePool,
+    _cache_registration: Arc<RowGroupCacheRegistration>,
 }
 
 impl SegmentReader {
@@ -57,7 +39,21 @@ impl SegmentReader {
     }
 
     pub fn open(bytes: Vec<u8>, limits: ColumnarLimits) -> Result<Self> {
+        let cache = RowGroupCachePool::from_limits(&limits)?;
+        Self::open_with_cache(bytes, limits, cache)
+    }
+
+    pub fn open_with_cache(
+        bytes: Vec<u8>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+    ) -> Result<Self> {
         let parsed = parse(&bytes, &limits)?;
+        let cache_registration = cache.register_segment(
+            parsed.content_digest,
+            parsed.groups.len(),
+            parsed.decoded_estimated_bytes,
+        )?;
         Ok(Self {
             bytes: Arc::from(bytes),
             limits,
@@ -65,8 +61,9 @@ impl SegmentReader {
             row_count: parsed.row_count,
             min_commit: parsed.min_commit,
             max_commit: parsed.max_commit,
-            decoded_estimated_bytes: parsed.decoded_estimated_bytes,
-            decoded_groups: Arc::new(Mutex::new(RowGroupCache::default())),
+            content_digest: parsed.content_digest,
+            decoded_groups: cache,
+            _cache_registration: cache_registration,
         })
     }
 
@@ -94,12 +91,7 @@ impl SegmentReader {
     }
 
     pub fn cache_usage(&self) -> Result<RowGroupCacheUsage> {
-        let cache = self.decoded_groups.lock().map_err(|_| lock_error())?;
-        Ok(RowGroupCacheUsage {
-            groups: cache.entries.len(),
-            estimated_bytes: cache.estimated_bytes,
-            evictions: cache.evictions,
-        })
+        self.decoded_groups.usage()
     }
 
     pub fn verify(&self) -> Result<()> {
@@ -108,8 +100,13 @@ impl SegmentReader {
 
     pub fn all_rows(&self) -> Result<Vec<PhysicalRow>> {
         let mut rows = Vec::with_capacity(self.row_count);
+        let cache_decoded_groups = self.cache_can_hold_all();
         for group in self.groups.iter() {
-            rows.extend(self.decode(group)?.iter().cloned());
+            if cache_decoded_groups {
+                rows.extend(self.decode(group)?.iter().cloned());
+            } else {
+                rows.extend(self.decode_uncached_rows(group)?);
+            }
         }
         Ok(rows)
     }
@@ -117,7 +114,7 @@ impl SegmentReader {
     pub fn cursor(&self) -> SegmentCursor {
         SegmentCursor {
             reader: self.clone(),
-            cache_decoded_groups: self.cache_can_hold_all(),
+            cache_decoded_groups: None,
             group_index: 0,
             rows: CursorRows::Empty,
         }
@@ -125,14 +122,13 @@ impl SegmentReader {
 
     pub fn visible(&self, id: &ResourceId, snapshot: CommitSeq) -> Result<Option<PhysicalRow>> {
         let mut visible = None;
-        for group in self.groups.iter().filter(|group| {
-            group.min_id.as_str() <= id.as_str()
-                && id.as_str() <= group.max_id.as_str()
-                && group.min_commit <= snapshot
-        }) {
-            let candidate = if let Some(rows) = self.cached(group)? {
-                visible_in_rows(&rows, id, snapshot).cloned()
-            } else if self.cache_can_hold_all() {
+        let cache_decoded_groups = self.cache_can_hold_all();
+        for group in self
+            .candidate_groups(id)
+            .iter()
+            .filter(|group| group.min_commit <= snapshot)
+        {
+            let candidate = if cache_decoded_groups {
                 let rows = self.decode(group)?;
                 visible_in_rows(&rows, id, snapshot).cloned()
             } else {
@@ -152,12 +148,13 @@ impl SegmentReader {
 
     pub fn visible_rows(&self, snapshot: CommitSeq) -> Result<Vec<PhysicalRow>> {
         let mut visible = BTreeMap::<ResourceId, PhysicalRow>::new();
+        let cache_decoded_groups = self.cache_can_hold_all();
         for group in self
             .groups
             .iter()
             .filter(|group| group.min_commit <= snapshot)
         {
-            if self.cache_can_hold_all() {
+            if cache_decoded_groups {
                 for row in self
                     .decode(group)?
                     .iter()
@@ -189,7 +186,8 @@ impl SegmentReader {
     }
 
     fn decode(&self, group: &GroupMetadata) -> Result<Arc<[PhysicalRow]>> {
-        if let Some(rows) = self.cached(group)? {
+        let key = self.cache_key(group);
+        if let Some(rows) = self.decoded_groups.get(&key)? {
             return Ok(rows);
         }
         let block = &self.bytes[group.offset..group.offset + group.length];
@@ -198,45 +196,8 @@ impl SegmentReader {
                 .map(|(_, rows)| rows)?,
         );
         let estimated_bytes = decoded_rows_estimate(&decoded)?;
-        if estimated_bytes > self.limits.max_cached_row_group_bytes {
-            return Ok(decoded);
-        }
-        let mut cache = self.decoded_groups.lock().map_err(|_| lock_error())?;
-        let access = cache.next_access()?;
-        if let Some(entry) = cache.entries.get_mut(&group.first_row) {
-            entry.last_access = access;
-            return Ok(entry.rows.clone());
-        }
-        while cache.entries.len() >= self.limits.max_cached_row_groups
-            || cache
-                .estimated_bytes
-                .checked_add(estimated_bytes)
-                .is_none_or(|bytes| bytes > self.limits.max_cached_row_group_bytes)
-        {
-            cache.evict_oldest()?;
-        }
-        cache.estimated_bytes = cache
-            .estimated_bytes
-            .checked_add(estimated_bytes)
-            .ok_or_else(|| cache_error("row-group cache byte count overflow"))?;
-        cache.entries.insert(
-            group.first_row,
-            CacheEntry {
-                rows: decoded.clone(),
-                estimated_bytes,
-                last_access: access,
-            },
-        );
-        Ok(decoded)
-    }
-
-    fn cached(&self, group: &GroupMetadata) -> Result<Option<Arc<[PhysicalRow]>>> {
-        let mut cache = self.decoded_groups.lock().map_err(|_| lock_error())?;
-        let access = cache.next_access()?;
-        Ok(cache.entries.get_mut(&group.first_row).map(|entry| {
-            entry.last_access = access;
-            entry.rows.clone()
-        }))
+        self.decoded_groups
+            .insert_or_get(key, decoded, estimated_bytes)
     }
 
     fn decode_uncached_rows(&self, group: &GroupMetadata) -> Result<Vec<PhysicalRow>> {
@@ -245,8 +206,24 @@ impl SegmentReader {
     }
 
     fn cache_can_hold_all(&self) -> bool {
-        self.groups.len() <= self.limits.max_cached_row_groups
-            && self.decoded_estimated_bytes <= self.limits.max_cached_row_group_bytes
+        self.decoded_groups.registered_set_fits()
+    }
+
+    fn candidate_groups(&self, id: &ResourceId) -> &[GroupMetadata] {
+        let target = id.as_str();
+        let start = self
+            .groups
+            .partition_point(|group| group.max_id.as_str() < target);
+        let remaining = &self.groups[start..];
+        let length = remaining.partition_point(|group| group.min_id.as_str() <= target);
+        &remaining[..length]
+    }
+
+    fn cache_key(&self, group: &GroupMetadata) -> RowGroupCacheKey {
+        RowGroupCacheKey {
+            segment_digest: self.content_digest,
+            first_row: group.first_row,
+        }
     }
 }
 
@@ -262,46 +239,10 @@ fn visible_in_rows<'a>(
     matching.get(..visible_end).and_then(|rows| rows.last())
 }
 
-impl RowGroupCache {
-    fn next_access(&mut self) -> Result<u64> {
-        self.logical_clock = self
-            .logical_clock
-            .checked_add(1)
-            .ok_or_else(|| cache_error("row-group cache logical clock exhausted"))?;
-        Ok(self.logical_clock)
-    }
-
-    fn evict_oldest(&mut self) -> Result<()> {
-        let oldest = self
-            .entries
-            .iter()
-            .min_by_key(|(first_row, entry)| (entry.last_access, **first_row))
-            .map(|(first_row, _)| *first_row)
-            .ok_or_else(|| cache_error("row-group cache cannot satisfy its byte limit"))?;
-        let entry = self
-            .entries
-            .remove(&oldest)
-            .ok_or_else(|| cache_error("row-group cache entry disappeared"))?;
-        self.estimated_bytes = self
-            .estimated_bytes
-            .checked_sub(entry.estimated_bytes)
-            .ok_or_else(|| cache_error("row-group cache byte count underflow"))?;
-        self.evictions = self
-            .evictions
-            .checked_add(1)
-            .ok_or_else(|| cache_error("row-group cache eviction counter exhausted"))?;
-        Ok(())
-    }
-}
-
-fn cache_error(message: impl Into<String>) -> StableError {
-    StableError::new("COLUMNAR_CACHE_LIMIT", message)
-}
-
 #[derive(Debug)]
 pub struct SegmentCursor {
     reader: SegmentReader,
-    cache_decoded_groups: bool,
+    cache_decoded_groups: Option<bool>,
     group_index: usize,
     rows: CursorRows,
 }
@@ -336,7 +277,15 @@ impl SegmentCursor {
             let Some(group) = self.reader.groups.get(self.group_index) else {
                 return Ok(None);
             };
-            self.rows = if self.cache_decoded_groups {
+            let cache_decoded_groups = match self.cache_decoded_groups {
+                Some(value) => value,
+                None => {
+                    let value = self.reader.cache_can_hold_all();
+                    self.cache_decoded_groups = Some(value);
+                    value
+                }
+            };
+            self.rows = if cache_decoded_groups {
                 CursorRows::Shared {
                     rows: self.reader.decode(group)?,
                     index: 0,
@@ -347,8 +296,4 @@ impl SegmentCursor {
             self.group_index += 1;
         }
     }
-}
-
-fn lock_error() -> StableError {
-    StableError::new("LOCK_POISONED", "columnar row-group cache lock poisoned")
 }

@@ -20,7 +20,7 @@ use cognivium_storage_api::{
     Checkpoint, CommitReceipt, MutationBatch, MutationOperation, PreparedWrite, SnapshotReader,
     StorageEngine,
 };
-use cognivium_storage_columnar::{PhysicalRow, RowOperation, SegmentReader};
+use cognivium_storage_columnar::{PhysicalRow, RowGroupCachePool, RowOperation, SegmentReader};
 use cognivium_storage_delta::{DeltaMemTable, ImmutableRun};
 use cognivium_types::CommitSeq;
 use serde::Serialize;
@@ -60,9 +60,20 @@ pub struct StorageMaintenanceSnapshot {
     pub last_checkpoint_max_buffered_bytes: usize,
     pub last_checkpoint_encoded_bytes: usize,
     pub last_checkpoint_elapsed_micros: u64,
+    pub row_group_cache_registered_segments: usize,
+    pub row_group_cache_registered_groups: usize,
+    pub row_group_cache_registered_estimated_bytes: usize,
     pub row_group_cache_groups: usize,
     pub row_group_cache_estimated_bytes: usize,
+    pub row_group_cache_pinned_groups: usize,
+    pub row_group_cache_hits: u64,
+    pub row_group_cache_misses: u64,
+    pub row_group_cache_insertions: u64,
     pub row_group_cache_evictions: u64,
+    pub row_group_cache_oversized_bypasses: u64,
+    pub row_group_cache_capacity_bypasses: u64,
+    pub row_group_cache_duplicate_decodes: u64,
+    pub row_group_cache_pinned_eviction_skips: u64,
     pub levels: Vec<RunLevelMetrics>,
     pub freezes_total: u64,
     pub compactions_total: u64,
@@ -155,6 +166,7 @@ pub struct LocalStorage {
     config: LocalStorageConfig,
     state: RwLock<State>,
     maintenance: Mutex<()>,
+    row_group_cache: RowGroupCachePool,
     point_gets_total: Arc<AtomicU64>,
     point_base_readers_touched_total: Arc<AtomicU64>,
 }
@@ -172,7 +184,8 @@ impl LocalStorage {
         if !directory_metadata.file_type().is_dir() {
             return Err(corrupt("storage base path is not a directory"));
         }
-        let opened = manifest::open(&directory, &config)?;
+        let row_group_cache = RowGroupCachePool::from_limits(&config.columnar)?;
+        let opened = manifest::open(&directory, &config, &row_group_cache)?;
         let (manifest, bases, runs) = opened.map_or_else(
             || (Manifest::empty(), Vec::new(), Vec::new()),
             |opened| {
@@ -224,6 +237,7 @@ impl LocalStorage {
                 last_checkpoint_elapsed_micros: 0,
             }),
             maintenance: Mutex::new(()),
+            row_group_cache,
             point_gets_total: Arc::new(AtomicU64::new(0)),
             point_base_readers_touched_total: Arc::new(AtomicU64::new(0)),
         })
@@ -239,7 +253,7 @@ impl LocalStorage {
 
     pub fn backup_view(&self) -> Result<StorageBackupLease<'_>> {
         let maintenance = self.lock_maintenance()?;
-        let files = manifest::active_files(&self.directory, &self.config)?;
+        let files = manifest::active_files(&self.directory, &self.config, &self.row_group_cache)?;
         Ok(StorageBackupLease {
             _maintenance: maintenance,
             files,
@@ -302,29 +316,7 @@ impl LocalStorage {
             .map(|base| base.file.bytes)
             .max()
             .unwrap_or(0);
-        let (row_group_cache_groups, row_group_cache_estimated_bytes, row_group_cache_evictions) =
-            state
-                .bases
-                .iter()
-                .map(|reader| reader.cache_usage())
-                .chain(state.runs.iter().map(|run| run.reader().cache_usage()))
-                .try_fold((0usize, 0usize, 0u64), |totals, usage| {
-                    let usage = usage?;
-                    Ok::<_, StableError>((
-                        totals
-                            .0
-                            .checked_add(usage.groups)
-                            .ok_or_else(|| limit("row-group cache count overflow"))?,
-                        totals
-                            .1
-                            .checked_add(usage.estimated_bytes)
-                            .ok_or_else(|| limit("row-group cache byte count overflow"))?,
-                        totals
-                            .2
-                            .checked_add(usage.evictions)
-                            .ok_or_else(|| limit("row-group cache eviction count overflow"))?,
-                    ))
-                })?;
+        let row_group_cache = self.row_group_cache.usage()?;
         let physical_amplification_millis = if active_bytes == 0 {
             0
         } else {
@@ -362,9 +354,20 @@ impl LocalStorage {
             last_checkpoint_max_buffered_bytes: state.last_checkpoint_max_buffered_bytes,
             last_checkpoint_encoded_bytes: state.last_checkpoint_encoded_bytes,
             last_checkpoint_elapsed_micros: state.last_checkpoint_elapsed_micros,
-            row_group_cache_groups,
-            row_group_cache_estimated_bytes,
-            row_group_cache_evictions,
+            row_group_cache_registered_segments: row_group_cache.registered_segments,
+            row_group_cache_registered_groups: row_group_cache.registered_groups,
+            row_group_cache_registered_estimated_bytes: row_group_cache.registered_estimated_bytes,
+            row_group_cache_groups: row_group_cache.groups,
+            row_group_cache_estimated_bytes: row_group_cache.estimated_bytes,
+            row_group_cache_pinned_groups: row_group_cache.pinned_groups,
+            row_group_cache_hits: row_group_cache.hits,
+            row_group_cache_misses: row_group_cache.misses,
+            row_group_cache_insertions: row_group_cache.insertions,
+            row_group_cache_evictions: row_group_cache.evictions,
+            row_group_cache_oversized_bypasses: row_group_cache.oversized_bypasses,
+            row_group_cache_capacity_bypasses: row_group_cache.capacity_bypasses,
+            row_group_cache_duplicate_decodes: row_group_cache.duplicate_decodes,
+            row_group_cache_pinned_eviction_skips: row_group_cache.pinned_eviction_skips,
             levels: levels
                 .into_iter()
                 .map(|(level, (runs, bytes))| RunLevelMetrics { level, runs, bytes })

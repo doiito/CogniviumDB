@@ -246,9 +246,23 @@ impl Database {
             storage_last_checkpoint_max_buffered_bytes: storage.last_checkpoint_max_buffered_bytes,
             storage_last_checkpoint_encoded_bytes: storage.last_checkpoint_encoded_bytes,
             storage_last_checkpoint_elapsed_micros: storage.last_checkpoint_elapsed_micros,
+            storage_row_group_cache_registered_segments: storage
+                .row_group_cache_registered_segments,
+            storage_row_group_cache_registered_groups: storage.row_group_cache_registered_groups,
+            storage_row_group_cache_registered_estimated_bytes: storage
+                .row_group_cache_registered_estimated_bytes,
             storage_row_group_cache_groups: storage.row_group_cache_groups,
             storage_row_group_cache_estimated_bytes: storage.row_group_cache_estimated_bytes,
+            storage_row_group_cache_pinned_groups: storage.row_group_cache_pinned_groups,
+            storage_row_group_cache_hits: storage.row_group_cache_hits,
+            storage_row_group_cache_misses: storage.row_group_cache_misses,
+            storage_row_group_cache_insertions: storage.row_group_cache_insertions,
             storage_row_group_cache_evictions: storage.row_group_cache_evictions,
+            storage_row_group_cache_oversized_bypasses: storage.row_group_cache_oversized_bypasses,
+            storage_row_group_cache_capacity_bypasses: storage.row_group_cache_capacity_bypasses,
+            storage_row_group_cache_duplicate_decodes: storage.row_group_cache_duplicate_decodes,
+            storage_row_group_cache_pinned_eviction_skips: storage
+                .row_group_cache_pinned_eviction_skips,
             storage_active_runs,
             storage_freezes_total: storage.freezes_total,
             storage_compactions_total: storage.compactions_total,

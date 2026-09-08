@@ -194,6 +194,10 @@ fn multi_base_checkpoint_routes_points_streams_scans_and_reclaims_each_segment()
         base_segment_target_rows: 2,
         base_segment_target_bytes: 1_000_000,
         max_base_segments: 8,
+        columnar: cognivium_storage_columnar::ColumnarLimits {
+            max_cached_row_groups: 2,
+            ..cognivium_storage_columnar::ColumnarLimits::default()
+        },
         ..LocalStorageConfig::default()
     };
     let storage = LocalStorage::open_with_config(directory.path(), config.clone()).unwrap();
@@ -241,6 +245,11 @@ fn multi_base_checkpoint_routes_points_streams_scans_and_reclaims_each_segment()
     assert!(metrics.last_checkpoint_max_buffered_rows <= 3);
     assert_eq!(metrics.point_gets_total, 7);
     assert_eq!(metrics.point_base_readers_touched_total, 5);
+    assert!(metrics.row_group_cache_groups <= config.columnar.max_cached_row_groups);
+    assert!(metrics.row_group_cache_estimated_bytes <= config.columnar.max_cached_row_group_bytes);
+    assert_eq!(metrics.row_group_cache_insertions, 0);
+    assert_eq!(metrics.row_group_cache_evictions, 0);
+    assert_eq!(metrics.row_group_cache_hits, 0);
     assert_eq!(pinned.scan_type("multi.type").unwrap().len(), 4);
 
     publish(

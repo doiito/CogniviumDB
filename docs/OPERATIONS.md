@@ -18,6 +18,8 @@
 
 post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run；相邻同层 run 达到 fan-in 后由流式 k-way compaction 级联合并。维护快照区分 logical head、Base watermark、durable delta watermark、Base 段/行/bytes 分布、point 路由触碰数、row-group cache occupancy/eviction、checkpoint 与 compaction 输入/输出/缓冲/耗时、各 level 文件、retired debt、lease skip、quarantine/purge、活动/受管 bytes、物理放大和最近错误。新 Manifest 切换后，旧 Base/run 等 reader lease 释放才移入 `base/quarantine/`，再按 grace、文件数和字节预算有界删除；启动会协调严格受管 orphan，未知文件、symlink、特殊文件或目录使启动 fail-closed。备份在复制完整活动集合期间持有 maintenance lease。达到 memtable/run/Base 或目录 bytes/entry hard limit 时返回可重试 backpressure，失败维护不改变活动 Manifest。不得手工删除 Base/run/quarantine/WAL 文件或编辑 Manifest。
 
+`max_cached_row_groups` 与 `max_cached_row_group_bytes` 是每个数据库唯一 cache pool 的硬上限，不是每个 Base/run reader 的独立额度。监控 registered segment/group/estimated bytes 与 resident group/estimated bytes：前者是活动不可变内容的完整 decoded footprint，后者才是 pool 持有的 cache。活动集合合计超过任一上限时，point 自动改走选择性解码、scan 使用单 group owned buffer，resident 不增长；整体可容纳时才允许全组复用。不要通过增加 Base segment 数量推算或放大 cache 额度。持续 duplicate decode 或 pinned eviction skip 表示并发热点/长 cursor，需要先 profile，再决定分片或 admission 调整。
+
 ## 故障处置
 
 - current segment 尾部不完整 WAL：启动时忽略，随后 append 前截到最后有效偏移。

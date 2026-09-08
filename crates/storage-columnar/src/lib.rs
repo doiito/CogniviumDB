@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
 
+mod cache;
 mod codec;
 mod dictionary;
 mod model;
 mod reader;
 mod stream_encoder;
 
+pub use cache::{RowGroupCachePool, RowGroupCacheUsage};
 pub use model::{ColumnarLimits, PhysicalRow, RowOperation};
-pub use reader::{RowGroupCacheUsage, SegmentCursor, SegmentReader};
+pub use reader::{SegmentCursor, SegmentReader};
 pub use stream_encoder::{SegmentEncodeStats, SortedSegmentEncoder};
 
 #[cfg(test)]
@@ -244,74 +246,107 @@ mod tests {
     }
 
     #[test]
-    fn decoded_row_group_cache_is_lru_byte_bounded_and_clone_shared() {
+    fn decoded_row_group_cache_is_global_content_keyed_and_scan_resistant() {
         let mut bounded = limits();
         bounded.row_group_rows = 1;
         bounded.max_cached_row_groups = 2;
         bounded.max_cached_row_group_bytes = 1_000;
+        let cache = RowGroupCachePool::from_limits(&bounded).unwrap();
+        let (first_bytes, _) = SegmentReader::build_sorted(
+            vec![row("cache-a", 1, "cache.type", RowOperation::Put)],
+            bounded.clone(),
+        )
+        .unwrap();
+        let (second_bytes, _) = SegmentReader::build_sorted(
+            vec![row("cache-b", 2, "cache.type", RowOperation::Put)],
+            bounded.clone(),
+        )
+        .unwrap();
+        let first =
+            SegmentReader::open_with_cache(first_bytes.clone(), bounded.clone(), cache.clone())
+                .unwrap();
+        let duplicate =
+            SegmentReader::open_with_cache(first_bytes, bounded.clone(), cache.clone()).unwrap();
+        let second =
+            SegmentReader::open_with_cache(second_bytes, bounded.clone(), cache.clone()).unwrap();
+
+        assert!(
+            first
+                .visible(&ResourceId::parse("cache-a").unwrap(), CommitSeq(2))
+                .unwrap()
+                .is_some()
+        );
+        let after_first = cache.usage().unwrap();
+        assert_eq!(after_first.groups, 1);
+        assert_eq!(after_first.insertions, 1);
+        assert!(
+            duplicate
+                .visible(&ResourceId::parse("cache-a").unwrap(), CommitSeq(2))
+                .unwrap()
+                .is_some()
+        );
+        let after_duplicate = cache.usage().unwrap();
+        assert_eq!(after_duplicate.groups, 1);
+        assert_eq!(after_duplicate.hits, 1);
+        assert!(
+            second
+                .visible(&ResourceId::parse("cache-b").unwrap(), CommitSeq(2))
+                .unwrap()
+                .is_some()
+        );
+        let shared = cache.usage().unwrap();
+        assert_eq!(shared.registered_segments, 2);
+        assert_eq!(shared.registered_groups, 2);
+        assert_eq!(shared.groups, 2);
+        assert!(shared.estimated_bytes <= bounded.max_cached_row_group_bytes);
+
         let rows = (0..6)
             .map(|index| {
                 row(
-                    &format!("cache-{index}"),
+                    &format!("scan-{index}"),
                     index + 1,
                     "cache.type",
                     RowOperation::Put,
                 )
             })
             .collect::<Vec<_>>();
-        let (_, reader) = SegmentReader::build_sorted(rows, bounded.clone()).unwrap();
-        assert_eq!(reader.all_rows().unwrap().len(), 6);
-        let scanned = reader.cache_usage().unwrap();
-        assert_eq!(scanned.groups, 2);
-        assert!(scanned.estimated_bytes <= bounded.max_cached_row_group_bytes);
-        assert_eq!(scanned.evictions, 4);
+        let (scan_bytes, _) = SegmentReader::build_sorted(rows.clone(), bounded.clone()).unwrap();
+        let scan = SegmentReader::open_with_cache(scan_bytes, bounded, cache.clone()).unwrap();
+        assert_eq!(scan.all_rows().unwrap(), rows);
+        assert_eq!(cache.usage().unwrap().groups, 2);
 
-        let shared = std::sync::Arc::new(reader);
-        let handles = (0..8)
-            .map(|index| {
-                let reader = shared.clone();
-                std::thread::spawn(move || {
-                    let id = ResourceId::parse(format!("cache-{}", index % 6)).unwrap();
-                    reader.visible(&id, CommitSeq(6)).unwrap()
-                })
-            })
-            .collect::<Vec<_>>();
-        for handle in handles {
-            assert!(handle.join().unwrap().is_some());
-        }
-        let concurrent = shared.cache_usage().unwrap();
-        assert!(concurrent.groups <= 2);
-        assert!(concurrent.estimated_bytes <= bounded.max_cached_row_group_bytes);
-
-        bounded.max_cached_row_group_bytes = 1;
-        let (_, bypass) = SegmentReader::build_sorted(
-            vec![row("oversized", 1, "cache.type", RowOperation::Put)],
-            bounded,
-        )
-        .unwrap();
-        assert!(
-            bypass
-                .visible(&ResourceId::parse("oversized").unwrap(), CommitSeq(1))
-                .unwrap()
-                .is_some()
-        );
-        assert_eq!(bypass.cache_usage().unwrap().groups, 0);
+        drop(scan);
+        drop(first);
+        assert_eq!(cache.usage().unwrap().registered_segments, 2);
+        drop(duplicate);
+        let after_duplicate_content = cache.usage().unwrap();
+        assert_eq!(after_duplicate_content.registered_segments, 1);
+        assert_eq!(after_duplicate_content.groups, 1);
+        drop(second);
+        let empty = cache.usage().unwrap();
+        assert_eq!(empty.registered_segments, 0);
+        assert_eq!(empty.registered_groups, 0);
+        assert_eq!(empty.registered_estimated_bytes, 0);
+        assert_eq!(empty.groups, 0);
+        assert_eq!(empty.estimated_bytes, 0);
     }
 
     #[test]
     fn selective_point_reads_match_materialized_oracle_across_groups_without_caching() {
         let mut point_limits = limits();
         point_limits.row_group_rows = 2;
+        point_limits.max_cached_row_groups = 1;
         let rows = vec![
             row("a", 1, "type.one", RowOperation::Put),
             row("a", 2, "type.two", RowOperation::Put),
+            row("a", 3, "type.two", RowOperation::Put),
             row("a", 4, "type.two", RowOperation::Delete),
-            row("b", 3, "type.one", RowOperation::Put),
-            row("c", 5, "type.three", RowOperation::Put),
+            row("b", 5, "type.one", RowOperation::Put),
+            row("d", 6, "type.three", RowOperation::Put),
         ];
         let (_, reader) = SegmentReader::build_sorted(rows.clone(), point_limits).unwrap();
-        let ids = ["a", "b", "c", "missing"];
-        for snapshot in 0..=6 {
+        let ids = ["0", "a", "b", "c", "d", "z"];
+        for snapshot in 0..=7 {
             for id in ids {
                 let parsed = ResourceId::parse(id).unwrap();
                 let expected = rows
@@ -327,11 +362,16 @@ mod tests {
                 );
             }
         }
-        assert_eq!(reader.cache_usage().unwrap(), RowGroupCacheUsage::default());
+        let point_usage = reader.cache_usage().unwrap();
+        assert_eq!(point_usage.registered_segments, 1);
+        assert_eq!(point_usage.registered_groups, 3);
+        assert_eq!(point_usage.groups, 0);
+        assert_eq!(point_usage.hits, 0);
+        assert_eq!(point_usage.misses, 0);
 
         assert_eq!(reader.all_rows().unwrap(), rows);
         let populated = reader.cache_usage().unwrap();
-        assert_eq!(populated.groups, 2);
+        assert_eq!(populated.groups, 0);
         for snapshot in 0..=6 {
             for id in ids {
                 let parsed = ResourceId::parse(id).unwrap();

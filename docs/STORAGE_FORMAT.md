@@ -62,7 +62,7 @@ checkpoint writer 从固定 snapshot 生成带 CRC 的临时 segment，完成内
 
 Base v2 以 `(resource_id, commit_seq)` 严格升序保存通用 MVCC physical row，并按最多 4,096 行分成 row group。每个 group 的列为 resource/type dictionary+ordinal、per-ID commit delta-varint、schema RLE、Put/Delete bitmap、payload offsets/data。文件固定 little-endian magic、major/minor、feature bitmap 和 row-group directory；header、每个 block 与 footer分别带 CRC，footer 还绑定前缀 BLAKE3，Base Manifest 再绑定完整文件摘要与长度。
 
-reader 在任何业务行可见前验证 count/offset/ordinal/RLE/bitmap padding、payload boundary、block/global MVCC 顺序、commit range、CRC 和强摘要。decoded row-group cache 同时受 group 数和 estimated bytes hard limit；只有整个 reader 可完整驻留时，普通 point/scan 才填充 cache，更大的 reader 使用单 group owned cursor。point miss 无分配扫描 ID dictionary，在 ordinal 上二分，只解码目标 snapshot 行的 commit/type/schema/operation/payload。snapshot 固定 `Arc` multi-Base view 和当时有界 delta，checkpoint 切换不会复制或改变旧 view。
+reader 在任何业务行可见前验证 count/offset/ordinal/RLE/bitmap padding、payload boundary、block/global MVCC 顺序、commit range、CRC 和强摘要。decoded row-group cache 由数据库级 content-key pool 同时限制 group 数和 estimated bytes；只有全部已注册唯一内容的完整 footprint 可驻留时，普通 point/scan 才填充 cache，更大的活动集合使用选择性 point 与单 group owned cursor。point 先在有序 group `max_id` 目录做 lower-bound，再对覆盖目标 ID 的连续 group 执行无分配 dictionary/ordinal 二分，只解码目标 snapshot 行的 commit/type/schema/operation/payload。snapshot 固定 `Arc` multi-Base view 和当时有界 delta，checkpoint 切换不会复制或改变旧 view。
 
 Storage API 的 `scan_type_batches` 使用 1..=65,536 行的显式 batch，并允许 visitor 提前停止；收集型 `scan_type` 是兼容 helper。Base、多个 run 和 captured memtable 通过每 source 一个 cursor 的稳定最小堆归并，选出每个 ResourceID 在 snapshot 的最新版本后才执行 tombstone/type 过滤，不再物化完整 visible-ID map。
 

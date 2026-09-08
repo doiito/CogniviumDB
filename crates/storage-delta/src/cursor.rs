@@ -7,7 +7,7 @@ use cognivium_types::{CommitSeq, ResourceId};
 
 #[derive(Debug)]
 enum SourceCursor {
-    Segment(SegmentCursor),
+    Segment(Box<SegmentCursor>),
     Rows(std::vec::IntoIter<PhysicalRow>),
 }
 
@@ -68,7 +68,7 @@ impl PhysicalMergeCursor {
     ) -> Result<Self> {
         let mut sources = readers
             .iter()
-            .map(|reader| SourceCursor::Segment(reader.cursor()))
+            .map(|reader| SourceCursor::Segment(Box::new(reader.cursor())))
             .collect::<Vec<_>>();
         if !tail.is_empty() {
             verify_sorted(&tail)?;
