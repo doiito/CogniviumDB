@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod candidate_collector;
+mod prefix;
 mod temporal;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -146,14 +148,9 @@ impl Index for ScalarIndex {
                 *include_lower,
                 *include_upper,
             )?,
-            IndexQuery::Prefix { field, prefix, .. } => data
-                .exact
-                .iter()
-                .filter(|((owner, indexed_field, value), _)| {
-                    owner == tenant && indexed_field == field && value.starts_with(prefix)
-                })
-                .flat_map(|(_, values)| values.iter().cloned())
-                .collect(),
+            IndexQuery::Prefix { field, prefix, .. } => {
+                prefix::candidates(&data.ordered, tenant, field, prefix, limit, budget)?
+            }
             IndexQuery::Temporal { valid_at, .. } => {
                 data.temporal.candidates(tenant, *valid_at, limit, budget)?
             }
@@ -716,6 +713,41 @@ mod tests {
 
         let mut update = delta(2, "tenant-a", "resource-1", &[("name", "gamma")]);
         index.apply(std::slice::from_ref(&update)).unwrap();
+        let updated_prefix = index
+            .search(
+                &IndexQuery::Prefix {
+                    tenant: TenantId::parse("tenant-a").unwrap(),
+                    field: "name".into(),
+                    prefix: "g".into(),
+                    limit: 10,
+                    snapshot: CommitSeq(2),
+                },
+                &mut budget(),
+            )
+            .unwrap();
+        assert_eq!(updated_prefix.ids.len(), 1);
+        assert!(
+            updated_prefix
+                .ids
+                .iter()
+                .any(|id| id.as_str() == "resource-1")
+        );
+        assert!(
+            index
+                .search(
+                    &IndexQuery::Prefix {
+                        tenant: TenantId::parse("tenant-a").unwrap(),
+                        field: "name".into(),
+                        prefix: "a".into(),
+                        limit: 10,
+                        snapshot: CommitSeq(2),
+                    },
+                    &mut budget(),
+                )
+                .unwrap()
+                .ids
+                .is_empty()
+        );
         update.commit_seq = CommitSeq(3);
         update.operation = DeltaOperation::Delete;
         index.apply(&[update]).unwrap();
@@ -727,6 +759,22 @@ mod tests {
                         tenant: TenantId::parse("tenant-a").unwrap(),
                         field: "name".into(),
                         value: "gamma".into(),
+                        snapshot: CommitSeq(3),
+                    },
+                    &mut budget(),
+                )
+                .unwrap()
+                .ids
+                .is_empty()
+        );
+        assert!(
+            index
+                .search(
+                    &IndexQuery::Prefix {
+                        tenant: TenantId::parse("tenant-a").unwrap(),
+                        field: "name".into(),
+                        prefix: "g".into(),
+                        limit: 10,
                         snapshot: CommitSeq(3),
                     },
                     &mut budget(),
@@ -803,6 +851,94 @@ mod tests {
             .unwrap();
         assert_eq!(boundary.ids.len(), 1);
         assert!(boundary.ids.iter().any(|id| id.as_str() == "past-boundary"));
+        let numeric_prefix = index
+            .search(
+                &IndexQuery::Prefix {
+                    tenant: TenantId::parse("tenant-a").unwrap(),
+                    field: "ordinal".into(),
+                    prefix: "9".into(),
+                    limit: 100,
+                    snapshot: CommitSeq(1),
+                },
+                &mut budget(),
+            )
+            .unwrap();
+        assert!(numeric_prefix.ids.is_empty());
+        index.verify().unwrap();
+    }
+
+    #[test]
+    fn prefix_seek_is_unicode_typed_stable_and_budgeted() {
+        let provider_id = ProviderId::parse("scalar").unwrap();
+        let provider = ScalarIndexProvider::new(provider_id.clone());
+        let index = provider
+            .create(descriptor(provider_id), b"{}")
+            .unwrap()
+            .finish()
+            .unwrap()
+            .index;
+        index
+            .apply(&[
+                delta(1, "tenant-a", "z-id", &[("name", "alpha")]),
+                delta(1, "tenant-a", "a-id", &[("name", "alpine")]),
+                delta(1, "tenant-a", "unicode", &[("name", "\u{d7ff}tail")]),
+                delta(1, "tenant-a", "next", &[("name", "\u{e000}")]),
+                delta(1, "tenant-b", "foreign", &[("name", "alpha")]),
+            ])
+            .unwrap();
+        let query = |prefix: &str, limit| IndexQuery::Prefix {
+            tenant: TenantId::parse("tenant-a").unwrap(),
+            field: "name".into(),
+            prefix: prefix.into(),
+            limit,
+            snapshot: CommitSeq(1),
+        };
+
+        let stable = index.search(&query("al", 1), &mut budget()).unwrap();
+        assert_eq!(
+            stable
+                .ids
+                .iter()
+                .map(ResourceId::as_str)
+                .collect::<Vec<_>>(),
+            vec!["a-id"]
+        );
+        let unicode = index.search(&query("\u{d7ff}", 10), &mut budget()).unwrap();
+        assert_eq!(
+            unicode
+                .ids
+                .iter()
+                .map(ResourceId::as_str)
+                .collect::<Vec<_>>(),
+            vec!["unicode"]
+        );
+
+        let mut narrow = ResourceBudget::new(1, 100, Deadline::after(Duration::from_secs(1)));
+        assert_eq!(
+            index
+                .search(&query("al", 10), &mut narrow)
+                .unwrap_err()
+                .code,
+            "BUDGET_EXCEEDED"
+        );
+        assert_eq!(narrow.remaining_candidates(), 1);
+        let mut zero = ResourceBudget::new(0, 100, Deadline::after(Duration::from_secs(1)));
+        assert!(
+            index
+                .search(&query("", 0), &mut zero)
+                .unwrap()
+                .ids
+                .is_empty()
+        );
+        assert_eq!(zero.remaining_candidates(), 0);
+        let mut expired = ResourceBudget::new(10, 100, Deadline::after(Duration::ZERO));
+        assert_eq!(
+            index
+                .search(&query("al", 10), &mut expired)
+                .unwrap_err()
+                .code,
+            "DEADLINE_EXCEEDED"
+        );
         index.verify().unwrap();
     }
 

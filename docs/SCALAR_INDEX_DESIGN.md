@@ -1,6 +1,6 @@
 # Scalar/Temporal IndexProvider 与 Generation 生命周期设计
 
-状态：Implemented v3（typed number range + augmented temporal interval）；持久 artifact 与并发压力门禁仍按需求矩阵推进
+状态：Implemented v4（typed range + prefix range seek + augmented temporal interval）；持久 artifact 与并发压力门禁仍按需求矩阵推进
 
 ## 目标
 
@@ -26,7 +26,9 @@ v3 scalar provider 是可重建内存实现：
 - typed range table：`(tenant, field) -> ordered map<OrderedScalar, ordered ResourceId set>`；string/number 类型域显式隔离；
 - temporal table：`tenant -> IntervalIndex<ResourceId>`；节点按 `(valid_from, ResourceId)` 排序，保存 exclusive `valid_to`、AVL height 和 subtree maximum end。点刺查询以 `maximum_end <= valid_at` 和 `start > valid_at` 双向剪枝，复杂度为 `O(log N + K)`。
 
-通用区间容器位于独立 `interval` foundation crate，不依赖 Engine、Index SPI 或 scalar provider；公共 `Temporal` envelope 因而不绑定具体算法，其他 provider 可以注册磁盘或远程实现。scalar adapter 按 tenant 分树，把候选归并为 ResourceId 全序；当 limit 超过剩余 candidate budget 时最多收集 `budget + 1` 个唯一 ID 后失败，遍历期间定期检查统一绝对 deadline。
+Prefix adapter 以共用的 Unicode lexical exclusive upper bound 在 typed range table 内做 `[prefix, successor)` seek，只访问同 tenant/field 的 string values，复杂度为 `O(log field-NDV + matching values + matching IDs)`，不扫描 global exact table。通用区间容器位于独立 `interval` foundation crate，不依赖 Engine、Index SPI 或 scalar provider；公共 `Temporal` envelope 因而不绑定具体算法，其他 provider 可以注册磁盘或远程实现。
+
+prefix 和 temporal adapter 共用内部稳定候选收集器：底层访问顺序不是 ID-major 时，只保留全局最小的 `limit` 个 Resource ID，临时内存为 `O(limit)`；当 limit 超过剩余 candidate budget 时最多收集 `budget + 1` 个唯一 ID 后失败，遍历期间定期检查统一绝对 deadline。收集器不消费预算，成功候选统一在 IndexProvider 出口只扣减一次。
 
 upsert 先从 exact/ordered/temporal 二级结构移除旧值，再发布新值；delete 移除所有二级项；noop 只推进 watermark。同一 delta 重放幂等。批次在任何 mutation 前预检完整 commit sequence 单调性以及全部 upsert 的 signed 64-bit 时间边界，后段倒退或非法区间不会留下前段部分写入。verify 检查 AVL/BST/height/balance/maximum-end，并在 document 与 exact/ordered/temporal posting 间做双向校验。
 

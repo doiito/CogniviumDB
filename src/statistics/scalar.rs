@@ -3,7 +3,7 @@ use std::ops::Bound;
 
 use cognivium_common::{Result, StableError};
 use cognivium_ordered_statistics::{PreparedUpdate, WeightedIndex, WeightedIndexError};
-use cognivium_scalar::{OrderedNumber, OrderedScalar};
+use cognivium_scalar::{OrderedNumber, OrderedScalar, lexical_prefix_upper_bound};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::StatisticsDomain;
@@ -171,7 +171,7 @@ impl ScalarStatistics {
             return None;
         }
         let lower = prefix.to_owned();
-        let upper = prefix_successor(prefix);
+        let upper = lexical_prefix_upper_bound(prefix);
         Some(self.strings.get(&key).map_or(0, |index| {
             index.range_weight(
                 Bound::Included(&lower),
@@ -452,27 +452,6 @@ fn upper_bound<T>(bound: Option<(&T, bool)>) -> Bound<&T> {
     })
 }
 
-fn prefix_successor(prefix: &str) -> Option<String> {
-    let mut characters: Vec<char> = prefix.chars().collect();
-    while let Some(last) = characters.pop() {
-        let code = u32::from(last);
-        let next = if code < 0xD7FF {
-            char::from_u32(code + 1)
-        } else if code == 0xD7FF {
-            char::from_u32(0xE000)
-        } else if code < 0x10FFFF {
-            char::from_u32(code + 1)
-        } else {
-            None
-        };
-        if let Some(next) = next {
-            characters.push(next);
-            return Some(characters.into_iter().collect());
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 fn non_empty<K: Ord>(index: &WeightedIndex<K>) -> Option<&WeightedIndex<K>> {
     (!index.is_empty()).then_some(index)
@@ -496,15 +475,6 @@ fn error(code: &'static str, message: &'static str) -> StableError {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn unicode_prefix_successor_is_exact() {
-        assert_eq!(prefix_successor(""), None);
-        assert_eq!(prefix_successor("abc"), Some("abd".into()));
-        assert_eq!(prefix_successor("a\u{10ffff}"), Some("b".into()));
-        assert_eq!(prefix_successor("\u{d7ff}"), Some("\u{e000}".into()));
-        assert_eq!(prefix_successor("\u{10ffff}"), None);
-    }
 
     #[test]
     fn logical_serde_revalidates_coverage_and_tree_metadata() {

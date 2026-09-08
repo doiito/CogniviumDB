@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
-pub use cognivium_scalar::{OrderedNumber, OrderedScalar};
+pub use cognivium_scalar::{OrderedNumber, OrderedScalar, lexical_prefix_upper_bound};
 use cognivium_types::{
     CandidateSet, CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId,
 };

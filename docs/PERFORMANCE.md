@@ -79,17 +79,17 @@
 
 | 路径 | P50 | P95 | P99 | Candidate | 权威复核/扫描 |
 |---|---:|---:|---:|---:|---:|
-| ExactIndexLookup + incremental statistics | 4 µs | 7 µs | 48 µs | 1 | 1 |
-| PrefixIndexLookup + incremental statistics | 459 µs | 564 µs | 1,597 µs | 1 | 1 |
-| String RangeIndexLookup + incremental statistics | 3 µs | 4 µs | 24 µs | 1 | 1 |
-| Numeric RangeIndexLookup + typed ordered statistics | 4 µs | 5 µs | 13 µs | 1 | 1 |
-| Bounded String RangeIndexLookup + typed ordered statistics | 4 µs | 11 µs | 21 µs | 1 | 1 |
-| Bounded Numeric RangeIndexLookup + typed ordered statistics | 5 µs | 7 µs | 15 µs | 1 | 1 |
-| TemporalIndexLookup + augmented interval index | 2 µs | 4 µs | 9 µs | 1 | 1 |
-| CandidateIntersect (2 paths) + incremental statistics | 1,049 µs | 1,350 µs | 1,664 µs | 1 after intersection | 1 |
-| AuthorityResourceScan + incremental statistics | 8,637 µs | 9,211 µs | 9,588 µs | — | 10,000 |
+| ExactIndexLookup + incremental statistics | 4 µs | 5 µs | 42 µs | 1 | 1 |
+| PrefixIndexLookup + typed ordered range seek | 4 µs | 6 µs | 12 µs | 1 | 1 |
+| String RangeIndexLookup + incremental statistics | 3 µs | 4 µs | 8 µs | 1 | 1 |
+| Numeric RangeIndexLookup + typed ordered statistics | 4 µs | 5 µs | 10 µs | 1 | 1 |
+| Bounded String RangeIndexLookup + typed ordered statistics | 4 µs | 5 µs | 9 µs | 1 | 1 |
+| Bounded Numeric RangeIndexLookup + typed ordered statistics | 5 µs | 7 µs | 17 µs | 1 | 1 |
+| TemporalIndexLookup + augmented interval index | 2 µs | 3 µs | 7 µs | 1 | 1 |
+| CandidateIntersect (2 paths) + incremental statistics | 1,058 µs | 1,183 µs | 1,556 µs | 1 after intersection | 1 |
+| AuthorityResourceScan + incremental statistics | 8,859 µs | 9,752 µs | 11,522 µs | — | 10,000 |
 
-本轮写入耗时 0.448956 秒（22,273.90 writes/s），数据库 10,424,430 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。两条 bounded 路径都只发起一次 provider 查询、只产生 1 个候选并只权威复核 1 行；同字段上下界不形成两次 lookup 或较宽的单侧候选。typed scalar statistics 以精确 number/string weighted tree 取代查询期 distinct JSON 枚举：single numeric 的旧 P50/P95/P99 为 1,848/2,194/4,966 µs，bounded numeric 为 1,923/2,197/2,899 µs，本轮分别降至 4/5/13 µs 和 5/7/15 µs。同步维护额外统计树使写入吞吐相对前一 30,671.49 writes/s 基线下降约 27.4%。Prefix 的 459 µs 主要来自当前 scalar provider 跨 exact table 枚举而非统计累计，已保留为下一项 range-seek 优化基线。
+本轮写入耗时 0.436641 秒（22,902.09 writes/s），数据库 10,424,430 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。两条 bounded 路径都只发起一次 provider 查询、只产生 1 个候选并只权威复核 1 行；同字段上下界不形成两次 lookup 或较宽的单侧候选。typed scalar statistics 以精确 number/string weighted tree 取代查询期 distinct JSON 枚举：single numeric 的旧 P50/P95/P99 为 1,848/2,194/4,966 µs，bounded numeric 为 1,923/2,197/2,899 µs，本轮分别为 4/5/10 µs 和 5/7/17 µs。Prefix provider 使用 tenant/field typed ordered posting `[prefix, successor)` range seek 后，从跨 global exact table 枚举的 459/564/1,597 µs 降至 4/6/12 µs；该路径未新增重复 posting，仍只产生 1 个候选并只权威复核 1 行。
 
 该结果证明访问路径与增量统计目录被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。并发、冷缓存和目标持久介质认证完成前，不外推该比值。
 

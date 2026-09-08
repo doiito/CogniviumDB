@@ -42,7 +42,7 @@ crates/
 ├── index-bm25/             tenant 前缀倒排、positions、BM25、delta overlay 与 artifact reopen
 ├── vector-graph/           VectorAlgorithm SPI 的确定性分层邻接图实现
 ├── index-ann/              持久向量表、ANN 候选、exact rerank、delta exact 与 Recall gate
-├── index-scalar/           exact/typed-range/prefix/temporal posting
+├── index-scalar/           exact/typed-range/prefix-seek/temporal posting 与稳定候选收集
 ├── index-fulltext/         analyzer、posting、BM25、phrase
 ├── index-vector-exact/     精确距离与重排 oracle
 ├── index-vector-graph/     可变近似向量索引
@@ -145,7 +145,7 @@ common 只提供：
 
 业务规则、索引算法和网络 helper 不得进入 common。
 
-`scalar` 是独立 foundation crate，只定义可序列化的 `OrderedScalar` 和不经浮点近似的 `OrderedNumber` 全序；Index SPI、标量 provider、统计目录和权威查询 evaluator 共用该契约。`ordered-statistics` 以泛型 key 提供稳定逻辑序列化、原子 batch 和 `O(log NDV)` 带权 prefix/range aggregate；statistics 的独立 scalar/temporal 子模块分别组合它维护 typed field 与 valid-time endpoint 分布，并以覆盖标记对旧状态精确回退、字段级惰性补建。`interval` 以泛型 value 提供按 `(start, value)` 排序、缓存 subtree maximum end 的半开区间 AVL，point visitor 为 `O(log N + K)` 且可按预算提前终止。三个 foundation crate 都不依赖 Engine 或具体 provider；新增数值、统计或区间算法不得复制比较规则和树结构，也不得让具体容器进入公共查询 envelope。
+`scalar` 是独立 foundation crate，定义可序列化的 `OrderedScalar`、不经浮点近似的 `OrderedNumber` 全序和 Unicode lexical prefix exclusive upper bound；Index SPI、标量 provider、统计目录和权威查询 evaluator 共用该契约。`ordered-statistics` 以泛型 key 提供稳定逻辑序列化、原子 batch 和 `O(log NDV)` 带权 prefix/range aggregate；statistics 的独立 scalar/temporal 子模块分别组合它维护 typed field 与 valid-time endpoint 分布，并以覆盖标记对旧状态精确回退、字段级惰性补建。`interval` 以泛型 value 提供按 `(start, value)` 排序、缓存 subtree maximum end 的半开区间 AVL，point visitor 为 `O(log N + K)` 且可按预算提前终止。三个 foundation crate 都不依赖 Engine 或具体 provider；新增数值、统计或区间算法不得复制比较规则和树结构，也不得让具体容器进入公共查询 envelope。标量 provider 内部再以独立 prefix adapter 和稳定 ID collector 隔离访问算法与资源协议，避免主分派文件增长及不同索引错误语义分叉。
 
 ## 扩展等级
 

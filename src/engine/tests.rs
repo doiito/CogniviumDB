@@ -2499,19 +2499,15 @@ fn exact_resource_access_path_matches_authority_and_degrades_safely() {
     );
     assert_eq!(contradictory.plan.candidate_rows, Some(0));
 
-    let prefixed = db
-        .query(
-            "tenant-a",
-            &QueryRequest {
-                cypher: "MATCH (r:Resource) WHERE r.attr.group STARTS WITH $prefix RETURN r.id ORDER BY r.id LIMIT 3".into(),
-                parameters: BTreeMap::from([(
-                    "prefix".into(),
-                    serde_json::json!("rar"),
-                )]),
-                ..request.clone()
-            },
-        )
-        .unwrap();
+    let prefix_request = QueryRequest {
+        cypher: "MATCH (r:Resource) WHERE r.attr.group STARTS WITH $prefix RETURN r.id ORDER BY r.id LIMIT 3".into(),
+        parameters: BTreeMap::from([(
+            "prefix".into(),
+            serde_json::json!("rar"),
+        )]),
+        ..request.clone()
+    };
+    let prefixed = db.query("tenant-a", &prefix_request).unwrap();
     assert_eq!(
         prefixed.rows,
         vec![serde_json::json!({"id": "resource-access-07"})]
@@ -2699,6 +2695,13 @@ fn exact_resource_access_path_matches_authority_and_degrades_safely() {
         restarted.plan.actual_access_operator,
         Some(PhysicalOperator::ExactIndexLookup)
     );
+    let restarted_prefix = reopened.query("tenant-a", &prefix_request).unwrap();
+    assert_eq!(restarted_prefix.rows, prefixed.rows);
+    assert_eq!(
+        restarted_prefix.plan.actual_access_operator,
+        Some(PhysicalOperator::PrefixIndexLookup)
+    );
+    assert_eq!(restarted_prefix.plan.candidate_rows, Some(1));
 }
 
 #[test]

@@ -23,7 +23,7 @@
 - `scalar`：提供 string/number 显式类型域和精确十进制全序，供 SPI、统计、provider 与权威 evaluator 共同复用。
 - `interval`：无数据库依赖的 safe augmented AVL，按 `(start, value)` 排序并缓存 subtree maximum end，提供半开区间点刺访问、visitor 中止和结构校验。
 - `ordered-statistics`：无数据库依赖的可验证带权 AVL；提供原子 batch、prefix/range aggregate 和稳定逻辑序列化，供时间及后续有序统计复用。
-- `index-scalar`：通过 IndexProvider SPI 提供 exact/string-range/numeric-range/prefix/temporal 候选召回；temporal 适配器维护按租户隔离的增广区间树并遵守统一 budget/deadline，不拥有权限或可见性真相。
+- `index-scalar`：通过 IndexProvider SPI 提供 exact/string-range/numeric-range/prefix/temporal 候选召回；prefix 适配器在 tenant/field typed ordered posting 上做 Unicode lexical range seek，temporal 适配器维护按租户隔离的增广区间树，两者共用稳定 ID/budget/deadline collector，不拥有权限或可见性真相。
 - `index-catalog`：独立验证 generation 的 building/ready/active/retired/failed 状态机、watermark 门禁、乐观激活与安全回滚。
 - `index-artifact-local`：实现与索引算法解耦的 byte-oriented ArtifactStore；统一生成 manifest，原子发布不可变 generation，打开前校验身份、摘要、长度、目录集合和资源上限，并隔离不可信制品。
 - `analyzer-unicode`：Index API 下的可注册文本分析器实现，提供确定性中文 unigram/bigram 与 Latin 归一、position/offset 和三层资源限制。

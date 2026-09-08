@@ -1,8 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use cognivium_common::{ResourceBudget, Result, StableError};
 use cognivium_interval::IntervalIndex;
+
+use crate::candidate_collector::StableIdCollector;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ValidInterval {
@@ -87,43 +89,18 @@ impl TemporalPostings {
         limit: usize,
         budget: &ResourceBudget,
     ) -> Result<Vec<String>> {
-        budget.check_deadline()?;
-        if limit == 0 {
+        let mut collector = StableIdCollector::new(limit, budget)?;
+        if !collector.accepts_candidates() {
             return Ok(Vec::new());
         }
         let Some(index) = self.tenants.get(tenant) else {
             return Ok(Vec::new());
         };
-        let remaining = budget.remaining_candidates();
-        let fail_on_overflow = limit > remaining;
-        let mut selected = BTreeSet::new();
-        let mut visits = 0_usize;
-        let outcome = index.visit_point(valid_at, |id| {
-            visits = visits.saturating_add(1);
-            if visits % 256 == 0 {
-                if let Err(error) = budget.check_deadline() {
-                    return ControlFlow::Break(error);
-                }
-            }
-            if !selected.insert(id.clone()) {
-                return ControlFlow::Continue(());
-            }
-            if fail_on_overflow && selected.len() > remaining {
-                return ControlFlow::Break(StableError::new(
-                    "BUDGET_EXCEEDED",
-                    "candidate budget exceeded",
-                ));
-            }
-            if !fail_on_overflow && selected.len() > limit {
-                selected.pop_last();
-            }
-            ControlFlow::Continue(())
-        });
+        let outcome = index.visit_point(valid_at, |id| collector.offer(id, budget));
         if let ControlFlow::Break(error) = outcome {
             return Err(error);
         }
-        budget.check_deadline()?;
-        Ok(selected.into_iter().collect())
+        collector.finish(budget)
     }
 
     pub(crate) fn entries(&self) -> Vec<(String, i64, Option<i64>, String)> {

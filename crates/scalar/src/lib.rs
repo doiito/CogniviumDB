@@ -190,6 +190,29 @@ impl OrderedScalar {
     }
 }
 
+/// Returns the exclusive upper bound for all valid UTF-8 strings beginning
+/// with `prefix`. `None` represents an unbounded upper range.
+pub fn lexical_prefix_upper_bound(prefix: &str) -> Option<String> {
+    let mut characters: Vec<char> = prefix.chars().collect();
+    while let Some(last) = characters.pop() {
+        let code = u32::from(last);
+        let next = if code < 0xD7FF {
+            char::from_u32(code + 1)
+        } else if code == 0xD7FF {
+            char::from_u32(0xE000)
+        } else if code < 0x10FFFF {
+            char::from_u32(code + 1)
+        } else {
+            None
+        };
+        if let Some(next) = next {
+            characters.push(next);
+            return Some(characters.into_iter().collect());
+        }
+    }
+    None
+}
+
 fn parse_exponent(value: &str) -> Option<i64> {
     let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
     (!digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_digit()))
@@ -283,5 +306,44 @@ mod tests {
             value
         );
         assert!(serde_json::from_str::<OrderedNumber>("\"01\"").is_err());
+    }
+
+    #[test]
+    fn lexical_prefix_bounds_match_string_oracle_at_unicode_edges() {
+        assert_eq!(lexical_prefix_upper_bound(""), None);
+        assert_eq!(lexical_prefix_upper_bound("abc"), Some("abd".into()));
+        assert_eq!(lexical_prefix_upper_bound("a\u{10ffff}"), Some("b".into()));
+        assert_eq!(
+            lexical_prefix_upper_bound("\u{d7ff}"),
+            Some("\u{e000}".into())
+        );
+        assert_eq!(lexical_prefix_upper_bound("\u{10ffff}"), None);
+
+        let values = [
+            "",
+            "a",
+            "abc",
+            "abc\0",
+            "abd",
+            "中文",
+            "中文后缀",
+            "\u{d7ff}",
+            "\u{d7ff}x",
+            "\u{e000}",
+            "\u{10ffff}",
+            "\u{10ffff}x",
+        ];
+        for prefix in ["", "a", "abc", "中文", "\u{d7ff}", "\u{10ffff}"] {
+            let upper = lexical_prefix_upper_bound(prefix);
+            for value in values {
+                let in_range =
+                    value >= prefix && upper.as_ref().is_none_or(|end| value < end.as_str());
+                assert_eq!(
+                    value.starts_with(prefix),
+                    in_range,
+                    "{value:?} / {prefix:?}"
+                );
+            }
+        }
     }
 }

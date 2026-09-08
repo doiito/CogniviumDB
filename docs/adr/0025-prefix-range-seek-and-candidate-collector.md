@@ -1,6 +1,6 @@
 # ADR 0025：prefix range seek 与稳定候选收集器
 
-- 状态：Accepted
+- 状态：Implemented
 - 日期：2026-09-08
 
 ## 背景
@@ -64,3 +64,9 @@ temporal interval visitor 改为调用收集器，不改变其区间树算法。
 ## 后果
 
 prefix 执行不再与全局 exact entry 数量相关，共享 collector 也统一两类非 ID-major 索引的稳定性和资源失败语义。宽 prefix 仍必须遍历全部匹配才能在预算内返回全局最小 ID；若未来需要高 offset/limit 的低延迟分页，应设计以 ID 为次级访问维度的持久 provider 和 continuation token，不能改变当前稳定结果契约。
+
+## 实现与验证结果
+
+实现新增独立 `prefix` 与 `candidate_collector` 模块；statistics 和 provider 已统一使用 foundation lexical bound。单元测试覆盖 Unicode 极值、类型/租户隔离、稳定 limit、budget/deadline、更新删除和不重复扣减；Engine 集成测试覆盖当前读、重启恢复、实际算子、候选数与权威复核。共享 collector 替换 temporal adapter 的重复协议后，100k temporal 基准仍为 2/3/7 µs P50/P95/P99，没有算法回退。
+
+同一 10k production access workload 上，prefix P50/P95/P99 从 459/564/1,597 µs 降至 4/6/12 µs；每次仍只返回 1 个候选并权威复核 1 行。写入为 22,902.09 writes/s，未新增重复 posting。完整 workspace test、严格 Clippy、architecture、production build 和 HTTP E2E 门禁通过。
