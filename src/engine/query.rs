@@ -95,6 +95,7 @@ impl Database {
             filtered_rows: None,
             actual_access_operator: None,
             candidate_rows: None,
+            candidate_rows_by_path: Vec::new(),
             scanned_rows: None,
             join_build_rows: None,
             join_probe_rows: None,
@@ -157,6 +158,7 @@ impl Database {
         trace.filtered_rows = Some(execution.scanned_rows.saturating_sub(rows.len()));
         trace.actual_access_operator = execution.actual_access_operator;
         trace.candidate_rows = execution.candidate_rows;
+        trace.candidate_rows_by_path = execution.candidate_rows_by_path;
         trace.scanned_rows = Some(execution.scanned_rows);
         trace.join_build_rows = Some(execution.join_build_rows);
         trace.join_probe_rows = Some(execution.join_probe_rows);
@@ -182,6 +184,7 @@ pub(super) struct QueryAccessCapabilities {
     resource_exact: Option<u64>,
     resource_range: Option<u64>,
     resource_prefix: Option<u64>,
+    resource_temporal: Option<u64>,
 }
 
 impl QueryAccessCapabilities {
@@ -202,6 +205,11 @@ impl QueryAccessCapabilities {
                 resource,
                 Domain::Resource,
                 QueryCapability::Prefix,
+            ),
+            resource_temporal: capability_watermark(
+                resource,
+                Domain::Resource,
+                QueryCapability::Temporal,
             ),
         }
     }
@@ -368,18 +376,39 @@ pub(super) fn scan_query_statistics(
                             && claim_predicate_matches(claim, predicate)
                     })
                     .count() as u64;
-            let estimated_cost = estimated_rows.saturating_add(1);
+            let estimated_cost = estimated_index_lookup_cost(estimated_rows);
             if let Ok(predicate_ordinal) = u32::try_from(ordinal) {
                 access_paths.push(AccessPathCandidate {
                     method,
                     entity: query.entity,
                     alias: query.primary_alias.clone(),
-                    predicate_ordinal,
+                    constraint: AccessConstraint::Predicate {
+                        ordinal: predicate_ordinal,
+                    },
                     estimated_rows,
                     estimated_cost,
                     watermark,
                 });
             }
+        }
+        if query.entity == EntityKind::Resource
+            && let Some(watermark) = access_capabilities
+                .resource_temporal
+                .filter(|watermark| *watermark >= query.snapshot)
+        {
+            let estimated_rows = resources
+                .iter()
+                .filter(|resource| resource_valid_at(resource, query.valid_time))
+                .count() as u64;
+            access_paths.push(AccessPathCandidate {
+                method: AccessMethod::TemporalLookup,
+                entity: EntityKind::Resource,
+                alias: query.primary_alias.clone(),
+                constraint: AccessConstraint::ValidTime,
+                estimated_rows,
+                estimated_cost: estimated_index_lookup_cost(estimated_rows),
+                watermark,
+            });
         }
     }
     QueryStatistics {
@@ -411,8 +440,13 @@ pub(super) fn catalog_query_statistics(
             .iter()
             .filter(|predicate| predicate.alias == alias)
             .collect();
+        let temporal_estimate = (entity == EntityKind::Resource).then(|| {
+            state
+                .statistics
+                .temporal_frequency(tenant, domain, query.valid_time)
+        });
         if predicates.is_empty() {
-            return state.statistics.rows(tenant, domain);
+            return temporal_estimate.unwrap_or_else(|| state.statistics.rows(tenant, domain));
         }
         let equality_values: Vec<_> = predicates
             .iter()
@@ -433,6 +467,7 @@ pub(super) fn catalog_query_statistics(
             .filter(|predicate| predicate.operator != PredicateOperator::Equal)
             .map(|predicate| catalog_predicate_rows(&state.statistics, tenant, domain, predicate))
             .chain(equality_estimate)
+            .chain(temporal_estimate)
             .min()
             .unwrap_or_default()
     };
@@ -462,12 +497,34 @@ pub(super) fn catalog_query_statistics(
                     method,
                     entity: query.entity,
                     alias: query.primary_alias.clone(),
-                    predicate_ordinal,
+                    constraint: AccessConstraint::Predicate {
+                        ordinal: predicate_ordinal,
+                    },
                     estimated_rows,
-                    estimated_cost: estimated_rows.saturating_add(1),
+                    estimated_cost: estimated_index_lookup_cost(estimated_rows),
                     watermark,
                 });
             }
+        }
+        if query.entity == EntityKind::Resource
+            && let Some(watermark) = access_capabilities
+                .resource_temporal
+                .filter(|watermark| *watermark >= query.snapshot)
+        {
+            let estimated_rows = state.statistics.temporal_frequency(
+                tenant,
+                StatisticsDomain::Resource,
+                query.valid_time,
+            );
+            access_paths.push(AccessPathCandidate {
+                method: AccessMethod::TemporalLookup,
+                entity: EntityKind::Resource,
+                alias: query.primary_alias.clone(),
+                constraint: AccessConstraint::ValidTime,
+                estimated_rows,
+                estimated_cost: estimated_index_lookup_cost(estimated_rows),
+                watermark,
+            });
         }
     }
     QueryStatistics {
@@ -531,6 +588,10 @@ pub(super) fn predicate_access_method(
         }
         EntityKind::Claim | EntityKind::Resource | EntityKind::Evidence => None,
     }
+}
+
+fn estimated_index_lookup_cost(estimated_rows: u64) -> u64 {
+    1_u64.saturating_add(estimated_rows.div_ceil(16))
 }
 
 pub(super) fn resource_scalar_field(field: &str) -> bool {
@@ -645,6 +706,7 @@ pub(super) struct QueryExecution {
     pub(super) sort_rows: usize,
     pub(super) actual_access_operator: Option<PhysicalOperator>,
     pub(super) candidate_rows: Option<usize>,
+    pub(super) candidate_rows_by_path: Vec<usize>,
     pub(super) degraded: bool,
     pub(super) degradation_reason: Option<String>,
 }
@@ -707,7 +769,7 @@ pub(super) fn execute_bound_query(
         );
     }
     let mut degradation_reason = None;
-    if physical_plan.access_path.is_some() {
+    if !physical_plan.access_paths.is_empty() {
         match try_execute_index_query(state, tenant, query, physical_plan, context)? {
             IndexAccessAttempt::Executed(execution) => return Ok(execution),
             IndexAccessAttempt::Fallback(reason) => degradation_reason = Some(reason.into()),
@@ -796,6 +858,7 @@ pub(super) fn execute_bound_query(
                 EntityKind::Evidence => unreachable!("evidence scan was rejected"),
             }),
             candidate_rows: None,
+            candidate_rows_by_path: Vec::new(),
             degraded: degradation_reason.is_some(),
             degradation_reason,
         });
@@ -815,6 +878,7 @@ pub(super) fn execute_bound_query(
             EntityKind::Evidence => unreachable!("evidence scan was rejected"),
         }),
         candidate_rows: None,
+        candidate_rows_by_path: Vec::new(),
         degraded: degradation_reason.is_some(),
         degradation_reason,
     })
@@ -839,28 +903,10 @@ pub(super) fn try_execute_index_query(
         claim_index,
         resource_index,
     } = context;
-    let Some(access) = &physical_plan.access_path else {
-        return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
-    };
-    if access.entity != query.entity
-        || query.relationship.is_some()
-        || query.snapshot != state.commit_seq
-        || access.alias != query.primary_alias
-    {
+    let accesses = &physical_plan.access_paths;
+    if accesses.is_empty() || accesses.len() > 3 || query.relationship.is_some() {
         return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
     }
-    let Some(predicate) = usize::try_from(access.predicate_ordinal)
-        .ok()
-        .and_then(|ordinal| query.predicates.get(ordinal))
-    else {
-        return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
-    };
-    let tenant_id = TenantId::parse(tenant).map_err(index_error)?;
-    let Some((index_query, capability, actual_operator)) =
-        index_query_for_access(access.method, query.entity, predicate, tenant_id, query)
-    else {
-        return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
-    };
     let (index, expected_domain): (&dyn Index, Domain) = match query.entity {
         EntityKind::Claim => (claim_index, Domain::Claim),
         EntityKind::Resource => (resource_index, Domain::Resource),
@@ -868,38 +914,63 @@ pub(super) fn try_execute_index_query(
             return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
         }
     };
-    if index.descriptor().domain != expected_domain
-        || !index
-            .descriptor()
-            .capabilities
-            .queries
-            .contains(&capability)
-        || index.watermark().delta_seq.0 < query.snapshot
-    {
-        return Ok(IndexAccessAttempt::Fallback("INDEX_ACCESS_UNAVAILABLE"));
+    if query.snapshot != state.commit_seq || index.descriptor().domain != expected_domain {
+        return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
     }
+
+    let tenant_id = TenantId::parse(tenant).map_err(index_error)?;
     let remaining = deadline.saturating_sub(started.elapsed());
     let mut budget = ResourceBudget::new(
         limits.max_scan_rows,
         8 * 1024 * 1024,
         Deadline::after(remaining),
     );
-    let candidates = match index.search(&index_query, &mut budget) {
-        Ok(candidates) => candidates,
-        Err(_) => return Ok(IndexAccessAttempt::Fallback("INDEX_ACCESS_FAILED")),
-    };
-    if candidates.domain != expected_domain
-        || candidates.snapshot != CommitSeq(query.snapshot)
-        || candidates.ids.len() > limits.max_scan_rows
-    {
-        return Ok(IndexAccessAttempt::Fallback("INDEX_CANDIDATE_CONTRACT"));
+    let mut intersection: Option<cognivium_types::IdSet> = None;
+    let mut candidate_rows_by_path = Vec::with_capacity(accesses.len());
+    let mut single_operator = None;
+    for access in accesses {
+        if access.entity != query.entity || access.alias != query.primary_alias {
+            return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
+        }
+        let Some((index_query, capability, operator)) =
+            index_query_for_access(access, query, tenant_id.clone())
+        else {
+            return Ok(IndexAccessAttempt::Fallback("INDEX_PLAN_INVALID"));
+        };
+        if !index
+            .descriptor()
+            .capabilities
+            .queries
+            .contains(&capability)
+            || index.watermark().delta_seq.0 < query.snapshot
+        {
+            return Ok(IndexAccessAttempt::Fallback("INDEX_ACCESS_UNAVAILABLE"));
+        }
+        let candidates = match index.search(&index_query, &mut budget) {
+            Ok(candidates) => candidates,
+            Err(_) => return Ok(IndexAccessAttempt::Fallback("INDEX_ACCESS_FAILED")),
+        };
+        if candidates.validate().is_err()
+            || candidates.domain != expected_domain
+            || candidates.snapshot != CommitSeq(query.snapshot)
+            || candidates.ids.len() > limits.max_scan_rows
+        {
+            return Ok(IndexAccessAttempt::Fallback("INDEX_CANDIDATE_CONTRACT"));
+        }
+        candidate_rows_by_path.push(candidates.ids.len());
+        intersection = Some(match intersection {
+            Some(current) => current.intersection(&candidates.ids),
+            None => candidates.ids,
+        });
+        single_operator = Some(operator);
     }
 
-    let candidate_rows = candidates.ids.len();
+    let candidates = intersection.unwrap_or_default();
+    let candidate_rows = candidates.len();
     let mut scanned_rows = 0_usize;
     let mut count = 0_usize;
     let mut rows = Vec::new();
-    for id in candidates.ids.iter() {
+    for id in candidates.iter() {
         query_deadline(started, deadline)?;
         consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
         match query.entity {
@@ -965,24 +1036,34 @@ pub(super) fn try_execute_index_query(
         path_frontier_rows: 0,
         expanded_edges: 0,
         sort_rows,
-        actual_access_operator: Some(actual_operator),
+        actual_access_operator: Some(if accesses.len() == 1 {
+            single_operator.expect("validated access path has an operator")
+        } else {
+            PhysicalOperator::CandidateIntersect
+        }),
         candidate_rows: Some(candidate_rows),
+        candidate_rows_by_path,
         degraded: false,
         degradation_reason: None,
     }))
 }
 
 pub(super) fn index_query_for_access(
-    method: AccessMethod,
-    entity: EntityKind,
-    predicate: &BoundPredicate,
-    tenant: TenantId,
+    access: &cognivium_query::SelectedAccessPath,
     query: &BoundQuery,
+    tenant: TenantId,
 ) -> Option<(IndexQuery, QueryCapability, PhysicalOperator)> {
     let snapshot = CommitSeq(query.snapshot);
-    match method {
-        AccessMethod::ExactLookup => {
-            let (field, value) = match entity {
+    let predicate = match &access.constraint {
+        AccessConstraint::Predicate { ordinal } => usize::try_from(*ordinal)
+            .ok()
+            .and_then(|ordinal| query.predicates.get(ordinal)),
+        AccessConstraint::ValidTime => None,
+    };
+    match (&access.method, &access.constraint) {
+        (AccessMethod::ExactLookup, AccessConstraint::Predicate { .. }) => {
+            let predicate = predicate?;
+            let (field, value) = match access.entity {
                 EntityKind::Claim
                     if predicate.operator == PredicateOperator::Equal
                         && predicate.value.is_string() =>
@@ -1006,10 +1087,13 @@ pub(super) fn index_query_for_access(
                 PhysicalOperator::ExactIndexLookup,
             ))
         }
-        AccessMethod::PrefixLookup
-            if entity == EntityKind::Resource
-                && predicate.operator == PredicateOperator::StartsWith =>
+        (AccessMethod::PrefixLookup, AccessConstraint::Predicate { .. })
+            if access.entity == EntityKind::Resource =>
         {
+            let predicate = predicate?;
+            if predicate.operator != PredicateOperator::StartsWith {
+                return None;
+            }
             Some((
                 IndexQuery::Prefix {
                     tenant,
@@ -1022,7 +1106,10 @@ pub(super) fn index_query_for_access(
                 PhysicalOperator::PrefixIndexLookup,
             ))
         }
-        AccessMethod::RangeLookup if entity == EntityKind::Resource => {
+        (AccessMethod::RangeLookup, AccessConstraint::Predicate { .. })
+            if access.entity == EntityKind::Resource =>
+        {
+            let predicate = predicate?;
             let value = predicate.value.as_str()?.to_owned();
             let (lower, upper, include_lower, include_upper) = match predicate.operator {
                 PredicateOperator::LessThan => (None, Some(value), false, false),
@@ -1046,7 +1133,21 @@ pub(super) fn index_query_for_access(
                 PhysicalOperator::RangeIndexLookup,
             ))
         }
-        AccessMethod::RangeLookup | AccessMethod::PrefixLookup => None,
+        (AccessMethod::TemporalLookup, AccessConstraint::ValidTime)
+            if access.entity == EntityKind::Resource =>
+        {
+            Some((
+                IndexQuery::Temporal {
+                    tenant,
+                    valid_at: query.valid_time,
+                    limit: usize::MAX,
+                    snapshot,
+                },
+                QueryCapability::Temporal,
+                PhysicalOperator::TemporalIndexLookup,
+            ))
+        }
+        _ => None,
     }
 }
 
@@ -1296,6 +1397,7 @@ pub(super) fn execute_relationship_query(
         sort_rows,
         actual_access_operator: None,
         candidate_rows: None,
+        candidate_rows_by_path: Vec::new(),
         degraded: false,
         degradation_reason: None,
     })
@@ -1416,6 +1518,7 @@ pub(super) fn execute_evidence_query(
         sort_rows,
         actual_access_operator: None,
         candidate_rows: None,
+        candidate_rows_by_path: Vec::new(),
         degraded: false,
         degradation_reason: None,
     })
@@ -1545,6 +1648,7 @@ pub(super) fn execute_resource_then_claim_relationship(
         sort_rows,
         actual_access_operator: None,
         candidate_rows: None,
+        candidate_rows_by_path: Vec::new(),
         degraded: false,
         degradation_reason: None,
     })
@@ -1703,6 +1807,7 @@ pub(super) fn execute_related_query(
         sort_rows,
         actual_access_operator: None,
         candidate_rows: None,
+        candidate_rows_by_path: Vec::new(),
         degraded: false,
         degradation_reason: None,
     })

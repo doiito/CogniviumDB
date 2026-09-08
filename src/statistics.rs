@@ -181,6 +181,22 @@ impl StatisticsCatalog {
             .sum()
     }
 
+    pub fn temporal_frequency(&self, tenant: &str, domain: StatisticsDomain, valid_at: i64) -> u64 {
+        let starts_after = self
+            .i64_frequencies(tenant, domain, "valid_from")
+            .filter(|(value, _)| *value > valid_at)
+            .map(|(_, count)| count)
+            .sum::<u64>();
+        let ended = self
+            .i64_frequencies(tenant, domain, "valid_to")
+            .filter(|(value, _)| *value <= valid_at)
+            .map(|(_, count)| count)
+            .sum::<u64>();
+        self.rows(tenant, domain)
+            .saturating_sub(starts_after)
+            .saturating_sub(ended)
+    }
+
     pub fn average_claim_degree_milli(&self, tenant: &str) -> u64 {
         let Some(values) = self.tenants.get(tenant) else {
             return 0;
@@ -213,6 +229,26 @@ impl StatisticsCatalog {
             })
             .filter_map(|((_, _, encoded), count)| {
                 serde_json::from_str::<String>(encoded)
+                    .ok()
+                    .map(|value| (value, *count))
+            })
+    }
+
+    fn i64_frequencies<'a>(
+        &'a self,
+        tenant: &'a str,
+        domain: StatisticsDomain,
+        field: &'a str,
+    ) -> impl Iterator<Item = (i64, u64)> + 'a {
+        self.tenants
+            .get(tenant)
+            .into_iter()
+            .flat_map(move |values| values.frequencies.iter())
+            .filter(move |((entry_domain, entry_field, _), _)| {
+                *entry_domain == domain && entry_field == field
+            })
+            .filter_map(|((_, _, encoded), count)| {
+                serde_json::from_str::<i64>(encoded)
                     .ok()
                     .map(|value| (value, *count))
             })
@@ -444,6 +480,45 @@ mod tests {
         assert_eq!(
             catalog.string_prefix_frequency("tenant-b", StatisticsDomain::Resource, "name", "alp"),
             1
+        );
+    }
+
+    #[test]
+    fn temporal_frequency_uses_half_open_intervals() {
+        let mut catalog = StatisticsCatalog::default();
+        for (start, end) in [(i64::MIN, None), (0, Some(10)), (20, Some(30))] {
+            let mut fields = BTreeMap::from([("valid_from".into(), start.to_string())]);
+            if let Some(end) = end {
+                fields.insert("valid_to".into(), end.to_string());
+            }
+            catalog
+                .replace(
+                    "tenant-a",
+                    StatisticsDomain::Resource,
+                    None,
+                    Some(&StatisticsDocument {
+                        fields,
+                        identities: BTreeSet::new(),
+                    }),
+                )
+                .unwrap();
+        }
+
+        assert_eq!(
+            catalog.temporal_frequency("tenant-a", StatisticsDomain::Resource, 5),
+            2
+        );
+        assert_eq!(
+            catalog.temporal_frequency("tenant-a", StatisticsDomain::Resource, 10),
+            1
+        );
+        assert_eq!(
+            catalog.temporal_frequency("tenant-a", StatisticsDomain::Resource, 25),
+            2
+        );
+        assert_eq!(
+            catalog.temporal_frequency("tenant-b", StatisticsDomain::Resource, 5),
+            0
         );
     }
 }

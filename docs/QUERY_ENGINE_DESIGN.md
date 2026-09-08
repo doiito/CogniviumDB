@@ -64,11 +64,11 @@ QueryContext 至少包含 tenant、snapshot、valid time、deadline、max rows�
 
 LogicalPlan 使用枚举树表达语义算子，PhysicalPlan 独立表达访问与 join 算法。内置成本 planner 接收 tenant/snapshot cardinality、degree 和 watermark，在 Claim-first identity lookup 与 Resource-first Claim adjacency 中稳定选择；Engine 按选择真实分派，两者通过同数据 oracle 差分。统计过期回退 authority-safe Claim-first，Explain 只公开 16 行桶估算。后续可替换为 scalar、hash 或列式实现，但必须保持 snapshot 与 policy proof，且不能依赖 provider 注册顺序。
 
-Provider-neutral index access path 采用 [ADR-0012](adr/0012-provider-neutral-index-access-paths.md)：query crate 只接收算法无关的候选能力、predicate ordinal、成本与水位，Engine 才持有具体 index handle。已实现 current-snapshot Resource exact lookup；Planner 在多个可编码谓词中稳定选择最低成本驱动项，并把选择写入 physical digest。执行器完整取得候选后回到权威 State 复核 tenant、双时态、删除和全部 predicate，任何陈旧、错误或过预算都丢弃候选并回退 authority scan；trace 分离 planned/actual operator、candidate rows 和 degradation reason。
+Provider-neutral index access path 采用 [ADR-0012](adr/0012-provider-neutral-index-access-paths.md)：query crate 只接收算法无关的候选能力、constraint、成本与水位，Engine 才持有具体 index handle。已实现 current-snapshot Claim exact 与 Resource exact/range/prefix/temporal lookup；Planner 在可编码谓词与 valid-time 约束中稳定枚举单路径和最多三路同 ID 域交集，并把选择写入 physical digest。执行器完整取得所有分支候选后才交集，再回到权威 State 复核 tenant、双时态、删除和全部 predicate；任一分支陈旧、错误或过预算都丢弃整个组合并回退 authority scan。trace 分离 planned/actual operator、每路候选数、交集后候选数和 degradation reason。
 
 热路径统计目录采用 [ADR-0013](adr/0013-versioned-incremental-statistics-catalog.md)：以 durable record 的 before/after mutation 同步维护 tenant/domain 行数、typed exact frequency 和 Claim identity degree，watermark 与 commit sequence 同步推进；current snapshot 使用 O(predicate count) 目录读取，历史或不一致水位回退 snapshot scan。统计只影响成本，不能替代任何权威过滤。
 
-Typed comparison 与 access path 组合采用 [ADR-0014](adr/0014-typed-predicates-and-composable-access-paths.md)：公共谓词冻结等值、有序比较和 string prefix 语义；算法无关 constraint 表达 predicate/range/valid-time；Planner 可稳定选择单路径、同 ID 域候选交集或关系端点下推。number range 在 typed ordered codec 完成前只执行 authority path，禁止用字符串字典序索引近似。
+Typed comparison 与 access path 组合采用 [ADR-0014](adr/0014-typed-predicates-and-composable-access-paths.md)：公共谓词冻结等值、有序比较和 string prefix 语义；算法无关 constraint 表达 predicate/valid-time；Planner 已能稳定选择单路径或同 ID 域候选交集。关系端点下推和同字段 range bound 合并是下一扩展点。number range 在 typed ordered codec 完成前只执行 authority path，禁止用字符串字典序索引近似。
 
 ## 验收门禁
 

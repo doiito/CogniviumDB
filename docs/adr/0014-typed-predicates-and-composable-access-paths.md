@@ -1,6 +1,6 @@
 # ADR-0014：Typed predicate 与可组合访问路径
 
-状态：Accepted（typed predicate、单路径 exact/range/prefix 与 Claim exact 已实现；temporal、交集和关系下推待实现）
+状态：Accepted（typed predicate、current Claim exact、Resource exact/range/prefix/temporal 与最多三路同 ID 域交集已实现；关系端点下推与 typed number ordered codec 待实现）
 
 ## 背景
 
@@ -81,6 +81,11 @@ PhysicalPlan 将单个可选 access path 改为有序 `access_paths`：
 - current/restart 使用索引，historical 使用 authority；
 - 10k 偏斜数据报告 exact/range/prefix/temporal/intersection 与错误计划回退的 P50/P95/P99；
 - 完整 clippy、workspace tests、架构检查和 HTTP E2E 通过。
+
+## 实现进度
+
+- 已完成：typed predicate 语义；current-snapshot Claim exact 与 Resource exact/range/prefix/temporal candidate；1..3 路同 entity/alias/domain 约束的稳定成本枚举与 `CandidateIntersect`；每路候选数 trace；任一分支失败整组 authority fallback；tenant/snapshot/valid-time/tombstone/全谓词权威复核；restart 与 HTTP E2E；10k 性能基线。
+- 待完成：`SUBJECT`/`OBJECT` 关系两端 access path 与 join 成本组合；同字段上下界合并；typed number ordered codec；100k/并发/冷缓存认证。
 
 ## 后果
 

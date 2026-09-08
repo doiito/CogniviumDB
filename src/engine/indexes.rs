@@ -1257,7 +1257,10 @@ pub(super) fn resource_index_delta(
 }
 
 pub(super) fn resource_fields(object: &ResourceObject) -> BTreeMap<String, String> {
-    let mut fields = BTreeMap::from([("kind".into(), object.payload.type_name().into())]);
+    let mut fields = BTreeMap::from([
+        ("kind".into(), object.payload.type_name().into()),
+        ("valid_from".into(), i64::MIN.to_string()),
+    ]);
     match &object.payload {
         ResourcePayload::Resource { iri, types, scope } => {
             fields.insert("iri".into(), iri.clone());

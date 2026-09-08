@@ -75,16 +75,18 @@
 
 ## 10k provider-neutral access path 基线
 
-日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。写入 10,000 个 current Resource，其中低选择性 key 仅命中 1 行；分别执行 100 次低选择性 exact、prefix、string range lookup 与命中全集的 authority scan。基准每轮强制校验结果数、planned/actual operator、无降级、候选数和权威复核行数。
+日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。写入 10,000 个 current Resource，构造单行 exact/prefix/string-range/valid-time 命中和两个高边际、单行交集的偏斜属性；分别执行 100 次查询，并以命中全集的 authority scan 作对照。基准每轮强制校验结果数、planned/actual operator、无降级、候选数和权威复核行数。
 
 | 路径 | P50 | P95 | P99 | Candidate | 权威复核/扫描 |
 |---|---:|---:|---:|---:|---:|
-| ExactIndexLookup + incremental statistics | 3 µs | 4 µs | 92 µs | 1 | 1 |
-| PrefixIndexLookup + incremental statistics | 702 µs | 1,039 µs | 1,439 µs | 1 | 1 |
-| RangeIndexLookup + incremental statistics | 721 µs | 881 µs | 996 µs | 1 | 1 |
-| AuthorityResourceScan + incremental statistics | 6,096 µs | 7,847 µs | 9,744 µs | — | 10,000 |
+| ExactIndexLookup + incremental statistics | 790 µs | 871 µs | 1,046 µs | 1 | 1 |
+| PrefixIndexLookup + incremental statistics | 1,613 µs | 2,044 µs | 3,062 µs | 1 | 1 |
+| RangeIndexLookup + incremental statistics | 1,621 µs | 1,932 µs | 2,445 µs | 1 | 1 |
+| TemporalIndexLookup + incremental statistics | 5,201 µs | 6,704 µs | 7,634 µs | 1 | 1 |
+| CandidateIntersect (2 paths) + incremental statistics | 2,142 µs | 2,532 µs | 2,853 µs | 1 after intersection | 1 |
+| AuthorityResourceScan + incremental statistics | 9,007 µs | 10,329 µs | 16,082 µs | — | 10,000 |
 
-本轮写入耗时 11.368057362 秒（879.66 writes/s），数据库 9,762,432 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。写入结果受宿主文件同步行为影响，不与此前独立进程的 tmpfs 数字直接比较；查询分位来自同一进程、同一数据集，适合比较本轮四种访问路径。exact 的 P99 抖动没有改变候选与复核行数证明。
+本轮写入耗时 11.920537556 秒（838.89 writes/s），数据库 10,424,432 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。写入结果受宿主文件同步行为影响，不与此前独立进程的 tmpfs 数字直接比较；查询分位来自同一进程、同一数据集，适合比较本轮六种访问路径。
 
 该结果证明访问路径与增量统计目录被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。100k、并发、冷缓存、valid-time 分桶和目标持久介质认证完成前，不外推该比值。
 

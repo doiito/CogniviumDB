@@ -216,6 +216,14 @@ pub enum AccessMethod {
     ExactLookup,
     RangeLookup,
     PrefixLookup,
+    TemporalLookup,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AccessConstraint {
+    Predicate { ordinal: u32 },
+    ValidTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,7 +231,7 @@ pub struct AccessPathCandidate {
     pub method: AccessMethod,
     pub entity: EntityKind,
     pub alias: String,
-    pub predicate_ordinal: u32,
+    pub constraint: AccessConstraint,
     pub estimated_rows: u64,
     pub estimated_cost: u64,
     pub watermark: u64,
@@ -234,7 +242,7 @@ pub struct SelectedAccessPath {
     pub method: AccessMethod,
     pub entity: EntityKind,
     pub alias: String,
-    pub predicate_ordinal: u32,
+    pub constraint: AccessConstraint,
     pub estimated_rows: u64,
     pub estimated_cost: u64,
     pub watermark: u64,
@@ -248,6 +256,8 @@ pub enum PhysicalOperator {
     ExactIndexLookup,
     RangeIndexLookup,
     PrefixIndexLookup,
+    TemporalIndexLookup,
+    CandidateIntersect,
     ClaimThenIdentityLookup,
     ResourceThenClaimAdjacency,
     EvidenceReferenceLookup,
@@ -266,7 +276,7 @@ pub struct PhysicalPlan {
     pub statistics_snapshot: u64,
     pub statistics_stale: bool,
     pub statistics_source: StatisticsSource,
-    pub access_path: Option<SelectedAccessPath>,
+    pub access_paths: Vec<SelectedAccessPath>,
     pub digest: Digest,
 }
 
@@ -298,7 +308,7 @@ impl PhysicalPlanner for BuiltinCostPlanner {
         } else {
             statistics.left_filtered_rows
         };
-        let mut access_path = None;
+        let mut access_paths = Vec::new();
         let base_cost = match query.relationship.as_ref().map(|value| value.kind) {
             None => {
                 let authority_operator = match query.entity {
@@ -311,53 +321,23 @@ impl PhysicalPlanner for BuiltinCostPlanner {
                         ));
                     }
                 };
-                let authority_cost = match query.entity {
+                let authority_rows = match query.entity {
                     EntityKind::Claim => statistics.claim_rows,
                     EntityKind::Resource => statistics.resource_rows,
                     EntityKind::Evidence => 0,
                 };
-                let selected = statistics
-                    .access_paths
-                    .iter()
-                    .filter(|candidate| {
-                        candidate.entity == query.entity
-                            && candidate.alias == query.primary_alias
-                            && candidate.watermark >= query.snapshot
-                            && usize::try_from(candidate.predicate_ordinal)
-                                .ok()
-                                .and_then(|ordinal| query.predicates.get(ordinal))
-                                .is_some_and(|predicate| {
-                                    predicate.alias == candidate.alias
-                                        && access_method_matches(
-                                            candidate.method,
-                                            predicate.operator,
-                                            &predicate.value,
-                                        )
-                                })
-                    })
-                    .min_by_key(|candidate| {
-                        (
-                            candidate.estimated_cost,
-                            candidate.estimated_rows,
-                            candidate.method,
-                            candidate.alias.as_str(),
-                            candidate.predicate_ordinal,
-                            candidate.watermark,
-                        )
-                    });
-                if let Some(selected) =
-                    selected.filter(|value| !stale && value.estimated_cost < authority_cost)
+                let authority_cost = authority_rows.saturating_mul(AUTHORITY_ROW_COST);
+                if let Some(selected) = (!stale)
+                    .then(|| select_access_paths(query, statistics, authority_rows))
+                    .flatten()
+                    .filter(|choice| choice.estimated_cost < authority_cost)
                 {
-                    operators.push(access_operator(selected.method));
-                    access_path = Some(SelectedAccessPath {
-                        method: selected.method,
-                        entity: selected.entity,
-                        alias: selected.alias.clone(),
-                        predicate_ordinal: selected.predicate_ordinal,
-                        estimated_rows: quantize_cardinality(selected.estimated_rows),
-                        estimated_cost: quantize_cardinality(selected.estimated_cost),
-                        watermark: selected.watermark,
+                    operators.push(if selected.paths.len() == 1 {
+                        access_operator(selected.paths[0].method)
+                    } else {
+                        PhysicalOperator::CandidateIntersect
                     });
+                    access_paths = selected.paths;
                     selected.estimated_cost
                 } else {
                     operators.push(authority_operator);
@@ -416,7 +396,7 @@ impl PhysicalPlanner for BuiltinCostPlanner {
             statistics.snapshot,
             stale,
             statistics.source,
-            &access_path,
+            &access_paths,
             quantize_cardinality(statistics.claim_rows),
             quantize_cardinality(statistics.resource_rows),
             quantize_cardinality(statistics.evidence_rows),
@@ -431,10 +411,157 @@ impl PhysicalPlanner for BuiltinCostPlanner {
             statistics_snapshot: statistics.snapshot,
             statistics_stale: stale,
             statistics_source: statistics.source,
-            access_path,
+            access_paths,
             digest: Digest::blake3(&bytes),
         })
     }
+}
+
+const AUTHORITY_ROW_COST: u64 = 4;
+const INTERSECTION_INPUT_DIVISOR: u64 = 16;
+const INTERSECTION_FIXED_COST: u64 = 8;
+const MAX_COMPOSABLE_ACCESS_PATHS: usize = 3;
+const MAX_ACCESS_CANDIDATES: usize = 16;
+
+struct AccessChoice {
+    paths: Vec<SelectedAccessPath>,
+    estimated_cost: u64,
+}
+
+fn select_access_paths(
+    query: &BoundQuery,
+    statistics: &QueryStatistics,
+    authority_rows: u64,
+) -> Option<AccessChoice> {
+    let mut candidates: Vec<_> = statistics
+        .access_paths
+        .iter()
+        .filter(|candidate| access_candidate_matches(query, candidate))
+        .collect();
+    candidates.sort_by_key(|candidate| {
+        (
+            &candidate.constraint,
+            candidate.estimated_cost,
+            candidate.estimated_rows,
+            candidate.method,
+            candidate.alias.as_str(),
+            std::cmp::Reverse(candidate.watermark),
+        )
+    });
+    candidates.dedup_by(|left, right| left.constraint == right.constraint);
+    candidates.sort_by_key(|candidate| {
+        (
+            candidate.method,
+            &candidate.constraint,
+            candidate.alias.as_str(),
+            candidate.estimated_rows,
+            candidate.estimated_cost,
+            candidate.watermark,
+        )
+    });
+    candidates.truncate(MAX_ACCESS_CANDIDATES);
+
+    let mut combinations = Vec::new();
+    for first in 0..candidates.len() {
+        combinations.push(vec![candidates[first]]);
+        for second in first + 1..candidates.len() {
+            combinations.push(vec![candidates[first], candidates[second]]);
+            for third in second + 1..candidates.len() {
+                combinations.push(vec![
+                    candidates[first],
+                    candidates[second],
+                    candidates[third],
+                ]);
+            }
+        }
+    }
+    combinations
+        .into_iter()
+        .filter(|paths| paths.len() <= MAX_COMPOSABLE_ACCESS_PATHS)
+        .map(|paths| {
+            let estimated_rows = estimate_intersection_rows(&paths, authority_rows);
+            let lookup_cost = paths
+                .iter()
+                .fold(0_u64, |cost, path| cost.saturating_add(path.estimated_cost));
+            let intersection_cost = if paths.len() == 1 {
+                0
+            } else {
+                paths
+                    .iter()
+                    .fold(0_u64, |rows, path| rows.saturating_add(path.estimated_rows))
+                    .div_ceil(INTERSECTION_INPUT_DIVISOR)
+                    .saturating_add(INTERSECTION_FIXED_COST)
+            };
+            let estimated_cost = lookup_cost
+                .saturating_add(intersection_cost)
+                .saturating_add(estimated_rows.saturating_mul(AUTHORITY_ROW_COST));
+            AccessChoice {
+                paths: paths
+                    .into_iter()
+                    .map(|path| SelectedAccessPath {
+                        method: path.method,
+                        entity: path.entity,
+                        alias: path.alias.clone(),
+                        constraint: path.constraint.clone(),
+                        estimated_rows: quantize_cardinality(path.estimated_rows),
+                        estimated_cost: quantize_cardinality(path.estimated_cost),
+                        watermark: path.watermark,
+                    })
+                    .collect(),
+                estimated_cost,
+            }
+        })
+        .min_by_key(|choice| {
+            (
+                choice.estimated_cost,
+                choice.paths.len(),
+                choice
+                    .paths
+                    .iter()
+                    .map(|path| (path.method, path.constraint.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        })
+}
+
+fn access_candidate_matches(query: &BoundQuery, candidate: &AccessPathCandidate) -> bool {
+    if candidate.entity != query.entity
+        || candidate.alias != query.primary_alias
+        || candidate.watermark < query.snapshot
+    {
+        return false;
+    }
+    match &candidate.constraint {
+        AccessConstraint::Predicate { ordinal } => usize::try_from(*ordinal)
+            .ok()
+            .and_then(|ordinal| query.predicates.get(ordinal))
+            .is_some_and(|predicate| {
+                predicate.alias == candidate.alias
+                    && access_method_matches(candidate.method, predicate.operator, &predicate.value)
+            }),
+        AccessConstraint::ValidTime => {
+            candidate.method == AccessMethod::TemporalLookup
+                && candidate.entity == EntityKind::Resource
+        }
+    }
+}
+
+fn estimate_intersection_rows(paths: &[&AccessPathCandidate], authority_rows: u64) -> u64 {
+    if paths.is_empty() || authority_rows == 0 {
+        return 0;
+    }
+    let mut estimate = authority_rows as u128;
+    for path in paths {
+        estimate = estimate
+            .saturating_mul(path.estimated_rows as u128)
+            .div_ceil(authority_rows as u128);
+    }
+    let minimum = paths
+        .iter()
+        .map(|path| path.estimated_rows)
+        .min()
+        .unwrap_or_default();
+    u64::try_from(estimate).unwrap_or(u64::MAX).min(minimum)
 }
 
 fn access_method_matches(method: AccessMethod, operator: PredicateOperator, value: &Value) -> bool {
@@ -453,6 +580,7 @@ fn access_method_matches(method: AccessMethod, operator: PredicateOperator, valu
         AccessMethod::PrefixLookup => {
             operator == PredicateOperator::StartsWith && value.is_string()
         }
+        AccessMethod::TemporalLookup => false,
     }
 }
 
@@ -461,6 +589,7 @@ const fn access_operator(method: AccessMethod) -> PhysicalOperator {
         AccessMethod::ExactLookup => PhysicalOperator::ExactIndexLookup,
         AccessMethod::RangeLookup => PhysicalOperator::RangeIndexLookup,
         AccessMethod::PrefixLookup => PhysicalOperator::PrefixIndexLookup,
+        AccessMethod::TemporalLookup => PhysicalOperator::TemporalIndexLookup,
     }
 }
 
@@ -1703,7 +1832,7 @@ mod tests {
             method: AccessMethod::ExactLookup,
             entity: EntityKind::Resource,
             alias: "r".into(),
-            predicate_ordinal: 0,
+            constraint: AccessConstraint::Predicate { ordinal: 0 },
             estimated_rows: 3,
             estimated_cost: 11,
             watermark: 9,
@@ -1726,7 +1855,26 @@ mod tests {
             .plan(&query, &logical, &statistics)
             .unwrap();
         assert_eq!(indexed.operators[0], PhysicalOperator::ExactIndexLookup);
-        assert_eq!(indexed.access_path.as_ref().unwrap().predicate_ordinal, 0);
+        assert_eq!(
+            indexed.access_paths[0].constraint,
+            AccessConstraint::Predicate { ordinal: 0 }
+        );
+
+        let duplicate = QueryStatistics {
+            access_paths: vec![
+                AccessPathCandidate {
+                    estimated_cost: 400,
+                    ..candidate.clone()
+                },
+                candidate.clone(),
+            ],
+            ..statistics.clone()
+        };
+        let deduplicated = BuiltinCostPlanner
+            .plan(&query, &logical, &duplicate)
+            .unwrap();
+        assert_eq!(deduplicated.access_paths.len(), 1);
+        assert_eq!(deduplicated.access_paths[0].estimated_cost, 16);
 
         let stale = QueryStatistics {
             access_paths: vec![AccessPathCandidate {
@@ -1745,7 +1893,7 @@ mod tests {
 
         let expensive = QueryStatistics {
             access_paths: vec![AccessPathCandidate {
-                estimated_cost: 1_000,
+                estimated_cost: 4_000,
                 ..candidate
             }],
             ..statistics
@@ -1789,7 +1937,7 @@ mod tests {
                     method,
                     entity: EntityKind::Resource,
                     alias: "r".into(),
-                    predicate_ordinal: 0,
+                    constraint: AccessConstraint::Predicate { ordinal: 0 },
                     estimated_rows: 3,
                     estimated_cost: 4,
                     watermark: 9,
@@ -1825,7 +1973,7 @@ mod tests {
                 method: AccessMethod::RangeLookup,
                 entity: EntityKind::Resource,
                 alias: "r".into(),
-                predicate_ordinal: 0,
+                constraint: AccessConstraint::Predicate { ordinal: 0 },
                 estimated_rows: 3,
                 estimated_cost: 4,
                 watermark: 9,

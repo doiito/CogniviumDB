@@ -131,6 +131,18 @@ pub(super) fn resource_statistics_document(
             fields.insert(field.into(), statistics_value(&value));
         }
     }
+    let valid_from = resource
+        .attributes
+        .get("valid_from")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(i64::MIN);
+    fields.insert(
+        "valid_from".into(),
+        statistics_value(&serde_json::json!(valid_from)),
+    );
+    if let Some(valid_to) = resource.attributes.get("valid_to") {
+        fields.insert("valid_to".into(), statistics_value(valid_to));
+    }
     for (name, value) in &resource.attributes {
         fields.insert(format!("attr.{name}"), statistics_value(value));
     }

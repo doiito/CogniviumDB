@@ -2239,7 +2239,7 @@ fn query_pipeline_enforces_tenant_time_policy_parameters_and_explain() {
         statistics_snapshot: state.commit_seq,
         statistics_stale: false,
         statistics_source: StatisticsSource::IncrementalCatalog,
-        access_path: None,
+        access_paths: Vec::new(),
         digest: Digest::blake3(format!("{operator:?}").as_bytes()),
     };
     let limits = QueryExecutionLimits {
@@ -2577,7 +2577,7 @@ fn exact_resource_access_path_matches_authority_and_degrades_safely() {
         )
         .unwrap();
         let mut scan_plan = plan.clone();
-        scan_plan.access_path = None;
+        scan_plan.access_paths.clear();
         scan_plan.operators[0] = PhysicalOperator::AuthorityResourceScan;
         let scan = execute_bound_query(
             &state,

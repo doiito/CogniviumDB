@@ -37,6 +37,8 @@ struct Report {
     selective_exact: AccessMeasurement,
     selective_prefix: AccessMeasurement,
     selective_range: AccessMeasurement,
+    selective_temporal: AccessMeasurement,
+    selective_intersection: AccessMeasurement,
     broad_scan: AccessMeasurement,
     database_bytes: u64,
     commit_seq: u64,
@@ -48,6 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("records must be at least 2 and query_iterations must be positive".into());
     }
     let db = Database::open(DatabaseConfig::new(&args.data_dir))?;
+    let selective_group = (args.records / 5).max(1);
     let started = Instant::now();
     for number in 0..args.records {
         db.upsert_resource(
@@ -66,6 +69,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         serde_json::json!(if number == 0 { "rare" } else { "common" }),
                     ),
                     ("ordinal".into(), serde_json::json!(number)),
+                    (
+                        "first".into(),
+                        serde_json::json!(if number < selective_group {
+                            "selected"
+                        } else {
+                            "other"
+                        }),
+                    ),
+                    (
+                        "second".into(),
+                        serde_json::json!(if number == 0
+                            || (selective_group
+                                ..selective_group.saturating_mul(2).saturating_sub(1))
+                                .contains(&number)
+                        {
+                            "selected"
+                        } else {
+                            "other"
+                        }),
+                    ),
+                    (
+                        "valid_from".into(),
+                        serde_json::json!(if number == 0 { 0 } else { 100 }),
+                    ),
+                    ("valid_to".into(), serde_json::json!(200)),
                 ]),
                 expected_version: None,
             },
@@ -79,6 +107,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "MATCH (r:Resource) WHERE r.attr.selectivity = 'rare' RETURN r.id LIMIT 100",
         1,
         "ExactIndexLookup",
+        1,
     )?;
     let selective_prefix = measure(
         &db,
@@ -87,6 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "MATCH (r:Resource) WHERE r.attr.selectivity STARTS WITH 'rar' RETURN r.id LIMIT 100",
         1,
         "PrefixIndexLookup",
+        1,
     )?;
     let selective_range = measure(
         &db,
@@ -95,6 +125,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "MATCH (r:Resource) WHERE r.attr.selectivity > 'q' RETURN r.id LIMIT 100",
         1,
         "RangeIndexLookup",
+        1,
+    )?;
+    let selective_temporal = measure(
+        &db,
+        args.records,
+        args.query_iterations,
+        "MATCH (r:Resource) RETURN r.id LIMIT 100",
+        1,
+        "TemporalIndexLookup",
+        1,
+    )?;
+    let selective_intersection = measure(
+        &db,
+        args.records,
+        args.query_iterations,
+        "MATCH (r:Resource) WHERE r.attr.first = 'selected' AND r.attr.second = 'selected' RETURN r.id LIMIT 100",
+        1,
+        "CandidateIntersect",
+        150,
     )?;
     let broad_scan = measure(
         &db,
@@ -103,6 +152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "MATCH (r:Resource) WHERE r.kind = 'resource' RETURN r.id LIMIT 100",
         args.records.min(100),
         "AuthorityResourceScan",
+        150,
     )?;
     let metrics = db.metrics()?;
     let report = Report {
@@ -113,6 +163,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         selective_exact,
         selective_prefix,
         selective_range,
+        selective_temporal,
+        selective_intersection,
         broad_scan,
         database_bytes: directory_bytes(&args.data_dir)?,
         commit_seq: metrics.commit_seq,
@@ -128,6 +180,7 @@ fn measure(
     cypher: &str,
     expected_rows: usize,
     expected_operator: &str,
+    valid_time: i64,
 ) -> Result<AccessMeasurement, Box<dyn std::error::Error>> {
     let mut latencies = Vec::with_capacity(iterations);
     let mut physical_operators = Vec::new();
@@ -141,7 +194,7 @@ fn measure(
             &QueryRequest {
                 cypher: cypher.into(),
                 parameters: BTreeMap::new(),
-                valid_time: Some(1),
+                valid_time: Some(valid_time),
                 max_rows: 100,
                 max_scan_rows: records.saturating_mul(2).clamp(1, 10_000_000),
                 max_join_build_rows: 100_000,

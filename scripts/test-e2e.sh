@@ -198,12 +198,33 @@ echo "${sorted_path_query}" | grep -q '"sort"'
 echo "${sorted_path_query}" | grep -q '"skip"'
 echo "${sorted_path_query}" | grep -q '"sort_rows":2'
 
+for number in $(seq 0 19); do
+  first="other"
+  second="other"
+  valid_from=100
+  if (( number < 8 )); then first="selected"; fi
+  if (( number == 0 || (number >= 8 && number < 15) )); then second="selected"; fi
+  if (( number == 0 )); then valid_from=0; fi
+  curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H "idempotency-key: composed-access-${number}" -d "{\"id\":\"composed-access-${number}\",\"payload\":{\"kind\":\"resource\",\"iri\":\"urn:composed:${number}\",\"scope\":\"e2e\"},\"attributes\":{\"first\":\"${first}\",\"second\":\"${second}\",\"valid_from\":${valid_from},\"valid_to\":200}}" >/dev/null
+done
+temporal_access_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) RETURN r.id LIMIT 100","valid_time":1,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
+echo "${temporal_access_query}" | grep -q 'composed-access-0'
+echo "${temporal_access_query}" | grep -q '"physical_operators":\["temporal_index_lookup"'
+echo "${temporal_access_query}" | grep -q '"actual_access_operator":"temporal_index_lookup"'
+echo "${temporal_access_query}" | grep -q '"candidate_rows":4'
+intersection_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.first = '\''selected'\'' AND r.attr.second = '\''selected'\'' RETURN r.id LIMIT 100","valid_time":150,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
+echo "${intersection_query}" | grep -q 'composed-access-0'
+echo "${intersection_query}" | grep -q '"physical_operators":\["candidate_intersect"'
+echo "${intersection_query}" | grep -q '"actual_access_operator":"candidate_intersect"'
+echo "${intersection_query}" | grep -q '"candidate_rows_by_path":\[8,8\]'
+echo "${intersection_query}" | grep -q '"candidate_rows":1'
+
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
 target/production/cogniviumd verify --data-dir "${data_dir}" | grep -q '"valid": true'
-target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 34'
-target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 34'
+target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 54'
+target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 54'
 target/production/cogniviumd verify --data-dir "${test_root}/backup" | grep -q '"valid": true'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
@@ -236,4 +257,4 @@ curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Beare
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":2'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed comparison/prefix predicates, provider-neutral exact/range/prefix index access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/range/prefix/temporal/intersection access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'

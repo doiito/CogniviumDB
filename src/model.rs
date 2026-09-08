@@ -613,6 +613,8 @@ pub struct QueryPlanTrace {
     #[serde(default)]
     pub candidate_rows: Option<usize>,
     #[serde(default)]
+    pub candidate_rows_by_path: Vec<usize>,
+    #[serde(default)]
     pub scanned_rows: Option<usize>,
     #[serde(default)]
     pub join_build_rows: Option<usize>,

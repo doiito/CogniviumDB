@@ -23,9 +23,10 @@ use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_query::{
-    AccessMethod, AccessPathCandidate, BoundPredicate, BoundProjection, BoundQuery,
-    BuiltinCostPlanner, EntityKind, ExplainMode, PhysicalOperator, PhysicalPlan, PhysicalPlanner,
-    PredicateOperator, QueryStatistics, RelationshipKind, StatisticsProvider, StatisticsSource,
+    AccessConstraint, AccessMethod, AccessPathCandidate, BoundPredicate, BoundProjection,
+    BoundQuery, BuiltinCostPlanner, EntityKind, ExplainMode, PhysicalOperator, PhysicalPlan,
+    PhysicalPlanner, PredicateOperator, QueryStatistics, RelationshipKind, StatisticsProvider,
+    StatisticsSource,
 };
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
@@ -50,6 +51,8 @@ mod knowledge;
 mod operations;
 mod persistence;
 mod query;
+#[cfg(test)]
+mod query_tests;
 mod resources;
 mod semantic;
 #[cfg(test)]
