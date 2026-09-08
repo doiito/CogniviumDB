@@ -1,6 +1,6 @@
 # Scalar/Temporal IndexProvider 与 Generation 生命周期设计
 
-状态：Implemented v2（typed number range）；持久 artifact 与并发压力门禁仍按需求矩阵推进
+状态：Implemented v3（typed number range + augmented temporal interval）；持久 artifact 与并发压力门禁仍按需求矩阵推进
 
 ## 目标
 
@@ -19,14 +19,16 @@
 
 ## 物理结构
 
-v1 scalar provider 是可重建内存实现：
+v3 scalar provider 是可重建内存实现：
 
-- 权威 document table：`(tenant, resource_id) -> { fields, ordered_fields }`;
+- provider document table：`(tenant, resource_id) -> { fields, ordered_fields, typed_valid_interval }`；它只用于派生结构一致性，不取代 Engine 权威状态；
 - exact table：`(tenant, field, value) -> ordered ResourceId set`;
 - typed range table：`(tenant, field) -> ordered map<OrderedScalar, ordered ResourceId set>`；string/number 类型域显式隔离；
-- temporal table：以 document 中已验证的边界执行有界过滤。
+- temporal table：`tenant -> IntervalIndex<ResourceId>`；节点按 `(valid_from, ResourceId)` 排序，保存 exclusive `valid_to`、AVL height 和 subtree maximum end。点刺查询以 `maximum_end <= valid_at` 和 `start > valid_at` 双向剪枝，复杂度为 `O(log N + K)`。
 
-upsert 先从 exact/ordered 二级结构移除旧值，再发布新值；delete 移除所有二级项；noop 只推进 watermark。同一 delta 重放幂等。批次在任何 mutation 前预检完整 commit sequence 单调性，后段倒退不会留下前段部分写入。verify 从 document 到 posting、再从 posting 到 document 做双向检查。
+通用区间容器位于独立 `interval` foundation crate，不依赖 Engine、Index SPI 或 scalar provider；公共 `Temporal` envelope 因而不绑定具体算法，其他 provider 可以注册磁盘或远程实现。scalar adapter 按 tenant 分树，把候选归并为 ResourceId 全序；当 limit 超过剩余 candidate budget 时最多收集 `budget + 1` 个唯一 ID 后失败，遍历期间定期检查统一绝对 deadline。
+
+upsert 先从 exact/ordered/temporal 二级结构移除旧值，再发布新值；delete 移除所有二级项；noop 只推进 watermark。同一 delta 重放幂等。批次在任何 mutation 前预检完整 commit sequence 单调性以及全部 upsert 的 signed 64-bit 时间边界，后段倒退或非法区间不会留下前段部分写入。verify 检查 AVL/BST/height/balance/maximum-end，并在 document 与 exact/ordered/temporal posting 间做双向校验。
 
 数值范围只有 descriptor 同时声明 `Range` 和 `NumericRange` 才参与规划；旧 generation 缺少新能力时精确回退。索引返回的 ID 只是候选，Engine 仍以原始 JSON typed value 完成全部谓词和权限复核。
 
@@ -52,7 +54,7 @@ CandidateSet 中的 tenant 过滤只是候选削减，`authoritative_acl_checked
 
 - exact/string-range/numeric-range/prefix/temporal 与精确 oracle 差分。
 - number 覆盖负数、零、小数、指数、超过浮点安全整数边界的相邻大整数、开闭边界及 string/number 隔离。
-- update/delete/noop、tenant 隔离、limit、budget、stale watermark。
+- update/delete/noop、tenant 隔离、limit、budget、deadline、stale watermark；区间随机增删改与 brute-force oracle 对拍。
 - generation create/catch-up/activate/rollback 的恢复和故障点。
 - 旧 generation reader lease 与回收竞态。
 - 损坏 provider 的权威 fallback 不泄露删除、过期或跨租户对象。

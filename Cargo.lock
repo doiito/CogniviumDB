@@ -315,8 +315,13 @@ version = "0.1.0"
 dependencies = [
  "cognivium-common",
  "cognivium-index-api",
+ "cognivium-interval",
  "cognivium-types",
 ]
+
+[[package]]
+name = "cognivium-interval"
+version = "0.1.0"
 
 [[package]]
 name = "cognivium-ordered-statistics"

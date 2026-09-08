@@ -93,17 +93,18 @@
 
 该结果证明访问路径与增量统计目录被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。并发、冷缓存和目标持久介质认证完成前，不外推该比值。
 
-## 100k valid-time 有序聚合统计基线
+## 100k valid-time 有序统计与增广区间访问基线
 
-日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。写入 100,000 个互不重叠 Resource 区间，形成 200,000 个 distinct start/end endpoint；目标 valid-time 只命中中间一个区间。先执行 100 次不访问权威行的 `EXPLAIN`，每轮要求统计来源为 `IncrementalCatalog` 且计划选择 `TemporalIndexLookup`；再执行一次 `EXPLAIN ANALYZE` 校验结果、实际算子、候选和权威复核，最后关闭并重开数据库验证 durable replay。
+日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。写入 100,000 个互不重叠 Resource 区间，形成 200,000 个 distinct start/end endpoint；目标 valid-time 只命中中间一个区间。先执行 100 次不访问权威行的 `EXPLAIN`，再执行 100 次完整 `EXPLAIN ANALYZE`；每轮要求统计来源为 `IncrementalCatalog`、计划与实际算子均为 `TemporalIndexLookup`、结果为 1、候选为 1、权威复核为 1。最后关闭并重开数据库验证 durable replay。
 
 | 测量 | P50 | P95 | P99 |
 |---|---:|---:|---:|
-| 100k/200k-endpoint 统计与物理规划 | 2 µs | 2 µs | 32 µs |
+| 100k/200k-endpoint 统计与物理规划 | 2 µs | 3 µs | 39 µs |
+| 增广区间树实际 temporal 查询 | 3 µs | 4 µs | 14 µs |
 
-串行写入耗时 2.886520789 秒（34,643.78 writes/s）；数据库 100,722,734 bytes，commit sequence 为 100,000。单次实际 temporal 查询耗时 43,552 µs，只产生 1 个候选并只权威复核 1 行；重启打开、重放 100k durable records 并完成首次规划共 4,326,420 µs，统计来源仍为增量目录。命令：`target/production/cognivium-valid-time-statistics-bench --data-dir <empty-dir> --records 100000 --plan-iterations 100`。
+增广索引版本串行写入耗时 3.883471108 秒（25,750.16 writes/s）；数据库 100,722,734 bytes，commit sequence 为 100,000。重启打开、重放 100k durable records 并完成首次规划共 4,987,236 µs，统计来源仍为增量目录。命令：`target/production/cognivium-valid-time-statistics-bench --data-dir <empty-dir> --records 100000 --plan-iterations 100 --execute-iterations 100`。
 
-该结果把规划统计和 provider 执行分开：typed endpoint 的累计估算已经从随 NDV 线性解析变成 `O(log NDV)`，但当前 temporal provider 仍线性检查其文档表，所以 43.552 ms 执行时间是下一项区间树优化的基线，不能宣称 temporal access 已达到对数复杂度。重启数字包含数据库打开和完整派生状态重建，不是稳态查询延迟；本结果仍是单租户、热缓存、单线程、tmpfs 基线，不代表持久介质 SLA。
+前一实现使用相同规模数据时，规划 P50/P95/P99 为 2/2/32 µs，但实际 temporal 查询单次耗时 43,552 µs，因为 provider 线性检查完整 document table；写入为 34,643.78 writes/s，重启重放和首次规划为 4,326,420 µs。新实现保持 typed endpoint 统计的 `O(log NDV)` 精确累计，并以 subtree maximum-end 剪枝把点刺候选访问变为 `O(log N + K)`；本分布的完整查询从毫秒级降到微秒级。代价是每次 Resource upsert/delete 同步维护额外 AVL 节点，因此本轮写入吞吐下降约 25.7%，恢复时间增加约 15.3%。重启数字包含数据库打开和完整派生状态重建，不是稳态查询延迟；结果仍是单租户、热缓存、单线程、tmpfs 基线，不代表持久介质 SLA。
 
 ## 10k 双向关系端点 access path 基线
 

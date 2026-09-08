@@ -1,6 +1,6 @@
 # ADR 0023：增广 temporal 区间索引
 
-- 状态：Accepted
+- 状态：Implemented
 - 日期：2026-09-08
 
 ## 背景
@@ -82,3 +82,9 @@ built-in scalar index 是同步、可重建 generation，不新增持久 artifac
 ## 后果
 
 built-in temporal candidate 枚举的复杂度与可能命中的区间相关，而不再与全 document 数量绑定。代价是每个 Resource 增加一个 AVL 节点和 `max_end` 维护；document table 仍保留用于权威 secondary 校验与其他 scalar 能力。公共 SPI 不变，算法选择仍由 provider registry 和 descriptor capability 管理。
+
+## 实施结果
+
+`cognivium-interval` 已作为独立 safe foundation crate 接入；随机 5,000 次增删改和固定边界均与 brute-force oracle 一致。scalar provider 对完整 batch 预检 typed interval，按 tenant 同步维护区间树，并实现稳定 ID limit、candidate budget 早停、deadline 检查和双向 verify。Engine 测试覆盖 COUNT、排序/limit、跨租户、historical authority 与 restart；HTTP E2E 在重启前后验证实际 temporal operator、候选和统计来源。
+
+同一 production profile、100k 非重叠区间/200k endpoint 基准中，100 次真实查询 P50/P95/P99 为 3/4/14 µs，均产生 1 个候选并只权威复核 1 行；旧线性执行单次为 43,552 µs。100 次规划为 2/3/39 µs，写入为 25,750.16 writes/s，重启重放和首次规划为 4,987,236 µs。查询收益以同步写入和恢复期间维护额外 AVL 节点为代价；这些数字是单租户、热缓存、单线程、tmpfs 回归基线，不是介质 SLA。

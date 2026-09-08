@@ -34,6 +34,7 @@ crates/
 ├── semantic/               Context、canonical form、Shape、projection rule
 ├── policy/                 RBAC/ABAC、purpose、authoritative filter
 ├── scalar/                 string/number 类型域与精确十进制有序 codec
+├── interval/               半开区间增广 AVL、maximum-end 剪枝、visitor 与 verify
 ├── ordered-statistics/     可验证带权 AVL、原子 delta、prefix/range aggregate
 ├── index-api/              Index SPI、能力、生命周期、候选和统计
 ├── analyzer-unicode/       可替换 Analyzer SPI 的 Unicode/CJK+Latin 基线实现
@@ -144,7 +145,7 @@ common 只提供：
 
 业务规则、索引算法和网络 helper 不得进入 common。
 
-`scalar` 是独立 foundation crate，只定义可序列化的 `OrderedScalar` 和不经浮点近似的 `OrderedNumber` 全序；Index SPI、标量 provider、统计目录和权威查询 evaluator 共用该契约。`ordered-statistics` 是另一独立 foundation crate，以泛型 key 提供稳定逻辑序列化、原子 batch 和 `O(log NDV)` 带权 prefix/range aggregate；valid-time 统计使用它维护 start/end 累计分布。两者都不依赖 Engine 或具体 provider，新增数值索引或统计算法不得复制比较规则或树结构。
+`scalar` 是独立 foundation crate，只定义可序列化的 `OrderedScalar` 和不经浮点近似的 `OrderedNumber` 全序；Index SPI、标量 provider、统计目录和权威查询 evaluator 共用该契约。`ordered-statistics` 以泛型 key 提供稳定逻辑序列化、原子 batch 和 `O(log NDV)` 带权 prefix/range aggregate；valid-time 统计使用它维护 start/end 累计分布。`interval` 以泛型 value 提供按 `(start, value)` 排序、缓存 subtree maximum end 的半开区间 AVL，point visitor 为 `O(log N + K)` 且可按预算提前终止。三者都不依赖 Engine 或具体 provider；新增数值、统计或区间算法不得复制比较规则和树结构，也不得让具体容器进入公共查询 envelope。
 
 ## 扩展等级
 

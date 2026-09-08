@@ -102,6 +102,45 @@ fn temporal_access_path_is_current_tenant_safe_and_restartable() {
     );
     assert_eq!(result.plan.candidate_rows, Some(1));
     assert_eq!(result.plan.candidate_rows_by_path, vec![1]);
+
+    let count = db
+        .query(
+            "tenant-a",
+            &query_request(
+                "EXPLAIN ANALYZE MATCH (r:Resource) RETURN COUNT(*) LIMIT 1",
+                5,
+            ),
+        )
+        .unwrap();
+    assert_eq!(count.rows, vec![serde_json::json!({"count": 1})]);
+    assert_eq!(count.plan.candidate_rows, Some(1));
+    assert_eq!(
+        count.plan.actual_access_operator,
+        Some(PhysicalOperator::TemporalIndexLookup)
+    );
+
+    let head = db.metrics().unwrap().commit_seq;
+    let historical = db
+        .query(
+            "tenant-a",
+            &query_request(
+                &format!(
+                    "EXPLAIN ANALYZE MATCH (r:Resource) AS OF SYSTEM TIME {} RETURN r.id ORDER BY r.id LIMIT 100",
+                    head - 1
+                ),
+                5,
+            ),
+        )
+        .unwrap();
+    assert_eq!(historical.rows, result.rows);
+    assert_eq!(
+        historical.plan.actual_access_operator,
+        Some(PhysicalOperator::AuthorityResourceScan)
+    );
+    assert_eq!(
+        historical.plan.statistics_source,
+        StatisticsSource::AuthorityScan
+    );
     drop(db);
 
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();

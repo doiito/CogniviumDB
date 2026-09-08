@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod temporal;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
 use std::sync::RwLock;
@@ -14,6 +16,8 @@ use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
 };
 
+use temporal::{TemporalPostings, ValidInterval};
+
 type DocumentKey = (String, String);
 type ScalarKey = (String, String, String);
 type OrderedFieldKey = (String, String);
@@ -22,6 +26,7 @@ type OrderedFieldKey = (String, String);
 struct Document {
     fields: BTreeMap<String, String>,
     ordered_fields: BTreeMap<String, OrderedScalar>,
+    valid_interval: ValidInterval,
 }
 
 #[derive(Debug, Default)]
@@ -29,6 +34,7 @@ struct Data {
     documents: HashMap<DocumentKey, Document>,
     exact: BTreeMap<ScalarKey, BTreeSet<String>>,
     ordered: BTreeMap<OrderedFieldKey, BTreeMap<OrderedScalar, BTreeSet<String>>>,
+    temporal: TemporalPostings,
     watermark: CommitSeq,
 }
 
@@ -148,14 +154,9 @@ impl Index for ScalarIndex {
                 })
                 .flat_map(|(_, values)| values.iter().cloned())
                 .collect(),
-            IndexQuery::Temporal { valid_at, .. } => data
-                .documents
-                .iter()
-                .filter(|((owner, _), document)| {
-                    owner == tenant && visible_at(&document.fields, *valid_at)
-                })
-                .map(|((_, id), _)| id.clone())
-                .collect(),
+            IndexQuery::Temporal { valid_at, .. } => {
+                data.temporal.candidates(tenant, *valid_at, limit, budget)?
+            }
             _ => {
                 return Err(StableError::new(
                     "UNSUPPORTED_CAPABILITY",
@@ -186,7 +187,8 @@ impl Index for ScalarIndex {
                         .map(|(field, value)| field.len() + ordered_scalar_size(value))
                         .sum::<usize>()
             })
-            .sum::<usize>();
+            .sum::<usize>()
+            .saturating_add(data.temporal.estimated_bytes());
         Ok(IndexStatistics {
             entries: data.documents.len() as u64,
             bytes: bytes as u64,
@@ -196,6 +198,7 @@ impl Index for ScalarIndex {
 
     fn verify(&self) -> Result<()> {
         let data = self.read()?;
+        data.temporal.verify()?;
         for ((tenant, id), document) in &data.documents {
             for (field, value) in &document.fields {
                 if !data
@@ -221,6 +224,12 @@ impl Index for ScalarIndex {
                         "scalar ordered secondary entry is missing",
                     ));
                 }
+            }
+            if !data.temporal.contains(tenant, id, document.valid_interval) {
+                return Err(StableError::new(
+                    "INDEX_CORRUPT",
+                    "scalar temporal secondary entry is missing",
+                ));
             }
         }
         for ((tenant, field, value), ids) in &data.exact {
@@ -256,6 +265,19 @@ impl Index for ScalarIndex {
                 ));
             }
         }
+        for (tenant, start, end, id) in data.temporal.entries() {
+            let expected = ValidInterval { start, end };
+            if data
+                .documents
+                .get(&(tenant, id))
+                .is_none_or(|document| document.valid_interval != expected)
+            {
+                return Err(StableError::new(
+                    "INDEX_CORRUPT",
+                    "scalar temporal secondary entry is orphaned",
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -276,7 +298,14 @@ impl MutableIndex for ScalarIndex {
             }
             next_watermark = delta.commit_seq;
         }
-        for delta in deltas {
+        let prepared_intervals: Vec<Option<ValidInterval>> = deltas
+            .iter()
+            .map(|delta| match delta.operation {
+                DeltaOperation::Upsert => ValidInterval::parse(&delta.fields).map(Some),
+                DeltaOperation::Delete | DeltaOperation::Noop => Ok(None),
+            })
+            .collect::<Result<_>>()?;
+        for (delta, prepared_interval) in deltas.iter().zip(prepared_intervals) {
             let key = (
                 delta.tenant.as_str().to_owned(),
                 delta.resource_id.as_str().to_owned(),
@@ -289,6 +318,8 @@ impl MutableIndex for ScalarIndex {
                     let document = Document {
                         fields: delta.fields.clone(),
                         ordered_fields: delta.ordered_fields.clone(),
+                        valid_interval: prepared_interval
+                            .expect("upsert intervals were prepared before mutation"),
                     };
                     add_secondary(&mut data, &key, &document);
                     data.documents.insert(key, document);
@@ -409,6 +440,7 @@ fn add_secondary(data: &mut Data, key: &DocumentKey, doc: &Document) {
             .or_default()
             .insert(key.1.clone());
     }
+    data.temporal.insert(&key.0, &key.1, doc.valid_interval);
 }
 
 fn remove_secondary(data: &mut Data, key: &DocumentKey, doc: &Document) {
@@ -439,6 +471,7 @@ fn remove_secondary(data: &mut Data, key: &DocumentKey, doc: &Document) {
             }
         }
     }
+    data.temporal.remove(&key.0, &key.1, doc.valid_interval);
 }
 
 fn query_context(query: &IndexQuery) -> Result<(&str, CommitSeq, usize)> {
@@ -531,19 +564,6 @@ fn ordered_scalar_size(value: &OrderedScalar) -> usize {
     }
 }
 
-fn visible_at(fields: &BTreeMap<String, String>, valid_at: i64) -> bool {
-    let Some(valid_from) = fields
-        .get("valid_from")
-        .and_then(|value| value.parse::<i64>().ok())
-    else {
-        return false;
-    };
-    let valid_to = fields
-        .get("valid_to")
-        .and_then(|value| value.parse::<i64>().ok());
-    valid_from <= valid_at && valid_to.is_none_or(|end| valid_at < end)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -572,10 +592,13 @@ mod tests {
     }
 
     fn delta(seq: u64, tenant: &str, id: &str, fields: &[(&str, &str)]) -> IndexDelta {
-        let fields: BTreeMap<String, String> = fields
+        let mut fields: BTreeMap<String, String> = fields
             .iter()
             .map(|(key, value)| ((*key).into(), (*value).into()))
             .collect();
+        fields
+            .entry("valid_from".into())
+            .or_insert_with(|| i64::MIN.to_string());
         IndexDelta {
             commit_seq: CommitSeq(seq),
             tenant: TenantId::parse(tenant).unwrap(),
@@ -692,7 +715,7 @@ mod tests {
         assert_eq!(temporal.ids.len(), 1);
 
         let mut update = delta(2, "tenant-a", "resource-1", &[("name", "gamma")]);
-        index.apply(&[update.clone()]).unwrap();
+        index.apply(std::slice::from_ref(&update)).unwrap();
         update.commit_seq = CommitSeq(3);
         update.operation = DeltaOperation::Delete;
         index.apply(&[update]).unwrap();
@@ -862,6 +885,103 @@ mod tests {
         update.commit_seq = CommitSeq(5);
         update.operation = DeltaOperation::Delete;
         index.apply(&[update]).unwrap();
+        index.verify().unwrap();
+        assert_eq!(index.statistics().unwrap().entries, 0);
+    }
+
+    #[test]
+    fn temporal_batch_validation_update_delete_and_noop_are_atomic() {
+        let provider_id = ProviderId::parse("scalar").unwrap();
+        let provider = ScalarIndexProvider::new(provider_id.clone());
+        let index = provider
+            .create(descriptor(provider_id), b"{}")
+            .unwrap()
+            .finish()
+            .unwrap()
+            .index;
+        index
+            .apply(&[delta(
+                1,
+                "tenant-a",
+                "resource-1",
+                &[("valid_from", "10"), ("valid_to", "20")],
+            )])
+            .unwrap();
+
+        let invalid = delta(
+            2,
+            "tenant-a",
+            "invalid",
+            &[("valid_from", "30"), ("valid_to", "30")],
+        );
+        assert_eq!(
+            index
+                .apply(&[
+                    delta(2, "tenant-a", "would-leak", &[("valid_from", "0")]),
+                    invalid.clone(),
+                ])
+                .unwrap_err()
+                .code,
+            "INVALID_INDEX_DELTA"
+        );
+        assert_eq!(index.watermark().delta_seq, CommitSeq(1));
+        assert_eq!(index.statistics().unwrap().entries, 1);
+        assert_eq!(
+            index
+                .search(
+                    &IndexQuery::Temporal {
+                        tenant: TenantId::parse("tenant-a").unwrap(),
+                        valid_at: 10,
+                        limit: 10,
+                        snapshot: CommitSeq(1),
+                    },
+                    &mut budget(),
+                )
+                .unwrap()
+                .ids
+                .len(),
+            1
+        );
+
+        let mut noop = invalid;
+        noop.operation = DeltaOperation::Noop;
+        index.apply(&[noop]).unwrap();
+        let update = delta(
+            3,
+            "tenant-a",
+            "resource-1",
+            &[("valid_from", "20"), ("valid_to", "40")],
+        );
+        index.apply(std::slice::from_ref(&update)).unwrap();
+        let at_old_end = index
+            .search(
+                &IndexQuery::Temporal {
+                    tenant: TenantId::parse("tenant-a").unwrap(),
+                    valid_at: 20,
+                    limit: 10,
+                    snapshot: CommitSeq(3),
+                },
+                &mut budget(),
+            )
+            .unwrap();
+        assert_eq!(at_old_end.ids.len(), 1);
+        let before_new_start = index
+            .search(
+                &IndexQuery::Temporal {
+                    tenant: TenantId::parse("tenant-a").unwrap(),
+                    valid_at: 19,
+                    limit: 10,
+                    snapshot: CommitSeq(3),
+                },
+                &mut budget(),
+            )
+            .unwrap();
+        assert!(before_new_start.ids.is_empty());
+
+        let mut delete = update;
+        delete.commit_seq = CommitSeq(4);
+        delete.operation = DeltaOperation::Delete;
+        index.apply(&[delete]).unwrap();
         index.verify().unwrap();
         assert_eq!(index.statistics().unwrap().entries, 0);
     }

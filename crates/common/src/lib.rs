@@ -103,6 +103,16 @@ impl ResourceBudget {
         Ok(())
     }
 
+    /// Returns the candidate allowance without reserving or consuming it.
+    pub const fn remaining_candidates(&self) -> usize {
+        self.remaining_candidates
+    }
+
+    /// Checks the shared absolute deadline without consuming either budget.
+    pub fn check_deadline(&self) -> Result<()> {
+        self.deadline.check()
+    }
+
     pub fn consume_io(&mut self, bytes: u64) -> Result<()> {
         self.deadline.check()?;
         self.remaining_io_bytes = self
@@ -147,7 +157,11 @@ mod tests {
     #[test]
     fn budget_fails_closed() {
         let mut budget = ResourceBudget::new(1, 10, Deadline::after(Duration::from_secs(1)));
+        assert_eq!(budget.remaining_candidates(), 1);
+        budget.check_deadline().unwrap();
+        assert_eq!(budget.remaining_candidates(), 1);
         budget.consume_candidates(1).unwrap();
+        assert_eq!(budget.remaining_candidates(), 0);
         assert!(budget.consume_candidates(1).is_err());
     }
 }

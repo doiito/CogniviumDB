@@ -19,6 +19,8 @@ struct Args {
     records: usize,
     #[arg(long, default_value_t = 100)]
     plan_iterations: usize,
+    #[arg(long, default_value_t = 100)]
+    execute_iterations: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -34,7 +36,10 @@ struct Report {
     planned_operator: String,
     statistics_source: String,
     estimated_rows_bucket: usize,
-    analyze_micros: u128,
+    execute_iterations: usize,
+    execute_p50_micros: u128,
+    execute_p95_micros: u128,
+    execute_p99_micros: u128,
     actual_operator: String,
     candidate_rows: usize,
     authoritative_rows_scanned: usize,
@@ -46,9 +51,13 @@ struct Report {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    if args.records < 2 || args.records > MAX_RECORDS || args.plan_iterations == 0 {
+    if args.records < 2
+        || args.records > MAX_RECORDS
+        || args.plan_iterations == 0
+        || args.execute_iterations == 0
+    {
         return Err(format!(
-            "records must be within 2..={MAX_RECORDS} and plan_iterations must be positive"
+            "records must be within 2..={MAX_RECORDS} and iteration counts must be positive"
         )
         .into());
     }
@@ -96,17 +105,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     latencies.sort_unstable();
 
-    let analyze_started = Instant::now();
-    let analyzed = db.query("benchmark", &request(analyze_query, target, args.records))?;
-    let analyze_micros = analyze_started.elapsed().as_micros();
-    if analyzed.rows.len() != 1
-        || analyzed.plan.actual_access_operator != Some(PhysicalOperator::TemporalIndexLookup)
-        || analyzed.plan.candidate_rows != Some(1)
-        || analyzed.plan.scanned_rows != Some(1)
-        || analyzed.plan.degraded
-    {
-        return Err("valid-time analyze contract failed".into());
+    let mut execute_latencies = Vec::with_capacity(args.execute_iterations);
+    let mut candidate_rows = 0;
+    let mut authoritative_rows_scanned = 0;
+    for _ in 0..args.execute_iterations {
+        let analyze_started = Instant::now();
+        let analyzed = db.query("benchmark", &request(analyze_query, target, args.records))?;
+        execute_latencies.push(analyze_started.elapsed().as_micros());
+        if analyzed.rows.len() != 1
+            || analyzed.plan.actual_access_operator != Some(PhysicalOperator::TemporalIndexLookup)
+            || analyzed.plan.candidate_rows != Some(1)
+            || analyzed.plan.scanned_rows != Some(1)
+            || analyzed.plan.degraded
+        {
+            return Err("valid-time analyze contract failed".into());
+        }
+        candidate_rows = analyzed.plan.candidate_rows.unwrap_or_default();
+        authoritative_rows_scanned = analyzed.plan.scanned_rows.unwrap_or_default();
     }
+    execute_latencies.sort_unstable();
     let metrics = db.metrics()?;
     let database_bytes = directory_bytes(&args.data_dir)?;
     drop(db);
@@ -135,10 +152,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         statistics_source: format!("{:?}", StatisticsSource::IncrementalCatalog),
         estimated_rows_bucket,
-        analyze_micros,
+        execute_iterations: args.execute_iterations,
+        execute_p50_micros: percentile(&execute_latencies, 50),
+        execute_p95_micros: percentile(&execute_latencies, 95),
+        execute_p99_micros: percentile(&execute_latencies, 99),
         actual_operator: format!("{:?}", PhysicalOperator::TemporalIndexLookup),
-        candidate_rows: analyzed.plan.candidate_rows.unwrap_or_default(),
-        authoritative_rows_scanned: analyzed.plan.scanned_rows.unwrap_or_default(),
+        candidate_rows,
+        authoritative_rows_scanned,
         restart_open_and_plan_micros,
         restart_statistics_source: format!("{:?}", restarted.plan.statistics_source),
         database_bytes,
