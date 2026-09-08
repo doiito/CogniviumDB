@@ -68,6 +68,8 @@ Provider-neutral index access path 采用 [ADR-0012](adr/0012-provider-neutral-i
 
 热路径统计目录采用 [ADR-0013](adr/0013-versioned-incremental-statistics-catalog.md)：以 durable record 的 before/after mutation 同步维护 tenant/domain 行数、typed exact frequency 和 Claim identity degree，watermark 与 commit sequence 同步推进；current snapshot 使用 O(predicate count) 目录读取，历史或不一致水位回退 snapshot scan。统计只影响成本，不能替代任何权威过滤。
 
+Typed comparison 与 access path 组合采用 [ADR-0014](adr/0014-typed-predicates-and-composable-access-paths.md)：公共谓词冻结等值、有序比较和 string prefix 语义；算法无关 constraint 表达 predicate/range/valid-time；Planner 可稳定选择单路径、同 ID 域候选交集或关系端点下推。number range 在 typed ordered codec 完成前只执行 authority path，禁止用字符串字典序索引近似。
+
 ## 验收门禁
 
 - tokenizer/parser：大小写、空白、转义、参数、非法 token、尾随语句、深度和长度限制。
