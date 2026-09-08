@@ -1,12 +1,14 @@
 # Storage Engine v2 模块化详细设计
 
-状态：Phase 1/2/3 implemented；multi-Base streaming 与 typed property columns 待独立设计
+状态：Phase 1/2/3 implemented；multi-Base streaming 详细设计已接受、待实现；typed property columns 待独立设计
 
 决策来源：[ADR-0027](adr/0027-columnar-base-and-delta-store.md)
 
 Phase 2 的 run envelope、Manifest v3 连续覆盖、自动 freeze、稳定 k-way merge、分层 compaction 和任意 target checkpoint 协议以 [ADR-0028](adr/0028-persistent-delta-runs-and-tiered-compaction.md) 为准。该阶段先完成设计门禁，再按 foundation、Manifest、maintenance、非功能验证的顺序实现。
 
 Phase 3 的 retired reader lease、启动 orphan 协调、两阶段 quarantine/purge、目录空间 admission、backup maintenance lease 和物理放大指标已按 [ADR-0029](adr/0029-storage-file-leases-quarantine-and-space-admission.md) 完成。多 Base segment streaming checkpoint 与 typed property projection 在该物理回收门禁完成后另行设计。
+
+Phase 4 的 Manifest v4 有序 Base 范围目录、ResourceID 原子分段、可复用物理 merge cursor、二分 point routing、逐段发布/验证/admission 和旧格式迁移协议已由 [ADR-0030](adr/0030-streaming-multi-base-checkpoint.md) 固化。实现必须按 foundation cursor、Manifest v4 compatibility、streaming writer、read/lifecycle 集成、恢复与持久工作盘非功能门禁的顺序推进。
 
 ## 目标与非目标
 
