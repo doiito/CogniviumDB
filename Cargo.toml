@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/common",
+    "crates/ordered-statistics",
     "crates/scalar",
     "crates/types",
     "crates/storage-api",
@@ -62,6 +63,10 @@ path = "src/bin/cognivium-query-access-bench.rs"
 name = "cognivium-relationship-access-bench"
 path = "src/bin/cognivium-relationship-access-bench.rs"
 
+[[bin]]
+name = "cognivium-valid-time-statistics-bench"
+path = "src/bin/cognivium-valid-time-statistics-bench.rs"
+
 [dependencies]
 axum = "0.8.9"
 blake3 = "1.8.5"
@@ -76,6 +81,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.26.0", features = ["v7", "serde"] }
 cognivium-common = { path = "crates/common" }
+cognivium-ordered-statistics = { path = "crates/ordered-statistics" }
 cognivium-scalar = { path = "crates/scalar" }
 cognivium-types = { path = "crates/types" }
 cognivium-index-api = { path = "crates/index-api" }

@@ -91,7 +91,19 @@
 
 本轮写入耗时 0.326035702 秒（30,671.49 writes/s），数据库 10,424,430 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。两条 bounded 路径都只发起一次 provider 查询、只产生 1 个候选并只权威复核 1 行；同字段上下界不再形成两次 lookup 或较宽的单侧候选。数值范围端到端时间包含统计目录对目标字段 10,000 个 distinct JSON number 的精确解码，因此高于只有两个 distinct value 的 string range。首次 bounded numeric 运行的 P50 为 2,877 µs；让 filtered-row 估算复用同一规范化区间、消除两个单侧统计解析后降至 1,923 µs。后续若把数值统计升级为独立有序聚合，必须先设计其持久恢复与原子 delta 契约，不能以浮点直方图改变语义。
 
-该结果证明访问路径与增量统计目录被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。100k、并发、冷缓存、valid-time 分桶和目标持久介质认证完成前，不外推该比值。
+该结果证明访问路径与增量统计目录被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。并发、冷缓存和目标持久介质认证完成前，不外推该比值。
+
+## 100k valid-time 有序聚合统计基线
+
+日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。写入 100,000 个互不重叠 Resource 区间，形成 200,000 个 distinct start/end endpoint；目标 valid-time 只命中中间一个区间。先执行 100 次不访问权威行的 `EXPLAIN`，每轮要求统计来源为 `IncrementalCatalog` 且计划选择 `TemporalIndexLookup`；再执行一次 `EXPLAIN ANALYZE` 校验结果、实际算子、候选和权威复核，最后关闭并重开数据库验证 durable replay。
+
+| 测量 | P50 | P95 | P99 |
+|---|---:|---:|---:|
+| 100k/200k-endpoint 统计与物理规划 | 2 µs | 2 µs | 32 µs |
+
+串行写入耗时 2.886520789 秒（34,643.78 writes/s）；数据库 100,722,734 bytes，commit sequence 为 100,000。单次实际 temporal 查询耗时 43,552 µs，只产生 1 个候选并只权威复核 1 行；重启打开、重放 100k durable records 并完成首次规划共 4,326,420 µs，统计来源仍为增量目录。命令：`target/production/cognivium-valid-time-statistics-bench --data-dir <empty-dir> --records 100000 --plan-iterations 100`。
+
+该结果把规划统计和 provider 执行分开：typed endpoint 的累计估算已经从随 NDV 线性解析变成 `O(log NDV)`，但当前 temporal provider 仍线性检查其文档表，所以 43.552 ms 执行时间是下一项区间树优化的基线，不能宣称 temporal access 已达到对数复杂度。重启数字包含数据库打开和完整派生状态重建，不是稳态查询延迟；本结果仍是单租户、热缓存、单线程、tmpfs 基线，不代表持久介质 SLA。
 
 ## 10k 双向关系端点 access path 基线
 

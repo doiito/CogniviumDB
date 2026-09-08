@@ -671,6 +671,22 @@ fn resource_lifecycle_is_versioned_tenant_scoped_and_recovers() {
         attributes: BTreeMap::new(),
         expected_version: None,
     };
+    let mut invalid_time = create.clone();
+    invalid_time.attributes = BTreeMap::from([
+        ("valid_from".into(), serde_json::json!(10)),
+        ("valid_to".into(), serde_json::json!(10)),
+    ]);
+    assert!(
+        db.upsert_resource("tenant-a", "invalid-time", &invalid_time)
+            .is_err()
+    );
+    invalid_time.attributes =
+        BTreeMap::from([("valid_from".into(), serde_json::json!("not-a-time"))]);
+    assert!(
+        db.upsert_resource("tenant-a", "invalid-time-type", &invalid_time)
+            .is_err()
+    );
+    assert_eq!(db.metrics().unwrap().commit_seq, 0);
     let artifact = db
         .upsert_resource("tenant-a", "artifact-1", &create)
         .unwrap();

@@ -9,6 +9,7 @@ impl Database {
     ) -> Result<ManagedWriteResponse> {
         validate_integration_identity(tenant, idempotency_key)?;
         request.payload.validate().map_err(resource_error)?;
+        validate_resource_valid_time(&request.attributes)?;
         let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
@@ -616,6 +617,27 @@ pub(super) fn validate_integration_identity(tenant: &str, idempotency_key: &str)
     {
         return Err(Error::InvalidInput(
             "tenant and idempotency key are required; key max is 512 bytes".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_resource_valid_time(attributes: &BTreeMap<String, serde_json::Value>) -> Result<()> {
+    let valid_from = match attributes.get("valid_from") {
+        None | Some(serde_json::Value::Null) => i64::MIN,
+        Some(value) => value.as_i64().ok_or_else(|| {
+            Error::InvalidInput("valid_from must be a signed 64-bit integer or null".into())
+        })?,
+    };
+    let valid_to = match attributes.get("valid_to") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => Some(value.as_i64().ok_or_else(|| {
+            Error::InvalidInput("valid_to must be a signed 64-bit integer or null".into())
+        })?),
+    };
+    if valid_to.is_some_and(|end| end <= valid_from) {
+        return Err(Error::InvalidInput(
+            "valid_to must be greater than valid_from".into(),
         ));
     }
     Ok(())

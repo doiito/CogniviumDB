@@ -43,7 +43,9 @@ use cognivium_vector_graph::DeterministicLayeredGraph;
 use crate::error::{Error, Result};
 use crate::model::*;
 use crate::retrieval;
-use crate::statistics::{StatisticsCatalog, StatisticsDocument, StatisticsDomain};
+use crate::statistics::{
+    StatisticsCatalog, StatisticsDocument, StatisticsDomain, ValidTimeInterval,
+};
 use crate::wal::{self, Wal};
 
 mod indexes;

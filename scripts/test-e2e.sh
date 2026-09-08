@@ -221,6 +221,7 @@ echo "${temporal_access_query}" | grep -q 'composed-access-0'
 echo "${temporal_access_query}" | grep -q '"physical_operators":\["temporal_index_lookup"'
 echo "${temporal_access_query}" | grep -q '"actual_access_operator":"temporal_index_lookup"'
 echo "${temporal_access_query}" | grep -q '"candidate_rows":4'
+echo "${temporal_access_query}" | grep -q '"statistics_source":"incremental_catalog"'
 numeric_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.ordinal >= 0 AND r.attr.ordinal < 1 RETURN r.id LIMIT 100","valid_time":150,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${numeric_range_query}" | grep -q 'composed-access-0'
 echo "${numeric_range_query}" | grep -q '"physical_operators":\["range_index_lookup"'
@@ -261,6 +262,11 @@ echo "${restarted_relationship_query}" | grep -q '"actual_access_operator":"rela
 restarted_numeric_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.ordinal >= 0 AND r.attr.ordinal < 1 RETURN r.id LIMIT 100","valid_time":150,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${restarted_numeric_range_query}" | grep -q 'composed-access-0'
 echo "${restarted_numeric_range_query}" | grep -q '"actual_access_operator":"range_index_lookup"'
+restarted_temporal_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) RETURN r.id LIMIT 100","valid_time":1,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
+echo "${restarted_temporal_query}" | grep -q 'composed-access-0'
+echo "${restarted_temporal_query}" | grep -q '"actual_access_operator":"temporal_index_lookup"'
+echo "${restarted_temporal_query}" | grep -q '"candidate_rows":4'
+echo "${restarted_temporal_query}" | grep -q '"statistics_source":"incremental_catalog"'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim)-[:RELATED*1..2]->(n:Claim) WHERE c.subject = '\''path:2'\'' RETURN n.subject LIMIT 10","valid_time":1,"max_rows":10}' | grep -q 'entity:server-2'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'

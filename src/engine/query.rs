@@ -495,11 +495,12 @@ pub(super) fn catalog_query_statistics(
             .iter()
             .filter(|predicate| predicate.alias == alias)
             .collect();
-        let temporal_estimate = (entity == EntityKind::Resource).then(|| {
-            state
-                .statistics
-                .temporal_frequency(tenant, domain, query.valid_time)
-        });
+        let temporal_estimate =
+            matches!(entity, EntityKind::Claim | EntityKind::Resource).then(|| {
+                state
+                    .statistics
+                    .temporal_frequency(tenant, domain, query.valid_time)
+            });
         if predicates.is_empty() {
             return temporal_estimate.unwrap_or_else(|| state.statistics.rows(tenant, domain));
         }

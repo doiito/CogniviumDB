@@ -319,6 +319,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-ordered-statistics"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-query"
 version = "0.1.0"
 dependencies = [
@@ -429,6 +437,7 @@ dependencies = [
  "cognivium-index-catalog",
  "cognivium-index-memory",
  "cognivium-index-scalar",
+ "cognivium-ordered-statistics",
  "cognivium-query",
  "cognivium-resource-api",
  "cognivium-scalar",

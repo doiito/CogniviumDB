@@ -6,7 +6,11 @@ use cognivium_common::{Result, StableError};
 use cognivium_scalar::OrderedNumber;
 use serde::{Deserialize, Serialize};
 
-pub const STATISTICS_SCHEMA_VERSION: u16 = 1;
+mod temporal;
+
+use temporal::{PreparedTemporalDelta, TemporalDelta, TemporalStatistics};
+
+pub const STATISTICS_SCHEMA_VERSION: u16 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,6 +24,13 @@ pub enum StatisticsDomain {
 pub struct StatisticsDocument {
     pub fields: BTreeMap<String, String>,
     pub identities: BTreeSet<String>,
+    pub valid_time: Option<ValidTimeInterval>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidTimeInterval {
+    pub start: i64,
+    pub end: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +40,8 @@ struct TenantStatistics {
     identity_degrees: BTreeMap<String, u64>,
     #[serde(default)]
     identity_degree_total: Option<u64>,
+    #[serde(default)]
+    temporal: TemporalStatistics,
 }
 
 impl Default for TenantStatistics {
@@ -38,6 +51,7 @@ impl Default for TenantStatistics {
             frequencies: BTreeMap::new(),
             identity_degrees: BTreeMap::new(),
             identity_degree_total: Some(0),
+            temporal: TemporalStatistics::default(),
         }
     }
 }
@@ -53,6 +67,7 @@ struct StatisticsDelta {
     required_row: bool,
     required_frequencies: BTreeSet<FrequencyKey>,
     required_identities: BTreeSet<String>,
+    temporal: TemporalDelta,
 }
 
 #[derive(Debug, Default)]
@@ -61,6 +76,7 @@ struct PreparedStatisticsDelta {
     frequencies: BTreeMap<FrequencyKey, u64>,
     identity_degrees: BTreeMap<String, u64>,
     identity_degree_total: Option<u64>,
+    temporal: PreparedTemporalDelta,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,7 +125,7 @@ impl StatisticsCatalog {
                 "statistics tenant must not be empty",
             ));
         }
-        let delta = StatisticsDelta::between(domain, before, after);
+        let delta = StatisticsDelta::between(domain, before, after)?;
         let prepared = delta.prepare(self.tenants.get(tenant))?;
         prepared.commit(self.tenants.entry(tenant.to_owned()).or_default());
         Ok(())
@@ -224,6 +240,23 @@ impl StatisticsCatalog {
     }
 
     pub fn temporal_frequency(&self, tenant: &str, domain: StatisticsDomain, valid_at: i64) -> u64 {
+        let rows = self.rows(tenant, domain);
+        if let Some(estimate) = self
+            .tenants
+            .get(tenant)
+            .and_then(|values| values.temporal.frequency(domain, valid_at, rows))
+        {
+            return estimate;
+        }
+        self.legacy_temporal_frequency(tenant, domain, valid_at)
+    }
+
+    fn legacy_temporal_frequency(
+        &self,
+        tenant: &str,
+        domain: StatisticsDomain,
+        valid_at: i64,
+    ) -> u64 {
         let starts_after = self
             .i64_frequencies(tenant, domain, "valid_from")
             .filter(|(value, _)| *value > valid_at)
@@ -334,6 +367,7 @@ impl StatisticsCatalog {
                     values.rows.iter().collect::<Vec<_>>(),
                     values.frequencies.iter().collect::<Vec<_>>(),
                     values.identity_degrees.iter().collect::<Vec<_>>(),
+                    &values.temporal,
                 )
             })
             .collect();
@@ -353,9 +387,12 @@ impl StatisticsDelta {
         domain: StatisticsDomain,
         before: Option<&StatisticsDocument>,
         after: Option<&StatisticsDocument>,
-    ) -> Self {
+    ) -> Result<Self> {
+        let before_interval = statistics_interval(domain, before)?;
+        let after_interval = statistics_interval(domain, after)?;
         let mut delta = Self {
             domain: Some(domain),
+            temporal: TemporalDelta::between(domain, before_interval, after_interval)?,
             ..Self::default()
         };
         if let Some(before) = before {
@@ -388,7 +425,7 @@ impl StatisticsDelta {
                 }
             }
         }
-        delta
+        Ok(delta)
     }
 
     fn prepare(&self, current: Option<&TenantStatistics>) -> Result<PreparedStatisticsDelta> {
@@ -460,11 +497,15 @@ impl StatisticsDelta {
         let identity_degree_total = (!identity_degrees.is_empty())
             .then(|| prepare_identity_total(current, &identity_degrees))
             .transpose()?;
+        let temporal = self
+            .temporal
+            .prepare(current.map(|values| &values.temporal))?;
         Ok(PreparedStatisticsDelta {
             row,
             frequencies,
             identity_degrees,
             identity_degree_total,
+            temporal,
         })
     }
 }
@@ -491,6 +532,30 @@ impl PreparedStatisticsDelta {
         if let Some(total) = self.identity_degree_total {
             values.identity_degree_total = Some(total);
         }
+        self.temporal.commit(&mut values.temporal);
+    }
+}
+
+fn statistics_interval(
+    domain: StatisticsDomain,
+    document: Option<&StatisticsDocument>,
+) -> Result<Option<&ValidTimeInterval>> {
+    let Some(document) = document else {
+        return Ok(None);
+    };
+    match (domain, document.valid_time.as_ref()) {
+        (StatisticsDomain::Claim | StatisticsDomain::Resource, Some(interval)) => {
+            Ok(Some(interval))
+        }
+        (StatisticsDomain::Evidence, None) => Ok(None),
+        (StatisticsDomain::Claim | StatisticsDomain::Resource, None) => Err(error(
+            "INVALID_STATISTICS_INTERVAL",
+            "temporal statistics document is missing valid time",
+        )),
+        (StatisticsDomain::Evidence, Some(_)) => Err(error(
+            "INVALID_STATISTICS_INTERVAL",
+            "evidence statistics must not have valid time",
+        )),
     }
 }
 
@@ -572,6 +637,10 @@ mod tests {
                 ("enabled".into(), "true".into()),
             ]),
             identities: identities.iter().map(|value| (*value).into()).collect(),
+            valid_time: Some(ValidTimeInterval {
+                start: i64::MIN,
+                end: None,
+            }),
         }
     }
 
@@ -746,6 +815,10 @@ mod tests {
                     ("numeric".into(), "7".into()),
                 ]),
                 identities: BTreeSet::new(),
+                valid_time: Some(ValidTimeInterval {
+                    start: i64::MIN,
+                    end: None,
+                }),
             };
             catalog
                 .replace(
@@ -759,6 +832,10 @@ mod tests {
         let other_tenant = StatisticsDocument {
             fields: BTreeMap::from([("name".into(), "\"alpha\"".into())]),
             identities: BTreeSet::new(),
+            valid_time: Some(ValidTimeInterval {
+                start: i64::MIN,
+                end: None,
+            }),
         };
         catalog
             .replace(
@@ -824,6 +901,10 @@ mod tests {
                     Some(&StatisticsDocument {
                         fields: BTreeMap::from([("ordinal".into(), encoded.into())]),
                         identities: BTreeSet::new(),
+                        valid_time: Some(ValidTimeInterval {
+                            start: i64::MIN,
+                            end: None,
+                        }),
                     }),
                 )
                 .unwrap();
@@ -836,6 +917,10 @@ mod tests {
                 Some(&StatisticsDocument {
                     fields: BTreeMap::from([("ordinal".into(), "2".into())]),
                     identities: BTreeSet::new(),
+                    valid_time: Some(ValidTimeInterval {
+                        start: i64::MIN,
+                        end: None,
+                    }),
                 }),
             )
             .unwrap();
@@ -892,6 +977,7 @@ mod tests {
                     Some(&StatisticsDocument {
                         fields,
                         identities: BTreeSet::new(),
+                        valid_time: Some(ValidTimeInterval { start, end }),
                     }),
                 )
                 .unwrap();
@@ -913,5 +999,151 @@ mod tests {
             catalog.temporal_frequency("tenant-b", StatisticsDomain::Resource, 5),
             0
         );
+    }
+
+    #[test]
+    fn temporal_aggregate_matches_frequency_oracle_across_boundaries_and_fallback() {
+        let mut catalog = StatisticsCatalog::default();
+        for start in -1_024_i64..1_024 {
+            let end = start.checked_add(2);
+            let document = StatisticsDocument {
+                fields: BTreeMap::from([
+                    ("valid_from".into(), start.to_string()),
+                    (
+                        "valid_to".into(),
+                        end.expect("bounded test endpoint").to_string(),
+                    ),
+                ]),
+                identities: BTreeSet::new(),
+                valid_time: Some(ValidTimeInterval { start, end }),
+            };
+            catalog
+                .replace(
+                    "tenant-a",
+                    StatisticsDomain::Resource,
+                    None,
+                    Some(&document),
+                )
+                .unwrap();
+        }
+        let maximum = StatisticsDocument {
+            fields: BTreeMap::from([("valid_from".into(), i64::MAX.to_string())]),
+            identities: BTreeSet::new(),
+            valid_time: Some(ValidTimeInterval {
+                start: i64::MAX,
+                end: None,
+            }),
+        };
+        catalog
+            .replace("tenant-a", StatisticsDomain::Resource, None, Some(&maximum))
+            .unwrap();
+
+        for valid_at in [i64::MIN, -1_024, -1, 0, 1, 1_023, 1_025, i64::MAX] {
+            assert_eq!(
+                catalog.temporal_frequency("tenant-a", StatisticsDomain::Resource, valid_at,),
+                catalog
+                    .legacy_temporal_frequency("tenant-a", StatisticsDomain::Resource, valid_at,)
+            );
+        }
+        assert_eq!(
+            catalog.temporal_frequency("tenant-a", StatisticsDomain::Resource, 0),
+            2
+        );
+        assert_eq!(
+            catalog.temporal_frequency("tenant-a", StatisticsDomain::Resource, i64::MAX),
+            1
+        );
+
+        catalog
+            .tenants
+            .get_mut("tenant-a")
+            .unwrap()
+            .temporal
+            .clear_starts(StatisticsDomain::Resource);
+        assert_eq!(
+            catalog.temporal_frequency("tenant-a", StatisticsDomain::Resource, 0),
+            2
+        );
+    }
+
+    #[test]
+    fn temporal_replace_delete_and_invalid_intervals_are_atomic() {
+        let mut catalog = StatisticsCatalog::default();
+        let first = StatisticsDocument {
+            fields: BTreeMap::from([
+                ("valid_from".into(), "-10".into()),
+                ("valid_to".into(), "10".into()),
+            ]),
+            identities: BTreeSet::new(),
+            valid_time: Some(ValidTimeInterval {
+                start: -10,
+                end: Some(10),
+            }),
+        };
+        let second = StatisticsDocument {
+            fields: BTreeMap::from([
+                ("valid_from".into(), "20".into()),
+                ("valid_to".into(), "30".into()),
+            ]),
+            identities: BTreeSet::new(),
+            valid_time: Some(ValidTimeInterval {
+                start: 20,
+                end: Some(30),
+            }),
+        };
+        catalog
+            .replace("tenant-a", StatisticsDomain::Claim, None, Some(&first))
+            .unwrap();
+        catalog
+            .replace(
+                "tenant-a",
+                StatisticsDomain::Claim,
+                Some(&first),
+                Some(&second),
+            )
+            .unwrap();
+        assert_eq!(
+            catalog.temporal_frequency("tenant-a", StatisticsDomain::Claim, 0),
+            0
+        );
+        assert_eq!(
+            catalog.temporal_frequency("tenant-a", StatisticsDomain::Claim, 20),
+            1
+        );
+        catalog
+            .replace("tenant-a", StatisticsDomain::Claim, Some(&second), None)
+            .unwrap();
+        assert_eq!(catalog.rows("tenant-a", StatisticsDomain::Claim), 0);
+
+        let invalid = StatisticsDocument {
+            fields: BTreeMap::new(),
+            identities: BTreeSet::new(),
+            valid_time: Some(ValidTimeInterval {
+                start: 10,
+                end: Some(10),
+            }),
+        };
+        let missing = StatisticsDocument {
+            fields: BTreeMap::new(),
+            identities: BTreeSet::new(),
+            valid_time: None,
+        };
+        let before = catalog.digest().unwrap();
+        assert!(
+            catalog
+                .replace("tenant-a", StatisticsDomain::Resource, None, Some(&invalid),)
+                .is_err()
+        );
+        assert!(
+            catalog
+                .replace("tenant-a", StatisticsDomain::Resource, None, Some(&missing),)
+                .is_err()
+        );
+        assert!(
+            catalog
+                .replace("tenant-a", StatisticsDomain::Evidence, None, Some(&invalid),)
+                .is_err()
+        );
+        assert_eq!(catalog.digest().unwrap(), before);
     }
 }

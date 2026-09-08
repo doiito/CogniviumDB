@@ -109,6 +109,10 @@ pub(super) fn claim_statistics_document(claim: &Claim) -> Option<StatisticsDocum
     Some(StatisticsDocument {
         fields,
         identities: claim_relationship_identities(claim).into_iter().collect(),
+        valid_time: Some(ValidTimeInterval {
+            start: claim.valid_from,
+            end: claim.valid_to,
+        }),
     })
 }
 
@@ -149,6 +153,13 @@ pub(super) fn resource_statistics_document(
     Some(StatisticsDocument {
         fields,
         identities: BTreeSet::new(),
+        valid_time: Some(ValidTimeInterval {
+            start: valid_from,
+            end: resource
+                .attributes
+                .get("valid_to")
+                .and_then(serde_json::Value::as_i64),
+        }),
     })
 }
 
@@ -169,6 +180,7 @@ pub(super) fn evidence_statistics_document(evidence: &Evidence) -> StatisticsDoc
     StatisticsDocument {
         fields,
         identities: BTreeSet::new(),
+        valid_time: None,
     }
 }
 

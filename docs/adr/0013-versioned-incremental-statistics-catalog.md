@@ -1,6 +1,6 @@
 # ADR-0013：版本化增量统计目录
 
-状态：Accepted
+状态：Implemented v2
 
 ## 背景
 
@@ -64,4 +64,4 @@
 
 ## 后果
 
-current-snapshot 规划成本从实体规模相关降为谓词数和候选 access path 数相关，并保持崩溃恢复单一事实来源。代价是所有影响 current 文档的状态转移都必须提供严格的 before/after mutation；增加新可查询字段时还需更新字段投影与统计 schema 测试。历史与精确 valid-time selectivity 仍需后续的分桶/采样设计。
+current-snapshot 规划成本从实体规模相关降为谓词数和候选 access path 数相关，并保持崩溃恢复单一事实来源。代价是所有影响 current 文档的状态转移都必须提供严格的 before/after mutation；增加新可查询字段时还需更新字段投影与统计 schema 测试。历史 system snapshot 仍使用 authority scan；current system snapshot 的精确 valid-time selectivity 已由 ADR-0022 的 typed endpoint 有序聚合实现。

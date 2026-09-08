@@ -113,6 +113,76 @@ fn temporal_access_path_is_current_tenant_safe_and_restartable() {
     );
 }
 
+#[test]
+fn claim_valid_time_cardinality_matches_authority_without_hiding_scan_work() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for number in 0..32 {
+        let mut observation = relationship_observation(number);
+        observation.valid_from = if number == 7 { 0 } else { 100 };
+        observation.valid_to = Some(200);
+        db.ingest("tenant-a", &format!("claim-temporal-{number}"), observation)
+            .unwrap();
+    }
+    let request = query_request(
+        "EXPLAIN ANALYZE MATCH (c:Claim) RETURN c.id ORDER BY c.id LIMIT 100",
+        5,
+    );
+
+    let result = db.query("tenant-a", &request).unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(
+        result.plan.actual_access_operator,
+        Some(PhysicalOperator::AuthorityClaimScan)
+    );
+    assert_eq!(
+        result.plan.statistics_source,
+        StatisticsSource::IncrementalCatalog
+    );
+    {
+        let state = db.state.read().unwrap();
+        let claim_index = db.claim_index.read().unwrap();
+        let resource_index = db.resource_index.read().unwrap();
+        let (bound, _) = cognivium_query::compile(
+            &request.cypher,
+            &request.parameters,
+            state.commit_seq,
+            5,
+            request.max_rows,
+        )
+        .unwrap();
+        let capabilities =
+            QueryAccessCapabilities::from_indexes(claim_index.as_ref(), resource_index.as_ref());
+        let catalog = query_statistics(
+            &state,
+            "tenant-a",
+            &bound,
+            claim_index.watermark().delta_seq.0,
+            capabilities,
+        );
+        let authority = scan_query_statistics(
+            &state,
+            "tenant-a",
+            &bound,
+            claim_index.watermark().delta_seq.0,
+            capabilities,
+        );
+        assert_eq!(catalog.claim_rows, 32);
+        assert_eq!(catalog.left_filtered_rows, 1);
+        assert_eq!(catalog.left_filtered_rows, authority.left_filtered_rows);
+        assert_eq!(authority.claim_rows, 1);
+    }
+    drop(db);
+
+    let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let restarted = reopened.query("tenant-a", &request).unwrap();
+    assert_eq!(restarted.rows, result.rows);
+    assert_eq!(
+        restarted.plan.statistics_source,
+        StatisticsSource::IncrementalCatalog
+    );
+}
+
 #[derive(Debug)]
 struct FailAfterFirstIndex<'a> {
     inner: &'a dyn Index,

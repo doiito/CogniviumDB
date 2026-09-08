@@ -2,12 +2,12 @@
 
 ## 自动化层级
 
-- 单元：模型校验、Analyzer 中文 unigram/bigram 与 Latin/offset/限额、BM25 公式和精确扫描对拍、cosine/L2 数值边界、确定性分层向量图、ANN exact rerank/Recall gate/delta exact/图与向量表交叉证明、内存 exact posting 覆盖写/Delete/tenant/非单调 batch、精确十进制 `OrderedNumber` 的负数/小数/指数/大整数/传递性、标量 string/number posting 类型隔离和 batch 原子性、统计 delta overflow/underflow 原子性与 string/number 字段范围、时间边界、WAL codec/CRC。
+- 单元：模型校验、Analyzer 中文 unigram/bigram 与 Latin/offset/限额、BM25 公式和精确扫描对拍、cosine/L2 数值边界、确定性分层向量图、ANN exact rerank/Recall gate/delta exact/图与向量表交叉证明、内存 exact posting 覆盖写/Delete/tenant/非单调 batch、精确十进制 `OrderedNumber` 的负数/小数/指数/大整数/传递性、标量 string/number posting 类型隔离和 batch 原子性、带权有序树的 BTree oracle/排列/旋转/序列化/溢出/失败不变、统计 delta overflow/underflow 原子性与 string/number 字段范围、typed valid-time 半开边界/极值/替换删除/兼容回退、WAL codec/CRC。
 - 状态机：幂等、提交序列、review/reject/verified、资源版本/tombstone、Memory TTL、CDC cursor、Ontology/ProjectionSet generation 与 CAS、索引 retired/reclaimed 终态、租户隔离。
 - 恢复：正常重放、尾部半帧、CRC 损坏、重启后索引一致性；索引制品覆盖 file/directory sync、rename 故障注入、半成品不可见、manifest/file 篡改、符号链接、quarantine 和受限 purge；BM25/ANN 覆盖确定性二进制 artifact 往返、provider 结构复核、查询等价、reader lease、orphan 协调与回收后备份恢复。
 - 集成：真实临时目录中的 ingest、查询、verify、backup/restore。
 - E2E：启动服务进程，用 HTTP 完成鉴权、Context 证明、canonical semantic transaction、ShapeSet 写门禁、Ontology inference、Projection shadow build/activate/materialization、参数化双时态查询/Explain、provider-neutral exact/单侧与 bounded string/numeric range/prefix/temporal index access、多谓词 candidate intersection、双向关系端点 seek 与 restart 等价性、知识、Resource/Artifact/Chunk、Memory、Provenance、ExecutionReceipt、CDC cursor、BM25/ANN shadow build/activate、delta 超限精确降级与 maintenance 自愈、retired generation reclaim、checkpoint、artifact-aware backup 和重启恢复。
-- 非功能：固定数据集的写入和查询吞吐、P50/P95/P99、恢复时间与数据库尺寸；`cognivium-query-access-bench` 对拍 exact/prefix/单侧与 bounded string/numeric range/temporal/intersection 与 authority，`cognivium-relationship-access-bench` 在 10k+10k 数据上逐轮对拍双向 endpoint seek 与 historical authority oracle，并校验 strategy、每路候选数、权威复核和 join 行数。
+- 非功能：固定数据集的写入和查询吞吐、P50/P95/P99、恢复时间与数据库尺寸；`cognivium-query-access-bench` 对拍 exact/prefix/单侧与 bounded string/numeric range/temporal/intersection 与 authority，`cognivium-relationship-access-bench` 在 10k+10k 数据上逐轮对拍双向 endpoint seek 与 historical authority oracle；`cognivium-valid-time-statistics-bench` 以 100k 区间/200k distinct endpoint 分离测量规划累计统计、单次 temporal 执行和重启恢复，并校验统计来源、实际算子、候选和权威复核行数。
 
 ## 合并门禁
 

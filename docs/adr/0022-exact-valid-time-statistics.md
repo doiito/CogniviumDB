@@ -1,6 +1,6 @@
 # ADR 0022：精确 valid-time 有序聚合统计
 
-- 状态：Accepted
+- 状态：Implemented
 - 日期：2026-09-08
 
 ## 背景
@@ -86,3 +86,5 @@ current system snapshot 且 statistics watermark 等于 durable head 时：
 ## 后果
 
 valid-time 输出估算从 `O(endpoint NDV)` 解码降为 `O(log endpoint NDV)` 精确累计查询，Claim 与 Resource 使用一致的请求时间基数，同时 authority scan 成本仍反映其输入工作量。代价是每个 current 区间最多增加两个平衡树节点及旋转维护；它们是可重建派生状态，不扩展 durable record 格式。精确端点分布比固定采样占用更多内存，但复用已存在的 distinct 时间域且没有估算误差；超内存压缩必须作为可验证的新统计 provider 单独设计和认证。
+
+实现验收的 100k interval/200k distinct endpoint production 基准中，100 次只规划查询的 P50/P95/P99 为 2/2/32 µs，计划稳定选择 `TemporalIndexLookup`；单次执行产生 1 个候选并只权威复核 1 行。当前 temporal provider 的实际枚举仍耗时 43.552 ms，该瓶颈明确留给独立区间树里程碑，不能归因或隐藏在统计优化结果中。
