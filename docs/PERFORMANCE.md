@@ -75,14 +75,16 @@
 
 ## 10k provider-neutral access path 基线
 
-日期：2026-09-08。同一主机、`production` 构建和 `/tmp` tmpfs。写入 10,000 个 current Resource，其中低选择性 key 仅命中 1 行；分别执行 100 次低选择性 exact lookup 与命中全集的 authority scan。基准每轮强制校验结果数、planned/actual operator、无降级、候选数和权威复核行数。
+日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。写入 10,000 个 current Resource，其中低选择性 key 仅命中 1 行；分别执行 100 次低选择性 exact、prefix、string range lookup 与命中全集的 authority scan。基准每轮强制校验结果数、planned/actual operator、无降级、候选数和权威复核行数。
 
 | 路径 | P50 | P95 | P99 | Candidate | 权威复核/扫描 |
 |---|---:|---:|---:|---:|---:|
-| ExactIndexLookup + incremental statistics | 3 µs | 13 µs | 57 µs | 1 | 1 |
-| AuthorityResourceScan + incremental statistics | 4,365 µs | 5,847 µs | 7,464 µs | — | 10,000 |
+| ExactIndexLookup + incremental statistics | 3 µs | 4 µs | 92 µs | 1 | 1 |
+| PrefixIndexLookup + incremental statistics | 702 µs | 1,039 µs | 1,439 µs | 1 | 1 |
+| RangeIndexLookup + incremental statistics | 721 µs | 881 µs | 996 µs | 1 | 1 |
+| AuthorityResourceScan + incremental statistics | 6,096 µs | 7,847 µs | 9,744 µs | — | 10,000 |
 
-写入耗时 0.1307215 秒（76,498.51 writes/s），数据库 9,762,432 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。在相同主机、独立空目录的前一实现中，exact P50/P95/P99 为 1,547/1,792/3,808 µs；移除 current-snapshot 规划全扫描后，本次降为 3/13/57 µs。该对比来自两次独立进程运行，包含系统抖动，不作为微基准因果分解。
+本轮写入耗时 11.368057362 秒（879.66 writes/s），数据库 9,762,432 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。写入结果受宿主文件同步行为影响，不与此前独立进程的 tmpfs 数字直接比较；查询分位来自同一进程、同一数据集，适合比较本轮四种访问路径。exact 的 P99 抖动没有改变候选与复核行数证明。
 
 该结果证明访问路径与增量统计目录被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。100k、并发、冷缓存、valid-time 分桶和目标持久介质认证完成前，不外推该比值。
 

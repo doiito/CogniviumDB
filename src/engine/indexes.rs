@@ -1,0 +1,1530 @@
+use super::*;
+
+impl Database {
+    pub fn build_index_generation(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &IndexBuildRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_index_admin(tenant, idempotency_key)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let index_id = IndexId::parse(&request.index_id).map_err(index_error)?;
+        let provider_id = ProviderId::parse(&request.provider).map_err(index_error)?;
+        let domain = index_domain(&index_id, &provider_id)?;
+        let provider = self
+            .index_registry
+            .provider(&provider_id)
+            .map_err(index_error)?;
+        let config = serde_json::to_vec(&request.config)?;
+        let config_digest = provider.validate(&config).map_err(index_error)?;
+        let state = self.state.read().map_err(lock_error)?;
+        let generation = state
+            .index_catalog
+            .records(&index_id)
+            .map_err(index_error)?
+            .into_iter()
+            .map(|record| record.descriptor.generation.0)
+            .max()
+            .unwrap_or(1)
+            .checked_add(1)
+            .ok_or_else(|| Error::Conflict("index generation exhausted".into()))?;
+        let commit_seq = next_sequence(&state)?;
+        let descriptor = IndexDescriptor {
+            id: index_id.clone(),
+            provider: provider_id,
+            domain,
+            capabilities: provider.capabilities(),
+            format: FormatVersion { major: 1, minor: 0 },
+            generation: Generation(generation),
+            config_digest,
+        };
+        let output = build_shadow_index(&state, &self.index_registry, descriptor.clone(), &config)?;
+        let artifact_base_watermark = output.index.watermark();
+        let verification = output.verification;
+        let mut published_key = None;
+        let (index, artifact) = if output.artifact_files.is_empty() {
+            (output.index, None)
+        } else {
+            let key = ArtifactKey {
+                index_id: index_id.clone(),
+                generation: Generation(generation),
+            };
+            let manifest = self
+                .artifact_store
+                .publish(
+                    ArtifactManifestSeed {
+                        format: descriptor.format,
+                        key: key.clone(),
+                        provider: descriptor.provider.clone(),
+                        descriptor_digest: descriptor_digest(&descriptor).map_err(index_error)?,
+                        config_digest: descriptor.config_digest.clone(),
+                        watermark: artifact_base_watermark,
+                    },
+                    output.artifact_files,
+                )
+                .map_err(index_error)?;
+            published_key = Some(key.clone());
+            let snapshot = match self.artifact_store.open(&key, &manifest.manifest_digest) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    self.quarantine_artifact(&key, "post-publish open failed");
+                    return Err(index_error(error));
+                }
+            };
+            let reopened = match provider.open(descriptor.clone(), &config, snapshot) {
+                Ok(index) => index,
+                Err(error) => {
+                    self.quarantine_artifact(&key, "post-publish provider verify failed");
+                    return Err(index_error(error));
+                }
+            };
+            self.metrics
+                .index_artifact_opens
+                .fetch_add(1, Ordering::Relaxed);
+            (
+                reopened,
+                Some(GenerationArtifact {
+                    manifest_digest: manifest.manifest_digest,
+                    watermark: artifact_base_watermark,
+                    total_bytes: manifest.body.total_bytes,
+                    verification,
+                }),
+            )
+        };
+        if let Err(error) = index
+            .apply(&[noop_index_delta(commit_seq)?])
+            .and_then(|_| index.verify())
+        {
+            if let Some(key) = &published_key {
+                self.quarantine_artifact(key, "post-publish catch-up or verification failed");
+            }
+            return Err(index_error(error));
+        }
+        let record = GenerationRecord {
+            descriptor,
+            provider_config: config,
+            state: LifecycleState::Ready,
+            target_seq: CommitSeq(commit_seq),
+            watermark: index.watermark(),
+            artifact,
+            activated_at: None,
+            retired_at: None,
+            reclaimed_at: None,
+            failure_code: None,
+        };
+        drop(state);
+        let index: Arc<dyn MutableIndex> = Arc::from(index);
+        self.retained_indexes
+            .lock()
+            .map_err(lock_error)?
+            .insert((index_id.clone(), Generation(generation)), index);
+        let result = self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::PublishIndexGeneration { generation: record },
+            "index.generation.build",
+            "index.generation.ready",
+            index_id.as_str(),
+            generation,
+        );
+        if result.is_err() {
+            self.retained_indexes
+                .lock()
+                .map_err(lock_error)?
+                .remove(&(index_id, Generation(generation)));
+            if let Some(key) = published_key {
+                self.quarantine_artifact(&key, "catalog commit failed");
+            }
+        }
+        result
+    }
+
+    pub fn activate_index_generation(
+        &self,
+        tenant: &str,
+        index_id: &str,
+        idempotency_key: &str,
+        request: &IndexActivationRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_index_admin(tenant, idempotency_key)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let index_id = IndexId::parse(index_id).map_err(index_error)?;
+        let generation = Generation(request.generation);
+        let state = self.state.read().map_err(lock_error)?;
+        let active = state
+            .index_catalog
+            .active(&index_id)
+            .map_err(index_error)?
+            .map(|record| record.descriptor.generation);
+        let expected_matches = if active.is_none() {
+            matches!(request.expected_active_generation, None | Some(1))
+        } else {
+            active.map(|value| value.0) == request.expected_active_generation
+        };
+        if !expected_matches {
+            return Err(Error::Conflict("active index generation changed".into()));
+        }
+        let target = state
+            .index_catalog
+            .get(&index_id, generation)
+            .map_err(index_error)?
+            .filter(|record| record.state == LifecycleState::Ready)
+            .ok_or_else(|| Error::Conflict("target index generation is not ready".into()))?;
+        let commit_seq = next_sequence(&state)?;
+        let index = self.index_handle_or_rebuild(&state, &target)?;
+        index
+            .apply(&[noop_index_delta(commit_seq)?])
+            .map_err(index_error)?;
+        index.verify().map_err(index_error)?;
+        drop(state);
+        self.retained_indexes
+            .lock()
+            .map_err(lock_error)?
+            .insert((index_id.clone(), generation), index.clone());
+        let activation = IndexActivation {
+            index_id: index_id.clone(),
+            previous: active,
+            current: generation,
+            commit_seq: CommitSeq(commit_seq),
+        };
+        let response = self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::ActivateIndexGeneration { activation },
+            "index.generation.activate",
+            "index.generation.activated",
+            index_id.as_str(),
+            generation.0,
+        )?;
+        self.set_active_index(&index_id, index)?;
+        Ok(response)
+    }
+
+    pub fn rollback_index_generation(
+        &self,
+        tenant: &str,
+        index_id: &str,
+        idempotency_key: &str,
+        request: &IndexRollbackRequest,
+    ) -> Result<ManagedWriteResponse> {
+        validate_index_admin(tenant, idempotency_key)?;
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+            return Ok(response);
+        }
+        let index_id = IndexId::parse(index_id).map_err(index_error)?;
+        let target_generation = Generation(request.target_generation);
+        let expected_active = Generation(request.expected_active_generation);
+        let state = self.state.read().map_err(lock_error)?;
+        let active = state
+            .index_catalog
+            .active(&index_id)
+            .map_err(index_error)?
+            .map(|record| record.descriptor.generation);
+        if active != Some(expected_active) {
+            return Err(Error::Conflict("active index generation changed".into()));
+        }
+        let target = state
+            .index_catalog
+            .get(&index_id, target_generation)
+            .map_err(index_error)?
+            .filter(|record| record.state == LifecycleState::Retired)
+            .ok_or_else(|| Error::Conflict("rollback generation is not retained".into()))?;
+        let commit_seq = next_sequence(&state)?;
+        let index = self.index_handle_or_rebuild(&state, &target)?;
+        index
+            .apply(&[noop_index_delta(commit_seq)?])
+            .map_err(index_error)?;
+        index.verify().map_err(index_error)?;
+        drop(state);
+        self.retained_indexes
+            .lock()
+            .map_err(lock_error)?
+            .insert((index_id.clone(), target_generation), index.clone());
+        let activation = IndexActivation {
+            index_id: index_id.clone(),
+            previous: Some(expected_active),
+            current: target_generation,
+            commit_seq: CommitSeq(commit_seq),
+        };
+        let response = self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::RollbackIndexGeneration { activation },
+            "index.generation.rollback",
+            "index.generation.rolled_back",
+            index_id.as_str(),
+            target_generation.0,
+        )?;
+        self.set_active_index(&index_id, index)?;
+        Ok(response)
+    }
+
+    pub fn reclaim_index_generations(
+        &self,
+        tenant: &str,
+        index_id: &str,
+        idempotency_key: &str,
+        request: &IndexReclaimRequest,
+    ) -> Result<IndexReclaimResponse> {
+        validate_index_admin(tenant, idempotency_key)?;
+        if request.retain_retired_generations > 64
+            || request.max_reclaims == 0
+            || request.max_reclaims > 256
+            || !(3_600..=31_536_000).contains(&request.quarantine_grace_seconds)
+        {
+            return Err(Error::InvalidInput(
+                "index reclamation policy is outside allowed bounds".into(),
+            ));
+        }
+        let index_id = IndexId::parse(index_id).map_err(index_error)?;
+        if !matches!(
+            index_id.as_str(),
+            "claim-current" | "claim-fulltext" | "claim-vector" | "resource-current"
+        ) {
+            return Err(Error::InvalidInput("unknown logical index".into()));
+        }
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        if let Some(transaction) = self.integration_replay(tenant, idempotency_key)? {
+            let reclaimed_generations = self
+                .state
+                .read()
+                .map_err(lock_error)?
+                .index_catalog
+                .records(&index_id)
+                .map_err(index_error)?
+                .into_iter()
+                .filter(|record| record.reclaimed_at == Some(CommitSeq(transaction.commit_seq)))
+                .map(|record| record.descriptor.generation.0)
+                .collect();
+            return self.finish_index_reclamation(
+                transaction,
+                &index_id,
+                reclaimed_generations,
+                Vec::new(),
+                0,
+                request.quarantine_grace_seconds,
+            );
+        }
+
+        let state = self.state.read().map_err(lock_error)?;
+        let mut retired = state
+            .index_catalog
+            .records(&index_id)
+            .map_err(index_error)?
+            .into_iter()
+            .filter(|record| record.state == LifecycleState::Retired)
+            .collect::<Vec<_>>();
+        retired.sort_by(|left, right| right.descriptor.generation.cmp(&left.descriptor.generation));
+        let mut retained_by_policy = retired.len().min(request.retain_retired_generations);
+        let mut eligible = Vec::new();
+        let mut leased = Vec::new();
+        let handles = self.retained_indexes.lock().map_err(lock_error)?;
+        for record in retired.into_iter().skip(request.retain_retired_generations) {
+            let retired_at = record
+                .retired_at
+                .ok_or_else(|| corrupt_message("retired index generation has no retirement"))?;
+            if state.commit_seq.saturating_sub(retired_at.0) < request.minimum_retired_commits
+                || eligible.len() >= request.max_reclaims
+            {
+                retained_by_policy = retained_by_policy.saturating_add(1);
+                continue;
+            }
+            let key = (index_id.clone(), record.descriptor.generation);
+            if handles
+                .get(&key)
+                .is_some_and(|handle| Arc::strong_count(handle) > 1)
+            {
+                leased.push(record.descriptor.generation.0);
+            } else {
+                eligible.push(record.descriptor.generation);
+            }
+        }
+        drop(handles);
+        let commit_seq = next_sequence(&state)?;
+        drop(state);
+        let reclamation = IndexReclamation {
+            index_id: index_id.clone(),
+            generations: eligible.clone(),
+            commit_seq: CommitSeq(commit_seq),
+        };
+        let transaction = self.commit_integration(
+            tenant,
+            idempotency_key,
+            IntegrationOperation::ReclaimIndexGenerations { reclamation },
+            "index.generation.reclaim",
+            "index.generation.reclaimed",
+            index_id.as_str(),
+            u64::try_from(eligible.len()).unwrap_or(u64::MAX),
+        )?;
+        let reclaimed_generations = eligible.iter().map(|value| value.0).collect::<Vec<_>>();
+        let mut handles = self.retained_indexes.lock().map_err(lock_error)?;
+        for generation in &eligible {
+            handles.remove(&(index_id.clone(), *generation));
+        }
+        drop(handles);
+        self.metrics.index_generations_reclaimed.fetch_add(
+            u64::try_from(eligible.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        self.metrics.index_reclaim_lease_skips.fetch_add(
+            u64::try_from(leased.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        self.finish_index_reclamation(
+            transaction,
+            &index_id,
+            reclaimed_generations,
+            leased,
+            retained_by_policy,
+            request.quarantine_grace_seconds,
+        )
+    }
+
+    pub(super) fn finish_index_reclamation(
+        &self,
+        transaction: ManagedWriteResponse,
+        index_id: &IndexId,
+        reclaimed_generations: Vec<u64>,
+        leased_generations: Vec<u64>,
+        retained_by_policy: usize,
+        quarantine_grace_seconds: u64,
+    ) -> Result<IndexReclaimResponse> {
+        let state = self.state.read().map_err(lock_error)?;
+        let reconciliation =
+            reconcile_reclaimed_artifacts(&state, &self.artifact_store, Some(index_id))
+                .map_err(index_error)?;
+        drop(state);
+        self.metrics
+            .index_artifact_quarantines
+            .fetch_add(reconciliation.quarantined, Ordering::Relaxed);
+        self.metrics
+            .index_artifact_physical_pending
+            .fetch_add(reconciliation.physical_pending, Ordering::Relaxed);
+        let now = u64::try_from(now_millis()).unwrap_or(0);
+        let before = now.saturating_sub(quarantine_grace_seconds.saturating_mul(1_000));
+        let (quarantine_purged, purged_bytes, sweep_pending) = self
+            .artifact_store
+            .sweep_quarantine(before, 256)
+            .map_or((0, 0, 1_usize), |report| {
+                (report.purged, report.purged_bytes, 0)
+            });
+        if sweep_pending > 0 {
+            self.metrics
+                .index_artifact_physical_pending
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        self.metrics
+            .index_quarantine_purged
+            .fetch_add(u64::from(quarantine_purged), Ordering::Relaxed);
+        self.metrics
+            .index_quarantine_purged_bytes
+            .fetch_add(purged_bytes, Ordering::Relaxed);
+        Ok(IndexReclaimResponse {
+            transaction,
+            reclaimed_generations,
+            leased_generations,
+            retained_by_policy,
+            physical_pending: usize::try_from(reconciliation.physical_pending)
+                .unwrap_or(usize::MAX)
+                .saturating_add(sweep_pending),
+            quarantined_bytes: reconciliation.quarantined_bytes,
+            quarantine_purged,
+            purged_bytes,
+        })
+    }
+
+    pub fn index_generations(&self, tenant: &str, index_id: &str) -> Result<Vec<GenerationRecord>> {
+        if tenant != "system" {
+            return Err(Error::Forbidden);
+        }
+        let index_id = IndexId::parse(index_id).map_err(index_error)?;
+        self.state
+            .read()
+            .map_err(lock_error)?
+            .index_catalog
+            .records(&index_id)
+            .map_err(index_error)
+    }
+
+    pub fn index_health(&self, tenant: &str) -> Result<Vec<IndexHealthRecord>> {
+        if tenant != "system" {
+            return Err(Error::Forbidden);
+        }
+        let state = self.state.read().map_err(lock_error)?;
+        let queue = self.rebuild_queue.lock().map_err(lock_error)?.clone();
+        let runtime = [
+            (
+                "claim-fulltext",
+                self.claim_index.read().map_err(lock_error)?.clone(),
+            ),
+            (
+                "claim-vector",
+                self.claim_vector_index.read().map_err(lock_error)?.clone(),
+            ),
+            (
+                "resource-current",
+                self.resource_index.read().map_err(lock_error)?.clone(),
+            ),
+        ];
+        runtime
+            .into_iter()
+            .map(|(name, runtime)| {
+                let index_id = IndexId::parse(name).map_err(index_error)?;
+                let catalog = state.index_catalog.active(&index_id).map_err(index_error)?;
+                let pending = queue.get(&index_id);
+                Ok(IndexHealthRecord {
+                    index_id: name.into(),
+                    status: pending.map_or(IndexHealthStatus::Healthy, |value| value.status),
+                    runtime_generation: runtime.descriptor().generation.0,
+                    runtime_watermark: runtime.watermark().delta_seq.0,
+                    catalog_generation: catalog
+                        .as_ref()
+                        .map(|record| record.descriptor.generation.0),
+                    catalog_watermark: catalog.as_ref().map(|record| record.watermark.delta_seq.0),
+                    reason_code: pending.map(|value| value.reason_code.clone()),
+                    trigger_seq: pending.map(|value| value.trigger_seq),
+                    attempts: pending.map_or(0, |value| value.attempts),
+                    next_retry_at: pending.map(|value| value.next_retry_at),
+                })
+            })
+            .collect()
+    }
+
+    pub fn run_index_maintenance(&self, tenant: &str) -> Result<IndexMaintenanceResponse> {
+        if tenant != "system" {
+            return Err(Error::Forbidden);
+        }
+        let pending = {
+            let mut queue = self.rebuild_queue.lock().map_err(lock_error)?;
+            let now = now_millis();
+            let Some(index_id) = queue
+                .iter()
+                .find(|(_, pending)| {
+                    pending.status != IndexHealthStatus::Blocked && pending.next_retry_at <= now
+                })
+                .map(|(index_id, _)| index_id.clone())
+            else {
+                return Ok(IndexMaintenanceResponse {
+                    attempted: false,
+                    index_id: None,
+                    previous_generation: None,
+                    current_generation: None,
+                    success: true,
+                    reason_code: None,
+                });
+            };
+            let pending = queue
+                .get_mut(&index_id)
+                .expect("selected queue item exists");
+            pending.status = IndexHealthStatus::Rebuilding;
+            pending.attempts = pending.attempts.saturating_add(1);
+            (index_id, pending.clone())
+        };
+        self.metrics
+            .index_rebuild_attempts
+            .fetch_add(1, Ordering::Relaxed);
+        let (index_id, pending) = pending;
+        let prepared = (|| -> Result<(Generation, Generation)> {
+            let state = self.state.read().map_err(lock_error)?;
+            let active = state
+                .index_catalog
+                .active(&index_id)
+                .map_err(index_error)?
+                .ok_or_else(|| Error::Conflict("rebuild target has no active generation".into()))?;
+            let active_generation = active.descriptor.generation;
+            let ready = state
+                .index_catalog
+                .records(&index_id)
+                .map_err(index_error)?
+                .into_iter()
+                .filter(|record| {
+                    record.state == LifecycleState::Ready
+                        && record.descriptor.generation > active_generation
+                        && record.descriptor.provider == active.descriptor.provider
+                        && record.provider_config == active.provider_config
+                })
+                .max_by_key(|record| record.descriptor.generation);
+            drop(state);
+            let target = if let Some(ready) = ready {
+                ready.descriptor.generation
+            } else {
+                let config = serde_json::from_slice(&active.provider_config)?;
+                let response = self.build_index_generation(
+                    "system",
+                    &format!(
+                        "auto-index/{}/{}/{}/build",
+                        index_id.as_str(),
+                        active_generation.0,
+                        pending.trigger_seq
+                    ),
+                    &IndexBuildRequest {
+                        index_id: index_id.as_str().into(),
+                        provider: active.descriptor.provider.as_str().into(),
+                        config,
+                    },
+                )?;
+                Generation(response.version)
+            };
+            self.activate_index_generation(
+                "system",
+                index_id.as_str(),
+                &format!(
+                    "auto-index/{}/{}/{}/activate/{}",
+                    index_id.as_str(),
+                    active_generation.0,
+                    pending.trigger_seq,
+                    target.0
+                ),
+                &IndexActivationRequest {
+                    generation: target.0,
+                    expected_active_generation: Some(active_generation.0),
+                },
+            )?;
+            Ok((active_generation, target))
+        })();
+        match prepared {
+            Ok((previous, current)) => {
+                self.rebuild_queue
+                    .lock()
+                    .map_err(lock_error)?
+                    .remove(&index_id);
+                self.metrics
+                    .index_rebuild_successes
+                    .fetch_add(1, Ordering::Relaxed);
+                Ok(IndexMaintenanceResponse {
+                    attempted: true,
+                    index_id: Some(index_id.as_str().into()),
+                    previous_generation: Some(previous.0),
+                    current_generation: Some(current.0),
+                    success: true,
+                    reason_code: None,
+                })
+            }
+            Err(error) => {
+                let reason = maintenance_error_code(&error).to_owned();
+                if let Some(item) = self
+                    .rebuild_queue
+                    .lock()
+                    .map_err(lock_error)?
+                    .get_mut(&index_id)
+                {
+                    item.reason_code.clone_from(&reason);
+                    item.status = if matches!(error, Error::InvalidInput(_)) {
+                        IndexHealthStatus::Blocked
+                    } else {
+                        IndexHealthStatus::RebuildPending
+                    };
+                    let exponent = item.attempts.min(8);
+                    let delay = 1_000_i64.saturating_mul(1_i64 << exponent);
+                    item.next_retry_at = now_millis().saturating_add(delay.min(300_000));
+                }
+                self.metrics
+                    .index_rebuild_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                Ok(IndexMaintenanceResponse {
+                    attempted: true,
+                    index_id: Some(index_id.as_str().into()),
+                    previous_generation: None,
+                    current_generation: None,
+                    success: false,
+                    reason_code: Some(reason),
+                })
+            }
+        }
+    }
+
+    pub(super) fn index_handle_or_rebuild(
+        &self,
+        state: &State,
+        generation: &GenerationRecord,
+    ) -> Result<Arc<dyn MutableIndex>> {
+        let key = (
+            generation.descriptor.id.clone(),
+            generation.descriptor.generation,
+        );
+        if let Some(index) = self
+            .retained_indexes
+            .lock()
+            .map_err(lock_error)?
+            .get(&key)
+            .cloned()
+        {
+            if index.watermark().delta_seq >= CommitSeq(state.commit_seq) && index.verify().is_ok()
+            {
+                return Ok(index);
+            }
+        }
+        if generation.artifact.is_some() {
+            match open_persistent_generation(
+                state,
+                &self.index_registry,
+                &self.artifact_store,
+                generation,
+            ) {
+                Ok(index) => {
+                    self.metrics
+                        .index_artifact_opens
+                        .fetch_add(1, Ordering::Relaxed);
+                    return Ok(index);
+                }
+                Err(error) => {
+                    self.metrics
+                        .index_artifact_fallbacks
+                        .fetch_add(1, Ordering::Relaxed);
+                    let key = ArtifactKey {
+                        index_id: generation.descriptor.id.clone(),
+                        generation: generation.descriptor.generation,
+                    };
+                    self.quarantine_artifact(&key, "activation open or verify failed");
+                    return Err(error);
+                }
+            }
+        }
+        let output = build_shadow_index(
+            state,
+            &self.index_registry,
+            generation.descriptor.clone(),
+            &generation.provider_config,
+        )?;
+        Ok(Arc::from(output.index))
+    }
+
+    pub(super) fn set_active_index(
+        &self,
+        index_id: &IndexId,
+        index: Arc<dyn MutableIndex>,
+    ) -> Result<()> {
+        match index_id.as_str() {
+            "claim-current" => {
+                *self.claim_index.write().map_err(lock_error)? = index.clone();
+                *self.claim_vector_index.write().map_err(lock_error)? = index;
+            }
+            "claim-fulltext" => *self.claim_index.write().map_err(lock_error)? = index,
+            "claim-vector" => *self.claim_vector_index.write().map_err(lock_error)? = index,
+            "resource-current" => *self.resource_index.write().map_err(lock_error)? = index,
+            _ => return Err(Error::InvalidInput("unknown logical index".into())),
+        }
+        Ok(())
+    }
+
+    pub(super) fn quarantine_artifact(&self, key: &ArtifactKey, reason: &str) {
+        if self.artifact_store.quarantine(key, reason).is_ok() {
+            self.metrics
+                .index_artifact_quarantines
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn synchronize_indexes_after_commit(&self, state: &State, seq: u64) -> Result<()> {
+        let failures = sync_indexes(&self.retained_indexes, state, seq)?;
+        if failures.is_empty() {
+            return Ok(());
+        }
+        self.metrics.index_sync_failures.fetch_add(
+            u64::try_from(failures.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        let mut fallback_indexes = Vec::new();
+        {
+            let mut handles = self.retained_indexes.lock().map_err(lock_error)?;
+            for failure in &failures {
+                if matches!(failure.index_id.as_str(), "claim-fulltext" | "claim-vector") {
+                    handles.remove(&(failure.index_id.clone(), failure.generation));
+                }
+            }
+        }
+        for failure in failures {
+            let is_active = state
+                .index_catalog
+                .active(&failure.index_id)
+                .map_err(index_error)?
+                .is_some_and(|record| record.descriptor.generation == failure.generation);
+            if !is_active {
+                continue;
+            }
+            if !matches!(failure.index_id.as_str(), "claim-fulltext" | "claim-vector") {
+                return Err(Error::Conflict(format!(
+                    "authoritative index {} failed to synchronize",
+                    failure.index_id.as_str()
+                )));
+            }
+            fallback_indexes.push((failure.index_id.clone(), failure.reason_code.clone()));
+            let mut queue = self.rebuild_queue.lock().map_err(lock_error)?;
+            queue
+                .entry(failure.index_id)
+                .and_modify(|pending| {
+                    pending.trigger_seq = pending.trigger_seq.max(seq);
+                    pending.reason_code.clone_from(&failure.reason_code);
+                    pending.status = IndexHealthStatus::RebuildPending;
+                    pending.next_retry_at = 0;
+                })
+                .or_insert(PendingRebuild {
+                    trigger_seq: seq,
+                    reason_code: failure.reason_code,
+                    attempts: 0,
+                    status: IndexHealthStatus::RebuildPending,
+                    next_retry_at: 0,
+                });
+        }
+        for (index_id, _) in &fallback_indexes {
+            let fallback = build_exact_claim_fallback(state, &self.index_registry)?;
+            self.set_active_index(index_id, fallback)?;
+        }
+        self.metrics.index_exact_fallbacks.fetch_add(
+            u64::try_from(fallback_indexes.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        Ok(())
+    }
+}
+
+pub(super) fn reconcile_reclaimed_artifacts(
+    state: &State,
+    artifact_store: &dyn ArtifactStore,
+    index_id: Option<&IndexId>,
+) -> cognivium_common::Result<ArtifactReconcileReport> {
+    let mut report = ArtifactReconcileReport::default();
+    for record in state
+        .index_catalog
+        .all_records()?
+        .into_iter()
+        .filter(|record| {
+            record.state == LifecycleState::Reclaimed
+                && record.artifact.is_some()
+                && index_id.is_none_or(|id| id == &record.descriptor.id)
+        })
+    {
+        let key = ArtifactKey {
+            index_id: record.descriptor.id,
+            generation: record.descriptor.generation,
+        };
+        match artifact_store.contains(&key) {
+            Ok(true) => match artifact_store.quarantine(&key, "catalog reclaimed") {
+                Ok(receipt) => {
+                    report.quarantined = report.quarantined.saturating_add(1);
+                    report.quarantined_bytes =
+                        report.quarantined_bytes.saturating_add(receipt.moved_bytes);
+                }
+                Err(_) => report.physical_pending = report.physical_pending.saturating_add(1),
+            },
+            Ok(false) => {}
+            Err(_) => report.physical_pending = report.physical_pending.saturating_add(1),
+        }
+    }
+    Ok(report)
+}
+
+pub(super) fn build_exact_claim_fallback(
+    state: &State,
+    registry: &IndexRegistry,
+) -> Result<Arc<dyn MutableIndex>> {
+    let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
+    let provider = registry.provider(&provider_id).map_err(index_error)?;
+    let config = b"{}";
+    let descriptor = IndexDescriptor {
+        id: IndexId::parse("claim-current").map_err(index_error)?,
+        provider: provider_id,
+        domain: Domain::Claim,
+        capabilities: provider.capabilities(),
+        format: FormatVersion { major: 1, minor: 0 },
+        generation: Generation(1),
+        config_digest: provider.validate(config).map_err(index_error)?,
+    };
+    let output = build_shadow_index(state, registry, descriptor, config)?;
+    Ok(Arc::from(output.index))
+}
+
+pub(super) fn build_indexes(
+    state: &State,
+    artifact_store: &dyn ArtifactStore,
+) -> Result<BuiltIndexes> {
+    let registry = Arc::new(IndexRegistry::default());
+    let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
+    let provider = Arc::new(MemoryIndexProvider::new(provider_id.clone()));
+    registry.register(provider.clone()).map_err(index_error)?;
+    let analyzers = Arc::new(AnalyzerRegistry::default());
+    analyzers
+        .register(Arc::new(
+            UnicodeAnalyzer::standard(
+                ProviderId::parse("builtin.analyzer.unicode").map_err(index_error)?,
+            )
+            .map_err(index_error)?,
+        ))
+        .map_err(index_error)?;
+    registry
+        .register(Arc::new(Bm25IndexProvider::new(
+            ProviderId::parse("builtin.bm25").map_err(index_error)?,
+            analyzers,
+        )))
+        .map_err(index_error)?;
+    let vector_algorithms = Arc::new(VectorAlgorithmRegistry::default());
+    vector_algorithms
+        .register(Arc::new(DeterministicLayeredGraph::new(
+            ProviderId::parse("builtin.vector.graph").map_err(index_error)?,
+        )))
+        .map_err(index_error)?;
+    registry
+        .register(Arc::new(AnnIndexProvider::new(
+            ProviderId::parse("builtin.ann").map_err(index_error)?,
+            vector_algorithms,
+        )))
+        .map_err(index_error)?;
+    let claim_id = IndexId::parse("claim-current").map_err(index_error)?;
+    let mut descriptor = IndexDescriptor {
+        id: claim_id.clone(),
+        provider: provider_id,
+        domain: Domain::Claim,
+        capabilities: provider.capabilities(),
+        format: FormatVersion { major: 1, minor: 0 },
+        generation: Generation(1),
+        config_digest: Digest::blake3(b"{}"),
+    };
+    let mut provider_config = b"{}".to_vec();
+    if let Some(active) = state.index_catalog.active(&claim_id).map_err(index_error)? {
+        validate_index_generation(&active)?;
+        descriptor = active.descriptor;
+        provider_config = active.provider_config;
+    }
+    let mut builder = provider
+        .create(descriptor, &provider_config)
+        .map_err(index_error)?;
+    let mut deltas: Vec<_> = state
+        .claims
+        .values()
+        .filter(|claim| matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested))
+        .map(|claim| claim_index_delta(claim, state.commit_seq, DeltaOperation::Upsert))
+        .collect::<Result<_>>()?;
+    if deltas.is_empty() {
+        deltas.push(noop_index_delta(state.commit_seq)?);
+    }
+    builder.ingest(&deltas).map_err(index_error)?;
+    let claim_index: Arc<dyn MutableIndex> =
+        Arc::from(builder.finish().map_err(index_error)?.index);
+    let mut claim_text_index = claim_index.clone();
+    let mut claim_vector_index = claim_index;
+    let mut artifact_opens = 0_u64;
+    let mut artifact_fallbacks = 0_u64;
+    let mut artifact_quarantines = 0_u64;
+    let mut pending_rebuilds = BTreeMap::new();
+
+    for (logical_id, target) in [
+        ("claim-fulltext", &mut claim_text_index),
+        ("claim-vector", &mut claim_vector_index),
+    ] {
+        let id = IndexId::parse(logical_id).map_err(index_error)?;
+        let Some(active) = state.index_catalog.active(&id).map_err(index_error)? else {
+            continue;
+        };
+        validate_index_generation(&active)?;
+        match open_persistent_generation(state, &registry, artifact_store, &active) {
+            Ok(index) => {
+                *target = index;
+                artifact_opens = artifact_opens.saturating_add(1);
+            }
+            Err(_) => {
+                artifact_fallbacks = artifact_fallbacks.saturating_add(1);
+                pending_rebuilds.insert(
+                    id.clone(),
+                    PendingRebuild {
+                        trigger_seq: state.commit_seq,
+                        reason_code: "INDEX_OPEN_FAILED".into(),
+                        attempts: 0,
+                        status: IndexHealthStatus::RebuildPending,
+                        next_retry_at: 0,
+                    },
+                );
+                let key = ArtifactKey {
+                    index_id: active.descriptor.id.clone(),
+                    generation: active.descriptor.generation,
+                };
+                if artifact_store
+                    .quarantine(&key, "startup open or verify failed")
+                    .is_ok()
+                {
+                    artifact_quarantines = artifact_quarantines.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    let scalar_provider_id = ProviderId::parse("builtin.scalar").map_err(index_error)?;
+    let scalar_provider = Arc::new(ScalarIndexProvider::new(scalar_provider_id.clone()));
+    registry
+        .register(scalar_provider.clone())
+        .map_err(index_error)?;
+    let resource_id = IndexId::parse("resource-current").map_err(index_error)?;
+    let mut descriptor = IndexDescriptor {
+        id: resource_id.clone(),
+        provider: scalar_provider_id,
+        domain: Domain::Resource,
+        capabilities: scalar_provider.capabilities(),
+        format: FormatVersion { major: 1, minor: 0 },
+        generation: Generation(1),
+        config_digest: Digest::blake3(b"{}"),
+    };
+    let mut provider_config = b"{}".to_vec();
+    if let Some(active) = state
+        .index_catalog
+        .active(&resource_id)
+        .map_err(index_error)?
+    {
+        validate_index_generation(&active)?;
+        descriptor = active.descriptor;
+        provider_config = active.provider_config;
+    }
+    let mut builder = scalar_provider
+        .create(descriptor, &provider_config)
+        .map_err(index_error)?;
+    let mut resource_deltas: Vec<_> = state
+        .resources
+        .values()
+        .filter(|object| !object.deleted)
+        .map(|object| resource_index_delta(object, state.commit_seq, DeltaOperation::Upsert))
+        .collect::<Result<_>>()?;
+    if resource_deltas.is_empty() {
+        resource_deltas.push(noop_index_delta(state.commit_seq)?);
+    }
+    builder.ingest(&resource_deltas).map_err(index_error)?;
+    let resource_index = Arc::from(builder.finish().map_err(index_error)?.index);
+    Ok(BuiltIndexes {
+        registry,
+        claim: claim_text_index,
+        claim_vector: claim_vector_index,
+        resource: resource_index,
+        artifact_opens,
+        artifact_fallbacks,
+        artifact_quarantines,
+        pending_rebuilds,
+    })
+}
+
+pub(super) fn open_persistent_generation(
+    state: &State,
+    registry: &IndexRegistry,
+    artifact_store: &dyn ArtifactStore,
+    generation: &GenerationRecord,
+) -> Result<Arc<dyn MutableIndex>> {
+    let binding = generation
+        .artifact
+        .as_ref()
+        .ok_or_else(|| Error::Conflict("persistent generation has no artifact binding".into()))?;
+    if binding.watermark.base_seq > CommitSeq(state.commit_seq) {
+        return Err(corrupt_message(
+            "index artifact base watermark exceeds durable head",
+        ));
+    }
+    let key = ArtifactKey {
+        index_id: generation.descriptor.id.clone(),
+        generation: generation.descriptor.generation,
+    };
+    let artifact = artifact_store
+        .open(&key, &binding.manifest_digest)
+        .map_err(index_error)?;
+    if artifact.manifest.body.seed.watermark != binding.watermark
+        || artifact.manifest.body.total_bytes != binding.total_bytes
+    {
+        return Err(corrupt_message(
+            "catalog and artifact manifest binding disagree",
+        ));
+    }
+    let provider = registry
+        .provider(&generation.descriptor.provider)
+        .map_err(index_error)?;
+    let index = provider
+        .open(
+            generation.descriptor.clone(),
+            &generation.provider_config,
+            artifact,
+        )
+        .map_err(index_error)?;
+    catch_up_index(state, generation.descriptor.id.as_str(), index.as_ref())?;
+    index.verify().map_err(index_error)?;
+    if index.watermark().delta_seq < generation.watermark.delta_seq {
+        return Err(corrupt_message(
+            "recovered index watermark is behind durable catalog",
+        ));
+    }
+    Ok(Arc::from(index))
+}
+
+pub(super) fn catch_up_index(
+    state: &State,
+    index_id: &str,
+    index: &dyn MutableIndex,
+) -> Result<()> {
+    let base_seq = index.watermark().delta_seq.0;
+    if base_seq > state.commit_seq {
+        return Err(corrupt_message("index watermark exceeds durable head"));
+    }
+    let mut deltas = match index_id {
+        "claim-fulltext" | "claim-vector" => state
+            .claims
+            .values()
+            .filter(|claim| claim.system_from > base_seq)
+            .map(|claim| {
+                let operation =
+                    if matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested) {
+                        DeltaOperation::Upsert
+                    } else {
+                        DeltaOperation::Delete
+                    };
+                claim_index_delta(claim, claim.system_from, operation)
+            })
+            .collect::<Result<Vec<_>>>()?,
+        "resource-current" => state
+            .resources
+            .values()
+            .filter(|object| object.system_from > base_seq)
+            .map(|object| {
+                resource_index_delta(
+                    object,
+                    object.system_from,
+                    if object.deleted {
+                        DeltaOperation::Delete
+                    } else {
+                        DeltaOperation::Upsert
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>>>()?,
+        _ => Vec::new(),
+    };
+    deltas.sort_by(|left, right| {
+        left.commit_seq
+            .cmp(&right.commit_seq)
+            .then_with(|| left.resource_id.cmp(&right.resource_id))
+    });
+    for delta in deltas {
+        index.apply(&[delta]).map_err(index_error)?;
+    }
+    if index.watermark().delta_seq < CommitSeq(state.commit_seq) {
+        index
+            .apply(&[noop_index_delta(state.commit_seq)?])
+            .map_err(index_error)?;
+    }
+    Ok(())
+}
+
+pub(super) fn build_shadow_index(
+    state: &State,
+    registry: &IndexRegistry,
+    descriptor: IndexDescriptor,
+    provider_config: &[u8],
+) -> Result<IndexBuildOutput> {
+    index_domain(&descriptor.id, &descriptor.provider)?;
+    let provider = registry
+        .provider(&descriptor.provider)
+        .map_err(index_error)?;
+    if provider.capabilities() != descriptor.capabilities {
+        return Err(Error::Conflict(
+            "index descriptor capabilities do not match provider".into(),
+        ));
+    }
+    let index_id = descriptor.id.clone();
+    let mut builder = provider
+        .create(descriptor, provider_config)
+        .map_err(index_error)?;
+    let mut deltas = match index_id.as_str() {
+        "claim-current" | "claim-fulltext" | "claim-vector" => state
+            .claims
+            .values()
+            .filter(|claim| matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested))
+            .map(|claim| claim_index_delta(claim, state.commit_seq, DeltaOperation::Upsert))
+            .collect::<Result<Vec<_>>>()?,
+        "resource-current" => state
+            .resources
+            .values()
+            .filter(|object| !object.deleted)
+            .map(|object| resource_index_delta(object, state.commit_seq, DeltaOperation::Upsert))
+            .collect::<Result<Vec<_>>>()?,
+        _ => return Err(Error::InvalidInput("unknown logical index".into())),
+    };
+    if deltas.is_empty() {
+        deltas.push(noop_index_delta(state.commit_seq)?);
+    }
+    builder.ingest(&deltas).map_err(index_error)?;
+    let output = builder.finish().map_err(index_error)?;
+    output.index.verify().map_err(index_error)?;
+    Ok(output)
+}
+
+pub(super) fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Result<Domain> {
+    match (index_id.as_str(), provider_id.as_str()) {
+        ("claim-current", "builtin.memory.hybrid") => Ok(Domain::Claim),
+        ("claim-fulltext", "builtin.bm25") => Ok(Domain::Claim),
+        ("claim-vector", "builtin.ann") => Ok(Domain::Claim),
+        ("resource-current", "builtin.scalar") => Ok(Domain::Resource),
+        _ => Err(Error::InvalidInput(
+            "provider is not compatible with the logical index".into(),
+        )),
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct IndexSyncFailure {
+    index_id: IndexId,
+    generation: Generation,
+    reason_code: String,
+}
+
+pub(super) fn sync_indexes(
+    indexes: &Mutex<RetainedIndexHandles>,
+    state: &State,
+    seq: u64,
+) -> Result<Vec<IndexSyncFailure>> {
+    let claim_delta = state
+        .claims
+        .values()
+        .find(|claim| claim.system_from == seq)
+        .map_or_else(
+            || noop_index_delta(seq),
+            |claim| {
+                let operation =
+                    if matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested) {
+                        DeltaOperation::Upsert
+                    } else {
+                        DeltaOperation::Delete
+                    };
+                claim_index_delta(claim, seq, operation)
+            },
+        )?;
+    let resource_delta = state
+        .resource_versions
+        .iter()
+        .rev()
+        .find(|object| object.system_from == seq)
+        .map_or_else(
+            || noop_index_delta(seq),
+            |object| {
+                resource_index_delta(
+                    object,
+                    seq,
+                    if object.deleted {
+                        DeltaOperation::Delete
+                    } else {
+                        DeltaOperation::Upsert
+                    },
+                )
+            },
+        )?;
+    let indexes = indexes.lock().map_err(lock_error)?;
+    let mut failures = Vec::new();
+    for ((index_id, generation), index) in indexes.iter() {
+        let delta = match index_id.as_str() {
+            "claim-current" | "claim-fulltext" | "claim-vector" => &claim_delta,
+            "resource-current" => &resource_delta,
+            other => {
+                return Err(Error::Conflict(format!(
+                    "index coordinator does not support logical index {other}"
+                )));
+            }
+        };
+        if let Err(error) = index.apply(std::slice::from_ref(delta)) {
+            failures.push(IndexSyncFailure {
+                index_id: index_id.clone(),
+                generation: *generation,
+                reason_code: error.code,
+            });
+        }
+    }
+    Ok(failures)
+}
+
+pub(super) fn resource_index_delta(
+    object: &ResourceObject,
+    seq: u64,
+    operation: DeltaOperation,
+) -> Result<IndexDelta> {
+    let fields = resource_fields(object);
+    Ok(IndexDelta {
+        commit_seq: CommitSeq(seq),
+        tenant: TenantId::parse(&object.tenant_id).map_err(index_error)?,
+        resource_id: ResourceId::parse(&object.id).map_err(index_error)?,
+        operation,
+        fields,
+        text: None,
+        vector: None,
+        links: Vec::new(),
+    })
+}
+
+pub(super) fn resource_fields(object: &ResourceObject) -> BTreeMap<String, String> {
+    let mut fields = BTreeMap::from([("kind".into(), object.payload.type_name().into())]);
+    match &object.payload {
+        ResourcePayload::Resource { iri, types, scope } => {
+            fields.insert("iri".into(), iri.clone());
+            fields.insert("types".into(), types.join(" "));
+            fields.insert("scope".into(), scope.clone());
+        }
+        ResourcePayload::Entity {
+            canonical_id,
+            entity_type,
+            state,
+            aliases,
+        } => {
+            fields.insert("canonical_id".into(), canonical_id.clone());
+            fields.insert("entity_type".into(), entity_type.clone());
+            fields.insert("state".into(), state.clone());
+            fields.insert("aliases".into(), aliases.join(" "));
+        }
+        ResourcePayload::Artifact {
+            uri,
+            content_digest,
+            mime_type,
+            license,
+            retention_class,
+            legal_hold,
+        } => {
+            fields.insert("uri".into(), uri.clone());
+            fields.insert("content_digest".into(), content_digest.clone());
+            fields.insert("mime_type".into(), mime_type.clone());
+            fields.insert("legal_hold".into(), legal_hold.to_string());
+            if let Some(value) = license {
+                fields.insert("license".into(), value.clone());
+            }
+            if let Some(value) = retention_class {
+                fields.insert("retention_class".into(), value.clone());
+            }
+        }
+        ResourcePayload::Chunk {
+            artifact_id,
+            locator,
+            content_digest,
+            ..
+        } => {
+            fields.insert("artifact_id".into(), artifact_id.clone());
+            fields.insert("locator".into(), locator.clone());
+            if let Some(value) = content_digest {
+                fields.insert("content_digest".into(), value.clone());
+            }
+        }
+    }
+    for (key, value) in &object.attributes {
+        if let Some(value) = scalar_value(value) {
+            fields.insert(format!("attr.{key}"), value.clone());
+            if matches!(key.as_str(), "valid_from" | "valid_to") {
+                fields.insert(key.clone(), value);
+            }
+        }
+    }
+    fields
+}
+
+pub(super) fn scalar_value(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(value) => Some(value.clone()),
+        serde_json::Value::Number(value) => Some(value.to_string()),
+        serde_json::Value::Bool(value) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
+pub(super) fn resource_query(
+    tenant: &str,
+    snapshot: u64,
+    limit: usize,
+    filter: &ResourceFilter,
+) -> Result<cognivium_index_api::IndexQuery> {
+    let tenant = TenantId::parse(tenant).map_err(index_error)?;
+    let snapshot = CommitSeq(snapshot);
+    Ok(match filter {
+        ResourceFilter::Exact { field, value } => cognivium_index_api::IndexQuery::Exact {
+            tenant,
+            field: field.clone(),
+            value: value.clone(),
+            snapshot,
+        },
+        ResourceFilter::Range {
+            field,
+            lower,
+            upper,
+            include_lower,
+            include_upper,
+        } => cognivium_index_api::IndexQuery::Range {
+            tenant,
+            field: field.clone(),
+            lower: lower.clone(),
+            upper: upper.clone(),
+            include_lower: *include_lower,
+            include_upper: *include_upper,
+            limit,
+            snapshot,
+        },
+        ResourceFilter::Prefix { field, prefix } => cognivium_index_api::IndexQuery::Prefix {
+            tenant,
+            field: field.clone(),
+            prefix: prefix.clone(),
+            limit,
+            snapshot,
+        },
+        ResourceFilter::Temporal { valid_at } => cognivium_index_api::IndexQuery::Temporal {
+            tenant,
+            valid_at: *valid_at,
+            limit,
+            snapshot,
+        },
+    })
+}
+
+pub(super) fn resource_matches(object: &ResourceObject, filter: &ResourceFilter) -> bool {
+    let fields = resource_fields(object);
+    match filter {
+        ResourceFilter::Exact { field, value } => fields.get(field) == Some(value),
+        ResourceFilter::Prefix { field, prefix } => fields
+            .get(field)
+            .is_some_and(|value| value.starts_with(prefix)),
+        ResourceFilter::Range {
+            field,
+            lower,
+            upper,
+            include_lower,
+            include_upper,
+        } => fields.get(field).is_some_and(|value| {
+            let lower_matches = lower.as_ref().is_none_or(|bound| {
+                if *include_lower {
+                    value >= bound
+                } else {
+                    value > bound
+                }
+            });
+            let upper_matches = upper.as_ref().is_none_or(|bound| {
+                if *include_upper {
+                    value <= bound
+                } else {
+                    value < bound
+                }
+            });
+            lower_matches && upper_matches
+        }),
+        ResourceFilter::Temporal { valid_at } => fields
+            .get("attr.valid_from")
+            .and_then(|value| value.parse::<i64>().ok())
+            .is_some_and(|start| {
+                start <= *valid_at
+                    && fields
+                        .get("attr.valid_to")
+                        .and_then(|value| value.parse::<i64>().ok())
+                        .is_none_or(|end| *valid_at < end)
+            }),
+    }
+}
+
+pub(super) fn claim_index_delta(
+    claim: &Claim,
+    seq: u64,
+    operation: DeltaOperation,
+) -> Result<IndexDelta> {
+    let links = claim
+        .object
+        .resource_id()
+        .and_then(|value| ResourceId::parse(value).ok())
+        .into_iter()
+        .collect();
+    Ok(IndexDelta {
+        commit_seq: CommitSeq(seq),
+        tenant: TenantId::parse(&claim.tenant_id).map_err(index_error)?,
+        resource_id: ResourceId::parse(&claim.id).map_err(index_error)?,
+        operation,
+        fields: BTreeMap::from([
+            ("subject".into(), claim.subject.clone()),
+            ("predicate".into(), claim.predicate.clone()),
+            (
+                "status".into(),
+                format!("{:?}", claim.status).to_lowercase(),
+            ),
+        ]),
+        text: Some(format!(
+            "{} {} {} {}",
+            claim.subject,
+            claim.predicate,
+            claim.object.as_search_text(),
+            claim.text
+        )),
+        vector: (!claim.embedding.is_empty()).then(|| claim.embedding.clone()),
+        links,
+    })
+}
+
+pub(super) fn noop_index_delta(seq: u64) -> Result<IndexDelta> {
+    Ok(IndexDelta {
+        commit_seq: CommitSeq(seq),
+        tenant: TenantId::parse("system").map_err(index_error)?,
+        resource_id: ResourceId::parse("system:index-watermark").map_err(index_error)?,
+        operation: DeltaOperation::Noop,
+        fields: BTreeMap::new(),
+        text: None,
+        vector: None,
+        links: Vec::new(),
+    })
+}
+
+pub(super) fn index_error(error: cognivium_common::StableError) -> Error {
+    Error::Conflict(format!("index {}: {}", error.code, error.message))
+}
+
+pub(super) fn semantic_error(error: cognivium_common::StableError) -> Error {
+    if error.code == "DEADLINE_EXCEEDED" {
+        Error::DeadlineExceeded
+    } else {
+        Error::InvalidInput(format!("semantic {}: {}", error.code, error.message))
+    }
+}
+
+pub(super) fn validate_index_admin(tenant: &str, idempotency_key: &str) -> Result<()> {
+    validate_integration_identity(tenant, idempotency_key)?;
+    if tenant != "system" {
+        return Err(Error::Forbidden);
+    }
+    Ok(())
+}
+
+pub(super) fn maintenance_error_code(error: &Error) -> &'static str {
+    match error {
+        Error::InvalidInput(_) => "INDEX_REBUILD_CONFIG_BLOCKED",
+        Error::Conflict(_) => "INDEX_REBUILD_CONFLICT",
+        Error::Corruption { .. } | Error::IncompatibleFormat(_) => "INDEX_REBUILD_CORRUPTION",
+        Error::Io(_) | Error::Serialization(_) => "INDEX_REBUILD_IO",
+        Error::AlreadyOpen(_) => "INDEX_REBUILD_LOCKED",
+        Error::NotFound => "INDEX_REBUILD_NOT_FOUND",
+        Error::Unauthorized | Error::Forbidden => "INDEX_REBUILD_AUTHORIZATION",
+        Error::DeadlineExceeded => "INDEX_REBUILD_DEADLINE",
+    }
+}
+
+pub(super) fn validate_index_generation(generation: &GenerationRecord) -> Result<()> {
+    let valid = match generation.descriptor.id.as_str() {
+        "claim-current" => {
+            generation.descriptor.provider.as_str() == "builtin.memory.hybrid"
+                && generation.descriptor.domain == Domain::Claim
+        }
+        "claim-fulltext" => {
+            generation.descriptor.provider.as_str() == "builtin.bm25"
+                && generation.descriptor.domain == Domain::Claim
+                && generation.artifact.is_some()
+        }
+        "claim-vector" => {
+            generation.descriptor.provider.as_str() == "builtin.ann"
+                && generation.descriptor.domain == Domain::Claim
+                && generation.artifact.is_some()
+        }
+        "resource-current" => {
+            generation.descriptor.provider.as_str() == "builtin.scalar"
+                && generation.descriptor.domain == Domain::Resource
+        }
+        _ => false,
+    };
+    if !valid || generation.descriptor.generation.0 <= 1 {
+        return Err(corrupt_message(
+            "index generation descriptor or lifecycle is invalid",
+        ));
+    }
+    Ok(())
+}

@@ -35,6 +35,8 @@ struct Report {
     writes_per_second: f64,
     query_iterations: usize,
     selective_exact: AccessMeasurement,
+    selective_prefix: AccessMeasurement,
+    selective_range: AccessMeasurement,
     broad_scan: AccessMeasurement,
     database_bytes: u64,
     commit_seq: u64,
@@ -78,6 +80,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         1,
         "ExactIndexLookup",
     )?;
+    let selective_prefix = measure(
+        &db,
+        args.records,
+        args.query_iterations,
+        "MATCH (r:Resource) WHERE r.attr.selectivity STARTS WITH 'rar' RETURN r.id LIMIT 100",
+        1,
+        "PrefixIndexLookup",
+    )?;
+    let selective_range = measure(
+        &db,
+        args.records,
+        args.query_iterations,
+        "MATCH (r:Resource) WHERE r.attr.selectivity > 'q' RETURN r.id LIMIT 100",
+        1,
+        "RangeIndexLookup",
+    )?;
     let broad_scan = measure(
         &db,
         args.records,
@@ -93,6 +111,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         writes_per_second: args.records as f64 / write_seconds,
         query_iterations: args.query_iterations,
         selective_exact,
+        selective_prefix,
+        selective_range,
         broad_scan,
         database_bytes: directory_bytes(&args.data_dir)?,
         commit_seq: metrics.commit_seq,

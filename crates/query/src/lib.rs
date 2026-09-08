@@ -214,6 +214,8 @@ pub trait StatisticsProvider: Send + Sync {
 #[serde(rename_all = "snake_case")]
 pub enum AccessMethod {
     ExactLookup,
+    RangeLookup,
+    PrefixLookup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +246,8 @@ pub enum PhysicalOperator {
     AuthorityClaimScan,
     AuthorityResourceScan,
     ExactIndexLookup,
+    RangeIndexLookup,
+    PrefixIndexLookup,
     ClaimThenIdentityLookup,
     ResourceThenClaimAdjacency,
     EvidenceReferenceLookup,
@@ -322,7 +326,14 @@ impl PhysicalPlanner for BuiltinCostPlanner {
                             && usize::try_from(candidate.predicate_ordinal)
                                 .ok()
                                 .and_then(|ordinal| query.predicates.get(ordinal))
-                                .is_some_and(|predicate| predicate.alias == candidate.alias)
+                                .is_some_and(|predicate| {
+                                    predicate.alias == candidate.alias
+                                        && access_method_matches(
+                                            candidate.method,
+                                            predicate.operator,
+                                            &predicate.value,
+                                        )
+                                })
                     })
                     .min_by_key(|candidate| {
                         (
@@ -337,7 +348,7 @@ impl PhysicalPlanner for BuiltinCostPlanner {
                 if let Some(selected) =
                     selected.filter(|value| !stale && value.estimated_cost < authority_cost)
                 {
-                    operators.push(PhysicalOperator::ExactIndexLookup);
+                    operators.push(access_operator(selected.method));
                     access_path = Some(SelectedAccessPath {
                         method: selected.method,
                         entity: selected.entity,
@@ -423,6 +434,33 @@ impl PhysicalPlanner for BuiltinCostPlanner {
             access_path,
             digest: Digest::blake3(&bytes),
         })
+    }
+}
+
+fn access_method_matches(method: AccessMethod, operator: PredicateOperator, value: &Value) -> bool {
+    match method {
+        AccessMethod::ExactLookup => operator == PredicateOperator::Equal,
+        AccessMethod::RangeLookup => {
+            value.is_string()
+                && matches!(
+                    operator,
+                    PredicateOperator::LessThan
+                        | PredicateOperator::LessThanOrEqual
+                        | PredicateOperator::GreaterThan
+                        | PredicateOperator::GreaterThanOrEqual
+                )
+        }
+        AccessMethod::PrefixLookup => {
+            operator == PredicateOperator::StartsWith && value.is_string()
+        }
+    }
+}
+
+const fn access_operator(method: AccessMethod) -> PhysicalOperator {
+    match method {
+        AccessMethod::ExactLookup => PhysicalOperator::ExactIndexLookup,
+        AccessMethod::RangeLookup => PhysicalOperator::RangeIndexLookup,
+        AccessMethod::PrefixLookup => PhysicalOperator::PrefixIndexLookup,
     }
 }
 
@@ -1715,6 +1753,87 @@ mod tests {
         assert_eq!(
             BuiltinCostPlanner
                 .plan(&query, &logical, &expensive)
+                .unwrap()
+                .operators[0],
+            PhysicalOperator::AuthorityResourceScan
+        );
+    }
+
+    #[test]
+    fn cost_planner_matches_range_and_prefix_methods_to_typed_predicates() {
+        for (cypher, method, expected) in [
+            (
+                "MATCH (r:Resource) WHERE r.attr.name >= 'm' RETURN r.id LIMIT 5",
+                AccessMethod::RangeLookup,
+                PhysicalOperator::RangeIndexLookup,
+            ),
+            (
+                "MATCH (r:Resource) WHERE r.attr.name STARTS WITH 'pre' RETURN r.id LIMIT 5",
+                AccessMethod::PrefixLookup,
+                PhysicalOperator::PrefixIndexLookup,
+            ),
+        ] {
+            let (query, logical) = compile(cypher, &BTreeMap::new(), 9, 1, 10).unwrap();
+            let statistics = QueryStatistics {
+                snapshot: 9,
+                fresh: true,
+                source: StatisticsSource::IncrementalCatalog,
+                claim_rows: 0,
+                resource_rows: 1_000,
+                evidence_rows: 0,
+                left_filtered_rows: 3,
+                right_filtered_rows: 0,
+                average_degree_milli: 0,
+                index_watermark: 9,
+                access_paths: vec![AccessPathCandidate {
+                    method,
+                    entity: EntityKind::Resource,
+                    alias: "r".into(),
+                    predicate_ordinal: 0,
+                    estimated_rows: 3,
+                    estimated_cost: 4,
+                    watermark: 9,
+                }],
+            };
+
+            let plan = BuiltinCostPlanner
+                .plan(&query, &logical, &statistics)
+                .unwrap();
+            assert_eq!(plan.operators[0], expected);
+        }
+
+        let (numeric_query, numeric_logical) = compile(
+            "MATCH (r:Resource) WHERE r.attr.rank >= 7 RETURN r.id LIMIT 5",
+            &BTreeMap::new(),
+            9,
+            1,
+            10,
+        )
+        .unwrap();
+        let incompatible = QueryStatistics {
+            snapshot: 9,
+            fresh: true,
+            source: StatisticsSource::IncrementalCatalog,
+            claim_rows: 0,
+            resource_rows: 1_000,
+            evidence_rows: 0,
+            left_filtered_rows: 3,
+            right_filtered_rows: 0,
+            average_degree_milli: 0,
+            index_watermark: 9,
+            access_paths: vec![AccessPathCandidate {
+                method: AccessMethod::RangeLookup,
+                entity: EntityKind::Resource,
+                alias: "r".into(),
+                predicate_ordinal: 0,
+                estimated_rows: 3,
+                estimated_cost: 4,
+                watermark: 9,
+            }],
+        };
+        assert_eq!(
+            BuiltinCostPlanner
+                .plan(&numeric_query, &numeric_logical, &incompatible)
                 .unwrap()
                 .operators[0],
             PhysicalOperator::AuthorityResourceScan

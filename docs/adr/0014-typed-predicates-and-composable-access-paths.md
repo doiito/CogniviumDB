@@ -1,6 +1,6 @@
 # ADR-0014：Typed predicate 与可组合访问路径
 
-状态：Accepted（typed predicate 阶段已实现；组合访问路径阶段待实现）
+状态：Accepted（typed predicate、单路径 exact/range/prefix 与 Claim exact 已实现；temporal、交集和关系下推待实现）
 
 ## 背景
 

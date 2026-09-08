@@ -140,6 +140,47 @@ impl StatisticsCatalog {
             .unwrap_or_else(|| self.rows(tenant, domain))
     }
 
+    pub fn string_prefix_frequency(
+        &self,
+        tenant: &str,
+        domain: StatisticsDomain,
+        field: &str,
+        prefix: &str,
+    ) -> u64 {
+        self.string_frequencies(tenant, domain, field)
+            .filter(|(value, _)| value.starts_with(prefix))
+            .map(|(_, count)| count)
+            .sum()
+    }
+
+    pub fn string_range_frequency(
+        &self,
+        tenant: &str,
+        domain: StatisticsDomain,
+        field: &str,
+        lower: Option<(&str, bool)>,
+        upper: Option<(&str, bool)>,
+    ) -> u64 {
+        self.string_frequencies(tenant, domain, field)
+            .filter(|(value, _)| {
+                lower.is_none_or(|(bound, inclusive)| {
+                    if inclusive {
+                        value.as_str() >= bound
+                    } else {
+                        value.as_str() > bound
+                    }
+                }) && upper.is_none_or(|(bound, inclusive)| {
+                    if inclusive {
+                        value.as_str() <= bound
+                    } else {
+                        value.as_str() < bound
+                    }
+                })
+            })
+            .map(|(_, count)| count)
+            .sum()
+    }
+
     pub fn average_claim_degree_milli(&self, tenant: &str) -> u64 {
         let Some(values) = self.tenants.get(tenant) else {
             return 0;
@@ -155,6 +196,26 @@ impl StatisticsCatalog {
             .saturating_mul(1_000)
             .checked_div(values.identity_degrees.len() as u64)
             .unwrap_or_default()
+    }
+
+    fn string_frequencies<'a>(
+        &'a self,
+        tenant: &'a str,
+        domain: StatisticsDomain,
+        field: &'a str,
+    ) -> impl Iterator<Item = (String, u64)> + 'a {
+        self.tenants
+            .get(tenant)
+            .into_iter()
+            .flat_map(move |values| values.frequencies.iter())
+            .filter(move |((entry_domain, entry_field, _), _)| {
+                *entry_domain == domain && entry_field == field
+            })
+            .filter_map(|((_, _, encoded), count)| {
+                serde_json::from_str::<String>(encoded)
+                    .ok()
+                    .map(|value| (value, *count))
+            })
     }
 
     #[cfg(test)]
@@ -316,6 +377,73 @@ mod tests {
                     None,
                 )
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn string_prefix_and_range_frequencies_are_typed_and_tenant_scoped() {
+        let mut catalog = StatisticsCatalog::default();
+        for value in ["alpha", "alpine", "beta", "zeta"] {
+            let document = StatisticsDocument {
+                fields: BTreeMap::from([
+                    ("name".into(), serde_json::to_string(value).unwrap()),
+                    ("numeric".into(), "7".into()),
+                ]),
+                identities: BTreeSet::new(),
+            };
+            catalog
+                .replace(
+                    "tenant-a",
+                    StatisticsDomain::Resource,
+                    None,
+                    Some(&document),
+                )
+                .unwrap();
+        }
+        let other_tenant = StatisticsDocument {
+            fields: BTreeMap::from([("name".into(), "\"alpha\"".into())]),
+            identities: BTreeSet::new(),
+        };
+        catalog
+            .replace(
+                "tenant-b",
+                StatisticsDomain::Resource,
+                None,
+                Some(&other_tenant),
+            )
+            .unwrap();
+
+        assert_eq!(
+            catalog.string_prefix_frequency("tenant-a", StatisticsDomain::Resource, "name", "alp"),
+            2
+        );
+        assert_eq!(
+            catalog.string_range_frequency(
+                "tenant-a",
+                StatisticsDomain::Resource,
+                "name",
+                Some(("alpha", false)),
+                Some(("zeta", false)),
+            ),
+            2
+        );
+        assert_eq!(
+            catalog.string_range_frequency(
+                "tenant-a",
+                StatisticsDomain::Resource,
+                "name",
+                Some(("alpha", true)),
+                Some(("zeta", true)),
+            ),
+            4
+        );
+        assert_eq!(
+            catalog.string_prefix_frequency("tenant-a", StatisticsDomain::Resource, "numeric", "7"),
+            0
+        );
+        assert_eq!(
+            catalog.string_prefix_frequency("tenant-b", StatisticsDomain::Resource, "name", "alp"),
+            1
         );
     }
 }

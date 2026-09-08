@@ -15,6 +15,7 @@ CogniviumDB 采用端口与适配器架构。事务、知识语义和安全策�
 4. 索引只返回候选，不能决定事务可见性、租户权限或知识真值。
 5. 持久扩展共享 Catalog、commit sequence、generation 和校验协议。
 6. 核心语义 crate 禁止 unsafe；FFI、mmap、SIMD 只存在于隔离适配器。
+7. Rust 生产与测试源码单文件不得超过 3,000 行；拆分必须沿职责和一致性边界，不接受机械切片。
 
 ## Workspace
 

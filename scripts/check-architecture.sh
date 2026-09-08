@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+max_rust_source_lines=3000
+while IFS= read -r source_file; do
+  source_lines="$(wc -l <"${source_file}")"
+  if (( source_lines > max_rust_source_lines )); then
+    echo "architecture violation: ${source_file} has ${source_lines} lines; maximum is ${max_rust_source_lines}" >&2
+    exit 1
+  fi
+done < <(find src crates -type f -name '*.rs' -print | sort)
+
 if rg -n 'cognivium-index-memory|cognivium-index-catalog|cognivium-storage-local|cogniviumdb' \
   crates/index-api/Cargo.toml \
   crates/analyzer-unicode/Cargo.toml \
@@ -41,4 +50,4 @@ if rg -n 'unsafe[[:space:]]*\{' \
 fi
 
 cargo metadata --offline --no-deps --format-version 1 >/dev/null
-echo 'ARCHITECTURE PASS: dependency direction and safe-core boundaries'
+echo 'ARCHITECTURE PASS: source size, dependency direction and safe-core boundaries'

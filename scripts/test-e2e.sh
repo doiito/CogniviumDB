@@ -168,8 +168,16 @@ echo "${index_access_query}" | grep -q '"statistics_source":"incremental_catalog
 echo "${index_access_query}" | grep -q '"degraded":false'
 typed_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (r:Resource) WHERE r.kind >= '\''artifact'\'' AND r.kind < '\''z'\'' RETURN COUNT(*) LIMIT 1","valid_time":1,"max_rows":10,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${typed_range_query}" | grep -q '"count":3'
+selective_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.kind < '\''b'\'' RETURN r.id LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
+echo "${selective_range_query}" | grep -q "${artifact_id}"
+echo "${selective_range_query}" | grep -q '"physical_operators":\["range_index_lookup"'
+echo "${selective_range_query}" | grep -q '"actual_access_operator":"range_index_lookup"'
+echo "${selective_range_query}" | grep -q '"candidate_rows":1'
 typed_prefix_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (r:Resource) WHERE r.kind STARTS WITH '\''art'\'' RETURN r.id LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${typed_prefix_query}" | grep -q "${artifact_id}"
+echo "${typed_prefix_query}" | grep -q '"physical_operators":\["prefix_index_lookup"'
+echo "${typed_prefix_query}" | grep -q '"actual_access_operator":"prefix_index_lookup"'
+echo "${typed_prefix_query}" | grep -q '"candidate_rows":1'
 relationship_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE r.kind = '\''entity'\'' RETURN c.id, r.id LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_join_build_rows":100,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${relationship_query}" | grep -q '"r.id":"resource-server-2"'
 echo "${relationship_query}" | grep -q '"relationship_expand"'
@@ -228,4 +236,4 @@ curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Beare
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":2'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed comparison/prefix predicates, provider-neutral exact index access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed comparison/prefix predicates, provider-neutral exact/range/prefix index access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'
