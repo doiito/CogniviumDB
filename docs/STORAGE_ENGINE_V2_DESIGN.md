@@ -10,6 +10,8 @@ Phase 3 的 retired reader lease、启动 orphan 协调、两阶段 quarantine/p
 
 Phase 4 的 Manifest v4 有序 Base 范围目录、ResourceID 原子分段、可复用物理 merge cursor、二分 point routing、逐段发布/验证/admission 和旧格式迁移协议已由 [ADR-0030](adr/0030-streaming-multi-base-checkpoint.md) 固化。实现必须按 foundation cursor、Manifest v4 compatibility、streaming writer、read/lifecycle 集成、恢复与持久工作盘非功能门禁的顺序推进。
 
+跨 x86-64/ARM64 的 canonical 格式、CPU kernel registry、SIMD runtime dispatch、可选 Linux 异步 I/O、durability 顺序、精细 workload/统计方法和默认启用阈值由 [ADR-0031](adr/0031-cross-architecture-performance-and-io-acceleration.md) 约束。multi-Base scalar/blocking 基线和 profile 先完成；任何硬件 backend 在独立测量通过前不得直接成为生产默认。
+
 ## 目标与非目标
 
 Storage Engine v2 提供 WAL 派生的列式 base、有序 delta、批量 MVCC merge、原子 checkpoint/compaction、格式迁移和有界维护。它不改变 Engine 的知识语义，不让 storage 判断 ACL/Claim 真值，也不为 DeltaStore 建立独立事务提交。

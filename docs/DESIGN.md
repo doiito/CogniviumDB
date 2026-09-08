@@ -16,6 +16,8 @@ CogniviumDB 采用端口与适配器架构。事务、知识语义和安全策�
 5. 持久扩展共享 Catalog、commit sequence、generation 和校验协议。
 6. 核心语义 crate 禁止 unsafe；FFI、mmap、SIMD 只存在于隔离适配器。
 7. Rust 生产与测试源码单文件不得超过 3,000 行；拆分必须沿职责和一致性边界，不接受机械切片。
+8. Linux x86-64 与 Linux ARM64 是同级 Tier 1；canonical 磁盘字节、公开结果和恢复语义跨架构一致。
+9. SIMD、异步 I/O 与高级算法通过能力 adapter 接入，只有满足 [ADR-0031](adr/0031-cross-architecture-performance-and-io-acceleration.md) 的差分、跨架构和真实介质收益门禁才进入默认路径。
 
 ## Workspace
 
