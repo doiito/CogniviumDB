@@ -20,7 +20,8 @@
 - `wal`：带 magic/version/length/CRC/commit-marker 的分段日志、hash chain、Manifest、严格同步和恢复扫描。
 - `storage-local`：实现 MVCC version、tombstone、原子 checkpoint 及历史 snapshot；只在 WAL durable receipt 之后发布。
 - `resource-api`：Resource/Entity/Artifact/Chunk、Agent Memory、ExternalProvenanceRef 和 ExecutionReceipt 的稳定契约与有界校验。
-- `index-scalar`：通过 IndexProvider SPI 提供 exact/range/prefix/temporal 候选召回，不拥有权限或可见性真相。
+- `scalar`：提供 string/number 显式类型域和精确十进制全序，供 SPI、统计、provider 与权威 evaluator 共同复用。
+- `index-scalar`：通过 IndexProvider SPI 提供 exact/string-range/numeric-range/prefix/temporal 候选召回，不拥有权限或可见性真相。
 - `index-catalog`：独立验证 generation 的 building/ready/active/retired/failed 状态机、watermark 门禁、乐观激活与安全回滚。
 - `index-artifact-local`：实现与索引算法解耦的 byte-oriented ArtifactStore；统一生成 manifest，原子发布不可变 generation，打开前校验身份、摘要、长度、目录集合和资源上限，并隔离不可信制品。
 - `analyzer-unicode`：Index API 下的可注册文本分析器实现，提供确定性中文 unigram/bigram 与 Latin 归一、position/offset 和三层资源限制。

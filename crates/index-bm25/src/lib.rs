@@ -907,6 +907,7 @@ mod tests {
             resource_id: ResourceId::parse(id).unwrap(),
             operation: DeltaOperation::Upsert,
             fields: BTreeMap::new(),
+            ordered_fields: BTreeMap::new(),
             text: Some(text.into()),
             vector: None,
             links: Vec::new(),

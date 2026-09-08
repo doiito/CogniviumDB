@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
+pub use cognivium_scalar::{OrderedNumber, OrderedScalar};
 use cognivium_types::{
     CandidateSet, CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId,
 };
@@ -21,6 +22,7 @@ pub enum QueryCapability {
     GraphExpand,
     Temporal,
     RelationshipSeek,
+    NumericRange,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,8 +91,8 @@ pub enum IndexQuery {
     Range {
         tenant: TenantId,
         field: String,
-        lower: Option<String>,
-        upper: Option<String>,
+        lower: Option<OrderedScalar>,
+        upper: Option<OrderedScalar>,
         include_lower: bool,
         include_upper: bool,
         limit: usize,
@@ -138,6 +140,7 @@ pub struct IndexDelta {
     pub resource_id: ResourceId,
     pub operation: DeltaOperation,
     pub fields: BTreeMap<String, String>,
+    pub ordered_fields: BTreeMap<String, OrderedScalar>,
     pub text: Option<String>,
     pub vector: Option<Vec<f32>>,
     pub links: Vec<ResourceId>,

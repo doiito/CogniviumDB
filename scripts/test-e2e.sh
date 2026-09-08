@@ -212,13 +212,18 @@ for number in $(seq 0 19); do
   if (( number < 8 )); then first="selected"; fi
   if (( number == 0 || (number >= 8 && number < 15) )); then second="selected"; fi
   if (( number == 0 )); then valid_from=0; fi
-  curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H "idempotency-key: composed-access-${number}" -d "{\"id\":\"composed-access-${number}\",\"payload\":{\"kind\":\"resource\",\"iri\":\"urn:composed:${number}\",\"scope\":\"e2e\"},\"attributes\":{\"first\":\"${first}\",\"second\":\"${second}\",\"valid_from\":${valid_from},\"valid_to\":200}}" >/dev/null
+  curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H "idempotency-key: composed-access-${number}" -d "{\"id\":\"composed-access-${number}\",\"payload\":{\"kind\":\"resource\",\"iri\":\"urn:composed:${number}\",\"scope\":\"e2e\"},\"attributes\":{\"first\":\"${first}\",\"second\":\"${second}\",\"ordinal\":${number},\"valid_from\":${valid_from},\"valid_to\":200}}" >/dev/null
 done
 temporal_access_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) RETURN r.id LIMIT 100","valid_time":1,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${temporal_access_query}" | grep -q 'composed-access-0'
 echo "${temporal_access_query}" | grep -q '"physical_operators":\["temporal_index_lookup"'
 echo "${temporal_access_query}" | grep -q '"actual_access_operator":"temporal_index_lookup"'
 echo "${temporal_access_query}" | grep -q '"candidate_rows":4'
+numeric_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.ordinal < 1 RETURN r.id LIMIT 100","valid_time":150,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
+echo "${numeric_range_query}" | grep -q 'composed-access-0'
+echo "${numeric_range_query}" | grep -q '"physical_operators":\["range_index_lookup"'
+echo "${numeric_range_query}" | grep -q '"actual_access_operator":"range_index_lookup"'
+echo "${numeric_range_query}" | grep -q '"candidate_rows":1'
 intersection_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.first = '\''selected'\'' AND r.attr.second = '\''selected'\'' RETURN r.id LIMIT 100","valid_time":150,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${intersection_query}" | grep -q 'composed-access-0'
 echo "${intersection_query}" | grep -q '"physical_operators":\["candidate_intersect"'
@@ -251,6 +256,9 @@ curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-typ
 restarted_relationship_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE c.subject = '\''entity:server-2'\'' AND r.kind = '\''entity'\'' RETURN c.id, r.id LIMIT 10","valid_time":1,"max_rows":10}')"
 echo "${restarted_relationship_query}" | grep -q 'resource-server-2'
 echo "${restarted_relationship_query}" | grep -q '"actual_access_operator":"relationship_endpoint_lookup"'
+restarted_numeric_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.ordinal < 1 RETURN r.id LIMIT 100","valid_time":150,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
+echo "${restarted_numeric_range_query}" | grep -q 'composed-access-0'
+echo "${restarted_numeric_range_query}" | grep -q '"actual_access_operator":"range_index_lookup"'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim)-[:RELATED*1..2]->(n:Claim) WHERE c.subject = '\''path:2'\'' RETURN n.subject LIMIT 10","valid_time":1,"max_rows":10}' | grep -q 'entity:server-2'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
@@ -266,4 +274,4 @@ curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Beare
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":2'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'

@@ -2443,8 +2443,11 @@ fn exact_resource_access_path_matches_authority_and_degrades_safely() {
     );
     assert_eq!(
         ranged.plan.actual_access_operator,
-        Some(PhysicalOperator::AuthorityResourceScan)
+        Some(PhysicalOperator::RangeIndexLookup)
     );
+    assert_eq!(ranged.plan.candidate_rows_by_path, vec![10]);
+    assert_eq!(ranged.plan.candidate_rows, Some(10));
+    assert_eq!(ranged.plan.scanned_rows, Some(10));
 
     let prefixed = db
         .query(

@@ -1244,16 +1244,58 @@ pub(super) fn resource_index_delta(
     operation: DeltaOperation,
 ) -> Result<IndexDelta> {
     let fields = resource_fields(object);
+    let ordered_fields = resource_ordered_fields(object, &fields)?;
     Ok(IndexDelta {
         commit_seq: CommitSeq(seq),
         tenant: TenantId::parse(&object.tenant_id).map_err(index_error)?,
         resource_id: ResourceId::parse(&object.id).map_err(index_error)?,
         operation,
         fields,
+        ordered_fields,
         text: None,
         vector: None,
         links: Vec::new(),
     })
+}
+
+fn resource_ordered_fields(
+    object: &ResourceObject,
+    fields: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, cognivium_index_api::OrderedScalar>> {
+    let mut ordered: BTreeMap<_, _> = fields
+        .iter()
+        .map(|(field, value)| {
+            (
+                field.clone(),
+                cognivium_index_api::OrderedScalar::String(value.clone()),
+            )
+        })
+        .collect();
+    ordered.insert(
+        "valid_from".into(),
+        cognivium_index_api::OrderedScalar::Number(
+            cognivium_index_api::OrderedNumber::parse(&i64::MIN.to_string())
+                .map_err(index_error)?,
+        ),
+    );
+    for (name, value) in &object.attributes {
+        let ordered_value =
+            cognivium_index_api::OrderedScalar::from_json(value).map_err(index_error)?;
+        let attribute = format!("attr.{name}");
+        if let Some(value) = ordered_value.clone() {
+            ordered.insert(attribute, value);
+        } else {
+            ordered.remove(&attribute);
+        }
+        if matches!(name.as_str(), "valid_from" | "valid_to") {
+            if let Some(value) = ordered_value {
+                ordered.insert(name.clone(), value);
+            } else {
+                ordered.remove(name);
+            }
+        }
+    }
+    Ok(ordered)
 }
 
 pub(super) fn resource_fields(object: &ResourceObject) -> BTreeMap<String, String> {
@@ -1355,8 +1397,12 @@ pub(super) fn resource_query(
         } => cognivium_index_api::IndexQuery::Range {
             tenant,
             field: field.clone(),
-            lower: lower.clone(),
-            upper: upper.clone(),
+            lower: lower
+                .as_ref()
+                .map(|value| cognivium_index_api::OrderedScalar::String(value.clone())),
+            upper: upper
+                .as_ref()
+                .map(|value| cognivium_index_api::OrderedScalar::String(value.clone())),
             include_lower: *include_lower,
             include_upper: *include_upper,
             limit,
@@ -1449,6 +1495,7 @@ pub(super) fn claim_index_delta(
         resource_id: ResourceId::parse(&claim.id).map_err(index_error)?,
         operation,
         fields,
+        ordered_fields: BTreeMap::new(),
         text: Some(format!(
             "{} {} {} {}",
             claim.subject,
@@ -1468,6 +1515,7 @@ pub(super) fn noop_index_delta(seq: u64) -> Result<IndexDelta> {
         resource_id: ResourceId::parse("system:index-watermark").map_err(index_error)?,
         operation: DeltaOperation::Noop,
         fields: BTreeMap::new(),
+        ordered_fields: BTreeMap::new(),
         text: None,
         vector: None,
         links: Vec::new(),

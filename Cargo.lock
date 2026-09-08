@@ -257,6 +257,7 @@ name = "cognivium-index-api"
 version = "0.1.0"
 dependencies = [
  "cognivium-common",
+ "cognivium-scalar",
  "cognivium-types",
  "serde",
  "serde_json",
@@ -328,6 +329,15 @@ dependencies = [
 
 [[package]]
 name = "cognivium-resource-api"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cognivium-scalar"
 version = "0.1.0"
 dependencies = [
  "cognivium-common",
@@ -421,6 +431,7 @@ dependencies = [
  "cognivium-index-scalar",
  "cognivium-query",
  "cognivium-resource-api",
+ "cognivium-scalar",
  "cognivium-semantic",
  "cognivium-storage-api",
  "cognivium-storage-local",

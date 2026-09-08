@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 use cognivium_common::Digest;
 use cognivium_common::{Result, StableError};
+use cognivium_scalar::OrderedNumber;
 use serde::{Deserialize, Serialize};
 
 pub const STATISTICS_SCHEMA_VERSION: u16 = 1;
@@ -194,6 +195,34 @@ impl StatisticsCatalog {
             .sum()
     }
 
+    pub fn number_range_frequency(
+        &self,
+        tenant: &str,
+        domain: StatisticsDomain,
+        field: &str,
+        lower: Option<(&OrderedNumber, bool)>,
+        upper: Option<(&OrderedNumber, bool)>,
+    ) -> u64 {
+        self.number_frequencies(tenant, domain, field)
+            .filter(|(value, _)| {
+                lower.is_none_or(|(bound, inclusive)| {
+                    if inclusive {
+                        value >= bound
+                    } else {
+                        value > bound
+                    }
+                }) && upper.is_none_or(|(bound, inclusive)| {
+                    if inclusive {
+                        value <= bound
+                    } else {
+                        value < bound
+                    }
+                })
+            })
+            .map(|(_, count)| count)
+            .sum()
+    }
+
     pub fn temporal_frequency(&self, tenant: &str, domain: StatisticsDomain, valid_at: i64) -> u64 {
         let starts_after = self
             .i64_frequencies(tenant, domain, "valid_from")
@@ -275,6 +304,21 @@ impl StatisticsCatalog {
             .filter_map(|(encoded, count)| {
                 serde_json::from_str::<i64>(encoded)
                     .ok()
+                    .map(|value| (value, count))
+            })
+    }
+
+    fn number_frequencies<'a>(
+        &'a self,
+        tenant: &'a str,
+        domain: StatisticsDomain,
+        field: &'a str,
+    ) -> impl Iterator<Item = (OrderedNumber, u64)> + 'a {
+        self.encoded_frequencies(tenant, domain, field)
+            .filter_map(|(encoded, count)| {
+                serde_json::from_str::<serde_json::Number>(encoded)
+                    .ok()
+                    .and_then(|value| OrderedNumber::from_json(&value).ok())
                     .map(|value| (value, count))
             })
     }
@@ -755,6 +799,79 @@ mod tests {
         );
         assert_eq!(
             catalog.string_prefix_frequency("tenant-b", StatisticsDomain::Resource, "name", "alp"),
+            1
+        );
+    }
+
+    #[test]
+    fn numeric_range_frequencies_are_exact_and_exclude_string_values() {
+        let mut catalog = StatisticsCatalog::default();
+        for encoded in [
+            "-10",
+            "-1.5",
+            "0",
+            "2",
+            "10",
+            "9007199254740992",
+            "9007199254740993",
+            "\"10\"",
+        ] {
+            catalog
+                .replace(
+                    "tenant-a",
+                    StatisticsDomain::Resource,
+                    None,
+                    Some(&StatisticsDocument {
+                        fields: BTreeMap::from([("ordinal".into(), encoded.into())]),
+                        identities: BTreeSet::new(),
+                    }),
+                )
+                .unwrap();
+        }
+        catalog
+            .replace(
+                "tenant-b",
+                StatisticsDomain::Resource,
+                None,
+                Some(&StatisticsDocument {
+                    fields: BTreeMap::from([("ordinal".into(), "2".into())]),
+                    identities: BTreeSet::new(),
+                }),
+            )
+            .unwrap();
+
+        let lower = OrderedNumber::parse("-1.5").unwrap();
+        let upper = OrderedNumber::parse("10").unwrap();
+        assert_eq!(
+            catalog.number_range_frequency(
+                "tenant-a",
+                StatisticsDomain::Resource,
+                "ordinal",
+                Some((&lower, false)),
+                Some((&upper, true)),
+            ),
+            3
+        );
+        let safe_boundary = OrderedNumber::parse("9007199254740992").unwrap();
+        let past_boundary = OrderedNumber::parse("9007199254740993").unwrap();
+        assert_eq!(
+            catalog.number_range_frequency(
+                "tenant-a",
+                StatisticsDomain::Resource,
+                "ordinal",
+                Some((&safe_boundary, false)),
+                Some((&past_boundary, true)),
+            ),
+            1
+        );
+        assert_eq!(
+            catalog.number_range_frequency(
+                "tenant-b",
+                StatisticsDomain::Resource,
+                "ordinal",
+                Some((&lower, false)),
+                Some((&upper, true)),
+            ),
             1
         );
     }

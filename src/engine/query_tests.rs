@@ -119,6 +119,138 @@ struct FailAfterFirstIndex<'a> {
     searches: AtomicU64,
 }
 
+#[derive(Debug)]
+struct DescriptorOverrideIndex<'a> {
+    inner: &'a dyn Index,
+    descriptor: IndexDescriptor,
+}
+
+impl Index for DescriptorOverrideIndex<'_> {
+    fn descriptor(&self) -> &IndexDescriptor {
+        &self.descriptor
+    }
+
+    fn watermark(&self) -> cognivium_index_api::IndexWatermark {
+        self.inner.watermark()
+    }
+
+    fn search(
+        &self,
+        query: &IndexQuery,
+        budget: &mut ResourceBudget,
+    ) -> cognivium_common::Result<cognivium_types::CandidateSet> {
+        self.inner.search(query, budget)
+    }
+
+    fn statistics(&self) -> cognivium_common::Result<cognivium_index_api::IndexStatistics> {
+        self.inner.statistics()
+    }
+
+    fn verify(&self) -> cognivium_common::Result<()> {
+        self.inner.verify()
+    }
+}
+
+#[test]
+fn numeric_range_is_exact_typed_tenant_safe_restartable_and_capability_gated() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let values = [
+        (0, serde_json::json!(-1.5)),
+        (1, serde_json::json!(0)),
+        (2, serde_json::json!(10)),
+        (3, serde_json::json!(9_007_199_254_740_992_u64)),
+        (4, serde_json::json!(9_007_199_254_740_993_u64)),
+        (5, serde_json::json!("9007199254740993")),
+    ];
+    for (number, value) in values {
+        db.upsert_resource(
+            "tenant-a",
+            &format!("numeric-range-{number}"),
+            &resource_request(number, BTreeMap::from([("ordinal".into(), value)])),
+        )
+        .unwrap();
+    }
+    db.upsert_resource(
+        "tenant-b",
+        "numeric-range-cross-tenant",
+        &resource_request(
+            999,
+            BTreeMap::from([(
+                "ordinal".into(),
+                serde_json::json!(9_007_199_254_740_993_u64),
+            )]),
+        ),
+    )
+    .unwrap();
+    let request = query_request(
+        "EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.ordinal > 9007199254740992 RETURN r.id ORDER BY r.id LIMIT 100",
+        1,
+    );
+
+    let indexed = db.query("tenant-a", &request).unwrap();
+    assert_eq!(
+        indexed.rows,
+        vec![serde_json::json!({"id": "query-access-004"})]
+    );
+    assert_eq!(
+        indexed.plan.actual_access_operator,
+        Some(PhysicalOperator::RangeIndexLookup)
+    );
+    assert_eq!(indexed.plan.candidate_rows_by_path, vec![1]);
+    assert_eq!(indexed.plan.scanned_rows, Some(1));
+
+    let state = db.state.read().unwrap();
+    let claim_index = db.claim_index.read().unwrap();
+    let resource_index = db.resource_index.read().unwrap();
+    let mut legacy_descriptor = resource_index.descriptor().clone();
+    legacy_descriptor
+        .capabilities
+        .queries
+        .remove(&QueryCapability::NumericRange);
+    let legacy_index = DescriptorOverrideIndex {
+        inner: resource_index.as_ref(),
+        descriptor: legacy_descriptor,
+    };
+    let (bound, logical) = cognivium_query::compile(
+        &request.cypher,
+        &request.parameters,
+        state.commit_seq,
+        1,
+        request.max_rows,
+    )
+    .unwrap();
+    let statistics = query_statistics(
+        &state,
+        "tenant-a",
+        &bound,
+        legacy_index.watermark().delta_seq.0,
+        QueryAccessCapabilities::from_indexes(claim_index.as_ref(), &legacy_index),
+    );
+    assert!(
+        statistics
+            .access_paths
+            .iter()
+            .all(|candidate| candidate.method != AccessMethod::RangeLookup)
+    );
+    let legacy_plan = BuiltinCostPlanner
+        .plan(&bound, &logical, &statistics)
+        .unwrap();
+    assert_ne!(legacy_plan.operators[0], PhysicalOperator::RangeIndexLookup);
+    drop(resource_index);
+    drop(claim_index);
+    drop(state);
+    drop(db);
+
+    let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let restarted = reopened.query("tenant-a", &request).unwrap();
+    assert_eq!(restarted.rows, indexed.rows);
+    assert_eq!(
+        restarted.plan.actual_access_operator,
+        Some(PhysicalOperator::RangeIndexLookup)
+    );
+}
+
 impl Index for FailAfterFirstIndex<'_> {
     fn descriptor(&self) -> &IndexDescriptor {
         self.inner.descriptor()

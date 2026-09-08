@@ -33,13 +33,14 @@ crates/
 ├── resource-api/           Resource/Artifact/Chunk、Memory、Provenance 稳定契约
 ├── semantic/               Context、canonical form、Shape、projection rule
 ├── policy/                 RBAC/ABAC、purpose、authoritative filter
+├── scalar/                 string/number 类型域与精确十进制有序 codec
 ├── index-api/              Index SPI、能力、生命周期、候选和统计
 ├── analyzer-unicode/       可替换 Analyzer SPI 的 Unicode/CJK+Latin 基线实现
 ├── index-artifact-local/   不可变 generation 制品、canonical manifest、强校验与 quarantine
 ├── index-bm25/             tenant 前缀倒排、positions、BM25、delta overlay 与 artifact reopen
 ├── vector-graph/           VectorAlgorithm SPI 的确定性分层邻接图实现
 ├── index-ann/              持久向量表、ANN 候选、exact rerank、delta exact 与 Recall gate
-├── index-scalar/           unique/hash/range/bitmap/temporal
+├── index-scalar/           exact/typed-range/prefix/temporal posting
 ├── index-fulltext/         analyzer、posting、BM25、phrase
 ├── index-vector-exact/     精确距离与重排 oracle
 ├── index-vector-graph/     可变近似向量索引
@@ -141,6 +142,8 @@ common 只提供：
 - TestClock、临时数据库 builder、golden record 比较器。
 
 业务规则、索引算法和网络 helper 不得进入 common。
+
+`scalar` 是独立 foundation crate，只定义可序列化的 `OrderedScalar` 和不经浮点近似的 `OrderedNumber` 全序；Index SPI、标量 provider、统计目录和权威查询 evaluator 共用该契约。它不依赖 Engine 或具体 provider，新增数值索引算法不得复制另一套比较规则。
 
 ## 扩展等级
 

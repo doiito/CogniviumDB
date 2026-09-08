@@ -75,18 +75,19 @@
 
 ## 10k provider-neutral access path 基线
 
-日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。写入 10,000 个 current Resource，构造单行 exact/prefix/string-range/valid-time 命中和两个高边际、单行交集的偏斜属性；分别执行 100 次查询，并以命中全集的 authority scan 作对照。基准每轮强制校验结果数、planned/actual operator、无降级、候选数和权威复核行数。
+日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。写入 10,000 个 current Resource，构造单行 exact/prefix/string-range/numeric-range/valid-time 命中和两个高边际、单行交集的偏斜属性；分别执行 100 次查询，并以命中全集的 authority scan 作对照。数值字段有 10,000 个 distinct integer，用于同时覆盖有序 posting 与数值统计解析。基准每轮强制校验结果数、planned/actual operator、无降级、候选数和权威复核行数。
 
 | 路径 | P50 | P95 | P99 | Candidate | 权威复核/扫描 |
 |---|---:|---:|---:|---:|---:|
-| ExactIndexLookup + incremental statistics | 790 µs | 871 µs | 1,046 µs | 1 | 1 |
-| PrefixIndexLookup + incremental statistics | 1,613 µs | 2,044 µs | 3,062 µs | 1 | 1 |
-| RangeIndexLookup + incremental statistics | 1,621 µs | 1,932 µs | 2,445 µs | 1 | 1 |
-| TemporalIndexLookup + incremental statistics | 5,201 µs | 6,704 µs | 7,634 µs | 1 | 1 |
-| CandidateIntersect (2 paths) + incremental statistics | 2,142 µs | 2,532 µs | 2,853 µs | 1 after intersection | 1 |
-| AuthorityResourceScan + incremental statistics | 9,007 µs | 10,329 µs | 16,082 µs | — | 10,000 |
+| ExactIndexLookup + incremental statistics | 4 µs | 17 µs | 48 µs | 1 | 1 |
+| PrefixIndexLookup + incremental statistics | 413 µs | 647 µs | 1,522 µs | 1 | 1 |
+| String RangeIndexLookup + incremental statistics | 4 µs | 6 µs | 32 µs | 1 | 1 |
+| Numeric RangeIndexLookup + incremental statistics | 1,942 µs | 2,162 µs | 4,973 µs | 1 | 1 |
+| TemporalIndexLookup + incremental statistics | 2,615 µs | 3,650 µs | 4,140 µs | 1 | 1 |
+| CandidateIntersect (2 paths) + incremental statistics | 1,053 µs | 1,209 µs | 1,580 µs | 1 after intersection | 1 |
+| AuthorityResourceScan + incremental statistics | 8,560 µs | 9,712 µs | 10,616 µs | — | 10,000 |
 
-本轮写入耗时 11.920537556 秒（838.89 writes/s），数据库 10,424,432 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。写入结果受宿主文件同步行为影响，不与此前独立进程的 tmpfs 数字直接比较；查询分位来自同一进程、同一数据集，适合比较本轮六种访问路径。
+本轮写入耗时 0.323489103 秒（30,912.94 writes/s），数据库 10,424,430 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。数值范围端到端时间包含统计目录对目标字段 10,000 个 distinct JSON number 的精确解码，因此高于只有两个 distinct value 的 string range；它仍实际只产生 1 个候选并只权威复核 1 行。后续若把数值统计升级为独立有序聚合，必须先设计其持久恢复与原子 delta 契约，不能以浮点直方图改变语义。
 
 该结果证明访问路径与增量统计目录被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。100k、并发、冷缓存、valid-time 分桶和目标持久介质认证完成前，不外推该比值。
 

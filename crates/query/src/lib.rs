@@ -803,7 +803,7 @@ fn access_method_matches(method: AccessMethod, operator: PredicateOperator, valu
     match method {
         AccessMethod::ExactLookup => operator == PredicateOperator::Equal,
         AccessMethod::RangeLookup => {
-            value.is_string()
+            (value.is_string() || value.is_number())
                 && matches!(
                     operator,
                     PredicateOperator::LessThan
@@ -2323,7 +2323,7 @@ mod tests {
             10,
         )
         .unwrap();
-        let incompatible = QueryStatistics {
+        let compatible = QueryStatistics {
             snapshot: 9,
             fresh: true,
             source: StatisticsSource::IncrementalCatalog,
@@ -2347,10 +2347,10 @@ mod tests {
         };
         assert_eq!(
             BuiltinCostPlanner
-                .plan(&numeric_query, &numeric_logical, &incompatible)
+                .plan(&numeric_query, &numeric_logical, &compatible)
                 .unwrap()
                 .operators[0],
-            PhysicalOperator::AuthorityResourceScan
+            PhysicalOperator::RangeIndexLookup
         );
     }
 }

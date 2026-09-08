@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Bound;
 use std::sync::RwLock;
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
 use cognivium_index_api::{
     CapabilitySet, ConsistencyCapability, DeltaOperation, Index, IndexBuildOutput, IndexBuilder,
     IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
-    IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability,
+    IndexVerificationReport, IndexWatermark, MutableIndex, OrderedScalar, QueryCapability,
 };
 use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
@@ -15,16 +16,19 @@ use cognivium_types::{
 
 type DocumentKey = (String, String);
 type ScalarKey = (String, String, String);
+type OrderedFieldKey = (String, String);
 
 #[derive(Debug, Clone)]
 struct Document {
     fields: BTreeMap<String, String>,
+    ordered_fields: BTreeMap<String, OrderedScalar>,
 }
 
 #[derive(Debug, Default)]
 struct Data {
     documents: HashMap<DocumentKey, Document>,
     exact: BTreeMap<ScalarKey, BTreeSet<String>>,
+    ordered: BTreeMap<OrderedFieldKey, BTreeMap<OrderedScalar, BTreeSet<String>>>,
     watermark: CommitSeq,
 }
 
@@ -127,22 +131,15 @@ impl Index for ScalarIndex {
                 include_lower,
                 include_upper,
                 ..
-            } => data
-                .exact
-                .iter()
-                .filter(|((owner, indexed_field, value), _)| {
-                    owner == tenant
-                        && indexed_field == field
-                        && within_bounds(
-                            value,
-                            lower.as_deref(),
-                            upper.as_deref(),
-                            *include_lower,
-                            *include_upper,
-                        )
-                })
-                .flat_map(|(_, values)| values.iter().cloned())
-                .collect(),
+            } => ordered_range_ids(
+                &data.ordered,
+                tenant,
+                field,
+                lower.as_ref(),
+                upper.as_ref(),
+                *include_lower,
+                *include_upper,
+            )?,
             IndexQuery::Prefix { field, prefix, .. } => data
                 .exact
                 .iter()
@@ -183,6 +180,11 @@ impl Index for ScalarIndex {
                         .iter()
                         .map(|(field, value)| field.len() + value.len())
                         .sum::<usize>()
+                    + document
+                        .ordered_fields
+                        .iter()
+                        .map(|(field, value)| field.len() + ordered_scalar_size(value))
+                        .sum::<usize>()
             })
             .sum::<usize>();
         Ok(IndexStatistics {
@@ -207,6 +209,52 @@ impl Index for ScalarIndex {
                     ));
                 }
             }
+            for (field, value) in &document.ordered_fields {
+                if !data
+                    .ordered
+                    .get(&(tenant.clone(), field.clone()))
+                    .and_then(|postings| postings.get(value))
+                    .is_some_and(|ids| ids.contains(id))
+                {
+                    return Err(StableError::new(
+                        "INDEX_CORRUPT",
+                        "scalar ordered secondary entry is missing",
+                    ));
+                }
+            }
+        }
+        for ((tenant, field, value), ids) in &data.exact {
+            if ids.is_empty()
+                || ids.iter().any(|id| {
+                    data.documents
+                        .get(&(tenant.clone(), id.clone()))
+                        .and_then(|document| document.fields.get(field))
+                        != Some(value)
+                })
+            {
+                return Err(StableError::new(
+                    "INDEX_CORRUPT",
+                    "scalar exact secondary entry is orphaned",
+                ));
+            }
+        }
+        for ((tenant, field), postings) in &data.ordered {
+            if postings.is_empty()
+                || postings.iter().any(|(value, ids)| {
+                    ids.is_empty()
+                        || ids.iter().any(|id| {
+                            data.documents
+                                .get(&(tenant.clone(), id.clone()))
+                                .and_then(|document| document.ordered_fields.get(field))
+                                != Some(value)
+                        })
+                })
+            {
+                return Err(StableError::new(
+                    "INDEX_CORRUPT",
+                    "scalar ordered secondary entry is orphaned",
+                ));
+            }
         }
         Ok(())
     }
@@ -218,29 +266,39 @@ impl MutableIndex for ScalarIndex {
             .data
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "scalar index lock poisoned"))?;
+        let mut next_watermark = data.watermark;
         for delta in deltas {
-            if delta.commit_seq < data.watermark {
+            if delta.commit_seq < next_watermark {
                 return Err(StableError::new(
                     "WATERMARK_REGRESSION",
                     "scalar delta sequence moved backwards",
                 ));
             }
+            next_watermark = delta.commit_seq;
+        }
+        for delta in deltas {
             let key = (
                 delta.tenant.as_str().to_owned(),
                 delta.resource_id.as_str().to_owned(),
             );
-            if let Some(previous) = data.documents.remove(&key) {
-                remove_secondary(&mut data.exact, &key, &previous);
-            }
             match delta.operation {
                 DeltaOperation::Upsert => {
+                    if let Some(previous) = data.documents.remove(&key) {
+                        remove_secondary(&mut data, &key, &previous);
+                    }
                     let document = Document {
                         fields: delta.fields.clone(),
+                        ordered_fields: delta.ordered_fields.clone(),
                     };
-                    add_secondary(&mut data.exact, &key, &document);
+                    add_secondary(&mut data, &key, &document);
                     data.documents.insert(key, document);
                 }
-                DeltaOperation::Delete | DeltaOperation::Noop => {}
+                DeltaOperation::Delete => {
+                    if let Some(previous) = data.documents.remove(&key) {
+                        remove_secondary(&mut data, &key, &previous);
+                    }
+                }
+                DeltaOperation::Noop => {}
             }
             data.watermark = delta.commit_seq;
         }
@@ -298,6 +356,7 @@ impl IndexProvider for ScalarIndexProvider {
                 QueryCapability::Exact,
                 QueryCapability::RelationshipSeek,
                 QueryCapability::Range,
+                QueryCapability::NumericRange,
                 QueryCapability::Prefix,
                 QueryCapability::Temporal,
             ]),
@@ -335,34 +394,48 @@ impl IndexProvider for ScalarIndexProvider {
     }
 }
 
-fn add_secondary(
-    index: &mut BTreeMap<ScalarKey, BTreeSet<String>>,
-    key: &DocumentKey,
-    doc: &Document,
-) {
+fn add_secondary(data: &mut Data, key: &DocumentKey, doc: &Document) {
     for (field, value) in &doc.fields {
-        index
+        data.exact
             .entry((key.0.clone(), field.clone(), value.clone()))
+            .or_default()
+            .insert(key.1.clone());
+    }
+    for (field, value) in &doc.ordered_fields {
+        data.ordered
+            .entry((key.0.clone(), field.clone()))
+            .or_default()
+            .entry(value.clone())
             .or_default()
             .insert(key.1.clone());
     }
 }
 
-fn remove_secondary(
-    index: &mut BTreeMap<ScalarKey, BTreeSet<String>>,
-    key: &DocumentKey,
-    doc: &Document,
-) {
+fn remove_secondary(data: &mut Data, key: &DocumentKey, doc: &Document) {
     let keys: Vec<_> = doc
         .fields
         .iter()
         .map(|(field, value)| (key.0.clone(), field.clone(), value.clone()))
         .collect();
     for scalar_key in keys {
-        if let Some(ids) = index.get_mut(&scalar_key) {
+        if let Some(ids) = data.exact.get_mut(&scalar_key) {
             ids.remove(&key.1);
             if ids.is_empty() {
-                index.remove(&scalar_key);
+                data.exact.remove(&scalar_key);
+            }
+        }
+    }
+    for (field, value) in &doc.ordered_fields {
+        let ordered_key = (key.0.clone(), field.clone());
+        if let Some(postings) = data.ordered.get_mut(&ordered_key) {
+            if let Some(ids) = postings.get_mut(value) {
+                ids.remove(&key.1);
+                if ids.is_empty() {
+                    postings.remove(value);
+                }
+            }
+            if postings.is_empty() {
+                data.ordered.remove(&ordered_key);
             }
         }
     }
@@ -398,28 +471,64 @@ fn query_context(query: &IndexQuery) -> Result<(&str, CommitSeq, usize)> {
     }
 }
 
-fn within_bounds(
-    value: &str,
-    lower: Option<&str>,
-    upper: Option<&str>,
+fn ordered_range_ids(
+    index: &BTreeMap<OrderedFieldKey, BTreeMap<OrderedScalar, BTreeSet<String>>>,
+    tenant: &str,
+    field: &str,
+    lower: Option<&OrderedScalar>,
+    upper: Option<&OrderedScalar>,
     include_lower: bool,
     include_upper: bool,
-) -> bool {
-    let lower_matches = lower.is_none_or(|bound| {
+) -> Result<Vec<String>> {
+    let value_type = lower.or(upper).ok_or_else(|| {
+        StableError::new(
+            "INVALID_RANGE_BOUNDS",
+            "scalar range requires at least one typed bound",
+        )
+    })?;
+    if lower
+        .zip(upper)
+        .is_some_and(|(left, right)| !left.same_type(right))
+    {
+        return Err(StableError::new(
+            "INVALID_RANGE_BOUND_TYPE",
+            "scalar range bounds must use the same type",
+        ));
+    }
+    if lower.zip(upper).is_some_and(|(left, right)| {
+        left > right || left == right && (!include_lower || !include_upper)
+    }) {
+        return Ok(Vec::new());
+    }
+    let Some(postings) = index.get(&(tenant.to_owned(), field.to_owned())) else {
+        return Ok(Vec::new());
+    };
+    let lower_bound = lower.map_or(Bound::Unbounded, |value| {
         if include_lower {
-            value >= bound
+            Bound::Included(value)
         } else {
-            value > bound
+            Bound::Excluded(value)
         }
     });
-    let upper_matches = upper.is_none_or(|bound| {
+    let upper_bound = upper.map_or(Bound::Unbounded, |value| {
         if include_upper {
-            value <= bound
+            Bound::Included(value)
         } else {
-            value < bound
+            Bound::Excluded(value)
         }
     });
-    lower_matches && upper_matches
+    Ok(postings
+        .range((lower_bound, upper_bound))
+        .filter(|(value, _)| value.same_type(value_type))
+        .flat_map(|(_, ids)| ids.iter().cloned())
+        .collect())
+}
+
+fn ordered_scalar_size(value: &OrderedScalar) -> usize {
+    match value {
+        OrderedScalar::Number(value) => value.to_string().len(),
+        OrderedScalar::String(value) => value.len(),
+    }
 }
 
 fn visible_at(fields: &BTreeMap<String, String>, valid_at: i64) -> bool {
@@ -463,19 +572,41 @@ mod tests {
     }
 
     fn delta(seq: u64, tenant: &str, id: &str, fields: &[(&str, &str)]) -> IndexDelta {
+        let fields: BTreeMap<String, String> = fields
+            .iter()
+            .map(|(key, value)| ((*key).into(), (*value).into()))
+            .collect();
         IndexDelta {
             commit_seq: CommitSeq(seq),
             tenant: TenantId::parse(tenant).unwrap(),
             resource_id: ResourceId::parse(id).unwrap(),
             operation: DeltaOperation::Upsert,
-            fields: fields
+            ordered_fields: fields
                 .iter()
-                .map(|(key, value)| ((*key).into(), (*value).into()))
+                .map(|(key, value)| (key.clone(), OrderedScalar::String(value.clone())))
                 .collect(),
+            fields,
             text: None,
             vector: None,
             links: Vec::new(),
         }
+    }
+
+    fn numeric_delta(seq: u64, tenant: &str, id: &str, value: &str) -> IndexDelta {
+        let mut delta = delta(seq, tenant, id, &[("ordinal", value)]);
+        delta.ordered_fields.insert(
+            "ordinal".into(),
+            OrderedScalar::Number(cognivium_index_api::OrderedNumber::parse(value).unwrap()),
+        );
+        delta
+    }
+
+    fn string(value: &str) -> OrderedScalar {
+        OrderedScalar::String(value.into())
+    }
+
+    fn number(value: &str) -> OrderedScalar {
+        OrderedScalar::Number(cognivium_index_api::OrderedNumber::parse(value).unwrap())
     }
 
     #[test]
@@ -523,8 +654,8 @@ mod tests {
                 &IndexQuery::Range {
                     tenant: tenant.clone(),
                     field: "name".into(),
-                    lower: Some("alpha".into()),
-                    upper: Some("beta".into()),
+                    lower: Some(string("alpha")),
+                    upper: Some(string("beta")),
                     include_lower: true,
                     include_upper: false,
                     limit: 10,
@@ -581,6 +712,158 @@ mod tests {
                 .ids
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn numeric_ranges_are_exact_tenant_isolated_and_type_isolated() {
+        let provider_id = ProviderId::parse("scalar").unwrap();
+        let provider = ScalarIndexProvider::new(provider_id.clone());
+        let index = provider
+            .create(descriptor(provider_id), b"{}")
+            .unwrap()
+            .finish()
+            .unwrap()
+            .index;
+        let values = [
+            ("negative-ten", "-10"),
+            ("negative-fraction", "-1.5"),
+            ("zero", "0"),
+            ("two", "2"),
+            ("ten", "10"),
+            ("safe-boundary", "9007199254740992"),
+            ("past-boundary", "9007199254740993"),
+        ];
+        let mut deltas: Vec<_> = values
+            .iter()
+            .map(|(id, value)| numeric_delta(1, "tenant-a", id, value))
+            .collect();
+        deltas.push(numeric_delta(1, "tenant-b", "other-tenant", "2"));
+        let mut lexical = delta(1, "tenant-a", "lexical-ten", &[("ordinal", "10")]);
+        lexical
+            .ordered_fields
+            .insert("ordinal".into(), string("10"));
+        deltas.push(lexical);
+        index.apply(&deltas).unwrap();
+
+        let result = index
+            .search(
+                &IndexQuery::Range {
+                    tenant: TenantId::parse("tenant-a").unwrap(),
+                    field: "ordinal".into(),
+                    lower: Some(number("-1.5")),
+                    upper: Some(number("10")),
+                    include_lower: false,
+                    include_upper: true,
+                    limit: 100,
+                    snapshot: CommitSeq(1),
+                },
+                &mut budget(),
+            )
+            .unwrap();
+        let ids: BTreeSet<_> = result.ids.iter().map(|id| id.as_str()).collect();
+        assert_eq!(ids, BTreeSet::from(["ten", "two", "zero"]));
+
+        let boundary = index
+            .search(
+                &IndexQuery::Range {
+                    tenant: TenantId::parse("tenant-a").unwrap(),
+                    field: "ordinal".into(),
+                    lower: Some(number("9007199254740992")),
+                    upper: Some(number("9007199254740993")),
+                    include_lower: false,
+                    include_upper: true,
+                    limit: 100,
+                    snapshot: CommitSeq(1),
+                },
+                &mut budget(),
+            )
+            .unwrap();
+        assert_eq!(boundary.ids.len(), 1);
+        assert!(boundary.ids.iter().any(|id| id.as_str() == "past-boundary"));
+        index.verify().unwrap();
+    }
+
+    #[test]
+    fn range_validation_updates_deletes_noops_and_batch_preflight_are_atomic() {
+        let provider_id = ProviderId::parse("scalar").unwrap();
+        let provider = ScalarIndexProvider::new(provider_id.clone());
+        let index = provider
+            .create(descriptor(provider_id), b"{}")
+            .unwrap()
+            .finish()
+            .unwrap()
+            .index;
+        index
+            .apply(&[numeric_delta(2, "tenant-a", "resource-1", "1")])
+            .unwrap();
+
+        let mut noop = numeric_delta(3, "tenant-a", "resource-1", "999");
+        noop.operation = DeltaOperation::Noop;
+        index.apply(&[noop]).unwrap();
+        let exact = index
+            .search(
+                &IndexQuery::Exact {
+                    tenant: TenantId::parse("tenant-a").unwrap(),
+                    field: "ordinal".into(),
+                    value: "1".into(),
+                    snapshot: CommitSeq(3),
+                },
+                &mut budget(),
+            )
+            .unwrap();
+        assert_eq!(exact.ids.len(), 1);
+
+        let invalid = IndexQuery::Range {
+            tenant: TenantId::parse("tenant-a").unwrap(),
+            field: "ordinal".into(),
+            lower: Some(number("1")),
+            upper: Some(string("2")),
+            include_lower: true,
+            include_upper: true,
+            limit: 100,
+            snapshot: CommitSeq(3),
+        };
+        assert_eq!(
+            index.search(&invalid, &mut budget()).unwrap_err().code,
+            "INVALID_RANGE_BOUND_TYPE"
+        );
+        let contradictory = IndexQuery::Range {
+            tenant: TenantId::parse("tenant-a").unwrap(),
+            field: "ordinal".into(),
+            lower: Some(number("2")),
+            upper: Some(number("1")),
+            include_lower: true,
+            include_upper: true,
+            limit: 100,
+            snapshot: CommitSeq(3),
+        };
+        assert!(
+            index
+                .search(&contradictory, &mut budget())
+                .unwrap()
+                .ids
+                .is_empty()
+        );
+
+        let before = index.statistics().unwrap();
+        assert!(
+            index
+                .apply(&[
+                    numeric_delta(4, "tenant-a", "resource-2", "2"),
+                    numeric_delta(2, "tenant-a", "resource-3", "3"),
+                ])
+                .is_err()
+        );
+        assert_eq!(index.statistics().unwrap().entries, before.entries);
+        assert_eq!(index.watermark().delta_seq, CommitSeq(3));
+
+        let mut update = numeric_delta(4, "tenant-a", "resource-1", "10");
+        index.apply(&[update.clone()]).unwrap();
+        update.commit_seq = CommitSeq(5);
+        update.operation = DeltaOperation::Delete;
+        index.apply(&[update]).unwrap();
+        index.verify().unwrap();
+        assert_eq!(index.statistics().unwrap().entries, 0);
     }
 
     #[test]

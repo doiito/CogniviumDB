@@ -56,7 +56,7 @@ MutableIndex 额外提供批量 apply 与 flush；IndexBuilder 提供 ingest 和
 能力是结构化集合：
 
 - domain：Node、Edge、Claim、Chunk、Artifact。
-- query：Exact、Range、Prefix、Phrase、VectorKnn、GraphExpand、Temporal。
+- query：Exact、Range、NumericRange、Prefix、Phrase、VectorKnn、GraphExpand、Temporal、RelationshipSeek。
 - filter：PreFilter、InlineFilter、PostFilter。
 - consistency：Synchronous、DeltaAware、EventuallyConsistent。
 - score：None、Distance、BM25、CustomMonotonic。
@@ -64,6 +64,8 @@ MutableIndex 额外提供批量 apply 与 flush；IndexBuilder 提供 ingest 和
 - mutation：Insert、Update、Delete、BulkReplace。
 
 优化器只生成 provider 明确声明且通过 schema validation 的计划。
+
+`Range` envelope 使用 `OrderedScalar` typed bound；string range 要求 `Range`，number range 同时要求 `Range + NumericRange`。`IndexDelta` 分离用于 exact/prefix 兼容的显示 `fields` 与用于有序访问的 `ordered_fields`。旧 generation 未声明 `NumericRange` 时只能使用权威路径，不能根据当前 provider 二进制能力越过 descriptor。
 
 ## 生命周期
 

@@ -1,6 +1,6 @@
 # ADR 0020：类型化数值范围 Codec
 
-- 状态：Accepted
+- 状态：Implemented
 - 日期：2026-09-08
 
 ## 背景

@@ -4,6 +4,7 @@ mod access;
 mod relationship_access;
 
 use access::*;
+use cognivium_scalar::{OrderedNumber, OrderedScalar};
 use relationship_access::*;
 
 impl Database {
@@ -189,6 +190,7 @@ pub(super) struct QueryAccessCapabilities {
     claim_exact: Option<u64>,
     resource_exact: Option<u64>,
     resource_range: Option<u64>,
+    resource_numeric_range: Option<u64>,
     resource_prefix: Option<u64>,
     resource_temporal: Option<u64>,
     claim_relationship_seek: Option<u64>,
@@ -209,6 +211,7 @@ impl QueryAccessCapabilities {
                 Domain::Resource,
                 QueryCapability::Range,
             ),
+            resource_numeric_range: numeric_range_watermark(resource, Domain::Resource),
             resource_prefix: capability_watermark(
                 resource,
                 Domain::Resource,
@@ -223,6 +226,21 @@ impl QueryAccessCapabilities {
             resource_relationship_seek: relationship_seek_watermark(resource, Domain::Resource),
         }
     }
+}
+
+fn numeric_range_watermark(index: &dyn Index, domain: Domain) -> Option<u64> {
+    (index.descriptor().domain == domain
+        && index
+            .descriptor()
+            .capabilities
+            .queries
+            .contains(&QueryCapability::Range)
+        && index
+            .descriptor()
+            .capabilities
+            .queries
+            .contains(&QueryCapability::NumericRange))
+    .then_some(index.watermark().delta_seq.0)
 }
 
 fn relationship_seek_watermark(index: &dyn Index, domain: Domain) -> Option<u64> {
@@ -724,6 +742,16 @@ pub(super) fn predicate_access_method(
                         .resource_range
                         .map(|watermark| (AccessMethod::RangeLookup, watermark))
                 }
+                PredicateOperator::LessThan
+                | PredicateOperator::LessThanOrEqual
+                | PredicateOperator::GreaterThan
+                | PredicateOperator::GreaterThanOrEqual
+                    if predicate.value.is_number() =>
+                {
+                    capabilities
+                        .resource_numeric_range
+                        .map(|watermark| (AccessMethod::RangeLookup, watermark))
+                }
                 _ => None,
             }
         }
@@ -758,42 +786,47 @@ pub(super) fn catalog_predicate_rows(
         PredicateOperator::StartsWith => predicate.value.as_str().map_or(0, |prefix| {
             statistics.string_prefix_frequency(tenant, domain, &predicate.field, prefix)
         }),
-        PredicateOperator::LessThan => predicate.value.as_str().map_or(0, |upper| {
-            statistics.string_range_frequency(
+        PredicateOperator::LessThan => {
+            ordered_catalog_frequency(statistics, tenant, domain, predicate, false, true)
+        }
+        PredicateOperator::LessThanOrEqual => {
+            ordered_catalog_frequency(statistics, tenant, domain, predicate, true, true)
+        }
+        PredicateOperator::GreaterThan => {
+            ordered_catalog_frequency(statistics, tenant, domain, predicate, false, false)
+        }
+        PredicateOperator::GreaterThanOrEqual => {
+            ordered_catalog_frequency(statistics, tenant, domain, predicate, true, false)
+        }
+    }
+}
+
+fn ordered_catalog_frequency(
+    statistics: &StatisticsCatalog,
+    tenant: &str,
+    domain: StatisticsDomain,
+    predicate: &BoundPredicate,
+    inclusive: bool,
+    upper: bool,
+) -> u64 {
+    match &predicate.value {
+        serde_json::Value::String(value) => statistics.string_range_frequency(
+            tenant,
+            domain,
+            &predicate.field,
+            (!upper).then_some((value.as_str(), inclusive)),
+            upper.then_some((value.as_str(), inclusive)),
+        ),
+        serde_json::Value::Number(value) => OrderedNumber::from_json(value).map_or(0, |value| {
+            statistics.number_range_frequency(
                 tenant,
                 domain,
                 &predicate.field,
-                None,
-                Some((upper, false)),
+                (!upper).then_some((&value, inclusive)),
+                upper.then_some((&value, inclusive)),
             )
         }),
-        PredicateOperator::LessThanOrEqual => predicate.value.as_str().map_or(0, |upper| {
-            statistics.string_range_frequency(
-                tenant,
-                domain,
-                &predicate.field,
-                None,
-                Some((upper, true)),
-            )
-        }),
-        PredicateOperator::GreaterThan => predicate.value.as_str().map_or(0, |lower| {
-            statistics.string_range_frequency(
-                tenant,
-                domain,
-                &predicate.field,
-                Some((lower, false)),
-                None,
-            )
-        }),
-        PredicateOperator::GreaterThanOrEqual => predicate.value.as_str().map_or(0, |lower| {
-            statistics.string_range_frequency(
-                tenant,
-                domain,
-                &predicate.field,
-                Some((lower, true)),
-                None,
-            )
-        }),
+        _ => 0,
     }
 }
 
@@ -1213,7 +1246,7 @@ pub(super) fn index_query_for_access(
             if access.entity == EntityKind::Resource =>
         {
             let predicate = predicate?;
-            let value = predicate.value.as_str()?.to_owned();
+            let value = OrderedScalar::from_json(&predicate.value).ok().flatten()?;
             let (lower, upper, include_lower, include_upper) = match predicate.operator {
                 PredicateOperator::LessThan => (None, Some(value), false, false),
                 PredicateOperator::LessThanOrEqual => (None, Some(value), false, true),
@@ -1232,7 +1265,11 @@ pub(super) fn index_query_for_access(
                     limit: usize::MAX,
                     snapshot,
                 },
-                QueryCapability::Range,
+                if predicate.value.is_number() {
+                    QueryCapability::NumericRange
+                } else {
+                    QueryCapability::Range
+                },
                 PhysicalOperator::RangeIndexLookup,
             ))
         }
@@ -2169,13 +2206,10 @@ pub(super) fn compare_predicate_values(
             Some(left.cmp(right))
         }
         (serde_json::Value::Number(left), serde_json::Value::Number(right)) => {
-            match (left.as_i64(), right.as_i64()) {
-                (Some(left), Some(right)) => Some(left.cmp(&right)),
-                _ => left
-                    .as_f64()
-                    .zip(right.as_f64())
-                    .map(|(left, right)| left.total_cmp(&right)),
-            }
+            OrderedNumber::from_json(left)
+                .ok()
+                .zip(OrderedNumber::from_json(right).ok())
+                .map(|(left, right)| left.cmp(&right))
         }
         _ => None,
     }

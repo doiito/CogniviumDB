@@ -1,6 +1,6 @@
 # Scalar/Temporal IndexProvider 与 Generation 生命周期设计
 
-状态：Implemented v1；持久 artifact 与并发压力门禁仍按需求矩阵推进
+状态：Implemented v2（typed number range）；持久 artifact 与并发压力门禁仍按需求矩阵推进
 
 ## 目标
 
@@ -9,7 +9,7 @@
 ## 查询 envelope
 
 - `Exact(field, value)`：完全相等。
-- `Range(field, lower, upper, include_lower, include_upper, limit)`：UTF-8 bytewise 稳定顺序；类型化数值必须在 binder 层转换为可排序编码。
+- `Range(field, lower, upper, include_lower, include_upper, limit)`：bound 是 `OrderedScalar::{String, Number}`；string 使用稳定字典序，number 使用精确十进制全序，不经 `f64`。
 - `Prefix(field, prefix, limit)`：字段值前缀，不代替全文 phrase 检索。
 - `Temporal(valid_at, limit)`：使用 delta 的 `valid_from` 与可选 `valid_to`，语义为左闭右开。
 
@@ -19,12 +19,14 @@
 
 v1 scalar provider 是可重建内存实现：
 
-- 权威 document table：`(tenant, resource_id) -> fields`;
+- 权威 document table：`(tenant, resource_id) -> { fields, ordered_fields }`;
 - exact table：`(tenant, field, value) -> ordered ResourceId set`;
-- range table：`(tenant, field, value) -> ordered ResourceId set`;
+- typed range table：`(tenant, field) -> ordered map<OrderedScalar, ordered ResourceId set>`；string/number 类型域显式隔离；
 - temporal table：以 document 中已验证的边界执行有界过滤。
 
-upsert 先从二级结构移除旧值，再发布新值；delete 移除所有二级项；noop 只推进 watermark。同一 delta 重放幂等，commit sequence 倒退拒绝。
+upsert 先从 exact/ordered 二级结构移除旧值，再发布新值；delete 移除所有二级项；noop 只推进 watermark。同一 delta 重放幂等。批次在任何 mutation 前预检完整 commit sequence 单调性，后段倒退不会留下前段部分写入。verify 从 document 到 posting、再从 posting 到 document 做双向检查。
+
+数值范围只有 descriptor 同时声明 `Range` 和 `NumericRange` 才参与规划；旧 generation 缺少新能力时精确回退。索引返回的 ID 只是候选，Engine 仍以原始 JSON typed value 完成全部谓词和权限复核。
 
 ## Generation Catalog
 
@@ -46,7 +48,8 @@ CandidateSet 中的 tenant 过滤只是候选削减，`authoritative_acl_checked
 
 ## 测试门禁
 
-- exact/range/prefix/temporal 与精确 oracle 差分。
+- exact/string-range/numeric-range/prefix/temporal 与精确 oracle 差分。
+- number 覆盖负数、零、小数、指数、超过浮点安全整数边界的相邻大整数、开闭边界及 string/number 隔离。
 - update/delete/noop、tenant 隔离、limit、budget、stale watermark。
 - generation create/catch-up/activate/rollback 的恢复和故障点。
 - 旧 generation reader lease 与回收竞态。

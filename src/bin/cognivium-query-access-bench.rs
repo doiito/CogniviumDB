@@ -37,6 +37,7 @@ struct Report {
     selective_exact: AccessMeasurement,
     selective_prefix: AccessMeasurement,
     selective_range: AccessMeasurement,
+    selective_numeric_range: AccessMeasurement,
     selective_temporal: AccessMeasurement,
     selective_intersection: AccessMeasurement,
     broad_scan: AccessMeasurement,
@@ -127,6 +128,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "RangeIndexLookup",
         1,
     )?;
+    let selective_numeric_range = measure(
+        &db,
+        args.records,
+        args.query_iterations,
+        "MATCH (r:Resource) WHERE r.attr.ordinal < 1 RETURN r.id LIMIT 100",
+        1,
+        "RangeIndexLookup",
+        150,
+    )?;
     let selective_temporal = measure(
         &db,
         args.records,
@@ -163,6 +173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         selective_exact,
         selective_prefix,
         selective_range,
+        selective_numeric_range,
         selective_temporal,
         selective_intersection,
         broad_scan,
