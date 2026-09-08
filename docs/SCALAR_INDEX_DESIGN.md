@@ -15,6 +15,8 @@
 
 所有 envelope 必须携带 tenant、snapshot 和 limit。provider 在 snapshot 高于 delta watermark 时返回 `INDEX_STALE`；历史 snapshot 能力未声明时，planner 必须精确回退。
 
+同 alias/field/type 的多个范围谓词在 Engine `scalar_access` 模块中规范为最严格 lower/upper，并编码为一次 bounded Range envelope；number/string 不跨类型合并。不同字段仍由 Planner 按成本选择单路或候选交集。constraint 只引用 bound predicate ordinal，Planner 与 Executor 均重新验证方向、字段、类型和能力。
+
 ## 物理结构
 
 v1 scalar provider 是可重建内存实现：

@@ -75,19 +75,21 @@
 
 ## 10k provider-neutral access path 基线
 
-日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。写入 10,000 个 current Resource，构造单行 exact/prefix/string-range/numeric-range/valid-time 命中和两个高边际、单行交集的偏斜属性；分别执行 100 次查询，并以命中全集的 authority scan 作对照。数值字段有 10,000 个 distinct integer，用于同时覆盖有序 posting 与数值统计解析。基准每轮强制校验结果数、planned/actual operator、无降级、候选数和权威复核行数。
+日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。写入 10,000 个 current Resource，构造单行 exact/prefix/string-range/numeric-range/同字段 bounded string-range/同字段 bounded numeric-range/valid-time 命中和两个高边际、单行交集的偏斜属性；分别执行 100 次查询，并以命中全集的 authority scan 作对照。数值字段有 10,000 个 distinct integer，用于同时覆盖有序 posting 与数值统计解析。基准每轮强制校验结果数、planned/actual operator、无降级、候选数和权威复核行数。
 
 | 路径 | P50 | P95 | P99 | Candidate | 权威复核/扫描 |
 |---|---:|---:|---:|---:|---:|
-| ExactIndexLookup + incremental statistics | 4 µs | 17 µs | 48 µs | 1 | 1 |
-| PrefixIndexLookup + incremental statistics | 413 µs | 647 µs | 1,522 µs | 1 | 1 |
-| String RangeIndexLookup + incremental statistics | 4 µs | 6 µs | 32 µs | 1 | 1 |
-| Numeric RangeIndexLookup + incremental statistics | 1,942 µs | 2,162 µs | 4,973 µs | 1 | 1 |
-| TemporalIndexLookup + incremental statistics | 2,615 µs | 3,650 µs | 4,140 µs | 1 | 1 |
-| CandidateIntersect (2 paths) + incremental statistics | 1,053 µs | 1,209 µs | 1,580 µs | 1 after intersection | 1 |
-| AuthorityResourceScan + incremental statistics | 8,560 µs | 9,712 µs | 10,616 µs | — | 10,000 |
+| ExactIndexLookup + incremental statistics | 4 µs | 6 µs | 53 µs | 1 | 1 |
+| PrefixIndexLookup + incremental statistics | 435 µs | 599 µs | 1,736 µs | 1 | 1 |
+| String RangeIndexLookup + incremental statistics | 4 µs | 6 µs | 26 µs | 1 | 1 |
+| Numeric RangeIndexLookup + incremental statistics | 1,848 µs | 2,194 µs | 4,966 µs | 1 | 1 |
+| Bounded String RangeIndexLookup + incremental statistics | 5 µs | 6 µs | 23 µs | 1 | 1 |
+| Bounded Numeric RangeIndexLookup + incremental statistics | 1,923 µs | 2,197 µs | 2,899 µs | 1 | 1 |
+| TemporalIndexLookup + incremental statistics | 2,748 µs | 3,895 µs | 4,243 µs | 1 | 1 |
+| CandidateIntersect (2 paths) + incremental statistics | 1,079 µs | 1,249 µs | 1,596 µs | 1 after intersection | 1 |
+| AuthorityResourceScan + incremental statistics | 8,869 µs | 10,074 µs | 10,404 µs | — | 10,000 |
 
-本轮写入耗时 0.323489103 秒（30,912.94 writes/s），数据库 10,424,430 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。数值范围端到端时间包含统计目录对目标字段 10,000 个 distinct JSON number 的精确解码，因此高于只有两个 distinct value 的 string range；它仍实际只产生 1 个候选并只权威复核 1 行。后续若把数值统计升级为独立有序聚合，必须先设计其持久恢复与原子 delta 契约，不能以浮点直方图改变语义。
+本轮写入耗时 0.326035702 秒（30,671.49 writes/s），数据库 10,424,430 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。两条 bounded 路径都只发起一次 provider 查询、只产生 1 个候选并只权威复核 1 行；同字段上下界不再形成两次 lookup 或较宽的单侧候选。数值范围端到端时间包含统计目录对目标字段 10,000 个 distinct JSON number 的精确解码，因此高于只有两个 distinct value 的 string range。首次 bounded numeric 运行的 P50 为 2,877 µs；让 filtered-row 估算复用同一规范化区间、消除两个单侧统计解析后降至 1,923 µs。后续若把数值统计升级为独立有序聚合，必须先设计其持久恢复与原子 delta 契约，不能以浮点直方图改变语义。
 
 该结果证明访问路径与增量统计目录被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。100k、并发、冷缓存、valid-time 分桶和目标持久介质认证完成前，不外推该比值。
 

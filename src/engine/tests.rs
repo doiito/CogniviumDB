@@ -2445,9 +2445,43 @@ fn exact_resource_access_path_matches_authority_and_degrades_safely() {
         ranged.plan.actual_access_operator,
         Some(PhysicalOperator::RangeIndexLookup)
     );
-    assert_eq!(ranged.plan.candidate_rows_by_path, vec![10]);
-    assert_eq!(ranged.plan.candidate_rows, Some(10));
-    assert_eq!(ranged.plan.scanned_rows, Some(10));
+    assert_eq!(ranged.plan.candidate_rows_by_path, vec![3]);
+    assert_eq!(ranged.plan.candidate_rows, Some(3));
+    assert_eq!(ranged.plan.scanned_rows, Some(3));
+
+    let closed_point = db
+        .query(
+            "tenant-a",
+            &QueryRequest {
+                cypher: "MATCH (r:Resource) WHERE r.attr.rank >= 7 AND r.attr.rank <= 7 RETURN COUNT(*) LIMIT 1".into(),
+                parameters: BTreeMap::new(),
+                ..request.clone()
+            },
+        )
+        .unwrap();
+    assert_eq!(closed_point.rows, vec![serde_json::json!({"count": 1})]);
+    assert_eq!(
+        closed_point.plan.actual_access_operator,
+        Some(PhysicalOperator::RangeIndexLookup)
+    );
+    assert_eq!(closed_point.plan.candidate_rows, Some(1));
+
+    let contradictory = db
+        .query(
+            "tenant-a",
+            &QueryRequest {
+                cypher: "MATCH (r:Resource) WHERE r.attr.rank >= 7 AND r.attr.rank < 7 RETURN COUNT(*) LIMIT 1".into(),
+                parameters: BTreeMap::new(),
+                ..request.clone()
+            },
+        )
+        .unwrap();
+    assert_eq!(contradictory.rows, vec![serde_json::json!({"count": 0})]);
+    assert_eq!(
+        contradictory.plan.actual_access_operator,
+        Some(PhysicalOperator::RangeIndexLookup)
+    );
+    assert_eq!(contradictory.plan.candidate_rows, Some(0));
 
     let prefixed = db
         .query(

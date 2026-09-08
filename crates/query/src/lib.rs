@@ -223,7 +223,14 @@ pub enum AccessMethod {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AccessConstraint {
-    Predicate { ordinal: u32 },
+    Predicate {
+        ordinal: u32,
+    },
+    Range {
+        field: String,
+        lower_ordinal: Option<u32>,
+        upper_ordinal: Option<u32>,
+    },
     ValidTime,
 }
 
@@ -604,10 +611,73 @@ fn access_candidate_matches(
                 predicate.alias == candidate.alias
                     && access_method_matches(candidate.method, predicate.operator, &predicate.value)
             }),
+        AccessConstraint::Range {
+            field,
+            lower_ordinal,
+            upper_ordinal,
+        } => {
+            candidate.method == AccessMethod::RangeLookup
+                && (lower_ordinal.is_some() || upper_ordinal.is_some())
+                && range_bound_predicate(query, &candidate.alias, field, *lower_ordinal, true)
+                    .zip(range_bound_predicate(
+                        query,
+                        &candidate.alias,
+                        field,
+                        *upper_ordinal,
+                        false,
+                    ))
+                    .is_some_and(|(lower, upper)| match (lower, upper) {
+                        (Some(lower), Some(upper)) => ordered_value_type(lower)
+                            .zip(ordered_value_type(upper))
+                            .is_some_and(|(left, right)| left == right),
+                        (Some(value), None) | (None, Some(value)) => {
+                            ordered_value_type(value).is_some()
+                        }
+                        (None, None) => false,
+                    })
+        }
         AccessConstraint::ValidTime => {
             candidate.method == AccessMethod::TemporalLookup
                 && candidate.entity == EntityKind::Resource
         }
+    }
+}
+
+fn range_bound_predicate<'a>(
+    query: &'a BoundQuery,
+    alias: &str,
+    field: &str,
+    ordinal: Option<u32>,
+    lower: bool,
+) -> Option<Option<&'a Value>> {
+    let Some(ordinal) = ordinal else {
+        return Some(None);
+    };
+    let predicate = usize::try_from(ordinal)
+        .ok()
+        .and_then(|ordinal| query.predicates.get(ordinal))?;
+    let direction_matches = if lower {
+        matches!(
+            predicate.operator,
+            PredicateOperator::GreaterThan | PredicateOperator::GreaterThanOrEqual
+        )
+    } else {
+        matches!(
+            predicate.operator,
+            PredicateOperator::LessThan | PredicateOperator::LessThanOrEqual
+        )
+    };
+    (predicate.alias == alias && predicate.field == field && direction_matches)
+        .then_some(Some(&predicate.value))
+}
+
+fn ordered_value_type(value: &Value) -> Option<bool> {
+    if value.is_number() {
+        Some(true)
+    } else if value.is_string() {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -2351,6 +2421,104 @@ mod tests {
                 .unwrap()
                 .operators[0],
             PhysicalOperator::RangeIndexLookup
+        );
+    }
+
+    #[test]
+    fn cost_planner_validates_bounded_range_constraints_fail_closed() {
+        let (query, logical) = compile(
+            "MATCH (r:Resource) WHERE r.attr.rank >= 7 AND r.attr.rank < 10 RETURN r.id LIMIT 5",
+            &BTreeMap::new(),
+            9,
+            1,
+            10,
+        )
+        .unwrap();
+        let candidate = AccessPathCandidate {
+            method: AccessMethod::RangeLookup,
+            entity: EntityKind::Resource,
+            alias: "r".into(),
+            constraint: AccessConstraint::Range {
+                field: "attr.rank".into(),
+                lower_ordinal: Some(0),
+                upper_ordinal: Some(1),
+            },
+            estimated_rows: 3,
+            estimated_cost: 2,
+            watermark: 9,
+        };
+        let statistics = QueryStatistics {
+            snapshot: 9,
+            fresh: true,
+            source: StatisticsSource::IncrementalCatalog,
+            claim_rows: 0,
+            resource_rows: 1_000,
+            evidence_rows: 0,
+            left_filtered_rows: 3,
+            right_filtered_rows: 0,
+            average_degree_milli: 0,
+            index_watermark: 9,
+            access_paths: vec![candidate.clone()],
+            relationship_seeks: Vec::new(),
+        };
+        let plan = BuiltinCostPlanner
+            .plan(&query, &logical, &statistics)
+            .unwrap();
+        assert_eq!(plan.operators[0], PhysicalOperator::RangeIndexLookup);
+        assert_eq!(plan.access_paths[0].constraint, candidate.constraint);
+
+        for malformed in [
+            AccessConstraint::Range {
+                field: "attr.other".into(),
+                lower_ordinal: Some(0),
+                upper_ordinal: Some(1),
+            },
+            AccessConstraint::Range {
+                field: "attr.rank".into(),
+                lower_ordinal: Some(1),
+                upper_ordinal: Some(0),
+            },
+            AccessConstraint::Range {
+                field: "attr.rank".into(),
+                lower_ordinal: None,
+                upper_ordinal: None,
+            },
+            AccessConstraint::Range {
+                field: "attr.rank".into(),
+                lower_ordinal: Some(99),
+                upper_ordinal: Some(1),
+            },
+        ] {
+            let malformed_statistics = QueryStatistics {
+                access_paths: vec![AccessPathCandidate {
+                    constraint: malformed,
+                    ..candidate.clone()
+                }],
+                ..statistics.clone()
+            };
+            assert_eq!(
+                BuiltinCostPlanner
+                    .plan(&query, &logical, &malformed_statistics)
+                    .unwrap()
+                    .operators[0],
+                PhysicalOperator::AuthorityResourceScan
+            );
+        }
+
+        let (mixed_query, mixed_logical) = compile(
+            "MATCH (r:Resource) WHERE r.attr.rank >= 7 AND r.attr.rank < 'z' RETURN r.id LIMIT 5",
+            &BTreeMap::new(),
+            9,
+            1,
+            10,
+        )
+        .unwrap();
+        assert_eq!(
+            BuiltinCostPlanner
+                .plan(&mixed_query, &mixed_logical, &statistics)
+                .unwrap()
+                .operators[0],
+            PhysicalOperator::AuthorityResourceScan
         );
     }
 }

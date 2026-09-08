@@ -166,8 +166,10 @@ echo "${index_access_query}" | grep -q '"actual_access_operator":"exact_index_lo
 echo "${index_access_query}" | grep -q '"candidate_rows":1'
 echo "${index_access_query}" | grep -q '"statistics_source":"incremental_catalog"'
 echo "${index_access_query}" | grep -q '"degraded":false'
-typed_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (r:Resource) WHERE r.kind >= '\''artifact'\'' AND r.kind < '\''z'\'' RETURN COUNT(*) LIMIT 1","valid_time":1,"max_rows":10,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
-echo "${typed_range_query}" | grep -q '"count":3'
+typed_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.kind >= '\''artifact'\'' AND r.kind < '\''b'\'' RETURN COUNT(*) LIMIT 1","valid_time":1,"max_rows":10,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
+echo "${typed_range_query}" | grep -q '"count":1'
+echo "${typed_range_query}" | grep -q '"actual_access_operator":"range_index_lookup"'
+echo "${typed_range_query}" | grep -q '"candidate_rows_by_path":\[1\]'
 selective_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.kind < '\''b'\'' RETURN r.id LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${selective_range_query}" | grep -q "${artifact_id}"
 echo "${selective_range_query}" | grep -q '"physical_operators":\["range_index_lookup"'
@@ -219,7 +221,7 @@ echo "${temporal_access_query}" | grep -q 'composed-access-0'
 echo "${temporal_access_query}" | grep -q '"physical_operators":\["temporal_index_lookup"'
 echo "${temporal_access_query}" | grep -q '"actual_access_operator":"temporal_index_lookup"'
 echo "${temporal_access_query}" | grep -q '"candidate_rows":4'
-numeric_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.ordinal < 1 RETURN r.id LIMIT 100","valid_time":150,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
+numeric_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.ordinal >= 0 AND r.attr.ordinal < 1 RETURN r.id LIMIT 100","valid_time":150,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${numeric_range_query}" | grep -q 'composed-access-0'
 echo "${numeric_range_query}" | grep -q '"physical_operators":\["range_index_lookup"'
 echo "${numeric_range_query}" | grep -q '"actual_access_operator":"range_index_lookup"'
@@ -256,7 +258,7 @@ curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-typ
 restarted_relationship_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (c:Claim)-[:SUBJECT]->(r:Resource) WHERE c.subject = '\''entity:server-2'\'' AND r.kind = '\''entity'\'' RETURN c.id, r.id LIMIT 10","valid_time":1,"max_rows":10}')"
 echo "${restarted_relationship_query}" | grep -q 'resource-server-2'
 echo "${restarted_relationship_query}" | grep -q '"actual_access_operator":"relationship_endpoint_lookup"'
-restarted_numeric_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.ordinal < 1 RETURN r.id LIMIT 100","valid_time":150,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
+restarted_numeric_range_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.ordinal >= 0 AND r.attr.ordinal < 1 RETURN r.id LIMIT 100","valid_time":150,"max_rows":100,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${restarted_numeric_range_query}" | grep -q 'composed-access-0'
 echo "${restarted_numeric_range_query}" | grep -q '"actual_access_operator":"range_index_lookup"'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim)-[:RELATED*1..2]->(n:Claim) WHERE c.subject = '\''path:2'\'' RETURN n.subject LIMIT 10","valid_time":1,"max_rows":10}' | grep -q 'entity:server-2'

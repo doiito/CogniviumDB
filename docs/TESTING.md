@@ -6,8 +6,8 @@
 - 状态机：幂等、提交序列、review/reject/verified、资源版本/tombstone、Memory TTL、CDC cursor、Ontology/ProjectionSet generation 与 CAS、索引 retired/reclaimed 终态、租户隔离。
 - 恢复：正常重放、尾部半帧、CRC 损坏、重启后索引一致性；索引制品覆盖 file/directory sync、rename 故障注入、半成品不可见、manifest/file 篡改、符号链接、quarantine 和受限 purge；BM25/ANN 覆盖确定性二进制 artifact 往返、provider 结构复核、查询等价、reader lease、orphan 协调与回收后备份恢复。
 - 集成：真实临时目录中的 ingest、查询、verify、backup/restore。
-- E2E：启动服务进程，用 HTTP 完成鉴权、Context 证明、canonical semantic transaction、ShapeSet 写门禁、Ontology inference、Projection shadow build/activate/materialization、参数化双时态查询/Explain、provider-neutral exact/string-range/numeric-range/prefix/temporal index access、多谓词 candidate intersection、双向关系端点 seek 与 restart 等价性、知识、Resource/Artifact/Chunk、Memory、Provenance、ExecutionReceipt、CDC cursor、BM25/ANN shadow build/activate、delta 超限精确降级与 maintenance 自愈、retired generation reclaim、checkpoint、artifact-aware backup 和重启恢复。
-- 非功能：固定数据集的写入和查询吞吐、P50/P95/P99、恢复时间与数据库尺寸；`cognivium-query-access-bench` 对拍 exact/prefix/string-range/numeric-range/temporal/intersection 与 authority，`cognivium-relationship-access-bench` 在 10k+10k 数据上逐轮对拍双向 endpoint seek 与 historical authority oracle，并校验 strategy、每路候选数、权威复核和 join 行数。
+- E2E：启动服务进程，用 HTTP 完成鉴权、Context 证明、canonical semantic transaction、ShapeSet 写门禁、Ontology inference、Projection shadow build/activate/materialization、参数化双时态查询/Explain、provider-neutral exact/单侧与 bounded string/numeric range/prefix/temporal index access、多谓词 candidate intersection、双向关系端点 seek 与 restart 等价性、知识、Resource/Artifact/Chunk、Memory、Provenance、ExecutionReceipt、CDC cursor、BM25/ANN shadow build/activate、delta 超限精确降级与 maintenance 自愈、retired generation reclaim、checkpoint、artifact-aware backup 和重启恢复。
+- 非功能：固定数据集的写入和查询吞吐、P50/P95/P99、恢复时间与数据库尺寸；`cognivium-query-access-bench` 对拍 exact/prefix/单侧与 bounded string/numeric range/temporal/intersection 与 authority，`cognivium-relationship-access-bench` 在 10k+10k 数据上逐轮对拍双向 endpoint seek 与 historical authority oracle，并校验 strategy、每路候选数、权威复核和 join 行数。
 
 ## 合并门禁
 

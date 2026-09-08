@@ -184,7 +184,7 @@ fn numeric_range_is_exact_typed_tenant_safe_restartable_and_capability_gated() {
     )
     .unwrap();
     let request = query_request(
-        "EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.ordinal > 9007199254740992 RETURN r.id ORDER BY r.id LIMIT 100",
+        "EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.ordinal > 9007199254740992 AND r.attr.ordinal <= 9007199254740993 RETURN r.id ORDER BY r.id LIMIT 100",
         1,
     );
 
@@ -220,6 +220,72 @@ fn numeric_range_is_exact_typed_tenant_safe_restartable_and_capability_gated() {
         request.max_rows,
     )
     .unwrap();
+    let current_statistics = query_statistics(
+        &state,
+        "tenant-a",
+        &bound,
+        resource_index.watermark().delta_seq.0,
+        QueryAccessCapabilities::from_indexes(claim_index.as_ref(), resource_index.as_ref()),
+    );
+    let current_plan = BuiltinCostPlanner
+        .plan(&bound, &logical, &current_statistics)
+        .unwrap();
+    assert!(matches!(
+        current_plan.access_paths[0].constraint,
+        AccessConstraint::Range {
+            lower_ordinal: Some(0),
+            upper_ordinal: Some(1),
+            ..
+        }
+    ));
+    let limits = QueryExecutionLimits {
+        max_scan_rows: 100,
+        max_join_build_rows: 100,
+        max_path_frontier: 100,
+        max_expanded_edges: 1_000,
+        max_sort_rows: 100,
+    };
+    let mut authority_plan = current_plan.clone();
+    authority_plan.access_paths.clear();
+    authority_plan.operators[0] = PhysicalOperator::AuthorityResourceScan;
+    let authority = execute_bound_query(
+        &state,
+        "tenant-a",
+        &bound,
+        &authority_plan,
+        QueryExecutionContext {
+            started: Instant::now(),
+            deadline: Duration::from_secs(1),
+            limits,
+            claim_index: claim_index.as_ref(),
+            resource_index: resource_index.as_ref(),
+        },
+    )
+    .unwrap();
+    let failing = FailAfterFirstIndex {
+        inner: resource_index.as_ref(),
+        searches: AtomicU64::new(1),
+    };
+    let fallback = execute_bound_query(
+        &state,
+        "tenant-a",
+        &bound,
+        &current_plan,
+        QueryExecutionContext {
+            started: Instant::now(),
+            deadline: Duration::from_secs(1),
+            limits,
+            claim_index: claim_index.as_ref(),
+            resource_index: &failing,
+        },
+    )
+    .unwrap();
+    assert_eq!(fallback.rows, authority.rows);
+    assert!(fallback.degraded);
+    assert_eq!(
+        fallback.actual_access_operator,
+        Some(PhysicalOperator::AuthorityResourceScan)
+    );
     let statistics = query_statistics(
         &state,
         "tenant-a",

@@ -38,6 +38,8 @@ struct Report {
     selective_prefix: AccessMeasurement,
     selective_range: AccessMeasurement,
     selective_numeric_range: AccessMeasurement,
+    selective_bounded_string_range: AccessMeasurement,
+    selective_bounded_numeric_range: AccessMeasurement,
     selective_temporal: AccessMeasurement,
     selective_intersection: AccessMeasurement,
     broad_scan: AccessMeasurement,
@@ -137,6 +139,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "RangeIndexLookup",
         150,
     )?;
+    let selective_bounded_string_range = measure(
+        &db,
+        args.records,
+        args.query_iterations,
+        "MATCH (r:Resource) WHERE r.attr.selectivity >= 'rare' AND r.attr.selectivity < 's' RETURN r.id LIMIT 100",
+        1,
+        "RangeIndexLookup",
+        150,
+    )?;
+    let midpoint = args.records / 2;
+    let bounded_numeric_query = format!(
+        "MATCH (r:Resource) WHERE r.attr.ordinal >= {midpoint} AND r.attr.ordinal < {} RETURN r.id LIMIT 100",
+        midpoint + 1
+    );
+    let selective_bounded_numeric_range = measure(
+        &db,
+        args.records,
+        args.query_iterations,
+        &bounded_numeric_query,
+        1,
+        "RangeIndexLookup",
+        150,
+    )?;
     let selective_temporal = measure(
         &db,
         args.records,
@@ -174,6 +199,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         selective_prefix,
         selective_range,
         selective_numeric_range,
+        selective_bounded_string_range,
+        selective_bounded_numeric_range,
         selective_temporal,
         selective_intersection,
         broad_scan,

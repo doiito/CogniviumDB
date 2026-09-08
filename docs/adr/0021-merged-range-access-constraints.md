@@ -1,6 +1,6 @@
 # ADR 0021：同字段范围约束合并
 
-- 状态：Accepted
+- 状态：Implemented
 - 日期：2026-09-08
 
 ## 背景
@@ -69,6 +69,8 @@ Planner 在接受 candidate 时重新验证 ordinal、方向、alias、field、�
 - HTTP E2E 明确检查一条 bounded 查询只产生一次 `RangeIndexLookup`，候选数等于最终窄区间，不出现 `CandidateIntersect`。
 - 10k production 基准记录 bounded string/number 的 planned/actual operator、每路候选、权威复核和 P50/P95/P99，并与单侧及 authority 路径对照。
 - `fmt`、Clippy、workspace tests、locked production build、架构/禁词门禁全部通过。
+
+实现验收中，`rank >= 7 AND rank < 10` 从单侧 10 个候选收窄为一条 bounded lookup 和 3 个候选；闭区间单点得到 1 个候选，矛盾区间得到 0 个候选。10k production 基准中，bounded string 与 bounded number 均为一次 lookup、1 个候选、1 行权威复核，P50 分别为 5 µs 和 1,923 µs。完整发布门禁的可复现命令和结果保存在测试与性能文档中。
 
 ## 后果
 

@@ -2,10 +2,12 @@ use super::*;
 
 mod access;
 mod relationship_access;
+mod scalar_access;
 
 use access::*;
 use cognivium_scalar::{OrderedNumber, OrderedScalar};
 use relationship_access::*;
+use scalar_access::*;
 
 impl Database {
     pub fn query(&self, tenant: &str, request: &QueryRequest) -> Result<QueryResponse> {
@@ -396,45 +398,41 @@ pub(super) fn scan_query_statistics(
     };
     let mut access_paths = Vec::new();
     if supports_scalar_access(query) && query.snapshot == state.commit_seq {
-        for (ordinal, predicate) in query.predicates.iter().enumerate() {
-            let Some(entity) = predicate_entity(query, predicate) else {
-                continue;
-            };
-            let Some((method, watermark)) =
-                predicate_access_method(entity, predicate, access_capabilities)
-            else {
-                continue;
-            };
-            if watermark < query.snapshot {
+        for spec in scalar_access_specs(query, access_capabilities) {
+            if spec.watermark < query.snapshot {
                 continue;
             }
+            let Some(predicates) = access_constraint_predicates(query, &spec.constraint) else {
+                continue;
+            };
             let estimated_rows = resources
                 .iter()
                 .filter(|resource| {
-                    entity == EntityKind::Resource
-                        && resource_predicate_matches(resource, predicate)
+                    spec.entity == EntityKind::Resource
+                        && predicates
+                            .iter()
+                            .all(|predicate| resource_predicate_matches(resource, predicate))
                 })
                 .count() as u64
                 + claims
                     .iter()
                     .filter(|claim| {
-                        entity == EntityKind::Claim && claim_predicate_matches(claim, predicate)
+                        spec.entity == EntityKind::Claim
+                            && predicates
+                                .iter()
+                                .all(|predicate| claim_predicate_matches(claim, predicate))
                     })
                     .count() as u64;
             let estimated_cost = estimated_index_lookup_cost(estimated_rows);
-            if let Ok(predicate_ordinal) = u32::try_from(ordinal) {
-                access_paths.push(AccessPathCandidate {
-                    method,
-                    entity,
-                    alias: predicate.alias.clone(),
-                    constraint: AccessConstraint::Predicate {
-                        ordinal: predicate_ordinal,
-                    },
-                    estimated_rows,
-                    estimated_cost,
-                    watermark,
-                });
-            }
+            access_paths.push(AccessPathCandidate {
+                method: spec.method,
+                entity: spec.entity,
+                alias: spec.alias,
+                constraint: spec.constraint,
+                estimated_rows,
+                estimated_cost,
+                watermark: spec.watermark,
+            });
         }
         if let Some(alias) = resource_endpoint_alias(query)
             && let Some(watermark) = access_capabilities
@@ -519,10 +517,17 @@ pub(super) fn catalog_query_statistics(
                     .map(|(field, value)| (*field, value.as_str())),
             )
         });
+        let range_constraints = normalized_range_constraints(query, entity, alias);
         predicates
             .iter()
-            .filter(|predicate| predicate.operator != PredicateOperator::Equal)
+            .filter(|predicate| {
+                predicate.operator != PredicateOperator::Equal
+                    && !is_ordered_range_predicate(predicate)
+            })
             .map(|predicate| catalog_predicate_rows(&state.statistics, tenant, domain, predicate))
+            .chain(range_constraints.iter().map(|constraint| {
+                catalog_access_rows(&state.statistics, tenant, domain, query, constraint)
+            }))
             .chain(equality_estimate)
             .chain(temporal_estimate)
             .min()
@@ -534,37 +539,26 @@ pub(super) fn catalog_query_statistics(
     });
     let mut access_paths = Vec::new();
     if supports_scalar_access(query) {
-        for (ordinal, predicate) in query.predicates.iter().enumerate() {
-            let Some(entity) = predicate_entity(query, predicate) else {
-                continue;
-            };
-            let Some((method, watermark)) =
-                predicate_access_method(entity, predicate, access_capabilities)
-            else {
-                continue;
-            };
-            if watermark < query.snapshot {
+        for spec in scalar_access_specs(query, access_capabilities) {
+            if spec.watermark < query.snapshot {
                 continue;
             }
-            let estimated_rows = catalog_predicate_rows(
+            let estimated_rows = catalog_access_rows(
                 &state.statistics,
                 tenant,
-                statistics_domain(entity),
-                predicate,
+                statistics_domain(spec.entity),
+                query,
+                &spec.constraint,
             );
-            if let Ok(predicate_ordinal) = u32::try_from(ordinal) {
-                access_paths.push(AccessPathCandidate {
-                    method,
-                    entity,
-                    alias: predicate.alias.clone(),
-                    constraint: AccessConstraint::Predicate {
-                        ordinal: predicate_ordinal,
-                    },
-                    estimated_rows,
-                    estimated_cost: estimated_index_lookup_cost(estimated_rows),
-                    watermark,
-                });
-            }
+            access_paths.push(AccessPathCandidate {
+                method: spec.method,
+                entity: spec.entity,
+                alias: spec.alias,
+                constraint: spec.constraint,
+                estimated_rows,
+                estimated_cost: estimated_index_lookup_cost(estimated_rows),
+                watermark: spec.watermark,
+            });
         }
         if let Some(alias) = resource_endpoint_alias(query)
             && let Some(watermark) = access_capabilities
@@ -709,65 +703,118 @@ const fn statistics_domain(entity: EntityKind) -> StatisticsDomain {
     }
 }
 
-pub(super) fn predicate_access_method(
-    entity: EntityKind,
-    predicate: &BoundPredicate,
-    capabilities: QueryAccessCapabilities,
-) -> Option<(AccessMethod, u64)> {
-    match entity {
-        EntityKind::Claim
-            if predicate.operator == PredicateOperator::Equal
-                && matches!(predicate.field.as_str(), "subject" | "predicate" | "status")
-                && predicate.value.is_string() =>
-        {
-            capabilities
-                .claim_exact
-                .map(|watermark| (AccessMethod::ExactLookup, watermark))
-        }
-        EntityKind::Resource if resource_scalar_field(&predicate.field) => {
-            match predicate.operator {
-                PredicateOperator::Equal if query_scalar_key(predicate).is_some() => capabilities
-                    .resource_exact
-                    .map(|watermark| (AccessMethod::ExactLookup, watermark)),
-                PredicateOperator::StartsWith if predicate.value.is_string() => capabilities
-                    .resource_prefix
-                    .map(|watermark| (AccessMethod::PrefixLookup, watermark)),
-                PredicateOperator::LessThan
-                | PredicateOperator::LessThanOrEqual
-                | PredicateOperator::GreaterThan
-                | PredicateOperator::GreaterThanOrEqual
-                    if predicate.value.is_string() =>
-                {
-                    capabilities
-                        .resource_range
-                        .map(|watermark| (AccessMethod::RangeLookup, watermark))
-                }
-                PredicateOperator::LessThan
-                | PredicateOperator::LessThanOrEqual
-                | PredicateOperator::GreaterThan
-                | PredicateOperator::GreaterThanOrEqual
-                    if predicate.value.is_number() =>
-                {
-                    capabilities
-                        .resource_numeric_range
-                        .map(|watermark| (AccessMethod::RangeLookup, watermark))
-                }
-                _ => None,
-            }
-        }
-        EntityKind::Claim | EntityKind::Resource | EntityKind::Evidence => None,
-    }
-}
-
 fn estimated_index_lookup_cost(estimated_rows: u64) -> u64 {
     1_u64.saturating_add(estimated_rows.div_ceil(16))
 }
 
-pub(super) fn resource_scalar_field(field: &str) -> bool {
-    matches!(field, "id" | "kind")
-        || field
-            .strip_prefix("attr.")
-            .is_some_and(|name| !name.is_empty())
+fn catalog_access_rows(
+    statistics: &StatisticsCatalog,
+    tenant: &str,
+    domain: StatisticsDomain,
+    query: &BoundQuery,
+    constraint: &AccessConstraint,
+) -> u64 {
+    match constraint {
+        AccessConstraint::Predicate { ordinal } => predicate_at(query, *ordinal)
+            .map_or(0, |value| {
+                catalog_predicate_rows(statistics, tenant, domain, value)
+            }),
+        AccessConstraint::Range {
+            field,
+            lower_ordinal,
+            upper_ordinal,
+        } => {
+            let lower = lower_ordinal.and_then(|ordinal| predicate_at(query, ordinal));
+            let upper = upper_ordinal.and_then(|ordinal| predicate_at(query, ordinal));
+            catalog_bounded_range_rows(statistics, tenant, domain, field, lower, upper)
+        }
+        AccessConstraint::ValidTime => 0,
+    }
+}
+
+fn predicate_at(query: &BoundQuery, ordinal: u32) -> Option<&BoundPredicate> {
+    usize::try_from(ordinal)
+        .ok()
+        .and_then(|ordinal| query.predicates.get(ordinal))
+}
+
+fn catalog_bounded_range_rows(
+    statistics: &StatisticsCatalog,
+    tenant: &str,
+    domain: StatisticsDomain,
+    field: &str,
+    lower: Option<&BoundPredicate>,
+    upper: Option<&BoundPredicate>,
+) -> u64 {
+    let lower_inclusive =
+        lower.is_some_and(|predicate| predicate.operator == PredicateOperator::GreaterThanOrEqual);
+    let upper_inclusive =
+        upper.is_some_and(|predicate| predicate.operator == PredicateOperator::LessThanOrEqual);
+    match (
+        lower.map(|predicate| &predicate.value),
+        upper.map(|predicate| &predicate.value),
+    ) {
+        (Some(serde_json::Value::String(lower)), Some(serde_json::Value::String(upper))) => {
+            statistics.string_range_frequency(
+                tenant,
+                domain,
+                field,
+                Some((lower, lower_inclusive)),
+                Some((upper, upper_inclusive)),
+            )
+        }
+        (Some(serde_json::Value::String(lower)), None) => statistics.string_range_frequency(
+            tenant,
+            domain,
+            field,
+            Some((lower, lower_inclusive)),
+            None,
+        ),
+        (None, Some(serde_json::Value::String(upper))) => statistics.string_range_frequency(
+            tenant,
+            domain,
+            field,
+            None,
+            Some((upper, upper_inclusive)),
+        ),
+        (Some(serde_json::Value::Number(lower)), Some(serde_json::Value::Number(upper))) => {
+            OrderedNumber::from_json(lower)
+                .ok()
+                .zip(OrderedNumber::from_json(upper).ok())
+                .map_or(0, |(lower, upper)| {
+                    statistics.number_range_frequency(
+                        tenant,
+                        domain,
+                        field,
+                        Some((&lower, lower_inclusive)),
+                        Some((&upper, upper_inclusive)),
+                    )
+                })
+        }
+        (Some(serde_json::Value::Number(lower)), None) => {
+            OrderedNumber::from_json(lower).map_or(0, |lower| {
+                statistics.number_range_frequency(
+                    tenant,
+                    domain,
+                    field,
+                    Some((&lower, lower_inclusive)),
+                    None,
+                )
+            })
+        }
+        (None, Some(serde_json::Value::Number(upper))) => {
+            OrderedNumber::from_json(upper).map_or(0, |upper| {
+                statistics.number_range_frequency(
+                    tenant,
+                    domain,
+                    field,
+                    None,
+                    Some((&upper, upper_inclusive)),
+                )
+            })
+        }
+        _ => 0,
+    }
 }
 
 pub(super) fn catalog_predicate_rows(
@@ -1194,7 +1241,7 @@ pub(super) fn index_query_for_access(
         AccessConstraint::Predicate { ordinal } => usize::try_from(*ordinal)
             .ok()
             .and_then(|ordinal| query.predicates.get(ordinal)),
-        AccessConstraint::ValidTime => None,
+        AccessConstraint::Range { .. } | AccessConstraint::ValidTime => None,
     };
     match (&access.method, &access.constraint) {
         (AccessMethod::ExactLookup, AccessConstraint::Predicate { .. }) => {
@@ -1273,6 +1320,16 @@ pub(super) fn index_query_for_access(
                 PhysicalOperator::RangeIndexLookup,
             ))
         }
+        (
+            AccessMethod::RangeLookup,
+            AccessConstraint::Range {
+                field,
+                lower_ordinal,
+                upper_ordinal,
+            },
+        ) if access.entity == EntityKind::Resource => {
+            bounded_index_range_query(access, query, tenant, field, *lower_ordinal, *upper_ordinal)
+        }
         (AccessMethod::TemporalLookup, AccessConstraint::ValidTime)
             if access.entity == EntityKind::Resource =>
         {
@@ -1289,6 +1346,87 @@ pub(super) fn index_query_for_access(
         }
         _ => None,
     }
+}
+
+fn bounded_index_range_query(
+    access: &cognivium_query::SelectedAccessPath,
+    query: &BoundQuery,
+    tenant: TenantId,
+    field: &str,
+    lower_ordinal: Option<u32>,
+    upper_ordinal: Option<u32>,
+) -> Option<(IndexQuery, QueryCapability, PhysicalOperator)> {
+    if lower_ordinal.is_none() && upper_ordinal.is_none() {
+        return None;
+    }
+    let lower = index_range_bound(query, access, field, lower_ordinal, true)?;
+    let upper = index_range_bound(query, access, field, upper_ordinal, false)?;
+    let value_type = lower
+        .as_ref()
+        .map(|(value, _)| value)
+        .or_else(|| upper.as_ref().map(|(value, _)| value))?;
+    if lower
+        .as_ref()
+        .zip(upper.as_ref())
+        .is_some_and(|((left, _), (right, _))| !left.same_type(right))
+    {
+        return None;
+    }
+    let capability = match value_type {
+        OrderedScalar::Number(_) => QueryCapability::NumericRange,
+        OrderedScalar::String(_) => QueryCapability::Range,
+    };
+    let (lower, include_lower) =
+        lower.map_or((None, false), |(value, inclusive)| (Some(value), inclusive));
+    let (upper, include_upper) =
+        upper.map_or((None, false), |(value, inclusive)| (Some(value), inclusive));
+    Some((
+        IndexQuery::Range {
+            tenant,
+            field: field.to_owned(),
+            lower,
+            upper,
+            include_lower,
+            include_upper,
+            limit: usize::MAX,
+            snapshot: CommitSeq(query.snapshot),
+        },
+        capability,
+        PhysicalOperator::RangeIndexLookup,
+    ))
+}
+
+fn index_range_bound(
+    query: &BoundQuery,
+    access: &cognivium_query::SelectedAccessPath,
+    field: &str,
+    ordinal: Option<u32>,
+    lower: bool,
+) -> Option<Option<(OrderedScalar, bool)>> {
+    let Some(ordinal) = ordinal else {
+        return Some(None);
+    };
+    let predicate = predicate_at(query, ordinal)?;
+    let inclusive = if lower {
+        match predicate.operator {
+            PredicateOperator::GreaterThan => false,
+            PredicateOperator::GreaterThanOrEqual => true,
+            _ => return None,
+        }
+    } else {
+        match predicate.operator {
+            PredicateOperator::LessThan => false,
+            PredicateOperator::LessThanOrEqual => true,
+            _ => return None,
+        }
+    };
+    if predicate.alias != access.alias || predicate.field != field {
+        return None;
+    }
+    OrderedScalar::from_json(&predicate.value)
+        .ok()
+        .flatten()
+        .map(|value| Some((value, inclusive)))
 }
 
 pub(super) fn finalize_query_rows(

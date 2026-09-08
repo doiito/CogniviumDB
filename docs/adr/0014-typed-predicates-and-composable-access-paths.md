@@ -1,6 +1,6 @@
 # ADR-0014：Typed predicate 与可组合访问路径
 
-状态：Accepted（typed predicate、current Claim exact、Resource exact/string-range/numeric-range/prefix/temporal、最多三路同 ID 域交集与关系端点 seek 已实现；同字段 range 合并待实现）
+状态：Implemented（typed predicate、current Claim exact、Resource exact/string-range/numeric-range/prefix/temporal、同字段 bounded range、最多三路同 ID 域交集与关系端点 seek 已实现）
 
 ## 背景
 
@@ -85,7 +85,7 @@ ADR-0020 已以同一 AccessMethod 扩展 number range，未修改查询语义�
 ## 实现进度
 
 - 已完成：typed predicate 语义；current-snapshot Claim exact 与 Resource exact/string-range/numeric-range/prefix/temporal candidate；1..3 路同 entity/alias/domain 约束的稳定成本枚举与 `CandidateIntersect`；`SUBJECT`/`OBJECT` 双向端点 seek；每路候选数 trace；任一分支失败整组 authority fallback；tenant/snapshot/valid-time/tombstone/全谓词权威复核；restart 与 HTTP E2E；10k 性能基线。
-- 待完成：同字段上下界合并；100k/并发/冷缓存认证。
+- 待完成规模认证：100k/并发/冷缓存。
 
 ## 后果
 
