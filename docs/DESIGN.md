@@ -28,7 +28,9 @@ crates/
 ├── wal/                    frame codec、segment、recovery、archive
 ├── transaction/            snapshot、提交器、冲突验证、outbox
 ├── storage-api/            Page/Segment/Delta/ObjectStore 抽象端口
-├── storage-local/          本地 segment、buffer、checkpoint 实现
+├── storage-columnar/       不可变 row-group/column codec、reader 与结构校验
+├── storage-delta/          有序 MVCC memtable/run、批量 merge 与 compaction
+├── storage-local/          Manifest、fsync、lease、checkpoint 与本地文件适配
 ├── knowledge/              Claim/Evidence/Observation、双时态、状态机
 ├── resource-api/           Resource/Artifact/Chunk、Memory、Provenance 稳定契约
 ├── semantic/               Context、canonical form、Shape、projection rule
