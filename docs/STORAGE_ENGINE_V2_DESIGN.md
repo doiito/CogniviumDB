@@ -1,10 +1,12 @@
 # Storage Engine v2 模块化详细设计
 
-状态：Phase 1/2 implemented；Phase 3 lease-aware reclaim/streaming checkpoint 待设计
+状态：Phase 1/2 implemented；Phase 3 lease-aware reclaim detailed design approved
 
 决策来源：[ADR-0027](adr/0027-columnar-base-and-delta-store.md)
 
 Phase 2 的 run envelope、Manifest v3 连续覆盖、自动 freeze、稳定 k-way merge、分层 compaction 和任意 target checkpoint 协议以 [ADR-0028](adr/0028-persistent-delta-runs-and-tiered-compaction.md) 为准。该阶段先完成设计门禁，再按 foundation、Manifest、maintenance、非功能验证的顺序实现。
+
+Phase 3 的 retired reader lease、启动 orphan 协调、两阶段 quarantine/purge、目录空间 admission 和物理放大指标以 [ADR-0029](adr/0029-storage-file-leases-quarantine-and-space-admission.md) 为准。多 Base segment streaming checkpoint 与 typed property projection 在该物理回收门禁完成后另行设计。
 
 ## 目标与非目标
 
