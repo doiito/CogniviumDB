@@ -76,3 +76,5 @@ cargo test --all-targets
 持久 BM25/ANN 目前必须由 system 管理身份显式 build/activate；默认精确 provider 是正确性 oracle 和小数据降级路径。未完成目标数据规模和目标介质容量认证前，不应把本仓库的 smoke benchmark 当作容量承诺。
 
 模块化详细设计与 Index SPI 见 [docs/DESIGN.md](docs/DESIGN.md)、[docs/INDEX_SPI.md](docs/INDEX_SPI.md)、[docs/SCALAR_INDEX_DESIGN.md](docs/SCALAR_INDEX_DESIGN.md)、[docs/PERSISTENT_RETRIEVAL_INDEX_DESIGN.md](docs/PERSISTENT_RETRIEVAL_INDEX_DESIGN.md)、[docs/ARTIFACT_LIFECYCLE_DESIGN.md](docs/ARTIFACT_LIFECYCLE_DESIGN.md)、[docs/INDEX_SELF_HEALING_DESIGN.md](docs/INDEX_SELF_HEALING_DESIGN.md) 和 [docs/RESOURCE_MEMORY_DESIGN.md](docs/RESOURCE_MEMORY_DESIGN.md)。威胁边界与验证证据见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/ASSESSMENT.md](docs/ASSESSMENT.md)、[docs/TESTING.md](docs/TESTING.md)、[docs/OPERATIONS.md](docs/OPERATIONS.md) 和 [docs/REQUIREMENTS_TRACEABILITY.md](docs/REQUIREMENTS_TRACEABILITY.md)。
+
+关系端点真实索引 seek 的物理计划、整组回退与模块边界见 [ADR-0016](docs/adr/0016-relationship-endpoint-index-seeks.md)。
