@@ -6,11 +6,13 @@ use cognivium_common::{Result, StableError};
 use cognivium_scalar::OrderedNumber;
 use serde::{Deserialize, Serialize};
 
+mod scalar;
 mod temporal;
 
+use scalar::{PreparedScalarDelta, ScalarDelta, ScalarStatistics};
 use temporal::{PreparedTemporalDelta, TemporalDelta, TemporalStatistics};
 
-pub const STATISTICS_SCHEMA_VERSION: u16 = 2;
+pub const STATISTICS_SCHEMA_VERSION: u16 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +44,8 @@ struct TenantStatistics {
     identity_degree_total: Option<u64>,
     #[serde(default)]
     temporal: TemporalStatistics,
+    #[serde(default)]
+    scalar: ScalarStatistics,
 }
 
 impl Default for TenantStatistics {
@@ -52,6 +56,7 @@ impl Default for TenantStatistics {
             identity_degrees: BTreeMap::new(),
             identity_degree_total: Some(0),
             temporal: TemporalStatistics::default(),
+            scalar: ScalarStatistics::default(),
         }
     }
 }
@@ -68,6 +73,7 @@ struct StatisticsDelta {
     required_frequencies: BTreeSet<FrequencyKey>,
     required_identities: BTreeSet<String>,
     temporal: TemporalDelta,
+    scalar: ScalarDelta,
 }
 
 #[derive(Debug, Default)]
@@ -77,6 +83,7 @@ struct PreparedStatisticsDelta {
     identity_degrees: BTreeMap<String, u64>,
     identity_degree_total: Option<u64>,
     temporal: PreparedTemporalDelta,
+    scalar: PreparedScalarDelta,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +184,13 @@ impl StatisticsCatalog {
         field: &str,
         prefix: &str,
     ) -> u64 {
+        if let Some(estimate) = self
+            .tenants
+            .get(tenant)
+            .and_then(|values| values.scalar.string_prefix_frequency(domain, field, prefix))
+        {
+            return estimate;
+        }
         self.string_frequencies(tenant, domain, field)
             .filter(|(value, _)| value.starts_with(prefix))
             .map(|(_, count)| count)
@@ -191,6 +205,13 @@ impl StatisticsCatalog {
         lower: Option<(&str, bool)>,
         upper: Option<(&str, bool)>,
     ) -> u64 {
+        if let Some(estimate) = self.tenants.get(tenant).and_then(|values| {
+            values
+                .scalar
+                .string_range_frequency(domain, field, lower, upper)
+        }) {
+            return estimate;
+        }
         self.string_frequencies(tenant, domain, field)
             .filter(|(value, _)| {
                 lower.is_none_or(|(bound, inclusive)| {
@@ -219,7 +240,14 @@ impl StatisticsCatalog {
         lower: Option<(&OrderedNumber, bool)>,
         upper: Option<(&OrderedNumber, bool)>,
     ) -> u64 {
-        self.number_frequencies(tenant, domain, field)
+        if let Some(estimate) = self.tenants.get(tenant).and_then(|values| {
+            values
+                .scalar
+                .number_range_frequency(domain, field, lower, upper)
+        }) {
+            return estimate;
+        }
+        self.legacy_number_frequencies(tenant, domain, field)
             .filter(|(value, _)| {
                 lower.is_none_or(|(bound, inclusive)| {
                     if inclusive {
@@ -341,7 +369,7 @@ impl StatisticsCatalog {
             })
     }
 
-    fn number_frequencies<'a>(
+    fn legacy_number_frequencies<'a>(
         &'a self,
         tenant: &'a str,
         domain: StatisticsDomain,
@@ -368,6 +396,7 @@ impl StatisticsCatalog {
                     values.frequencies.iter().collect::<Vec<_>>(),
                     values.identity_degrees.iter().collect::<Vec<_>>(),
                     &values.temporal,
+                    &values.scalar,
                 )
             })
             .collect();
@@ -393,6 +422,11 @@ impl StatisticsDelta {
         let mut delta = Self {
             domain: Some(domain),
             temporal: TemporalDelta::between(domain, before_interval, after_interval)?,
+            scalar: ScalarDelta::between(
+                domain,
+                before.map(|document| &document.fields),
+                after.map(|document| &document.fields),
+            )?,
             ..Self::default()
         };
         if let Some(before) = before {
@@ -500,12 +534,17 @@ impl StatisticsDelta {
         let temporal = self
             .temporal
             .prepare(current.map(|values| &values.temporal))?;
+        let scalar = self.scalar.prepare(
+            current.map(|values| &values.scalar),
+            current.map(|values| &values.frequencies),
+        )?;
         Ok(PreparedStatisticsDelta {
             row,
             frequencies,
             identity_degrees,
             identity_degree_total,
             temporal,
+            scalar,
         })
     }
 }
@@ -533,6 +572,7 @@ impl PreparedStatisticsDelta {
             values.identity_degree_total = Some(total);
         }
         self.temporal.commit(&mut values.temporal);
+        self.scalar.commit(&mut values.scalar);
     }
 }
 
@@ -878,6 +918,9 @@ mod tests {
             catalog.string_prefix_frequency("tenant-b", StatisticsDomain::Resource, "name", "alp"),
             1
         );
+        for values in catalog.tenants.values() {
+            values.scalar.verify_against(&values.frequencies).unwrap();
+        }
     }
 
     #[test]
@@ -959,6 +1002,125 @@ mod tests {
             ),
             1
         );
+        for values in catalog.tenants.values() {
+            values.scalar.verify_against(&values.frequencies).unwrap();
+        }
+    }
+
+    #[test]
+    fn typed_scalar_legacy_fallback_lazy_rebuild_and_invalid_json_are_atomic() {
+        let mut catalog = StatisticsCatalog::default();
+        let first = StatisticsDocument {
+            fields: BTreeMap::from([
+                ("ordinal".into(), "1".into()),
+                ("name".into(), serde_json::to_string("\u{d7ff}one").unwrap()),
+            ]),
+            identities: BTreeSet::new(),
+            valid_time: Some(ValidTimeInterval {
+                start: i64::MIN,
+                end: None,
+            }),
+        };
+        let equivalent_number = StatisticsDocument {
+            fields: BTreeMap::from([
+                ("ordinal".into(), "1.0".into()),
+                ("name".into(), serde_json::to_string("\u{d7ff}two").unwrap()),
+            ]),
+            ..first.clone()
+        };
+        catalog
+            .replace("tenant-a", StatisticsDomain::Resource, None, Some(&first))
+            .unwrap();
+        catalog
+            .replace(
+                "tenant-a",
+                StatisticsDomain::Resource,
+                None,
+                Some(&equivalent_number),
+            )
+            .unwrap();
+        let one = OrderedNumber::parse("1").unwrap();
+        assert_eq!(
+            catalog.number_range_frequency(
+                "tenant-a",
+                StatisticsDomain::Resource,
+                "ordinal",
+                Some((&one, true)),
+                Some((&one, true)),
+            ),
+            2
+        );
+        assert_eq!(
+            catalog.string_prefix_frequency(
+                "tenant-a",
+                StatisticsDomain::Resource,
+                "name",
+                "\u{d7ff}"
+            ),
+            2
+        );
+        assert_eq!(
+            catalog.string_prefix_frequency("tenant-a", StatisticsDomain::Resource, "name", ""),
+            2
+        );
+
+        let values = catalog.tenants.get_mut("tenant-a").unwrap();
+        values
+            .scalar
+            .clear_coverage(StatisticsDomain::Resource, "ordinal");
+        assert_eq!(
+            catalog.number_range_frequency(
+                "tenant-a",
+                StatisticsDomain::Resource,
+                "ordinal",
+                Some((&one, true)),
+                Some((&one, true)),
+            ),
+            2
+        );
+
+        let updated = StatisticsDocument {
+            fields: BTreeMap::from([
+                ("ordinal".into(), "3".into()),
+                ("name".into(), serde_json::to_string("\u{d7ff}one").unwrap()),
+            ]),
+            ..first.clone()
+        };
+        catalog
+            .replace(
+                "tenant-a",
+                StatisticsDomain::Resource,
+                Some(&first),
+                Some(&updated),
+            )
+            .unwrap();
+        let three = OrderedNumber::parse("3").unwrap();
+        assert_eq!(
+            catalog.number_range_frequency(
+                "tenant-a",
+                StatisticsDomain::Resource,
+                "ordinal",
+                Some((&one, true)),
+                Some((&three, true)),
+            ),
+            2
+        );
+        let values = catalog.tenants.get("tenant-a").unwrap();
+        values.scalar.verify_against(&values.frequencies).unwrap();
+
+        let invalid = StatisticsDocument {
+            fields: BTreeMap::from([("broken".into(), "not-json".into())]),
+            ..first
+        };
+        let before = catalog.digest().unwrap();
+        assert_eq!(
+            catalog
+                .replace("tenant-a", StatisticsDomain::Resource, None, Some(&invalid),)
+                .unwrap_err()
+                .code,
+            "INVALID_STATISTICS_SCALAR"
+        );
+        assert_eq!(catalog.digest().unwrap(), before);
     }
 
     #[test]

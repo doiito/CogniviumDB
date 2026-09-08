@@ -30,7 +30,7 @@
 - `index-bm25`：仅依赖 Index/Analyzer contracts 的持久全文 provider；二进制文档表和 tenant 前缀 postings 保存 delta-coded positions，支持 Any/All/Phrase、稳定 BM25 排序、bounded delta overlay、artifact reopen 与结构复核。
 - `vector-graph`：VectorAlgorithm 子 SPI 的确定性分层邻接图；构建顺序、level、邻接和 tie-break 固定，tenant 间无入口或边，artifact decoder 使用 checked arithmetic 并在分配前验证最小尺寸。
 - `index-ann`：算法无关的持久向量 provider；固定 dimension/metric/seed，保存独立精确向量表，合并 base ANN 与 delta exact scan 后统一 exact rerank，并以 exact oracle 的 Recall@K 阈值阻止低质量 generation。打开时交叉验证图与向量表的 point count 和逐点向量摘要。
-- `engine`：对外 facade 和单提交器装配根；内部按 knowledge、semantic、resources、indexes、query、persistence、operations、statistics 模块隔离幂等状态、索引水位、门禁、时态读取、checkpoint、备份与校验；query 再按 access session、scalar constraint 规范化和 relationship seek 拆分，statistics 的 typed temporal delta 位于独立子模块。
+- `engine`：对外 facade 和单提交器装配根；内部按 knowledge、semantic、resources、indexes、query、persistence、operations、statistics 模块隔离幂等状态、索引水位、门禁、时态读取、checkpoint、备份与校验；query 再按 access session、scalar constraint 规范化和 relationship seek 拆分，statistics 的 typed temporal 与 scalar ordered delta 位于独立子模块。
 - `retrieval`：Unicode 文本词项/中文二元组、精确余弦、RRF 融合、受预算图扩展、证据打包。
 - `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。
 - `cogniviumd`：serve、verify、checkpoint、backup 管理命令。

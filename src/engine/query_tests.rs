@@ -424,6 +424,11 @@ fn numeric_range_is_exact_typed_tenant_safe_restartable_and_capability_gated() {
         restarted.plan.actual_access_operator,
         Some(PhysicalOperator::RangeIndexLookup)
     );
+    assert_eq!(restarted.plan.candidate_rows, Some(1));
+    assert_eq!(
+        restarted.plan.statistics_source,
+        StatisticsSource::IncrementalCatalog
+    );
 }
 
 impl Index for FailAfterFirstIndex<'_> {

@@ -40,9 +40,15 @@ impl<K> Node<K> {
 ///
 /// All mutations are normalized and checked before the first node is changed.
 /// Zero-weight keys are removed, so `len` is the number of distinct live keys.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct WeightedIndex<K> {
     root: Link<K>,
+}
+
+impl<K> Default for WeightedIndex<K> {
+    fn default() -> Self {
+        Self { root: None }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +101,34 @@ impl<K: Ord> WeightedIndex<K> {
 
     pub fn total_weight(&self) -> u64 {
         subtree_weight(&self.root)
+    }
+
+    /// Builds a tree from logical non-zero weights without narrowing `u64`
+    /// weights through the signed incremental-delta representation.
+    pub fn from_entries<I>(entries: I) -> Result<Self, WeightedIndexError>
+    where
+        I: IntoIterator<Item = (K, u64)>,
+    {
+        let mut ordered = BTreeMap::new();
+        let mut total = 0_u64;
+        for (key, weight) in entries {
+            if weight == 0 {
+                return Err(WeightedIndexError::InvalidSerializedWeight);
+            }
+            if ordered.insert(key, weight).is_some() {
+                return Err(WeightedIndexError::DuplicateSerializedKey);
+            }
+            total = total
+                .checked_add(weight)
+                .ok_or(WeightedIndexError::WeightOverflow)?;
+        }
+        let mut index = Self::new();
+        for (key, weight) in ordered {
+            index.root = set_weight(index.root.take(), key, weight);
+        }
+        debug_assert_eq!(index.total_weight(), total);
+        index.verify()?;
+        Ok(index)
     }
 
     pub fn weight(&self, key: &K) -> u64 {
@@ -308,31 +342,8 @@ where
     where
         D: Deserializer<'de>,
     {
-        let entries = Vec::<(K, u64)>::deserialize(deserializer)?;
-        let mut ordered = BTreeMap::new();
-        let mut total = 0_u64;
-        for (key, weight) in entries {
-            if weight == 0 {
-                return Err(serde::de::Error::custom(
-                    WeightedIndexError::InvalidSerializedWeight,
-                ));
-            }
-            if ordered.insert(key, weight).is_some() {
-                return Err(serde::de::Error::custom(
-                    WeightedIndexError::DuplicateSerializedKey,
-                ));
-            }
-            total = total
-                .checked_add(weight)
-                .ok_or_else(|| serde::de::Error::custom(WeightedIndexError::WeightOverflow))?;
-        }
-        let mut index = Self::new();
-        for (key, weight) in ordered {
-            index.root = set_weight(index.root.take(), key, weight);
-        }
-        debug_assert_eq!(index.total_weight(), total);
-        index.verify().map_err(serde::de::Error::custom)?;
-        Ok(index)
+        Self::from_entries(Vec::<(K, u64)>::deserialize(deserializer)?)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -590,6 +601,21 @@ mod tests {
 
         assert!(serde_json::from_str::<WeightedIndex<i64>>("[[1,0]]").is_err());
         assert!(serde_json::from_str::<WeightedIndex<i64>>("[[1,1],[1,2]]").is_err());
+    }
+
+    #[test]
+    fn direct_logical_build_preserves_full_unsigned_weights() {
+        let index = WeightedIndex::from_entries([("maximum", u64::MAX)]).unwrap();
+        assert_eq!(index.total_weight(), u64::MAX);
+        assert_eq!(index.weight(&"maximum"), u64::MAX);
+        assert_eq!(
+            WeightedIndex::from_entries([("duplicate", 1), ("duplicate", 2)]),
+            Err(WeightedIndexError::DuplicateSerializedKey)
+        );
+        assert_eq!(
+            WeightedIndex::from_entries([("zero", 0)]),
+            Err(WeightedIndexError::InvalidSerializedWeight)
+        );
     }
 
     #[test]

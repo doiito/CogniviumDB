@@ -75,21 +75,21 @@
 
 ## 10k provider-neutral access path 基线
 
-日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。写入 10,000 个 current Resource，构造单行 exact/prefix/string-range/numeric-range/同字段 bounded string-range/同字段 bounded numeric-range/valid-time 命中和两个高边际、单行交集的偏斜属性；分别执行 100 次查询，并以命中全集的 authority scan 作对照。数值字段有 10,000 个 distinct integer，用于同时覆盖有序 posting 与数值统计解析。基准每轮强制校验结果数、planned/actual operator、无降级、候选数和权威复核行数。
+日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。写入 10,000 个 current Resource，构造单行 exact/prefix/string-range/numeric-range/同字段 bounded string-range/同字段 bounded numeric-range/valid-time 命中和两个高边际、单行交集的偏斜属性；分别执行 100 次查询，并以命中全集的 authority scan 作对照。数值字段有 10,000 个 distinct integer，用于覆盖有序 posting 与 typed scalar statistics 的高基数路径。基准每轮强制校验结果数、planned/actual operator、无降级、候选数和权威复核行数。
 
 | 路径 | P50 | P95 | P99 | Candidate | 权威复核/扫描 |
 |---|---:|---:|---:|---:|---:|
-| ExactIndexLookup + incremental statistics | 4 µs | 6 µs | 53 µs | 1 | 1 |
-| PrefixIndexLookup + incremental statistics | 435 µs | 599 µs | 1,736 µs | 1 | 1 |
-| String RangeIndexLookup + incremental statistics | 4 µs | 6 µs | 26 µs | 1 | 1 |
-| Numeric RangeIndexLookup + incremental statistics | 1,848 µs | 2,194 µs | 4,966 µs | 1 | 1 |
-| Bounded String RangeIndexLookup + incremental statistics | 5 µs | 6 µs | 23 µs | 1 | 1 |
-| Bounded Numeric RangeIndexLookup + incremental statistics | 1,923 µs | 2,197 µs | 2,899 µs | 1 | 1 |
-| TemporalIndexLookup + incremental statistics | 2,748 µs | 3,895 µs | 4,243 µs | 1 | 1 |
-| CandidateIntersect (2 paths) + incremental statistics | 1,079 µs | 1,249 µs | 1,596 µs | 1 after intersection | 1 |
-| AuthorityResourceScan + incremental statistics | 8,869 µs | 10,074 µs | 10,404 µs | — | 10,000 |
+| ExactIndexLookup + incremental statistics | 4 µs | 7 µs | 48 µs | 1 | 1 |
+| PrefixIndexLookup + incremental statistics | 459 µs | 564 µs | 1,597 µs | 1 | 1 |
+| String RangeIndexLookup + incremental statistics | 3 µs | 4 µs | 24 µs | 1 | 1 |
+| Numeric RangeIndexLookup + typed ordered statistics | 4 µs | 5 µs | 13 µs | 1 | 1 |
+| Bounded String RangeIndexLookup + typed ordered statistics | 4 µs | 11 µs | 21 µs | 1 | 1 |
+| Bounded Numeric RangeIndexLookup + typed ordered statistics | 5 µs | 7 µs | 15 µs | 1 | 1 |
+| TemporalIndexLookup + augmented interval index | 2 µs | 4 µs | 9 µs | 1 | 1 |
+| CandidateIntersect (2 paths) + incremental statistics | 1,049 µs | 1,350 µs | 1,664 µs | 1 after intersection | 1 |
+| AuthorityResourceScan + incremental statistics | 8,637 µs | 9,211 µs | 9,588 µs | — | 10,000 |
 
-本轮写入耗时 0.326035702 秒（30,671.49 writes/s），数据库 10,424,430 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。两条 bounded 路径都只发起一次 provider 查询、只产生 1 个候选并只权威复核 1 行；同字段上下界不再形成两次 lookup 或较宽的单侧候选。数值范围端到端时间包含统计目录对目标字段 10,000 个 distinct JSON number 的精确解码，因此高于只有两个 distinct value 的 string range。首次 bounded numeric 运行的 P50 为 2,877 µs；让 filtered-row 估算复用同一规范化区间、消除两个单侧统计解析后降至 1,923 µs。后续若把数值统计升级为独立有序聚合，必须先设计其持久恢复与原子 delta 契约，不能以浮点直方图改变语义。
+本轮写入耗时 0.448956 秒（22,273.90 writes/s），数据库 10,424,430 bytes，最终 commit sequence 为 10,000。命令：`target/production/cognivium-query-access-bench --data-dir <empty-dir> --records 10000 --query-iterations 100`。两条 bounded 路径都只发起一次 provider 查询、只产生 1 个候选并只权威复核 1 行；同字段上下界不形成两次 lookup 或较宽的单侧候选。typed scalar statistics 以精确 number/string weighted tree 取代查询期 distinct JSON 枚举：single numeric 的旧 P50/P95/P99 为 1,848/2,194/4,966 µs，bounded numeric 为 1,923/2,197/2,899 µs，本轮分别降至 4/5/13 µs 和 5/7/15 µs。同步维护额外统计树使写入吞吐相对前一 30,671.49 writes/s 基线下降约 27.4%。Prefix 的 459 µs 主要来自当前 scalar provider 跨 exact table 枚举而非统计累计，已保留为下一项 range-seek 优化基线。
 
 该结果证明访问路径与增量统计目录被真实执行且在此分布上降低端到端延迟，不是一般化 SLA。并发、冷缓存和目标持久介质认证完成前，不外推该比值。
 

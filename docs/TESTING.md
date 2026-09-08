@@ -2,7 +2,7 @@
 
 ## 自动化层级
 
-- 单元：模型校验、Analyzer 中文 unigram/bigram 与 Latin/offset/限额、BM25 公式和精确扫描对拍、cosine/L2 数值边界、确定性分层向量图、ANN exact rerank/Recall gate/delta exact/图与向量表交叉证明、内存 exact posting 覆盖写/Delete/tenant/非单调 batch、精确十进制 `OrderedNumber` 的负数/小数/指数/大整数/传递性、标量 string/number posting 类型隔离和 batch 原子性、带权有序树的 BTree oracle/排列/旋转/序列化/溢出/失败不变、增广区间 AVL 的旋转/替换/删除/极值/无限 end/visitor 中止/结构校验和随机 brute-force oracle、temporal posting 的 tenant/稳定 limit/budget/deadline/整批失败不变、统计 delta overflow/underflow 原子性与 string/number 字段范围、typed valid-time 半开边界/极值/替换删除/兼容回退、WAL codec/CRC。
+- 单元：模型校验、Analyzer 中文 unigram/bigram 与 Latin/offset/限额、BM25 公式和精确扫描对拍、cosine/L2 数值边界、确定性分层向量图、ANN exact rerank/Recall gate/delta exact/图与向量表交叉证明、内存 exact posting 覆盖写/Delete/tenant/非单调 batch、精确十进制 `OrderedNumber` 的负数/小数/指数/大整数/传递性、标量 string/number posting 类型隔离和 batch 原子性、带权有序树的 BTree oracle/排列/旋转/序列化/完整 u64 weight/溢出/失败不变、增广区间 AVL 的旋转/替换/删除/极值/无限 end/visitor 中止/结构校验和随机 brute-force oracle、temporal posting 的 tenant/稳定 limit/budget/deadline/整批失败不变、统计 delta overflow/underflow 原子性、typed string/number range/prefix 的 Unicode 边界/规范化别名/旧状态回退/字段级惰性补建、typed valid-time 半开边界/极值/替换删除/兼容回退、WAL codec/CRC。
 - 状态机：幂等、提交序列、review/reject/verified、资源版本/tombstone、Memory TTL、CDC cursor、Ontology/ProjectionSet generation 与 CAS、索引 retired/reclaimed 终态、租户隔离。
 - 恢复：正常重放、尾部半帧、CRC 损坏、重启后索引一致性；索引制品覆盖 file/directory sync、rename 故障注入、半成品不可见、manifest/file 篡改、符号链接、quarantine 和受限 purge；BM25/ANN 覆盖确定性二进制 artifact 往返、provider 结构复核、查询等价、reader lease、orphan 协调与回收后备份恢复。
 - 集成：真实临时目录中的 ingest、查询、verify、backup/restore。

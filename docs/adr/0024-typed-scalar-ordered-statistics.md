@@ -1,6 +1,6 @@
 # ADR 0024：typed scalar 有序聚合统计
 
-- 状态：Accepted
+- 状态：Implemented
 - 日期：2026-09-08
 
 ## 背景
@@ -35,7 +35,7 @@ numeric/string range 直接把开闭下界映射为 `std::ops::Bound`，调用 w
 
 ### 4. schema 兼容与惰性补建
 
-统计 schema 提升到 v3；新增字段带 serde default。读取 v1/v2 checkpoint 时，未覆盖字段继续使用现有 canonical frequency 精确扫描，不把缺失树误判为零。
+统计 schema 提升到 v3；新增字段带 serde default。读取 v1/v2 serialized catalog state 时，未覆盖字段继续使用现有 canonical frequency 精确扫描，不把缺失树误判为零；当前 record-based checkpoint 在重放时会自然重建最新统计。
 
 旧状态第一次修改某个 `(domain, field)` 时，prepare 从修改前 canonical frequency 的有界复合键范围重建该字段的 string/number trees，再应用本次 typed delta，并在同一 commit 标记 covered。之后每次写入只做 `O(log NDV)` 增量，不在写路径复制或重建完整树。未被修改的旧字段仍保持安全兼容回退。
 
@@ -66,3 +66,9 @@ numeric/string range 直接把开闭下界映射为 `std::ops::Bound`，调用 w
 ## 后果
 
 高基数 typed range/prefix 的规划成本从字段 NDV 相关变为对数级。代价是 canonical exact frequency 之外再保存 typed key 和每节点权重，并在每次 string/number 字段变化时维护 AVL；exact frequency 暂时保留作为 equality 统计、兼容 oracle 和惰性补建来源。超内存压缩或近似统计必须作为新的可验证 provider 独立设计，不能静默改变本决策的精确接口。
+
+## 实施结果
+
+statistics schema v3、typed scalar 子模块和 covered-field 惰性补建均已接入完整 row/frequency/identity/temporal preflight。`WeightedIndex::from_entries` 支持不经 signed delta 窄化的完整 `u64` logical weight；scalar logical serde 拒绝重复 coverage、空树和未覆盖树。测试覆盖 `1`/`1.0` 聚合、Unicode successor、空 prefix、旧状态回退后首次更新、canonical 双向 oracle 和失败不变；Engine workspace/restart 测试保持通过。
+
+同一 10k production access 基准中，single numeric range P50/P95/P99 从 1,848/2,194/4,966 µs 降至 4/5/13 µs，bounded numeric 从 1,923/2,197/2,899 µs 降至 5/7/15 µs；两者始终为一次 lookup、1 个候选、1 行权威复核。同步 typed tree 维护使写入从 30,671.49 降至 22,273.90 writes/s。prefix 仍为 459/564/1,597 µs，表明当前主要成本已转移到 scalar provider 的跨 exact-table 枚举，需由后续 provider prefix range-seek ADR 单独处理。
