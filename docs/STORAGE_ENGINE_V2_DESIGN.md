@@ -1,8 +1,10 @@
 # Storage Engine v2 模块化详细设计
 
-状态：Phase 1 implemented；Phase 2 persistent run/compaction approved for implementation
+状态：Phase 1 implemented；Phase 2 persistent run/compaction detailed design approved
 
 决策来源：[ADR-0027](adr/0027-columnar-base-and-delta-store.md)
+
+Phase 2 的 run envelope、Manifest v3 连续覆盖、自动 freeze、稳定 k-way merge、分层 compaction 和任意 target checkpoint 协议以 [ADR-0028](adr/0028-persistent-delta-runs-and-tiered-compaction.md) 为准。该阶段先完成设计门禁，再按 foundation、Manifest、maintenance、非功能验证的顺序实现。
 
 ## 目标与非目标
 

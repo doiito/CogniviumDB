@@ -100,7 +100,7 @@ metrics/inspect 至少报告 base generation/watermark/segments/bytes、delta wa
 ## 实施顺序
 
 1. 实现 `storage-columnar` format/reader/verify 与 v1 reader compatibility；`storage-local` 改为 base `Arc` + bounded delta，snapshot 不再克隆 base。
-2. 实现 `storage-delta` memtable、不可变 run、批量 merge 和自动 freeze；Manifest v2 原子引用 base/runs。
+2. 按 [ADR-0028](0028-persistent-delta-runs-and-tiered-compaction.md) 实现 `storage-delta` memtable、不可变 run、批量 merge 和自动 freeze；兼容读取 v1/v2，并由 Manifest v3 原子引用 base/runs。
 3. 实现 streaming checkpoint、run compaction、lease-aware quarantine、maintenance/backpressure/metrics。
 4. 增加 typed Resource/Claim 列投影、列裁剪统计与查询 executor batch 接入。
 
