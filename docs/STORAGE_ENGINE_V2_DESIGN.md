@@ -1,6 +1,6 @@
 # Storage Engine v2 模块化详细设计
 
-状态：Approved for implementation
+状态：Phase 1 implemented；Phase 2 persistent run/compaction approved for implementation
 
 决策来源：[ADR-0027](adr/0027-columnar-base-and-delta-store.md)
 

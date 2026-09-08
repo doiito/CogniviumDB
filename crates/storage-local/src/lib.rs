@@ -1,108 +1,73 @@
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+mod manifest;
+mod publisher;
+mod snapshot;
+
+use std::collections::BTreeSet;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_storage_api::{
     Checkpoint, CommitReceipt, MutationBatch, MutationOperation, PreparedWrite, SnapshotReader,
     StorageEngine,
 };
-use cognivium_types::{CommitSeq, ResourceId};
-use serde::{Deserialize, Serialize};
+use cognivium_storage_columnar::{ColumnarLimits, PhysicalRow, RowOperation, SegmentReader};
+use cognivium_storage_delta::{DeltaLimits, DeltaMemTable};
+use cognivium_types::CommitSeq;
 
-const MAGIC: &str = "COGNIVIUM-BASE-1";
-const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
+use crate::manifest::Manifest;
+use crate::snapshot::LocalSnapshot;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Version {
-    commit_seq: CommitSeq,
-    type_url: String,
-    schema_version: u32,
-    operation: MutationOperation,
-    payload: Vec<u8>,
-}
+const MAX_BATCH_MUTATIONS: usize = 100_000;
+const MAX_BATCH_BYTES: usize = 512 * 1024 * 1024;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug)]
 struct State {
     head: CommitSeq,
-    versions: BTreeMap<ResourceId, Vec<Version>>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Segment {
-    magic: String,
-    commit_seq: CommitSeq,
-    versions: BTreeMap<ResourceId, Vec<Version>>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Manifest {
-    format_version: u16,
+    base_watermark: CommitSeq,
+    base: Option<Arc<SegmentReader>>,
+    delta: DeltaMemTable,
     generation: u64,
-    commit_seq: CommitSeq,
-    segment: String,
-    bytes: u64,
-    digest: Digest,
-    crc32: u32,
 }
 
 #[derive(Debug)]
 pub struct LocalStorage {
     directory: PathBuf,
+    limits: ColumnarLimits,
     state: RwLock<State>,
-    generation: RwLock<u64>,
 }
 
 impl LocalStorage {
     pub fn open(database_dir: &Path) -> Result<Self> {
         let directory = database_dir.join("base");
-        fs::create_dir_all(&directory).map_err(io_error)?;
-        let manifest_path = directory.join("MANIFEST.json");
-        let (state, generation) = if manifest_path.exists() {
-            let manifest: Manifest =
-                serde_json::from_slice(&fs::read(&manifest_path).map_err(io_error)?)
-                    .map_err(json_error)?;
-            if manifest.format_version != 1 {
-                return Err(StableError::new(
-                    "INCOMPATIBLE_FORMAT",
-                    "unsupported storage manifest",
-                ));
-            }
-            let bytes = fs::read(directory.join(&manifest.segment)).map_err(io_error)?;
-            if bytes.len() as u64 != manifest.bytes
-                || Digest::blake3(&bytes) != manifest.digest
-                || crc32fast::hash(&bytes) != manifest.crc32
-            {
-                return Err(StableError::new(
-                    "STORAGE_CORRUPT",
-                    "checkpoint size or checksum mismatch",
-                ));
-            }
-            let segment: Segment = serde_json::from_slice(&bytes).map_err(json_error)?;
-            if segment.magic != MAGIC || segment.commit_seq != manifest.commit_seq {
-                return Err(StableError::new(
-                    "STORAGE_CORRUPT",
-                    "checkpoint header does not match manifest",
-                ));
-            }
+        fs::create_dir_all(&directory).map_err(manifest::io_error)?;
+        let limits = ColumnarLimits::default();
+        let opened = manifest::open(&directory, &limits)?;
+        let (head, base, generation) = opened.map_or((CommitSeq(0), None, 0), |opened| {
             (
-                State {
-                    head: segment.commit_seq,
-                    versions: segment.versions,
-                },
-                manifest.generation,
+                opened.manifest.commit_seq,
+                Some(Arc::new(opened.reader)),
+                opened.manifest.generation,
             )
-        } else {
-            (State::default(), 0)
-        };
+        });
+        let delta = DeltaMemTable::new(DeltaLimits {
+            max_rows: limits.max_rows,
+            max_bytes: limits.max_total_payload_bytes,
+            columnar: limits.clone(),
+        })?;
         Ok(Self {
             directory,
-            state: RwLock::new(state),
-            generation: RwLock::new(generation),
+            limits,
+            state: RwLock::new(State {
+                head,
+                base_watermark: head,
+                base,
+                delta,
+                generation,
+            }),
         })
     }
 
@@ -111,17 +76,11 @@ impl LocalStorage {
     }
 
     pub fn backup_files(&self) -> Result<Vec<PathBuf>> {
-        let manifest_path = self.directory.join("MANIFEST.json");
-        if !manifest_path.exists() {
-            return Ok(Vec::new());
-        }
-        let manifest: Manifest =
-            serde_json::from_slice(&fs::read(&manifest_path).map_err(io_error)?)
-                .map_err(json_error)?;
-        Ok(vec![manifest_path, self.directory.join(manifest.segment)])
+        manifest::open(&self.directory, &self.limits)?;
+        manifest::active_files(&self.directory)
     }
 
-    fn read_state(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
+    fn read_state(&self) -> Result<RwLockReadGuard<'_, State>> {
         self.state
             .read()
             .map_err(|_| StableError::new("LOCK_POISONED", "storage read lock poisoned"))
@@ -143,43 +102,6 @@ impl PreparedWrite for Prepared {
     }
 }
 
-#[derive(Debug)]
-struct LocalSnapshot {
-    seq: CommitSeq,
-    versions: BTreeMap<ResourceId, Vec<Version>>,
-}
-
-impl SnapshotReader for LocalSnapshot {
-    fn get(&self, id: &ResourceId) -> Result<Option<Vec<u8>>> {
-        Ok(self.versions.get(id).and_then(|versions| {
-            versions
-                .iter()
-                .rev()
-                .find(|version| version.commit_seq <= self.seq)
-                .and_then(|version| {
-                    (version.operation == MutationOperation::Put).then(|| version.payload.clone())
-                })
-        }))
-    }
-
-    fn scan_type(&self, type_url: &str) -> Result<Vec<(ResourceId, Vec<u8>)>> {
-        Ok(self
-            .versions
-            .iter()
-            .filter_map(|(id, versions)| {
-                versions
-                    .iter()
-                    .rev()
-                    .find(|version| version.commit_seq <= self.seq)
-                    .filter(|version| {
-                        version.operation == MutationOperation::Put && version.type_url == type_url
-                    })
-                    .map(|version| (id.clone(), version.payload.clone()))
-            })
-            .collect())
-    }
-}
-
 impl StorageEngine for LocalStorage {
     fn snapshot(&self, seq: CommitSeq) -> Result<Box<dyn SnapshotReader>> {
         let state = self.read_state()?;
@@ -191,21 +113,42 @@ impl StorageEngine for LocalStorage {
         }
         Ok(Box::new(LocalSnapshot {
             seq,
-            versions: state.versions.clone(),
+            base: state.base.clone(),
+            delta: state.delta.snapshot(),
         }))
     }
 
     fn prepare(&self, batch: &MutationBatch) -> Result<Box<dyn PreparedWrite>> {
+        if batch.mutations.len() > MAX_BATCH_MUTATIONS {
+            return Err(limit("mutation batch exceeds row limit"));
+        }
+        let mut ids = BTreeSet::new();
+        let mut bytes = 0usize;
         for mutation in &batch.mutations {
-            if mutation.type_url.trim().is_empty()
-                || mutation.schema_version == 0
-                || mutation.payload.len() > MAX_PAYLOAD
-            {
+            bytes = bytes
+                .checked_add(mutation.resource_id.as_str().len())
+                .and_then(|value| value.checked_add(mutation.type_url.len()))
+                .and_then(|value| value.checked_add(mutation.payload.len()))
+                .and_then(|value| value.checked_add(32))
+                .ok_or_else(|| limit("mutation batch byte count overflow"))?;
+            let row = PhysicalRow {
+                resource_id: mutation.resource_id.clone(),
+                commit_seq: CommitSeq(0),
+                type_url: mutation.type_url.clone(),
+                schema_version: mutation.schema_version,
+                operation: to_row_operation(mutation.operation),
+                payload: mutation.payload.clone(),
+            };
+            self.limits.validate_row(&row)?;
+            if !ids.insert(mutation.resource_id.clone()) {
                 return Err(StableError::new(
                     "INVALID_MUTATION",
-                    "mutation type, schema version or payload is invalid",
+                    "mutation batch contains duplicate resource IDs",
                 ));
             }
+        }
+        if bytes > MAX_BATCH_BYTES {
+            return Err(limit("mutation batch exceeds byte limit"));
         }
         Ok(Box::new(Prepared {
             batch: batch.clone(),
@@ -217,75 +160,87 @@ impl StorageEngine for LocalStorage {
             .state
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?;
-        if receipt.commit_seq != CommitSeq(state.head.0 + 1) {
+        let expected = state
+            .head
+            .0
+            .checked_add(1)
+            .ok_or_else(|| limit("storage commit sequence exhausted"))?;
+        if receipt.commit_seq != CommitSeq(expected) {
             return Err(StableError::new(
                 "COMMIT_SEQUENCE_GAP",
                 "storage publish sequence is not contiguous",
             ));
         }
-        for mutation in &write.mutations().mutations {
-            state
-                .versions
-                .entry(mutation.resource_id.clone())
-                .or_default()
-                .push(Version {
-                    commit_seq: receipt.commit_seq,
-                    type_url: mutation.type_url.clone(),
-                    schema_version: mutation.schema_version,
-                    operation: mutation.operation,
-                    payload: mutation.payload.clone(),
-                });
-        }
+        let rows = write
+            .mutations()
+            .mutations
+            .iter()
+            .map(|mutation| PhysicalRow {
+                resource_id: mutation.resource_id.clone(),
+                commit_seq: receipt.commit_seq,
+                type_url: mutation.type_url.clone(),
+                schema_version: mutation.schema_version,
+                operation: to_row_operation(mutation.operation),
+                payload: mutation.payload.clone(),
+            })
+            .collect::<Vec<_>>();
+        state.delta.apply(&rows)?;
         state.head = receipt.commit_seq;
         Ok(())
     }
 
     fn checkpoint(&self, target: CommitSeq) -> Result<Checkpoint> {
-        let state = self.read_state()?;
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?;
         if target > state.head {
             return Err(StableError::new(
                 "SNAPSHOT_TOO_NEW",
                 "checkpoint target is newer than storage head",
             ));
         }
-        let versions = state
-            .versions
-            .iter()
-            .filter_map(|(id, versions)| {
-                let retained: Vec<_> = versions
-                    .iter()
-                    .filter(|version| version.commit_seq <= target)
-                    .cloned()
-                    .collect();
-                (!retained.is_empty()).then(|| (id.clone(), retained))
-            })
-            .collect();
-        drop(state);
-        let mut generation = self
-            .generation
-            .write()
-            .map_err(|_| StableError::new("LOCK_POISONED", "generation lock poisoned"))?;
-        *generation += 1;
-        let segment = Segment {
-            magic: MAGIC.into(),
-            commit_seq: target,
-            versions,
-        };
-        let bytes = serde_json::to_vec(&segment).map_err(json_error)?;
+        if target < state.base_watermark {
+            return Err(StableError::new(
+                "CHECKPOINT_REGRESSION",
+                "checkpoint target is older than the active base",
+            ));
+        }
+        let mut rows = state
+            .base
+            .as_deref()
+            .map(SegmentReader::all_rows)
+            .transpose()?
+            .unwrap_or_default();
+        rows.extend(state.delta.snapshot().rows_through(target));
+        let (bytes, reader) = SegmentReader::build(rows, self.limits.clone())?;
+        let (generation, name) = publisher::next_segment_name(&self.directory, state.generation)?;
+        let published = publisher::publish_immutable(&self.directory, &name, &bytes)?;
+        let reopened_bytes = fs::read(&published).map_err(manifest::io_error)?;
+        let reopened = SegmentReader::open(reopened_bytes, self.limits.clone())?;
+        if reopened.all_rows()? != reader.all_rows()? {
+            return Err(corrupt(
+                "published checkpoint differs from constructed segment",
+            ));
+        }
         let digest = Digest::blake3(&bytes);
-        let name = format!("CHECKPOINT-{:06}.segment", *generation);
-        publish_file(&self.directory, &name, &bytes)?;
         let manifest = Manifest {
-            format_version: 1,
-            generation: *generation,
+            format_version: 2,
+            generation,
             commit_seq: target,
             segment: name,
-            bytes: bytes.len() as u64,
+            bytes: u64::try_from(bytes.len())
+                .map_err(|_| limit("checkpoint byte count overflow"))?,
             digest: digest.clone(),
             crc32: crc32fast::hash(&bytes),
+            row_count: u64::try_from(reopened.row_count())
+                .map_err(|_| limit("checkpoint row count overflow"))?,
         };
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(json_error)?;
-        publish_file(&self.directory, "MANIFEST.json", &manifest_bytes)?;
+        publisher::publish_manifest(&self.directory, &manifest::encode(&manifest)?)?;
+        state.delta.remove_through(target)?;
+        state.base = Some(Arc::new(reopened));
+        state.base_watermark = target;
+        state.generation = generation;
         Ok(Checkpoint {
             commit_seq: target,
             manifest_digest: digest,
@@ -293,88 +248,20 @@ impl StorageEngine for LocalStorage {
     }
 }
 
-fn publish_file(directory: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    let final_path = directory.join(name);
-    let temporary = directory.join(format!("{name}.tmp"));
-    let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&temporary)
-        .map_err(io_error)?;
-    file.write_all(bytes).map_err(io_error)?;
-    file.sync_all().map_err(io_error)?;
-    fs::rename(temporary, final_path).map_err(io_error)?;
-    OpenOptions::new()
-        .read(true)
-        .open(directory)
-        .map_err(io_error)?
-        .sync_all()
-        .map_err(io_error)
+fn to_row_operation(operation: MutationOperation) -> RowOperation {
+    match operation {
+        MutationOperation::Put => RowOperation::Put,
+        MutationOperation::Delete => RowOperation::Delete,
+    }
 }
 
-fn io_error(error: std::io::Error) -> StableError {
-    StableError::new("IO_ERROR", error.to_string())
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("STORAGE_CORRUPT", message)
 }
 
-fn json_error(error: serde_json::Error) -> StableError {
-    StableError::new("SERIALIZATION_ERROR", error.to_string())
+fn limit(message: impl Into<String>) -> StableError {
+    StableError::new("STORAGE_LIMIT", message)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use cognivium_storage_api::{Mutation, MutationBatch};
-
-    #[test]
-    fn contract_preserves_snapshots_delete_and_checkpoint_reopen() {
-        let directory = tempfile::tempdir().unwrap();
-        let storage = LocalStorage::open(directory.path()).unwrap();
-        let id = ResourceId::parse("resource-1").unwrap();
-        for (seq, operation, payload) in [
-            (1, MutationOperation::Put, b"v1".to_vec()),
-            (2, MutationOperation::Put, b"v2".to_vec()),
-            (3, MutationOperation::Delete, Vec::new()),
-        ] {
-            let batch = MutationBatch {
-                mutations: vec![Mutation {
-                    resource_id: id.clone(),
-                    type_url: "cognivium.test".into(),
-                    schema_version: 1,
-                    operation,
-                    payload,
-                }],
-            };
-            let prepared = storage.prepare(&batch).unwrap();
-            storage
-                .publish(
-                    prepared,
-                    CommitReceipt {
-                        commit_seq: CommitSeq(seq),
-                        durable_lsn: seq,
-                    },
-                )
-                .unwrap();
-        }
-        assert_eq!(
-            storage.snapshot(CommitSeq(1)).unwrap().get(&id).unwrap(),
-            Some(b"v1".to_vec())
-        );
-        assert_eq!(
-            storage.snapshot(CommitSeq(2)).unwrap().get(&id).unwrap(),
-            Some(b"v2".to_vec())
-        );
-        assert_eq!(
-            storage.snapshot(CommitSeq(3)).unwrap().get(&id).unwrap(),
-            None
-        );
-        storage.checkpoint(CommitSeq(3)).unwrap();
-        drop(storage);
-        let reopened = LocalStorage::open(directory.path()).unwrap();
-        assert_eq!(reopened.head().unwrap(), CommitSeq(3));
-        assert_eq!(
-            reopened.snapshot(CommitSeq(1)).unwrap().get(&id).unwrap(),
-            Some(b"v1".to_vec())
-        );
-    }
-}
+mod tests;

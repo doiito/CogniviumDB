@@ -1,6 +1,6 @@
 # WAL、Manifest 与 Checkpoint 格式设计
 
-状态：Implemented v1
+状态：WAL v1 + Columnar Base v2 implemented；persistent delta run/compaction 继续按 ADR-0027 推进
 
 ## 不变量
 
@@ -24,11 +24,11 @@ database/
 │   ├── WAL-000002.log
 ├── base/
 │   ├── MANIFEST.json
-│   └── CHECKPOINT-000001.segment
+│   └── BASE-00000000000000000001.cvseg
 └── LOCK
 ~~~
 
-CURRENT 在 v1 只包含 `wal/MANIFEST.json` 和换行，用于显式标识 durable truth 入口。WAL Manifest 包含 format、generation、当前 WAL ID、durable head 和 sealed segment 元数据。Base Manifest 独立包含 checkpoint sequence、segment 强摘要与 CRC。WAL 是提交真相，因此两个 Manifest 无需跨文件原子提交；base 只能作为已验证的恢复加速层。
+CURRENT 只包含 `wal/MANIFEST.json` 和换行，用于显式标识 durable truth 入口。WAL Manifest 包含 format、generation、当前 WAL ID、durable head 和 sealed segment 元数据。Base Manifest v2 独立包含 checkpoint sequence、generation、row count、segment 长度、BLAKE3 与 CRC。WAL 是提交真相，因此两个 Manifest 无需跨文件原子提交；base 是经 WAL overlap 对拍的物化恢复层。
 
 ## WAL frame
 
@@ -56,6 +56,14 @@ payload 是 versioned durable record。新语义只增加 payload record variant
 
 checkpoint writer 从固定 snapshot 生成带 CRC 的临时 segment，完成内容 hash、文件 sync 后 rename。随后生成新 base Manifest 并原子替换。恢复必须能够使用旧 Manifest 或新 Manifest，不能观察到两者之间的组合。CURRENT 持续指向 WAL，不由 checkpoint 修改。
 
+## Columnar Base v2
+
+Base v2 以 `(resource_id, commit_seq)` 严格升序保存通用 MVCC physical row，并按最多 4,096 行分成 row group。每个 group 的列为 resource/type dictionary+ordinal、per-ID commit delta-varint、schema RLE、Put/Delete bitmap、payload offsets/data。文件固定 little-endian magic、major/minor、feature bitmap 和 row-group directory；header、每个 block 与 footer分别带 CRC，footer 还绑定前缀 BLAKE3，Base Manifest 再绑定完整文件摘要与长度。
+
+reader 在任何业务行可见前验证 count/offset/ordinal/RLE/bitmap padding、payload boundary、block/global MVCC 顺序、commit range、CRC 和强摘要。row group 首次访问后进入 reader 共享惰性 cache；同 group 的 ResourceID/commit 使用二分点查。snapshot 固定 `Arc` base view 和当时有界 delta，checkpoint 切换不会复制或改变旧 base。
+
+Storage API 的 `scan_type_batches` 使用 1..=65,536 行的显式 batch，并允许 visitor 提前停止；收集型 `scan_type` 是兼容 helper。当前 Phase 1 的 checkpoint 仍产生单个 base segment，近期 delta 位于有界有序 memtable；持久 sorted run、多 segment streaming checkpoint 与 compaction 是后续格式/Manifest 演进，不得绕过 WAL 真相。
+
 ## 兼容
 
-新建数据库使用上述 v1 布局。reader 遇到未知 major 或关键 feature 时 fail-closed；未知 optional feature 可忽略但必须保留元数据。格式变更需要 golden file、旧版本只读和故障点矩阵。自早期单 WAL 预览格式的在线迁移和已 checkpoint WAL 回收尚未启用，两者在专用迁移/保留策略落地前保持 fail-closed。
+新建 checkpoint 写 Base Manifest/segment v2；reader 仍能打开 Base v1 JSON checkpoint，并只在下一次显式 checkpoint 写入新 v2 generation，绝不原地改写。reader 遇到未知 major 或 required feature 时 fail-closed。格式变更需要 golden fixture、旧版本只读和故障点矩阵。自更早单 WAL 预览格式的在线迁移和已 checkpoint WAL 回收尚未启用，两者在专用迁移/保留策略落地前保持 fail-closed。

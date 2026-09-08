@@ -18,7 +18,9 @@
 
 - `model`：稳定 API 数据模型、ID、状态机、双时态和值类型。
 - `wal`：带 magic/version/length/CRC/commit-marker 的分段日志、hash chain、Manifest、严格同步和恢复扫描。
-- `storage-local`：实现 MVCC version、tombstone、原子 checkpoint 及历史 snapshot；只在 WAL durable receipt 之后发布。
+- `storage-columnar`：无 Engine/WAL/文件系统依赖的不可变列式 row-group foundation，提供字典、delta/RLE/bitmap/offset codec、块级校验、惰性 reader 和稳定 MVCC 点查。
+- `storage-delta`：无 Engine/WAL 依赖的有界有序 MVCC memtable、原子 admission、snapshot 与 base+delta 批量合并 foundation。
+- `storage-local`：组合列式 base 与 bounded delta，实现 v1 只读迁移、Manifest/强摘要、不可变文件发布、原子 checkpoint、pinned snapshot 及历史读取；只在 WAL durable receipt 之后发布。
 - `resource-api`：Resource/Entity/Artifact/Chunk、Agent Memory、ExternalProvenanceRef 和 ExecutionReceipt 的稳定契约与有界校验。
 - `scalar`：提供 string/number 显式类型域和精确十进制全序，供 SPI、统计、provider 与权威 evaluator 共同复用。
 - `interval`：无数据库依赖的 safe augmented AVL，按 `(start, value)` 排序并缓存 subtree maximum end，提供半开区间点刺访问、visitor 中止和结构校验。

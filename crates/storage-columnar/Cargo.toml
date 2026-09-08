@@ -1,0 +1,15 @@
+[package]
+name = "cognivium-storage-columnar"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+
+[dependencies]
+blake3 = "1.8.5"
+cognivium-common = { path = "../common" }
+cognivium-types = { path = "../types" }
+crc32fast = "1.5.0"
+
+[lints]
+workspace = true

@@ -145,6 +145,24 @@
 
 该数据集是单租户、低度链、热缓存、单线程和 tmpfs 基线。它证明选择性图访问避免每请求构造全量 adjacency，但不代表真实知识图谱的容量 SLA；偏斜高出度、并发读写、冷缓存、持久介质、后台 generation rebuild、1m 和超内存分段仍须独立认证。
 
+## 100k Columnar Base v2 与 MVCC delta 基线
+
+日期：2026-09-08。同一主机、`production` 构建和 `/tmp` 数据目录。串行 publish 100,000 个不同 ID、每行 128-byte payload 到有界 delta，显式 checkpoint 为 Columnar Base v2，关闭并重开后执行 1,000 次分散 point get 与 5 次 4,096-row batch 全扫描；每次点查校验 payload，每次扫描校验 row count 和全量 BLAKE3。最后对 base 中间 ID 做 update 和相邻 ID delete，验证旧 snapshot 不变且 current scan 为 99,999 行。
+
+| 指标 | 结果 |
+|---|---:|
+| delta publish | 0.072731698 s / 1,374,916.34 ops/s |
+| checkpoint encode + publish + deep reopen | 229,975 µs |
+| Base Manifest + segment | 17,501,414 bytes |
+| reopen + full structural verify | 60,873 µs |
+| point get P50/P95/P99 | 1/3/356 µs |
+| 100k batch scan P50/P95/P99 | 69,321/70,062/70,062 µs |
+| two-row delta apply | 9 µs |
+
+point P99 包含 25 个 row group 的首次惰性解码，后续共享 cache 与 group 内二分查找构成 P50/P95；没有用预热排除冷 group 成本。命令：`target/production/cognivium-columnar-storage-bench --data-dir <empty-dir> --records 100000 --point-iterations 1000 --scan-iterations 5 --payload-bytes 128`。
+
+这是单线程、单 type、固定 payload、tmpfs、单 base segment 的正确性基线，不代表持久介质 SLA。当前 scan 仍物化 visible-ID merge map，checkpoint 仍构建单 segment；1m、mixed update ratio、多 type 列裁剪、persistent sorted run、流式多 segment compaction、并发 snapshot、冷缓存和后台任务干扰仍是 ADR-0027 后续门禁。
+
 ## Semantic kernel 基线
 
 同日、同一 production 构建执行 10,000 次 663-byte named-node document。每次包含 64 个多值 tag；Ontology 产生 5 条 subclass/subproperty/domain/range 派生，Projection 产生 1 行并检查 IRI/string/many cardinality。单位为纳秒：

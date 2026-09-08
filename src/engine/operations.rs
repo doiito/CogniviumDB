@@ -268,7 +268,7 @@ impl Database {
             LocalArtifactStore::open(output.join("index-artifacts")).map_err(index_error)?;
         let artifact_records = {
             let state = self.state.read().map_err(lock_error)?;
-            ["claim-fulltext", "claim-vector"]
+            ["claim-fulltext", "claim-vector", "claim-graph"]
                 .into_iter()
                 .map(|id| {
                     state

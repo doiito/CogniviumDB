@@ -1,6 +1,6 @@
 # ADR 0027：列式 Base Segment 与 WAL 派生 DeltaStore
 
-- 状态：Accepted
+- 状态：Implemented phase 1（列式 base + bounded memtable）；持久 sorted run、compaction 与 typed property 列继续推进
 - 日期：2026-09-08
 
 ## 背景
@@ -120,3 +120,9 @@ metrics/inspect 至少报告 base generation/watermark/segments/bytes、delta wa
 ## 后果
 
 该决策把当前 JSON checkpoint 升级为可验证、可批量读取和可压实的物理层，同时保持 WAL 单一真相和 StorageEngine 可替换边界。代价是 Manifest、reader lease、格式兼容和 maintenance 状态机显著复杂，必须按上述纵向切片逐步闭环；在 typed property 列与规模门禁完成前，需求矩阵仍将“列式基座与 compaction”标为 `Partial`。
+
+## Phase 1 实现记录
+
+2026-09-08 已实现 `storage-columnar` 与 `storage-delta` foundation、Storage API bounded batch visitor，以及模块化 `storage-local` v2：确定性 row group、UTF-8 dictionary/ordinal、per-ID commit delta-varint、schema RLE、operation bitmap、payload offsets/data、header/block/footer CRC、文件强摘要、深度重开验证、惰性共享 group cache和 group 内二分点查。Base 使用 `Arc` 固定视图，snapshot 只捕获有界 delta；checkpoint 后旧 snapshot 保持可读。现有 v1 JSON checkpoint 可只读打开并在下一 checkpoint 迁移 v2。
+
+实现测试覆盖随机 MVCC oracle、base/delta update/delete/type merge、批次提前停止、失败 admission 不变、sequence gap、pinned snapshot、Manifest/segment 损坏、v1→v2 与 Engine/图 artifact 备份恢复。100k production 基线已经记录。持久 sorted run、自动 freeze、流式多 segment checkpoint、compaction/lease-aware 物理回收和 typed property 列尚未完成，因此本 ADR 不标记全部完成。

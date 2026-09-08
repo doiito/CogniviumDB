@@ -398,11 +398,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-storage-columnar"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-types",
+ "crc32fast",
+]
+
+[[package]]
+name = "cognivium-storage-delta"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-storage-columnar",
+ "cognivium-types",
+]
+
+[[package]]
 name = "cognivium-storage-local"
 version = "0.1.0"
 dependencies = [
  "cognivium-common",
  "cognivium-storage-api",
+ "cognivium-storage-columnar",
+ "cognivium-storage-delta",
  "cognivium-types",
  "crc32fast",
  "serde",

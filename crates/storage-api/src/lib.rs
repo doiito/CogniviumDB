@@ -37,9 +37,35 @@ pub struct Checkpoint {
     pub manifest_digest: cognivium_common::Digest,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotRow {
+    pub resource_id: ResourceId,
+    pub payload: Vec<u8>,
+}
+
+pub type SnapshotBatchVisitor<'a> = dyn FnMut(&[SnapshotRow]) -> Result<bool> + 'a;
+
 pub trait SnapshotReader: Send + Sync {
     fn get(&self, id: &ResourceId) -> Result<Option<Vec<u8>>>;
-    fn scan_type(&self, type_url: &str) -> Result<Vec<(ResourceId, Vec<u8>)>>;
+    fn scan_type_batches(
+        &self,
+        type_url: &str,
+        batch_rows: usize,
+        visitor: &mut SnapshotBatchVisitor<'_>,
+    ) -> Result<()>;
+
+    fn scan_type(&self, type_url: &str) -> Result<Vec<(ResourceId, Vec<u8>)>> {
+        let mut rows = Vec::new();
+        self.scan_type_batches(type_url, 1_024, &mut |batch| {
+            rows.extend(
+                batch
+                    .iter()
+                    .map(|row| (row.resource_id.clone(), row.payload.clone())),
+            );
+            Ok(true)
+        })?;
+        Ok(rows)
+    }
 }
 
 pub trait PreparedWrite: Send {

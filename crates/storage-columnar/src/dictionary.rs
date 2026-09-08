@@ -1,0 +1,103 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use cognivium_common::{Result, StableError};
+
+pub(crate) fn build<'a>(values: impl Iterator<Item = &'a str> + Clone) -> (Vec<String>, Vec<u32>) {
+    let dictionary = values.clone().collect::<BTreeSet<_>>();
+    let ordinals = dictionary
+        .iter()
+        .enumerate()
+        .map(|(ordinal, value)| ((*value).to_owned(), ordinal as u32))
+        .collect::<BTreeMap<_, _>>();
+    let encoded_values = dictionary
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let encoded_ordinals = values
+        .map(|value| {
+            ordinals
+                .get(value)
+                .copied()
+                .expect("dictionary is complete")
+        })
+        .collect();
+    (encoded_values, encoded_ordinals)
+}
+
+pub(crate) fn encode(values: &[String]) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    push_u32(
+        &mut bytes,
+        u32::try_from(values.len()).map_err(|_| limit())?,
+    );
+    for value in values {
+        push_u32(&mut bytes, u32::try_from(value.len()).map_err(|_| limit())?);
+        bytes.extend_from_slice(value.as_bytes());
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn decode(
+    bytes: &[u8],
+    max_values: usize,
+    max_value_bytes: usize,
+) -> Result<Vec<String>> {
+    let mut cursor = 0;
+    let count = read_u32(bytes, &mut cursor)? as usize;
+    if count > max_values {
+        return Err(limit());
+    }
+    let mut values = Vec::with_capacity(count);
+    for _ in 0..count {
+        let length = read_u32(bytes, &mut cursor)? as usize;
+        if length == 0 || length > max_value_bytes {
+            return Err(corrupt("dictionary string length is invalid"));
+        }
+        let end = cursor
+            .checked_add(length)
+            .ok_or_else(|| corrupt("dictionary offset overflow"))?;
+        let value = std::str::from_utf8(
+            bytes
+                .get(cursor..end)
+                .ok_or_else(|| corrupt("dictionary string is truncated"))?,
+        )
+        .map_err(|_| corrupt("dictionary string is not UTF-8"))?
+        .to_owned();
+        if values.last().is_some_and(|previous| previous >= &value) {
+            return Err(corrupt("dictionary is not in canonical order"));
+        }
+        values.push(value);
+        cursor = end;
+    }
+    if cursor != bytes.len() {
+        return Err(corrupt("dictionary has trailing bytes"));
+    }
+    Ok(values)
+}
+
+fn push_u32(bytes: &mut Vec<u8>, value: u32) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn read_u32(bytes: &[u8], cursor: &mut usize) -> Result<u32> {
+    let end = cursor
+        .checked_add(4)
+        .ok_or_else(|| corrupt("dictionary offset overflow"))?;
+    let value = u32::from_le_bytes(
+        bytes
+            .get(*cursor..end)
+            .ok_or_else(|| corrupt("dictionary is truncated"))?
+            .try_into()
+            .expect("slice length checked"),
+    );
+    *cursor = end;
+    Ok(value)
+}
+
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("COLUMNAR_CORRUPT", message)
+}
+
+fn limit() -> StableError {
+    StableError::new("COLUMNAR_LIMIT", "columnar dictionary exceeds limits")
+}

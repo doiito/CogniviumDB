@@ -44,6 +44,8 @@ fn fact_ids(bundle: &EvidenceBundle) -> BTreeSet<String> {
 #[test]
 fn graph_provider_matches_authority_activates_catches_up_and_recovers() {
     let directory = tempfile::tempdir().unwrap();
+    let backup_parent = tempfile::tempdir().unwrap();
+    let backup = backup_parent.path().join("graph-backup");
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let seed = db
         .ingest(
@@ -147,6 +149,7 @@ fn graph_provider_matches_authority_activates_catches_up_and_recovers() {
             .iter()
             .any(|record| record.state == LifecycleState::Active && record.artifact.is_some())
     );
+    db.backup(&backup).unwrap();
     drop(db);
 
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
@@ -160,4 +163,11 @@ fn graph_provider_matches_authority_activates_catches_up_and_recovers() {
     let metrics = reopened.metrics().unwrap();
     assert_eq!(metrics.claim_graph_index_generation, 2);
     assert_eq!(metrics.claim_graph_index_delta_seq, metrics.commit_seq);
+    drop(reopened);
+
+    let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
+    let recovered_backup = restored.retrieve("tenant-a", &request(None)).unwrap();
+    assert_eq!(fact_ids(&recovered_backup), fact_ids(&caught_up));
+    assert_eq!(recovered_backup.trace.graph_index_generation, 2);
+    assert_eq!(restored.metrics().unwrap().index_artifact_opens_total, 1);
 }

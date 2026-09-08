@@ -14,6 +14,10 @@
 
 `checkpoint` 在固定 commit sequence 生成不可变 base segment，校验并同步后原子切换 base Manifest。`backup` 在固定提交点复制 FORMAT、CURRENT、WAL Manifest 所引用的 segment 及 base Manifest 所引用的 checkpoint segment，逐文件计算 BLAKE3，并原子发布 `BACKUP-MANIFEST.json`。目标目录必须不存在，避免覆盖历史备份。恢复时把整个备份复制到新的空目录，先运行 `verify`，再切换服务；不要直接覆盖活动数据目录。
 
+新 checkpoint 使用 Columnar Base v2。发布前会重开并深度校验 row group，先发布不可变 `.cvseg`，再原子替换 `base/MANIFEST.json`；旧 snapshot 通过 `Arc` view 继续读取原 base。备份开始前重新验证活动 Base Manifest、文件类型、长度、CRC 和强摘要，损坏时 fail-closed，不复制一个已知错误的恢复层。v1 JSON base 可打开，但只有下一次显式 checkpoint 才迁移为 v2。
+
+Phase 1 的 post-checkpoint delta 仍是 WAL 可重建的有界内存表；尚未启用持久 sorted run 和自动 compaction。达到 storage hard admission 会报告 readiness 降级，运维应先保留 WAL 并执行受控 checkpoint；不得手工删除 Base/WAL 文件或编辑 Manifest。
+
 ## 故障处置
 
 - current segment 尾部不完整 WAL：启动时忽略，随后 append 前截到最后有效偏移。

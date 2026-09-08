@@ -18,6 +18,8 @@
 
 已纳入：严格提交、分段 WAL 与 checkpoint 恢复、幂等写、Claim/Evidence、双时态 current view、租户隔离、确定性门禁、全文/向量/图混合检索、答案验证、Resource/Entity/Artifact/Chunk 账本、持久 Memory、ExternalProvenanceRef、ExecutionReceipt、带 durable consumer cursor 的 CDC/Outbox、审计、离线校验、备份、HTTP E2E 和基准脚本。
 
-持久 BM25/ANN 已作为显式启用的 generation provider 完成不可变制品发布、重开校验、增量追平、并发切换、回滚、备份恢复、损坏隔离和精确降级闭环；默认仍保持精确 oracle，直到分层规模与目标介质认证完成。
+持久 BM25/ANN/Claim 图已作为显式启用的 generation provider 完成不可变制品发布、重开校验、增量追平、并发切换、回滚、备份恢复、损坏隔离和精确降级闭环；默认仍保持精确或权威 oracle，直到分层规模与目标介质认证完成。
 
-未宣称完成：完整通用查询语言、JSON-LD 规范全覆盖、列式基座与 compaction、在线副本、加密存储、多语言 SDK、30 天 soak 认证以及独立安全审计。精确状态和每项门禁见 [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md)。
+Storage Engine v2 的第一阶段已把单文件 JSON checkpoint 替换为可验证列式 row group，并加入独立 bounded MVCC delta、批量 scan、v1 只读迁移、pinned base view 和 100k 基线。持久 sorted run、自动 freeze、流式多 segment checkpoint、compaction 回收和 typed property 列仍按 ADR-0027 推进。
+
+未宣称完成：完整通用查询语言、JSON-LD 规范全覆盖、列式存储后续 compaction/typed projection、在线副本、加密存储、多语言 SDK、30 天 soak 认证以及独立安全审计。精确状态和每项门禁见 [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md)。

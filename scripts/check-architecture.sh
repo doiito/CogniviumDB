@@ -21,6 +21,8 @@ if rg -n 'cognivium-index-memory|cognivium-index-catalog|cognivium-storage-local
   crates/semantic/Cargo.toml \
   crates/resource-api/Cargo.toml \
   crates/storage-api/Cargo.toml \
+  crates/storage-columnar/Cargo.toml \
+  crates/storage-delta/Cargo.toml \
   crates/scalar/Cargo.toml \
   crates/types/Cargo.toml \
   crates/common/Cargo.toml \
@@ -38,6 +40,8 @@ if rg -n 'unsafe[[:space:]]*\{' \
   crates/scalar \
   crates/types \
   crates/storage-api \
+  crates/storage-columnar \
+  crates/storage-delta \
   crates/storage-local \
   crates/index-api \
   crates/analyzer-unicode \

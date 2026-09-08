@@ -8,6 +8,8 @@ members = [
     "crates/scalar",
     "crates/types",
     "crates/storage-api",
+    "crates/storage-columnar",
+    "crates/storage-delta",
     "crates/storage-local",
     "crates/index-api",
     "crates/analyzer-unicode",
@@ -73,6 +75,10 @@ path = "src/bin/cognivium-valid-time-statistics-bench.rs"
 [[bin]]
 name = "cognivium-graph-access-bench"
 path = "src/bin/cognivium-graph-access-bench.rs"
+
+[[bin]]
+name = "cognivium-columnar-storage-bench"
+path = "src/bin/cognivium-columnar-storage-bench.rs"
 
 [dependencies]
 axum = "0.8.9"
