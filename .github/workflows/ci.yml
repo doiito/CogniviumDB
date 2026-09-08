@@ -39,6 +39,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v2
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          toolchain: 1.94.1
+      - name: Install pinned dependency auditor
+        run: cargo install cargo-audit --version 0.22.2 --locked
+      - name: Record dependency auditor version
+        run: cargo audit --version
+      - name: Audit locked dependencies
+        run: cargo audit --deny warnings --file Cargo.lock

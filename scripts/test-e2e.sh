@@ -13,6 +13,34 @@ cleanup() {
 }
 trap cleanup EXIT
 
+wait_for_ready() {
+  for _ in $(seq 1 100); do
+    if curl --fail --silent "http://127.0.0.1:${port}/health/ready" >/dev/null; then
+      return 0
+    fi
+    if ! kill -0 "${server_pid}" 2>/dev/null; then
+      echo 'E2E server exited before readiness' >&2
+      sed -n '1,240p' "${log_file}" >&2
+      return 1
+    fi
+    sleep 0.05
+  done
+  echo 'E2E server readiness timed out' >&2
+  sed -n '1,240p' "${log_file}" >&2
+  return 1
+}
+
+assert_contains() {
+  local output="$1"
+  local expected="$2"
+  local label="$3"
+  if [[ "${output}" != *"${expected}"* ]]; then
+    echo "E2E ${label} output did not contain expected value: ${expected}" >&2
+    echo "${output}" >&2
+    return 1
+  fi
+}
+
 port="${COGNIVIUM_E2E_PORT:-18080}"
 data_dir="${test_root}/data"
 log_file="${test_root}/server.log"
@@ -20,12 +48,7 @@ COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \
   target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
-
-for _ in $(seq 1 100); do
-  if curl --fail --silent "http://127.0.0.1:${port}/health/ready" >/dev/null; then break; fi
-  sleep 0.05
-done
-curl --fail --silent "http://127.0.0.1:${port}/health/ready" | grep -q 'ready'
+wait_for_ready
 
 unauthorized="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/metrics")"
 test "${unauthorized}" = "401"
@@ -248,19 +271,20 @@ curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-graph/generation
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
-target/production/cogniviumd verify --data-dir "${data_dir}" | grep -q '"valid": true'
-target/production/cogniviumd checkpoint --data-dir "${data_dir}" | grep -q '"commit_seq": 56'
-target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup" | grep -q '"commit_seq": 56'
-target/production/cogniviumd verify --data-dir "${test_root}/backup" | grep -q '"valid": true'
+verify_output="$(target/production/cogniviumd verify --data-dir "${data_dir}")"
+assert_contains "${verify_output}" '"valid": true' 'verify'
+checkpoint_output="$(target/production/cogniviumd checkpoint --data-dir "${data_dir}")"
+assert_contains "${checkpoint_output}" '"commit_seq": 56' 'checkpoint'
+backup_output="$(target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup")"
+assert_contains "${backup_output}" '"commit_seq": 56' 'backup'
+backup_verify_output="$(target/production/cogniviumd verify --data-dir "${test_root}/backup")"
+assert_contains "${backup_verify_output}" '"valid": true' 'backup verify'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \
   target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
-for _ in $(seq 1 100); do
-  if curl --fail --silent "http://127.0.0.1:${port}/health/ready" >/dev/null; then break; fi
-  sleep 0.05
-done
+wait_for_ready
 claims="$(curl --fail --silent "http://127.0.0.1:${port}/v1/knowledge/claims/current?valid_time=1&snapshot_seq=1" -H 'authorization: Bearer integration-key')"
 echo "${claims}" | grep -q 'entity:server-1'
 curl --fail --silent "http://127.0.0.1:${port}/v1/resources/${artifact_id}?snapshot_seq=4" -H 'authorization: Bearer integration-key' | grep -q 'urn:e2e:artifact'

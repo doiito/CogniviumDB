@@ -13,6 +13,10 @@
 
 `fmt`、`clippy -D warnings`、全部测试和 E2E 必须在 Linux x86-64 与原生 Linux ARM64 两个 Tier 1 job 通过；locked production 构建不得出现未提交生成物。WAL/模型格式变化必须增加兼容或明确拒绝测试。segment/run/Manifest golden digest 在两架构必须相同。性能结果必须同时记录样本量、构建模式、机器信息、正确性校验和延迟分位数。
 
+CLI 的 E2E 断言必须先等待命令成功并完整捕获 stdout，再检查 JSON 契约。禁止把 Rust CLI 直接接到 `grep -q`：消费者命中后提前关闭 pipe 会使生产者收到 `EPIPE`，其是否在 flush 前退出受调度和架构影响，不能作为产品失败。服务 readiness 必须同时观察进程存活；超时或进程提前退出时输出服务日志后失败。该规则属于跨架构测试 harness 的确定性要求，不改变被测命令的退出码或响应断言。
+
+依赖安全审计按 [ADR-0035](adr/0035-reproducible-dependency-audit-gate.md) 固定审计器版本并锁定其安装依赖，再扫描仓库 `Cargo.lock`。工具安装、advisory database 获取和扫描任一失败都阻断合并；不得用忽略列表把工具链漂移或未知扫描状态转换为绿灯。
+
 ## 尚需外部认证
 
 30 天混合负载、断电级故障、磁盘满、文件系统差异、KMS/密钥轮换、漏洞扫描、渗透测试和跨版本滚动升级需要独立环境与时间窗口。通过这些门禁前版本标识保持 Production Preview。
