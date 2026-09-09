@@ -419,6 +419,11 @@ fn prefix_checkpoint_can_relieve_source_pressure_without_advancing_global_anchor
         .checkpoint_range(&range(Some("m"), Some("n")), CommitSeq(3))
         .unwrap();
     assert_eq!(receipt.prefix_checkpoint.as_ref().unwrap().moved_rows, 2);
+    assert!(
+        receipt.total_elapsed_micros
+            >= receipt.stats.elapsed_micros
+                + receipt.prefix_checkpoint.as_ref().unwrap().elapsed_micros
+    );
     assert!(receipt.preparation_freeze);
     assert_eq!(
         (

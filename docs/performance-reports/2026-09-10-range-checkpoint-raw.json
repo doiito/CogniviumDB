@@ -1,0 +1,1123 @@
+{
+  "cases": [
+    {
+      "case": "localized_hot_range",
+      "global": {
+        "accounting": {
+          "durable_frontier": 4,
+          "global_base_anchor": 4,
+          "input_rows": 283,
+          "maximum_buffered_bytes": 18400,
+          "maximum_buffered_rows": 16,
+          "output_encoded_bytes": 302629,
+          "reused_base_identity_count": 0
+        },
+        "latency": {
+          "p50_ns": 616017415,
+          "p95_ns": 2028147789,
+          "p99_ns": 6021984193,
+          "samples_ns": [
+            610267997,
+            590018296,
+            800337295,
+            409060896,
+            667452194,
+            600769494,
+            1239271088,
+            1577283392,
+            2028147789,
+            660819699,
+            615521299,
+            691994099,
+            658206799,
+            354599199,
+            630052415,
+            602035714,
+            522898013,
+            641230416,
+            447484611,
+            392432709,
+            412609210,
+            535739613,
+            485109512,
+            616017415,
+            588099811,
+            658777413,
+            953616917,
+            6021984193,
+            1602428898,
+            681078099
+          ]
+        },
+        "process_read_write_bytes": [
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ],
+          [
+            0,
+            327680
+          ]
+        ]
+      },
+      "initial_base_target_rows": 32,
+      "initial_ids": 256,
+      "local": {
+        "accounting": {
+          "durable_frontier": 4,
+          "global_base_anchor": 1,
+          "reused_base_identity_count": 7,
+          "stats": {
+            "candidate_input_bytes": 55965,
+            "candidate_input_files": 2,
+            "candidate_input_rows": 59,
+            "maximum_buffered_bytes": 18400,
+            "maximum_buffered_rows": 16,
+            "moved_rows": 24,
+            "output_base_segments": 2,
+            "output_encoded_bytes": 56689,
+            "reused_bases": 7,
+            "reused_runs": 0,
+            "rewritten_bases": 1,
+            "rewritten_runs": 1
+          }
+        },
+        "latency": {
+          "p50_ns": 215818205,
+          "p95_ns": 538622895,
+          "p99_ns": 1041131915,
+          "samples_ns": [
+            95181000,
+            193010299,
+            308901598,
+            214763998,
+            223384798,
+            171096299,
+            538622895,
+            340639698,
+            521318998,
+            210987400,
+            184506100,
+            218393400,
+            183433900,
+            89561800,
+            310173307,
+            192745505,
+            215818205,
+            242204106,
+            106919103,
+            186149705,
+            277395507,
+            241373206,
+            191393704,
+            165488804,
+            236334805,
+            202711603,
+            479812009,
+            1041131915,
+            504336299,
+            346628099
+          ]
+        },
+        "process_read_write_bytes": [
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ],
+          [
+            0,
+            69632
+          ]
+        ]
+      },
+      "mode_order": "alternating global/local, fresh independent identical fixtures per pair",
+      "paired_change_ci95": {
+        "lower": -0.679930879503495,
+        "mean_relative_change": -0.6433809217174955,
+        "replicates": 2000,
+        "upper": -0.6008621082920936
+      },
+      "payload_bytes": 1024,
+      "samples": 30,
+      "update_commits": 3,
+      "updated_ids_per_commit": 9
+    },
+    {
+      "case": "single_base_boundary",
+      "global": {
+        "accounting": {
+          "durable_frontier": 4,
+          "global_base_anchor": 4,
+          "input_rows": 283,
+          "maximum_buffered_bytes": 18400,
+          "maximum_buffered_rows": 16,
+          "output_encoded_bytes": 301649,
+          "reused_base_identity_count": 0
+        },
+        "latency": {
+          "p50_ns": 189938800,
+          "p95_ns": 902423699,
+          "p99_ns": 15508099087,
+          "samples_ns": [
+            159836899,
+            202418700,
+            410529400,
+            200030500,
+            201407399,
+            150958100,
+            218023900,
+            168518500,
+            198670700,
+            176054000,
+            198206900,
+            217010400,
+            902423699,
+            157796300,
+            178632600,
+            78454300,
+            169850700,
+            93212800,
+            89211300,
+            162044999,
+            239430000,
+            189938800,
+            82975800,
+            194629000,
+            234600599,
+            15508099087,
+            299337700,
+            193058200,
+            151192100,
+            151859000
+          ]
+        },
+        "process_read_write_bytes": [
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ]
+        ]
+      },
+      "initial_base_target_rows": 256,
+      "initial_ids": 256,
+      "local": {
+        "accounting": {
+          "durable_frontier": 4,
+          "global_base_anchor": 1,
+          "reused_base_identity_count": 0,
+          "stats": {
+            "candidate_input_bytes": 301903,
+            "candidate_input_files": 2,
+            "candidate_input_rows": 283,
+            "maximum_buffered_bytes": 18400,
+            "maximum_buffered_rows": 16,
+            "moved_rows": 24,
+            "output_base_segments": 2,
+            "output_encoded_bytes": 302627,
+            "reused_bases": 0,
+            "reused_runs": 0,
+            "rewritten_bases": 1,
+            "rewritten_runs": 1
+          }
+        },
+        "latency": {
+          "p50_ns": 250232700,
+          "p95_ns": 523920700,
+          "p99_ns": 5952752488,
+          "samples_ns": [
+            192872800,
+            242863500,
+            348621099,
+            403572399,
+            316852400,
+            185277799,
+            265971799,
+            222922500,
+            373389299,
+            282348600,
+            217220900,
+            314479300,
+            291363300,
+            232170800,
+            104713300,
+            176409700,
+            250232700,
+            244565399,
+            250246299,
+            280954400,
+            213801099,
+            109952200,
+            224080499,
+            271562099,
+            276501400,
+            5952752488,
+            523920700,
+            256032900,
+            214313300,
+            205796600
+          ]
+        },
+        "process_read_write_bytes": [
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ],
+          [
+            0,
+            311296
+          ]
+        ]
+      },
+      "mode_order": "alternating global/local, fresh independent identical fixtures per pair",
+      "paired_change_ci95": {
+        "lower": 0.21361091669317175,
+        "mean_relative_change": 0.42963063018876385,
+        "replicates": 2000,
+        "upper": 0.6520420235226801
+      },
+      "payload_bytes": 1024,
+      "samples": 30,
+      "update_commits": 3,
+      "updated_ids_per_commit": 9
+    },
+    {
+      "case": "dense_all_ranges",
+      "global": {
+        "accounting": {
+          "durable_frontier": 4,
+          "global_base_anchor": 4,
+          "input_rows": 1024,
+          "maximum_buffered_bytes": 14304,
+          "maximum_buffered_rows": 16,
+          "output_encoded_bytes": 856640,
+          "reused_base_identity_count": 0
+        },
+        "latency": {
+          "p50_ns": 1468947498,
+          "p95_ns": 2327861798,
+          "p99_ns": 3032657772,
+          "samples_ns": [
+            1393362599,
+            1136501199,
+            1517720199,
+            939458302,
+            1797984703,
+            2327861798,
+            1509392692,
+            1648986191,
+            1468947498,
+            1303245199,
+            1113094500,
+            1259023400,
+            951324799,
+            1349884198,
+            1771746399,
+            1159077102,
+            1415025503,
+            1676082897,
+            1964237494,
+            1976330291,
+            1324429876,
+            2228830238,
+            3032657772,
+            1577538097,
+            1239810897,
+            1656121719,
+            1110119313,
+            1348893897,
+            1479902596,
+            2012701895
+          ]
+        },
+        "process_read_write_bytes": [
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            4096,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            0,
+            937984
+          ],
+          [
+            4096,
+            937984
+          ]
+        ]
+      },
+      "initial_base_target_rows": 32,
+      "initial_ids": 256,
+      "local": {
+        "accounting": {
+          "durable_frontier": 4,
+          "global_base_anchor": 1,
+          "reused_base_identity_count": 0,
+          "stats": {
+            "candidate_input_bytes": 857288,
+            "candidate_input_files": 9,
+            "candidate_input_rows": 1024,
+            "maximum_buffered_bytes": 14304,
+            "maximum_buffered_rows": 16,
+            "moved_rows": 768,
+            "output_base_segments": 32,
+            "output_encoded_bytes": 856904,
+            "reused_bases": 0,
+            "reused_runs": 0,
+            "rewritten_bases": 8,
+            "rewritten_runs": 1
+          }
+        },
+        "latency": {
+          "p50_ns": 1389826899,
+          "p95_ns": 3149921405,
+          "p99_ns": 3439806395,
+          "samples_ns": [
+            1255315399,
+            1206712299,
+            1099501199,
+            1389826899,
+            3149921405,
+            3439806395,
+            1300075192,
+            1568066791,
+            1498408099,
+            1293982400,
+            2978072600,
+            1386234200,
+            1345218898,
+            1179176298,
+            1447216303,
+            1368310303,
+            1387856899,
+            2728971595,
+            1493218095,
+            1571662295,
+            1376924476,
+            1901565966,
+            1475049638,
+            1495432893,
+            1368155998,
+            1699978011,
+            1448206217,
+            1231525014,
+            1853137096,
+            976598298
+          ]
+        },
+        "process_read_write_bytes": [
+          [
+            4096,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            4096,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ],
+          [
+            0,
+            942080
+          ]
+        ]
+      },
+      "mode_order": "alternating global/local, fresh independent identical fixtures per pair",
+      "paired_change_ci95": {
+        "lower": -0.04161522075067606,
+        "mean_relative_change": 0.09531066448627655,
+        "replicates": 2000,
+        "upper": 0.24240747449308767
+      },
+      "payload_bytes": 1024,
+      "samples": 30,
+      "update_commits": 3,
+      "updated_ids_per_commit": 256
+    }
+  ],
+  "compression": "Raw",
+  "counter_scope": "logical encoded file accounting and Linux process I/O; not whole-device or media amplification; CPU/RSS/hardware counters not collected",
+  "decoded_cache_limit_bytes": 1,
+  "environment": {
+    "architecture": "x86_64",
+    "cache_state": "Persistent files freshly formed; warm OS cache; no eviction or cold-HDD claim",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8",
+    "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Core(TM) i9-14900KF\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                6374.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves umip gfni vaes vpclmulqdq rdpid fsrm md_clear flush_l1d arch_capabilities\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                32 MiB (16 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+    "data_mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "devices": "NAME   TYPE   SIZE ROTA MODEL\nsda    disk 356.9M    1 Virtual Disk\nsdb    disk 159.4M    1 Virtual Disk\nsdc    disk    24G    1 Virtual Disk\nsdd    disk   3.4T    1 Virtual Disk\n└─sdd1 part   3.4T    1 \nsde    disk     1T    1 Virtual Disk",
+    "hardware_counters": "not collected",
+    "host_exclusive": false,
+    "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+    "mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "timestamp": "2026-09-09T23:35:56Z"
+  },
+  "kind": "range-local-checkpoint-maintenance-ab",
+  "point_filter": "off",
+  "revision": "e18147fc30d68c59e64e2a5a51278a6dcde84cb2",
+  "schema": 1,
+  "scope": "storage SPI, no WAL/HTTP; inputs already durable; time includes selection, residual rewrite, codec/CRC/deep verification, fsync/Manifest/reclaim; formation and oracle outside interval; no old reader pins, no foreground concurrency"
+}

@@ -32,6 +32,7 @@ pub struct RangeCheckpointStats {
     pub reused_runs: usize,
     pub output_base_segments: usize,
     pub output_encoded_bytes: usize,
+    /// Encoder maxima only; excludes merge cursors, page buffers and process RSS.
     pub maximum_buffered_rows: usize,
     pub maximum_buffered_bytes: usize,
     pub elapsed_micros: u64,
@@ -49,6 +50,6 @@ pub struct RangeCheckpoint {
     pub stats: RangeCheckpointStats,
     pub prefix_checkpoint: Option<RangeCheckpointStats>,
     pub preparation_freeze: bool,
-    /// Includes prefix maintenance and freeze, not just the final range rewrite.
+    /// Includes lock wait, prefix maintenance, freeze and final best-effort reclaim.
     pub total_elapsed_micros: u64,
 }

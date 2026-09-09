@@ -44,7 +44,7 @@ impl LocalStorage {
             plan::advance(&state.file_view.coverage, &range, target)?;
             state.file_view.manifest.durable_delta_watermark
         };
-        let result = (|| {
+        let mut result = (|| {
             let mut prefix_checkpoint = None;
             let mut preparation_freeze = false;
             if target > durable {
@@ -75,7 +75,6 @@ impl LocalStorage {
             let mut receipt = self.checkpoint_range_locked(requested, range, target)?;
             receipt.prefix_checkpoint = prefix_checkpoint;
             receipt.preparation_freeze = preparation_freeze;
-            receipt.total_elapsed_micros = elapsed(started);
             Ok(receipt)
         })();
         if let Err(error) = &result {
@@ -84,6 +83,9 @@ impl LocalStorage {
             }
         }
         self.best_effort_reclaim_locked();
+        if let Ok(receipt) = &mut result {
+            receipt.total_elapsed_micros = elapsed(started);
+        }
         result
     }
 

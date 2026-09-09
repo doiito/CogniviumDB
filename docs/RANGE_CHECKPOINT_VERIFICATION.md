@@ -45,3 +45,49 @@ target/production/cogniviumd checkpoint-range --data-dir /path/to/database \
 独立 opt-in `range_checkpoint::bench::persistent_local_checkpoint_ab` 要求干净提交、持久 root 与不存在的 report 路径，拒绝 `/tmp`、tmpfs 和 ramfs。Raw/adaptive 各有热点小范围、单大 Base 边界、稠密全范围三组工作负载，每组 30 对独立相同历史；交替全局/局部顺序，输入均已 durable，计时包含选择、残余重写、校验、解压/压缩、同步、发布与回收。形成与 oracle 在计时外；全部旧快照和 256 个键对拍，物理版本数包含 tombstone。采集原始耗时、P50/P95/P99、配对区间、逻辑文件计量与进程 read/write bytes；不是全设备 WA。
 
 独立列组推进、历史 GC/冷段、热度/债务自动调度、超内存和全进程 governor、逐物理设备 QoS、完整故障点/断电/磁盘满、真实机械 HDD 冷热/并发/长期债务、受控 ARM64 性能仍未完成。默认 Raw、过滤 off、positioned I/O 与 CRC auto/portable/hardware 策略不变；未以本小规模暖缓存实验启用新 SIMD、io_uring 或压缩默认值。
+
+## 2026-09-10 实测证据
+
+实现提交 `025a040`，残余 Run 历史快照短路提交及基准绑定 SHA 为 `e18147fc30d68c59e64e2a5a51278a6dcde84cb2`。[Raw 原始报告](performance-reports/2026-09-10-range-checkpoint-raw.json)和[adaptive 原始报告](performance-reports/2026-09-10-range-checkpoint-adaptive.json)各 1123 行；每种压缩均完成 3 组 × 30 对，逐键/逐快照 oracle 全部通过。测试进程总耗时分别为 239.26 s 和 221.80 s，含未计入维护窗口的 fixture 与 oracle，不等同于维护时长。
+
+数据及报告位于 `/dev-data` 的 ext4 `/dev/sdd1`，设备标识为 Virtual Disk/ROTA=1，x86-64、非独占宿主。fixture 刚形成，OS cache 暖；Raw 稠密组每臂累计仅 8192 physical read bytes，其余所有测量窗口为零。**这不是机械 HDD 冷读、超缓存、HTTP SLA 或双架构性能认证。** 本组输入已经完整 durable；memtable→preparation freeze、受压前缀重试的全路径性能需单独对照，功能正确性不能代替其性能证据。
+
+下表为全局 → 局部，耗时为 P50，单位 ms；文件输出包含 residual，未包含 Manifest/文件系统元数据：
+
+| 工作负载 | Raw P50 | adaptive P50 | Raw 输出 bytes | adaptive 输出 bytes |
+| --- | --- | --- | --- | --- |
+| 热点小范围，初始 8 个 Base | 616.0 → 215.8 | 575.8 → 194.5 | 302629 → 56689 | 22462 → 5648 |
+| 单大 Base 的边界小范围 | 189.9 → 250.2 | 151.7 → 204.5 | 301649 → 302627 | 21482 → 22476 |
+| 稠密全范围更新 | 1468.9 → 1389.8 | 1437.3 → 1499.8 | 856640 → 856904 | 73344 → 73608 |
+
+热点组：256 个初始 ID，三次更新各含 8 个热 ID 和 1 个范围外冷 ID；含 Delete/重建。局部输入为 1 个 Base + 1 个 Run，共 59 个物理版本；搬迁 24 个版本，复用原 8 个 Base 中的 7 个，另写出含 3 个冷版本的 residual。全局处理全部 283 个版本。Raw 配对平均相对变化 -64.34%，95% 区间 [-67.99%, -60.09%]；adaptive -61.98%，区间 [-67.51%, -55.80%]。每对均核对相同完整逻辑历史，不用丢弃版本换取收益。
+
+边界组：只改变初始 Base 维护粒度，其他历史相同。局部必须读/写整个边界 Base，冷 Base 复用为零。Raw 配对平均 **+42.96%**，区间 [+21.36%, +65.20%]；adaptive **+53.45%**，区间 [+30.44%, +80.48%]。Raw P95 恰由 902.4 降到 523.9 ms，但 P50/配对均值回退，因此不能挑单一分位数宣称总体提升。
+
+稠密组：三次提交更新全部 256 个 ID，两臂均保留 1024 个版本；局部搬迁 768 个版本、复用零 Base，并额外保留空 Run 时间覆盖。Raw 平均 +9.53%，区间 [-4.16%, +24.24%]，不足以确证均值变化；P95 2327.9 → 3149.9 ms。adaptive 平均 **+12.36%**，区间 [+2.38%, +23.65%]；P95 4213.2 → 4889.7 ms。不默认用全范围局部操作替代全局 checkpoint。
+
+进程存储层 write bytes（每臂 30 样本累计），同时保留同步与维护成本：
+
+| 工作负载 | Raw 全局 → 局部 | adaptive 全局 → 局部 |
+| --- | --- | --- |
+| 热点小范围 | 9830400 → 2088960 | 1351680 → 614400 |
+| 单大 Base 边界 | 9338880 → 9338880 | 860160 → 983040 |
+| 稠密全范围 | 28139520 → 28262400 | 4546560 → 4669440 |
+
+这些是 `/proc/self/io` 的进程计量，不是设备/RAID 介质总写放大。`maximum_buffered_*` 仅为 encoder 行组最大估计，排除 merge 输入、解压页、目录和进程 RSS，不能作为整个维护的内存峰值。报告耗时由外部操作 timer 采集，包含最终回收；后续仅将 receipt 的总耗时采集点移到最终回收之后，不改变这两份报告的算法、文件与计时口径。
+
+本地 `range-local-verify-r2.log` 保存 334 项成功、0 失败、11 个 opt-in 默认忽略，fmt/clippy/production build/架构与正式文档门禁，以及六组 HTTP E2E 全部通过；路径为持久目录 `CogniviumDB-verify-tmp`。最初 r1 的 E2E 因沙箱禁止绑定端口失败，获准后完整重跑；没有把环境失败算成通过。最后的历史 Run 短路和 receipt 计时细化另有定向回归，最终原生 CI 按精确提交运行所有门禁。
+
+基准代码 `e18147f` 的[原生 CI](https://github.com/doiito/CogniviumDB/actions/runs/34417528251)五项全部成功：quality-x86-64、quality-arm64、audit、portable-arm64-to-x86-64、portable-x86-64-to-arm64。双向 consumer 实际验证非均匀三分区 v5、范围水位 56 与历史/当前对象及索引查询；不是仿真或仅交叉编译。后续 receipt 计时/报告提交另触发相同阻断矩阵，不用此链接冒充其他 SHA 的结果。
+
+复现命令（另一轮使用 adaptive 和全新报告路径；先构建再测，避免本地并行构建污染对照）：
+
+```bash
+cargo test --offline --profile production -p cognivium-storage-local persistent_local_checkpoint_ab --no-run
+TMPDIR=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp \
+COGNIVIUM_LOCAL_CHECKPOINT_ROOT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp \
+COGNIVIUM_LOCAL_CHECKPOINT_REPORT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/new-local-raw.json \
+COGNIVIUM_LOCAL_CHECKPOINT_COMPRESSION=raw \
+cargo test --offline --profile production -p cognivium-storage-local \
+  range_checkpoint::bench::persistent_local_checkpoint_ab -- --exact --ignored --nocapture
+```
