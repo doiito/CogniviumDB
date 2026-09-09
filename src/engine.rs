@@ -422,7 +422,7 @@ impl Database {
                 }
                 continue;
             }
-            publish_storage_record(&storage, &state, &record)?;
+            publish_storage_record(&storage, &state, &record, !migrate_authority)?;
             apply_durable_record(&mut state, record)?;
         }
         if migrate_authority {

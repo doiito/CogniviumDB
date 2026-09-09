@@ -216,6 +216,41 @@ fn migration_rejects_existing_conflicts_without_overwriting_manifest() {
 }
 
 #[test]
+fn migration_interrupted_before_atomic_install_remains_incomplete_after_tail_flush() {
+    let source = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    let claim = populate(&db);
+    drop(db);
+    let target = tempfile::tempdir().unwrap();
+    legacy_copy(source.path(), target.path(), 2, false);
+    let storage = LocalStorage::open(target.path()).unwrap();
+    assert!(needs_migration(&storage, 2).unwrap());
+    let mut state = State::default();
+    for record in load_checkpoint_records(&storage, 2).unwrap() {
+        apply_durable_record(&mut state, record).unwrap();
+    }
+    let (_, records) = Wal::open(target.path()).unwrap();
+    for record in records
+        .into_iter()
+        .filter(|r| (3..=4).contains(&r.commit_seq()))
+    {
+        publish_storage_record(&storage, &state, &record, false).unwrap();
+        apply_durable_record(&mut state, record).unwrap();
+        storage.flush_delta().unwrap();
+    }
+    assert!(
+        needs_migration(&storage, 4).unwrap(),
+        "tail flush must not certify missing old object history"
+    );
+    // Simulate a crash after durable tail publication but before migration.
+    drop(storage);
+    drop(state);
+    let db = Database::open(DatabaseConfig::new(target.path())).unwrap();
+    assert_history(&db, &claim);
+    assert!(!needs_migration(&db.storage, 5).unwrap());
+}
+
+#[test]
 fn object_keys_bind_domain_tenant_and_length_delimited_identity() {
     let ids = [
         object_key::<ResourceObject>("a", "bc"),
@@ -237,6 +272,84 @@ fn object_keys_bind_domain_tenant_and_length_delimited_identity() {
             .len()
             < 128
     );
+}
+
+#[test]
+fn coverage_keys_do_not_accumulate_a_global_mvcc_history_and_legacy_marker_is_not_proof() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    populate(&db);
+    let rows = db
+        .storage
+        .snapshot(CommitSeq(5))
+        .unwrap()
+        .scan_type("cognivium.object.coverage.v1")
+        .unwrap();
+    assert_eq!(rows.len(), 5);
+    for seq in 1..=5 {
+        assert!(rows.iter().any(|(key, _)| *key == coverage_key(seq)));
+    }
+    let legacy = tempfile::tempdir().unwrap();
+    let storage = LocalStorage::open(legacy.path()).unwrap();
+    let mut marker = coverage_mutation(1).unwrap();
+    marker.resource_id = ResourceId::parse("system:object-projection:1:coverage").unwrap();
+    let prepared = storage
+        .prepare(&MutationBatch {
+            mutations: vec![marker],
+        })
+        .unwrap();
+    storage
+        .publish(
+            prepared,
+            CommitReceipt {
+                commit_seq: CommitSeq(1),
+                durable_lsn: 1,
+            },
+        )
+        .unwrap();
+    assert!(needs_migration(&storage, 1).unwrap());
+}
+
+#[test]
+fn previous_global_coverage_layout_migrates_without_conflicting_with_existing_objects() {
+    let source = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    let claim = populate(&db);
+    drop(db);
+    let target = tempfile::tempdir().unwrap();
+    drop(Database::open(DatabaseConfig::new(target.path())).unwrap());
+    let (_, records) = Wal::open(source.path()).unwrap();
+    let (mut wal, _) = Wal::open(target.path()).unwrap();
+    let storage = LocalStorage::open(target.path()).unwrap();
+    let mut state = State::default();
+    for record in records {
+        wal.append(&record).unwrap();
+        let seq = record.commit_seq();
+        let mut batch = storage_record_batch(&state, &record, true).unwrap();
+        for mutation in &mut batch.mutations {
+            if mutation.resource_id == coverage_key(seq) {
+                mutation.resource_id =
+                    ResourceId::parse("system:object-projection:1:coverage").unwrap();
+            }
+        }
+        let prepared = storage.prepare(&batch).unwrap();
+        storage
+            .publish(
+                prepared,
+                CommitReceipt {
+                    commit_seq: CommitSeq(seq),
+                    durable_lsn: seq,
+                },
+            )
+            .unwrap();
+        apply_durable_record(&mut state, record).unwrap();
+    }
+    storage.checkpoint(CommitSeq(5)).unwrap();
+    drop(storage);
+    drop(wal);
+    let db = Database::open(DatabaseConfig::new(target.path())).unwrap();
+    assert_history(&db, &claim);
+    assert!(!needs_migration(&db.storage, 5).unwrap());
 }
 
 #[test]
@@ -352,7 +465,7 @@ fn projection_preflight_rejects_oversized_batch_before_durable_commit() {
 
 #[test]
 fn coverage_and_closure_corruption_cannot_be_treated_as_missing_history() {
-    for fault in 0..4 {
+    for fault in 0..5 {
         let directory = tempfile::tempdir().unwrap();
         let storage = LocalStorage::open(directory.path()).unwrap();
         let payload = serde_json::to_vec(&Coverage {
@@ -361,13 +474,15 @@ fn coverage_and_closure_corruption_cannot_be_treated_as_missing_history() {
                 9
             } else if fault == 2 {
                 0
+            } else if fault == 4 {
+                1
             } else {
                 2
             },
         })
         .unwrap();
         let mutation = put(
-            ResourceId::parse(COVERAGE_KEY).unwrap(),
+            coverage_key(if fault == 4 { 2 } else { 1 }),
             "cognivium.object.coverage.v1",
             payload,
         );
@@ -385,7 +500,19 @@ fn coverage_and_closure_corruption_cannot_be_treated_as_missing_history() {
                 },
             )
             .unwrap();
-        assert!(needs_migration(&storage, 1).is_err());
+        if fault == 4 {
+            let prepared = storage.prepare(&MutationBatch::default()).unwrap();
+            storage
+                .publish(
+                    prepared,
+                    CommitReceipt {
+                        commit_seq: CommitSeq(2),
+                        durable_lsn: 2,
+                    },
+                )
+                .unwrap();
+        }
+        assert!(needs_migration(&storage, if fault == 4 { 2 } else { 1 }).is_err());
     }
     for fault in 0..4 {
         let directory = tempfile::tempdir().unwrap();

@@ -4,6 +4,7 @@ pub(in crate::engine) fn append_projection(
     state: &State,
     record: &DurableRecord,
     mutations: &mut Vec<Mutation>,
+    history_complete: bool,
 ) -> Result<()> {
     let seq = record.commit_seq();
     match record {
@@ -65,6 +66,10 @@ pub(in crate::engine) fn append_projection(
             }
         }
     }
-    mutations.push(coverage_mutation(seq)?);
+    // Recovery may flush a new tail while a legacy prefix still lacks logical
+    // objects. Only the final atomic migration may certify that entire prefix.
+    if history_complete {
+        mutations.push(coverage_mutation(seq)?);
+    }
     Ok(())
 }

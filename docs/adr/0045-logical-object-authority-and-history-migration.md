@@ -60,6 +60,6 @@
 
 ## 首批实现与验证记录
 
-已实现上述通用有序历史增补、带物理头部的 snapshot row、Resource/Claim 投影与 closure、提交前 preflight、旧库自动迁移和三个服务读取入口。新增 4 个存储测试及 8 个 Engine 测试；本地全工作区 fmt/clippy/tests、production 构建、两种 HTTP E2E 与架构/正式文档门禁通过。原生双架构和备份互操作继续由每次提交 CI 阻断，不能以本地结果代替。
+已实现上述通用有序历史增补、带物理头部的 snapshot row、Resource/Claim 投影与 closure、提交前 preflight、旧库自动迁移和三个服务读取入口。新增 4 个存储测试及 11 个 Engine 测试，包括先复现再修复的迁移前 tail 持久化中断、旧全局覆盖键迁移及独立 coverage 键证明。本地全工作区 fmt/clippy/tests、production 构建、两种 HTTP E2E 与架构/正式文档门禁通过。原生双架构和备份互操作继续由每次提交 CI 阻断，不能以本地结果代替。
 
-手动 production 文件 API 诊断完成 4 种缓存/压缩配置、当前/历史各 30 批次，并逐对象对拍旧内存 oracle。原始数据见 `performance-reports/2026-09-09-engine-authority.json`，解释见 PERFORMANCE；无 cache 的读取成本明确高于旧全内存路径，完整工作集 cache 可用时则避免了反向历史线性扫描。所有 physical read 增量为 0，未完成真实 HDD cold 性能、超内存、全进程预算和其余查询入口，最终目标保持进行中。
+手动 production 文件 API 诊断完成 4 种缓存/压缩配置、当前/历史各 30 批次，并逐对象对拍旧内存 oracle。修正 coverage 布局后的原始数据见 `performance-reports/2026-09-09-engine-authority-final.json`，解释见 PERFORMANCE；无 cache 的读取成本明确高于旧全内存路径，完整工作集 cache 可用时则避免了反向历史线性扫描。所有 physical read 增量为 0，未完成真实 HDD cold 性能、超内存、全进程预算和其余查询入口，最终目标保持进行中。

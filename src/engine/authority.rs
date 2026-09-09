@@ -16,7 +16,10 @@ pub(super) use migration::{migrate, needs_migration};
 pub(super) use read::AuthoritySnapshot;
 pub(super) use write::append_projection;
 
-const COVERAGE_KEY: &str = "system:object-projection:1:coverage";
+fn coverage_key(head: u64) -> ResourceId {
+    ResourceId::parse(format!("system:object-projection:1:coverage:{head:020}"))
+        .expect("fixed-size internal coverage key")
+}
 
 fn json_corruption(error: serde_json::Error) -> Error {
     corrupt_message(format!("invalid authority JSON: {error}"))
@@ -155,7 +158,7 @@ fn closure_mutation<T: AuthorityObject>(object: &T, end: u64) -> Result<Mutation
 
 fn coverage_mutation(head: u64) -> Result<Mutation> {
     Ok(put(
-        ResourceId::parse(COVERAGE_KEY).map_err(storage_error)?,
+        coverage_key(head),
         "cognivium.object.coverage.v1",
         serde_json::to_vec(&Coverage { version: 1, head })?,
     ))
@@ -173,7 +176,7 @@ impl Database {
             ));
         }
         self.storage
-            .prepare(&storage_record_batch(&state, record)?)
+            .prepare(&storage_record_batch(&state, record, true)?)
             .map_err(storage_error)
     }
 

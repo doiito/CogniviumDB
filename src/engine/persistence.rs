@@ -1,6 +1,10 @@
 use super::*;
 
-pub(super) fn storage_record_batch(state: &State, record: &DurableRecord) -> Result<MutationBatch> {
+pub(super) fn storage_record_batch(
+    state: &State,
+    record: &DurableRecord,
+    history_complete: bool,
+) -> Result<MutationBatch> {
     let seq = record.commit_seq();
     let mut batch = MutationBatch {
         mutations: vec![Mutation {
@@ -12,7 +16,7 @@ pub(super) fn storage_record_batch(state: &State, record: &DurableRecord) -> Res
             payload: serde_json::to_vec(record)?,
         }],
     };
-    authority::append_projection(state, record, &mut batch.mutations)?;
+    authority::append_projection(state, record, &mut batch.mutations, history_complete)?;
     Ok(batch)
 }
 
@@ -20,9 +24,10 @@ pub(super) fn publish_storage_record(
     storage: &LocalStorage,
     state: &State,
     record: &DurableRecord,
+    history_complete: bool,
 ) -> Result<()> {
     let seq = record.commit_seq();
-    let batch = storage_record_batch(state, record)?;
+    let batch = storage_record_batch(state, record, history_complete)?;
     let prepared = storage.prepare(&batch).map_err(storage_error)?;
     storage
         .publish(

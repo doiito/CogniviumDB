@@ -6,7 +6,7 @@ pub(in crate::engine) fn needs_migration(storage: &LocalStorage, head: u64) -> R
     }
     let snapshot = storage.snapshot(CommitSeq(head)).map_err(storage_error)?;
     let Some(row) = snapshot
-        .get_row(&ResourceId::parse(COVERAGE_KEY).map_err(storage_error)?)
+        .get_row(&coverage_key(head))
         .map_err(storage_error)?
     else {
         return Ok(true);
@@ -14,7 +14,7 @@ pub(in crate::engine) fn needs_migration(storage: &LocalStorage, head: u64) -> R
     let coverage: Coverage = serde_json::from_slice(&row.payload).map_err(json_corruption)?;
     if coverage.version != 1
         || coverage.head == 0
-        || coverage.head > head
+        || coverage.head != head
         || row.commit_seq.0 != coverage.head
         || row.schema_version != 1
         || row.type_url != "cognivium.object.coverage.v1"
@@ -23,7 +23,7 @@ pub(in crate::engine) fn needs_migration(storage: &LocalStorage, head: u64) -> R
             "object projection coverage is incompatible or ahead of head",
         ));
     }
-    Ok(coverage.head != head)
+    Ok(false)
 }
 
 enum Entry<'a> {
@@ -88,7 +88,7 @@ pub(in crate::engine) fn migrate(storage: &LocalStorage, state: &State) -> Resul
     }
     insert(
         &mut entries,
-        ResourceId::parse(COVERAGE_KEY).map_err(storage_error)?,
+        coverage_key(state.commit_seq),
         state.commit_seq,
         Entry::Coverage(state.commit_seq),
     )?;
