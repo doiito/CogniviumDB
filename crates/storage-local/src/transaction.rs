@@ -76,7 +76,7 @@ impl LocalStorage {
             let built: Result<(DeltaMemTable, u64)> = (|| {
                 let (mut candidate, generation) = {
                     let state = self.read_state()?;
-                    (state.delta.clone(), state.manifest.generation)
+                    (state.delta.clone(), state.file_view.manifest.generation)
                 };
                 candidate.apply(&rows)?;
                 Ok((candidate, generation))
@@ -132,7 +132,9 @@ impl LocalStorage {
                 "receipt does not match the reserved next commit",
             ));
         }
-        if receipt.durable_lsn == 0 || state.manifest.generation != prepared.manifest_generation {
+        if receipt.durable_lsn == 0
+            || state.file_view.manifest.generation != prepared.manifest_generation
+        {
             return Err(StableError::new(
                 "INVALID_PREPARED_WRITE",
                 "receipt is not durable or prepared view changed",

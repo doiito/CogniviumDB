@@ -29,9 +29,9 @@ impl LocalStorage {
                 ));
             }
             (
-                state.manifest.clone(),
-                state.bases.clone(),
-                state.runs.clone(),
+                state.file_view.manifest.clone(),
+                state.file_view.bases.clone(),
+                state.file_view.runs.clone(),
                 state.delta.snapshot().cursor(),
             )
         };
@@ -131,6 +131,12 @@ impl LocalStorage {
         let next_delta =
             DeltaMemTable::with_budget(self.config.delta_limits(), self.delta_budget.clone())?;
         let bytes = manifest::encode(&next_manifest, &self.config)?;
+        let next_view = crate::read_view::FileReadView::new(
+            next_manifest,
+            published.readers,
+            Vec::new(),
+            &self.config,
+        )?;
         lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config)?;
         // All fallible validation precedes publication. Keep the state guard
         // across the durable pointer switch, so no successful reader can observe
@@ -139,17 +145,17 @@ impl LocalStorage {
             .state
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?;
-        if state.head != expected_head || state.manifest.generation != old_manifest.generation {
+        if state.head != expected_head
+            || state.file_view.manifest.generation != old_manifest.generation
+        {
             return Err(corrupt("storage state changed during history augmentation"));
         }
         publisher::publish_manifest(&self.directory, &bytes)?;
-        state.manifest = next_manifest;
-        state.bases = published.readers;
-        state.runs.clear();
+        state.file_view = next_view;
         state.delta = next_delta;
         state.retired.extend(retired);
         state.last_checkpoint_input_rows = published.input_rows;
-        state.last_checkpoint_output_segments = state.bases.len();
+        state.last_checkpoint_output_segments = state.file_view.bases.len();
         state.last_checkpoint_max_buffered_rows = published.maximum_buffered_rows;
         state.last_checkpoint_max_buffered_bytes = published.maximum_buffered_bytes;
         state.last_checkpoint_encoded_bytes = published.encoded_bytes;

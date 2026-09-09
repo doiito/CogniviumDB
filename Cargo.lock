@@ -443,6 +443,7 @@ dependencies = [
  "cognivium-storage-api",
  "cognivium-storage-columnar",
  "cognivium-storage-delta",
+ "cognivium-testkit",
  "cognivium-types",
  "serde",
  "serde_json",

@@ -10,6 +10,10 @@
 
 HDD 规格见 ADR-0048。32 KiB 页/1 MiB extent 是当前实现起点，不是所有 HDD 的最优值；页和连续读取粒度分别配置。未经实测不提高默认压缩等级或设备队列。性能报告必须标明物理介质/虚拟化、缓存温度及实际读写；当前开发工作盘 ROTA=1/Virtual Disk 不能作为真实机械盘认证。全局进程预算、局部 checkpoint 和按盘调度尚未完成，不按参考预算表直接声称支持 1 GiB 超内存生产库。
 
+ADR-0049 新增 `storage_point_delta_hits_total`、`storage_point_run_readers_touched_total`、`storage_point_future_runs_pruned_total`、`storage_point_range_runs_pruned_total`。原 `storage_point_base_readers_touched_total` 现在仅在实际调用 Base reader 时增加，memtable/Run 短路不再计 Base 触碰。reader 触碰可命中 cache，不能当作设备 seek；实际调用/字节仍看 `storage_source_read_calls/bytes`，实际块设备读取另行采集。未命中可能仍需访问全部合格来源，不承诺常数 I/O。
+
+点查只校验本次答案依赖的文件页：新版本覆盖的旧文件若在打开后损坏，短路点查可能仍成功。读取该旧版本、完整 verify、备份和重开仍会校验并拒绝损坏；不能把点查成功当作全库健康或取消定期完整验证。FileReadView 在持久发布前绑定实际已验证文件和覆盖区间，不放宽启动校验，也不跳过胜出页的 CRC。
+
 ## 健康状态
 
 - `/health/live` 只表示进程事件循环可响应。

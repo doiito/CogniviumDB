@@ -22,7 +22,7 @@ impl LocalStorage {
                     "checkpoint target is newer than storage head",
                 ));
             }
-            if target < state.manifest.base_watermark {
+            if target < state.file_view.manifest.base_watermark {
                 return Err(StableError::new(
                     "CHECKPOINT_REGRESSION",
                     "checkpoint target is older than the active base",
@@ -32,9 +32,9 @@ impl LocalStorage {
             next_delta.remove_through(target)?;
             (
                 state.head,
-                state.manifest.clone(),
-                state.bases.clone(),
-                state.runs.clone(),
+                state.file_view.manifest.clone(),
+                state.file_view.bases.clone(),
+                state.file_view.runs.clone(),
                 state.delta.snapshot().cursor(),
                 next_delta,
             )
@@ -149,6 +149,12 @@ impl LocalStorage {
         let retired =
             lifecycle::retired_between(&old_manifest, &old_bases, &old_runs, &next_manifest)?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
+        let next_view = crate::read_view::FileReadView::new(
+            next_manifest,
+            published.readers,
+            next_runs,
+            &self.config,
+        )?;
         lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config)?;
         publisher::publish_manifest(&self.directory, &manifest_bytes)?;
 
@@ -162,19 +168,18 @@ impl LocalStorage {
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?;
         if state.head != head
-            || state.manifest.generation != old_manifest.generation
-            || state.manifest.base_watermark != old_manifest.base_watermark
-            || state.manifest.durable_delta_watermark != old_manifest.durable_delta_watermark
+            || state.file_view.manifest.generation != old_manifest.generation
+            || state.file_view.manifest.base_watermark != old_manifest.base_watermark
+            || state.file_view.manifest.durable_delta_watermark
+                != old_manifest.durable_delta_watermark
         {
             return Err(corrupt("storage state changed during checkpoint"));
         }
-        state.manifest = next_manifest;
-        state.bases = published.readers;
-        state.runs = next_runs;
+        state.file_view = next_view;
         state.retired.extend(retired);
         state.delta = next_delta;
         state.last_checkpoint_input_rows = published.input_rows;
-        state.last_checkpoint_output_segments = state.bases.len();
+        state.last_checkpoint_output_segments = state.file_view.bases.len();
         state.last_checkpoint_max_buffered_rows = published.maximum_buffered_rows;
         state.last_checkpoint_max_buffered_bytes = published.maximum_buffered_bytes;
         state.last_checkpoint_encoded_bytes = encoded_bytes;

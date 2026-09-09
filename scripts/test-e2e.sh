@@ -350,6 +350,7 @@ for active_version in 1 2; do
   assert_contains "${active_write}" '"id":"active-memtable"' 'active memtable write ID'
   assert_contains "${active_write}" "\"version\":${active_version}" 'active memtable write version'
 done
+active_metrics_before="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
 active_current="$(curl --fail --silent "http://127.0.0.1:${port}/v1/resources/active-memtable" -H 'authorization: Bearer integration-key')"
 assert_contains "${active_current}" 'urn:active:2' 'active memtable current'
 active_history="$(curl --fail --silent "http://127.0.0.1:${port}/v1/resources/active-memtable?snapshot_seq=57" -H 'authorization: Bearer integration-key')"
@@ -358,6 +359,17 @@ assert_contains "${active_history}" '"system_to":58' 'active memtable closure'
 active_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
 echo "${active_metrics}" | grep -Eq '"storage_memtable_rows":[1-9][0-9]*'
 echo "${active_metrics}" | grep -Eq '"storage_memtable_retained_bytes":[1-9][0-9]*'
+for metric in storage_source_read_calls storage_source_read_bytes storage_lazy_metadata_read_calls storage_lazy_payload_read_bytes; do
+  before="$(echo "${active_metrics_before}" | sed -n "s/.*\"${metric}\":\([0-9]*\).*/\1/p")"
+  after="$(echo "${active_metrics}" | sed -n "s/.*\"${metric}\":\([0-9]*\).*/\1/p")"
+  test -n "${before}"
+  test "${before}" = "${after}"
+done
+active_hits_before="$(echo "${active_metrics_before}" | sed -n 's/.*"storage_point_delta_hits_total":\([0-9]*\).*/\1/p')"
+active_hits_after="$(echo "${active_metrics}" | sed -n 's/.*"storage_point_delta_hits_total":\([0-9]*\).*/\1/p')"
+test -n "${active_hits_before}"
+test -n "${active_hits_after}"
+(( active_hits_after >= active_hits_before + 3 )) # Current object, historical object, closure.
 
 kill -TERM "${server_pid}"
 wait "${server_pid}"

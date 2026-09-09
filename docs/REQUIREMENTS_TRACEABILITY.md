@@ -30,7 +30,7 @@
 
 | 验收面 | 状态 | 当前证据 | 未完成门禁 |
 |---|---|---|---|
-| HDD 存储与资源约束 | Partial | ADR-0048 接纳专用不可变基座+局部增量方向，明确小页/大 extent 分离、稳定 ID、MVCC 后物化、全局覆盖与局部水位分离；已有 positioned source、32 KiB 页、1 MiB extent、delta WAL 前真实预留 | 分级按需目录/filter、每范围 source 硬限额、局部 checkpoint coverage、专用冷索引/向量读取、全进程内存/I/O 账本与按物理设备 QoS；1/2/4 GiB 与超缓存规模、真实 HDD 冷热混合/维护干扰/24h-7d-30d 债务有界认证 |
+| HDD 存储与资源约束 | Partial | ADR-0048 接纳专用不可变基座+局部增量方向，明确小页/大 extent 分离、稳定 ID、MVCC 后物化、全局覆盖与局部水位分离；已有 positioned source、32 KiB 页、1 MiB extent、delta WAL 前真实预留；ADR-0049 单一不可变 FileReadView 绑定实际文件与提交区间，点查新到旧短路、长版本链逆序组定位、O(1) 文件快照及实际来源计数 | 分级按需目录/filter、每范围 source 硬限额、局部 checkpoint coverage、专用冷索引/向量读取、全进程内存/I/O 账本与按物理设备 QoS；1/2/4 GiB 与超缓存规模、真实 HDD 冷热混合/维护干扰/24h-7d-30d 债务有界认证 |
 | 校验、压缩与硬件加速 | Partial | ADR-0048：统一 common CRC-32/IEEE 内核、运行时 auto/portable/hardware、自检与 capability 失败、独立 slicing-by-8/逐 bit oracle；WAL/Base/Run/文件校验收口，Raw 页一次 CRC 同时验证双声明，压缩页保留双校验，eager/lazy 共用有界 decoder；双架构 auto/portable × Raw/adaptive E2E 与跨 kernel 备份硬门禁 | 目标 HDD 和 ARM64 分项/端到端性能；LZ4/字典压缩/整数 SIMD 的独立算法设计与对照；压缩/CRC CPU 账本；未达到收益/回归阈值不得切换默认压缩或启用 io_uring/Direct I/O |
 | strict commit/crash recovery | Partial | frame CRC/marker、sealed hash chain、tail truncation、checkpoint/WAL 对比 | 每个 fsync/rename 故障点矩阵、断电环境 |
 | snapshot/read-your-writes/index lag | Partial | 单提交器、实际 handle watermark 校验、持久 base 后 delta catch-up、reader/activation 并发压测、delta 超限时精确替换并自动 shadow rebuild、损坏/落后时权威重建或查询回退 | 大规模 stale generation 与持续写入 rebuild 压测 |

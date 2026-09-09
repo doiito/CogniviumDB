@@ -11,11 +11,11 @@ use crate::model::{GroupMetadata, GroupStorage, PhysicalRow};
 
 impl SegmentReader {
     pub fn visible(&self, id: &ResourceId, snapshot: CommitSeq) -> Result<Option<PhysicalRow>> {
-        let mut visible = None;
         let cache_decoded_groups = self.cache_can_hold_all();
         for group in self
             .candidate_groups(id)
             .iter()
+            .rev()
             .filter(|group| group.min_commit <= snapshot)
         {
             let candidate = if cache_decoded_groups {
@@ -33,15 +33,12 @@ impl SegmentReader {
                         .transpose()?,
                 }
             };
-            if let Some(row) = candidate
-                && visible
-                    .as_ref()
-                    .is_none_or(|current: &PhysicalRow| current.commit_seq < row.commit_seq)
-            {
-                visible = Some(row);
+            if candidate.is_some() {
+                // Open verified strict (ID, commit) order across all groups.
+                return Ok(candidate);
             }
         }
-        Ok(visible)
+        Ok(None)
     }
     fn lazy_visible(
         &self,
@@ -107,10 +104,10 @@ impl SegmentReader {
         id: &ResourceId,
         snapshot: CommitSeq,
     ) -> Result<Option<LazyPhysicalRow>> {
-        let mut visible: Option<LazyPhysicalRow> = None;
         for group in self
             .candidate_groups(id)
             .iter()
+            .rev()
             .filter(|group| group.min_commit <= snapshot)
         {
             let candidate = if let Some(rows) = self.decoded_groups.get(&self.cache_key(group))? {
@@ -131,15 +128,11 @@ impl SegmentReader {
                     GroupStorage::V3(layout) => self.lazy_visible(group, layout, id, snapshot)?,
                 }
             };
-            if let Some(candidate) = candidate
-                && visible.as_ref().is_none_or(|current| {
-                    current.header().commit_seq < candidate.header().commit_seq
-                })
-            {
-                visible = Some(candidate);
+            if candidate.is_some() {
+                return Ok(candidate);
             }
         }
-        Ok(visible)
+        Ok(None)
     }
 }
 
@@ -183,7 +176,7 @@ mod tests {
         let id = ResourceId::parse("history").unwrap();
         let lazy = reader.visible_lazy(&id, CommitSeq(7)).unwrap().unwrap();
         assert_eq!(lazy.header().commit_seq, CommitSeq(7));
-        assert_eq!(reader.lazy_usage().metadata_read_calls, 7);
+        assert_eq!(reader.lazy_usage().metadata_read_calls, 1);
         assert_eq!(reader.lazy_usage().payload_read_pages, 0);
         assert_eq!(reader.cache_usage().unwrap().insertions, 0);
         assert_eq!(lazy.materialize().unwrap(), row(7));
@@ -253,5 +246,61 @@ mod tests {
             row(6)
         );
         assert_eq!(shared.materialize().unwrap(), row(6));
+    }
+
+    #[test]
+    fn reversed_groups_use_conservative_bounds_for_mixed_neighbor_histories() {
+        // The right neighbor resets min_commit to 1 in the last history group.
+        // That group must not terminate an old snapshot's search with a miss.
+        let mut rows = (2..=130).step_by(2).map(row).collect::<Vec<_>>();
+        rows[21].operation = RowOperation::Delete;
+        rows[21].payload.clear();
+        for id in ["before", "later"] {
+            let mut value = row(1);
+            value.resource_id = ResourceId::parse(id).unwrap();
+            rows.push(value);
+        }
+        rows.sort_by(|a, b| (&a.resource_id, a.commit_seq).cmp(&(&b.resource_id, b.commit_seq)));
+        for compression in [
+            crate::PayloadCompression::Raw,
+            crate::PayloadCompression::AdaptiveZstdLevel1,
+        ] {
+            for cached in [false, true] {
+                let config = ColumnarLimits {
+                    row_group_rows: 3,
+                    max_cached_row_group_bytes: if cached { 8 * 1024 * 1024 } else { 1 },
+                    payload_compression: compression,
+                    ..Default::default()
+                };
+                let legacy = SegmentReader::open(
+                    crate::codec::encode_v2_fixture(rows.clone(), &config).unwrap(),
+                    config.clone(),
+                )
+                .unwrap();
+                let (_, current) = SegmentReader::build(rows.clone(), config).unwrap();
+                for reader in [&legacy, &current] {
+                    if cached {
+                        reader.all_rows().unwrap();
+                    }
+                    for id in ["before", "history", "inside-gap", "later", "missing"] {
+                        let id = ResourceId::parse(id).unwrap();
+                        for seq in [0, 1, 2, 3, 42, 43, 44, 45, 129, 130, u64::MAX] {
+                            let expected = rows
+                                .iter()
+                                .rfind(|row| row.resource_id == id && row.commit_seq.0 <= seq)
+                                .cloned();
+                            assert_eq!(reader.visible(&id, CommitSeq(seq)).unwrap(), expected);
+                            assert_eq!(
+                                reader
+                                    .visible_lazy(&id, CommitSeq(seq))
+                                    .unwrap()
+                                    .map(|row| row.materialize().unwrap()),
+                                expected
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

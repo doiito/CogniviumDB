@@ -13,7 +13,7 @@ use crate::config::LocalStorageConfig;
 
 pub(crate) use model::{BaseBinding, FileBinding, FileFormat, FileRole, Manifest, RunBinding};
 use model::{LegacyManifest, LegacySegment, ManifestV3};
-pub(crate) use verify::io_error;
+pub(crate) use verify::{io_error, validate_structure};
 
 const LEGACY_MAGIC: &str = "COGNIVIUM-BASE-1";
 

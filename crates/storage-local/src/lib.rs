@@ -9,6 +9,7 @@ mod lifecycle;
 mod maintenance;
 mod manifest;
 mod publisher;
+mod read_view;
 mod run_writer;
 mod snapshot;
 mod transaction;
@@ -19,7 +20,7 @@ mod point_bench;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 use cognivium_common::{ExclusiveGate, Result, SharedMemoryBudget, StableError};
@@ -27,13 +28,17 @@ use cognivium_storage_api::{
     Checkpoint, CommitReceipt, MutationBatch, MutationOperation, PreparedWrite, SnapshotReader,
     StorageEngine,
 };
-use cognivium_storage_columnar::{PhysicalRow, RowGroupCachePool, RowOperation, SegmentReader};
-use cognivium_storage_delta::{DeltaMemTable, ImmutableRun};
+use cognivium_storage_columnar::{PhysicalRow, RowGroupCachePool, RowOperation};
+use cognivium_storage_delta::DeltaMemTable;
+
+#[cfg(test)]
+use cognivium_storage_columnar::SegmentReader;
 use cognivium_types::CommitSeq;
 use serde::Serialize;
 
 pub use config::LocalStorageConfig;
 use manifest::Manifest;
+use read_view::{FileReadView, PointReadCounters};
 use snapshot::LocalSnapshot;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -65,6 +70,10 @@ pub struct StorageMaintenanceSnapshot {
     pub base_average_segment_bytes: u64,
     pub point_gets_total: u64,
     pub point_base_readers_touched_total: u64,
+    pub point_run_readers_touched_total: u64,
+    pub point_delta_hits_total: u64,
+    pub point_future_runs_pruned_total: u64,
+    pub point_range_runs_pruned_total: u64,
     pub last_checkpoint_input_rows: usize,
     pub last_checkpoint_output_segments: usize,
     pub last_checkpoint_max_buffered_rows: usize,
@@ -157,9 +166,7 @@ impl StorageBackupLease<'_> {
 #[derive(Debug)]
 pub(crate) struct State {
     head: CommitSeq,
-    manifest: Manifest,
-    bases: Vec<Arc<SegmentReader>>,
-    runs: Vec<Arc<ImmutableRun>>,
+    file_view: Arc<FileReadView>,
     delta: DeltaMemTable,
     freezes_total: u64,
     compactions_total: u64,
@@ -199,8 +206,7 @@ pub struct LocalStorage {
     prepared_gate: ExclusiveGate,
     row_group_cache: RowGroupCachePool,
     delta_budget: SharedMemoryBudget,
-    point_gets_total: Arc<AtomicU64>,
-    point_base_readers_touched_total: Arc<AtomicU64>,
+    point: Arc<PointReadCounters>,
 }
 
 impl LocalStorage {
@@ -232,14 +238,13 @@ impl LocalStorage {
         let head = manifest.durable_delta_watermark;
         let delta_budget = SharedMemoryBudget::new(config.memtable_retained_hard_bytes);
         let delta = DeltaMemTable::with_budget(config.delta_limits(), delta_budget.clone())?;
+        let file_view = FileReadView::new(manifest, bases, runs, &config)?;
         Ok(Self {
             directory,
             config,
             state: RwLock::new(State {
                 head,
-                manifest,
-                bases,
-                runs,
+                file_view,
                 delta,
                 freezes_total: 0,
                 compactions_total: 0,
@@ -273,8 +278,7 @@ impl LocalStorage {
             prepared_gate: ExclusiveGate::default(),
             row_group_cache,
             delta_budget,
-            point_gets_total: Arc::new(AtomicU64::new(0)),
-            point_base_readers_touched_total: Arc::new(AtomicU64::new(0)),
+            point: Arc::new(PointReadCounters::default()),
         })
     }
 
@@ -300,7 +304,13 @@ impl LocalStorage {
         let managed_bytes = lifecycle::managed_directory_bytes(&self.directory, &self.config)?;
         let state = self.read_state()?;
         let mut levels = BTreeMap::<u8, (usize, usize)>::new();
-        for (binding, run) in state.manifest.runs.iter().zip(&state.runs) {
+        for (binding, run) in state
+            .file_view
+            .manifest
+            .runs
+            .iter()
+            .zip(&state.file_view.runs)
+        {
             let entry = levels.entry(binding.level).or_default();
             entry.0 = entry
                 .0
@@ -311,19 +321,30 @@ impl LocalStorage {
                 .checked_add(run.encoded_len())
                 .ok_or_else(|| limit("run metric byte count overflow"))?;
         }
-        let active_bytes = lifecycle::active_bytes(&self.directory, &state.manifest)?;
-        let base_segments = state.manifest.bases.len();
-        let base_rows = state.manifest.bases.iter().try_fold(0u64, |total, base| {
-            total
-                .checked_add(base.file.row_count)
-                .ok_or_else(|| limit("base metric row count overflow"))
-        })?;
-        let base_bytes = state.manifest.bases.iter().try_fold(0u64, |total, base| {
-            total
-                .checked_add(base.file.bytes)
-                .ok_or_else(|| limit("base metric byte count overflow"))
-        })?;
+        let active_bytes = lifecycle::active_bytes(&self.directory, &state.file_view.manifest)?;
+        let base_segments = state.file_view.manifest.bases.len();
+        let base_rows = state
+            .file_view
+            .manifest
+            .bases
+            .iter()
+            .try_fold(0u64, |total, base| {
+                total
+                    .checked_add(base.file.row_count)
+                    .ok_or_else(|| limit("base metric row count overflow"))
+            })?;
+        let base_bytes = state
+            .file_view
+            .manifest
+            .bases
+            .iter()
+            .try_fold(0u64, |total, base| {
+                total
+                    .checked_add(base.file.bytes)
+                    .ok_or_else(|| limit("base metric byte count overflow"))
+            })?;
         let base_min_segment_rows = state
+            .file_view
             .manifest
             .bases
             .iter()
@@ -331,6 +352,7 @@ impl LocalStorage {
             .min()
             .unwrap_or(0);
         let base_max_segment_rows = state
+            .file_view
             .manifest
             .bases
             .iter()
@@ -338,6 +360,7 @@ impl LocalStorage {
             .max()
             .unwrap_or(0);
         let base_min_segment_bytes = state
+            .file_view
             .manifest
             .bases
             .iter()
@@ -345,6 +368,7 @@ impl LocalStorage {
             .min()
             .unwrap_or(0);
         let base_max_segment_bytes = state
+            .file_view
             .manifest
             .bases
             .iter()
@@ -372,10 +396,11 @@ impl LocalStorage {
         let mut lazy_payload_materialized_bytes = 0u64;
         let mut lazy_payload_errors = 0u64;
         for reader in state
+            .file_view
             .bases
             .iter()
             .map(|reader| reader.as_ref())
-            .chain(state.runs.iter().map(|run| run.reader()))
+            .chain(state.file_view.runs.iter().map(|run| run.reader()))
         {
             match reader.source_backend() {
                 "file-positioned" => source_file_readers += 1,
@@ -425,8 +450,8 @@ impl LocalStorage {
         let retained = self.delta_budget.usage();
         Ok(StorageMaintenanceSnapshot {
             logical_head: state.head,
-            base_watermark: state.manifest.base_watermark,
-            durable_delta_watermark: state.manifest.durable_delta_watermark,
+            base_watermark: state.file_view.manifest.base_watermark,
+            durable_delta_watermark: state.file_view.manifest.durable_delta_watermark,
             memtable_rows: state.delta.len(),
             memtable_bytes: state.delta.logical_bytes(),
             memtable_retained_bytes: retained.used,
@@ -446,10 +471,12 @@ impl LocalStorage {
             base_average_segment_bytes: base_bytes
                 .checked_div(usize_to_u64(base_segments)?)
                 .unwrap_or(0),
-            point_gets_total: self.point_gets_total.load(Ordering::Relaxed),
-            point_base_readers_touched_total: self
-                .point_base_readers_touched_total
-                .load(Ordering::Relaxed),
+            point_gets_total: self.point.gets.load(Ordering::Relaxed),
+            point_base_readers_touched_total: self.point.bases.load(Ordering::Relaxed),
+            point_run_readers_touched_total: self.point.runs.load(Ordering::Relaxed),
+            point_delta_hits_total: self.point.delta_hits.load(Ordering::Relaxed),
+            point_future_runs_pruned_total: self.point.future_runs_pruned.load(Ordering::Relaxed),
+            point_range_runs_pruned_total: self.point.range_runs_pruned.load(Ordering::Relaxed),
             last_checkpoint_input_rows: state.last_checkpoint_input_rows,
             last_checkpoint_output_segments: state.last_checkpoint_output_segments,
             last_checkpoint_max_buffered_rows: state.last_checkpoint_max_buffered_rows,
@@ -603,11 +630,9 @@ impl StorageEngine for LocalStorage {
         }
         Ok(Box::new(LocalSnapshot {
             seq,
-            bases: state.bases.clone(),
-            runs: state.runs.clone(),
+            files: state.file_view.clone(),
             delta: state.delta.snapshot(),
-            point_gets_total: self.point_gets_total.clone(),
-            point_base_readers_touched_total: self.point_base_readers_touched_total.clone(),
+            point: self.point.clone(),
         }))
     }
 

@@ -12,7 +12,7 @@ LocalSnapshot 每次复制 Base/Run Arc 数组，点查又收集所有 Run reade
 
 ## 模块和实施计划
 
-1. 新增 `storage-local::read_view`，把 Manifest 与已验证 Base/Run reader 作为单一不可变 `Arc<FileReadView>` 保存。State 只持有这一文件视图及独立共享 delta；禁止保留第二套可独立修改的 manifest/bases/runs。构造时验证结构、实际 reader 数量、Base ID/版本范围和 Run coverage/版本范围。新视图在所有持久发布前构造成功，随后一次替换；失败不安装。
+1. 新增 `storage-local::read_view`，把 Manifest 与已验证 Base/Run reader 作为单一不可变 `Arc<FileReadView>` 保存。State 只持有这一文件视图及独立共享 delta；禁止保留第二套可独立修改的 manifest/bases/runs。构造时验证结构、实际 reader 数量、Base ID/版本范围和 Run coverage/版本范围，并匹配已验证文件长度/摘要/CRC；legacy JSON 已在转换 reader 前验证原文件，转换后仅绑定逻辑范围。新视图在所有持久发布前构造成功，随后一次替换；失败不安装。
 2. 打开、freeze、compaction、checkpoint（含 crossing residual）、history augmentation 都通过该构造器。Snapshot 在同一 State read guard 内捕获文件视图、delta root、head/请求序号，文件集合变更后旧快照仍 pin 旧 Arc。文件快照捕获不再逐次 clone 全部 reader 数组。
 3. LocalSnapshot 点查走已验证区间路由，通用 storage-delta merge API 保持原有重复键检查与无序/重叠 source 语义。扫描/维护依旧完整 k-way merge，本轮不做无证明的统计下推。
 4. SegmentReader 点查利用其打开时验证的全文件 key 顺序，反向访问候选 row groups，找到首个 `commit <= S` 的同 ID 版本即返回。缓存、v2 block 校验和 v3 延迟物化仍复用已有实现，不读/复制被覆盖 payload。

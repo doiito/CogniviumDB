@@ -1,5 +1,13 @@
 # 测试与发布门禁
 
+## 经验证时序点查（ADR-0049）
+
+新增独立全历史 oracle、Raw/adaptive、删除/重建与 type/schema 变化、未来/键范围剪枝、空库/空提交及 u64 最大 coverage；覆盖 freeze/compaction/任意 target checkpoint/history migration、旧文件 lease 与并发快照不混代。构造器拒绝实际文件身份、版本范围、Base 范围及 run 顺序错误。Segment 的 v2/v3、可缓存/零驻留、同 ID 多组及低版本邻居边界对拍完整行 oracle；通用归并器仍拒绝被新版本覆盖的重复 MVCC key。
+
+损坏测试截断已打开的旧 Base：新 Run 命中成功，但历史点查、备份和重开拒绝损坏；截断胜出 Run 后点查也拒绝。HTTP E2E 在两个新版本及 closure 尚在 memtable 时，分别检查当前/历史内容、关闭区间和至少三次 delta 命中，同时 source calls/bytes、metadata calls、payload bytes 必须保持不变；四个 kernel/压缩组合均执行。
+
+持久文件 A/B：设置 `COGNIVIUM_ROUTING_BENCH_ROOT` 和未存在的 `COGNIVIUM_ROUTING_BENCH_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-storage-local read_view::bench::persistent_temporal_routing_ab -- --ignored --nocapture`。可选 `COGNIVIUM_ROUTING_BENCH_COMPRESSION=raw|adaptive`、`COGNIVIUM_ROUTING_BENCH_CACHE=1|67108864`。1/4/16 Run + 单 Base，latest/old/Base/missing/delta/Delete 六类，每类 30 个交替批次 × 128 点查。基线保留改造前 LocalSnapshot 的 Base 路由、run Vec 与通用合并，独立 reader/cache，逐结果对拍；两侧共用当前 SegmentReader，本基准仅隔离跨来源优化。保存原始批次、P50/P95/P99、配对区间、source/page/extent/物化及实际块读取。拒绝 tmpfs 路径；OS cache 预热，不能计作真实 HDD 冷读、完整 HTTP、独占双架构性能认证。
+
 ## 自动化层级
 
 - 单元：模型校验、Analyzer 中文 unigram/bigram 与 Latin/offset/限额、BM25 公式和精确扫描对拍、cosine/L2 数值边界、确定性分层向量图、ANN exact rerank/Recall gate/delta exact/图与向量表交叉证明、内存 exact posting 覆盖写/Delete/tenant/非单调 batch、精确十进制 `OrderedNumber` 的负数/小数/指数/大整数/传递性、Unicode lexical prefix 上界 oracle、标量 string/number posting 类型隔离和 batch 原子性、prefix seek 的租户/字段/类型隔离/更新删除/稳定 limit、共享候选收集器的去重/budget/deadline/单次扣减、带权有序树的 BTree oracle/排列/旋转/序列化/完整 u64 weight/溢出/失败不变、增广区间 AVL 的旋转/替换/删除/极值/无限 end/visitor 中止/结构校验和随机 brute-force oracle、temporal posting 的 tenant/稳定 limit/budget/deadline/整批失败不变、统计 delta overflow/underflow 原子性、typed string/number range/prefix 的 Unicode 边界/规范化别名/旧状态回退/字段级惰性补建、typed valid-time 半开边界/极值/替换删除/兼容回退；CSR/CSC foundation 覆盖 source-only/self-loop/多重边/损坏 parts/随机有序 oracle，graph provider 覆盖双向 base+delta、tenant/type/半开有效时间、稳定多跳、candidate/I/O/deadline、原子 admission 和 overlay limit；WAL codec/CRC。

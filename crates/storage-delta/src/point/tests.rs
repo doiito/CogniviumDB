@@ -62,7 +62,7 @@ fn point_materializes_only_the_final_visible_file_version() {
             visible_row_readers(&readers, &delta, &id, CommitSeq(7)).unwrap(),
             Some(row("a", 6, RowOperation::Put))
         );
-        assert_eq!(first.lazy_usage().metadata_read_calls, 3);
+        assert_eq!(first.lazy_usage().metadata_read_calls, 1);
         assert_eq!(first.lazy_usage().payload_read_bytes, 0);
         assert_eq!(first.lazy_usage().payload_materializations, 0);
         assert_eq!(second.lazy_usage().payload_materializations, 1);

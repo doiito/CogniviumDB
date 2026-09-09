@@ -13,21 +13,23 @@ impl LocalStorage {
         self.best_effort_reclaim_locked();
         let capture = {
             let state = self.read_state()?;
-            if state.head == state.manifest.durable_delta_watermark {
+            if state.head == state.file_view.manifest.durable_delta_watermark {
                 return Ok(false);
             }
             let l0_runs = state
+                .file_view
                 .manifest
                 .runs
                 .iter()
                 .filter(|run| run.level == 0)
                 .count();
-            if state.runs.len() >= self.config.max_active_runs
+            if state.file_view.runs.len() >= self.config.max_active_runs
                 || l0_runs >= self.config.l0_hard_runs
             {
                 return Err(backpressure("active delta runs reached their hard limit"));
             }
             let start = state
+                .file_view
                 .manifest
                 .durable_delta_watermark
                 .0
@@ -39,15 +41,16 @@ impl LocalStorage {
             let mut next_delta = state.delta.clone();
             next_delta.remove_through(end)?;
             (
-                state.manifest.clone(),
+                state.file_view.manifest.clone(),
                 start,
                 end,
                 rows,
                 next_delta,
-                state.runs.clone(),
+                state.file_view.runs.clone(),
+                state.file_view.bases.clone(),
             )
         };
-        let (old_manifest, start, end, rows, next_delta, old_runs) = capture;
+        let (old_manifest, start, end, rows, next_delta, mut old_runs, old_bases) = capture;
         lifecycle::ensure_output_space(
             &self.directory,
             lifecycle::maximum_output_bytes(1, &self.config)?,
@@ -95,21 +98,24 @@ impl LocalStorage {
         next_manifest.durable_delta_watermark = end;
         next_manifest.runs.push(binding);
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
+        old_runs.push(Arc::new(published.run));
+        let next_view =
+            crate::read_view::FileReadView::new(next_manifest, old_bases, old_runs, &self.config)?;
         publisher::publish_manifest(&self.directory, &manifest_bytes)?;
 
         let mut state = self
             .state
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?;
-        if state.manifest.generation != old_manifest.generation
-            || state.manifest.base_watermark != old_manifest.base_watermark
-            || state.manifest.durable_delta_watermark != old_manifest.durable_delta_watermark
+        if state.file_view.manifest.generation != old_manifest.generation
+            || state.file_view.manifest.base_watermark != old_manifest.base_watermark
+            || state.file_view.manifest.durable_delta_watermark
+                != old_manifest.durable_delta_watermark
             || state.head != end
         {
             return Err(corrupt("storage state changed during delta freeze"));
         }
-        state.manifest = next_manifest;
-        state.runs.push(Arc::new(published.run));
+        state.file_view = next_view;
         state.delta = next_delta;
         state.freezes_total = state
             .freezes_total
@@ -140,9 +146,9 @@ impl LocalStorage {
                 return Ok(false);
             };
             (
-                state.manifest.clone(),
-                state.bases.clone(),
-                state.runs.clone(),
+                state.file_view.manifest.clone(),
+                state.file_view.bases.clone(),
+                state.file_view.runs.clone(),
                 start,
                 end,
                 level,
@@ -211,20 +217,24 @@ impl LocalStorage {
         let retired =
             lifecycle::retired_between(&old_manifest, &old_bases, &old_runs, &next_manifest)?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
+        let mut next_runs = old_runs;
+        next_runs.splice(start..end, [Arc::new(published.run)]);
+        let next_view =
+            crate::read_view::FileReadView::new(next_manifest, old_bases, next_runs, &self.config)?;
         publisher::publish_manifest(&self.directory, &manifest_bytes)?;
 
         let mut state = self
             .state
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?;
-        if state.manifest.generation != old_manifest.generation
-            || state.manifest.base_watermark != old_manifest.base_watermark
-            || state.manifest.durable_delta_watermark != old_manifest.durable_delta_watermark
+        if state.file_view.manifest.generation != old_manifest.generation
+            || state.file_view.manifest.base_watermark != old_manifest.base_watermark
+            || state.file_view.manifest.durable_delta_watermark
+                != old_manifest.durable_delta_watermark
         {
             return Err(corrupt("storage state changed during delta compaction"));
         }
-        state.manifest = next_manifest;
-        state.runs.splice(start..end, [Arc::new(published.run)]);
+        state.file_view = next_view;
         state.retired.extend(retired);
         state.compactions_total = state
             .compactions_total
@@ -252,26 +262,29 @@ impl LocalStorage {
 
     fn select_compaction(&self, state: &crate::State) -> Result<Option<(usize, usize, u8)>> {
         let fan_in = self.config.compaction_fan_in;
-        if state.runs.len() < fan_in || state.runs.len() != state.manifest.runs.len() {
+        if state.file_view.runs.len() < fan_in
+            || state.file_view.runs.len() != state.file_view.manifest.runs.len()
+        {
             return Ok(None);
         }
-        for start in 0..=state.runs.len() - fan_in {
-            let level = state.manifest.runs[start].level;
+        for start in 0..=state.file_view.runs.len() - fan_in {
+            let level = state.file_view.manifest.runs[start].level;
             let end = start + fan_in;
             if level >= self.config.max_run_level
-                || state.manifest.runs[start..end]
+                || state.file_view.manifest.runs[start..end]
                     .iter()
                     .any(|run| run.level != level)
             {
                 continue;
             }
-            let bytes = state.runs[start..end]
-                .iter()
-                .try_fold(0usize, |total, run| {
-                    total
-                        .checked_add(run.encoded_len())
-                        .ok_or_else(|| limit("compaction input byte count overflow"))
-                })?;
+            let bytes =
+                state.file_view.runs[start..end]
+                    .iter()
+                    .try_fold(0usize, |total, run| {
+                        total
+                            .checked_add(run.encoded_len())
+                            .ok_or_else(|| limit("compaction input byte count overflow"))
+                    })?;
             if bytes <= self.config.max_compaction_bytes {
                 return Ok(Some((start, end, level)));
             }
