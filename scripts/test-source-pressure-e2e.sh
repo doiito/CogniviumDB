@@ -12,7 +12,7 @@ start_source_pressure_server() {
   wait_for_ready
 }
 source_wal_state() {
-  rg --files --hidden --no-ignore "${data_dir}/wal" | sort | while IFS= read -r range_wal_file; do
+  find "${data_dir}/wal" -type f -print | sort | while IFS= read -r range_wal_file; do
     sha256sum "${range_wal_file}"
   done
 }

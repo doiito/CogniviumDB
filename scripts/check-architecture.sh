@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source ./scripts/lib/gates.sh
+require_gate_tools rg find sort wc cargo
 
 max_rust_source_lines=3000
+source_files="$(find src crates -type f -name '*.rs' -print | sort)"
 while IFS= read -r source_file; do
   source_lines="$(wc -l <"${source_file}")"
   if (( source_lines > max_rust_source_lines )); then
     echo "architecture violation: ${source_file} has ${source_lines} lines; maximum is ${max_rust_source_lines}" >&2
     exit 1
   fi
-done < <(find src crates -type f -name '*.rs' -print | sort)
+done <<<"${source_files}"
 
-if rg -n 'cognivium-index-memory|cognivium-index-catalog|cognivium-storage-local|cogniviumdb' \
+gate_reject_matches 'architecture violation: a foundation crate depends on a concrete or high-level crate' \
+  -n 'cognivium-index-memory|cognivium-index-catalog|cognivium-storage-local|cogniviumdb' \
   crates/index-api/Cargo.toml \
   crates/analyzer-unicode/Cargo.toml \
   crates/index-artifact-local/Cargo.toml \
@@ -30,12 +34,10 @@ if rg -n 'cognivium-index-memory|cognivium-index-catalog|cognivium-storage-local
   crates/interval/Cargo.toml \
   crates/ordered-statistics/Cargo.toml \
   crates/persistent-map/Cargo.toml \
-  crates/wal/Cargo.toml; then
-  echo 'architecture violation: a foundation crate depends on a concrete or high-level crate' >&2
-  exit 1
-fi
+  crates/wal/Cargo.toml
 
-if rg -n 'unsafe[[:space:]]*\{' \
+gate_reject_matches 'architecture violation: unsafe block in a safe foundation crate' \
+  -n 'unsafe[[:space:]]*\{' \
   crates/common \
   crates/membership \
   crates/interval \
@@ -58,14 +60,9 @@ if rg -n 'unsafe[[:space:]]*\{' \
   crates/index-catalog \
   crates/index-scalar \
   crates/resource-api \
-  crates/wal; then
-  echo 'architecture violation: unsafe block in a safe foundation crate' >&2
-  exit 1
-fi
+  crates/wal
 
 cargo metadata --offline --no-deps --format-version 1 >/dev/null
-if rg -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local Cargo.toml; then
-  echo 'architecture violation: storage CRC must use the common checksum adapter' >&2
-  exit 1
-fi
+gate_reject_matches 'architecture violation: storage CRC must use the common checksum adapter' \
+  -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local Cargo.toml
 echo 'ARCHITECTURE PASS: source size, dependency direction and safe-core boundaries'

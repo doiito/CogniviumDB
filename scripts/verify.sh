@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+./scripts/test-gate-tools.sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --offline -- -D warnings
 cargo test --workspace --all-targets --offline

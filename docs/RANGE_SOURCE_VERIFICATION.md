@@ -12,7 +12,7 @@
 
 新增证据包括闭区间离散点暴力 oracle、AVL 首尾随机旋转/删除对拍、跨最高层/空 coverage 桥接/非法 gap 或倒序拒绝、Raw/adaptive × Off/On 全历史/删除/重建/type/schema、并发读者与旧 pin、真实多层连续归并、12 个不相交文件峰值为 1、冻结拒绝时 Manifest/文件不变、收紧配置在 orphan 协调前失败、WAL/head/幂等不变与 checkpoint 后同 key 重试。每组 HTTP E2E 还包含受限 source 背压、启用归并后的真实写入、备份及当前/历史回读。
 
-原生 x86-64/ARM64 quality、audit 和双向备份以[实现 CI](https://github.com/doiito/CogniviumDB/actions/runs/34384493967) 的最终结果为准，不能用本地 x86-64 通过替代 ARM64 或尚未完成的任务。
+首次[实现 CI](https://github.com/doiito/CogniviumDB/actions/runs/34384493967) 的 ARM64 单测和 production build 成功，但新 E2E 因 runner 缺失 `rg` 失败；旧静态脚本的 `if rg` 还会把扫描失败当作无匹配，不能把那一步历史绿色解释为确实完成了扫描。ADR-0051 已追加工具失效设计：共通 gate helper 校验依赖，仅扫描 exit=1 代表干净，发现违规、I/O 错误或命令缺失均阻断；源码枚举错误也同步检查。真实门禁与模拟 0/1/2/127 状态的独立回归都进入本地 verify 和原生 CI，runner 显式安装扫描工具；WAL E2E 清单改用系统 find。最终双架构 quality、audit 和双向备份须以修复后提交的实际 workflow 为准，不用本地成功替代。这次修复不改数据库或性能代码，以上基准 SHA 不变。
 
 ## 性能实验口径
 
