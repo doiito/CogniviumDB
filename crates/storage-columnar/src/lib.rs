@@ -5,18 +5,25 @@ mod codec;
 mod dictionary;
 mod model;
 mod reader;
+mod source;
 mod stream_encoder;
 
 pub use cache::{RowGroupCachePool, RowGroupCacheUsage};
 pub use model::{ColumnarLimits, PhysicalRow, RowOperation};
 pub use reader::{SegmentCursor, SegmentReader};
+pub use source::{
+    ByteSource, ByteSourceUsage, MemoryByteSource, SourceBytes, read_source_bytes,
+    validate_source_region,
+};
 pub use stream_encoder::{SegmentEncodeStats, SortedSegmentEncoder};
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::io::Cursor;
+    use std::io::{Error, ErrorKind};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use cognivium_types::{CommitSeq, ResourceId};
 
@@ -44,11 +51,79 @@ mod tests {
             max_row_groups: 1_000,
             max_cached_row_groups: 2,
             max_cached_row_group_bytes: 100_000,
+            max_row_group_bytes: 100_000,
             max_resource_id_bytes: 100,
             max_type_url_bytes: 100,
             max_payload_bytes: 1_000,
             max_total_payload_bytes: 100_000,
             max_segment_bytes: 1_000_000,
+        }
+    }
+
+    #[derive(Debug)]
+    struct CountingSource {
+        bytes: Arc<[u8]>,
+        calls: AtomicU64,
+        read_bytes: AtomicU64,
+    }
+
+    impl CountingSource {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self {
+                bytes: Arc::from(bytes),
+                calls: AtomicU64::new(0),
+                read_bytes: AtomicU64::new(0),
+            }
+        }
+    }
+
+    impl ByteSource for CountingSource {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let start = usize::try_from(offset)
+                .map_err(|_| Error::new(ErrorKind::InvalidInput, "offset overflow"))?;
+            let end = start
+                .checked_add(buffer.len())
+                .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "range overflow"))?;
+            let bytes = self
+                .bytes
+                .get(start..end)
+                .ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "short source"))?;
+            buffer.copy_from_slice(bytes);
+            self.read_bytes
+                .fetch_add(buffer.len() as u64, Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn backend_name(&self) -> &'static str {
+            "counting-test"
+        }
+
+        fn usage(&self) -> ByteSourceUsage {
+            ByteSourceUsage {
+                read_calls: self.calls.load(Ordering::Relaxed),
+                read_bytes: self.read_bytes.load(Ordering::Relaxed),
+                read_errors: 0,
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailingSource {
+        length: u64,
+    }
+
+    impl ByteSource for FailingSource {
+        fn len(&self) -> u64 {
+            self.length
+        }
+
+        fn read_exact_at(&self, _offset: u64, _buffer: &mut [u8]) -> std::io::Result<()> {
+            Err(Error::new(ErrorKind::UnexpectedEof, "injected short read"))
         }
     }
 
@@ -287,6 +362,95 @@ mod tests {
             .unwrap_err()
             .code,
             "COLUMNAR_CORRUPT"
+        );
+    }
+
+    #[test]
+    fn source_parser_reads_each_group_once_and_point_reads_only_a_candidate() {
+        let mut bounded = limits();
+        bounded.row_group_rows = 2;
+        bounded.max_cached_row_groups = 1;
+        let rows = vec![
+            row("a", 1, "type", RowOperation::Put),
+            row("b", 2, "type", RowOperation::Put),
+            row("c", 3, "type", RowOperation::Put),
+            row("d", 4, "type", RowOperation::Put),
+        ];
+        let encoded = SegmentReader::build_sorted(rows, bounded.clone())
+            .unwrap()
+            .0;
+        let source = Arc::new(CountingSource::new(encoded.clone()));
+        let cache = RowGroupCachePool::from_limits(&bounded).unwrap();
+        let reader = SegmentReader::open_source_region_with_cache(
+            source.clone(),
+            0..encoded.len() as u64,
+            bounded,
+            cache,
+        )
+        .unwrap();
+        let opened = source.usage();
+        assert_eq!(opened.read_bytes, encoded.len() as u64);
+        assert_eq!(reader.source_backend(), "counting-test");
+        assert!(
+            reader
+                .visible(&ResourceId::parse("a").unwrap(), CommitSeq(4))
+                .unwrap()
+                .is_some()
+        );
+        let queried = source.usage();
+        assert_eq!(queried.read_calls, opened.read_calls + 1);
+        assert!(queried.read_bytes > opened.read_bytes);
+        assert!(queried.read_bytes - opened.read_bytes < encoded.len() as u64);
+    }
+
+    #[test]
+    fn source_errors_and_oversized_group_fail_before_group_allocation() {
+        let cache = RowGroupCachePool::from_limits(&limits()).unwrap();
+        assert_eq!(
+            SegmentReader::open_source_region_with_cache(
+                Arc::new(FailingSource { length: 1_000 }),
+                0..1_000,
+                limits(),
+                cache,
+            )
+            .unwrap_err()
+            .code,
+            "COLUMNAR_CORRUPT"
+        );
+
+        let mut bounded = limits();
+        bounded.row_group_rows = 1;
+        let mut encoded = SegmentReader::build_sorted(
+            vec![row("a", 1, "type", RowOperation::Put)],
+            bounded.clone(),
+        )
+        .unwrap()
+        .0;
+        let directory_offset = u64::from_le_bytes(encoded[48..56].try_into().unwrap()) as usize;
+        encoded[directory_offset + 24..directory_offset + 32]
+            .copy_from_slice(&((bounded.max_row_group_bytes + 1) as u64).to_le_bytes());
+        let source = Arc::new(CountingSource::new(encoded.clone()));
+        let cache = RowGroupCachePool::from_limits(&bounded).unwrap();
+        assert_eq!(
+            SegmentReader::open_source_region_with_cache(
+                source.clone(),
+                0..encoded.len() as u64,
+                bounded,
+                cache,
+            )
+            .unwrap_err()
+            .code,
+            "COLUMNAR_LIMIT"
+        );
+        assert!(source.usage().read_bytes < encoded.len() as u64);
+
+        let mut narrow = limits();
+        narrow.max_row_group_bytes = 112;
+        assert_eq!(
+            SegmentReader::build_sorted(vec![row("a", 1, "type", RowOperation::Put)], narrow,)
+                .unwrap_err()
+                .code,
+            "COLUMNAR_LIMIT"
         );
     }
 

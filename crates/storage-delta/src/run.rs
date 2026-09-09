@@ -1,10 +1,12 @@
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_storage_columnar::{
-    ColumnarLimits, PhysicalRow, RowGroupCachePool, SegmentCursor, SegmentEncodeStats,
-    SegmentReader, SortedSegmentEncoder,
+    ByteSource, ColumnarLimits, MemoryByteSource, PhysicalRow, RowGroupCachePool, SegmentCursor,
+    SegmentEncodeStats, SegmentReader, SortedSegmentEncoder, read_source_bytes,
+    validate_source_region,
 };
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -196,12 +198,16 @@ fn finish_run_sink<S: Read + Write + Seek>(
 
 #[derive(Debug, Clone)]
 pub struct ImmutableRun {
-    bytes: Arc<[u8]>,
+    source: Arc<dyn ByteSource>,
+    region_start: u64,
+    region_end: u64,
     reader: SegmentReader,
     limits: ColumnarLimits,
     coverage_start: CommitSeq,
     coverage_end: CommitSeq,
     level: u8,
+    file_digest: Digest,
+    file_crc32: u32,
 }
 
 impl ImmutableRun {
@@ -255,59 +261,85 @@ impl ImmutableRun {
         limits: ColumnarLimits,
         cache: RowGroupCachePool,
     ) -> Result<Self> {
+        let length = bytes.len() as u64;
+        let source: Arc<dyn ByteSource> = Arc::new(MemoryByteSource::from_vec(bytes));
+        Self::open_source_region_with_cache(source, 0..length, limits, cache)
+    }
+
+    pub fn open_source_region_with_cache(
+        source: Arc<dyn ByteSource>,
+        region: Range<u64>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+    ) -> Result<Self> {
         limits.validate()?;
+        validate_source_region(source.as_ref(), &region).map_err(source_error)?;
+        let run_length = to_usize(
+            region
+                .end
+                .checked_sub(region.start)
+                .ok_or_else(|| corrupt("run source region is invalid"))?,
+        )?;
         let maximum = limits
             .max_segment_bytes
             .checked_add(HEADER_LEN + FOOTER_LEN)
             .ok_or_else(|| limit("run byte limit overflow"))?;
-        if bytes.len() > maximum {
+        if run_length > maximum {
             return Err(limit("run exceeds configured byte limit"));
         }
-        if bytes.len() < HEADER_LEN + FOOTER_LEN {
+        if run_length < HEADER_LEN + FOOTER_LEN {
             return Err(corrupt("run is truncated"));
         }
-        if bytes.get(..8) != Some(RUN_MAGIC.as_slice()) {
+        let header = read_run_region(source.as_ref(), &region, 0, HEADER_LEN)?;
+        if header.get(..8) != Some(RUN_MAGIC.as_slice()) {
             return Err(corrupt("run magic is invalid"));
         }
-        if read_u16(&bytes, 8)? != MAJOR || read_u16(&bytes, 10)? > MINOR {
+        if read_u16(&header, 8)? != MAJOR || read_u16(&header, 10)? > MINOR {
             return Err(StableError::new(
                 "INCOMPATIBLE_FORMAT",
                 "delta run version is unsupported",
             ));
         }
-        if read_u64(&bytes, 12)? != FEATURES {
+        if read_u64(&header, 12)? != FEATURES {
             return Err(StableError::new(
                 "INCOMPATIBLE_FORMAT",
                 "delta run requires unknown features",
             ));
         }
-        if bytes.get(21..24) != Some(&[0, 0, 0])
-            || bytes.get(56..64) != Some(&[0; 8])
-            || read_u32(&bytes, 68)? != 0
-            || read_u32(&bytes, 64)? != crc32fast::hash(&bytes[..64])
+        if header.get(21..24) != Some(&[0, 0, 0])
+            || header.get(56..64) != Some(&[0; 8])
+            || read_u32(&header, 68)? != 0
+            || read_u32(&header, 64)? != crc32fast::hash(&header[..64])
         {
             return Err(corrupt("run header checksum or reserved bytes are invalid"));
         }
-        let level = bytes[20];
-        let coverage_start = CommitSeq(read_u64(&bytes, 24)?);
-        let coverage_end = CommitSeq(read_u64(&bytes, 32)?);
+        let level = header[20];
+        let coverage_start = CommitSeq(read_u64(&header, 24)?);
+        let coverage_end = CommitSeq(read_u64(&header, 32)?);
         validate_envelope(coverage_start, coverage_end, level)?;
-        let row_count = to_usize(read_u64(&bytes, 40)?)?;
-        let inner_length = to_usize(read_u64(&bytes, 48)?)?;
+        let row_count = to_usize(read_u64(&header, 40)?)?;
+        let inner_length = to_usize(read_u64(&header, 48)?)?;
         if row_count > limits.max_rows || inner_length > limits.max_segment_bytes {
             return Err(limit("run declared size exceeds configured limits"));
         }
         let footer_offset = HEADER_LEN
             .checked_add(inner_length)
             .ok_or_else(|| corrupt("run inner range overflow"))?;
-        if footer_offset.checked_add(FOOTER_LEN) != Some(bytes.len()) {
+        if footer_offset.checked_add(FOOTER_LEN) != Some(run_length) {
             return Err(corrupt("run inner length is inconsistent"));
         }
-        verify_footer(&bytes, footer_offset)?;
-        let bytes: Arc<[u8]> = Arc::from(bytes);
-        let reader = SegmentReader::open_shared_region_with_cache(
-            bytes.clone(),
-            HEADER_LEN..footer_offset,
+        let (file_digest, file_crc32) =
+            verify_footer(source.as_ref(), &region, footer_offset, run_length)?;
+        let inner_start = region
+            .start
+            .checked_add(HEADER_LEN as u64)
+            .ok_or_else(|| corrupt("run inner source offset overflow"))?;
+        let inner_end = inner_start
+            .checked_add(inner_length as u64)
+            .ok_or_else(|| corrupt("run inner source range overflow"))?;
+        let reader = SegmentReader::open_source_region_with_cache(
+            source.clone(),
+            inner_start..inner_end,
             limits.clone(),
             cache,
         )?;
@@ -316,12 +348,16 @@ impl ImmutableRun {
         }
         validate_reader_coverage(&reader, coverage_start, coverage_end)?;
         Ok(Self {
-            bytes,
+            source,
+            region_start: region.start,
+            region_end: region.end,
             reader,
             limits,
             coverage_start,
             coverage_end,
             level,
+            file_digest,
+            file_crc32,
         })
     }
 
@@ -350,7 +386,16 @@ impl ImmutableRun {
     }
 
     pub fn encoded_len(&self) -> usize {
-        self.bytes.len()
+        usize::try_from(self.region_end - self.region_start)
+            .expect("validated run region length fits usize")
+    }
+
+    pub fn file_digest(&self) -> &Digest {
+        &self.file_digest
+    }
+
+    pub const fn file_crc32(&self) -> u32 {
+        self.file_crc32
     }
 
     pub fn reader(&self) -> &SegmentReader {
@@ -370,10 +415,18 @@ impl ImmutableRun {
     }
 
     pub fn verify(&self) -> Result<()> {
-        let reopened = Self::open(self.bytes.to_vec(), self.limits.clone())?;
+        let cache = RowGroupCachePool::from_limits(&self.limits)?;
+        let reopened = Self::open_source_region_with_cache(
+            self.source.clone(),
+            self.region_start..self.region_end,
+            self.limits.clone(),
+            cache,
+        )?;
         if reopened.coverage_start != self.coverage_start
             || reopened.coverage_end != self.coverage_end
             || reopened.level != self.level
+            || reopened.file_digest != self.file_digest
+            || reopened.file_crc32 != self.file_crc32
         {
             return Err(corrupt("run verification metadata changed"));
         }
@@ -399,32 +452,84 @@ fn validate_reader_coverage(
     if reader.row_count() > 0 && (reader.min_commit() < start || reader.max_commit() > end) {
         return Err(corrupt("run rows are outside the declared coverage"));
     }
-    let mut cursor = reader.cursor();
-    let mut count = 0usize;
-    while let Some(row) = cursor.next_row()? {
-        if row.commit_seq < start || row.commit_seq > end {
-            return Err(corrupt("run row is outside the declared coverage"));
-        }
-        count = count
-            .checked_add(1)
-            .ok_or_else(|| corrupt("run row count overflow"))?;
-    }
-    if count != reader.row_count() {
-        return Err(corrupt("run cursor count is inconsistent"));
-    }
     Ok(())
 }
 
-fn verify_footer(bytes: &[u8], offset: usize) -> Result<()> {
-    if bytes.get(offset..offset + 8) != Some(FOOTER_MAGIC.as_slice())
-        || to_usize(read_u64(bytes, offset + 8)?)? != bytes.len()
-        || bytes.get(offset + 16..offset + 48)
-            != Some(blake3::hash(&bytes[..offset]).as_bytes().as_slice())
-        || read_u32(bytes, offset + 48)? != crc32fast::hash(&bytes[offset..offset + 48])
+fn verify_footer(
+    source: &dyn ByteSource,
+    region: &Range<u64>,
+    footer_offset: usize,
+    run_length: usize,
+) -> Result<(Digest, u32)> {
+    let footer = read_run_region(source, region, footer_offset, FOOTER_LEN)?;
+    if footer.get(..8) != Some(FOOTER_MAGIC.as_slice())
+        || to_usize(read_u64(&footer, 8)?)? != run_length
+        || read_u32(&footer, 48)? != crc32fast::hash(&footer[..48])
     {
-        return Err(corrupt("run footer or strong digest is invalid"));
+        return Err(corrupt("run footer is invalid"));
     }
-    Ok(())
+    let mut hasher = blake3::Hasher::new();
+    let mut file_hasher = blake3::Hasher::new();
+    let mut file_crc = crc32fast::Hasher::new();
+    let mut offset = 0usize;
+    while offset < footer_offset {
+        let requested = HASH_BUFFER_BYTES.min(footer_offset - offset);
+        let bytes = read_run_region(source, region, offset, requested)?;
+        hasher.update(&bytes);
+        file_hasher.update(&bytes);
+        file_crc.update(&bytes);
+        offset = offset
+            .checked_add(requested)
+            .ok_or_else(|| corrupt("run digest offset overflow"))?;
+    }
+    if footer.get(16..48) != Some(hasher.finalize().as_bytes().as_slice()) {
+        return Err(corrupt("run strong digest is invalid"));
+    }
+    file_hasher.update(&footer);
+    file_crc.update(&footer);
+    Ok((
+        Digest {
+            algorithm: "blake3".into(),
+            value: file_hasher.finalize().to_hex().to_string(),
+        },
+        file_crc.finalize(),
+    ))
+}
+
+fn read_run_region<'a>(
+    source: &'a dyn ByteSource,
+    region: &Range<u64>,
+    offset: usize,
+    length: usize,
+) -> Result<cognivium_storage_columnar::SourceBytes<'a>> {
+    let end = offset
+        .checked_add(length)
+        .ok_or_else(|| corrupt("run source range overflow"))?;
+    let region_length = to_usize(
+        region
+            .end
+            .checked_sub(region.start)
+            .ok_or_else(|| corrupt("run source region is invalid"))?,
+    )?;
+    if end > region_length {
+        return Err(corrupt("run source is truncated"));
+    }
+    let physical = region
+        .start
+        .checked_add(to_u64(offset)?)
+        .ok_or_else(|| corrupt("run physical source offset overflow"))?;
+    read_source_bytes(source, physical, length).map_err(source_error)
+}
+
+fn source_error(error: StableError) -> StableError {
+    StableError::new(
+        if error.code == "BYTE_SOURCE_LIMIT" {
+            "DELTA_RUN_LIMIT"
+        } else {
+            "DELTA_RUN_CORRUPT"
+        },
+        error.message,
+    )
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> Result<u16> {

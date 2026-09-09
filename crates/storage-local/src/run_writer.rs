@@ -1,10 +1,11 @@
+#[cfg(test)]
 use std::fs;
 
 use cognivium_common::{Digest, Result};
 use cognivium_storage_columnar::{ColumnarLimits, RowGroupCachePool};
 use cognivium_storage_delta::{ImmutableRun, RunEncodeStats};
 
-use crate::{corrupt, manifest, publisher};
+use crate::{corrupt, publisher};
 
 #[derive(Debug)]
 pub(crate) struct PublishedRun {
@@ -21,19 +22,29 @@ pub(crate) fn publish(
     cache: RowGroupCachePool,
 ) -> Result<PublishedRun> {
     let path = staged.commit()?;
-    let bytes = fs::read(path).map_err(manifest::io_error)?;
-    if bytes.len() != stats.encoded_bytes
-        || Digest::blake3(&bytes) != stats.digest
-        || crc32fast::hash(&bytes) != stats.crc32
+    let maximum = limits
+        .max_segment_bytes
+        .checked_add(1_024)
+        .ok_or_else(|| corrupt("delta run byte limit overflow"))?;
+    let source = crate::file_source::open_bounded(
+        &path,
+        u64::try_from(stats.encoded_bytes)
+            .map_err(|_| corrupt("delta run length exceeds byte address space"))?,
+        maximum,
+    )?;
+    let run = ImmutableRun::open_source_region_with_cache(
+        source,
+        0..u64::try_from(stats.encoded_bytes)
+            .map_err(|_| corrupt("delta run length exceeds byte address space"))?,
+        limits,
+        cache,
+    )?;
+    if run.row_count() != stats.rows
+        || run.file_digest() != &stats.digest
+        || run.file_crc32() != stats.crc32
     {
         return Err(corrupt(
-            "published delta run differs from encoded integrity",
-        ));
-    }
-    let run = ImmutableRun::open_with_cache(bytes, limits, cache)?;
-    if run.row_count() != stats.rows {
-        return Err(corrupt(
-            "published delta run row count changed after reopen",
+            "published delta run integrity or row count changed after reopen",
         ));
     }
     Ok(PublishedRun {

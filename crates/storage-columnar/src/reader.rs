@@ -2,28 +2,34 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::cache::{
     RowGroupCacheKey, RowGroupCachePool, RowGroupCacheRegistration, RowGroupCacheUsage,
 };
 use crate::codec::{
-    decode_group, decode_visible, decoded_rows_estimate, encode, encode_sorted, parse,
+    decode_group, decode_visible, decoded_rows_estimate, encode, encode_sorted, parse_source,
 };
 use crate::model::{ColumnarLimits, GroupMetadata, PhysicalRow, RowOperation};
+use crate::source::{
+    ByteSource, ByteSourceUsage, MemoryByteSource, SourceBytes, read_source_bytes,
+    validate_source_region,
+};
 
 #[derive(Debug, Clone)]
 pub struct SegmentReader {
-    source: Arc<[u8]>,
-    region_start: usize,
-    region_end: usize,
+    source: Arc<dyn ByteSource>,
+    region_start: u64,
+    region_end: u64,
     limits: ColumnarLimits,
     groups: Arc<[GroupMetadata]>,
     row_count: usize,
     min_commit: CommitSeq,
     max_commit: CommitSeq,
     content_digest: [u8; 32],
+    file_digest: Digest,
+    file_crc32: u32,
     decoded_groups: RowGroupCachePool,
     _cache_registration: Arc<RowGroupCacheRegistration>,
 }
@@ -51,9 +57,9 @@ impl SegmentReader {
         limits: ColumnarLimits,
         cache: RowGroupCachePool,
     ) -> Result<Self> {
-        let source: Arc<[u8]> = Arc::from(bytes);
-        let length = source.len();
-        Self::open_shared_region_with_cache(source, 0..length, limits, cache)
+        let length = bytes.len() as u64;
+        let source: Arc<dyn ByteSource> = Arc::new(MemoryByteSource::from_vec(bytes));
+        Self::open_source_region_with_cache(source, 0..length, limits, cache)
     }
 
     pub fn open_shared_region_with_cache(
@@ -62,10 +68,22 @@ impl SegmentReader {
         limits: ColumnarLimits,
         cache: RowGroupCachePool,
     ) -> Result<Self> {
-        let bytes = source
-            .get(region.clone())
-            .ok_or_else(|| corrupt("columnar segment region is outside its source"))?;
-        let parsed = parse(bytes, &limits)?;
+        let start = u64::try_from(region.start)
+            .map_err(|_| corrupt("columnar segment start exceeds byte address space"))?;
+        let end = u64::try_from(region.end)
+            .map_err(|_| corrupt("columnar segment end exceeds byte address space"))?;
+        let source: Arc<dyn ByteSource> = Arc::new(MemoryByteSource::new(source));
+        Self::open_source_region_with_cache(source, start..end, limits, cache)
+    }
+
+    pub fn open_source_region_with_cache(
+        source: Arc<dyn ByteSource>,
+        region: Range<u64>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+    ) -> Result<Self> {
+        validate_source_region(source.as_ref(), &region).map_err(source_error)?;
+        let parsed = parse_source(source.as_ref(), region.clone(), &limits)?;
         let cache_registration = cache.register_segment(
             parsed.content_digest,
             parsed.groups.len(),
@@ -81,6 +99,8 @@ impl SegmentReader {
             min_commit: parsed.min_commit,
             max_commit: parsed.max_commit,
             content_digest: parsed.content_digest,
+            file_digest: parsed.file_digest,
+            file_crc32: parsed.file_crc32,
             decoded_groups: cache,
             _cache_registration: cache_registration,
         })
@@ -109,8 +129,37 @@ impl SegmentReader {
         self.decoded_groups.usage()
     }
 
+    pub fn source_backend(&self) -> &'static str {
+        self.source.backend_name()
+    }
+
+    pub fn source_usage(&self) -> ByteSourceUsage {
+        self.source.usage()
+    }
+
+    pub fn encoded_len(&self) -> usize {
+        usize::try_from(self.region_end - self.region_start)
+            .expect("validated segment region length fits usize")
+    }
+
+    pub fn file_digest(&self) -> &Digest {
+        &self.file_digest
+    }
+
+    pub const fn file_crc32(&self) -> u32 {
+        self.file_crc32
+    }
+
     pub fn verify(&self) -> Result<()> {
-        parse(self.bytes(), &self.limits).map(|_| ())
+        let parsed = parse_source(
+            self.source.as_ref(),
+            self.region_start..self.region_end,
+            &self.limits,
+        )?;
+        if parsed.file_digest != self.file_digest || parsed.file_crc32 != self.file_crc32 {
+            return Err(corrupt("columnar segment changed after it was opened"));
+        }
+        Ok(())
     }
 
     pub fn all_rows(&self) -> Result<Vec<PhysicalRow>> {
@@ -148,7 +197,7 @@ impl SegmentReader {
                 visible_in_rows(&rows, id, snapshot).cloned()
             } else {
                 let block = self.block(group)?;
-                decode_visible(block, &self.limits, id, snapshot)?
+                decode_visible(&block, &self.limits, id, snapshot)?
             };
             if let Some(row) = candidate
                 && visible
@@ -207,7 +256,7 @@ impl SegmentReader {
         }
         let block = self.block(group)?;
         let decoded: Arc<[PhysicalRow]> = Arc::from(
-            decode_group(block, &self.limits, group.offset, group.first_row)
+            decode_group(&block, &self.limits, group.offset, group.first_row)
                 .map(|(_, rows)| rows)?,
         );
         let estimated_bytes = decoded_rows_estimate(&decoded)?;
@@ -217,7 +266,7 @@ impl SegmentReader {
 
     fn decode_uncached_rows(&self, group: &GroupMetadata) -> Result<Vec<PhysicalRow>> {
         let block = self.block(group)?;
-        decode_group(block, &self.limits, group.offset, group.first_row).map(|(_, rows)| rows)
+        decode_group(&block, &self.limits, group.offset, group.first_row).map(|(_, rows)| rows)
     }
 
     fn cache_can_hold_all(&self) -> bool {
@@ -241,22 +290,23 @@ impl SegmentReader {
         }
     }
 
-    fn bytes(&self) -> &[u8] {
-        &self.source[self.region_start..self.region_end]
-    }
-
-    fn block(&self, group: &GroupMetadata) -> Result<&[u8]> {
+    fn block(&self, group: &GroupMetadata) -> Result<SourceBytes<'_>> {
         let start = self
             .region_start
-            .checked_add(group.offset)
+            .checked_add(
+                u64::try_from(group.offset)
+                    .map_err(|_| corrupt("row group offset exceeds byte address space"))?,
+            )
             .ok_or_else(|| corrupt("row group source offset overflow"))?;
         let end = start
-            .checked_add(group.length)
+            .checked_add(
+                u64::try_from(group.length)
+                    .map_err(|_| corrupt("row group length exceeds byte address space"))?,
+            )
             .filter(|end| *end <= self.region_end)
             .ok_or_else(|| corrupt("row group source range is invalid"))?;
-        self.source
-            .get(start..end)
-            .ok_or_else(|| corrupt("row group source is truncated"))
+        debug_assert_eq!(end - start, group.length as u64);
+        read_source_bytes(self.source.as_ref(), start, group.length).map_err(source_error)
     }
 }
 
@@ -333,4 +383,15 @@ impl SegmentCursor {
 
 fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("COLUMNAR_CORRUPT", message)
+}
+
+fn source_error(error: StableError) -> StableError {
+    StableError::new(
+        if error.code == "BYTE_SOURCE_LIMIT" {
+            "COLUMNAR_LIMIT"
+        } else {
+            "COLUMNAR_CORRUPT"
+        },
+        error.message,
+    )
 }

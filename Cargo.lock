@@ -422,6 +422,7 @@ dependencies = [
 name = "cognivium-storage-local"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "cognivium-common",
  "cognivium-storage-api",
  "cognivium-storage-columnar",

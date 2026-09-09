@@ -3,6 +3,7 @@
 mod checkpoint;
 mod checkpoint_writer;
 mod config;
+mod file_source;
 mod lifecycle;
 mod maintenance;
 mod manifest;
@@ -75,6 +76,12 @@ pub struct StorageMaintenanceSnapshot {
     pub row_group_cache_capacity_bypasses: u64,
     pub row_group_cache_duplicate_decodes: u64,
     pub row_group_cache_pinned_eviction_skips: u64,
+    pub source_file_readers: usize,
+    pub source_memory_readers: usize,
+    pub source_other_readers: usize,
+    pub source_read_calls: u64,
+    pub source_read_bytes: u64,
+    pub source_read_errors: u64,
     pub levels: Vec<RunLevelMetrics>,
     pub freezes_total: u64,
     pub compactions_total: u64,
@@ -318,6 +325,28 @@ impl LocalStorage {
             .max()
             .unwrap_or(0);
         let row_group_cache = self.row_group_cache.usage()?;
+        let mut source_file_readers = 0usize;
+        let mut source_memory_readers = 0usize;
+        let mut source_other_readers = 0usize;
+        let mut source_read_calls = 0u64;
+        let mut source_read_bytes = 0u64;
+        let mut source_read_errors = 0u64;
+        for reader in state
+            .bases
+            .iter()
+            .map(|reader| reader.as_ref())
+            .chain(state.runs.iter().map(|run| run.reader()))
+        {
+            match reader.source_backend() {
+                "file-positioned" => source_file_readers += 1,
+                "memory" => source_memory_readers += 1,
+                _ => source_other_readers += 1,
+            }
+            let usage = reader.source_usage();
+            source_read_calls = source_read_calls.saturating_add(usage.read_calls);
+            source_read_bytes = source_read_bytes.saturating_add(usage.read_bytes);
+            source_read_errors = source_read_errors.saturating_add(usage.read_errors);
+        }
         let physical_amplification_millis = if active_bytes == 0 {
             0
         } else {
@@ -369,6 +398,12 @@ impl LocalStorage {
             row_group_cache_capacity_bypasses: row_group_cache.capacity_bypasses,
             row_group_cache_duplicate_decodes: row_group_cache.duplicate_decodes,
             row_group_cache_pinned_eviction_skips: row_group_cache.pinned_eviction_skips,
+            source_file_readers,
+            source_memory_readers,
+            source_other_readers,
+            source_read_calls,
+            source_read_bytes,
+            source_read_errors,
             levels: levels
                 .into_iter()
                 .map(|(level, (runs, bytes))| RunLevelMetrics { level, runs, bytes })

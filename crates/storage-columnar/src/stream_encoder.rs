@@ -217,6 +217,7 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             &group,
             first_row,
             self.region_start,
+            &self.limits,
         )?;
         self.current_buffered_estimated_bytes = BUFFER_FIXED_ESTIMATE;
         Ok(())

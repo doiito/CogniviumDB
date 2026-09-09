@@ -1,8 +1,11 @@
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use cognivium_common::{Digest, Result, StableError};
+#[cfg(test)]
+use cognivium_common::Digest;
+use cognivium_common::{Result, StableError};
 use cognivium_storage_columnar::{
     PhysicalRow, RowGroupCachePool, SegmentReader, SortedSegmentEncoder,
 };
@@ -135,6 +138,7 @@ fn base_limits(config: &LocalStorageConfig) -> cognivium_storage_columnar::Colum
     limits.max_cached_row_group_bytes = limits
         .max_cached_row_group_bytes
         .min(limits.max_segment_bytes);
+    limits.max_row_group_bytes = limits.max_row_group_bytes.min(limits.max_segment_bytes);
     limits
 }
 
@@ -240,20 +244,23 @@ fn publish_accumulated(
     let ordinal = outputs.bindings.len();
     let name = publisher::base_name(generation, ordinal);
     let path = staged.commit()?;
-    let reopened_bytes = fs::read(path).map_err(manifest::io_error)?;
-    if reopened_bytes.len() != stats.encoded_bytes
-        || Digest::blake3(&reopened_bytes) != stats.digest
-        || crc32fast::hash(&reopened_bytes) != stats.crc32
+    let source = crate::file_source::open_bounded(
+        &path,
+        crate::usize_to_u64(stats.encoded_bytes)?,
+        config.max_base_segment_bytes,
+    )?;
+    let reopened = SegmentReader::open_source_region_with_cache(
+        source,
+        0..crate::usize_to_u64(stats.encoded_bytes)?,
+        base_limits(config),
+        cache.clone(),
+    )?;
+    if reopened.row_count() != stats.rows
+        || reopened.file_digest() != &stats.digest
+        || reopened.file_crc32() != stats.crc32
     {
         return Err(corrupt(
-            "published checkpoint segment differs from encoded integrity",
-        ));
-    }
-    let reopened =
-        SegmentReader::open_with_cache(reopened_bytes, base_limits(config), cache.clone())?;
-    if reopened.row_count() != stats.rows {
-        return Err(corrupt(
-            "published checkpoint segment row count changed after reopen",
+            "published checkpoint segment integrity or row count changed after reopen",
         ));
     }
     let binding = manifest::bind_base(
@@ -389,6 +396,7 @@ mod tests {
         columnar.max_total_payload_bytes = 1_000_000;
         columnar.max_segment_bytes = 1_000_000;
         columnar.max_cached_row_group_bytes = 1_000_000;
+        columnar.max_row_group_bytes = 1_000_000;
         let config = LocalStorageConfig {
             columnar: columnar.clone(),
             base_segment_target_bytes: 900_000,

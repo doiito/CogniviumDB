@@ -1,10 +1,12 @@
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::dictionary;
 use crate::model::{ColumnarLimits, GroupMetadata, PhysicalRow, RowOperation};
+use crate::source::{ByteSource, SourceBytes, read_source_bytes, validate_source_region};
 
 const FILE_MAGIC: &[u8; 8] = b"CVCLSG02";
 const BLOCK_MAGIC: &[u8; 8] = b"CVCLBL02";
@@ -39,6 +41,8 @@ pub(crate) struct ParsedSegment {
     pub max_commit: CommitSeq,
     pub decoded_estimated_bytes: usize,
     pub content_digest: [u8; 32],
+    pub file_digest: Digest,
+    pub file_crc32: u32,
 }
 
 pub(crate) fn encode(mut rows: Vec<PhysicalRow>, limits: &ColumnarLimits) -> Result<Vec<u8>> {
@@ -85,9 +89,13 @@ pub(crate) fn encode_group_into<S: Read + Write + Seek>(
     group: &[PhysicalRow],
     first_row: usize,
     region_start: u64,
+    limits: &ColumnarLimits,
 ) -> Result<()> {
     let offset = relative_position(sink, region_start)?;
     let block = encode_group(group)?;
+    if block.len() > limits.max_row_group_bytes {
+        return Err(limit("encoded row group exceeds configured byte maximum"));
+    }
     let block_crc = crc32fast::hash(&block[..block.len() - 4]);
     sink.write_all(&block).map_err(io_error)?;
     entries.push(EncodedGroupEntry {
@@ -248,54 +256,67 @@ fn encode_group(rows: &[PhysicalRow]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn parse(bytes: &[u8], limits: &ColumnarLimits) -> Result<ParsedSegment> {
+pub(crate) fn parse_source(
+    source: &dyn ByteSource,
+    region: Range<u64>,
+    limits: &ColumnarLimits,
+) -> Result<ParsedSegment> {
     limits.validate()?;
-    if bytes.len() > limits.max_segment_bytes {
+    validate_source_region(source, &region).map_err(columnar_source_error)?;
+    let segment_len = to_usize(
+        region
+            .end
+            .checked_sub(region.start)
+            .ok_or_else(|| corrupt("segment region is invalid"))?,
+    )?;
+    if segment_len > limits.max_segment_bytes {
         return Err(limit("segment exceeds configured maximum"));
     }
-    if bytes.len() < HEADER_LEN + DIRECTORY_HEADER_LEN + FOOTER_LEN {
+    if segment_len < HEADER_LEN + DIRECTORY_HEADER_LEN + FOOTER_LEN {
         return Err(corrupt("segment is truncated"));
     }
-    if bytes.get(..8) != Some(FILE_MAGIC.as_slice()) {
+    let header = read_region(source, &region, 0, HEADER_LEN)?;
+    if header.get(..8) != Some(FILE_MAGIC.as_slice()) {
         return Err(corrupt("segment magic is invalid"));
     }
-    if read_u16_at(bytes, 8)? != MAJOR || read_u16_at(bytes, 10)? > MINOR {
+    if read_u16_at(&header, 8)? != MAJOR || read_u16_at(&header, 10)? > MINOR {
         return Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
             "columnar segment version is unsupported",
         ));
     }
-    if read_u64_at(bytes, 12)? != FEATURES {
+    if read_u64_at(&header, 12)? != FEATURES {
         return Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
             "columnar segment requires unknown features",
         ));
     }
-    if read_u32_at(bytes, 56)? != crc32fast::hash(&bytes[..56]) || read_u32_at(bytes, 60)? != 0 {
+    if read_u32_at(&header, 56)? != crc32fast::hash(&header[..56]) || read_u32_at(&header, 60)? != 0
+    {
         return Err(corrupt(
             "segment header checksum or reserved bytes are invalid",
         ));
     }
-    let group_count = to_usize(read_u32_at(bytes, 20)?.into())?;
-    let row_count = to_usize(read_u64_at(bytes, 24)?)?;
+    let group_count = to_usize(read_u32_at(&header, 20)?.into())?;
+    let row_count = to_usize(read_u64_at(&header, 24)?)?;
     if group_count > limits.max_row_groups || row_count > limits.max_rows {
         return Err(limit("segment declared counts exceed configured maximum"));
     }
     if (row_count == 0) != (group_count == 0) {
         return Err(corrupt("empty segment counts are inconsistent"));
     }
-    let min_commit = CommitSeq(read_u64_at(bytes, 32)?);
-    let max_commit = CommitSeq(read_u64_at(bytes, 40)?);
+    let min_commit = CommitSeq(read_u64_at(&header, 32)?);
+    let max_commit = CommitSeq(read_u64_at(&header, 40)?);
     if min_commit > max_commit {
         return Err(corrupt("segment commit range is invalid"));
     }
-    let directory_offset = to_usize(read_u64_at(bytes, 48)?)?;
-    let footer_offset = bytes
-        .len()
+    let directory_offset = to_usize(read_u64_at(&header, 48)?)?;
+    let footer_offset = segment_len
         .checked_sub(FOOTER_LEN)
         .ok_or_else(|| corrupt("segment footer is truncated"))?;
-    verify_footer(bytes, footer_offset, directory_offset)?;
-    let content_digest = bytes[footer_offset + 24..footer_offset + 56]
+    let footer = read_region(source, &region, footer_offset, FOOTER_LEN)?;
+    verify_footer(&footer, segment_len, directory_offset)?;
+    let content_digest = footer[24..56]
         .try_into()
         .map_err(|_| corrupt("segment content digest is truncated"))?;
     let expected_directory_len = DIRECTORY_HEADER_LEN
@@ -310,9 +331,13 @@ pub(crate) fn parse(bytes: &[u8], limits: &ColumnarLimits) -> Result<ParsedSegme
             .checked_add(expected_directory_len)
             .ok_or_else(|| corrupt("directory offset overflow"))?
             != footer_offset
-        || bytes.get(directory_offset..directory_offset + 8) != Some(DIRECTORY_MAGIC.as_slice())
-        || to_usize(read_u32_at(bytes, directory_offset + 8)?.into())? != group_count
-        || read_u32_at(bytes, directory_offset + 12)? != 0
+    {
+        return Err(corrupt("segment directory is invalid"));
+    }
+    let directory = read_region(source, &region, directory_offset, expected_directory_len)?;
+    if directory.get(..8) != Some(DIRECTORY_MAGIC.as_slice())
+        || to_usize(read_u32_at(&directory, 8)?.into())? != group_count
+        || read_u32_at(&directory, 12)? != 0
     {
         return Err(corrupt("segment directory is invalid"));
     }
@@ -321,13 +346,20 @@ pub(crate) fn parse(bytes: &[u8], limits: &ColumnarLimits) -> Result<ParsedSegme
     let mut decoded_estimated_bytes = 0usize;
     let mut expected_offset = HEADER_LEN;
     let mut expected_first_row = 0usize;
+    let mut previous_last: Option<(String, CommitSeq)> = None;
+    let mut content_hasher = blake3::Hasher::new();
+    let mut file_hasher = blake3::Hasher::new();
+    let mut file_crc = crc32fast::Hasher::new();
+    content_hasher.update(&header);
+    file_hasher.update(&header);
+    file_crc.update(&header);
     for index in 0..group_count {
-        let entry = directory_offset + DIRECTORY_HEADER_LEN + index * DIRECTORY_ENTRY_LEN;
-        let offset = to_usize(read_u64_at(bytes, entry)?)?;
-        let length = to_usize(read_u64_at(bytes, entry + 8)?)?;
-        let first_row = to_usize(read_u64_at(bytes, entry + 16)?)?;
-        let declared_rows = to_usize(read_u32_at(bytes, entry + 24)?.into())?;
-        let declared_crc = read_u32_at(bytes, entry + 28)?;
+        let entry = DIRECTORY_HEADER_LEN + index * DIRECTORY_ENTRY_LEN;
+        let offset = to_usize(read_u64_at(&directory, entry)?)?;
+        let length = to_usize(read_u64_at(&directory, entry + 8)?)?;
+        let first_row = to_usize(read_u64_at(&directory, entry + 16)?)?;
+        let declared_rows = to_usize(read_u32_at(&directory, entry + 24)?.into())?;
+        let declared_crc = read_u32_at(&directory, entry + 28)?;
         if offset != expected_offset
             || first_row != expected_first_row
             || declared_rows == 0
@@ -335,22 +367,40 @@ pub(crate) fn parse(bytes: &[u8], limits: &ColumnarLimits) -> Result<ParsedSegme
         {
             return Err(corrupt("row group directory is not canonical"));
         }
+        if length < BLOCK_HEADER_LEN + 4 || length > limits.max_row_group_bytes {
+            return Err(limit("row group byte length exceeds configured maximum"));
+        }
         let end = offset
             .checked_add(length)
             .ok_or_else(|| corrupt("row group range overflow"))?;
-        let block = bytes
-            .get(offset..end)
-            .ok_or_else(|| corrupt("row group is truncated"))?;
-        if length < BLOCK_HEADER_LEN + 4
-            || read_u32_at(block, length - 4)? != declared_crc
+        if end > directory_offset {
+            return Err(corrupt("row group is truncated"));
+        }
+        let block = read_region(source, &region, offset, length)?;
+        content_hasher.update(&block);
+        file_hasher.update(&block);
+        file_crc.update(&block);
+        if read_u32_at(&block, length - 4)? != declared_crc
             || crc32fast::hash(&block[..length - 4]) != declared_crc
         {
             return Err(corrupt("row group checksum is invalid"));
         }
-        let (metadata, decoded_rows) = decode_group(block, limits, offset, first_row)?;
+        let (metadata, decoded_rows) = decode_group(&block, limits, offset, first_row)?;
         if metadata.row_count != declared_rows || decoded_rows.len() != declared_rows {
             return Err(corrupt("row group count does not match directory"));
         }
+        if let Some(first) = decoded_rows.first() {
+            let first_key = (first.resource_id.as_str(), first.commit_seq);
+            if previous_last
+                .as_ref()
+                .is_some_and(|(id, commit)| (id.as_str(), *commit) >= first_key)
+            {
+                return Err(corrupt("segment MVCC rows are not strictly ordered"));
+            }
+        }
+        previous_last = decoded_rows
+            .last()
+            .map(|row| (row.resource_id.as_str().to_owned(), row.commit_seq));
         total_payload = decoded_rows.iter().try_fold(total_payload, |bytes, row| {
             bytes
                 .checked_add(row.payload.len())
@@ -370,7 +420,18 @@ pub(crate) fn parse(bytes: &[u8], limits: &ColumnarLimits) -> Result<ParsedSegme
     if expected_offset != directory_offset || expected_first_row != row_count {
         return Err(corrupt("row groups do not cover the declared segment"));
     }
-    verify_global_order(bytes, &groups, limits)?;
+    content_hasher.update(&directory);
+    file_hasher.update(&directory);
+    file_crc.update(&directory);
+    if content_hasher.finalize().as_bytes() != &content_digest {
+        return Err(corrupt("segment strong digest is invalid"));
+    }
+    file_hasher.update(&footer);
+    file_crc.update(&footer);
+    let file_digest = Digest {
+        algorithm: "blake3".into(),
+        value: file_hasher.finalize().to_hex().to_string(),
+    };
     let actual_min = groups
         .iter()
         .map(|group| group.min_commit)
@@ -391,11 +452,52 @@ pub(crate) fn parse(bytes: &[u8], limits: &ColumnarLimits) -> Result<ParsedSegme
         max_commit,
         decoded_estimated_bytes,
         content_digest,
+        file_digest,
+        file_crc32: file_crc.finalize(),
     })
 }
 
 pub(crate) fn decoded_rows_estimate(rows: &[PhysicalRow]) -> Result<usize> {
     decoded_rows_estimate_from(0, rows)
+}
+
+fn read_region<'a>(
+    source: &'a dyn ByteSource,
+    region: &Range<u64>,
+    offset: usize,
+    length: usize,
+) -> Result<SourceBytes<'a>> {
+    let relative_end = offset
+        .checked_add(length)
+        .ok_or_else(|| corrupt("segment relative range overflow"))?;
+    let relative_end = u64::try_from(relative_end)
+        .map_err(|_| limit("segment relative range exceeds the byte address space"))?;
+    let region_length = region
+        .end
+        .checked_sub(region.start)
+        .ok_or_else(|| corrupt("segment source region is invalid"))?;
+    if relative_end > region_length {
+        return Err(corrupt("segment source region is truncated"));
+    }
+    let physical_offset = region
+        .start
+        .checked_add(
+            u64::try_from(offset)
+                .map_err(|_| limit("segment offset exceeds the byte address space"))?,
+        )
+        .ok_or_else(|| corrupt("segment physical offset overflow"))?;
+    read_source_bytes(source, physical_offset, length).map_err(columnar_source_error)
+}
+
+fn columnar_source_error(error: StableError) -> StableError {
+    StableError::new(
+        if error.code == "BYTE_SOURCE_LIMIT" {
+            "COLUMNAR_LIMIT"
+        } else {
+            "COLUMNAR_CORRUPT"
+        },
+        error.message,
+    )
 }
 
 fn decoded_rows_estimate_from(mut total: usize, rows: &[PhysicalRow]) -> Result<usize> {
@@ -410,15 +512,13 @@ fn decoded_rows_estimate_from(mut total: usize, rows: &[PhysicalRow]) -> Result<
     Ok(total)
 }
 
-fn verify_footer(bytes: &[u8], offset: usize, directory_offset: usize) -> Result<()> {
-    if bytes.get(offset..offset + 8) != Some(FOOTER_MAGIC.as_slice())
-        || to_usize(read_u64_at(bytes, offset + 8)?)? != directory_offset
-        || to_usize(read_u64_at(bytes, offset + 16)?)? != bytes.len()
-        || bytes.get(offset + 24..offset + 56)
-            != Some(blake3::hash(&bytes[..offset]).as_bytes().as_slice())
-        || read_u32_at(bytes, offset + 56)? != crc32fast::hash(&bytes[offset..offset + 56])
+fn verify_footer(footer: &[u8], segment_len: usize, directory_offset: usize) -> Result<()> {
+    if footer.get(..8) != Some(FOOTER_MAGIC.as_slice())
+        || to_usize(read_u64_at(footer, 8)?)? != directory_offset
+        || to_usize(read_u64_at(footer, 16)?)? != segment_len
+        || read_u32_at(footer, 56)? != crc32fast::hash(&footer[..56])
     {
-        return Err(corrupt("segment footer or strong digest is invalid"));
+        return Err(corrupt("segment footer is invalid"));
     }
     Ok(())
 }
@@ -785,28 +885,6 @@ fn split_columns<'a>(
         cursor = end;
     }
     Ok(columns)
-}
-
-fn verify_global_order(
-    bytes: &[u8],
-    groups: &[GroupMetadata],
-    limits: &ColumnarLimits,
-) -> Result<()> {
-    let mut previous: Option<(String, CommitSeq)> = None;
-    for group in groups {
-        let block = bytes
-            .get(group.offset..group.offset + group.length)
-            .ok_or_else(|| corrupt("row group range is invalid"))?;
-        let (_, rows) = decode_group(block, limits, group.offset, group.first_row)?;
-        for row in rows {
-            let key = (row.resource_id.as_str().to_owned(), row.commit_seq);
-            if previous.as_ref().is_some_and(|value| value >= &key) {
-                return Err(corrupt("segment MVCC rows are not strictly ordered"));
-            }
-            previous = Some(key);
-        }
-    }
-    Ok(())
 }
 
 fn verify_rows(rows: &[PhysicalRow]) -> Result<()> {

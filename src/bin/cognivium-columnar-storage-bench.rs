@@ -23,6 +23,8 @@ struct Arguments {
     scan_iterations: usize,
     #[arg(long, default_value_t = 128)]
     payload_bytes: usize,
+    #[arg(long, default_value_t = 2_048)]
+    row_group_rows: usize,
     #[arg(long, default_value_t = 10_000)]
     freeze_rows: usize,
     #[arg(long, default_value_t = 4)]
@@ -46,6 +48,7 @@ struct Report {
     operating_system: &'static str,
     records: usize,
     payload_bytes: usize,
+    row_group_rows: usize,
     freeze_rows: usize,
     compaction_fan_in: usize,
     base_segment_target_rows: usize,
@@ -75,6 +78,10 @@ struct Report {
     run_reopen_micros: u128,
     run_point_get: Latency,
     run_full_batch_scan: Latency,
+    run_source_file_readers: usize,
+    run_source_read_calls: u64,
+    run_source_read_bytes: u64,
+    run_source_read_errors: u64,
     checkpoint_micros: u128,
     checkpoint_internal_micros: u64,
     checkpoint_input_rows: usize,
@@ -104,6 +111,10 @@ struct Report {
     checkpoint_row_group_cache_capacity_bypasses: u64,
     checkpoint_row_group_cache_duplicate_decodes: u64,
     checkpoint_row_group_cache_pinned_eviction_skips: u64,
+    checkpoint_source_file_readers: usize,
+    checkpoint_source_read_calls: u64,
+    checkpoint_source_read_bytes: u64,
+    checkpoint_source_read_errors: u64,
     checkpoint_managed_bytes_before_reclaim: u64,
     reclaim_micros: u128,
     reclaimed_files: usize,
@@ -130,6 +141,10 @@ struct Report {
     point_cache_capacity_bypasses: u64,
     point_cache_duplicate_decodes: u64,
     point_cache_pinned_eviction_skips: u64,
+    point_source_file_readers: usize,
+    point_source_read_calls: u64,
+    point_source_read_bytes: u64,
+    point_source_read_errors: u64,
     full_batch_scan: Latency,
     scan_rows: usize,
     scan_digest: String,
@@ -162,6 +177,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || arguments.scan_iterations == 0
         || arguments.payload_bytes == 0
         || arguments.payload_bytes > 1024 * 1024
+        || arguments.row_group_rows == 0
+        || arguments.row_group_rows > 65_536
         || arguments.freeze_rows < 1_000
         || arguments.freeze_rows > 250_000
         || arguments.base_segment_rows == 0
@@ -170,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || arguments.base_segment_bytes > 1024 * 1024 * 1024
         || !(2..=16).contains(&arguments.compaction_fan_in)
     {
-        return Err("records must be 10..=1000000, iterations positive, payload 1..=1MiB, freeze rows 1000..=250000, base rows 1..=10m, base bytes 1MiB..=1GiB and fan-in 2..=16".into());
+        return Err("records must be 10..=1000000, iterations positive, payload 1..=1MiB, row group rows 1..=65536, freeze rows 1000..=250000, base rows 1..=10m, base bytes 1MiB..=1GiB and fan-in 2..=16".into());
     }
     let report = run(&arguments)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
@@ -178,13 +195,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
-    let mut config = LocalStorageConfig::default();
-    config.freeze_rows = arguments.freeze_rows;
-    config.compaction_fan_in = arguments.compaction_fan_in;
-    config.l0_hard_runs = (arguments.compaction_fan_in * 2).max(16);
-    config.max_active_runs = config.l0_hard_runs.max(128);
-    config.base_segment_target_rows = arguments.base_segment_rows;
-    config.base_segment_target_bytes = arguments.base_segment_bytes;
+    let defaults = LocalStorageConfig::default();
+    let mut columnar = defaults.columnar.clone();
+    columnar.row_group_rows = arguments.row_group_rows;
+    let l0_hard_runs = (arguments.compaction_fan_in * 2).max(16);
+    let config = LocalStorageConfig {
+        columnar,
+        freeze_rows: arguments.freeze_rows,
+        compaction_fan_in: arguments.compaction_fan_in,
+        l0_hard_runs,
+        max_active_runs: l0_hard_runs.max(128),
+        base_segment_target_rows: arguments.base_segment_rows,
+        base_segment_target_bytes: arguments.base_segment_bytes,
+        ..defaults
+    };
     let storage = LocalStorage::open_with_config(&arguments.data_dir, config.clone())?;
     if storage.head()? != CommitSeq(0) {
         return Err("benchmark data directory must be empty".into());
@@ -223,6 +247,7 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     if run_rows != arguments.records || run_digest != expected_digest {
         return Err("persistent run scan disagrees with benchmark oracle".into());
     }
+    let run_query_state = storage.maintenance_snapshot()?;
     let rss_after_run_query_kib = process_status_kib("VmRSS:");
     let checkpoint_started = Instant::now();
     storage.checkpoint(CommitSeq(u64::try_from(arguments.records)?))?;
@@ -304,6 +329,7 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         operating_system: std::env::consts::OS,
         records: arguments.records,
         payload_bytes: arguments.payload_bytes,
+        row_group_rows: arguments.row_group_rows,
         freeze_rows: arguments.freeze_rows,
         compaction_fan_in: arguments.compaction_fan_in,
         base_segment_target_rows: arguments.base_segment_rows,
@@ -333,6 +359,10 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         run_reopen_micros,
         run_point_get,
         run_full_batch_scan,
+        run_source_file_readers: run_query_state.source_file_readers,
+        run_source_read_calls: run_query_state.source_read_calls,
+        run_source_read_bytes: run_query_state.source_read_bytes,
+        run_source_read_errors: run_query_state.source_read_errors,
         checkpoint_micros,
         checkpoint_internal_micros: before_reclaim.last_checkpoint_elapsed_micros,
         checkpoint_input_rows: before_reclaim.last_checkpoint_input_rows,
@@ -369,6 +399,10 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
             .row_group_cache_duplicate_decodes,
         checkpoint_row_group_cache_pinned_eviction_skips: before_reclaim
             .row_group_cache_pinned_eviction_skips,
+        checkpoint_source_file_readers: before_reclaim.source_file_readers,
+        checkpoint_source_read_calls: before_reclaim.source_read_calls,
+        checkpoint_source_read_bytes: before_reclaim.source_read_bytes,
+        checkpoint_source_read_errors: before_reclaim.source_read_errors,
         checkpoint_managed_bytes_before_reclaim: before_reclaim.managed_bytes,
         reclaim_micros,
         reclaimed_files: reclaimed.purged_files,
@@ -396,6 +430,10 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         point_cache_capacity_bypasses: base_query_state.row_group_cache_capacity_bypasses,
         point_cache_duplicate_decodes: base_query_state.row_group_cache_duplicate_decodes,
         point_cache_pinned_eviction_skips: base_query_state.row_group_cache_pinned_eviction_skips,
+        point_source_file_readers: base_query_state.source_file_readers,
+        point_source_read_calls: base_query_state.source_read_calls,
+        point_source_read_bytes: base_query_state.source_read_bytes,
+        point_source_read_errors: base_query_state.source_read_errors,
         full_batch_scan,
         scan_rows,
         scan_digest,

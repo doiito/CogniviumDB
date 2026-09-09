@@ -85,11 +85,20 @@ fn open_legacy_manifest(
         min_commit: CommitSeq(0),
         max_commit: CommitSeq(0),
     };
-    let segment = verify::read_bound_file(directory, &provisional, config)?;
     let reader = if legacy.format_version == 1 {
+        let segment = verify::read_bound_file(directory, &provisional, config)?;
         open_legacy_segment(&segment, legacy.commit_seq, config, cache)?
     } else {
-        SegmentReader::open_with_cache(segment, config.columnar.clone(), cache.clone())?
+        let source = verify::open_bound_source(directory, &provisional, config)?;
+        let reader = SegmentReader::open_source_region_with_cache(
+            source,
+            0..provisional.bytes,
+            config.columnar.clone(),
+            cache.clone(),
+        )
+        .map_err(format_error)?;
+        verify::verify_source_integrity(&provisional, reader.file_digest(), reader.file_crc32())?;
+        reader
     };
     if legacy.format_version == 2 && legacy.row_count != reader.row_count() as u64 {
         return Err(corrupt("legacy v2 row count does not match its segment"));
@@ -205,11 +214,22 @@ fn open_base(
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
 ) -> Result<SegmentReader> {
-    let bytes = verify::read_bound_file(directory, binding, config)?;
     let reader = match binding.file_format {
-        FileFormat::LegacyJsonV1 => open_legacy_segment(&bytes, watermark, config, cache)?,
+        FileFormat::LegacyJsonV1 => {
+            let bytes = verify::read_bound_file(directory, binding, config)?;
+            open_legacy_segment(&bytes, watermark, config, cache)?
+        }
         FileFormat::ColumnarV2 => {
-            SegmentReader::open_with_cache(bytes, config.columnar.clone(), cache.clone())?
+            let source = verify::open_bound_source(directory, binding, config)?;
+            let reader = SegmentReader::open_source_region_with_cache(
+                source,
+                0..binding.bytes,
+                config.columnar.clone(),
+                cache.clone(),
+            )
+            .map_err(format_error)?;
+            verify::verify_source_integrity(binding, reader.file_digest(), reader.file_crc32())?;
+            reader
         }
         FileFormat::DeltaRunV1 => return Err(corrupt("base binding references a delta run")),
     };
@@ -226,8 +246,15 @@ fn open_run(
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
 ) -> Result<ImmutableRun> {
-    let bytes = verify::read_bound_file(directory, &binding.file, config)?;
-    let run = ImmutableRun::open_with_cache(bytes, config.columnar.clone(), cache.clone())?;
+    let source = verify::open_bound_source(directory, &binding.file, config)?;
+    let run = ImmutableRun::open_source_region_with_cache(
+        source,
+        0..binding.file.bytes,
+        config.columnar.clone(),
+        cache.clone(),
+    )
+    .map_err(format_error)?;
+    verify::verify_source_integrity(&binding.file, run.file_digest(), run.file_crc32())?;
     if run.level() != binding.level
         || run.coverage_start() != binding.coverage_start
         || run.coverage_end() != binding.coverage_end
@@ -383,7 +410,7 @@ fn validate_reader_binding(reader: &SegmentReader, binding: &FileBinding) -> Res
     {
         return Err(corrupt("base segment does not match its manifest binding"));
     }
-    reader.verify()
+    Ok(())
 }
 
 pub(crate) fn encode(manifest: &Manifest, config: &LocalStorageConfig) -> Result<Vec<u8>> {
@@ -421,4 +448,14 @@ fn limit(message: impl Into<String>) -> StableError {
 
 fn json_error(error: serde_json::Error) -> StableError {
     StableError::new("SERIALIZATION_ERROR", error.to_string())
+}
+
+fn format_error(error: StableError) -> StableError {
+    match error.code.as_str() {
+        "INCOMPATIBLE_FORMAT" | "IO_ERROR" => error,
+        "COLUMNAR_LIMIT" | "COLUMNAR_CACHE_LIMIT" | "DELTA_RUN_LIMIT" => {
+            StableError::new("STORAGE_LIMIT", error.message)
+        }
+        _ => StableError::new("STORAGE_CORRUPT", error.message),
+    }
 }

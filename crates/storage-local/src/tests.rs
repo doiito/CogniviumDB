@@ -250,6 +250,12 @@ fn multi_base_checkpoint_routes_points_streams_scans_and_reclaims_each_segment()
     assert_eq!(metrics.row_group_cache_insertions, 0);
     assert_eq!(metrics.row_group_cache_evictions, 0);
     assert_eq!(metrics.row_group_cache_hits, 0);
+    assert_eq!(metrics.source_file_readers, 3);
+    assert_eq!(metrics.source_memory_readers, 0);
+    assert_eq!(metrics.source_other_readers, 0);
+    assert!(metrics.source_read_calls > 0);
+    assert!(metrics.source_read_bytes > metrics.base_bytes);
+    assert_eq!(metrics.source_read_errors, 0);
     assert_eq!(pinned.scan_type("multi.type").unwrap().len(), 4);
 
     publish(
@@ -597,6 +603,10 @@ fn automatic_freeze_cascades_compaction_and_reopens_without_wal_tail() {
     assert_eq!(metrics.memtable_rows, 0);
     assert_eq!(metrics.freezes_total, 4);
     assert_eq!(metrics.compactions_total, 3);
+    assert_eq!(metrics.source_file_readers, 1);
+    assert_eq!(metrics.source_memory_readers, 0);
+    assert!(metrics.source_read_bytes > 0);
+    assert_eq!(metrics.source_read_errors, 0);
     assert_eq!(metrics.last_compaction_input_rows, 8);
     assert_eq!(metrics.last_compaction_output_rows, 8);
     assert_eq!(metrics.compaction_max_input_rows, 8);
@@ -987,6 +997,7 @@ fn storage_space_admission_preserves_view_and_recovers_after_lease_release() {
     columnar.max_total_payload_bytes = 1_500_000;
     columnar.max_segment_bytes = 2_000_000;
     columnar.max_cached_row_group_bytes = 1_000_000;
+    columnar.max_row_group_bytes = 1_000_000;
     let config = LocalStorageConfig {
         columnar,
         max_batch_rows: 2,

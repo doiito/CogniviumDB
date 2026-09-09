@@ -1,11 +1,14 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
+use cognivium_storage_columnar::{ByteSource, read_source_bytes};
 use cognivium_types::CommitSeq;
 
 use crate::config::LocalStorageConfig;
+use crate::file_source;
 
 use super::model::{FileBinding, FileFormat, FileRole, Manifest, ManifestV3, RunBinding};
 
@@ -191,8 +194,40 @@ pub(crate) fn read_bound_file(
 ) -> Result<Vec<u8>> {
     validate_binding(binding)?;
     let path = directory.join(&binding.name);
-    require_regular_file(&path)?;
-    let metadata = fs::metadata(&path).map_err(io_error)?;
+    let maximum = maximum_file_bytes(binding, config)?;
+    let source = file_source::open_verified(
+        &path,
+        binding.bytes,
+        &binding.digest,
+        binding.crc32,
+        maximum,
+    )?;
+    let length = to_usize(source.len())?;
+    Ok(read_source_bytes(source.as_ref(), 0, length)?.to_vec())
+}
+
+pub(crate) fn open_bound_source(
+    directory: &Path,
+    binding: &FileBinding,
+    config: &LocalStorageConfig,
+) -> Result<Arc<dyn ByteSource>> {
+    validate_binding(binding)?;
+    let path = directory.join(&binding.name);
+    file_source::open_bounded(&path, binding.bytes, maximum_file_bytes(binding, config)?)
+}
+
+pub(crate) fn verify_source_integrity(
+    binding: &FileBinding,
+    digest: &cognivium_common::Digest,
+    crc32: u32,
+) -> Result<()> {
+    if digest != &binding.digest || crc32 != binding.crc32 {
+        return Err(corrupt("storage file checksum does not match manifest"));
+    }
+    Ok(())
+}
+
+fn maximum_file_bytes(binding: &FileBinding, config: &LocalStorageConfig) -> Result<usize> {
     let maximum = match binding.role {
         FileRole::Base => config.columnar.max_segment_bytes,
         FileRole::DeltaRun => config
@@ -201,16 +236,7 @@ pub(crate) fn read_bound_file(
             .checked_add(1_024)
             .ok_or_else(|| limit("run file limit overflow"))?,
     };
-    if metadata.len() != binding.bytes || to_usize(metadata.len())? > maximum {
-        return Err(corrupt("storage file size does not match manifest"));
-    }
-    let bytes = fs::read(path).map_err(io_error)?;
-    if cognivium_common::Digest::blake3(&bytes) != binding.digest
-        || crc32fast::hash(&bytes) != binding.crc32
-    {
-        return Err(corrupt("storage file checksum does not match manifest"));
-    }
-    Ok(bytes)
+    Ok(maximum)
 }
 
 pub(crate) fn active_paths(directory: &Path, manifest: &Manifest) -> Vec<PathBuf> {

@@ -263,6 +263,12 @@ impl Database {
             storage_row_group_cache_duplicate_decodes: storage.row_group_cache_duplicate_decodes,
             storage_row_group_cache_pinned_eviction_skips: storage
                 .row_group_cache_pinned_eviction_skips,
+            storage_source_file_readers: storage.source_file_readers,
+            storage_source_memory_readers: storage.source_memory_readers,
+            storage_source_other_readers: storage.source_other_readers,
+            storage_source_read_calls: storage.source_read_calls,
+            storage_source_read_bytes: storage.source_read_bytes,
+            storage_source_read_errors: storage.source_read_errors,
             storage_active_runs,
             storage_freezes_total: storage.freezes_total,
             storage_compactions_total: storage.compactions_total,

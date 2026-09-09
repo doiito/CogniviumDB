@@ -24,6 +24,7 @@ pub struct ColumnarLimits {
     pub max_row_groups: usize,
     pub max_cached_row_groups: usize,
     pub max_cached_row_group_bytes: usize,
+    pub max_row_group_bytes: usize,
     pub max_resource_id_bytes: usize,
     pub max_type_url_bytes: usize,
     pub max_payload_bytes: usize,
@@ -34,11 +35,12 @@ pub struct ColumnarLimits {
 impl Default for ColumnarLimits {
     fn default() -> Self {
         Self {
-            row_group_rows: 4_096,
+            row_group_rows: 2_048,
             max_rows: 10_000_000,
             max_row_groups: 100_000,
             max_cached_row_groups: 64,
             max_cached_row_group_bytes: 64 * 1024 * 1024,
+            max_row_group_bytes: 128 * 1024 * 1024,
             max_resource_id_bytes: 4_096,
             max_type_url_bytes: 4_096,
             max_payload_bytes: 64 * 1024 * 1024,
@@ -58,6 +60,8 @@ impl ColumnarLimits {
             || self.max_cached_row_groups > self.max_row_groups
             || self.max_cached_row_group_bytes == 0
             || self.max_cached_row_group_bytes > self.max_segment_bytes
+            || self.max_row_group_bytes == 0
+            || self.max_row_group_bytes > self.max_segment_bytes
             || self.max_resource_id_bytes == 0
             || self.max_type_url_bytes == 0
             || self.max_payload_bytes == 0

@@ -20,7 +20,12 @@ pub use run::{ImmutableRun, MAX_RUN_LEVEL, RunEncodeStats, SortedRunEncoder};
 
 #[cfg(test)]
 mod tests {
-    use cognivium_storage_columnar::{ColumnarLimits, PhysicalRow, RowOperation, SegmentReader};
+    use std::sync::Arc;
+
+    use cognivium_storage_columnar::{
+        ByteSource, ColumnarLimits, MemoryByteSource, PhysicalRow, RowGroupCachePool, RowOperation,
+        SegmentReader,
+    };
     use cognivium_types::{CommitSeq, ResourceId};
 
     use super::*;
@@ -50,6 +55,7 @@ mod tests {
                 max_row_groups: max_rows.max(1_000),
                 max_cached_row_groups: 2,
                 max_cached_row_group_bytes: 100_000,
+                max_row_group_bytes: 100_000,
                 max_resource_id_bytes: 100,
                 max_type_url_bytes: 100,
                 max_payload_bytes: 1_000,
@@ -164,6 +170,20 @@ mod tests {
         assert_eq!(run.coverage_end(), CommitSeq(5));
         assert_eq!(run.row_count(), 3);
         run.verify().unwrap();
+
+        let source: Arc<dyn ByteSource> = Arc::new(MemoryByteSource::from_vec(bytes.clone()));
+        let cache = RowGroupCachePool::from_limits(&columnar).unwrap();
+        let shared = ImmutableRun::open_source_region_with_cache(
+            source.clone(),
+            0..bytes.len() as u64,
+            columnar.clone(),
+            cache,
+        )
+        .unwrap();
+        assert_eq!(Arc::strong_count(&source), 3);
+        assert_eq!(shared.reader().source_backend(), "memory");
+        drop(shared);
+        assert_eq!(Arc::strong_count(&source), 1);
 
         let (empty_bytes, empty) =
             ImmutableRun::build(Vec::new(), CommitSeq(6), CommitSeq(7), 0, columnar.clone())
