@@ -26,7 +26,7 @@ fn row(id: usize, seq: u64, deleted: bool) -> PhysicalRow {
         payload[..8].copy_from_slice(&(id as u64).to_le_bytes());
     }
     PhysicalRow {
-        resource_id: ResourceId::parse(format!("id-{id:04}")).unwrap(),
+        resource_id: ResourceId::parse(format!("id-{:05}", id * 2)).unwrap(),
         commit_seq: CommitSeq(seq),
         type_url: format!("type-{}", seq % 3),
         schema_version: 1,
@@ -152,7 +152,12 @@ fn measure(views: [&FileReadView; 2], delta: &DeltaSnapshot, runs: usize, kind: 
                 _ => q * 7 % 16,
             };
             let version = if kind == "base" { 1 } else { snapshot.0 };
-            let row = row(id, version, kind == "delete");
+            let mut row = row(id, version, kind == "delete");
+            if kind == "missing" {
+                // An absent odd ID inside every first group, not an easy
+                // directory gap. This forces the negative lookup's worst fan-out.
+                row.resource_id = ResourceId::parse("id-00001").unwrap();
+            }
             (row.resource_id.clone(), (kind != "missing").then_some(row))
         })
         .collect::<Vec<_>>();
@@ -213,6 +218,13 @@ fn measure(views: [&FileReadView; 2], delta: &DeltaSnapshot, runs: usize, kind: 
         if kind == "delete" {
             assert_eq!(io[1]["payload_bytes"], 0);
         }
+    }
+    if kind == "missing" && !views[1].runs[0].reader().point_working_set_fits_cache() {
+        assert_eq!(
+            io[1]["metadata_calls"],
+            json!((runs + 1) * SAMPLES * QUERIES)
+        );
+        assert_eq!(io[0]["metadata_calls"], io[1]["metadata_calls"]);
     }
     let results = [0, 1].map(|i| {
         json!({"mode":if i == 0 {"generic_before"} else {"certified"},
@@ -327,6 +339,8 @@ fn persistent_temporal_routing_ab() {
         "implementation_revision":command("git", &["rev-parse", "HEAD"]).unwrap(),
         "samples":SAMPLES,"queries_per_sample":QUERIES,"alternating_paired_order":true,
         "payload_bytes":4096,"payload_pattern":"LE ID prefix, repeated commit byte",
+        "key_layout":"even IDs; missing odd ID is inside every first row-group range",
+        "row_group_rows":config.columnar.row_group_rows,
         "compression":format!("{compression:?}"),"decoded_cache_budget":cached,
         "decoded_cache_group_budget":config.columnar.max_cached_row_groups,
         "scope":"inter-source routing only; both arms use current intra-segment point reader; not full HTTP/SLO/physical HDD certification",
