@@ -36,7 +36,7 @@ locator 只持有已验证 source、范围、codec/CRC 与 limits；共享完整
 
 运维暴露现有缓存 byte hard limit 为 `--row-group-cache-bytes` / `COGNIVIUM_ROW_GROUP_CACHE_BYTES`（默认 64 MiB），传入同一个 LocalStorageConfig 并记录启动值。CI 和本地总验收的压缩 E2E 将该值设为 1，以强制执行无整行缓存的恢复/查询/备份流程；常规 Raw E2E 保持默认预算。
 
-E2E 范围复核：服务恢复后目前从重建的 Engine 内存权威状态回答查询，HTTP E2E 的 `storage_point_gets_total` 为 0。因此该 E2E 检查缓存预算、v3 恢复、查询语义和备份；文件 point 路径由 `storage-local` 的真实文件集成测试和 A/B 证明，不能用该 HTTP E2E 声称 point 热路径已进入服务。后续必须完成 Engine 文件快照权威读与全进程预算，才能将存储组件收益兑现为超内存数据库服务能力。
+ADR-0044 实施时的 E2E 范围复核：服务从重建的 Engine 内存权威状态回答查询，HTTP E2E 的 `storage_point_gets_total` 为 0。因此该次 E2E 只检查缓存预算、v3 恢复、查询语义和备份；文件 point 路径由 `storage-local` 的真实文件集成测试和 A/B 证明。后续 ADR-0045 已将 Resource 点查/搜索及 Claim 列表接入文件快照，并新增 HTTP point 增量断言，但其他读取与全进程预算仍未完成，尚不能宣称超内存数据库服务能力。
 
 1. 新增确定性与随机历史测试，逐 ID/每个 snapshot 与独立 `BTreeMap<(ID, commit), row>` oracle 对拍，包含不按 commit 排序的 source、跨组历史、两种压缩模式与旧格式。
 2. 使用可计数/注入失败的 `ByteSource`，在 open 后清算增量，证明所有 v3 候选选择阶段 payload read 为零，正常 Put 只物化一个 winner，Delete/memtable winner 不读文件 payload；metadata/胜出 payload 损坏和短读 fail closed。

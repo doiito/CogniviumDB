@@ -1,6 +1,6 @@
 # ADR 0045：逻辑对象权威存储与历史迁移
 
-- 状态：Accepted；必须先设计，再交付各依赖步骤，未交付项不得据此标记完成
+- 状态：Partially implemented；Resource/Claim 首批文件 API 与迁移已实现，其余域/执行器和全局预算未完成
 - 日期：2026-09-09
 - 关联：ADR-0044、Storage Engine v2、文件快照权威读与全进程内存预算要求
 
@@ -29,6 +29,8 @@
 
 所有候选对象先核对身份与 `system_from <= snapshot`；closure 必须满足 `object.system_from < system_to <= observed_head`，且 historical winner 不得在 requested snapshot 之前关闭。错误、缺失的必要版本或 storage 落后返回错误，不回退内存。返回列表继续按逻辑 ID 排序，不能把哈希键物理顺序当作 API 顺序。
 
+`SnapshotReader::get_row` 与 batch `SnapshotRow` 同时携带已验证的 commit/type/schema；Engine 对对象的 `system_from`、closure 的 `system_to` 和 coverage head 逐一核对物理 commit，不能仅相信 JSON 自报序列。旧 payload-only `get` 保留为 helper。所有新事务先准备整个投影 batch，确认 storage head 等于 Engine head，才追加 WAL；超限在 durable commit 之前失败。列表扫描采用最多 limit 个对象的有序集合，避免按全部匹配行收集 payload；历史 closure 只对最终保留结果读取。
+
 ## 原子迁移与兼容
 
 原库只含 `system:wal-record:{seq}`。启动先执行现有 WAL/checkpoint 完整性与连续序列校验，回放到已知 state；从 Resource/Claim 保留历史构造规范化对象和 closure。迁移排序仅保存引用/键，不复制全部 payload；初期仍依赖既有 Engine 全量恢复，这个内存限制必须如实保留为未完成项，后续以有界外排/流式恢复替换。
@@ -51,3 +53,9 @@
 4. 服务：清空测试中的内存历史后仍能通过已接入 API 返回正确文件对象；注入 storage 落后/对象损坏必须失败。HTTP restart E2E 断言实际 storage point 计数增长，不能只检查响应文本。
 5. 在 `/dev-data` 持久路径执行集成和生产构建的端到端性能诊断；记录读取量、延迟、额外字节及缓存边界。未有真实 HDD cold 数据不能称 HDD SLA。
 6. 全工作区 fmt/clippy/tests、正式文档/3000 行门禁、Raw/压缩 E2E、原生 x86-64/ARM64、双向备份互操作。
+
+## 首批实现与验证记录
+
+已实现上述通用有序历史增补、带物理头部的 snapshot row、Resource/Claim 投影与 closure、提交前 preflight、旧库自动迁移和三个服务读取入口。新增 4 个存储测试及 8 个 Engine 测试；本地全工作区 fmt/clippy/tests、production 构建、两种 HTTP E2E 与架构/正式文档门禁通过。原生双架构和备份互操作继续由每次提交 CI 阻断，不能以本地结果代替。
+
+手动 production 文件 API 诊断完成 4 种缓存/压缩配置、当前/历史各 30 批次，并逐对象对拍旧内存 oracle。原始数据见 `performance-reports/2026-09-09-engine-authority.json`，解释见 PERFORMANCE；无 cache 的读取成本明确高于旧全内存路径，完整工作集 cache 可用时则避免了反向历史线性扫描。所有 physical read 增量为 0，未完成真实 HDD cold 性能、超内存、全进程预算和其余查询入口，最终目标保持进行中。

@@ -1,6 +1,8 @@
 # CogniviumDB Production Preview 架构设计
 
-存储组件点查采用 [ADR-0044](adr/0044-mvcc-point-selection-before-payload-reads.md)：通过数据库级完整工作集 admission 选择整行 cache 或先完成 MVCC 的 deferred point；超预算路径先读取所有候选头部，最后只物化 winner。当前服务仍将 durable-record checkpoint 全量恢复到 Engine 内存状态，文件 point 组件尚不是 HTTP 查询的权威读取路径。按逻辑对象建立物理版本与文件快照权威读、统一全进程预算，是超内存生产部署的前置要求。
+存储组件点查采用 [ADR-0044](adr/0044-mvcc-point-selection-before-payload-reads.md)：通过数据库级完整工作集 admission 选择整行 cache 或先完成 MVCC 的 deferred point；超预算路径先读取所有候选头部，最后只物化 winner。[ADR-0045](adr/0045-logical-object-authority-and-history-migration.md) 将 Resource/Claim 逻辑版本、关闭边界、覆盖标记与 durable record 同批发布。Resource 点查/搜索和 Claim 当前/历史列表在 Engine read guard 内捕获固定文件快照，释放 guard 后读文件；逐行核对物理 commit/type/schema 与 payload 身份，存储落后或损坏不得回退内存。历史增补复用流式 multi-Base writer、完整性验证、Manifest 原子切换与 lease 回收。
+
+恢复仍全量重建 Engine 状态；Cypher、GraphRAG、其他对象域、索引构建/统计与写入验证尚未全部转为文件权威路径。初期迁移排序只保存键和借用引用，但仍随版本数增长。统一全进程预算和移除这些 payload 副本，是超内存生产部署的前置要求。
 
 ## 不变量
 

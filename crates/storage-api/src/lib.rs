@@ -25,6 +25,14 @@ pub struct MutationBatch {
     pub mutations: Vec<Mutation>,
 }
 
+/// A historical mutation for a caller-validated, atomic projection migration.
+/// This does not create a new logical transaction or a new durable receipt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryMutation {
+    pub commit_seq: CommitSeq,
+    pub mutation: Mutation,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct CommitReceipt {
     pub commit_seq: CommitSeq,
@@ -40,13 +48,19 @@ pub struct Checkpoint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotRow {
     pub resource_id: ResourceId,
+    pub commit_seq: CommitSeq,
+    pub type_url: String,
+    pub schema_version: u32,
     pub payload: Vec<u8>,
 }
 
 pub type SnapshotBatchVisitor<'a> = dyn FnMut(&[SnapshotRow]) -> Result<bool> + 'a;
 
 pub trait SnapshotReader: Send + Sync {
-    fn get(&self, id: &ResourceId) -> Result<Option<Vec<u8>>>;
+    fn get_row(&self, id: &ResourceId) -> Result<Option<SnapshotRow>>;
+    fn get(&self, id: &ResourceId) -> Result<Option<Vec<u8>>> {
+        Ok(self.get_row(id)?.map(|row| row.payload))
+    }
     fn scan_type_batches(
         &self,
         type_url: &str,

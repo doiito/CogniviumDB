@@ -288,7 +288,15 @@ server_pid=$!
 wait_for_ready
 claims="$(curl --fail --silent "http://127.0.0.1:${port}/v1/knowledge/claims/current?valid_time=1&snapshot_seq=1" -H 'authorization: Bearer integration-key')"
 echo "${claims}" | grep -q 'entity:server-1'
+echo "${claims}" | grep -q '"system_to":3'
+authority_metrics_before="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
+authority_gets_before="$(echo "${authority_metrics_before}" | sed -n 's/.*"storage_point_gets_total":\([0-9]*\).*/\1/p')"
 curl --fail --silent "http://127.0.0.1:${port}/v1/resources/${artifact_id}?snapshot_seq=4" -H 'authorization: Bearer integration-key' | grep -q 'urn:e2e:artifact'
+authority_metrics_after="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
+authority_gets_after="$(echo "${authority_metrics_after}" | sed -n 's/.*"storage_point_gets_total":\([0-9]*\).*/\1/p')"
+test -n "${authority_gets_before}"
+test -n "${authority_gets_after}"
+(( authority_gets_after > authority_gets_before ))
 curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-e2e" -H 'authorization: Bearer integration-key' | grep -q '"kind":"episodic"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/execution-receipts/${receipt_id}" -H 'authorization: Bearer integration-key' | grep -q 'inv-e2e'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim) FOR VALID TIME AS OF 1 AS OF SYSTEM TIME 1 RETURN c","max_rows":10}' | grep -q 'entity:server-1'
@@ -323,6 +331,7 @@ if [[ "${COGNIVIUM_ROW_GROUP_CACHE_BYTES:-}" = "1" ]]; then
   assert_contains "${cache_metrics}" '"storage_row_group_cache_estimated_bytes":0' 'bounded cache bytes'
   assert_contains "${cache_metrics}" '"storage_row_group_cache_insertions":0' 'bounded cache admission'
   echo "${cache_metrics}" | grep -Eq '"storage_source_format_v3_readers":[1-9][0-9]*'
+  echo "${cache_metrics}" | grep -Eq '"storage_lazy_metadata_read_calls":[1-9][0-9]*'
 fi
 restarted_graph_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/graph-rag" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"query":"persistent delta","query_vector":[],"max_hops":2,"max_candidates":50,"max_evidence":20,"valid_time":1}')"
 echo "${restarted_graph_bundle}" | grep -q 'path:1'

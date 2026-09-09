@@ -158,10 +158,27 @@ pub(crate) fn publish_bases(
     cache: &RowGroupCachePool,
 ) -> Result<PublishedBases> {
     let mut cursor = PhysicalMergeCursor::through(readers, tail, target)?;
+    publish_sorted_bases(
+        directory,
+        generation,
+        std::iter::from_fn(move || cursor.next_row().transpose()),
+        config,
+        cache,
+    )
+}
+
+pub(crate) fn publish_sorted_bases(
+    directory: &Path,
+    generation: u64,
+    rows: impl Iterator<Item = Result<PhysicalRow>>,
+    config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
+) -> Result<PublishedBases> {
     let mut accumulator = SegmentAccumulator::new();
     let mut outputs = BaseOutputs::default();
     let mut input_rows = 0usize;
-    while let Some(row) = cursor.next_row()? {
+    for row in rows {
+        let row = row?;
         input_rows = input_rows
             .checked_add(1)
             .ok_or_else(|| limit("checkpoint input row count overflow"))?;

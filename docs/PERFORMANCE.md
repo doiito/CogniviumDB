@@ -339,4 +339,23 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 
 所有工作负载的 `/proc/self/io` physical read 增量均为 0，数据主要命中 OS/宿主页缓存。30 组是同一进程的交替批次，不是 30 次独立冷启动，置信区间不能替代独占硬件认证。HTTP E2E 同时确认了服务目前仍恢复全量 Engine 内存状态，storage point 计数为 0；本节仅证明实际文件存储组件行为。超内存 HTTP、原生 ARM64 性能、真实 HDD 冷读、全进程预算、并发/维护干扰和长期 SLA 仍未完成。
 
+## Engine 逻辑对象文件权威读取诊断（ADR-0045）
+
+日期：2026-09-09。原始报告：[engine-authority.json](performance-reports/2026-09-09-engine-authority.json)。本次 Resource 点查/搜索与 Claim 列表已接入文件快照，HTTP E2E 增加实际 point 增量与历史关闭区间断言；不改变上一节微基准当时尚未接入服务的证据边界。
+
+环境为 x86-64、WSL2 `/dev/sdd1` ext4 持久工作路径，块设备标记 ROTA=1，但仍是 Virtual Disk。production profile，1000 Resource、每对象两版本、4 KiB 可重复属性；共 2000 次真实 Engine/WAL 提交。每种缓存/压缩配置执行 current 与 historical 各 30 个交替批次，每批 64 次点查，逐对象与旧内存历史查找对拍。读路径在同一进程运行、预热后计时，所有 physical read 增量为 0；环境非独占且有构建进程并发，数字是诊断基线，不是发布延迟门禁。
+
+| 配置 | 当前文件 API P95 | 历史文件 API P95 | 原内存当前/历史 P95 | 1920 次当前/历史 source bytes |
+|---|---:|---:|---:|---:|
+| Raw，cache 1 byte | 12.8 µs | 20.5 µs | 4.0 / 8.7 µs | 87,222,021 / 142,255,346 |
+| Adaptive，cache 1 byte | 14.3 µs | 27.5 µs | 3.8 / 9.1 µs | 16,467,947 / 50,217,805 |
+| Raw，cache 64 MiB | 3.0 µs | 4.6 µs | 3.6 / 8.5 µs | 0 / 0 |
+| Adaptive，cache 64 MiB | 3.2 µs | 4.9 µs | 3.8 / 7.8 µs | 0 / 0 |
+
+当前点查恰好 1920 个 storage get；历史点查恰好 3840 个 get（对象 + closure）。1-byte 配置驻留 cache 为 0；64-MiB 配置实测驻留 10,412,537 bytes，没有按 reader 放大预算。没有缓存时，引入文件读取、完整性验证和 JSON 解码明显高于旧全内存路径；不能把接入文件权威本身描述成加速。缓存可容纳这批数据时，索引化物理点查优于旧反向线性历史扫描，但不能外推到超内存冷访问。
+
+2000 个事务行 + 2000 个对象版本 + 1000 个 closure + 2000 个 coverage 版本共 7000 物理行。Raw Base 为 19,081,023 bytes，Adaptive 为 790,355～790,465 bytes（审计 ID/时间会影响压缩结果）。Raw checkpoint 306～353 ms，Adaptive 80～110 ms；重开约 99～102 ms。提交写入 34.5～37.1 s 包含 WAL sync 和现有 Engine/index 维护，没有分离设备服务时间，因此不作 HDD 吞吐承诺。
+
+该结果暴露了后续必须解决的成本：仍保留完整事务行与 Engine 历史，逻辑对象是额外派生存储；覆盖标记也有版本维护成本；历史查询增加 closure 点查；无缓存读取存在 metadata/页读放大。接下来须推进其余对象与 Cypher/GraphRAG 的共同权威接口、typed property 列、租户/键范围有界扫描、全局预算与流式恢复，再执行独占 HDD/NVMe 冷缓存、双架构、超内存和维护干扰认证。
+
 复现：在持久目录设置 `COGNIVIUM_POINT_BENCH_ROOT`，另指定尚不存在的 `COGNIVIUM_POINT_BENCH_REPORT`，执行 `cargo test --locked --offline -p cognivium-storage-local --profile production point_bench::persistent_point_history_ab -- --ignored --nocapture`。benchmark 拒绝 `/tmp`、`/dev/shm`、tmpfs/ramfs，按实际 20 配置生成文件并在 case 结束后清理测试目录，保留 JSON 原始报告。

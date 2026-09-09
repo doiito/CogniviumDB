@@ -20,7 +20,7 @@ pub(crate) struct LocalSnapshot {
 }
 
 impl SnapshotReader for LocalSnapshot {
-    fn get(&self, id: &ResourceId) -> Result<Option<Vec<u8>>> {
+    fn get_row(&self, id: &ResourceId) -> Result<Option<SnapshotRow>> {
         self.point_gets_total.fetch_add(1, Ordering::Relaxed);
         let index = self.bases.partition_point(|base| {
             base.resource_range()
@@ -36,8 +36,17 @@ impl SnapshotReader for LocalSnapshot {
         }
         let runs = self.runs.iter().map(|run| run.reader()).collect::<Vec<_>>();
         Ok(
-            visible_row_sources(base.map(Arc::as_ref), &runs, &self.delta, id, self.seq)?
-                .and_then(|row| (row.operation == RowOperation::Put).then_some(row.payload)),
+            visible_row_sources(base.map(Arc::as_ref), &runs, &self.delta, id, self.seq)?.and_then(
+                |row| {
+                    (row.operation == RowOperation::Put).then_some(SnapshotRow {
+                        resource_id: row.resource_id,
+                        commit_seq: row.commit_seq,
+                        type_url: row.type_url,
+                        schema_version: row.schema_version,
+                        payload: row.payload,
+                    })
+                },
+            ),
         )
     }
 
@@ -70,6 +79,9 @@ impl SnapshotReader for LocalSnapshot {
                     .iter()
                     .map(|row| SnapshotRow {
                         resource_id: row.resource_id.clone(),
+                        commit_seq: row.commit_seq,
+                        type_url: row.type_url.clone(),
+                        schema_version: row.schema_version,
                         payload: row.payload.clone(),
                     })
                     .collect::<Vec<_>>();

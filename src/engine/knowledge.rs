@@ -144,13 +144,12 @@ impl Database {
         };
 
         let durable = DurableRecord::Knowledge(Box::new(record.clone()));
+        let prepared = self.prepare_storage_record(&durable)?;
         if let Err(error) = self.wal.lock().map_err(lock_error)?.append(&durable) {
             self.metrics.ready.store(false, Ordering::Release);
             return Err(error);
         }
-        if publish_storage_record(&self.storage, &durable).is_err() {
-            self.metrics.ready.store(false, Ordering::Release);
-        }
+        self.publish_prepared_record(prepared, seq);
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
         if self.synchronize_indexes_after_commit(&state, seq).is_err() {
@@ -293,10 +292,9 @@ impl Database {
             outbox: Some(outbox),
         };
         let durable = DurableRecord::Knowledge(Box::new(record.clone()));
+        let prepared = self.prepare_storage_record(&durable)?;
         self.wal.lock().map_err(lock_error)?.append(&durable)?;
-        if publish_storage_record(&self.storage, &durable).is_err() {
-            self.metrics.ready.store(false, Ordering::Release);
-        }
+        self.publish_prepared_record(prepared, seq);
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
         if self.synchronize_indexes_after_commit(&state, seq).is_err() {
@@ -464,10 +462,9 @@ impl Database {
             outbox,
         };
         let durable = DurableRecord::Management(Box::new(record.clone()));
+        let prepared = self.prepare_storage_record(&durable)?;
         self.wal.lock().map_err(lock_error)?.append(&durable)?;
-        if publish_storage_record(&self.storage, &durable).is_err() {
-            self.metrics.ready.store(false, Ordering::Release);
-        }
+        self.publish_prepared_record(prepared, seq);
         let mut state = self.state.write().map_err(lock_error)?;
         apply_management_record(&mut state, record)?;
         if self.synchronize_indexes_after_commit(&state, seq).is_err() {

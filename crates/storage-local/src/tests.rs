@@ -5,6 +5,7 @@ use cognivium_types::ResourceId;
 
 use super::*;
 
+mod history;
 mod point;
 
 fn maintenance_config(freeze_rows: usize) -> LocalStorageConfig {

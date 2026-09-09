@@ -119,19 +119,10 @@ impl Database {
                 "snapshot is newer than durable head".into(),
             ));
         }
-        state
-            .resource_versions
-            .iter()
-            .rev()
-            .find(|item| {
-                item.id == id
-                    && item.tenant_id == tenant
-                    && item.system_from <= snapshot
-                    && item.system_to.is_none_or(|end| snapshot < end)
-                    && !item.deleted
-            })
-            .cloned()
-            .ok_or(Error::NotFound)
+        let authority =
+            authority::AuthoritySnapshot::capture(&self.storage, state.commit_seq, snapshot)?;
+        drop(state);
+        authority.resource(tenant, id)
     }
 
     pub fn search_resources(
@@ -169,21 +160,29 @@ impl Database {
         } else {
             None
         };
-        let mut values: Vec<_> = state
-            .resource_versions
-            .iter()
-            .filter(|item| {
-                item.tenant_id == tenant
-                    && item.system_from <= snapshot
-                    && item.system_to.is_none_or(|end| snapshot < end)
-                    && !item.deleted
-                    && candidate_ids
-                        .as_ref()
-                        .is_none_or(|ids| ids.contains(&item.id))
-                    && resource_matches(item, &request.filter)
-            })
-            .cloned()
-            .collect();
+        let authority =
+            authority::AuthoritySnapshot::capture(&self.storage, state.commit_seq, snapshot)?;
+        drop(state);
+        let mut values = if let Some(ids) = candidate_ids {
+            let mut objects = Vec::new();
+            for id in ids {
+                match authority.resource(tenant, &id) {
+                    Ok(object) if resource_matches(&object, &request.filter) => {
+                        objects.push(object)
+                    }
+                    Ok(_) | Err(Error::NotFound) => {}
+                    Err(error) => return Err(error),
+                }
+                if objects.len() == limit {
+                    break;
+                }
+            }
+            objects
+        } else {
+            authority.resources(tenant, limit, |object| {
+                resource_matches(object, &request.filter)
+            })?
+        };
         values.sort_by(|left, right| left.id.cmp(&right.id));
         values.truncate(limit);
         Ok(values)
@@ -593,10 +592,9 @@ impl Database {
             outbox,
         };
         let durable = DurableRecord::Integration(Box::new(record.clone()));
+        let prepared = self.prepare_storage_record(&durable)?;
         self.wal.lock().map_err(lock_error)?.append(&durable)?;
-        if publish_storage_record(&self.storage, &durable).is_err() {
-            self.metrics.ready.store(false, Ordering::Release);
-        }
+        self.publish_prepared_record(prepared, seq);
         let mut state = self.state.write().map_err(lock_error)?;
         apply_integration_record(&mut state, record)?;
         if self.synchronize_indexes_after_commit(&state, seq).is_err() {

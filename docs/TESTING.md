@@ -12,7 +12,9 @@
 
 ## 合并门禁
 
-ADR-0044 增加跨 source/group deferred point、逐 snapshot 随机历史独立 oracle、被更新版本覆盖的重复 commit、tombstone/内存 winner 零文件 payload、metadata/胜出 payload CRC 与短读拒绝、v2/v3 一致性、缓存 pin 和真实文件 freeze/checkpoint/reopen 测试。压缩 HTTP E2E 以 `COGNIVIUM_ROW_GROUP_CACHE_BYTES=1` 验证缓存零驻留/零插入以及 v3 reader 恢复。服务尚未直接使用文件 point 作为查询权威路径；不能把该 E2E 或存储组件 A/B 当作超内存 HTTP 服务验收。
+ADR-0044 增加跨 source/group deferred point、逐 snapshot 随机历史独立 oracle、被更新版本覆盖的重复 commit、tombstone/内存 winner 零文件 payload、metadata/胜出 payload CRC 与短读拒绝、v2/v3 一致性、缓存 pin 和真实文件 freeze/checkpoint/reopen 测试。ADR-0045 的新增门禁覆盖历史增补重复/冲突/乱序/中途失败/空间限制、原 Manifest 不变、多段输出、旧 reader pin、旧 record-only Base/Run/WAL tail 迁移和幂等 reopen、对象/closure/coverage 物理头部与身份错误、提交前 projection 限额、清空内存历史后的文件 API 读取及有界逻辑 ID 顺序。HTTP restart E2E 检查历史 Claim 关闭区间，并在 Resource GET 前后比较 storage point 增量；压缩配置以 `COGNIVIUM_ROW_GROUP_CACHE_BYTES=1` 验证零缓存驻留/插入、v3 reader 与实际 metadata 读取。其他查询仍依赖全量 Engine 状态，这不是超内存 HTTP 验收。
+
+手动 Engine 文件权威诊断：设置 `COGNIVIUM_AUTHORITY_BENCH_ROOT` 为持久目录、`COGNIVIUM_AUTHORITY_BENCH_REPORT` 为该目录内尚不存在的 JSON，执行 `cargo test --locked --offline -p cogniviumdb --lib --profile production engine::authority::bench::persistent_engine_authority -- --ignored --nocapture`。Raw/adaptive × 1-byte/64-MiB cache，1000 Resource、每个两版本、4 KiB 属性，30 个同进程交替批次，每批 64 点；当前/历史结果逐对象与旧内存路径对拍，记录读取字节、物化、P50/P95/P99、批次原始数据、checkpoint/reopen 与 Base 大小。它是 Engine API 而非 HTTP 延迟，不把引入文件 I/O 相对全内存 oracle 的成本描述为加速。
 
 手动文件点查 A/B：设置 `COGNIVIUM_POINT_BENCH_ROOT` 为持久盘目录、`COGNIVIUM_POINT_BENCH_REPORT` 为尚不存在的 JSON 路径，运行 `cargo test --locked --offline -p cognivium-storage-local --profile production point_bench::persistent_point_history_ab -- --ignored --nocapture`。使用生产 positioned source，20 个配置各含 30 组交替次序的 eager/planned 对照；每组 128 次 point，逐次与预先生成的完整行对拍。报告包括原始批次纳秒、P50/P95/P99、配对 bootstrap 区间、source/metadata/encoded/decoded bytes、结果及文件摘要和介质环境。这个 ignored 测试必须显式执行，普通 CI 的测试总数不能充当其性能证据。
 

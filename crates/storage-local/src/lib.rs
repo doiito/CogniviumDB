@@ -4,6 +4,7 @@ mod checkpoint;
 mod checkpoint_writer;
 mod config;
 mod file_source;
+mod history;
 mod lifecycle;
 mod maintenance;
 mod manifest;

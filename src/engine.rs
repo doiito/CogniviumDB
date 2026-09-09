@@ -50,6 +50,7 @@ use crate::statistics::{
 };
 use crate::wal::{self, Wal};
 
+mod authority;
 #[cfg(test)]
 mod graph_tests;
 mod indexes;
@@ -381,6 +382,7 @@ impl Database {
         let artifact_store = LocalArtifactStore::open(config.data_dir.join("index-artifacts"))
             .map_err(index_error)?;
         let storage_head = storage.head().map_err(storage_error)?.0;
+        let migrate_authority = authority::needs_migration(&storage, storage_head)?;
         let wal_head = records.last().map_or(0, DurableRecord::commit_seq);
         if storage_head > wal_head {
             return Err(Error::Corruption {
@@ -420,8 +422,11 @@ impl Database {
                 }
                 continue;
             }
-            publish_storage_record(&storage, &record)?;
+            publish_storage_record(&storage, &state, &record)?;
             apply_durable_record(&mut state, record)?;
+        }
+        if migrate_authority {
+            authority::migrate(&storage, &state)?;
         }
         let artifact_recovery =
             reconcile_reclaimed_artifacts(&state, &artifact_store, None).map_err(index_error)?;

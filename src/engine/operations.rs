@@ -15,15 +15,10 @@ impl Database {
                 "snapshot is newer than durable head".into(),
             ));
         }
-        let mut claims: Vec<_> = state
-            .claim_versions
-            .iter()
-            .filter(|claim| claim.tenant_id == tenant && claim.visible_at(snapshot, valid_time))
-            .cloned()
-            .collect();
-        claims.sort_by(|a, b| a.id.cmp(&b.id));
-        claims.truncate(limit.min(10_000));
-        Ok(claims)
+        let authority =
+            authority::AuthoritySnapshot::capture(&self.storage, state.commit_seq, snapshot)?;
+        drop(state);
+        authority.claims(tenant, valid_time, limit.min(10_000))
     }
 
     pub fn verify_answer(

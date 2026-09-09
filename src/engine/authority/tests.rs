@@ -1,0 +1,429 @@
+use super::*;
+use cognivium_storage_columnar::PayloadCompression;
+
+fn request(id: &str, version: Option<u64>, value: &str) -> ResourceWriteRequest {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "expected_version": version,
+        "payload": {"kind": "resource", "iri": value, "scope": "authority-test"}
+    }))
+    .unwrap()
+}
+
+fn observation() -> ObservationInput {
+    serde_json::from_value(serde_json::json!({
+        "subject": "entity:a", "predicate": "knows", "object": {"type":"resource","value":"entity:b"},
+        "valid_from":0,"confidence":0.95,"text":"authority claim","embedding":[1.0,0.0],
+        "evidence":{"artifact_uri":"urn:test","content_hash":"sha256:test","locator":"line:1","trust":0.9}
+    })).unwrap()
+}
+
+fn populate(db: &Database) -> String {
+    db.upsert_resource("tenant-a", "r1", &request("r", None, "urn:one"))
+        .unwrap();
+    db.upsert_resource("tenant-a", "r2", &request("r", Some(1), "urn:two"))
+        .unwrap();
+    let claim = db
+        .ingest("tenant-a", "c1", observation())
+        .unwrap()
+        .claim_ids[0]
+        .clone();
+    db.transition_claim(
+        "tenant-a",
+        &claim,
+        "c2",
+        &ClaimTransitionRequest {
+            expected_system_from: 3,
+            new_status: ClaimStatus::Expired,
+            superseded_by: None,
+            actor: "tester".into(),
+            reason: "history".into(),
+        },
+    )
+    .unwrap();
+    db.delete_resource(
+        "tenant-a",
+        "r",
+        "r3",
+        &DeleteRequest {
+            expected_version: 2,
+            reason: "history test".into(),
+        },
+    )
+    .unwrap();
+    claim
+}
+
+fn assert_history(db: &Database, claim_id: &str) {
+    for seq in 0..=5 {
+        let resource = db.resource("tenant-a", "r", Some(seq));
+        match seq {
+            1 => {
+                let object = resource.unwrap();
+                assert_eq!(object.system_from, 1);
+                assert_eq!(object.system_to, Some(2));
+                assert_eq!(object.version, 1);
+            }
+            2..=4 => {
+                let object = resource.unwrap();
+                assert_eq!(object.system_from, 2);
+                assert_eq!(object.system_to, Some(5));
+                assert_eq!(object.version, 2);
+            }
+            _ => assert!(matches!(resource, Err(Error::NotFound))),
+        }
+        assert!(matches!(
+            db.resource("tenant-b", "r", Some(seq)),
+            Err(Error::NotFound)
+        ));
+        let claims = db.current_claims("tenant-a", 1, Some(seq), 10).unwrap();
+        if seq == 3 {
+            assert_eq!(claims.len(), 1);
+            assert_eq!(claims[0].id, claim_id);
+            assert_eq!(claims[0].system_to, Some(4));
+        } else {
+            assert!(claims.is_empty());
+        }
+        assert!(
+            db.current_claims("tenant-b", 1, Some(seq), 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            db.current_claims("tenant-a", -1, Some(seq), 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn file_authority_survives_cleared_memory_history_and_reopen() {
+    for compression in [
+        PayloadCompression::Raw,
+        PayloadCompression::AdaptiveZstdLevel1,
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = DatabaseConfig::new(directory.path());
+        config.storage.columnar.max_cached_row_group_bytes = 1;
+        config.storage.columnar.payload_compression = compression;
+        let db = Database::open(config.clone()).unwrap();
+        let claim = populate(&db);
+        db.storage.checkpoint(CommitSeq(5)).unwrap();
+        {
+            let mut state = db.state.write().unwrap();
+            state.resources.clear();
+            state.resource_versions.clear();
+            state.claims.clear();
+            state.claim_versions.clear();
+        }
+        let before = db.storage.maintenance_snapshot().unwrap();
+        assert_history(&db, &claim);
+        let after = db.storage.maintenance_snapshot().unwrap();
+        assert!(after.point_gets_total > before.point_gets_total);
+        assert!(after.source_read_bytes > before.source_read_bytes);
+        assert_eq!(after.row_group_cache_estimated_bytes, 0);
+        drop(db);
+        let db = Database::open(config).unwrap();
+        assert_history(&db, &claim);
+    }
+}
+
+fn legacy_copy(source: &Path, target: &Path, persisted: u64, conflict: bool) {
+    drop(Database::open(DatabaseConfig::new(target)).unwrap());
+    let (_, records) = Wal::open(source).unwrap();
+    let (mut wal, _) = Wal::open(target).unwrap();
+    let storage = LocalStorage::open(target).unwrap();
+    for record in records {
+        wal.append(&record).unwrap();
+        if record.commit_seq() <= persisted {
+            let seq = record.commit_seq();
+            let mut mutations = vec![put(
+                ResourceId::parse(format!("system:wal-record:{seq}")).unwrap(),
+                "cognivium.durable_record",
+                serde_json::to_vec(&record).unwrap(),
+            )];
+            if conflict && seq == 1 {
+                let mut object = match &record {
+                    DurableRecord::Integration(record) => match &record.operation {
+                        IntegrationOperation::UpsertResource { object } => object.clone(),
+                        _ => panic!("resource fixture expected"),
+                    },
+                    _ => panic!("integration fixture expected"),
+                };
+                object
+                    .attributes
+                    .insert("conflict".into(), serde_json::json!(true));
+                mutations.push(object_mutation(&object).unwrap());
+            }
+            let prepared = storage.prepare(&MutationBatch { mutations }).unwrap();
+            storage
+                .publish(
+                    prepared,
+                    CommitReceipt {
+                        commit_seq: CommitSeq(seq),
+                        durable_lsn: seq,
+                    },
+                )
+                .unwrap();
+            if seq == 2 {
+                storage.checkpoint(CommitSeq(seq)).unwrap();
+            }
+        }
+    }
+    storage.flush_delta().unwrap();
+}
+
+#[test]
+fn record_only_base_run_and_wal_tail_migrate_all_history_idempotently() {
+    let source = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    let claim = populate(&db);
+    drop(db);
+    for persisted in [2, 4, 5] {
+        let target = tempfile::tempdir().unwrap();
+        legacy_copy(source.path(), target.path(), persisted, false);
+        let db = Database::open(DatabaseConfig::new(target.path())).unwrap();
+        assert_history(&db, &claim);
+        assert!(!needs_migration(&db.storage, 5).unwrap());
+        let manifest = fs::read(target.path().join("base/MANIFEST.json")).unwrap();
+        drop(db);
+        let db = Database::open(DatabaseConfig::new(target.path())).unwrap();
+        assert_history(&db, &claim);
+        assert_eq!(
+            fs::read(target.path().join("base/MANIFEST.json")).unwrap(),
+            manifest
+        );
+    }
+}
+
+#[test]
+fn migration_rejects_existing_conflicts_without_overwriting_manifest() {
+    let source = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    populate(&db);
+    drop(db);
+    let target = tempfile::tempdir().unwrap();
+    legacy_copy(source.path(), target.path(), 5, true);
+    let original = fs::read(target.path().join("base/MANIFEST.json")).unwrap();
+    assert!(matches!(
+        Database::open(DatabaseConfig::new(target.path())),
+        Err(Error::Corruption { .. })
+    ));
+    assert_eq!(
+        fs::read(target.path().join("base/MANIFEST.json")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn object_keys_bind_domain_tenant_and_length_delimited_identity() {
+    let ids = [
+        object_key::<ResourceObject>("a", "bc"),
+        object_key::<ResourceObject>("ab", "c"),
+        object_key::<ResourceObject>("a", "b:c"),
+        object_key::<ResourceObject>("a:b", "c"),
+        object_key::<ResourceObject>("租户", "system:wal-record:1"),
+        object_key::<Claim>("a", "bc"),
+    ];
+    let keys: BTreeSet<_> = ids.iter().collect();
+    assert_eq!(keys.len(), ids.len());
+    assert_eq!(
+        object_key::<ResourceObject>("a", "bc"),
+        object_key::<ResourceObject>("a", "bc")
+    );
+    assert!(
+        object_key::<ResourceObject>(&"长".repeat(2000), &"id".repeat(4096))
+            .as_str()
+            .len()
+            < 128
+    );
+}
+
+#[test]
+fn lag_and_corrupt_object_headers_fail_closed_without_memory_fallback() {
+    for fault in 0..5 {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        db.upsert_resource("t", "key", &request("r", None, "urn:r"))
+            .unwrap();
+        db.state.write().unwrap().commit_seq = 2;
+        assert!(matches!(
+            db.resource("t", "r", None),
+            Err(Error::Conflict(_))
+        ));
+        let object = db.state.read().unwrap().resources["r"].clone();
+        let mut mutation = object_mutation(&object).unwrap();
+        match fault {
+            0 => {} // physical commit 2 disagrees with object.system_from 1
+            1 => mutation.payload = b"not json".to_vec(),
+            2 => mutation.type_url = "wrong-domain".into(),
+            3 => mutation.schema_version = 9,
+            4 => {
+                let mut wrong = object;
+                wrong.tenant_id = "other".into();
+                wrong.system_from = 2;
+                mutation.payload = object_mutation(&wrong).unwrap().payload;
+            }
+            _ => unreachable!(),
+        }
+        let prepared = db
+            .storage
+            .prepare(&MutationBatch {
+                mutations: vec![mutation],
+            })
+            .unwrap();
+        db.storage
+            .publish(
+                prepared,
+                CommitReceipt {
+                    commit_seq: CommitSeq(2),
+                    durable_lsn: 2,
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            db.resource("t", "r", None),
+            Err(Error::Corruption { .. })
+        ));
+    }
+}
+
+#[test]
+fn bounded_logical_order_search_and_snapshot_pins_do_not_depend_on_state_payloads() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for n in (0..20).rev() {
+        db.upsert_resource(
+            "t",
+            &format!("k{n}"),
+            &request(&format!("r{n:02}"), None, "urn:match"),
+        )
+        .unwrap();
+    }
+    let captured = AuthoritySnapshot::capture(&db.storage, 20, 20).unwrap();
+    db.upsert_resource("t", "update", &request("r00", Some(1), "urn:changed"))
+        .unwrap();
+    db.storage.checkpoint(CommitSeq(21)).unwrap();
+    db.storage.reclaim_storage().unwrap();
+    assert_eq!(captured.resource("t", "r00").unwrap().system_to, None);
+    {
+        let mut state = db.state.write().unwrap();
+        state.resources.clear();
+        state.resource_versions.clear();
+    }
+    for snapshot in [None, Some(20)] {
+        let request: ResourceSearchRequest = serde_json::from_value(serde_json::json!({
+            "filter":{"operator":"exact","field":"kind","value":"resource"},"limit":3,"snapshot_seq":snapshot
+        })).unwrap();
+        let results = db.search_resources("t", &request).unwrap();
+        assert_eq!(
+            results.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["r00", "r01", "r02"]
+        );
+        assert_eq!(results[0].system_to, snapshot.map(|_| 21));
+    }
+}
+
+#[test]
+fn projection_preflight_rejects_oversized_batch_before_durable_commit() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = DatabaseConfig::new(directory.path());
+    config.storage.max_batch_rows = 2;
+    let db = Database::open(config.clone()).unwrap();
+    // record + object + coverage needs three rows, and must not become a
+    // permanently un-replayable WAL transaction under this configuration.
+    assert!(
+        db.upsert_resource("t", "key", &request("r", None, "urn:r"))
+            .is_err()
+    );
+    assert_eq!(db.state.read().unwrap().commit_seq, 0);
+    assert_eq!(db.storage.head().unwrap().0, 0);
+    drop(db);
+    assert_eq!(
+        Database::open(config)
+            .unwrap()
+            .state
+            .read()
+            .unwrap()
+            .commit_seq,
+        0
+    );
+}
+
+#[test]
+fn coverage_and_closure_corruption_cannot_be_treated_as_missing_history() {
+    for fault in 0..4 {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = LocalStorage::open(directory.path()).unwrap();
+        let payload = serde_json::to_vec(&Coverage {
+            version: if fault == 0 { 2 } else { 1 },
+            head: if fault == 1 {
+                9
+            } else if fault == 2 {
+                0
+            } else {
+                2
+            },
+        })
+        .unwrap();
+        let mutation = put(
+            ResourceId::parse(COVERAGE_KEY).unwrap(),
+            "cognivium.object.coverage.v1",
+            payload,
+        );
+        let prepared = storage
+            .prepare(&MutationBatch {
+                mutations: vec![mutation],
+            })
+            .unwrap();
+        storage
+            .publish(
+                prepared,
+                CommitReceipt {
+                    commit_seq: CommitSeq(1),
+                    durable_lsn: 1,
+                },
+            )
+            .unwrap();
+        assert!(needs_migration(&storage, 1).is_err());
+    }
+    for fault in 0..4 {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        db.upsert_resource("t", "key", &request("r", None, "urn:r"))
+            .unwrap();
+        let object = db.state.read().unwrap().resources["r"].clone();
+        let mut closure = closure_mutation(&object, 2).unwrap();
+        match fault {
+            0 => closure.type_url = "wrong".into(),
+            1 => closure.schema_version = 9,
+            2 => closure.payload = b"invalid".to_vec(),
+            3 => {
+                let mut value: Closure = serde_json::from_slice(&closure.payload).unwrap();
+                value.tenant = "other".into();
+                closure.payload = serde_json::to_vec(&value).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let prepared = db
+            .storage
+            .prepare(&MutationBatch {
+                mutations: vec![closure],
+            })
+            .unwrap();
+        db.storage
+            .publish(
+                prepared,
+                CommitReceipt {
+                    commit_seq: CommitSeq(2),
+                    durable_lsn: 2,
+                },
+            )
+            .unwrap();
+        db.state.write().unwrap().commit_seq = 2;
+        assert!(matches!(
+            db.resource("t", "r", Some(1)),
+            Err(Error::Corruption { .. })
+        ));
+    }
+}
