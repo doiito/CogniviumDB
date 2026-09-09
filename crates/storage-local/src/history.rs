@@ -120,23 +120,22 @@ impl LocalStorage {
             &self.row_group_cache,
         )?;
         let next_manifest = manifest::Manifest {
-            format_version: 4,
+            format_version: old_manifest.format_version,
             generation,
             base_watermark: expected_head,
             durable_delta_watermark: expected_head,
             bases: published.bindings,
             runs: Vec::new(),
+            range_watermarks: manifest::uniform_coverage(
+                old_manifest.format_version,
+                expected_head,
+            ),
         };
         let retired = lifecycle::retired_between(&old_manifest, &bases, &runs, &next_manifest)?;
         let next_delta =
             DeltaMemTable::with_budget(self.config.delta_limits(), self.delta_budget.clone())?;
         let bytes = manifest::encode(&next_manifest, &self.config)?;
-        let next_view = crate::read_view::FileReadView::new(
-            next_manifest,
-            published.readers,
-            Vec::new(),
-            &self.config,
-        )?;
+        let next_view = self.next_file_view(next_manifest, published.readers, Vec::new())?;
         lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config)?;
         // All fallible validation precedes publication. Keep the state guard
         // across the durable pointer switch, so no successful reader can observe

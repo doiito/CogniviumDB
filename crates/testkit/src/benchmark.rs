@@ -18,6 +18,17 @@ pub fn command(program: &str, args: &[&str]) -> io::Result<String> {
         .map_err(io::Error::other)
 }
 
+/// Linux process storage accounting, not physical media/RAID write amplification.
+/// None explicitly reports an unavailable counter; it is never replaced by zero.
+pub fn process_storage_bytes() -> Option<[u64; 2]> {
+    let text = std::fs::read_to_string("/proc/self/io").ok()?;
+    let field = |name| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name)?.trim().parse().ok())
+    };
+    Some([field("read_bytes:")?, field("write_bytes:")?])
+}
+
 /// Refuses volatile paths and existing output. No shared-host cache mutation.
 pub fn report_from_env(variable: &str) -> io::Result<(File, Value)> {
     let path = PathBuf::from(std::env::var(variable).map_err(io::Error::other)?);

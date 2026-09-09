@@ -34,7 +34,7 @@ mod cli_tests {
 
     #[test]
     fn crc_policy_is_global_for_maintenance_and_rejects_unknown_modes() {
-        for command in ["verify", "checkpoint"] {
+        for command in ["verify", "checkpoint", "checkpoint-range"] {
             let cli = Cli::try_parse_from([
                 "cogniviumd",
                 command,
@@ -112,6 +112,22 @@ struct StorageTuning {
         default_value_t = 256
     )]
     compaction_plan_candidates: usize,
+    #[arg(long, env = "COGNIVIUM_RANGE_WATERMARK_BANDS", default_value_t = 1024)]
+    range_watermark_bands: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_RANGE_CHECKPOINT_INPUT_FILES",
+        default_value_t = 16
+    )]
+    range_checkpoint_input_files: usize,
+    #[arg(long, env = "COGNIVIUM_RANGE_CHECKPOINT_INPUT_BYTES", default_value_t = 4 * 1024 * 1024 * 1024)]
+    range_checkpoint_input_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_RANGE_CHECKPOINT_INPUT_ROWS",
+        default_value_t = 10_000_000
+    )]
+    range_checkpoint_input_rows: usize,
     #[arg(long, env = "COGNIVIUM_POINT_FILTER", value_enum, default_value_t = PointFilterMode::Off)]
     point_filter: PointFilterMode,
     #[arg(long, env = "COGNIVIUM_FILTER_CACHE_BYTES", default_value_t = 16 * 1024 * 1024)]
@@ -190,6 +206,22 @@ enum Command {
         data_dir: PathBuf,
         #[arg(long)]
         output: PathBuf,
+        #[command(flatten)]
+        storage: StorageTuning,
+    },
+    /// Relocate a half-open PHYSICAL storage-key range, preserving the global WAL anchor.
+    CheckpointRange {
+        #[arg(long)]
+        data_dir: PathBuf,
+        /// Inclusive full storage key; omitted means unbounded.
+        #[arg(long)]
+        start: Option<String>,
+        /// Exclusive full storage key; omitted means unbounded.
+        #[arg(long)]
+        end: Option<String>,
+        /// Commit watermark; omitted means the current durable logical head.
+        #[arg(long)]
+        through: Option<u64>,
         #[command(flatten)]
         storage: StorageTuning,
     },
@@ -299,6 +331,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let database = Database::open(database_config(data_dir, &storage))?;
             println!("{}", serde_json::to_string_pretty(&database.checkpoint()?)?);
         }
+        Command::CheckpointRange {
+            data_dir,
+            start,
+            end,
+            through,
+            storage,
+        } => {
+            let range = cogniviumdb::CheckpointRange {
+                start: start.map(cognivium_types::ResourceId::parse).transpose()?,
+                end: end.map(cognivium_types::ResourceId::parse).transpose()?,
+            };
+            range.key_range()?;
+            let database = Database::open(database_config(data_dir, &storage))?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&database.checkpoint_range(&range, through)?)?
+            );
+        }
     }
     Ok(())
 }
@@ -308,6 +358,10 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.storage.range_source_soft_limit = tuning.range_source_soft_limit;
     config.storage.range_source_hard_limit = tuning.range_source_hard_limit;
     config.storage.max_compaction_plan_candidates = tuning.compaction_plan_candidates;
+    config.storage.max_range_watermark_bands = tuning.range_watermark_bands;
+    config.storage.max_range_checkpoint_input_files = tuning.range_checkpoint_input_files;
+    config.storage.max_range_checkpoint_input_bytes = tuning.range_checkpoint_input_bytes;
+    config.storage.max_range_checkpoint_input_rows = tuning.range_checkpoint_input_rows;
     config.storage.freeze_rows = tuning.freeze_rows;
     config.storage.memtable_hard_rows = tuning.memtable_hard_rows;
     config.storage.max_batch_rows = tuning.max_batch_rows;

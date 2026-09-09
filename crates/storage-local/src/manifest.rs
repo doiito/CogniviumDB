@@ -1,5 +1,7 @@
+mod coverage;
 mod model;
 mod verify;
+pub(crate) use coverage::{CoverageMap, coverage_map, uniform_coverage};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -50,7 +52,7 @@ pub(crate) fn open(
     match version {
         1 | 2 => open_legacy_manifest(directory, &bytes, config, cache),
         3 => open_v3(directory, &bytes, config, cache),
-        4 => open_v4(directory, &bytes, config, cache),
+        4 | 5 => open_v4(directory, &bytes, config, cache),
         _ => Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
             "unsupported storage manifest",
@@ -126,6 +128,7 @@ fn open_legacy_manifest(
             durable_delta_watermark: legacy.commit_seq,
             bases: vec![base],
             runs: Vec::new(),
+            range_watermarks: None,
         },
         bases: vec![reader],
         runs: Vec::new(),
@@ -158,6 +161,7 @@ fn open_v3(
         durable_delta_watermark: legacy.durable_delta_watermark,
         bases,
         runs: legacy.runs,
+        range_watermarks: None,
     };
     verify::validate_structure(&manifest, config)?;
     let runs = manifest
@@ -180,6 +184,7 @@ fn open_v4(
 ) -> Result<OpenedManifest> {
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(json_error)?;
     verify::validate_structure(&manifest, config)?;
+    let coverage = coverage_map(&manifest, config)?;
     let bases = manifest
         .bases
         .iter()
@@ -187,7 +192,11 @@ fn open_v4(
             let reader = open_base(
                 directory,
                 &binding.file,
-                manifest.base_watermark,
+                if binding.file.file_format == FileFormat::LegacyJsonV1 {
+                    manifest.base_watermark
+                } else {
+                    coverage.maximum()
+                },
                 config,
                 cache,
             )?;
@@ -427,11 +436,16 @@ pub(crate) fn active_files(
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
 ) -> Result<Vec<PathBuf>> {
-    Ok(
-        open(directory, config, cache)?.map_or_else(Vec::new, |opened| {
-            verify::active_paths(directory, &opened.manifest)
-        }),
-    )
+    let Some(opened) = open(directory, config, cache)? else {
+        return Ok(Vec::new());
+    };
+    let view = crate::read_view::FileReadView::new(
+        opened.manifest,
+        opened.bases.into_iter().map(std::sync::Arc::new).collect(),
+        opened.runs.into_iter().map(std::sync::Arc::new).collect(),
+        config,
+    )?;
+    Ok(verify::active_paths(directory, &view.manifest))
 }
 
 fn to_u64(value: usize) -> Result<u64> {

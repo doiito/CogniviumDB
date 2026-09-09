@@ -278,12 +278,22 @@ wait "${server_pid}"
 server_pid=""
 verify_output="$(target/production/cogniviumd verify --data-dir "${data_dir}")"
 assert_contains "${verify_output}" '"valid": true' 'verify'
-checkpoint_output="$(target/production/cogniviumd checkpoint --data-dir "${data_dir}")"
-assert_contains "${checkpoint_output}" '"commit_seq": 56' 'checkpoint'
+# Export a genuinely nonuniform v5 backup, not a v5 header normalized by a
+# global checkpoint. Object projections move; WAL-record coverage remains Run.
+range_wal_before="$(find "${data_dir}/wal" -type f -exec sha256sum {} + | sort)"
+range_output="$(target/production/cogniviumd checkpoint-range --data-dir "${data_dir}" --start 'system:object:1:' --end 'system:object:2:' --through 56)"
+assert_contains "${range_output}" '"range_watermark": 56' 'range checkpoint'
+assert_contains "${range_output}" '"durable_delta_watermark": 56' 'range durable coverage'
+echo "${range_output}" | grep -Eq '"moved_rows": [1-9][0-9]*'
+range_wal_after="$(find "${data_dir}/wal" -type f -exec sha256sum {} + | sort)"
+test "${range_wal_before}" = "${range_wal_after}"
 backup_output="$(target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup")"
 assert_contains "${backup_output}" '"commit_seq": 56' 'backup'
 backup_verify_output="$(COGNIVIUM_POINT_FILTER=off target/production/cogniviumd verify --data-dir "${test_root}/backup")"
 assert_contains "${backup_verify_output}" '"valid": true' 'backup verify'
+grep -q '"format_version": 5' "${test_root}/backup/base/MANIFEST.json"
+checkpoint_output="$(target/production/cogniviumd checkpoint --data-dir "${data_dir}")"
+assert_contains "${checkpoint_output}" '"commit_seq": 56' 'checkpoint after range publication'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \

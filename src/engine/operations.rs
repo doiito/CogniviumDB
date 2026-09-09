@@ -222,6 +222,10 @@ impl Database {
             storage_head: storage.logical_head.0,
             storage_base_watermark: storage.base_watermark.0,
             storage_durable_delta_watermark: storage.durable_delta_watermark.0,
+            storage_range_watermark_bands: storage.range_watermark_bands,
+            storage_maximum_range_watermark: storage.maximum_range_watermark.0,
+            storage_range_checkpoints_total: storage.range_checkpoints_total,
+            storage_last_range_checkpoint: storage.last_range_checkpoint,
             storage_memtable_rows: storage.memtable_rows,
             storage_memtable_bytes: storage.memtable_bytes,
             storage_memtable_retained_bytes: storage.memtable_retained_bytes,
@@ -243,6 +247,7 @@ impl Database {
             storage_point_delta_hits_total: storage.point_delta_hits_total,
             storage_point_future_runs_pruned_total: storage.point_future_runs_pruned_total,
             storage_point_range_runs_pruned_total: storage.point_range_runs_pruned_total,
+            storage_point_checkpoint_runs_pruned_total: storage.point_checkpoint_runs_pruned_total,
             storage_last_checkpoint_input_rows: storage.last_checkpoint_input_rows,
             storage_last_checkpoint_output_segments: storage.last_checkpoint_output_segments,
             storage_last_checkpoint_max_buffered_rows: storage.last_checkpoint_max_buffered_rows,
@@ -340,6 +345,25 @@ impl Database {
                 checkpoint.manifest_digest.algorithm, checkpoint.manifest_digest.value
             ),
         })
+    }
+
+    /// Administrative physical-key maintenance. This does not advance the WAL
+    /// reclamation anchor and must not be exposed as a tenant object-ID API.
+    pub fn checkpoint_range(
+        &self,
+        range: &cognivium_storage_api::CheckpointRange,
+        through: Option<u64>,
+    ) -> Result<cognivium_storage_api::RangeCheckpoint> {
+        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let head = self.state.read().map_err(lock_error)?.commit_seq;
+        self.storage
+            .checkpoint_range(range, CommitSeq(through.unwrap_or(head)))
+            .map_err(|error| match error.code.as_str() {
+                "INVALID_CHECKPOINT_RANGE" | "SNAPSHOT_TOO_NEW" | "CHECKPOINT_REGRESSION" => {
+                    Error::InvalidInput(format!("{}: {}", error.code, error.message))
+                }
+                _ => storage_error(error),
+            })
     }
 
     pub fn backup(&self, output: &Path) -> Result<BackupManifest> {

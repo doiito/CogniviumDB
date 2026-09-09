@@ -13,7 +13,7 @@ use crate::file_source;
 use super::model::{FileBinding, FileFormat, FileRole, Manifest, ManifestV3, RunBinding};
 
 pub(crate) fn validate_structure(manifest: &Manifest, config: &LocalStorageConfig) -> Result<()> {
-    if manifest.format_version != 4
+    if !matches!(manifest.format_version, 4 | 5)
         || manifest.generation == 0
         || manifest.durable_delta_watermark < manifest.base_watermark
         || manifest.bases.len() > config.max_base_segments
@@ -23,6 +23,7 @@ pub(crate) fn validate_structure(manifest: &Manifest, config: &LocalStorageConfi
             "storage manifest header, base count or run count is invalid",
         ));
     }
+    let coverage = super::coverage_map(manifest, config)?;
     let mut names = BTreeSet::new();
     let mut ids = BTreeSet::new();
     let mut base_rows = 0usize;
@@ -47,7 +48,7 @@ pub(crate) fn validate_structure(manifest: &Manifest, config: &LocalStorageConfi
                 base.file.file_format,
                 FileFormat::LegacyJsonV1 | FileFormat::ColumnarV2
             )
-            || base.file.row_count > 0 && base.file.max_commit > manifest.base_watermark
+            || base.file.row_count > 0 && base.file.max_commit > coverage.maximum()
             || base.file.row_count == 0 && !range_is_empty
             || base.file.row_count > 0 && !range_is_valid
             || to_usize(base.file.row_count)? > config.max_base_segment_rows

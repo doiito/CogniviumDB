@@ -7,6 +7,8 @@ use super::*;
 
 mod history;
 mod point;
+mod range_checkpoint;
+mod range_coverage;
 mod range_sources;
 mod retained;
 

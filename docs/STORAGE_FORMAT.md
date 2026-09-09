@@ -1,6 +1,6 @@
 # WAL、Manifest 与 Checkpoint 格式设计
 
-状态：WAL v1 + Columnar Base v3（v2只读兼容）+ Delta Run v1 + Base Manifest v4 implemented
+状态：WAL v1 + Columnar Base v3（v2只读兼容）+ Delta Run v1 + Base Manifest v4/v5 implemented；生产验收状态见需求矩阵。
 
 ## 不变量
 
@@ -76,4 +76,14 @@ Manifest v4 的 run coverage 必须从 `base_watermark + 1` 无缝连接到 `dur
 
 ## 兼容
 
+### Manifest v5 范围水位
+
+首次局部 checkpoint 写 v5，在 v4 上新增 `range_watermarks` 数组，每项 `{start,end,watermark}` 表示完整键的半开范围；null 端点仅用于首尾无界。覆盖必须完整、连续、无重叠、相邻等水位必须合并。条目、水位、键长度与实际文件行头均校验；v4 不接受此扩展，v5 缺失此字段拒绝。范围水位始终在原 `base_watermark` 统一锚点与 `durable_delta_watermark` 完整前沿之间。
+
+Base 只含 `seq <= W(id)` 的版本，Run 只含 `seq > W(id)` 的版本，二者物理唯一。Run coverage 仍从统一锚点之后连续到完整前沿；搬空的 Run 仍保留空时间覆盖文件。局部发布不提高统一锚点，不因此回收 WAL。Base 可跨水位分区，边界文件重写须保留范围外较新版本。全局 checkpoint 不能低于最大局部水位；成功后归一为全范围单水位但保持 v5。历史增补、备份和重开使用同一归属证明。详细不变量见 ADR-0052。
+
+### 旧格式与迁移
+
 新建checkpoint写Manifest v4与一个或多个Columnar Base v3；Delta Run v1内部同样使用v3 segment。reader仍能读取既有Columnar v2、v1 JSON checkpoint、扁平v2和单Base v3 Manifest，并只在下一次freeze/checkpoint自然迁移，绝不原地改写。reader遇到未知major、required feature/column/codec、文件角色、重叠/无序Base range或coverage缺口时fail-closed。格式变更需要golden fixture、旧版本只读和故障点矩阵。自更早单WAL预览格式的在线迁移和已checkpoint WAL回收尚未启用，两者在专用迁移/保留策略落地前保持fail-closed。
+
+上述 v4 写入仅适用于未使用局部水位的路径；一旦发布 v5，不自动降级为 v4。仍复用的 v1 JSON Base 按原统一锚点核对旧 header，不能错误地拿局部最大水位验证它。

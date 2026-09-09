@@ -22,7 +22,7 @@ impl LocalStorage {
                     "checkpoint target is newer than storage head",
                 ));
             }
-            if target < state.file_view.manifest.base_watermark {
+            if target < state.file_view.coverage.maximum() {
                 return Err(StableError::new(
                     "CHECKPOINT_REGRESSION",
                     "checkpoint target is older than the active base",
@@ -139,22 +139,18 @@ impl LocalStorage {
         }
         let durable = std::cmp::max(target, old_manifest.durable_delta_watermark);
         let next_manifest = manifest::Manifest {
-            format_version: 4,
+            format_version: old_manifest.format_version,
             generation,
             base_watermark: target,
             durable_delta_watermark: durable,
             bases: published.bindings.clone(),
             runs: next_bindings,
+            range_watermarks: manifest::uniform_coverage(old_manifest.format_version, target),
         };
         let retired =
             lifecycle::retired_between(&old_manifest, &old_bases, &old_runs, &next_manifest)?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
-        let next_view = crate::read_view::FileReadView::new(
-            next_manifest,
-            published.readers,
-            next_runs,
-            &self.config,
-        )?;
+        let next_view = self.next_file_view(next_manifest, published.readers, next_runs)?;
         lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config)?;
         publisher::publish_manifest(&self.directory, &manifest_bytes)?;
 

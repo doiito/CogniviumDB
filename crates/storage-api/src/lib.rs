@@ -3,6 +3,8 @@
 use cognivium_common::Result;
 use cognivium_types::{CommitSeq, ResourceId};
 use serde::{Deserialize, Serialize};
+mod checkpoint;
+pub use checkpoint::{CheckpointRange, RangeCheckpoint, RangeCheckpointStats};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Mutation {
@@ -98,4 +100,14 @@ pub trait StorageEngine: Send + Sync {
     /// Consume the same capability; no re-admission of its reserved allocations.
     fn publish(&self, write: Box<dyn PreparedWrite>, receipt: CommitReceipt) -> Result<()>;
     fn checkpoint(&self, target: CommitSeq) -> Result<Checkpoint>;
+    fn checkpoint_range(
+        &self,
+        _range: &CheckpointRange,
+        _target: CommitSeq,
+    ) -> Result<RangeCheckpoint> {
+        Err(cognivium_common::StableError::new(
+            "UNSUPPORTED_STORAGE_OPERATION",
+            "provider does not implement range-local checkpoints",
+        ))
+    }
 }

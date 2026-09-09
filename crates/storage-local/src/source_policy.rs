@@ -1,5 +1,7 @@
 //! Pure range accounting and bounded plan selection, separate from file I/O.
 use crate::LocalStorageConfig;
+mod spatial;
+pub(crate) use spatial::{projected_freeze_peak_scoped, summarize_scoped};
 #[cfg(test)]
 mod tests;
 use cognivium_common::{Result, StableError, closed_ranges::peak_overlap};
@@ -156,6 +158,27 @@ pub(crate) fn select(
     summary: SourceSummary,
     config: &LocalStorageConfig,
 ) -> Result<PlanSearch> {
+    select_impl(runs, summary, config, None)
+}
+
+pub(crate) fn select_scoped(
+    runs: &[Arc<ImmutableRun>],
+    summary: SourceSummary,
+    config: &LocalStorageConfig,
+    coverage: &crate::manifest::CoverageMap,
+) -> Result<PlanSearch> {
+    if spatial::uniform_anchor(runs, coverage) {
+        return select(runs, summary, config);
+    }
+    select_impl(runs, summary, config, Some(coverage))
+}
+
+fn select_impl(
+    runs: &[Arc<ImmutableRun>],
+    summary: SourceSummary,
+    config: &LocalStorageConfig,
+    coverage: Option<&crate::manifest::CoverageMap>,
+) -> Result<PlanSearch> {
     let mut search = PlanSearch::default();
     if runs.len() < 2 {
         return Ok(search);
@@ -175,7 +198,7 @@ pub(crate) fn select(
                 let Some(bytes) = input_bytes(&runs[start..end], config) else {
                     continue;
                 };
-                let peak = merged_peak(runs, start, end)?;
+                let peak = projected_merge_peak(runs, start, end, coverage)?;
                 if peak > summary.peak || peak > config.range_source_hard_limit {
                     continue;
                 }
@@ -218,7 +241,7 @@ pub(crate) fn select(
         {
             continue;
         }
-        if merged_peak(runs, start, end)? <= config.range_source_hard_limit {
+        if projected_merge_peak(runs, start, end, coverage)? <= config.range_source_hard_limit {
             search.plan = Some(MergePlan {
                 start,
                 end,
@@ -228,6 +251,18 @@ pub(crate) fn select(
         }
     }
     Ok(search)
+}
+
+fn projected_merge_peak(
+    runs: &[Arc<ImmutableRun>],
+    start: usize,
+    end: usize,
+    coverage: Option<&crate::manifest::CoverageMap>,
+) -> Result<usize> {
+    match coverage {
+        Some(coverage) => spatial::merged_peak_scoped(runs, start, end, coverage),
+        None => merged_peak(runs, start, end),
+    }
 }
 
 pub(crate) fn backpressure(message: impl Into<String>) -> StableError {

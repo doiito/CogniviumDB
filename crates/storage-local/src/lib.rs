@@ -9,6 +9,7 @@ mod lifecycle;
 mod maintenance;
 mod manifest;
 mod publisher;
+mod range_checkpoint;
 mod read_view;
 mod run_writer;
 mod snapshot;
@@ -27,8 +28,8 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 use cognivium_common::{ExclusiveGate, Result, SharedMemoryBudget, StableError};
 use cognivium_storage_api::{
-    Checkpoint, CommitReceipt, MutationBatch, MutationOperation, PreparedWrite, SnapshotReader,
-    StorageEngine,
+    Checkpoint, CheckpointRange, CommitReceipt, MutationBatch, MutationOperation, PreparedWrite,
+    RangeCheckpoint, RangeCheckpointStats, SnapshotReader, StorageEngine,
 };
 use cognivium_storage_columnar::{PhysicalRow, RowGroupCachePool, RowOperation};
 use cognivium_storage_delta::DeltaMemTable;
@@ -55,6 +56,10 @@ pub struct StorageMaintenanceSnapshot {
     pub logical_head: CommitSeq,
     pub base_watermark: CommitSeq,
     pub durable_delta_watermark: CommitSeq,
+    pub range_watermark_bands: usize,
+    pub maximum_range_watermark: CommitSeq,
+    pub range_checkpoints_total: u64,
+    pub last_range_checkpoint: Option<RangeCheckpointStats>,
     pub memtable_rows: usize,
     pub memtable_bytes: usize,
     pub memtable_retained_bytes: usize,
@@ -76,6 +81,7 @@ pub struct StorageMaintenanceSnapshot {
     pub point_delta_hits_total: u64,
     pub point_future_runs_pruned_total: u64,
     pub point_range_runs_pruned_total: u64,
+    pub point_checkpoint_runs_pruned_total: u64,
     pub filter: cognivium_storage_columnar::PointFilterUsage,
     pub filter_cache: cognivium_common::cache::CacheUsage,
     pub range_sources: RangeSourceMetrics,
@@ -175,6 +181,8 @@ pub(crate) struct State {
     delta: DeltaMemTable,
     freezes_total: u64,
     compactions_total: u64,
+    range_checkpoints_total: u64,
+    last_range_checkpoint: Option<RangeCheckpointStats>,
     last_compaction_input_rows: usize,
     last_compaction_input_bytes: usize,
     last_compaction_output_rows: usize,
@@ -254,6 +262,8 @@ impl LocalStorage {
                 delta,
                 freezes_total: 0,
                 compactions_total: 0,
+                range_checkpoints_total: 0,
+                last_range_checkpoint: None,
                 last_compaction_input_rows: 0,
                 last_compaction_input_bytes: 0,
                 last_compaction_output_rows: 0,
@@ -467,6 +477,10 @@ impl LocalStorage {
             logical_head: state.head,
             base_watermark: state.file_view.manifest.base_watermark,
             durable_delta_watermark: state.file_view.manifest.durable_delta_watermark,
+            range_watermark_bands: state.file_view.coverage.bands().len(),
+            maximum_range_watermark: state.file_view.coverage.maximum(),
+            range_checkpoints_total: state.range_checkpoints_total,
+            last_range_checkpoint: state.last_range_checkpoint.clone(),
             memtable_rows: state.delta.len(),
             memtable_bytes: state.delta.logical_bytes(),
             memtable_retained_bytes: retained.used,
@@ -492,6 +506,10 @@ impl LocalStorage {
             point_delta_hits_total: self.point.delta_hits.load(Ordering::Relaxed),
             point_future_runs_pruned_total: self.point.future_runs_pruned.load(Ordering::Relaxed),
             point_range_runs_pruned_total: self.point.range_runs_pruned.load(Ordering::Relaxed),
+            point_checkpoint_runs_pruned_total: self
+                .point
+                .checkpoint_runs_pruned
+                .load(Ordering::Relaxed),
             last_checkpoint_input_rows: state.last_checkpoint_input_rows,
             last_checkpoint_output_segments: state.last_checkpoint_output_segments,
             last_checkpoint_max_buffered_rows: state.last_checkpoint_max_buffered_rows,
@@ -664,6 +682,14 @@ impl StorageEngine for LocalStorage {
         let checkpoint = self.checkpoint_locked(target)?;
         self.best_effort_reclaim_locked();
         Ok(checkpoint)
+    }
+
+    fn checkpoint_range(
+        &self,
+        range: &CheckpointRange,
+        target: CommitSeq,
+    ) -> Result<RangeCheckpoint> {
+        self.checkpoint_range_impl(range, target)
     }
 }
 

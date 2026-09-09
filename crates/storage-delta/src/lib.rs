@@ -6,6 +6,7 @@ mod memtable;
 mod merge;
 mod point;
 mod run;
+mod selection;
 
 pub use compact::{
     CompactionBuildStats, coalesce_run_into, compact_run_bytes, compact_run_into, compact_runs,
@@ -20,6 +21,7 @@ pub use merge::{
 };
 pub use point::{visible_row, visible_row_readers, visible_row_sources};
 pub use run::{ImmutableRun, MAX_RUN_LEVEL, RunEncodeStats, SortedRunEncoder};
+pub use selection::{PhysicalInput, RowSelection, SelectedSegmentCursor};
 
 #[cfg(test)]
 mod tests {

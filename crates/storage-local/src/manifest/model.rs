@@ -58,6 +58,9 @@ pub(crate) struct Manifest {
     pub durable_delta_watermark: CommitSeq,
     pub bases: Vec<BaseBinding>,
     pub runs: Vec<RunBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_watermarks:
+        Option<Vec<cognivium_common::range_watermark::WatermarkBand<ResourceId, CommitSeq>>>,
 }
 
 impl Manifest {
@@ -69,6 +72,7 @@ impl Manifest {
             durable_delta_watermark: CommitSeq(0),
             bases: Vec::new(),
             runs: Vec::new(),
+            range_watermarks: None,
         }
     }
 }

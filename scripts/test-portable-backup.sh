@@ -51,6 +51,7 @@ wait_for_ready() {
 }
 
 before="$(COGNIVIUM_POINT_FILTER=off target/production/cogniviumd verify --data-dir "${backup_dir}")"
+grep -q '"format_version": 5' "${backup_dir}/base/MANIFEST.json"
 assert_contains "${before}" '"valid": true' 'initial verify'
 assert_contains "${before}" '"commit_seq": 56' 'commit sequence'
 
@@ -77,6 +78,8 @@ graph="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/gra
 assert_contains "${graph}" 'path:1' 'graph result'
 assert_contains "${graph}" '"graph_access_operator":"CsrCscGraphExpand"' 'graph generation operator'
 metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
+assert_contains "${metrics}" '"storage_range_watermark_bands":3' 'nonuniform v5 coverage'
+assert_contains "${metrics}" '"storage_maximum_range_watermark":56' 'range watermark'
 assert_contains "${metrics}" '"resource_index_generation":2' 'scalar generation'
 assert_contains "${metrics}" '"claim_index_generation":5' 'text generation'
 assert_contains "${metrics}" '"claim_vector_index_generation":2' 'vector generation'

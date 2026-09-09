@@ -102,8 +102,7 @@ impl LocalStorage {
         next_manifest.runs.push(binding);
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
         old_runs.push(Arc::new(published.run));
-        let next_view =
-            crate::read_view::FileReadView::new(next_manifest, old_bases, old_runs, &self.config)?;
+        let next_view = self.next_file_view(next_manifest, old_bases, old_runs)?;
         publisher::publish_manifest(&self.directory, &manifest_bytes)?;
 
         let mut state = self
@@ -224,8 +223,7 @@ impl LocalStorage {
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
         let mut next_runs = old_runs;
         next_runs.splice(start..end, [Arc::new(published.run)]);
-        let next_view =
-            crate::read_view::FileReadView::new(next_manifest, old_bases, next_runs, &self.config)?;
+        let next_view = self.next_file_view(next_manifest, old_bases, next_runs)?;
         publisher::publish_manifest(&self.directory, &manifest_bytes)?;
 
         let mut state = self
@@ -279,10 +277,11 @@ impl LocalStorage {
     }
 
     fn select_compaction(&self, state: &crate::State) -> Result<Option<MergePlan>> {
-        let search = source_policy::select(
+        let search = source_policy::select_scoped(
             &state.file_view.runs,
             state.file_view.range_sources,
             &self.config,
+            &state.file_view.coverage,
         )?;
         self.source_policy
             .plan_candidates
@@ -307,7 +306,11 @@ impl LocalStorage {
                 let range = delta
                     .resource_range()
                     .map(|(a, b)| (a.as_str(), b.as_str()));
-                source_policy::projected_freeze_peak(&state.file_view.runs, range)?
+                source_policy::projected_freeze_peak_scoped(
+                    &state.file_view.runs,
+                    range,
+                    &state.file_view.coverage,
+                )?
             };
             if peak <= self.config.range_source_hard_limit {
                 return Ok(());

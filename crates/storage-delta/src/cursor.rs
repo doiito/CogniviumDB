@@ -8,10 +8,12 @@ use cognivium_storage_columnar::{
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::DeltaCursor;
+use crate::selection::{PhysicalInput, SelectedSegmentCursor};
 
 #[derive(Debug)]
 enum SourceCursor {
     Segment(Box<SegmentCursor>),
+    Selected(Box<SelectedSegmentCursor>),
     Rows(std::vec::IntoIter<PhysicalRow>),
     Delta(DeltaCursor),
 }
@@ -20,6 +22,7 @@ impl SourceCursor {
     fn next_row(&mut self) -> Result<Option<PhysicalRow>> {
         match self {
             Self::Segment(cursor) => cursor.next_row(),
+            Self::Selected(cursor) => cursor.next_row(),
             Self::Rows(cursor) => Ok(cursor.next()),
             Self::Delta(cursor) => Ok(cursor.next().map(|row| (**row).clone())),
         }
@@ -55,6 +58,22 @@ pub struct PhysicalMergeCursor {
 }
 
 impl PhysicalMergeCursor {
+    /// Preserve the original eager cursor for unselected inputs; selected inputs
+    /// inspect row headers before allocating or decoding their payloads.
+    pub fn with_inputs(inputs: &[PhysicalInput<'_>]) -> Result<Self> {
+        let sources = inputs
+            .iter()
+            .map(|input| match &input.selection {
+                Some(selection) => SourceCursor::Selected(Box::new(SelectedSegmentCursor::new(
+                    input.reader,
+                    selection.clone(),
+                ))),
+                None => SourceCursor::Segment(Box::new(input.reader.cursor())),
+            })
+            .collect();
+        Self::from_cursors(sources, None)
+    }
+
     pub fn new(readers: &[&SegmentReader], tail: Vec<PhysicalRow>) -> Result<Self> {
         Self::with_upper_commit(readers, tail, None)
     }
@@ -98,6 +117,10 @@ impl PhysicalMergeCursor {
             .map(|reader| SourceCursor::Segment(Box::new(reader.cursor())))
             .collect::<Vec<_>>();
         sources.push(tail);
+        Self::from_cursors(sources, upper_commit)
+    }
+
+    fn from_cursors(sources: Vec<SourceCursor>, upper_commit: Option<CommitSeq>) -> Result<Self> {
         let mut cursor = Self {
             sources,
             heap: BinaryHeap::new(),

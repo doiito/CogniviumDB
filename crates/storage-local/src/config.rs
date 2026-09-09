@@ -19,6 +19,10 @@ pub struct LocalStorageConfig {
     pub range_source_soft_limit: usize,
     pub range_source_hard_limit: usize,
     pub max_compaction_plan_candidates: usize,
+    pub max_range_watermark_bands: usize,
+    pub max_range_checkpoint_input_files: usize,
+    pub max_range_checkpoint_input_bytes: usize,
+    pub max_range_checkpoint_input_rows: usize,
     pub max_run_level: u8,
     pub max_compaction_bytes: usize,
     pub base_segment_target_rows: usize,
@@ -54,6 +58,10 @@ impl Default for LocalStorageConfig {
             range_source_soft_limit: 4,
             range_source_hard_limit: 8,
             max_compaction_plan_candidates: 256,
+            max_range_watermark_bands: 1_024,
+            max_range_checkpoint_input_files: 16,
+            max_range_checkpoint_input_bytes: 4 * 1024 * 1024 * 1024,
+            max_range_checkpoint_input_rows: 10_000_000,
             max_run_level: 8,
             max_compaction_bytes: 4 * 1024 * 1024 * 1024,
             base_segment_target_rows: 250_000,
@@ -93,6 +101,19 @@ impl LocalStorageConfig {
             || self.range_source_soft_limit == 0
             || self.range_source_soft_limit >= self.range_source_hard_limit
             || self.max_compaction_plan_candidates == 0
+            || self.max_range_watermark_bands == 0
+            || self
+                .max_range_watermark_bands
+                .checked_mul(std::mem::size_of::<
+                    cognivium_common::range_watermark::WatermarkBand<
+                        cognivium_types::ResourceId,
+                        cognivium_types::CommitSeq,
+                    >,
+                >())
+                .is_none_or(|bytes| bytes > isize::MAX as usize)
+            || self.max_range_checkpoint_input_files == 0
+            || self.max_range_checkpoint_input_bytes == 0
+            || self.max_range_checkpoint_input_rows == 0
             || self.max_run_level == 0
             || self.max_run_level > MAX_RUN_LEVEL
             || self.max_compaction_bytes == 0

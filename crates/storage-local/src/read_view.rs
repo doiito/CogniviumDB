@@ -8,6 +8,7 @@ use cognivium_storage_delta::{DeltaSnapshot, ImmutableRun};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::{LocalStorageConfig, corrupt, manifest};
+mod ownership;
 
 #[derive(Debug)]
 pub(crate) struct FileReadView {
@@ -15,6 +16,7 @@ pub(crate) struct FileReadView {
     pub bases: Vec<Arc<SegmentReader>>,
     pub runs: Vec<Arc<ImmutableRun>>,
     pub range_sources: crate::source_policy::SourceSummary,
+    pub coverage: manifest::CoverageMap,
 }
 
 impl FileReadView {
@@ -24,6 +26,16 @@ impl FileReadView {
         runs: Vec<Arc<ImmutableRun>>,
         config: &LocalStorageConfig,
     ) -> Result<Arc<Self>> {
+        Self::with_previous(manifest, bases, runs, config, None)
+    }
+
+    pub fn with_previous(
+        manifest: manifest::Manifest,
+        bases: Vec<Arc<SegmentReader>>,
+        runs: Vec<Arc<ImmutableRun>>,
+        config: &LocalStorageConfig,
+        previous: Option<&Self>,
+    ) -> Result<Arc<Self>> {
         if manifest != manifest::Manifest::empty() {
             manifest::validate_structure(&manifest, config)?;
         }
@@ -32,6 +44,14 @@ impl FileReadView {
                 "file read view does not match its Manifest source count",
             ));
         }
+        let coverage = if let Some(old) = previous.filter(|old| {
+            old.manifest.base_watermark == manifest.base_watermark
+                && old.manifest.range_watermarks == manifest.range_watermarks
+        }) {
+            old.coverage.clone()
+        } else {
+            manifest::coverage_map(&manifest, config)?
+        };
         for (binding, reader) in manifest.bases.iter().zip(&bases) {
             let bound_range = binding
                 .min_resource_id
@@ -42,7 +62,7 @@ impl FileReadView {
                 || reader.row_count() as u64 != binding.file.row_count
                 || reader.min_commit() != binding.file.min_commit
                 || reader.max_commit() != binding.file.max_commit
-                || reader.row_count() > 0 && reader.max_commit() > manifest.base_watermark
+                || reader.row_count() > 0 && reader.max_commit() > coverage.maximum()
                 // Legacy JSON is verified before transcoding into a reader.
                 // Native files also bind the exact opened, verified content.
                 || binding.file.file_format != manifest::FileFormat::LegacyJsonV1
@@ -55,6 +75,7 @@ impl FileReadView {
                 ));
             }
         }
+        ownership::verify(&bases, &runs, &coverage, previous)?;
         for (binding, run) in manifest.runs.iter().zip(&runs) {
             if run.coverage_start() != binding.coverage_start
                 || run.coverage_end() != binding.coverage_end
@@ -72,13 +93,14 @@ impl FileReadView {
                 return Err(corrupt("Run reader violates the bound temporal coverage"));
             }
         }
-        let range_sources = crate::source_policy::summarize(&runs)?;
+        let range_sources = crate::source_policy::summarize_scoped(&runs, &coverage)?;
         crate::source_policy::enforce(range_sources, config)?;
         Ok(Arc::new(Self {
             manifest,
             bases,
             runs,
             range_sources,
+            coverage,
         }))
     }
 
@@ -111,11 +133,18 @@ impl FileReadView {
         counts: &mut PointSourceCounts,
     ) -> Result<Option<PhysicalRow>> {
         let lookup = cognivium_storage_columnar::PointLookup::new(id);
+        let watermark = self.coverage.watermark(id);
         let eligible_end = self
             .runs
             .partition_point(|run| run.coverage_start() <= snapshot);
         counts.future_runs = (self.runs.len() - eligible_end) as u64;
-        for run in self.runs[..eligible_end].iter().rev() {
+        let covered_end = if watermark > self.manifest.base_watermark {
+            self.runs[..eligible_end].partition_point(|run| run.coverage_end() <= watermark)
+        } else {
+            0
+        };
+        counts.checkpoint_runs = covered_end as u64;
+        for run in self.runs[covered_end..eligible_end].iter().rev() {
             if run.min_commit() > snapshot {
                 counts.future_runs += 1;
                 continue;
@@ -127,6 +156,9 @@ impl FileReadView {
             }
             counts.runs += 1;
             if let Some(row) = reader.visible_with_lookup(&lookup, snapshot)? {
+                if row.commit_seq <= watermark {
+                    return Err(corrupt("Run winner violates range ownership"));
+                }
                 // Coverage is disjoint: a tombstone also shadows every older source.
                 return Ok(Some(row));
             }
@@ -139,7 +171,11 @@ impl FileReadView {
             return Ok(None);
         };
         counts.bases += 1;
-        base.visible_with_lookup(&lookup, snapshot)
+        let row = base.visible_with_lookup(&lookup, snapshot)?;
+        if row.as_ref().is_some_and(|row| row.commit_seq > watermark) {
+            return Err(corrupt("Base winner violates range ownership"));
+        }
+        Ok(row)
     }
 }
 
@@ -147,6 +183,18 @@ fn contains(reader: &SegmentReader, id: &ResourceId) -> bool {
     reader
         .resource_range()
         .is_some_and(|(minimum, maximum)| minimum <= id.as_str() && id.as_str() <= maximum)
+}
+
+impl crate::LocalStorage {
+    pub(crate) fn next_file_view(
+        &self,
+        manifest: manifest::Manifest,
+        bases: Vec<Arc<SegmentReader>>,
+        runs: Vec<Arc<ImmutableRun>>,
+    ) -> Result<Arc<FileReadView>> {
+        let previous = self.read_state()?.file_view.clone();
+        FileReadView::with_previous(manifest, bases, runs, &self.config, Some(&previous))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -157,6 +205,7 @@ pub(crate) struct PointReadCounters {
     pub delta_hits: AtomicU64,
     pub future_runs_pruned: AtomicU64,
     pub range_runs_pruned: AtomicU64,
+    pub checkpoint_runs_pruned: AtomicU64,
 }
 
 #[derive(Default)]
@@ -165,6 +214,7 @@ struct PointSourceCounts {
     runs: u64,
     future_runs: u64,
     range_runs: u64,
+    checkpoint_runs: u64,
 }
 
 impl PointReadCounters {
@@ -174,6 +224,7 @@ impl PointReadCounters {
             (&self.runs, counts.runs),
             (&self.future_runs_pruned, counts.future_runs),
             (&self.range_runs_pruned, counts.range_runs),
+            (&self.checkpoint_runs_pruned, counts.checkpoint_runs),
         ] {
             if value != 0 {
                 counter.fetch_add(value, Ordering::Relaxed);

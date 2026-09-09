@@ -71,7 +71,9 @@ HDD 存储与性能验收以 [ADR-0048](docs/adr/0048-hdd-profile-and-checksum-c
 
 [ADR-0049](docs/adr/0049-certified-temporal-point-routing.md) 用不可变文件读视图绑定已验证提交区间：点查命中 memtable 或较新 Run 后停止读取旧来源，同文件长版本链逆序定位；旧快照继续 pin 原文件。
 
-[ADR-0051](docs/adr/0051-bounded-range-sources-and-coverage-preserving-coalescing.md) 将每个完整 ResourceID 的持久增量来源限制为默认 soft=4/hard=8。独立范围规划器选择保留全历史、时间连续的有界归并，并计量输入/输出与维护耗时；无法维护时停止发布超限文件，必要时在 WAL 前返回可重试背压。Base 与活跃 memtable 各另计至多一个来源，这不是设备 I/O 次数上限。旧库超过限额时须显式提高配置执行校验、备份和 checkpoint；局部 checkpoint 与真实 HDD 性能认证仍未完成。
+[ADR-0051](docs/adr/0051-bounded-range-sources-and-coverage-preserving-coalescing.md) 将每个完整 ResourceID 的持久增量来源限制为默认 soft=4/hard=8。独立范围规划器选择保留全历史、时间连续的有界归并，并计量输入/输出与维护耗时；无法维护时停止发布超限文件，必要时在 WAL 前返回可重试背压。Base 与活跃 memtable 各另计至多一个来源，这不是设备 I/O 次数上限。旧库超过限额时须显式提高配置执行校验、备份和 checkpoint；真实 HDD 性能认证仍未完成。
+
+[ADR-0052](docs/adr/0052-range-local-checkpoints-and-spatial-coverage.md) 增加完整物理键半开范围的局部 checkpoint：Manifest v5 分开保存范围水位与全库连续提交覆盖，复用冷 Base，流式搬迁目标版本并重写残余 Run，保留全部历史和空提交覆盖。`checkpoint-range --start <inclusive-storage-key> --end <exclusive-storage-key> --through <commit>` 是独立管理命令；它不接受未编码的 tenant 对象 ID，也不授权 WAL 截断。范围全部列同步推进；独立列组水位、热度自动调度与完整生产认证仍待完成。接口、限额与证据边界见[局部维护说明](docs/RANGE_CHECKPOINT_VERIFICATION.md)。
 
 [ADR-0050](docs/adr/0050-partitioned-membership-filters-and-shared-read-cache.md) 增加可注册的完整键成员过滤算法和共享有界过滤缓存。`--point-filter blocked-bloom-12` 显式开启新文件的分区过滤；默认 `off`。过滤器包含删除和历史版本，打开时与权威行核对，按需读取同时验证 CRC 与内容摘要；预算不足回到权威读取。热缓存收益不能代替冷过滤页、构建/恢复成本和真实 HDD 验收。
 
