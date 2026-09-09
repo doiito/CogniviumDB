@@ -1,15 +1,14 @@
-use std::fs;
 use std::sync::Arc;
 use std::time::Instant;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_storage_api::Checkpoint;
-use cognivium_storage_delta::{ImmutableRun, rows_after};
+use cognivium_storage_delta::SortedRunEncoder;
 use cognivium_types::CommitSeq;
 
 use crate::checkpoint_writer;
 use crate::{LocalStorage, corrupt, lifecycle, limit};
-use crate::{manifest, publisher};
+use crate::{manifest, publisher, run_writer};
 
 impl LocalStorage {
     pub(crate) fn checkpoint_locked(&self, target: CommitSeq) -> Result<Checkpoint> {
@@ -68,7 +67,7 @@ impl LocalStorage {
             &self.row_group_cache,
         )?;
 
-        let residual = crossing
+        let mut residual = crossing
             .map(|index| {
                 let binding = &old_manifest.runs[index];
                 let start = target
@@ -76,18 +75,40 @@ impl LocalStorage {
                     .checked_add(1)
                     .map(CommitSeq)
                     .ok_or_else(|| corrupt("checkpoint residual coverage exhausted"))?;
-                let rows = rows_after(old_runs[index].reader(), target)?;
-                ImmutableRun::build_sorted(
-                    rows,
+                lifecycle::ensure_output_space(
+                    &self.directory,
+                    lifecycle::maximum_output_bytes(1, &self.config)?,
+                    2,
+                    &self.config,
+                )?;
+                let ordinal = published.bindings.len();
+                let name = publisher::run_name(generation, ordinal);
+                let staged = publisher::stage_immutable(&self.directory, &name)?;
+                let mut encoder = SortedRunEncoder::with_sink(
+                    staged,
                     start,
                     binding.coverage_end,
                     binding.level,
                     self.config.columnar.clone(),
-                )
-                .map(Some)
+                )?;
+                let mut cursor = old_runs[index].cursor();
+                while let Some(row) = cursor.next_row()? {
+                    if row.commit_seq > target {
+                        encoder.push(row)?;
+                    }
+                }
+                let (staged, encoded) = encoder.finish_into()?;
+                lifecycle::ensure_output_space(&self.directory, 0, 1, &self.config)?;
+                let run = run_writer::publish(
+                    staged,
+                    encoded,
+                    self.config.columnar.clone(),
+                    self.row_group_cache.clone(),
+                )?;
+                Ok((index, name, run))
             })
-            .transpose()?
-            .flatten();
+            .transpose()?;
+        let residual_encoded_bytes = residual.as_ref().map_or(0, |(_, _, run)| run.encoded_bytes);
 
         let mut next_bindings = Vec::new();
         let mut next_runs = Vec::new();
@@ -96,36 +117,22 @@ impl LocalStorage {
                 continue;
             }
             if Some(index) == crossing {
-                let (residual_bytes, built_run) = residual
-                    .as_ref()
+                let (residual_index, name, published_run) = residual
+                    .take()
                     .ok_or_else(|| corrupt("checkpoint residual run is missing"))?;
-                lifecycle::ensure_output_space(
-                    &self.directory,
-                    crate::usize_to_u64(residual_bytes.len())?,
-                    1,
-                    &self.config,
-                )?;
-                let ordinal = published.bindings.len();
-                let name = publisher::run_name(generation, ordinal);
-                let path = publisher::publish_immutable(&self.directory, &name, residual_bytes)?;
-                let reopened_bytes = fs::read(path).map_err(manifest::io_error)?;
-                let reopened = ImmutableRun::open_with_cache(
-                    reopened_bytes.clone(),
-                    self.config.columnar.clone(),
-                    self.row_group_cache.clone(),
-                )?;
-                if reopened.encoded_bytes().as_ref() != built_run.encoded_bytes().as_ref() {
-                    return Err(corrupt(
-                        "published residual run differs from constructed bytes",
-                    ));
+                if residual_index != index {
+                    return Err(corrupt("checkpoint residual run index changed"));
                 }
+                let ordinal = published.bindings.len();
                 next_bindings.push(manifest::bind_run(
                     publisher::file_id(generation, ordinal),
                     name,
-                    &reopened_bytes,
-                    &reopened,
+                    published_run.encoded_bytes,
+                    published_run.digest,
+                    published_run.crc32,
+                    &published_run.run,
                 )?);
-                next_runs.push(Arc::new(reopened));
+                next_runs.push(Arc::new(published_run.run));
             } else {
                 next_bindings.push(binding.clone());
                 next_runs.push(run.clone());
@@ -147,15 +154,10 @@ impl LocalStorage {
         publisher::publish_manifest(&self.directory, &manifest_bytes)?;
 
         let elapsed_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-        let encoded_bytes =
-            residual
-                .as_ref()
-                .map_or(Ok(published.encoded_bytes), |(bytes, _)| {
-                    published
-                        .encoded_bytes
-                        .checked_add(bytes.len())
-                        .ok_or_else(|| limit("checkpoint encoded byte count overflow"))
-                })?;
+        let encoded_bytes = published
+            .encoded_bytes
+            .checked_add(residual_encoded_bytes)
+            .ok_or_else(|| limit("checkpoint encoded byte count overflow"))?;
         let mut state = self
             .state
             .write()

@@ -1,13 +1,12 @@
-use std::fs;
 use std::sync::Arc;
 use std::time::Instant;
 
 use cognivium_common::{Result, StableError};
-use cognivium_storage_delta::{ImmutableRun, compact_run_bytes};
+use cognivium_storage_delta::{SortedRunEncoder, compact_run_into};
 use cognivium_types::CommitSeq;
 
 use crate::{LocalStorage, corrupt, lifecycle, limit};
-use crate::{manifest, publisher};
+use crate::{manifest, publisher, run_writer};
 
 impl LocalStorage {
     pub(crate) fn freeze_locked(&self) -> Result<bool> {
@@ -52,20 +51,23 @@ impl LocalStorage {
         lifecycle::ensure_output_space(
             &self.directory,
             lifecycle::maximum_output_bytes(1, &self.config)?,
-            1,
+            2,
             &self.config,
         )?;
-        let bytes = ImmutableRun::encode_sorted(rows, start, end, 0, self.config.columnar.clone())?;
-        lifecycle::ensure_output_space(
-            &self.directory,
-            crate::usize_to_u64(bytes.len())?,
-            1,
-            &self.config,
-        )?;
-        let output_bytes = bytes.len();
+        let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
+        let name = publisher::run_name(generation, 0);
+        let staged = publisher::stage_immutable(&self.directory, &name)?;
+        let mut encoder =
+            SortedRunEncoder::with_sink(staged, start, end, 0, self.config.columnar.clone())?;
+        for row in rows {
+            encoder.push(row)?;
+        }
+        let (staged, encoded) = encoder.finish_into()?;
+        lifecycle::ensure_output_space(&self.directory, 0, 1, &self.config)?;
+        let output_bytes = encoded.encoded_bytes;
         let active_bytes = old_runs.iter().try_fold(output_bytes, |total, run| {
             total
-                .checked_add(run.encoded_bytes().len())
+                .checked_add(run.encoded_len())
                 .ok_or_else(|| limit("active run byte count overflow"))
         })?;
         if active_bytes > self.config.max_active_run_bytes {
@@ -73,24 +75,19 @@ impl LocalStorage {
                 "active delta run bytes reached their hard limit",
             ));
         }
-        let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
-        let name = publisher::run_name(generation, 0);
-        let published = publisher::publish_immutable(&self.directory, &name, &bytes)?;
-        let reopened_bytes = fs::read(published).map_err(manifest::io_error)?;
-        if reopened_bytes != bytes {
-            return Err(corrupt("published delta run differs from constructed run"));
-        }
-        drop(bytes);
-        let reopened = ImmutableRun::open_with_cache(
-            reopened_bytes.clone(),
+        let published = run_writer::publish(
+            staged,
+            encoded,
             self.config.columnar.clone(),
             self.row_group_cache.clone(),
         )?;
         let binding = manifest::bind_run(
             publisher::file_id(generation, 0),
             name,
-            &reopened_bytes,
-            &reopened,
+            published.encoded_bytes,
+            published.digest,
+            published.crc32,
+            &published.run,
         )?;
         let mut next_manifest = old_manifest.clone();
         next_manifest.generation = generation;
@@ -111,7 +108,7 @@ impl LocalStorage {
             return Err(corrupt("storage state changed during delta freeze"));
         }
         state.manifest = next_manifest;
-        state.runs.push(Arc::new(reopened));
+        state.runs.push(Arc::new(published.run));
         state.delta = next_delta;
         state.freezes_total = state
             .freezes_total
@@ -154,12 +151,12 @@ impl LocalStorage {
         lifecycle::ensure_output_space(
             &self.directory,
             lifecycle::maximum_output_bytes(1, &self.config)?,
-            1,
+            2,
             &self.config,
         )?;
         let input_total = old_runs[start..end].iter().try_fold(0usize, |total, run| {
             total
-                .checked_add(run.encoded_bytes().len())
+                .checked_add(run.encoded_len())
                 .ok_or_else(|| limit("compaction input byte count overflow"))
         })?;
         let inputs = old_runs[start..end]
@@ -169,23 +166,21 @@ impl LocalStorage {
         let output_level = level
             .checked_add(1)
             .ok_or_else(|| limit("compaction level exhausted"))?;
-        let (bytes, build) =
-            compact_run_bytes(&inputs, output_level, self.config.columnar.clone())?;
-        if build.input_bytes != input_total || build.output_bytes != bytes.len() {
+        let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
+        let name = publisher::run_name(generation, 0);
+        let staged = publisher::stage_immutable(&self.directory, &name)?;
+        let (staged, build, encoded) =
+            compact_run_into(&inputs, output_level, self.config.columnar.clone(), staged)?;
+        if build.input_bytes != input_total || build.output_bytes != encoded.encoded_bytes {
             return Err(corrupt("compaction byte accounting is inconsistent"));
         }
-        lifecycle::ensure_output_space(
-            &self.directory,
-            crate::usize_to_u64(bytes.len())?,
-            1,
-            &self.config,
-        )?;
+        lifecycle::ensure_output_space(&self.directory, 0, 1, &self.config)?;
         let old_total = old_runs.iter().try_fold(0usize, |total, run| {
             total
-                .checked_add(run.encoded_bytes().len())
+                .checked_add(run.encoded_len())
                 .ok_or_else(|| limit("active run byte count overflow"))
         })?;
-        let output_bytes = bytes.len();
+        let output_bytes = encoded.encoded_bytes;
         let next_total = old_total
             .checked_sub(input_total)
             .and_then(|value| value.checked_add(output_bytes))
@@ -195,26 +190,19 @@ impl LocalStorage {
                 "compaction output exceeds active run byte limit",
             ));
         }
-        let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
-        let name = publisher::run_name(generation, 0);
-        let published = publisher::publish_immutable(&self.directory, &name, &bytes)?;
-        let reopened_bytes = fs::read(published).map_err(manifest::io_error)?;
-        if reopened_bytes != bytes {
-            return Err(corrupt(
-                "published compacted run differs from constructed run",
-            ));
-        }
-        drop(bytes);
-        let reopened = ImmutableRun::open_with_cache(
-            reopened_bytes.clone(),
+        let published = run_writer::publish(
+            staged,
+            encoded,
             self.config.columnar.clone(),
             self.row_group_cache.clone(),
         )?;
         let binding = manifest::bind_run(
             publisher::file_id(generation, 0),
             name,
-            &reopened_bytes,
-            &reopened,
+            published.encoded_bytes,
+            published.digest,
+            published.crc32,
+            &published.run,
         )?;
         let mut next_manifest = old_manifest.clone();
         next_manifest.generation = generation;
@@ -235,7 +223,7 @@ impl LocalStorage {
             return Err(corrupt("storage state changed during delta compaction"));
         }
         state.manifest = next_manifest;
-        state.runs.splice(start..end, [Arc::new(reopened)]);
+        state.runs.splice(start..end, [Arc::new(published.run)]);
         state.retired.extend(retired);
         state.compactions_total = state
             .compactions_total
@@ -280,7 +268,7 @@ impl LocalStorage {
                 .iter()
                 .try_fold(0usize, |total, run| {
                     total
-                        .checked_add(run.encoded_bytes().len())
+                        .checked_add(run.encoded_len())
                         .ok_or_else(|| limit("compaction input byte count overflow"))
                 })?;
             if bytes <= self.config.max_compaction_bytes {

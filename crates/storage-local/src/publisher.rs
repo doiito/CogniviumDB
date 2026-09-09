@@ -99,34 +99,6 @@ pub(crate) fn file_id(generation: u64, ordinal: usize) -> String {
     format!("{generation:020}-{ordinal:04}")
 }
 
-pub(crate) fn publish_immutable(directory: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
-    let final_path = directory.join(name);
-    if final_path.exists() {
-        return Err(StableError::new(
-            "STORAGE_CONFLICT",
-            "immutable storage segment already exists",
-        ));
-    }
-    let temporary = temporary_path(directory, name);
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(io_error)?;
-        file.write_all(bytes).map_err(io_error)?;
-        file.sync_all().map_err(io_error)?;
-        link_no_replace(&temporary, &final_path)?;
-        fs::remove_file(&temporary).map_err(io_error)?;
-        sync_directory(directory)?;
-        Ok(final_path.clone())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
-}
-
 pub(crate) fn stage_immutable(directory: &Path, name: &str) -> Result<StagedImmutable> {
     let final_path = directory.join(name);
     if final_path.exists() {

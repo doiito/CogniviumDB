@@ -1,9 +1,10 @@
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Digest, Result, StableError};
 use cognivium_storage_columnar::{
-    ColumnarLimits, PhysicalRow, RowGroupCachePool, SegmentCursor, SegmentReader,
-    SortedSegmentEncoder,
+    ColumnarLimits, PhysicalRow, RowGroupCachePool, SegmentCursor, SegmentEncodeStats,
+    SegmentReader, SortedSegmentEncoder,
 };
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -14,8 +15,184 @@ const MINOR: u16 = 0;
 const FEATURES: u64 = 0;
 const HEADER_LEN: usize = 72;
 const FOOTER_LEN: usize = 52;
+const HASH_BUFFER_BYTES: usize = 128 * 1024;
 
 pub const MAX_RUN_LEVEL: u8 = 31;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunEncodeStats {
+    pub rows: usize,
+    pub groups: usize,
+    pub encoded_bytes: usize,
+    pub maximum_buffered_rows: usize,
+    pub maximum_buffered_estimated_bytes: usize,
+    pub digest: Digest,
+    pub crc32: u32,
+}
+
+#[derive(Debug)]
+pub struct SortedRunEncoder<S = Cursor<Vec<u8>>> {
+    inner: SortedSegmentEncoder<S>,
+    coverage_start: CommitSeq,
+    coverage_end: CommitSeq,
+    level: u8,
+    failed: bool,
+}
+
+impl SortedRunEncoder<Cursor<Vec<u8>>> {
+    pub fn new(
+        coverage_start: CommitSeq,
+        coverage_end: CommitSeq,
+        level: u8,
+        limits: ColumnarLimits,
+    ) -> Result<Self> {
+        Self::with_sink(
+            Cursor::new(Vec::new()),
+            coverage_start,
+            coverage_end,
+            level,
+            limits,
+        )
+    }
+
+    pub fn finish(self) -> Result<(Vec<u8>, RunEncodeStats)> {
+        self.finish_into()
+            .map(|(sink, stats)| (sink.into_inner(), stats))
+    }
+}
+
+impl<S: Read + Write + Seek> SortedRunEncoder<S> {
+    pub fn with_sink(
+        mut sink: S,
+        coverage_start: CommitSeq,
+        coverage_end: CommitSeq,
+        level: u8,
+        limits: ColumnarLimits,
+    ) -> Result<Self> {
+        validate_envelope(coverage_start, coverage_end, level)?;
+        if sink.seek(SeekFrom::End(0)).map_err(io_error)? != 0 {
+            return Err(StableError::new(
+                "DELTA_RUN_ENCODER_SINK",
+                "delta run sink must initially be empty",
+            ));
+        }
+        sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
+        sink.write_all(&[0; HEADER_LEN]).map_err(io_error)?;
+        Ok(Self {
+            inner: SortedSegmentEncoder::with_sink_at(sink, HEADER_LEN as u64, limits)?,
+            coverage_start,
+            coverage_end,
+            level,
+            failed: false,
+        })
+    }
+
+    pub fn push(&mut self, row: PhysicalRow) -> Result<()> {
+        if self.failed {
+            return Err(encoder_state_error());
+        }
+        let result = if row.commit_seq < self.coverage_start || row.commit_seq > self.coverage_end {
+            Err(StableError::new(
+                "INVALID_DELTA_RUN",
+                "delta run row is outside its coverage",
+            ))
+        } else {
+            self.inner.push(row)
+        };
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    pub fn finish_into(self) -> Result<(S, RunEncodeStats)> {
+        if self.failed {
+            return Err(encoder_state_error());
+        }
+        let coverage_start = self.coverage_start;
+        let coverage_end = self.coverage_end;
+        let level = self.level;
+        let (sink, inner) = self.inner.finish_into()?;
+        finish_run_sink(sink, inner, coverage_start, coverage_end, level)
+    }
+}
+
+fn finish_run_sink<S: Read + Write + Seek>(
+    mut sink: S,
+    inner: SegmentEncodeStats,
+    coverage_start: CommitSeq,
+    coverage_end: CommitSeq,
+    level: u8,
+) -> Result<(S, RunEncodeStats)> {
+    let footer_offset = HEADER_LEN
+        .checked_add(inner.encoded_bytes)
+        .ok_or_else(|| limit("run footer offset overflow"))?;
+    let total_length = footer_offset
+        .checked_add(FOOTER_LEN)
+        .ok_or_else(|| limit("run size overflow"))?;
+    if sink.stream_position().map_err(io_error)? != to_u64(footer_offset)? {
+        return Err(corrupt("run inner sink length is inconsistent"));
+    }
+
+    let mut header = [0u8; HEADER_LEN];
+    header[..8].copy_from_slice(RUN_MAGIC);
+    put_u16(&mut header, 8, MAJOR);
+    put_u16(&mut header, 10, MINOR);
+    put_u64(&mut header, 12, FEATURES);
+    header[20] = level;
+    put_u64(&mut header, 24, coverage_start.0);
+    put_u64(&mut header, 32, coverage_end.0);
+    put_u64(&mut header, 40, to_u64(inner.rows)?);
+    put_u64(&mut header, 48, to_u64(inner.encoded_bytes)?);
+    let header_crc = crc32fast::hash(&header[..64]);
+    put_u32(&mut header, 64, header_crc);
+    sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
+    sink.write_all(&header).map_err(io_error)?;
+    sink.flush().map_err(io_error)?;
+
+    sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
+    let mut envelope_hasher = blake3::Hasher::new();
+    let mut file_hasher = blake3::Hasher::new();
+    let mut file_crc = crc32fast::Hasher::new();
+    let mut remaining = footer_offset;
+    let mut buffer = vec![0u8; HASH_BUFFER_BYTES.min(remaining.max(1))];
+    while remaining > 0 {
+        let requested = buffer.len().min(remaining);
+        sink.read_exact(&mut buffer[..requested])
+            .map_err(io_error)?;
+        envelope_hasher.update(&buffer[..requested]);
+        file_hasher.update(&buffer[..requested]);
+        file_crc.update(&buffer[..requested]);
+        remaining -= requested;
+    }
+
+    let mut footer = [0u8; FOOTER_LEN];
+    footer[..8].copy_from_slice(FOOTER_MAGIC);
+    put_u64(&mut footer, 8, to_u64(total_length)?);
+    footer[16..48].copy_from_slice(envelope_hasher.finalize().as_bytes());
+    let footer_crc = crc32fast::hash(&footer[..48]);
+    put_u32(&mut footer, 48, footer_crc);
+    sink.write_all(&footer).map_err(io_error)?;
+    sink.flush().map_err(io_error)?;
+    file_hasher.update(&footer);
+    file_crc.update(&footer);
+    let digest = Digest {
+        algorithm: "blake3".into(),
+        value: file_hasher.finalize().to_hex().to_string(),
+    };
+    Ok((
+        sink,
+        RunEncodeStats {
+            rows: inner.rows,
+            groups: inner.groups,
+            encoded_bytes: total_length,
+            maximum_buffered_rows: inner.maximum_buffered_rows,
+            maximum_buffered_estimated_bytes: inner.maximum_buffered_estimated_bytes,
+            digest,
+            crc32: file_crc.finalize(),
+        },
+    ))
+}
 
 #[derive(Debug, Clone)]
 pub struct ImmutableRun {
@@ -61,13 +238,11 @@ impl ImmutableRun {
         limits: ColumnarLimits,
     ) -> Result<Vec<u8>> {
         validate_envelope(coverage_start, coverage_end, level)?;
-        validate_row_coverage(&rows, coverage_start, coverage_end)?;
-        let mut encoder = SortedSegmentEncoder::new(limits)?;
+        let mut encoder = SortedRunEncoder::new(coverage_start, coverage_end, level, limits)?;
         for row in rows {
             encoder.push(row)?;
         }
-        let (inner, stats) = encoder.finish()?;
-        Self::envelope_sorted_segment(inner, stats.rows, coverage_start, coverage_end, level)
+        encoder.finish().map(|(bytes, _)| bytes)
     }
 
     pub fn open(bytes: Vec<u8>, limits: ColumnarLimits) -> Result<Self> {
@@ -129,8 +304,10 @@ impl ImmutableRun {
             return Err(corrupt("run inner length is inconsistent"));
         }
         verify_footer(&bytes, footer_offset)?;
-        let reader = SegmentReader::open_with_cache(
-            bytes[HEADER_LEN..footer_offset].to_vec(),
+        let bytes: Arc<[u8]> = Arc::from(bytes);
+        let reader = SegmentReader::open_shared_region_with_cache(
+            bytes.clone(),
+            HEADER_LEN..footer_offset,
             limits.clone(),
             cache,
         )?;
@@ -139,7 +316,7 @@ impl ImmutableRun {
         }
         validate_reader_coverage(&reader, coverage_start, coverage_end)?;
         Ok(Self {
-            bytes: Arc::from(bytes),
+            bytes,
             reader,
             limits,
             coverage_start,
@@ -172,8 +349,8 @@ impl ImmutableRun {
         self.reader.max_commit()
     }
 
-    pub fn encoded_bytes(&self) -> Arc<[u8]> {
-        self.bytes.clone()
+    pub fn encoded_len(&self) -> usize {
+        self.bytes.len()
     }
 
     pub fn reader(&self) -> &SegmentReader {
@@ -202,52 +379,6 @@ impl ImmutableRun {
         }
         Ok(())
     }
-
-    pub(crate) fn envelope_sorted_segment(
-        inner: Vec<u8>,
-        row_count: usize,
-        coverage_start: CommitSeq,
-        coverage_end: CommitSeq,
-        level: u8,
-    ) -> Result<Vec<u8>> {
-        validate_envelope(coverage_start, coverage_end, level)?;
-        build_envelope_bytes(inner, row_count, coverage_start, coverage_end, level)
-    }
-}
-
-fn build_envelope_bytes(
-    inner: Vec<u8>,
-    row_count: usize,
-    coverage_start: CommitSeq,
-    coverage_end: CommitSeq,
-    level: u8,
-) -> Result<Vec<u8>> {
-    let capacity = HEADER_LEN
-        .checked_add(inner.len())
-        .and_then(|value| value.checked_add(FOOTER_LEN))
-        .ok_or_else(|| limit("run size overflow"))?;
-    let mut bytes = vec![0; HEADER_LEN];
-    bytes[..8].copy_from_slice(RUN_MAGIC);
-    put_u16(&mut bytes, 8, MAJOR);
-    put_u16(&mut bytes, 10, MINOR);
-    put_u64(&mut bytes, 12, FEATURES);
-    bytes[20] = level;
-    put_u64(&mut bytes, 24, coverage_start.0);
-    put_u64(&mut bytes, 32, coverage_end.0);
-    put_u64(&mut bytes, 40, to_u64(row_count)?);
-    put_u64(&mut bytes, 48, to_u64(inner.len())?);
-    let header_crc = crc32fast::hash(&bytes[..64]);
-    put_u32(&mut bytes, 64, header_crc);
-    bytes.reserve(capacity.saturating_sub(bytes.len()));
-    bytes.extend_from_slice(&inner);
-    let footer_offset = bytes.len();
-    bytes.extend_from_slice(FOOTER_MAGIC);
-    push_u64(&mut bytes, to_u64(capacity)?);
-    bytes.extend_from_slice(blake3::hash(&bytes[..footer_offset]).as_bytes());
-    let footer_crc = crc32fast::hash(&bytes[footer_offset..]);
-    push_u32(&mut bytes, footer_crc);
-    debug_assert_eq!(bytes.len(), capacity);
-    Ok(bytes)
 }
 
 fn validate_envelope(start: CommitSeq, end: CommitSeq, level: u8) -> Result<()> {
@@ -255,19 +386,6 @@ fn validate_envelope(start: CommitSeq, end: CommitSeq, level: u8) -> Result<()> 
         return Err(StableError::new(
             "INVALID_DELTA_RUN",
             "delta run coverage or level is invalid",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_row_coverage(rows: &[PhysicalRow], start: CommitSeq, end: CommitSeq) -> Result<()> {
-    if rows
-        .iter()
-        .any(|row| row.commit_seq < start || row.commit_seq > end)
-    {
-        return Err(StableError::new(
-            "INVALID_DELTA_RUN",
-            "delta run row is outside its coverage",
         ));
     }
     Ok(())
@@ -344,14 +462,6 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
     bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
-fn push_u32(bytes: &mut Vec<u8>, value: u32) {
-    bytes.extend_from_slice(&value.to_le_bytes());
-}
-
-fn push_u64(bytes: &mut Vec<u8>, value: u64) {
-    bytes.extend_from_slice(&value.to_le_bytes());
-}
-
 fn to_u64(value: usize) -> Result<u64> {
     u64::try_from(value).map_err(|_| limit("run value exceeds u64"))
 }
@@ -366,4 +476,15 @@ fn corrupt(message: impl Into<String>) -> StableError {
 
 fn limit(message: impl Into<String>) -> StableError {
     StableError::new("DELTA_RUN_LIMIT", message)
+}
+
+fn encoder_state_error() -> StableError {
+    StableError::new(
+        "DELTA_RUN_ENCODER_STATE",
+        "failed delta run encoder cannot accept or finish rows",
+    )
+}
+
+fn io_error(error: std::io::Error) -> StableError {
+    StableError::new("IO_ERROR", error.to_string())
 }

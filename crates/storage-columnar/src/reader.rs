@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
-use cognivium_common::Result;
+use cognivium_common::{Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::cache::{
@@ -14,7 +15,9 @@ use crate::model::{ColumnarLimits, GroupMetadata, PhysicalRow, RowOperation};
 
 #[derive(Debug, Clone)]
 pub struct SegmentReader {
-    bytes: Arc<[u8]>,
+    source: Arc<[u8]>,
+    region_start: usize,
+    region_end: usize,
     limits: ColumnarLimits,
     groups: Arc<[GroupMetadata]>,
     row_count: usize,
@@ -48,14 +51,30 @@ impl SegmentReader {
         limits: ColumnarLimits,
         cache: RowGroupCachePool,
     ) -> Result<Self> {
-        let parsed = parse(&bytes, &limits)?;
+        let source: Arc<[u8]> = Arc::from(bytes);
+        let length = source.len();
+        Self::open_shared_region_with_cache(source, 0..length, limits, cache)
+    }
+
+    pub fn open_shared_region_with_cache(
+        source: Arc<[u8]>,
+        region: Range<usize>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+    ) -> Result<Self> {
+        let bytes = source
+            .get(region.clone())
+            .ok_or_else(|| corrupt("columnar segment region is outside its source"))?;
+        let parsed = parse(bytes, &limits)?;
         let cache_registration = cache.register_segment(
             parsed.content_digest,
             parsed.groups.len(),
             parsed.decoded_estimated_bytes,
         )?;
         Ok(Self {
-            bytes: Arc::from(bytes),
+            source,
+            region_start: region.start,
+            region_end: region.end,
             limits,
             groups: Arc::from(parsed.groups),
             row_count: parsed.row_count,
@@ -86,16 +105,12 @@ impl SegmentReader {
         ))
     }
 
-    pub fn encoded_bytes(&self) -> Arc<[u8]> {
-        self.bytes.clone()
-    }
-
     pub fn cache_usage(&self) -> Result<RowGroupCacheUsage> {
         self.decoded_groups.usage()
     }
 
     pub fn verify(&self) -> Result<()> {
-        parse(&self.bytes, &self.limits).map(|_| ())
+        parse(self.bytes(), &self.limits).map(|_| ())
     }
 
     pub fn all_rows(&self) -> Result<Vec<PhysicalRow>> {
@@ -132,7 +147,7 @@ impl SegmentReader {
                 let rows = self.decode(group)?;
                 visible_in_rows(&rows, id, snapshot).cloned()
             } else {
-                let block = &self.bytes[group.offset..group.offset + group.length];
+                let block = &self.bytes()[group.offset..group.offset + group.length];
                 decode_visible(block, &self.limits, id, snapshot)?
             };
             if let Some(row) = candidate
@@ -190,7 +205,7 @@ impl SegmentReader {
         if let Some(rows) = self.decoded_groups.get(&key)? {
             return Ok(rows);
         }
-        let block = &self.bytes[group.offset..group.offset + group.length];
+        let block = &self.bytes()[group.offset..group.offset + group.length];
         let decoded: Arc<[PhysicalRow]> = Arc::from(
             decode_group(block, &self.limits, group.offset, group.first_row)
                 .map(|(_, rows)| rows)?,
@@ -201,7 +216,7 @@ impl SegmentReader {
     }
 
     fn decode_uncached_rows(&self, group: &GroupMetadata) -> Result<Vec<PhysicalRow>> {
-        let block = &self.bytes[group.offset..group.offset + group.length];
+        let block = &self.bytes()[group.offset..group.offset + group.length];
         decode_group(block, &self.limits, group.offset, group.first_row).map(|(_, rows)| rows)
     }
 
@@ -224,6 +239,10 @@ impl SegmentReader {
             segment_digest: self.content_digest,
             first_row: group.first_row,
         }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.source[self.region_start..self.region_end]
     }
 }
 
@@ -296,4 +315,8 @@ impl SegmentCursor {
             self.group_index += 1;
         }
     }
+}
+
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("COLUMNAR_CORRUPT", message)
 }

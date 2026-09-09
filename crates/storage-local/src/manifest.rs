@@ -301,7 +301,9 @@ pub(crate) fn bind_base(
 pub(crate) fn bind_run(
     file_id: String,
     name: String,
-    bytes: &[u8],
+    encoded_bytes: usize,
+    digest: Digest,
+    crc32: u32,
     run: &ImmutableRun,
 ) -> Result<RunBinding> {
     Ok(RunBinding {
@@ -310,9 +312,9 @@ pub(crate) fn bind_run(
             name,
             role: FileRole::DeltaRun,
             file_format: FileFormat::DeltaRunV1,
-            bytes: to_u64(bytes.len())?,
-            digest: Digest::blake3(bytes),
-            crc32: crc32fast::hash(bytes),
+            bytes: to_u64(encoded_bytes)?,
+            digest,
+            crc32,
             row_count: to_u64(run.row_count())?,
             min_commit: run.min_commit(),
             max_commit: run.max_commit(),

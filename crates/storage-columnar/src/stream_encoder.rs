@@ -27,6 +27,7 @@ pub struct SegmentEncodeStats {
 pub struct SortedSegmentEncoder<S = Cursor<Vec<u8>>> {
     limits: ColumnarLimits,
     sink: S,
+    region_start: u64,
     entries: Vec<EncodedGroupEntry>,
     group: Vec<PhysicalRow>,
     row_count: usize,
@@ -55,11 +56,16 @@ impl SortedSegmentEncoder<Cursor<Vec<u8>>> {
 
 impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
     pub fn with_sink(sink: S, limits: ColumnarLimits) -> Result<Self> {
+        Self::with_sink_at(sink, 0, limits)
+    }
+
+    pub fn with_sink_at(sink: S, region_start: u64, limits: ColumnarLimits) -> Result<Self> {
         limits.validate()?;
         let row_group_rows = limits.row_group_rows;
         Ok(Self {
             limits,
-            sink: begin_encoded_segment(sink)?,
+            sink: begin_encoded_segment(sink, region_start)?,
+            region_start,
             entries: Vec::new(),
             group: Vec::with_capacity(row_group_rows),
             row_count: 0,
@@ -101,6 +107,7 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             min_commit,
             max_commit,
             &self.limits,
+            self.region_start,
         )?;
         let stats = SegmentEncodeStats {
             rows: self.row_count,
@@ -204,7 +211,13 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             .row_count
             .checked_sub(group.len())
             .ok_or_else(|| corrupt("row group start underflow"))?;
-        encode_group_into(&mut self.sink, &mut self.entries, &group, first_row)?;
+        encode_group_into(
+            &mut self.sink,
+            &mut self.entries,
+            &group,
+            first_row,
+            self.region_start,
+        )?;
         self.current_buffered_estimated_bytes = BUFFER_FIXED_ESTIMATE;
         Ok(())
     }

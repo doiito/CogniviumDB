@@ -64,14 +64,17 @@ pub(crate) fn segment_fixed_estimate() -> Result<usize> {
         .ok_or_else(|| limit("segment size estimate overflow"))
 }
 
-pub(crate) fn begin_encoded_segment<S: Read + Write + Seek>(mut sink: S) -> Result<S> {
-    if sink.seek(SeekFrom::End(0)).map_err(io_error)? != 0 {
+pub(crate) fn begin_encoded_segment<S: Read + Write + Seek>(
+    mut sink: S,
+    region_start: u64,
+) -> Result<S> {
+    if sink.seek(SeekFrom::End(0)).map_err(io_error)? != region_start {
         return Err(StableError::new(
             "COLUMNAR_ENCODER_SINK",
-            "columnar segment sink must initially be empty",
+            "columnar segment sink length must equal its region start",
         ));
     }
-    sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
+    sink.seek(SeekFrom::Start(region_start)).map_err(io_error)?;
     sink.write_all(&[0; HEADER_LEN]).map_err(io_error)?;
     Ok(sink)
 }
@@ -81,8 +84,9 @@ pub(crate) fn encode_group_into<S: Read + Write + Seek>(
     entries: &mut Vec<EncodedGroupEntry>,
     group: &[PhysicalRow],
     first_row: usize,
+    region_start: u64,
 ) -> Result<()> {
-    let offset = to_usize(sink.stream_position().map_err(io_error)?)?;
+    let offset = relative_position(sink, region_start)?;
     let block = encode_group(group)?;
     let block_crc = crc32fast::hash(&block[..block.len() - 4]);
     sink.write_all(&block).map_err(io_error)?;
@@ -110,8 +114,9 @@ pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
     min_commit: CommitSeq,
     max_commit: CommitSeq,
     limits: &ColumnarLimits,
+    region_start: u64,
 ) -> Result<FinishedSegment<S>> {
-    let directory_offset = to_usize(sink.stream_position().map_err(io_error)?)?;
+    let directory_offset = relative_position(&mut sink, region_start)?;
     let mut directory_header = [0u8; DIRECTORY_HEADER_LEN];
     directory_header[..8].copy_from_slice(DIRECTORY_MAGIC);
     put_u32(&mut directory_header, 8, to_u32(entries.len())?);
@@ -125,7 +130,7 @@ pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
         put_u32(&mut encoded, 28, entry.block_crc);
         sink.write_all(&encoded).map_err(io_error)?;
     }
-    let footer_offset = to_usize(sink.stream_position().map_err(io_error)?)?;
+    let footer_offset = relative_position(&mut sink, region_start)?;
     let total_length = footer_offset
         .checked_add(FOOTER_LEN)
         .ok_or_else(|| limit("segment length overflow"))?;
@@ -145,11 +150,11 @@ pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
     put_u64(&mut header, 48, to_u64(directory_offset)?);
     let header_crc = crc32fast::hash(&header[..56]);
     put_u32(&mut header, 56, header_crc);
-    sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
+    sink.seek(SeekFrom::Start(region_start)).map_err(io_error)?;
     sink.write_all(&header).map_err(io_error)?;
     sink.flush().map_err(io_error)?;
 
-    sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
+    sink.seek(SeekFrom::Start(region_start)).map_err(io_error)?;
     let mut content_hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
     let mut file_crc = crc32fast::Hasher::new();
@@ -1102,6 +1107,14 @@ fn to_u64(value: usize) -> Result<u64> {
 
 fn to_usize(value: u64) -> Result<usize> {
     usize::try_from(value).map_err(|_| limit("value exceeds address space"))
+}
+
+fn relative_position<S: Seek>(sink: &mut S, region_start: u64) -> Result<usize> {
+    let physical = sink.stream_position().map_err(io_error)?;
+    let relative = physical
+        .checked_sub(region_start)
+        .ok_or_else(|| corrupt("segment sink position precedes its region"))?;
+    to_usize(relative)
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {

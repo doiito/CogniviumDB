@@ -1,9 +1,11 @@
+use std::io::{Cursor, Read, Seek, Write};
+
 use cognivium_common::{Result, StableError};
-use cognivium_storage_columnar::{ColumnarLimits, SortedSegmentEncoder};
+use cognivium_storage_columnar::ColumnarLimits;
 use cognivium_types::CommitSeq;
 
 use crate::cursor::PhysicalMergeCursor;
-use crate::{ImmutableRun, MAX_RUN_LEVEL};
+use crate::{ImmutableRun, MAX_RUN_LEVEL, RunEncodeStats, SortedRunEncoder};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CompactionBuildStats {
@@ -31,6 +33,16 @@ pub fn compact_run_bytes(
     output_level: u8,
     limits: ColumnarLimits,
 ) -> Result<(Vec<u8>, CompactionBuildStats)> {
+    let (sink, build, _) = compact_run_into(runs, output_level, limits, Cursor::new(Vec::new()))?;
+    Ok((sink.into_inner(), build))
+}
+
+pub fn compact_run_into<S: Read + Write + Seek>(
+    runs: &[&ImmutableRun],
+    output_level: u8,
+    limits: ColumnarLimits,
+    sink: S,
+) -> Result<(S, CompactionBuildStats, RunEncodeStats)> {
     let first = runs.first().ok_or_else(|| {
         StableError::new("INVALID_COMPACTION", "compaction requires at least one run")
     })?;
@@ -65,14 +77,15 @@ pub fn compact_run_bytes(
     })?;
     let input_bytes = runs.iter().try_fold(0usize, |bytes, run| {
         bytes
-            .checked_add(run.encoded_bytes().len())
+            .checked_add(run.encoded_len())
             .ok_or_else(|| StableError::new("DELTA_MERGE_LIMIT", "compaction byte count overflow"))
     })?;
     let coverage_start = first.coverage_start();
     let coverage_end = runs.last().expect("non-empty checked").coverage_end();
     let readers = runs.iter().map(|run| run.reader()).collect::<Vec<_>>();
     let mut cursor = PhysicalMergeCursor::new(&readers, Vec::new())?;
-    let mut encoder = SortedSegmentEncoder::new(limits)?;
+    let mut encoder =
+        SortedRunEncoder::with_sink(sink, coverage_start, coverage_end, output_level, limits)?;
     let mut output_rows = 0usize;
     while let Some(row) = cursor.next_row()? {
         if row.commit_seq < coverage_start || row.commit_seq > coverage_end {
@@ -92,17 +105,10 @@ pub fn compact_run_bytes(
             "compaction output row count differs from its inputs",
         ));
     }
-    let (inner, encoded) = encoder.finish()?;
-    let bytes = ImmutableRun::envelope_sorted_segment(
-        inner,
-        output_rows,
-        coverage_start,
-        coverage_end,
-        output_level,
-    )?;
-    let output_bytes = bytes.len();
+    let (sink, encoded) = encoder.finish_into()?;
+    let output_bytes = encoded.encoded_bytes;
     Ok((
-        bytes,
+        sink,
         CompactionBuildStats {
             input_rows: expected_rows,
             input_bytes,
@@ -111,5 +117,6 @@ pub fn compact_run_bytes(
             maximum_buffered_rows: encoded.maximum_buffered_rows,
             maximum_buffered_estimated_bytes: encoded.maximum_buffered_estimated_bytes,
         },
+        encoded,
     ))
 }

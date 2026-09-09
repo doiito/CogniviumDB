@@ -15,6 +15,8 @@ pub use stream_encoder::{SegmentEncodeStats, SortedSegmentEncoder};
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::io::Cursor;
+    use std::sync::Arc;
 
     use cognivium_types::{CommitSeq, ResourceId};
 
@@ -211,6 +213,81 @@ mod tests {
             "COLUMNAR_ENCODER_STATE"
         );
         assert_eq!(failed.finish().unwrap_err().code, "COLUMNAR_ENCODER_STATE");
+    }
+
+    #[test]
+    fn nonzero_sink_region_preserves_prefix_and_canonical_inner_offsets() {
+        let rows = vec![
+            row("a", 1, "type", RowOperation::Put),
+            row("b", 2, "type", RowOperation::Put),
+            row("c", 3, "type", RowOperation::Delete),
+            row("d", 4, "type", RowOperation::Put),
+        ];
+        let expected = SegmentReader::build_sorted(rows.clone(), limits())
+            .unwrap()
+            .0;
+        let prefix = vec![0x5a; 72];
+        let mut encoder =
+            SortedSegmentEncoder::with_sink_at(Cursor::new(prefix.clone()), 72, limits()).unwrap();
+        for value in rows {
+            encoder.push(value).unwrap();
+        }
+        let (sink, stats) = encoder.finish_into().unwrap();
+        let actual = sink.into_inner();
+        assert_eq!(&actual[..72], prefix.as_slice());
+        assert_eq!(&actual[72..], expected.as_slice());
+        assert_eq!(stats.encoded_bytes, expected.len());
+        assert_eq!(stats.digest, cognivium_common::Digest::blake3(&expected));
+        assert_eq!(stats.crc32, crc32fast::hash(&expected));
+
+        assert_eq!(
+            SortedSegmentEncoder::with_sink_at(Cursor::new(vec![0; 71]), 72, limits())
+                .unwrap_err()
+                .code,
+            "COLUMNAR_ENCODER_SINK"
+        );
+    }
+
+    #[test]
+    fn shared_reader_region_uses_one_source_and_rejects_out_of_bounds() {
+        let rows = vec![
+            row("a", 1, "type", RowOperation::Put),
+            row("b", 2, "type", RowOperation::Put),
+            row("c", 3, "type", RowOperation::Delete),
+        ];
+        let encoded = SegmentReader::build_sorted(rows.clone(), limits())
+            .unwrap()
+            .0;
+        let start = 17;
+        let end = start + encoded.len();
+        let mut outer = vec![0x55; start];
+        outer.extend_from_slice(&encoded);
+        outer.extend_from_slice(&[0xaa; 23]);
+        let source: Arc<[u8]> = Arc::from(outer);
+        let cache = RowGroupCachePool::from_limits(&limits()).unwrap();
+        let reader = SegmentReader::open_shared_region_with_cache(
+            source.clone(),
+            start..end,
+            limits(),
+            cache.clone(),
+        )
+        .unwrap();
+        assert_eq!(Arc::strong_count(&source), 2);
+        assert_eq!(reader.all_rows().unwrap(), rows);
+        reader.verify().unwrap();
+        drop(reader);
+        assert_eq!(Arc::strong_count(&source), 1);
+        assert_eq!(
+            SegmentReader::open_shared_region_with_cache(
+                source.clone(),
+                end..source.len() + 1,
+                limits(),
+                cache,
+            )
+            .unwrap_err()
+            .code,
+            "COLUMNAR_CORRUPT"
+        );
     }
 
     #[test]

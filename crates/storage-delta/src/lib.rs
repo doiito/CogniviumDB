@@ -6,7 +6,7 @@ mod memtable;
 mod merge;
 mod run;
 
-pub use compact::{CompactionBuildStats, compact_run_bytes, compact_runs};
+pub use compact::{CompactionBuildStats, compact_run_bytes, compact_run_into, compact_runs};
 pub use cursor::{
     PhysicalMergeCursor, merge_physical_rows, merge_physical_rows_through, rows_after,
 };
@@ -16,7 +16,7 @@ pub use merge::{
     visible_row_sources, visible_rows, visible_rows_readers, visible_rows_sources,
     visit_visible_puts_of_type_readers, visit_visible_puts_of_type_sources,
 };
-pub use run::{ImmutableRun, MAX_RUN_LEVEL};
+pub use run::{ImmutableRun, MAX_RUN_LEVEL, RunEncodeStats, SortedRunEncoder};
 
 #[cfg(test)]
 mod tests {

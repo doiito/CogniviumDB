@@ -7,6 +7,7 @@ mod lifecycle;
 mod maintenance;
 mod manifest;
 mod publisher;
+mod run_writer;
 mod snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -273,7 +274,7 @@ impl LocalStorage {
                 .ok_or_else(|| limit("run metric count overflow"))?;
             entry.1 = entry
                 .1
-                .checked_add(run.encoded_bytes().len())
+                .checked_add(run.encoded_len())
                 .ok_or_else(|| limit("run metric byte count overflow"))?;
         }
         let active_bytes = lifecycle::active_bytes(&self.directory, &state.manifest)?;
