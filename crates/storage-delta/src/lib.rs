@@ -92,6 +92,7 @@ mod tests {
                 max_payload_bytes: 1_000,
                 max_total_payload_bytes: 1_000_000,
                 max_segment_bytes: 2_000_000,
+                ..Default::default()
             },
         }
     }

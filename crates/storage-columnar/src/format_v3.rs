@@ -45,6 +45,8 @@ const PAGED_COLUMN_FLAG: u32 = 1;
 const REQUIRED_COLUMN_FLAG: u32 = 1 << 1;
 const KNOWN_COLUMN_FLAGS: u32 = PAGED_COLUMN_FLAG | REQUIRED_COLUMN_FLAG;
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
+#[cfg(test)]
+mod filter_tests;
 
 const AUTHORITY_CODECS: [u16; AUTHORITY_COLUMN_COUNT] = [
     CODEC_DICTIONARY,
@@ -131,11 +133,23 @@ pub(crate) fn encode_group_into<S: Read + Write + Seek>(
     first_row: usize,
     region_start: u64,
     limits: &ColumnarLimits,
-) -> Result<()> {
+    codecs: &ColumnCodecRegistry,
+) -> Result<usize> {
     let offset = relative_position(sink, region_start)?;
-    let block = encode_group(group, limits)?;
+    let (block, filter_bytes) = encode_group(group, limits, codecs)?;
     if block.len() > limits.max_row_group_bytes {
         return Err(limit("encoded row group exceeds configured byte maximum"));
+    }
+    let complete_size = entries
+        .len()
+        .checked_add(1)
+        .and_then(|count| count.checked_mul(DIRECTORY_ENTRY_LEN))
+        .and_then(|size| size.checked_add(DIRECTORY_HEADER_LEN + FOOTER_LEN))
+        .and_then(|size| size.checked_add(offset))
+        .and_then(|size| size.checked_add(block.len()))
+        .ok_or_else(|| limit("encoded segment size overflow"))?;
+    if complete_size > limits.max_segment_bytes {
+        return Err(limit("encoded segment exceeds configured maximum"));
     }
     let block_crc = read_u32_at(&block, block.len() - 8)?;
     sink.write_all(&block).map_err(io_error)?;
@@ -146,7 +160,7 @@ pub(crate) fn encode_group_into<S: Read + Write + Seek>(
         row_count: group.len(),
         block_crc,
     });
-    Ok(())
+    Ok(filter_bytes)
 }
 
 pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
@@ -245,9 +259,41 @@ struct EncodedColumn {
     directory_crc_only: bool,
 }
 
-fn encode_group(rows: &[PhysicalRow], limits: &ColumnarLimits) -> Result<Vec<u8>> {
-    let columns = encoded_authority_columns(rows, limits)?;
-    encode_group_columns(rows, columns, limits)
+fn encode_group(
+    rows: &[PhysicalRow],
+    limits: &ColumnarLimits,
+    codecs: &ColumnCodecRegistry,
+) -> Result<(Vec<u8>, usize)> {
+    let mut columns = encoded_authority_columns(rows, limits)?;
+    let mut filter_bytes = 0;
+    if limits.max_columns_per_group > AUTHORITY_COLUMN_COUNT {
+        let authority_bytes = columns.iter().try_fold(0usize, |total, column| {
+            total
+                .checked_add(column.bytes.len())
+                .ok_or_else(|| limit("column byte estimate overflow"))
+        })?;
+        let available = limits
+            .max_row_group_bytes
+            .saturating_sub(authority_bytes)
+            .saturating_sub(
+                BLOCK_HEADER_LEN
+                    + BLOCK_FOOTER_LEN
+                    + (AUTHORITY_COLUMN_COUNT + 1) * COLUMN_DESCRIPTOR_LEN,
+            );
+        if let Some(bytes) = crate::point_filter::encode(rows, limits, codecs, available)? {
+            filter_bytes = bytes.len();
+            columns.push(EncodedColumn {
+                column_id: crate::point_filter::COLUMN_ID,
+                codec_id: crate::column_codec::CODEC_MEMBERSHIP,
+                flags: 0,
+                logical_values: rows.len(),
+                logical_bytes: bytes.len(),
+                bytes,
+                directory_crc_only: false,
+            });
+        }
+    }
+    Ok((encode_group_columns(rows, columns, limits)?, filter_bytes))
 }
 
 fn encoded_authority_columns(
@@ -933,6 +979,8 @@ fn parse_block(
         payload.as_slice(),
     ];
     let rows = decode_authority_columns(columns, row_count, limits)?;
+    let membership_digest =
+        crate::point_filter::verify(block, absolute_offset, &locations, &rows, codecs)?;
     let actual_min = rows
         .iter()
         .map(|row| row.commit_seq)
@@ -976,6 +1024,7 @@ fn parse_block(
                 columns: Arc::from(locations),
                 payload_pages: Arc::from(pages),
                 payload_logical_bytes: payload.len(),
+                membership_digest,
             })),
         },
         rows,

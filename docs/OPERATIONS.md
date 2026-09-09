@@ -14,6 +14,16 @@ ADR-0049 新增 `storage_point_delta_hits_total`、`storage_point_run_readers_to
 
 点查只校验本次答案依赖的文件页：新版本覆盖的旧文件若在打开后损坏，短路点查可能仍成功。读取该旧版本、完整 verify、备份和重开仍会校验并拒绝损坏；不能把点查成功当作全库健康或取消定期完整验证。FileReadView 在持久发布前绑定实际已验证文件和覆盖区间，不放宽启动校验，也不跳过胜出页的 CRC。
 
+## 可选成员过滤
+
+服务和离线 checkpoint 接受 `--point-filter off|blocked-bloom-12` / `COGNIVIUM_POINT_FILTER`，默认 off。开启不主动重写旧文件；后续 flush、合并和 checkpoint 生成可选过滤列。关闭仍能读取带过滤列的文件，且仍执行完整性与权威覆盖验证；它只禁用过滤加速。库接口可通过版本化 `FilterAlgorithm`/`FilterRegistry` 扩展算法，不能更改已使用 ID/version 的语义。
+
+`--filter-cache-bytes` / `COGNIVIUM_FILTER_CACHE_BYTES` 默认 16777216；`--filter-cache-entries` / `COGNIVIUM_FILTER_CACHE_ENTRIES` 默认 16384。0 允许禁用缓存，预算不足不会分配后再回收，而是直接读取权威 metadata。过滤缓存与 decoded row cache 分开限额，同一数据库所有活动及旧快照文件共享 pool；两项限额需要相加规划，不代表全进程内存上限。初始分区编码上限 64 KiB，构建时分区和组装输出副本最多新增 128 KiB 字节缓冲估计；不是整个 encoder 的工作集上限。
+
+`/metrics` 的 `storage_filter` 对当前文件 reader 汇总 partitions/encoded_bytes/probes/negatives/bypasses/read_calls/read_bytes/errors；发布新 reader 后其计数重新起算，不能当成跨维护永不回退的进程 counter。`storage_filter_cache` 是共享 pool 的 entries/used_bytes/peak_bytes/limit_bytes/hits/misses/loads/load_errors/duplicate_loads/evictions/bypasses。其字节值包含在途加载和外部 pin 的保守 allocation estimate，不是 RSS；loader panic 会释放 reservation，但不计入返回错误次数。`storage_source_read_calls/bytes` 已包含实际过滤读取，不能只拿减少的 metadata 计数宣称总 I/O 收益。
+
+过滤缓存冷 miss 可能为命中查询增加一次读取，过滤假阳性仍需查权威行。不要把这些开销从性能报告中删掉。已验证过滤分区后续发生损坏会返回 corruption；完整 verify/备份仍须定期执行。完整 row-group cache 命中优先走精确读取，不额外探测过滤器。
+
 ## 健康状态
 
 - `/health/live` 只表示进程事件循环可响应。

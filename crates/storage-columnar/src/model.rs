@@ -16,6 +16,22 @@ pub enum PayloadCompression {
     AdaptiveZstdLevel1,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointFilterPolicy {
+    #[default]
+    Off,
+    Algorithm {
+        id: u16,
+        version: u16,
+    },
+}
+
+impl PointFilterPolicy {
+    pub const fn blocked_bloom12() -> Self {
+        Self::Algorithm { id: 1, version: 1 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhysicalRow {
     pub resource_id: ResourceId,
@@ -54,6 +70,10 @@ pub struct ColumnarLimits {
     pub max_row_groups: usize,
     pub max_cached_row_groups: usize,
     pub max_cached_row_group_bytes: usize,
+    pub point_filter: PointFilterPolicy,
+    pub max_point_filter_bytes: usize,
+    pub max_filter_cache_entries: usize,
+    pub max_filter_cache_bytes: usize,
     pub max_row_group_bytes: usize,
     pub max_column_bytes: usize,
     pub max_columns_per_group: usize,
@@ -78,6 +98,10 @@ impl Default for ColumnarLimits {
             max_row_groups: 100_000,
             max_cached_row_groups: 64,
             max_cached_row_group_bytes: 64 * 1024 * 1024,
+            point_filter: PointFilterPolicy::Off,
+            max_point_filter_bytes: 64 * 1024,
+            max_filter_cache_entries: 16 * 1024,
+            max_filter_cache_bytes: 16 * 1024 * 1024,
             max_row_group_bytes: 128 * 1024 * 1024,
             max_column_bytes: 128 * 1024 * 1024,
             max_columns_per_group: 1_024,
@@ -98,6 +122,18 @@ impl Default for ColumnarLimits {
 
 impl ColumnarLimits {
     pub fn validate(&self) -> Result<()> {
+        if matches!(
+            self.point_filter,
+            PointFilterPolicy::Algorithm { id: 0, .. }
+                | PointFilterPolicy::Algorithm { version: 0, .. }
+        ) || self.max_point_filter_bytes == 0
+            || self.max_point_filter_bytes > cognivium_membership::MAX_ENCODED_BYTES
+        {
+            return Err(StableError::new(
+                "INVALID_COLUMNAR_LIMITS",
+                "point filter identity or partition bound is invalid",
+            ));
+        }
         if self.row_group_rows == 0
             || self.row_group_rows > u32::MAX as usize
             || self.max_rows == 0
@@ -187,6 +223,7 @@ pub(crate) struct V3GroupLayout {
     pub columns: Arc<[V3ColumnLocation]>,
     pub payload_pages: Arc<[V3PayloadPage]>,
     pub payload_logical_bytes: usize,
+    pub membership_digest: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use cognivium_storage_columnar::PointFilterPolicy;
 use cogniviumdb::api::{self, ApiKeys};
 use cogniviumdb::{Database, DatabaseConfig, PayloadCompression};
 use tracing::{info, warn};
@@ -89,6 +90,12 @@ impl From<CompressionMode> for PayloadCompression {
 
 #[derive(Debug, Clone, Args)]
 struct StorageTuning {
+    #[arg(long, env = "COGNIVIUM_POINT_FILTER", value_enum, default_value_t = PointFilterMode::Off)]
+    point_filter: PointFilterMode,
+    #[arg(long, env = "COGNIVIUM_FILTER_CACHE_BYTES", default_value_t = 16 * 1024 * 1024)]
+    filter_cache_bytes: usize,
+    #[arg(long, env = "COGNIVIUM_FILTER_CACHE_ENTRIES", default_value_t = 16 * 1024)]
+    filter_cache_entries: usize,
     #[arg(
         long,
         env = "COGNIVIUM_PAYLOAD_COMPRESSION",
@@ -112,6 +119,22 @@ struct StorageTuning {
     row_group_cache_bytes: usize,
     #[arg(long, env = "COGNIVIUM_MEMTABLE_RETAINED_BYTES", default_value_t = 2 * 1024 * 1024 * 1024)]
     memtable_retained_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum PointFilterMode {
+    Off,
+    #[value(name = "blocked-bloom-12")]
+    BlockedBloom12,
+}
+
+impl From<PointFilterMode> for PointFilterPolicy {
+    fn from(value: PointFilterMode) -> Self {
+        match value {
+            PointFilterMode::Off => Self::Off,
+            PointFilterMode::BlockedBloom12 => Self::blocked_bloom12(),
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -211,6 +234,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 payload_page_bytes = storage.payload_page_bytes,
                 read_extent_bytes = storage.read_extent_bytes,
                 row_group_cache_bytes = storage.row_group_cache_bytes,
+                point_filter = ?storage.point_filter,
+                filter_cache_bytes = storage.filter_cache_bytes,
+                filter_cache_entries = storage.filter_cache_entries,
                 memtable_retained_bytes = storage.memtable_retained_bytes,
                 "CogniviumDB is ready"
             );
@@ -246,6 +272,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(data_dir);
+    config.storage.columnar.point_filter = tuning.point_filter.into();
+    config.storage.columnar.max_filter_cache_bytes = tuning.filter_cache_bytes;
+    config.storage.columnar.max_filter_cache_entries = tuning.filter_cache_entries;
     config.storage.columnar.payload_compression = tuning.payload_compression.into();
     config.storage.columnar.payload_page_bytes = tuning.payload_page_bytes;
     config.storage.columnar.max_read_extent_bytes = tuning.read_extent_bytes;

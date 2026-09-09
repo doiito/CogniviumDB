@@ -33,6 +33,8 @@ ADR-0049 证明了新版本短路，但不证明缺失键不存在：16 Run + Ba
 
 Columnar 的读取资源句柄扩展为 `ReadCachePool`，兼容保留 `RowGroupCachePool` 类型别名；row cache 和 filter cache 是两个独立预算子域，但同一数据库所有 Base/Run/旧 reader 共享同一个 pool。算法注册纳入既有 codec registry，encoder/reader 都能注入相同注册表。不得每个 reader 新建一份过滤缓存或预算。
 
+缓存估计不能只按“已用键数 × 键大小”：目录为两个有序树，预留包含每条目各树完整节点槽位的保守余量及固定分配开销，避免小缓存的稀疏节点被漏算；pool 控制结构另有常数开销。此公式是工程估计，不是对标准库 allocator 或 RSS 的精确证明。
+
 point 使用绑定 ResourceID 的不可变查询上下文，按需计算一次完整键 fingerprint，并在跨 Run/Base 查询复用。API 不接受互相独立的 ID 和外部 hash，防止错误配对导致假阴性。
 
 ## 初始算法与磁盘契约
@@ -46,6 +48,8 @@ Columnar v3 保留 1～9 权威列不变；新增 ID=10、optional/non-paged 的
 打开时在已有逐组完整验证过程中检查过滤结构与权威 ID 覆盖，不再扫描一遍文件，不保留全文件 keys/hashes/filter payload。仅保留分区位置和已验证强摘要。filter cache miss 按固定位置读取一个分区，加载/验证后才可返回否定；过滤分区不在 cache 时会产生额外 I/O，不能承诺所有冷查询都更快。
 
 构建在已排序的单 row group 内去重计数，再流式传入算法，无全文件 key/hash buffer。初始单分区构建/读取上限为 64 KiB，格式允许的绝对上限另行校验；不足以容纳、额外列数或组字节空间不足时省略可选过滤列，保留权威可读性并通过分区统计反映实际覆盖。新增字节纳入编码长度与临时缓冲报告，不改变 WAL 前事务候选准入的语义。
+
+细化：64 KiB 是 encoded partition 上限；block 组装期间 filter column 与输出副本同时存在，`maximum_filter_scratch_bytes` 以两倍实际分区字节计入，最高 128 KiB。这只报告过滤新增缓冲，不表示整个组或 allocator RSS 已被全局治理。写组前同时检查当前输出、可选列、最终目录与 footer 的完整 segment 大小，不把超限延迟到最终发布。
 
 ## 策略和可观测性
 

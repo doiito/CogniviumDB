@@ -10,3 +10,5 @@ cargo build --locked --workspace --profile production --offline
 COGNIVIUM_PAYLOAD_COMPRESSION=adaptive-zstd-level1 COGNIVIUM_ROW_GROUP_CACHE_BYTES=1 ./scripts/test-e2e.sh
 COGNIVIUM_CRC32_KERNEL=portable ./scripts/test-e2e.sh
 COGNIVIUM_CRC32_KERNEL=portable COGNIVIUM_PAYLOAD_COMPRESSION=adaptive-zstd-level1 COGNIVIUM_ROW_GROUP_CACHE_BYTES=1 ./scripts/test-e2e.sh
+COGNIVIUM_POINT_FILTER=blocked-bloom-12 COGNIVIUM_ROW_GROUP_CACHE_BYTES=1 ./scripts/test-e2e.sh
+COGNIVIUM_POINT_FILTER=blocked-bloom-12 COGNIVIUM_CRC32_KERNEL=portable COGNIVIUM_PAYLOAD_COMPRESSION=adaptive-zstd-level1 COGNIVIUM_ROW_GROUP_CACHE_BYTES=1 ./scripts/test-e2e.sh

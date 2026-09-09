@@ -26,6 +26,7 @@ if rg -n 'cognivium-index-memory|cognivium-index-catalog|cognivium-storage-local
   crates/scalar/Cargo.toml \
   crates/types/Cargo.toml \
   crates/common/Cargo.toml \
+  crates/membership/Cargo.toml \
   crates/interval/Cargo.toml \
   crates/ordered-statistics/Cargo.toml \
   crates/persistent-map/Cargo.toml \
@@ -36,6 +37,7 @@ fi
 
 if rg -n 'unsafe[[:space:]]*\{' \
   crates/common \
+  crates/membership \
   crates/interval \
   crates/ordered-statistics \
   crates/persistent-map \

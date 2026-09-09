@@ -1,0 +1,13 @@
+[package]
+name = "cognivium-membership"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+
+[dependencies]
+blake3 = "1.8.5"
+cognivium-common = { path = "../common" }
+
+[lints]
+workspace = true

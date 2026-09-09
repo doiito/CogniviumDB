@@ -82,6 +82,11 @@ assert_contains "${metrics}" '"claim_index_generation":5' 'text generation'
 assert_contains "${metrics}" '"claim_vector_index_generation":2' 'vector generation'
 assert_contains "${metrics}" '"claim_graph_index_generation":2' 'graph generation'
 assert_contains "${metrics}" '"index_artifact_opens_total":3' 'artifact opens'
+if [[ "${COGNIVIUM_POINT_FILTER:-off}" == 'blocked-bloom-12' ]]; then
+  curl --fail --silent "http://127.0.0.1:${port}/v1/resources/composed-access-0" -H 'authorization: Bearer integration-key' | grep -q 'composed-access-0'
+  source scripts/lib/filter-metrics.sh
+  assert_filter_metrics "$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
+fi
 
 kill -TERM "${server_pid}"
 wait "${server_pid}"

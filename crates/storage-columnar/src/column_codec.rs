@@ -3,6 +3,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
+use cognivium_membership::{FilterAlgorithm, FilterRegistry};
 
 pub const CODEC_DICTIONARY: u16 = 1;
 pub const CODEC_U32: u16 = 2;
@@ -11,6 +12,7 @@ pub const CODEC_RLE: u16 = 4;
 pub const CODEC_BITMAP: u16 = 5;
 pub const CODEC_U64_OFFSETS: u16 = 6;
 pub const CODEC_PAGED_BYTES: u16 = 7;
+pub const CODEC_MEMBERSHIP: u16 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnCodecCapability {
@@ -37,6 +39,7 @@ pub trait ColumnCodec: Debug + Send + Sync {
 #[derive(Debug, Clone, Default)]
 pub struct ColumnCodecRegistry {
     codecs: BTreeMap<u16, Arc<dyn ColumnCodec>>,
+    filters: FilterRegistry,
 }
 
 impl ColumnCodecRegistry {
@@ -46,6 +49,7 @@ impl ColumnCodecRegistry {
 
     pub fn with_builtins() -> Self {
         let mut registry = Self::new();
+        registry.filters = FilterRegistry::with_builtins();
         for (id, capability) in [
             (CODEC_DICTIONARY, ColumnCodecCapability::Dictionary),
             (CODEC_U32, ColumnCodecCapability::FixedWidth),
@@ -54,12 +58,21 @@ impl ColumnCodecRegistry {
             (CODEC_BITMAP, ColumnCodecCapability::Bitmap),
             (CODEC_U64_OFFSETS, ColumnCodecCapability::Offset),
             (CODEC_PAGED_BYTES, ColumnCodecCapability::PagedBytes),
+            (CODEC_MEMBERSHIP, ColumnCodecCapability::Extension),
         ] {
             registry
                 .register(Arc::new(BuiltinCodec { id, capability }))
                 .expect("built-in column codec IDs are unique and non-zero");
         }
         registry
+    }
+
+    pub fn register_filter(&mut self, algorithm: Arc<dyn FilterAlgorithm>) -> Result<()> {
+        self.filters.register(algorithm)
+    }
+
+    pub fn filters(&self) -> &FilterRegistry {
+        &self.filters
     }
 
     pub fn register(&mut self, codec: Arc<dyn ColumnCodec>) -> Result<()> {

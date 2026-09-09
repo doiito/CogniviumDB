@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+#[cfg(test)]
+mod filter_tests;
 mod point;
 
 use cognivium_common::{Digest, Result, StableError};
@@ -25,21 +27,22 @@ use crate::source::{
 
 #[derive(Debug, Clone)]
 pub struct SegmentReader {
-    source: Arc<dyn ByteSource>,
-    region_start: u64,
+    pub(crate) source: Arc<dyn ByteSource>,
+    pub(crate) region_start: u64,
     region_end: u64,
-    limits: ColumnarLimits,
+    pub(crate) limits: ColumnarLimits,
     groups: Arc<[GroupMetadata]>,
     row_count: usize,
     min_commit: CommitSeq,
     max_commit: CommitSeq,
-    content_digest: [u8; 32],
+    pub(crate) content_digest: [u8; 32],
     file_digest: Digest,
     file_crc32: u32,
-    decoded_groups: RowGroupCachePool,
+    pub(crate) decoded_groups: RowGroupCachePool,
     _cache_registration: Arc<RowGroupCacheRegistration>,
     lazy_counters: Arc<LazyReadCounters>,
-    codec_registry: Arc<ColumnCodecRegistry>,
+    pub(crate) codec_registry: Arc<ColumnCodecRegistry>,
+    pub(crate) filter_counters: Arc<crate::point_filter::FilterReadCounters>,
     format_major: u16,
 }
 
@@ -135,6 +138,9 @@ impl SegmentReader {
             parsed.groups.len(),
             parsed.decoded_estimated_bytes,
         )?;
+        let filter_counters = Arc::new(crate::point_filter::FilterReadCounters::for_groups(
+            &parsed.groups,
+        ));
         Ok(Self {
             source,
             region_start: region.start,
@@ -151,6 +157,7 @@ impl SegmentReader {
             _cache_registration: cache_registration,
             lazy_counters: Arc::new(LazyReadCounters::default()),
             codec_registry,
+            filter_counters,
             format_major: if is_v3 { 3 } else { 2 },
         })
     }
@@ -314,11 +321,15 @@ impl SegmentReader {
         if let Some(rows) = self.decoded_groups.get(&key)? {
             return Ok(rows);
         }
+        self.decode_after_cache_miss(group)
+    }
+
+    fn decode_after_cache_miss(&self, group: &GroupMetadata) -> Result<Arc<[PhysicalRow]>> {
         let block = self.block(group)?;
         let decoded: Arc<[PhysicalRow]> = Arc::from(self.decode_block(group, &block)?);
         let estimated_bytes = decoded_rows_estimate(&decoded)?;
         self.decoded_groups
-            .insert_or_get(key, decoded, estimated_bytes)
+            .insert_or_get(self.cache_key(group), decoded, estimated_bytes)
     }
 
     fn decode_uncached_rows(&self, group: &GroupMetadata) -> Result<Vec<PhysicalRow>> {

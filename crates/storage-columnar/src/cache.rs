@@ -25,12 +25,16 @@ pub struct RowGroupCacheUsage {
 }
 
 #[derive(Debug, Clone)]
-pub struct RowGroupCachePool {
+pub struct ReadCachePool {
     inner: Arc<Mutex<CacheState>>,
     admit_all: Arc<AtomicBool>,
     max_groups: usize,
     max_estimated_bytes: usize,
+    pub(crate) filters: crate::point_filter::FilterCache,
 }
+
+/// Compatibility name for the shared database read-resource pool.
+pub type RowGroupCachePool = ReadCachePool;
 
 #[derive(Debug)]
 pub(crate) struct RowGroupCacheRegistration {
@@ -87,15 +91,21 @@ impl RowGroupCachePool {
             admit_all: Arc::new(AtomicBool::new(true)),
             max_groups,
             max_estimated_bytes,
+            filters: crate::point_filter::FilterCache::new(0, 0),
         })
     }
 
     pub fn from_limits(limits: &ColumnarLimits) -> Result<Self> {
         limits.validate()?;
-        Self::new(
+        let mut pool = Self::new(
             limits.max_cached_row_groups,
             limits.max_cached_row_group_bytes,
-        )
+        )?;
+        pool.filters = crate::point_filter::FilterCache::new(
+            limits.max_filter_cache_entries,
+            limits.max_filter_cache_bytes,
+        );
+        Ok(pool)
     }
 
     pub fn usage(&self) -> Result<RowGroupCacheUsage> {
@@ -120,6 +130,13 @@ impl RowGroupCachePool {
             duplicate_decodes: state.duplicate_decodes,
             pinned_eviction_skips: state.pinned_eviction_skips,
         })
+    }
+
+    pub fn filter_usage(&self) -> Result<cognivium_common::cache::CacheUsage> {
+        self.filters.usage()
+    }
+    pub fn clear_filters(&self) -> Result<()> {
+        self.filters.clear()
     }
 
     pub(crate) fn register_segment(

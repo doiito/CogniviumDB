@@ -228,6 +228,8 @@ pub struct MetricsSnapshot {
     pub storage_point_delta_hits_total: u64,
     pub storage_point_future_runs_pruned_total: u64,
     pub storage_point_range_runs_pruned_total: u64,
+    pub storage_filter: cognivium_storage_columnar::PointFilterUsage,
+    pub storage_filter_cache: cognivium_common::cache::CacheUsage,
     pub storage_last_checkpoint_input_rows: usize,
     pub storage_last_checkpoint_output_segments: usize,
     pub storage_last_checkpoint_max_buffered_rows: usize,

@@ -106,6 +106,7 @@ impl FileReadView {
         snapshot: CommitSeq,
         counts: &mut PointSourceCounts,
     ) -> Result<Option<PhysicalRow>> {
+        let lookup = cognivium_storage_columnar::PointLookup::new(id);
         let eligible_end = self
             .runs
             .partition_point(|run| run.coverage_start() <= snapshot);
@@ -121,7 +122,7 @@ impl FileReadView {
                 continue;
             }
             counts.runs += 1;
-            if let Some(row) = reader.visible(id, snapshot)? {
+            if let Some(row) = reader.visible_with_lookup(&lookup, snapshot)? {
                 // Coverage is disjoint: a tombstone also shadows every older source.
                 return Ok(Some(row));
             }
@@ -134,7 +135,7 @@ impl FileReadView {
             return Ok(None);
         };
         counts.bases += 1;
-        base.visible(id, snapshot)
+        base.visible_with_lookup(&lookup, snapshot)
     }
 }
 
@@ -179,5 +180,9 @@ impl PointReadCounters {
 
 #[cfg(test)]
 mod bench;
+#[cfg(test)]
+mod filter_bench;
+#[cfg(test)]
+mod filter_build_bench;
 #[cfg(test)]
 mod tests;

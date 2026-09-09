@@ -20,7 +20,7 @@ pub(crate) struct FileByteSource {
 }
 
 impl FileByteSource {
-    fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         let path_metadata = symlink_metadata(path).map_err(io_error)?;
         if !path_metadata.file_type().is_file() {
             return Err(corrupt("storage byte source is not a regular file"));

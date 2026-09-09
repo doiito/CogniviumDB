@@ -274,6 +274,8 @@ impl Database {
             storage_source_read_calls: storage.source_read_calls,
             storage_source_read_bytes: storage.source_read_bytes,
             storage_source_read_errors: storage.source_read_errors,
+            storage_filter: storage.filter,
+            storage_filter_cache: storage.filter_cache,
             storage_lazy_metadata_read_calls: storage.lazy_metadata_read_calls,
             storage_lazy_metadata_read_bytes: storage.lazy_metadata_read_bytes,
             storage_lazy_payload_materializations: storage.lazy_payload_materializations,

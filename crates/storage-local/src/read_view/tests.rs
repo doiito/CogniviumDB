@@ -159,9 +159,20 @@ fn delta_and_newest_run_hits_do_not_touch_older_files() {
 
 #[test]
 fn immutable_view_and_full_history_survive_every_publication_kind() {
+    for policy in [
+        cognivium_storage_columnar::PointFilterPolicy::Off,
+        cognivium_storage_columnar::PointFilterPolicy::blocked_bloom12(),
+    ] {
+        check_publication_history(policy);
+    }
+}
+
+fn check_publication_history(policy: cognivium_storage_columnar::PointFilterPolicy) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = config(PayloadCompression::Raw);
     config.compaction_fan_in = 2;
+    config.columnar.point_filter = policy;
+    config.columnar.max_filter_cache_bytes = 4096;
     let storage = LocalStorage::open_with_config(dir.path(), config.clone()).unwrap();
     let mut oracle: BTreeMap<(String, u64), bool> = BTreeMap::new();
     let mut pinned = Vec::new();
@@ -205,6 +216,13 @@ fn immutable_view_and_full_history_survive_every_publication_kind() {
     storage.reclaim_storage().unwrap();
     for (seq, snapshot) in &pinned {
         check(*seq, &**snapshot);
+    }
+    check(40, &*storage.snapshot(CommitSeq(40)).unwrap());
+    let metrics = storage.maintenance_snapshot().unwrap();
+    assert!(metrics.filter_cache.peak_bytes <= 4096);
+    if policy != cognivium_storage_columnar::PointFilterPolicy::Off {
+        assert!(metrics.filter.partitions > 0);
+        assert!(metrics.filter.probes > 0);
     }
     drop(storage);
     let reopened = LocalStorage::open_with_config(dir.path(), config).unwrap();

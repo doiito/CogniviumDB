@@ -16,7 +16,7 @@ use crate::LocalStorage;
 const SAMPLES: usize = 30;
 const QUERIES: usize = 128;
 
-fn row(id: usize, seq: u64, deleted: bool) -> PhysicalRow {
+pub(super) fn row(id: usize, seq: u64, deleted: bool) -> PhysicalRow {
     let mut payload = if deleted {
         Vec::new()
     } else {
@@ -39,7 +39,7 @@ fn row(id: usize, seq: u64, deleted: bool) -> PhysicalRow {
     }
 }
 
-fn publish(storage: &LocalStorage, seq: u64, rows: Vec<PhysicalRow>) {
+pub(super) fn publish(storage: &LocalStorage, seq: u64, rows: Vec<PhysicalRow>) {
     let batch = MutationBatch {
         mutations: rows
             .into_iter()
@@ -94,7 +94,7 @@ fn old_point(
     visible_row_sources(base, &runs, delta, id, seq).unwrap()
 }
 
-fn usage(view: &FileReadView) -> [u64; 7] {
+pub(super) fn usage(view: &FileReadView) -> [u64; 7] {
     view.bases
         .iter()
         .map(Arc::as_ref)
@@ -117,20 +117,20 @@ fn usage(view: &FileReadView) -> [u64; 7] {
         })
 }
 
-fn io_diff(before: [u64; 7], after: [u64; 7]) -> Value {
+pub(super) fn io_diff(before: [u64; 7], after: [u64; 7]) -> Value {
     let delta = std::array::from_fn::<_, 7, _>(|i| after[i] - before[i]);
     json!({"source_calls":delta[0],"source_bytes":delta[1],"metadata_calls":delta[2],
         "metadata_bytes":delta[3],"payload_bytes":delta[4],"payload_extents":delta[5],"materializations":delta[6]})
 }
 
-fn physical_read_bytes() -> Option<u64> {
+pub(super) fn physical_read_bytes() -> Option<u64> {
     std::fs::read_to_string("/proc/self/io")
         .ok()?
         .lines()
         .find_map(|line| line.strip_prefix("read_bytes:")?.trim().parse().ok())
 }
 
-fn percentile(values: &[u64], percent: usize) -> u64 {
+pub(super) fn percentile(values: &[u64], percent: usize) -> u64 {
     let mut sorted = values.to_vec();
     sorted.sort_unstable();
     sorted[(sorted.len() * percent).div_ceil(100) - 1]

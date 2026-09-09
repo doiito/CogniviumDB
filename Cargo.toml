@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/common",
+    "crates/membership",
     "crates/graph-topology",
     "crates/interval",
     "crates/ordered-statistics",

@@ -301,6 +301,10 @@ authority_gets_after="$(echo "${authority_metrics_after}" | sed -n 's/.*"storage
 test -n "${authority_gets_before}"
 test -n "${authority_gets_after}"
 (( authority_gets_after > authority_gets_before ))
+if [[ "${COGNIVIUM_POINT_FILTER:-off}" == 'blocked-bloom-12' ]]; then
+  source scripts/lib/filter-metrics.sh
+  assert_filter_metrics "${authority_metrics_after}"
+fi
 curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-e2e" -H 'authorization: Bearer integration-key' | grep -q '"kind":"episodic"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/execution-receipts/${receipt_id}" -H 'authorization: Bearer integration-key' | grep -q 'inv-e2e'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"MATCH (c:Claim) FOR VALID TIME AS OF 1 AS OF SYSTEM TIME 1 RETURN c","max_rows":10}' | grep -q 'entity:server-1'

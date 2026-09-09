@@ -30,9 +30,9 @@
 
 | 验收面 | 状态 | 当前证据 | 未完成门禁 |
 |---|---|---|---|
-| HDD 存储与资源约束 | Partial | ADR-0048 接纳专用不可变基座+局部增量方向，明确小页/大 extent 分离、稳定 ID、MVCC 后物化、全局覆盖与局部水位分离；已有 positioned source、32 KiB 页、1 MiB extent、delta WAL 前真实预留；ADR-0049 单一不可变 FileReadView 绑定实际文件与提交区间，点查新到旧短路、长版本链逆序组定位、O(1) 文件快照及实际来源计数 | 分级按需目录/filter、每范围 source 硬限额、局部 checkpoint coverage、专用冷索引/向量读取、全进程内存/I/O 账本与按物理设备 QoS；1/2/4 GiB 与超缓存规模、真实 HDD 冷热混合/维护干扰/24h-7d-30d 债务有界认证 |
+| HDD 存储与资源约束 | Partial | ADR-0048/0049 的 positioned source、32 KiB 页、1 MiB extent、delta WAL 前真实预留与不可变 FileReadView；ADR-0050 可选全键分区过滤、独立算法注册、跨 Base/Run/旧快照共享有界缓存，加载前预留并计入 pin/在途值、树目录保守开销；过滤数据按需加载且覆盖 Delete/全历史 | 分级按需权威目录、每范围 source 硬限额、局部 checkpoint coverage、专用冷索引/向量读取、全进程内存/I/O 账本与按物理设备 QoS；1/2/4 GiB 与超缓存规模、真实 HDD 冷热混合/维护干扰/24h-7d-30d 债务有界认证 |
 | 校验、压缩与硬件加速 | Partial | ADR-0048：统一 common CRC-32/IEEE 内核、运行时 auto/portable/hardware、自检与 capability 失败、独立 slicing-by-8/逐 bit oracle；WAL/Base/Run/文件校验收口，Raw 页一次 CRC 同时验证双声明，压缩页保留双校验，eager/lazy 共用有界 decoder；双架构 auto/portable × Raw/adaptive E2E 与跨 kernel 备份硬门禁 | 目标 HDD 和 ARM64 分项/端到端性能；LZ4/字典压缩/整数 SIMD 的独立算法设计与对照；压缩/CRC CPU 账本；未达到收益/回归阈值不得切换默认压缩或启用 io_uring/Direct I/O |
-| 经验证时序点查与负路径 | Partial | ADR-0049 全历史/并发/维护/损坏与实际 HTTP memtable 零文件读取门禁；1/4/16 Run 的三配置、每 case 30 样本持久文件 A/B 保留全部早期/最终数据，最新版本 metadata 17→1 | 热 cache 的缺失/Base 点查仍存在已记录回归，尚未通过全部尾延迟阈值；最坏缺失仍读全部合格来源，需要有界 filter/目录与 source cap，真实 HDD/ARM64 认证仍待完成 |
+| 经验证时序点查与负路径 | Partial | ADR-0049 全历史/并发/维护/损坏与 HTTP memtable 零文件读取门禁；1/4/16 Run 持久文件 A/B 最新版本 metadata 17→1；ADR-0050 开关/预算不足/v2-v3/伪造 CRC 与强摘要/完整历史对拍，精确 row cache 优先、CRC+摘要校验后才允许过滤否定；过滤开启纳入 HTTP 和双向备份门禁配置 | 原热 cache 缺失/Base 回归不能由新功能替代验收；新过滤默认 off，需相同文件 30 样本 A/B、冷过滤缓存/构建/恢复和目标双架构数据；source cap、真实 HDD 与端到端尾延迟认证仍待完成 |
 | strict commit/crash recovery | Partial | frame CRC/marker、sealed hash chain、tail truncation、checkpoint/WAL 对比 | 每个 fsync/rename 故障点矩阵、断电环境 |
 | snapshot/read-your-writes/index lag | Partial | 单提交器、实际 handle watermark 校验、持久 base 后 delta catch-up、reader/activation 并发压测、delta 超限时精确替换并自动 shadow rebuild、损坏/落后时权威重建或查询回退 | 大规模 stale generation 与持续写入 rebuild 压测 |
 | 安全与治理 | Partial | bearer 租户映射、定长比较、输入上限、远程 Context 拒绝；固定 `cargo-audit` 版本并以发布 lock 安装、每次 push 对提交的 `Cargo.lock` 执行 deny-warnings 扫描，提交 `18b3be4` 的远端 run `34248253187` 全绿 | capability/RBAC/ABAC、加密/KMS、删除保留、SBOM/签名/渗透 |

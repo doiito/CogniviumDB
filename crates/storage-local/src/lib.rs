@@ -74,6 +74,8 @@ pub struct StorageMaintenanceSnapshot {
     pub point_delta_hits_total: u64,
     pub point_future_runs_pruned_total: u64,
     pub point_range_runs_pruned_total: u64,
+    pub filter: cognivium_storage_columnar::PointFilterUsage,
+    pub filter_cache: cognivium_common::cache::CacheUsage,
     pub last_checkpoint_input_rows: usize,
     pub last_checkpoint_output_segments: usize,
     pub last_checkpoint_max_buffered_rows: usize,
@@ -376,6 +378,8 @@ impl LocalStorage {
             .max()
             .unwrap_or(0);
         let row_group_cache = self.row_group_cache.usage()?;
+        let filter_cache = self.row_group_cache.filter_usage()?;
+        let mut filter = cognivium_storage_columnar::PointFilterUsage::default();
         let mut source_file_readers = 0usize;
         let mut source_memory_readers = 0usize;
         let mut source_other_readers = 0usize;
@@ -413,6 +417,7 @@ impl LocalStorage {
                 _ => {}
             }
             let usage = reader.source_usage();
+            filter.accumulate(reader.point_filter_usage());
             source_read_calls = source_read_calls.saturating_add(usage.read_calls);
             source_read_bytes = source_read_bytes.saturating_add(usage.read_bytes);
             source_read_errors = source_read_errors.saturating_add(usage.read_errors);
@@ -449,6 +454,8 @@ impl LocalStorage {
         };
         let retained = self.delta_budget.usage();
         Ok(StorageMaintenanceSnapshot {
+            filter,
+            filter_cache,
             logical_head: state.head,
             base_watermark: state.file_view.manifest.base_watermark,
             durable_delta_watermark: state.file_view.manifest.durable_delta_watermark,

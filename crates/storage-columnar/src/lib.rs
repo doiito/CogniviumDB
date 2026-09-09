@@ -8,14 +8,18 @@ mod format_v3;
 mod lazy;
 mod model;
 mod payload_codec;
+mod point_filter;
 mod reader;
 mod source;
 mod stream_encoder;
 
-pub use cache::{RowGroupCachePool, RowGroupCacheUsage};
+pub use cache::{ReadCachePool, RowGroupCachePool, RowGroupCacheUsage};
 pub use column_codec::{ColumnCodec, ColumnCodecCapability, ColumnCodecRegistry};
 pub use lazy::{LazyPhysicalRow, LazyReadUsage};
-pub use model::{ColumnarLimits, PayloadCompression, PhysicalRow, RowHeader, RowOperation};
+pub use model::{
+    ColumnarLimits, PayloadCompression, PhysicalRow, PointFilterPolicy, RowHeader, RowOperation,
+};
+pub use point_filter::{PointFilterUsage, PointLookup};
 pub use reader::{LazyRowCursor, SegmentCursor, SegmentReader};
 pub use source::{
     ByteSource, ByteSourceUsage, MemoryByteSource, SourceBytes, read_source_bytes,
@@ -57,6 +61,10 @@ mod tests {
             max_row_groups: 1_000,
             max_cached_row_groups: 2,
             max_cached_row_group_bytes: 100_000,
+            point_filter: PointFilterPolicy::Off,
+            max_point_filter_bytes: 64 * 1024,
+            max_filter_cache_entries: 16 * 1024,
+            max_filter_cache_bytes: 16 * 1024 * 1024,
             max_row_group_bytes: 100_000,
             max_column_bytes: 90_000,
             max_columns_per_group: 64,

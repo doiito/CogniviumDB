@@ -8,8 +8,10 @@ license = "Apache-2.0"
 [dependencies]
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
+cognivium-membership = { path = "../membership" }
 cognivium-types = { path = "../types" }
 zstd = { version = "0.13.3", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
 
 [lints]
 workspace = true

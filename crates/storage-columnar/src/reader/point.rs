@@ -4,6 +4,7 @@ use cognivium_types::{CommitSeq, ResourceId};
 use std::sync::Arc;
 
 use super::{SegmentReader, corrupt};
+use crate::PointLookup;
 use crate::codec::{decode_authority_visible_header, decode_visible};
 use crate::format_v3;
 use crate::lazy::{LazyPhysicalRow, PayloadPageReader};
@@ -11,6 +12,15 @@ use crate::model::{GroupMetadata, GroupStorage, PhysicalRow};
 
 impl SegmentReader {
     pub fn visible(&self, id: &ResourceId, snapshot: CommitSeq) -> Result<Option<PhysicalRow>> {
+        self.visible_with_lookup(&PointLookup::new(id), snapshot)
+    }
+
+    pub fn visible_with_lookup(
+        &self,
+        lookup: &PointLookup<'_>,
+        snapshot: CommitSeq,
+    ) -> Result<Option<PhysicalRow>> {
+        let id = lookup.id();
         let mut groups = self
             .candidate_groups(id)
             .iter()
@@ -23,9 +33,19 @@ impl SegmentReader {
         let cache_decoded_groups = self.cache_can_hold_all();
         for group in groups {
             let candidate = if cache_decoded_groups {
-                let rows = self.decode(group)?;
+                let rows = if let Some(rows) = self.decoded_groups.get(&self.cache_key(group))? {
+                    rows
+                } else {
+                    if !self.filter_may_contain(group, lookup)? {
+                        continue;
+                    }
+                    self.decode_after_cache_miss(group)?
+                };
                 visible_in_rows(&rows, id, snapshot).cloned()
             } else {
+                if !self.filter_may_contain(group, lookup)? {
+                    continue;
+                }
                 match &group.storage {
                     GroupStorage::V2 => {
                         let block = self.block(group)?;
@@ -108,6 +128,15 @@ impl SegmentReader {
         id: &ResourceId,
         snapshot: CommitSeq,
     ) -> Result<Option<LazyPhysicalRow>> {
+        self.visible_lazy_with_lookup(&PointLookup::new(id), snapshot)
+    }
+
+    pub fn visible_lazy_with_lookup(
+        &self,
+        lookup: &PointLookup<'_>,
+        snapshot: CommitSeq,
+    ) -> Result<Option<LazyPhysicalRow>> {
+        let id = lookup.id();
         for group in self
             .candidate_groups(id)
             .iter()
@@ -123,6 +152,9 @@ impl SegmentReader {
                     LazyPhysicalRow::shared(rows.clone(), index)
                 })
             } else {
+                if !self.filter_may_contain(group, lookup)? {
+                    continue;
+                }
                 match &group.storage {
                     GroupStorage::V2 => {
                         let block = self.block(group)?;

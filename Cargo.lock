@@ -350,6 +350,14 @@ name = "cognivium-interval"
 version = "0.1.0"
 
 [[package]]
+name = "cognivium-membership"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+]
+
+[[package]]
 name = "cognivium-ordered-statistics"
 version = "0.1.0"
 dependencies = [
@@ -415,8 +423,10 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "cognivium-common",
+ "cognivium-membership",
  "cognivium-testkit",
  "cognivium-types",
+ "serde",
  "serde_json",
  "tempfile",
  "zstd",

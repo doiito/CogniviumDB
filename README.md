@@ -71,6 +71,8 @@ HDD 存储与性能验收以 [ADR-0048](docs/adr/0048-hdd-profile-and-checksum-c
 
 [ADR-0049](docs/adr/0049-certified-temporal-point-routing.md) 用不可变文件读视图绑定已验证提交区间：点查命中 memtable 或较新 Run 后停止读取旧来源，同文件长版本链逆序定位；旧快照继续 pin 原文件。该优化降低可避免的读取，不等于已完成每范围 source 硬上限、局部 checkpoint 或真实 HDD 性能认证。
 
+[ADR-0050](docs/adr/0050-partitioned-membership-filters-and-shared-read-cache.md) 增加可注册的完整键成员过滤算法和共享有界过滤缓存。`--point-filter blocked-bloom-12` 显式开启新文件的分区过滤；默认 `off`。过滤器包含删除和历史版本，打开时与权威行核对，按需读取同时验证 CRC 与内容摘要；预算不足回到权威读取。热缓存收益不能代替冷过滤页、构建/恢复成本和真实 HDD 验收。
+
 存储点查的跨版本延迟读取和缓存策略见 [ADR-0044](docs/adr/0044-mvcc-point-selection-before-payload-reads.md)，持久文件对照原始样本见 [性能报告](docs/performance-reports/2026-09-09-point-final.json)。[ADR-0045](docs/adr/0045-logical-object-authority-and-history-migration.md) 已接入 Resource 点查/搜索与 Claim 当前/历史列表的文件快照权威读取，并迁移旧库的 Resource/Claim 完整历史。其他查询、GraphRAG、索引构建和恢复仍依赖 Engine 内存状态；全进程预算及超内存服务尚未完成，精确边界见[需求追踪表](docs/REQUIREMENTS_TRACEABILITY.md)。
 
 ```bash

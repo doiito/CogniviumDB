@@ -1,4 +1,5 @@
 use std::io::{Cursor, Read, Seek, Write};
+use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
@@ -7,7 +8,7 @@ use crate::format_v3::{
     EncodedGroupEntry, begin_encoded_segment, encode_group_into, finish_encoded_segment,
     segment_fixed_estimate,
 };
-use crate::{ColumnarLimits, PhysicalRow};
+use crate::{ColumnCodecRegistry, ColumnarLimits, PhysicalRow, PointFilterPolicy};
 
 const BUFFER_FIXED_ESTIMATE: usize = 256;
 const ROW_BUFFER_ESTIMATE: usize = 96;
@@ -19,6 +20,8 @@ pub struct SegmentEncodeStats {
     pub encoded_bytes: usize,
     pub maximum_buffered_rows: usize,
     pub maximum_buffered_estimated_bytes: usize,
+    pub filter_encoded_bytes: usize,
+    pub maximum_filter_scratch_bytes: usize,
     pub digest: Digest,
     pub crc32: u32,
 }
@@ -41,6 +44,9 @@ pub struct SortedSegmentEncoder<S = Cursor<Vec<u8>>> {
     max_commit: Option<CommitSeq>,
     previous: Option<(ResourceId, CommitSeq)>,
     failed: bool,
+    codecs: Arc<ColumnCodecRegistry>,
+    filter_encoded_bytes: usize,
+    maximum_filter_scratch_bytes: usize,
 }
 
 impl SortedSegmentEncoder<Cursor<Vec<u8>>> {
@@ -60,7 +66,29 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
     }
 
     pub fn with_sink_at(sink: S, region_start: u64, limits: ColumnarLimits) -> Result<Self> {
+        Self::with_sink_at_and_codecs(
+            sink,
+            region_start,
+            limits,
+            Arc::new(ColumnCodecRegistry::with_builtins()),
+        )
+    }
+
+    pub fn with_sink_at_and_codecs(
+        sink: S,
+        region_start: u64,
+        limits: ColumnarLimits,
+        codecs: Arc<ColumnCodecRegistry>,
+    ) -> Result<Self> {
         limits.validate()?;
+        if let PointFilterPolicy::Algorithm { id, version } = limits.point_filter
+            && codecs.filters().algorithm(id, version).is_none()
+        {
+            return Err(StableError::new(
+                "INCOMPATIBLE_FORMAT",
+                "configured membership writer algorithm is not registered",
+            ));
+        }
         let row_group_rows = limits.row_group_rows;
         Ok(Self {
             limits,
@@ -79,6 +107,9 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             max_commit: None,
             previous: None,
             failed: false,
+            codecs,
+            filter_encoded_bytes: 0,
+            maximum_filter_scratch_bytes: 0,
         })
     }
 
@@ -115,6 +146,8 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             encoded_bytes: finished.encoded_bytes,
             maximum_buffered_rows: self.maximum_buffered_rows,
             maximum_buffered_estimated_bytes: self.maximum_buffered_estimated_bytes,
+            filter_encoded_bytes: self.filter_encoded_bytes,
+            maximum_filter_scratch_bytes: self.maximum_filter_scratch_bytes,
             digest: finished.digest,
             crc32: finished.crc32,
         };
@@ -211,14 +244,29 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             .row_count
             .checked_sub(group.len())
             .ok_or_else(|| corrupt("row group start underflow"))?;
-        encode_group_into(
+        let filter_bytes = encode_group_into(
             &mut self.sink,
             &mut self.entries,
             &group,
             first_row,
             self.region_start,
             &self.limits,
+            &self.codecs,
         )?;
+        self.filter_encoded_bytes = self
+            .filter_encoded_bytes
+            .checked_add(filter_bytes)
+            .ok_or_else(|| limit("filter byte count overflow"))?;
+        // During block assembly both the filter column and its output copy live.
+        let scratch = filter_bytes
+            .checked_mul(2)
+            .ok_or_else(|| limit("filter scratch estimate overflow"))?;
+        self.maximum_filter_scratch_bytes = self.maximum_filter_scratch_bytes.max(scratch);
+        self.maximum_buffered_estimated_bytes = self.maximum_buffered_estimated_bytes.max(
+            self.current_buffered_estimated_bytes
+                .checked_add(scratch)
+                .ok_or_else(|| limit("filter buffer estimate overflow"))?,
+        );
         self.current_buffered_estimated_bytes = BUFFER_FIXED_ESTIMATE;
         Ok(())
     }

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use cognivium_common::{Result, StableError};
-use cognivium_storage_columnar::{LazyPhysicalRow, PhysicalRow, SegmentReader};
+use cognivium_storage_columnar::{LazyPhysicalRow, PhysicalRow, PointLookup, SegmentReader};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::DeltaSnapshot;
@@ -45,23 +45,24 @@ fn select_visible<'a>(
     id: &ResourceId,
     snapshot: CommitSeq,
 ) -> Result<Option<PhysicalRow>> {
+    let lookup = PointLookup::new(id);
     if readers
         .clone()
         .all(SegmentReader::point_working_set_fits_cache)
     {
-        return select_cached(readers, delta, id, snapshot);
+        return select_cached(readers, delta, &lookup, snapshot);
     }
     if readers.size_hint().1 == Some(1)
         && delta.visible(id, snapshot).is_none()
         && let Some(reader) = readers.clone().next()
         && reader.point_candidate_group_count(id, snapshot) <= 1
     {
-        return reader.visible(id, snapshot);
+        return reader.visible_with_lookup(&lookup, snapshot);
     }
     let mut commits = BTreeSet::new();
     let mut visible: Option<LazyPhysicalRow> = None;
     for reader in readers {
-        if let Some(candidate) = reader.visible_lazy(id, snapshot)? {
+        if let Some(candidate) = reader.visible_lazy_with_lookup(&lookup, snapshot)? {
             register_commit(&mut commits, candidate.header().commit_seq)?;
             if visible
                 .as_ref()
@@ -86,9 +87,10 @@ fn select_visible<'a>(
 fn select_cached<'a>(
     readers: impl Iterator<Item = &'a SegmentReader>,
     delta: &DeltaSnapshot,
-    id: &ResourceId,
+    lookup: &PointLookup<'_>,
     snapshot: CommitSeq,
 ) -> Result<Option<PhysicalRow>> {
+    let id = lookup.id();
     let mut readers = readers.peekable();
     let memory = delta.visible(id, snapshot);
     let Some(first) = readers.next() else {
@@ -96,12 +98,12 @@ fn select_cached<'a>(
     };
     // One source has no cross-source duplicate proof to allocate or maintain.
     if readers.peek().is_none() && memory.is_none() {
-        return first.visible(id, snapshot);
+        return first.visible_with_lookup(lookup, snapshot);
     }
     let mut commits = BTreeSet::new();
     let mut visible: Option<PhysicalRow> = None;
     for reader in std::iter::once(first).chain(readers) {
-        if let Some(candidate) = reader.visible(id, snapshot)? {
+        if let Some(candidate) = reader.visible_with_lookup(lookup, snapshot)? {
             register_commit(&mut commits, candidate.commit_seq)?;
             if visible
                 .as_ref()
