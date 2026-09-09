@@ -77,6 +77,8 @@ HDD 存储与性能验收以 [ADR-0048](docs/adr/0048-hdd-profile-and-checksum-c
 
 [分区过滤验证记录](docs/PARTITION_FILTER_VERIFICATION.md) 保留 14 份持久文件性能报告：预热过滤缓存可使测试中的最坏缺失点查读取 17→0，但冷过滤页命中增加 I/O，构建/打开和部分命中路径存在回归，尚未达到全面性能启用门槛。
 
+[范围来源预算验证记录](docs/RANGE_SOURCE_VERIFICATION.md) 的 Raw/adaptive 对照在不启用过滤时将缺失点查读取 17→5，并保留文件形成耗时约 2.70×/2.18×、历史读取次数回归及全部原始样本。这是有成本的资源上限，不是实际 HDD 或全面性能认证。
+
 存储点查的跨版本延迟读取和缓存策略见 [ADR-0044](docs/adr/0044-mvcc-point-selection-before-payload-reads.md)，持久文件对照原始样本见 [性能报告](docs/performance-reports/2026-09-09-point-final.json)。[ADR-0045](docs/adr/0045-logical-object-authority-and-history-migration.md) 已接入 Resource 点查/搜索与 Claim 当前/历史列表的文件快照权威读取，并迁移旧库的 Resource/Claim 完整历史。其他查询、GraphRAG、索引构建和恢复仍依赖 Engine 内存状态；全进程预算及超内存服务尚未完成，精确边界见[需求追踪表](docs/REQUIREMENTS_TRACEABILITY.md)。
 
 ```bash
