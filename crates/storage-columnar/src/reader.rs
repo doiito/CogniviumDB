@@ -147,7 +147,7 @@ impl SegmentReader {
                 let rows = self.decode(group)?;
                 visible_in_rows(&rows, id, snapshot).cloned()
             } else {
-                let block = &self.bytes()[group.offset..group.offset + group.length];
+                let block = self.block(group)?;
                 decode_visible(block, &self.limits, id, snapshot)?
             };
             if let Some(row) = candidate
@@ -205,7 +205,7 @@ impl SegmentReader {
         if let Some(rows) = self.decoded_groups.get(&key)? {
             return Ok(rows);
         }
-        let block = &self.bytes()[group.offset..group.offset + group.length];
+        let block = self.block(group)?;
         let decoded: Arc<[PhysicalRow]> = Arc::from(
             decode_group(block, &self.limits, group.offset, group.first_row)
                 .map(|(_, rows)| rows)?,
@@ -216,7 +216,7 @@ impl SegmentReader {
     }
 
     fn decode_uncached_rows(&self, group: &GroupMetadata) -> Result<Vec<PhysicalRow>> {
-        let block = &self.bytes()[group.offset..group.offset + group.length];
+        let block = self.block(group)?;
         decode_group(block, &self.limits, group.offset, group.first_row).map(|(_, rows)| rows)
     }
 
@@ -243,6 +243,20 @@ impl SegmentReader {
 
     fn bytes(&self) -> &[u8] {
         &self.source[self.region_start..self.region_end]
+    }
+
+    fn block(&self, group: &GroupMetadata) -> Result<&[u8]> {
+        let start = self
+            .region_start
+            .checked_add(group.offset)
+            .ok_or_else(|| corrupt("row group source offset overflow"))?;
+        let end = start
+            .checked_add(group.length)
+            .filter(|end| *end <= self.region_end)
+            .ok_or_else(|| corrupt("row group source range is invalid"))?;
+        self.source
+            .get(start..end)
+            .ok_or_else(|| corrupt("row group source is truncated"))
     }
 }
 
