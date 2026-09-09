@@ -1,6 +1,6 @@
 # ADR-0038：跨架构 backup interchange 硬门禁
 
-状态：Accepted
+状态：Implemented
 日期：2026-09-09
 
 ## 背景
@@ -45,3 +45,7 @@ producer artifact 仅服务同一 workflow run，保留 1 天；不发布 releas
 ## 影响
 
 CI 增加两个轻量 consumer job和备份 artifact 传输时间，换取完整持久格式的跨架构恢复证明。该门禁证明兼容性与正确性，不形成 ARM64/x86-64 性能等价声明；双架构性能仍需要独立受控 runner、样本分布和回归阈值。
+
+## 实现与验证证据
+
+提交 `935c0e7` 实现 producer export、短期 artifact 传递和专用 consumer 校验。2026-09-09 的 GitHub Actions run `34291536879` 中，`quality-x86-64`、`quality-arm64`、`audit`、`portable-x86-64-to-arm64` 与 `portable-arm64-to-x86-64` 五个阻断作业全部成功。该证据只覆盖同一提交、当前格式版本的双向互换；旧版本 producer 到当前 consumer 的升级矩阵仍是后续硬门禁，不能从本次结果推断。
