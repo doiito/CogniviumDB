@@ -7,7 +7,9 @@ mod merge;
 mod point;
 mod run;
 
-pub use compact::{CompactionBuildStats, compact_run_bytes, compact_run_into, compact_runs};
+pub use compact::{
+    CompactionBuildStats, coalesce_run_into, compact_run_bytes, compact_run_into, compact_runs,
+};
 pub use cursor::{
     PhysicalMergeCursor, merge_physical_rows, merge_physical_rows_through, rows_after,
 };

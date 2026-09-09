@@ -90,6 +90,28 @@ impl From<CompressionMode> for PayloadCompression {
 
 #[derive(Debug, Clone, Args)]
 struct StorageTuning {
+    #[arg(long, env = "COGNIVIUM_FREEZE_ROWS", default_value_t = 65_536)]
+    freeze_rows: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_MEMTABLE_HARD_ROWS",
+        default_value_t = 1_000_000
+    )]
+    memtable_hard_rows: usize,
+    #[arg(long, env = "COGNIVIUM_MAX_BATCH_ROWS", default_value_t = 100_000)]
+    max_batch_rows: usize,
+    #[arg(long, env = "COGNIVIUM_MAX_COMPACTION_BYTES", default_value_t = 4 * 1024 * 1024 * 1024)]
+    max_compaction_bytes: usize,
+    #[arg(long, env = "COGNIVIUM_RANGE_SOURCE_SOFT_LIMIT", default_value_t = 4)]
+    range_source_soft_limit: usize,
+    #[arg(long, env = "COGNIVIUM_RANGE_SOURCE_HARD_LIMIT", default_value_t = 8)]
+    range_source_hard_limit: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_COMPACTION_PLAN_CANDIDATES",
+        default_value_t = 256
+    )]
+    compaction_plan_candidates: usize,
     #[arg(long, env = "COGNIVIUM_POINT_FILTER", value_enum, default_value_t = PointFilterMode::Off)]
     point_filter: PointFilterMode,
     #[arg(long, env = "COGNIVIUM_FILTER_CACHE_BYTES", default_value_t = 16 * 1024 * 1024)]
@@ -160,12 +182,16 @@ enum Command {
     Verify {
         #[arg(long)]
         data_dir: PathBuf,
+        #[command(flatten)]
+        storage: StorageTuning,
     },
     Backup {
         #[arg(long)]
         data_dir: PathBuf,
         #[arg(long)]
         output: PathBuf,
+        #[command(flatten)]
+        storage: StorageTuning,
     },
     Checkpoint {
         #[arg(long)]
@@ -237,6 +263,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 point_filter = ?storage.point_filter,
                 filter_cache_bytes = storage.filter_cache_bytes,
                 filter_cache_entries = storage.filter_cache_entries,
+                range_source_soft_limit = storage.range_source_soft_limit,
+                range_source_hard_limit = storage.range_source_hard_limit,
+                compaction_plan_candidates = storage.compaction_plan_candidates,
                 memtable_retained_bytes = storage.memtable_retained_bytes,
                 "CogniviumDB is ready"
             );
@@ -251,12 +280,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             result?;
         }
-        Command::Verify { data_dir } => {
-            let database = Database::open(DatabaseConfig::new(data_dir))?;
+        Command::Verify { data_dir, storage } => {
+            let database = Database::open(database_config(data_dir, &storage))?;
             println!("{}", serde_json::to_string_pretty(&database.verify()?)?);
         }
-        Command::Backup { data_dir, output } => {
-            let database = Database::open(DatabaseConfig::new(data_dir))?;
+        Command::Backup {
+            data_dir,
+            output,
+            storage,
+        } => {
+            let database = Database::open(database_config(data_dir, &storage))?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&database.backup(&output)?)?
@@ -272,6 +305,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(data_dir);
+    config.storage.range_source_soft_limit = tuning.range_source_soft_limit;
+    config.storage.range_source_hard_limit = tuning.range_source_hard_limit;
+    config.storage.max_compaction_plan_candidates = tuning.compaction_plan_candidates;
+    config.storage.freeze_rows = tuning.freeze_rows;
+    config.storage.memtable_hard_rows = tuning.memtable_hard_rows;
+    config.storage.max_batch_rows = tuning.max_batch_rows;
+    config.storage.max_compaction_bytes = tuning.max_compaction_bytes;
     config.storage.columnar.point_filter = tuning.point_filter.into();
     config.storage.columnar.max_filter_cache_bytes = tuning.filter_cache_bytes;
     config.storage.columnar.max_filter_cache_entries = tuning.filter_cache_entries;

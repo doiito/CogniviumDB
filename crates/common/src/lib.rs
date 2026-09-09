@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod checksum;
+pub mod closed_ranges;
 
 mod memory;
 pub use memory::{MemoryReservation, MemoryUsage, Retained, SharedMemoryBudget};

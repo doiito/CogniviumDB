@@ -50,7 +50,7 @@ wait_for_ready() {
   return 1
 }
 
-before="$(target/production/cogniviumd verify --data-dir "${backup_dir}")"
+before="$(COGNIVIUM_POINT_FILTER=off target/production/cogniviumd verify --data-dir "${backup_dir}")"
 assert_contains "${before}" '"valid": true' 'initial verify'
 assert_contains "${before}" '"commit_seq": 56' 'commit sequence'
 

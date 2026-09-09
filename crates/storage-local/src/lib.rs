@@ -12,6 +12,8 @@ mod publisher;
 mod read_view;
 mod run_writer;
 mod snapshot;
+mod source_policy;
+pub use source_policy::RangeSourceMetrics;
 mod transaction;
 
 #[cfg(test)]
@@ -76,6 +78,7 @@ pub struct StorageMaintenanceSnapshot {
     pub point_range_runs_pruned_total: u64,
     pub filter: cognivium_storage_columnar::PointFilterUsage,
     pub filter_cache: cognivium_common::cache::CacheUsage,
+    pub range_sources: RangeSourceMetrics,
     pub last_checkpoint_input_rows: usize,
     pub last_checkpoint_output_segments: usize,
     pub last_checkpoint_max_buffered_rows: usize,
@@ -209,6 +212,7 @@ pub struct LocalStorage {
     row_group_cache: RowGroupCachePool,
     delta_budget: SharedMemoryBudget,
     point: Arc<PointReadCounters>,
+    source_policy: source_policy::SourcePolicyCounters,
 }
 
 impl LocalStorage {
@@ -236,11 +240,11 @@ impl LocalStorage {
                 )
             },
         );
-        let startup = lifecycle::reconcile_startup(&directory, &manifest, &config)?;
-        let head = manifest.durable_delta_watermark;
+        let file_view = FileReadView::new(manifest, bases, runs, &config)?;
+        let startup = lifecycle::reconcile_startup(&directory, &file_view.manifest, &config)?;
+        let head = file_view.manifest.durable_delta_watermark;
         let delta_budget = SharedMemoryBudget::new(config.memtable_retained_hard_bytes);
         let delta = DeltaMemTable::with_budget(config.delta_limits(), delta_budget.clone())?;
-        let file_view = FileReadView::new(manifest, bases, runs, &config)?;
         Ok(Self {
             directory,
             config,
@@ -281,6 +285,7 @@ impl LocalStorage {
             row_group_cache,
             delta_budget,
             point: Arc::new(PointReadCounters::default()),
+            source_policy: source_policy::SourcePolicyCounters::default(),
         })
     }
 
@@ -456,6 +461,9 @@ impl LocalStorage {
         Ok(StorageMaintenanceSnapshot {
             filter,
             filter_cache,
+            range_sources: self
+                .source_policy
+                .snapshot(state.file_view.range_sources, &self.config),
             logical_head: state.head,
             base_watermark: state.file_view.manifest.base_watermark,
             durable_delta_watermark: state.file_view.manifest.durable_delta_watermark,

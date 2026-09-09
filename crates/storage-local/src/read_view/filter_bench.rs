@@ -26,7 +26,13 @@ fn filter_usage(view: &FileReadView) -> PointFilterUsage {
     total
 }
 
-fn measure(stores: [&LocalStorage; 2], runs: usize, kind: &str, cold: bool) -> Value {
+pub(super) fn measure(
+    stores: [&LocalStorage; 2],
+    runs: usize,
+    kind: &str,
+    cold: bool,
+    labels: [&str; 2],
+) -> Value {
     let views = stores.map(|store| store.read_state().unwrap().file_view.clone());
     let delta = stores[1].read_state().unwrap().delta.snapshot();
     let durable = runs as u64 + 1;
@@ -107,14 +113,14 @@ fn measure(stores: [&LocalStorage; 2], runs: usize, kind: &str, cold: bool) -> V
     assert!(cache.peak_bytes <= cache.limit_bytes);
     let results = [0, 1].map(|i| {
         json!({
-            "mode":if i == 0 {"off"} else {"on"}, "sample_query_sum_ns":elapsed[i],
+        "mode":labels[i], "sample_query_sum_ns":elapsed[i],
             "p50_ns":percentile(&latencies[i], 50),"p95_ns":percentile(&latencies[i], 95),
             "p99_ns":percentile(&latencies[i], 99),"io":io[i],
             "result_digest":digests[i].finalize().to_hex().as_str()
         })
     });
     eprintln!(
-        "filter runs={runs} kind={kind} cold={cold} P95={}/{} source_calls={}/{}",
+        "point runs={runs} kind={kind} cold={cold} P95={}/{} source_calls={}/{}",
         results[0]["p95_ns"], results[1]["p95_ns"], io[0]["source_calls"], io[1]["source_calls"]
     );
     json!({"kind":kind,"snapshot":seq.0,"results":results,
@@ -175,6 +181,8 @@ fn persistent_partition_filter_ab() {
     let config = LocalStorageConfig {
         compaction_fan_in: 32,
         l0_hard_runs: 32,
+        range_source_soft_limit: 32,
+        range_source_hard_limit: 64,
         columnar: ColumnarLimits {
             row_group_rows: 16,
             max_cached_row_groups: 256,
@@ -218,11 +226,12 @@ fn persistent_partition_filter_ab() {
         (0..16).map(|id| row(id, runs as u64 + 2, false)).collect(),
     );
     let cases = ["latest", "old", "base", "missing", "delta", "delete"]
-        .map(|kind| measure([&baseline, &storage], runs, kind, cold));
+        .map(|kind| measure([&baseline, &storage], runs, kind, cold, ["off", "on"]));
     write_report(report, &json!({"schema":"cognivium-partition-filter-ab-v1", "environment":environment,
         "implementation_revision":command("git", &["rev-parse","HEAD"]).unwrap(),
         "samples":SAMPLES,"queries_per_sample":QUERIES,"alternating_paired_order":true,
-        "runs":runs,"base_sources":1,"same_persistent_files":true,"compression":format!("{compression:?}"),
+        "runs":runs,"range_source_soft_limit":32,"range_source_hard_limit":64,
+        "base_sources":1,"same_persistent_files":true,"compression":format!("{compression:?}"),
         "decoded_cache_budget_per_arm":row_cache,"filter_cache_budget_per_arm":filter_cache,
         "filter_evicted_before_each_query":cold,"payload_bytes":4096,"row_group_rows":16,
         "key_layout":"even IDs, missing odd ID within first group of every source",

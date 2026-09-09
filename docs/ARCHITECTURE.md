@@ -30,10 +30,12 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 - `wal`：带 magic/version/length/CRC/commit-marker 的分段日志、hash chain、Manifest、严格同步和恢复扫描。
 - `storage-columnar`：无 Engine/WAL/文件系统依赖的不可变列式 row-group foundation，提供v2只读兼容与v3可扩展列目录、object-safe codec registry、字典/delta/RLE/bitmap/offset/paged-bytes codec、页级双CRC、raw/adaptive压缩、合并extent读取、内容寻址数据库级cache、MVCC安全延迟物化、有序目录lower-bound和稳定point。
 - `common::memory`：checked 原子共享预算、used/peak/limit 与最后所有者释放的 reservation；计量 allocation estimate，不冒充 RSS。
+- `common::closed_ranges`：借用端点的有界闭区间峰值扫描，返回计数和见证；同端点先 start 后 end，适用于保守来源预算，不混用半开有效时间区间算法。
 - `persistent-map`：无存储/Engine 依赖的泛型不可变 AVL，O(1) root clone、O(log N) floor/更新、按路径共享、失败原子安装和 owned ordered cursor；不要求 key/value 实现 Clone。
 - `storage-delta`：无 Engine/WAL 依赖的共享 MVCC memtable、logical 与 retained 双重 admission、独立自校验 immutable run、惰性 source cursor、稳定 k-way merge、单 row-group incremental encoder 和无版本回收的流式分层 compaction foundation。
 - `storage-local`：组合列式 multi-Base、持久 run 与 bounded memtable；Manifest v4 用有序 ResourceID 范围和连续 commit coverage 原子绑定活动文件，兼容 v1/v2/v3，提供自动 freeze、流式压实、任意 target multi-Base checkpoint、范围二分 point routing、选择性 point decode、单数据库双维度 hard-budget cache、流式批量 scan、pinned snapshot、backup maintenance lease、启动 orphan 协调、两阶段有界回收、bytes/entry admission 和维护快照；只在 WAL durable receipt 之后发布。
 - `storage-local::read_view`：ADR-0049 的不可变 `FileReadView` 是 Manifest 与 reader 的唯一绑定，持久切换前校验区间和实际文件身份；快照 O(1) 共享文件集合。专用点查按 delta→逆序 Run→单 Base 短路，Segment 内逆序候选组；通用归并器继续检查重叠 source 和重复 MVCC key，不继承未经证明的时序假设。
+- `storage-local::source_policy`：ADR-0051 的独立纯规划层，用完整 Run 范围限制每键持久来源数（默认 soft=4/hard=8）；检查输出 hull，不在查询热路径重算重叠。候选窗口受数量、字节和行数约束，评分以剩余 soft 债务与少读写优先；执行层复用 `storage-delta` 的流式归并，跨层 coalesce 不晋升且保留全部版本及连续 coverage。冻结前预检与实际 reader 发布/重开双重强制 hard，不将来源峰值冒充局部 checkpoint 或 WAL 截断证明。
 - `resource-api`：Resource/Entity/Artifact/Chunk、Agent Memory、ExternalProvenanceRef 和 ExecutionReceipt 的稳定契约与有界校验。
 - `scalar`：提供 string/number 显式类型域和精确十进制全序，供 SPI、统计、provider 与权威 evaluator 共同复用。
 - `interval`：无数据库依赖的 safe augmented AVL，按 `(start, value)` 排序并缓存 subtree maximum end，提供半开区间点刺访问、visitor 中止和结构校验。

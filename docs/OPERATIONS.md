@@ -16,13 +16,25 @@ ADR-0049 新增 `storage_point_delta_hits_total`、`storage_point_run_readers_to
 
 ## 可选成员过滤
 
-服务和离线 checkpoint 接受 `--point-filter off|blocked-bloom-12` / `COGNIVIUM_POINT_FILTER`，默认 off。开启不主动重写旧文件；后续 flush、合并和 checkpoint 生成可选过滤列。关闭仍能读取带过滤列的文件，且仍执行完整性与权威覆盖验证；它只禁用过滤加速。库接口可通过版本化 `FilterAlgorithm`/`FilterRegistry` 扩展算法，不能更改已使用 ID/version 的语义。
+serve、verify、backup、checkpoint 接受 `--point-filter off|blocked-bloom-12` / `COGNIVIUM_POINT_FILTER`，默认 off。开启不主动重写旧文件；后续 flush、合并和 checkpoint 生成可选过滤列。关闭仍能读取带过滤列的文件，且仍执行完整性与权威覆盖验证；它只禁用过滤加速。库接口可通过版本化 `FilterAlgorithm`/`FilterRegistry` 扩展算法，不能更改已使用 ID/version 的语义。
 
 `--filter-cache-bytes` / `COGNIVIUM_FILTER_CACHE_BYTES` 默认 16777216；`--filter-cache-entries` / `COGNIVIUM_FILTER_CACHE_ENTRIES` 默认 16384。0 允许禁用缓存，预算不足不会分配后再回收，而是直接读取权威 metadata。过滤缓存与 decoded row cache 分开限额，同一数据库所有活动及旧快照文件共享 pool；两项限额需要相加规划，不代表全进程内存上限。初始分区编码上限 64 KiB，构建时分区和组装输出副本最多新增 128 KiB 字节缓冲估计；不是整个 encoder 的工作集上限。
 
 `/metrics` 的 `storage_filter` 对当前文件 reader 汇总 partitions/encoded_bytes/probes/negatives/bypasses/read_calls/read_bytes/errors；发布新 reader 后其计数重新起算，不能当成跨维护永不回退的进程 counter。`storage_filter_cache` 是共享 pool 的 entries/used_bytes/peak_bytes/limit_bytes/hits/misses/loads/load_errors/duplicate_loads/evictions/bypasses。其字节值包含在途加载和外部 pin 的保守 allocation estimate，不是 RSS；loader panic 会释放 reservation，但不计入返回错误次数。`storage_source_read_calls/bytes` 已包含实际过滤读取，不能只拿减少的 metadata 计数宣称总 I/O 收益。
 
 过滤缓存冷 miss 可能为命中查询增加一次读取，过滤假阳性仍需查权威行。不要把这些开销从性能报告中删掉。已验证过滤分区后续发生损坏会返回 corruption；完整 verify/备份仍须定期执行。完整 row-group cache 命中优先走精确读取，不额外探测过滤器。
+
+## 每键范围的持久增量来源预算
+
+ADR-0051 默认 `--range-source-soft-limit 4` / `COGNIVIUM_RANGE_SOURCE_SOFT_LIMIT`、`--range-source-hard-limit 8` / `COGNIVIUM_RANGE_SOURCE_HARD_LIMIT`，要求 `1 <= soft < hard`。以每个 Run 实际完整 ID 闭区间统计同时覆盖数，包含删除及所有历史版本；互不相交的范围不共享这一计数。超过 soft 后选择时间连续且保留全历史的归并，hard 则是每个已发布/重开读视图的硬门禁。Base、唯一活跃 memtable 各另计至多一个 source；过滤页和行组可能产生多次读取，不能把 hard 当作 HDD seek 上限。
+
+`--compaction-plan-candidates` / `COGNIVIUM_COMPACTION_PLAN_CANDIDATES` 默认 256，限制每次规划评估的窗口数。规划预算、输入 bytes/rows、文件空间、长期 pin 均可阻止维护；不会通过丢历史、跳过中间时间 coverage 或隐式全库 checkpoint 放宽上限。`/metrics` 的 `storage_range_sources` 报告 `peak/nonempty_runs/soft_limit/hard_limit` 和当前进程累计的 `coalesces/coalesce_input_bytes/coalesce_output_bytes/coalesce_elapsed_micros/plan_candidates/plan_budget_exhaustions/freeze_rejections`。这些 encoded bytes 是合并输入/输出文件量，不是设备物理写放大。
+
+可统一配置已有的 `--freeze-rows`（65536）、`--memtable-hard-rows`（1000000）、`--max-batch-rows`（100000）、`--max-compaction-bytes`（4294967296）；环境变量依次为 `COGNIVIUM_FREEZE_ROWS`、`COGNIVIUM_MEMTABLE_HARD_ROWS`、`COGNIVIUM_MAX_BATCH_ROWS`、`COGNIVIUM_MAX_COMPACTION_BYTES`。配置统一校验，例如 hard rows 必须大于 freeze rows，差额至少容纳 max batch rows；这些是运维资源限额，不是测试专用开关。
+
+已有库超过新 hard 时，启动在 orphan 协调前返回 `STORAGE_BACKPRESSURE`，不把它判为文件损坏。显式将 soft/hard 提高到足以打开旧视图后，先 verify 并向全新目标 backup，再离线 checkpoint，校验后恢复目标限额；serve、verify、backup、checkpoint 接收相同存储调优参数。例如诊断性 `--range-source-soft-limit 32 --range-source-hard-limit 64` 仍受全局文件数/字节限额约束，不能长期代替容量规划。收紧配置没有自动回滚旧备份的语义。
+
+运行中不能冻结超限文件时，已确认 WAL 提交留在有界 memtable，读和 readiness 继续正常；后续写在候选内存限额处返回可重试 503，不追加 WAL、不占 head 或幂等键。释放 pin、调整合理资源限制或完成 checkpoint 后可重试同一幂等键。一次失败冻结前已经成功发布的合法归并是独立维护，不倒退其 Manifest generation。
 
 ## 健康状态
 

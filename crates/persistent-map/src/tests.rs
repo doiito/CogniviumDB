@@ -20,6 +20,14 @@ fn compare(map: &PersistentMap<u32, u32>, oracle: &BTreeMap<u32, u32>) {
     check(&map.root, None, None);
     assert_eq!(map.len(), oracle.len());
     assert_eq!(
+        map.first().map(|e| (&e.key, &e.value)),
+        oracle.first_key_value()
+    );
+    assert_eq!(
+        map.last().map(|e| (&e.key, &e.value)),
+        oracle.last_key_value()
+    );
+    assert_eq!(
         map.cursor().map(|e| (e.key, e.value)).collect::<Vec<_>>(),
         oracle.iter().map(|(&k, &v)| (k, v)).collect::<Vec<_>>()
     );

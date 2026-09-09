@@ -6,6 +6,8 @@ use cognivium_types::CommitSeq;
 
 use crate::cursor::PhysicalMergeCursor;
 use crate::{ImmutableRun, MAX_RUN_LEVEL, RunEncodeStats, SortedRunEncoder};
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CompactionBuildStats {
@@ -55,6 +57,37 @@ pub fn compact_run_into<S: Read + Write + Seek>(
             "compaction inputs must share a level and output to the next level",
         ));
     }
+    merge_run_into(runs, output_level, limits, sink)
+}
+
+/// Merge a contiguous time window without a level promotion or history removal.
+/// This is distinct from the strict same-level compaction contract.
+pub fn coalesce_run_into<S: Read + Write + Seek>(
+    runs: &[&ImmutableRun],
+    limits: ColumnarLimits,
+    sink: S,
+) -> Result<(S, CompactionBuildStats, RunEncodeStats)> {
+    if runs.len() < 2 {
+        return Err(StableError::new(
+            "INVALID_COMPACTION",
+            "coalescing requires at least two runs",
+        ));
+    }
+    let output_level = runs
+        .iter()
+        .map(|run| run.level())
+        .max()
+        .expect("two inputs");
+    merge_run_into(runs, output_level, limits, sink)
+}
+
+fn merge_run_into<S: Read + Write + Seek>(
+    runs: &[&ImmutableRun],
+    output_level: u8,
+    limits: ColumnarLimits,
+    sink: S,
+) -> Result<(S, CompactionBuildStats, RunEncodeStats)> {
+    let first = runs.first().expect("validated input count");
     for pair in runs.windows(2) {
         let expected_start = pair[0]
             .coverage_end()

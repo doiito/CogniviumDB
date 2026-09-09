@@ -63,6 +63,24 @@ impl<K: Ord, V> PersistentMap<K, V> {
         &self.budget
     }
 
+    /// Borrow the lowest entry without a cursor allocation or root clone.
+    pub fn first(&self) -> Option<&Entry<K, V>> {
+        let mut node = self.root.as_ref()?;
+        while let Some(next) = node.left.as_ref() {
+            node = next;
+        }
+        Some(&node.entry)
+    }
+
+    /// Borrow the highest entry without constructing a synthetic maximum key.
+    pub fn last(&self) -> Option<&Entry<K, V>> {
+        let mut node = self.root.as_ref()?;
+        while let Some(next) = node.right.as_ref() {
+            node = next;
+        }
+        Some(&node.entry)
+    }
+
     pub fn get(&self, key: &K) -> Option<&V> {
         self.floor(key)
             .filter(|entry| &entry.key == key)

@@ -14,6 +14,7 @@ pub(crate) struct FileReadView {
     pub manifest: manifest::Manifest,
     pub bases: Vec<Arc<SegmentReader>>,
     pub runs: Vec<Arc<ImmutableRun>>,
+    pub range_sources: crate::source_policy::SourceSummary,
 }
 
 impl FileReadView {
@@ -71,10 +72,13 @@ impl FileReadView {
                 return Err(corrupt("Run reader violates the bound temporal coverage"));
             }
         }
+        let range_sources = crate::source_policy::summarize(&runs)?;
+        crate::source_policy::enforce(range_sources, config)?;
         Ok(Arc::new(Self {
             manifest,
             bases,
             runs,
+            range_sources,
         }))
     }
 
@@ -184,5 +188,7 @@ mod bench;
 mod filter_bench;
 #[cfg(test)]
 mod filter_build_bench;
+#[cfg(test)]
+mod source_bench;
 #[cfg(test)]
 mod tests;

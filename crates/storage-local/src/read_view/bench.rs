@@ -322,6 +322,8 @@ fn persistent_temporal_routing_ab() {
     let config = LocalStorageConfig {
         compaction_fan_in: 32,
         l0_hard_runs: 32,
+        range_source_soft_limit: 32,
+        range_source_hard_limit: 64,
         columnar: ColumnarLimits {
             row_group_rows: 16,
             max_cached_row_groups: 256,
@@ -341,6 +343,7 @@ fn persistent_temporal_routing_ab() {
         "payload_bytes":4096,"payload_pattern":"LE ID prefix, repeated commit byte",
         "key_layout":"even IDs; missing odd ID is inside every first row-group range",
         "row_group_rows":config.columnar.row_group_rows,
+        "range_source_soft_limit":config.range_source_soft_limit,"range_source_hard_limit":config.range_source_hard_limit,
         "compression":format!("{compression:?}"),"decoded_cache_budget":cached,
         "decoded_cache_group_budget":config.columnar.max_cached_row_groups,
         "scope":"inter-source routing only; both arms use current intra-segment point reader; not full HTTP/SLO/physical HDD certification",

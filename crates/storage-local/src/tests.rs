@@ -7,6 +7,7 @@ use super::*;
 
 mod history;
 mod point;
+mod range_sources;
 mod retained;
 
 fn maintenance_config(freeze_rows: usize) -> LocalStorageConfig {

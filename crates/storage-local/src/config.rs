@@ -16,6 +16,9 @@ pub struct LocalStorageConfig {
     pub max_active_run_bytes: usize,
     pub l0_hard_runs: usize,
     pub compaction_fan_in: usize,
+    pub range_source_soft_limit: usize,
+    pub range_source_hard_limit: usize,
+    pub max_compaction_plan_candidates: usize,
     pub max_run_level: u8,
     pub max_compaction_bytes: usize,
     pub base_segment_target_rows: usize,
@@ -48,6 +51,9 @@ impl Default for LocalStorageConfig {
             max_active_run_bytes: 16 * 1024 * 1024 * 1024,
             l0_hard_runs: 16,
             compaction_fan_in: 4,
+            range_source_soft_limit: 4,
+            range_source_hard_limit: 8,
+            max_compaction_plan_candidates: 256,
             max_run_level: 8,
             max_compaction_bytes: 4 * 1024 * 1024 * 1024,
             base_segment_target_rows: 250_000,
@@ -84,6 +90,9 @@ impl LocalStorageConfig {
             || self.l0_hard_runs < self.compaction_fan_in
             || self.l0_hard_runs > self.max_active_runs
             || self.compaction_fan_in < 2
+            || self.range_source_soft_limit == 0
+            || self.range_source_soft_limit >= self.range_source_hard_limit
+            || self.max_compaction_plan_candidates == 0
             || self.max_run_level == 0
             || self.max_run_level > MAX_RUN_LEVEL
             || self.max_compaction_bytes == 0

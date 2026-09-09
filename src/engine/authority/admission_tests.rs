@@ -24,6 +24,81 @@ fn wal_bytes(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 #[test]
+fn range_source_pressure_rejects_before_wal_and_same_key_recovers_after_checkpoint() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = DatabaseConfig::new(directory.path());
+    config.storage.range_source_soft_limit = 1;
+    config.storage.range_source_hard_limit = 2;
+    config.storage.freeze_rows = 1;
+    config.storage.max_batch_rows = 16;
+    config.storage.memtable_hard_rows = 32;
+    config.storage.max_compaction_bytes = 1;
+    let db = Database::open(config).unwrap();
+    let mut rejected = None;
+    for seq in 1..=64 {
+        let mut value = request();
+        value.expected_version = (seq > 1).then_some(seq - 1);
+        value
+            .attributes
+            .insert("ordinal".into(), serde_json::json!(seq));
+        let key = format!("range-pressure-{seq}");
+        let before = wal_bytes(directory.path());
+        match db.upsert_resource("tenant", &key, &value) {
+            Ok(result) => assert_eq!(result.commit_seq, seq),
+            Err(error) => {
+                assert!(
+                    matches!(error, Error::Backpressure { ref code, .. } if code == "STORAGE_BACKPRESSURE")
+                );
+                assert_eq!(wal_bytes(directory.path()), before);
+                assert_eq!(db.state.read().unwrap().commit_seq, seq - 1);
+                assert_eq!(db.storage.head().unwrap(), CommitSeq(seq - 1));
+                assert!(db.is_ready());
+                assert!(
+                    !db.storage
+                        .maintenance_snapshot()
+                        .unwrap()
+                        .prepared_write_pending
+                );
+                assert!(
+                    db.storage
+                        .maintenance_snapshot()
+                        .unwrap()
+                        .range_sources
+                        .freeze_rejections
+                        > 0
+                );
+                assert_eq!(
+                    db.storage
+                        .maintenance_snapshot()
+                        .unwrap()
+                        .range_sources
+                        .peak,
+                    2
+                );
+                rejected = Some((seq, key, value));
+                break;
+            }
+        }
+    }
+    let (seq, key, value) =
+        rejected.expect("bounded memtable must eventually reject unflushable source debt");
+    assert!(seq > 2);
+    db.checkpoint().unwrap();
+    let success = db.upsert_resource("tenant", &key, &value).unwrap();
+    assert_eq!(success.commit_seq, seq);
+    assert!(!success.idempotent_replay);
+    assert!(
+        db.upsert_resource("tenant", &key, &value)
+            .unwrap()
+            .idempotent_replay
+    );
+    assert_eq!(
+        db.resource("tenant", "admission", None).unwrap().attributes["ordinal"],
+        serde_json::json!(seq)
+    );
+}
+
+#[test]
 fn retained_admission_rejects_before_any_durable_or_logical_commit() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = DatabaseConfig::new(directory.path());

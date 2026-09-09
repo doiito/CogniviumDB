@@ -282,7 +282,7 @@ checkpoint_output="$(target/production/cogniviumd checkpoint --data-dir "${data_
 assert_contains "${checkpoint_output}" '"commit_seq": 56' 'checkpoint'
 backup_output="$(target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup")"
 assert_contains "${backup_output}" '"commit_seq": 56' 'backup'
-backup_verify_output="$(target/production/cogniviumd verify --data-dir "${test_root}/backup")"
+backup_verify_output="$(COGNIVIUM_POINT_FILTER=off target/production/cogniviumd verify --data-dir "${test_root}/backup")"
 assert_contains "${backup_verify_output}" '"valid": true' 'backup verify'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
@@ -389,5 +389,6 @@ if [[ -n "${export_backup}" ]]; then
 fi
 
 source ./scripts/test-admission-e2e.sh
+source ./scripts/test-source-pressure-e2e.sh
 
 echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN and CSR/CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery and pre-WAL admission/backpressure/cancellation/idempotent retry'

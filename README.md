@@ -69,7 +69,9 @@ cargo run --release --bin cogniviumd -- backup --data-dir ./data --output ./back
 
 HDD 存储与性能验收以 [ADR-0048](docs/adr/0048-hdd-profile-and-checksum-codec-kernels.md) 为规格：控制 source/page/回表与维护债务，区分真实 HDD、虚拟持久盘和热缓存。CRC 保持跨架构 IEEE 格式，支持共通 auto/portable/hardware 内核；Raw 页去重校验，压缩页仍有双 CRC。默认压缩仍为 Raw，未认证的算法和 I/O 后端不会自动启用。
 
-[ADR-0049](docs/adr/0049-certified-temporal-point-routing.md) 用不可变文件读视图绑定已验证提交区间：点查命中 memtable 或较新 Run 后停止读取旧来源，同文件长版本链逆序定位；旧快照继续 pin 原文件。该优化降低可避免的读取，不等于已完成每范围 source 硬上限、局部 checkpoint 或真实 HDD 性能认证。
+[ADR-0049](docs/adr/0049-certified-temporal-point-routing.md) 用不可变文件读视图绑定已验证提交区间：点查命中 memtable 或较新 Run 后停止读取旧来源，同文件长版本链逆序定位；旧快照继续 pin 原文件。
+
+[ADR-0051](docs/adr/0051-bounded-range-sources-and-coverage-preserving-coalescing.md) 将每个完整 ResourceID 的持久增量来源限制为默认 soft=4/hard=8。独立范围规划器选择保留全历史、时间连续的有界归并，并计量输入/输出与维护耗时；无法维护时停止发布超限文件，必要时在 WAL 前返回可重试背压。Base 与活跃 memtable 各另计至多一个来源，这不是设备 I/O 次数上限。旧库超过限额时须显式提高配置执行校验、备份和 checkpoint；局部 checkpoint 与真实 HDD 性能认证仍未完成。
 
 [ADR-0050](docs/adr/0050-partitioned-membership-filters-and-shared-read-cache.md) 增加可注册的完整键成员过滤算法和共享有界过滤缓存。`--point-filter blocked-bloom-12` 显式开启新文件的分区过滤；默认 `off`。过滤器包含删除和历史版本，打开时与权威行核对，按需读取同时验证 CRC 与内容摘要；预算不足回到权威读取。热缓存收益不能代替冷过滤页、构建/恢复成本和真实 HDD 验收。
 

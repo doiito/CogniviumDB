@@ -59,6 +59,9 @@ impl Default for DeltaSnapshot {
 }
 
 impl DeltaSnapshot {
+    pub fn resource_range(&self) -> Option<(&ResourceId, &ResourceId)> {
+        Some((&self.rows.first()?.key.0, &self.rows.last()?.key.0))
+    }
     pub fn len(&self) -> usize {
         self.rows.len()
     }

@@ -1,15 +1,18 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use cognivium_common::{Result, StableError};
-use cognivium_storage_delta::{SortedRunEncoder, compact_run_into};
+use cognivium_storage_delta::{SortedRunEncoder, coalesce_run_into, compact_run_into};
 use cognivium_types::CommitSeq;
 
+use crate::source_policy::{self, MergeKind, MergePlan};
 use crate::{LocalStorage, corrupt, lifecycle, limit};
 use crate::{manifest, publisher, run_writer};
 
 impl LocalStorage {
     pub(crate) fn freeze_locked(&self) -> Result<bool> {
+        self.ensure_freeze_source_budget_locked()?;
         self.best_effort_reclaim_locked();
         let capture = {
             let state = self.read_state()?;
@@ -142,19 +145,18 @@ impl LocalStorage {
         let started = Instant::now();
         let capture = {
             let state = self.read_state()?;
-            let Some((start, end, level)) = self.select_compaction(&state)? else {
+            let Some(plan) = self.select_compaction(&state)? else {
                 return Ok(false);
             };
             (
                 state.file_view.manifest.clone(),
                 state.file_view.bases.clone(),
                 state.file_view.runs.clone(),
-                start,
-                end,
-                level,
+                plan,
             )
         };
-        let (old_manifest, old_bases, old_runs, start, end, level) = capture;
+        let (old_manifest, old_bases, old_runs, plan) = capture;
+        let MergePlan { start, end, kind } = plan;
         lifecycle::ensure_output_space(
             &self.directory,
             lifecycle::maximum_output_bytes(1, &self.config)?,
@@ -170,14 +172,17 @@ impl LocalStorage {
             .iter()
             .map(Arc::as_ref)
             .collect::<Vec<_>>();
-        let output_level = level
-            .checked_add(1)
-            .ok_or_else(|| limit("compaction level exhausted"))?;
         let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
         let name = publisher::run_name(generation, 0);
         let staged = publisher::stage_immutable(&self.directory, &name)?;
-        let (staged, build, encoded) =
-            compact_run_into(&inputs, output_level, self.config.columnar.clone(), staged)?;
+        let (staged, build, encoded) = match kind {
+            MergeKind::Promote(output_level) => {
+                compact_run_into(&inputs, output_level, self.config.columnar.clone(), staged)?
+            }
+            MergeKind::Coalesce => {
+                coalesce_run_into(&inputs, self.config.columnar.clone(), staged)?
+            }
+        };
         if build.input_bytes != input_total || build.output_bytes != encoded.encoded_bytes {
             return Err(corrupt("compaction byte accounting is inconsistent"));
         }
@@ -240,6 +245,19 @@ impl LocalStorage {
             .compactions_total
             .checked_add(1)
             .ok_or_else(|| limit("compaction counter overflow"))?;
+        if kind == MergeKind::Coalesce {
+            self.source_policy.coalesces.fetch_add(1, Ordering::Relaxed);
+            self.source_policy
+                .coalesce_input_bytes
+                .fetch_add(build.input_bytes as u64, Ordering::Relaxed);
+            self.source_policy
+                .coalesce_output_bytes
+                .fetch_add(build.output_bytes as u64, Ordering::Relaxed);
+            self.source_policy.coalesce_elapsed_micros.fetch_add(
+                u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                Ordering::Relaxed,
+            );
+        }
         state.last_compaction_input_rows = build.input_rows;
         state.last_compaction_input_bytes = build.input_bytes;
         state.last_compaction_output_rows = build.output_rows;
@@ -260,36 +278,52 @@ impl LocalStorage {
         Ok(true)
     }
 
-    fn select_compaction(&self, state: &crate::State) -> Result<Option<(usize, usize, u8)>> {
-        let fan_in = self.config.compaction_fan_in;
-        if state.file_view.runs.len() < fan_in
-            || state.file_view.runs.len() != state.file_view.manifest.runs.len()
-        {
-            return Ok(None);
+    fn select_compaction(&self, state: &crate::State) -> Result<Option<MergePlan>> {
+        let search = source_policy::select(
+            &state.file_view.runs,
+            state.file_view.range_sources,
+            &self.config,
+        )?;
+        self.source_policy
+            .plan_candidates
+            .fetch_add(search.candidates as u64, Ordering::Relaxed);
+        if search.exhausted {
+            self.source_policy
+                .plan_budget_exhaustions
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(backpressure("source compaction planning budget exhausted"));
         }
-        for start in 0..=state.file_view.runs.len() - fan_in {
-            let level = state.file_view.manifest.runs[start].level;
-            let end = start + fan_in;
-            if level >= self.config.max_run_level
-                || state.file_view.manifest.runs[start..end]
-                    .iter()
-                    .any(|run| run.level != level)
-            {
-                continue;
+        Ok(search.plan)
+    }
+
+    fn ensure_freeze_source_budget_locked(&self) -> Result<()> {
+        for attempt in 0..2 {
+            let peak = {
+                let state = self.read_state()?;
+                if state.head == state.file_view.manifest.durable_delta_watermark {
+                    return Ok(());
+                }
+                let delta = state.delta.snapshot();
+                let range = delta
+                    .resource_range()
+                    .map(|(a, b)| (a.as_str(), b.as_str()));
+                source_policy::projected_freeze_peak(&state.file_view.runs, range)?
+            };
+            if peak <= self.config.range_source_hard_limit {
+                return Ok(());
             }
-            let bytes =
-                state.file_view.runs[start..end]
-                    .iter()
-                    .try_fold(0usize, |total, run| {
-                        total
-                            .checked_add(run.encoded_len())
-                            .ok_or_else(|| limit("compaction input byte count overflow"))
-                    })?;
-            if bytes <= self.config.max_compaction_bytes {
-                return Ok(Some((start, end, level)));
+            if attempt == 0 {
+                self.compact_until_stable_locked()?;
+            } else {
+                self.source_policy
+                    .freeze_rejections
+                    .fetch_add(1, Ordering::Relaxed);
+                return Err(backpressure(
+                    "freezing the committed memtable would exceed the persistent range source hard limit",
+                ));
             }
         }
-        Ok(None)
+        unreachable!("bounded source pressure retry")
     }
 
     pub(crate) fn record_maintenance_error(&self, error: &StableError) -> Result<()> {
