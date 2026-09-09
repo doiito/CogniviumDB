@@ -1,5 +1,18 @@
 # 性能验证报告
 
+## WAL 前候选构造与发布成本（ADR-0047）
+
+2026-09-09，x86-64、production、WSL2、非独占宿主机。[原始 JSON](performance-reports/2026-09-09-prepared-publication.json) 位于 `/dev-data` ext4；数据操作在内存中，每配置 30 个样本，持有一个旧 snapshot。完整行对拍，prepare 期间 head 不变、cancel 恢复额度、publish 不增加 retained peak。没有 WAL/fsync/自动 freeze，不称 HDD 或 HTTP 性能。
+
+| 初始行 × payload | prepare P95 | publish P95 | cancel P95 |
+|---|---:|---:|---:|
+| 1k × 128 B | 0.7 µs | 0.4 µs | 0.5 µs |
+| 1k × 4 KiB | 1.0 µs | 0.4 µs | 0.5 µs |
+| 10k × 128 B | 0.9 µs | 0.5 µs | 0.6 µs |
+| 10k × 4 KiB | 1.8 µs | 0.6 µs | 0.7 µs |
+
+这些短操作仍受时钟分辨率、调度和 allocator 影响；样本逐次记录，不把亚微秒结果外推为生产 SLO。改造把真实节点预留移到 WAL 前，移除发布时重复校验/转换/树 apply，但未消除 AVL 路径分配成本；下节旧/新纯写入代价仍须继续优化与配对测量。原生 ARM64、真实 HDD 混合负载与全进程预算门禁尚未完成。
+
 ## 活跃 memtable 共享快照与写入代价（ADR-0046）
 
 2026-09-09，production、x86-64、WSL2。最终样本：[active-memtable-final.json](performance-reports/2026-09-09-active-memtable-final.json)；[首轮诊断](performance-reports/2026-09-09-active-memtable.json)与构建重叠，不能作发布阈值。最终轮在本任务构建/测试结束后单独运行，但宿主机非独占。JSON 位于 `/dev-data` ext4；实验数据结构在内存中，不包含 WAL、fsync、磁盘读写或 HTTP，明确不是 HDD 性能测试。
@@ -19,7 +32,7 @@
 
 10k × 4 KiB 初始 retained estimate 为 44,900,000 bytes；新增 480 个版本且保留原 root 后为 47,098,232，释放旧 root 后为 47,055,200，峰值 47,098,936。长读者只增加实际被替换的共享路径，不复制已有 payload。预算测试分别证明最后 lazy handle、snapshot、cursor 和旧 writer 的释放边界，及 freeze/checkpoint/迁移后不重置额度。该估计不含 Engine/索引/恢复、prepared batch、输出、文件目录与 allocator 额外保留，不冒充 RSS。
 
-全量 correctness 与 Raw/低 cache adaptive HTTP E2E 纳入双架构硬门禁；100k、顺序全 scan、freeze/checkpoint 的 30 样本回归、维护干扰、原生 ARM64 性能、真实 HDD/NVMe 受控冷读和超内存认证仍待完成。另一个必须完成的生产边界是把真正的 retained reservation 前移到 WAL prepare 阶段；当前 post-WAL 反压沿用 not-ready/重放恢复语义，详见运维手册。
+全量 correctness 与 Raw/低 cache adaptive HTTP E2E 纳入双架构硬门禁；100k、顺序全 scan、freeze/checkpoint 的 30 样本回归、维护干扰、原生 ARM64 性能、真实 HDD/NVMe 受控冷读和超内存认证仍待完成。本报告初次采样时的 WAL 后 retained 准入窗口，已由 ADR-0047 的真实候选预留关闭；其他真实 post-WAL 故障仍遵循 not-ready/重放恢复语义，详见运维手册。
 
 另补一次实际文件组件集成诊断：[shared-delta-file-100k.json](performance-reports/2026-09-09-shared-delta-file-100k.json)。`/dev-data`、100k × 128 B、Raw、每 10k freeze，共 10 次 freeze/2 次 compaction；Run/Base 各 30 次完整 scan 校验 100k 行及 digest，并验证 reopen、任意 point、checkpoint、pin/reclaim 和后续 delta。发布 58.7k/s，Run/Base scan P95 为 31.6/29.3 ms，单次 checkpoint 304 ms，最大编码缓冲 2048 行/555,264 bytes，进程峰值 RSS 35,204 KiB。physical write 为 49,205,248 bytes，physical read 为 0；它证明共享实现仍通过文件维护流水线，不是 HDD 冷读或超内存认证。发布吞吐低于此前非配对单样本 72.9k/s，不能宣称无回归；需要在同一负载下分离节点分配、校验、编码与 I/O，做旧/新交替对照。这里的 30 次 scan 不充当 30 次独立维护样本，也不改变前述 pending 门禁。
 

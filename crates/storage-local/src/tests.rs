@@ -789,16 +789,7 @@ fn hard_run_limit_keeps_committed_rows_in_memory_then_backpressures_atomically()
             payload: b"value".to_vec(),
         }],
     };
-    let prepared = storage.prepare(&batch).unwrap();
-    let error = storage
-        .publish(
-            prepared,
-            CommitReceipt {
-                commit_seq: CommitSeq(11),
-                durable_lsn: 11,
-            },
-        )
-        .unwrap_err();
+    let error = storage.prepare(&batch).unwrap_err();
     assert_eq!(error.code, "STORAGE_BACKPRESSURE");
     assert!(error.retryable);
     assert_eq!(storage.head().unwrap(), CommitSeq(10));

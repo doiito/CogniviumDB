@@ -368,4 +368,6 @@ if [[ -n "${export_backup}" ]]; then
   assert_contains "${exported_verify_output}" '"valid": true' 'exported backup verify'
 fi
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN and CSR/CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup and restart recovery'
+source ./scripts/test-admission-e2e.sh
+
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/ANN and CSR/CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery and pre-WAL admission/backpressure/cancellation/idempotent retry'

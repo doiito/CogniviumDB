@@ -1649,6 +1649,7 @@ pub(super) fn maintenance_error_code(error: &Error) -> &'static str {
         Error::NotFound => "INDEX_REBUILD_NOT_FOUND",
         Error::Unauthorized | Error::Forbidden => "INDEX_REBUILD_AUTHORIZATION",
         Error::DeadlineExceeded => "INDEX_REBUILD_DEADLINE",
+        Error::Backpressure { .. } => "INDEX_REBUILD_BACKPRESSURE",
     }
 }
 

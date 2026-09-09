@@ -53,7 +53,7 @@ fn old_readers_share_one_budget_across_freeze_checkpoint_and_history_migration()
             commit_seq: CommitSeq(2),
             durable_lsn: 2,
         };
-        let error = storage.publish(write(), receipt()).unwrap_err();
+        let error = storage.prepare(&batch).unwrap_err();
         assert_eq!(error.code, "STORAGE_BACKPRESSURE");
         assert_eq!(storage.head().unwrap(), CommitSeq(1));
         assert_eq!(pinned.get(&id).unwrap(), Some(vec![1; 1500]));

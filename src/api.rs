@@ -833,14 +833,15 @@ impl From<Error> for ApiError {
 
 #[derive(Debug, Serialize)]
 struct ErrorEnvelope {
-    code: &'static str,
+    code: String,
+    retryable: bool,
     message: String,
     trace_id: String,
     details: HashMap<String, String>,
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, code) = match self.error {
+        let (status, code) = match &self.error {
             Error::Unauthorized => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED"),
             Error::Forbidden => (StatusCode::FORBIDDEN, "FORBIDDEN"),
             Error::NotFound => (StatusCode::NOT_FOUND, "NOT_FOUND"),
@@ -849,6 +850,7 @@ impl IntoResponse for ApiError {
             }
             Error::Conflict(_) | Error::AlreadyOpen(_) => (StatusCode::CONFLICT, "CONFLICT"),
             Error::DeadlineExceeded => (StatusCode::REQUEST_TIMEOUT, "DEADLINE_EXCEEDED"),
+            Error::Backpressure { code, .. } => (StatusCode::SERVICE_UNAVAILABLE, code.as_str()),
             Error::Io(_) | Error::Corruption { .. } | Error::IncompatibleFormat(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
             }
@@ -856,7 +858,8 @@ impl IntoResponse for ApiError {
         (
             status,
             Json(ErrorEnvelope {
-                code,
+                code: code.to_owned(),
+                retryable: matches!(self.error, Error::Backpressure { .. }),
                 message: self.error.to_string(),
                 trace_id: self.trace_id,
                 details: HashMap::new(),

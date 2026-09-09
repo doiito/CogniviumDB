@@ -2,6 +2,8 @@
 
 mod memory;
 pub use memory::{MemoryReservation, MemoryUsage, Retained, SharedMemoryBudget};
+mod exclusive;
+pub use exclusive::{ExclusiveGate, ExclusivePermit};
 
 use std::fmt;
 use std::time::{Duration, Instant};

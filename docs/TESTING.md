@@ -12,6 +12,10 @@
 
 ## 合并门禁
 
+ADR-0047 验证 owned permit 并发/归属/跨线程与 Drop、pending 视图不可见与全部维护入口 fail-fast、错误数据库/provider/receipt 拒绝、取消释放及 WAL 前 flush/retry。测试占满 prepare 后剩余额度，仍须无额外 retained 分配地发布同一候选。Engine 对 ingest、promotion、Claim transition、Resource、Context、Shape 六类入口逐一验证低预算拒绝后 WAL 文件逐字节不变、序号/对象/幂等不变与 ready 成功；另覆盖旧 reader 释放后同 key 重试及 WAL 锁异常自动取消。真实 HTTP E2E 在低预算库断言 503/稳定 code/retryable、零提交和正常 ready，再以合理额度重启原库，原 key 首次成功并可幂等重放。Raw/adaptive 和两个原生架构都执行。
+
+手动预备/发布成本：设置 `COGNIVIUM_ADMISSION_BENCH_REPORT` 为持久目录内尚不存在的 JSON，运行 `cargo test --locked --offline --profile production -p cognivium-storage-local transaction::bench::prepared_publication_cost -- --ignored --nocapture`。固定旧 reader、1k/10k × 128 B/4 KiB、30 样本，逐次验证 head/完整行 oracle 与取消后额度归还。分项不含 WAL/fsync/自动 freeze，不能作为 HDD、HTTP 或全局内存门禁。
+
 ADR-0046 增加共享预算并发/溢出/最后所有者释放、持久 AVL 随机 BTreeMap oracle/所有旋转/排序与逆序/替换删除/floor 边界/旧 root/非 Clone value/跨线程 cursor，以及插入、替换、删除预算失败原子性测试。Delta 验证所有版本的历史快照、共享 payload 地址、零 retained 增量快照、批次中途预算失败回滚、lazy locator 脱离 writer/cursor 后仍计费、并发读取与 early stop。真实文件测试覆盖同一 pool 在 freeze/checkpoint/历史迁移和旧 writer Drop 后的 pin、反压与释放恢复、任意 target checkpoint 和 reopen。HTTP E2E 在 checkpoint 重启后追加两个 Resource 版本，检查非空 memtable、retained 指标、当前值、历史值及关闭区间。
 
 手动非空 memtable A/B：设置 `COGNIVIUM_MEMTABLE_BENCH_REPORT` 为持久目录内尚不存在的 JSON，运行 `cargo test --locked --offline --profile production -p cognivium-storage-delta memtable::bench::active_memtable_ab -- --ignored --nocapture`。1k/10k × 128 B/4 KiB，30 组交替顺序；分别测 snapshot、snapshot+point、首 16 行 cursor、固定旧 reader 下写入和 used/peak。对照是原 BTree 深拷贝；纯写入对照不含共同 admission 校验，作为容器成本基线单列。报告保留全部样本；这是 CPU/内存实验，不计 WAL、HDD 吞吐或进程 RSS。不能把普通 CI 跳过该 ignored 测试算作性能通过。

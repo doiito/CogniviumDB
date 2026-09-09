@@ -212,6 +212,7 @@ pub struct MetricsSnapshot {
     pub storage_memtable_retained_bytes: usize,
     pub storage_memtable_retained_peak_bytes: usize,
     pub storage_memtable_retained_limit_bytes: usize,
+    pub storage_prepared_write_pending: bool,
     pub storage_base_segments: usize,
     pub storage_base_rows: u64,
     pub storage_base_bytes: u64,

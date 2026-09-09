@@ -64,6 +64,12 @@ pub(super) fn load_checkpoint_records(
 }
 
 pub(super) fn storage_error(error: cognivium_common::StableError) -> Error {
+    if error.retryable {
+        return Error::Backpressure {
+            code: error.code,
+            message: error.message,
+        };
+    }
     Error::Corruption {
         offset: 0,
         reason: format!("storage {}: {}", error.code, error.message),

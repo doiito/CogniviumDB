@@ -4,7 +4,9 @@
 
 [ADR-0046](adr/0046-shared-memtable-snapshots-and-retained-memory.md) 将活跃 memtable 改为不可变共享 AVL：捕获快照只复制 root 引用，更新只构建平衡路径；有序 owned cursor 供 scan、freeze、checkpoint 和历史迁移逐行消费。lazy row 持有 payload 及其 RAII reservation，只有胜出行才物化。一个数据库的所有新旧 memtable、快照和行句柄共享 retained allocation 硬预算，不能通过 flush 或迁移重置额度。
 
-恢复仍全量重建 Engine 状态；Cypher、GraphRAG、其他对象域、索引构建/统计与写入验证尚未全部转为文件权威路径。初期迁移排序只保存键和借用引用，但仍随版本数增长。delta retained estimate 不包含这些内存、预备事务、文件目录、输出和操作系统缓存。统一全进程预算和移除这些 payload 副本，是超内存生产部署的前置要求。
+[ADR-0047](adr/0047-pre-wal-admission-and-owned-prepared-publication.md) 在 WAL 前构造并实际预留完整 delta 候选。不可复制的 prepared 凭证绑定数据库实例、下一提交序号及 Manifest generation；publish 消费同一候选，不再分配 delta 节点。`common::ExclusiveGate` 的 owned permit 协调 pending 与维护，不跨 WAL 持有存储 mutex；读者仍见已发布视图。取消归还预算，竞争写入/维护返回可重试 busy，指标保持可读。
+
+恢复仍全量重建 Engine 状态；Cypher、GraphRAG、其他对象域、索引构建/统计与写入验证尚未全部转为文件权威路径。初期迁移排序只保存键和借用引用，但仍随版本数增长。delta retained estimate 已包含 prepared 候选，但不包含上述内存、请求/WAL 编码及临时转换数组、文件目录、输出和操作系统缓存。统一全进程预算和移除这些 payload 副本，是超内存生产部署的前置要求。
 
 ## 不变量
 

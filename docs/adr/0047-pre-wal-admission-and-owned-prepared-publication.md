@@ -1,6 +1,6 @@
 # ADR 0047：WAL 前 admission 与可消费的预备发布凭证
 
-- 状态：Accepted；先设计，再实现与验证
+- 状态：Implemented；本地功能/E2E 通过，发布仍受双架构 CI 与完整生产认证约束
 - 日期：2026-09-09
 - 关联：ADR-0045/0046；严格提交、快照隔离、共享保留预算、模块化与双架构门禁
 
@@ -47,3 +47,9 @@ Prepared 只保留候选树、不可变元数据和 permit，不额外保留完�
 - Engine：retained 不足时 WAL byte/head、storage/Engine head、对象、幂等状态均不变且 readiness 保持成功；释放 pinned reader 后相同幂等键可首次成功提交；WAL 前异常 Drop 不泄漏 slot；WAL durable 后重放仍恢复投影；所有提交族复用统一边界。
 - HTTP：低 retained 配置启动真实服务，请求得到 503/稳定 retryable code、readiness 仍成功、head 不增长；以合理容量重开后同一 key 成功。Raw 与 adaptive、原生两架构均执行，不只测试 Error 枚举映射。
 - 3000 行、依赖/正式文档边界、fmt/clippy/full tests、E2E、audit、双向 backup 全部为硬门禁；需求矩阵和运维文档同步新旧契约及仍未完成范围。
+
+## 验证证据与剩余范围
+
+新增通用 permit、storage 候选生命周期、六类 Engine 提交入口及真实 HTTP 反压测试。低预算测试先在旧实现复现 WAL 已追加后才失败的问题，再验证修复后 WAL 文件逐字节不变、head/幂等不变、ready 正常；长期 reader 释放后同一 key 可提交，WAL 锁异常也不泄漏候选。实际占满剩余 pool 后仍能发布且使用同一 payload 地址，证明不是瞬时 free-byte 检查。
+
+[prepared-publication 原始报告](../performance-reports/2026-09-09-prepared-publication.json) 保存 1k/10k × 128 B/4 KiB、每项 30 样本的 prepare/publish/cancel 分项和可见性 oracle。仅测 CPU、无 WAL/fsync/自动文件维护，不构成 HDD 吞吐或 ARM64 性能认证；也不表示 ADR-0046 的 AVL 写入分配成本已解决。全进程、WAL 空间和同步索引最坏容量的真实预留仍需后续独立设计。

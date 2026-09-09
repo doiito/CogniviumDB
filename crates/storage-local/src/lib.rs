@@ -11,6 +11,7 @@ mod manifest;
 mod publisher;
 mod run_writer;
 mod snapshot;
+mod transaction;
 
 #[cfg(test)]
 mod point_bench;
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
-use cognivium_common::{Result, SharedMemoryBudget, StableError};
+use cognivium_common::{ExclusiveGate, Result, SharedMemoryBudget, StableError};
 use cognivium_storage_api::{
     Checkpoint, CommitReceipt, MutationBatch, MutationOperation, PreparedWrite, SnapshotReader,
     StorageEngine,
@@ -52,6 +53,7 @@ pub struct StorageMaintenanceSnapshot {
     pub memtable_retained_bytes: usize,
     pub memtable_retained_peak_bytes: usize,
     pub memtable_retained_limit_bytes: usize,
+    pub prepared_write_pending: bool,
     pub base_segments: usize,
     pub base_rows: u64,
     pub base_bytes: u64,
@@ -194,6 +196,7 @@ pub struct LocalStorage {
     config: LocalStorageConfig,
     state: RwLock<State>,
     maintenance: Mutex<()>,
+    prepared_gate: ExclusiveGate,
     row_group_cache: RowGroupCachePool,
     delta_budget: SharedMemoryBudget,
     point_gets_total: Arc<AtomicU64>,
@@ -267,6 +270,7 @@ impl LocalStorage {
                 last_checkpoint_elapsed_micros: 0,
             }),
             maintenance: Mutex::new(()),
+            prepared_gate: ExclusiveGate::default(),
             row_group_cache,
             delta_budget,
             point_gets_total: Arc::new(AtomicU64::new(0)),
@@ -292,7 +296,7 @@ impl LocalStorage {
     }
 
     pub fn maintenance_snapshot(&self) -> Result<StorageMaintenanceSnapshot> {
-        let _maintenance = self.lock_maintenance()?;
+        let _maintenance = self.lock_maintenance_raw()?;
         let managed_bytes = lifecycle::managed_directory_bytes(&self.directory, &self.config)?;
         let state = self.read_state()?;
         let mut levels = BTreeMap::<u8, (usize, usize)>::new();
@@ -428,6 +432,7 @@ impl LocalStorage {
             memtable_retained_bytes: retained.used,
             memtable_retained_peak_bytes: retained.peak,
             memtable_retained_limit_bytes: retained.limit,
+            prepared_write_pending: self.prepared_gate.is_held(),
             base_segments,
             base_rows,
             base_bytes,
@@ -539,6 +544,14 @@ impl LocalStorage {
     }
 
     pub(crate) fn lock_maintenance(&self) -> Result<MutexGuard<'_, ()>> {
+        let guard = self.lock_maintenance_raw()?;
+        if self.prepared_gate.is_held() {
+            return Err(transaction::pending());
+        }
+        Ok(guard)
+    }
+
+    fn lock_maintenance_raw(&self) -> Result<MutexGuard<'_, ()>> {
         self.maintenance
             .lock()
             .map_err(|_| StableError::new("LOCK_POISONED", "storage maintenance lock poisoned"))
@@ -579,21 +592,6 @@ impl LocalStorage {
     }
 }
 
-#[derive(Debug, Clone)]
-struct Prepared {
-    batch: MutationBatch,
-}
-
-impl PreparedWrite for Prepared {
-    fn mutation_count(&self) -> usize {
-        self.batch.mutations.len()
-    }
-
-    fn mutations(&self) -> &MutationBatch {
-        &self.batch
-    }
-}
-
 impl StorageEngine for LocalStorage {
     fn snapshot(&self, seq: CommitSeq) -> Result<Box<dyn SnapshotReader>> {
         let state = self.read_state()?;
@@ -614,77 +612,11 @@ impl StorageEngine for LocalStorage {
     }
 
     fn prepare(&self, batch: &MutationBatch) -> Result<Box<dyn PreparedWrite>> {
-        self.validate_batch(batch)?;
-        Ok(Box::new(Prepared {
-            batch: batch.clone(),
-        }))
+        self.prepare_candidate(batch)
     }
 
     fn publish(&self, write: Box<dyn PreparedWrite>, receipt: CommitReceipt) -> Result<()> {
-        self.validate_batch(write.mutations())?;
-        if write.mutation_count() != write.mutations().mutations.len() {
-            return Err(StableError::new(
-                "INVALID_PREPARED_WRITE",
-                "prepared write or durable receipt is inconsistent",
-            ));
-        }
-        let rows = write
-            .mutations()
-            .mutations
-            .iter()
-            .map(|mutation| PhysicalRow {
-                resource_id: mutation.resource_id.clone(),
-                commit_seq: receipt.commit_seq,
-                type_url: mutation.type_url.clone(),
-                schema_version: mutation.schema_version,
-                operation: to_row_operation(mutation.operation),
-                payload: mutation.payload.clone(),
-            })
-            .collect::<Vec<_>>();
-        let _maintenance = self.lock_maintenance()?;
-        let mut attempted_recovery = false;
-        loop {
-            let mut state = self
-                .state
-                .write()
-                .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?;
-            let expected = state
-                .head
-                .0
-                .checked_add(1)
-                .ok_or_else(|| limit("storage commit sequence exhausted"))?;
-            if receipt.commit_seq != CommitSeq(expected) {
-                return Err(StableError::new(
-                    "COMMIT_SEQUENCE_GAP",
-                    "storage publish sequence is not contiguous",
-                ));
-            }
-            match state.delta.apply(&rows) {
-                Ok(()) => {
-                    state.head = receipt.commit_seq;
-                    let should_freeze = state.delta.len() >= self.config.freeze_rows
-                        || state.delta.logical_bytes() >= self.config.freeze_bytes;
-                    drop(state);
-                    if should_freeze
-                        && let Err(error) = self
-                            .freeze_locked()
-                            .and_then(|_| self.compact_until_stable_locked().map(|_| ()))
-                    {
-                        self.record_maintenance_error(&error)?;
-                    }
-                    return Ok(());
-                }
-                Err(error) if error.code == "STORAGE_BACKPRESSURE" && !attempted_recovery => {
-                    drop(state);
-                    attempted_recovery = true;
-                    self.compact_until_stable_locked()?;
-                    if !self.freeze_locked()? {
-                        return Err(error);
-                    }
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        self.publish_candidate(write, receipt)
     }
 
     fn checkpoint(&self, target: CommitSeq) -> Result<Checkpoint> {

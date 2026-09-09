@@ -5,6 +5,8 @@ use cognivium_storage_api::{HistoryMutation, PreparedWrite, SnapshotReader};
 use serde::{Deserialize, de::DeserializeOwned};
 
 #[cfg(test)]
+mod admission_tests;
+#[cfg(test)]
 mod bench;
 mod migration;
 mod read;
@@ -175,9 +177,16 @@ impl Database {
                 "authority storage requires recovery before another commit".into(),
             ));
         }
-        self.storage
+        let prepared = self
+            .storage
             .prepare(&storage_record_batch(&state, record, true)?)
-            .map_err(storage_error)
+            .map_err(storage_error)?;
+        if prepared.commit_seq().0 != record.commit_seq() {
+            return Err(Error::Conflict(
+                "prepared storage sequence does not match the durable record".into(),
+            ));
+        }
+        Ok(prepared)
     }
 
     pub(super) fn publish_prepared_record(&self, prepared: Box<dyn PreparedWrite>, seq: u64) {

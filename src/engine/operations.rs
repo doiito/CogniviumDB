@@ -227,6 +227,7 @@ impl Database {
             storage_memtable_retained_bytes: storage.memtable_retained_bytes,
             storage_memtable_retained_peak_bytes: storage.memtable_retained_peak_bytes,
             storage_memtable_retained_limit_bytes: storage.memtable_retained_limit_bytes,
+            storage_prepared_write_pending: storage.prepared_write_pending,
             storage_base_segments: storage.base_segments,
             storage_base_rows: storage.base_rows,
             storage_base_bytes: storage.base_bytes,

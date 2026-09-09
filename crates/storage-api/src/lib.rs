@@ -82,14 +82,20 @@ pub trait SnapshotReader: Send + Sync {
     }
 }
 
-pub trait PreparedWrite: Send {
+/// An owned, provider-bound capability. Drop cancels an uncommitted candidate.
+/// A provider must reserve its publication allocations before returning it.
+pub trait PreparedWrite: Send + std::fmt::Debug {
     fn mutation_count(&self) -> usize;
-    fn mutations(&self) -> &MutationBatch;
+    fn commit_seq(&self) -> CommitSeq;
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send>;
 }
 
 pub trait StorageEngine: Send + Sync {
     fn snapshot(&self, seq: CommitSeq) -> Result<Box<dyn SnapshotReader>>;
+    /// Prepare the next contiguous commit before the caller makes its WAL durable.
+    /// Pending preparations may reject competing mutation/maintenance admission.
     fn prepare(&self, batch: &MutationBatch) -> Result<Box<dyn PreparedWrite>>;
+    /// Consume the same capability; no re-admission of its reserved allocations.
     fn publish(&self, write: Box<dyn PreparedWrite>, receipt: CommitReceipt) -> Result<()>;
     fn checkpoint(&self, target: CommitSeq) -> Result<Checkpoint>;
 }

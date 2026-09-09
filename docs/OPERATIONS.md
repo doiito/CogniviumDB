@@ -28,7 +28,9 @@ post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run
 
 `--memtable-retained-bytes` / `COGNIVIUM_MEMTABLE_RETAINED_BYTES` 设置数据库唯一 delta retained pool，默认 2 GiB，0 非法。指标为 `storage_memtable_retained_bytes`、`storage_memtable_retained_peak_bytes`、`storage_memtable_retained_limit_bytes`；`storage_memtable_bytes` 仍是活跃行的 logical bytes。快照不复制树或 payload，但长读者会保留旧节点；flush/checkpoint/迁移后活跃行可为 0 而 retained 非 0，这是正常 pin。达到限额返回可重试 `STORAGE_BACKPRESSURE`；释放旧 reader 后才恢复额度，不能靠新建 memtable 绕过。估计覆盖节点、entry、行、各自所有的 buffer 和保守分配开销，不等于 allocator RSS 或进程上限。
 
-存储 `prepare` 当前只验证批次语义与逻辑大小，retained admission 发生在 `publish`。Engine 若在 WAL durable 后遇到该反压，会保留已提交事务、标记 not-ready，并拒绝落后存储的权威读取及后续提交；需要在释放 reader/合理配置容量后重开重放。不得把失败重试当成事务未提交或更换幂等键。将保留预算预留推进到 WAL 前且保证发布消费同一 reservation，是后续生产 admission 的必要工作；当前版本仍为 Production Preview。
+存储 `prepare` 在 WAL 前验证并构造拥有真实 reservation 的 delta 候选，`publish` 只安装该候选。容量不足时可先维护已提交前缀再重试一次，仍不足则 HTTP 503、`STORAGE_BACKPRESSURE`、`retryable=true`；该准入拒绝不追加 WAL、不消耗提交序号或幂等键，readiness 保持正常。释放旧 reader 后可以直接以同一幂等键重试；额度小于最小事务时需合理调整配置。`storage_prepared_write_pending` 表示有未消费凭证；期间竞争 prepare、checkpoint/flush/compact/reclaim/backup 返回 `STORAGE_WRITE_PENDING`，不阻塞等待凭证，snapshot/head/metrics 仍可读。库调用者必须发布或 Drop 凭证，不能永久泄漏。
+
+上述保证只针对 WAL 前的 delta 准入失败。真实 WAL I/O、锁损坏或 WAL durable 后异常不能当成明确回滚；存储发布落后时仍进入 not-ready/受控重放，保留原幂等键查询提交结果，不能换 key 盲目重写。请求解析、WAL 编码、Engine/索引和恢复尚未纳入全进程 governor；当前版本仍为 Production Preview。详见 [ADR-0047](adr/0047-pre-wal-admission-and-owned-prepared-publication.md)。
 
 服务和离线 checkpoint 的 `--row-group-cache-bytes` / `COGNIVIUM_ROW_GROUP_CACHE_BYTES` 设置唯一 pool 的 byte 上限，默认 64 MiB，0 为非法值。超预算 point 按 ADR-0044 先归并 Base/Run/memtable 可见头部，仅物化 winner；完整集合可容纳时保留整行 cache 策略。该额度只约束存储 row-group cache，当前 Engine 恢复的完整内存状态和索引另有占用，不能将其用作进程内存上限。
 

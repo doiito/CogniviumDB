@@ -20,6 +20,8 @@ pub enum Error {
     NotFound,
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("{code}: {message}")]
+    Backpressure { code: String, message: String },
     #[error("unauthorized")]
     Unauthorized,
     #[error("forbidden")]
