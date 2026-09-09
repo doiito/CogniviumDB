@@ -39,6 +39,10 @@
 
 迁移覆盖标记也在这次 Manifest 切换中写入，带 projection version 和覆盖 head。正常提交将标记与 record/object/closure 一起更新。缺失或落后的标记触发完整历史增补并 byte-identity 核对；未知版本或超前水位启动失败。任何已存在的冲突对象不得被迁移覆盖。仅标记齐全不能替代故障测试、格式校验和历史 oracle。
 
+恢复窗口复核补充：启动若发现原持久 head 尚未完整覆盖，后续 WAL tail 虽可发布对象/closure，但**不得发布完整覆盖标记**。即使 tail 中途自动 freeze/compaction 后崩溃，下一次启动仍必须识别为未迁移；仅最终历史增补的原子 Manifest 切换才建立完整覆盖证明。新的正常提交只在成功迁移并完成 open 后执行。回归测试必须显式持久化迁移前 tail，然后销毁进程状态重开，不能只测一次不中断的迁移。
+
+覆盖键按 head 独立命名 `system:object-projection:1:coverage:{head:020}`，不在一个全局 ID 下累计每个事务的 MVCC 版本。启动对已知 head 做单键检查，不遍历覆盖历史；每个 coverage key 至多一条记录，避免单一全局历史不断跨 group 增长及触发单 ID 段上限。前一实现的全局键不作为新完整性证明，缺失新键时执行幂等增补并保留旧物理历史。覆盖记录的总体空间仍需后续安全保留策略治理，不能将键分散误称为已经解决所有空间增长。
+
 ## 性能与故障裁决
 
 关闭边界是小 payload，只在历史查询需要时读取；对象仍使用已实现的 metadata-first 点查与 paged payload。迁移一趟归并旧历史和有序新增历史，按已有目标段大小输出；不把新对象全部收集为 PhysicalRow Vec。查询释放 Engine 锁后才做文件 I/O。
