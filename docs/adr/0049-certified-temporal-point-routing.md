@@ -46,3 +46,13 @@ FileReadView 只共享已存在的有界 reader 元数据，不引入全量 ID �
 - 真实 HTTP 验证非空 memtable 的 Resource 当前/历史读取不增加文件 source I/O；文件路径与现有损坏/readiness 检查保持 fail-closed。
 - 30 样本交替 A/B 使用改造前通用合并作为 oracle 与旧读取工作量基线；不能用修改后同一短路函数充当旧算法。真实工作盘但 OS cache 未受控时只报告暖缓存/未知，不声称 HDD 冷读或完整 SLO。
 - 3000 行、safe/依赖方向、fmt/clippy/workspace、auto/portable × Raw/adaptive E2E、原生 x64/ARM64、audit、双向 backup 均阻断；性能收益和不利结果一并记录。
+
+## 负路径细化设计（首轮 A/B 后，实施前）
+
+`cf4e81f` 的 30 样本包含 1/4/16 Run、Raw/adaptive、零驻留与真正可驻留的 64 MiB/256 group cache。缺失键位于每个第一组的范围内，强制最大候选读取；初始较容易的目录 gap 样本另存，不冒充该最坏场景。热 cache 16 Run 缺失查询的平均配对耗时 +4.76%（95% 区间 +3.22%～+6.25%），不能宣布通过无回归门槛。原始报告 `routing-raw/adaptive/cached.json` 保留。
+
+检查可移除的固定开销：当前每个被探查/剪枝 Run 都单独更新共享原子计数；Segment point 即使没有可见候选组仍先获取 cache 工作集状态。下一步仅细化执行成本，不改变覆盖证明或持久格式：
+
+1. 点查文件阶段使用栈上计数累计实际 reader 触碰及 future/range 排除，在成功/未命中/返回错误后各计数最多一次原子合并。进度中的中间计数不对外保证；query 返回后语义与原计数一致。memtable 快路不新增分配、文件探查或统计数组遍历。
+2. SegmentReader 先确定首个可见候选组，空/全未来直接返回；只有存在候选时才查询 cache 工作集。复用该候选迭代器，不二次 seek，不增加 payload 物化。
+3. 原始和细化后报告分别保留，最新/历史/缺失/Delete 全部重测；最坏缺失仍可能读全部来源，不能用 CPU 优化声称消除了 HDD 读放大。原生双架构与真实磁盘尾延迟门槛保持 pending。
