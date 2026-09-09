@@ -1,11 +1,12 @@
-use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(test)]
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::dictionary;
-use crate::model::{ColumnarLimits, GroupMetadata, PhysicalRow, RowOperation};
+use crate::model::{ColumnarLimits, GroupMetadata, GroupStorage, PhysicalRow, RowOperation};
 use crate::source::{ByteSource, SourceBytes, read_source_bytes, validate_source_region};
 
 const FILE_MAGIC: &[u8; 8] = b"CVCLSG02";
@@ -20,10 +21,13 @@ const BLOCK_HEADER_LEN: usize = 108;
 const DIRECTORY_HEADER_LEN: usize = 16;
 const DIRECTORY_ENTRY_LEN: usize = 32;
 const FOOTER_LEN: usize = 60;
-const COLUMN_COUNT: usize = 9;
+pub(crate) const AUTHORITY_COLUMN_COUNT: usize = 9;
+const COLUMN_COUNT: usize = AUTHORITY_COLUMN_COUNT;
 const ROW_DECODED_ESTIMATE: usize = 96;
+#[cfg(test)]
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct EncodedGroupEntry {
     pub offset: usize,
@@ -61,17 +65,16 @@ pub(crate) fn encode_sorted(rows: Vec<PhysicalRow>, limits: &ColumnarLimits) -> 
     encoder.finish().map(|(bytes, _)| bytes)
 }
 
-pub(crate) fn segment_fixed_estimate() -> Result<usize> {
+#[cfg(test)]
+fn segment_fixed_estimate() -> Result<usize> {
     HEADER_LEN
         .checked_add(DIRECTORY_HEADER_LEN)
         .and_then(|value| value.checked_add(FOOTER_LEN))
         .ok_or_else(|| limit("segment size estimate overflow"))
 }
 
-pub(crate) fn begin_encoded_segment<S: Read + Write + Seek>(
-    mut sink: S,
-    region_start: u64,
-) -> Result<S> {
+#[cfg(test)]
+fn begin_encoded_segment<S: Read + Write + Seek>(mut sink: S, region_start: u64) -> Result<S> {
     if sink.seek(SeekFrom::End(0)).map_err(io_error)? != region_start {
         return Err(StableError::new(
             "COLUMNAR_ENCODER_SINK",
@@ -83,7 +86,8 @@ pub(crate) fn begin_encoded_segment<S: Read + Write + Seek>(
     Ok(sink)
 }
 
-pub(crate) fn encode_group_into<S: Read + Write + Seek>(
+#[cfg(test)]
+fn encode_group_into<S: Read + Write + Seek>(
     sink: &mut S,
     entries: &mut Vec<EncodedGroupEntry>,
     group: &[PhysicalRow],
@@ -108,14 +112,16 @@ pub(crate) fn encode_group_into<S: Read + Write + Seek>(
     Ok(())
 }
 
-pub(crate) struct FinishedSegment<S> {
+#[cfg(test)]
+struct FinishedSegment<S> {
     pub sink: S,
     pub encoded_bytes: usize,
     pub digest: Digest,
     pub crc32: u32,
 }
 
-pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
+#[cfg(test)]
+fn finish_encoded_segment<S: Read + Write + Seek>(
     mut sink: S,
     entries: &[EncodedGroupEntry],
     row_count: usize,
@@ -201,22 +207,9 @@ pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
     })
 }
 
+#[cfg(test)]
 fn encode_group(rows: &[PhysicalRow]) -> Result<Vec<u8>> {
-    let (ids, id_ordinals) = dictionary::build(rows.iter().map(|row| row.resource_id.as_str()));
-    let (types, type_ordinals) = dictionary::build(rows.iter().map(|row| row.type_url.as_str()));
-    let columns = [
-        dictionary::encode(&ids)?,
-        encode_u32_column(&id_ordinals),
-        dictionary::encode(&types)?,
-        encode_u32_column(&type_ordinals),
-        encode_commit_deltas(rows, &id_ordinals)?,
-        encode_schema_rle(rows)?,
-        encode_operations(rows),
-        encode_payload_offsets(rows)?,
-        rows.iter()
-            .flat_map(|row| row.payload.iter().copied())
-            .collect(),
-    ];
+    let columns = encode_authority_columns(rows)?;
     let min_commit = rows
         .iter()
         .map(|row| row.commit_seq)
@@ -254,6 +247,76 @@ fn encode_group(rows: &[PhysicalRow]) -> Result<Vec<u8>> {
     let block_crc = crc32fast::hash(&bytes);
     push_u32(&mut bytes, block_crc);
     Ok(bytes)
+}
+
+#[cfg(test)]
+pub(crate) fn encode_v2_fixture(
+    mut rows: Vec<PhysicalRow>,
+    limits: &ColumnarLimits,
+) -> Result<Vec<u8>> {
+    limits.validate()?;
+    let _ = segment_fixed_estimate()?;
+    rows.sort_by(|left, right| {
+        (left.resource_id.as_str(), left.commit_seq)
+            .cmp(&(right.resource_id.as_str(), right.commit_seq))
+    });
+    for row in &rows {
+        limits.validate_row(row)?;
+    }
+    verify_rows(&rows)?;
+    let min_commit = rows
+        .iter()
+        .map(|row| row.commit_seq)
+        .min()
+        .unwrap_or_default();
+    let max_commit = rows
+        .iter()
+        .map(|row| row.commit_seq)
+        .max()
+        .unwrap_or_default();
+    let mut sink = begin_encoded_segment(Cursor::new(Vec::new()), 0)?;
+    let mut entries = Vec::new();
+    for (group_index, group) in rows.chunks(limits.row_group_rows).enumerate() {
+        encode_group_into(
+            &mut sink,
+            &mut entries,
+            group,
+            group_index * limits.row_group_rows,
+            0,
+            limits,
+        )?;
+    }
+    let finished = finish_encoded_segment(
+        sink,
+        &entries,
+        rows.len(),
+        min_commit,
+        max_commit,
+        limits,
+        0,
+    )?;
+    let _ = (&finished.digest, finished.encoded_bytes, finished.crc32);
+    Ok(finished.sink.into_inner())
+}
+
+pub(crate) fn encode_authority_columns(
+    rows: &[PhysicalRow],
+) -> Result<[Vec<u8>; AUTHORITY_COLUMN_COUNT]> {
+    let (ids, id_ordinals) = dictionary::build(rows.iter().map(|row| row.resource_id.as_str()));
+    let (types, type_ordinals) = dictionary::build(rows.iter().map(|row| row.type_url.as_str()));
+    Ok([
+        dictionary::encode(&ids)?,
+        encode_u32_column(&id_ordinals),
+        dictionary::encode(&types)?,
+        encode_u32_column(&type_ordinals),
+        encode_commit_deltas(rows, &id_ordinals)?,
+        encode_schema_rle(rows)?,
+        encode_operations(rows),
+        encode_payload_offsets(rows)?,
+        rows.iter()
+            .flat_map(|row| row.payload.iter().copied())
+            .collect(),
+    ])
 }
 
 pub(crate) fn parse_source(
@@ -560,32 +623,7 @@ pub(crate) fn decode_group(
         return Err(corrupt("row group column lengths are inconsistent"));
     }
     let columns = split_columns(block, &lengths)?;
-    let ids = dictionary::decode(columns[0], row_count, limits.max_resource_id_bytes)?;
-    let id_ordinals = decode_u32_column(columns[1], row_count, ids.len())?;
-    let types = dictionary::decode(columns[2], row_count, limits.max_type_url_bytes)?;
-    let type_ordinals = decode_u32_column(columns[3], row_count, types.len())?;
-    let commits = decode_commit_deltas(columns[4], &id_ordinals)?;
-    let schemas = decode_schema_rle(columns[5], row_count)?;
-    let operations = decode_operations(columns[6], row_count)?;
-    let payload_ranges = decode_payload_offsets(columns[7], columns[8].len(), row_count)?;
-    let mut rows = Vec::with_capacity(row_count);
-    for index in 0..row_count {
-        let payload = columns[8][payload_ranges[index].clone()].to_vec();
-        let row = PhysicalRow {
-            resource_id: ResourceId::parse(ids[id_ordinals[index] as usize].clone())
-                .map_err(|_| corrupt("stored resource ID is invalid"))?,
-            commit_seq: CommitSeq(commits[index]),
-            type_url: types[type_ordinals[index] as usize].clone(),
-            schema_version: schemas[index],
-            operation: operations[index],
-            payload,
-        };
-        limits
-            .validate_row(&row)
-            .map_err(|_| corrupt("stored row is invalid"))?;
-        rows.push(row);
-    }
-    verify_rows(&rows)?;
+    let rows = decode_authority_columns(columns, row_count, limits)?;
     let actual_min = rows
         .iter()
         .map(|row| row.commit_seq)
@@ -599,6 +637,10 @@ pub(crate) fn decode_group(
     if actual_min != min_commit || actual_max != max_commit {
         return Err(corrupt("row group commit range is inconsistent"));
     }
+    let homogeneous_put_type = homogeneous_put_type(&rows);
+    let unique_resource_ids = rows
+        .windows(2)
+        .all(|pair| pair[0].resource_id != pair[1].resource_id);
     Ok((
         GroupMetadata {
             offset: absolute_offset,
@@ -619,9 +661,180 @@ pub(crate) fn decode_group(
                 .resource_id
                 .as_str()
                 .into(),
+            unique_resource_ids,
+            homogeneous_put_type,
+            storage: GroupStorage::V2,
         },
         rows,
     ))
+}
+
+pub(crate) fn homogeneous_put_type(rows: &[PhysicalRow]) -> Option<String> {
+    let first = rows.first()?;
+    if first.operation != RowOperation::Put
+        || rows
+            .iter()
+            .any(|row| row.operation != RowOperation::Put || row.type_url != first.type_url)
+    {
+        return None;
+    }
+    Some(first.type_url.clone())
+}
+
+pub(crate) fn decode_authority_columns(
+    columns: [&[u8]; AUTHORITY_COLUMN_COUNT],
+    row_count: usize,
+    limits: &ColumnarLimits,
+) -> Result<Vec<PhysicalRow>> {
+    let (headers, ranges) = decode_authority_headers(
+        [
+            columns[0], columns[1], columns[2], columns[3], columns[4], columns[5], columns[6],
+            columns[7],
+        ],
+        columns[8].len(),
+        row_count,
+        limits,
+    )?;
+    let mut rows = Vec::with_capacity(row_count);
+    for (header, range) in headers.into_iter().zip(ranges) {
+        let row = PhysicalRow {
+            resource_id: header.resource_id,
+            commit_seq: header.commit_seq,
+            type_url: header.type_url,
+            schema_version: header.schema_version,
+            operation: header.operation,
+            payload: columns[8][range].to_vec(),
+        };
+        limits
+            .validate_row(&row)
+            .map_err(|_| corrupt("stored row is invalid"))?;
+        rows.push(row);
+    }
+    verify_rows(&rows)?;
+    Ok(rows)
+}
+
+pub(crate) fn decode_authority_headers(
+    columns: [&[u8]; AUTHORITY_COLUMN_COUNT - 1],
+    payload_bytes: usize,
+    row_count: usize,
+    limits: &ColumnarLimits,
+) -> Result<(Vec<crate::model::RowHeader>, Vec<Range<usize>>)> {
+    let ids = dictionary::decode(columns[0], row_count, limits.max_resource_id_bytes)?;
+    let id_ordinals = decode_u32_column(columns[1], row_count, ids.len())?;
+    let types = dictionary::decode(columns[2], row_count, limits.max_type_url_bytes)?;
+    let type_ordinals = decode_u32_column(columns[3], row_count, types.len())?;
+    let commits = decode_commit_deltas(columns[4], &id_ordinals)?;
+    let schemas = decode_schema_rle(columns[5], row_count)?;
+    let operations = decode_operations(columns[6], row_count)?;
+    let payload_ranges = decode_payload_offsets(columns[7], payload_bytes, row_count)?;
+    let mut headers = Vec::with_capacity(row_count);
+    for index in 0..row_count {
+        let resource_id = ResourceId::parse(ids[id_ordinals[index] as usize].clone())
+            .map_err(|_| corrupt("stored resource ID is invalid"))?;
+        let type_url = types[type_ordinals[index] as usize].clone();
+        if type_url.trim().is_empty()
+            || type_url.len() > limits.max_type_url_bytes
+            || schemas[index] == 0
+            || operations[index] == RowOperation::Delete && !payload_ranges[index].is_empty()
+            || payload_ranges[index].len() > limits.max_payload_bytes
+        {
+            return Err(corrupt("stored row header is invalid"));
+        }
+        headers.push(crate::model::RowHeader {
+            resource_id,
+            commit_seq: CommitSeq(commits[index]),
+            type_url,
+            schema_version: schemas[index],
+            operation: operations[index],
+        });
+    }
+    if headers.windows(2).any(|pair| {
+        (&pair[0].resource_id, pair[0].commit_seq) >= (&pair[1].resource_id, pair[1].commit_seq)
+    }) {
+        return Err(corrupt("row group MVCC rows are not strictly ordered"));
+    }
+    Ok((headers, payload_ranges))
+}
+
+pub(crate) fn decode_authority_visible_header(
+    columns: [&[u8]; COLUMN_COUNT - 1],
+    payload_logical_bytes: usize,
+    row_count: usize,
+    limits: &ColumnarLimits,
+    resource_id: &ResourceId,
+    snapshot: CommitSeq,
+) -> Result<Option<(crate::model::RowHeader, Range<usize>)>> {
+    let (id_count, Some(target_ordinal)) = dictionary::find_ordinal(
+        columns[0],
+        resource_id.as_str(),
+        row_count,
+        limits.max_resource_id_bytes,
+    )?
+    else {
+        return Ok(None);
+    };
+    validate_fixed_ordinals(columns[1], row_count, id_count, true)?;
+    let first = ordinal_partition_point(columns[1], row_count, target_ordinal, false)?;
+    let end = ordinal_partition_point(columns[1], row_count, target_ordinal, true)?;
+    if first == end {
+        return Ok(None);
+    }
+
+    let mut commit_cursor = 0usize;
+    let mut previous_id = None;
+    let mut previous_commit = 0u64;
+    let mut selected = None;
+    for index in 0..end {
+        let id = fixed_ordinal_at(columns[1], index)?;
+        let encoded = decode_varint(columns[4], &mut commit_cursor)?;
+        let commit = if previous_id == Some(id) {
+            previous_commit
+                .checked_add(encoded)
+                .filter(|_| encoded > 0)
+                .ok_or_else(|| corrupt("commit delta is invalid"))?
+        } else {
+            encoded
+        };
+        if index >= first && commit <= snapshot.0 {
+            selected = Some((index, commit));
+        }
+        previous_id = Some(id);
+        previous_commit = commit;
+    }
+    let Some((index, commit)) = selected else {
+        return Ok(None);
+    };
+
+    let type_count = dictionary::entry_count(columns[2], row_count)?;
+    validate_fixed_ordinals(columns[3], row_count, type_count, false)?;
+    let type_ordinal = fixed_ordinal_at(columns[3], index)?;
+    let type_url = dictionary::value_at(
+        columns[2],
+        type_ordinal,
+        row_count,
+        limits.max_type_url_bytes,
+    )?;
+    let schema_version = schema_at(columns[5], row_count, index)?;
+    let operation = operation_at(columns[6], row_count, index)?;
+    let payload_range = payload_range_at(columns[7], payload_logical_bytes, row_count, index)?;
+    if type_url.trim().is_empty()
+        || schema_version == 0
+        || payload_range.len() > limits.max_payload_bytes
+        || operation == RowOperation::Delete && !payload_range.is_empty()
+    {
+        return Err(corrupt("stored row header is invalid"));
+    }
+    Ok(Some((
+        crate::model::RowHeader {
+            resource_id: resource_id.clone(),
+            commit_seq: CommitSeq(commit),
+            type_url,
+            schema_version,
+            operation,
+        },
+        payload_range,
+    )))
 }
 
 pub(crate) fn decode_visible(
@@ -1163,14 +1376,17 @@ fn push_u64(bytes: &mut Vec<u8>, value: u64) {
     bytes.extend_from_slice(&value.to_le_bytes());
 }
 
+#[cfg(test)]
 fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
     bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
 }
 
+#[cfg(test)]
 fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
+#[cfg(test)]
 fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
     bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
@@ -1187,6 +1403,7 @@ fn to_usize(value: u64) -> Result<usize> {
     usize::try_from(value).map_err(|_| limit("value exceeds address space"))
 }
 
+#[cfg(test)]
 fn relative_position<S: Seek>(sink: &mut S, region_start: u64) -> Result<usize> {
     let physical = sink.stream_position().map_err(io_error)?;
     let relative = physical
@@ -1203,6 +1420,7 @@ fn limit(message: impl Into<String>) -> StableError {
     StableError::new("COLUMNAR_LIMIT", message)
 }
 
+#[cfg(test)]
 fn io_error(error: std::io::Error) -> StableError {
     StableError::new("IO_ERROR", error.to_string())
 }

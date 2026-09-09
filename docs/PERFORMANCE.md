@@ -284,3 +284,36 @@ process read characters仍包含多层compaction、Run outer/inner、point和5�
 | Typed projection | 8,000 | 9,700 | 14,500 |
 
 命令：`target/production/cognivium-semantic-bench --iterations 10000`。基准包含每轮 deadline 检查和确定性 digest，不包含 WAL/fsync、HTTP、shadow snapshot 扫描或大型 Ontology 编译；后者必须在目标数据分布与持久介质上另行容量认证。
+
+## Columnar v3页、extent、延迟物化与压缩裁决
+
+日期：2026-09-09。production release、`/dev-data` ext4、ROTA=1虚拟持久工作盘、x86-64；未drop cache，`/proc/self/io`显示查询主要命中OS/宿主页缓存，因此只作实现裁决，不称裸HDD/cold SLA。全部运行逐点校验payload、逐轮校验row count与BLAKE3，并验证checkpoint、pinned lease/reclaim和post-delta MVCC。
+
+1m×128 B、2,048-row group对16/32/64 KiB page作单变量比较：
+
+| page | publish | Run/Base point P95 | Run/Base scan P95 | checkpoint | Base bytes |
+|---:|---:|---:|---:|---:|---:|
+| 16 KiB | 44.29k/s | 71/70 µs | 361.8/358.7 ms | — | 175,751,822 |
+| 32 KiB | 46.19k/s | 75/65 µs | 360.1/355.6 ms | 2.262 s | 175,595,502 |
+| 64 KiB | — | 74/125 µs | 365.3/356.9 ms | 2.481 s | 约175.8 MB |
+
+32 KiB在point、scan、写入与空间之间最好，成为默认。相对既有v2文件随机访问基线，Base point P95从90降至65 µs，Base scan P95从345增至355.6 ms，回退约3.1%，低于5%门限。
+
+100k×4 KiB、raw、32 KiB page的选择率对照：全选择率Base scan P95为461.102 ms；1%选择率为23.401 ms，改善约94.9%。累计source bytes从2,617,659,609降至730,893,791，下降约72.1%。该结果同时证明metadata先完成MVCC/type判断、只有最终匹配行才物化payload；它不把逻辑byte计数冒充物理盘读取。
+
+adaptive Zstandard level 1与raw的端到端单样本A/B：
+
+| workload | 模式 | publish | checkpoint | Base bytes | Base scan P95 | 查询payload source bytes |
+|---|---|---:|---:|---:|---:|---:|
+| 100k×4 KiB、可压缩、1% | raw | 9.46k/s | 4.330 s | 414.93 MB | 24.910 ms | 196.608 MB |
+| 同上 | adaptive | 44.91k/s | 0.738 s | 6.14 MB | 22.849 ms | 0.389 MB |
+| 100k×128 B、可压缩、100% | raw | 72.94k/s | 0.277 s | 17.55 MB | 23.543 ms | full-decode快路 |
+| 同上 | adaptive | 85.89k/s | 0.200 s | 4.89 MB | 23.370 ms | full-decode快路 |
+| 100k×4 KiB、确定性随机、1% | raw | 10.72k/s | 4.909 s | 414.93 MB | 24.652 ms | 196.608 MB |
+| 同上、256-byte预筛选 | adaptive→raw | 10.45k/s | 4.751 s | 414.93 MB | 24.461 ms | 196.608 MB |
+
+每页先用无分配固定采样与重复块探测排除高熵输入；尝试压缩后至少节省12.5%才写压缩页。随机负载文件逐字节采用raw路径且未膨胀，publish单样本回退约2.5%。页目录保存codec/version、encoded/decoded length和两种CRC；读取在解压前校验encoded CRC，解压后校验decoded CRC，并在分配前限制绝对页大小和expansion ratio。压缩流固定摘要进入x86-64/ARM64原生CI。
+
+可压缩负载的I/O、空间和维护收益远高于10%，但当前只有相邻单样本且没有指定物理HDD/NVMe、受控cold cache、30样本95%区间和ARM64性能数据。因此`AdaptiveZstdLevel1`已作为显式生产配置交付，默认仍为`Raw`；完成ADR-0031的全部回归门禁后再评估默认切换。现有CRC32/BLAKE3和Zstandard依赖在各架构内部使用安全的runtime-dispatched优化，canonical摘要由双架构固定向量约束；没有新增自有unsafe SIMD。`io_uring`也保持关闭，因为本轮physical read证据不足以证明收益。
+
+复现参数：`target/release/cognivium-columnar-storage-bench --data-dir <持久工作盘空目录> --records 100000 --payload-bytes <128|4096> --payload-pattern <compressible|deterministic-random> --compression <raw|adaptive-zstd-level1> --match-every <1|100> --payload-page-bytes 32768 --read-extent-bytes 1048576 --point-iterations 1000 --scan-iterations 5`。

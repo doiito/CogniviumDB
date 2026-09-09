@@ -9,9 +9,13 @@ use crate::cache::{
     RowGroupCacheKey, RowGroupCachePool, RowGroupCacheRegistration, RowGroupCacheUsage,
 };
 use crate::codec::{
-    decode_group, decode_visible, decoded_rows_estimate, encode, encode_sorted, parse_source,
+    decode_authority_headers, decode_authority_visible_header, decode_group, decode_visible,
+    decoded_rows_estimate, encode, encode_sorted, parse_source,
 };
-use crate::model::{ColumnarLimits, GroupMetadata, PhysicalRow, RowOperation};
+use crate::column_codec::ColumnCodecRegistry;
+use crate::format_v3;
+use crate::lazy::{LazyPhysicalRow, LazyReadCounters, LazyReadUsage, PayloadPageReader};
+use crate::model::{ColumnarLimits, GroupMetadata, GroupStorage, PhysicalRow, RowOperation};
 use crate::source::{
     ByteSource, ByteSourceUsage, MemoryByteSource, SourceBytes, read_source_bytes,
     validate_source_region,
@@ -32,6 +36,9 @@ pub struct SegmentReader {
     file_crc32: u32,
     decoded_groups: RowGroupCachePool,
     _cache_registration: Arc<RowGroupCacheRegistration>,
+    lazy_counters: Arc<LazyReadCounters>,
+    codec_registry: Arc<ColumnCodecRegistry>,
+    format_major: u16,
 }
 
 impl SegmentReader {
@@ -62,6 +69,17 @@ impl SegmentReader {
         Self::open_source_region_with_cache(source, 0..length, limits, cache)
     }
 
+    pub fn open_with_codec_registry(
+        bytes: Vec<u8>,
+        limits: ColumnarLimits,
+        codecs: Arc<ColumnCodecRegistry>,
+    ) -> Result<Self> {
+        let cache = RowGroupCachePool::from_limits(&limits)?;
+        let length = bytes.len() as u64;
+        let source: Arc<dyn ByteSource> = Arc::new(MemoryByteSource::from_vec(bytes));
+        Self::open_source_region_with_cache_and_codecs(source, 0..length, limits, cache, codecs)
+    }
+
     pub fn open_shared_region_with_cache(
         source: Arc<[u8]>,
         region: Range<usize>,
@@ -82,8 +100,34 @@ impl SegmentReader {
         limits: ColumnarLimits,
         cache: RowGroupCachePool,
     ) -> Result<Self> {
+        Self::open_source_region_with_cache_and_codecs(
+            source,
+            region,
+            limits,
+            cache,
+            Arc::new(ColumnCodecRegistry::with_builtins()),
+        )
+    }
+
+    pub fn open_source_region_with_cache_and_codecs(
+        source: Arc<dyn ByteSource>,
+        region: Range<u64>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+        codec_registry: Arc<ColumnCodecRegistry>,
+    ) -> Result<Self> {
         validate_source_region(source.as_ref(), &region).map_err(source_error)?;
-        let parsed = parse_source(source.as_ref(), region.clone(), &limits)?;
+        let is_v3 = format_v3::source_is_v3(source.as_ref(), &region)?;
+        let parsed = if is_v3 {
+            format_v3::parse_source(
+                source.as_ref(),
+                region.clone(),
+                &limits,
+                codec_registry.as_ref(),
+            )?
+        } else {
+            parse_source(source.as_ref(), region.clone(), &limits)?
+        };
         let cache_registration = cache.register_segment(
             parsed.content_digest,
             parsed.groups.len(),
@@ -103,6 +147,9 @@ impl SegmentReader {
             file_crc32: parsed.file_crc32,
             decoded_groups: cache,
             _cache_registration: cache_registration,
+            lazy_counters: Arc::new(LazyReadCounters::default()),
+            codec_registry,
+            format_major: if is_v3 { 3 } else { 2 },
         })
     }
 
@@ -137,6 +184,18 @@ impl SegmentReader {
         self.source.usage()
     }
 
+    pub const fn format_major(&self) -> u16 {
+        self.format_major
+    }
+
+    pub fn lazy_usage(&self) -> LazyReadUsage {
+        self.lazy_counters.usage()
+    }
+
+    pub const fn max_lazy_materializations_per_batch(&self) -> usize {
+        self.limits.max_lazy_materializations_per_batch
+    }
+
     pub fn encoded_len(&self) -> usize {
         usize::try_from(self.region_end - self.region_start)
             .expect("validated segment region length fits usize")
@@ -151,11 +210,17 @@ impl SegmentReader {
     }
 
     pub fn verify(&self) -> Result<()> {
-        let parsed = parse_source(
-            self.source.as_ref(),
-            self.region_start..self.region_end,
-            &self.limits,
-        )?;
+        let region = self.region_start..self.region_end;
+        let parsed = if format_v3::source_is_v3(self.source.as_ref(), &region)? {
+            format_v3::parse_source(
+                self.source.as_ref(),
+                region,
+                &self.limits,
+                self.codec_registry.as_ref(),
+            )?
+        } else {
+            parse_source(self.source.as_ref(), region, &self.limits)?
+        };
         if parsed.file_digest != self.file_digest || parsed.file_crc32 != self.file_crc32 {
             return Err(corrupt("columnar segment changed after it was opened"));
         }
@@ -184,6 +249,25 @@ impl SegmentReader {
         }
     }
 
+    pub fn lazy_cursor(&self) -> LazyRowCursor {
+        LazyRowCursor {
+            reader: self.clone(),
+            group_index: 0,
+            rows: Vec::new().into_iter(),
+        }
+    }
+
+    pub fn is_unique_put_type_through(&self, type_url: &str, snapshot: CommitSeq) -> bool {
+        self.max_commit <= snapshot
+            && self.groups.iter().all(|group| {
+                group.unique_resource_ids && group.homogeneous_put_type.as_deref() == Some(type_url)
+            })
+            && self
+                .groups
+                .windows(2)
+                .all(|pair| pair[0].max_id < pair[1].min_id)
+    }
+
     pub fn visible(&self, id: &ResourceId, snapshot: CommitSeq) -> Result<Option<PhysicalRow>> {
         let mut visible = None;
         let cache_decoded_groups = self.cache_can_hold_all();
@@ -196,8 +280,13 @@ impl SegmentReader {
                 let rows = self.decode(group)?;
                 visible_in_rows(&rows, id, snapshot).cloned()
             } else {
-                let block = self.block(group)?;
-                decode_visible(&block, &self.limits, id, snapshot)?
+                match &group.storage {
+                    GroupStorage::V2 => {
+                        let block = self.block(group)?;
+                        decode_visible(&block, &self.limits, id, snapshot)?
+                    }
+                    GroupStorage::V3(layout) => self.lazy_visible(group, layout, id, snapshot)?,
+                }
             };
             if let Some(row) = candidate
                 && visible
@@ -255,10 +344,7 @@ impl SegmentReader {
             return Ok(rows);
         }
         let block = self.block(group)?;
-        let decoded: Arc<[PhysicalRow]> = Arc::from(
-            decode_group(&block, &self.limits, group.offset, group.first_row)
-                .map(|(_, rows)| rows)?,
-        );
+        let decoded: Arc<[PhysicalRow]> = Arc::from(self.decode_block(group, &block)?);
         let estimated_bytes = decoded_rows_estimate(&decoded)?;
         self.decoded_groups
             .insert_or_get(key, decoded, estimated_bytes)
@@ -266,7 +352,7 @@ impl SegmentReader {
 
     fn decode_uncached_rows(&self, group: &GroupMetadata) -> Result<Vec<PhysicalRow>> {
         let block = self.block(group)?;
-        decode_group(&block, &self.limits, group.offset, group.first_row).map(|(_, rows)| rows)
+        self.decode_block(group, &block)
     }
 
     fn cache_can_hold_all(&self) -> bool {
@@ -307,6 +393,113 @@ impl SegmentReader {
             .ok_or_else(|| corrupt("row group source range is invalid"))?;
         debug_assert_eq!(end - start, group.length as u64);
         read_source_bytes(self.source.as_ref(), start, group.length).map_err(source_error)
+    }
+
+    fn decode_block(&self, group: &GroupMetadata, block: &[u8]) -> Result<Vec<PhysicalRow>> {
+        match &group.storage {
+            GroupStorage::V2 => decode_group(block, &self.limits, group.offset, group.first_row)
+                .map(|(_, rows)| rows),
+            GroupStorage::V3(_) => format_v3::decode_group(
+                block,
+                &self.limits,
+                self.codec_registry.as_ref(),
+                group.offset,
+                group.first_row,
+            )
+            .map(|(_, rows)| rows),
+        }
+    }
+
+    fn lazy_group(&self, group: &GroupMetadata) -> Result<Vec<LazyPhysicalRow>> {
+        match &group.storage {
+            GroupStorage::V2 => Ok(self
+                .decode_uncached_rows(group)?
+                .into_iter()
+                .map(LazyPhysicalRow::inline)
+                .collect()),
+            GroupStorage::V3(layout) => {
+                let columns = format_v3::read_lazy_metadata_columns(
+                    self.source.as_ref(),
+                    self.region_start,
+                    layout,
+                    &self.limits,
+                )?;
+                let metadata_bytes = layout.columns[7]
+                    .range
+                    .end
+                    .checked_sub(layout.columns[0].range.start)
+                    .ok_or_else(|| corrupt("lazy metadata extent range is invalid"))?;
+                self.lazy_counters.record_metadata(1, metadata_bytes);
+                self.lazy_counters
+                    .record_payload_available(layout.payload_logical_bytes);
+                let refs = columns.each_ref().map(Vec::as_slice);
+                let (headers, ranges) = decode_authority_headers(
+                    refs,
+                    layout.payload_logical_bytes,
+                    group.row_count,
+                    &self.limits,
+                )?;
+                let page_reader = PayloadPageReader::new(
+                    Arc::clone(&self.source),
+                    self.region_start,
+                    Arc::clone(&layout.payload_pages),
+                    &self.limits,
+                    Arc::clone(&self.lazy_counters),
+                );
+                Ok(headers
+                    .into_iter()
+                    .zip(ranges)
+                    .map(|(header, range)| {
+                        LazyPhysicalRow::paged(header, Arc::clone(&page_reader), range)
+                    })
+                    .collect())
+            }
+        }
+    }
+
+    fn lazy_visible(
+        &self,
+        group: &GroupMetadata,
+        layout: &crate::model::V3GroupLayout,
+        id: &ResourceId,
+        snapshot: CommitSeq,
+    ) -> Result<Option<PhysicalRow>> {
+        let columns = format_v3::read_lazy_metadata_columns(
+            self.source.as_ref(),
+            self.region_start,
+            layout,
+            &self.limits,
+        )?;
+        let metadata_bytes = layout.columns[7]
+            .range
+            .end
+            .checked_sub(layout.columns[0].range.start)
+            .ok_or_else(|| corrupt("point metadata extent range is invalid"))?;
+        self.lazy_counters.record_metadata(1, metadata_bytes);
+        self.lazy_counters
+            .record_payload_available(layout.payload_logical_bytes);
+        let refs = columns.each_ref().map(Vec::as_slice);
+        let Some((header, range)) = decode_authority_visible_header(
+            refs,
+            layout.payload_logical_bytes,
+            group.row_count,
+            &self.limits,
+            id,
+            snapshot,
+        )?
+        else {
+            return Ok(None);
+        };
+        let page_reader = PayloadPageReader::new(
+            Arc::clone(&self.source),
+            self.region_start,
+            Arc::clone(&layout.payload_pages),
+            &self.limits,
+            Arc::clone(&self.lazy_counters),
+        );
+        LazyPhysicalRow::paged(header, page_reader, range)
+            .materialize()
+            .map(Some)
     }
 }
 
@@ -376,6 +569,28 @@ impl SegmentCursor {
             } else {
                 CursorRows::Owned(self.reader.decode_uncached_rows(group)?.into_iter())
             };
+            self.group_index += 1;
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct LazyRowCursor {
+    reader: SegmentReader,
+    group_index: usize,
+    rows: std::vec::IntoIter<LazyPhysicalRow>,
+}
+
+impl LazyRowCursor {
+    pub fn next_row(&mut self) -> Result<Option<LazyPhysicalRow>> {
+        loop {
+            if let Some(row) = self.rows.next() {
+                return Ok(Some(row));
+            }
+            let Some(group) = self.reader.groups.get(self.group_index) else {
+                return Ok(None);
+            };
+            self.rows = self.reader.lazy_group(group)?.into_iter();
             self.group_index += 1;
         }
     }

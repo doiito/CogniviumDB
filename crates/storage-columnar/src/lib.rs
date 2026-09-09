@@ -2,15 +2,20 @@
 
 mod cache;
 mod codec;
+mod column_codec;
 mod dictionary;
+mod format_v3;
+mod lazy;
 mod model;
 mod reader;
 mod source;
 mod stream_encoder;
 
 pub use cache::{RowGroupCachePool, RowGroupCacheUsage};
-pub use model::{ColumnarLimits, PhysicalRow, RowOperation};
-pub use reader::{SegmentCursor, SegmentReader};
+pub use column_codec::{ColumnCodec, ColumnCodecCapability, ColumnCodecRegistry};
+pub use lazy::{LazyPhysicalRow, LazyReadUsage};
+pub use model::{ColumnarLimits, PayloadCompression, PhysicalRow, RowHeader, RowOperation};
+pub use reader::{LazyRowCursor, SegmentCursor, SegmentReader};
 pub use source::{
     ByteSource, ByteSourceUsage, MemoryByteSource, SourceBytes, read_source_bytes,
     validate_source_region,
@@ -22,8 +27,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::io::Cursor;
     use std::io::{Error, ErrorKind};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use cognivium_types::{CommitSeq, ResourceId};
 
@@ -52,6 +57,14 @@ mod tests {
             max_cached_row_groups: 2,
             max_cached_row_group_bytes: 100_000,
             max_row_group_bytes: 100_000,
+            max_column_bytes: 90_000,
+            max_columns_per_group: 64,
+            payload_page_bytes: 64,
+            payload_compression: PayloadCompression::Raw,
+            max_page_expansion_ratio: 1_024,
+            max_read_extent_bytes: 1_024,
+            max_payload_pages_per_group: 1_000,
+            max_lazy_materializations_per_batch: 1_000,
             max_resource_id_bytes: 100,
             max_type_url_bytes: 100,
             max_payload_bytes: 1_000,
@@ -117,6 +130,44 @@ mod tests {
         length: u64,
     }
 
+    #[derive(Debug)]
+    struct MutableSource {
+        bytes: Mutex<Vec<u8>>,
+    }
+
+    impl MutableSource {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self {
+                bytes: Mutex::new(bytes),
+            }
+        }
+
+        fn flip(&self, offset: usize) {
+            self.bytes.lock().unwrap()[offset] ^= 0x40;
+        }
+    }
+
+    impl ByteSource for MutableSource {
+        fn len(&self) -> u64 {
+            self.bytes.lock().unwrap().len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+            let bytes = self.bytes.lock().unwrap();
+            let start = usize::try_from(offset)
+                .map_err(|_| Error::new(ErrorKind::InvalidInput, "offset overflow"))?;
+            let end = start
+                .checked_add(buffer.len())
+                .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "range overflow"))?;
+            buffer.copy_from_slice(
+                bytes
+                    .get(start..end)
+                    .ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "short source"))?,
+            );
+            Ok(())
+        }
+    }
+
     impl ByteSource for FailingSource {
         fn len(&self) -> u64 {
             self.length
@@ -140,7 +191,7 @@ mod tests {
         let (bytes, reader) = SegmentReader::build(rows.clone(), limits()).unwrap();
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "67dc1420ab04446610aea72267fd2de05a53aaaaefe28bf8814c9f6980ba8fa8"
+            "e74efe00acad875823c895d226729ba31fd4bcf1704a373fd7c31bd42e23a99a"
         );
         let (reordered, reopened) =
             SegmentReader::build(rows.into_iter().rev().collect(), limits()).unwrap();
@@ -175,6 +226,150 @@ mod tests {
             vec!["c"]
         );
         reader.verify().unwrap();
+    }
+
+    #[test]
+    fn legacy_v2_fixture_remains_readable_after_v3_writer_switch() {
+        let rows = vec![
+            row("a", 1, "type.a", RowOperation::Put),
+            row("a", 2, "type.b", RowOperation::Put),
+            row("b", 3, "type.a", RowOperation::Delete),
+        ];
+        let bytes = crate::codec::encode_v2_fixture(rows.clone(), &limits()).unwrap();
+        assert_eq!(&bytes[..8], b"CVCLSG02");
+        let reader = SegmentReader::open(bytes, limits()).unwrap();
+        assert_eq!(reader.format_major(), 2);
+        assert_eq!(reader.all_rows().unwrap(), rows);
+        let mut lazy = reader.lazy_cursor();
+        let mut materialized = Vec::new();
+        while let Some(row) = lazy.next_row().unwrap() {
+            materialized.push(row.materialize().unwrap());
+        }
+        assert_eq!(materialized, rows);
+    }
+
+    #[test]
+    fn v3_lazy_cursor_reads_metadata_then_only_selected_payload_pages() {
+        let mut configured = limits();
+        configured.row_group_rows = 4;
+        let rows = (0..4)
+            .map(|index| PhysicalRow {
+                resource_id: ResourceId::parse(format!("row-{index}")).unwrap(),
+                commit_seq: CommitSeq(index + 1),
+                type_url: if index == 2 { "wanted" } else { "other" }.into(),
+                schema_version: 1,
+                operation: RowOperation::Put,
+                payload: vec![b'a' + index as u8; 700],
+            })
+            .collect::<Vec<_>>();
+        let encoded = SegmentReader::build_sorted(rows, configured.clone())
+            .unwrap()
+            .0;
+        let source = Arc::new(CountingSource::new(encoded.clone()));
+        let cache = RowGroupCachePool::from_limits(&configured).unwrap();
+        let reader = SegmentReader::open_source_region_with_cache(
+            source.clone(),
+            0..encoded.len() as u64,
+            configured,
+            cache,
+        )
+        .unwrap();
+        assert_eq!(reader.format_major(), 3);
+        let opened = source.usage();
+        let mut cursor = reader.lazy_cursor();
+        let mut selected = None;
+        while let Some(row) = cursor.next_row().unwrap() {
+            if row.header().type_url == "wanted" {
+                selected = Some(row);
+            }
+        }
+        let metadata_only = source.usage();
+        let lazy = reader.lazy_usage();
+        assert_eq!(lazy.metadata_read_calls, 1);
+        assert_eq!(lazy.payload_materializations, 0);
+        assert_eq!(lazy.payload_read_pages, 0);
+        assert_eq!(lazy.payload_available_bytes, 2_800);
+        assert!(metadata_only.read_bytes - opened.read_bytes < 2_800);
+        let materialized = selected.unwrap().materialize().unwrap();
+        assert_eq!(materialized.payload, vec![b'c'; 700]);
+        let lazy = reader.lazy_usage();
+        assert_eq!(lazy.payload_materializations, 1);
+        assert!(lazy.payload_read_pages > 0);
+        assert_eq!(lazy.payload_read_extents, 1);
+        assert!(lazy.payload_read_bytes < lazy.payload_available_bytes);
+        assert_eq!(lazy.payload_materialized_bytes, 700);
+    }
+
+    #[test]
+    fn v3_lazy_rows_reuse_a_verified_payload_extent() {
+        let mut configured = limits();
+        configured.row_group_rows = 3;
+        let rows = (0..3)
+            .map(|index| PhysicalRow {
+                resource_id: ResourceId::parse(format!("cache-{index}")).unwrap(),
+                commit_seq: CommitSeq(index + 1),
+                type_url: "wanted".into(),
+                schema_version: 1,
+                operation: RowOperation::Put,
+                payload: vec![b'a' + index as u8; 20],
+            })
+            .collect::<Vec<_>>();
+        let encoded = SegmentReader::build_sorted(rows, configured.clone())
+            .unwrap()
+            .0;
+        let cache = RowGroupCachePool::from_limits(&configured).unwrap();
+        let reader = SegmentReader::open_source_region_with_cache(
+            Arc::new(CountingSource::new(encoded.clone())),
+            0..encoded.len() as u64,
+            configured,
+            cache,
+        )
+        .unwrap();
+        let mut cursor = reader.lazy_cursor();
+        let first = cursor.next_row().unwrap().unwrap();
+        let second = cursor.next_row().unwrap().unwrap();
+        assert_eq!(first.materialize().unwrap().payload, vec![b'a'; 20]);
+        assert_eq!(second.materialize().unwrap().payload, vec![b'b'; 20]);
+        let usage = reader.lazy_usage();
+        assert_eq!(usage.payload_materializations, 2);
+        assert_eq!(usage.payload_read_extents, 1);
+        assert_eq!(usage.payload_read_pages, 1);
+        assert_eq!(usage.payload_extent_cache_hits, 1);
+    }
+
+    #[test]
+    fn lazy_payload_detects_page_mutation_after_open() {
+        let mut configured = limits();
+        configured.row_group_rows = 1;
+        let payload = vec![0xab; 300];
+        let row = PhysicalRow {
+            resource_id: ResourceId::parse("damaged").unwrap(),
+            commit_seq: CommitSeq(1),
+            type_url: "wanted".into(),
+            schema_version: 1,
+            operation: RowOperation::Put,
+            payload: payload.clone(),
+        };
+        let encoded = SegmentReader::build_sorted(vec![row], configured.clone())
+            .unwrap()
+            .0;
+        let payload_offset = encoded
+            .windows(32)
+            .position(|window| window.iter().all(|byte| *byte == 0xab))
+            .unwrap();
+        let source = Arc::new(MutableSource::new(encoded.clone()));
+        let cache = RowGroupCachePool::from_limits(&configured).unwrap();
+        let reader = SegmentReader::open_source_region_with_cache(
+            source.clone(),
+            0..encoded.len() as u64,
+            configured,
+            cache,
+        )
+        .unwrap();
+        let row = reader.lazy_cursor().next_row().unwrap().unwrap();
+        source.flip(payload_offset + 7);
+        assert_eq!(row.materialize().unwrap_err().code, "COLUMNAR_CORRUPT");
+        assert_eq!(reader.lazy_usage().payload_errors, 1);
     }
 
     #[test]
@@ -389,7 +584,7 @@ mod tests {
         )
         .unwrap();
         let opened = source.usage();
-        assert_eq!(opened.read_bytes, encoded.len() as u64);
+        assert_eq!(opened.read_bytes, encoded.len() as u64 + 8);
         assert_eq!(reader.source_backend(), "counting-test");
         assert!(
             reader
@@ -398,9 +593,11 @@ mod tests {
                 .is_some()
         );
         let queried = source.usage();
-        assert_eq!(queried.read_calls, opened.read_calls + 1);
+        assert_eq!(queried.read_calls, opened.read_calls + 2);
         assert!(queried.read_bytes > opened.read_bytes);
         assert!(queried.read_bytes - opened.read_bytes < encoded.len() as u64);
+        assert_eq!(reader.lazy_usage().metadata_read_calls, 1);
+        assert_eq!(reader.lazy_usage().payload_materializations, 1);
     }
 
     #[test]
@@ -446,6 +643,7 @@ mod tests {
 
         let mut narrow = limits();
         narrow.max_row_group_bytes = 112;
+        narrow.max_column_bytes = 100;
         assert_eq!(
             SegmentReader::build_sorted(vec![row("a", 1, "type", RowOperation::Put)], narrow,)
                 .unwrap_err()

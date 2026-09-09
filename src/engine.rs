@@ -38,7 +38,7 @@ use cognivium_semantic::{
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
 };
-use cognivium_storage_local::LocalStorage;
+use cognivium_storage_local::{LocalStorage, LocalStorageConfig};
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use cognivium_vector_graph::DeterministicLayeredGraph;
 
@@ -78,6 +78,7 @@ type RetainedIndexHandles = BTreeMap<IndexGenerationKey, Arc<dyn MutableIndex>>;
 #[derive(Debug, Clone)]
 pub struct DatabaseConfig {
     pub data_dir: PathBuf,
+    pub storage: LocalStorageConfig,
     pub max_text_bytes: usize,
     pub max_embedding_dimensions: usize,
     pub auto_promote_confidence: f32,
@@ -88,6 +89,7 @@ impl DatabaseConfig {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
+            storage: LocalStorageConfig::default(),
             max_text_bytes: 1024 * 1024,
             max_embedding_dimensions: 4096,
             auto_promote_confidence: 0.80,
@@ -240,9 +242,22 @@ pub struct MetricsSnapshot {
     pub storage_source_file_readers: usize,
     pub storage_source_memory_readers: usize,
     pub storage_source_other_readers: usize,
+    pub storage_source_format_v2_readers: usize,
+    pub storage_source_format_v3_readers: usize,
     pub storage_source_read_calls: u64,
     pub storage_source_read_bytes: u64,
     pub storage_source_read_errors: u64,
+    pub storage_lazy_metadata_read_calls: u64,
+    pub storage_lazy_metadata_read_bytes: u64,
+    pub storage_lazy_payload_materializations: u64,
+    pub storage_lazy_payload_read_pages: u64,
+    pub storage_lazy_payload_read_extents: u64,
+    pub storage_lazy_payload_extent_cache_hits: u64,
+    pub storage_lazy_payload_read_bytes: u64,
+    pub storage_lazy_payload_decoded_bytes: u64,
+    pub storage_lazy_payload_available_bytes: u64,
+    pub storage_lazy_payload_materialized_bytes: u64,
+    pub storage_lazy_payload_errors: u64,
     pub storage_active_runs: usize,
     pub storage_freezes_total: u64,
     pub storage_compactions_total: u64,
@@ -361,7 +376,8 @@ impl Database {
         let lock = DatabaseLock::acquire(&config.data_dir)?;
         validate_format(&config.data_dir)?;
         let (wal, records) = Wal::open(&config.data_dir)?;
-        let storage = LocalStorage::open(&config.data_dir).map_err(storage_error)?;
+        let storage = LocalStorage::open_with_config(&config.data_dir, config.storage.clone())
+            .map_err(storage_error)?;
         let artifact_store = LocalArtifactStore::open(config.data_dir.join("index-artifacts"))
             .map_err(index_error)?;
         let storage_head = storage.head().map_err(storage_error)?.0;

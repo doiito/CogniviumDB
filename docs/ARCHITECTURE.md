@@ -18,7 +18,7 @@
 
 - `model`：稳定 API 数据模型、ID、状态机、双时态和值类型。
 - `wal`：带 magic/version/length/CRC/commit-marker 的分段日志、hash chain、Manifest、严格同步和恢复扫描。
-- `storage-columnar`：无 Engine/WAL/文件系统依赖的不可变列式 row-group foundation，提供字典、delta/RLE/bitmap/offset codec、块级校验、内容寻址数据库级 cache、惰性 reader、有序目录 lower-bound 和稳定 MVCC 点查。
+- `storage-columnar`：无 Engine/WAL/文件系统依赖的不可变列式 row-group foundation，提供v2只读兼容与v3可扩展列目录、object-safe codec registry、字典/delta/RLE/bitmap/offset/paged-bytes codec、页级双CRC、raw/adaptive压缩、合并extent读取、内容寻址数据库级cache、MVCC安全延迟物化、有序目录lower-bound和稳定point。
 - `storage-delta`：无 Engine/WAL 依赖的有界有序 MVCC memtable、独立自校验 immutable run、惰性 source cursor、稳定 k-way merge、单 row-group incremental encoder 和无版本回收的流式分层 compaction foundation。
 - `storage-local`：组合列式 multi-Base、持久 run 与 bounded memtable；Manifest v4 用有序 ResourceID 范围和连续 commit coverage 原子绑定活动文件，兼容 v1/v2/v3，提供自动 freeze、流式压实、任意 target multi-Base checkpoint、范围二分 point routing、选择性 point decode、单数据库双维度 hard-budget cache、流式批量 scan、pinned snapshot、backup maintenance lease、启动 orphan 协调、两阶段有界回收、bytes/entry admission 和维护快照；只在 WAL durable receipt 之后发布。
 - `resource-api`：Resource/Entity/Artifact/Chunk、Agent Memory、ExternalProvenanceRef 和 ExecutionReceipt 的稳定契约与有界校验。

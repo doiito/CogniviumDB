@@ -139,6 +139,12 @@ fn base_limits(config: &LocalStorageConfig) -> cognivium_storage_columnar::Colum
         .max_cached_row_group_bytes
         .min(limits.max_segment_bytes);
     limits.max_row_group_bytes = limits.max_row_group_bytes.min(limits.max_segment_bytes);
+    limits.max_column_bytes = limits.max_column_bytes.min(limits.max_row_group_bytes);
+    limits.payload_page_bytes = limits.payload_page_bytes.min(limits.max_column_bytes);
+    limits.max_read_extent_bytes = limits
+        .max_read_extent_bytes
+        .max(limits.payload_page_bytes)
+        .min(4 * 1024 * 1024);
     limits
 }
 
@@ -397,6 +403,7 @@ mod tests {
         columnar.max_segment_bytes = 1_000_000;
         columnar.max_cached_row_group_bytes = 1_000_000;
         columnar.max_row_group_bytes = 1_000_000;
+        columnar.payload_compression = cognivium_storage_columnar::PayloadCompression::Raw;
         let config = LocalStorageConfig {
             columnar: columnar.clone(),
             base_segment_target_bytes: 900_000,

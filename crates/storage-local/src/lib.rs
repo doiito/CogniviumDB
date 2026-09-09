@@ -79,9 +79,22 @@ pub struct StorageMaintenanceSnapshot {
     pub source_file_readers: usize,
     pub source_memory_readers: usize,
     pub source_other_readers: usize,
+    pub source_format_v2_readers: usize,
+    pub source_format_v3_readers: usize,
     pub source_read_calls: u64,
     pub source_read_bytes: u64,
     pub source_read_errors: u64,
+    pub lazy_metadata_read_calls: u64,
+    pub lazy_metadata_read_bytes: u64,
+    pub lazy_payload_materializations: u64,
+    pub lazy_payload_read_pages: u64,
+    pub lazy_payload_read_extents: u64,
+    pub lazy_payload_extent_cache_hits: u64,
+    pub lazy_payload_read_bytes: u64,
+    pub lazy_payload_decoded_bytes: u64,
+    pub lazy_payload_available_bytes: u64,
+    pub lazy_payload_materialized_bytes: u64,
+    pub lazy_payload_errors: u64,
     pub levels: Vec<RunLevelMetrics>,
     pub freezes_total: u64,
     pub compactions_total: u64,
@@ -328,9 +341,22 @@ impl LocalStorage {
         let mut source_file_readers = 0usize;
         let mut source_memory_readers = 0usize;
         let mut source_other_readers = 0usize;
+        let mut source_format_v2_readers = 0usize;
+        let mut source_format_v3_readers = 0usize;
         let mut source_read_calls = 0u64;
         let mut source_read_bytes = 0u64;
         let mut source_read_errors = 0u64;
+        let mut lazy_metadata_read_calls = 0u64;
+        let mut lazy_metadata_read_bytes = 0u64;
+        let mut lazy_payload_materializations = 0u64;
+        let mut lazy_payload_read_pages = 0u64;
+        let mut lazy_payload_read_extents = 0u64;
+        let mut lazy_payload_extent_cache_hits = 0u64;
+        let mut lazy_payload_read_bytes = 0u64;
+        let mut lazy_payload_decoded_bytes = 0u64;
+        let mut lazy_payload_available_bytes = 0u64;
+        let mut lazy_payload_materialized_bytes = 0u64;
+        let mut lazy_payload_errors = 0u64;
         for reader in state
             .bases
             .iter()
@@ -342,10 +368,37 @@ impl LocalStorage {
                 "memory" => source_memory_readers += 1,
                 _ => source_other_readers += 1,
             }
+            match reader.format_major() {
+                2 => source_format_v2_readers += 1,
+                3 => source_format_v3_readers += 1,
+                _ => {}
+            }
             let usage = reader.source_usage();
             source_read_calls = source_read_calls.saturating_add(usage.read_calls);
             source_read_bytes = source_read_bytes.saturating_add(usage.read_bytes);
             source_read_errors = source_read_errors.saturating_add(usage.read_errors);
+            let lazy = reader.lazy_usage();
+            lazy_metadata_read_calls =
+                lazy_metadata_read_calls.saturating_add(lazy.metadata_read_calls);
+            lazy_metadata_read_bytes =
+                lazy_metadata_read_bytes.saturating_add(lazy.metadata_read_bytes);
+            lazy_payload_materializations =
+                lazy_payload_materializations.saturating_add(lazy.payload_materializations);
+            lazy_payload_read_pages =
+                lazy_payload_read_pages.saturating_add(lazy.payload_read_pages);
+            lazy_payload_read_extents =
+                lazy_payload_read_extents.saturating_add(lazy.payload_read_extents);
+            lazy_payload_extent_cache_hits =
+                lazy_payload_extent_cache_hits.saturating_add(lazy.payload_extent_cache_hits);
+            lazy_payload_read_bytes =
+                lazy_payload_read_bytes.saturating_add(lazy.payload_read_bytes);
+            lazy_payload_decoded_bytes =
+                lazy_payload_decoded_bytes.saturating_add(lazy.payload_decoded_bytes);
+            lazy_payload_available_bytes =
+                lazy_payload_available_bytes.saturating_add(lazy.payload_available_bytes);
+            lazy_payload_materialized_bytes =
+                lazy_payload_materialized_bytes.saturating_add(lazy.payload_materialized_bytes);
+            lazy_payload_errors = lazy_payload_errors.saturating_add(lazy.payload_errors);
         }
         let physical_amplification_millis = if active_bytes == 0 {
             0
@@ -401,9 +454,22 @@ impl LocalStorage {
             source_file_readers,
             source_memory_readers,
             source_other_readers,
+            source_format_v2_readers,
+            source_format_v3_readers,
             source_read_calls,
             source_read_bytes,
             source_read_errors,
+            lazy_metadata_read_calls,
+            lazy_metadata_read_bytes,
+            lazy_payload_materializations,
+            lazy_payload_read_pages,
+            lazy_payload_read_extents,
+            lazy_payload_extent_cache_hits,
+            lazy_payload_read_bytes,
+            lazy_payload_decoded_bytes,
+            lazy_payload_available_bytes,
+            lazy_payload_materialized_bytes,
+            lazy_payload_errors,
             levels: levels
                 .into_iter()
                 .map(|(level, (runs, bytes))| RunLevelMetrics { level, runs, bytes })

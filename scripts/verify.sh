@@ -5,4 +5,6 @@ cargo clippy --workspace --all-targets --all-features --offline -- -D warnings
 cargo test --workspace --all-targets --offline
 cargo build --locked --workspace --profile production --offline
 ./scripts/check-architecture.sh
+./scripts/check-formal-docs.sh
 ./scripts/test-e2e.sh
+COGNIVIUM_PAYLOAD_COMPRESSION=adaptive-zstd-level1 ./scripts/test-e2e.sh

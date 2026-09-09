@@ -18,15 +18,13 @@
 `storage-columnar` 按职责拆分，任何 Rust 文件继续受 3,000 行硬门禁，并在约 2,500 行前主动拆分：
 
 ```text
-model.rs              PhysicalRow、RowHeader、ColumnarLimits
-format/v2.rs          既有只读兼容与旧格式完整解码
-format/v3.rs          v3 header/directory/footer 编排
-column/descriptor.rs  ColumnId、CodecId、flags、checked ranges
-column/codec.rs       object-safe codec registry 与内置 codec
-column/paged.rs       payload page directory、CRC、选择性读取
-lazy.rs               LazyRowCursor、DeferredPayload、物化
-reader.rs             格式分派、point/cursor 公共 facade
-verify.rs             canonical/integrity/MVCC 结构验证
+model.rs         PhysicalRow、RowHeader、limits 与内部布局模型
+codec.rs         v2 只读兼容、authority 列 codec 与选择性解码
+format_v3.rs     v3 descriptor/page/校验/压缩编排
+column_codec.rs  object-safe codec registry 与内置能力
+lazy.rs          DeferredPayload、合并 extent 读取与物化
+reader.rs        格式分派、point/cursor 公共 facade
+source.rs        memory/file-neutral 随机访问边界
 ```
 
 依赖方向保持 `storage-columnar <- storage-delta <- storage-local`。foundation 不依赖 Engine、WAL、语义模型或具体文件系统；`ByteSource` 仍是唯一随机访问边界。
@@ -56,15 +54,15 @@ descriptor 至少绑定 `column_id`、`codec_id`、flags、physical offset/lengt
 - registry digest 不进入 canonical file bytes，文件只依赖稳定 codec ID/version；
 - 新 SIMD/压缩实现只能作为同一逻辑 codec 的 runtime backend，并服从 ADR-0031 的双架构 oracle 和收益门禁。
 
-首个 v3 writer 只注册当前已验证的 dictionary/u32/delta-varint/RLE/bitmap/u64-offset，以及新增 paged raw bytes；不在本变更中启用新的压缩或 unsafe kernel。现有 CRC32C/CRC32 与 BLAKE3 实现已经通过安全库在运行时选择 x86-64 PCLMUL/SSE/AVX、ARM64 CRC/NEON 或 portable fallback；本工程不复制 intrinsic。CI 必须对同一 canonical bytes 比较强制 scalar oracle 与运行时分派结果，任何架构或 backend 都不能改变持久摘要和错误语义。
+v3 writer 注册已验证的 dictionary/u32/delta-varint/RLE/bitmap/u64-offset 与 paged-bytes 能力；payload 页内部再用独立稳定 codec/version 选择 raw 或 adaptive Zstandard level 1。现有 CRC32 与 BLAKE3 实现通过安全库运行时选择 x86-64 PCLMUL/SSE/AVX、ARM64 CRC/NEON 或 portable fallback；工程不复制 intrinsic，也不使用全局 `target-cpu=native`。固定格式摘要和原生双架构 CI 保证 backend 不改变 canonical bytes、摘要或错误语义。
 
-压缩不是默认成立的收益。paged-bytes 后续候选只比较 raw、LZ4 与低级别 Zstandard，并以目标介质上的端到端 service time、物理读取 bytes、CPU 和尾延迟裁决。codec descriptor/page entry 必须同时保存 encoded bytes、decoded bytes、codec ID/version 与 CRC；decoder 在分配或解压前检查两种长度、绝对上限和 expansion ratio，拒绝压缩炸弹。单独的压缩率或内存微基准不能启用默认 codec。
+压缩不是默认成立的收益。当前实现提供 `Raw` 与显式 `AdaptiveZstdLevel1`；后者先用固定、无分配的 256-byte symbol sample 和重复块探测跳过高熵页，压缩后只有至少节省 12.5% 才写 Zstandard，否则逐页回退 raw。page entry 同时保存 encoded/decoded length、codec ID/version 以及编码态和解码态 CRC；decoder 在分配或解压前检查两种长度、页绝对上限和 expansion ratio，拒绝压缩炸弹。默认仍为 raw，只有完成 ADR-0031 的目标介质、多样本、双架构回归门禁后才允许把 adaptive 模式设为默认。
 
 ### 4. Paged payload 与完整性
 
-payload data 使用 paged-bytes codec。列起始是有上限的 page directory，随后是按逻辑顺序连续的 pages。每个 entry 绑定 logical start/decoded length、physical start/encoded length、codec、CRC 和 reserved-zero；page ranges 必须连续、无重叠且完整覆盖 logical payload bytes。64 KiB 是当前起始 page size，必须在 16/32/64 KiB 上按小 payload、blob 和混合负载测量后裁决；单个超大 payload 可跨页，空 payload 不产生无意义 allocation。超过可配置阈值的大值后续可进入独立 blob/extent，但只能由权威行保存不可伪造引用，不能绕过 MVCC、checksum、backup 或回收。
+payload data 使用 paged-bytes codec。列起始是有上限的 page directory，随后是按逻辑顺序连续的 pages。每个 entry 绑定 logical start/decoded length、physical start/encoded length、codec/version、encoded CRC、decoded CRC 和 reserved-zero；page ranges 必须连续、无重叠且完整覆盖 logical payload bytes。16/32/64 KiB 的 1m 单变量实测选择 32 KiB 为默认页；单个超大 payload 可跨页，空 payload 不产生无意义 allocation。超过可配置阈值的大值后续可进入独立 blob/extent，但只能由权威行保存不可伪造引用，不能绕过 MVCC、checksum、backup 或回收。
 
-descriptor CRC 覆盖 canonical page directory；每个 page 独立 CRC。block CRC 与文件 BLAKE3/CRC继续在 open/deep verify 时覆盖全部 bytes。查询期读取 metadata column 时校验该列 CRC；物化 payload 时只读取覆盖目标 range 的 pages，逐页校验后截取目标 bytes。因此既不依赖“打开时曾经正确”返回未校验数据，也不为一个小 payload 重读整个 payload column。
+descriptor CRC 覆盖 canonical page directory；每个 page 在解压前校验 encoded CRC、解压后校验 decoded CRC。block CRC 与文件 BLAKE3/CRC继续在 open/deep verify 时覆盖全部 bytes。查询期读取 metadata column 时校验该列 CRC；物化 payload 时只读取覆盖目标 range 的 pages，逐页校验、限额解码后截取目标 bytes。因此既不依赖“打开时曾经正确”返回未校验数据，也不为一个小 payload 重读整个 payload column。
 
 page 是校验、压缩和最小选择性读取单位，I/O extent 是设备调度单位，两者不能混为一个参数。lazy reader 把物理相邻的 metadata columns 合并为一次连续读取，并把相邻 payload pages 聚合为默认 1 MiB 的 extent；目标 HDD 在 256 KiB、512 KiB、1 MiB 起点上测量，并只允许依据顺序读吞吐、P95/P99 和队列等待自适应到不超过 4 MiB。extent 不能跨文件、generation、非相邻 range 或完整性边界；deadline、预算或错误立即停止后续提交。单行跨多页不能转化为每页一次 seek。
 
@@ -111,6 +109,14 @@ v3 lazy scan 首版不向现有 decoded-row cache插入半成品，避免同一 
 5. `/dev-data` production 100k/1m按16/32/64 KiB page、256/512 KiB/1 MiB extent、小/大payload、1%/50%/100%类型选择率报告open、metadata/payload/source bytes与extents、scan P50/P95/P99、RSS、CPU、吞吐、物理/读/写放大和oracle digest；1%选择率source bytes至少下降50%，P95至少改善20%，100%选择率P95回退不超过5%。持久虚拟盘数据只能作为架构裁决；发布 HDD 声明必须来自记录型号、文件系统、scheduler、cache状态和实际物理读取量的专用设备。
 6. x86-64与ARM64原生quality、audit、HTTP E2E以及两个方向的v3 backup消费全部成功；格式和scalar结果完全一致。CRC/hash scalar 与 runtime-dispatched backend须通过固定向量、随机差分、损坏定位和 throughput component gate；无至少10%端到端收益不新增自有SIMD代码。
 7. `scripts/check-architecture.sh`继续阻断单文件超过3,000行、平台相关持久布局、无依据的SIMD/异步I/O默认和正式文档中的参考工程标识。
+
+## 2026-09-09 实现与裁决记录
+
+已实现 v3 writer、v2 reader兼容、稳定descriptor、object-safe codec registry、未知optional跳过/required拒绝、32 KiB paged payload、1 MiB有界合并extent、同extent复用、双CRC、MVCC安全延迟物化、批量物化、选择性point和可证明的全解码快路。实现拆为`codec.rs`、`format_v3.rs`、`column_codec.rs`、`lazy.rs`、`reader.rs`与`source.rs`，最大文件低于3,000行。
+
+`/dev-data`的1m、128-byte、2,048-row group单变量结果在16/32/64 KiB中选择32 KiB：Base point P95分别为70/65/125 µs，Base scan P95为358.7/355.6/356.9 ms；32 KiB相对既有v2基线Base scan回退约3.1%，point更快。100k、4 KiB、1%类型选择率把Base scan P95从全选择率461.102 ms降至23.401 ms，累计source bytes从2,617,659,609降至730,893,791，分别改善约94.9%与72.1%。这些运行位于ROTA=1虚拟持久工作盘且OS cache未知，只用于架构裁决，不是裸HDD SLA。
+
+adaptive Zstandard level 1 的单样本A/B显示：100k×4 KiB可压缩、1%选择率下，Base文件从约414.93 MB降至6.14 MB，checkpoint从4.330 s降至0.738 s，查询payload source bytes从196.608 MB降至0.389 MB；100k×128 B全扫描文件从17.55 MB降至4.89 MB且scan P95基本持平。确定性随机4 KiB页全部回退raw；256-byte预筛选版本相对raw的publish样本回退约2.5%，文件大小相同。收益方向明确，但尚未达到30样本置信区间、指定HDD/NVMe和原生ARM64性能门禁，因此功能可显式启用、默认保持raw。`io_uring`同样保持关闭，因为本机实际physical read接近零，不能据此证明HDD端到端收益。
 
 ## 影响
 

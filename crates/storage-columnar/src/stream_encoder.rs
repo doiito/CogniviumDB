@@ -3,7 +3,7 @@ use std::io::{Cursor, Read, Seek, Write};
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
-use crate::codec::{
+use crate::format_v3::{
     EncodedGroupEntry, begin_encoded_segment, encode_group_into, finish_encoded_segment,
     segment_fixed_estimate,
 };

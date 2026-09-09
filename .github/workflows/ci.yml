@@ -29,12 +29,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: ./scripts/check-architecture.sh
+      - run: ./scripts/check-formal-docs.sh
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-targets
       - run: cargo build --locked --workspace --profile production
       - name: Run E2E and export verified backup
         env:
           COGNIVIUM_E2E_EXPORT_BACKUP: ${{ runner.temp }}/cognivium-portable-backup
+        run: ./scripts/test-e2e.sh
+      - name: Run adaptive compression E2E
+        env:
+          COGNIVIUM_PAYLOAD_COMPRESSION: adaptive-zstd-level1
         run: ./scripts/test-e2e.sh
       - name: Upload portable backup
         uses: actions/upload-artifact@v4

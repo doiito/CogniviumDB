@@ -111,6 +111,7 @@ cognivium-index-scalar = { path = "crates/index-scalar" }
 cognivium-query = { path = "crates/query" }
 cognivium-semantic = { path = "crates/semantic" }
 cognivium-storage-api = { path = "crates/storage-api" }
+cognivium-storage-columnar = { path = "crates/storage-columnar" }
 cognivium-storage-local = { path = "crates/storage-local" }
 cognivium-wal = { path = "crates/wal" }
 

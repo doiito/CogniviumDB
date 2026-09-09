@@ -1,6 +1,6 @@
 # WAL、Manifest 与 Checkpoint 格式设计
 
-状态：WAL v1 + Columnar Base v2 + Delta Run v1 + Base Manifest v4 implemented
+状态：WAL v1 + Columnar Base v3（v2只读兼容）+ Delta Run v1 + Base Manifest v4 implemented
 
 ## 不变量
 
@@ -58,11 +58,13 @@ payload 是 versioned durable record。新语义只增加 payload record variant
 
 checkpoint writer 从固定 snapshot 生成带 CRC 的临时 segment，完成内容 hash、文件 sync 后 rename。随后生成新 base Manifest 并原子替换。恢复必须能够使用旧 Manifest 或新 Manifest，不能观察到两者之间的组合。CURRENT 持续指向 WAL，不由 checkpoint 修改。
 
-## Columnar Base v2
+## Columnar Base v3
 
-Base v2 以 `(resource_id, commit_seq)` 严格升序保存通用 MVCC physical row，并按最多 4,096 行分成 row group。每个 group 的列为 resource/type dictionary+ordinal、per-ID commit delta-varint、schema RLE、Put/Delete bitmap、payload offsets/data。文件固定 little-endian magic、major/minor、feature bitmap 和 row-group directory；header、每个 block 与 footer分别带 CRC，footer 还绑定前缀 BLAKE3，Base Manifest 再绑定完整文件摘要与长度。
+Base v3 以 `(resource_id, commit_seq)` 严格升序保存通用 MVCC physical row，默认每2,048行形成row group。每个group含固定header、按稳定`ColumnId`升序的descriptor、列数据与footer。authority列为resource/type dictionary+ordinal、per-ID commit delta-varint、schema RLE、Put/Delete bitmap、payload offsets和paged payload；descriptor绑定codec ID、flags、physical/logical范围与CRC。未知optional列经结构和CRC验证后跳过，未知required列或codec fail-closed。文件全部使用显式little-endian；header、descriptor、block、page directory、page、footer与Manifest形成分层CRC/BLAKE3绑定。
 
-reader 在任何业务行可见前验证 count/offset/ordinal/RLE/bitmap padding、payload boundary、block/global MVCC 顺序、commit range、CRC 和强摘要。decoded row-group cache 由数据库级 content-key pool 同时限制 group 数和 estimated bytes；只有全部已注册唯一内容的完整 footprint 可驻留时，普通 point/scan 才填充 cache，更大的活动集合使用选择性 point 与单 group owned cursor。point 先在有序 group `max_id` 目录做 lower-bound，再对覆盖目标 ID 的连续 group 执行无分配 dictionary/ordinal 二分，只解码目标 snapshot 行的 commit/type/schema/operation/payload。snapshot 固定 `Arc` multi-Base view 和当时有界 delta，checkpoint 切换不会复制或改变旧 view。
+payload page默认32 KiB，page directory记录logical/physical range、raw或adaptive Zstandard level 1 codec/version、encoded CRC和decoded CRC。显式adaptive压缩先做固定无分配采样，只有预计可压缩才尝试level 1，且至少节省12.5%才写压缩页；高熵或收益不足逐页写raw。decoder在分配/解压前检查page绝对上限、encoded/decoded长度、expansion ratio与codec版本，先验encoded CRC、后验decoded CRC。默认配置保持raw，adaptive模式需要按工作负载显式启用。
+
+reader 在任何业务行可见前验证 count/descriptor/range/ordinal/RLE/bitmap padding、payload boundary、block/global MVCC 顺序、commit range、CRC 和强摘要。decoded row-group cache 由数据库级 content-key pool 同时限制 group 数和 estimated bytes；只有全部已注册唯一内容的完整 footprint 可驻留时，普通 point/scan 才填充 cache，更大的活动集合使用MVCC安全的metadata scan与延迟payload物化。authority metadata列一次连续读取；相邻payload page合并为默认不超过1 MiB的extent并由同group deferred rows复用。point先在有序group `max_id`目录做lower-bound，再对覆盖目标ID的连续group执行无分配dictionary/ordinal二分，只物化目标snapshot行。snapshot固定`Arc` multi-Base view和当时有界delta，checkpoint切换不会复制或改变旧view。
 
 Storage API 的 `scan_type_batches` 使用 1..=65,536 行的显式 batch，并允许 visitor 提前停止；收集型 `scan_type` 是兼容 helper。Base、多个 run 和 captured memtable 通过每 source 一个 cursor 的稳定最小堆归并，选出每个 ResourceID 在 snapshot 的最新版本后才执行 tombstone/type 过滤，不再物化完整 visible-ID map。
 
@@ -74,4 +76,4 @@ Manifest v4 的 run coverage 必须从 `base_watermark + 1` 无缝连接到 `dur
 
 ## 兼容
 
-新建 checkpoint 写 Manifest v4 与一个或多个 Columnar Base v2；reader 仍能打开 v1 JSON checkpoint、扁平 v2 和单 Base v3 Manifest，并只在下一次 freeze/checkpoint 发布 v4，绝不原地改写。reader 遇到未知 major、required feature、文件角色、重叠/无序 Base range 或 coverage 缺口时 fail-closed。格式变更需要 golden fixture、旧版本只读和故障点矩阵。自更早单 WAL 预览格式的在线迁移和已 checkpoint WAL 回收尚未启用，两者在专用迁移/保留策略落地前保持 fail-closed。
+新建checkpoint写Manifest v4与一个或多个Columnar Base v3；Delta Run v1内部同样使用v3 segment。reader仍能读取既有Columnar v2、v1 JSON checkpoint、扁平v2和单Base v3 Manifest，并只在下一次freeze/checkpoint自然迁移，绝不原地改写。reader遇到未知major、required feature/column/codec、文件角色、重叠/无序Base range或coverage缺口时fail-closed。格式变更需要golden fixture、旧版本只读和故障点矩阵。自更早单WAL预览格式的在线迁移和已checkpoint WAL回收尚未启用，两者在专用迁移/保留策略落地前保持fail-closed。

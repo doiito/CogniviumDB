@@ -1,15 +1,41 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, SnapshotReader, StorageEngine,
 };
+use cognivium_storage_columnar::PayloadCompression;
 use cognivium_storage_local::{LocalStorage, LocalStorageConfig, RunLevelMetrics};
 use cognivium_types::{CommitSeq, ResourceId};
 use serde::Serialize;
 
 const TYPE_URL: &str = "cognivium.benchmark.row";
+const OTHER_TYPE_URL: &str = "cognivium.benchmark.other";
+
+#[derive(Debug, Clone, Copy, ValueEnum, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CompressionMode {
+    Raw,
+    #[value(alias = "zstd-level1")]
+    AdaptiveZstdLevel1,
+}
+
+impl From<CompressionMode> for PayloadCompression {
+    fn from(value: CompressionMode) -> Self {
+        match value {
+            CompressionMode::Raw => Self::Raw,
+            CompressionMode::AdaptiveZstdLevel1 => Self::AdaptiveZstdLevel1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PayloadPattern {
+    Compressible,
+    DeterministicRandom,
+}
 
 #[derive(Debug, Parser)]
 struct Arguments {
@@ -23,8 +49,18 @@ struct Arguments {
     scan_iterations: usize,
     #[arg(long, default_value_t = 128)]
     payload_bytes: usize,
+    #[arg(long, value_enum, default_value_t = PayloadPattern::Compressible)]
+    payload_pattern: PayloadPattern,
+    #[arg(long, default_value_t = 1)]
+    match_every: usize,
     #[arg(long, default_value_t = 2_048)]
     row_group_rows: usize,
+    #[arg(long, default_value_t = 32 * 1024)]
+    payload_page_bytes: usize,
+    #[arg(long, default_value_t = 1024 * 1024)]
+    read_extent_bytes: usize,
+    #[arg(long, value_enum, default_value_t = CompressionMode::Raw)]
+    compression: CompressionMode,
     #[arg(long, default_value_t = 10_000)]
     freeze_rows: usize,
     #[arg(long, default_value_t = 4)]
@@ -48,7 +84,12 @@ struct Report {
     operating_system: &'static str,
     records: usize,
     payload_bytes: usize,
+    payload_pattern: PayloadPattern,
+    match_every: usize,
     row_group_rows: usize,
+    payload_page_bytes: usize,
+    read_extent_bytes: usize,
+    compression: CompressionMode,
     freeze_rows: usize,
     compaction_fan_in: usize,
     base_segment_target_rows: usize,
@@ -79,9 +120,20 @@ struct Report {
     run_point_get: Latency,
     run_full_batch_scan: Latency,
     run_source_file_readers: usize,
+    run_source_format_v3_readers: usize,
     run_source_read_calls: u64,
     run_source_read_bytes: u64,
     run_source_read_errors: u64,
+    run_lazy_metadata_read_calls: u64,
+    run_lazy_metadata_read_bytes: u64,
+    run_lazy_payload_materializations: u64,
+    run_lazy_payload_read_pages: u64,
+    run_lazy_payload_read_extents: u64,
+    run_lazy_payload_extent_cache_hits: u64,
+    run_lazy_payload_read_bytes: u64,
+    run_lazy_payload_decoded_bytes: u64,
+    run_lazy_payload_available_bytes: u64,
+    run_lazy_payload_materialized_bytes: u64,
     checkpoint_micros: u128,
     checkpoint_internal_micros: u64,
     checkpoint_input_rows: usize,
@@ -142,9 +194,20 @@ struct Report {
     point_cache_duplicate_decodes: u64,
     point_cache_pinned_eviction_skips: u64,
     point_source_file_readers: usize,
+    point_source_format_v3_readers: usize,
     point_source_read_calls: u64,
     point_source_read_bytes: u64,
     point_source_read_errors: u64,
+    point_lazy_metadata_read_calls: u64,
+    point_lazy_metadata_read_bytes: u64,
+    point_lazy_payload_materializations: u64,
+    point_lazy_payload_read_pages: u64,
+    point_lazy_payload_read_extents: u64,
+    point_lazy_payload_extent_cache_hits: u64,
+    point_lazy_payload_read_bytes: u64,
+    point_lazy_payload_decoded_bytes: u64,
+    point_lazy_payload_available_bytes: u64,
+    point_lazy_payload_materialized_bytes: u64,
     full_batch_scan: Latency,
     scan_rows: usize,
     scan_digest: String,
@@ -177,8 +240,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || arguments.scan_iterations == 0
         || arguments.payload_bytes == 0
         || arguments.payload_bytes > 1024 * 1024
+        || arguments.match_every == 0
+        || arguments.match_every > arguments.records
         || arguments.row_group_rows == 0
         || arguments.row_group_rows > 65_536
+        || arguments.payload_page_bytes < 16 * 1024
+        || arguments.payload_page_bytes > 64 * 1024
+        || !arguments.payload_page_bytes.is_power_of_two()
+        || arguments.read_extent_bytes < 256 * 1024
+        || arguments.read_extent_bytes > 4 * 1024 * 1024
+        || !arguments.read_extent_bytes.is_power_of_two()
+        || arguments.read_extent_bytes < arguments.payload_page_bytes
         || arguments.freeze_rows < 1_000
         || arguments.freeze_rows > 250_000
         || arguments.base_segment_rows == 0
@@ -187,7 +259,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || arguments.base_segment_bytes > 1024 * 1024 * 1024
         || !(2..=16).contains(&arguments.compaction_fan_in)
     {
-        return Err("records must be 10..=1000000, iterations positive, payload 1..=1MiB, row group rows 1..=65536, freeze rows 1000..=250000, base rows 1..=10m, base bytes 1MiB..=1GiB and fan-in 2..=16".into());
+        return Err("records must be 10..=1000000, iterations positive, payload 1..=1MiB, match-every 1..=records, row group rows 1..=65536, payload page a power-of-two 16..=64KiB, read extent a power-of-two 256KiB..=4MiB and not smaller than a page, freeze rows 1000..=250000, base rows 1..=10m, base bytes 1MiB..=1GiB and fan-in 2..=16".into());
     }
     let report = run(&arguments)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
@@ -198,6 +270,9 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     let defaults = LocalStorageConfig::default();
     let mut columnar = defaults.columnar.clone();
     columnar.row_group_rows = arguments.row_group_rows;
+    columnar.payload_page_bytes = arguments.payload_page_bytes;
+    columnar.max_read_extent_bytes = arguments.read_extent_bytes;
+    columnar.payload_compression = arguments.compression.into();
     let l0_hard_runs = (arguments.compaction_fan_in * 2).max(16);
     let config = LocalStorageConfig {
         columnar,
@@ -219,7 +294,8 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
             &storage,
             u64::try_from(ordinal + 1)?,
             &resource_id(ordinal)?,
-            &payload(ordinal, arguments.payload_bytes),
+            benchmark_type(ordinal, arguments.match_every),
+            &payload(ordinal, arguments.payload_bytes, arguments.payload_pattern),
             MutationOperation::Put,
         )?;
     }
@@ -241,10 +317,16 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     let storage = LocalStorage::open_with_config(&arguments.data_dir, config.clone())?;
     let run_snapshot = storage.snapshot(CommitSeq(u64::try_from(arguments.records)?))?;
     let run_reopen_micros = run_reopen_started.elapsed().as_micros();
-    let expected_digest = expected_scan_digest(arguments.records, arguments.payload_bytes)?;
+    let expected_digest = expected_scan_digest(
+        arguments.records,
+        arguments.payload_bytes,
+        arguments.match_every,
+        arguments.payload_pattern,
+    )?;
+    let expected_rows = arguments.records.div_ceil(arguments.match_every);
     let (run_point_get, run_full_batch_scan, run_rows, run_digest) =
         measure_snapshot(&*run_snapshot, arguments)?;
-    if run_rows != arguments.records || run_digest != expected_digest {
+    if run_rows != expected_rows || run_digest != expected_digest {
         return Err("persistent run scan disagrees with benchmark oracle".into());
     }
     let run_query_state = storage.maintenance_snapshot()?;
@@ -282,7 +364,7 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     let reopen_micros = reopen_started.elapsed().as_micros();
     let (point_get, full_batch_scan, scan_rows, scan_digest) =
         measure_snapshot(&*snapshot, arguments)?;
-    if scan_rows != arguments.records || scan_digest != expected_digest {
+    if scan_rows != expected_rows || scan_digest != expected_digest {
         return Err("base scan disagrees with benchmark oracle".into());
     }
     let base_query_state = storage.maintenance_snapshot()?;
@@ -300,6 +382,7 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         &storage,
         u64::try_from(arguments.records + 1)?,
         &resource_id(midpoint)?,
+        benchmark_type(midpoint, arguments.match_every),
         b"updated",
         MutationOperation::Put,
     )?;
@@ -307,6 +390,7 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         &storage,
         u64::try_from(arguments.records + 2)?,
         &resource_id(midpoint + 1)?,
+        benchmark_type(midpoint + 1, arguments.match_every),
         b"",
         MutationOperation::Delete,
     )?;
@@ -315,12 +399,18 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
     if current.get(&resource_id(midpoint)?)? != Some(b"updated".to_vec())
         || current.get(&resource_id(midpoint + 1)?)?.is_some()
         || snapshot.get(&resource_id(midpoint)?)?
-            != Some(payload(midpoint, arguments.payload_bytes))
+            != Some(payload(
+                midpoint,
+                arguments.payload_bytes,
+                arguments.payload_pattern,
+            ))
     {
         return Err("base+delta snapshot visibility disagrees with oracle".into());
     }
     let post_delta_rows = count(&*current)?;
-    if post_delta_rows != arguments.records - 1 {
+    let expected_post_delta =
+        expected_rows - usize::from(is_match(midpoint + 1, arguments.match_every));
+    if post_delta_rows != expected_post_delta {
         return Err("post-delta scan count disagrees with oracle".into());
     }
 
@@ -329,7 +419,12 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         operating_system: std::env::consts::OS,
         records: arguments.records,
         payload_bytes: arguments.payload_bytes,
+        payload_pattern: arguments.payload_pattern,
+        match_every: arguments.match_every,
         row_group_rows: arguments.row_group_rows,
+        payload_page_bytes: arguments.payload_page_bytes,
+        read_extent_bytes: arguments.read_extent_bytes,
+        compression: arguments.compression,
         freeze_rows: arguments.freeze_rows,
         compaction_fan_in: arguments.compaction_fan_in,
         base_segment_target_rows: arguments.base_segment_rows,
@@ -360,9 +455,20 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         run_point_get,
         run_full_batch_scan,
         run_source_file_readers: run_query_state.source_file_readers,
+        run_source_format_v3_readers: run_query_state.source_format_v3_readers,
         run_source_read_calls: run_query_state.source_read_calls,
         run_source_read_bytes: run_query_state.source_read_bytes,
         run_source_read_errors: run_query_state.source_read_errors,
+        run_lazy_metadata_read_calls: run_query_state.lazy_metadata_read_calls,
+        run_lazy_metadata_read_bytes: run_query_state.lazy_metadata_read_bytes,
+        run_lazy_payload_materializations: run_query_state.lazy_payload_materializations,
+        run_lazy_payload_read_pages: run_query_state.lazy_payload_read_pages,
+        run_lazy_payload_read_extents: run_query_state.lazy_payload_read_extents,
+        run_lazy_payload_extent_cache_hits: run_query_state.lazy_payload_extent_cache_hits,
+        run_lazy_payload_read_bytes: run_query_state.lazy_payload_read_bytes,
+        run_lazy_payload_decoded_bytes: run_query_state.lazy_payload_decoded_bytes,
+        run_lazy_payload_available_bytes: run_query_state.lazy_payload_available_bytes,
+        run_lazy_payload_materialized_bytes: run_query_state.lazy_payload_materialized_bytes,
         checkpoint_micros,
         checkpoint_internal_micros: before_reclaim.last_checkpoint_elapsed_micros,
         checkpoint_input_rows: before_reclaim.last_checkpoint_input_rows,
@@ -431,9 +537,20 @@ fn run(arguments: &Arguments) -> Result<Report, Box<dyn std::error::Error>> {
         point_cache_duplicate_decodes: base_query_state.row_group_cache_duplicate_decodes,
         point_cache_pinned_eviction_skips: base_query_state.row_group_cache_pinned_eviction_skips,
         point_source_file_readers: base_query_state.source_file_readers,
+        point_source_format_v3_readers: base_query_state.source_format_v3_readers,
         point_source_read_calls: base_query_state.source_read_calls,
         point_source_read_bytes: base_query_state.source_read_bytes,
         point_source_read_errors: base_query_state.source_read_errors,
+        point_lazy_metadata_read_calls: base_query_state.lazy_metadata_read_calls,
+        point_lazy_metadata_read_bytes: base_query_state.lazy_metadata_read_bytes,
+        point_lazy_payload_materializations: base_query_state.lazy_payload_materializations,
+        point_lazy_payload_read_pages: base_query_state.lazy_payload_read_pages,
+        point_lazy_payload_read_extents: base_query_state.lazy_payload_read_extents,
+        point_lazy_payload_extent_cache_hits: base_query_state.lazy_payload_extent_cache_hits,
+        point_lazy_payload_read_bytes: base_query_state.lazy_payload_read_bytes,
+        point_lazy_payload_decoded_bytes: base_query_state.lazy_payload_decoded_bytes,
+        point_lazy_payload_available_bytes: base_query_state.lazy_payload_available_bytes,
+        point_lazy_payload_materialized_bytes: base_query_state.lazy_payload_materialized_bytes,
         full_batch_scan,
         scan_rows,
         scan_digest,
@@ -493,11 +610,17 @@ fn measure_snapshot(
         let started = Instant::now();
         let actual = snapshot.get(&id)?.ok_or("point lookup missed a row")?;
         point_latencies.push(started.elapsed());
-        if actual != payload(ordinal, arguments.payload_bytes) {
+        if actual != payload(ordinal, arguments.payload_bytes, arguments.payload_pattern) {
             return Err("point lookup disagrees with benchmark oracle".into());
         }
     }
-    let expected_digest = expected_scan_digest(arguments.records, arguments.payload_bytes)?;
+    let expected_digest = expected_scan_digest(
+        arguments.records,
+        arguments.payload_bytes,
+        arguments.match_every,
+        arguments.payload_pattern,
+    )?;
+    let expected_rows = arguments.records.div_ceil(arguments.match_every);
     let mut scan_latencies = Vec::with_capacity(arguments.scan_iterations);
     let mut scan_rows = 0;
     let mut scan_digest = String::new();
@@ -505,7 +628,7 @@ fn measure_snapshot(
         let started = Instant::now();
         let (rows, digest) = scan(snapshot)?;
         scan_latencies.push(started.elapsed());
-        if rows != arguments.records || digest != expected_digest {
+        if rows != expected_rows || digest != expected_digest {
             return Err("batch scan disagrees with benchmark oracle".into());
         }
         scan_rows = rows;
@@ -534,13 +657,14 @@ fn publish(
     storage: &LocalStorage,
     seq: u64,
     id: &ResourceId,
+    type_url: &str,
     payload: &[u8],
     operation: MutationOperation,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let prepared = storage.prepare(&MutationBatch {
         mutations: vec![Mutation {
             resource_id: id.clone(),
-            type_url: TYPE_URL.into(),
+            type_url: type_url.into(),
             schema_version: 1,
             operation,
             payload: payload.to_vec(),
@@ -582,25 +706,59 @@ fn count(snapshot: &dyn SnapshotReader) -> Result<usize, Box<dyn std::error::Err
 fn expected_scan_digest(
     records: usize,
     payload_bytes: usize,
+    match_every: usize,
+    pattern: PayloadPattern,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let mut hasher = blake3::Hasher::new();
     for ordinal in 0..records {
+        if !is_match(ordinal, match_every) {
+            continue;
+        }
         hasher.update(resource_id(ordinal)?.as_str().as_bytes());
-        hasher.update(&payload(ordinal, payload_bytes));
+        hasher.update(&payload(ordinal, payload_bytes, pattern));
     }
     Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn benchmark_type(ordinal: usize, match_every: usize) -> &'static str {
+    if is_match(ordinal, match_every) {
+        TYPE_URL
+    } else {
+        OTHER_TYPE_URL
+    }
+}
+
+fn is_match(ordinal: usize, match_every: usize) -> bool {
+    ordinal.checked_rem(match_every) == Some(0)
 }
 
 fn resource_id(ordinal: usize) -> Result<ResourceId, Box<dyn std::error::Error>> {
     Ok(ResourceId::parse(format!("storage-row-{ordinal:012}"))?)
 }
 
-fn payload(ordinal: usize, length: usize) -> Vec<u8> {
-    let mut payload = vec![b'x'; length];
+fn payload(ordinal: usize, length: usize, pattern: PayloadPattern) -> Vec<u8> {
+    let mut payload = match pattern {
+        PayloadPattern::Compressible => vec![b'x'; length],
+        PayloadPattern::DeterministicRandom => deterministic_random_payload(ordinal, length),
+    };
     let prefix = format!("row:{ordinal:012}:");
     let copied = prefix.len().min(payload.len());
     payload[..copied].copy_from_slice(&prefix.as_bytes()[..copied]);
     payload
+}
+
+fn deterministic_random_payload(ordinal: usize, length: usize) -> Vec<u8> {
+    let mut state = (ordinal as u64)
+        .wrapping_add(1)
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mut output = vec![0u8; length];
+    for chunk in output.chunks_mut(8) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        chunk.copy_from_slice(&state.to_le_bytes()[..chunk.len()]);
+    }
+    output
 }
 
 fn latency(values: &mut [Duration]) -> Latency {

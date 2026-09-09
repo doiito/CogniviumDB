@@ -2,9 +2,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use cogniviumdb::api::{self, ApiKeys};
-use cogniviumdb::{Database, DatabaseConfig};
+use cogniviumdb::{Database, DatabaseConfig, PayloadCompression};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -17,6 +17,45 @@ use tracing_subscriber::EnvFilter;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CompressionMode {
+    Raw,
+    #[value(alias = "zstd-level1")]
+    AdaptiveZstdLevel1,
+}
+
+impl From<CompressionMode> for PayloadCompression {
+    fn from(value: CompressionMode) -> Self {
+        match value {
+            CompressionMode::Raw => Self::Raw,
+            CompressionMode::AdaptiveZstdLevel1 => Self::AdaptiveZstdLevel1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Args)]
+struct StorageTuning {
+    #[arg(
+        long,
+        env = "COGNIVIUM_PAYLOAD_COMPRESSION",
+        value_enum,
+        default_value_t = CompressionMode::Raw
+    )]
+    payload_compression: CompressionMode,
+    #[arg(
+        long,
+        env = "COGNIVIUM_PAYLOAD_PAGE_BYTES",
+        default_value_t = 32 * 1024
+    )]
+    payload_page_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_READ_EXTENT_BYTES",
+        default_value_t = 1024 * 1024
+    )]
+    read_extent_bytes: usize,
 }
 
 #[derive(Debug, Subcommand)]
@@ -36,6 +75,8 @@ enum Command {
             default_value_t = 1_000
         )]
         index_maintenance_interval_ms: u64,
+        #[command(flatten)]
+        storage: StorageTuning,
     },
     Verify {
         #[arg(long)]
@@ -50,6 +91,8 @@ enum Command {
     Checkpoint {
         #[arg(long)]
         data_dir: PathBuf,
+        #[command(flatten)]
+        storage: StorageTuning,
     },
 }
 
@@ -68,8 +111,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             api_keys,
             max_body_bytes,
             index_maintenance_interval_ms,
+            storage,
         } => {
-            let database = Arc::new(Database::open(DatabaseConfig::new(data_dir))?);
+            let config = database_config(data_dir, &storage);
+            let database = Arc::new(Database::open(config)?);
             let listener = tokio::net::TcpListener::bind(listen).await?;
             let maintenance = (index_maintenance_interval_ms > 0).then(|| {
                 let database = database.clone();
@@ -96,7 +141,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 })
             });
-            info!(address = %listen, "CogniviumDB is ready");
+            info!(
+                address = %listen,
+                architecture = std::env::consts::ARCH,
+                io_backend = "positioned",
+                payload_compression = ?storage.payload_compression,
+                payload_page_bytes = storage.payload_page_bytes,
+                read_extent_bytes = storage.read_extent_bytes,
+                "CogniviumDB is ready"
+            );
             let result = axum::serve(
                 listener,
                 api::router(database, ApiKeys::parse(&api_keys)?, max_body_bytes),
@@ -119,12 +172,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 serde_json::to_string_pretty(&database.backup(&output)?)?
             );
         }
-        Command::Checkpoint { data_dir } => {
-            let database = Database::open(DatabaseConfig::new(data_dir))?;
+        Command::Checkpoint { data_dir, storage } => {
+            let database = Database::open(database_config(data_dir, &storage))?;
             println!("{}", serde_json::to_string_pretty(&database.checkpoint()?)?);
         }
     }
     Ok(())
+}
+
+fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
+    let mut config = DatabaseConfig::new(data_dir);
+    config.storage.columnar.payload_compression = tuning.payload_compression.into();
+    config.storage.columnar.payload_page_bytes = tuning.payload_page_bytes;
+    config.storage.columnar.max_read_extent_bytes = tuning.read_extent_bytes;
+    config
 }
 
 async fn shutdown_signal() {

@@ -1,0 +1,1544 @@
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::ops::Range;
+use std::sync::Arc;
+
+use cognivium_common::{Digest, Result, StableError};
+use cognivium_types::CommitSeq;
+
+use crate::codec::{
+    AUTHORITY_COLUMN_COUNT, ParsedSegment, decode_authority_columns, decoded_rows_estimate,
+    encode_authority_columns, homogeneous_put_type,
+};
+use crate::column_codec::{
+    CODEC_BITMAP, CODEC_DELTA_VARINT, CODEC_DICTIONARY, CODEC_PAGED_BYTES, CODEC_RLE, CODEC_U32,
+    CODEC_U64_OFFSETS, ColumnCodecCapability, ColumnCodecRegistry,
+};
+use crate::model::{
+    ColumnarLimits, GroupMetadata, GroupStorage, PayloadCompression, PhysicalRow, V3ColumnLocation,
+    V3GroupLayout, V3PayloadPage,
+};
+use crate::source::{ByteSource, SourceBytes, read_source_bytes, validate_source_region};
+
+const FILE_MAGIC: &[u8; 8] = b"CVCLSG03";
+const BLOCK_MAGIC: &[u8; 8] = b"CVCLBL03";
+const BLOCK_FOOTER_MAGIC: &[u8; 8] = b"CVCLBF03";
+const DIRECTORY_MAGIC: &[u8; 8] = b"CVCLDR03";
+const FOOTER_MAGIC: &[u8; 8] = b"CVCLFT03";
+const PAGE_MAGIC: &[u8; 8] = b"CVPGDT03";
+const MAJOR: u16 = 3;
+const MINOR: u16 = 0;
+const FEATURES: u64 = 0;
+const BLOCK_FEATURES: u64 = 1;
+const HEADER_LEN: usize = 64;
+const BLOCK_HEADER_LEN: usize = 64;
+const COLUMN_DESCRIPTOR_LEN: usize = 48;
+const BLOCK_FOOTER_LEN: usize = 56;
+const DIRECTORY_HEADER_LEN: usize = 16;
+const DIRECTORY_ENTRY_LEN: usize = 32;
+const FOOTER_LEN: usize = 60;
+const PAGE_HEADER_LEN: usize = 32;
+const PAGE_ENTRY_LEN: usize = 48;
+const PAGED_COLUMN_FLAG: u32 = 1;
+const REQUIRED_COLUMN_FLAG: u32 = 1 << 1;
+const KNOWN_COLUMN_FLAGS: u32 = PAGED_COLUMN_FLAG | REQUIRED_COLUMN_FLAG;
+const HASH_BUFFER_BYTES: usize = 128 * 1024;
+const PAGE_CODEC_RAW: u16 = 1;
+const PAGE_CODEC_ZSTD: u16 = 2;
+const PAGE_CODEC_VERSION: u16 = 1;
+
+const AUTHORITY_CODECS: [u16; AUTHORITY_COLUMN_COUNT] = [
+    CODEC_DICTIONARY,
+    CODEC_U32,
+    CODEC_DICTIONARY,
+    CODEC_U32,
+    CODEC_DELTA_VARINT,
+    CODEC_RLE,
+    CODEC_BITMAP,
+    CODEC_U64_OFFSETS,
+    CODEC_PAGED_BYTES,
+];
+const AUTHORITY_CAPABILITIES: [ColumnCodecCapability; AUTHORITY_COLUMN_COUNT] = [
+    ColumnCodecCapability::Dictionary,
+    ColumnCodecCapability::FixedWidth,
+    ColumnCodecCapability::Dictionary,
+    ColumnCodecCapability::FixedWidth,
+    ColumnCodecCapability::DeltaInteger,
+    ColumnCodecCapability::RunLength,
+    ColumnCodecCapability::Bitmap,
+    ColumnCodecCapability::Offset,
+    ColumnCodecCapability::PagedBytes,
+];
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EncodedGroupEntry {
+    pub offset: usize,
+    pub length: usize,
+    pub first_row: usize,
+    pub row_count: usize,
+    pub block_crc: u32,
+}
+
+pub(crate) struct FinishedSegment<S> {
+    pub sink: S,
+    pub encoded_bytes: usize,
+    pub digest: Digest,
+    pub crc32: u32,
+}
+
+#[derive(Debug)]
+struct ParsedBlock {
+    metadata: GroupMetadata,
+    rows: Vec<PhysicalRow>,
+}
+
+pub(crate) fn source_is_v3(source: &dyn ByteSource, region: &Range<u64>) -> Result<bool> {
+    validate_source_region(source, region).map_err(source_error)?;
+    if region.end.saturating_sub(region.start) < FILE_MAGIC.len() as u64 {
+        return Ok(false);
+    }
+    Ok(
+        &*read_source_bytes(source, region.start, FILE_MAGIC.len()).map_err(source_error)?
+            == FILE_MAGIC,
+    )
+}
+
+pub(crate) fn segment_fixed_estimate() -> Result<usize> {
+    HEADER_LEN
+        .checked_add(DIRECTORY_HEADER_LEN)
+        .and_then(|value| value.checked_add(FOOTER_LEN))
+        .ok_or_else(|| limit("segment size estimate overflow"))
+}
+
+pub(crate) fn begin_encoded_segment<S: Read + Write + Seek>(
+    mut sink: S,
+    region_start: u64,
+) -> Result<S> {
+    if sink.seek(SeekFrom::End(0)).map_err(io_error)? != region_start {
+        return Err(StableError::new(
+            "COLUMNAR_ENCODER_SINK",
+            "columnar segment sink length must equal its region start",
+        ));
+    }
+    sink.seek(SeekFrom::Start(region_start)).map_err(io_error)?;
+    sink.write_all(&[0; HEADER_LEN]).map_err(io_error)?;
+    Ok(sink)
+}
+
+pub(crate) fn encode_group_into<S: Read + Write + Seek>(
+    sink: &mut S,
+    entries: &mut Vec<EncodedGroupEntry>,
+    group: &[PhysicalRow],
+    first_row: usize,
+    region_start: u64,
+    limits: &ColumnarLimits,
+) -> Result<()> {
+    let offset = relative_position(sink, region_start)?;
+    let block = encode_group(group, limits)?;
+    if block.len() > limits.max_row_group_bytes {
+        return Err(limit("encoded row group exceeds configured byte maximum"));
+    }
+    let block_crc = read_u32_at(&block, block.len() - 8)?;
+    sink.write_all(&block).map_err(io_error)?;
+    entries.push(EncodedGroupEntry {
+        offset,
+        length: block.len(),
+        first_row,
+        row_count: group.len(),
+        block_crc,
+    });
+    Ok(())
+}
+
+pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
+    mut sink: S,
+    entries: &[EncodedGroupEntry],
+    row_count: usize,
+    min_commit: CommitSeq,
+    max_commit: CommitSeq,
+    limits: &ColumnarLimits,
+    region_start: u64,
+) -> Result<FinishedSegment<S>> {
+    let directory_offset = relative_position(&mut sink, region_start)?;
+    let mut directory_header = [0u8; DIRECTORY_HEADER_LEN];
+    directory_header[..8].copy_from_slice(DIRECTORY_MAGIC);
+    put_u32(&mut directory_header, 8, to_u32(entries.len())?);
+    sink.write_all(&directory_header).map_err(io_error)?;
+    for entry in entries {
+        let mut encoded = [0u8; DIRECTORY_ENTRY_LEN];
+        put_u64(&mut encoded, 0, to_u64(entry.offset)?);
+        put_u64(&mut encoded, 8, to_u64(entry.length)?);
+        put_u64(&mut encoded, 16, to_u64(entry.first_row)?);
+        put_u32(&mut encoded, 24, to_u32(entry.row_count)?);
+        put_u32(&mut encoded, 28, entry.block_crc);
+        sink.write_all(&encoded).map_err(io_error)?;
+    }
+    let footer_offset = relative_position(&mut sink, region_start)?;
+    let total_length = footer_offset
+        .checked_add(FOOTER_LEN)
+        .ok_or_else(|| limit("segment length overflow"))?;
+    if total_length > limits.max_segment_bytes {
+        return Err(limit("encoded segment exceeds configured maximum"));
+    }
+
+    let mut header = [0u8; HEADER_LEN];
+    header[..8].copy_from_slice(FILE_MAGIC);
+    put_u16(&mut header, 8, MAJOR);
+    put_u16(&mut header, 10, MINOR);
+    put_u64(&mut header, 12, FEATURES);
+    put_u32(&mut header, 20, to_u32(entries.len())?);
+    put_u64(&mut header, 24, to_u64(row_count)?);
+    put_u64(&mut header, 32, min_commit.0);
+    put_u64(&mut header, 40, max_commit.0);
+    put_u64(&mut header, 48, to_u64(directory_offset)?);
+    let header_crc = crc32fast::hash(&header[..56]);
+    put_u32(&mut header, 56, header_crc);
+    sink.seek(SeekFrom::Start(region_start)).map_err(io_error)?;
+    sink.write_all(&header).map_err(io_error)?;
+    sink.flush().map_err(io_error)?;
+
+    sink.seek(SeekFrom::Start(region_start)).map_err(io_error)?;
+    let mut content_hasher = blake3::Hasher::new();
+    let mut file_hasher = blake3::Hasher::new();
+    let mut file_crc = crc32fast::Hasher::new();
+    let mut remaining = footer_offset;
+    let mut buffer = vec![0u8; HASH_BUFFER_BYTES.min(remaining.max(1))];
+    while remaining > 0 {
+        let requested = buffer.len().min(remaining);
+        sink.read_exact(&mut buffer[..requested])
+            .map_err(io_error)?;
+        content_hasher.update(&buffer[..requested]);
+        file_hasher.update(&buffer[..requested]);
+        file_crc.update(&buffer[..requested]);
+        remaining -= requested;
+    }
+
+    let mut footer = [0u8; FOOTER_LEN];
+    footer[..8].copy_from_slice(FOOTER_MAGIC);
+    put_u64(&mut footer, 8, to_u64(directory_offset)?);
+    put_u64(&mut footer, 16, to_u64(total_length)?);
+    footer[24..56].copy_from_slice(content_hasher.finalize().as_bytes());
+    let footer_crc = crc32fast::hash(&footer[..56]);
+    put_u32(&mut footer, 56, footer_crc);
+    sink.write_all(&footer).map_err(io_error)?;
+    sink.flush().map_err(io_error)?;
+    file_hasher.update(&footer);
+    file_crc.update(&footer);
+    Ok(FinishedSegment {
+        sink,
+        encoded_bytes: total_length,
+        digest: Digest {
+            algorithm: "blake3".into(),
+            value: file_hasher.finalize().to_hex().to_string(),
+        },
+        crc32: file_crc.finalize(),
+    })
+}
+
+#[derive(Debug)]
+struct EncodedColumn {
+    column_id: u16,
+    codec_id: u16,
+    flags: u32,
+    logical_values: usize,
+    logical_bytes: usize,
+    bytes: Vec<u8>,
+    directory_crc_only: bool,
+}
+
+fn encode_group(rows: &[PhysicalRow], limits: &ColumnarLimits) -> Result<Vec<u8>> {
+    let columns = encoded_authority_columns(rows, limits)?;
+    encode_group_columns(rows, columns, limits)
+}
+
+fn encoded_authority_columns(
+    rows: &[PhysicalRow],
+    limits: &ColumnarLimits,
+) -> Result<Vec<EncodedColumn>> {
+    let authority = encode_authority_columns(rows)?;
+    let paged_payload = encode_paged_payload(&authority[8], limits)?;
+    let mut columns = Vec::with_capacity(AUTHORITY_COLUMN_COUNT);
+    for (index, bytes) in authority[..8].iter().enumerate() {
+        columns.push(EncodedColumn {
+            column_id: to_u16(index + 1)?,
+            codec_id: AUTHORITY_CODECS[index],
+            flags: REQUIRED_COLUMN_FLAG,
+            logical_values: rows.len(),
+            logical_bytes: bytes.len(),
+            bytes: bytes.clone(),
+            directory_crc_only: false,
+        });
+    }
+    columns.push(EncodedColumn {
+        column_id: to_u16(AUTHORITY_COLUMN_COUNT)?,
+        codec_id: CODEC_PAGED_BYTES,
+        flags: REQUIRED_COLUMN_FLAG | PAGED_COLUMN_FLAG,
+        logical_values: rows.len(),
+        logical_bytes: authority[8].len(),
+        bytes: paged_payload,
+        directory_crc_only: true,
+    });
+    Ok(columns)
+}
+
+fn encode_group_columns(
+    rows: &[PhysicalRow],
+    columns: Vec<EncodedColumn>,
+    limits: &ColumnarLimits,
+) -> Result<Vec<u8>> {
+    if columns.len() < AUTHORITY_COLUMN_COUNT || columns.len() > limits.max_columns_per_group {
+        return Err(limit("encoded column count exceeds configured maximum"));
+    }
+    for column in &columns {
+        if column.bytes.len() > limits.max_column_bytes {
+            return Err(limit("encoded column exceeds configured byte maximum"));
+        }
+    }
+    let descriptor_bytes = columns
+        .len()
+        .checked_mul(COLUMN_DESCRIPTOR_LEN)
+        .ok_or_else(|| limit("column descriptor size overflow"))?;
+    let data_start = BLOCK_HEADER_LEN
+        .checked_add(descriptor_bytes)
+        .ok_or_else(|| limit("row group header size overflow"))?;
+    let mut offsets = Vec::with_capacity(columns.len());
+    let mut cursor = data_start;
+    for column in &columns {
+        offsets.push(cursor);
+        cursor = cursor
+            .checked_add(column.bytes.len())
+            .ok_or_else(|| limit("row group column range overflow"))?;
+    }
+    let total_len = cursor
+        .checked_add(BLOCK_FOOTER_LEN)
+        .ok_or_else(|| limit("row group length overflow"))?;
+    if total_len > limits.max_row_group_bytes {
+        return Err(limit("encoded row group exceeds configured byte maximum"));
+    }
+
+    let min_commit = rows
+        .iter()
+        .map(|row| row.commit_seq)
+        .min()
+        .unwrap_or_default();
+    let max_commit = rows
+        .iter()
+        .map(|row| row.commit_seq)
+        .max()
+        .unwrap_or_default();
+    let mut header = [0u8; BLOCK_HEADER_LEN];
+    header[..8].copy_from_slice(BLOCK_MAGIC);
+    put_u16(&mut header, 8, MAJOR);
+    put_u16(&mut header, 10, MINOR);
+    put_u64(&mut header, 12, BLOCK_FEATURES);
+    put_u32(&mut header, 20, to_u32(rows.len())?);
+    put_u32(&mut header, 24, to_u32(columns.len())?);
+    put_u32(&mut header, 28, to_u32(descriptor_bytes)?);
+    put_u64(&mut header, 32, min_commit.0);
+    put_u64(&mut header, 40, max_commit.0);
+    put_u64(&mut header, 48, to_u64(total_len)?);
+    let crc = crc32fast::hash(&header[..56]);
+    put_u32(&mut header, 56, crc);
+
+    let mut descriptors = Vec::with_capacity(descriptor_bytes);
+    for (index, column) in columns.iter().enumerate() {
+        let encoded_crc = if column.directory_crc_only {
+            let directory_len = paged_directory_len(&column.bytes, limits)?;
+            crc32fast::hash(&column.bytes[..directory_len])
+        } else {
+            crc32fast::hash(&column.bytes)
+        };
+        push_u16(&mut descriptors, column.column_id);
+        push_u16(&mut descriptors, column.codec_id);
+        push_u32(&mut descriptors, column.flags);
+        push_u64(&mut descriptors, to_u64(offsets[index])?);
+        push_u64(&mut descriptors, to_u64(column.bytes.len())?);
+        push_u64(&mut descriptors, to_u64(column.logical_values)?);
+        push_u64(&mut descriptors, to_u64(column.logical_bytes)?);
+        push_u32(&mut descriptors, encoded_crc);
+        push_u32(&mut descriptors, 0);
+    }
+    debug_assert_eq!(descriptors.len(), descriptor_bytes);
+
+    let mut block = Vec::with_capacity(total_len);
+    block.extend_from_slice(&header);
+    block.extend_from_slice(&descriptors);
+    for column in columns {
+        block.extend_from_slice(&column.bytes);
+    }
+    let block_crc = crc32fast::hash(&block);
+    let mut footer = [0u8; BLOCK_FOOTER_LEN];
+    footer[..8].copy_from_slice(BLOCK_FOOTER_MAGIC);
+    put_u64(&mut footer, 8, to_u64(total_len)?);
+    footer[16..48].copy_from_slice(blake3::hash(&descriptors).as_bytes());
+    put_u32(&mut footer, 48, block_crc);
+    let footer_crc = crc32fast::hash(&footer[..52]);
+    put_u32(&mut footer, 52, footer_crc);
+    block.extend_from_slice(&footer);
+    debug_assert_eq!(block.len(), total_len);
+    Ok(block)
+}
+
+#[derive(Debug)]
+struct EncodedPayloadPage {
+    logical_start: usize,
+    logical_len: usize,
+    encoded: Vec<u8>,
+    encoded_crc32: u32,
+    decoded_crc32: u32,
+    codec_id: u16,
+}
+
+fn encode_paged_payload(payload: &[u8], limits: &ColumnarLimits) -> Result<Vec<u8>> {
+    let page_count = if payload.is_empty() {
+        0
+    } else {
+        payload.len().div_ceil(limits.payload_page_bytes)
+    };
+    if page_count > limits.max_payload_pages_per_group {
+        return Err(limit("payload page count exceeds configured maximum"));
+    }
+    let directory_len = PAGE_HEADER_LEN
+        .checked_add(
+            page_count
+                .checked_mul(PAGE_ENTRY_LEN)
+                .ok_or_else(|| limit("payload page directory overflow"))?,
+        )
+        .ok_or_else(|| limit("payload page directory overflow"))?;
+    let mut pages = Vec::new();
+    pages
+        .try_reserve_exact(page_count)
+        .map_err(|_| limit("payload page metadata exceeds address space"))?;
+    let mut logical_start = 0usize;
+    let mut encoded_bytes = 0usize;
+    let mut compressor = None;
+    for page in payload.chunks(limits.payload_page_bytes) {
+        let (encoded, codec_id) = encode_payload_page(page, limits, &mut compressor)?;
+        encoded_bytes = encoded_bytes
+            .checked_add(encoded.len())
+            .ok_or_else(|| limit("encoded payload byte count overflow"))?;
+        pages.push(EncodedPayloadPage {
+            logical_start,
+            logical_len: page.len(),
+            encoded_crc32: crc32fast::hash(&encoded),
+            decoded_crc32: crc32fast::hash(page),
+            encoded,
+            codec_id,
+        });
+        logical_start = logical_start
+            .checked_add(page.len())
+            .ok_or_else(|| limit("payload logical offset overflow"))?;
+    }
+    let total_len = directory_len
+        .checked_add(encoded_bytes)
+        .ok_or_else(|| limit("paged payload length overflow"))?;
+    if total_len > limits.max_column_bytes {
+        return Err(limit("paged payload exceeds configured column maximum"));
+    }
+    let mut bytes = Vec::with_capacity(total_len);
+    bytes.extend_from_slice(PAGE_MAGIC);
+    push_u32(&mut bytes, to_u32(page_count)?);
+    push_u32(&mut bytes, 0);
+    push_u64(&mut bytes, to_u64(payload.len())?);
+    push_u64(&mut bytes, to_u64(directory_len)?);
+    let mut physical_start = directory_len;
+    for page in &pages {
+        push_u64(&mut bytes, to_u64(page.logical_start)?);
+        push_u64(&mut bytes, to_u64(page.logical_len)?);
+        push_u64(&mut bytes, to_u64(physical_start)?);
+        push_u64(&mut bytes, to_u64(page.encoded.len())?);
+        push_u32(&mut bytes, page.encoded_crc32);
+        push_u32(&mut bytes, page.decoded_crc32);
+        push_u16(&mut bytes, page.codec_id);
+        push_u16(&mut bytes, PAGE_CODEC_VERSION);
+        push_u32(&mut bytes, 0);
+        physical_start = physical_start
+            .checked_add(page.encoded.len())
+            .ok_or_else(|| limit("payload page offset overflow"))?;
+    }
+    debug_assert_eq!(bytes.len(), directory_len);
+    for page in pages {
+        bytes.extend_from_slice(&page.encoded);
+    }
+    Ok(bytes)
+}
+
+fn encode_payload_page(
+    page: &[u8],
+    limits: &ColumnarLimits,
+    compressor: &mut Option<zstd::bulk::Compressor<'static>>,
+) -> Result<(Vec<u8>, u16)> {
+    if limits.payload_compression == PayloadCompression::AdaptiveZstdLevel1
+        && should_attempt_compression(page)
+    {
+        if compressor.is_none() {
+            *compressor = Some(zstd::bulk::Compressor::new(1).map_err(codec_error)?);
+        }
+        let compressed = compressor
+            .as_mut()
+            .expect("compressor initialized above")
+            .compress(page)
+            .map_err(codec_error)?;
+        let minimum_saving = page.len().div_ceil(8);
+        let expansion_allowed = page.len()
+            <= compressed
+                .len()
+                .saturating_mul(limits.max_page_expansion_ratio);
+        if expansion_allowed
+            && compressed
+                .len()
+                .checked_add(minimum_saving)
+                .is_some_and(|length| length <= page.len())
+        {
+            return Ok((compressed, PAGE_CODEC_ZSTD));
+        }
+    }
+    Ok((page.to_vec(), PAGE_CODEC_RAW))
+}
+
+fn should_attempt_compression(page: &[u8]) -> bool {
+    const SAMPLE_BYTES: usize = 256;
+    const MAX_HIGH_ENTROPY_SYMBOLS: usize = 144;
+    const REPETITION_BLOCK_BYTES: usize = 32;
+    const REPETITION_BLOCKS: usize = 16;
+
+    if page.len() < 128 {
+        return false;
+    }
+    let stride = page.len().div_ceil(SAMPLE_BYTES);
+    let mut symbols = [false; 256];
+    let mut unique = 0usize;
+    for byte in page.iter().step_by(stride).take(SAMPLE_BYTES) {
+        if !symbols[usize::from(*byte)] {
+            symbols[usize::from(*byte)] = true;
+            unique += 1;
+        }
+    }
+    if unique <= MAX_HIGH_ENTROPY_SYMBOLS {
+        return true;
+    }
+
+    page.chunks_exact(REPETITION_BLOCK_BYTES)
+        .take(REPETITION_BLOCKS)
+        .enumerate()
+        .any(|(index, block)| {
+            page.chunks_exact(REPETITION_BLOCK_BYTES)
+                .take(REPETITION_BLOCKS)
+                .skip(index + 1)
+                .any(|candidate| candidate == block)
+        })
+}
+
+pub(crate) fn parse_source(
+    source: &dyn ByteSource,
+    region: Range<u64>,
+    limits: &ColumnarLimits,
+    codecs: &ColumnCodecRegistry,
+) -> Result<ParsedSegment> {
+    limits.validate()?;
+    validate_source_region(source, &region).map_err(source_error)?;
+    let segment_len = to_usize(
+        region
+            .end
+            .checked_sub(region.start)
+            .ok_or_else(|| corrupt("segment region is invalid"))?,
+    )?;
+    if segment_len > limits.max_segment_bytes {
+        return Err(limit("segment exceeds configured maximum"));
+    }
+    if segment_len < HEADER_LEN + DIRECTORY_HEADER_LEN + FOOTER_LEN {
+        return Err(corrupt("segment is truncated"));
+    }
+    let header = read_region(source, &region, 0, HEADER_LEN)?;
+    if header.get(..8) != Some(FILE_MAGIC.as_slice())
+        || read_u16_at(&header, 8)? != MAJOR
+        || read_u16_at(&header, 10)? > MINOR
+    {
+        return Err(StableError::new(
+            "INCOMPATIBLE_FORMAT",
+            "columnar segment version is unsupported",
+        ));
+    }
+    if read_u64_at(&header, 12)? != FEATURES {
+        return Err(StableError::new(
+            "INCOMPATIBLE_FORMAT",
+            "columnar segment requires unknown features",
+        ));
+    }
+    if read_u32_at(&header, 56)? != crc32fast::hash(&header[..56]) || read_u32_at(&header, 60)? != 0
+    {
+        return Err(corrupt(
+            "segment header checksum or reserved bytes are invalid",
+        ));
+    }
+    let group_count = to_usize(read_u32_at(&header, 20)?.into())?;
+    let row_count = to_usize(read_u64_at(&header, 24)?)?;
+    if group_count > limits.max_row_groups || row_count > limits.max_rows {
+        return Err(limit("segment declared counts exceed configured maximum"));
+    }
+    if (row_count == 0) != (group_count == 0) {
+        return Err(corrupt("empty segment counts are inconsistent"));
+    }
+    let min_commit = CommitSeq(read_u64_at(&header, 32)?);
+    let max_commit = CommitSeq(read_u64_at(&header, 40)?);
+    if min_commit > max_commit {
+        return Err(corrupt("segment commit range is invalid"));
+    }
+    let directory_offset = to_usize(read_u64_at(&header, 48)?)?;
+    let footer_offset = segment_len
+        .checked_sub(FOOTER_LEN)
+        .ok_or_else(|| corrupt("segment footer is truncated"))?;
+    let footer = read_region(source, &region, footer_offset, FOOTER_LEN)?;
+    verify_footer(&footer, segment_len, directory_offset)?;
+    let content_digest: [u8; 32] = footer[24..56]
+        .try_into()
+        .map_err(|_| corrupt("segment content digest is truncated"))?;
+    let directory_len = DIRECTORY_HEADER_LEN
+        .checked_add(
+            group_count
+                .checked_mul(DIRECTORY_ENTRY_LEN)
+                .ok_or_else(|| corrupt("directory size overflow"))?,
+        )
+        .ok_or_else(|| corrupt("directory size overflow"))?;
+    if directory_offset < HEADER_LEN
+        || directory_offset
+            .checked_add(directory_len)
+            .ok_or_else(|| corrupt("directory offset overflow"))?
+            != footer_offset
+    {
+        return Err(corrupt("segment directory is invalid"));
+    }
+    let directory = read_region(source, &region, directory_offset, directory_len)?;
+    if directory.get(..8) != Some(DIRECTORY_MAGIC.as_slice())
+        || to_usize(read_u32_at(&directory, 8)?.into())? != group_count
+        || read_u32_at(&directory, 12)? != 0
+    {
+        return Err(corrupt("segment directory is invalid"));
+    }
+
+    let mut groups = Vec::with_capacity(group_count);
+    let mut total_payload = 0usize;
+    let mut decoded_estimated_bytes = 0usize;
+    let mut expected_offset = HEADER_LEN;
+    let mut expected_first_row = 0usize;
+    let mut previous_last = None;
+    let mut content_hasher = blake3::Hasher::new();
+    let mut file_hasher = blake3::Hasher::new();
+    let mut file_crc = crc32fast::Hasher::new();
+    content_hasher.update(&header);
+    file_hasher.update(&header);
+    file_crc.update(&header);
+    for index in 0..group_count {
+        let entry = DIRECTORY_HEADER_LEN + index * DIRECTORY_ENTRY_LEN;
+        let offset = to_usize(read_u64_at(&directory, entry)?)?;
+        let length = to_usize(read_u64_at(&directory, entry + 8)?)?;
+        let first_row = to_usize(read_u64_at(&directory, entry + 16)?)?;
+        let declared_rows = to_usize(read_u32_at(&directory, entry + 24)?.into())?;
+        let declared_crc = read_u32_at(&directory, entry + 28)?;
+        if offset != expected_offset
+            || first_row != expected_first_row
+            || declared_rows == 0
+            || declared_rows > limits.row_group_rows
+        {
+            return Err(corrupt("row group directory is not canonical"));
+        }
+        if length > limits.max_row_group_bytes {
+            return Err(limit("row group byte length exceeds configured maximum"));
+        }
+        let end = offset
+            .checked_add(length)
+            .filter(|end| *end <= directory_offset)
+            .ok_or_else(|| corrupt("row group range is invalid"))?;
+        let block = read_region(source, &region, offset, length)?;
+        content_hasher.update(&block);
+        file_hasher.update(&block);
+        file_crc.update(&block);
+        let parsed = parse_block(&block, limits, codecs, offset, first_row)?;
+        if parsed.metadata.row_count != declared_rows
+            || read_u32_at(&block, block.len() - 8)? != declared_crc
+        {
+            return Err(corrupt("row group does not match directory"));
+        }
+        if let Some(first) = parsed.rows.first() {
+            let first_key = (first.resource_id.as_str(), first.commit_seq);
+            if previous_last
+                .as_ref()
+                .is_some_and(|(id, commit): &(String, CommitSeq)| {
+                    (id.as_str(), *commit) >= first_key
+                })
+            {
+                return Err(corrupt("segment MVCC rows are not strictly ordered"));
+            }
+        }
+        previous_last = parsed
+            .rows
+            .last()
+            .map(|row| (row.resource_id.as_str().to_owned(), row.commit_seq));
+        total_payload = parsed.rows.iter().try_fold(total_payload, |bytes, row| {
+            bytes
+                .checked_add(row.payload.len())
+                .ok_or_else(|| limit("decoded payload byte count overflow"))
+        })?;
+        if total_payload > limits.max_total_payload_bytes {
+            return Err(limit("decoded payload bytes exceed configured maximum"));
+        }
+        decoded_estimated_bytes = decoded_estimated_bytes
+            .checked_add(decoded_rows_estimate(&parsed.rows)?)
+            .ok_or_else(|| limit("decoded row estimate overflow"))?;
+        expected_offset = end;
+        expected_first_row = expected_first_row
+            .checked_add(declared_rows)
+            .ok_or_else(|| corrupt("row count overflow"))?;
+        groups.push(parsed.metadata);
+    }
+    if expected_offset != directory_offset || expected_first_row != row_count {
+        return Err(corrupt("row groups do not cover the declared segment"));
+    }
+    content_hasher.update(&directory);
+    file_hasher.update(&directory);
+    file_crc.update(&directory);
+    if content_hasher.finalize().as_bytes() != &content_digest {
+        return Err(corrupt("segment strong digest is invalid"));
+    }
+    file_hasher.update(&footer);
+    file_crc.update(&footer);
+    let actual_min = groups
+        .iter()
+        .map(|group| group.min_commit)
+        .min()
+        .unwrap_or_default();
+    let actual_max = groups
+        .iter()
+        .map(|group| group.max_commit)
+        .max()
+        .unwrap_or_default();
+    if actual_min != min_commit || actual_max != max_commit {
+        return Err(corrupt("segment commit range does not match row groups"));
+    }
+    Ok(ParsedSegment {
+        groups,
+        row_count,
+        min_commit,
+        max_commit,
+        decoded_estimated_bytes,
+        content_digest,
+        file_digest: Digest {
+            algorithm: "blake3".into(),
+            value: file_hasher.finalize().to_hex().to_string(),
+        },
+        file_crc32: file_crc.finalize(),
+    })
+}
+
+pub(crate) fn decode_group(
+    block: &[u8],
+    limits: &ColumnarLimits,
+    codecs: &ColumnCodecRegistry,
+    absolute_offset: usize,
+    first_row: usize,
+) -> Result<(GroupMetadata, Vec<PhysicalRow>)> {
+    let parsed = parse_block(block, limits, codecs, absolute_offset, first_row)?;
+    Ok((parsed.metadata, parsed.rows))
+}
+
+fn parse_block(
+    block: &[u8],
+    limits: &ColumnarLimits,
+    codecs: &ColumnCodecRegistry,
+    absolute_offset: usize,
+    first_row: usize,
+) -> Result<ParsedBlock> {
+    if block.len() < BLOCK_HEADER_LEN + BLOCK_FOOTER_LEN
+        || block.get(..8) != Some(BLOCK_MAGIC.as_slice())
+        || read_u16_at(block, 8)? != MAJOR
+        || read_u16_at(block, 10)? > MINOR
+        || read_u64_at(block, 12)? != BLOCK_FEATURES
+        || read_u32_at(block, 56)? != crc32fast::hash(&block[..56])
+        || read_u32_at(block, 60)? != 0
+    {
+        return Err(corrupt("v3 row group header is invalid"));
+    }
+    let row_count = to_usize(read_u32_at(block, 20)?.into())?;
+    if row_count == 0 || row_count > limits.row_group_rows {
+        return Err(corrupt("v3 row group row count is invalid"));
+    }
+    let column_count = to_usize(read_u32_at(block, 24)?.into())?;
+    if column_count < AUTHORITY_COLUMN_COUNT || column_count > limits.max_columns_per_group {
+        return Err(limit("v3 row group column count exceeds configured limits"));
+    }
+    let descriptor_len = to_usize(read_u32_at(block, 28)?.into())?;
+    if descriptor_len
+        != column_count
+            .checked_mul(COLUMN_DESCRIPTOR_LEN)
+            .ok_or_else(|| corrupt("v3 descriptor length overflow"))?
+        || to_usize(read_u64_at(block, 48)?)? != block.len()
+    {
+        return Err(corrupt("v3 row group descriptor length is invalid"));
+    }
+    let min_commit = CommitSeq(read_u64_at(block, 32)?);
+    let max_commit = CommitSeq(read_u64_at(block, 40)?);
+    if min_commit > max_commit {
+        return Err(corrupt("v3 row group commit range is invalid"));
+    }
+    let footer_start = block
+        .len()
+        .checked_sub(BLOCK_FOOTER_LEN)
+        .ok_or_else(|| corrupt("v3 row group footer is truncated"))?;
+    let footer = &block[footer_start..];
+    let descriptors_end = BLOCK_HEADER_LEN
+        .checked_add(descriptor_len)
+        .ok_or_else(|| corrupt("v3 descriptor range overflow"))?;
+    let descriptors = block
+        .get(BLOCK_HEADER_LEN..descriptors_end)
+        .ok_or_else(|| corrupt("v3 descriptors are truncated"))?;
+    if footer.get(..8) != Some(BLOCK_FOOTER_MAGIC.as_slice())
+        || to_usize(read_u64_at(footer, 8)?)? != block.len()
+        || footer.get(16..48) != Some(blake3::hash(descriptors).as_bytes())
+        || read_u32_at(footer, 48)? != crc32fast::hash(&block[..footer_start])
+        || read_u32_at(footer, 52)? != crc32fast::hash(&footer[..52])
+    {
+        return Err(corrupt("v3 row group footer or checksum is invalid"));
+    }
+
+    let mut locations = Vec::with_capacity(column_count);
+    let mut expected_offset = descriptors_end;
+    let mut previous_column_id = 0u16;
+    for index in 0..column_count {
+        let base = index * COLUMN_DESCRIPTOR_LEN;
+        let column_id = read_u16_at(descriptors, base)?;
+        let codec_id = read_u16_at(descriptors, base + 2)?;
+        let flags = read_u32_at(descriptors, base + 4)?;
+        let start = to_usize(read_u64_at(descriptors, base + 8)?)?;
+        let length = to_usize(read_u64_at(descriptors, base + 16)?)?;
+        let logical_values = to_usize(read_u64_at(descriptors, base + 24)?)?;
+        let logical_bytes = to_usize(read_u64_at(descriptors, base + 32)?)?;
+        let crc32 = read_u32_at(descriptors, base + 40)?;
+        let reserved = read_u32_at(descriptors, base + 44)?;
+        if column_id == 0
+            || column_id <= previous_column_id
+            || flags & !KNOWN_COLUMN_FLAGS != 0
+            || start != expected_offset
+            || length > limits.max_column_bytes
+            || logical_values != row_count
+            || reserved != 0
+        {
+            return Err(corrupt("v3 column descriptor is non-canonical"));
+        }
+        if index < AUTHORITY_COLUMN_COUNT {
+            let expected_flags = REQUIRED_COLUMN_FLAG
+                | if index == AUTHORITY_COLUMN_COUNT - 1 {
+                    PAGED_COLUMN_FLAG
+                } else {
+                    0
+                };
+            if usize::from(column_id) != index + 1
+                || codec_id != AUTHORITY_CODECS[index]
+                || flags != expected_flags
+            {
+                return Err(StableError::new(
+                    "INCOMPATIBLE_FORMAT",
+                    "v3 authority column or codec is unsupported",
+                ));
+            }
+            codecs.require(codec_id, AUTHORITY_CAPABILITIES[index])?;
+        } else {
+            if flags & REQUIRED_COLUMN_FLAG != 0 {
+                return Err(StableError::new(
+                    "INCOMPATIBLE_FORMAT",
+                    format!("required v3 column {column_id} is not supported"),
+                ));
+            }
+            if flags & PAGED_COLUMN_FLAG != 0 {
+                return Err(StableError::new(
+                    "INCOMPATIBLE_FORMAT",
+                    "unknown paged v3 column is not supported",
+                ));
+            }
+            if let Some(codec) = codecs.codec(codec_id) {
+                codec.validate_parameters(&[])?;
+            }
+        }
+        let end = start
+            .checked_add(length)
+            .filter(|end| *end <= footer_start)
+            .ok_or_else(|| corrupt("v3 column range is invalid"))?;
+        locations.push(V3ColumnLocation {
+            column_id,
+            codec_id,
+            flags,
+            range: absolute_offset + start..absolute_offset + end,
+            logical_values,
+            logical_bytes,
+            crc32,
+        });
+        expected_offset = end;
+        previous_column_id = column_id;
+    }
+    if expected_offset != footer_start {
+        return Err(corrupt("v3 columns do not cover the row group"));
+    }
+
+    for location in &locations[AUTHORITY_COLUMN_COUNT..] {
+        let relative = location.range.start - absolute_offset..location.range.end - absolute_offset;
+        let bytes = block
+            .get(relative)
+            .ok_or_else(|| corrupt("v3 optional column is truncated"))?;
+        if crc32fast::hash(bytes) != location.crc32 {
+            return Err(corrupt("v3 optional column checksum is invalid"));
+        }
+    }
+
+    let mut column_slices = [&[][..]; AUTHORITY_COLUMN_COUNT - 1];
+    for (index, location) in locations[..8].iter().enumerate() {
+        let relative = location.range.start - absolute_offset..location.range.end - absolute_offset;
+        let bytes = block
+            .get(relative)
+            .ok_or_else(|| corrupt("v3 authority column is truncated"))?;
+        if crc32fast::hash(bytes) != location.crc32 {
+            return Err(corrupt("v3 authority column checksum is invalid"));
+        }
+        column_slices[index] = bytes;
+    }
+    let payload_location = &locations[8];
+    let payload_relative = payload_location.range.start - absolute_offset
+        ..payload_location.range.end - absolute_offset;
+    let payload_column = block
+        .get(payload_relative)
+        .ok_or_else(|| corrupt("v3 payload column is truncated"))?;
+    let (pages, directory_len, payload) = parse_payload_pages(
+        payload_column,
+        payload_location.range.start,
+        payload_location.logical_bytes,
+        limits,
+    )?;
+    if crc32fast::hash(&payload_column[..directory_len]) != payload_location.crc32 {
+        return Err(corrupt("v3 payload directory checksum is invalid"));
+    }
+    let columns = [
+        column_slices[0],
+        column_slices[1],
+        column_slices[2],
+        column_slices[3],
+        column_slices[4],
+        column_slices[5],
+        column_slices[6],
+        column_slices[7],
+        payload.as_slice(),
+    ];
+    let rows = decode_authority_columns(columns, row_count, limits)?;
+    let actual_min = rows
+        .iter()
+        .map(|row| row.commit_seq)
+        .min()
+        .unwrap_or_default();
+    let actual_max = rows
+        .iter()
+        .map(|row| row.commit_seq)
+        .max()
+        .unwrap_or_default();
+    if actual_min != min_commit || actual_max != max_commit {
+        return Err(corrupt("v3 row group commit range is inconsistent"));
+    }
+    let homogeneous_put_type = homogeneous_put_type(&rows);
+    let unique_resource_ids = rows
+        .windows(2)
+        .all(|pair| pair[0].resource_id != pair[1].resource_id);
+    Ok(ParsedBlock {
+        metadata: GroupMetadata {
+            offset: absolute_offset,
+            length: block.len(),
+            first_row,
+            row_count,
+            min_commit,
+            max_commit,
+            min_id: rows
+                .first()
+                .expect("non-empty checked")
+                .resource_id
+                .as_str()
+                .into(),
+            max_id: rows
+                .last()
+                .expect("non-empty checked")
+                .resource_id
+                .as_str()
+                .into(),
+            unique_resource_ids,
+            homogeneous_put_type,
+            storage: GroupStorage::V3(Arc::new(V3GroupLayout {
+                columns: Arc::from(locations),
+                payload_pages: Arc::from(pages),
+                payload_logical_bytes: payload.len(),
+            })),
+        },
+        rows,
+    })
+}
+
+fn parse_payload_pages(
+    bytes: &[u8],
+    absolute_column_start: usize,
+    expected_logical_bytes: usize,
+    limits: &ColumnarLimits,
+) -> Result<(Vec<V3PayloadPage>, usize, Vec<u8>)> {
+    if bytes.len() < PAGE_HEADER_LEN || bytes.get(..8) != Some(PAGE_MAGIC.as_slice()) {
+        return Err(corrupt("v3 payload page directory is truncated"));
+    }
+    let page_count = to_usize(read_u32_at(bytes, 8)?.into())?;
+    if page_count > limits.max_payload_pages_per_group || read_u32_at(bytes, 12)? != 0 {
+        return Err(limit("v3 payload page count exceeds configured maximum"));
+    }
+    let logical_bytes = to_usize(read_u64_at(bytes, 16)?)?;
+    let directory_len = to_usize(read_u64_at(bytes, 24)?)?;
+    let expected_directory = PAGE_HEADER_LEN
+        .checked_add(
+            page_count
+                .checked_mul(PAGE_ENTRY_LEN)
+                .ok_or_else(|| corrupt("v3 payload page directory overflow"))?,
+        )
+        .ok_or_else(|| corrupt("v3 payload page directory overflow"))?;
+    if directory_len != expected_directory
+        || directory_len > bytes.len()
+        || logical_bytes != expected_logical_bytes
+        || (logical_bytes == 0) != (page_count == 0)
+    {
+        return Err(corrupt("v3 payload page header is invalid"));
+    }
+    let mut pages = Vec::new();
+    pages
+        .try_reserve_exact(page_count)
+        .map_err(|_| limit("v3 payload page metadata exceeds address space"))?;
+    let mut decoded_payload = Vec::new();
+    decoded_payload
+        .try_reserve_exact(logical_bytes)
+        .map_err(|_| limit("v3 decoded payload exceeds address space"))?;
+    let mut expected_logical = 0usize;
+    let mut expected_physical = directory_len;
+    let mut decompressor = None;
+    for index in 0..page_count {
+        let base = PAGE_HEADER_LEN + index * PAGE_ENTRY_LEN;
+        let logical_start = to_usize(read_u64_at(bytes, base)?)?;
+        let logical_len = to_usize(read_u64_at(bytes, base + 8)?)?;
+        let physical_start = to_usize(read_u64_at(bytes, base + 16)?)?;
+        let physical_len = to_usize(read_u64_at(bytes, base + 24)?)?;
+        let encoded_crc32 = read_u32_at(bytes, base + 32)?;
+        let decoded_crc32 = read_u32_at(bytes, base + 36)?;
+        let codec_id = read_u16_at(bytes, base + 40)?;
+        let codec_version = read_u16_at(bytes, base + 42)?;
+        if read_u32_at(bytes, base + 44)? != 0
+            || logical_start != expected_logical
+            || physical_start != expected_physical
+            || logical_len == 0
+            || physical_len == 0
+            || logical_len > limits.payload_page_bytes
+        {
+            return Err(corrupt("v3 payload page entry is non-canonical"));
+        }
+        let logical_end = logical_start
+            .checked_add(logical_len)
+            .ok_or_else(|| corrupt("v3 payload logical range overflow"))?;
+        let physical_end = physical_start
+            .checked_add(physical_len)
+            .filter(|end| *end <= bytes.len())
+            .ok_or_else(|| corrupt("v3 payload physical range is invalid"))?;
+        let encoded = &bytes[physical_start..physical_end];
+        if crc32fast::hash(encoded) != encoded_crc32 {
+            return Err(corrupt("v3 encoded payload page checksum is invalid"));
+        }
+        let decoded = decode_payload_page(
+            encoded,
+            logical_len,
+            codec_id,
+            codec_version,
+            limits,
+            &mut decompressor,
+        )?;
+        if crc32fast::hash(&decoded) != decoded_crc32 {
+            return Err(corrupt("v3 decoded payload page checksum is invalid"));
+        }
+        decoded_payload.extend_from_slice(&decoded);
+        pages.push(V3PayloadPage {
+            logical_range: logical_start..logical_end,
+            physical_range: absolute_column_start + physical_start
+                ..absolute_column_start + physical_end,
+            encoded_crc32,
+            decoded_crc32,
+            codec_id,
+            codec_version,
+        });
+        expected_logical = logical_end;
+        expected_physical = physical_end;
+    }
+    if expected_logical != logical_bytes || expected_physical != bytes.len() {
+        return Err(corrupt("v3 payload pages do not cover the column"));
+    }
+    Ok((pages, directory_len, decoded_payload))
+}
+
+pub(crate) fn decode_payload_page(
+    encoded: &[u8],
+    decoded_len: usize,
+    codec_id: u16,
+    codec_version: u16,
+    limits: &ColumnarLimits,
+    decompressor: &mut Option<zstd::bulk::Decompressor<'static>>,
+) -> Result<Vec<u8>> {
+    if codec_version != PAGE_CODEC_VERSION {
+        return Err(StableError::new(
+            "INCOMPATIBLE_FORMAT",
+            "v3 payload page codec version is unsupported",
+        ));
+    }
+    if decoded_len == 0
+        || decoded_len > limits.payload_page_bytes
+        || decoded_len
+            > encoded
+                .len()
+                .saturating_mul(limits.max_page_expansion_ratio)
+    {
+        return Err(limit("v3 payload page expansion exceeds configured limits"));
+    }
+    let decoded = match codec_id {
+        PAGE_CODEC_RAW if encoded.len() == decoded_len => encoded.to_vec(),
+        PAGE_CODEC_RAW => return Err(corrupt("v3 raw payload page length is invalid")),
+        PAGE_CODEC_ZSTD => {
+            if decompressor.is_none() {
+                *decompressor = Some(zstd::bulk::Decompressor::new().map_err(codec_error)?);
+            }
+            decompressor
+                .as_mut()
+                .expect("decompressor initialized above")
+                .decompress(encoded, decoded_len)
+                .map_err(codec_error)?
+        }
+        _ => {
+            return Err(StableError::new(
+                "INCOMPATIBLE_FORMAT",
+                "v3 payload page codec is unsupported",
+            ));
+        }
+    };
+    if decoded.len() != decoded_len {
+        return Err(corrupt("v3 decoded payload page length is invalid"));
+    }
+    Ok(decoded)
+}
+
+pub(crate) fn read_lazy_metadata_columns(
+    source: &dyn ByteSource,
+    region_start: u64,
+    layout: &V3GroupLayout,
+    limits: &ColumnarLimits,
+) -> Result<[Vec<u8>; AUTHORITY_COLUMN_COUNT - 1]> {
+    let mut columns: [Vec<u8>; AUTHORITY_COLUMN_COUNT - 1] = Default::default();
+    let locations = &layout.columns[..AUTHORITY_COLUMN_COUNT - 1];
+    let extent_start = locations
+        .first()
+        .ok_or_else(|| corrupt("v3 authority column directory is empty"))?
+        .range
+        .start;
+    let extent_end = locations
+        .last()
+        .ok_or_else(|| corrupt("v3 authority column directory is empty"))?
+        .range
+        .end;
+    let extent_len = extent_end
+        .checked_sub(extent_start)
+        .filter(|length| *length <= limits.max_row_group_bytes)
+        .ok_or_else(|| limit("v3 authority metadata extent exceeds configured maximum"))?;
+    let source_start = region_start
+        .checked_add(to_u64(extent_start)?)
+        .ok_or_else(|| corrupt("v3 authority metadata source offset overflow"))?;
+    let extent = read_source_bytes(source, source_start, extent_len).map_err(source_error)?;
+    for (index, location) in locations.iter().enumerate() {
+        let length = location.range.len();
+        if length > limits.max_column_bytes {
+            return Err(limit("v3 authority column exceeds configured maximum"));
+        }
+        let start = location
+            .range
+            .start
+            .checked_sub(extent_start)
+            .ok_or_else(|| corrupt("v3 authority column precedes metadata extent"))?;
+        let end = location
+            .range
+            .end
+            .checked_sub(extent_start)
+            .ok_or_else(|| corrupt("v3 authority column exceeds metadata extent"))?;
+        let bytes = extent
+            .get(start..end)
+            .ok_or_else(|| corrupt("v3 authority column is outside metadata extent"))?;
+        if crc32fast::hash(bytes) != location.crc32 {
+            return Err(corrupt("v3 authority column checksum is invalid"));
+        }
+        columns[index].extend_from_slice(bytes);
+    }
+    Ok(columns)
+}
+
+fn paged_directory_len(bytes: &[u8], limits: &ColumnarLimits) -> Result<usize> {
+    if bytes.len() < PAGE_HEADER_LEN || bytes.get(..8) != Some(PAGE_MAGIC.as_slice()) {
+        return Err(corrupt("encoded payload page directory is invalid"));
+    }
+    let page_count = to_usize(read_u32_at(bytes, 8)?.into())?;
+    if page_count > limits.max_payload_pages_per_group {
+        return Err(limit(
+            "encoded payload page count exceeds configured maximum",
+        ));
+    }
+    let directory_len = to_usize(read_u64_at(bytes, 24)?)?;
+    if directory_len
+        != PAGE_HEADER_LEN
+            .checked_add(
+                page_count
+                    .checked_mul(PAGE_ENTRY_LEN)
+                    .ok_or_else(|| corrupt("encoded payload directory overflow"))?,
+            )
+            .ok_or_else(|| corrupt("encoded payload directory overflow"))?
+        || directory_len > bytes.len()
+    {
+        return Err(corrupt("encoded payload directory length is invalid"));
+    }
+    Ok(directory_len)
+}
+
+fn verify_footer(footer: &[u8], segment_len: usize, directory_offset: usize) -> Result<()> {
+    if footer.get(..8) != Some(FOOTER_MAGIC.as_slice())
+        || to_usize(read_u64_at(footer, 8)?)? != directory_offset
+        || to_usize(read_u64_at(footer, 16)?)? != segment_len
+        || read_u32_at(footer, 56)? != crc32fast::hash(&footer[..56])
+    {
+        return Err(corrupt("segment footer is invalid"));
+    }
+    Ok(())
+}
+
+fn read_region<'a>(
+    source: &'a dyn ByteSource,
+    region: &Range<u64>,
+    offset: usize,
+    length: usize,
+) -> Result<SourceBytes<'a>> {
+    let end = offset
+        .checked_add(length)
+        .ok_or_else(|| corrupt("segment relative range overflow"))?;
+    if to_u64(end)? > region.end - region.start {
+        return Err(corrupt("segment source region is truncated"));
+    }
+    let physical = region
+        .start
+        .checked_add(to_u64(offset)?)
+        .ok_or_else(|| corrupt("segment physical offset overflow"))?;
+    read_source_bytes(source, physical, length).map_err(source_error)
+}
+
+fn read_u16_at(bytes: &[u8], offset: usize) -> Result<u16> {
+    Ok(u16::from_le_bytes(read_array(bytes, offset)?))
+}
+
+fn read_u32_at(bytes: &[u8], offset: usize) -> Result<u32> {
+    Ok(u32::from_le_bytes(read_array(bytes, offset)?))
+}
+
+fn read_u64_at(bytes: &[u8], offset: usize) -> Result<u64> {
+    Ok(u64::from_le_bytes(read_array(bytes, offset)?))
+}
+
+fn read_array<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N]> {
+    let end = offset
+        .checked_add(N)
+        .ok_or_else(|| corrupt("encoded integer offset overflow"))?;
+    bytes
+        .get(offset..end)
+        .ok_or_else(|| corrupt("encoded integer is truncated"))?
+        .try_into()
+        .map_err(|_| corrupt("encoded integer length is invalid"))
+}
+
+fn push_u16(bytes: &mut Vec<u8>, value: u16) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_u32(bytes: &mut Vec<u8>, value: u32) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_u64(bytes: &mut Vec<u8>, value: u64) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
+    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn to_u16(value: usize) -> Result<u16> {
+    u16::try_from(value).map_err(|_| limit("value exceeds u16"))
+}
+
+fn to_u32(value: usize) -> Result<u32> {
+    u32::try_from(value).map_err(|_| limit("value exceeds u32"))
+}
+
+fn to_u64(value: usize) -> Result<u64> {
+    u64::try_from(value).map_err(|_| limit("value exceeds u64"))
+}
+
+fn to_usize(value: u64) -> Result<usize> {
+    usize::try_from(value).map_err(|_| limit("value exceeds address space"))
+}
+
+fn relative_position<S: Seek>(sink: &mut S, region_start: u64) -> Result<usize> {
+    let physical = sink.stream_position().map_err(io_error)?;
+    let relative = physical
+        .checked_sub(region_start)
+        .ok_or_else(|| corrupt("segment sink position precedes its region"))?;
+    to_usize(relative)
+}
+
+fn source_error(error: StableError) -> StableError {
+    StableError::new(
+        if error.code == "BYTE_SOURCE_LIMIT" {
+            "COLUMNAR_LIMIT"
+        } else {
+            "COLUMNAR_CORRUPT"
+        },
+        error.message,
+    )
+}
+
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("COLUMNAR_CORRUPT", message)
+}
+
+fn limit(message: impl Into<String>) -> StableError {
+    StableError::new("COLUMNAR_LIMIT", message)
+}
+
+fn io_error(error: std::io::Error) -> StableError {
+    StableError::new("IO_ERROR", error.to_string())
+}
+
+fn codec_error(error: std::io::Error) -> StableError {
+    StableError::new("COLUMNAR_CORRUPT", error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use cognivium_types::ResourceId;
+
+    use super::*;
+    use crate::model::RowOperation;
+
+    fn row() -> PhysicalRow {
+        PhysicalRow {
+            resource_id: ResourceId::parse("extension-row").unwrap(),
+            commit_seq: CommitSeq(7),
+            type_url: "extension.test".into(),
+            schema_version: 1,
+            operation: RowOperation::Put,
+            payload: vec![7; 32],
+        }
+    }
+
+    #[test]
+    fn optional_extension_is_verified_and_skipped_but_required_is_rejected() {
+        let limits = ColumnarLimits::default();
+        let rows = vec![row()];
+        let mut columns = encoded_authority_columns(&rows, &limits).unwrap();
+        columns.push(EncodedColumn {
+            column_id: 1_024,
+            codec_id: u16::MAX,
+            flags: 0,
+            logical_values: 1,
+            logical_bytes: 4,
+            bytes: vec![1, 2, 3, 4],
+            directory_crc_only: false,
+        });
+        let block = encode_group_columns(&rows, columns, &limits).unwrap();
+        let parsed =
+            parse_block(&block, &limits, &ColumnCodecRegistry::with_builtins(), 0, 0).unwrap();
+        assert_eq!(parsed.rows, rows);
+        assert_eq!(parsed.metadata.storage.v3_column_count(), Some(10));
+
+        let mut columns = encoded_authority_columns(&rows, &limits).unwrap();
+        columns.push(EncodedColumn {
+            column_id: 1_024,
+            codec_id: u16::MAX,
+            flags: REQUIRED_COLUMN_FLAG,
+            logical_values: 1,
+            logical_bytes: 4,
+            bytes: vec![1, 2, 3, 4],
+            directory_crc_only: false,
+        });
+        let block = encode_group_columns(&rows, columns, &limits).unwrap();
+        assert_eq!(
+            parse_block(&block, &limits, &ColumnCodecRegistry::with_builtins(), 0, 0,)
+                .unwrap_err()
+                .code,
+            "INCOMPATIBLE_FORMAT"
+        );
+    }
+
+    #[test]
+    fn descriptor_limits_and_authority_codec_fail_closed() {
+        let limits = ColumnarLimits::default();
+        let rows = vec![row()];
+        let mut columns = encoded_authority_columns(&rows, &limits).unwrap();
+        columns[0].codec_id = CODEC_BITMAP;
+        let block = encode_group_columns(&rows, columns, &limits).unwrap();
+        assert_eq!(
+            parse_block(&block, &limits, &ColumnCodecRegistry::with_builtins(), 0, 0,)
+                .unwrap_err()
+                .code,
+            "INCOMPATIBLE_FORMAT"
+        );
+
+        let mut columns = encoded_authority_columns(&rows, &limits).unwrap();
+        columns.push(EncodedColumn {
+            column_id: 1_024,
+            codec_id: u16::MAX,
+            flags: 0,
+            logical_values: 1,
+            logical_bytes: 1,
+            bytes: vec![1],
+            directory_crc_only: false,
+        });
+        let block = encode_group_columns(&rows, columns, &limits).unwrap();
+        let mut restrictive = limits;
+        restrictive.max_columns_per_group = AUTHORITY_COLUMN_COUNT;
+        assert_eq!(
+            parse_block(
+                &block,
+                &restrictive,
+                &ColumnCodecRegistry::with_builtins(),
+                0,
+                0,
+            )
+            .unwrap_err()
+            .code,
+            "COLUMNAR_LIMIT"
+        );
+    }
+
+    #[test]
+    fn zstd_pages_round_trip_deterministically_and_keep_dual_checksums() {
+        let limits = ColumnarLimits {
+            payload_page_bytes: 4 * 1024,
+            payload_compression: PayloadCompression::AdaptiveZstdLevel1,
+            ..ColumnarLimits::default()
+        };
+        let mut payload = Vec::new();
+        for ordinal in 0..16_384usize {
+            payload.push(b'a' + (ordinal % 4) as u8);
+        }
+        let first = encode_paged_payload(&payload, &limits).unwrap();
+        let second = encode_paged_payload(&payload, &limits).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            blake3::hash(&first).to_hex().as_str(),
+            "a857471a4789098e25ed27aa172bb969b0dd948b834f3c447a37737e55220bf3"
+        );
+        assert!(first.len() < payload.len() / 4);
+        let (pages, directory_len, decoded) =
+            parse_payload_pages(&first, 7_000, payload.len(), &limits).unwrap();
+        assert_eq!(decoded, payload);
+        assert_eq!(pages.len(), 4);
+        assert!(pages.iter().all(|page| page.codec_id == PAGE_CODEC_ZSTD));
+        assert!(
+            pages
+                .iter()
+                .all(|page| page.encoded_crc32 != page.decoded_crc32)
+        );
+        assert_eq!(directory_len, PAGE_HEADER_LEN + 4 * PAGE_ENTRY_LEN);
+    }
+
+    #[test]
+    fn adaptive_compression_keeps_incompressible_pages_raw() {
+        let limits = ColumnarLimits {
+            payload_page_bytes: 32 * 1024,
+            payload_compression: PayloadCompression::AdaptiveZstdLevel1,
+            ..ColumnarLimits::default()
+        };
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut payload = vec![0u8; limits.payload_page_bytes];
+        for chunk in payload.chunks_mut(8) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            chunk.copy_from_slice(&state.to_le_bytes()[..chunk.len()]);
+        }
+        assert!(!should_attempt_compression(&payload));
+        let (encoded, codec) = encode_payload_page(&payload, &limits, &mut None).unwrap();
+        assert_eq!(codec, PAGE_CODEC_RAW);
+        assert_eq!(encoded, payload);
+
+        let repeated_alphabet = (0u8..=u8::MAX)
+            .cycle()
+            .take(limits.payload_page_bytes)
+            .collect::<Vec<_>>();
+        assert!(should_attempt_compression(&repeated_alphabet));
+        assert_eq!(
+            encode_payload_page(&repeated_alphabet, &limits, &mut None)
+                .unwrap()
+                .1,
+            PAGE_CODEC_ZSTD
+        );
+    }
+
+    #[test]
+    fn compressed_pages_reject_corruption_and_excessive_expansion_before_decode() {
+        let limits = ColumnarLimits {
+            payload_page_bytes: 8 * 1024,
+            payload_compression: PayloadCompression::AdaptiveZstdLevel1,
+            ..ColumnarLimits::default()
+        };
+        let payload = vec![0x5a; limits.payload_page_bytes];
+        let encoded = encode_paged_payload(&payload, &limits).unwrap();
+
+        let mut corrupt_encoded = encoded.clone();
+        *corrupt_encoded.last_mut().unwrap() ^= 0x80;
+        assert_eq!(
+            parse_payload_pages(&corrupt_encoded, 0, payload.len(), &limits)
+                .unwrap_err()
+                .code,
+            "COLUMNAR_CORRUPT"
+        );
+
+        let mut corrupt_decoded_crc = encoded;
+        corrupt_decoded_crc[PAGE_HEADER_LEN + 36..PAGE_HEADER_LEN + 40]
+            .copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(
+            parse_payload_pages(&corrupt_decoded_crc, 0, payload.len(), &limits)
+                .unwrap_err()
+                .code,
+            "COLUMNAR_CORRUPT"
+        );
+
+        let compressed = zstd::bulk::compress(&payload, 1).unwrap();
+        let restrictive = ColumnarLimits {
+            payload_page_bytes: limits.payload_page_bytes,
+            max_page_expansion_ratio: 2,
+            ..ColumnarLimits::default()
+        };
+        assert_eq!(
+            decode_payload_page(
+                &compressed,
+                payload.len(),
+                PAGE_CODEC_ZSTD,
+                PAGE_CODEC_VERSION,
+                &restrictive,
+                &mut None,
+            )
+            .unwrap_err()
+            .code,
+            "COLUMNAR_LIMIT"
+        );
+    }
+}

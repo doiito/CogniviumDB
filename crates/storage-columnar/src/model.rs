@@ -1,3 +1,6 @@
+use std::ops::Range;
+use std::sync::Arc;
+
 use cognivium_common::{Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -5,6 +8,12 @@ use cognivium_types::{CommitSeq, ResourceId};
 pub enum RowOperation {
     Put,
     Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadCompression {
+    Raw,
+    AdaptiveZstdLevel1,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +27,27 @@ pub struct PhysicalRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowHeader {
+    pub resource_id: ResourceId,
+    pub commit_seq: CommitSeq,
+    pub type_url: String,
+    pub schema_version: u32,
+    pub operation: RowOperation,
+}
+
+impl From<&PhysicalRow> for RowHeader {
+    fn from(row: &PhysicalRow) -> Self {
+        Self {
+            resource_id: row.resource_id.clone(),
+            commit_seq: row.commit_seq,
+            type_url: row.type_url.clone(),
+            schema_version: row.schema_version,
+            operation: row.operation,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnarLimits {
     pub row_group_rows: usize,
     pub max_rows: usize,
@@ -25,6 +55,14 @@ pub struct ColumnarLimits {
     pub max_cached_row_groups: usize,
     pub max_cached_row_group_bytes: usize,
     pub max_row_group_bytes: usize,
+    pub max_column_bytes: usize,
+    pub max_columns_per_group: usize,
+    pub payload_page_bytes: usize,
+    pub payload_compression: PayloadCompression,
+    pub max_page_expansion_ratio: usize,
+    pub max_read_extent_bytes: usize,
+    pub max_payload_pages_per_group: usize,
+    pub max_lazy_materializations_per_batch: usize,
     pub max_resource_id_bytes: usize,
     pub max_type_url_bytes: usize,
     pub max_payload_bytes: usize,
@@ -41,6 +79,14 @@ impl Default for ColumnarLimits {
             max_cached_row_groups: 64,
             max_cached_row_group_bytes: 64 * 1024 * 1024,
             max_row_group_bytes: 128 * 1024 * 1024,
+            max_column_bytes: 128 * 1024 * 1024,
+            max_columns_per_group: 1_024,
+            payload_page_bytes: 32 * 1024,
+            payload_compression: PayloadCompression::Raw,
+            max_page_expansion_ratio: 1_024,
+            max_read_extent_bytes: 1024 * 1024,
+            max_payload_pages_per_group: 65_536,
+            max_lazy_materializations_per_batch: 65_536,
             max_resource_id_bytes: 4_096,
             max_type_url_bytes: 4_096,
             max_payload_bytes: 64 * 1024 * 1024,
@@ -62,6 +108,17 @@ impl ColumnarLimits {
             || self.max_cached_row_group_bytes > self.max_segment_bytes
             || self.max_row_group_bytes == 0
             || self.max_row_group_bytes > self.max_segment_bytes
+            || self.max_column_bytes == 0
+            || self.max_columns_per_group < 9
+            || self.max_columns_per_group > u32::MAX as usize
+            || self.payload_page_bytes == 0
+            || self.payload_page_bytes > self.max_column_bytes
+            || self.max_page_expansion_ratio == 0
+            || self.max_page_expansion_ratio > 4_096
+            || self.max_read_extent_bytes < self.payload_page_bytes
+            || self.max_read_extent_bytes > 4 * 1024 * 1024
+            || self.max_payload_pages_per_group == 0
+            || self.max_lazy_materializations_per_batch == 0
             || self.max_resource_id_bytes == 0
             || self.max_type_url_bytes == 0
             || self.max_payload_bytes == 0
@@ -104,4 +161,51 @@ pub(crate) struct GroupMetadata {
     pub max_commit: CommitSeq,
     pub min_id: String,
     pub max_id: String,
+    pub unique_resource_ids: bool,
+    pub homogeneous_put_type: Option<String>,
+    pub storage: GroupStorage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GroupStorage {
+    V2,
+    V3(Arc<V3GroupLayout>),
+}
+
+impl GroupStorage {
+    #[cfg(test)]
+    pub(crate) fn v3_column_count(&self) -> Option<usize> {
+        match self {
+            Self::V2 => None,
+            Self::V3(layout) => Some(layout.columns.len()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct V3GroupLayout {
+    pub columns: Arc<[V3ColumnLocation]>,
+    pub payload_pages: Arc<[V3PayloadPage]>,
+    pub payload_logical_bytes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct V3ColumnLocation {
+    pub column_id: u16,
+    pub codec_id: u16,
+    pub flags: u32,
+    pub range: Range<usize>,
+    pub logical_values: usize,
+    pub logical_bytes: usize,
+    pub crc32: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct V3PayloadPage {
+    pub logical_range: Range<usize>,
+    pub physical_range: Range<usize>,
+    pub encoded_crc32: u32,
+    pub decoded_crc32: u32,
+    pub codec_id: u16,
+    pub codec_version: u16,
 }

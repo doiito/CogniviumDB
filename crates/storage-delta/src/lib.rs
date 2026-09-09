@@ -45,6 +45,27 @@ mod tests {
         }
     }
 
+    fn typed_row(
+        id: &str,
+        seq: u64,
+        type_url: &str,
+        operation: RowOperation,
+        payload_bytes: usize,
+    ) -> PhysicalRow {
+        PhysicalRow {
+            resource_id: ResourceId::parse(id).unwrap(),
+            commit_seq: CommitSeq(seq),
+            type_url: type_url.into(),
+            schema_version: 1,
+            operation,
+            payload: if operation == RowOperation::Put {
+                vec![seq as u8; payload_bytes]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
     fn limits(max_rows: usize) -> DeltaLimits {
         DeltaLimits {
             max_rows,
@@ -56,6 +77,14 @@ mod tests {
                 max_cached_row_groups: 2,
                 max_cached_row_group_bytes: 100_000,
                 max_row_group_bytes: 100_000,
+                max_column_bytes: 90_000,
+                max_columns_per_group: 64,
+                payload_page_bytes: 64,
+                payload_compression: cognivium_storage_columnar::PayloadCompression::Raw,
+                max_page_expansion_ratio: 1_024,
+                max_read_extent_bytes: 1_024,
+                max_payload_pages_per_group: 1_000,
+                max_lazy_materializations_per_batch: 1_000,
                 max_resource_id_bytes: 100,
                 max_type_url_bytes: 100,
                 max_payload_bytes: 1_000,
@@ -137,6 +166,82 @@ mod tests {
     }
 
     #[test]
+    fn lazy_type_scan_consumes_covering_headers_before_materializing_payload() {
+        let columnar = limits(100).columnar;
+        let (_, base) = SegmentReader::build_sorted(
+            vec![
+                typed_row("a", 1, "target", RowOperation::Put, 700),
+                typed_row("b", 1, "target", RowOperation::Put, 700),
+                typed_row("c", 1, "other", RowOperation::Put, 700),
+            ],
+            columnar.clone(),
+        )
+        .unwrap();
+        let (_, run) = ImmutableRun::build(
+            vec![
+                typed_row("a", 2, "other", RowOperation::Put, 700),
+                typed_row("b", 2, "target", RowOperation::Delete, 0),
+                typed_row("c", 2, "target", RowOperation::Put, 700),
+            ],
+            CommitSeq(2),
+            CommitSeq(2),
+            0,
+            columnar,
+        )
+        .unwrap();
+        let result = visible_puts_of_type_sources(
+            Some(&base),
+            &[run.reader()],
+            &DeltaSnapshot::default(),
+            "target",
+            CommitSeq(2),
+        )
+        .unwrap();
+        assert_eq!(
+            result
+                .iter()
+                .map(|row| row.resource_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["c"]
+        );
+        assert_eq!(result[0].payload, vec![2; 700]);
+        assert_eq!(base.lazy_usage().payload_materializations, 0);
+        assert_eq!(run.reader().lazy_usage().payload_materializations, 1);
+    }
+
+    #[test]
+    fn disjoint_unique_single_type_sources_use_the_proven_full_decode_path() {
+        let columnar = limits(100).columnar;
+        let (_, first) = SegmentReader::build_sorted(
+            vec![
+                typed_row("a", 1, "target", RowOperation::Put, 128),
+                typed_row("b", 2, "target", RowOperation::Put, 128),
+            ],
+            columnar.clone(),
+        )
+        .unwrap();
+        let (_, second) = SegmentReader::build_sorted(
+            vec![
+                typed_row("c", 3, "target", RowOperation::Put, 128),
+                typed_row("d", 4, "target", RowOperation::Put, 128),
+            ],
+            columnar,
+        )
+        .unwrap();
+        let result = visible_puts_of_type_sources(
+            Some(&first),
+            &[&second],
+            &DeltaSnapshot::default(),
+            "target",
+            CommitSeq(4),
+        )
+        .unwrap();
+        assert_eq!(result.len(), 4);
+        assert_eq!(first.lazy_usage(), Default::default());
+        assert_eq!(second.lazy_usage(), Default::default());
+    }
+
+    #[test]
     fn run_envelope_is_deterministic_and_fails_closed_on_corruption() {
         let rows = vec![
             row("b", 3, RowOperation::Put),
@@ -154,7 +259,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "5a127c229f15bf0c2712faac861fa219855b18e1a016ae4f7c5d3015f6d97ba4"
+            "6b7778ed7ee4c3a4512d2b2926382146f8389fd3d19636b438a7674a8b750eb9"
         );
         let reordered = ImmutableRun::build(
             rows.into_iter().rev().collect(),

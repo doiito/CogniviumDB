@@ -2,7 +2,9 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use cognivium_common::{Result, StableError};
-use cognivium_storage_columnar::{PhysicalRow, SegmentCursor, SegmentReader};
+use cognivium_storage_columnar::{
+    LazyPhysicalRow, LazyRowCursor, PhysicalRow, RowHeader, SegmentCursor, SegmentReader,
+};
 use cognivium_types::{CommitSeq, ResourceId};
 
 #[derive(Debug)]
@@ -183,5 +185,123 @@ fn verify_sorted(rows: &[PhysicalRow]) -> Result<()> {
 }
 
 fn row_key(row: &PhysicalRow) -> (&ResourceId, CommitSeq) {
+    (&row.resource_id, row.commit_seq)
+}
+
+#[derive(Debug)]
+enum LazySourceCursor {
+    Segment(Box<LazyRowCursor>),
+    Rows(std::vec::IntoIter<LazyPhysicalRow>),
+}
+
+impl LazySourceCursor {
+    fn next_row(&mut self) -> Result<Option<LazyPhysicalRow>> {
+        match self {
+            Self::Segment(cursor) => cursor.next_row(),
+            Self::Rows(cursor) => Ok(cursor.next()),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct LazyHeapEntry {
+    row: LazyPhysicalRow,
+    source: usize,
+}
+
+impl PartialEq for LazyHeapEntry {
+    fn eq(&self, other: &Self) -> bool {
+        lazy_row_key(self.row.header()) == lazy_row_key(other.row.header())
+            && self.source == other.source
+    }
+}
+
+impl Eq for LazyHeapEntry {}
+
+impl Ord for LazyHeapEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        lazy_row_key(other.row.header())
+            .cmp(&lazy_row_key(self.row.header()))
+            .then_with(|| other.source.cmp(&self.source))
+    }
+}
+
+impl PartialOrd for LazyHeapEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct LazyMergeCursor {
+    sources: Vec<LazySourceCursor>,
+    heap: BinaryHeap<LazyHeapEntry>,
+    previous: Option<(ResourceId, CommitSeq)>,
+}
+
+impl LazyMergeCursor {
+    pub(crate) fn new(readers: &[&SegmentReader], tail: Vec<PhysicalRow>) -> Result<Self> {
+        let mut sources = readers
+            .iter()
+            .map(|reader| LazySourceCursor::Segment(Box::new(reader.lazy_cursor())))
+            .collect::<Vec<_>>();
+        if !tail.is_empty() {
+            verify_sorted(&tail)?;
+            sources.push(LazySourceCursor::Rows(
+                tail.into_iter()
+                    .map(LazyPhysicalRow::inline)
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            ));
+        }
+        let mut cursor = Self {
+            sources,
+            heap: BinaryHeap::new(),
+            previous: None,
+        };
+        for source in 0..cursor.sources.len() {
+            if let Some(row) = cursor.sources[source].next_row()? {
+                cursor.heap.push(LazyHeapEntry { row, source });
+            }
+        }
+        Ok(cursor)
+    }
+
+    pub(crate) fn next_row(&mut self) -> Result<Option<LazyPhysicalRow>> {
+        let Some(entry) = self.heap.pop() else {
+            return Ok(None);
+        };
+        if let Some(row) = self.sources[entry.source].next_row()? {
+            self.heap.push(LazyHeapEntry {
+                row,
+                source: entry.source,
+            });
+        }
+        let key = (
+            entry.row.header().resource_id.clone(),
+            entry.row.header().commit_seq,
+        );
+        if self.previous.as_ref() == Some(&key) {
+            return Err(StableError::new(
+                "DELTA_MERGE_CORRUPT",
+                "MVCC key occurs in more than one lazy merge source",
+            ));
+        }
+        if self
+            .previous
+            .as_ref()
+            .is_some_and(|previous| previous > &key)
+        {
+            return Err(StableError::new(
+                "DELTA_MERGE_CORRUPT",
+                "lazy merge source order regressed",
+            ));
+        }
+        self.previous = Some(key);
+        Ok(Some(entry.row))
+    }
+}
+
+fn lazy_row_key(row: &RowHeader) -> (&ResourceId, CommitSeq) {
     (&row.resource_id, row.commit_seq)
 }

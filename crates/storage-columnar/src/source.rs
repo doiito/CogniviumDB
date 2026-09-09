@@ -89,6 +89,15 @@ pub enum SourceBytes<'a> {
     Owned(Vec<u8>),
 }
 
+impl SourceBytes<'_> {
+    pub fn into_owned(self) -> Vec<u8> {
+        match self {
+            Self::Borrowed(bytes) => bytes.to_vec(),
+            Self::Owned(bytes) => bytes,
+        }
+    }
+}
+
 impl Deref for SourceBytes<'_> {
     type Target = [u8];
 
