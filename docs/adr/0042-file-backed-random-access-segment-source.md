@@ -1,6 +1,6 @@
 # ADR-0042：文件后端的随机访问 Segment Source
 
-状态：Accepted
+状态：Implemented（本地门禁通过，跨架构门禁运行中）
 日期：2026-09-09
 
 ## 背景
@@ -20,7 +20,7 @@ ADR-0039/0040已把Base和Delta Run输出改为有界文件sink，ADR-0041消除
 - `resident_slice(offset, length)`为可选零复制快路径，memory backend返回受source生命周期约束的slice，file backend返回None；
 - source错误映射为稳定I/O或corruption错误，不在trait中暴露OS fd、路径或平台feature。
 
-内存backend封装`Arc<[u8]>`；`storage-local`的Linux file backend持有只读`File`并使用标准库positioned read，同一handle在Manifest checksum与、格式open及后续查询间复用。x86-64/ARM64走相同实现。非Linux目标没有静默的低质量fallback；在正式支持前编译期明确拒绝或由另一经过门禁的backend实现。
+内存backend封装`Arc<[u8]>`；`storage-local`的Linux file backend持有只读`File`并使用标准库positioned read，同一handle在Manifest checksum、格式open及后续查询间复用。x86-64/ARM64走相同实现。非Linux目标没有静默的低质量fallback；在正式支持前编译期明确拒绝或由另一经过门禁的backend实现。
 
 ### 2. Region和读取所有权
 
@@ -40,7 +40,7 @@ Columnar parse改为source驱动，不先读取完整文件：
 
 新增`max_row_group_bytes`硬配置，必须非零且不大于`max_segment_bytes`。encoder seal后和reader allocation前都执行；旧格式无需迁移，因为该值是本地resource limit，不进入持久bytes。
 
-Run outer header/footer同样由source分块校验；inner继续由Columnar parser深验。Manifest验证函数返回已通过regular-file、size、BLAKE3/CRC的同一file source，避免`fs::read`及“校验一个path、再打开另一个inode”的切换。legacy JSON小文件仍受原有总上限并可使用memory backend迁移。
+Run outer header/footer同样由source分块校验；inner继续由Columnar parser深验。Manifest先在同一打开句柄上绑定regular-file与size，Columnar深验顺带按物理顺序生成整文件BLAKE3/CRC并和Manifest对拍，使Base只读一遍；Run outer校验顺带生成整Run的Manifest摘要，再以同一source深验inner，共读两遍。这样既避免`fs::read`及“校验一个path、再打开另一个inode”的切换，也避免独立Manifest checksum pass。legacy JSON小文件仍受原有总上限并使用显式verified read迁移。
 
 ### 4. 查询、scan与cache
 
@@ -66,3 +66,24 @@ point lookup继续对有序group目录做`O(log G + K)`候选定位，只从file
 ## 影响
 
 file backend把稳定encoded bytes从heap移到内核文件缓存，随机cache miss增加一次bounded allocation与positioned read。启动仍会读取并深验全部活动bytes，但heap峰值受单group、directory和decoded scratch限制；冷启动I/O量不会被隐藏。若目标介质point SLA不能接受该miss成本，应调整decoded cache或验证prefetch backend，而不是恢复全库无界heap加载。
+
+## 实现与本地证据
+
+提交 `c2bf259` 增加object-safe `ByteSource`、memory source、Linux positioned file source、borrowed/owned `SourceBytes`、checked `u64` region、source驱动单次group decode、`max_row_group_bytes`、Base/Run同句柄绑定、校验融合及维护/Engine/benchmark指标。测试覆盖短读、EOF/overflow、超大group预分配拒绝、并发positioned read、symlink、size/digest/CRC、path replace、打开句柄pin和截断；Run strong-count证明outer/inner共享source。完整本地 `scripts/verify.sh` 已通过fmt、strict Clippy、全workspace测试、locked production build、架构规则和HTTP E2E；最大Rust文件为2,766行。
+
+同一 `/dev-data` production 1m workload先否决默认4,096-row group：峰值虽降至52,608 KiB，但Run/Base point P95为167/172 µs，超过3%门禁。随后对512/1,024/2,048做相邻样本：512有最低point但publish与syscall成本最高，1,024居中，2,048同时取得48.275k/s publish、Run/Base P95 85/88 µs、scan P95 348/345 ms与16,680 KiB峰值，因此成为默认。校验融合后的两次复跑结果如下：
+
+| 指标 | 样本1 | 样本2 |
+|---|---:|---:|
+| publish | 40.093k/s | 41.689k/s |
+| Run point P95 | 92 µs | 92 µs |
+| Base point P95 | 91 µs | 90 µs |
+| Run scan P95 | 350.261 ms | 348.250 ms |
+| Base scan P95 | 344.872 ms | 345.021 ms |
+| checkpoint | 2.371 s | 2.372 s |
+| Base reopen | 187.865 ms | 187.790 ms |
+| peak RSS | 17,112 KiB | 16,800 KiB |
+
+两次Base open source bytes都精确为175,206,958，等于四个活动Base文件总长，证明Manifest与格式深验融合为一遍；source errors均为0。相对共享memory region相邻样本492,536 KiB，峰值下降约96.5%；相对其Run/Base point P95 100/98 µs没有回退；相对数据库级cache基线scan 332.935/330.196 ms，第二次约回退4.60%/4.49%，低于10%。文件大小因默认group从4,096调至2,048而由175,158,402增至175,206,958 bytes（约+0.028%），物理放大仍为1.000×，两次oracle digest均为`f8f3d1ac6bf8e674731002d40f21e447d78c37ccd0606d0d3df7ca52424af621`。
+
+这些是热OS页缓存、单线程的架构裁决样本，不是HDD/NVMe容量SLA；指定介质冷缓存、并发、30样本置信区间与原生双架构性能仍属于外部发布认证。当前结果继续否决默认mmap、direct I/O或`io_uring`。

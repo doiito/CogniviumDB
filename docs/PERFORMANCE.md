@@ -239,6 +239,40 @@ owned uncached cursor 已避免临时 group 的二次深 clone，但 1m 重复 s
 
 这些是单次架构裁决样本，不是容量 SLA。1m `/proc/self/io` 的 storage read 仅 8,192 bytes，数据路径虽位于持久盘但读阶段主要命中 OS/宿主页缓存；它继续否决据此启用 `io_uring`。scan P95 相对 Phase 4 仍无改善，下一阶段必须在相同数据库级硬预算内设计 decoded-column batch 或 file-backed reader，并执行 30 样本置信区间、并发、冷缓存、指定 HDD/NVMe 和原生 x86-64/ARM64 分架构门禁。
 
+## File-backed random-access source 与 row-group 粒度裁决
+
+日期：2026-09-09。构建、1m数据、oracle与 `/dev-data` ROTA=1持久路径沿用前述Columnar workload；每次使用新空目录，单线程执行1,000次跨全数据集deterministic point与5次full scan。该环境未执行全局drop-cache，因此是热OS页缓存架构裁决，不是冷盘SLA。
+
+`ByteSource`首版保留4,096-row默认时，完整encoded bytes已不驻留heap，峰值由共享memory region相邻样本492,536 KiB降至52,608 KiB；但每个随机point仍需positioned read约700 KiB block，Run/Base P95达到167/172 µs，明确违反3%门禁。随后只改变row-group粒度、保持格式算法和其他参数，对512/1,024/2,048执行相邻样本：
+
+| row-group rows | publish | Run/Base point P95 | Run/Base scan P95 | checkpoint | peak RSS | process read syscalls |
+|---:|---:|---:|---:|---:|---:|---:|
+| 512 | 44.57k/s | 26/27 µs | 353/346 ms | 2.496 s | 17,212 KiB | 85,927 |
+| 1,024 | 44.30k/s | 53/50 µs | 351/344 ms | 2.438 s | 16,728 KiB | 63,733 |
+| 2,048 | 48.28k/s | 85/88 µs | 348/345 ms | 2.289 s | 16,680 KiB | 48,903 |
+
+512虽然point最低，但吞吐下降且syscall/目录项最多；2,048在point门禁内取得本组最高publish、最低scan和最低syscall，故成为默认。相对4,096，Base文件仅从175,158,402增至175,206,958 bytes（约+0.028%）。
+
+随后把Manifest完整性与格式深验融合在同一打开句柄：Base parser按header→groups→directory→footer的物理顺序同时生成格式content hash和整文件BLAKE3/CRC，使正常Base open从三遍降为一遍；Run outer pass同时生成整Run binding，inner再深验一遍。最终复跑：
+
+| 指标 | sample 1 | sample 2 |
+|---|---:|---:|
+| publish | 40.09k/s | 41.69k/s |
+| Run point P50/P95/P99 | 76/92/125 µs | 76/92/101 µs |
+| Base point P50/P95/P99 | 75/91/106 µs | 75/90/132 µs |
+| Run scan P50/P95/P99 | 350/350/350 ms | 348/348/348 ms |
+| Base scan P50/P95/P99 | 344/345/345 ms | 343/345/345 ms |
+| checkpoint | 2.371 s | 2.372 s |
+| Base reopen | 187.865 ms | 187.790 ms |
+| Base open source bytes/calls/errors | 175,206,958 / 504 / 0 | 175,206,958 / 504 / 0 |
+| peak RSS | 17,112 KiB | 16,800 KiB |
+
+两次Base source bytes都精确等于活动文件总长，证明打开只读一遍。相对共享region相邻样本492,536 KiB，峰值下降约96.5%；Run/Base point相对100/98 µs没有回退；scan相对数据库级cache基线332.935/330.196 ms约回退4.60%/4.49%，低于10%门禁。checkpoint的4个Base、1,000,000 rows、175,206,958 bytes与oracle digest `f8f3d1ac6bf8e674731002d40f21e447d78c37ccd0606d0d3df7ca52424af621` 两轮一致，物理放大1.000×。
+
+process read characters仍包含多层compaction、Run outer/inner、point和5次scan，不能等同物理介质read；`/proc/self/io` physical read为0/4,096 bytes说明本机仍主要命中页缓存。这些证据足以采用同步positioned backend并否决全文件heap source，但不足以启用mmap、direct I/O或`io_uring`；后者继续要求指定HDD/NVMe的冷缓存、queue-depth、并发、取消/错误矩阵和双架构至少10%收益。
+
+复现命令：`target/production/cognivium-columnar-storage-bench --data-dir <持久工作盘空目录> --records 1000000 --point-iterations 1000 --scan-iterations 5 --payload-bytes 128 --row-group-rows 2048 --freeze-rows 10000 --compaction-fan-in 4 --base-segment-rows 250000 --base-segment-bytes 268435456`。
+
 ## Semantic kernel 基线
 
 同日、同一 production 构建执行 10,000 次 663-byte named-node document。每次包含 64 个多值 tag；Ontology 产生 5 条 subclass/subproperty/domain/range 派生，Projection 产生 1 行并检查 IRI/string/many cardinality。单位为纳秒：

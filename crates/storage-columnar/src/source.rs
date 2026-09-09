@@ -169,8 +169,9 @@ mod tests {
             read_source_bytes(&source, u64::MAX, 2).unwrap_err().code,
             "BYTE_SOURCE_CORRUPT"
         );
+        let reversed = Range { start: 3, end: 2 };
         assert_eq!(
-            validate_source_region(&source, &(3..2)).unwrap_err().code,
+            validate_source_region(&source, &reversed).unwrap_err().code,
             "BYTE_SOURCE_CORRUPT"
         );
     }

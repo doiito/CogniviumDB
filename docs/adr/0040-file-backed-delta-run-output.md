@@ -1,6 +1,6 @@
 # ADR-0040：文件后端的 Delta Run envelope 输出
 
-状态：Accepted
+状态：Implemented
 日期：2026-09-09
 
 ## 背景
@@ -58,3 +58,9 @@ checkpoint residual同样流式遍历 crossing run中 target之后的有序 rows
 ## 非目标与影响
 
 本 ADR 不改变 Run v1或Columnar v2格式，也不把 `ImmutableRun` 的长期 bytes/inner复制替换为file-backed source；后者仍需独立 random-access reader设计。checksum pass会增加顺序读字符和少量 CPU，换取最终 header覆盖后的真实强摘要与消除完整 output Vec。
+
+## 实现与证据
+
+提交 `0feda2a` 完成 `SortedRunEncoder<S>`、non-zero inner region、freeze/compaction/residual 的 staged file sink、memory/file逐字节恒等、失败终态和单 source outer/inner ownership。Run golden digest保持 `5a127c229f15bf0c2712faac861fa219855b18e1a016ae4f7c5d3015f6d97ba4`。Delta sink单独启用时两次1m峰值为832,928/845,136 KiB，未通过相对Base-only 819,504 KiB的内存门禁，因此没有用单项结果宣称完成；随后ADR-0041消除长期inner副本后才通过联合门禁。
+
+2026-09-09 GitHub Actions run `34298582181` 中，`quality-x86-64`、`quality-arm64`、`audit` 及两个方向portable backup全部成功。ADR-0042随后把发布后的read-back Vec替换为同一文件句柄上的有界source；该后续优化不改变本ADR的Run v1字节与发布顺序。

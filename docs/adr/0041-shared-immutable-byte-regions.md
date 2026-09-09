@@ -1,6 +1,6 @@
 # ADR-0041：共享不可变 byte region
 
-状态：Accepted
+状态：Implemented
 日期：2026-09-09
 
 ## 背景
@@ -45,3 +45,9 @@ Run先对完整Vec执行outer size/header/footer/coverage校验，再一次性�
 ## 影响
 
 该变更减少活动Run常驻heap并为file-backed source统一接口语义。Arc clone只增加引用计数；每次slice多两个checked边界字段，预计相对decode成本可忽略。若基准显示热路径回退超过3%，需profile边界检查并优化，不能改为unchecked slicing。
+
+## 实现与证据
+
+提交 `0feda2a` 以一个 `Arc<[u8]>` 同时承载Run outer和Columnar inner region，strong-count测试证明没有第二个encoded allocation；提交 `97f14fa` 把group热路径收敛为一次checked物理range后直接取slice。与提交 `d7d71bf` 的相邻同机control相比，1m样本峰值由815,280降至492,536 KiB（约−39.59%），publish由41.926k/s升至44.666k/s，Run/Base point P95由98/97变为100/98 µs（+2.04%/+1.03%），checkpoint均约2.629 s，物理放大均为1.000×，通过本ADR门禁。
+
+2026-09-09 GitHub Actions run `34302979426` 中，`quality-x86-64`、`quality-arm64`、`audit`、`portable-x86-64-to-arm64` 与 `portable-arm64-to-x86-64` 全部成功。ADR-0042现已把该region模型泛化为memory/file `ByteSource`；本ADR保留为内存backend的兼容与格式证明。
