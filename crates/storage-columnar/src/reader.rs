@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+mod point;
+
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -9,8 +11,8 @@ use crate::cache::{
     RowGroupCacheKey, RowGroupCachePool, RowGroupCacheRegistration, RowGroupCacheUsage,
 };
 use crate::codec::{
-    decode_authority_headers, decode_authority_visible_header, decode_group, decode_visible,
-    decoded_rows_estimate, encode, encode_sorted, parse_source,
+    decode_authority_headers, decode_group, decoded_rows_estimate, encode, encode_sorted,
+    parse_source,
 };
 use crate::column_codec::ColumnCodecRegistry;
 use crate::format_v3;
@@ -268,37 +270,6 @@ impl SegmentReader {
                 .all(|pair| pair[0].max_id < pair[1].min_id)
     }
 
-    pub fn visible(&self, id: &ResourceId, snapshot: CommitSeq) -> Result<Option<PhysicalRow>> {
-        let mut visible = None;
-        let cache_decoded_groups = self.cache_can_hold_all();
-        for group in self
-            .candidate_groups(id)
-            .iter()
-            .filter(|group| group.min_commit <= snapshot)
-        {
-            let candidate = if cache_decoded_groups {
-                let rows = self.decode(group)?;
-                visible_in_rows(&rows, id, snapshot).cloned()
-            } else {
-                match &group.storage {
-                    GroupStorage::V2 => {
-                        let block = self.block(group)?;
-                        decode_visible(&block, &self.limits, id, snapshot)?
-                    }
-                    GroupStorage::V3(layout) => self.lazy_visible(group, layout, id, snapshot)?,
-                }
-            };
-            if let Some(row) = candidate
-                && visible
-                    .as_ref()
-                    .is_none_or(|current: &PhysicalRow| current.commit_seq < row.commit_seq)
-            {
-                visible = Some(row);
-            }
-        }
-        Ok(visible)
-    }
-
     pub fn visible_rows(&self, snapshot: CommitSeq) -> Result<Vec<PhysicalRow>> {
         let mut visible = BTreeMap::<ResourceId, PhysicalRow>::new();
         let cache_decoded_groups = self.cache_can_hold_all();
@@ -456,63 +427,6 @@ impl SegmentReader {
             }
         }
     }
-
-    fn lazy_visible(
-        &self,
-        group: &GroupMetadata,
-        layout: &crate::model::V3GroupLayout,
-        id: &ResourceId,
-        snapshot: CommitSeq,
-    ) -> Result<Option<PhysicalRow>> {
-        let columns = format_v3::read_lazy_metadata_columns(
-            self.source.as_ref(),
-            self.region_start,
-            layout,
-            &self.limits,
-        )?;
-        let metadata_bytes = layout.columns[7]
-            .range
-            .end
-            .checked_sub(layout.columns[0].range.start)
-            .ok_or_else(|| corrupt("point metadata extent range is invalid"))?;
-        self.lazy_counters.record_metadata(1, metadata_bytes);
-        self.lazy_counters
-            .record_payload_available(layout.payload_logical_bytes);
-        let refs = columns.each_ref().map(Vec::as_slice);
-        let Some((header, range)) = decode_authority_visible_header(
-            refs,
-            layout.payload_logical_bytes,
-            group.row_count,
-            &self.limits,
-            id,
-            snapshot,
-        )?
-        else {
-            return Ok(None);
-        };
-        let page_reader = PayloadPageReader::new(
-            Arc::clone(&self.source),
-            self.region_start,
-            Arc::clone(&layout.payload_pages),
-            &self.limits,
-            Arc::clone(&self.lazy_counters),
-        );
-        LazyPhysicalRow::paged(header, page_reader, range)
-            .materialize()
-            .map(Some)
-    }
-}
-
-fn visible_in_rows<'a>(
-    rows: &'a [PhysicalRow],
-    id: &ResourceId,
-    snapshot: CommitSeq,
-) -> Option<&'a PhysicalRow> {
-    let first = rows.partition_point(|row| row.resource_id.as_str() < id.as_str());
-    let after = rows[first..].partition_point(|row| row.resource_id.as_str() == id.as_str());
-    let matching = &rows[first..first + after];
-    let visible_end = matching.partition_point(|row| row.commit_seq <= snapshot);
-    matching.get(..visible_end).and_then(|rows| rows.last())
 }
 
 #[derive(Debug)]

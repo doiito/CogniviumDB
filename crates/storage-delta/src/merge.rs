@@ -1,43 +1,9 @@
 use cognivium_common::{Result, StableError};
 use cognivium_storage_columnar::{LazyPhysicalRow, PhysicalRow, RowOperation, SegmentReader};
-use cognivium_types::{CommitSeq, ResourceId};
+use cognivium_types::CommitSeq;
 
 use crate::DeltaSnapshot;
 use crate::cursor::{LazyMergeCursor, PhysicalMergeCursor};
-
-pub fn visible_row(
-    base: Option<&SegmentReader>,
-    delta: &DeltaSnapshot,
-    id: &ResourceId,
-    snapshot: CommitSeq,
-) -> Result<Option<PhysicalRow>> {
-    visible_row_sources(base, &[], delta, id, snapshot)
-}
-
-pub fn visible_row_sources(
-    base: Option<&SegmentReader>,
-    runs: &[&SegmentReader],
-    delta: &DeltaSnapshot,
-    id: &ResourceId,
-    snapshot: CommitSeq,
-) -> Result<Option<PhysicalRow>> {
-    let readers = readers(base, runs);
-    visible_row_readers(&readers, delta, id, snapshot)
-}
-
-pub fn visible_row_readers(
-    readers: &[&SegmentReader],
-    delta: &DeltaSnapshot,
-    id: &ResourceId,
-    snapshot: CommitSeq,
-) -> Result<Option<PhysicalRow>> {
-    let mut visible = None;
-    for reader in readers {
-        merge_candidate(&mut visible, reader.visible(id, snapshot)?)?;
-    }
-    merge_candidate(&mut visible, delta.visible(id, snapshot).cloned())?;
-    Ok(visible)
-}
 
 pub fn visible_rows(
     base: Option<&SegmentReader>,
@@ -236,26 +202,6 @@ fn readers<'a>(
     runs: &[&'a SegmentReader],
 ) -> Vec<&'a SegmentReader> {
     base.into_iter().chain(runs.iter().copied()).collect()
-}
-
-fn merge_candidate(
-    visible: &mut Option<PhysicalRow>,
-    candidate: Option<PhysicalRow>,
-) -> Result<()> {
-    let Some(candidate) = candidate else {
-        return Ok(());
-    };
-    match visible {
-        Some(current) if current.commit_seq == candidate.commit_seq => Err(StableError::new(
-            "DELTA_MERGE_CORRUPT",
-            "MVCC key occurs in more than one point source",
-        )),
-        Some(current) if current.commit_seq > candidate.commit_seq => Ok(()),
-        _ => {
-            *visible = Some(candidate);
-            Ok(())
-        }
-    }
 }
 
 fn emit_visible(

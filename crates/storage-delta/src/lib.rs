@@ -4,6 +4,7 @@ mod compact;
 mod cursor;
 mod memtable;
 mod merge;
+mod point;
 mod run;
 
 pub use compact::{CompactionBuildStats, compact_run_bytes, compact_run_into, compact_runs};
@@ -12,10 +13,10 @@ pub use cursor::{
 };
 pub use memtable::{DeltaLimits, DeltaMemTable, DeltaSnapshot};
 pub use merge::{
-    visible_puts_of_type, visible_puts_of_type_sources, visible_row, visible_row_readers,
-    visible_row_sources, visible_rows, visible_rows_readers, visible_rows_sources,
-    visit_visible_puts_of_type_readers, visit_visible_puts_of_type_sources,
+    visible_puts_of_type, visible_puts_of_type_sources, visible_rows, visible_rows_readers,
+    visible_rows_sources, visit_visible_puts_of_type_readers, visit_visible_puts_of_type_sources,
 };
+pub use point::{visible_row, visible_row_readers, visible_row_sources};
 pub use run::{ImmutableRun, MAX_RUN_LEVEL, RunEncodeStats, SortedRunEncoder};
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # ADR 0044：先完成点查 MVCC 选择，再读取 payload
 
-- 状态：Accepted，待实现与验收
+- 状态：Implemented；本地正确性/文件性能验收已执行，原生双架构发布门禁由 CI 阻断
 - 日期：2026-09-09
 - 关联：ADR-0043；存储要求中的窄读取、历史正确性、HDD 读放大约束
 
@@ -32,9 +32,19 @@ locator 只持有已验证 source、范围、codec/CRC 与 limits；共享完整
 
 2026-09-09 首轮 A/B 的裁决补充：无完整行缓存时，16 source、4 KiB Raw 的 eager/deferred point P95 为 131.3/48.9 µs；但完整工作集可缓存的 1 source 小数据退化明显（128 B 为 0.4/3.6 µs，4 KiB 为 0.6/5.8 µs）。因此统一 point merge 先读取各 reader 所属**数据库级 cache pool** 的已有 admission 状态：仅当每个 pool 登记的全部 group/estimated bytes 均能容纳，选用原有完整行 cache 路径；任一超预算则全组执行 deferred selection。该选择依赖统一现有硬预算，不能按每 reader 单独放大容量。`visible_lazy` 显式 API 始终遵守零 payload 选择契约。两条 merge 路径均检查全部候选的重复 commit。首次小工作集 cache 填充的读取量如实计账；raw report 将完整缓存与 deferred 模式单列，不把前者宣称为只读取胜出页。
 
+另一个可证明的直接路径：只有一个 file source、memtable 对该 ID 没有可见行，且通过已验证 directory 证明 snapshot 下至多一个候选 group 时，直接复用完整点查入口。此时不存在跨 source/group 的 payload loser，避免建立无用途的候选 commit 集合；跨组历史仍走 deferred selection。
+
+运维暴露现有缓存 byte hard limit 为 `--row-group-cache-bytes` / `COGNIVIUM_ROW_GROUP_CACHE_BYTES`（默认 64 MiB），传入同一个 LocalStorageConfig 并记录启动值。CI 和本地总验收的压缩 E2E 将该值设为 1，以强制执行无整行缓存的恢复/查询/备份流程；常规 Raw E2E 保持默认预算。
+
+E2E 范围复核：服务恢复后目前从重建的 Engine 内存权威状态回答查询，HTTP E2E 的 `storage_point_gets_total` 为 0。因此该 E2E 检查缓存预算、v3 恢复、查询语义和备份；文件 point 路径由 `storage-local` 的真实文件集成测试和 A/B 证明，不能用该 HTTP E2E 声称 point 热路径已进入服务。后续必须完成 Engine 文件快照权威读与全进程预算，才能将存储组件收益兑现为超内存数据库服务能力。
+
 1. 新增确定性与随机历史测试，逐 ID/每个 snapshot 与独立 `BTreeMap<(ID, commit), row>` oracle 对拍，包含不按 commit 排序的 source、跨组历史、两种压缩模式与旧格式。
 2. 使用可计数/注入失败的 `ByteSource`，在 open 后清算增量，证明所有 v3 候选选择阶段 payload read 为零，正常 Put 只物化一个 winner，Delete/memtable winner 不读文件 payload；metadata/胜出 payload 损坏和短读 fail closed。
 3. 已有 cache 命中避免新 source read，且不将 clone 整个 payload 用作 header 选择；100% 遍历/compaction API 的 cache 语义保持原测试约束。
 4. 持久路径上的 file-backed benchmark 对比 eager/deferred 的相同 source、snapshot、ID、checksum、payload、cache 预算，覆盖 1/4/16 source、128 B/4 KiB payload、raw/adaptive、更新与删除；记录逐阶段 source/metadata/payload read bytes、calls、P50/P95/P99、30 个样本的分布与结果 digest。
 5. 性能结论标注 OS cache 与虚拟盘边界。多 source point 的 payload 物化次数必须从候选数下降到至多一次，4 KiB 覆盖历史负载读量须下降；单 source 回归须测量解释。共享 runner 的延迟不作 HDD SLA。
 6. 全工作区 fmt/clippy/tests、production 构建、3000 行及正式文档门禁、Raw/压缩 E2E、x86-64/ARM64 原生 CI 与双向备份测试通过。
+
+## 实现记录
+
+点查实现已拆入 `storage-columnar/src/reader/point.rs` 和 `storage-delta/src/point.rs`，共享缓存行使用 Arc pin，未增加存储格式或 unsafe。新增 3 个 columnar、7 个 delta 和 1 个实际文件存储测试覆盖设计中的历史、cache、错误及恢复约束；20 项配置的 30 批次性能原始数据保存在 `docs/performance-reports/2026-09-09-point-final.json`。详细数字、早期实验缺陷与证据边界见 PERFORMANCE 的 MVCC 点查章节。

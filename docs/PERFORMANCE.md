@@ -317,3 +317,26 @@ adaptive Zstandard level 1与raw的端到端单样本A/B：
 可压缩负载的I/O、空间和维护收益远高于10%，但当前只有相邻单样本且没有指定物理HDD/NVMe、受控cold cache、30样本95%区间和ARM64性能数据。因此`AdaptiveZstdLevel1`已作为显式生产配置交付，默认仍为`Raw`；完成ADR-0031的全部回归门禁后再评估默认切换。现有CRC32/BLAKE3和Zstandard依赖在各架构内部使用安全的runtime-dispatched优化，canonical摘要由双架构固定向量约束；没有新增自有unsafe SIMD。`io_uring`也保持关闭，因为本轮physical read证据不足以证明收益。
 
 复现参数：`target/release/cognivium-columnar-storage-bench --data-dir <持久工作盘空目录> --records 100000 --payload-bytes <128|4096> --payload-pattern <compressible|deterministic-random> --compression <raw|adaptive-zstd-level1> --match-every <1|100> --payload-page-bytes 32768 --read-extent-bytes 1048576 --point-iterations 1000 --scan-iterations 5`。
+
+## MVCC 点查：跨来源选择后读取 payload
+
+2026-09-09，ADR-0044。`production`、x86-64、WSL2 `6.18.33.2`、`/dev/sdd1` ext4 持久目录；设备为 `ROTA=1 Virtual Disk`。采用生产 `FileByteSource` positioned read 和 v3 writer；每个 source 1,024 个 ID、64-row group、32 KiB page、1 MiB extent。每项 30 组交替 eager/planned 顺序、每组 128 次相同 point；完整返回行与预生成 oracle 逐次比较，保存 source digest 和结果 digest。查询计时不含数据生成、校验断言和结果摘要计算。
+
+最终原始样本、文件/结果摘要、CPU/挂载信息及 2,000 次配对 bootstrap 的 95% 区间见 [final JSON](performance-reports/2026-09-09-point-final.json)。[initial JSON](performance-reports/2026-09-09-point-initial.json) 保留首次诊断：强制 deferred 在小工作集热缓存上发生明显回退；该轮 eager 基线未含 memtable lookup，4 KiB 纯重复数据还会因扩展比限制回退 raw，不能用它证明最终压缩或回归门禁。最终基线已补齐原 point 的 memtable lookup/重复检查，payload 增加确定性 ID/commit 前缀，并以 encoded < decoded 的实测断言确认 adaptive 页确实压缩。
+
+下面是 cache byte budget=1、16 个更新历史 source 的最终结果；累计读取为每个模式 3,840 次查询的应用 source bytes：
+
+| 模式/最终版本 | eager/planned P95 | source bytes | encoded payload bytes |
+|---|---|---|---|
+| Raw / Put | 133.2 / 51.4 µs | 2,142,658,560 / 255,221,760 | 2,013,265,920 / 125,829,120 |
+| Raw / Delete | 125.7 / 43.3 µs | 2,016,829,440 / 129,392,640 | 1,887,436,800 / 0 |
+| Adaptive / Put | 138.5 / 47.0 µs | 133,649,790 / 129,656,310 | 4,257,150 / 263,670 |
+| Adaptive / Delete | 129.9 / 41.5 µs | 133,386,120 / 129,392,640 | 3,993,480 / 0 |
+
+Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 1 行。压缩数据的总读取主要是 metadata，因此总 source bytes 只少约 3%，但 decoded payload bytes 从 2,013,265,920 降至 125,829,120，减少重复解压和分配；不能把 payload 减幅冒充总 I/O 减幅。配对批次查询时间改善区间：Raw Put 60.95%～63.88%，Adaptive Put 62.63%～63.70%。Delete 或 memtable winner 不触发任何文件 payload 读取由额外集成测试覆盖。
+
+小工作集策略使用原数据库级硬预算：64 MiB/64 group 下，1/4 source 的 128 B 热缓存 P95 为 eager/planned 0.3/0.3 与 1.6/1.6 µs，查询 source read 都是 0。4 KiB 热缓存为 0.8/0.9 与 3.0/3.1 µs，批次区间跨零且噪声明显，未据此宣称全部百分比回归阈值已认证。16 source 含 256 groups，超过默认 64-group 上限，即使 byte budget=64 MiB 仍正确选择 deferred；不能只检查字节而放大 entry 预算。
+
+所有工作负载的 `/proc/self/io` physical read 增量均为 0，数据主要命中 OS/宿主页缓存。30 组是同一进程的交替批次，不是 30 次独立冷启动，置信区间不能替代独占硬件认证。HTTP E2E 同时确认了服务目前仍恢复全量 Engine 内存状态，storage point 计数为 0；本节仅证明实际文件存储组件行为。超内存 HTTP、原生 ARM64 性能、真实 HDD 冷读、全进程预算、并发/维护干扰和长期 SLA 仍未完成。
+
+复现：在持久目录设置 `COGNIVIUM_POINT_BENCH_ROOT`，另指定尚不存在的 `COGNIVIUM_POINT_BENCH_REPORT`，执行 `cargo test --locked --offline -p cognivium-storage-local --profile production point_bench::persistent_point_history_ab -- --ignored --nocapture`。benchmark 拒绝 `/tmp`、`/dev/shm`、tmpfs/ramfs，按实际 20 配置生成文件并在 case 结束后清理测试目录，保留 JSON 原始报告。

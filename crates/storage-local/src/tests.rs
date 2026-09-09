@@ -5,6 +5,8 @@ use cognivium_types::ResourceId;
 
 use super::*;
 
+mod point;
+
 fn maintenance_config(freeze_rows: usize) -> LocalStorageConfig {
     LocalStorageConfig {
         max_batch_rows: 2,

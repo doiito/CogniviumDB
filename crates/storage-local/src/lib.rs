@@ -11,6 +11,9 @@ mod publisher;
 mod run_writer;
 mod snapshot;
 
+#[cfg(test)]
+mod point_bench;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};

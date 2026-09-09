@@ -12,6 +12,10 @@
 
 ## 合并门禁
 
+ADR-0044 增加跨 source/group deferred point、逐 snapshot 随机历史独立 oracle、被更新版本覆盖的重复 commit、tombstone/内存 winner 零文件 payload、metadata/胜出 payload CRC 与短读拒绝、v2/v3 一致性、缓存 pin 和真实文件 freeze/checkpoint/reopen 测试。压缩 HTTP E2E 以 `COGNIVIUM_ROW_GROUP_CACHE_BYTES=1` 验证缓存零驻留/零插入以及 v3 reader 恢复。服务尚未直接使用文件 point 作为查询权威路径；不能把该 E2E 或存储组件 A/B 当作超内存 HTTP 服务验收。
+
+手动文件点查 A/B：设置 `COGNIVIUM_POINT_BENCH_ROOT` 为持久盘目录、`COGNIVIUM_POINT_BENCH_REPORT` 为尚不存在的 JSON 路径，运行 `cargo test --locked --offline -p cognivium-storage-local --profile production point_bench::persistent_point_history_ab -- --ignored --nocapture`。使用生产 positioned source，20 个配置各含 30 组交替次序的 eager/planned 对照；每组 128 次 point，逐次与预先生成的完整行对拍。报告包括原始批次纳秒、P50/P95/P99、配对 bootstrap 区间、source/metadata/encoded/decoded bytes、结果及文件摘要和介质环境。这个 ignored 测试必须显式执行，普通 CI 的测试总数不能充当其性能证据。
+
 `fmt`、`clippy -D warnings`、全部测试和 E2E 必须在 Linux x86-64 与原生 Linux ARM64 两个 Tier 1 job 通过；locked production 构建不得出现未提交生成物。WAL/模型格式变化必须增加兼容或明确拒绝测试。segment/run/Manifest golden digest 在两架构必须相同。性能结果必须同时记录样本量、构建模式、机器信息、正确性校验和延迟分位数。
 
 CLI 的 E2E 断言必须先等待命令成功并完整捕获 stdout，再检查 JSON 契约。禁止把 Rust CLI 直接接到 `grep -q`：消费者命中后提前关闭 pipe 会使生产者收到 `EPIPE`，其是否在 flush 前退出受调度和架构影响，不能作为产品失败。服务 readiness 必须同时观察进程存活；超时或进程提前退出时输出服务日志后失败。该规则属于跨架构测试 harness 的确定性要求，不改变被测命令的退出码或响应断言。

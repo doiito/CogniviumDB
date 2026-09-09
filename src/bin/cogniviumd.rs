@@ -56,6 +56,8 @@ struct StorageTuning {
         default_value_t = 1024 * 1024
     )]
     read_extent_bytes: usize,
+    #[arg(long, env = "COGNIVIUM_ROW_GROUP_CACHE_BYTES", default_value_t = 64 * 1024 * 1024)]
+    row_group_cache_bytes: usize,
 }
 
 #[derive(Debug, Subcommand)]
@@ -148,6 +150,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 payload_compression = ?storage.payload_compression,
                 payload_page_bytes = storage.payload_page_bytes,
                 read_extent_bytes = storage.read_extent_bytes,
+                row_group_cache_bytes = storage.row_group_cache_bytes,
                 "CogniviumDB is ready"
             );
             let result = axum::serve(
@@ -185,6 +188,7 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.storage.columnar.payload_compression = tuning.payload_compression.into();
     config.storage.columnar.payload_page_bytes = tuning.payload_page_bytes;
     config.storage.columnar.max_read_extent_bytes = tuning.read_extent_bytes;
+    config.storage.columnar.max_cached_row_group_bytes = tuning.row_group_cache_bytes;
     config
 }
 

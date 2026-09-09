@@ -65,6 +65,8 @@ cargo run --release --bin cogniviumd -- backup --data-dir ./data --output ./back
 
 ## 工程质量
 
+存储点查的跨版本延迟读取和缓存策略见 [ADR-0044](docs/adr/0044-mvcc-point-selection-before-payload-reads.md)，持久文件对照原始样本见 [性能报告](docs/performance-reports/2026-09-09-point-final.json)。当前 HTTP 服务仍从恢复后的 Engine 内存状态读取；文件快照权威读、全进程预算和其余未完成能力以[需求追踪表](docs/REQUIREMENTS_TRACEABILITY.md)为准。
+
 ```bash
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings

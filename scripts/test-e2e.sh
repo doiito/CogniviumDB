@@ -318,6 +318,12 @@ curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Beare
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_vector_index_generation":2'
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_graph_index_generation":2'
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":3'
+if [[ "${COGNIVIUM_ROW_GROUP_CACHE_BYTES:-}" = "1" ]]; then
+  cache_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
+  assert_contains "${cache_metrics}" '"storage_row_group_cache_estimated_bytes":0' 'bounded cache bytes'
+  assert_contains "${cache_metrics}" '"storage_row_group_cache_insertions":0' 'bounded cache admission'
+  echo "${cache_metrics}" | grep -Eq '"storage_source_format_v3_readers":[1-9][0-9]*'
+fi
 restarted_graph_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/graph-rag" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"query":"persistent delta","query_vector":[],"max_hops":2,"max_candidates":50,"max_evidence":20,"valid_time":1}')"
 echo "${restarted_graph_bundle}" | grep -q 'path:1'
 echo "${restarted_graph_bundle}" | grep -q '"graph_access_operator":"CsrCscGraphExpand"'

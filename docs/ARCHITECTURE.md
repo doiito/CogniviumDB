@@ -1,5 +1,7 @@
 # CogniviumDB Production Preview 架构设计
 
+存储组件点查采用 [ADR-0044](adr/0044-mvcc-point-selection-before-payload-reads.md)：通过数据库级完整工作集 admission 选择整行 cache 或先完成 MVCC 的 deferred point；超预算路径先读取所有候选头部，最后只物化 winner。当前服务仍将 durable-record checkpoint 全量恢复到 Engine 内存状态，文件 point 组件尚不是 HTTP 查询的权威读取路径。按逻辑对象建立物理版本与文件快照权威读、统一全进程预算，是超内存生产部署的前置要求。
+
 ## 不变量
 
 1. 客户端收到 strict 成功前，完整事务帧已经写入并同步到稳定介质。

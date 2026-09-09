@@ -7,4 +7,4 @@ cargo build --locked --workspace --profile production --offline
 ./scripts/check-architecture.sh
 ./scripts/check-formal-docs.sh
 ./scripts/test-e2e.sh
-COGNIVIUM_PAYLOAD_COMPRESSION=adaptive-zstd-level1 ./scripts/test-e2e.sh
+COGNIVIUM_PAYLOAD_COMPRESSION=adaptive-zstd-level1 COGNIVIUM_ROW_GROUP_CACHE_BYTES=1 ./scripts/test-e2e.sh

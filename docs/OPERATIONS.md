@@ -24,6 +24,8 @@ post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run
 
 ## 故障处置
 
+服务和离线 checkpoint 的 `--row-group-cache-bytes` / `COGNIVIUM_ROW_GROUP_CACHE_BYTES` 设置唯一 pool 的 byte 上限，默认 64 MiB，0 为非法值。超预算 point 按 ADR-0044 先归并 Base/Run/memtable 可见头部，仅物化 winner；完整集合可容纳时保留整行 cache 策略。该额度只约束存储 row-group cache，当前 Engine 恢复的完整内存状态和索引另有占用，不能将其用作进程内存上限。
+
 - current segment 尾部不完整 WAL：启动时忽略，随后 append 前截到最后有效偏移。
 - sealed segment hash chain 或任意中部 CRC/marker 错误：启动失败，保持数据不变；从已验证备份恢复。
 - checkpoint 校验失败：不得绕过验证手工提高 watermark；恢复旧的已验证 Manifest 或整库备份。

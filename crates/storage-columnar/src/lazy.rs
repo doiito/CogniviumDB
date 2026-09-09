@@ -133,6 +133,20 @@ impl LazyPhysicalRow {
         }
     }
 
+    pub(crate) fn shared(rows: Arc<[PhysicalRow]>, index: usize) -> Self {
+        let row = &rows[index];
+        Self {
+            header: RowHeader {
+                resource_id: row.resource_id.clone(),
+                commit_seq: row.commit_seq,
+                type_url: row.type_url.clone(),
+                schema_version: row.schema_version,
+                operation: row.operation,
+            },
+            payload: DeferredPayload::Shared { rows, index },
+        }
+    }
+
     pub const fn header(&self) -> &RowHeader {
         &self.header
     }
@@ -154,6 +168,9 @@ impl LazyPhysicalRow {
                 DeferredPayload::Inline(bytes) => {
                     output.push(physical_from_parts(row.header, bytes));
                 }
+                DeferredPayload::Shared { rows, index } => {
+                    output.push(physical_from_parts(row.header, rows[index].payload.clone()));
+                }
                 DeferredPayload::Paged { reader, range } => {
                     let mut headers = Vec::new();
                     let mut ranges = Vec::new();
@@ -169,7 +186,7 @@ impl LazyPhysicalRow {
                         DeferredPayload::Paged {
                             reader: candidate, ..
                         } => Arc::ptr_eq(&reader, candidate),
-                        DeferredPayload::Inline(_) => false,
+                        DeferredPayload::Inline(_) | DeferredPayload::Shared { .. } => false,
                     }) {
                         let next = rows.next().expect("peeked lazy row exists");
                         let DeferredPayload::Paged { range, .. } = next.payload else {
@@ -214,6 +231,10 @@ fn physical_from_parts(header: RowHeader, payload: Vec<u8>) -> PhysicalRow {
 #[derive(Debug, Clone)]
 enum DeferredPayload {
     Inline(Vec<u8>),
+    Shared {
+        rows: Arc<[PhysicalRow]>,
+        index: usize,
+    },
     Paged {
         reader: Arc<PayloadPageReader>,
         range: Range<usize>,
@@ -224,6 +245,7 @@ impl DeferredPayload {
     fn materialize(&self) -> Result<Vec<u8>> {
         match self {
             Self::Inline(bytes) => Ok(bytes.clone()),
+            Self::Shared { rows, index } => Ok(rows[*index].payload.clone()),
             Self::Paged { reader, range } => reader.materialize(range),
         }
     }
