@@ -452,7 +452,7 @@ fn legacy_json_checkpoint_opens_and_next_checkpoint_migrates_to_v4() {
         "segment": segment_name,
         "bytes": legacy.len(),
         "digest": cognivium_common::Digest::blake3(&legacy),
-        "crc32": crc32fast::hash(&legacy),
+        "crc32": cognivium_common::checksum::hash(&legacy),
         "row_count": 0
     }))
     .unwrap();
@@ -510,7 +510,7 @@ fn flat_v2_columnar_manifest_opens_and_migrates_without_rewrite() {
             "segment": segment,
             "bytes": bytes.len(),
             "digest": cognivium_common::Digest::blake3(&bytes),
-            "crc32": crc32fast::hash(&bytes),
+            "crc32": cognivium_common::checksum::hash(&bytes),
             "row_count": 2
         }))
         .unwrap(),

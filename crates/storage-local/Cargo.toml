@@ -12,7 +12,6 @@ cognivium-types = { path = "../types" }
 cognivium-storage-api = { path = "../storage-api" }
 cognivium-storage-columnar = { path = "../storage-columnar" }
 cognivium-storage-delta = { path = "../storage-delta" }
-crc32fast = "1.5.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 

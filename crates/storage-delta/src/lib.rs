@@ -317,7 +317,7 @@ mod tests {
         }
         let mut unknown_feature = bytes;
         unknown_feature[12] = 1;
-        let header_crc = crc32fast::hash(&unknown_feature[..64]);
+        let header_crc = cognivium_common::checksum::hash(&unknown_feature[..64]);
         unknown_feature[64..68].copy_from_slice(&header_crc.to_le_bytes());
         assert_eq!(
             ImmutableRun::open(unknown_feature, columnar)

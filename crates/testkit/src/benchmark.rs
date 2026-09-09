@@ -1,0 +1,124 @@
+//! Shared, non-production reporting for opt-in CPU/component experiments.
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+pub fn command(program: &str, args: &[&str]) -> io::Result<String> {
+    let output = Command::new(program).args(args).output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "environment command failed: {program}"
+        )));
+    }
+    String::from_utf8(output.stdout)
+        .map(|value| value.trim().to_owned())
+        .map_err(io::Error::other)
+}
+
+/// Refuses volatile paths and existing output. No shared-host cache mutation.
+pub fn report_from_env(variable: &str) -> io::Result<(File, Value)> {
+    let path = PathBuf::from(std::env::var(variable).map_err(io::Error::other)?);
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing report parent"))?
+        .canonicalize()?;
+    let mount = command(
+        "findmnt",
+        &[
+            "-T",
+            parent
+                .to_str()
+                .ok_or_else(|| io::Error::other("non-UTF8 path"))?,
+            "-n",
+            "-o",
+            "SOURCE,FSTYPE,TARGET",
+        ],
+    )?;
+    if parent.starts_with("/tmp")
+        || parent.starts_with("/dev/shm")
+        || mount
+            .split_whitespace()
+            .any(|part| matches!(part, "tmpfs" | "ramfs"))
+    {
+        return Err(io::Error::other(
+            "report requires a persistent parent directory",
+        ));
+    }
+    let filename = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("missing report filename"))?;
+    let environment = json!({
+        "architecture":std::env::consts::ARCH,
+        "timestamp":command("date", &["-u", "+%FT%TZ"] )?,
+        "kernel":command("uname", &["-sr"] )?,
+        "cpu":command("lscpu", &[] )?,
+        "compiler":command("rustc", &["-Vv"] )?,
+        "devices":command("lsblk", &["-o", "NAME,TYPE,SIZE,ROTA,MODEL"] )?,
+        "mount":mount,
+        "cache_state":"CPU resident input; not a cold-I/O benchmark",
+        "host_exclusive":false,
+        "hardware_counters":"not collected"
+    });
+    let file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(parent.join(filename))?;
+    Ok((file, environment))
+}
+
+pub fn write_report(mut file: File, report: &Value) -> io::Result<()> {
+    serde_json::to_writer_pretty(&mut file, report)?;
+    file.write_all(b"\n")?;
+    file.sync_all()
+}
+
+pub fn distribution(samples: &[u64]) -> Value {
+    assert!(!samples.is_empty());
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let percentile = |percent: usize| sorted[(sorted.len() * percent).div_ceil(100) - 1];
+    json!({"samples_ns":samples,"p50_ns":percentile(50),"p95_ns":percentile(95),"p99_ns":percentile(99)})
+}
+
+/// Paired bootstrap of mean(new/old - 1), not a claim about independent hosts.
+/// Positive means slower. Samples must use the same operation count per pair.
+pub fn paired_change_ci95(old: &[u64], new: &[u64]) -> Value {
+    assert_eq!(old.len(), new.len());
+    assert!(!old.is_empty() && old.iter().all(|value| *value > 0));
+    let differences: Vec<_> = old
+        .iter()
+        .zip(new)
+        .map(|(old, new)| *new as f64 / *old as f64 - 1.0)
+        .collect();
+    let mut seed = 0x752e_ade3_ae79_abc1u64;
+    let mut replicates = Vec::with_capacity(2000);
+    for _ in 0..2000 {
+        let mut sum = 0.0;
+        for _ in 0..old.len() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            sum += differences[seed as usize % old.len()];
+        }
+        replicates.push(sum / old.len() as f64);
+    }
+    replicates.sort_by(f64::total_cmp);
+    json!({"mean_relative_change":differences.iter().sum::<f64>() / old.len() as f64,
+        "lower":replicates[49],"upper":replicates[1949],"replicates":2000})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn percentiles_and_paired_interval_preserve_direction() {
+        assert_eq!(distribution(&[4, 1, 3, 2])["p50_ns"], 2);
+        assert_eq!(distribution(&[4, 1, 3, 2])["p95_ns"], 4);
+        let interval = paired_change_ci95(&[100; 30], &[50; 30]);
+        assert_eq!(interval["lower"], -0.5);
+        assert_eq!(interval["upper"], -0.5);
+    }
+}

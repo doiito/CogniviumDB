@@ -410,7 +410,7 @@ mod tests {
         let (staged, stats) = encoder.finish_into().unwrap();
         assert_eq!(stats.encoded_bytes, expected.len());
         assert_eq!(stats.digest, Digest::blake3(&expected));
-        assert_eq!(stats.crc32, crc32fast::hash(&expected));
+        assert_eq!(stats.crc32, cognivium_common::checksum::hash(&expected));
         let path = staged.commit().unwrap();
         assert_eq!(fs::read(path).unwrap(), expected);
     }

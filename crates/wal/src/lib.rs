@@ -164,7 +164,7 @@ impl SegmentedWal {
         header.extend_from_slice(&VERSION.to_le_bytes());
         header.extend_from_slice(&0_u16.to_le_bytes());
         header.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-        header.extend_from_slice(&crc32fast::hash(payload).to_le_bytes());
+        header.extend_from_slice(&cognivium_common::checksum::hash(payload).to_le_bytes());
         self.file.write_all(&header).map_err(io_error)?;
         self.file.write_all(payload).map_err(io_error)?;
         self.file.write_all(&MARKER).map_err(io_error)?;
@@ -274,7 +274,7 @@ fn recover_frames(
         if marker != MARKER {
             return Err(corruption(segment_id, offset, "missing commit marker"));
         }
-        if crc32fast::hash(&payload) != checksum {
+        if cognivium_common::checksum::hash(&payload) != checksum {
             return Err(corruption(segment_id, offset, "checksum mismatch"));
         }
         frames.push(RecoveredFrame {

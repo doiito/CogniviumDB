@@ -17,6 +17,9 @@ use crate::model::{
     ColumnarLimits, GroupMetadata, GroupStorage, PayloadCompression, PhysicalRow, V3ColumnLocation,
     V3GroupLayout, V3PayloadPage,
 };
+use crate::payload_codec::{
+    PAGE_CODEC_RAW, PAGE_CODEC_VERSION, PAGE_CODEC_ZSTD, PageDescriptor, decode_checked,
+};
 use crate::source::{ByteSource, SourceBytes, read_source_bytes, validate_source_region};
 
 const FILE_MAGIC: &[u8; 8] = b"CVCLSG03";
@@ -42,9 +45,6 @@ const PAGED_COLUMN_FLAG: u32 = 1;
 const REQUIRED_COLUMN_FLAG: u32 = 1 << 1;
 const KNOWN_COLUMN_FLAGS: u32 = PAGED_COLUMN_FLAG | REQUIRED_COLUMN_FLAG;
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
-const PAGE_CODEC_RAW: u16 = 1;
-const PAGE_CODEC_ZSTD: u16 = 2;
-const PAGE_CODEC_VERSION: u16 = 1;
 
 const AUTHORITY_CODECS: [u16; AUTHORITY_COLUMN_COUNT] = [
     CODEC_DICTIONARY,
@@ -190,7 +190,7 @@ pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
     put_u64(&mut header, 32, min_commit.0);
     put_u64(&mut header, 40, max_commit.0);
     put_u64(&mut header, 48, to_u64(directory_offset)?);
-    let header_crc = crc32fast::hash(&header[..56]);
+    let header_crc = cognivium_common::checksum::hash(&header[..56]);
     put_u32(&mut header, 56, header_crc);
     sink.seek(SeekFrom::Start(region_start)).map_err(io_error)?;
     sink.write_all(&header).map_err(io_error)?;
@@ -199,7 +199,7 @@ pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
     sink.seek(SeekFrom::Start(region_start)).map_err(io_error)?;
     let mut content_hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
-    let mut file_crc = crc32fast::Hasher::new();
+    let mut file_crc = cognivium_common::checksum::Hasher::new();
     let mut remaining = footer_offset;
     let mut buffer = vec![0u8; HASH_BUFFER_BYTES.min(remaining.max(1))];
     while remaining > 0 {
@@ -217,7 +217,7 @@ pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
     put_u64(&mut footer, 8, to_u64(directory_offset)?);
     put_u64(&mut footer, 16, to_u64(total_length)?);
     footer[24..56].copy_from_slice(content_hasher.finalize().as_bytes());
-    let footer_crc = crc32fast::hash(&footer[..56]);
+    let footer_crc = cognivium_common::checksum::hash(&footer[..56]);
     put_u32(&mut footer, 56, footer_crc);
     sink.write_all(&footer).map_err(io_error)?;
     sink.flush().map_err(io_error)?;
@@ -336,16 +336,16 @@ fn encode_group_columns(
     put_u64(&mut header, 32, min_commit.0);
     put_u64(&mut header, 40, max_commit.0);
     put_u64(&mut header, 48, to_u64(total_len)?);
-    let crc = crc32fast::hash(&header[..56]);
+    let crc = cognivium_common::checksum::hash(&header[..56]);
     put_u32(&mut header, 56, crc);
 
     let mut descriptors = Vec::with_capacity(descriptor_bytes);
     for (index, column) in columns.iter().enumerate() {
         let encoded_crc = if column.directory_crc_only {
             let directory_len = paged_directory_len(&column.bytes, limits)?;
-            crc32fast::hash(&column.bytes[..directory_len])
+            cognivium_common::checksum::hash(&column.bytes[..directory_len])
         } else {
-            crc32fast::hash(&column.bytes)
+            cognivium_common::checksum::hash(&column.bytes)
         };
         push_u16(&mut descriptors, column.column_id);
         push_u16(&mut descriptors, column.codec_id);
@@ -365,13 +365,13 @@ fn encode_group_columns(
     for column in columns {
         block.extend_from_slice(&column.bytes);
     }
-    let block_crc = crc32fast::hash(&block);
+    let block_crc = cognivium_common::checksum::hash(&block);
     let mut footer = [0u8; BLOCK_FOOTER_LEN];
     footer[..8].copy_from_slice(BLOCK_FOOTER_MAGIC);
     put_u64(&mut footer, 8, to_u64(total_len)?);
     footer[16..48].copy_from_slice(blake3::hash(&descriptors).as_bytes());
     put_u32(&mut footer, 48, block_crc);
-    let footer_crc = crc32fast::hash(&footer[..52]);
+    let footer_crc = cognivium_common::checksum::hash(&footer[..52]);
     put_u32(&mut footer, 52, footer_crc);
     block.extend_from_slice(&footer);
     debug_assert_eq!(block.len(), total_len);
@@ -416,11 +416,17 @@ fn encode_paged_payload(payload: &[u8], limits: &ColumnarLimits) -> Result<Vec<u
         encoded_bytes = encoded_bytes
             .checked_add(encoded.len())
             .ok_or_else(|| limit("encoded payload byte count overflow"))?;
+        let decoded_crc32 = cognivium_common::checksum::hash(page);
+        let encoded_crc32 = if codec_id == PAGE_CODEC_RAW {
+            decoded_crc32
+        } else {
+            cognivium_common::checksum::hash(&encoded)
+        };
         pages.push(EncodedPayloadPage {
             logical_start,
             logical_len: page.len(),
-            encoded_crc32: crc32fast::hash(&encoded),
-            decoded_crc32: crc32fast::hash(page),
+            encoded_crc32,
+            decoded_crc32,
             encoded,
             codec_id,
         });
@@ -462,7 +468,7 @@ fn encode_paged_payload(payload: &[u8], limits: &ColumnarLimits) -> Result<Vec<u
     Ok(bytes)
 }
 
-fn encode_payload_page(
+pub(crate) fn encode_payload_page(
     page: &[u8],
     limits: &ColumnarLimits,
     compressor: &mut Option<zstd::bulk::Compressor<'static>>,
@@ -564,7 +570,8 @@ pub(crate) fn parse_source(
             "columnar segment requires unknown features",
         ));
     }
-    if read_u32_at(&header, 56)? != crc32fast::hash(&header[..56]) || read_u32_at(&header, 60)? != 0
+    if read_u32_at(&header, 56)? != cognivium_common::checksum::hash(&header[..56])
+        || read_u32_at(&header, 60)? != 0
     {
         return Err(corrupt(
             "segment header checksum or reserved bytes are invalid",
@@ -623,7 +630,7 @@ pub(crate) fn parse_source(
     let mut previous_last = None;
     let mut content_hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
-    let mut file_crc = crc32fast::Hasher::new();
+    let mut file_crc = cognivium_common::checksum::Hasher::new();
     content_hasher.update(&header);
     file_hasher.update(&header);
     file_crc.update(&header);
@@ -752,7 +759,7 @@ fn parse_block(
         || read_u16_at(block, 8)? != MAJOR
         || read_u16_at(block, 10)? > MINOR
         || read_u64_at(block, 12)? != BLOCK_FEATURES
-        || read_u32_at(block, 56)? != crc32fast::hash(&block[..56])
+        || read_u32_at(block, 56)? != cognivium_common::checksum::hash(&block[..56])
         || read_u32_at(block, 60)? != 0
     {
         return Err(corrupt("v3 row group header is invalid"));
@@ -793,8 +800,8 @@ fn parse_block(
     if footer.get(..8) != Some(BLOCK_FOOTER_MAGIC.as_slice())
         || to_usize(read_u64_at(footer, 8)?)? != block.len()
         || footer.get(16..48) != Some(blake3::hash(descriptors).as_bytes())
-        || read_u32_at(footer, 48)? != crc32fast::hash(&block[..footer_start])
-        || read_u32_at(footer, 52)? != crc32fast::hash(&footer[..52])
+        || read_u32_at(footer, 48)? != cognivium_common::checksum::hash(&block[..footer_start])
+        || read_u32_at(footer, 52)? != cognivium_common::checksum::hash(&footer[..52])
     {
         return Err(corrupt("v3 row group footer or checksum is invalid"));
     }
@@ -882,7 +889,7 @@ fn parse_block(
         let bytes = block
             .get(relative)
             .ok_or_else(|| corrupt("v3 optional column is truncated"))?;
-        if crc32fast::hash(bytes) != location.crc32 {
+        if cognivium_common::checksum::hash(bytes) != location.crc32 {
             return Err(corrupt("v3 optional column checksum is invalid"));
         }
     }
@@ -893,7 +900,7 @@ fn parse_block(
         let bytes = block
             .get(relative)
             .ok_or_else(|| corrupt("v3 authority column is truncated"))?;
-        if crc32fast::hash(bytes) != location.crc32 {
+        if cognivium_common::checksum::hash(bytes) != location.crc32 {
             return Err(corrupt("v3 authority column checksum is invalid"));
         }
         column_slices[index] = bytes;
@@ -910,7 +917,8 @@ fn parse_block(
         payload_location.logical_bytes,
         limits,
     )?;
-    if crc32fast::hash(&payload_column[..directory_len]) != payload_location.crc32 {
+    if cognivium_common::checksum::hash(&payload_column[..directory_len]) != payload_location.crc32
+    {
         return Err(corrupt("v3 payload directory checksum is invalid"));
     }
     let columns = [
@@ -1041,20 +1049,18 @@ fn parse_payload_pages(
             .filter(|end| *end <= bytes.len())
             .ok_or_else(|| corrupt("v3 payload physical range is invalid"))?;
         let encoded = &bytes[physical_start..physical_end];
-        if crc32fast::hash(encoded) != encoded_crc32 {
-            return Err(corrupt("v3 encoded payload page checksum is invalid"));
-        }
-        let decoded = decode_payload_page(
+        let decoded = decode_checked(
             encoded,
-            logical_len,
-            codec_id,
-            codec_version,
+            PageDescriptor {
+                decoded_len: logical_len,
+                codec_id,
+                codec_version,
+                encoded_crc32,
+                decoded_crc32,
+            },
             limits,
             &mut decompressor,
         )?;
-        if crc32fast::hash(&decoded) != decoded_crc32 {
-            return Err(corrupt("v3 decoded payload page checksum is invalid"));
-        }
         decoded_payload.extend_from_slice(&decoded);
         pages.push(V3PayloadPage {
             logical_range: logical_start..logical_end,
@@ -1072,55 +1078,6 @@ fn parse_payload_pages(
         return Err(corrupt("v3 payload pages do not cover the column"));
     }
     Ok((pages, directory_len, decoded_payload))
-}
-
-pub(crate) fn decode_payload_page(
-    encoded: &[u8],
-    decoded_len: usize,
-    codec_id: u16,
-    codec_version: u16,
-    limits: &ColumnarLimits,
-    decompressor: &mut Option<zstd::bulk::Decompressor<'static>>,
-) -> Result<Vec<u8>> {
-    if codec_version != PAGE_CODEC_VERSION {
-        return Err(StableError::new(
-            "INCOMPATIBLE_FORMAT",
-            "v3 payload page codec version is unsupported",
-        ));
-    }
-    if decoded_len == 0
-        || decoded_len > limits.payload_page_bytes
-        || decoded_len
-            > encoded
-                .len()
-                .saturating_mul(limits.max_page_expansion_ratio)
-    {
-        return Err(limit("v3 payload page expansion exceeds configured limits"));
-    }
-    let decoded = match codec_id {
-        PAGE_CODEC_RAW if encoded.len() == decoded_len => encoded.to_vec(),
-        PAGE_CODEC_RAW => return Err(corrupt("v3 raw payload page length is invalid")),
-        PAGE_CODEC_ZSTD => {
-            if decompressor.is_none() {
-                *decompressor = Some(zstd::bulk::Decompressor::new().map_err(codec_error)?);
-            }
-            decompressor
-                .as_mut()
-                .expect("decompressor initialized above")
-                .decompress(encoded, decoded_len)
-                .map_err(codec_error)?
-        }
-        _ => {
-            return Err(StableError::new(
-                "INCOMPATIBLE_FORMAT",
-                "v3 payload page codec is unsupported",
-            ));
-        }
-    };
-    if decoded.len() != decoded_len {
-        return Err(corrupt("v3 decoded payload page length is invalid"));
-    }
-    Ok(decoded)
 }
 
 pub(crate) fn read_lazy_metadata_columns(
@@ -1167,7 +1124,7 @@ pub(crate) fn read_lazy_metadata_columns(
         let bytes = extent
             .get(start..end)
             .ok_or_else(|| corrupt("v3 authority column is outside metadata extent"))?;
-        if crc32fast::hash(bytes) != location.crc32 {
+        if cognivium_common::checksum::hash(bytes) != location.crc32 {
             return Err(corrupt("v3 authority column checksum is invalid"));
         }
         columns[index].extend_from_slice(bytes);
@@ -1205,7 +1162,7 @@ fn verify_footer(footer: &[u8], segment_len: usize, directory_offset: usize) -> 
     if footer.get(..8) != Some(FOOTER_MAGIC.as_slice())
         || to_usize(read_u64_at(footer, 8)?)? != directory_offset
         || to_usize(read_u64_at(footer, 16)?)? != segment_len
-        || read_u32_at(footer, 56)? != crc32fast::hash(&footer[..56])
+        || read_u32_at(footer, 56)? != cognivium_common::checksum::hash(&footer[..56])
     {
         return Err(corrupt("segment footer is invalid"));
     }
@@ -1528,11 +1485,15 @@ mod tests {
             ..ColumnarLimits::default()
         };
         assert_eq!(
-            decode_payload_page(
+            decode_checked(
                 &compressed,
-                payload.len(),
-                PAGE_CODEC_ZSTD,
-                PAGE_CODEC_VERSION,
+                PageDescriptor {
+                    decoded_len: payload.len(),
+                    codec_id: PAGE_CODEC_ZSTD,
+                    codec_version: PAGE_CODEC_VERSION,
+                    encoded_crc32: cognivium_common::checksum::hash(&compressed),
+                    decoded_crc32: cognivium_common::checksum::hash(&payload),
+                },
                 &restrictive,
                 &mut None,
             )

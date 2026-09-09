@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod checksum;
+
 mod memory;
 pub use memory::{MemoryReservation, MemoryUsage, Retained, SharedMemoryBudget};
 mod exclusive;

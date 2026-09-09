@@ -22,6 +22,8 @@
 
 ## 组件
 
+HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and-checksum-codec-kernels.md)。共通 `checksum` 固定 IEEE 多项式，以 runtime capability 和自检选择现有加速依赖或 portable slicing-by-8；不向存储层泄漏 intrinsic，不改文件字节。`storage-columnar::payload_codec` 集中版本/长度/膨胀比与 encoded/decoded CRC 校验，供 eager/lazy 共用；Raw 以同一 CRC 验证两个声明，压缩页不合并校验。`testkit::benchmark` 复用持久报告路径检查、环境清单、原始分位数及配对 bootstrap，避免不同基准悄悄改变统计口径。
+
 完整 workspace 边界、依赖方向和扩展约束以 [DESIGN.md](DESIGN.md) 为准；索引能力协商、生命周期和水位协议以 [INDEX_SPI.md](INDEX_SPI.md) 为准。
 
 - `model`：稳定 API 数据模型、ID、状态机、双时态和值类型。

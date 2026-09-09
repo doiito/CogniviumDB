@@ -1,5 +1,42 @@
 # 性能验证报告
 
+## HDD 校验/压缩内核分项（ADR-0048）
+
+2026-09-09、production、x86-64、WSL2，非独占宿主机。本任务构建停止后单独运行，输入为热内存 bytes，原始报告写入 `/dev-data` ext4（Virtual Disk/ROTA=1）。这不是实际 HDD 冷读、文件系统吞吐或 HTTP 延迟；没有采集硬件 counters/RSS，不作为全进程预算或完整性能认证。
+
+### CRC 收口的真实成本
+
+[crc-kernels.json](performance-reports/2026-09-09-crc-kernels.json) 比较原来直接调用依赖、共通 auto、portable slicing-by-8；0/64/128 B、4/32/64 KiB、1 MiB × 0/1/31 字节偏移，每项 30 个轮换顺序批次，逐结果与独立 bit oracle 对拍。当前 auto 为 `x86_pclmulqdq`；它是已有加速，不是本轮新发明的 SIMD。报告纳秒值是批次合计，下面已按 iterations 换算。
+
+| 输入（偏移 0） | 直接依赖 P95 | 共通 auto P95 | portable P95 |
+|---|---:|---:|---:|
+| 64 B | 7.42 ns | 8.39 ns | 18.04 ns |
+| 128 B | 5.79 ns | 6.18 ns | 31.98 ns |
+| 4 KiB | 53.52 ns | 57.71 ns | 1608.40 ns |
+| 32 KiB | 435.94 ns | 445.31 ns | 13100.78 ns |
+| 64 KiB | 873.44 ns | 823.44 ns | 26009.38 ns |
+| 1 MiB | 14.54 µs | 18.18 µs | 426.68 µs |
+
+收口有固定选择开销，不能宣称零成本。128 B 配对平均相对耗时增加 3.82%（95% bootstrap 区间 2.21%～5.53%）；32 KiB 该区间 -2.02%～2.31%，1 MiB -1.35%～6.41%，尾部有明显非独占主机波动。本轮不将微基准视为端到端无回归证明；保持既有依赖作为 auto，加 portable 是兼容/诊断能力而不是默认替换。小块固定成本、受控双架构与真实混合负载仍需追踪。
+
+### 共享页 decoder 与压缩对照
+
+[checked-pages-final.json](performance-reports/2026-09-09-checked-pages-final.json) 包含 16/32/64 KiB × Raw 重复/随机、adaptive 重复/周期251/随机，共 15 配置，每项 30 个交替对照、每批 128 次。基线是改造前实际双 hash 校验顺序及同一尺寸/版本/膨胀比 guard；新路径共用 checked decoder。两侧逐配置校验全部输出，计时包含页分配和前次结果 Drop，最终 Drop/结果对拍在计时外。
+
+| 32 KiB 输入/策略 | encoded 大小 | 旧/新 decode P95 | 配对平均相对耗时的 95% 区间 |
+|---|---:|---:|---:|
+| 周期64 / Raw | 32768 B | 1.427 / 1.443 µs | -33.76%～-25.25% |
+| 随机 / Raw | 32768 B | 1.356 / 1.161 µs | -33.45%～-21.39% |
+| 周期64 / adaptive | 84 B | 1.709 / 1.870 µs | -5.20%～6.01% |
+| 周期251 / adaptive（Raw 回退） | 32768 B | 1.427 / 0.912 µs | -35.09%～-30.21% |
+| 随机 / adaptive（Raw 回退） | 32768 B | 1.439 / 0.891 µs | -36.36%～-32.47% |
+
+Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善，不能以平均收益覆盖尾延迟。压缩页仍进行两次 CRC，区间没有证明稳定收益；32 KiB 压缩 P95 本轮上升约 9.4%，需要受控环境复测，不能宣布通过端到端回归阈值。实际 adaptive 页编码（不含 CRC/目录）的 32 KiB 周期64 P95 为 2.593 µs，随机页预筛选/Raw 输出为 0.759 µs；这只是 CPU/压缩率对照，压缩默认仍关闭。
+
+[首轮无效夹具记录](performance-reports/2026-09-09-checked-pages.json) 保留失败原因：测试错误地假定高基数周期251页必然压缩，而当前保守预筛选选择 Raw。最终把周期64压缩和周期251回退分列，没有修改筛选算法来迁就分数。周期251说明预筛选存在可压缩数据的假阴性，是后续可优化项；LZ4/字典/更高等级及新的 SIMD/异步 I/O 都需独立设计和同条件实测。
+
+已增加 auto/portable 独立进程 Raw/adaptive 文件逐字节对拍、eager/lazy/损坏及膨胀限制测试；原生双架构 CI 的四组合 E2E 和跨 kernel 双向备份是功能硬门禁，不替代以上 pending 性能要求。
+
 ## WAL 前候选构造与发布成本（ADR-0047）
 
 2026-09-09，x86-64、production、WSL2、非独占宿主机。[原始 JSON](performance-reports/2026-09-09-prepared-publication.json) 位于 `/dev-data` ext4；数据操作在内存中，每配置 30 个样本，持有一个旧 snapshot。完整行对拍，prepare 期间 head 不变、cancel 恢复额度、publish 不增加 retained peak。没有 WAL/fsync/自动 freeze，不称 HDD 或 HTTP 性能。

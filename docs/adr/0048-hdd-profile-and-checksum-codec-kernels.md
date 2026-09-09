@@ -1,6 +1,6 @@
 # ADR 0048：HDD 存储规格与可验证校验/压缩内核
 
-- 状态：Accepted；先设计，按独立验收项实施，不代表 HDD 认证完成
+- 状态：Partially implemented；CRC 共通内核与页去重校验已实现，HDD 全架构与性能认证未完成
 - 日期：2026-09-09
 - 关联：ADR-0031、0042～0047；需求矩阵中的存储、跨架构、性能与全局预算要求
 - 输入：完整阅读工作区 `CogniviumDB_HDD存储结构评审与最终优化设计.md`，824 行，SHA-256 `b78c9461400bc327ba80b80a476f41ef33cb0dc2dbd91123648bee6f7e324124`。正式规格在本仓库独立描述，不依赖外部项目实现。
@@ -50,3 +50,9 @@ Raw 页的 encoded 与 decoded bytes 相同。编码只计算一次 CRC 并写�
 6. 生产 HDD：0.5/2/10/50 倍总内存数据，1/2/4 GiB 档，读写混合/偏斜/历史/索引/备份干扰，P95/P99 与 Recall 固定；24 小时初验、7 天候选、30 天长稳，维护/source/WAL/索引 lag 无长期增长。环境不足时明确 pending，不捏造 SLO。
 
 默认算法启用继续服从 ADR-0031 的端到端收益 ≥10%、95% 区间不跨零、核心 P95 回退 ≤3%、P99 ≤5% 等门槛，x64/ARM64 分别裁决。本次 auto 仅收口现有硬件实现，不宣称新增 SIMD 加速；Raw CRC 去重必须经过兼容/损坏与性能实证。io_uring/Direct I/O 不因本 ADR 自动启用。
+
+## 本次实施与证据
+
+`common::checksum`、独立 portable 表内核、启动配置/自检、存储调用收口、共通 checked page decoder 已落地；复用 `testkit::benchmark` 保存环境/原始样本/配对区间。自检/损坏/版本/膨胀比、独立进程 auto/portable 生成 Raw/adaptive 文件逐 byte 恒等以及旧文件恢复测试通过。两种原生架构各四组合 HTTP E2E、跨 kernel/跨架构备份和依赖安全扫描继续作为发布门禁。
+
+分项数据及不利结果见 [PERFORMANCE](../PERFORMANCE.md)。Raw 平均相对耗时改善不等于 P95 每项改善；压缩页没有稳定收益证据，CRC 共通入口存在固定开销。默认维持原加速依赖与 Raw 压缩策略。周期251页的预筛选假阴性、受控双架构/真实 HDD、全局预算、范围维护和设备调度仍明确 pending，不以本次完成的 CRC 工作冒充完整 HDD 方案。

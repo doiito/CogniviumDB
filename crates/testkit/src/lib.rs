@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod benchmark;
+
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 

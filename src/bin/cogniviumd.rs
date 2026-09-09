@@ -15,8 +15,60 @@ use tracing_subscriber::EnvFilter;
     about = "CogniviumDB server and maintenance utility"
 )]
 struct Cli {
+    #[arg(
+        long,
+        global = true,
+        env = "COGNIVIUM_CRC32_KERNEL",
+        default_value = "auto"
+    )]
+    crc32_kernel: cognivium_common::checksum::Crc32Mode,
     #[command(subcommand)]
     command: Command,
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+    use cognivium_common::checksum::Crc32Mode;
+
+    #[test]
+    fn crc_policy_is_global_for_maintenance_and_rejects_unknown_modes() {
+        for command in ["verify", "checkpoint"] {
+            let cli = Cli::try_parse_from([
+                "cogniviumd",
+                command,
+                "--data-dir",
+                "unused",
+                "--crc32-kernel",
+                "portable",
+            ])
+            .unwrap();
+            assert_eq!(cli.crc32_kernel, Crc32Mode::Portable);
+            assert!(
+                Cli::try_parse_from([
+                    "cogniviumd",
+                    command,
+                    "--data-dir",
+                    "unused",
+                    "--crc32-kernel",
+                    "native"
+                ])
+                .is_err()
+            );
+        }
+        let cli = Cli::try_parse_from([
+            "cogniviumd",
+            "--crc32-kernel",
+            "hardware",
+            "backup",
+            "--data-dir",
+            "unused",
+            "--output",
+            "unused-backup",
+        ])
+        .unwrap();
+        assert_eq!(cli.crc32_kernel, Crc32Mode::Hardware);
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -108,7 +160,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    let crc32 = cognivium_common::checksum::configure(cli.crc32_kernel)?;
+    match cli.command {
         Command::Serve {
             data_dir,
             listen,
@@ -148,6 +202,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             info!(
                 address = %listen,
                 architecture = std::env::consts::ARCH,
+                crc32_policy = ?crc32.policy,
+                crc32_kernel = crc32.backend,
+                crc32_hardware_available = crc32.hardware_available,
+                crc32_fallback_reason = crc32.fallback_reason,
                 io_backend = "positioned",
                 payload_compression = ?storage.payload_compression,
                 payload_page_bytes = storage.payload_page_bytes,

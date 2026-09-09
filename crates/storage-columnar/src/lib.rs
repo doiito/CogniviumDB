@@ -7,6 +7,7 @@ mod dictionary;
 mod format_v3;
 mod lazy;
 mod model;
+mod payload_codec;
 mod reader;
 mod source;
 mod stream_encoder;
@@ -462,7 +463,7 @@ mod tests {
         assert_eq!(stats.groups, 2);
         assert_eq!(stats.encoded_bytes, actual.len());
         assert_eq!(stats.digest, cognivium_common::Digest::blake3(&actual));
-        assert_eq!(stats.crc32, crc32fast::hash(&actual));
+        assert_eq!(stats.crc32, cognivium_common::checksum::hash(&actual));
         assert_eq!(stats.maximum_buffered_rows, 3);
         assert!(stats.maximum_buffered_estimated_bytes > 0);
 
@@ -508,7 +509,7 @@ mod tests {
         assert_eq!(&actual[72..], expected.as_slice());
         assert_eq!(stats.encoded_bytes, expected.len());
         assert_eq!(stats.digest, cognivium_common::Digest::blake3(&expected));
-        assert_eq!(stats.crc32, crc32fast::hash(&expected));
+        assert_eq!(stats.crc32, cognivium_common::checksum::hash(&expected));
 
         assert_eq!(
             SortedSegmentEncoder::with_sink_at(Cursor::new(vec![0; 71]), 72, limits())
@@ -672,7 +673,7 @@ mod tests {
         }
         let mut feature = bytes.clone();
         feature[12] = 1;
-        let crc = crc32fast::hash(&feature[..56]);
+        let crc = cognivium_common::checksum::hash(&feature[..56]);
         feature[56..60].copy_from_slice(&crc.to_le_bytes());
         assert_eq!(
             SegmentReader::open(feature, limits()).unwrap_err().code,

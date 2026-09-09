@@ -146,7 +146,7 @@ fn finish_run_sink<S: Read + Write + Seek>(
     put_u64(&mut header, 32, coverage_end.0);
     put_u64(&mut header, 40, to_u64(inner.rows)?);
     put_u64(&mut header, 48, to_u64(inner.encoded_bytes)?);
-    let header_crc = crc32fast::hash(&header[..64]);
+    let header_crc = cognivium_common::checksum::hash(&header[..64]);
     put_u32(&mut header, 64, header_crc);
     sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
     sink.write_all(&header).map_err(io_error)?;
@@ -155,7 +155,7 @@ fn finish_run_sink<S: Read + Write + Seek>(
     sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
     let mut envelope_hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
-    let mut file_crc = crc32fast::Hasher::new();
+    let mut file_crc = cognivium_common::checksum::Hasher::new();
     let mut remaining = footer_offset;
     let mut buffer = vec![0u8; HASH_BUFFER_BYTES.min(remaining.max(1))];
     while remaining > 0 {
@@ -172,7 +172,7 @@ fn finish_run_sink<S: Read + Write + Seek>(
     footer[..8].copy_from_slice(FOOTER_MAGIC);
     put_u64(&mut footer, 8, to_u64(total_length)?);
     footer[16..48].copy_from_slice(envelope_hasher.finalize().as_bytes());
-    let footer_crc = crc32fast::hash(&footer[..48]);
+    let footer_crc = cognivium_common::checksum::hash(&footer[..48]);
     put_u32(&mut footer, 48, footer_crc);
     sink.write_all(&footer).map_err(io_error)?;
     sink.flush().map_err(io_error)?;
@@ -309,7 +309,7 @@ impl ImmutableRun {
         if header.get(21..24) != Some(&[0, 0, 0])
             || header.get(56..64) != Some(&[0; 8])
             || read_u32(&header, 68)? != 0
-            || read_u32(&header, 64)? != crc32fast::hash(&header[..64])
+            || read_u32(&header, 64)? != cognivium_common::checksum::hash(&header[..64])
         {
             return Err(corrupt("run header checksum or reserved bytes are invalid"));
         }
@@ -464,13 +464,13 @@ fn verify_footer(
     let footer = read_run_region(source, region, footer_offset, FOOTER_LEN)?;
     if footer.get(..8) != Some(FOOTER_MAGIC.as_slice())
         || to_usize(read_u64(&footer, 8)?)? != run_length
-        || read_u32(&footer, 48)? != crc32fast::hash(&footer[..48])
+        || read_u32(&footer, 48)? != cognivium_common::checksum::hash(&footer[..48])
     {
         return Err(corrupt("run footer is invalid"));
     }
     let mut hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
-    let mut file_crc = crc32fast::Hasher::new();
+    let mut file_crc = cognivium_common::checksum::Hasher::new();
     let mut offset = 0usize;
     while offset < footer_offset {
         let requested = HASH_BUFFER_BYTES.min(footer_offset - offset);

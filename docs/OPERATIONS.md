@@ -4,6 +4,12 @@
 
 生产使用专用系统用户和仅该用户可读写的数据目录。服务收到 SIGTERM 后停止接收请求；每笔已确认事务此前已独立同步，无需依赖优雅退出保证耐久性。API key 通过进程环境或编排平台 secret 注入，不写入仓库。
 
+`--crc32-kernel auto|portable|hardware` / `COGNIVIUM_CRC32_KERNEL` 是全局选项，适用于 serve、verify、checkpoint 和 backup。默认 auto 复用已审计依赖的运行时选择；portable 禁用可选 CRC 加速，供兼容和诊断；hardware 要求可用 capability，自检/能力失败直接拒绝启动。策略在首次存储使用前固定，运行中不可切换。服务启动输出 `crc32_policy/kernel/hardware_available/fallback_reason`；小块仍可能由所选依赖采用表算法，不能把 backend 名称解释成每条记录都执行 SIMD。库用户可在打开数据库前调用 `common::checksum::configure`，默认不配置即 auto。
+
+三种策略写入完全相同的 IEEE CRC，切换策略或 x64/ARM64 恢复不要求格式迁移；CRC32C 不是可替换选项。Raw 页去重校验不会取消 decoded CRC 验证；压缩页仍分别校验前后字节。自检不能替代文件完整性验证、备份和故障测试。
+
+HDD 规格见 ADR-0048。32 KiB 页/1 MiB extent 是当前实现起点，不是所有 HDD 的最优值；页和连续读取粒度分别配置。未经实测不提高默认压缩等级或设备队列。性能报告必须标明物理介质/虚拟化、缓存温度及实际读写；当前开发工作盘 ROTA=1/Virtual Disk 不能作为真实机械盘认证。全局进程预算、局部 checkpoint 和按盘调度尚未完成，不按参考预算表直接声称支持 1 GiB 超内存生产库。
+
 ## 健康状态
 
 - `/health/live` 只表示进程事件循环可响应。

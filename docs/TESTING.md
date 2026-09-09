@@ -12,6 +12,12 @@
 
 ## 合并门禁
 
+ADR-0048 的 CRC 测试用独立逐 bit IEEE oracle 对拍 auto/portable/可用 hardware，覆盖标准向量、翻转、0～32 字节偏移、短 tail、16/32/64 KiB 与 1 MiB 边界、流式分段/clone/线程传递、不可变配置和缺失 capability。页测试分别破坏 encoded/decoded CRC、Raw 长度、版本、未知 codec、压缩流与膨胀上限；eager/lazy 共享 decoder，已有 fixed digest、损坏文件/延迟页检测继续阻断。CLI 拒绝未知 kernel；两个原生 quality job 均运行 auto/portable × Raw/adaptive 四次完整 E2E，portable 服务必须报告该 backend，跨架构备份消费者强制 portable 读取 auto 生产的制品。架构脚本禁止存储绕过 common 直接依赖 CRC 实现。
+
+手动 CPU 对照：设置 `COGNIVIUM_CRC_BENCH_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-common checksum::bench::crc_kernel_ab -- --ignored --nocapture`；设置 `COGNIVIUM_CODEC_BENCH_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-storage-columnar payload_codec::bench::checked_page_ab -- --ignored --nocapture`。报告路径必须位于持久目录且不存在。前者比较旧直接依赖/共通 auto/portable；后者比较旧双 hash decoder/共通 checked decoder，并分列实际 adaptive 页编码成本。30 个交替样本、批量摊薄时钟、完整输出 oracle、原始分位数和配对 bootstrap 由 `testkit::benchmark` 共用。纳秒值是每批合计，须除以报告的 iterations；这些是热内存 CPU 数据，不是 HDD 或独立主机认证。
+
+`storage-columnar/tests/crc_interchange.rs` 用两个独立进程分别在首次使用前配置 auto/portable，生成包含跨页 payload 的 Raw/adaptive 文件，逐字节比较并以 portable 读取对端生成物，核对 eager/lazy 完整行。它避免以“同一全局 kernel 下两次调用”伪装成跨 kernel 测试；临时文件服从 `TMPDIR`。
+
 ADR-0047 验证 owned permit 并发/归属/跨线程与 Drop、pending 视图不可见与全部维护入口 fail-fast、错误数据库/provider/receipt 拒绝、取消释放及 WAL 前 flush/retry。测试占满 prepare 后剩余额度，仍须无额外 retained 分配地发布同一候选。Engine 对 ingest、promotion、Claim transition、Resource、Context、Shape 六类入口逐一验证低预算拒绝后 WAL 文件逐字节不变、序号/对象/幂等不变与 ready 成功；另覆盖旧 reader 释放后同 key 重试及 WAL 锁异常自动取消。真实 HTTP E2E 在低预算库断言 503/稳定 code/retryable、零提交和正常 ready，再以合理额度重启原库，原 key 首次成功并可幂等重放。Raw/adaptive 和两个原生架构都执行。
 
 手动预备/发布成本：设置 `COGNIVIUM_ADMISSION_BENCH_REPORT` 为持久目录内尚不存在的 JSON，运行 `cargo test --locked --offline --profile production -p cognivium-storage-local transaction::bench::prepared_publication_cost -- --ignored --nocapture`。固定旧 reader、1k/10k × 128 B/4 KiB、30 样本，逐次验证 head/完整行 oracle 与取消后额度归还。分项不含 WAL/fsync/自动 freeze，不能作为 HDD、HTTP 或全局内存门禁。

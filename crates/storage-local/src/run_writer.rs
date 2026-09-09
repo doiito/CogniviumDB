@@ -100,7 +100,7 @@ mod tests {
         }
         let (staged, stats) = encoder.finish_into().unwrap();
         assert_eq!(stats.digest, Digest::blake3(&expected));
-        assert_eq!(stats.crc32, crc32fast::hash(&expected));
+        assert_eq!(stats.crc32, cognivium_common::checksum::hash(&expected));
         let cache = RowGroupCachePool::from_limits(&limits).unwrap();
         let published = publish(staged, stats, limits, cache).unwrap();
         assert_eq!(published.run.row_count(), 3);

@@ -42,6 +42,12 @@ jobs:
           COGNIVIUM_PAYLOAD_COMPRESSION: adaptive-zstd-level1
           COGNIVIUM_ROW_GROUP_CACHE_BYTES: 1
         run: ./scripts/test-e2e.sh
+      - name: Run portable CRC E2E (raw and adaptive)
+        env:
+          COGNIVIUM_CRC32_KERNEL: portable
+        run: |
+          ./scripts/test-e2e.sh
+          COGNIVIUM_PAYLOAD_COMPRESSION=adaptive-zstd-level1 COGNIVIUM_ROW_GROUP_CACHE_BYTES=1 ./scripts/test-e2e.sh
       - name: Upload portable backup
         uses: actions/upload-artifact@v4
         with:
@@ -80,6 +86,7 @@ jobs:
       - name: Verify and query peer-architecture backup
         env:
           COGNIVIUM_PORTABLE_SOURCE: ${{ matrix.source }}
+          COGNIVIUM_CRC32_KERNEL: portable
         run: ./scripts/test-portable-backup.sh "${{ runner.temp }}/peer-backup"
 
   audit:

@@ -62,4 +62,8 @@ if rg -n 'unsafe[[:space:]]*\{' \
 fi
 
 cargo metadata --offline --no-deps --format-version 1 >/dev/null
+if rg -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local Cargo.toml; then
+  echo 'architecture violation: storage CRC must use the common checksum adapter' >&2
+  exit 1
+fi
 echo 'ARCHITECTURE PASS: source size, dependency direction and safe-core boundaries'

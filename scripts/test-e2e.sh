@@ -51,6 +51,10 @@ COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
 server_pid=$!
 wait_for_ready
 
+if [[ "${COGNIVIUM_CRC32_KERNEL:-auto}" == 'portable' ]]; then
+  assert_contains "$(<"${log_file}")" '"crc32_kernel":"portable_slicing_by_8"' 'portable CRC startup'
+fi
+
 unauthorized="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/metrics")"
 test "${unauthorized}" = "401"
 

@@ -488,20 +488,18 @@ impl PayloadPageReader {
             let page_bytes = bytes
                 .get(start..end)
                 .ok_or_else(|| corrupt("lazy payload page is outside its extent"))?;
-            if crc32fast::hash(page_bytes) != page.encoded_crc32 {
-                return Err(corrupt("lazy encoded payload page checksum is invalid"));
-            }
-            let page_decoded = crate::format_v3::decode_payload_page(
+            let page_decoded = crate::payload_codec::decode_checked(
                 page_bytes,
-                page.logical_range.len(),
-                page.codec_id,
-                page.codec_version,
+                crate::payload_codec::PageDescriptor {
+                    decoded_len: page.logical_range.len(),
+                    codec_id: page.codec_id,
+                    codec_version: page.codec_version,
+                    encoded_crc32: page.encoded_crc32,
+                    decoded_crc32: page.decoded_crc32,
+                },
                 &self.limits,
                 &mut decompressor,
             )?;
-            if crc32fast::hash(&page_decoded) != page.decoded_crc32 {
-                return Err(corrupt("lazy decoded payload page checksum is invalid"));
-            }
             decoded.extend_from_slice(&page_decoded);
         }
         self.counters

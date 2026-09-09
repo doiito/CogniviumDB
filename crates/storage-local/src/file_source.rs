@@ -108,7 +108,7 @@ pub(crate) fn open_verified(
 ) -> Result<Arc<dyn ByteSource>> {
     let source = open_bounded(path, expected_bytes, maximum_bytes)?;
     let mut hasher = blake3::Hasher::new();
-    let mut crc = crc32fast::Hasher::new();
+    let mut crc = cognivium_common::checksum::Hasher::new();
     let mut offset = 0u64;
     let mut buffer = vec![0u8; VERIFY_BUFFER_BYTES.min(maximum_bytes.max(1))];
     while offset < source.len() {
@@ -187,7 +187,7 @@ mod tests {
             &path,
             bytes.len() as u64,
             &Digest::blake3(&bytes),
-            crc32fast::hash(&bytes),
+            cognivium_common::checksum::hash(&bytes),
             bytes.len(),
         )
         .unwrap();
@@ -236,7 +236,7 @@ mod tests {
         let bytes = b"verified artifact bytes";
         fs::write(&path, bytes).unwrap();
         let digest = Digest::blake3(bytes);
-        let crc = crc32fast::hash(bytes);
+        let crc = cognivium_common::checksum::hash(bytes);
         assert_eq!(
             open_verified(&path, bytes.len() as u64 + 1, &digest, crc, 1_000)
                 .unwrap_err()

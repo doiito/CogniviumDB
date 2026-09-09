@@ -100,7 +100,7 @@ fn encode_group_into<S: Read + Write + Seek>(
     if block.len() > limits.max_row_group_bytes {
         return Err(limit("encoded row group exceeds configured byte maximum"));
     }
-    let block_crc = crc32fast::hash(&block[..block.len() - 4]);
+    let block_crc = cognivium_common::checksum::hash(&block[..block.len() - 4]);
     sink.write_all(&block).map_err(io_error)?;
     entries.push(EncodedGroupEntry {
         offset,
@@ -162,7 +162,7 @@ fn finish_encoded_segment<S: Read + Write + Seek>(
     put_u64(&mut header, 32, min_commit.0);
     put_u64(&mut header, 40, max_commit.0);
     put_u64(&mut header, 48, to_u64(directory_offset)?);
-    let header_crc = crc32fast::hash(&header[..56]);
+    let header_crc = cognivium_common::checksum::hash(&header[..56]);
     put_u32(&mut header, 56, header_crc);
     sink.seek(SeekFrom::Start(region_start)).map_err(io_error)?;
     sink.write_all(&header).map_err(io_error)?;
@@ -171,7 +171,7 @@ fn finish_encoded_segment<S: Read + Write + Seek>(
     sink.seek(SeekFrom::Start(region_start)).map_err(io_error)?;
     let mut content_hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
-    let mut file_crc = crc32fast::Hasher::new();
+    let mut file_crc = cognivium_common::checksum::Hasher::new();
     let mut remaining = footer_offset;
     let mut buffer = vec![0u8; HASH_BUFFER_BYTES.min(remaining.max(1))];
     while remaining > 0 {
@@ -189,7 +189,7 @@ fn finish_encoded_segment<S: Read + Write + Seek>(
     put_u64(&mut footer, 8, to_u64(directory_offset)?);
     put_u64(&mut footer, 16, to_u64(total_length)?);
     footer[24..56].copy_from_slice(content_hasher.finalize().as_bytes());
-    let footer_crc = crc32fast::hash(&footer[..56]);
+    let footer_crc = cognivium_common::checksum::hash(&footer[..56]);
     put_u32(&mut footer, 56, footer_crc);
     sink.write_all(&footer).map_err(io_error)?;
     sink.flush().map_err(io_error)?;
@@ -238,13 +238,13 @@ fn encode_group(rows: &[PhysicalRow]) -> Result<Vec<u8>> {
     for column in &columns {
         push_u64(&mut bytes, to_u64(column.len())?);
     }
-    let header_crc = crc32fast::hash(&bytes);
+    let header_crc = cognivium_common::checksum::hash(&bytes);
     push_u32(&mut bytes, header_crc);
     debug_assert_eq!(bytes.len(), BLOCK_HEADER_LEN);
     for column in columns {
         bytes.extend_from_slice(&column);
     }
-    let block_crc = crc32fast::hash(&bytes);
+    let block_crc = cognivium_common::checksum::hash(&bytes);
     push_u32(&mut bytes, block_crc);
     Ok(bytes)
 }
@@ -354,7 +354,8 @@ pub(crate) fn parse_source(
             "columnar segment requires unknown features",
         ));
     }
-    if read_u32_at(&header, 56)? != crc32fast::hash(&header[..56]) || read_u32_at(&header, 60)? != 0
+    if read_u32_at(&header, 56)? != cognivium_common::checksum::hash(&header[..56])
+        || read_u32_at(&header, 60)? != 0
     {
         return Err(corrupt(
             "segment header checksum or reserved bytes are invalid",
@@ -412,7 +413,7 @@ pub(crate) fn parse_source(
     let mut previous_last: Option<(String, CommitSeq)> = None;
     let mut content_hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
-    let mut file_crc = crc32fast::Hasher::new();
+    let mut file_crc = cognivium_common::checksum::Hasher::new();
     content_hasher.update(&header);
     file_hasher.update(&header);
     file_crc.update(&header);
@@ -444,7 +445,7 @@ pub(crate) fn parse_source(
         file_hasher.update(&block);
         file_crc.update(&block);
         if read_u32_at(&block, length - 4)? != declared_crc
-            || crc32fast::hash(&block[..length - 4]) != declared_crc
+            || cognivium_common::checksum::hash(&block[..length - 4]) != declared_crc
         {
             return Err(corrupt("row group checksum is invalid"));
         }
@@ -579,7 +580,7 @@ fn verify_footer(footer: &[u8], segment_len: usize, directory_offset: usize) -> 
     if footer.get(..8) != Some(FOOTER_MAGIC.as_slice())
         || to_usize(read_u64_at(footer, 8)?)? != directory_offset
         || to_usize(read_u64_at(footer, 16)?)? != segment_len
-        || read_u32_at(footer, 56)? != crc32fast::hash(&footer[..56])
+        || read_u32_at(footer, 56)? != cognivium_common::checksum::hash(&footer[..56])
     {
         return Err(corrupt("segment footer is invalid"));
     }
@@ -595,7 +596,7 @@ pub(crate) fn decode_group(
     if block.len() < BLOCK_HEADER_LEN + 4
         || block.get(..8) != Some(BLOCK_MAGIC.as_slice())
         || read_u32_at(block, 12)? != 0
-        || read_u32_at(block, 104)? != crc32fast::hash(&block[..104])
+        || read_u32_at(block, 104)? != cognivium_common::checksum::hash(&block[..104])
     {
         return Err(corrupt("row group header is invalid"));
     }
@@ -918,7 +919,7 @@ fn point_columns<'a>(
     if block.len() < BLOCK_HEADER_LEN + 4
         || block.get(..8) != Some(BLOCK_MAGIC.as_slice())
         || read_u32_at(block, 12)? != 0
-        || read_u32_at(block, 104)? != crc32fast::hash(&block[..104])
+        || read_u32_at(block, 104)? != cognivium_common::checksum::hash(&block[..104])
     {
         return Err(corrupt("row group header is invalid"));
     }
