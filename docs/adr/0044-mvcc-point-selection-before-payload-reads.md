@@ -30,6 +30,8 @@ locator 只持有已验证 source、范围、codec/CRC 与 limits；共享完整
 
 ## 验收与性能裁决
 
+2026-09-09 首轮 A/B 的裁决补充：无完整行缓存时，16 source、4 KiB Raw 的 eager/deferred point P95 为 131.3/48.9 µs；但完整工作集可缓存的 1 source 小数据退化明显（128 B 为 0.4/3.6 µs，4 KiB 为 0.6/5.8 µs）。因此统一 point merge 先读取各 reader 所属**数据库级 cache pool** 的已有 admission 状态：仅当每个 pool 登记的全部 group/estimated bytes 均能容纳，选用原有完整行 cache 路径；任一超预算则全组执行 deferred selection。该选择依赖统一现有硬预算，不能按每 reader 单独放大容量。`visible_lazy` 显式 API 始终遵守零 payload 选择契约。两条 merge 路径均检查全部候选的重复 commit。首次小工作集 cache 填充的读取量如实计账；raw report 将完整缓存与 deferred 模式单列，不把前者宣称为只读取胜出页。
+
 1. 新增确定性与随机历史测试，逐 ID/每个 snapshot 与独立 `BTreeMap<(ID, commit), row>` oracle 对拍，包含不按 commit 排序的 source、跨组历史、两种压缩模式与旧格式。
 2. 使用可计数/注入失败的 `ByteSource`，在 open 后清算增量，证明所有 v3 候选选择阶段 payload read 为零，正常 Put 只物化一个 winner，Delete/memtable winner 不读文件 payload；metadata/胜出 payload 损坏和短读 fail closed。
 3. 已有 cache 命中避免新 source read，且不将 clone 整个 payload 用作 header 选择；100% 遍历/compaction API 的 cache 语义保持原测试约束。
