@@ -312,6 +312,7 @@ fn persistent_temporal_routing_ab() {
         l0_hard_runs: 32,
         columnar: ColumnarLimits {
             row_group_rows: 16,
+            max_cached_row_groups: 256,
             max_cached_row_group_bytes: cached,
             payload_compression: compression,
             ..Default::default()
@@ -327,6 +328,7 @@ fn persistent_temporal_routing_ab() {
         "samples":SAMPLES,"queries_per_sample":QUERIES,"alternating_paired_order":true,
         "payload_bytes":4096,"payload_pattern":"LE ID prefix, repeated commit byte",
         "compression":format!("{compression:?}"),"decoded_cache_budget":cached,
+        "decoded_cache_group_budget":config.columnar.max_cached_row_groups,
         "scope":"inter-source routing only; both arms use current intra-segment point reader; not full HTTP/SLO/physical HDD certification",
         "cases":cases})).unwrap();
 }
