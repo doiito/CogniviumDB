@@ -11,13 +11,17 @@ use crate::model::{GroupMetadata, GroupStorage, PhysicalRow};
 
 impl SegmentReader {
     pub fn visible(&self, id: &ResourceId, snapshot: CommitSeq) -> Result<Option<PhysicalRow>> {
-        let cache_decoded_groups = self.cache_can_hold_all();
-        for group in self
+        let mut groups = self
             .candidate_groups(id)
             .iter()
             .rev()
             .filter(|group| group.min_commit <= snapshot)
-        {
+            .peekable();
+        if groups.peek().is_none() {
+            return Ok(None);
+        }
+        let cache_decoded_groups = self.cache_can_hold_all();
+        for group in groups {
             let candidate = if cache_decoded_groups {
                 let rows = self.decode(group)?;
                 visible_in_rows(&rows, id, snapshot).cloned()

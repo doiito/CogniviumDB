@@ -299,7 +299,9 @@ fn covered_file_fault_is_not_a_point_dependency_but_backup_and_open_reject_it() 
     assert!(storage.snapshot(CommitSeq(1)).unwrap().get(&id).is_err());
     assert!(storage.backup_view().is_err());
     truncate(&view.manifest.runs[0].file.name);
+    let before_runs = storage.point.runs.load(Ordering::Relaxed);
     assert!(storage.snapshot(CommitSeq(2)).unwrap().get(&id).is_err());
+    assert_eq!(storage.point.runs.load(Ordering::Relaxed), before_runs + 1);
     drop(storage);
     assert!(LocalStorage::open_with_config(dir.path(), config).is_err());
 }

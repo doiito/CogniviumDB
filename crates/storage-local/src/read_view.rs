@@ -93,23 +93,34 @@ impl FileReadView {
             counters.delta_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(Some(row.clone()));
         }
+        let mut counts = PointSourceCounts::default();
+        let result = self.visible_files(id, snapshot, &mut counts);
+        // Publish counters once per query, including failed file reads.
+        counters.record_sources(counts);
+        result
+    }
+
+    fn visible_files(
+        &self,
+        id: &ResourceId,
+        snapshot: CommitSeq,
+        counts: &mut PointSourceCounts,
+    ) -> Result<Option<PhysicalRow>> {
         let eligible_end = self
             .runs
             .partition_point(|run| run.coverage_start() <= snapshot);
-        counters
-            .future_runs_pruned
-            .fetch_add((self.runs.len() - eligible_end) as u64, Ordering::Relaxed);
+        counts.future_runs = (self.runs.len() - eligible_end) as u64;
         for run in self.runs[..eligible_end].iter().rev() {
             if run.min_commit() > snapshot {
-                counters.future_runs_pruned.fetch_add(1, Ordering::Relaxed);
+                counts.future_runs += 1;
                 continue;
             }
             let reader = run.reader();
             if !contains(reader, id) {
-                counters.range_runs_pruned.fetch_add(1, Ordering::Relaxed);
+                counts.range_runs += 1;
                 continue;
             }
-            counters.runs.fetch_add(1, Ordering::Relaxed);
+            counts.runs += 1;
             if let Some(row) = reader.visible(id, snapshot)? {
                 // Coverage is disjoint: a tombstone also shadows every older source.
                 return Ok(Some(row));
@@ -122,7 +133,7 @@ impl FileReadView {
         let Some(base) = self.bases.get(index).filter(|base| contains(base, id)) else {
             return Ok(None);
         };
-        counters.bases.fetch_add(1, Ordering::Relaxed);
+        counts.bases += 1;
         base.visible(id, snapshot)
     }
 }
@@ -141,6 +152,29 @@ pub(crate) struct PointReadCounters {
     pub delta_hits: AtomicU64,
     pub future_runs_pruned: AtomicU64,
     pub range_runs_pruned: AtomicU64,
+}
+
+#[derive(Default)]
+struct PointSourceCounts {
+    bases: u64,
+    runs: u64,
+    future_runs: u64,
+    range_runs: u64,
+}
+
+impl PointReadCounters {
+    fn record_sources(&self, counts: PointSourceCounts) {
+        for (counter, value) in [
+            (&self.bases, counts.bases),
+            (&self.runs, counts.runs),
+            (&self.future_runs_pruned, counts.future_runs),
+            (&self.range_runs_pruned, counts.range_runs),
+        ] {
+            if value != 0 {
+                counter.fetch_add(value, Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
