@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Digest, Result, StableError};
 use cognivium_storage_columnar::{
     PhysicalRow, RowGroupCachePool, SegmentReader, SortedSegmentEncoder,
 };
@@ -27,7 +27,7 @@ pub(crate) struct PublishedBases {
 
 #[derive(Debug)]
 struct SegmentAccumulator {
-    encoder: SortedSegmentEncoder,
+    encoder: Option<SortedSegmentEncoder<publisher::StagedImmutable>>,
     last_resource: Option<ResourceId>,
 }
 
@@ -41,11 +41,11 @@ struct BaseOutputs {
 }
 
 impl SegmentAccumulator {
-    fn new(config: &LocalStorageConfig) -> Result<Self> {
-        Ok(Self {
-            encoder: new_encoder(config)?,
+    fn new() -> Self {
+        Self {
+            encoder: None,
             last_resource: None,
-        })
+        }
     }
 
     fn should_flush_before(&self, row: &PhysicalRow, config: &LocalStorageConfig) -> Result<bool> {
@@ -55,25 +55,40 @@ impl SegmentAccumulator {
         if previous == &row.resource_id {
             return Ok(false);
         }
-        let next_bytes = self
+        let encoder = self
             .encoder
+            .as_ref()
+            .ok_or_else(|| corrupt("checkpoint accumulator has rows without an encoder"))?;
+        let next_bytes = encoder
             .logical_estimated_bytes()
             .checked_add(row_estimated_bytes(row)?)
             .ok_or_else(|| limit("checkpoint segment estimate overflow"))?;
-        Ok(self.encoder.rows() >= config.base_segment_target_rows
-            || self.encoder.logical_estimated_bytes() >= config.base_segment_target_bytes
-            || self.encoder.rows() >= config.max_base_segment_rows
+        Ok(encoder.rows() >= config.base_segment_target_rows
+            || encoder.logical_estimated_bytes() >= config.base_segment_target_bytes
+            || encoder.rows() >= config.max_base_segment_rows
             || next_bytes > config.max_base_segment_bytes)
     }
 
-    fn push(&mut self, row: PhysicalRow, config: &LocalStorageConfig) -> Result<()> {
-        let next_rows = self
+    fn push(
+        &mut self,
+        row: PhysicalRow,
+        directory: &Path,
+        generation: u64,
+        ordinal: usize,
+        config: &LocalStorageConfig,
+    ) -> Result<()> {
+        if self.encoder.is_none() {
+            self.encoder = Some(new_encoder(directory, generation, ordinal, config)?);
+        }
+        let encoder = self
             .encoder
+            .as_mut()
+            .ok_or_else(|| corrupt("checkpoint encoder initialization failed"))?;
+        let next_rows = encoder
             .rows()
             .checked_add(1)
             .ok_or_else(|| limit("checkpoint segment row count overflow"))?;
-        let next_bytes = self
-            .encoder
+        let next_bytes = encoder
             .logical_estimated_bytes()
             .checked_add(row_estimated_bytes(&row)?)
             .ok_or_else(|| limit("checkpoint segment estimate overflow"))?;
@@ -84,23 +99,33 @@ impl SegmentAccumulator {
             ));
         }
         self.last_resource = Some(row.resource_id.clone());
-        self.encoder.push(row)?;
+        encoder.push(row)?;
         Ok(())
     }
 
-    fn take(&mut self, config: &LocalStorageConfig) -> Result<SortedSegmentEncoder> {
-        let next = new_encoder(config)?;
+    fn take(&mut self) -> Result<SortedSegmentEncoder<publisher::StagedImmutable>> {
         self.last_resource = None;
-        Ok(std::mem::replace(&mut self.encoder, next))
+        self.encoder
+            .take()
+            .ok_or_else(|| corrupt("empty checkpoint accumulator cannot be published"))
     }
 
     fn is_empty(&self) -> bool {
-        self.encoder.rows() == 0
+        self.encoder
+            .as_ref()
+            .is_none_or(|encoder| encoder.rows() == 0)
     }
 }
 
-fn new_encoder(config: &LocalStorageConfig) -> Result<SortedSegmentEncoder> {
-    SortedSegmentEncoder::new(base_limits(config))
+fn new_encoder(
+    directory: &Path,
+    generation: u64,
+    ordinal: usize,
+    config: &LocalStorageConfig,
+) -> Result<SortedSegmentEncoder<publisher::StagedImmutable>> {
+    let name = publisher::base_name(generation, ordinal);
+    let staged = publisher::stage_immutable(directory, &name)?;
+    SortedSegmentEncoder::with_sink(staged, base_limits(config))
 }
 
 fn base_limits(config: &LocalStorageConfig) -> cognivium_storage_columnar::ColumnarLimits {
@@ -123,7 +148,7 @@ pub(crate) fn publish_bases(
     cache: &RowGroupCachePool,
 ) -> Result<PublishedBases> {
     let mut cursor = PhysicalMergeCursor::through(readers, tail, target)?;
-    let mut accumulator = SegmentAccumulator::new(config)?;
+    let mut accumulator = SegmentAccumulator::new();
     let mut outputs = BaseOutputs::default();
     let mut input_rows = 0usize;
     while let Some(row) = cursor.next_row()? {
@@ -140,7 +165,7 @@ pub(crate) fn publish_bases(
                 cache,
             )?;
         }
-        accumulator.push(row, config)?;
+        accumulator.push(row, directory, generation, outputs.bindings.len(), config)?;
     }
     if !accumulator.is_empty() {
         publish_accumulated(
@@ -176,17 +201,17 @@ fn publish_accumulated(
     lifecycle::ensure_output_space(
         directory,
         crate::usize_to_u64(config.max_base_segment_bytes)?,
-        1,
+        2,
         config,
     )?;
-    let (bytes, stats) = accumulator.take(config)?.finish()?;
+    let (staged, stats) = accumulator.take()?.finish_into()?;
     outputs.maximum_buffered_rows = outputs
         .maximum_buffered_rows
         .max(stats.maximum_buffered_rows);
     outputs.maximum_buffered_bytes = outputs
         .maximum_buffered_bytes
         .max(stats.maximum_buffered_estimated_bytes);
-    if bytes.len() > config.max_base_segment_bytes {
+    if stats.encoded_bytes > config.max_base_segment_bytes {
         return Err(limit("encoded base segment exceeds its hard byte limit"));
     }
     let next_total_rows = outputs
@@ -201,26 +226,31 @@ fn publish_accumulated(
         })?;
     let next_total_bytes = outputs
         .encoded_bytes
-        .checked_add(bytes.len())
+        .checked_add(stats.encoded_bytes)
         .ok_or_else(|| limit("active base byte count overflow"))?;
     if next_total_rows > config.max_active_base_rows
         || next_total_bytes > config.max_active_base_bytes
     {
         return Err(limit("checkpoint exceeds active base row or byte limit"));
     }
-    lifecycle::ensure_output_space(directory, crate::usize_to_u64(bytes.len())?, 1, config)?;
+    // The staged bytes are already part of managed_directory_usage. Reserve
+    // one transient hard-link entry plus the Manifest entry counted by the
+    // admission helper; hard links do not allocate a second copy of bytes.
+    lifecycle::ensure_output_space(directory, 0, 1, config)?;
     let ordinal = outputs.bindings.len();
     let name = publisher::base_name(generation, ordinal);
-    let path = publisher::publish_immutable(directory, &name, &bytes)?;
+    let path = staged.commit()?;
     let reopened_bytes = fs::read(path).map_err(manifest::io_error)?;
-    if reopened_bytes != bytes {
+    if reopened_bytes.len() != stats.encoded_bytes
+        || Digest::blake3(&reopened_bytes) != stats.digest
+        || crc32fast::hash(&reopened_bytes) != stats.crc32
+    {
         return Err(corrupt(
-            "published checkpoint segment differs from constructed bytes",
+            "published checkpoint segment differs from encoded integrity",
         ));
     }
-    drop(bytes);
     let reopened =
-        SegmentReader::open_with_cache(reopened_bytes.clone(), base_limits(config), cache.clone())?;
+        SegmentReader::open_with_cache(reopened_bytes, base_limits(config), cache.clone())?;
     if reopened.row_count() != stats.rows {
         return Err(corrupt(
             "published checkpoint segment row count changed after reopen",
@@ -229,7 +259,9 @@ fn publish_accumulated(
     let binding = manifest::bind_base(
         publisher::file_id(generation, ordinal),
         name,
-        &reopened_bytes,
+        stats.encoded_bytes,
+        stats.digest,
+        stats.crc32,
         &reopened,
     )?;
     outputs.encoded_bytes = next_total_bytes;
@@ -250,7 +282,7 @@ fn row_estimated_bytes(row: &PhysicalRow) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
-    use cognivium_storage_columnar::RowOperation;
+    use cognivium_storage_columnar::{RowOperation, SegmentReader};
     use cognivium_types::ResourceId;
 
     use super::*;
@@ -268,6 +300,7 @@ mod tests {
 
     #[test]
     fn accumulator_splits_only_between_resource_histories() {
+        let directory = tempfile::tempdir().unwrap();
         let config = LocalStorageConfig {
             base_segment_target_rows: 2,
             base_segment_target_bytes: 1_000_000,
@@ -275,15 +308,21 @@ mod tests {
             max_base_segment_bytes: 1_000_000,
             ..LocalStorageConfig::default()
         };
-        let mut accumulator = SegmentAccumulator::new(&config).unwrap();
-        accumulator.push(row("a", 1, 1), &config).unwrap();
-        accumulator.push(row("a", 2, 1), &config).unwrap();
+        let mut accumulator = SegmentAccumulator::new();
+        accumulator
+            .push(row("a", 1, 1), directory.path(), 1, 0, &config)
+            .unwrap();
+        accumulator
+            .push(row("a", 2, 1), directory.path(), 1, 0, &config)
+            .unwrap();
         assert!(
             !accumulator
                 .should_flush_before(&row("a", 3, 1), &config)
                 .unwrap()
         );
-        accumulator.push(row("a", 3, 1), &config).unwrap();
+        accumulator
+            .push(row("a", 3, 1), directory.path(), 1, 0, &config)
+            .unwrap();
         assert!(
             accumulator
                 .should_flush_before(&row("b", 4, 1), &config)
@@ -293,18 +332,100 @@ mod tests {
 
     #[test]
     fn accumulator_rejects_one_resource_over_hard_limit() {
+        let directory = tempfile::tempdir().unwrap();
         let config = LocalStorageConfig {
             base_segment_target_rows: 1,
             max_base_segment_rows: 2,
             max_active_base_rows: 10,
             ..LocalStorageConfig::default()
         };
-        let mut accumulator = SegmentAccumulator::new(&config).unwrap();
-        accumulator.push(row("a", 1, 1), &config).unwrap();
-        accumulator.push(row("a", 2, 1), &config).unwrap();
+        let mut accumulator = SegmentAccumulator::new();
+        accumulator
+            .push(row("a", 1, 1), directory.path(), 1, 0, &config)
+            .unwrap();
+        accumulator
+            .push(row("a", 2, 1), directory.path(), 1, 0, &config)
+            .unwrap();
         assert_eq!(
-            accumulator.push(row("a", 3, 1), &config).unwrap_err().code,
+            accumulator
+                .push(row("a", 3, 1), directory.path(), 1, 0, &config)
+                .unwrap_err()
+                .code,
             "STORAGE_LIMIT"
         );
+    }
+
+    #[test]
+    fn staged_file_encoder_matches_memory_sink_byte_for_byte() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = LocalStorageConfig {
+            columnar: cognivium_storage_columnar::ColumnarLimits {
+                row_group_rows: 2,
+                ..LocalStorageConfig::default().columnar
+            },
+            ..LocalStorageConfig::default()
+        };
+        let rows = vec![row("a", 1, 7), row("b", 2, 31), row("c", 3, 5)];
+        let expected = SegmentReader::build_sorted(rows.clone(), base_limits(&config))
+            .unwrap()
+            .0;
+        let mut encoder = new_encoder(directory.path(), 7, 0, &config).unwrap();
+        for value in rows {
+            encoder.push(value).unwrap();
+        }
+        let (staged, stats) = encoder.finish_into().unwrap();
+        assert_eq!(stats.encoded_bytes, expected.len());
+        assert_eq!(stats.digest, Digest::blake3(&expected));
+        assert_eq!(stats.crc32, crc32fast::hash(&expected));
+        let path = staged.commit().unwrap();
+        assert_eq!(fs::read(path).unwrap(), expected);
+    }
+
+    #[test]
+    fn staged_output_admission_counts_bytes_once_and_link_entry_twice() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut columnar = LocalStorageConfig::default().columnar;
+        columnar.max_payload_bytes = 900_000;
+        columnar.max_total_payload_bytes = 1_000_000;
+        columnar.max_segment_bytes = 1_000_000;
+        columnar.max_cached_row_group_bytes = 1_000_000;
+        let config = LocalStorageConfig {
+            columnar: columnar.clone(),
+            base_segment_target_bytes: 900_000,
+            max_base_segment_bytes: 1_000_000,
+            max_active_base_bytes: 1_000_000,
+            max_manifest_bytes: 50_000,
+            max_storage_directory_bytes: 1_100_000,
+            max_purge_bytes: 1_000_000,
+            ..LocalStorageConfig::default()
+        };
+        config.validate().unwrap();
+        let cache = RowGroupCachePool::from_limits(&columnar).unwrap();
+        let published = publish_bases(
+            directory.path(),
+            1,
+            &[],
+            vec![row("large", 1, 800_000)],
+            CommitSeq(1),
+            &config,
+            &cache,
+        )
+        .unwrap();
+        assert_eq!(published.bindings.len(), 1);
+        assert!(published.encoded_bytes > 800_000);
+        assert!(published.encoded_bytes < 1_000_000);
+        assert_eq!(
+            directory_names(directory.path()),
+            vec![publisher::base_name(1, 0)]
+        );
+    }
+
+    fn directory_names(directory: &Path) -> Vec<String> {
+        let mut names = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
     }
 }

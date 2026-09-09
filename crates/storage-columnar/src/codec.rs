@@ -1,4 +1,6 @@
-use cognivium_common::{Result, StableError};
+use std::io::{Read, Seek, SeekFrom, Write};
+
+use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::dictionary;
@@ -18,6 +20,7 @@ const DIRECTORY_ENTRY_LEN: usize = 32;
 const FOOTER_LEN: usize = 60;
 const COLUMN_COUNT: usize = 9;
 const ROW_DECODED_ESTIMATE: usize = 96;
+const HASH_BUFFER_BYTES: usize = 128 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct EncodedGroupEntry {
@@ -54,10 +57,6 @@ pub(crate) fn encode_sorted(rows: Vec<PhysicalRow>, limits: &ColumnarLimits) -> 
     encoder.finish().map(|(bytes, _)| bytes)
 }
 
-pub(crate) fn segment_prefix() -> Vec<u8> {
-    vec![0; HEADER_LEN]
-}
-
 pub(crate) fn segment_fixed_estimate() -> Result<usize> {
     HEADER_LEN
         .checked_add(DIRECTORY_HEADER_LEN)
@@ -65,16 +64,28 @@ pub(crate) fn segment_fixed_estimate() -> Result<usize> {
         .ok_or_else(|| limit("segment size estimate overflow"))
 }
 
-pub(crate) fn encode_group_into(
-    bytes: &mut Vec<u8>,
+pub(crate) fn begin_encoded_segment<S: Read + Write + Seek>(mut sink: S) -> Result<S> {
+    if sink.seek(SeekFrom::End(0)).map_err(io_error)? != 0 {
+        return Err(StableError::new(
+            "COLUMNAR_ENCODER_SINK",
+            "columnar segment sink must initially be empty",
+        ));
+    }
+    sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
+    sink.write_all(&[0; HEADER_LEN]).map_err(io_error)?;
+    Ok(sink)
+}
+
+pub(crate) fn encode_group_into<S: Read + Write + Seek>(
+    sink: &mut S,
     entries: &mut Vec<EncodedGroupEntry>,
     group: &[PhysicalRow],
     first_row: usize,
 ) -> Result<()> {
-    let offset = bytes.len();
+    let offset = to_usize(sink.stream_position().map_err(io_error)?)?;
     let block = encode_group(group)?;
     let block_crc = crc32fast::hash(&block[..block.len() - 4]);
-    bytes.extend_from_slice(&block);
+    sink.write_all(&block).map_err(io_error)?;
     entries.push(EncodedGroupEntry {
         offset,
         length: block.len(),
@@ -85,52 +96,96 @@ pub(crate) fn encode_group_into(
     Ok(())
 }
 
-pub(crate) fn finish_encoded_segment(
-    mut bytes: Vec<u8>,
+pub(crate) struct FinishedSegment<S> {
+    pub sink: S,
+    pub encoded_bytes: usize,
+    pub digest: Digest,
+    pub crc32: u32,
+}
+
+pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
+    mut sink: S,
     entries: &[EncodedGroupEntry],
     row_count: usize,
     min_commit: CommitSeq,
     max_commit: CommitSeq,
     limits: &ColumnarLimits,
-) -> Result<Vec<u8>> {
-    let directory_offset = bytes.len();
-    bytes.extend_from_slice(DIRECTORY_MAGIC);
-    push_u32(&mut bytes, to_u32(entries.len())?);
-    push_u32(&mut bytes, 0);
+) -> Result<FinishedSegment<S>> {
+    let directory_offset = to_usize(sink.stream_position().map_err(io_error)?)?;
+    let mut directory_header = [0u8; DIRECTORY_HEADER_LEN];
+    directory_header[..8].copy_from_slice(DIRECTORY_MAGIC);
+    put_u32(&mut directory_header, 8, to_u32(entries.len())?);
+    sink.write_all(&directory_header).map_err(io_error)?;
     for entry in entries {
-        push_u64(&mut bytes, to_u64(entry.offset)?);
-        push_u64(&mut bytes, to_u64(entry.length)?);
-        push_u64(&mut bytes, to_u64(entry.first_row)?);
-        push_u32(&mut bytes, to_u32(entry.row_count)?);
-        push_u32(&mut bytes, entry.block_crc);
+        let mut encoded = [0u8; DIRECTORY_ENTRY_LEN];
+        put_u64(&mut encoded, 0, to_u64(entry.offset)?);
+        put_u64(&mut encoded, 8, to_u64(entry.length)?);
+        put_u64(&mut encoded, 16, to_u64(entry.first_row)?);
+        put_u32(&mut encoded, 24, to_u32(entry.row_count)?);
+        put_u32(&mut encoded, 28, entry.block_crc);
+        sink.write_all(&encoded).map_err(io_error)?;
     }
-    bytes[..8].copy_from_slice(FILE_MAGIC);
-    put_u16(&mut bytes, 8, MAJOR);
-    put_u16(&mut bytes, 10, MINOR);
-    put_u64(&mut bytes, 12, FEATURES);
-    put_u32(&mut bytes, 20, to_u32(entries.len())?);
-    put_u64(&mut bytes, 24, to_u64(row_count)?);
-    put_u64(&mut bytes, 32, min_commit.0);
-    put_u64(&mut bytes, 40, max_commit.0);
-    put_u64(&mut bytes, 48, to_u64(directory_offset)?);
-    let header_crc = crc32fast::hash(&bytes[..56]);
-    put_u32(&mut bytes, 56, header_crc);
-    put_u32(&mut bytes, 60, 0);
-    let footer_offset = bytes.len();
+    let footer_offset = to_usize(sink.stream_position().map_err(io_error)?)?;
     let total_length = footer_offset
         .checked_add(FOOTER_LEN)
         .ok_or_else(|| limit("segment length overflow"))?;
-    bytes.extend_from_slice(FOOTER_MAGIC);
-    push_u64(&mut bytes, to_u64(directory_offset)?);
-    push_u64(&mut bytes, to_u64(total_length)?);
-    bytes.extend_from_slice(blake3::hash(&bytes[..footer_offset]).as_bytes());
-    let footer_crc = crc32fast::hash(&bytes[footer_offset..]);
-    push_u32(&mut bytes, footer_crc);
-
-    if bytes.len() > limits.max_segment_bytes {
+    if total_length > limits.max_segment_bytes {
         return Err(limit("encoded segment exceeds configured maximum"));
     }
-    Ok(bytes)
+
+    let mut header = [0u8; HEADER_LEN];
+    header[..8].copy_from_slice(FILE_MAGIC);
+    put_u16(&mut header, 8, MAJOR);
+    put_u16(&mut header, 10, MINOR);
+    put_u64(&mut header, 12, FEATURES);
+    put_u32(&mut header, 20, to_u32(entries.len())?);
+    put_u64(&mut header, 24, to_u64(row_count)?);
+    put_u64(&mut header, 32, min_commit.0);
+    put_u64(&mut header, 40, max_commit.0);
+    put_u64(&mut header, 48, to_u64(directory_offset)?);
+    let header_crc = crc32fast::hash(&header[..56]);
+    put_u32(&mut header, 56, header_crc);
+    sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
+    sink.write_all(&header).map_err(io_error)?;
+    sink.flush().map_err(io_error)?;
+
+    sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
+    let mut content_hasher = blake3::Hasher::new();
+    let mut file_hasher = blake3::Hasher::new();
+    let mut file_crc = crc32fast::Hasher::new();
+    let mut remaining = footer_offset;
+    let mut buffer = vec![0u8; HASH_BUFFER_BYTES.min(remaining.max(1))];
+    while remaining > 0 {
+        let requested = buffer.len().min(remaining);
+        sink.read_exact(&mut buffer[..requested])
+            .map_err(io_error)?;
+        content_hasher.update(&buffer[..requested]);
+        file_hasher.update(&buffer[..requested]);
+        file_crc.update(&buffer[..requested]);
+        remaining -= requested;
+    }
+
+    let mut footer = [0u8; FOOTER_LEN];
+    footer[..8].copy_from_slice(FOOTER_MAGIC);
+    put_u64(&mut footer, 8, to_u64(directory_offset)?);
+    put_u64(&mut footer, 16, to_u64(total_length)?);
+    footer[24..56].copy_from_slice(content_hasher.finalize().as_bytes());
+    let footer_crc = crc32fast::hash(&footer[..56]);
+    put_u32(&mut footer, 56, footer_crc);
+    sink.write_all(&footer).map_err(io_error)?;
+    sink.flush().map_err(io_error)?;
+    file_hasher.update(&footer);
+    file_crc.update(&footer);
+    let digest = Digest {
+        algorithm: "blake3".into(),
+        value: file_hasher.finalize().to_hex().to_string(),
+    };
+    Ok(FinishedSegment {
+        sink,
+        encoded_bytes: total_length,
+        digest,
+        crc32: file_crc.finalize(),
+    })
 }
 
 fn encode_group(rows: &[PhysicalRow]) -> Result<Vec<u8>> {
@@ -1055,4 +1110,8 @@ fn corrupt(message: impl Into<String>) -> StableError {
 
 fn limit(message: impl Into<String>) -> StableError {
     StableError::new("COLUMNAR_LIMIT", message)
+}
+
+fn io_error(error: std::io::Error) -> StableError {
+    StableError::new("IO_ERROR", error.to_string())
 }

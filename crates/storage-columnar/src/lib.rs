@@ -189,6 +189,8 @@ mod tests {
         assert_eq!(stats.rows, 5);
         assert_eq!(stats.groups, 2);
         assert_eq!(stats.encoded_bytes, actual.len());
+        assert_eq!(stats.digest, cognivium_common::Digest::blake3(&actual));
+        assert_eq!(stats.crc32, crc32fast::hash(&actual));
         assert_eq!(stats.maximum_buffered_rows, 3);
         assert!(stats.maximum_buffered_estimated_bytes > 0);
 

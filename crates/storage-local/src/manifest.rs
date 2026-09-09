@@ -281,16 +281,18 @@ fn open_legacy_segment(
 pub(crate) fn bind_base(
     file_id: String,
     name: String,
-    bytes: &[u8],
+    encoded_bytes: usize,
+    digest: Digest,
+    crc32: u32,
     reader: &SegmentReader,
 ) -> Result<BaseBinding> {
     let file = binding_from_reader(
         file_id,
         name,
         FileFormat::ColumnarV2,
-        to_u64(bytes.len())?,
-        Digest::blake3(bytes),
-        crc32fast::hash(bytes),
+        to_u64(encoded_bytes)?,
+        digest,
+        crc32,
         reader,
     )?;
     base_binding_from_file(file, reader)

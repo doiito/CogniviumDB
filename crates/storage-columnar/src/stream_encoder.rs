@@ -1,28 +1,32 @@
-use cognivium_common::{Result, StableError};
+use std::io::{Cursor, Read, Seek, Write};
+
+use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::codec::{
-    EncodedGroupEntry, encode_group_into, finish_encoded_segment, segment_fixed_estimate,
-    segment_prefix,
+    EncodedGroupEntry, begin_encoded_segment, encode_group_into, finish_encoded_segment,
+    segment_fixed_estimate,
 };
 use crate::{ColumnarLimits, PhysicalRow};
 
 const BUFFER_FIXED_ESTIMATE: usize = 256;
 const ROW_BUFFER_ESTIMATE: usize = 96;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentEncodeStats {
     pub rows: usize,
     pub groups: usize,
     pub encoded_bytes: usize,
     pub maximum_buffered_rows: usize,
     pub maximum_buffered_estimated_bytes: usize,
+    pub digest: Digest,
+    pub crc32: u32,
 }
 
 #[derive(Debug)]
-pub struct SortedSegmentEncoder {
+pub struct SortedSegmentEncoder<S = Cursor<Vec<u8>>> {
     limits: ColumnarLimits,
-    bytes: Vec<u8>,
+    sink: S,
     entries: Vec<EncodedGroupEntry>,
     group: Vec<PhysicalRow>,
     row_count: usize,
@@ -38,13 +42,24 @@ pub struct SortedSegmentEncoder {
     failed: bool,
 }
 
-impl SortedSegmentEncoder {
+impl SortedSegmentEncoder<Cursor<Vec<u8>>> {
     pub fn new(limits: ColumnarLimits) -> Result<Self> {
+        Self::with_sink(Cursor::new(Vec::new()), limits)
+    }
+
+    pub fn finish(self) -> Result<(Vec<u8>, SegmentEncodeStats)> {
+        self.finish_into()
+            .map(|(sink, stats)| (sink.into_inner(), stats))
+    }
+}
+
+impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
+    pub fn with_sink(sink: S, limits: ColumnarLimits) -> Result<Self> {
         limits.validate()?;
         let row_group_rows = limits.row_group_rows;
         Ok(Self {
             limits,
-            bytes: segment_prefix(),
+            sink: begin_encoded_segment(sink)?,
             entries: Vec::new(),
             group: Vec::with_capacity(row_group_rows),
             row_count: 0,
@@ -72,15 +87,15 @@ impl SortedSegmentEncoder {
         result
     }
 
-    pub fn finish(mut self) -> Result<(Vec<u8>, SegmentEncodeStats)> {
+    pub fn finish_into(mut self) -> Result<(S, SegmentEncodeStats)> {
         if self.failed {
             return Err(state_error());
         }
         self.flush_group()?;
         let min_commit = self.min_commit.unwrap_or_default();
         let max_commit = self.max_commit.unwrap_or_default();
-        let bytes = finish_encoded_segment(
-            self.bytes,
+        let finished = finish_encoded_segment(
+            self.sink,
             &self.entries,
             self.row_count,
             min_commit,
@@ -90,11 +105,13 @@ impl SortedSegmentEncoder {
         let stats = SegmentEncodeStats {
             rows: self.row_count,
             groups: self.entries.len(),
-            encoded_bytes: bytes.len(),
+            encoded_bytes: finished.encoded_bytes,
             maximum_buffered_rows: self.maximum_buffered_rows,
             maximum_buffered_estimated_bytes: self.maximum_buffered_estimated_bytes,
+            digest: finished.digest,
+            crc32: finished.crc32,
         };
-        Ok((bytes, stats))
+        Ok((finished.sink, stats))
     }
 
     pub const fn rows(&self) -> usize {
@@ -187,7 +204,7 @@ impl SortedSegmentEncoder {
             .row_count
             .checked_sub(group.len())
             .ok_or_else(|| corrupt("row group start underflow"))?;
-        encode_group_into(&mut self.bytes, &mut self.entries, &group, first_row)?;
+        encode_group_into(&mut self.sink, &mut self.entries, &group, first_row)?;
         self.current_buffered_estimated_bytes = BUFFER_FIXED_ESTIMATE;
         Ok(())
     }
