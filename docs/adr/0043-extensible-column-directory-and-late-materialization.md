@@ -56,21 +56,25 @@ descriptor 至少绑定 `column_id`、`codec_id`、flags、physical offset/lengt
 - registry digest 不进入 canonical file bytes，文件只依赖稳定 codec ID/version；
 - 新 SIMD/压缩实现只能作为同一逻辑 codec 的 runtime backend，并服从 ADR-0031 的双架构 oracle 和收益门禁。
 
-首个 v3 writer 只注册当前已验证的 dictionary/u32/delta-varint/RLE/bitmap/u64-offset，以及新增 paged raw bytes；不在本变更中启用新的压缩或 unsafe kernel。
+首个 v3 writer 只注册当前已验证的 dictionary/u32/delta-varint/RLE/bitmap/u64-offset，以及新增 paged raw bytes；不在本变更中启用新的压缩或 unsafe kernel。现有 CRC32C/CRC32 与 BLAKE3 实现已经通过安全库在运行时选择 x86-64 PCLMUL/SSE/AVX、ARM64 CRC/NEON 或 portable fallback；本工程不复制 intrinsic。CI 必须对同一 canonical bytes 比较强制 scalar oracle 与运行时分派结果，任何架构或 backend 都不能改变持久摘要和错误语义。
+
+压缩不是默认成立的收益。paged-bytes 后续候选只比较 raw、LZ4 与低级别 Zstandard，并以目标介质上的端到端 service time、物理读取 bytes、CPU 和尾延迟裁决。codec descriptor/page entry 必须同时保存 encoded bytes、decoded bytes、codec ID/version 与 CRC；decoder 在分配或解压前检查两种长度、绝对上限和 expansion ratio，拒绝压缩炸弹。单独的压缩率或内存微基准不能启用默认 codec。
 
 ### 4. Paged payload 与完整性
 
-payload data 使用 paged-bytes codec。列起始是有上限的 page directory，随后是按逻辑顺序连续的 pages。每个 entry 绑定 logical start/length、physical start/length、codec、CRC 和 reserved-zero；page ranges 必须连续、无重叠且完整覆盖 logical payload bytes。默认 page 为 64 KiB，但单个超大 payload 可跨页，空 payload 不产生无意义 allocation。
+payload data 使用 paged-bytes codec。列起始是有上限的 page directory，随后是按逻辑顺序连续的 pages。每个 entry 绑定 logical start/decoded length、physical start/encoded length、codec、CRC 和 reserved-zero；page ranges 必须连续、无重叠且完整覆盖 logical payload bytes。64 KiB 是当前起始 page size，必须在 16/32/64 KiB 上按小 payload、blob 和混合负载测量后裁决；单个超大 payload 可跨页，空 payload 不产生无意义 allocation。超过可配置阈值的大值后续可进入独立 blob/extent，但只能由权威行保存不可伪造引用，不能绕过 MVCC、checksum、backup 或回收。
 
 descriptor CRC 覆盖 canonical page directory；每个 page 独立 CRC。block CRC 与文件 BLAKE3/CRC继续在 open/deep verify 时覆盖全部 bytes。查询期读取 metadata column 时校验该列 CRC；物化 payload 时只读取覆盖目标 range 的 pages，逐页校验后截取目标 bytes。因此既不依赖“打开时曾经正确”返回未校验数据，也不为一个小 payload 重读整个 payload column。
 
-`max_column_bytes`、`max_payload_pages_per_group`、`payload_page_bytes` 和 `max_lazy_materializations_per_batch` 是非零硬限制；所有乘加、转换与分配前置检查。压缩页未来还必须同时限制 encoded、decoded bytes 与 expansion ratio。
+page 是校验、压缩和最小选择性读取单位，I/O extent 是设备调度单位，两者不能混为一个参数。lazy reader 把物理相邻的 metadata columns 合并为一次连续读取，并把相邻 payload pages 聚合为默认 1 MiB 的 extent；目标 HDD 在 256 KiB、512 KiB、1 MiB 起点上测量，并只允许依据顺序读吞吐、P95/P99 和队列等待自适应到不超过 4 MiB。extent 不能跨文件、generation、非相邻 range 或完整性边界；deadline、预算或错误立即停止后续提交。单行跨多页不能转化为每页一次 seek。
+
+`max_column_bytes`、`max_payload_pages_per_group`、`payload_page_bytes`、`max_read_extent_bytes` 和 `max_lazy_materializations_per_batch` 是非零硬限制；所有乘加、转换与分配前置检查。page 必须不大于 extent，extent hard cap 为 4 MiB。压缩页还必须同时限制 encoded、decoded bytes 与 expansion ratio。
 
 ### 5. MVCC 安全的延迟物化
 
 `RowHeader` 只含 ResourceID、commit、type、schema 和 operation；`DeferredPayload` 是不可伪造的受校验 locator，持有 source、绝对 page ranges、逻辑 slice、预期长度及 limits，不暴露路径或 fd。`LazyPhysicalRow` 提供只读 header 和一次或可重复的 `materialize()`；Delete 的 locator 必须为空。
 
-`LazyRowCursor` 按 group 读取并校验 authority metadata columns，产生与完整 cursor 相同的 `(ResourceID, commit)` 严格顺序，但不读取 payload page。`storage-delta` 的 projected merge 对 Base、Run 和 captured memtable 执行统一 k-way merge：
+`LazyRowCursor` 按 group 以单个连续 extent 读取并逐列校验 authority metadata columns，产生与完整 cursor 相同的 `(ResourceID, commit)` 严格顺序，但不读取 payload page。同一 group 的 deferred rows 共享一个短生命周期、至多 `max_read_extent_bytes` 的 payload extent buffer；命中相同 page/extent 的连续物化只做一次 source read，但每个 page 仍独立复核 CRC。该 buffer 随 group locator 生命周期释放，纳入全局/source byte accounting，不能演化为无界 reader 私有 cache。`storage-delta` 的 projected merge 对 Base、Run 和 captured memtable 执行统一 k-way merge：
 
 1. 消费每个 ID 的全部 `commit <= snapshot` headers；
 2. 检测跨 source 相同 MVCC key；
@@ -84,7 +88,9 @@ memtable 行使用 inline deferred payload，语义与 file locator一致。visi
 
 v3 lazy scan 首版不向现有 decoded-row cache插入半成品，避免同一 key 两种对象破坏精确 accounting。后续 metadata cache必须由数据库级统一 byte/entry budget注册，不得按 reader 私有缓存。已有完整 row cache命中可作为正确性等价快路，但不能改变 source error语义。
 
-新增单调指标：format v2/v3 reader数、metadata read calls/bytes、payload materialization count/bytes/pages、avoided payload bytes、page checksum errors、lazy visitor early-stops。benchmark同时报告 source总量和逻辑payload量，不能用 OS page cache命中冒充磁盘读取下降。
+新增单调指标：format v2/v3 reader数、metadata extents/read calls/bytes、payload materialization count、payload pages/extents、extent cache hits、encoded/read bytes、decoded/logical bytes、avoided payload bytes、checksum/decompress CPU、page checksum/decompression errors和lazy visitor early-stops。benchmark同时报告 source总量、逻辑payload量、`/proc/self/io`、读写放大和设备队列背景，不能用 OS page cache命中冒充磁盘读取下降。
+
+同步 positioned read 是 HDD 默认 backend：单 scan 的每设备 outstanding depth 保持浅且有界，前台点查可抢占尚未提交的低优先级预取。direct I/O、mmap 或 `io_uring` 只有在指定 HDD/NVMe 的 cold/受控缓存、并发、取消、短读、介质错误和双架构矩阵均通过且端到端至少改善 10% 时才可默认启用；异步接口不得改变 durability 或错误原子性。
 
 未来 `RowGroupPruner` 只能返回 `Keep` 或“有证明地排除”。type summary本身不能排除含覆盖版本的group；只有同时证明 ResourceID覆盖关系、snapshot和MVCC边界安全时才可组合。任何未知、陈旧、过预算或错误都回到 Keep/full authority path。
 
@@ -101,9 +107,9 @@ v3 lazy scan 首版不向现有 decoded-row cache插入半成品，避免同一 
 1. v2 fixture继续可读；v3 empty/单/多group、Base、Run inner、混合Manifest和跨架构golden bytes/digest确定。
 2. 每个 authority column、descriptor、page directory/page CRC、unknown required/optional、range overflow/overlap/gap、truncation、bit flip及恶意count均有fail-closed测试，并证明限制在allocation前执行。
 3. randomized history在每个snapshot与完整物化 oracle 对拍，覆盖同ID跨group/segment、Put→Delete、类型A→B→A、未来版本、同commit冲突和visitor早停。
-4. instrumentation证明非命中大payload不触发page read，命中只读覆盖pages；返回payload逐字节等于full cursor，source错误不返回部分batch。
-5. `/dev-data` production 100k/1m按小/大payload、1%/50%/100%类型选择率报告open、metadata/payload/source bytes、scan P50/P95/P99、RSS、吞吐、物理放大和oracle digest；1%选择率source bytes至少下降50%，P95至少改善20%，100%选择率P95回退不超过5%。
-6. x86-64与ARM64原生quality、audit、HTTP E2E以及两个方向的v3 backup消费全部成功；格式和scalar结果完全一致。
+4. instrumentation证明非命中大payload不触发page read，authority metadata 每 group 只形成一个连续 source read，单个跨页payload形成有界相邻extent而不是逐页seek，同一extent的连续行复用source bytes；返回payload逐字节等于full cursor，source错误不返回部分batch。
+5. `/dev-data` production 100k/1m按16/32/64 KiB page、256/512 KiB/1 MiB extent、小/大payload、1%/50%/100%类型选择率报告open、metadata/payload/source bytes与extents、scan P50/P95/P99、RSS、CPU、吞吐、物理/读/写放大和oracle digest；1%选择率source bytes至少下降50%，P95至少改善20%，100%选择率P95回退不超过5%。持久虚拟盘数据只能作为架构裁决；发布 HDD 声明必须来自记录型号、文件系统、scheduler、cache状态和实际物理读取量的专用设备。
+6. x86-64与ARM64原生quality、audit、HTTP E2E以及两个方向的v3 backup消费全部成功；格式和scalar结果完全一致。CRC/hash scalar 与 runtime-dispatched backend须通过固定向量、随机差分、损坏定位和 throughput component gate；无至少10%端到端收益不新增自有SIMD代码。
 7. `scripts/check-architecture.sh`继续阻断单文件超过3,000行、平台相关持久布局、无依据的SIMD/异步I/O默认和正式文档中的参考工程标识。
 
 ## 影响
