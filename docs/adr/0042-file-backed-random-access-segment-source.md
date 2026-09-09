@@ -1,6 +1,6 @@
 # ADR-0042：文件后端的随机访问 Segment Source
 
-状态：Implemented（本地门禁通过，跨架构门禁运行中）
+状态：Implemented
 日期：2026-09-09
 
 ## 背景
@@ -87,3 +87,5 @@ file backend把稳定encoded bytes从heap移到内核文件缓存，随机cache 
 两次Base open source bytes都精确为175,206,958，等于四个活动Base文件总长，证明Manifest与格式深验融合为一遍；source errors均为0。相对共享memory region相邻样本492,536 KiB，峰值下降约96.5%；相对其Run/Base point P95 100/98 µs没有回退；相对数据库级cache基线scan 332.935/330.196 ms，第二次约回退4.60%/4.49%，低于10%。文件大小因默认group从4,096调至2,048而由175,158,402增至175,206,958 bytes（约+0.028%），物理放大仍为1.000×，两次oracle digest均为`f8f3d1ac6bf8e674731002d40f21e447d78c37ccd0606d0d3df7ca52424af621`。
 
 这些是热OS页缓存、单线程的架构裁决样本，不是HDD/NVMe容量SLA；指定介质冷缓存、并发、30样本置信区间与原生双架构性能仍属于外部发布认证。当前结果继续否决默认mmap、direct I/O或`io_uring`。
+
+提交 `1b4b070` 的远端 CI run `34312168465` 已在原生 Linux x86-64 与 ARM64 上分别通过 architecture、fmt、strict Clippy、全workspace测试、locked production build和HTTP checkpoint/backup/restart E2E；audit及`portable-x86-64-to-arm64`、`portable-arm64-to-x86-64`两个备份互换作业同时成功。因此本ADR的双架构格式/source契约门禁已经闭合。
