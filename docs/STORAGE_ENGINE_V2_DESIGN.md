@@ -1,6 +1,6 @@
 # Storage Engine v2 模块化详细设计
 
-状态：Phase 1/2/3/4 implemented；file-backed large-output sink 已按 ADR-0039 完成细节设计、尚未实现，typed property columns 待独立设计
+状态：Phase 1/2/3/4 implemented；Base file-backed output已实现，Delta Run output已按ADR-0040设计、尚待完成门禁，file-backed reader与typed property columns待独立设计
 
 决策来源：[ADR-0027](adr/0027-columnar-base-and-delta-store.md)
 
@@ -12,7 +12,7 @@ Phase 4 的 Manifest v4 有序 Base 范围目录、ResourceID 原子分段、可
 
 跨 x86-64/ARM64 的 canonical 格式、CPU kernel registry、SIMD runtime dispatch、可选 Linux 异步 I/O、durability 顺序、精细 workload/统计方法和默认启用阈值由 [ADR-0031](adr/0031-cross-architecture-performance-and-io-acceleration.md) 约束。multi-Base scalar/blocking 基线和 profile 先完成；任何硬件 backend 在独立测量通过前不得直接成为生产默认。
 
-首轮 1m multi-Base profile 发现无界 decoded row-group cache 仍使峰值 RSS 随全库增长；局部双维度 limit、LRU 并发协议和 oversized bypass 见 [ADR-0032](adr/0032-bounded-row-group-cache.md)，当前生产所有权已由 ADR-0036 收敛为数据库级 pool 和活动集合整体准入。随后 profile 又定位 compaction 全量 merge/双份逻辑验证，已按 [ADR-0034](adr/0034-streaming-delta-compaction.md) 改为 canonical byte identity、deep reopen 与流式编码。完整输出 Vec 的剩余所有权与原子文件 sink 边界见 [ADR-0039](adr/0039-file-backed-segment-output.md)；SIMD 与异步 I/O 仍须分别通过真实介质收益门禁。
+首轮 1m multi-Base profile 发现无界 decoded row-group cache 仍使峰值 RSS 随全库增长；局部双维度 limit、LRU 并发协议和 oversized bypass 见 [ADR-0032](adr/0032-bounded-row-group-cache.md)，当前生产所有权已由 ADR-0036 收敛为数据库级 pool 和活动集合整体准入。随后 profile 又定位 compaction 全量 merge/双份逻辑验证，已按 [ADR-0034](adr/0034-streaming-delta-compaction.md) 改为 canonical byte identity、deep reopen 与流式编码。完整输出 Vec 的剩余所有权与原子文件 sink 边界见 [ADR-0039](adr/0039-file-backed-segment-output.md)，Base checkpoint已默认采用；Delta Run非零region及双层envelope见 [ADR-0040](adr/0040-file-backed-delta-run-output.md)。SIMD 与异步 I/O 仍须分别通过真实介质收益门禁。
 
 ## 目标与非目标
 

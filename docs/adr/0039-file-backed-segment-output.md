@@ -1,6 +1,6 @@
 # ADR-0039：文件后端的有界 Columnar 输出
 
-状态：Accepted
+状态：Implemented（Base checkpoint）
 日期：2026-09-09
 
 ## 背景
@@ -64,3 +64,11 @@ multi-Base checkpoint 从 segment 第一行开始直接写入本目标目录的 
 ## 非目标与影响
 
 本切片不改变 Columnar v2 bytes、不宣称冷缓存 HDD SLA、不引入 direct I/O，也不解决 reader 长期持有完整 encoded bytes。它消除发布窗口的多份大对象并建立后续 file-backed run/reader 的复用边界。额外一次有界顺序 hash/read是 header 回填后获得最终强摘要所必需；是否用并行 checksum或异步队列必须另有测量和 ADR。
+
+## 实现与验证证据
+
+提交 `d7d71bf` 实现泛型 region-0 sink、RAII staged publisher、integrity对拍及 Base checkpoint默认切换。memory/file sink canonical identity、abandon/race cleanup、接近空间上限时 bytes单计与 hard-link entry双预留均有直接测试；本地 strict Clippy、全部测试、locked production build、架构检查和完整 HTTP E2E通过。
+
+同一 `/dev-data` production 1m workload复跑两次。第二次为 publish 45.50k rows/s、Run/Base point P95 95/94 µs、checkpoint 2.211 s、峰值 RSS 819,504 KiB、物理放大 1.000×；相对前一实现 869,072 KiB峰值下降约 5.70%，通过本 ADR 默认启用门槛。首轮峰值 821,296 KiB、checkpoint 2.672 s，Run point P95曾出现与变更路径无关的115 µs噪声，复跑前未忽略该失败样本。两轮 oracle digest均为 `f8f3d1ac6bf8e674731002d40f21e447d78c37ccd0606d0d3df7ca52424af621`。
+
+2026-09-09 GitHub Actions run `34296290582` 中，`quality-x86-64`、`quality-arm64`、`audit`、`portable-x86-64-to-arm64` 与 `portable-arm64-to-x86-64` 全部成功。Delta Run sink与file-backed reader仍分别由 ADR-0040及后续设计处理，因此本状态只表示 Base checkpoint实现完成。
