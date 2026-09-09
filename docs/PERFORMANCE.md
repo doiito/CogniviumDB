@@ -37,6 +37,8 @@ Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善�
 
 已增加 auto/portable 独立进程 Raw/adaptive 文件逐字节对拍、eager/lazy/损坏及膨胀限制测试；原生双架构 CI 的四组合 E2E 和跨 kernel 双向备份是功能硬门禁，不替代以上 pending 性能要求。
 
+另对代码提交 `762e10b` 执行[100k 实际文件组件诊断](performance-reports/2026-09-09-crc-admission-file-100k.json)：100k × 128 B、Raw、10 次 freeze/2 次 compaction、Run/Base 各 30 次完整 100k 行 scan，覆盖 reopen、checkpoint、pin/reclaim 与后续更新/删除。发布 65.9k/s，Run/Base scan P95 为 30.94/29.65 ms，单次 checkpoint 294.3 ms，最大编码缓冲 2048 行/555264 B，峰值 RSS 35400 KiB。实际 storage write 49,205,248 B、read 0 B，说明读命中 OS cache；不是 HDD 冷读。该样本不能与此前 58.7k/s 非配对运行直接归因比较，也不代替 30 次独立维护或全进程超内存验收。
+
 ## WAL 前候选构造与发布成本（ADR-0047）
 
 2026-09-09，x86-64、production、WSL2、非独占宿主机。[原始 JSON](performance-reports/2026-09-09-prepared-publication.json) 位于 `/dev-data` ext4；数据操作在内存中，每配置 30 个样本，持有一个旧 snapshot。完整行对拍，prepare 期间 head 不变、cancel 恢复额度、publish 不增加 retained peak。没有 WAL/fsync/自动 freeze，不称 HDD 或 HTTP 性能。
