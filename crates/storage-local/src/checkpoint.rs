@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_storage_api::Checkpoint;
-use cognivium_storage_delta::SortedRunEncoder;
+use cognivium_storage_delta::{PhysicalMergeCursor, SortedRunEncoder};
 use cognivium_types::CommitSeq;
 
 use crate::checkpoint_writer;
@@ -35,7 +35,7 @@ impl LocalStorage {
                 state.manifest.clone(),
                 state.bases.clone(),
                 state.runs.clone(),
-                state.delta.snapshot().rows_through(target),
+                state.delta.snapshot().cursor(),
                 next_delta,
             )
         };
@@ -57,12 +57,11 @@ impl LocalStorage {
                     .map(|(_, run)| run.reader()),
             )
             .collect::<Vec<_>>();
-        let published = checkpoint_writer::publish_bases(
+        let mut cursor = PhysicalMergeCursor::through_delta(&readers, delta_rows, target)?;
+        let published = checkpoint_writer::publish_sorted_bases(
             &self.directory,
             generation,
-            &readers,
-            delta_rows,
-            target,
+            std::iter::from_fn(move || cursor.next_row().transpose()),
             &self.config,
             &self.row_group_cache,
         )?;

@@ -9,8 +9,11 @@ use cognivium_common::{Result, StableError};
 use cognivium_storage_columnar::{
     PhysicalRow, RowGroupCachePool, SegmentReader, SortedSegmentEncoder,
 };
+#[cfg(test)]
 use cognivium_storage_delta::PhysicalMergeCursor;
-use cognivium_types::{CommitSeq, ResourceId};
+#[cfg(test)]
+use cognivium_types::CommitSeq;
+use cognivium_types::ResourceId;
 
 use crate::config::LocalStorageConfig;
 use crate::manifest::{self, BaseBinding};
@@ -148,7 +151,8 @@ fn base_limits(config: &LocalStorageConfig) -> cognivium_storage_columnar::Colum
     limits
 }
 
-pub(crate) fn publish_bases(
+#[cfg(test)]
+fn publish_bases(
     directory: &Path,
     generation: u64,
     readers: &[&SegmentReader],

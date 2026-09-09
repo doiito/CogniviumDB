@@ -7,10 +7,13 @@ use cognivium_storage_columnar::{
 };
 use cognivium_types::{CommitSeq, ResourceId};
 
+use crate::DeltaCursor;
+
 #[derive(Debug)]
 enum SourceCursor {
     Segment(Box<SegmentCursor>),
     Rows(std::vec::IntoIter<PhysicalRow>),
+    Delta(DeltaCursor),
 }
 
 impl SourceCursor {
@@ -18,6 +21,7 @@ impl SourceCursor {
         match self {
             Self::Segment(cursor) => cursor.next_row(),
             Self::Rows(cursor) => Ok(cursor.next()),
+            Self::Delta(cursor) => Ok(cursor.next().map(|row| (**row).clone())),
         }
     }
 }
@@ -68,14 +72,32 @@ impl PhysicalMergeCursor {
         tail: Vec<PhysicalRow>,
         upper_commit: Option<CommitSeq>,
     ) -> Result<Self> {
+        verify_sorted(&tail)?;
+        Self::from_tail(readers, SourceCursor::Rows(tail.into_iter()), upper_commit)
+    }
+
+    pub fn with_delta(readers: &[&SegmentReader], delta: DeltaCursor) -> Result<Self> {
+        Self::from_tail(readers, SourceCursor::Delta(delta), None)
+    }
+
+    pub fn through_delta(
+        readers: &[&SegmentReader],
+        delta: DeltaCursor,
+        upper_commit: CommitSeq,
+    ) -> Result<Self> {
+        Self::from_tail(readers, SourceCursor::Delta(delta), Some(upper_commit))
+    }
+
+    fn from_tail(
+        readers: &[&SegmentReader],
+        tail: SourceCursor,
+        upper_commit: Option<CommitSeq>,
+    ) -> Result<Self> {
         let mut sources = readers
             .iter()
             .map(|reader| SourceCursor::Segment(Box::new(reader.cursor())))
             .collect::<Vec<_>>();
-        if !tail.is_empty() {
-            verify_sorted(&tail)?;
-            sources.push(SourceCursor::Rows(tail.into_iter()));
-        }
+        sources.push(tail);
         let mut cursor = Self {
             sources,
             heap: BinaryHeap::new(),
@@ -191,14 +213,14 @@ fn row_key(row: &PhysicalRow) -> (&ResourceId, CommitSeq) {
 #[derive(Debug)]
 enum LazySourceCursor {
     Segment(Box<LazyRowCursor>),
-    Rows(std::vec::IntoIter<LazyPhysicalRow>),
+    Delta(DeltaCursor),
 }
 
 impl LazySourceCursor {
     fn next_row(&mut self) -> Result<Option<LazyPhysicalRow>> {
         match self {
             Self::Segment(cursor) => cursor.next_row(),
-            Self::Rows(cursor) => Ok(cursor.next()),
+            Self::Delta(cursor) => Ok(cursor.next().map(LazyPhysicalRow::retained)),
         }
     }
 }
@@ -240,20 +262,12 @@ pub(crate) struct LazyMergeCursor {
 }
 
 impl LazyMergeCursor {
-    pub(crate) fn new(readers: &[&SegmentReader], tail: Vec<PhysicalRow>) -> Result<Self> {
+    pub(crate) fn new(readers: &[&SegmentReader], tail: DeltaCursor) -> Result<Self> {
         let mut sources = readers
             .iter()
             .map(|reader| LazySourceCursor::Segment(Box::new(reader.lazy_cursor())))
             .collect::<Vec<_>>();
-        if !tail.is_empty() {
-            verify_sorted(&tail)?;
-            sources.push(LazySourceCursor::Rows(
-                tail.into_iter()
-                    .map(LazyPhysicalRow::inline)
-                    .collect::<Vec<_>>()
-                    .into_iter(),
-            ));
-        }
+        sources.push(LazySourceCursor::Delta(tail));
         let mut cursor = Self {
             sources,
             heap: BinaryHeap::new(),

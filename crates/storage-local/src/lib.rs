@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Result, SharedMemoryBudget, StableError};
 use cognivium_storage_api::{
     Checkpoint, CommitReceipt, MutationBatch, MutationOperation, PreparedWrite, SnapshotReader,
     StorageEngine,
@@ -49,6 +49,9 @@ pub struct StorageMaintenanceSnapshot {
     pub durable_delta_watermark: CommitSeq,
     pub memtable_rows: usize,
     pub memtable_bytes: usize,
+    pub memtable_retained_bytes: usize,
+    pub memtable_retained_peak_bytes: usize,
+    pub memtable_retained_limit_bytes: usize,
     pub base_segments: usize,
     pub base_rows: u64,
     pub base_bytes: u64,
@@ -192,6 +195,7 @@ pub struct LocalStorage {
     state: RwLock<State>,
     maintenance: Mutex<()>,
     row_group_cache: RowGroupCachePool,
+    delta_budget: SharedMemoryBudget,
     point_gets_total: Arc<AtomicU64>,
     point_base_readers_touched_total: Arc<AtomicU64>,
 }
@@ -223,7 +227,8 @@ impl LocalStorage {
         );
         let startup = lifecycle::reconcile_startup(&directory, &manifest, &config)?;
         let head = manifest.durable_delta_watermark;
-        let delta = DeltaMemTable::new(config.delta_limits())?;
+        let delta_budget = SharedMemoryBudget::new(config.memtable_retained_hard_bytes);
+        let delta = DeltaMemTable::with_budget(config.delta_limits(), delta_budget.clone())?;
         Ok(Self {
             directory,
             config,
@@ -263,6 +268,7 @@ impl LocalStorage {
             }),
             maintenance: Mutex::new(()),
             row_group_cache,
+            delta_budget,
             point_gets_total: Arc::new(AtomicU64::new(0)),
             point_base_readers_touched_total: Arc::new(AtomicU64::new(0)),
         })
@@ -412,12 +418,16 @@ impl LocalStorage {
                 .and_then(|bytes| bytes.checked_div(active_bytes))
                 .unwrap_or(u64::MAX)
         };
+        let retained = self.delta_budget.usage();
         Ok(StorageMaintenanceSnapshot {
             logical_head: state.head,
             base_watermark: state.manifest.base_watermark,
             durable_delta_watermark: state.manifest.durable_delta_watermark,
             memtable_rows: state.delta.len(),
             memtable_bytes: state.delta.logical_bytes(),
+            memtable_retained_bytes: retained.used,
+            memtable_retained_peak_bytes: retained.peak,
+            memtable_retained_limit_bytes: retained.limit,
             base_segments,
             base_rows,
             base_bytes,

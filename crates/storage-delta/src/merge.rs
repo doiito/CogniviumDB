@@ -28,7 +28,7 @@ pub fn visible_rows_readers(
     delta: &DeltaSnapshot,
     snapshot: CommitSeq,
 ) -> Result<Vec<PhysicalRow>> {
-    let mut cursor = PhysicalMergeCursor::new(readers, delta.all_rows())?;
+    let mut cursor = PhysicalMergeCursor::with_delta(readers, delta.cursor())?;
     let mut output = Vec::new();
     let mut current_id = None;
     let mut visible = None;
@@ -124,7 +124,7 @@ pub fn visit_visible_puts_of_type_readers(
     if can_stream_unique_type(readers, delta, type_url, snapshot) {
         return visit_unique_type_rows(readers, snapshot, batch_rows, visitor);
     }
-    let mut cursor = LazyMergeCursor::new(readers, delta.all_rows())?;
+    let mut cursor = LazyMergeCursor::new(readers, delta.cursor())?;
     let mut batch = Vec::with_capacity(batch_rows.min(65_536));
     let mut current_id = None;
     let mut visible = None;

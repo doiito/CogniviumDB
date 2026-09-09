@@ -26,6 +26,10 @@ post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run
 
 ## 故障处置
 
+`--memtable-retained-bytes` / `COGNIVIUM_MEMTABLE_RETAINED_BYTES` 设置数据库唯一 delta retained pool，默认 2 GiB，0 非法。指标为 `storage_memtable_retained_bytes`、`storage_memtable_retained_peak_bytes`、`storage_memtable_retained_limit_bytes`；`storage_memtable_bytes` 仍是活跃行的 logical bytes。快照不复制树或 payload，但长读者会保留旧节点；flush/checkpoint/迁移后活跃行可为 0 而 retained 非 0，这是正常 pin。达到限额返回可重试 `STORAGE_BACKPRESSURE`；释放旧 reader 后才恢复额度，不能靠新建 memtable 绕过。估计覆盖节点、entry、行、各自所有的 buffer 和保守分配开销，不等于 allocator RSS 或进程上限。
+
+存储 `prepare` 当前只验证批次语义与逻辑大小，retained admission 发生在 `publish`。Engine 若在 WAL durable 后遇到该反压，会保留已提交事务、标记 not-ready，并拒绝落后存储的权威读取及后续提交；需要在释放 reader/合理配置容量后重开重放。不得把失败重试当成事务未提交或更换幂等键。将保留预算预留推进到 WAL 前且保证发布消费同一 reservation，是后续生产 admission 的必要工作；当前版本仍为 Production Preview。
+
 服务和离线 checkpoint 的 `--row-group-cache-bytes` / `COGNIVIUM_ROW_GROUP_CACHE_BYTES` 设置唯一 pool 的 byte 上限，默认 64 MiB，0 为非法值。超预算 point 按 ADR-0044 先归并 Base/Run/memtable 可见头部，仅物化 winner；完整集合可容纳时保留整行 cache 策略。该额度只约束存储 row-group cache，当前 Engine 恢复的完整内存状态和索引另有占用，不能将其用作进程内存上限。
 
 - current segment 尾部不完整 WAL：启动时忽略，随后 append 前截到最后有效偏移。

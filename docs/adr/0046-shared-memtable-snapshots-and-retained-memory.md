@@ -1,6 +1,6 @@
 # ADR 0046：共享 memtable 快照与保留内存硬限额
 
-- 状态：Accepted；先设计，再实现与验证
+- 状态：Partially implemented；共享路径与预算已实现，生产 admission/性能认证仍待完成
 - 日期：2026-09-09
 - 关联：ADR-0044/0045；HDD 低内存、活跃写入查询、模块化与双架构硬门禁
 
@@ -43,3 +43,9 @@ lazy delta cursor 返回共享行 locator，仅在 winner 被物化时复制 pay
 - 性能：1k/10k（可扩展 100k）× 128 B/4 KiB，非空 memtable；快照、snapshot+point、持有 reader 时的写入、顺序 cursor/early stop、freeze/checkpoint 分项。与真实旧 BTree 深 clone 对照，至少 30 批次、完整结果 oracle、分位数/样本分布、retained bytes/peak、写入回归和快照随规模增长趋势。
 - 文件与 Engine 集成在 `/dev-data`；CPU/memory-only 对照明确不称 HDD I/O。补充 checkpoint 后再写入的 HTTP 当前/历史 GET，不能只在空 memtable 断言性能。
 - fmt/clippy/full tests、3000 行/依赖方向/正式文档门禁、Raw/压缩 E2E、原生 x86-64/ARM64、双向备份互操作全部阻断。结果与未完成范围写入 PERFORMANCE 和需求矩阵。
+
+## 实现边界与后续必做项
+
+共享有序树、流式 delta 输入、数据库唯一 retained pool 和 CLI/指标已接入；持久格式与 CRC/压缩契约不变。`Retained<PhysicalRow>` 直接拥有 reservation，防止 map entry 先释放而 deferred locator 仍持有 payload 时漏计。显式 Vec helper 仅供兼容/测试，生产 merge/维护不依赖它们。
+
+现有 StorageEngine 的 prepare/publish 边界尚未把 retained 预留带到 WAL 前；长 reader 使 publish admission 失败时，Engine 的已提交 WAL 必须重放、readiness 失败且后续提交/权威读取拒绝。下一步必须设计可消费的 prepared reservation 与维护/并发发布协调，不能用 prepare 时的瞬时 used 检查代替真正预留。其他 pending：顺序全 scan、freeze/checkpoint 的 30 样本回归与并发干扰、100k/超内存、原生 ARM64 性能、独占真实 HDD/NVMe/cold cache 与全进程 governor。共享 AVL 的纯写入成本须继续量化，不能仅凭 snapshot 加速宣布存储性能全部达标。

@@ -11,7 +11,7 @@ pub use compact::{CompactionBuildStats, compact_run_bytes, compact_run_into, com
 pub use cursor::{
     PhysicalMergeCursor, merge_physical_rows, merge_physical_rows_through, rows_after,
 };
-pub use memtable::{DeltaLimits, DeltaMemTable, DeltaSnapshot};
+pub use memtable::{DeltaCursor, DeltaLimits, DeltaMemTable, DeltaSnapshot, SharedDeltaRow};
 pub use merge::{
     visible_puts_of_type, visible_puts_of_type_sources, visible_rows, visible_rows_readers,
     visible_rows_sources, visit_visible_puts_of_type_readers, visit_visible_puts_of_type_sources,
@@ -71,6 +71,7 @@ mod tests {
         DeltaLimits {
             max_rows,
             max_bytes: 1_000_000,
+            max_retained_bytes: 2_000_000,
             columnar: ColumnarLimits {
                 row_group_rows: 2,
                 max_rows: max_rows.max(1_000),

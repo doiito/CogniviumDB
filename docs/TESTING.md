@@ -12,6 +12,10 @@
 
 ## 合并门禁
 
+ADR-0046 增加共享预算并发/溢出/最后所有者释放、持久 AVL 随机 BTreeMap oracle/所有旋转/排序与逆序/替换删除/floor 边界/旧 root/非 Clone value/跨线程 cursor，以及插入、替换、删除预算失败原子性测试。Delta 验证所有版本的历史快照、共享 payload 地址、零 retained 增量快照、批次中途预算失败回滚、lazy locator 脱离 writer/cursor 后仍计费、并发读取与 early stop。真实文件测试覆盖同一 pool 在 freeze/checkpoint/历史迁移和旧 writer Drop 后的 pin、反压与释放恢复、任意 target checkpoint 和 reopen。HTTP E2E 在 checkpoint 重启后追加两个 Resource 版本，检查非空 memtable、retained 指标、当前值、历史值及关闭区间。
+
+手动非空 memtable A/B：设置 `COGNIVIUM_MEMTABLE_BENCH_REPORT` 为持久目录内尚不存在的 JSON，运行 `cargo test --locked --offline --profile production -p cognivium-storage-delta memtable::bench::active_memtable_ab -- --ignored --nocapture`。1k/10k × 128 B/4 KiB，30 组交替顺序；分别测 snapshot、snapshot+point、首 16 行 cursor、固定旧 reader 下写入和 used/peak。对照是原 BTree 深拷贝；纯写入对照不含共同 admission 校验，作为容器成本基线单列。报告保留全部样本；这是 CPU/内存实验，不计 WAL、HDD 吞吐或进程 RSS。不能把普通 CI 跳过该 ignored 测试算作性能通过。
+
 ADR-0044 增加跨 source/group deferred point、逐 snapshot 随机历史独立 oracle、被更新版本覆盖的重复 commit、tombstone/内存 winner 零文件 payload、metadata/胜出 payload CRC 与短读拒绝、v2/v3 一致性、缓存 pin 和真实文件 freeze/checkpoint/reopen 测试。ADR-0045 的新增门禁覆盖历史增补重复/冲突/乱序/中途失败/空间限制、原 Manifest 不变、多段输出、旧 reader pin、旧 record-only Base/Run/WAL tail 迁移和幂等 reopen、对象/closure/coverage 物理头部与身份错误、提交前 projection 限额、清空内存历史后的文件 API 读取及有界逻辑 ID 顺序。HTTP restart E2E 检查历史 Claim 关闭区间，并在 Resource GET 前后比较 storage point 增量；压缩配置以 `COGNIVIUM_ROW_GROUP_CACHE_BYTES=1` 验证零缓存驻留/插入、v3 reader 与实际 metadata 读取。其他查询仍依赖全量 Engine 状态，这不是超内存 HTTP 验收。
 
 手动 Engine 文件权威诊断：设置 `COGNIVIUM_AUTHORITY_BENCH_ROOT` 为持久目录、`COGNIVIUM_AUTHORITY_BENCH_REPORT` 为该目录内尚不存在的 JSON，执行 `cargo test --locked --offline -p cogniviumdb --lib --profile production engine::authority::bench::persistent_engine_authority -- --ignored --nocapture`。Raw/adaptive × 1-byte/64-MiB cache，1000 Resource、每个两版本、4 KiB 属性，30 个同进程交替批次，每批 64 点；当前/历史结果逐对象与旧内存路径对拍，记录读取字节、物化、P50/P95/P99、批次原始数据、checkpoint/reopen 与 Base 大小。它是 Engine API 而非 HTTP 延迟，不把引入文件 I/O 相对全内存 oracle 的成本描述为加速。

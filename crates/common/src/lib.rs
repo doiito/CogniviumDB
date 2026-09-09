@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod memory;
+pub use memory::{MemoryReservation, MemoryUsage, Retained, SharedMemoryBudget};
+
 use std::fmt;
 use std::time::{Duration, Instant};
 

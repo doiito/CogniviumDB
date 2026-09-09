@@ -35,7 +35,7 @@ impl LocalStorage {
                 .map(CommitSeq)
                 .ok_or_else(|| limit("delta coverage sequence exhausted"))?;
             let end = state.head;
-            let rows = state.delta.snapshot().rows_through(end);
+            let rows = state.delta.snapshot();
             let mut next_delta = state.delta.clone();
             next_delta.remove_through(end)?;
             (
@@ -59,9 +59,10 @@ impl LocalStorage {
         let staged = publisher::stage_immutable(&self.directory, &name)?;
         let mut encoder =
             SortedRunEncoder::with_sink(staged, start, end, 0, self.config.columnar.clone())?;
-        for row in rows {
-            encoder.push(row)?;
+        for row in rows.cursor().filter(|row| row.commit_seq <= end) {
+            encoder.push((**row).clone())?;
         }
+        drop(rows);
         let (staged, encoded) = encoder.finish_into()?;
         lifecycle::ensure_output_space(&self.directory, 0, 1, &self.config)?;
         let output_bytes = encoded.encoded_bytes;

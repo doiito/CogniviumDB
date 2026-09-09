@@ -355,6 +355,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-persistent-map"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+]
+
+[[package]]
 name = "cognivium-query"
 version = "0.1.0"
 dependencies = [
@@ -416,9 +423,11 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "cognivium-common",
+ "cognivium-persistent-map",
  "cognivium-storage-columnar",
  "cognivium-types",
  "crc32fast",
+ "serde_json",
 ]
 
 [[package]]

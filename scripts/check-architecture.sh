@@ -28,6 +28,7 @@ if rg -n 'cognivium-index-memory|cognivium-index-catalog|cognivium-storage-local
   crates/common/Cargo.toml \
   crates/interval/Cargo.toml \
   crates/ordered-statistics/Cargo.toml \
+  crates/persistent-map/Cargo.toml \
   crates/wal/Cargo.toml; then
   echo 'architecture violation: a foundation crate depends on a concrete or high-level crate' >&2
   exit 1
@@ -37,6 +38,7 @@ if rg -n 'unsafe[[:space:]]*\{' \
   crates/common \
   crates/interval \
   crates/ordered-statistics \
+  crates/persistent-map \
   crates/scalar \
   crates/types \
   crates/storage-api \

@@ -1,13 +1,21 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{MemoryUsage, Result, Retained, SharedMemoryBudget, StableError};
+use cognivium_persistent_map::{Cursor, PersistentMap};
 use cognivium_storage_columnar::{ColumnarLimits, PhysicalRow};
 use cognivium_types::{CommitSeq, ResourceId};
+
+type Key = (ResourceId, CommitSeq);
+pub type SharedDeltaRow = Arc<Retained<PhysicalRow>>;
+type Rows = PersistentMap<Key, SharedDeltaRow>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeltaLimits {
     pub max_rows: usize,
     pub max_bytes: usize,
+    /// Shared by live roots, old snapshots and deferred row handles.
+    pub max_retained_bytes: usize,
     pub columnar: ColumnarLimits,
 }
 
@@ -16,6 +24,7 @@ impl Default for DeltaLimits {
         Self {
             max_rows: 100_000,
             max_bytes: 512 * 1024 * 1024,
+            max_retained_bytes: 1024 * 1024 * 1024,
             columnar: ColumnarLimits::default(),
         }
     }
@@ -24,7 +33,7 @@ impl Default for DeltaLimits {
 impl DeltaLimits {
     pub fn validate(&self) -> Result<()> {
         self.columnar.validate()?;
-        if self.max_rows == 0 || self.max_bytes == 0 {
+        if self.max_rows == 0 || self.max_bytes == 0 || self.max_retained_bytes == 0 {
             return Err(StableError::new(
                 "INVALID_DELTA_LIMITS",
                 "delta memtable limits are invalid",
@@ -34,66 +43,105 @@ impl DeltaLimits {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct DeltaSnapshot {
-    rows: BTreeMap<(ResourceId, CommitSeq), PhysicalRow>,
+    rows: Rows,
     logical_bytes: usize,
+}
+
+impl Default for DeltaSnapshot {
+    fn default() -> Self {
+        Self {
+            rows: Rows::new(SharedMemoryBudget::new(0)),
+            logical_bytes: 0,
+        }
+    }
 }
 
 impl DeltaSnapshot {
     pub fn len(&self) -> usize {
         self.rows.len()
     }
-
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
-
     pub const fn logical_bytes(&self) -> usize {
         self.logical_bytes
+    }
+    pub fn retained_usage(&self) -> MemoryUsage {
+        self.rows.budget().usage()
     }
 
     pub fn visible(&self, id: &ResourceId, snapshot: CommitSeq) -> Option<&PhysicalRow> {
         self.rows
-            .range((id.clone(), CommitSeq(0))..=(id.clone(), snapshot))
-            .next_back()
-            .map(|(_, row)| row)
+            .floor(&(id.clone(), snapshot))
+            .filter(|entry| &entry.key.0 == id)
+            .map(|entry| &**entry.value)
     }
 
+    pub fn cursor(&self) -> DeltaCursor {
+        DeltaCursor {
+            rows: self.rows.cursor(),
+        }
+    }
+
+    /// Explicit materializing compatibility helpers; production merges use cursor().
     pub fn visible_rows(&self, snapshot: CommitSeq) -> BTreeMap<ResourceId, PhysicalRow> {
         let mut visible = BTreeMap::new();
-        for row in self.rows.values().filter(|row| row.commit_seq <= snapshot) {
-            visible.insert(row.resource_id.clone(), row.clone());
+        for row in self.cursor().filter(|row| row.commit_seq <= snapshot) {
+            visible.insert(row.resource_id.clone(), (**row).clone());
         }
         visible
     }
 
     pub fn rows_through(&self, target: CommitSeq) -> Vec<PhysicalRow> {
-        self.rows
-            .values()
+        self.cursor()
             .filter(|row| row.commit_seq <= target)
-            .cloned()
+            .map(|row| (**row).clone())
             .collect()
     }
 
     pub fn all_rows(&self) -> Vec<PhysicalRow> {
-        self.rows.values().cloned().collect()
+        self.cursor().map(|row| (**row).clone()).collect()
+    }
+}
+
+#[derive(Debug)]
+pub struct DeltaCursor {
+    rows: Cursor<Key, SharedDeltaRow>,
+}
+
+impl Iterator for DeltaCursor {
+    type Item = SharedDeltaRow;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.rows.next().map(|entry| entry.value.clone())
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct DeltaMemTable {
     limits: DeltaLimits,
-    rows: BTreeMap<(ResourceId, CommitSeq), PhysicalRow>,
+    rows: Rows,
     logical_bytes: usize,
 }
 
 impl DeltaMemTable {
     pub fn new(limits: DeltaLimits) -> Result<Self> {
+        let budget = SharedMemoryBudget::new(limits.max_retained_bytes);
+        Self::with_budget(limits, budget)
+    }
+
+    pub fn with_budget(limits: DeltaLimits, budget: SharedMemoryBudget) -> Result<Self> {
         limits.validate()?;
+        if budget.usage().limit != limits.max_retained_bytes {
+            return Err(StableError::new(
+                "INVALID_DELTA_LIMITS",
+                "shared pool limit does not match delta configuration",
+            ));
+        }
         Ok(Self {
             limits,
-            rows: BTreeMap::new(),
+            rows: Rows::new(budget),
             logical_bytes: 0,
         })
     }
@@ -101,13 +149,14 @@ impl DeltaMemTable {
     pub fn len(&self) -> usize {
         self.rows.len()
     }
-
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
-
     pub const fn logical_bytes(&self) -> usize {
         self.logical_bytes
+    }
+    pub fn retained_usage(&self) -> MemoryUsage {
+        self.rows.budget().usage()
     }
 
     pub fn snapshot(&self) -> DeltaSnapshot {
@@ -123,7 +172,7 @@ impl DeltaMemTable {
         for row in rows {
             self.limits.columnar.validate_row(row)?;
             let key = (row.resource_id.clone(), row.commit_seq);
-            if self.rows.contains_key(&key) || !keys.insert(key) {
+            if self.rows.get(&key).is_some() || !keys.insert(key) {
                 return Err(StableError::new(
                     "DUPLICATE_DELTA_KEY",
                     "delta batch contains an existing MVCC key",
@@ -143,42 +192,59 @@ impl DeltaMemTable {
             .checked_add(added_bytes)
             .ok_or_else(|| limit("delta byte count overflow"))?;
         if final_rows > self.limits.max_rows || final_bytes > self.limits.max_bytes {
-            return Err(StableError {
-                code: "STORAGE_BACKPRESSURE".into(),
-                message: "delta memtable reached its configured hard limit".into(),
-                retryable: true,
-            });
+            return Err(backpressure(
+                "delta memtable reached its configured hard limit",
+            ));
         }
+        // Install only after every reservation succeeds; failure drops the candidate.
+        let mut candidate = self.rows.clone();
         for row in rows {
-            self.rows
-                .insert((row.resource_id.clone(), row.commit_seq), row.clone());
+            let retained = Arc::new(
+                Retained::new(self.rows.budget(), retained_row_heap_bytes(row)?, || {
+                    row.clone()
+                })
+                .map_err(memory_error)?,
+            );
+            let key_heap = row
+                .resource_id
+                .as_str()
+                .len()
+                .checked_add(16)
+                .ok_or_else(|| limit("delta key size overflow"))?;
+            candidate
+                .try_insert_with((row.resource_id.clone(), row.commit_seq), key_heap, || {
+                    retained
+                })
+                .map_err(memory_error)?;
         }
+        self.rows = candidate;
         self.logical_bytes = final_bytes;
         Ok(())
     }
 
     pub fn remove_through(&mut self, target: CommitSeq) -> Result<usize> {
-        let keys = self
-            .rows
-            .iter()
-            .filter(|(_, row)| row.commit_seq <= target)
-            .map(|(key, _)| key.clone())
-            .collect::<Vec<_>>();
-        let removed = keys.len();
+        let mut removed = 0usize;
         let mut removed_bytes = 0usize;
-        for key in keys {
-            let row = self
-                .rows
-                .remove(&key)
-                .ok_or_else(|| corrupt("delta key disappeared during removal"))?;
+        for entry in self.rows.cursor().filter(|entry| entry.key.1 <= target) {
+            removed += 1;
             removed_bytes = removed_bytes
-                .checked_add(logical_row_bytes(&row)?)
-                .ok_or_else(|| corrupt("removed delta byte count overflow"))?;
+                .checked_add(logical_row_bytes(&entry.value)?)
+                .ok_or_else(|| limit("removed delta byte count overflow"))?;
         }
-        self.logical_bytes = self
+        let bytes = self
             .logical_bytes
             .checked_sub(removed_bytes)
-            .ok_or_else(|| corrupt("delta logical bytes underflow"))?;
+            .ok_or_else(|| StableError::new("DELTA_CORRUPT", "delta logical bytes underflow"))?;
+        if removed == self.rows.len() {
+            self.rows.clear();
+        } else {
+            let mut candidate = self.rows.clone();
+            for entry in self.rows.cursor().filter(|entry| entry.key.1 <= target) {
+                candidate.try_remove(&entry.key).map_err(memory_error)?;
+            }
+            self.rows = candidate;
+        }
+        self.logical_bytes = bytes;
         Ok(removed)
     }
 }
@@ -193,10 +259,37 @@ fn logical_row_bytes(row: &PhysicalRow) -> Result<usize> {
         .ok_or_else(|| limit("delta row byte count overflow"))
 }
 
-fn corrupt(message: impl Into<String>) -> StableError {
-    StableError::new("DELTA_CORRUPT", message)
+fn retained_row_heap_bytes(row: &PhysicalRow) -> Result<usize> {
+    // Clones use exact lengths; three separately owned buffers get overhead.
+    row.resource_id
+        .as_str()
+        .len()
+        .checked_add(row.type_url.len())
+        .and_then(|n| n.checked_add(row.payload.len()))
+        .and_then(|n| n.checked_add(3 * 16))
+        .ok_or_else(|| limit("delta retained row size overflow"))
 }
 
+fn memory_error(error: StableError) -> StableError {
+    if error.code == "MEMORY_BUDGET_EXCEEDED" {
+        backpressure(error.message)
+    } else {
+        error
+    }
+}
+fn backpressure(message: impl Into<String>) -> StableError {
+    StableError {
+        code: "STORAGE_BACKPRESSURE".into(),
+        message: message.into(),
+        retryable: true,
+    }
+}
 fn limit(message: impl Into<String>) -> StableError {
     StableError::new("DELTA_LIMIT", message)
 }
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod bench;

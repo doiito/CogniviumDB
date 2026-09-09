@@ -32,7 +32,7 @@ impl LocalStorage {
                 state.manifest.clone(),
                 state.bases.clone(),
                 state.runs.clone(),
-                state.delta.snapshot().rows_through(expected_head),
+                state.delta.snapshot().cursor(),
             )
         };
         let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
@@ -41,7 +41,7 @@ impl LocalStorage {
             .map(Arc::as_ref)
             .chain(runs.iter().map(|run| run.reader()))
             .collect::<Vec<_>>();
-        let mut existing = PhysicalMergeCursor::through(&readers, delta_rows, expected_head)?;
+        let mut existing = PhysicalMergeCursor::through_delta(&readers, delta_rows, expected_head)?;
         let mut history = history.into_iter();
         let mut previous = None;
         let mut next_history = || -> Result<Option<PhysicalRow>> {
@@ -128,7 +128,8 @@ impl LocalStorage {
             runs: Vec::new(),
         };
         let retired = lifecycle::retired_between(&old_manifest, &bases, &runs, &next_manifest)?;
-        let next_delta = DeltaMemTable::new(self.config.delta_limits())?;
+        let next_delta =
+            DeltaMemTable::with_budget(self.config.delta_limits(), self.delta_budget.clone())?;
         let bytes = manifest::encode(&next_manifest, &self.config)?;
         lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config)?;
         // All fallible validation precedes publication. Keep the state guard

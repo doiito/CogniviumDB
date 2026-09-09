@@ -338,6 +338,23 @@ echo "${restarted_graph_bundle}" | grep -q 'path:1'
 echo "${restarted_graph_bundle}" | grep -q '"graph_access_operator":"CsrCscGraphExpand"'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
+# Exercise nonempty memtable after all checkpoint/reopen assertions above.
+for active_version in 1 2; do
+  expected_active=null
+  if [[ "${active_version}" = 2 ]]; then expected_active=1; fi
+  active_write="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H "idempotency-key: active-memtable-${active_version}" -d "{\"id\":\"active-memtable\",\"expected_version\":${expected_active},\"payload\":{\"kind\":\"resource\",\"iri\":\"urn:active:${active_version}\",\"scope\":\"e2e\"}}")"
+  assert_contains "${active_write}" '"id":"active-memtable"' 'active memtable write ID'
+  assert_contains "${active_write}" "\"version\":${active_version}" 'active memtable write version'
+done
+active_current="$(curl --fail --silent "http://127.0.0.1:${port}/v1/resources/active-memtable" -H 'authorization: Bearer integration-key')"
+assert_contains "${active_current}" 'urn:active:2' 'active memtable current'
+active_history="$(curl --fail --silent "http://127.0.0.1:${port}/v1/resources/active-memtable?snapshot_seq=57" -H 'authorization: Bearer integration-key')"
+assert_contains "${active_history}" 'urn:active:1' 'active memtable history'
+assert_contains "${active_history}" '"system_to":58' 'active memtable closure'
+active_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
+echo "${active_metrics}" | grep -Eq '"storage_memtable_rows":[1-9][0-9]*'
+echo "${active_metrics}" | grep -Eq '"storage_memtable_retained_bytes":[1-9][0-9]*'
+
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""

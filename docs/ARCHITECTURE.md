@@ -2,7 +2,9 @@
 
 存储组件点查采用 [ADR-0044](adr/0044-mvcc-point-selection-before-payload-reads.md)：通过数据库级完整工作集 admission 选择整行 cache 或先完成 MVCC 的 deferred point；超预算路径先读取所有候选头部，最后只物化 winner。[ADR-0045](adr/0045-logical-object-authority-and-history-migration.md) 将 Resource/Claim 逻辑版本、关闭边界、覆盖标记与 durable record 同批发布。Resource 点查/搜索和 Claim 当前/历史列表在 Engine read guard 内捕获固定文件快照，释放 guard 后读文件；逐行核对物理 commit/type/schema 与 payload 身份，存储落后或损坏不得回退内存。历史增补复用流式 multi-Base writer、完整性验证、Manifest 原子切换与 lease 回收。
 
-恢复仍全量重建 Engine 状态；Cypher、GraphRAG、其他对象域、索引构建/统计与写入验证尚未全部转为文件权威路径。初期迁移排序只保存键和借用引用，但仍随版本数增长。统一全进程预算和移除这些 payload 副本，是超内存生产部署的前置要求。
+[ADR-0046](adr/0046-shared-memtable-snapshots-and-retained-memory.md) 将活跃 memtable 改为不可变共享 AVL：捕获快照只复制 root 引用，更新只构建平衡路径；有序 owned cursor 供 scan、freeze、checkpoint 和历史迁移逐行消费。lazy row 持有 payload 及其 RAII reservation，只有胜出行才物化。一个数据库的所有新旧 memtable、快照和行句柄共享 retained allocation 硬预算，不能通过 flush 或迁移重置额度。
+
+恢复仍全量重建 Engine 状态；Cypher、GraphRAG、其他对象域、索引构建/统计与写入验证尚未全部转为文件权威路径。初期迁移排序只保存键和借用引用，但仍随版本数增长。delta retained estimate 不包含这些内存、预备事务、文件目录、输出和操作系统缓存。统一全进程预算和移除这些 payload 副本，是超内存生产部署的前置要求。
 
 ## 不变量
 
@@ -23,7 +25,9 @@
 - `model`：稳定 API 数据模型、ID、状态机、双时态和值类型。
 - `wal`：带 magic/version/length/CRC/commit-marker 的分段日志、hash chain、Manifest、严格同步和恢复扫描。
 - `storage-columnar`：无 Engine/WAL/文件系统依赖的不可变列式 row-group foundation，提供v2只读兼容与v3可扩展列目录、object-safe codec registry、字典/delta/RLE/bitmap/offset/paged-bytes codec、页级双CRC、raw/adaptive压缩、合并extent读取、内容寻址数据库级cache、MVCC安全延迟物化、有序目录lower-bound和稳定point。
-- `storage-delta`：无 Engine/WAL 依赖的有界有序 MVCC memtable、独立自校验 immutable run、惰性 source cursor、稳定 k-way merge、单 row-group incremental encoder 和无版本回收的流式分层 compaction foundation。
+- `common::memory`：checked 原子共享预算、used/peak/limit 与最后所有者释放的 reservation；计量 allocation estimate，不冒充 RSS。
+- `persistent-map`：无存储/Engine 依赖的泛型不可变 AVL，O(1) root clone、O(log N) floor/更新、按路径共享、失败原子安装和 owned ordered cursor；不要求 key/value 实现 Clone。
+- `storage-delta`：无 Engine/WAL 依赖的共享 MVCC memtable、logical 与 retained 双重 admission、独立自校验 immutable run、惰性 source cursor、稳定 k-way merge、单 row-group incremental encoder 和无版本回收的流式分层 compaction foundation。
 - `storage-local`：组合列式 multi-Base、持久 run 与 bounded memtable；Manifest v4 用有序 ResourceID 范围和连续 commit coverage 原子绑定活动文件，兼容 v1/v2/v3，提供自动 freeze、流式压实、任意 target multi-Base checkpoint、范围二分 point routing、选择性 point decode、单数据库双维度 hard-budget cache、流式批量 scan、pinned snapshot、backup maintenance lease、启动 orphan 协调、两阶段有界回收、bytes/entry admission 和维护快照；只在 WAL durable receipt 之后发布。
 - `resource-api`：Resource/Entity/Artifact/Chunk、Agent Memory、ExternalProvenanceRef 和 ExecutionReceipt 的稳定契约与有界校验。
 - `scalar`：提供 string/number 显式类型域和精确十进制全序，供 SPI、统计、provider 与权威 evaluator 共同复用。

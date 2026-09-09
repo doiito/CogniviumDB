@@ -1,5 +1,26 @@
 # 性能验证报告
 
+## 活跃 memtable 共享快照与写入代价（ADR-0046）
+
+2026-09-09，production、x86-64、WSL2。最终样本：[active-memtable-final.json](performance-reports/2026-09-09-active-memtable-final.json)；[首轮诊断](performance-reports/2026-09-09-active-memtable.json)与构建重叠，不能作发布阈值。最终轮在本任务构建/测试结束后单独运行，但宿主机非独占。JSON 位于 `/dev-data` ext4；实验数据结构在内存中，不包含 WAL、fsync、磁盘读写或 HTTP，明确不是 HDD 性能测试。
+
+4 个规模/载荷配置，每项 30 批次、交替旧/新执行次序。旧路径使用实际 `BTreeMap<(ResourceId,CommitSeq),PhysicalRow>` 深 clone；新路径使用生产 DeltaMemTable。每批共享快照重复 128 次摊薄时钟开销，旧全量 clone 每批一次；两侧时间均含临时快照 Drop。全部内容与独立完整 BTree 历史结果对拍；写入期间两侧各保留一个旧快照。
+
+| 活跃行 × payload | 旧/新 snapshot+point P95 | 旧/新纯写入 P95 | 新 root snapshot P50/P95 |
+|---|---:|---:|---:|
+| 1k × 128 B | 112.3 / 0.048 µs | 0.218 / 1.181 µs | 14 / 14 ns |
+| 1k × 4 KiB | 477.2 / 0.089 µs | 0.425 / 2.193 µs | 15 / 21 ns |
+| 10k × 128 B | 1353.1 / 0.093 µs | 0.225 / 1.493 µs | 15 / 17 ns |
+| 10k × 4 KiB | 9013.6 / 0.100 µs | 0.587 / 2.162 µs | 16 / 64 ns |
+
+不把这些纳秒级容器操作外推为服务延迟。新快照确实只共享 root：测试验证 retained bytes/peak 不变、物理行地址相同、旧版本在后续写入/删除后不变；payload 和所有 entry 不随每次查询复制。10k × 4 KiB 的首 16 行 cursor P95 为 51.2 µs，旧 snapshot+全行收集为 24.2 ms；新 10k × 128 B 的该项 P50/P95 为 6.9/257.3 µs，仍有明显调度/分配波动，不能按 P50 掩盖尾延迟。
+
+成本也明确存在：共享路径的纯写入 P95 为原容器插入的约 3.7～6.6 倍。旧写入基线不含共同 admission 校验，新 Delta apply 包含校验和预算；因此该比值是所列实现路径对照，不是整个 Engine 写入回归率。不可变 AVL 每次分配 O(log N) 节点，必须继续优化并测实际 WAL/维护混合负载，不能仅以 snapshot 收益宣布所有性能门禁通过。
+
+10k × 4 KiB 初始 retained estimate 为 44,900,000 bytes；新增 480 个版本且保留原 root 后为 47,098,232，释放旧 root 后为 47,055,200，峰值 47,098,936。长读者只增加实际被替换的共享路径，不复制已有 payload。预算测试分别证明最后 lazy handle、snapshot、cursor 和旧 writer 的释放边界，及 freeze/checkpoint/迁移后不重置额度。该估计不含 Engine/索引/恢复、prepared batch、输出、文件目录与 allocator 额外保留，不冒充 RSS。
+
+全量 correctness 与 Raw/低 cache adaptive HTTP E2E 纳入双架构硬门禁；100k、顺序全 scan、freeze/checkpoint 的 30 样本回归、维护干扰、原生 ARM64 性能、真实 HDD/NVMe 受控冷读和超内存认证仍待完成。另一个必须完成的生产边界是把真正的 retained reservation 前移到 WAL prepare 阶段；当前 post-WAL 反压沿用 not-ready/重放恢复语义，详见运维手册。
+
 ## 精确 provider 基线
 
 日期：2026-09-07。构建：`production`（thin LTO、单 codegen unit、overflow checks）。硬件：Intel Core i9-14900KF，32 个逻辑 CPU，WSL2 Linux 6.18。数据目录：`/tmp` tmpfs。负载：1,000 条串行 strict ingest，每条包含 Evidence、短文本和 3 维向量；随后 200 次选择性全文词项 `42` + 向量 + 2-hop 查询，每次最多 100 个候选和 30 条 Evidence。

@@ -6,6 +6,8 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 ## 快速开始
 
+活跃 memtable 使用共享不可变有序树，捕获快照不复制全表；点查、扫描和维护共享行生命周期。`--memtable-retained-bytes`（默认 2 GiB）限制同一数据库的新旧 memtable 节点/payload 保留估计，快照释放后归还额度。它不是进程内存上限；WAL 前 admission、完整 Engine 流式恢复和全进程预算仍未完成，详见[架构与边界](docs/ARCHITECTURE.md)及[运维限制](docs/OPERATIONS.md)。
+
 ```bash
 cargo build --release
 COGNIVIUM_API_KEYS='demo-key=tenant-a' \

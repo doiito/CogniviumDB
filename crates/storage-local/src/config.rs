@@ -9,6 +9,7 @@ pub struct LocalStorageConfig {
     pub max_batch_bytes: usize,
     pub memtable_hard_rows: usize,
     pub memtable_hard_bytes: usize,
+    pub memtable_retained_hard_bytes: usize,
     pub freeze_rows: usize,
     pub freeze_bytes: usize,
     pub max_active_runs: usize,
@@ -40,6 +41,7 @@ impl Default for LocalStorageConfig {
             max_batch_bytes: 512 * 1024 * 1024,
             memtable_hard_rows: 1_000_000,
             memtable_hard_bytes: 1024 * 1024 * 1024,
+            memtable_retained_hard_bytes: 2 * 1024 * 1024 * 1024,
             freeze_rows: 65_536,
             freeze_bytes: 64 * 1024 * 1024,
             max_active_runs: 64,
@@ -70,6 +72,7 @@ impl LocalStorageConfig {
         self.columnar.validate()?;
         if self.max_batch_rows == 0
             || self.max_batch_bytes == 0
+            || self.memtable_retained_hard_bytes == 0
             || self.freeze_rows == 0
             || self.freeze_bytes == 0
             || self.memtable_hard_rows <= self.freeze_rows
@@ -161,6 +164,7 @@ impl LocalStorageConfig {
         DeltaLimits {
             max_rows: self.memtable_hard_rows,
             max_bytes: self.memtable_hard_bytes,
+            max_retained_bytes: self.memtable_retained_hard_bytes,
             columnar: self.columnar.clone(),
         }
     }

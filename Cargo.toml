@@ -5,6 +5,7 @@ members = [
     "crates/graph-topology",
     "crates/interval",
     "crates/ordered-statistics",
+    "crates/persistent-map",
     "crates/scalar",
     "crates/types",
     "crates/storage-api",

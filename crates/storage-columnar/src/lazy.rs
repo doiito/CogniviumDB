@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Result, Retained, StableError};
 
 use crate::model::{ColumnarLimits, PhysicalRow, RowHeader, V3PayloadPage};
 use crate::source::{ByteSource, read_source_bytes};
@@ -101,6 +101,21 @@ pub struct LazyPhysicalRow {
 }
 
 impl LazyPhysicalRow {
+    /// Keeps both the shared row and its allocation reservation alive until the
+    /// last deferred locator is dropped. Payload is copied only on materialization.
+    pub fn retained(row: Arc<Retained<PhysicalRow>>) -> Self {
+        Self {
+            header: RowHeader {
+                resource_id: row.resource_id.clone(),
+                commit_seq: row.commit_seq,
+                type_url: row.type_url.clone(),
+                schema_version: row.schema_version,
+                operation: row.operation,
+            },
+            payload: DeferredPayload::Retained(row),
+        }
+    }
+
     pub fn inline(row: PhysicalRow) -> Self {
         let PhysicalRow {
             resource_id,
@@ -171,6 +186,9 @@ impl LazyPhysicalRow {
                 DeferredPayload::Shared { rows, index } => {
                     output.push(physical_from_parts(row.header, rows[index].payload.clone()));
                 }
+                DeferredPayload::Retained(shared) => {
+                    output.push(physical_from_parts(row.header, shared.payload.clone()));
+                }
                 DeferredPayload::Paged { reader, range } => {
                     let mut headers = Vec::new();
                     let mut ranges = Vec::new();
@@ -186,7 +204,9 @@ impl LazyPhysicalRow {
                         DeferredPayload::Paged {
                             reader: candidate, ..
                         } => Arc::ptr_eq(&reader, candidate),
-                        DeferredPayload::Inline(_) | DeferredPayload::Shared { .. } => false,
+                        DeferredPayload::Inline(_)
+                        | DeferredPayload::Shared { .. }
+                        | DeferredPayload::Retained(_) => false,
                     }) {
                         let next = rows.next().expect("peeked lazy row exists");
                         let DeferredPayload::Paged { range, .. } = next.payload else {
@@ -231,6 +251,7 @@ fn physical_from_parts(header: RowHeader, payload: Vec<u8>) -> PhysicalRow {
 #[derive(Debug, Clone)]
 enum DeferredPayload {
     Inline(Vec<u8>),
+    Retained(Arc<Retained<PhysicalRow>>),
     Shared {
         rows: Arc<[PhysicalRow]>,
         index: usize,
@@ -245,6 +266,7 @@ impl DeferredPayload {
     fn materialize(&self) -> Result<Vec<u8>> {
         match self {
             Self::Inline(bytes) => Ok(bytes.clone()),
+            Self::Retained(row) => Ok(row.payload.clone()),
             Self::Shared { rows, index } => Ok(rows[*index].payload.clone()),
             Self::Paged { reader, range } => reader.materialize(range),
         }
