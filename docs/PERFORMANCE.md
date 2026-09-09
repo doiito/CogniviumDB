@@ -1,5 +1,36 @@
 # 性能验证报告
 
+## 经验证时序点查：实际文件 A/B（ADR-0049）
+
+2026-09-09，代码 `163671a`，production、x86-64、WSL2、非独占宿主机。数据与报告均位于 `/dev-data` 的 `/dev/sdd1` ext4；设备为 Virtual Disk/ROTA=1。所有构建与本任务其他测试停止后执行 A/B。Oracle 预热 OS cache，全部 case 的 `/proc/self/io` physical read 增量为 0；**不是机械 HDD 冷读认证，也不是完整 HTTP/SLO、ARM64 性能或超内存验收**。
+
+最终原始报告：[Raw/零驻留](performance-reports/2026-09-09-routing-raw-final.json)、[Adaptive/零驻留](performance-reports/2026-09-09-routing-adaptive-final.json)、[Raw/热 cache](performance-reports/2026-09-09-routing-cached-final.json)。每份 18 配置：1/4/16 Run + 一个 Base，latest/old/Base/missing/delta/Delete 六类，每类 30 个交替批次 × 128 点查；4 KiB payload、16 行/group，cache 预算为 1 B 或 64 MiB，均有 256 group 硬上限，后者确实容纳完整工作集而非仅增大字节预算。数据使用偶数 ID，缺失键为每个第一组范围内不存在的奇数 ID，强制负路径最大候选探查。
+
+基线保留改造前 LocalSnapshot 的 Base 二分、run Vec、通用跨来源 merge/重复键检查；新路径为 FileReadView 的时序短路。两臂独立打开同一批已验证文件、独立 cache/counter，使用相同 delta root，逐查询与独立构造的完整行 oracle 对拍并核对结果摘要。两臂共用本次 SegmentReader，因此这是**跨来源优化**的对照，不是把旧版本二进制与新版本全链路比较。样本含单点 P50/P95/P99、批次原始耗时、配对 bootstrap、source/metadata/payload/extent/物化计数。
+
+下表为 16 Run + 单 Base，字节数是每次查询的 ByteSource 请求读取量，不是实际设备读取量：
+
+| 路径 | 旧 / 新 P95 | 旧 / 新 source bytes/point |
+|---|---:|---:|
+| Raw 最新版本，零驻留 | 22.5 / 4.3 µs | 41,336 / 33,272 |
+| Raw 历史版本，零驻留 | 13.3 / 4.1 µs | 36,800 / 33,272 |
+| Raw memtable 命中 | 17.5 / 0.2 µs | 8,568 / 0 |
+| Raw Delete，零驻留 | 17.3 / 1.6 µs | 8,568 / 504 |
+| Raw 最坏缺失，零驻留 | 12.6 / 12.6 µs | 8,568 / 8,568 |
+| Adaptive 最新版本，零驻留 | 27.3 / 7.8 µs | 8,638 / 574 |
+| Raw 最新版本，热 cache | 6.1 / 0.4 µs | 0 / 0 |
+| Raw 最坏缺失，热 cache | 4.2 / 4.6 µs | 0 / 0 |
+
+最新版本的 metadata 从每次 17 组降为 1 组；包含 payload extent 的 source calls 从 18 降为 2，Raw 总读取字节只减少约 19.5%，不能把 metadata 的 94.1% 降幅当作总字节降幅。Adaptive 最新版本总字节减少约 93.4%；这是本夹具可压缩重复数据的结果，压缩默认仍为 Raw。Raw/Adaptive 最新版本配对平均耗时下降的 95% 区间分别为 79.81%～80.44% / 67.77%～68.61%。同文件长版本链从七个可见候选组降为一个的行为由独立测试硬断言，本组数字不计作该项独立性能测量。
+
+### 不利结果与未通过门槛
+
+首轮[目录 gap 夹具](performance-reports/2026-09-09-routing-raw-keygap.json)容易被组目录排除，只作为早期诊断。随后[Raw](performance-reports/2026-09-09-routing-raw.json)、[Adaptive](performance-reports/2026-09-09-routing-adaptive.json)、[热 cache](performance-reports/2026-09-09-routing-cached.json)改用真正的组内缺失键；热 cache 16 Run 缺失查询平均回退 4.76%，95% 区间为 3.22%～6.25%。据此先补充细化设计，再实施栈上累计/每查询合并计数，以及无候选时跳过 cache 状态访问；没有丢弃首轮结果。
+
+细化没有证明消除了所有负路径退化：最终热 cache 的 16 Run 缺失查询平均回退 7.16%（95% 区间 3.96%～11.70%），P95 回退约 9.5%；4 Run 热 cache 缺失 P95 为 0.8→1.1 µs。16 Run 热 cache Base 命中虽 P95 同为 0.8 µs，平均仍回退 5.25%（3.60%～6.78%）。Adaptive 4 Run Base P95 为 4.0→4.5 µs，平均区间跨零；16 Run 缺失为 12.8→13.3 µs。不能挑选有利指标或用调度噪声直接豁免回归，也不能从两次不同时间的运行断言细化导致其变化。
+
+最坏缺失的 metadata 仍为每次 17 组：只有覆盖证明不能证明某个 ID 不存在。后续必须设计并测量有界 filter/目录、每范围 source 限额和局部 checkpoint；同时继续处理热 cache 负路径固定成本。在目标 x64/ARM64、真实 HDD/NVMe、受控冷热缓存、超内存和维护干扰下完成端到端门槛前，本项状态为 Partial，不宣布完整性能硬门禁通过。没有因此自动启用 SIMD 新算法、io_uring、Direct I/O 或默认压缩。
+
 ## HDD 校验/压缩内核分项（ADR-0048）
 
 2026-09-09、production、x86-64、WSL2，非独占宿主机。本任务构建停止后单独运行，输入为热内存 bytes，原始报告写入 `/dev-data` ext4（Virtual Disk/ROTA=1）。这不是实际 HDD 冷读、文件系统吞吐或 HTTP 延迟；没有采集硬件 counters/RSS，不作为全进程预算或完整性能认证。

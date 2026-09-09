@@ -2,11 +2,13 @@
 
 ## 经验证时序点查（ADR-0049）
 
+本地最终实现 `163671a` 已通过完整 `scripts/verify.sh`：285 个工作区测试、fmt/clippy、production build、依赖方向/safe/3000 行、正式文档门禁及四组合真实 HTTP E2E；7 个 opt-in 基准默认 ignored，不计为性能通过。路由基准另外显式执行三配置共 54 个 30 样本 case，原始与不利结果见 PERFORMANCE。双原生架构和双向备份仍必须在最终提交的 CI 中通过，不能由本地 x86 结果替代。
+
 新增独立全历史 oracle、Raw/adaptive、删除/重建与 type/schema 变化、未来/键范围剪枝、空库/空提交及 u64 最大 coverage；覆盖 freeze/compaction/任意 target checkpoint/history migration、旧文件 lease 与并发快照不混代。构造器拒绝实际文件身份、版本范围、Base 范围及 run 顺序错误。Segment 的 v2/v3、可缓存/零驻留、同 ID 多组及低版本邻居边界对拍完整行 oracle；通用归并器仍拒绝被新版本覆盖的重复 MVCC key。
 
 损坏测试截断已打开的旧 Base：新 Run 命中成功，但历史点查、备份和重开拒绝损坏；截断胜出 Run 后点查也拒绝。HTTP E2E 在两个新版本及 closure 尚在 memtable 时，分别检查当前/历史内容、关闭区间和至少三次 delta 命中，同时 source calls/bytes、metadata calls、payload bytes 必须保持不变；四个 kernel/压缩组合均执行。
 
-持久文件 A/B：设置 `COGNIVIUM_ROUTING_BENCH_ROOT` 和未存在的 `COGNIVIUM_ROUTING_BENCH_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-storage-local read_view::bench::persistent_temporal_routing_ab -- --ignored --nocapture`。可选 `COGNIVIUM_ROUTING_BENCH_COMPRESSION=raw|adaptive`、`COGNIVIUM_ROUTING_BENCH_CACHE=1|67108864`。1/4/16 Run + 单 Base，latest/old/Base/missing/delta/Delete 六类，每类 30 个交替批次 × 128 点查。基线保留改造前 LocalSnapshot 的 Base 路由、run Vec 与通用合并，独立 reader/cache，逐结果对拍；两侧共用当前 SegmentReader，本基准仅隔离跨来源优化。保存原始批次、P50/P95/P99、配对区间、source/page/extent/物化及实际块读取。拒绝 tmpfs 路径；OS cache 预热，不能计作真实 HDD 冷读、完整 HTTP、独占双架构性能认证。
+持久文件 A/B：设置 `COGNIVIUM_ROUTING_BENCH_ROOT` 和未存在的 `COGNIVIUM_ROUTING_BENCH_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-storage-local read_view::bench::persistent_temporal_routing_ab -- --ignored --nocapture`。可选 `COGNIVIUM_ROUTING_BENCH_COMPRESSION=raw|adaptive`、`COGNIVIUM_ROUTING_BENCH_CACHE=1|67108864`；group 硬预算为 256，确保 64 MiB 组容纳性真实成立。1/4/16 Run + 单 Base，latest/old/Base/组内 missing/delta/Delete 六类，每类 30 个交替批次 × 128 点查。基线保留改造前 LocalSnapshot 的 Base 路由、run Vec 与通用合并，独立 reader/cache，逐结果对拍；两侧共用当前 SegmentReader，本基准仅隔离跨来源优化。保存原始批次、P50/P95/P99、配对区间、source/page/extent/物化及实际块读取。拒绝 tmpfs 路径；OS cache 预热，不能计作真实 HDD 冷读、完整 HTTP、独占双架构性能认证。计数以查询返回为界合并，文件读取返回错误也必须计入实际 reader 触碰。
 
 ## 自动化层级
 
