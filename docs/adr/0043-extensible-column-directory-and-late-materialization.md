@@ -1,0 +1,111 @@
+# ADR-0043：可扩展列目录与 MVCC 安全的延迟物化
+
+状态：Accepted
+日期：2026-09-09
+
+## 背景
+
+当前 Columnar v2 已把 ResourceID、commit、type、schema、operation、payload offsets 和 payload data 分列编码，但 row group 只保存固定的九列长度。查询读取一个 block 后才能定位各列，block 只有整体 CRC；因此批量 `scan_type` 必须解码并复制每个版本的 payload，再由跨 Base/Run/memtable 的 MVCC merge 选出最终可见行。1m 热扫描虽已通过现有回归门禁，但仍读取约等于全库的 payload bytes，无法实现真正的列裁剪，也没有安全加入 typed property 列、zone map、Bloom 或新 codec 的稳定目录。
+
+只按 row-group type summary 跳过“不含目标类型”的 group 是错误的：该 group 中较新的 Delete 或另一类型 Put 可能覆盖旧 group 中的目标类型版本。剪枝不能越过 ResourceID/commit 可见性判断。
+
+本 ADR 冻结 Columnar v3 的扩展格式和读取协议。它先解决通用 MVCC 元数据扫描与 payload 延迟物化；typed Resource/Claim property column 在此目录上以独立 schema/generation 设计接入，不把领域 JSON 解析塞进 storage foundation。
+
+## 决策
+
+### 1. 模块边界
+
+`storage-columnar` 按职责拆分，任何 Rust 文件继续受 3,000 行硬门禁，并在约 2,500 行前主动拆分：
+
+```text
+model.rs              PhysicalRow、RowHeader、ColumnarLimits
+format/v2.rs          既有只读兼容与旧格式完整解码
+format/v3.rs          v3 header/directory/footer 编排
+column/descriptor.rs  ColumnId、CodecId、flags、checked ranges
+column/codec.rs       object-safe codec registry 与内置 codec
+column/paged.rs       payload page directory、CRC、选择性读取
+lazy.rs               LazyRowCursor、DeferredPayload、物化
+reader.rs             格式分派、point/cursor 公共 facade
+verify.rs             canonical/integrity/MVCC 结构验证
+```
+
+依赖方向保持 `storage-columnar <- storage-delta <- storage-local`。foundation 不依赖 Engine、WAL、语义模型或具体文件系统；`ByteSource` 仍是唯一随机访问边界。
+
+### 2. Columnar v3 格式
+
+新写入默认产生 v3；reader 同时接受 canonical v2 和 v3。Manifest 继续绑定整个文件的 size、BLAKE3 和 CRC，Base/Run 发布、lease、备份与恢复协议不变。v3 使用显式 little-endian，不写 `usize`、native enum layout、指针或平台对齐字节。
+
+每个 row group 包含：
+
+1. 固定 header：magic、major/minor、required/optional feature bits、row count、column count、commit min/max、descriptor length、header CRC；
+2. 按 `ColumnId` 严格升序且不重复的固定宽度 descriptor；
+3. 各列编码 bytes；
+4. block footer：总长、descriptor digest 和 block CRC。
+
+descriptor 至少绑定 `column_id`、`codec_id`、flags、physical offset/length、logical value count、logical bytes、encoded CRC 与 reserved-zero。range 全部使用 checked `u64`，必须位于本 group，不能重叠、别名或指向 header/footer。九个 authority 列是 required；未知 required column/codec/feature 返回 `INCOMPATIBLE_FORMAT`，未知 optional column经结构与 checksum 验证后可跳过。
+
+内置 `ColumnId` 为稳定整数命名空间，不由数组位置表达语义。保留区间供未来 typed property、统计和剪枝元数据使用；扩展列必须由 schema/generation proof 解释，不能覆盖 authority 列。
+
+### 3. Codec registry
+
+`ColumnCodec` 是 object-safe、无 I/O、无 Engine 依赖的 SPI，descriptor 只记录稳定 `CodecId` 与 codec parameter bytes。registry 必须：
+
+- 拒绝重复 ID、未知 required codec、超限参数和非 canonical 编码；
+- 区分 fixed-width、dictionary、RLE、bitmap、offset、paged-bytes 等能力，不让调用者按 ID 猜测；
+- 分离 scalar authority kernel 与可选优化 kernel；两者输出或逻辑值不一致时 fail closed；
+- registry digest 不进入 canonical file bytes，文件只依赖稳定 codec ID/version；
+- 新 SIMD/压缩实现只能作为同一逻辑 codec 的 runtime backend，并服从 ADR-0031 的双架构 oracle 和收益门禁。
+
+首个 v3 writer 只注册当前已验证的 dictionary/u32/delta-varint/RLE/bitmap/u64-offset，以及新增 paged raw bytes；不在本变更中启用新的压缩或 unsafe kernel。
+
+### 4. Paged payload 与完整性
+
+payload data 使用 paged-bytes codec。列起始是有上限的 page directory，随后是按逻辑顺序连续的 pages。每个 entry 绑定 logical start/length、physical start/length、codec、CRC 和 reserved-zero；page ranges 必须连续、无重叠且完整覆盖 logical payload bytes。默认 page 为 64 KiB，但单个超大 payload 可跨页，空 payload 不产生无意义 allocation。
+
+descriptor CRC 覆盖 canonical page directory；每个 page 独立 CRC。block CRC 与文件 BLAKE3/CRC继续在 open/deep verify 时覆盖全部 bytes。查询期读取 metadata column 时校验该列 CRC；物化 payload 时只读取覆盖目标 range 的 pages，逐页校验后截取目标 bytes。因此既不依赖“打开时曾经正确”返回未校验数据，也不为一个小 payload 重读整个 payload column。
+
+`max_column_bytes`、`max_payload_pages_per_group`、`payload_page_bytes` 和 `max_lazy_materializations_per_batch` 是非零硬限制；所有乘加、转换与分配前置检查。压缩页未来还必须同时限制 encoded、decoded bytes 与 expansion ratio。
+
+### 5. MVCC 安全的延迟物化
+
+`RowHeader` 只含 ResourceID、commit、type、schema 和 operation；`DeferredPayload` 是不可伪造的受校验 locator，持有 source、绝对 page ranges、逻辑 slice、预期长度及 limits，不暴露路径或 fd。`LazyPhysicalRow` 提供只读 header 和一次或可重复的 `materialize()`；Delete 的 locator 必须为空。
+
+`LazyRowCursor` 按 group 读取并校验 authority metadata columns，产生与完整 cursor 相同的 `(ResourceID, commit)` 严格顺序，但不读取 payload page。`storage-delta` 的 projected merge 对 Base、Run 和 captured memtable 执行统一 k-way merge：
+
+1. 消费每个 ID 的全部 `commit <= snapshot` headers；
+2. 检测跨 source 相同 MVCC key；
+3. 选择最大 commit 的唯一可见版本；
+4. 再判断 operation 与 type；
+5. 只有最终匹配目标类型时物化 payload并进入有界 batch。
+
+memtable 行使用 inline deferred payload，语义与 file locator一致。visitor 提前停止后不得继续读取 metadata 或 payload。checkpoint、compaction、backup verify 和兼容 `all_rows` 仍使用 authority full-materialization path，不共享查询过滤假设。
+
+### 6. Cache、指标与剪枝扩展
+
+v3 lazy scan 首版不向现有 decoded-row cache插入半成品，避免同一 key 两种对象破坏精确 accounting。后续 metadata cache必须由数据库级统一 byte/entry budget注册，不得按 reader 私有缓存。已有完整 row cache命中可作为正确性等价快路，但不能改变 source error语义。
+
+新增单调指标：format v2/v3 reader数、metadata read calls/bytes、payload materialization count/bytes/pages、avoided payload bytes、page checksum errors、lazy visitor early-stops。benchmark同时报告 source总量和逻辑payload量，不能用 OS page cache命中冒充磁盘读取下降。
+
+未来 `RowGroupPruner` 只能返回 `Keep` 或“有证明地排除”。type summary本身不能排除含覆盖版本的group；只有同时证明 ResourceID覆盖关系、snapshot和MVCC边界安全时才可组合。任何未知、陈旧、过预算或错误都回到 Keep/full authority path。
+
+### 7. 发布与迁移
+
+- 新 checkpoint/run 写 v3，已有 v2文件保持原地可读，不做就地重写；
+- compaction或checkpoint自然把被覆盖范围升级为 v3；Manifest混合 v2/v3合法；
+- backup保持opaque复制并在恢复端deep verify；双向 x86-64/ARM64作业必须实际包含v3 Base与Run；
+- writer失败、短写、页目录溢出、sync/rename失败沿用 staged sink与无覆盖发布，不能安装部分v3文件；
+- v3默认开启前必须通过同 workload 的逻辑digest对拍与回归阈值，失败时保留v2 writer feature switch作为可回滚路径，reader不可回滚删除。
+
+## 验收门禁
+
+1. v2 fixture继续可读；v3 empty/单/多group、Base、Run inner、混合Manifest和跨架构golden bytes/digest确定。
+2. 每个 authority column、descriptor、page directory/page CRC、unknown required/optional、range overflow/overlap/gap、truncation、bit flip及恶意count均有fail-closed测试，并证明限制在allocation前执行。
+3. randomized history在每个snapshot与完整物化 oracle 对拍，覆盖同ID跨group/segment、Put→Delete、类型A→B→A、未来版本、同commit冲突和visitor早停。
+4. instrumentation证明非命中大payload不触发page read，命中只读覆盖pages；返回payload逐字节等于full cursor，source错误不返回部分batch。
+5. `/dev-data` production 100k/1m按小/大payload、1%/50%/100%类型选择率报告open、metadata/payload/source bytes、scan P50/P95/P99、RSS、吞吐、物理放大和oracle digest；1%选择率source bytes至少下降50%，P95至少改善20%，100%选择率P95回退不超过5%。
+6. x86-64与ARM64原生quality、audit、HTTP E2E以及两个方向的v3 backup消费全部成功；格式和scalar结果完全一致。
+7. `scripts/check-architecture.sh`继续阻断单文件超过3,000行、平台相关持久布局、无依据的SIMD/异步I/O默认和正式文档中的参考工程标识。
+
+## 影响
+
+v3增加descriptor与page目录空间，极小payload工作负载可能略增文件大小；因此writer默认切换必须以实际物理放大和全选择率扫描门禁裁决。收益来自避免复制和读取最终不可见/不匹配payload，不来自跳过MVCC authority metadata。该设计为 typed property column、列统计与可替换codec提供稳定插槽，但不把这些后续能力虚报为本ADR已完成。

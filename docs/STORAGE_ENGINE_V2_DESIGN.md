@@ -1,6 +1,6 @@
 # Storage Engine v2 模块化详细设计
 
-状态：Phase 1/2/3/4 implemented；Base/Delta有界文件输出、共享region与file-backed random-access reader已实现，typed property columns待独立设计
+状态：Phase 1/2/3/4 implemented；Base/Delta有界文件输出、共享region与file-backed random-access reader已实现；Columnar v3可扩展列目录与延迟物化已完成设计，typed property columns待后续generation设计
 
 决策来源：[ADR-0027](adr/0027-columnar-base-and-delta-store.md)
 
@@ -18,7 +18,7 @@ Phase 4 的 Manifest v4 有序 Base 范围目录、ResourceID 原子分段、可
 
 Storage Engine v2 提供 WAL 派生的列式 base、有序 delta、批量 MVCC merge、原子 checkpoint/compaction、格式迁移和有界维护。它不改变 Engine 的知识语义，不让 storage 判断 ACL/Claim 真值，也不为 DeltaStore 建立独立事务提交。
 
-第一轮纵向实现以通用 `PhysicalRow` 承载现有 durable record payload，替换全量 JSON checkpoint 和全量 snapshot clone。typed Resource/Claim 属性列在相同 segment/codec registry 上继续演进，不要求上层 WAL record 一次性改版。
+第一轮纵向实现以通用 `PhysicalRow` 承载现有 durable record payload，替换全量 JSON checkpoint 和全量 snapshot clone。Columnar v3可扩展descriptor、paged payload和MVCC安全延迟物化由 [ADR-0043](adr/0043-extensible-column-directory-and-late-materialization.md) 约束；typed Resource/Claim 属性列在相同segment/codec registry上继续演进，不要求上层WAL record一次性改版。
 
 ## Crate 与文件边界
 
