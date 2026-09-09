@@ -21,6 +21,8 @@
 
 全量 correctness 与 Raw/低 cache adaptive HTTP E2E 纳入双架构硬门禁；100k、顺序全 scan、freeze/checkpoint 的 30 样本回归、维护干扰、原生 ARM64 性能、真实 HDD/NVMe 受控冷读和超内存认证仍待完成。另一个必须完成的生产边界是把真正的 retained reservation 前移到 WAL prepare 阶段；当前 post-WAL 反压沿用 not-ready/重放恢复语义，详见运维手册。
 
+另补一次实际文件组件集成诊断：[shared-delta-file-100k.json](performance-reports/2026-09-09-shared-delta-file-100k.json)。`/dev-data`、100k × 128 B、Raw、每 10k freeze，共 10 次 freeze/2 次 compaction；Run/Base 各 30 次完整 scan 校验 100k 行及 digest，并验证 reopen、任意 point、checkpoint、pin/reclaim 和后续 delta。发布 58.7k/s，Run/Base scan P95 为 31.6/29.3 ms，单次 checkpoint 304 ms，最大编码缓冲 2048 行/555,264 bytes，进程峰值 RSS 35,204 KiB。physical write 为 49,205,248 bytes，physical read 为 0；它证明共享实现仍通过文件维护流水线，不是 HDD 冷读或超内存认证。发布吞吐低于此前非配对单样本 72.9k/s，不能宣称无回归；需要在同一负载下分离节点分配、校验、编码与 I/O，做旧/新交替对照。这里的 30 次 scan 不充当 30 次独立维护样本，也不改变前述 pending 门禁。
+
 ## 精确 provider 基线
 
 日期：2026-09-07。构建：`production`（thin LTO、单 codegen unit、overflow checks）。硬件：Intel Core i9-14900KF，32 个逻辑 CPU，WSL2 Linux 6.18。数据目录：`/tmp` tmpfs。负载：1,000 条串行 strict ingest，每条包含 Evidence、短文本和 3 维向量；随后 200 次选择性全文词项 `42` + 向量 + 2-hop 查询，每次最多 100 个候选和 30 条 Evidence。
