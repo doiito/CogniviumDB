@@ -138,7 +138,11 @@ impl FileReadView {
             .runs
             .partition_point(|run| run.coverage_start() <= snapshot);
         counts.future_runs = (self.runs.len() - eligible_end) as u64;
-        let covered_end = if watermark > self.manifest.base_watermark {
+        let covered_end = if snapshot <= watermark {
+            // Physical ownership proves every remaining Run version is newer
+            // than this snapshot, even when its time coverage crosses W.
+            eligible_end
+        } else if watermark > self.manifest.base_watermark {
             self.runs[..eligible_end].partition_point(|run| run.coverage_end() <= watermark)
         } else {
             0

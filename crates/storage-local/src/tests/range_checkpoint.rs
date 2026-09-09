@@ -183,6 +183,24 @@ fn local_relocation_conserves_history_cold_files_empty_coverage_pins_and_backup(
                 (CommitSeq(2), CommitSeq(6))
             );
             assert_history(&storage, &oracle);
+            let reads = storage.maintenance_snapshot().unwrap();
+            assert_eq!(
+                storage
+                    .snapshot(CommitSeq(3))
+                    .unwrap()
+                    .get(&ResourceId::parse("m").unwrap())
+                    .unwrap(),
+                Some(vec![3; 4097])
+            );
+            let reads_after = storage.maintenance_snapshot().unwrap();
+            assert_eq!(
+                reads.point_run_readers_touched_total,
+                reads_after.point_run_readers_touched_total
+            );
+            assert!(
+                reads_after.point_checkpoint_runs_pruned_total
+                    > reads.point_checkpoint_runs_pruned_total
+            );
             // Fully relocate every row but retain the independent empty coverage Run.
             let all = storage
                 .checkpoint_range(&range(None, None), CommitSeq(6))
