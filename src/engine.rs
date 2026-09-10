@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(test)]
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -418,11 +420,24 @@ impl Database {
             resource_governor.device_io().clone(),
         );
         let mut proof = recovery::RecoveryProof::new(&config.recovery)?;
-        fs::create_dir_all(&config.data_dir)?;
-        let lock = DatabaseLock::acquire(&config.data_dir)?;
+        let root_io_context = IoContext::commit_recovery();
+        create_data_directory(
+            &config.data_dir,
+            resource_governor.device_io(),
+            root_io_context,
+        )?;
+        let lock = DatabaseLock::acquire(
+            &config.data_dir,
+            resource_governor.device_io(),
+            root_io_context,
+        )?;
         let has_format = initialization::format_present(&config.data_dir)?;
         if has_format {
-            validate_format(&config.data_dir)?;
+            validate_format(
+                &config.data_dir,
+                resource_governor.device_io(),
+                root_io_context,
+            )?;
         }
         let mode = if has_format {
             cognivium_wal::OpenMode::Existing
@@ -478,7 +493,11 @@ impl Database {
         )?;
         let wal_reclaim = wal.reconcile_unreferenced_segments()?;
         if !has_format {
-            initialize_directory(&config.data_dir)?;
+            initialize_directory(
+                &config.data_dir,
+                resource_governor.device_io(),
+                root_io_context,
+            )?;
         }
         let wal_health = wal.health();
         let storage = LocalStorage::open_with_resources(

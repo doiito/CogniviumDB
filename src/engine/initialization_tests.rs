@@ -1,4 +1,18 @@
 use super::*;
+use cognivium_resource_governor::{
+    DeviceIoGovernor, IoClass, IoGovernorConfig, IoRequest, WorkloadId,
+};
+
+fn root_governor() -> DeviceIoGovernor {
+    DeviceIoGovernor::new(IoGovernorConfig {
+        max_inflight_operations: 1,
+        max_inflight_bytes: 8,
+        max_request_bytes: 8,
+        default_wait_millis: 10,
+        ..Default::default()
+    })
+    .unwrap()
+}
 
 #[test]
 fn wal_initialization_missing_active_state_is_never_silently_recreated() {
@@ -46,16 +60,24 @@ fn wal_initialization_root_marker_is_published_only_after_proven_empty_wal() {
 #[test]
 fn wal_initialization_kernel_lock_has_one_winner_and_releases_without_unlink() {
     let directory = tempfile::tempdir().unwrap();
+    let governor = DeviceIoGovernor::new(IoGovernorConfig {
+        max_inflight_operations: 32,
+        max_inflight_bytes: 32 * 8,
+        max_request_bytes: 8,
+        ..Default::default()
+    })
+    .unwrap();
     let start = Arc::new(std::sync::Barrier::new(32));
     let acquired = Arc::new(std::sync::Barrier::new(32));
     let mut threads = Vec::new();
     for _ in 0..32 {
         let path = directory.path().to_path_buf();
+        let governor = governor.clone();
         let start = start.clone();
         let acquired = acquired.clone();
         threads.push(std::thread::spawn(move || {
             start.wait();
-            let lock = DatabaseLock::acquire(&path);
+            let lock = DatabaseLock::acquire(&path, &governor, IoContext::commit_recovery());
             let won = lock.is_ok();
             if !won {
                 assert!(matches!(lock.as_ref().unwrap_err(), Error::AlreadyOpen(_)));
@@ -73,10 +95,112 @@ fn wal_initialization_kernel_lock_has_one_winner_and_releases_without_unlink() {
         1
     );
     assert!(directory.path().join("LOCK").is_file());
-    let lock = DatabaseLock::acquire(directory.path()).unwrap();
-    assert!(DatabaseLock::acquire(directory.path()).is_err());
+    let lock =
+        DatabaseLock::acquire(directory.path(), &governor, IoContext::commit_recovery()).unwrap();
+    assert!(
+        DatabaseLock::acquire(directory.path(), &governor, IoContext::commit_recovery()).is_err()
+    );
     drop(lock);
-    assert!(DatabaseLock::acquire(directory.path()).is_ok());
+    assert!(
+        DatabaseLock::acquire(directory.path(), &governor, IoContext::commit_recovery()).is_ok()
+    );
+}
+
+#[test]
+fn root_metadata_is_bounded_governed_and_retryable_from_current_prefix() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("database");
+    let governor = root_governor();
+    let context = IoContext::commit_recovery();
+    create_data_directory(&root, &governor, context).unwrap();
+    let lock = DatabaseLock::acquire(&root, &governor, context).unwrap();
+    initialize_directory(&root, &governor, context).unwrap();
+    assert_eq!(
+        fs::read(root.join("FORMAT")).unwrap(),
+        FORMAT_CONTENT.as_bytes()
+    );
+    assert_eq!(
+        fs::read(root.join("CURRENT")).unwrap(),
+        b"wal/MANIFEST.json\n"
+    );
+    let initialized = governor.snapshot().unwrap();
+    let recovery = &initialized.classes[&IoClass::CommitRecovery];
+    assert!(recovery.data_admitted_total > 4);
+    assert!(recovery.metadata_admitted_total >= 10);
+    assert_eq!(initialized.inflight_operations, 0);
+    assert_eq!(initialized.inflight_bytes, 0);
+    drop(lock);
+
+    fs::remove_file(root.join("FORMAT")).unwrap();
+    let retry = root_governor();
+    let retry_lock = DatabaseLock::acquire(&root, &retry, context).unwrap();
+    initialize_directory(&root, &retry, context).unwrap();
+    validate_format(&root, &retry, context).unwrap();
+    assert_eq!(
+        fs::read(root.join("FORMAT")).unwrap(),
+        FORMAT_CONTENT.as_bytes()
+    );
+    assert_eq!(
+        fs::read(root.join("CURRENT")).unwrap(),
+        b"wal/MANIFEST.json\n"
+    );
+    let retried = retry.snapshot().unwrap();
+    assert!(retried.classes[&IoClass::CommitRecovery].completed_bytes_total > 0);
+    assert_eq!(retried.inflight_operations, 0);
+    assert_eq!(retried.inflight_bytes, 0);
+    drop(retry_lock);
+}
+
+#[test]
+fn root_metadata_invalid_partial_states_fail_closed() {
+    let bad_current = tempfile::tempdir().unwrap();
+    fs::write(bad_current.path().join("CURRENT"), b"other\n").unwrap();
+    let governor = root_governor();
+    assert!(matches!(
+        initialize_directory(bad_current.path(), &governor, IoContext::commit_recovery()),
+        Err(Error::IncompatibleFormat(_))
+    ));
+    assert!(!bad_current.path().join("FORMAT").exists());
+    assert_eq!(
+        fs::read(bad_current.path().join("CURRENT")).unwrap(),
+        b"other\n"
+    );
+
+    let missing_current = tempfile::tempdir().unwrap();
+    fs::write(
+        missing_current.path().join("FORMAT"),
+        FORMAT_CONTENT.as_bytes(),
+    )
+    .unwrap();
+    assert!(matches!(
+        validate_format(
+            missing_current.path(),
+            &governor,
+            IoContext::commit_recovery()
+        ),
+        Err(Error::Io(_))
+    ));
+    assert!(!missing_current.path().join("CURRENT").exists());
+}
+
+#[test]
+fn root_metadata_admission_timeout_does_not_create_directory() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("must-not-exist");
+    let governor = root_governor();
+    let held = governor
+        .acquire_default(IoRequest::new(IoClass::CommitRecovery, WorkloadId(7), 1))
+        .unwrap();
+    let error = create_data_directory(&root, &governor, IoContext::commit_recovery()).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Backpressure { ref code, .. } if code == "IO_ADMISSION_TIMEOUT"
+    ));
+    assert!(!root.exists());
+    drop(held);
+    let snapshot = governor.snapshot().unwrap();
+    assert_eq!(snapshot.inflight_operations, 0);
+    assert_eq!(snapshot.inflight_bytes, 0);
 }
 
 #[cfg(unix)]

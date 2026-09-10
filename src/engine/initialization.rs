@@ -1,5 +1,8 @@
 //! Kernel-owned exclusion and root metadata publication after proven-empty WAL init.
 use super::*;
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
+
+mod io;
 
 #[derive(Debug)]
 pub(super) struct DatabaseLock {
@@ -8,7 +11,11 @@ pub(super) struct DatabaseLock {
 }
 
 impl DatabaseLock {
-    pub(super) fn acquire(data_dir: &Path) -> Result<Self> {
+    pub(super) fn acquire(
+        data_dir: &Path,
+        governor: &DeviceIoGovernor,
+        context: IoContext,
+    ) -> Result<Self> {
         if !fs::symlink_metadata(data_dir)?.file_type().is_dir() {
             return Err(Error::InvalidInput(
                 "database path must be a real directory".into(),
@@ -24,12 +31,7 @@ impl DatabaseLock {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)?;
+        let mut file = io::open_lock_file(&path, governor, context)?;
         match file.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
@@ -48,20 +50,37 @@ impl DatabaseLock {
                 return Err(Error::Conflict("database lock identity changed".into()));
             }
         }
-        file.set_len(0)?;
-        writeln!(file, "{}", std::process::id())?;
-        file.sync_all()?;
+        io::truncate(&file, governor, context)?;
+        io::write_all(
+            &mut file,
+            format!("{}\n", std::process::id()).as_bytes(),
+            governor,
+            context,
+        )?;
+        io::sync_file(&file, governor, context)?;
         Ok(Self { _file: file })
     }
 }
 
-pub(super) fn initialize_directory(path: &Path) -> Result<()> {
+pub(super) fn create_data_directory(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    io::create_directory_all(path, governor, context)
+}
+
+pub(super) fn initialize_directory(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
     // The caller holds DatabaseLock and has already initialized a proven-empty WAL.
     if format_present(path)? {
-        return validate_format(path);
+        return validate_format(path, governor, context);
     }
-    publish_root_file(path, "CURRENT", b"wal/MANIFEST.json\n")?;
-    publish_root_file(path, "FORMAT", FORMAT_CONTENT.as_bytes())?;
+    publish_root_file(path, "CURRENT", b"wal/MANIFEST.json\n", governor, context)?;
+    publish_root_file(path, "FORMAT", FORMAT_CONTENT.as_bytes(), governor, context)?;
     Ok(())
 }
 
@@ -73,35 +92,44 @@ pub(super) fn format_present(path: &Path) -> Result<bool> {
     }
 }
 
-fn publish_root_file(path: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+fn publish_root_file(
+    path: &Path,
+    name: &str,
+    bytes: &[u8],
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    let final_path = path.join(name);
+    match fs::symlink_metadata(&final_path) {
+        Ok(_) => return io::validate_exact_file(&final_path, bytes, governor, context),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     let temporary = path.join(format!(".{name}.tmp-{}", Uuid::now_v7()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(temporary, path.join(name))?;
-    fs::File::open(path)?.sync_all()?;
-    Ok(())
+    let result = (|| {
+        let mut file = io::create_new(&temporary, governor, context)?;
+        io::write_all(&mut file, bytes, governor, context)?;
+        io::sync_file(&file, governor, context)?;
+        io::link(&temporary, &final_path, governor, context)?;
+        io::remove_file(&temporary, governor, context)?;
+        io::sync_directory(path, governor, context)
+    })();
+    if result.is_err() && temporary.exists() {
+        let _ = io::remove_file(&temporary, governor, context);
+    }
+    result
 }
 
-pub(super) fn validate_format(path: &Path) -> Result<()> {
+pub(super) fn validate_format(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
     for (name, expected) in [
         ("FORMAT", FORMAT_CONTENT),
         ("CURRENT", "wal/MANIFEST.json\n"),
     ] {
-        let metadata = fs::symlink_metadata(path.join(name))?;
-        if !metadata.file_type().is_file() || metadata.len() != expected.len() as u64 {
-            return Err(Error::IncompatibleFormat(format!(
-                "invalid {name} root metadata"
-            )));
-        }
-        if fs::read(path.join(name))? != expected.as_bytes() {
-            return Err(Error::IncompatibleFormat(format!(
-                "unsupported {name} root metadata"
-            )));
-        }
+        io::validate_exact_file(&path.join(name), expected.as_bytes(), governor, context)?;
     }
     Ok(())
 }
