@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/common",
+    "crates/resource-governor",
     "crates/membership",
     "crates/graph-topology",
     "crates/interval",
@@ -121,6 +122,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.26.0", features = ["v7", "serde"] }
 cognivium-common = { path = "crates/common" }
+cognivium-resource-governor = { path = "crates/resource-governor" }
 cognivium-backup-local = { path = "crates/backup-local" }
 cognivium-ordered-statistics = { path = "crates/ordered-statistics" }
 cognivium-scalar = { path = "crates/scalar" }

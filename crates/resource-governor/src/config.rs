@@ -1,0 +1,182 @@
+use cognivium_common::{Result, StableError};
+use serde::{Deserialize, Serialize};
+
+const MAX_DEVICE_LABEL_BYTES: usize = 128;
+const MAX_INFLIGHT_OPERATIONS: usize = 1_024;
+const MAX_QUEUED_OPERATIONS: usize = 1_000_000;
+const MAX_WAIT_MILLIS: u64 = 60 * 60 * 1_000;
+const MAX_WEIGHT_SUM: u32 = 4_096;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IoWeights {
+    pub commit_recovery: u16,
+    pub interactive: u16,
+    pub maintenance: u16,
+    pub bulk: u16,
+}
+
+impl Default for IoWeights {
+    fn default() -> Self {
+        Self {
+            commit_recovery: 8,
+            interactive: 4,
+            maintenance: 2,
+            bulk: 1,
+        }
+    }
+}
+
+impl IoWeights {
+    pub(crate) fn values(self) -> [u16; 4] {
+        [
+            self.commit_recovery,
+            self.interactive,
+            self.maintenance,
+            self.bulk,
+        ]
+    }
+
+    pub(crate) fn total(self) -> usize {
+        self.values().into_iter().map(usize::from).sum()
+    }
+
+    fn validate(self) -> Result<()> {
+        let values = self.values();
+        let total = values
+            .into_iter()
+            .try_fold(0u32, |sum, weight| sum.checked_add(u32::from(weight)))
+            .ok_or_else(invalid)?;
+        if values.contains(&0) || total > MAX_WEIGHT_SUM {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IoGovernorConfig {
+    pub device_label: String,
+    pub max_inflight_operations: usize,
+    pub max_inflight_bytes: u64,
+    pub max_request_bytes: u64,
+    pub max_queued_operations: usize,
+    pub default_wait_millis: u64,
+    pub weights: IoWeights,
+}
+
+impl Default for IoGovernorConfig {
+    fn default() -> Self {
+        Self {
+            device_label: "database-root".into(),
+            max_inflight_operations: 4,
+            max_inflight_bytes: 4 * 1024 * 1024,
+            max_request_bytes: 1024 * 1024,
+            max_queued_operations: 4_096,
+            default_wait_millis: 30_000,
+            weights: IoWeights::default(),
+        }
+    }
+}
+
+impl IoGovernorConfig {
+    pub fn validate(&self) -> Result<()> {
+        let capacity_for_every_slot = u64::try_from(self.max_inflight_operations)
+            .ok()
+            .and_then(|operations| self.max_request_bytes.checked_mul(operations));
+        if self.device_label.is_empty()
+            || self.device_label.len() > MAX_DEVICE_LABEL_BYTES
+            || self.device_label.chars().any(char::is_control)
+            || self.max_inflight_operations == 0
+            || self.max_inflight_operations > MAX_INFLIGHT_OPERATIONS
+            || self.max_inflight_bytes == 0
+            || self.max_request_bytes == 0
+            || self.max_request_bytes > self.max_inflight_bytes
+            || capacity_for_every_slot.is_none_or(|bytes| bytes > self.max_inflight_bytes)
+            || self.max_queued_operations == 0
+            || self.max_queued_operations > MAX_QUEUED_OPERATIONS
+            || self.default_wait_millis == 0
+            || self.default_wait_millis > MAX_WAIT_MILLIS
+        {
+            return Err(invalid());
+        }
+        self.weights.validate()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResourceGovernorConfig {
+    pub retained_memory_hard_bytes: usize,
+    pub io: IoGovernorConfig,
+}
+
+impl Default for ResourceGovernorConfig {
+    fn default() -> Self {
+        Self {
+            retained_memory_hard_bytes: 4 * 1024 * 1024 * 1024,
+            io: IoGovernorConfig::default(),
+        }
+    }
+}
+
+impl ResourceGovernorConfig {
+    pub fn validate(&self) -> Result<()> {
+        if self.retained_memory_hard_bytes == 0
+            || self.retained_memory_hard_bytes > isize::MAX as usize
+        {
+            return Err(invalid());
+        }
+        self.io.validate()
+    }
+}
+
+fn invalid() -> StableError {
+    StableError::new(
+        "INVALID_RESOURCE_GOVERNOR_CONFIG",
+        "resource governor memory, device, queue, request, wait or weight limits are invalid",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_hard_boundary_is_validated() {
+        let valid = ResourceGovernorConfig::default();
+        valid.validate().unwrap();
+        let mut cases = Vec::new();
+        let mut config = valid.clone();
+        config.retained_memory_hard_bytes = 0;
+        cases.push(config);
+        let mut config = valid.clone();
+        config.io.device_label.clear();
+        cases.push(config);
+        let mut config = valid.clone();
+        config.io.max_inflight_operations = 0;
+        cases.push(config);
+        let mut config = valid.clone();
+        config.io.max_inflight_bytes = 0;
+        cases.push(config);
+        let mut config = valid.clone();
+        config.io.max_request_bytes = config.io.max_inflight_bytes + 1;
+        cases.push(config);
+        let mut config = valid.clone();
+        config.io.max_inflight_bytes = config.io.max_request_bytes;
+        cases.push(config);
+        let mut config = valid.clone();
+        config.io.max_queued_operations = 0;
+        cases.push(config);
+        let mut config = valid.clone();
+        config.io.default_wait_millis = 0;
+        cases.push(config);
+        let mut config = valid;
+        config.io.weights.bulk = 0;
+        cases.push(config);
+        for invalid in cases {
+            assert_eq!(
+                invalid.validate().unwrap_err().code,
+                "INVALID_RESOURCE_GOVERNOR_CONFIG"
+            );
+        }
+    }
+}

@@ -413,6 +413,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-resource-governor"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-scalar"
 version = "0.1.0"
 dependencies = [
@@ -542,6 +551,7 @@ dependencies = [
  "cognivium-query",
  "cognivium-recovery-pack-local",
  "cognivium-resource-api",
+ "cognivium-resource-governor",
  "cognivium-scalar",
  "cognivium-semantic",
  "cognivium-storage-api",

@@ -10,12 +10,13 @@ struct Budget {
     limit: usize,
     used: AtomicUsize,
     peak: AtomicUsize,
+    parent: Option<SharedMemoryBudget>,
 }
 
 #[derive(Debug, Clone)]
 pub struct SharedMemoryBudget(Arc<Budget>);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct MemoryUsage {
     pub used: usize,
     pub peak: usize,
@@ -28,6 +29,19 @@ impl SharedMemoryBudget {
             limit,
             used: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
+            parent: None,
+        }))
+    }
+
+    /// Creates a local cap whose successful reservations are also charged to
+    /// this budget. Child limits may sum beyond the parent to permit borrowing,
+    /// while the parent remains the hard aggregate boundary.
+    pub fn child(&self, limit: usize) -> Self {
+        Self(Arc::new(Budget {
+            limit,
+            used: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            parent: Some(self.clone()),
         }))
     }
 
@@ -41,6 +55,12 @@ impl SharedMemoryBudget {
     }
 
     pub fn reserve(&self, bytes: usize) -> Result<MemoryReservation> {
+        let parent = self
+            .0
+            .parent
+            .as_ref()
+            .map(|parent| parent.reserve(bytes))
+            .transpose()?;
         let previous = self
             .0
             .used
@@ -56,6 +76,7 @@ impl SharedMemoryBudget {
         Ok(MemoryReservation {
             budget: self.clone(),
             bytes,
+            _parent: parent.map(Box::new),
         })
     }
 }
@@ -65,6 +86,7 @@ impl SharedMemoryBudget {
 pub struct MemoryReservation {
     budget: SharedMemoryBudget,
     bytes: usize,
+    _parent: Option<Box<MemoryReservation>>,
 }
 
 impl Drop for MemoryReservation {
@@ -148,5 +170,52 @@ mod tests {
         });
         assert_eq!(budget.usage().used, 0);
         assert!(budget.usage().peak <= 256);
+    }
+
+    #[test]
+    fn children_share_parent_and_failed_local_reservation_rolls_back_parent() {
+        let parent = SharedMemoryBudget::new(256);
+        let first = parent.child(256);
+        let second = parent.child(256);
+        let held = first.reserve(192).unwrap();
+        assert_eq!(parent.usage().used, 192);
+        assert_eq!(first.usage().used, 192);
+        assert!(second.reserve(128).unwrap_err().retryable);
+        assert_eq!(parent.usage().used, 192);
+        assert_eq!(second.usage().used, 0);
+
+        let too_small = parent.child(32);
+        assert!(too_small.reserve(64).unwrap_err().retryable);
+        assert_eq!(parent.usage().used, 192);
+        drop(held);
+        assert_eq!(parent.usage().used, 0);
+        assert_eq!(first.usage().used, 0);
+    }
+
+    #[test]
+    fn nested_children_release_every_ancestor_once_under_concurrency() {
+        let root = SharedMemoryBudget::new(512);
+        let middle = root.child(384);
+        let leaf = middle.child(256);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let leaf = &leaf;
+                let middle = &middle;
+                let root = &root;
+                scope.spawn(move || {
+                    for _ in 0..1_000 {
+                        if let Ok(reservation) = leaf.reserve(32) {
+                            assert!(leaf.usage().used <= 256);
+                            assert!(middle.usage().used <= 384);
+                            assert!(root.usage().used <= 512);
+                            drop(reservation);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(leaf.usage().used, 0);
+        assert_eq!(middle.usage().used, 0);
+        assert_eq!(root.usage().used, 0);
     }
 }

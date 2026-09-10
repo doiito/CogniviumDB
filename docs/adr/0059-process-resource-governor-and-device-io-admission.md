@@ -39,7 +39,7 @@
 |---|---:|---|
 | process retained-memory hard bytes | 4 GiB | 正数，且不小于任一接入子池单次硬上限 |
 | device in-flight operations | 4 | 1..1024 |
-| device in-flight bytes | 4 MiB | 不小于 maximum request |
+| device in-flight bytes | 4 MiB | 不小于 maximum request × operation slots，避免大请求被小请求永久挤占 |
 | maximum request bytes | 1 MiB | 正数；更大的顺序操作必须显式分块 |
 | queued requests | 4096 | 正数且计入观测 |
 | default wait | 30 s | 正数且有上限；调用方更短 deadline 优先 |
