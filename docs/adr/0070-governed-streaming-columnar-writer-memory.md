@@ -1,6 +1,6 @@
 # ADR 0070：父预算治理的流式 Columnar writer 内存
 
-- 状态：Accepted；实现与验证进行中
+- 状态：Accepted；本地实现与验证完成，原生 ARM64 与物理 HDD 发布门禁保持开放
 - 日期：2026-09-11
 - 关联：ADR-0030、0039、0048、0059、0066、0067、0069；局部 checkpoint、压缩页和全进程内存硬边界
 
@@ -47,11 +47,11 @@ encoder 构造时先为固定 slot/container capacity 取得额度，再分配�
 
 ### 分片组装与顺序写
 
-v3 编码生成 `EncodedGroupParts`：固定 header、descriptor、owned columns 和固定 footer。构建阶段移动八个 authority 列而不是 clone；Raw 页直接生成 canonical paged column，避免逐页 `Vec` 的二次集合；压缩页仍保留每页临时结果直到目录确定。
+v3 编码生成 `EncodedGroupParts`：固定 header、descriptor、owned columns 和固定 footer。构建阶段移动八个 authority 列而不是 clone；Raw 页直接引用当前输入页写入 canonical paged column，不再生成逐页 `Vec` 集合；压缩页仅保留当前页临时结果，目录槽位预先建立并就地回填。
 
-CRC-32/IEEE 和 BLAKE3 在相同规范字节序上增量计算。完成全部长度、上限、checksum 和 segment-size 校验后，按 header → descriptors → columns → footer 调用 `write_all`，不再分配完整 block 副本。staged sink 写失败使 encoder terminal，由上层丢弃未发布文件；Manifest 可见性和字节格式不变。
+CRC-32/IEEE 和 BLAKE3 在相同规范字节序上增量计算。完成全部长度、上限、checksum 和 segment-size 校验后，大于 128 KiB 的 group 用短写/中断安全的 vectored I/O 顺序发射 header → descriptors → columns → footer，不再分配 MiB 级完整 block；不大于 128 KiB 的 group 使用有界合并，避免小压缩块的 scatter/gather 固定成本。阈值来自持久文件相邻 A/B，不改变格式。staged sink 写失败使 encoder terminal，由上层丢弃未发布文件；Manifest 可见性和字节格式不变。
 
-scratch 必须在首次 dictionary/column/page allocation 和 sink write 前按已验证输入 footprint 的保守上界取得。实现同时记录声明值与构建期观测上界；测试分配探针若发现实际算法所有权超过声明即失败。finish 的回读 buffer 在分配前取得精确额度并在摘要完成后释放。
+scratch 必须在首次 dictionary/column/page allocation 和 sink write 前按已验证输入 footprint 的保守上界取得。该上界覆盖已知列、字典节点、页输出、filter、I/O vector 和至多 128 KiB 合并 owner；codec 自身工作区另由 codec session 额度覆盖。统计同时记录 buffered/scratch 最大 admission；它不冒充 allocator RSS。finish 的回读 buffer 在分配前取得精确额度并在摘要完成后释放。
 
 ### 指标与性能口径
 
@@ -84,9 +84,16 @@ scratch 必须在首次 dictionary/column/page allocation 和 sink write 前按�
 - 单行过大或 scratch 拒绝发生在本 group 的 sink write 前；释放竞争额度后新 writer 可重试，旧已发布 generation 不变；
 - buffered token 覆盖实际存活 group/entry/previous key，flush、finish、error、panic、drop 后精确归零；
 - 新 writer 与固定旧 oracle 在空段、v2兼容输入、Raw/adaptive、filter off/on、多 group、非零 region 下逐字节相同；
-- write 调用保持前向顺序，不产生完整 block heap owner；实际 source/output/CRC/codec 工作量不被统计优化掩盖；
+- write 调用保持前向顺序，大 group 不产生完整 block heap owner，小 group 的额外 owner 硬限 128 KiB；实际 source/output/CRC/codec 工作量不被统计优化掩盖；
 - checkpoint、range checkpoint、freeze、compaction、history migration、backup/reopen 与故障注入语义不变；
 - x86-64 与 ARM64 执行相同 correctness/错误/文件摘要门禁，并双向消费 portable backup；
 - 目标物理 HDD 上的写吞吐、P95/P99、前台干扰和维护债务另行认证；Virtual Disk/零 physical I/O 不得关闭该项。
 
 本 ADR 不改变文件格式、CRC 多项式、页 codec ID、默认压缩或 I/O backend。SIMD 继续由共通 runtime capability 与 portable oracle 选择；io_uring/Direct I/O 不因减少用户态复制而自动启用。
+
+## 实现记录
+
+- `common::MemoryReservation` 已支持 checked grow/shrink、父级优先准入、子级失败回滚和 Drop 精确归还。
+- `EncodeMemoryPool`、decoded group 字节上限、Base/Run/checkpoint/compaction/range checkpoint/旧格式迁移显式注入、启动前 writer 单实例容量校验和 Engine 指标已接入。
+- v3 writer 已移除八列 clone、Raw 逐页集合及大 group 完整 block owner；生产暂存文件转发 governed vectored read/write，Run 外层摘要缓冲也使用同一 scratch 域。
+- 本地正确性、故障、Clippy 与 x86-64 持久卷 A/B 见 [writer 内存与发射验证](../WRITER_MEMORY_VERIFICATION.md)。原生 ARM64 和真实物理 HDD 的发布认证未由本机结果替代。

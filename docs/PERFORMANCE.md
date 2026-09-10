@@ -509,3 +509,11 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 20 个 planned case 的 source-buffer 峰值为 3,689/4,502/11,582/265,870 bytes，lazy decoded extent 峰值为 0/8,192/32,768 bytes，lazy decode scratch 峰值为 0/2,106/8,192/32,768 bytes；差异与压缩后的 metadata/block、payload 页和 Delete 零 payload 语义一致。三个域在每个 case 结束时 used 均为 0，拒绝总数均为 0；父池峰值 4,502～17,554,434 bytes，始终低于 512 MiB。16-source、4 KiB、1-byte cache 的 planned P50/P95/P99 分别为 Raw Put 43.1/52.0/61.4 µs、Raw Delete 40.4/49.7/59.1 µs、Adaptive Put 43.3/48.8/56.9 µs、Adaptive Delete 39.8/46.0/63.5 µs；相对同轮 eager 的配对改善区间分别为 56.32%～57.47%、58.69%～59.72%、62.14%～62.78%、63.40%～64.86%。
 
 这不是内存治理接入前/后的同二进制消融：与 ADR-0068 的独立运行相比，部分 P95 上升，环境噪声与新增计费成本无法分离，不能宣称零性能回归。可以得出的结论只限于选择性算法收益仍显著、内存峰值有界且生命周期归零。若要把该路径升级为发布延迟门禁，仍须在独占目标 HDD 上做相邻 A/B、受控 cold/warm cache、并发维护 P99，并在原生 x86-64/ARM64 分别复测；在这些证据前不改默认页/extent、压缩或 I/O backend。
+
+### 父预算 writer 与 group 发射 A/B（ADR-0070）
+
+日期：2026-09-11。两轮原始报告为被否决的纯 vectored [governed-streaming-writer-ab.json](performance-reports/2026-09-11-governed-streaming-writer-ab.json)（SHA-256 `0f5d2a52b43ea605114528f272260c1bc434d842e3a7badba6631078a485fc7a`）和最终 [governed-streaming-writer-hybrid-ab.json](performance-reports/2026-09-11-governed-streaming-writer-hybrid-ab.json)（SHA-256 `c830ca9cf949e76e7978379ef25aba5e4fda9b8cacbcfc96fbf6c7a137685a5e`）。production profile，根目录与 `TMPDIR` 均为 `/dev/sdd1` ext4；1,024 行 × 4 KiB、filter on，Raw/adaptive × 可压缩/随机各 30 对交替样本。计时包括列/页/filter 编码、CRC、文件发射和 `sync_all`，每个输出与旧完整 block 逐字节同摘要。
+
+纯 vectored 在 65,354-byte 高压缩 group 上配对均值回归 38.2%，95% 区间 +12.7%～+64.9%，所以没有采用。最终策略对 ≤128 KiB group 有界合并，对 4,248,906-byte group 使用 vectored：三个大块 case 配对均值为 -3.5%/+0.3%/-2.4%，95% 区间均跨 0；小块为 -8.0%，区间 -19.1%～+1.8%。每种模式每 case 的 30 次总写调用相同，大块 physical write bytes 均为 127,549,440，小块均为 1,966,080。大块删除 4,248,906-byte 完整副本，小块额外 owner 不超过 128 KiB。
+
+该证据只裁决用户态复制与持久文件路径。主机是 x86-64 WSL2 Virtual Disk，虽报告 `ROTA=1`，但未做 cache drop、设备完成延迟或独占物理机械盘测量；原生 ARM64、真实 HDD cold/warm、并发维护 P99 与长期写债务仍是发布门禁。完整内存生命周期、错误语义和复现命令见 [writer 验证](WRITER_MEMORY_VERIFICATION.md)。

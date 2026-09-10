@@ -20,7 +20,7 @@ WAL 单元矩阵覆盖 10 个追加、13 个轮转、9 个初始化、7 个恢�
 
 默认 workspace 测试覆盖共通 sticky fence、五种维护 × 九个注入点 × Raw/adaptive × 过滤 Off/On 共 180 个错误组合、20 个 unwind 组合、恢复屏障阻止孤儿回收，以及计数溢出在活动指针替换前拒绝。独立 `scripts/test-publication-faults.sh` 验证默认 feature 图没有故障能力，并在 `target/fault-injection` 隔离构建中运行 Engine WAL 前准入/提交后维护、HTTP 503/readiness、100 个进程 exit 组合的当前/模拟旧 namespace 恢复，以及四组真实 HTTP 进程与重开幂等测试。CI 的原生 x86-64、ARM64 均须通过；双向 v5 backup 门禁保留。
 
-`cognivium-publication-probe` 只在显式 `fault-injection` feature 构建，不属于默认生产二进制。exit(86) 不运行 Rust Drop；手工构造旧 Manifest 分支是目录项回滚模型，均不是电源切断、介质写回错误或 ENOSPC 的替代认证。测试目录由持久盘上的 `TMPDIR` 决定。
+`cognivium-publication-probe` 只在显式 `fault-injection` feature 构建，不属于默认生产二进制。exit(86) 不运行 Rust Drop；手工构造旧 Manifest 分支是目录项回滚模型，均不是电源切断、介质写回错误或 ENOSPC 的替代认证。测试目录由持久盘上的 `TMPDIR` 决定。同一测试进程内，任何会派生外部探针的用例必须与持有数据库内核锁的同组用例串行：Unix 子进程在 `exec` 应用 `CLOEXEC` 前可能短暂继承另一测试线程打开的锁描述符，不能把测试 harness 的派生窗口误报成产品锁泄漏，也不能为消除该误报而放宽生产锁的排他语义。
 
 性能测量使用未存在的 `COGNIVIUM_RECOVERY_BENCH_REPORT`，执行 `cargo test --locked --offline --profile production --lib publication_recovery_cost -- --ignored`，不启用故障 feature。30 对样本比较实际 Engine 健康 commit gate 与旧 mutex-only 组件；空库和 1024 × 4 KiB Base 各 30 样本记录完整校验重开及独立同步成本。测试 harness 的 unwind 与部署 abort 配置差异明确保留；不把同步分项直接相减冒充完整性能回归，也不当作 HDD 冷读认证。
 
@@ -68,6 +68,8 @@ ADR-0044 增加跨 source/group deferred point、逐 snapshot 随机历史独立
 
 ADR-0069 的单元/集成门禁覆盖：文件 source 额度拒绝早于 `read_exact_at` 且释放竞争额度后可重试；内存 source 不产生重复 charge；v2/v3 open、verify、full-group、lazy metadata 和 payload extent 共用显式 read-memory context；metadata/extent/page scratch 任一拒绝都不安装半成品或污染文件；cache hit 不重复 reserve，extent 替换和最后 lazy owner drop 后归零；source/decoder error 与 unwind 不泄漏。Engine 启动负例要求在创建目录前拒绝不足以容纳一个最大 source block 的父预算。完整证据见 [SOURCE_LAZY_MEMORY_VERIFICATION.md](SOURCE_LAZY_MEMORY_VERIFICATION.md)。
 
+ADR-0070 的门禁覆盖 reservation grow/shrink 父级回滚、writer buffered/scratch 竞争、decoded-byte 切组、单行/finish 拒绝、terminal/Drop/staging 清理、Base/Run/compaction/checkpoint/history/旧格式转换的共享 pool，以及 Engine 启动预检与 used/peak/rejections 指标。手动 writer 发射 A/B 设置 `COGNIVIUM_WRITER_BENCH_ROOT` 和尚不存在的 `COGNIVIUM_WRITER_BENCH_REPORT` 到持久卷，运行 `cargo test --locked --offline --profile production -p cognivium-storage-columnar format_v3::writer_bench::persistent_group_emission_ab -- --ignored --nocapture`。它对完整 block 与 128 KiB 有界混合策略执行四种 case × 30 对并校验相同摘要、写调用和 physical write bytes；详见 [WRITER_MEMORY_VERIFICATION.md](WRITER_MEMORY_VERIFICATION.md)。
+
 `fmt`、`clippy -D warnings`、全部测试和 E2E 必须在 Linux x86-64 与原生 Linux ARM64 两个 Tier 1 job 通过；locked production 构建不得出现未提交生成物。WAL/模型格式变化必须增加兼容或明确拒绝测试。segment/run/Manifest golden digest 在两架构必须相同。性能结果必须同时记录样本量、构建模式、机器信息、正确性校验和延迟分位数。
 
 CLI 的 E2E 断言必须先等待命令成功并完整捕获 stdout，再检查 JSON 契约。禁止把 Rust CLI 直接接到 `grep -q`：消费者命中后提前关闭 pipe 会使生产者收到 `EPIPE`，其是否在 flush 前退出受调度和架构影响，不能作为产品失败。服务 readiness 必须同时观察进程存活；超时或进程提前退出时输出服务日志后失败。该规则属于跨架构测试 harness 的确定性要求，不改变被测命令的退出码或响应断言。
@@ -79,7 +81,7 @@ CLI 的 E2E 断言必须先等待命令成功并完整捕获 stdout，再检查 
 30 天混合负载、断电级故障、磁盘满、文件系统差异、KMS/密钥轮换、漏洞扫描、渗透测试和跨版本滚动升级需要独立环境与时间窗口。通过这些门禁前版本标识保持 Production Preview。
 ## 有界备份发布门禁
 
-ADR-0056 使用独立 backup-local 的清单/路径/预算/摘要矩阵、共通 64 KiB exact copy 的短读写/Interrupted/错误 oracle、WAL visitor 与原 collecting reader 对拍，以及 metadata-only artifact export 证明。`tests/backup_integrity.rs` 覆盖 Raw/adaptive Base、WAL tail、历史/幂等、只读 CLI 和源 WAL 损坏拒绝。`tests/backup_process.rs` 在独立 feature target 执行发布边界 exit 和 source lock 的 Error/unwind 恢复；默认构建不得包含 backup probe 或测试注入。完整 E2E 与双向原生备份消费者在首次数据库打开前调用 `verify-backup`。
+ADR-0056 使用独立 backup-local 的清单/路径/预算/摘要矩阵、共通 64 KiB exact copy 的短读写/Interrupted/错误 oracle、WAL visitor 与原 collecting reader 对拍，以及 metadata-only artifact export 证明。`tests/backup_integrity.rs` 覆盖 Raw/adaptive Base、WAL tail、历史/幂等、只读 CLI 和源 WAL 损坏拒绝。`tests/backup_process.rs` 在独立 feature target 执行发布边界 exit 和 source lock 的 Error/unwind 恢复；该测试二进制串行化自身两个用例，隔离并行测试线程的 `fork` 到 `exec` 锁描述符继承窗口。默认构建不得包含 backup probe 或测试注入。完整 E2E 与双向原生备份消费者在首次数据库打开前调用 `verify-backup`。
 
 可选 30 样本组件基准：在持久目录设置 `COGNIVIUM_BACKUP_REPORT` 和 `TMPDIR`，执行 `cargo test --locked --offline --profile production -p cognivium-backup-local --test performance -- --ignored --nocapture`。分别记录内核 copy+整文件读回、流式 copy+有界读回、完整 provider 发布和只读完整性验证；前两者文件字节/同步调用相同，但复制路径和来源证明不同。完整 provider 基准使用空业务 validator，不是 Engine 备份/RTO；不能声称进程 RSS 只占 64 KiB，也不能用热缓存虚拟盘代替真实 HDD、ARM64 或并发维护认证。
 完整 Engine 另设 `COGNIVIUM_BACKUP_ENGINE_REPORT`，执行 `cargo test --locked --offline --profile production --test backup_performance -- --ignored --nocapture`。Raw/adaptive 各 30 次，128 个 4 KiB Resource、一轮 checkpoint 与一个未物化更新，计量 backup 全调用、文件完整性校验和恢复打开/WAL verify；计时外核对全部资源、历史和幂等。没有写并发时全调用覆盖提交锁占用，但不是直接测得锁等待/并发 P99；无已填充全文/向量/图 artifact，不代表所有负载认证。
