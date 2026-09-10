@@ -51,6 +51,7 @@ const PAGED_COLUMN_FLAG: u32 = 1;
 const REQUIRED_COLUMN_FLAG: u32 = 1 << 1;
 const KNOWN_COLUMN_FLAGS: u32 = PAGED_COLUMN_FLAG | REQUIRED_COLUMN_FLAG;
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
+const GROUP_COALESCE_BYTES: usize = 128 * 1024;
 #[cfg(test)]
 mod filter_tests;
 #[cfg(test)]
@@ -289,6 +290,9 @@ struct EncodedGroupParts {
 
 impl EncodedGroupParts {
     fn write_into(self, sink: &mut impl Write) -> Result<()> {
+        if self.total_len <= GROUP_COALESCE_BYTES {
+            return sink.write_all(&self.into_bytes()).map_err(io_error);
+        }
         let mut buffers = Vec::new();
         buffers
             .try_reserve_exact(self.columns.len() + 3)
@@ -304,7 +308,6 @@ impl EncodedGroupParts {
         cognivium_common::stream_io::write_all_vectored(sink, &mut buffers).map_err(io_error)
     }
 
-    #[cfg(test)]
     fn into_bytes(self) -> Vec<u8> {
         let mut block = Vec::with_capacity(self.total_len);
         block.extend_from_slice(&self.header);

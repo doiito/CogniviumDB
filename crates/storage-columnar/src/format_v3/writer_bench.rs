@@ -95,16 +95,19 @@ fn persistent_group_emission_ab() {
             "canonical_digest":cognivium_common::Digest::blake3(&canonical),
             "legacy_full_block":{"latency":distribution(&elapsed[0]),"additional_block_owner_bytes":encoded_bytes,
                 "process_write_calls":write_calls[0],"process_physical_write_bytes":physical_write_bytes[0]},
-            "vectored_parts":{"latency":distribution(&elapsed[1]),"additional_block_owner_bytes":0,
-                "iovec_count":AUTHORITY_COLUMN_COUNT + 4,"process_write_calls":write_calls[1],
+            "bounded_hybrid_parts":{"latency":distribution(&elapsed[1]),
+                "strategy":if encoded_bytes <= GROUP_COALESCE_BYTES {"bounded_coalesce"} else {"vectored"},
+                "additional_block_owner_bytes":if encoded_bytes <= GROUP_COALESCE_BYTES {encoded_bytes} else {0},
+                "iovec_count":if encoded_bytes <= GROUP_COALESCE_BYTES {1} else {AUTHORITY_COLUMN_COUNT + 4},
+                "process_write_calls":write_calls[1],
                 "process_physical_write_bytes":physical_write_bytes[1]},
-            "vectored_relative_change_ci95":paired_change_ci95(&elapsed[0], &elapsed[1]),
+            "hybrid_relative_change_ci95":paired_change_ci95(&elapsed[0], &elapsed[1]),
         }));
     }
     write_report(
         report,
         &json!({
-            "schema":"cognivium-columnar-group-emission-ab-v1",
+            "schema":"cognivium-columnar-group-emission-ab-v2",
             "environment":environment,
             "implementation_revision":command("git", &["rev-parse", "HEAD"]).unwrap(),
             "samples_per_mode":30,
