@@ -1,4 +1,5 @@
-//! Bounded, paged fingerprints for a dense 1-based sequence. No payload retention.
+//! Bounded, paged fingerprints for a dense sequence with an explicit origin.
+//! No payload retention.
 use crate::{Result, StableError};
 use std::mem::size_of;
 
@@ -18,10 +19,18 @@ pub struct OrdinalProofTable {
     marked: u64,
     allocated_bytes: usize,
     limit_bytes: usize,
+    first_ordinal: u64,
 }
 
 impl OrdinalProofTable {
     pub fn new(limit_bytes: usize) -> Result<Self> {
+        Self::with_first(1, limit_bytes)
+    }
+
+    pub fn with_first(first_ordinal: u64, limit_bytes: usize) -> Result<Self> {
+        if first_ordinal == 0 {
+            return Err(invalid("fingerprint sequence must be 1-based"));
+        }
         let page_count = limit_bytes.div_ceil(PAGE_ENTRIES * size_of::<Entry>());
         let mut pages = Vec::<Vec<Entry>>::new();
         if page_count == 0
@@ -41,13 +50,18 @@ impl OrdinalProofTable {
             marked: 0,
             allocated_bytes,
             limit_bytes,
+            first_ordinal,
         })
     }
 
     pub fn append(&mut self, ordinal: u64, digest: [u8; 32]) -> Result<()> {
-        if self.entries.checked_add(1) != Some(ordinal) {
+        if self
+            .first_ordinal
+            .checked_add(self.entries)
+            .is_none_or(|expected| expected != ordinal)
+        {
             return Err(invalid(
-                "fingerprint append must be a contiguous 1-based sequence",
+                "fingerprint append must be a contiguous sequence from its declared origin",
             ));
         }
         if self
@@ -73,15 +87,21 @@ impl OrdinalProofTable {
             digest,
             marked: false,
         });
-        self.entries = ordinal;
+        self.entries = self
+            .entries
+            .checked_add(1)
+            .ok_or_else(|| invalid("fingerprint entry count overflow"))?;
         Ok(())
     }
 
     fn position(&self, ordinal: u64) -> Result<(usize, usize)> {
-        if ordinal == 0 || ordinal > self.entries {
+        let Some(relative) = ordinal.checked_sub(self.first_ordinal) else {
+            return Err(invalid("fingerprint ordinal outside validated sequence"));
+        };
+        if relative >= self.entries {
             return Err(invalid("fingerprint ordinal outside validated sequence"));
         }
-        let index = usize::try_from(ordinal - 1)
+        let index = usize::try_from(relative)
             .map_err(|_| invalid("fingerprint ordinal exceeds address space"))?;
         Ok((index / PAGE_ENTRIES, index % PAGE_ENTRIES))
     }
@@ -108,6 +128,14 @@ impl OrdinalProofTable {
 
     pub fn len(&self) -> u64 {
         self.entries
+    }
+    pub fn first_ordinal(&self) -> u64 {
+        self.first_ordinal
+    }
+    pub fn last_ordinal(&self) -> Option<u64> {
+        self.entries
+            .checked_sub(1)
+            .and_then(|offset| self.first_ordinal.checked_add(offset))
     }
     pub fn is_empty(&self) -> bool {
         self.entries == 0
@@ -191,5 +219,26 @@ mod tests {
             }
             assert!(table.allocated_bytes() <= limit);
         }
+    }
+
+    #[test]
+    fn nonzero_dense_origin_preserves_lookup_and_budget_contract() {
+        let mut table = OrdinalProofTable::with_first(10_000, 4096).unwrap();
+        assert_eq!(
+            (table.first_ordinal(), table.last_ordinal()),
+            (10_000, None)
+        );
+        for ordinal in 10_000..10_100 {
+            table.append(ordinal, digest(ordinal)).unwrap();
+        }
+        assert_eq!(table.last_ordinal(), Some(10_099));
+        assert!(table.append(10_101, digest(10_101)).is_err());
+        for ordinal in 10_000..10_100 {
+            table.matches(ordinal, &digest(ordinal)).unwrap();
+        }
+        for ordinal in [0, 1, 9_999, 10_100] {
+            assert!(table.matches(ordinal, &[0; 32]).is_err());
+        }
+        assert!(OrdinalProofTable::with_first(0, 4096).is_err());
     }
 }
