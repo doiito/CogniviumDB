@@ -94,3 +94,9 @@ governed arm 完成 17,280 次、2,516,582,400 bytes，source 与 governor 计�
 - registry 18 tests、runtime 3 tests、Engine 95 tests（1 个性能项忽略）、backup integrity 2 tests、backup 独立进程 2 tests及完整 HTTP E2E 在 `/dev/sdd1` 持久路径通过。同设备双库累计量可见，policy conflict 在目录/FORMAT/WAL 前失败；注入双设备 resolver 后两侧 bulk 独立增加且静止零 in-flight。
 
 本批没有 production A/B。`st_dev` 不是物理 spindle 证明；同盘多库/跨盘备份、复杂 RAID/LVM、集中重启、混合负载、真实 HDD 和原生 x86-64/ARM64 仍必须实测，不能据此启用新的 I/O backend。
+
+## Storage 发布耐久边界
+
+- ADR-0071 将 Base/Run staging 的 target preflight、exclusive create、内容写入/回读、file sync、no-replace link、temporary unlink、directory sync，以及 storage Manifest 的 create/write/file sync/rename/directory sync 接入 caller-owned governor；测试便利入口也不保留 raw 分支。
+- 启动 recovery seal 在 orphan reconcile 前，以 commit-recovery 记录 Manifest file sync 与目录 sync；history augmentation 和 range checkpoint 明确归入 maintenance。3-byte cap、准入占满后重试、错误/进程退出矩阵均要求无 permit 泄漏且不覆盖 authority。
+- `/dev/sdd1` ext4 的 production 30 对 segment 发布 A/B 在 4 KiB 与 1 MiB 下保持相同进程调用和 physical write bytes；两个延迟差异区间均跨零。该设备是 WSL2 Virtual Disk，不是物理 HDD，完整原始样本和复现边界见 [Storage 发布验证](STORAGE_PUBLICATION_VERIFICATION.md)。

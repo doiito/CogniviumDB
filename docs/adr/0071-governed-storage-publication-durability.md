@@ -1,6 +1,6 @@
 # ADR 0071：统一治理 Storage 发布与耐久边界
 
-- 状态：Accepted；实现待完成
+- 状态：Implemented；本地正确性、故障矩阵和持久文件性能验收已执行，外部双原生架构与物理 HDD 门禁待完成
 - 日期：2026-09-11
 - 关联：ADR-0053、0059、0060、0065、0070；HDD 设备调度、不可变文件发布和 Manifest 恢复屏障
 
@@ -90,3 +90,11 @@ io_uring、Direct I/O 或异步 fsync 不在本 ADR 中启用。只有在真实 
 ## 非目标
 
 本 ADR 不治理普通目录枚举、空间统计和后台 orphan/reclaim 的全部 metadata；它们在后续独立设计中接入，避免扩大 publication fence 的故障面。本 ADR 也不消除 writer 为生成既有 footer 强摘要而执行的顺序回读；若改变摘要构造或格式，必须另行版本化设计与跨架构字节证明。
+
+## 实现记录
+
+- 设计提交 `ac1216b`；主要实现提交 `14671ad`；计数说明修订与持久盘报告绑定提交 `a269fb1`。
+- `storage-local::publisher::io` 收口发布专用 namespace/durability 操作；`StagedImmutable` 不再有生产 raw 分支，Base/Run 的 create、内容读写、file sync、hard-link、temporary unlink 和 directory sync 共用 caller-owned governor。
+- storage Manifest 的 temporary create、分块写、file sync、rename、directory sync 和健康 fence 下的失败清理使用相同 governor；恢复 seal 以 commit-recovery 分类，在 orphan reconcile 前同步活动 Manifest 和目录。
+- history augmentation 与 range checkpoint 在 maintenance lock 后安装显式 maintenance context。小 request cap 测试逐项核对 data/metadata 数、失败可重试、namespace 未变、最终字节和静止零 in-flight。
+- 30 对交替持久文件 A/B、完整命令、报告摘要、故障门禁和证据边界见[验证记录](../STORAGE_PUBLICATION_VERIFICATION.md)。结果未证明稳定延迟回归，也不构成物理机械盘或 ARM64 性能认证。

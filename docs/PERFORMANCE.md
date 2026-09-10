@@ -517,3 +517,11 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 纯 vectored 在 65,354-byte 高压缩 group 上配对均值回归 38.2%，95% 区间 +12.7%～+64.9%，所以没有采用。最终策略对 ≤128 KiB group 有界合并，对 4,248,906-byte group 使用 vectored：三个大块 case 配对均值为 -3.5%/+0.3%/-2.4%，95% 区间均跨 0；小块为 -8.0%，区间 -19.1%～+1.8%。每种模式每 case 的 30 次总写调用相同，大块 physical write bytes 均为 127,549,440，小块均为 1,966,080。大块删除 4,248,906-byte 完整副本，小块额外 owner 不超过 128 KiB。
 
 该证据只裁决用户态复制与持久文件路径。主机是 x86-64 WSL2 Virtual Disk，虽报告 `ROTA=1`，但未做 cache drop、设备完成延迟或独占物理机械盘测量；原生 ARM64、真实 HDD cold/warm、并发维护 P99 与长期写债务仍是发布门禁。完整内存生命周期、错误语义和复现命令见 [writer 验证](WRITER_MEMORY_VERIFICATION.md)。
+
+### Storage 不可变发布治理 A/B（ADR-0071）
+
+日期：2026-09-11。原始报告：[storage-publication-governor-ab.json](performance-reports/2026-09-11-storage-publication-governor-ab.json)，SHA-256 `d831ef3e190f7183d65d2fb79486a3c7f9f77cde093d2a4cc3793366d1fdd3e3`，绑定提交 `a269fb1`。production profile，根目录与 `TMPDIR` 均在 `/dev/sdd1` ext4；每个大小 30 对交替 raw/governed 样本。两侧使用相同 bytes，以及相同 preflight/create/write/readback/file sync/no-replace link/unlink/directory sync 顺序。
+
+4 KiB 的 raw/governed P50 为 33.618/33.604 ms，P95 为 51.030/53.438 ms，配对均值 +0.02%，95% CI -7.41%～+10.03%；1 MiB P50 为 56.758/57.907 ms，P95 为 108.494/116.731 ms，配对均值 +12.95%，95% CI -8.11%～+40.60%。两侧每 case 的进程 read/write call 和 physical write bytes 完全一致；两个区间均跨零，未证明稳定收益或回归。1 MiB 区间较宽，必须在独占目标盘继续复测。
+
+该环境是 x86-64 WSL2 Virtual Disk、非独占宿主机；没有 cache drop、设备完成延迟或介质写放大，不能作为物理 HDD 或 ARM64 性能认证。本轮接受的是发布系统调用的有界准入、公平、错误和计数契约，未减少同步强度，也未启用新 backend。完整计数、复现命令和边界见 [Storage 发布验证](STORAGE_PUBLICATION_VERIFICATION.md)。
