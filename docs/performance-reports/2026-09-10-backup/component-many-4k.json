@@ -1,0 +1,1369 @@
+{
+  "baseline_copy_sync_readback": {
+    "p50_ns": 306220100,
+    "p95_ns": 4476764184,
+    "p99_ns": 17583929057,
+    "samples_ns": [
+      491241500,
+      320713899,
+      473767000,
+      17583929057,
+      852646605,
+      306836902,
+      268256901,
+      268839500,
+      306220100,
+      331457497,
+      283077498,
+      268361298,
+      4476764184,
+      294993400,
+      266446800,
+      135620400,
+      307434700,
+      270539000,
+      344551600,
+      422094800,
+      134160898,
+      290214194,
+      309920794,
+      270040494,
+      462612591,
+      230507896,
+      303025094,
+      344473493,
+      508732099,
+      293048300
+    ]
+  },
+  "baseline_io": [
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        52,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    }
+  ],
+  "baseline_payload_buffer_bytes": 4096,
+  "bytes_per_file": 4096,
+  "file_integrity_verify": {
+    "p50_ns": 243700,
+    "p95_ns": 477400,
+    "p99_ns": 532200,
+    "samples_ns": [
+      377500,
+      209900,
+      232500,
+      383600,
+      236100,
+      243700,
+      247600,
+      246600,
+      387800,
+      371300,
+      217000,
+      230500,
+      238100,
+      399700,
+      532200,
+      219800,
+      214900,
+      224400,
+      219300,
+      411800,
+      227400,
+      364600,
+      321900,
+      385000,
+      477400,
+      224300,
+      224200,
+      217500,
+      361800,
+      382000
+    ]
+  },
+  "files": 16,
+  "name": "many-4k",
+  "paired_mean_change_ci95": {
+    "lower": -0.05642135897559229,
+    "mean_relative_change": 1.0899491377003943,
+    "replicates": 2000,
+    "upper": 3.176532012157803
+  },
+  "publication": {
+    "p50_ns": 363897197,
+    "p95_ns": 17840490302,
+    "p99_ns": 21176888436,
+    "samples_ns": [
+      391047700,
+      349899300,
+      17840490302,
+      1688582811,
+      740368505,
+      483983303,
+      383129200,
+      298518401,
+      794264094,
+      363897197,
+      325631997,
+      21176888436,
+      436364900,
+      346920000,
+      345580000,
+      354771000,
+      387120300,
+      320820400,
+      301213700,
+      505954098,
+      627134488,
+      359192893,
+      400455993,
+      299754594,
+      303298594,
+      178252896,
+      303005494,
+      423664895,
+      335312700,
+      380036399
+    ]
+  },
+  "publication_io": [
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        17
+      ],
+      "storage_bytes": [
+        0,
+        69632
+      ]
+    }
+  ],
+  "stream_copy_sync_readback": {
+    "p50_ns": 319440000,
+    "p95_ns": 9653800481,
+    "p99_ns": 11150385501,
+    "samples_ns": [
+      368685700,
+      292582200,
+      485803000,
+      11150385501,
+      615882404,
+      269007702,
+      280364301,
+      326929201,
+      9653800481,
+      286195898,
+      292335798,
+      323336298,
+      608506500,
+      381235000,
+      312100000,
+      253108500,
+      288200699,
+      319440000,
+      309200500,
+      175504900,
+      321939793,
+      629395688,
+      322576493,
+      296020294,
+      304128594,
+      265765395,
+      270585495,
+      464228591,
+      349882800,
+      453567100
+    ]
+  },
+  "stream_io": [
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    },
+    {
+      "read_write_calls": [
+        68,
+        16
+      ],
+      "storage_bytes": [
+        0,
+        65536
+      ]
+    }
+  ],
+  "stream_scratch_bytes": 65536,
+  "verification_io": [
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    },
+    {
+      "read_write_calls": [
+        38,
+        0
+      ],
+      "storage_bytes": [
+        0,
+        0
+      ]
+    }
+  ]
+}

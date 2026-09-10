@@ -103,3 +103,36 @@ fn publication_backup_validation_and_source_proof_fail_before_marker() {
     assert!(publish(changed, &output, 0, 0, |_| Ok(())).is_err());
     assert!(!output.join(MANIFEST).exists());
 }
+#[test]
+fn backup_reads_actual_legacy_writer_fixture_without_changing_any_file() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/legacy-v1.json")).unwrap();
+    assert_eq!(
+        fixture["source_commit"],
+        "3bc7c7e4275966c463da8f0452c25e3284d5ea40"
+    );
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join(MANIFEST),
+        fixture["manifest"].as_str().unwrap(),
+    )
+    .unwrap();
+    for (name, bytes) in fixture["files"].as_object().unwrap() {
+        let path = root.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes.as_str().unwrap()).unwrap();
+    }
+    let report = verify(root.path(), &BackupLimits::default()).unwrap();
+    assert_eq!((report.commit_seq, report.files, report.bytes), (0, 4, 186));
+    assert_eq!(
+        fs::read_to_string(root.path().join(MANIFEST)).unwrap(),
+        fixture["manifest"]
+    );
+    for (name, bytes) in fixture["files"].as_object().unwrap() {
+        assert_eq!(
+            fs::read_to_string(root.path().join(name)).unwrap(),
+            bytes.as_str().unwrap()
+        );
+    }
+    assert!(!root.path().join("LOCK").exists());
+}

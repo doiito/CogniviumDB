@@ -1,0 +1,11 @@
+{
+  "source_commit": "3bc7c7e4275966c463da8f0452c25e3284d5ea40",
+  "producer": "actual pinned legacy cogniviumd backup; empty database",
+  "manifest": "{\n  \"format_version\": 1,\n  \"commit_seq\": 0,\n  \"created_at\": 1789023314248,\n  \"files\": {\n    \"CURRENT\": {\n      \"bytes\": 18,\n      \"blake3\": \"3913d740b05d335baeed0deebc658cb43246722597917c10eba7b26ae36fcdfc\"\n    },\n    \"FORMAT\": {\n      \"bytes\": 27,\n      \"blake3\": \"e963baf3723d5631f8d7ea3a9faa2fa95fb8c7a1695163358b2022e765ce887a\"\n    },\n    \"wal/MANIFEST.json\": {\n      \"bytes\": 141,\n      \"blake3\": \"25edb5b25a2709e997ab27dba4e3e2cf8b6dd526d6ee67bf6821cb40f47bdbf3\"\n    },\n    \"wal/WAL-000001.log\": {\n      \"bytes\": 0,\n      \"blake3\": \"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262\"\n    }\n  }\n}",
+  "files": {
+    "CURRENT": "wal/MANIFEST.json\n",
+    "FORMAT": "cogniviumdb\nformat=1\nwal=1\n",
+    "wal/MANIFEST.json": "{\n  \"format_version\": 1,\n  \"generation\": 1,\n  \"sealed\": [],\n  \"current_segment_id\": 1,\n  \"current_first_commit_seq\": 1,\n  \"durable_head\": 0\n}",
+    "wal/WAL-000001.log": ""
+  }
+}

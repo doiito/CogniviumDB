@@ -59,4 +59,4 @@ ADR-0051 的[范围来源预算验证记录](RANGE_SOURCE_VERIFICATION.md)保存
 1. 以本矩阵而非 README 功能列表判定范围。
 2. 一个功能只有在正常路径、跨租户、幂等、恢复、损坏和限额测试都具备时才能转为 `Complete`。
 3. 30 天 soak、独立安全审计和目标介质性能证据必须保留原始报告，不得用单元测试替代。
-ADR-0056 继续实现备份发布耐久性：独立有界 copy/readback 与 backup-local、metadata-only 索引导出、storage lease 文件证明、逐帧 WAL snapshot 校验和只读 `verify-backup`，包含路径/清单预算、故障/进程及恢复集成门禁。本轮最终验证和性能归档仍在进行，不把组件实现等同于增量归档、外部对象一致性点、加密/删除策略、全局内存预算或真实介质 RPO/RTO 已完成。
+ADR-0056 的[备份验证记录](BACKUP_VERIFICATION.md)追踪独立有界 copy/readback、backup-local、metadata-only 索引导出、storage lease 文件证明、逐帧 WAL snapshot 校验和只读 `verify-backup`。393 项全量测试、六组 E2E、故障/进程/权限门禁及新增实际旧备份夹具通过；两层 30 样本数据完整归档，未证明延迟改善。源码 `1781600` 两种原生 quality 与 audit 通过，但双向互换任务因 GitHub 付款/消费额度限制未启动，最终五项门禁未完成。增量归档、外部对象一致性点、加密/删除策略、全局内存和真实介质 RPO/RTO 仍为 Partial，不收窄全产品要求。

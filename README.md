@@ -57,6 +57,8 @@ cargo run --release --bin cogniviumd -- backup --data-dir ./data --output ./back
 cargo run --release --bin cogniviumd -- verify-backup --directory ./backups/snapshot-1
 ```
 
+`verify-backup` 只读核对备份清单与文件，不打开数据库或触发修复；恢复演练仍须在新恢复目录执行常规 `verify` 和业务核对。备份协议、私有权限、资源边界及实际成本见[备份验证记录](docs/BACKUP_VERIFICATION.md)。
+
 ## 安全默认值
 
 - 除健康检查外，所有 API 都要求 bearer token；token 只映射到单一租户。
