@@ -92,6 +92,7 @@ flowchart TB
 
 - common 不依赖其他产品 crate；types 只依赖 common 和序列化基础库。
 - resource-governor 只依赖 common；组件通过组合根注入同一父预算和设备句柄，不创建隐式全局旁路。
+- 顺序文件 I/O 通过 resource-governor 的格式无关 bounded adapter 统一处理短读写、请求切片、data/metadata permit 与实际完成计量；各持久组件仍拥有自己的格式、publication fence 和故障恢复语义。
 - index-api 不依赖具体索引；query 不直接依赖具体索引实现。
 - engine 是唯一组合根，通过 registry 注入实现。
 - server 不读取存储文件或直接操作索引。
