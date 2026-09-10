@@ -91,6 +91,7 @@ impl Database {
     }
 
     pub fn metrics(&self) -> Result<MetricsSnapshot> {
+        let wal = self.wal.lock().map_err(lock_error)?.snapshot();
         let state = self.state.read().map_err(lock_error)?;
         let rebuild_queue = self.rebuild_queue.lock().map_err(lock_error)?;
         let index_rebuild_pending = rebuild_queue.len();
@@ -319,17 +320,20 @@ impl Database {
             storage_physical_amplification_millis: storage.physical_amplification_millis,
             storage_maintenance_last_error_code: storage.last_error_code,
             storage_publication: storage.publication,
+            wal,
         })
     }
 
     pub fn is_ready(&self) -> bool {
-        self.metrics.ready.load(Ordering::Acquire) && self.storage.is_write_healthy()
+        self.metrics.ready.load(Ordering::Acquire)
+            && self.storage.is_write_healthy()
+            && self.wal_health.is_healthy()
     }
 
     pub fn verify(&self) -> Result<VerificationReport> {
         let _commit_guard = self.lock_commit()?;
         self.wal.lock().map_err(lock_error)?.sync()?;
-        let records = wal::verify_database(&self.config.data_dir)?;
+        let records = wal::verify_with_config(&self.config.data_dir, &self.config.wal)?;
         verify_records(&records)
     }
 
@@ -373,7 +377,7 @@ impl Database {
         let wal_files = {
             let wal = self.wal.lock().map_err(lock_error)?;
             wal.sync()?;
-            wal.backup_files()
+            wal.backup_files()?
         };
         let storage_backup = self.storage.backup_view().map_err(storage_error)?;
         fs::create_dir(output).map_err(|error| {

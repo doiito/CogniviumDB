@@ -1,0 +1,231 @@
+//! Provider-neutral bounded streaming integrity and complete vectored writes.
+use crate::Digest;
+use std::io::{self, IoSlice, Read, Write};
+
+#[derive(Debug)]
+pub struct DigestReader<R> {
+    inner: R,
+    hasher: blake3::Hasher,
+    bytes: u64,
+}
+
+impl<R> DigestReader<R> {
+    pub fn new(inner: R) -> Self {
+        Self {
+            inner,
+            hasher: blake3::Hasher::new(),
+            bytes: 0,
+        }
+    }
+    pub fn finish(self) -> (R, Digest, u64) {
+        let digest = Digest {
+            algorithm: "blake3".into(),
+            value: self.hasher.finalize().to_hex().to_string(),
+        };
+        (self.inner, digest, self.bytes)
+    }
+}
+
+impl<R: Read> Read for DigestReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.bytes = self
+            .bytes
+            .checked_add(count as u64)
+            .ok_or_else(|| io::Error::other("stream byte count overflow"))?;
+        self.hasher.update(&buffer[..count]);
+        Ok(count)
+    }
+}
+
+/// Exact-length bounded digest, including rejection of unexpected trailing bytes.
+pub fn blake3_read_exact(reader: &mut impl Read, bytes: u64) -> io::Result<Digest> {
+    let mut reader = DigestReader::new(reader);
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut remaining = bytes;
+    while remaining > 0 {
+        let count = remaining.min(buffer.len() as u64) as usize;
+        reader.read_exact(&mut buffer[..count])?;
+        remaining -= count as u64;
+    }
+    loop {
+        match reader.read(&mut buffer[..1]) {
+            Ok(0) => break,
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stream exceeds declared length",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(reader.finish().1)
+}
+
+/// No concatenated payload copy; retries Interrupted and handles arbitrary shorts.
+pub fn write_all_vectored(
+    writer: &mut impl Write,
+    mut buffers: &mut [IoSlice<'_>],
+) -> io::Result<()> {
+    let mut remaining = buffers
+        .iter()
+        .try_fold(0usize, |total, buffer| total.checked_add(buffer.len()))
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "vectored byte count overflow")
+        })?;
+    while remaining > 0 {
+        match writer.write_vectored(buffers) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "incomplete vectored write",
+                ));
+            }
+            Ok(count) if count <= remaining => {
+                remaining -= count;
+                IoSlice::advance_slices(&mut buffers, count);
+            }
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "writer exceeded supplied buffers",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct ShortWriter {
+        bytes: Vec<u8>,
+        max: usize,
+        interrupted: bool,
+        stop: Option<usize>,
+    }
+    impl Write for ShortWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.write_vectored(&[IoSlice::new(bytes)])
+        }
+        fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.stop.is_some_and(|stop| self.bytes.len() >= stop) {
+                return Ok(0);
+            }
+            let mut count = 0;
+            for buffer in buffers {
+                let next = (self.max - count).min(buffer.len());
+                self.bytes.extend_from_slice(&buffer[..next]);
+                count += next;
+                if count == self.max {
+                    break;
+                }
+            }
+            Ok(count)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn vectored_bytes_survive_every_short_boundary_interrupt_and_zero() {
+        let parts: [&[u8]; 5] = [b"", b"header", b"payloadpayload", b"", b"marker"];
+        let expected = parts.concat();
+        for max in 1..=expected.len() + 1 {
+            let mut writer = ShortWriter {
+                bytes: Vec::new(),
+                max,
+                interrupted: false,
+                stop: None,
+            };
+            write_all_vectored(&mut writer, &mut parts.map(IoSlice::new)).unwrap();
+            assert_eq!(writer.bytes, expected);
+        }
+        let mut writer = ShortWriter {
+            bytes: Vec::new(),
+            max: 1,
+            interrupted: true,
+            stop: Some(4),
+        };
+        assert_eq!(
+            write_all_vectored(&mut writer, &mut parts.map(IoSlice::new))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WriteZero
+        );
+        assert_eq!(writer.bytes, &expected[..4]);
+        write_all_vectored(&mut writer, &mut [IoSlice::new(b"")]).unwrap();
+    }
+    #[test]
+    fn streaming_digest_matches_authority_and_rejects_length_mismatch() {
+        for length in [0, 1, 65535, 65536, 65537, 131101] {
+            let input: Vec<_> = (0..length).map(|i| (i * 17) as u8).collect();
+            assert_eq!(
+                blake3_read_exact(&mut input.as_slice(), length as u64).unwrap(),
+                Digest::blake3(&input)
+            );
+            assert!(blake3_read_exact(&mut input.as_slice(), length as u64 + 1).is_err());
+            if length > 0 {
+                assert!(blake3_read_exact(&mut input.as_slice(), length as u64 - 1).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_digest_handles_repeated_short_reads_interruptions_and_io_failure() {
+        struct ShortReader<'a> {
+            input: &'a [u8],
+            maximum: usize,
+            interrupt: bool,
+            fail: bool,
+        }
+        impl Read for ShortReader<'_> {
+            fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+                if self.interrupt {
+                    self.interrupt = false;
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                self.interrupt = true;
+                if self.fail && self.input.len() < 100 {
+                    return Err(io::Error::other("read failure"));
+                }
+                let length = output.len().min(self.maximum);
+                self.input.read(&mut output[..length])
+            }
+        }
+        let input: Vec<_> = (0..131101).map(|i| (i * 17) as u8).collect();
+        for maximum in [1, 7, 65536] {
+            let mut reader = ShortReader {
+                input: &input,
+                maximum,
+                interrupt: true,
+                fail: false,
+            };
+            assert_eq!(
+                blake3_read_exact(&mut reader, input.len() as u64).unwrap(),
+                Digest::blake3(&input)
+            );
+        }
+        let mut reader = ShortReader {
+            input: &input,
+            maximum: 7,
+            interrupt: true,
+            fail: true,
+        };
+        assert_eq!(
+            blake3_read_exact(&mut reader, input.len() as u64)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Other
+        );
+    }
+}

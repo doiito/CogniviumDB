@@ -42,7 +42,7 @@ all = "warn"
 name = "cogniviumdb"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.94.1"
 license = "Apache-2.0"
 description = "Evidence-first knowledge database for agents"
 
@@ -57,6 +57,11 @@ path = "src/bin/cogniviumd.rs"
 [[bin]]
 name = "cognivium-publication-probe"
 path = "src/bin/cognivium-publication-probe.rs"
+required-features = ["fault-injection"]
+
+[[bin]]
+name = "cognivium-wal-probe"
+path = "src/bin/cognivium-wal-probe.rs"
 required-features = ["fault-injection"]
 
 [[bin]]
@@ -89,7 +94,7 @@ path = "src/bin/cognivium-columnar-storage-bench.rs"
 
 [features]
 default = []
-fault-injection = ["cognivium-storage-local/fault-injection"]
+fault-injection = ["cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection"]
 
 [dependencies]
 axum = "0.8.9"

@@ -54,6 +54,7 @@ before="$(COGNIVIUM_POINT_FILTER=off target/production/cogniviumd verify --data-
 grep -q '"format_version": 5' "${backup_dir}/base/MANIFEST.json"
 assert_contains "${before}" '"valid": true' 'initial verify'
 assert_contains "${before}" '"commit_seq": 56' 'commit sequence'
+python3 -c 'import json,sys; manifest=json.load(open(sys.argv[1])); assert len(manifest["sealed"]) > 1, "portable fixture must include multiple sealed WAL segments"' "${backup_dir}/wal/MANIFEST.json"
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \

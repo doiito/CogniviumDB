@@ -1,0 +1,103 @@
+use cognivium_common::{
+    Digest, Result, StableError,
+    publication::{RecoveryFence, RecoveryStatus},
+};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SegmentDescriptor {
+    pub id: u64,
+    pub first_commit_seq: u64,
+    pub last_commit_seq: u64,
+    pub bytes: u64,
+    pub digest: Digest,
+    pub previous_digest: Option<Digest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WalManifest {
+    pub format_version: u16,
+    pub generation: u64,
+    pub sealed: Vec<SegmentDescriptor>,
+    pub current_segment_id: u64,
+    pub current_first_commit_seq: u64,
+    pub durable_head: u64,
+}
+
+impl WalManifest {
+    pub(crate) fn empty() -> Self {
+        Self {
+            format_version: 1,
+            generation: 1,
+            sealed: Vec::new(),
+            current_segment_id: 1,
+            current_first_commit_seq: 1,
+            durable_head: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RecoveredFrame {
+    pub segment_id: u64,
+    pub offset: u64,
+    pub payload: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub struct WalInspection {
+    pub manifest: WalManifest,
+    pub frames: Vec<RecoveredFrame>,
+    pub recovered_head: u64,
+    pub valid_current_bytes: u64,
+    pub observed_current_bytes: u64,
+}
+
+/// Lock-independent, read-only view of this writer's sticky health.
+#[derive(Debug, Clone, Default)]
+pub struct WalHealth {
+    pub(crate) fence: Arc<RecoveryFence>,
+}
+
+impl WalHealth {
+    pub fn is_healthy(&self) -> bool {
+        self.fence.is_healthy()
+    }
+    pub fn status(&self) -> RecoveryStatus {
+        self.fence.status()
+    }
+    pub fn ensure_healthy(&self) -> Result<()> {
+        if self.is_healthy() {
+            Ok(())
+        } else {
+            Err(recovery_required(
+                "WAL I/O outcome requires repair and reopen",
+            ))
+        }
+    }
+    pub(crate) fn map_error(&self, error: StableError) -> StableError {
+        if self.is_healthy() {
+            error
+        } else {
+            recovery_required(error.message)
+        }
+    }
+}
+
+pub(crate) fn recovery_required(message: impl Into<String>) -> StableError {
+    StableError::new("WAL_RECOVERY_REQUIRED", message)
+}
+pub(crate) fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("WAL_CORRUPT", message)
+}
+pub(crate) fn limit(message: impl Into<String>) -> StableError {
+    StableError {
+        code: "WAL_BACKPRESSURE".into(),
+        message: message.into(),
+        retryable: true,
+    }
+}
+pub(crate) fn io_error(error: std::io::Error) -> StableError {
+    StableError::new("IO_ERROR", error.to_string())
+}

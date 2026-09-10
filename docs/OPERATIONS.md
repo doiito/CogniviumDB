@@ -38,6 +38,12 @@ ADR-0051 默认 `--range-source-soft-limit 4` / `COGNIVIUM_RANGE_SOURCE_SOFT_LIM
 
 ## 健康状态
 
+ADR-0054 的 `--wal-segment-bytes` / `COGNIVIUM_WAL_SEGMENT_BYTES` 默认 67108864、最小 1024；这是轮转目标，不是 frame 硬上限（64 MiB payload）。下一笔提交先维护上一满段，轮转失败不会撤销上一笔成功。库的 `DatabaseConfig.wal` 另约束 Manifest 默认 16 MiB、sealed 段默认 16384、目录 entries 默认 65536。达到容量上限会在新候选写入前返回可重试 `WAL_BACKPRESSURE`；本版本没有 WAL 自动 GC，不应反复重试、删除段或把扩大限额当作长期治理方案。
+
+`/metrics.wal` 报告 `publication.recovery_required/first_failed_phase`、writer `head`、当前段、长度、sealed 数和配置。`WAL_RECOVERY_REQUIRED` 为非重试 503：记录可能已经完整写入，不能解释成确定回滚。停止写入，保留完整目录及残留，处理介质/容量问题后以同一目录受控重开并校验；按原幂等键确认结果。旧实例不会自动解封，隔离期间读取仅反映最后已安装业务状态；ready=false 而 live 可继续正常。若 panic 已使内部锁中毒，除无锁健康状态外不保证所有诊断或新读取仍可用。
+
+数据库使用内核独占文件锁，`LOCK` 始终保留，PID 只是诊断信息，禁止以“文件存在/PID 不存在”为依据删除 LOCK。进程退出后内核释放锁。升级或回滚到旧 PID 锁协议版本必须先停止旧实例、离线校验和备份；不支持新旧锁协议二进制并发访问。已存在 FORMAT 却丢失 WAL 目录/Manifest/current 的库会拒绝启动，不会自动重建成空库；缺失 FORMAT 且 WAL 非空同样拒绝，应从已验证备份恢复，而非手工补文件。
+
 - `/health/live` 只表示进程事件循环可响应。
 - `/health/ready` 会报告 WAL 是否可写及恢复状态。
 - `/metrics` 返回低基数 JSON 指标；生产环境由采集器转换或抓取。

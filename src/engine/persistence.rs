@@ -212,32 +212,6 @@ pub(super) fn evidence_statistics_document(evidence: &Evidence) -> StatisticsDoc
     }
 }
 
-pub(super) fn initialize_directory(path: &Path) -> Result<()> {
-    fs::create_dir_all(path)?;
-    let format_path = path.join("FORMAT");
-    if !format_path.exists() {
-        let temporary = path.join("FORMAT.tmp");
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(FORMAT_CONTENT.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(temporary, &format_path)?;
-        fs::write(path.join("CURRENT"), b"wal/MANIFEST.json\n")?;
-        OpenOptions::new().read(true).open(path)?.sync_all()?;
-    }
-    Ok(())
-}
-
-pub(super) fn validate_format(path: &Path) -> Result<()> {
-    let actual = fs::read_to_string(path.join("FORMAT"))?;
-    if actual != FORMAT_CONTENT {
-        return Err(Error::IncompatibleFormat(actual));
-    }
-    Ok(())
-}
-
 pub(super) fn apply_durable_record(state: &mut State, record: DurableRecord) -> Result<()> {
     let seq = record.commit_seq();
     match record {

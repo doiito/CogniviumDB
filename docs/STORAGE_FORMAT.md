@@ -42,17 +42,19 @@ payload
 commit_marker[8]
 ~~~
 
-payload 是 versioned durable record。新语义只增加 payload record variant，不更改 frame envelope。超过配置阈值后，在一次提交完成后 seal 当前段；单个超大合法 frame 允许 segment 超过目标尺寸，但 frame 上限保持 64 MiB。
+payload 是 versioned durable record。新语义只增加 payload record variant，不更改 frame envelope。magic 固定 `CGWL`、version=1、flags=0、整数 little-endian、CRC 为 IEEE、marker 固定 `COMMIT!!`。ADR-0054 在下一笔追加前 seal 上一满段，上一笔成功不再依赖随后轮转；单个超大合法 frame 允许 segment 超过目标尺寸，但 payload 上限保持 64 MiB。默认 vectored write 处理短写/Interrupted，不拼接额外 payload。写入或同步结果不确定则隔离整个 writer，禁止在坏尾部继续写。
+
+WAL Manifest v1 的 sealed ID 严格递增，允许因残留空段跳号；提交覆盖必须从 1 连续且与实际 frame 数完全一致。`durable_head` 只等于最后 sealed 的提交，current first 是其后继；活动 current 中完整帧决定恢复 head。孤儿段不能覆盖/截断，下次分配跳过占用编号。主 crate MSRV 为 1.94.1，文件格式不依赖 CPU 位宽或可选指令。
 
 ## 恢复
 
-1. 读取 CURRENT 和 FORMAT，并校验 WAL Manifest 格式。
-2. 打开 checkpoint 并验证所有 base 文件。
-3. 按 Manifest 顺序验证 sealed WAL 的 size、hash chain 和序列范围。
-4. 从 checkpoint 重建权威内存状态，并与 WAL 中重叠 commit 的 payload 逐条比对；再从 checkpoint sequence 后重放 durable record。
-5. 当前 WAL 尾部半帧截断到最后完整 commit；中部损坏停止。
-6. 验证最终 commit sequence 连续且不小于 Manifest durable head。
-7. 未被 Manifest 引用的文件移入 quarantine，绝不自动激活。
+1. 获取内核独占文件锁；LOCK 是稳定 inode，退出不删除。已有 FORMAT/CURRENT 必须为内容精确匹配的 regular files。
+2. 已有 FORMAT 要求 WAL 目录、Manifest、全部引用段存在，不创建丢失状态。没有 FORMAT 时只能继续可证明为空的初始化，先同步 WAL，再发布 CURRENT，最后发布 FORMAT。
+3. 有界读取 Manifest，按顺序单遍校验 sealed size、CRC、BLAKE3 chain 和实际 frame 数；校验 current 的完整前缀，完整损坏一律拒绝。
+4. 在任何修复前同步已观察到的 current、Manifest、WAL 目录与父目录；同步失败不执行尾部截断。仅 current 物理不完整尾部可截断，并同步截断后 seek 到完整前缀结尾。
+5. 打开 checkpoint 并验证全部引用文件；从 checkpoint 重建状态，与 WAL 重叠 payload 逐条对拍，再重放尾部。每个 payload 序号都必须等于物理 frame ordinal。
+6. 验证最终 commit sequence、完整覆盖与两个存储层一致。
+7. Base 的未引用受管文件遵循隔离回收协议；WAL 孤儿/暂存文件保留、不自动删除或激活，并受目录容量约束。只读 WAL `inspect/verify` 不执行上述同步、截断、创建或回收；管理 CLI 先调用 Database::open，仍具有正常恢复副作用。
 
 ## Checkpoint 发布
 

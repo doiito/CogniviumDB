@@ -10,6 +10,12 @@ pub enum PublicationPhase {
     PointerReplace = 1,
     DirectorySync = 2,
     MemoryInstall = 3,
+    DataWrite = 4,
+    DataSync = 5,
+    RotationRead = 6,
+    FileCreate = 7,
+    FileSync = 8,
+    RecoverySync = 9,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -34,6 +40,12 @@ impl RecoveryFence {
             1 => Some(PublicationPhase::PointerReplace),
             2 => Some(PublicationPhase::DirectorySync),
             3 => Some(PublicationPhase::MemoryInstall),
+            4 => Some(PublicationPhase::DataWrite),
+            5 => Some(PublicationPhase::DataSync),
+            6 => Some(PublicationPhase::RotationRead),
+            7 => Some(PublicationPhase::FileCreate),
+            8 => Some(PublicationPhase::FileSync),
+            9 => Some(PublicationPhase::RecoverySync),
             _ => unreachable!("only typed publication phases can be stored"),
         };
         RecoveryStatus {
@@ -55,6 +67,55 @@ impl RecoveryFence {
             phase: PublicationPhase::PointerReplace,
             complete: false,
         })
+    }
+
+    /// Caller owns phase ordering for protocols other than three-phase publication.
+    pub fn begin_io(&self, phase: PublicationPhase) -> Result<IoAttempt<'_>> {
+        if !self.is_healthy() {
+            return Err(StableError::new(
+                "RECOVERY_REQUIRED",
+                "I/O outcome requires recovery",
+            ));
+        }
+        Ok(IoAttempt {
+            fence: self,
+            phase,
+            complete: false,
+        })
+    }
+
+    fn record_failure(&self, phase: PublicationPhase) {
+        let _ = self.first_failure.compare_exchange(
+            0,
+            phase as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+}
+
+#[derive(Debug)]
+#[must_use = "an incomplete I/O attempt permanently fences its owner"]
+pub struct IoAttempt<'a> {
+    fence: &'a RecoveryFence,
+    phase: PublicationPhase,
+    complete: bool,
+}
+
+impl IoAttempt<'_> {
+    pub fn at(&mut self, phase: PublicationPhase) {
+        self.phase = phase;
+    }
+    pub fn complete(mut self) {
+        self.complete = true;
+    }
+}
+
+impl Drop for IoAttempt<'_> {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.fence.record_failure(self.phase);
+        }
     }
 }
 
@@ -97,12 +158,7 @@ impl PublicationAttempt<'_> {
 impl Drop for PublicationAttempt<'_> {
     fn drop(&mut self) {
         if !self.complete {
-            let _ = self.fence.first_failure.compare_exchange(
-                0,
-                self.phase as u8,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
+            self.fence.record_failure(self.phase);
         }
     }
 }
@@ -110,6 +166,28 @@ impl Drop for PublicationAttempt<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn io_attempts_preserve_first_phase_and_only_explicit_completion_is_healthy() {
+        for phase in [
+            PublicationPhase::DataWrite,
+            PublicationPhase::DataSync,
+            PublicationPhase::RotationRead,
+            PublicationPhase::FileCreate,
+            PublicationPhase::FileSync,
+            PublicationPhase::RecoverySync,
+        ] {
+            let fence = RecoveryFence::default();
+            let mut successful = fence.begin_io(phase).unwrap();
+            successful.at(PublicationPhase::MemoryInstall);
+            successful.complete();
+            assert!(fence.is_healthy());
+            let incomplete = fence.begin_io(phase).unwrap();
+            drop(incomplete);
+            assert_eq!(fence.status().first_failed_phase, Some(phase));
+            assert!(fence.begin_io(phase).is_err());
+            assert!(fence.begin().is_err());
+        }
+    }
     #[test]
     fn incomplete_attempts_fence_at_every_phase_and_never_reset() {
         for phase in [

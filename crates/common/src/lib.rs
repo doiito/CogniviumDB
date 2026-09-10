@@ -5,6 +5,7 @@ pub mod checksum;
 pub mod closed_ranges;
 pub mod publication;
 pub mod range_watermark;
+pub mod stream_io;
 
 mod memory;
 pub use memory::{MemoryReservation, MemoryUsage, Retained, SharedMemoryBudget};

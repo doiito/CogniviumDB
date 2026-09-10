@@ -10,6 +10,7 @@ impl Database {
     }
 
     fn ensure_commit_ready(&self) -> Result<()> {
+        self.wal_health.ensure_healthy().map_err(wal::map_error)?;
         self.storage.ensure_write_healthy().map_err(storage_error)?;
         if !self.metrics.ready.load(Ordering::Acquire) {
             return Err(Error::RecoveryRequired {
@@ -18,6 +19,25 @@ impl Database {
             });
         }
         Ok(())
+    }
+
+    pub(super) fn append_wal_record(&self, record: &DurableRecord) -> Result<()> {
+        self.wal_health.ensure_healthy().map_err(wal::map_error)?;
+        let result = self.wal.lock().map_err(lock_error)?.append(record);
+        if !self.wal_health.is_healthy()
+            || matches!(
+                &result,
+                Err(Error::Corruption { .. } | Error::Io(_) | Error::RecoveryRequired { .. })
+            )
+        {
+            self.metrics.ready.store(false, Ordering::Release);
+        }
+        result
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub fn wal_faults(&self) -> Result<cognivium_wal::FaultController> {
+        Ok(self.wal.lock().map_err(lock_error)?.fault_controller())
     }
 
     #[cfg(feature = "fault-injection")]

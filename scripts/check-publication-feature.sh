@@ -11,7 +11,8 @@ cargo metadata --locked --offline --no-deps --format-version 1 | python3 -c '
 import json, sys
 packages = json.load(sys.stdin)["packages"]
 root = next(p for p in packages if p["name"] == "cogniviumdb")
-probe = next(t for t in root["targets"] if t["name"] == "cognivium-publication-probe")
-assert probe.get("required-features") == ["fault-injection"], "probe must require the explicit fault feature"
+for name in ["cognivium-publication-probe", "cognivium-wal-probe"]:
+    probe = next(t for t in root["targets"] if t["name"] == name)
+    assert probe.get("required-features") == ["fault-injection"], f"{name} must require the explicit fault feature"
 '
 echo 'PUBLICATION FEATURE PASS: default dependency graph excludes injection; probe is gated'

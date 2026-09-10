@@ -1,0 +1,191 @@
+use crate::{
+    OpenMode, WalConfig, WalHealth, WalInspection, WalManifest,
+    faults::{FaultPoint, Hooks},
+    files, frame, manifest,
+    model::{corrupt, io_error, limit},
+};
+use cognivium_common::{Result, publication::PublicationPhase, stream_io::DigestReader};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{BufReader, Seek, SeekFrom},
+    path::Path,
+};
+
+pub(crate) struct Scanned {
+    pub inspection: WalInspection,
+    pub current: File,
+    pub manifest_file: File,
+}
+
+pub(crate) fn scan(directory: &Path, config: &WalConfig, writable: bool) -> Result<Scanned> {
+    files::Inventory::read(directory, config)?;
+    let (manifest, manifest_file) = manifest::read(directory, config)?;
+    let mut frames = Vec::new();
+    for segment in &manifest.sealed {
+        let file = files::open_regular(&files::segment_path(directory, segment.id), false)?;
+        if file.metadata().map_err(io_error)?.len() != segment.bytes {
+            return Err(corrupt("sealed WAL length mismatch"));
+        }
+        let mut reader = DigestReader::new(BufReader::with_capacity(64 * 1024, file));
+        let (mut recovered, valid_len) =
+            frame::recover(&mut reader, segment.id, segment.bytes, false)?;
+        let (_, digest, read_bytes) = reader.finish();
+        if digest != segment.digest
+            || valid_len != segment.bytes
+            || read_bytes != segment.bytes
+            || recovered.len() as u64 != segment.last_commit_seq - segment.first_commit_seq + 1
+        {
+            return Err(corrupt(
+                "sealed WAL digest, frame count or coverage mismatch",
+            ));
+        }
+        frames.append(&mut recovered);
+    }
+    let mut current = files::open_regular(
+        &files::segment_path(directory, manifest.current_segment_id),
+        writable,
+    )?;
+    let observed_current_bytes = current.metadata().map_err(io_error)?.len();
+    let (mut current_frames, valid_current_bytes) = frame::recover(
+        &mut BufReader::with_capacity(64 * 1024, &mut current),
+        manifest.current_segment_id,
+        observed_current_bytes,
+        true,
+    )?;
+    let recovered_head = manifest
+        .durable_head
+        .checked_add(current_frames.len() as u64)
+        .ok_or_else(|| corrupt("recovered WAL head overflow"))?;
+    frames.append(&mut current_frames);
+    Ok(Scanned {
+        inspection: WalInspection {
+            manifest,
+            frames,
+            recovered_head,
+            valid_current_bytes,
+            observed_current_bytes,
+        },
+        current,
+        manifest_file,
+    })
+}
+
+pub(crate) fn open(
+    database_dir: &Path,
+    config: &WalConfig,
+    mode: OpenMode,
+    hooks: &Hooks,
+    health: &WalHealth,
+) -> Result<Scanned> {
+    config.validate()?;
+    if mode != OpenMode::Existing {
+        fs::create_dir_all(database_dir).map_err(io_error)?;
+    }
+    files::ensure_directory(database_dir)?;
+    let directory = database_dir.join("wal");
+    if mode != OpenMode::Existing && !directory.try_exists().map_err(io_error)? {
+        fs::create_dir(&directory).map_err(io_error)?;
+    }
+    let inventory = files::Inventory::read(&directory, config)?;
+    let has_manifest = directory
+        .join(files::MANIFEST_NAME)
+        .try_exists()
+        .map_err(io_error)?;
+    if !has_manifest {
+        if mode == OpenMode::Existing {
+            return Err(corrupt("active WAL Manifest is missing"));
+        }
+        if !inventory.initialization_only {
+            return Err(corrupt(
+                "missing WAL Manifest with nonempty or unrecognized files",
+            ));
+        }
+        inventory.admit_outputs(if inventory.segments.is_empty() { 2 } else { 1 }, config)?;
+        initialize(database_dir, config, hooks, health)?;
+    }
+    let mut scanned = scan(&directory, config, true)?;
+    if mode == OpenMode::InitializeEmpty
+        && (!scanned.inspection.manifest.sealed.is_empty()
+            || scanned.inspection.observed_current_bytes != 0
+            || !inventory.initialization_only)
+    {
+        return Err(corrupt(
+            "missing root FORMAT with nonempty WAL cannot initialize",
+        ));
+    }
+    let result = (|| {
+        let mut attempt = health.fence.begin_io(PublicationPhase::RecoverySync)?;
+        hooks.hit(FaultPoint::OpenCurrentSync)?;
+        scanned.current.sync_all().map_err(io_error)?;
+        hooks.hit(FaultPoint::OpenManifestSync)?;
+        scanned.manifest_file.sync_all().map_err(io_error)?;
+        hooks.hit(FaultPoint::OpenDirectorySync)?;
+        files::sync_directory(&directory)?;
+        hooks.hit(FaultPoint::OpenParentSync)?;
+        files::sync_directory(database_dir)?;
+        if scanned.inspection.observed_current_bytes > scanned.inspection.valid_current_bytes {
+            attempt.at(PublicationPhase::DataWrite);
+            hooks.hit(FaultPoint::BeforeTruncate)?;
+            scanned
+                .current
+                .set_len(scanned.inspection.valid_current_bytes)
+                .map_err(io_error)?;
+            hooks.hit(FaultPoint::Truncated)?;
+            attempt.at(PublicationPhase::DataSync);
+            scanned.current.sync_data().map_err(io_error)?;
+            hooks.hit(FaultPoint::TruncateSynced)?;
+        }
+        scanned
+            .current
+            .seek(SeekFrom::Start(scanned.inspection.valid_current_bytes))
+            .map_err(io_error)?;
+        attempt.complete();
+        Ok(())
+    })();
+    result.map_err(|error| health.map_error(error))?;
+    Ok(scanned)
+}
+
+fn initialize(
+    database_dir: &Path,
+    config: &WalConfig,
+    hooks: &Hooks,
+    health: &WalHealth,
+) -> Result<()> {
+    let directory = database_dir.join("wal");
+    let bytes = manifest::encode(&WalManifest::empty(), config)?;
+    let result = (|| {
+        let mut attempt = health.fence.begin_io(PublicationPhase::FileCreate)?;
+        let path = files::segment_path(&directory, 1);
+        let current = if path.try_exists().map_err(io_error)? {
+            let file = files::open_regular(&path, true)?;
+            if file.metadata().map_err(io_error)?.len() != 0 {
+                return Err(corrupt("nonempty initial WAL cannot be reused"));
+            }
+            file
+        } else {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(io_error)?
+        };
+        hooks.hit(FaultPoint::InitialFileCreated)?;
+        attempt.at(PublicationPhase::FileSync);
+        current.sync_all().map_err(io_error)?;
+        hooks.hit(FaultPoint::InitialFileSynced)?;
+        files::sync_directory(&directory)?;
+        files::sync_directory(database_dir)?;
+        hooks.hit(FaultPoint::InitialDirectorySynced)?;
+        manifest::publish(&directory, &bytes, &mut attempt, hooks)?;
+        attempt.complete();
+        Ok(())
+    })();
+    result.map_err(|error| health.map_error(error))
+}
+
+pub(crate) fn next_head(last: u64) -> Result<u64> {
+    last.checked_add(1)
+        .ok_or_else(|| limit("WAL commit sequence exhausted"))
+}

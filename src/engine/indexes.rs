@@ -673,11 +673,10 @@ impl Database {
             .map_err(lock_error)?
             .get(&key)
             .cloned()
+            && index.watermark().delta_seq >= CommitSeq(state.commit_seq)
+            && index.verify().is_ok()
         {
-            if index.watermark().delta_seq >= CommitSeq(state.commit_seq) && index.verify().is_ok()
-            {
-                return Ok(index);
-            }
+            return Ok(index);
         }
         if generation.artifact.is_some() {
             match open_persistent_generation(

@@ -87,10 +87,11 @@ pub(crate) fn retrieve(
                 overlap as f32 / query_terms.len().max(1) as f32,
             ));
         }
-        if !request.query_vector.is_empty() && claim.embedding.len() == request.query_vector.len() {
-            if let Some(score) = cosine(&request.query_vector, &claim.embedding) {
-                vector_ranked.push((claim.id.clone(), score));
-            }
+        if !request.query_vector.is_empty()
+            && claim.embedding.len() == request.query_vector.len()
+            && let Some(score) = cosine(&request.query_vector, &claim.embedding)
+        {
+            vector_ranked.push((claim.id.clone(), score));
         }
     }
     text_ranked.sort_by(score_order);
@@ -418,10 +419,10 @@ fn find_conflicts(ranked: &[RankedFact]) -> Vec<String> {
     let mut conflicts = Vec::new();
     for fact in ranked {
         let key = (fact.claim.subject.as_str(), fact.claim.predicate.as_str());
-        if let Some(existing) = seen.insert(key, &fact.claim.object) {
-            if existing != &fact.claim.object {
-                conflicts.push(format!("{}:{}", key.0, key.1));
-            }
+        if let Some(existing) = seen.insert(key, &fact.claim.object)
+            && existing != &fact.claim.object
+        {
+            conflicts.push(format!("{}:{}", key.0, key.1));
         }
     }
     conflicts.sort();

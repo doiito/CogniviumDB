@@ -57,6 +57,9 @@ mod authority;
 #[cfg(test)]
 mod graph_tests;
 mod indexes;
+mod initialization;
+#[cfg(test)]
+mod initialization_tests;
 mod knowledge;
 mod operations;
 mod persistence;
@@ -69,8 +72,11 @@ mod resources;
 mod semantic;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "fault-injection"))]
+mod wal_tests;
 
 use self::indexes::*;
+use self::initialization::*;
 use self::operations::*;
 use self::persistence::*;
 use self::query::*;
@@ -85,6 +91,9 @@ type RetainedIndexHandles = BTreeMap<IndexGenerationKey, Arc<dyn MutableIndex>>;
 pub struct DatabaseConfig {
     pub data_dir: PathBuf,
     pub storage: LocalStorageConfig,
+    pub wal: cognivium_wal::WalConfig,
+    #[cfg(feature = "fault-injection")]
+    pub wal_faults: Option<cognivium_wal::FaultController>,
     pub max_text_bytes: usize,
     pub max_embedding_dimensions: usize,
     pub auto_promote_confidence: f32,
@@ -96,6 +105,9 @@ impl DatabaseConfig {
         Self {
             data_dir: data_dir.into(),
             storage: LocalStorageConfig::default(),
+            wal: cognivium_wal::WalConfig::default(),
+            #[cfg(feature = "fault-injection")]
+            wal_faults: None,
             max_text_bytes: 1024 * 1024,
             max_embedding_dimensions: 4096,
             auto_promote_confidence: 0.80,
@@ -306,43 +318,7 @@ pub struct MetricsSnapshot {
     pub storage_physical_amplification_millis: u64,
     pub storage_maintenance_last_error_code: Option<String>,
     pub storage_publication: cognivium_common::publication::RecoveryStatus,
-}
-
-#[derive(Debug)]
-struct DatabaseLock {
-    path: PathBuf,
-}
-
-impl DatabaseLock {
-    fn acquire(data_dir: &Path) -> Result<Self> {
-        let path = data_dir.join("LOCK");
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                writeln!(file, "{}", std::process::id())?;
-                file.sync_all()?;
-                Ok(Self { path })
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let active = fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|value| value.trim().parse::<u32>().ok())
-                    .is_some_and(|pid| Path::new("/proc").join(pid.to_string()).exists());
-                if active {
-                    Err(Error::AlreadyOpen(path.display().to_string()))
-                } else {
-                    fs::remove_file(&path)?;
-                    Self::acquire(data_dir)
-                }
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-}
-
-impl Drop for DatabaseLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
+    pub wal: crate::wal::WalSnapshot,
 }
 
 #[derive(Debug)]
@@ -350,6 +326,7 @@ pub struct Database {
     config: DatabaseConfig,
     state: RwLock<State>,
     wal: Mutex<Wal>,
+    wal_health: cognivium_wal::WalHealth,
     commit_lock: Mutex<()>,
     metrics: Metrics,
     claim_index: RwLock<Arc<dyn MutableIndex>>,
@@ -395,10 +372,36 @@ struct PendingRebuild {
 
 impl Database {
     pub fn open(config: DatabaseConfig) -> Result<Self> {
-        initialize_directory(&config.data_dir)?;
+        config.wal.validate().map_err(wal::map_error)?;
+        config.storage.validate().map_err(storage_error)?;
+        fs::create_dir_all(&config.data_dir)?;
         let lock = DatabaseLock::acquire(&config.data_dir)?;
-        validate_format(&config.data_dir)?;
-        let (wal, records) = Wal::open(&config.data_dir)?;
+        let has_format = initialization::format_present(&config.data_dir)?;
+        if has_format {
+            validate_format(&config.data_dir)?;
+        }
+        let mode = if has_format {
+            cognivium_wal::OpenMode::Existing
+        } else {
+            cognivium_wal::OpenMode::InitializeEmpty
+        };
+        #[cfg(feature = "fault-injection")]
+        let (wal, records) = if let Some(controller) = &config.wal_faults {
+            Wal::open_with_faults(
+                &config.data_dir,
+                config.wal.clone(),
+                mode,
+                controller.clone(),
+            )?
+        } else {
+            Wal::open_with_config(&config.data_dir, config.wal.clone(), mode)?
+        };
+        #[cfg(not(feature = "fault-injection"))]
+        let (wal, records) = Wal::open_with_config(&config.data_dir, config.wal.clone(), mode)?;
+        if !has_format {
+            initialize_directory(&config.data_dir)?;
+        }
+        let wal_health = wal.health();
         let storage = LocalStorage::open_with_config(&config.data_dir, config.storage.clone())
             .map_err(storage_error)?;
         let artifact_store = LocalArtifactStore::open(config.data_dir.join("index-artifacts"))
@@ -487,6 +490,7 @@ impl Database {
             config,
             state: RwLock::new(state),
             wal: Mutex::new(wal),
+            wal_health,
             commit_lock: Mutex::new(()),
             metrics,
             claim_index: RwLock::new(indexes.claim),

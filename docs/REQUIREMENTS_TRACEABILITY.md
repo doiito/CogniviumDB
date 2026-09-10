@@ -35,7 +35,7 @@
 | HDD 存储与资源约束 | Partial | ADR-0048/0049 的 positioned source、32 KiB 页、1 MiB extent、delta WAL 前真实预留与不可变 FileReadView；ADR-0050 可选全键分区过滤、独立算法注册、跨 Base/Run/旧快照共享有界缓存；ADR-0051 每完整 ID 的持久 Run 范围 soft=4/hard=8、共通闭区间 oracle、无分配 memtable 边界、独立有界窗口规划、保留全历史的跨层连续归并、hull 防增限校验、冻结前与发布/重开硬门禁、WAL 前背压和运维配置 | 分级按需权威目录、局部 checkpoint coverage、专用冷索引/向量读取、全进程内存/I/O 账本与按物理设备 QoS；1/2/4 GiB 与超缓存规模、真实 HDD 冷热混合/维护干扰/24h-7d-30d 债务有界认证；范围维护写放大与字节上限的长期验证 |
 | 校验、压缩与硬件加速 | Partial | ADR-0048：统一 common CRC-32/IEEE 内核、运行时 auto/portable/hardware、自检与 capability 失败、独立 slicing-by-8/逐 bit oracle；WAL/Base/Run/文件校验收口，Raw 页一次 CRC 同时验证双声明，压缩页保留双校验，eager/lazy 共用有界 decoder；双架构 auto/portable × Raw/adaptive E2E 与跨 kernel 备份硬门禁 | 目标 HDD 和 ARM64 分项/端到端性能；LZ4/字典压缩/整数 SIMD 的独立算法设计与对照；压缩/CRC CPU 账本；未达到收益/回归阈值不得切换默认压缩或启用 io_uring/Direct I/O |
 | 经验证时序点查与负路径 | Partial | ADR-0049 全历史/并发/维护/损坏与 HTTP memtable 零文件读取门禁；ADR-0050 开关/预算不足/v2-v3/伪造 CRC 与强摘要/完整历史对拍；14 份每 case 30 样本的相同持久文件/构建 A/B：过滤预热的组内缺失读取 17→0，冷过滤页仍 17 次；六组 HTTP E2E；ADR-0051 将范围 cap 与全局文件数区分，并记录归并输入/输出/时间及规划预算；详见分区过滤验证记录和范围预算 ADR | 原热 cache 缺失/Base 回归继续追踪；新过滤命中、零预算与打开成本存在已记录回归，保持默认 off；目标 ARM64 性能、真实 HDD、超缓存规模与端到端尾延迟认证仍待完成 |
-| strict commit/crash recovery | Partial | frame CRC/marker、sealed hash chain、tail truncation、checkpoint/WAL 对比 | 每个 fsync/rename 故障点矩阵、断电环境 |
+| strict commit/crash recovery | Partial | ADR-0054：共通 sticky I/O fence、完整 vectored frame、下一笔前轮转、Manifest/head/帧数校验、sealed 单遍摘要、只读 verifier、恢复屏障后尾部截断、缺失状态拒绝、先 WAL 后根元数据、内核文件锁；78 个 Error/unwind 组合、39 个进程退出点/13 个旧 Manifest 分支、六类提交/原键重开与 12 组真实 HTTP；详见 WAL 验证记录 | 最终提交双原生与双向多段 WAL/v5 backup 门禁；真实 ENOSPC/设备写回失败、断电、WAL 保留/回收、全进程恢复预算、冷 HDD/并发 P99 |
 | snapshot/read-your-writes/index lag | Partial | 单提交器、实际 handle watermark 校验、持久 base 后 delta catch-up、reader/activation 并发压测、delta 超限时精确替换并自动 shadow rebuild、损坏/落后时权威重建或查询回退 | 大规模 stale generation 与持续写入 rebuild 压测 |
 | 安全与治理 | Partial | bearer 租户映射、定长比较、输入上限、远程 Context 拒绝；固定 `cargo-audit` 版本并以发布 lock 安装、每次 push 对提交的 `Cargo.lock` 执行 deny-warnings 扫描，提交 `18b3be4` 的远端 run `34248253187` 全绿 | capability/RBAC/ABAC、加密/KMS、删除保留、SBOM/签名/渗透 |
 | 可观测/可复现 | Partial | 结构化trace、全文/向量/Claim图generation与watermark、artifact open/fallback/quarantine metrics、storage水位/run/debt/lease/quarantine/purge/活动与受管bytes/物理放大、row-group cache、v2/v3及file/memory/other reader数、source read calls/bytes/errors、lazy metadata calls/bytes、payload materializations/pages/extents/cache hits、encoded source bytes、decoded/available/materialized bytes和错误数，固定snapshot与benchmark payload/compression参数 | checksum/decompress CPU分项、压缩页/回退页计数、全链路阶段耗时、policy/config digest、更细provider阶段计时 |
@@ -43,6 +43,8 @@
 | 长稳和升级 | Missing | CI 单次门禁 | 30 天 soak、磁盘满、密钥轮换、上一版本升级/回滚 |
 
 ## 完成规则
+
+ADR-0054 的[WAL 验证记录](WAL_RECOVERY_VERIFICATION.md)单独追踪日志自身的故障原子性、内核锁与顺序 I/O 成本；ADR-0053 中原 WAL 待办由此续接，不代表所有 artifact、硬件耐久或全产品认证完成。
 
 ADR-0053 的[发布恢复验证记录](PUBLICATION_RECOVERY_VERIFICATION.md)保留逐位置故障、独立进程与 HTTP、默认 feature 隔离和 30 样本的适用边界：正常准入增加约 2.1 ns/次，但不能据此推断维护锁下点查尾延迟或真实 HDD 成本已经通过。
 

@@ -11,5 +11,6 @@ pub mod wal;
 pub use cognivium_storage_api::{CheckpointRange, RangeCheckpoint, RangeCheckpointStats};
 pub use cognivium_storage_columnar::PayloadCompression;
 pub use cognivium_storage_local::LocalStorageConfig;
+pub use cognivium_wal::WalConfig;
 pub use engine::{Database, DatabaseConfig};
 pub use error::{Error, Result};

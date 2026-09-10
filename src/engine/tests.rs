@@ -1,6 +1,6 @@
 use super::*;
 
-fn input() -> ObservationInput {
+pub(super) fn input() -> ObservationInput {
     ObservationInput {
         subject: "entity:a".into(),
         predicate: "knows".into(),

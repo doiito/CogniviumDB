@@ -7,9 +7,10 @@ license = "Apache-2.0"
 
 [features]
 default = []
-fault-injection = []
+fault-injection = ["dep:cognivium-testkit"]
 
 [dependencies]
+cognivium-testkit = { path = "../testkit", optional = true }
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
 cognivium-types = { path = "../types" }

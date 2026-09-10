@@ -33,6 +33,27 @@ mod cli_tests {
     use cognivium_common::checksum::Crc32Mode;
 
     #[test]
+    fn wal_cli_segment_target_reaches_database_config_and_rejects_invalid_limit() {
+        for target in ["1024", "4096", "67108864", "1"] {
+            let cli = Cli::try_parse_from([
+                "cogniviumd",
+                "verify",
+                "--data-dir",
+                "unused",
+                "--wal-segment-bytes",
+                target,
+            ])
+            .unwrap();
+            let Command::Verify { data_dir, storage } = cli.command else {
+                unreachable!()
+            };
+            let config = database_config(data_dir, &storage);
+            assert_eq!(config.wal.segment_bytes, target.parse::<u64>().unwrap());
+            assert_eq!(config.wal.validate().is_ok(), target != "1");
+        }
+    }
+
+    #[test]
     fn crc_policy_is_global_for_maintenance_and_rejects_unknown_modes() {
         for command in ["verify", "checkpoint", "checkpoint-range"] {
             let cli = Cli::try_parse_from([
@@ -90,6 +111,8 @@ impl From<CompressionMode> for PayloadCompression {
 
 #[derive(Debug, Clone, Args)]
 struct StorageTuning {
+    #[arg(long, env = "COGNIVIUM_WAL_SEGMENT_BYTES", default_value_t = 64 * 1024 * 1024)]
+    wal_segment_bytes: u64,
     #[arg(long, env = "COGNIVIUM_FREEZE_ROWS", default_value_t = 65_536)]
     freeze_rows: usize,
     #[arg(
@@ -355,6 +378,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(data_dir);
+    config.wal.segment_bytes = tuning.wal_segment_bytes;
     config.storage.range_source_soft_limit = tuning.range_source_soft_limit;
     config.storage.range_source_hard_limit = tuning.range_source_hard_limit;
     config.storage.max_compaction_plan_candidates = tuning.compaction_plan_candidates;

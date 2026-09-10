@@ -6,4 +6,6 @@ export CARGO_TARGET_DIR=target/fault-injection
 cargo clippy --locked --workspace --all-targets --all-features --offline -- -D warnings
 cargo test --locked --workspace --lib --features fault-injection --offline publication
 cargo test --locked --features fault-injection --offline --test publication_process
-echo 'PUBLICATION FAULT PASS: state machine, storage, WAL admission, HTTP and process recovery'
+cargo test --locked --workspace --lib --features fault-injection --offline wal_
+cargo test --locked --features fault-injection --offline --test wal_process
+echo 'PUBLICATION FAULT PASS: storage and WAL state machines, admission, HTTP, process recovery and kernel locks'

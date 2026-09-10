@@ -1,5 +1,13 @@
 # 测试与发布门禁
 
+## WAL 原子性与初始化（ADR-0054）
+
+WAL 单元矩阵覆盖 10 个追加、13 个轮转、9 个初始化、7 个恢复位置，每处 Error/unwind；另有 sync 隔离、18 种非法 Manifest、缺失文件、只读字节不变、counter/容量、帧序号与逐字节兼容、短 I/O oracle。Engine 对六类提交 × 四个追加位置验证旧业务视图、WAL/维护准入、ready 与原键重开语义。默认库使用 vectored encoder，注入库用可中断分片 encoder；二者必须字节一致。
+
+`test-publication-faults.sh` 还运行 39 个独立进程 exit 点、13 个模拟旧 Manifest 分支、12 组 Raw/adaptive × Off/On × 部分/完整帧真实 HTTP，以及 32 线程竞争和进程强杀后的内核锁重开。它们不是断电、真实 ENOSPC 或设备写回错误认证。两个原生 quality job 都运行这些门禁；过滤 E2E 将 WAL 段目标设为 4096，并把多段 WAL/v5 Base 备份交给对端原生架构读取。
+
+默认 feature 的真实库性能入口：在持久介质设置新 `COGNIVIUM_WAL_BENCH_REPORT`，运行 `cargo test --locked --offline --profile production -p cognivium-wal --test performance wal_durable_io_cost -- --ignored --nocapture`。每组 30 样本，比较同 CRC/字节/strict sync 的三次写基线与新追加，另测轮转+新帧、open 与只读 verify；报告保存原始样本、配对区间、`/proc/self/io` 和缓存/虚拟介质边界。该测试仅 opt-in，普通门禁跳过不等于性能通过。细节见[WAL 验证记录](WAL_RECOVERY_VERIFICATION.md)。
+
 ## 发布不确定性与恢复屏障（ADR-0053）
 
 默认 workspace 测试覆盖共通 sticky fence、五种维护 × 九个注入点 × Raw/adaptive × 过滤 Off/On 共 180 个错误组合、20 个 unwind 组合、恢复屏障阻止孤儿回收，以及计数溢出在活动指针替换前拒绝。独立 `scripts/test-publication-faults.sh` 验证默认 feature 图没有故障能力，并在 `target/fault-injection` 隔离构建中运行 Engine WAL 前准入/提交后维护、HTTP 503/readiness、100 个进程 exit 组合的当前/模拟旧 namespace 恢复，以及四组真实 HTTP 进程与重开幂等测试。CI 的原生 x86-64、ARM64 均须通过；双向 v5 backup 门禁保留。
