@@ -1,5 +1,13 @@
 # 测试与发布门禁
 
+## 发布不确定性与恢复屏障（ADR-0053）
+
+默认 workspace 测试覆盖共通 sticky fence、五种维护 × 九个注入点 × Raw/adaptive × 过滤 Off/On 共 180 个错误组合、20 个 unwind 组合、恢复屏障阻止孤儿回收，以及计数溢出在活动指针替换前拒绝。独立 `scripts/test-publication-faults.sh` 验证默认 feature 图没有故障能力，并在 `target/fault-injection` 隔离构建中运行 Engine WAL 前准入/提交后维护、HTTP 503/readiness、100 个进程 exit 组合的当前/模拟旧 namespace 恢复，以及四组真实 HTTP 进程与重开幂等测试。CI 的原生 x86-64、ARM64 均须通过；双向 v5 backup 门禁保留。
+
+`cognivium-publication-probe` 只在显式 `fault-injection` feature 构建，不属于默认生产二进制。exit(86) 不运行 Rust Drop；手工构造旧 Manifest 分支是目录项回滚模型，均不是电源切断、介质写回错误或 ENOSPC 的替代认证。测试目录由持久盘上的 `TMPDIR` 决定。
+
+性能测量使用未存在的 `COGNIVIUM_RECOVERY_BENCH_REPORT`，执行 `cargo test --locked --offline --profile production --lib publication_recovery_cost -- --ignored`，不启用故障 feature。30 对样本比较实际 Engine 健康 commit gate 与旧 mutex-only 组件；空库和 1024 × 4 KiB Base 各 30 样本记录完整校验重开及独立同步成本。测试 harness 的 unwind 与部署 abort 配置差异明确保留；不把同步分项直接相减冒充完整性能回归，也不当作 HDD 冷读认证。
+
 ## 经验证时序点查（ADR-0049）
 
 本地最终实现 `163671a` 已通过完整 `scripts/verify.sh`：285 个工作区测试、fmt/clippy、production build、依赖方向/safe/3000 行、正式文档门禁及四组合真实 HTTP E2E；7 个 opt-in 基准默认 ignored，不计为性能通过。路由基准另外显式执行三配置共 54 个 30 样本 case，原始与不利结果见 PERFORMANCE。双原生架构和双向备份仍必须在最终提交的 CI 中通过，不能由本地 x86 结果替代。

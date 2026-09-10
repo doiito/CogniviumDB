@@ -3,6 +3,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::publication_faults::{FaultPoint, PublicationHooks};
+use cognivium_common::publication::{PublicationAttempt, RecoveryFence};
 use cognivium_common::{Result, StableError};
 
 #[derive(Debug)]
@@ -122,7 +124,12 @@ pub(crate) fn stage_immutable(directory: &Path, name: &str) -> Result<StagedImmu
     })
 }
 
-pub(crate) fn publish_manifest(directory: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn publish_manifest<'a>(
+    directory: &Path,
+    bytes: &[u8],
+    fence: &'a RecoveryFence,
+    hooks: &PublicationHooks,
+) -> Result<PublicationAttempt<'a>> {
     let temporary = temporary_path(directory, "MANIFEST.json");
     let final_path = directory.join("MANIFEST.json");
     let result = (|| {
@@ -131,12 +138,23 @@ pub(crate) fn publish_manifest(directory: &Path, bytes: &[u8]) -> Result<()> {
             .create_new(true)
             .open(&temporary)
             .map_err(io_error)?;
+        hooks.hit(FaultPoint::ManifestCreated)?;
         file.write_all(bytes).map_err(io_error)?;
+        hooks.hit(FaultPoint::ManifestWritten)?;
+        hooks.hit(FaultPoint::BeforeFileSync)?;
         file.sync_all().map_err(io_error)?;
+        hooks.hit(FaultPoint::FileSynced)?;
+        let mut attempt = fence.begin()?;
+        hooks.hit(FaultPoint::BeforeReplace)?;
         fs::rename(&temporary, final_path).map_err(io_error)?;
-        sync_directory(directory)
+        attempt.directory_sync();
+        hooks.hit(FaultPoint::ManifestReplaced)?;
+        sync_directory(directory)?;
+        attempt.memory_install();
+        hooks.hit(FaultPoint::DirectorySynced)?;
+        Ok(attempt)
     })();
-    if result.is_err() {
+    if result.is_err() && fence.is_healthy() {
         let _ = fs::remove_file(&temporary);
     }
     result

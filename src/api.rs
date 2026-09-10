@@ -851,6 +851,9 @@ impl IntoResponse for ApiError {
             Error::Conflict(_) | Error::AlreadyOpen(_) => (StatusCode::CONFLICT, "CONFLICT"),
             Error::DeadlineExceeded => (StatusCode::REQUEST_TIMEOUT, "DEADLINE_EXCEEDED"),
             Error::Backpressure { code, .. } => (StatusCode::SERVICE_UNAVAILABLE, code.as_str()),
+            Error::RecoveryRequired { code, .. } => {
+                (StatusCode::SERVICE_UNAVAILABLE, code.as_str())
+            }
             Error::Io(_) | Error::Corruption { .. } | Error::IncompatibleFormat(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
             }

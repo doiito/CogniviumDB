@@ -64,6 +64,12 @@ pub(super) fn load_checkpoint_records(
 }
 
 pub(super) fn storage_error(error: cognivium_common::StableError) -> Error {
+    if error.code == "STORAGE_RECOVERY_REQUIRED" {
+        return Error::RecoveryRequired {
+            code: error.code,
+            message: error.message,
+        };
+    }
     if error.retryable {
         return Error::Backpressure {
             code: error.code,

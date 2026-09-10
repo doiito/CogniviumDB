@@ -152,9 +152,7 @@ impl LocalStorage {
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
         let next_view = self.next_file_view(next_manifest, published.readers, next_runs)?;
         lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config)?;
-        publisher::publish_manifest(&self.directory, &manifest_bytes)?;
-
-        let elapsed_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let manifest_digest = Digest::blake3(&manifest_bytes);
         let encoded_bytes = published
             .encoded_bytes
             .checked_add(residual_encoded_bytes)
@@ -171,6 +169,11 @@ impl LocalStorage {
         {
             return Err(corrupt("storage state changed during checkpoint"));
         }
+        state.retired.try_reserve(retired.len()).map_err(|_| {
+            crate::source_policy::backpressure("checkpoint retirement allocation failed")
+        })?;
+        let publication = self.before_install(self.publish_manifest(&manifest_bytes)?)?;
+        let elapsed_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         state.file_view = next_view;
         state.retired.extend(retired);
         state.delta = next_delta;
@@ -181,9 +184,10 @@ impl LocalStorage {
         state.last_checkpoint_encoded_bytes = encoded_bytes;
         state.last_checkpoint_elapsed_micros = elapsed_micros;
         state.last_error_code = None;
+        self.complete_publication(publication)?;
         Ok(Checkpoint {
             commit_seq: target,
-            manifest_digest: Digest::blake3(&manifest_bytes),
+            manifest_digest,
         })
     }
 }

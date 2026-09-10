@@ -12,10 +12,7 @@ impl Database {
                 "tenant and idempotency key are required; key max is 512 bytes".into(),
             ));
         }
-        let _commit_guard = self
-            .commit_lock
-            .lock()
-            .map_err(|_| Error::Conflict("commit lock poisoned".into()))?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self
             .state
             .read()
@@ -184,7 +181,7 @@ impl Database {
                 "reviewer, reason and idempotency key are required".into(),
             ));
         }
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self
             .state
             .read()
@@ -370,7 +367,7 @@ impl Database {
                 "transition target must be contested, rejected, superseded or expired".into(),
             ));
         }
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self
             .state
             .read()

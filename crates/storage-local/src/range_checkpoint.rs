@@ -125,10 +125,7 @@ impl LocalStorage {
         state.retired.try_reserve(retired.len()).map_err(|_| {
             crate::source_policy::backpressure("range retirement allocation failed")
         })?;
-        // All fallible admission and CAS checks precede the durable publication.
-        publisher::publish_manifest(&self.directory, &bytes)?;
-        plan.stats.elapsed_micros = elapsed(started);
-        let receipt = RangeCheckpoint {
+        let mut receipt = RangeCheckpoint {
             range: requested.clone(),
             range_watermark: target,
             global_base_watermark: next_view.manifest.base_watermark,
@@ -140,11 +137,17 @@ impl LocalStorage {
             preparation_freeze: false,
             total_elapsed_micros: plan.stats.elapsed_micros,
         };
+        // All fallible admission, allocations and CAS precede publication.
+        let publication = self.before_install(self.publish_manifest(&bytes)?)?;
+        plan.stats.elapsed_micros = elapsed(started);
+        receipt.stats.elapsed_micros = plan.stats.elapsed_micros;
+        receipt.total_elapsed_micros = plan.stats.elapsed_micros;
         state.file_view = next_view;
         state.retired.extend(retired);
         state.range_checkpoints_total = count;
         state.last_range_checkpoint = Some(plan.stats);
         state.last_error_code = None;
+        self.complete_publication(publication)?;
         Ok(receipt)
     }
 }

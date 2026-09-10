@@ -17,7 +17,7 @@ impl Database {
             .map_err(semantic_error)?;
         let content_hash = format!("{}:{}", compiled.digest.algorithm, compiled.digest.value);
         let compiled_digest = content_hash.clone();
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self
             .state
             .read()
@@ -161,7 +161,7 @@ impl Database {
         let compiled =
             compile_shapes(&request.document, SemanticLimits::default()).map_err(semantic_error)?;
         let content_hash = format!("{}:{}", compiled.digest.algorithm, compiled.digest.value);
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self
             .state
             .read()
@@ -214,7 +214,7 @@ impl Database {
         request: &ShapeSetActivationRequest,
     ) -> Result<ManagementResponse> {
         validate_schema_identity(tenant, idempotency_key, shape_set_id, &request.actor)?;
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self
             .state
             .read()
@@ -288,7 +288,7 @@ impl Database {
         )
         .map_err(semantic_error)?;
         let content_hash = digest_string(&compiled.digest);
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = management_replay(&self.state, tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -332,7 +332,7 @@ impl Database {
         request: &OntologyActivationRequest,
     ) -> Result<ManagementResponse> {
         validate_schema_identity(tenant, idempotency_key, ontology_id, &request.actor)?;
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = management_replay(&self.state, tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -389,7 +389,7 @@ impl Database {
         let compiled = compile_projection(&request.document, SemanticLimits::default())
             .map_err(semantic_error)?;
         let content_hash = digest_string(&compiled.digest);
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = management_replay(&self.state, tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -449,7 +449,7 @@ impl Database {
         validate_schema_identity(tenant, idempotency_key, projection_set_id, &request.actor)?;
         validate_semantic_deadline(request.deadline_ms)?;
         let deadline = Deadline::after(Duration::from_millis(request.deadline_ms));
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = management_replay(&self.state, tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -504,7 +504,7 @@ impl Database {
         request: &ProjectionSetActivationRequest,
     ) -> Result<ManagementResponse> {
         validate_schema_identity(tenant, idempotency_key, projection_set_id, &request.actor)?;
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = management_replay(&self.state, tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -553,7 +553,7 @@ impl Database {
         validate_integration_identity(tenant, idempotency_key)?;
         validate_semantic_deadline(request.deadline_ms)?;
         let deadline = Deadline::after(Duration::from_millis(request.deadline_ms));
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }

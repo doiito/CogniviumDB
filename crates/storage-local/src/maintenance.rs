@@ -103,8 +103,6 @@ impl LocalStorage {
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
         old_runs.push(Arc::new(published.run));
         let next_view = self.next_file_view(next_manifest, old_bases, old_runs)?;
-        publisher::publish_manifest(&self.directory, &manifest_bytes)?;
-
         let mut state = self
             .state
             .write()
@@ -117,13 +115,16 @@ impl LocalStorage {
         {
             return Err(corrupt("storage state changed during delta freeze"));
         }
-        state.file_view = next_view;
-        state.delta = next_delta;
-        state.freezes_total = state
+        let freezes_total = state
             .freezes_total
             .checked_add(1)
             .ok_or_else(|| limit("freeze counter overflow"))?;
+        let publication = self.before_install(self.publish_manifest(&manifest_bytes)?)?;
+        state.file_view = next_view;
+        state.delta = next_delta;
+        state.freezes_total = freezes_total;
         state.last_error_code = None;
+        self.complete_publication(publication)?;
         Ok(true)
     }
 
@@ -224,8 +225,6 @@ impl LocalStorage {
         let mut next_runs = old_runs;
         next_runs.splice(start..end, [Arc::new(published.run)]);
         let next_view = self.next_file_view(next_manifest, old_bases, next_runs)?;
-        publisher::publish_manifest(&self.directory, &manifest_bytes)?;
-
         let mut state = self
             .state
             .write()
@@ -237,12 +236,18 @@ impl LocalStorage {
         {
             return Err(corrupt("storage state changed during delta compaction"));
         }
-        state.file_view = next_view;
-        state.retired.extend(retired);
-        state.compactions_total = state
+        let compactions_total = state
             .compactions_total
             .checked_add(1)
             .ok_or_else(|| limit("compaction counter overflow"))?;
+        state
+            .retired
+            .try_reserve(retired.len())
+            .map_err(|_| source_policy::backpressure("compaction retirement allocation failed"))?;
+        let publication = self.before_install(self.publish_manifest(&manifest_bytes)?)?;
+        state.file_view = next_view;
+        state.retired.extend(retired);
+        state.compactions_total = compactions_total;
         if kind == MergeKind::Coalesce {
             self.source_policy.coalesces.fetch_add(1, Ordering::Relaxed);
             self.source_policy
@@ -273,6 +278,7 @@ impl LocalStorage {
             .compaction_max_buffered_bytes
             .max(build.maximum_buffered_estimated_bytes);
         state.last_error_code = None;
+        self.complete_publication(publication)?;
         Ok(true)
     }
 

@@ -108,6 +108,7 @@ impl LocalStorage {
         write: Box<dyn PreparedWrite>,
         receipt: CommitReceipt,
     ) -> Result<()> {
+        self.ensure_write_healthy()?;
         let prepared = write.into_any().downcast::<Prepared>().map_err(|_| {
             StableError::new(
                 "INVALID_PREPARED_WRITE",
@@ -121,6 +122,7 @@ impl LocalStorage {
             ));
         }
         let _maintenance = self.lock_maintenance_raw()?;
+        self.ensure_write_healthy()?;
         let mut state = self
             .state
             .write()

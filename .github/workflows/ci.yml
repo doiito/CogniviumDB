@@ -35,9 +35,11 @@ jobs:
       - run: ./scripts/test-gate-tools.sh
       - run: ./scripts/check-architecture.sh
       - run: ./scripts/check-formal-docs.sh
-      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --all-targets
       - run: cargo build --locked --workspace --profile production
+      - name: Run isolated publication fault and process recovery gates
+        run: ./scripts/test-publication-faults.sh
       - name: Run default E2E
         run: ./scripts/test-e2e.sh
       - name: Run adaptive compression E2E

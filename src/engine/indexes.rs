@@ -8,7 +8,7 @@ impl Database {
         request: &IndexBuildRequest,
     ) -> Result<ManagedWriteResponse> {
         validate_index_admin(tenant, idempotency_key)?;
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -151,7 +151,7 @@ impl Database {
         request: &IndexActivationRequest,
     ) -> Result<ManagedWriteResponse> {
         validate_index_admin(tenant, idempotency_key)?;
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -215,7 +215,7 @@ impl Database {
         request: &IndexRollbackRequest,
     ) -> Result<ManagedWriteResponse> {
         validate_index_admin(tenant, idempotency_key)?;
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -295,7 +295,7 @@ impl Database {
         ) {
             return Err(Error::InvalidInput("unknown logical index".into()));
         }
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(transaction) = self.integration_replay(tenant, idempotency_key)? {
             let reclaimed_generations = self
                 .state
@@ -511,6 +511,9 @@ impl Database {
             return Err(Error::Forbidden);
         }
         let pending = {
+            // Admit queue changes under the same gate, then release it before
+            // build/activate acquire their own commit capabilities.
+            let _commit_guard = self.lock_commit()?;
             let mut queue = self.rebuild_queue.lock().map_err(lock_error)?;
             let now = now_millis();
             let Some(index_id) = queue
@@ -625,7 +628,10 @@ impl Database {
                     .get_mut(&index_id)
                 {
                     item.reason_code.clone_from(&reason);
-                    item.status = if matches!(error, Error::InvalidInput(_)) {
+                    item.status = if matches!(
+                        error,
+                        Error::InvalidInput(_) | Error::RecoveryRequired { .. }
+                    ) {
                         IndexHealthStatus::Blocked
                     } else {
                         IndexHealthStatus::RebuildPending
@@ -637,6 +643,9 @@ impl Database {
                 self.metrics
                     .index_rebuild_failures
                     .fetch_add(1, Ordering::Relaxed);
+                if matches!(error, Error::RecoveryRequired { .. }) {
+                    return Err(error);
+                }
                 Ok(IndexMaintenanceResponse {
                     attempted: true,
                     index_id: Some(index_id.as_str().into()),
@@ -1650,6 +1659,7 @@ pub(super) fn maintenance_error_code(error: &Error) -> &'static str {
         Error::Unauthorized | Error::Forbidden => "INDEX_REBUILD_AUTHORIZATION",
         Error::DeadlineExceeded => "INDEX_REBUILD_DEADLINE",
         Error::Backpressure { .. } => "INDEX_REBUILD_BACKPRESSURE",
+        Error::RecoveryRequired { .. } => "STORAGE_RECOVERY_REQUIRED",
     }
 }
 

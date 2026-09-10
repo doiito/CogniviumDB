@@ -50,6 +50,9 @@ use crate::statistics::{
 };
 use crate::wal::{self, Wal};
 
+mod admission;
+#[cfg(all(test, not(feature = "fault-injection")))]
+mod admission_bench;
 mod authority;
 #[cfg(test)]
 mod graph_tests;
@@ -57,6 +60,8 @@ mod indexes;
 mod knowledge;
 mod operations;
 mod persistence;
+#[cfg(all(test, feature = "fault-injection"))]
+mod publication_tests;
 mod query;
 #[cfg(test)]
 mod query_tests;
@@ -300,6 +305,7 @@ pub struct MetricsSnapshot {
     pub storage_managed_bytes: u64,
     pub storage_physical_amplification_millis: u64,
     pub storage_maintenance_last_error_code: Option<String>,
+    pub storage_publication: cognivium_common::publication::RecoveryStatus,
 }
 
 #[derive(Debug)]

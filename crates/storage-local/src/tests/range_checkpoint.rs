@@ -23,7 +23,7 @@ fn config() -> LocalStorageConfig {
     }
 }
 
-fn write(storage: &LocalStorage, seq: u64, ids: &[&str], oracle: &mut Vec<PhysicalRow>) {
+pub(super) fn write(storage: &LocalStorage, seq: u64, ids: &[&str], oracle: &mut Vec<PhysicalRow>) {
     let rows: Vec<_> = ids
         .iter()
         .map(|id| PhysicalRow {
@@ -72,7 +72,7 @@ fn write(storage: &LocalStorage, seq: u64, ids: &[&str], oracle: &mut Vec<Physic
     oracle.extend(rows);
 }
 
-fn assert_history(storage: &LocalStorage, oracle: &[PhysicalRow]) {
+pub(super) fn assert_history(storage: &LocalStorage, oracle: &[PhysicalRow]) {
     let state = storage.read_state().unwrap();
     let readers: Vec<_> = state
         .file_view

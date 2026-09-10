@@ -216,6 +216,7 @@ pub(crate) fn maximum_output_bytes(
 
 impl LocalStorage {
     pub(crate) fn reclaim_locked(&self) -> Result<StorageReclaimReport> {
+        self.ensure_write_healthy()?;
         let retired = {
             let mut state = self
                 .state
@@ -257,6 +258,9 @@ impl LocalStorage {
     }
 
     pub(crate) fn best_effort_reclaim_locked(&self) {
+        if !self.is_write_healthy() {
+            return;
+        }
         if let Err(error) = self.reclaim_locked() {
             let _ = self.record_maintenance_error(&error);
         }

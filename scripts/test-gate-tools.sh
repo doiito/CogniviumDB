@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
-require_gate_tools cargo find sort wc
+require_gate_tools cargo find sort wc python3
 
 if require_gate_tools cognivium_intentionally_missing_gate_tool_0051 2>/dev/null; then
   echo 'missing prerequisite was accepted' >&2
@@ -26,4 +26,30 @@ for gate_test_status in 0 1 2 127; do
   done
 done
 unset -f rg
+cargo() {
+  if [[ "$1" == tree ]]; then
+    if [[ "${publication_gate_case}" == dependency ]]; then
+      echo 'cognivium-storage-local v0.1.0 fault-injection'
+      return 0
+    fi
+    if [[ "${publication_gate_case}" == command_failure ]]; then
+      return 2
+    fi
+  fi
+  command cargo "$@"
+}
+export -f cargo
+for publication_gate_case in healthy dependency command_failure; do
+  export publication_gate_case
+  publication_gate_status=0
+  publication_gate_output="$(./scripts/check-publication-feature.sh 2>&1)" || publication_gate_status=$?
+  if [[ "${publication_gate_case}" == healthy ]]; then
+    test "${publication_gate_status}" = 0
+    [[ "${publication_gate_output}" == *'PASS:'* ]]
+  else
+    test "${publication_gate_status}" != 0
+    [[ "${publication_gate_output}" != *'PASS:'* ]]
+  fi
+done
+unset -f cargo
 echo 'GATE TOOL TEST PASS: only no-match passes; matches, missing tools and scanner failures block'

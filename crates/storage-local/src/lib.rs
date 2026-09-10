@@ -8,7 +8,11 @@ mod history;
 mod lifecycle;
 mod maintenance;
 mod manifest;
+mod publication;
+mod publication_faults;
 mod publisher;
+#[cfg(any(test, feature = "fault-injection"))]
+pub use publication_faults::{FaultAction, FaultController, FaultPoint};
 mod range_checkpoint;
 mod read_view;
 mod run_writer;
@@ -53,6 +57,7 @@ pub struct RunLevelMetrics {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct StorageMaintenanceSnapshot {
+    pub publication: cognivium_common::publication::RecoveryStatus,
     pub logical_head: CommitSeq,
     pub base_watermark: CommitSeq,
     pub durable_delta_watermark: CommitSeq,
@@ -221,6 +226,8 @@ pub struct LocalStorage {
     delta_budget: SharedMemoryBudget,
     point: Arc<PointReadCounters>,
     source_policy: source_policy::SourcePolicyCounters,
+    publication_fence: cognivium_common::publication::RecoveryFence,
+    publication_hooks: publication_faults::PublicationHooks,
 }
 
 impl LocalStorage {
@@ -229,6 +236,31 @@ impl LocalStorage {
     }
 
     pub fn open_with_config(database_dir: &Path, config: LocalStorageConfig) -> Result<Self> {
+        Self::open_with_hooks(
+            database_dir,
+            config,
+            publication_faults::PublicationHooks::default(),
+        )
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_faults(
+        database_dir: &Path,
+        config: LocalStorageConfig,
+        controller: FaultController,
+    ) -> Result<Self> {
+        Self::open_with_hooks(
+            database_dir,
+            config,
+            publication_faults::PublicationHooks { controller },
+        )
+    }
+
+    fn open_with_hooks(
+        database_dir: &Path,
+        config: LocalStorageConfig,
+        hooks: publication_faults::PublicationHooks,
+    ) -> Result<Self> {
         config.validate()?;
         let directory = database_dir.join("base");
         fs::create_dir_all(&directory).map_err(manifest::io_error)?;
@@ -238,6 +270,7 @@ impl LocalStorage {
         }
         let row_group_cache = RowGroupCachePool::from_limits(&config.columnar)?;
         let opened = manifest::open(&directory, &config, &row_group_cache)?;
+        let has_manifest = opened.is_some();
         let (manifest, bases, runs) = opened.map_or_else(
             || (Manifest::empty(), Vec::new(), Vec::new()),
             |opened| {
@@ -249,6 +282,7 @@ impl LocalStorage {
             },
         );
         let file_view = FileReadView::new(manifest, bases, runs, &config)?;
+        publication::seal_recovery(&directory, has_manifest, &hooks)?;
         let startup = lifecycle::reconcile_startup(&directory, &file_view.manifest, &config)?;
         let head = file_view.manifest.durable_delta_watermark;
         let delta_budget = SharedMemoryBudget::new(config.memtable_retained_hard_bytes);
@@ -296,6 +330,8 @@ impl LocalStorage {
             delta_budget,
             point: Arc::new(PointReadCounters::default()),
             source_policy: source_policy::SourcePolicyCounters::default(),
+            publication_fence: cognivium_common::publication::RecoveryFence::default(),
+            publication_hooks: hooks,
         })
     }
 
@@ -469,6 +505,7 @@ impl LocalStorage {
         };
         let retained = self.delta_budget.usage();
         Ok(StorageMaintenanceSnapshot {
+            publication: self.publication_status(),
             filter,
             filter_cache,
             range_sources: self
@@ -604,7 +641,9 @@ impl LocalStorage {
     }
 
     pub(crate) fn lock_maintenance(&self) -> Result<MutexGuard<'_, ()>> {
+        self.ensure_write_healthy()?;
         let guard = self.lock_maintenance_raw()?;
+        self.ensure_write_healthy()?;
         if self.prepared_gate.is_held() {
             return Err(transaction::pending());
         }

@@ -16,7 +16,7 @@
 
 共通 `RecoveryFence` 不依赖文件、Engine、WAL 或某一 provider。状态为 Healthy 或 RecoveryRequired(first_phase)，以 Acquire/Release 原子访问；第一次原因保留，不提供进程内 clear/retry-unfence。一次发布 capability 从 PointerReplace 开始 armed，依次进入 DirectorySync、MemoryInstall；只有完整安装后显式 complete 才正常释放。错误、提前返回、panic unwind 或遗漏 complete 的 Drop 均设置隔离状态。进程直接退出时由持久格式和恢复协议负责，不能声称 Drop 处理了进程死亡。
 
-隔离后禁止任何后续 prepare/publish、freeze/compaction/checkpoint/history、文件回收和备份。原有已捕获 reader 及当前完整内存 view 仍可做只读查询：五种维护均只搬迁完整已提交历史，旧输入通过 view pin 保持存活，失败不能提前移除旧 memtable。此只读能力不代表服务 ready；readiness 必须失败。诊断 metrics/head 可读，不清理临时或新输出文件、不自动尝试修复，也不把目录扫描结果猜测为正确 view。
+隔离后禁止任何后续 prepare/publish、freeze/compaction/checkpoint/history、文件回收和备份。原有已捕获 reader 及当前完整内存 view 仍可做只读查询：搬迁操作保持已提交历史，历史增补失败则仅承诺读到完整的操作前视图，不保证失败操作添加的版本可见；旧输入通过 view pin 保持存活，失败不能提前移除旧 memtable。此只读能力不代表服务 ready；readiness 必须失败。普通 I/O 错误后诊断 metrics/head 可读；panic 导致内部锁 poisoned 时，新快照与需要该锁的指标允许拒绝，原有 owned reader 和原子 publication status 不依赖该锁。不清理临时或新输出文件、不自动尝试修复，也不把目录扫描结果猜测为正确 view。
 
 StableError 使用非自动重试的 `STORAGE_RECOVERY_REQUIRED`；HTTP 返回 503、retryable=false，提示运维修复存储后重开。它与暂时资源背压的 503/retryable=true 区分。内部不记录敏感路径/键到状态指标；phase 与需要恢复的布尔值足够定位边界，原始 I/O 错误由直接操作返回/日志保留。
 

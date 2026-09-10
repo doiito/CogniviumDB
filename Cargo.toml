@@ -55,6 +55,11 @@ name = "cogniviumd"
 path = "src/bin/cogniviumd.rs"
 
 [[bin]]
+name = "cognivium-publication-probe"
+path = "src/bin/cognivium-publication-probe.rs"
+required-features = ["fault-injection"]
+
+[[bin]]
 name = "cognivium-bench"
 path = "src/bin/cognivium-bench.rs"
 
@@ -81,6 +86,10 @@ path = "src/bin/cognivium-graph-access-bench.rs"
 [[bin]]
 name = "cognivium-columnar-storage-bench"
 path = "src/bin/cognivium-columnar-storage-bench.rs"
+
+[features]
+default = []
+fault-injection = ["cognivium-storage-local/fault-injection"]
 
 [dependencies]
 axum = "0.8.9"

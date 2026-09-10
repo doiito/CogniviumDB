@@ -135,6 +135,7 @@ impl LocalStorage {
         let next_delta =
             DeltaMemTable::with_budget(self.config.delta_limits(), self.delta_budget.clone())?;
         let bytes = manifest::encode(&next_manifest, &self.config)?;
+        let manifest_digest = Digest::blake3(&bytes);
         let next_view = self.next_file_view(next_manifest, published.readers, Vec::new())?;
         lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config)?;
         // All fallible validation precedes publication. Keep the state guard
@@ -149,7 +150,10 @@ impl LocalStorage {
         {
             return Err(corrupt("storage state changed during history augmentation"));
         }
-        publisher::publish_manifest(&self.directory, &bytes)?;
+        state.retired.try_reserve(retired.len()).map_err(|_| {
+            crate::source_policy::backpressure("history retirement allocation failed")
+        })?;
+        let publication = self.before_install(self.publish_manifest(&bytes)?)?;
         state.file_view = next_view;
         state.delta = next_delta;
         state.retired.extend(retired);
@@ -158,9 +162,10 @@ impl LocalStorage {
         state.last_checkpoint_max_buffered_rows = published.maximum_buffered_rows;
         state.last_checkpoint_max_buffered_bytes = published.maximum_buffered_bytes;
         state.last_checkpoint_encoded_bytes = published.encoded_bytes;
+        self.complete_publication(publication)?;
         Ok(Checkpoint {
             commit_seq: expected_head,
-            manifest_digest: Digest::blake3(&bytes),
+            manifest_digest,
         })
     }
 }

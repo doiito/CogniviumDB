@@ -22,6 +22,8 @@ pub enum Error {
     Conflict(String),
     #[error("{code}: {message}")]
     Backpressure { code: String, message: String },
+    #[error("{code}: {message}")]
+    RecoveryRequired { code: String, message: String },
     #[error("unauthorized")]
     Unauthorized,
     #[error("forbidden")]

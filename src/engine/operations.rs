@@ -210,7 +210,7 @@ impl Database {
                 .load(Ordering::Relaxed),
             index_rebuild_pending,
             index_rebuild_oldest_lag,
-            ready: self.metrics.ready.load(Ordering::Acquire),
+            ready: self.is_ready(),
             index_delta_seq: claim_index_delta_seq,
             claim_index_generation,
             claim_vector_index_delta_seq,
@@ -318,21 +318,23 @@ impl Database {
             storage_managed_bytes: storage.managed_bytes,
             storage_physical_amplification_millis: storage.physical_amplification_millis,
             storage_maintenance_last_error_code: storage.last_error_code,
+            storage_publication: storage.publication,
         })
     }
 
     pub fn is_ready(&self) -> bool {
-        self.metrics.ready.load(Ordering::Acquire)
+        self.metrics.ready.load(Ordering::Acquire) && self.storage.is_write_healthy()
     }
 
     pub fn verify(&self) -> Result<VerificationReport> {
+        let _commit_guard = self.lock_commit()?;
         self.wal.lock().map_err(lock_error)?.sync()?;
         let records = wal::verify_database(&self.config.data_dir)?;
         verify_records(&records)
     }
 
     pub fn checkpoint(&self) -> Result<StorageCheckpointReport> {
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         let seq = self.state.read().map_err(lock_error)?.commit_seq;
         let checkpoint = self
             .storage
@@ -354,7 +356,7 @@ impl Database {
         range: &cognivium_storage_api::CheckpointRange,
         through: Option<u64>,
     ) -> Result<cognivium_storage_api::RangeCheckpoint> {
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         let head = self.state.read().map_err(lock_error)?.commit_seq;
         self.storage
             .checkpoint_range(range, CommitSeq(through.unwrap_or(head)))
@@ -367,7 +369,7 @@ impl Database {
     }
 
     pub fn backup(&self, output: &Path) -> Result<BackupManifest> {
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         let wal_files = {
             let wal = self.wal.lock().map_err(lock_error)?;
             wal.sync()?;

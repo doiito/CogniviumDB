@@ -58,6 +58,10 @@ post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run
 
 ## 故障处置
 
+Manifest 发布尝试替换活动指针之后发生 I/O 错误或安装未完成，进入不可在进程内清除的恢复隔离状态：指标 `storage_publication.recovery_required=true`，`first_failed_phase` 为 pointer_replace/directory_sync/memory_install；readiness 失败，后续写入、索引维护、checkpoint、backup 和存储回收返回 `STORAGE_RECOVERY_REQUIRED`，HTTP 503 且 `retryable=false`。不要把它当作临时背压重试、手工清理 orphan 或回写旧 Manifest。停止写流量并保存整个数据库目录，检查介质与 I/O 故障原因，恢复存储服务后关闭并重开数据库；重开先验证当前可见的完整 Manifest/文件集合，再同步 Manifest 与目录，最后才协调孤儿文件。屏障失败会拒绝启动且不执行该次启动回收。
+
+已经成功提交、随后自动 freeze 失败的业务事务仍返回原成功结果，旧只读视图与幂等记录保留，下一笔事务在 WAL 前被拒绝。不要更换幂等键重写；重开后用原键确认结果。操作前的 prepare 维护若失败，则该候选没有进入 WAL。捕获的快照不因发布失败失效；panic/锁损坏时新请求可能拒绝，不承诺进程继续可服务。完整故障范围与真实断电认证边界见 [ADR-0053](adr/0053-publication-uncertainty-fencing-and-recovery-seal.md)。
+
 `--memtable-retained-bytes` / `COGNIVIUM_MEMTABLE_RETAINED_BYTES` 设置数据库唯一 delta retained pool，默认 2 GiB，0 非法。指标为 `storage_memtable_retained_bytes`、`storage_memtable_retained_peak_bytes`、`storage_memtable_retained_limit_bytes`；`storage_memtable_bytes` 仍是活跃行的 logical bytes。快照不复制树或 payload，但长读者会保留旧节点；flush/checkpoint/迁移后活跃行可为 0 而 retained 非 0，这是正常 pin。达到限额返回可重试 `STORAGE_BACKPRESSURE`；释放旧 reader 后才恢复额度，不能靠新建 memtable 绕过。估计覆盖节点、entry、行、各自所有的 buffer 和保守分配开销，不等于 allocator RSS 或进程上限。
 
 存储 `prepare` 在 WAL 前验证并构造拥有真实 reservation 的 delta 候选，`publish` 只安装该候选。容量不足时可先维护已提交前缀再重试一次，仍不足则 HTTP 503、`STORAGE_BACKPRESSURE`、`retryable=true`；该准入拒绝不追加 WAL、不消耗提交序号或幂等键，readiness 保持正常。释放旧 reader 后可以直接以同一幂等键重试；额度小于最小事务时需合理调整配置。`storage_prepared_write_pending` 表示有未消费凭证；期间竞争 prepare、checkpoint/flush/compact/reclaim/backup 返回 `STORAGE_WRITE_PENDING`，不阻塞等待凭证，snapshot/head/metrics 仍可读。库调用者必须发布或 Drop 凭证，不能永久泄漏。
@@ -69,7 +73,7 @@ post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run
 - current segment 尾部不完整 WAL：启动时忽略，随后 append 前截到最后有效偏移。
 - sealed segment hash chain 或任意中部 CRC/marker 错误：启动失败，保持数据不变；从已验证备份恢复。
 - checkpoint 校验失败：不得绕过验证手工提高 watermark；恢复旧的已验证 Manifest 或整库备份。
-- 磁盘只读或同步失败：本次提交失败且不发布内存状态，readiness 变为失败。
+- 磁盘只读或同步失败：先区分 WAL 前失败、WAL 结果不确定和已提交后的维护失败；不能统一推断事务回滚，按上面的隔离与原幂等键流程处理。
 - 索引异常：重启从 WAL 重建；主数据校验失败时不要继续写入。
 
 ## 容量

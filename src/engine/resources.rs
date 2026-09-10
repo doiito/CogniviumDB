@@ -10,7 +10,7 @@ impl Database {
         validate_integration_identity(tenant, idempotency_key)?;
         request.payload.validate().map_err(resource_error)?;
         validate_resource_valid_time(&request.attributes)?;
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -72,7 +72,7 @@ impl Database {
         request: &DeleteRequest,
     ) -> Result<ManagedWriteResponse> {
         validate_integration_identity(tenant, idempotency_key)?;
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -197,7 +197,7 @@ impl Database {
         validate_integration_identity(tenant, idempotency_key)?;
         let now = now_millis();
         request.validate(now).map_err(resource_error)?;
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -290,7 +290,7 @@ impl Database {
         request: &DeleteRequest,
     ) -> Result<ManagedWriteResponse> {
         validate_integration_identity(tenant, idempotency_key)?;
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -332,7 +332,7 @@ impl Database {
     ) -> Result<ManagedWriteResponse> {
         validate_integration_identity(tenant, idempotency_key)?;
         request.validate().map_err(resource_error)?;
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -380,7 +380,7 @@ impl Database {
     ) -> Result<ManagedWriteResponse> {
         validate_integration_identity(tenant, idempotency_key)?;
         request.validate().map_err(resource_error)?;
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }
@@ -501,7 +501,7 @@ impl Database {
                 "consumer must contain 1..512 bytes".into(),
             ));
         }
-        let _commit_guard = self.commit_lock.lock().map_err(lock_error)?;
+        let _commit_guard = self.lock_commit()?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }
