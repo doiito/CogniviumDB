@@ -1,5 +1,6 @@
 use crate::{MANIFEST, TEMPORARY, corrupt, limit, paths};
 use cognivium_common::{Digest, Result};
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{self, MapAccess, Visitor},
@@ -99,6 +100,43 @@ pub struct BackupSource {
 pub struct BackupPlan {
     pub(crate) sources: BTreeMap<String, BackupSource>,
     pub(crate) limits: BackupLimits,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackupIo {
+    source: DeviceIoGovernor,
+    destination: DeviceIoGovernor,
+    context: IoContext,
+}
+
+impl BackupIo {
+    pub fn new(
+        source: DeviceIoGovernor,
+        destination: DeviceIoGovernor,
+        context: IoContext,
+    ) -> Self {
+        Self {
+            source,
+            destination,
+            context,
+        }
+    }
+
+    pub fn shared(governor: DeviceIoGovernor, context: IoContext) -> Self {
+        Self::new(governor.clone(), governor, context)
+    }
+
+    pub fn source(&self) -> &DeviceIoGovernor {
+        &self.source
+    }
+
+    pub fn destination(&self) -> &DeviceIoGovernor {
+        &self.destination
+    }
+
+    pub fn context(&self) -> IoContext {
+        self.context
+    }
 }
 impl BackupPlan {
     pub fn new(limits: BackupLimits) -> Result<Self> {

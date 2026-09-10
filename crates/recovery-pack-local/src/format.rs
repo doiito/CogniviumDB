@@ -157,3 +157,11 @@ pub fn io_error(error: std::io::Error) -> StableError {
     }
     StableError::new("RECOVERY_PACK_IO", error.to_string())
 }
+
+pub fn governed_io_error(error: StableError) -> StableError {
+    if error.code == "IO_ERROR" {
+        StableError::new("RECOVERY_PACK_IO", error.message)
+    } else {
+        error
+    }
+}

@@ -11,6 +11,7 @@ fault-injection = ["dep:cognivium-testkit"]
 
 [dependencies]
 cognivium-common = { path = "../common" }
+cognivium-resource-governor = { path = "../resource-governor" }
 cognivium-testkit = { path = "../testkit", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"

@@ -1,5 +1,6 @@
-use crate::{BackupLimits, corrupt, io_error, limit};
+use crate::{BackupLimits, corrupt, governed_io_error, io_error, limit};
 use cognivium_common::Result;
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::metadata_operation};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -85,14 +86,12 @@ pub(crate) fn regular(path: &Path) -> Result<File> {
     }
     Ok(file)
 }
-pub(crate) fn sync(path: &Path) -> Result<()> {
+pub(crate) fn sync(path: &Path, governor: &DeviceIoGovernor, context: IoContext) -> Result<()> {
     directory(path)?;
-    OpenOptions::new()
-        .read(true)
-        .open(path)
-        .map_err(io_error)?
-        .sync_all()
-        .map_err(io_error)
+    metadata_operation(governor, context, || {
+        OpenOptions::new().read(true).open(path)?.sync_all()
+    })
+    .map_err(governed_io_error)
 }
 pub(crate) fn parent(path: &Path) -> Result<&Path> {
     let parent = path

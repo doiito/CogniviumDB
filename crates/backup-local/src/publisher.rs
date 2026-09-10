@@ -1,11 +1,15 @@
 use crate::{
-    BackupFile, BackupManifest, BackupPlan, MANIFEST, TEMPORARY, corrupt,
+    BackupFile, BackupIo, BackupManifest, BackupPlan, MANIFEST, TEMPORARY, corrupt,
     faults::{FaultPoint as P, Hooks},
-    io_error, limit, paths,
+    governed_io_error, io_error, limit, paths,
 };
 use cognivium_common::{
     Result, StableError,
     stream_io::{blake3_copy_exact, blake3_read_exact},
+};
+use cognivium_resource_governor::{
+    IoContext,
+    stream_io::{GovernedReader, GovernedWriter, metadata_operation, metadata_result_operation},
 };
 use std::{
     collections::BTreeMap,
@@ -22,6 +26,19 @@ pub fn publish(
     created_at: i64,
     validate: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<BackupManifest> {
+    let governor = crate::default_governor()?;
+    let io = BackupIo::shared(governor, IoContext::bulk());
+    publish_with_io(plan, output, commit_seq, created_at, &io, validate)
+}
+
+pub fn publish_with_io(
+    plan: BackupPlan,
+    output: &Path,
+    commit_seq: u64,
+    created_at: i64,
+    io: &BackupIo,
+    validate: impl FnOnce(&Path) -> Result<()>,
+) -> Result<BackupManifest> {
     publish_inner(
         plan,
         output,
@@ -29,6 +46,7 @@ pub fn publish(
         created_at,
         validate,
         Hooks::default(),
+        io,
     )
 }
 #[cfg(any(test, feature = "fault-injection"))]
@@ -40,6 +58,23 @@ pub fn publish_with_faults(
     validate: impl FnOnce(&Path) -> Result<()>,
     controller: crate::FaultController,
 ) -> Result<BackupManifest> {
+    let governor = crate::default_governor()?;
+    let io = BackupIo::shared(governor, IoContext::bulk());
+    publish_with_faults_and_io(
+        plan, output, commit_seq, created_at, &io, validate, controller,
+    )
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub fn publish_with_faults_and_io(
+    plan: BackupPlan,
+    output: &Path,
+    commit_seq: u64,
+    created_at: i64,
+    io: &BackupIo,
+    validate: impl FnOnce(&Path) -> Result<()>,
+    controller: crate::FaultController,
+) -> Result<BackupManifest> {
     publish_inner(
         plan,
         output,
@@ -47,6 +82,7 @@ pub fn publish_with_faults(
         created_at,
         validate,
         Hooks { controller },
+        io,
     )
 }
 
@@ -57,7 +93,11 @@ fn publish_inner(
     created_at: i64,
     validate: impl FnOnce(&Path) -> Result<()>,
     hooks: Hooks,
+    io: &BackupIo,
 ) -> Result<BackupManifest> {
+    let source_io = io.source();
+    let destination_io = io.destination();
+    let context = io.context();
     plan.limits.validate()?;
     if plan.sources.is_empty() {
         return Err(corrupt("empty backup plan"));
@@ -101,19 +141,24 @@ fn publish_inner(
             return Err(corrupt("backup source changed length before copying"));
         }
     }
-    paths::create_directory(output).map_err(|e| {
-        if e.kind() == io::ErrorKind::AlreadyExists {
-            StableError::new(
-                "BACKUP_EXISTS",
-                "backup output already exists; use a new destination",
-            )
-        } else {
-            io_error(e)
-        }
+    metadata_result_operation(destination_io, context, || {
+        paths::create_directory(output).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                StableError::new(
+                    "BACKUP_EXISTS",
+                    "backup output already exists; use a new destination",
+                )
+            } else {
+                io_error(error)
+            }
+        })
     })?;
     hooks.hit(P::RootCreated)?;
     for directory in &directories {
-        paths::create_directory(&output.join(directory)).map_err(io_error)?;
+        metadata_operation(destination_io, context, || {
+            paths::create_directory(&output.join(directory))
+        })
+        .map_err(governed_io_error)?;
         hooks.hit(P::DirectoryCreated)?;
     }
     let mut files = BTreeMap::new();
@@ -124,7 +169,11 @@ fn publish_inner(
         }
         let mut target = paths::create_file(&output.join(&name)).map_err(io_error)?;
         hooks.hit(P::FileCreated)?;
-        let copied = blake3_copy_exact(&mut input, &mut target, source.bytes).map_err(io_error)?;
+        let copied = {
+            let mut input = GovernedReader::new(&mut input, source_io.clone(), context);
+            let mut output = GovernedWriter::new(&mut target, destination_io.clone(), context);
+            blake3_copy_exact(&mut input, &mut output, source.bytes).map_err(io_error)?
+        };
         if source
             .expected_digest
             .as_ref()
@@ -133,10 +182,15 @@ fn publish_inner(
             return Err(corrupt("backup source digest mismatch"));
         }
         hooks.hit(P::FileCopied)?;
-        target.sync_all().map_err(io_error)?;
+        metadata_operation(destination_io, context, || target.sync_all())
+            .map_err(governed_io_error)?;
         hooks.hit(P::FileSynced)?;
         target.seek(SeekFrom::Start(0)).map_err(io_error)?;
-        if blake3_read_exact(&mut target, copied.bytes).map_err(io_error)? != copied.digest {
+        let readback = {
+            let mut reader = GovernedReader::new(&mut target, destination_io.clone(), context);
+            blake3_read_exact(&mut reader, copied.bytes).map_err(io_error)?
+        };
+        if readback != copied.digest {
             return Err(corrupt("backup target readback digest mismatch"));
         }
         hooks.hit(P::FileVerified)?;
@@ -152,12 +206,12 @@ fn publish_inner(
     hooks.hit(P::Validated)?;
     // Reverse lexical order puts every descendant before its ancestor.
     for directory in directories.iter().rev() {
-        paths::sync(&output.join(directory))?;
+        paths::sync(&output.join(directory), destination_io, context)?;
         hooks.hit(P::DirectorySynced)?;
     }
-    paths::sync(output)?;
+    paths::sync(output, destination_io, context)?;
     hooks.hit(P::RootPrepared)?;
-    paths::sync(parent)?;
+    paths::sync(parent, destination_io, context)?;
     hooks.hit(P::ParentPrepared)?;
     let manifest = BackupManifest {
         format_version: 1,
@@ -167,7 +221,8 @@ fn publish_inner(
     };
     let mut file = paths::create_file(&output.join(TEMPORARY)).map_err(io_error)?;
     hooks.hit(P::ManifestCreated)?;
-    let mut buffered = BufWriter::with_capacity(64 * 1024, &mut file);
+    let governed = GovernedWriter::new(&mut file, destination_io.clone(), context);
+    let mut buffered = BufWriter::with_capacity(64 * 1024, governed);
     serde_json::to_writer_pretty(
         &mut BoundedWriter {
             inner: &mut buffered,
@@ -179,13 +234,16 @@ fn publish_inner(
     buffered.flush().map_err(io_error)?;
     drop(buffered);
     hooks.hit(P::ManifestWritten)?;
-    file.sync_all().map_err(io_error)?;
+    metadata_operation(destination_io, context, || file.sync_all()).map_err(governed_io_error)?;
     hooks.hit(P::ManifestSynced)?;
-    fs::rename(output.join(TEMPORARY), output.join(MANIFEST)).map_err(io_error)?;
+    metadata_operation(destination_io, context, || {
+        fs::rename(output.join(TEMPORARY), output.join(MANIFEST))
+    })
+    .map_err(governed_io_error)?;
     hooks.hit(P::ManifestRenamed)?;
-    paths::sync(output)?;
+    paths::sync(output, destination_io, context)?;
     hooks.hit(P::RootSynced)?;
-    paths::sync(parent)?;
+    paths::sync(parent, destination_io, context)?;
     hooks.hit(P::ParentSynced)?;
     Ok(manifest)
 }

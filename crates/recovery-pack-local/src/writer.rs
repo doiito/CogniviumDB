@@ -141,7 +141,7 @@ fn publish_inner(
         return Err(format::limit("recovery pack exceeds file byte capacity"));
     }
     hooks.hit(FaultPoint::BeforeFileSync)?;
-    metadata_operation(governor, context, || file.sync_all())?;
+    metadata_operation(governor, context, || file.sync_all()).map_err(format::governed_io_error)?;
     hooks.hit(FaultPoint::FileSynced)?;
     hooks.hit(FaultPoint::BeforeLink)?;
     metadata_result_operation(governor, context, || {
@@ -157,7 +157,8 @@ fn publish_inner(
         })
     })?;
     hooks.hit(FaultPoint::Linked)?;
-    metadata_operation(governor, context, || fs::remove_file(&temporary))?;
+    metadata_operation(governor, context, || fs::remove_file(&temporary))
+        .map_err(format::governed_io_error)?;
     hooks.hit(FaultPoint::TemporaryRemoved)?;
     hooks.hit(FaultPoint::BeforeDirectorySync)?;
     files::sync_directory(directory, governor, context)?;

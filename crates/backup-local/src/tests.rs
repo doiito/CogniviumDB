@@ -103,6 +103,70 @@ fn publication_backup_validation_and_source_proof_fail_before_marker() {
     assert!(publish(changed, &output, 0, 0, |_| Ok(())).is_err());
     assert!(!output.join(MANIFEST).exists());
 }
+
+#[test]
+fn governed_backup_separates_device_roles_and_preserves_exact_bytes() {
+    use cognivium_resource_governor::{DeviceIoGovernor, IoClass, IoContext, IoGovernorConfig};
+
+    let root = tempfile::tempdir().unwrap();
+    let baseline = root.path().join("baseline");
+    let governed = root.path().join("governed");
+    let expected = publish(plan(root.path()), &baseline, 7, 1, |_| Ok(())).unwrap();
+    let io_config = IoGovernorConfig {
+        max_inflight_operations: 1,
+        max_inflight_bytes: 16,
+        max_request_bytes: 16,
+        ..Default::default()
+    };
+    let source_io = DeviceIoGovernor::new(io_config.clone()).unwrap();
+    let destination_io = DeviceIoGovernor::new(io_config).unwrap();
+    let io = BackupIo::new(source_io.clone(), destination_io.clone(), IoContext::bulk());
+    let actual = publish_with_io(plan(root.path()), &governed, 7, 1, &io, |_| Ok(())).unwrap();
+    assert_eq!(actual, expected);
+    for relative in [MANIFEST, "empty", "nested/deep/payload"] {
+        assert_eq!(
+            fs::read(baseline.join(relative)).unwrap(),
+            fs::read(governed.join(relative)).unwrap()
+        );
+    }
+
+    let source = source_io.snapshot().unwrap();
+    let destination = destination_io.snapshot().unwrap();
+    let source_bulk = &source.classes[&IoClass::Bulk];
+    let destination_bulk = &destination.classes[&IoClass::Bulk];
+    assert_eq!(source_bulk.completed_bytes_total, 16);
+    let manifest_bytes = fs::metadata(governed.join(MANIFEST)).unwrap().len();
+    assert_eq!(
+        destination_bulk.completed_bytes_total,
+        2 * 16 + manifest_bytes
+    );
+    assert_eq!(source_bulk.metadata_admitted_total, 0);
+    assert!(destination_bulk.metadata_admitted_total > 0);
+
+    let verifier_io = DeviceIoGovernor::new(IoGovernorConfig {
+        max_inflight_operations: 1,
+        max_inflight_bytes: 16,
+        max_request_bytes: 16,
+        ..Default::default()
+    })
+    .unwrap();
+    verify_with_governor(
+        &governed,
+        &BackupLimits::default(),
+        &verifier_io,
+        IoContext::maintenance(),
+    )
+    .unwrap();
+    let verified = verifier_io.snapshot().unwrap();
+    assert_eq!(
+        verified.classes[&IoClass::Maintenance].completed_bytes_total,
+        16 + manifest_bytes
+    );
+    for snapshot in [&source, &destination, &verified] {
+        assert_eq!(snapshot.inflight_operations, 0);
+        assert_eq!(snapshot.inflight_bytes, 0);
+    }
+}
 #[test]
 fn backup_reads_actual_legacy_writer_fixture_without_changing_any_file() {
     let fixture: serde_json::Value =

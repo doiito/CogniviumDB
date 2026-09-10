@@ -236,6 +236,7 @@ name = "cognivium-backup-local"
 version = "0.1.0"
 dependencies = [
  "cognivium-common",
+ "cognivium-resource-governor",
  "cognivium-testkit",
  "serde",
  "serde_json",

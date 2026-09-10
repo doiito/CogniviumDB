@@ -27,7 +27,8 @@ pub fn prepare(
             .parent()
             .ok_or_else(|| corrupt("recovery directory has no parent"))?;
         ensure_directory(parent)?;
-        metadata_operation(governor, context, || fs::create_dir(directory))?;
+        metadata_operation(governor, context, || fs::create_dir(directory))
+            .map_err(crate::format::governed_io_error)?;
         sync_directory(parent, governor, context)?;
         true
     };
@@ -131,4 +132,5 @@ pub fn ensure_directory(path: &Path) -> Result<()> {
 pub fn sync_directory(path: &Path, governor: &DeviceIoGovernor, context: IoContext) -> Result<()> {
     ensure_directory(path)?;
     metadata_operation(governor, context, || File::open(path)?.sync_all())
+        .map_err(crate::format::governed_io_error)
 }

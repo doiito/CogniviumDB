@@ -1,6 +1,6 @@
 //! Snapshot coordination only; file publication belongs to backup-local.
 use super::*;
-use cognivium_backup_local::{BackupLimits, BackupPlan, BackupSource};
+use cognivium_backup_local::{BackupIo, BackupLimits, BackupPlan, BackupSource};
 use cognivium_common::{StableError, stream_io::FileIntegrity};
 
 impl Database {
@@ -26,6 +26,10 @@ impl Database {
         #[cfg(not(feature = "fault-injection"))] _controller: Option<()>,
     ) -> Result<BackupManifest> {
         let _commit_guard = self.lock_commit()?;
+        let backup_io = BackupIo::shared(
+            self.resource_governor.device_io().clone(),
+            cognivium_resource_governor::IoContext::bulk(),
+        );
         let seq = self.state.read().map_err(lock_error)?.commit_seq;
         let (wal_files, wal_snapshot) = {
             let wal = self.wal.lock().map_err(lock_error)?;
@@ -134,11 +138,12 @@ impl Database {
         #[cfg(feature = "fault-injection")]
         if let Some(controller) = controller {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                cognivium_backup_local::publish_with_faults(
+                cognivium_backup_local::publish_with_faults_and_io(
                     plan,
                     output,
                     seq,
                     now_millis(),
+                    &backup_io,
                     validate,
                     controller,
                 )
@@ -152,8 +157,15 @@ impl Database {
                 Err(payload) => std::panic::resume_unwind(payload),
             };
         }
-        cognivium_backup_local::publish(plan, output, seq, now_millis(), validate)
-            .map_err(backup_error)
+        cognivium_backup_local::publish_with_io(
+            plan,
+            output,
+            seq,
+            now_millis(),
+            &backup_io,
+            validate,
+        )
+        .map_err(backup_error)
     }
 }
 

@@ -1,5 +1,6 @@
 use crate::{BackupLimits, BackupManifest, MANIFEST, corrupt, io_error, limit, paths};
 use cognivium_common::{Result, stream_io::blake3_read_exact};
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::GovernedReader};
 use serde::Serialize;
 use std::{collections::BTreeSet, fs, io::Read, path::Path};
 
@@ -14,6 +15,20 @@ pub struct BackupVerification {
 
 /// File integrity only; never opens, repairs, syncs or writes the database.
 pub fn verify(directory: &Path, limits: &BackupLimits) -> Result<BackupVerification> {
+    verify_with_governor(
+        directory,
+        limits,
+        &crate::default_governor()?,
+        IoContext::maintenance(),
+    )
+}
+
+pub fn verify_with_governor(
+    directory: &Path,
+    limits: &BackupLimits,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<BackupVerification> {
     limits.validate()?;
     paths::directory_chain(directory)?;
     let file = paths::regular(&directory.join(MANIFEST))?;
@@ -22,7 +37,8 @@ pub fn verify(directory: &Path, limits: &BackupLimits) -> Result<BackupVerificat
         return Err(limit("backup manifest byte limit"));
     }
     let mut bytes = Vec::with_capacity(length as usize);
-    file.take(limits.max_manifest_bytes as u64 + 1)
+    GovernedReader::new(file, governor.clone(), context)
+        .take(limits.max_manifest_bytes as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
     if bytes.len() != length as usize {
@@ -63,7 +79,7 @@ pub fn verify(directory: &Path, limits: &BackupLimits) -> Result<BackupVerificat
                 }
                 if relative == "LOCK" && metadata.len() <= 32 {
                     let mut lock = Vec::new();
-                    paths::regular(&path)?
+                    GovernedReader::new(paths::regular(&path)?, governor.clone(), context)
                         .take(33)
                         .read_to_end(&mut lock)
                         .map_err(io_error)?;
@@ -88,7 +104,8 @@ pub fn verify(directory: &Path, limits: &BackupLimits) -> Result<BackupVerificat
         if file.metadata().map_err(io_error)?.len() != expected.bytes {
             return Err(corrupt("backup file length mismatch"));
         }
-        if blake3_read_exact(&mut file, expected.bytes)
+        let mut reader = GovernedReader::new(&mut file, governor.clone(), context);
+        if blake3_read_exact(&mut reader, expected.bytes)
             .map_err(io_error)?
             .value
             != expected.blake3

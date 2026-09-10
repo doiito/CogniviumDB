@@ -9,11 +9,11 @@ mod publisher;
 mod verifier;
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{FaultAction, FaultController, FaultPoint};
-pub use model::{BackupFile, BackupLimits, BackupManifest, BackupPlan, BackupSource};
-pub use publisher::publish;
+pub use model::{BackupFile, BackupIo, BackupLimits, BackupManifest, BackupPlan, BackupSource};
+pub use publisher::{publish, publish_with_io};
 #[cfg(any(test, feature = "fault-injection"))]
-pub use publisher::publish_with_faults;
-pub use verifier::{BackupVerification, verify};
+pub use publisher::{publish_with_faults, publish_with_faults_and_io};
+pub use verifier::{BackupVerification, verify, verify_with_governor};
 
 pub const MANIFEST: &str = "BACKUP-MANIFEST.json";
 const TEMPORARY: &str = "BACKUP-MANIFEST.json.tmp";
@@ -25,7 +25,27 @@ fn limit(message: impl Into<String>) -> StableError {
     StableError::new("BACKUP_LIMIT", message)
 }
 fn io_error(error: std::io::Error) -> StableError {
+    if let Some(stable) = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<StableError>())
+    {
+        return stable.clone();
+    }
     StableError::new("BACKUP_IO_ERROR", error.to_string())
+}
+
+fn governed_io_error(error: StableError) -> StableError {
+    if error.code == "IO_ERROR" {
+        StableError::new("BACKUP_IO_ERROR", error.message)
+    } else {
+        error
+    }
+}
+
+fn default_governor() -> cognivium_common::Result<cognivium_resource_governor::DeviceIoGovernor> {
+    cognivium_resource_governor::DeviceIoGovernor::new(
+        cognivium_resource_governor::IoGovernorConfig::default(),
+    )
 }
 
 #[cfg(test)]

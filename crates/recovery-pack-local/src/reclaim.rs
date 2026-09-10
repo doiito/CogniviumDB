@@ -63,7 +63,9 @@ pub fn reconcile_with_governor(
             continue;
         }
         let bytes = entry.metadata().map_err(format::io_error)?.len();
-        match metadata_operation(governor, context, || fs::remove_file(entry.path())) {
+        match metadata_operation(governor, context, || fs::remove_file(entry.path()))
+            .map_err(format::governed_io_error)
+        {
             Ok(()) => {
                 report.deleted_files = report.deleted_files.saturating_add(1);
                 report.deleted_bytes = report.deleted_bytes.saturating_add(bytes);
