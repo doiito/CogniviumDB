@@ -188,6 +188,7 @@ fn bounded_recovery_cost_and_complete_engine_open() {
         }
     }
     write_report(report, &json!({"format_version":1,"source_commit":commit,"source_dirty":dirty,"environment":environment,
+        "checksum":cognivium_common::checksum::process_kernel().info(),
         "scope":"Paired component paths use the same bounded two-pass proof and State rebuild over identical logical data: one retains full WAL, one uses recovery pack plus tail. Preopened storage excludes startup deep validation and index construction. Full Engine pack open is measured separately. Proof capacity is not global peak RSS. Software process I/O is not device requests.","cases":cases})).unwrap();
 }
 

@@ -80,7 +80,9 @@ pub fn visit(
             compressed_pages += 1;
             zstd::bulk::decompress(&encoded, decoded_len).map_err(codec_error)?
         };
-        if decoded.len() != decoded_len || checksum::hash(&decoded) != page.decoded_crc32 {
+        if decoded.len() != decoded_len
+            || (page.codec != format::CODEC_RAW && checksum::hash(&decoded) != page.decoded_crc32)
+        {
             return Err(format::corrupt(
                 "decoded recovery page CRC or length mismatch",
             ));
