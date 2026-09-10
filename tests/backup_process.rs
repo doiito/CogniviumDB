@@ -5,7 +5,18 @@ use cognivium_backup_local::{
 use cognivium_testkit::process::run;
 use cogniviumdb::{Database, DatabaseConfig, model::ResourceWriteRequest};
 use serde_json::json;
-use std::{path::Path, process::Command};
+use std::{path::Path, process::Command, sync::Mutex};
+
+// These tests share one harness process. A sibling fork may briefly inherit an
+// unrelated database lock before exec closes CLOEXEC descriptors, so process
+// spawning and in-process lock assertions must not overlap.
+static PROCESS_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn serial_process_test() -> std::sync::MutexGuard<'static, ()> {
+    PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn add(db: &Database, ordinal: usize) {
     let request: ResourceWriteRequest = serde_json::from_value(json!({
@@ -35,6 +46,7 @@ fn published(point: FaultPoint) -> bool {
 
 #[test]
 fn backup_independent_exit_at_each_publication_boundary_keeps_source_recoverable() {
+    let _serial = serial_process_test();
     for (point, occurrence) in FaultPoint::ALL
         .into_iter()
         .map(|p| (p, 1))
@@ -78,6 +90,7 @@ fn backup_independent_exit_at_each_publication_boundary_keeps_source_recoverable
 
 #[test]
 fn backup_errors_and_unwind_do_not_poison_source_locks_or_revoke_prior_commits() {
+    let _serial = serial_process_test();
     for point in FaultPoint::ALL {
         for action in [FaultAction::Error, FaultAction::Panic] {
             let root = tempfile::tempdir().unwrap();
