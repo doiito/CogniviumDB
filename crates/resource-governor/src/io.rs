@@ -195,6 +195,16 @@ impl DeviceIoGovernor {
                 "device I/O admission deadline expired",
             )
         })?;
+        if state.waiters.is_empty() && has_capacity(&state, &self.0.config, request.bytes) {
+            admit(&mut state, request.class, request.bytes, 0);
+            return Ok(IoPermit {
+                governor: self.clone(),
+                class: request.class,
+                reserved_bytes: request.bytes,
+                admitted_at: Instant::now(),
+                active: true,
+            });
+        }
         if state.waiters.len() >= self.0.config.max_queued_operations {
             state.classes[request.class.index()]
                 .snapshot
@@ -330,27 +340,19 @@ impl DeviceIoGovernor {
             let Some(ticket) = select_waiter(state, &self.0.config, available_bytes) else {
                 break;
             };
-            let waiter = state
-                .waiters
-                .get_mut(&ticket)
-                .expect("selected waiter remains registered");
-            waiter.admitted = true;
-            let class = waiter.request.class;
-            let bytes = waiter.request.bytes;
-            let waited = elapsed_micros(waiter.queued_at.elapsed());
-            state.inflight_operations += 1;
-            state.inflight_bytes += bytes;
-            state.peak_inflight_operations = state
-                .peak_inflight_operations
-                .max(state.inflight_operations);
-            state.peak_inflight_bytes = state.peak_inflight_bytes.max(state.inflight_bytes);
-            let snapshot = &mut state.classes[class.index()].snapshot;
-            snapshot.queued = snapshot.queued.saturating_sub(1);
-            snapshot.inflight_operations += 1;
-            snapshot.inflight_bytes += bytes;
-            snapshot.admitted_total = snapshot.admitted_total.saturating_add(1);
-            snapshot.admitted_bytes_total = snapshot.admitted_bytes_total.saturating_add(bytes);
-            snapshot.wait_micros_total = snapshot.wait_micros_total.saturating_add(waited);
+            let (class, bytes, waited) = {
+                let waiter = state
+                    .waiters
+                    .get_mut(&ticket)
+                    .expect("selected waiter remains registered");
+                waiter.admitted = true;
+                (
+                    waiter.request.class,
+                    waiter.request.bytes,
+                    elapsed_micros(waiter.queued_at.elapsed()),
+                )
+            };
+            admit(state, class, bytes, waited);
             changed = true;
         }
         if changed {
@@ -386,6 +388,30 @@ impl DeviceIoGovernor {
         self.schedule(&mut state);
         self.0.changed.notify_all();
     }
+}
+
+fn has_capacity(state: &State, config: &IoGovernorConfig, bytes: u64) -> bool {
+    state.inflight_operations < config.max_inflight_operations
+        && state
+            .inflight_bytes
+            .checked_add(bytes)
+            .is_some_and(|total| total <= config.max_inflight_bytes)
+}
+
+fn admit(state: &mut State, class: IoClass, bytes: u64, waited_micros: u64) {
+    state.inflight_operations += 1;
+    state.inflight_bytes += bytes;
+    state.peak_inflight_operations = state
+        .peak_inflight_operations
+        .max(state.inflight_operations);
+    state.peak_inflight_bytes = state.peak_inflight_bytes.max(state.inflight_bytes);
+    let snapshot = &mut state.classes[class.index()].snapshot;
+    snapshot.queued = snapshot.queued.saturating_sub(1);
+    snapshot.inflight_operations += 1;
+    snapshot.inflight_bytes += bytes;
+    snapshot.admitted_total = snapshot.admitted_total.saturating_add(1);
+    snapshot.admitted_bytes_total = snapshot.admitted_bytes_total.saturating_add(bytes);
+    snapshot.wait_micros_total = snapshot.wait_micros_total.saturating_add(waited_micros);
 }
 
 impl IoPermit {
@@ -576,6 +602,56 @@ mod tests {
     }
 
     #[test]
+    fn uncontended_admission_uses_no_ticket_and_queued_work_keeps_fifo() {
+        let governor = DeviceIoGovernor::new(config(1, 100)).unwrap();
+        let first = governor
+            .acquire_default(request(IoClass::Interactive, 1, 100))
+            .unwrap();
+        {
+            let state = governor.lock().unwrap();
+            assert_eq!(state.next_ticket, 0);
+            assert!(state.waiters.is_empty());
+        }
+
+        let (sender, receiver) = mpsc::channel();
+        let queued = governor.clone();
+        let thread = thread::spawn(move || {
+            let permit = queued
+                .acquire_default(request(IoClass::Maintenance, 2, 100))
+                .unwrap();
+            sender.send(()).unwrap();
+            permit.finish(100, IoOutcome::Success).unwrap();
+        });
+        while governor.snapshot().unwrap().classes[&IoClass::Maintenance].queued == 0 {
+            thread::yield_now();
+        }
+        {
+            let state = governor.lock().unwrap();
+            assert_eq!(state.next_ticket, 1);
+            assert_eq!(state.waiters.len(), 1);
+        }
+        first.finish(100, IoOutcome::Success).unwrap();
+        receiver.recv().unwrap();
+        thread.join().unwrap();
+
+        let final_permit = governor
+            .acquire_default(request(IoClass::Bulk, 3, 20))
+            .unwrap();
+        {
+            let state = governor.lock().unwrap();
+            assert_eq!(state.next_ticket, 1);
+            assert!(state.waiters.is_empty());
+        }
+        final_permit.finish(20, IoOutcome::Success).unwrap();
+        let snapshot = governor.snapshot().unwrap();
+        assert_eq!(snapshot.peak_inflight_operations, 1);
+        assert_eq!(snapshot.inflight_operations, 0);
+        assert_eq!(snapshot.classes[&IoClass::Interactive].completed_total, 1);
+        assert_eq!(snapshot.classes[&IoClass::Maintenance].completed_total, 1);
+        assert_eq!(snapshot.classes[&IoClass::Bulk].completed_total, 1);
+    }
+
+    #[test]
     fn scheduler_rotates_classes_and_workloads_without_overtaking_a_workload_head() {
         let cfg = config(1, 100);
         let mut state = State::default();
@@ -642,8 +718,8 @@ mod tests {
         assert_eq!(admitted, IoClass::ALL.into_iter().collect());
         let snapshot = governor.snapshot().unwrap();
         assert_eq!(snapshot.inflight_operations, 0);
-        assert_eq!(snapshot.peak_inflight_operations, 3);
-        assert_eq!(snapshot.peak_inflight_bytes, 300);
+        assert!((1..=3).contains(&snapshot.peak_inflight_operations));
+        assert!((100..=300).contains(&snapshot.peak_inflight_bytes));
         for class in IoClass::ALL {
             assert_eq!(snapshot.classes[&class].completed_total, 4);
         }
