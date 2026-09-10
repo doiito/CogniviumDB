@@ -134,8 +134,12 @@ fn wal_streams_and_durability_barriers_share_bounded_device_admission() {
     assert_eq!(inspection.frames[0].payload, vec![0x5a; 100]);
     let inspected = governor.snapshot().unwrap();
     assert!(
-        inspected.classes[&IoClass::CommitRecovery].completed_bytes_total
-            > after_commit.completed_bytes_total
+        inspected.classes[&IoClass::Maintenance].completed_bytes_total
+            > appended.classes[&IoClass::Maintenance].completed_bytes_total
+    );
+    assert_eq!(
+        inspected.classes[&IoClass::CommitRecovery].completed_bytes_total,
+        after_commit.completed_bytes_total
     );
     assert_eq!(inspected.inflight_operations, 0);
     assert_eq!(inspected.inflight_bytes, 0);
