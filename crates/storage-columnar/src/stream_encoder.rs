@@ -10,7 +10,8 @@ use crate::format_v3::{
     segment_fixed_estimate,
 };
 use crate::{
-    ColumnCodecRegistry, ColumnarLimits, PayloadCompression, PhysicalRow, PointFilterPolicy,
+    ColumnCodecRegistry, ColumnarLimits, PayloadCodecUsage, PayloadCompression, PhysicalRow,
+    PointFilterPolicy,
 };
 
 const BUFFER_FIXED_ESTIMATE: usize = 256;
@@ -25,6 +26,7 @@ pub struct SegmentEncodeStats {
     pub maximum_buffered_estimated_bytes: usize,
     pub filter_encoded_bytes: usize,
     pub maximum_filter_scratch_bytes: usize,
+    pub payload_codec: PayloadCodecUsage,
     pub digest: Digest,
     pub crc32: u32,
 }
@@ -50,6 +52,7 @@ pub struct SortedSegmentEncoder<S = Cursor<Vec<u8>>> {
     codecs: Arc<ColumnCodecRegistry>,
     filter_encoded_bytes: usize,
     maximum_filter_scratch_bytes: usize,
+    payload_codec: PayloadCodecUsage,
 }
 
 impl SortedSegmentEncoder<Cursor<Vec<u8>>> {
@@ -129,6 +132,7 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             codecs,
             filter_encoded_bytes: 0,
             maximum_filter_scratch_bytes: 0,
+            payload_codec: PayloadCodecUsage::default(),
         })
     }
 
@@ -167,6 +171,7 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             maximum_buffered_estimated_bytes: self.maximum_buffered_estimated_bytes,
             filter_encoded_bytes: self.filter_encoded_bytes,
             maximum_filter_scratch_bytes: self.maximum_filter_scratch_bytes,
+            payload_codec: self.payload_codec,
             digest: finished.digest,
             crc32: finished.crc32,
         };
@@ -263,7 +268,7 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             .row_count
             .checked_sub(group.len())
             .ok_or_else(|| corrupt("row group start underflow"))?;
-        let filter_bytes = encode_group_into(
+        let usage = encode_group_into(
             &mut self.sink,
             &mut self.entries,
             &group,
@@ -272,6 +277,8 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             &self.limits,
             &self.codecs,
         )?;
+        self.payload_codec.saturating_merge(usage.payload_codec);
+        let filter_bytes = usage.filter_bytes;
         self.filter_encoded_bytes = self
             .filter_encoded_bytes
             .checked_add(filter_bytes)

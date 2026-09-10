@@ -18,23 +18,45 @@ fn legacy_checked(
     encoded: &[u8],
     page: PageDescriptor,
     limits: &ColumnarLimits,
-    decoder: &mut PageCodecDecoderPool,
+    decoder: &mut Option<zstd::bulk::Decompressor<'static>>,
 ) -> Result<Vec<u8>> {
     if checksum::hash(encoded) != page.encoded_crc32 {
         return Err(corrupt("v3 encoded payload page checksum is invalid"));
     }
-    let decoded = decode_payload_page(
-        encoded,
-        page.decoded_len,
-        page.codec_id,
-        page.codec_version,
-        limits,
-        decoder,
-    )?;
+    let decoded = match page.codec_id {
+        PAGE_CODEC_RAW if encoded.len() == page.decoded_len => encoded.to_vec(),
+        PAGE_CODEC_RAW => return Err(corrupt("v3 raw payload page length is invalid")),
+        PAGE_CODEC_ZSTD => {
+            if decoder.is_none() {
+                *decoder = Some(zstd::bulk::Decompressor::new().map_err(codec_error_io)?);
+            }
+            decoder
+                .as_mut()
+                .expect("legacy decoder initialized above")
+                .decompress(encoded, page.decoded_len)
+                .map_err(codec_error_io)?
+        }
+        _ => return Err(corrupt("legacy payload codec is unsupported")),
+    };
+    if decoded.len() != page.decoded_len
+        || page.decoded_len > limits.payload_page_bytes
+        || page.decoded_len
+            > encoded
+                .len()
+                .saturating_mul(limits.max_page_expansion_ratio)
+    {
+        return Err(limit(
+            "legacy payload page expansion exceeds configured limits",
+        ));
+    }
     if checksum::hash(&decoded) != page.decoded_crc32 {
         return Err(corrupt("v3 decoded payload page checksum is invalid"));
     }
     Ok(decoded)
+}
+
+fn codec_error_io(error: std::io::Error) -> StableError {
+    corrupt(&error.to_string())
 }
 
 #[test]
@@ -87,7 +109,7 @@ fn checked_page_ab() {
                 decoded_crc32: checksum::hash(&bytes),
             };
             let iterations = 128;
-            let mut legacy_decoder = PageCodecDecoderPool::new(Arc::clone(&registry));
+            let mut legacy_decoder = None;
             let mut decoder = PageCodecDecoderPool::new(registry);
             for _ in 0..8 {
                 assert_eq!(
@@ -152,5 +174,5 @@ fn checked_page_ab() {
         }
     }
     write_report(report, &json!({"schema":1,"kind":"checked-page-cpu-ab","environment":environment,
-        "kernel":checksum::process_kernel().info(),"scope":"CPU resident 16/32/64 KiB pages, 30 alternating pairs, 128 operations per batch. Decoder/compressor reused as in row groups. Timings include page allocations and previous output Drop, exclude final Drop/oracle. Encode includes actual adaptive prescreen/compression but not CRC or file descriptors. No WAL/fsync/HDD/HTTP/whole-process budget claim.","cases":cases})).unwrap();
+        "kernel":checksum::process_kernel().info(),"scope":"CPU resident 16/32/64 KiB pages, 30 alternating pairs, 128 operations per batch. The legacy path is the prior direct codec dispatch and the current path uses the versioned registry, reused sessions and exact work accounting. Raw legacy decoding hashes the identical encoded/decoded bytes twice; current Raw decoding shares one CRC. Successfully compressed pages keep distinct encoded and decoded CRC checks. Timings include page allocations and previous output Drop, exclude final Drop/oracle. Encode includes actual adaptive prescreen/compression but not CRC or file descriptors. No WAL/fsync/HDD/HTTP/whole-process budget claim.","cases":cases})).unwrap();
 }

@@ -12,7 +12,9 @@ mod writer;
 pub use config::{PackCompression, RecoveryPackConfig};
 #[cfg(any(test, feature = "fault-injection"))]
 pub use model::{FaultAction, FaultController, FaultPoint};
-pub use model::{PackDescriptor, PackInspection, PublishedPack, ReclaimReport};
+pub use model::{
+    PackDescriptor, PackInspection, PublishedPack, ReclaimReport, RecoveryPackCodecUsage,
+};
 pub use reader::{verify, verify_with_governor, visit, visit_with_governor};
 pub use reclaim::{reconcile, reconcile_with_governor};
 pub use writer::{publish, publish_with_governor};

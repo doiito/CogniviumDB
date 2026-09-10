@@ -131,6 +131,7 @@ pub struct StorageMaintenanceSnapshot {
     pub lazy_payload_available_bytes: u64,
     pub lazy_payload_materialized_bytes: u64,
     pub lazy_payload_errors: u64,
+    pub payload_codec: cognivium_storage_columnar::PayloadCodecUsage,
     pub levels: Vec<RunLevelMetrics>,
     pub freezes_total: u64,
     pub compactions_total: u64,
@@ -494,6 +495,7 @@ impl LocalStorage {
         let mut lazy_payload_available_bytes = 0u64;
         let mut lazy_payload_materialized_bytes = 0u64;
         let mut lazy_payload_errors = 0u64;
+        let mut payload_codec = cognivium_storage_columnar::PayloadCodecUsage::default();
         for reader in state
             .file_view
             .bases
@@ -538,6 +540,7 @@ impl LocalStorage {
             lazy_payload_materialized_bytes =
                 lazy_payload_materialized_bytes.saturating_add(lazy.payload_materialized_bytes);
             lazy_payload_errors = lazy_payload_errors.saturating_add(lazy.payload_errors);
+            payload_codec.saturating_merge(reader.payload_codec_usage());
         }
         let physical_amplification_millis = if active_bytes == 0 {
             0
@@ -630,6 +633,7 @@ impl LocalStorage {
             lazy_payload_available_bytes,
             lazy_payload_materialized_bytes,
             lazy_payload_errors,
+            payload_codec,
             levels: levels
                 .into_iter()
                 .map(|(level, (runs, bytes))| RunLevelMetrics { level, runs, bytes })

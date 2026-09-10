@@ -60,6 +60,33 @@ fn raw_and_adaptive_roundtrip_empty_boundaries_and_dedicated_pages() {
             assert!(published.descriptor.compressed_pages > 0);
             assert!(published.descriptor.raw_pages > 0);
         }
+        let written = published.codec_usage;
+        assert_eq!(written.raw_pages, published.descriptor.raw_pages);
+        assert_eq!(
+            written.compressed_pages,
+            published.descriptor.compressed_pages
+        );
+        assert_eq!(written.encoded_crc_calls, published.descriptor.page_count);
+        assert_eq!(written.decoded_crc_calls, written.compressed_pages);
+        assert_eq!(written.record_crc_calls, values.len() as u64);
+        assert_eq!(
+            written.record_crc_bytes,
+            values.iter().map(|value| value.len() as u64).sum::<u64>()
+        );
+        if compression == PackCompression::Raw {
+            assert_eq!(written.compression_attempts, 0);
+            assert_eq!(written.codec.calls, 0);
+            assert_eq!(written.decoded_crc_bytes, 0);
+        } else {
+            assert_eq!(
+                written.compression_attempts,
+                written.raw_pages + written.compressed_pages
+            );
+            assert_eq!(written.compression_accepted_pages, written.compressed_pages);
+            assert_eq!(written.compression_fallback_pages, written.raw_pages);
+            assert_eq!(written.codec.calls, written.compression_attempts);
+        }
+        assert!(written.invariants_hold());
         let mut actual = Vec::new();
         let report = visit(
             &directory,
@@ -71,6 +98,17 @@ fn raw_and_adaptive_roundtrip_empty_boundaries_and_dedicated_pages() {
             },
         )
         .unwrap();
+        assert_eq!(report.codec_usage.raw_pages, published.descriptor.raw_pages);
+        assert_eq!(
+            report.codec_usage.compressed_pages,
+            published.descriptor.compressed_pages
+        );
+        assert_eq!(
+            report.codec_usage.codec.calls,
+            report.codec_usage.compressed_pages
+        );
+        assert_eq!(report.codec_usage.record_crc_calls, values.len() as u64);
+        assert!(report.codec_usage.invariants_hold());
         assert_eq!(
             actual,
             values

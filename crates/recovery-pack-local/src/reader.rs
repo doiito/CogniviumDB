@@ -1,4 +1,6 @@
-use crate::{PackDescriptor, PackInspection, RecoveryPackConfig, files, format};
+use crate::{
+    PackDescriptor, PackInspection, RecoveryPackCodecUsage, RecoveryPackConfig, files, format,
+};
 use cognivium_common::{Result, StableError, checksum, stream_io::DigestReader};
 use cognivium_page_codec::{PageCodecDecoderPool, PageCodecKey, PageCodecRegistry};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::GovernedReader};
@@ -93,6 +95,7 @@ pub fn visit_with_governor(
     let mut decoded_total = 0_u64;
     let mut max_decoded = 0_usize;
     let mut max_encoded = 0_usize;
+    let mut codec_usage = RecoveryPackCodecUsage::default();
     let mut decoders =
         PageCodecDecoderPool::new(std::sync::Arc::new(PageCodecRegistry::with_builtins()));
     while pages < descriptor.page_count {
@@ -108,6 +111,17 @@ pub fn visit_with_governor(
             .map_err(|_| format::limit("encoded page allocation failed"))?;
         encoded.resize(encoded_len, 0);
         reader.read_exact(&mut encoded).map_err(format::io_error)?;
+        if page.codec == format::CODEC_RAW {
+            raw_pages += 1;
+            codec_usage.raw_pages = codec_usage.raw_pages.saturating_add(1);
+        } else {
+            compressed_pages += 1;
+            codec_usage.compressed_pages = codec_usage.compressed_pages.saturating_add(1);
+        }
+        codec_usage.encoded_crc_calls = codec_usage.encoded_crc_calls.saturating_add(1);
+        codec_usage.encoded_crc_bytes = codec_usage
+            .encoded_crc_bytes
+            .saturating_add(to_u64(encoded.len()));
         if checksum::hash(&encoded) != page.encoded_crc32 {
             return Err(format::corrupt("encoded recovery page CRC mismatch"));
         }
@@ -115,14 +129,13 @@ pub fn visit_with_governor(
             if encoded_len != decoded_len || page.encoded_crc32 != page.decoded_crc32 {
                 return Err(format::corrupt("raw recovery page declarations disagree"));
             }
-            raw_pages += 1;
             encoded
         } else {
-            compressed_pages += 1;
             let expansion_ratio = config
                 .max_expansion_ratio
                 .max(descriptor.page_decoded_bytes.div_ceil(encoded_len.max(1)));
-            decoders
+            let before = decoders.usage();
+            let decoded = decoders
                 .decode(
                     PageCodecKey::zstd_level1(),
                     &encoded,
@@ -133,7 +146,16 @@ pub fn visit_with_governor(
                         .max(descriptor.page_decoded_bytes),
                     expansion_ratio,
                 )
-                .map_err(codec_error)?
+                .map_err(codec_error);
+            codec_usage
+                .codec
+                .saturating_merge(decoders.usage().saturating_difference(before));
+            let decoded = decoded?;
+            codec_usage.decoded_crc_calls = codec_usage.decoded_crc_calls.saturating_add(1);
+            codec_usage.decoded_crc_bytes = codec_usage
+                .decoded_crc_bytes
+                .saturating_add(to_u64(decoded.len()));
+            decoded
         };
         if decoded.len() != decoded_len
             || (page.codec != format::CODEC_RAW && checksum::hash(&decoded) != page.decoded_crc32)
@@ -142,7 +164,13 @@ pub fn visit_with_governor(
                 "decoded recovery page CRC or length mismatch",
             ));
         }
-        parse_records(&decoded, &page, &mut next_seq, &mut visitor)?;
+        parse_records(
+            &decoded,
+            &page,
+            &mut next_seq,
+            &mut visitor,
+            &mut codec_usage,
+        )?;
         pages += 1;
         decoded_total = decoded_total
             .checked_add(decoded_len as u64)
@@ -166,11 +194,13 @@ pub fn visit_with_governor(
     if bytes != descriptor.bytes || digest != descriptor.digest {
         return Err(format::corrupt("recovery pack file digest mismatch"));
     }
+    debug_assert!(codec_usage.invariants_hold());
     Ok(PackInspection {
         descriptor: descriptor.clone(),
         decoded_bytes: decoded_total,
         maximum_decoded_page_bytes: max_decoded,
         maximum_encoded_page_bytes: max_encoded,
+        codec_usage,
     })
 }
 
@@ -249,6 +279,7 @@ fn parse_records(
     page: &format::PageHeader,
     next_seq: &mut u64,
     visitor: &mut impl FnMut(u64, &[u8]) -> Result<()>,
+    codec_usage: &mut RecoveryPackCodecUsage,
 ) -> Result<()> {
     let mut offset = 0usize;
     let mut records = 0u32;
@@ -263,6 +294,10 @@ fn parse_records(
         let payload = decoded
             .get(offset..end)
             .ok_or_else(|| format::corrupt("truncated recovery record payload"))?;
+        codec_usage.record_crc_calls = codec_usage.record_crc_calls.saturating_add(1);
+        codec_usage.record_crc_bytes = codec_usage
+            .record_crc_bytes
+            .saturating_add(to_u64(payload.len()));
         if seq != *next_seq || checksum::hash(payload) != crc32 {
             return Err(format::corrupt("recovery record sequence or CRC mismatch"));
         }
@@ -283,4 +318,8 @@ fn parse_records(
 
 fn codec_error(error: impl std::fmt::Display) -> StableError {
     StableError::new("RECOVERY_PACK_CODEC", error.to_string())
+}
+
+fn to_u64(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
 }

@@ -326,6 +326,7 @@ pub struct MetricsSnapshot {
     pub storage_lazy_payload_available_bytes: u64,
     pub storage_lazy_payload_materialized_bytes: u64,
     pub storage_lazy_payload_errors: u64,
+    pub storage_payload_codec: cognivium_storage_columnar::PayloadCodecUsage,
     pub storage_active_runs: usize,
     pub storage_freezes_total: u64,
     pub storage_compactions_total: u64,

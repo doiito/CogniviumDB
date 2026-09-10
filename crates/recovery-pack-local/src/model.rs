@@ -1,5 +1,6 @@
 use crate::PackCompression;
 use cognivium_common::Digest;
+use cognivium_page_codec::PageCodecUsage;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -24,6 +25,7 @@ pub struct PackDescriptor {
 pub struct PublishedPack {
     pub path: PathBuf,
     pub descriptor: PackDescriptor,
+    pub codec_usage: RecoveryPackCodecUsage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +34,65 @@ pub struct PackInspection {
     pub decoded_bytes: u64,
     pub maximum_decoded_page_bytes: usize,
     pub maximum_encoded_page_bytes: usize,
+    pub codec_usage: RecoveryPackCodecUsage,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct RecoveryPackCodecUsage {
+    pub raw_pages: u64,
+    pub compressed_pages: u64,
+    pub compression_attempts: u64,
+    pub compression_accepted_pages: u64,
+    pub compression_fallback_pages: u64,
+    pub encoded_crc_calls: u64,
+    pub encoded_crc_bytes: u64,
+    pub decoded_crc_calls: u64,
+    pub decoded_crc_bytes: u64,
+    pub record_crc_calls: u64,
+    pub record_crc_bytes: u64,
+    pub codec: PageCodecUsage,
+}
+
+impl RecoveryPackCodecUsage {
+    pub fn saturating_merge(&mut self, other: Self) {
+        self.raw_pages = self.raw_pages.saturating_add(other.raw_pages);
+        self.compressed_pages = self.compressed_pages.saturating_add(other.compressed_pages);
+        self.compression_attempts = self
+            .compression_attempts
+            .saturating_add(other.compression_attempts);
+        self.compression_accepted_pages = self
+            .compression_accepted_pages
+            .saturating_add(other.compression_accepted_pages);
+        self.compression_fallback_pages = self
+            .compression_fallback_pages
+            .saturating_add(other.compression_fallback_pages);
+        self.encoded_crc_calls = self
+            .encoded_crc_calls
+            .saturating_add(other.encoded_crc_calls);
+        self.encoded_crc_bytes = self
+            .encoded_crc_bytes
+            .saturating_add(other.encoded_crc_bytes);
+        self.decoded_crc_calls = self
+            .decoded_crc_calls
+            .saturating_add(other.decoded_crc_calls);
+        self.decoded_crc_bytes = self
+            .decoded_crc_bytes
+            .saturating_add(other.decoded_crc_bytes);
+        self.record_crc_calls = self.record_crc_calls.saturating_add(other.record_crc_calls);
+        self.record_crc_bytes = self.record_crc_bytes.saturating_add(other.record_crc_bytes);
+        self.codec.saturating_merge(other.codec);
+    }
+
+    pub fn invariants_hold(self) -> bool {
+        self.compression_attempts
+            == self
+                .compression_accepted_pages
+                .saturating_add(self.compression_fallback_pages)
+                .saturating_add(self.codec.failures)
+            && self.compression_accepted_pages <= self.compressed_pages
+            && self.encoded_crc_calls == self.raw_pages.saturating_add(self.compressed_pages)
+            && self.decoded_crc_calls == self.compressed_pages
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]

@@ -2,6 +2,7 @@
 
 mod cache;
 mod codec;
+mod codec_usage;
 mod column_codec;
 mod dictionary;
 mod format_v3;
@@ -14,6 +15,7 @@ mod source;
 mod stream_encoder;
 
 pub use cache::{ReadCachePool, RowGroupCachePool, RowGroupCacheUsage};
+pub use codec_usage::PayloadCodecUsage;
 pub use cognivium_page_codec::{
     FIRST_EXTENSION_CODEC_ID as FIRST_EXTENSION_PAGE_CODEC_ID, PageCodec, PageCodecDecoder,
     PageCodecEncoder, PageCodecKey, PageCodecRegistry, PageCodecUsage,
@@ -382,7 +384,12 @@ mod tests {
         let row = reader.lazy_cursor().next_row().unwrap().unwrap();
         source.flip(payload_offset + 7);
         assert_eq!(row.materialize().unwrap_err().code, "COLUMNAR_CORRUPT");
-        assert_eq!(reader.lazy_usage().payload_errors, 1);
+        let usage = reader.lazy_usage();
+        assert_eq!(usage.payload_errors, 1);
+        assert_eq!(usage.payload_codec.raw_pages, 1);
+        assert_eq!(usage.payload_codec.encoded_crc_calls, 1);
+        assert_eq!(usage.payload_codec.errors, 1);
+        assert!(usage.payload_codec.invariants_hold());
     }
 
     #[test]

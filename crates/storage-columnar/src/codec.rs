@@ -5,6 +5,7 @@ use std::ops::Range;
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
+use crate::PayloadCodecUsage;
 use crate::dictionary;
 use crate::model::{ColumnarLimits, GroupMetadata, GroupStorage, PhysicalRow, RowOperation};
 use crate::source::{ByteSource, SourceBytes, read_source_bytes, validate_source_region};
@@ -47,6 +48,7 @@ pub(crate) struct ParsedSegment {
     pub content_digest: [u8; 32],
     pub file_digest: Digest,
     pub file_crc32: u32,
+    pub payload_codec_usage: PayloadCodecUsage,
 }
 
 pub(crate) fn encode(mut rows: Vec<PhysicalRow>, limits: &ColumnarLimits) -> Result<Vec<u8>> {
@@ -518,6 +520,7 @@ pub(crate) fn parse_source(
         content_digest,
         file_digest,
         file_crc32: file_crc.finalize(),
+        payload_codec_usage: PayloadCodecUsage::default(),
     })
 }
 

@@ -5,6 +5,7 @@ use cognivium_page_codec::CODEC_ZSTD_LEVEL1;
 use cognivium_page_codec::{BUILTIN_CODEC_VERSION, CODEC_RAW, PageCodecDecoderPool, PageCodecKey};
 
 use crate::ColumnarLimits;
+use crate::codec_usage::{PayloadCodecUsage, to_u64 as usage_u64};
 
 pub(crate) const PAGE_CODEC_RAW: u16 = CODEC_RAW;
 #[cfg(test)]
@@ -20,19 +21,36 @@ pub(crate) struct PageDescriptor {
     pub decoded_crc32: u32,
 }
 
-pub(crate) fn decode_checked(
+pub(crate) fn decode_checked_accounted(
     encoded: &[u8],
     page: PageDescriptor,
     limits: &ColumnarLimits,
     decoders: &mut PageCodecDecoderPool,
+    usage: &mut PayloadCodecUsage,
 ) -> Result<Vec<u8>> {
+    if page.codec_id == PAGE_CODEC_RAW {
+        usage.raw_pages = usage.raw_pages.saturating_add(1);
+    } else {
+        usage.compressed_pages = usage.compressed_pages.saturating_add(1);
+    }
+    usage.encoded_crc_calls = usage.encoded_crc_calls.saturating_add(1);
+    usage.encoded_crc_bytes = usage
+        .encoded_crc_bytes
+        .saturating_add(usage_u64(encoded.len()));
     if checksum::hash(encoded) != page.encoded_crc32 {
-        return Err(corrupt("v3 encoded payload page checksum is invalid"));
+        return recorded_error(
+            usage,
+            corrupt("v3 encoded payload page checksum is invalid"),
+        );
     }
     // Raw decoding preserves every byte. Both declarations must still agree.
     if page.codec_id == PAGE_CODEC_RAW && page.encoded_crc32 != page.decoded_crc32 {
-        return Err(corrupt("v3 decoded payload page checksum is invalid"));
+        return recorded_error(
+            usage,
+            corrupt("v3 decoded payload page checksum is invalid"),
+        );
     }
+    let before = decoders.usage();
     let decoded = decode_payload_page(
         encoded,
         page.decoded_len,
@@ -40,11 +58,44 @@ pub(crate) fn decode_checked(
         page.codec_version,
         limits,
         decoders,
-    )?;
-    if page.codec_id != PAGE_CODEC_RAW && checksum::hash(&decoded) != page.decoded_crc32 {
-        return Err(corrupt("v3 decoded payload page checksum is invalid"));
+    );
+    usage
+        .codec_decode
+        .saturating_merge(decoders.usage().saturating_difference(before));
+    let decoded = match decoded {
+        Ok(decoded) => decoded,
+        Err(error) => return recorded_error(usage, error),
+    };
+    if page.codec_id != PAGE_CODEC_RAW {
+        usage.decoded_crc_calls = usage.decoded_crc_calls.saturating_add(1);
+        usage.decoded_crc_bytes = usage
+            .decoded_crc_bytes
+            .saturating_add(usage_u64(decoded.len()));
+        if checksum::hash(&decoded) != page.decoded_crc32 {
+            return recorded_error(
+                usage,
+                corrupt("v3 decoded payload page checksum is invalid"),
+            );
+        }
     }
+    debug_assert!(usage.invariants_hold());
     Ok(decoded)
+}
+
+#[cfg(test)]
+pub(crate) fn decode_checked(
+    encoded: &[u8],
+    page: PageDescriptor,
+    limits: &ColumnarLimits,
+    decoders: &mut PageCodecDecoderPool,
+) -> Result<Vec<u8>> {
+    decode_checked_accounted(
+        encoded,
+        page,
+        limits,
+        decoders,
+        &mut PayloadCodecUsage::default(),
+    )
 }
 
 // Byte decoding only. Callers reading storage use decode_checked, not this helper.
@@ -104,6 +155,11 @@ fn codec_error(error: StableError) -> StableError {
         "PAGE_CODEC_LIMIT" => limit(&error.message),
         _ => corrupt(&error.message),
     }
+}
+
+fn recorded_error(usage: &mut PayloadCodecUsage, error: StableError) -> Result<Vec<u8>> {
+    usage.errors = usage.errors.saturating_add(1);
+    Err(error)
 }
 
 #[cfg(test)]

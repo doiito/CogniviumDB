@@ -1,7 +1,7 @@
 //! Recovery coordination; the proof budget excludes business State and indexes.
 use super::*;
 use cognivium_common::{StableError, ordinal_proof::OrdinalProofTable, stream_io::DigestWriter};
-use cognivium_recovery_pack_local::PackDescriptor;
+use cognivium_recovery_pack_local::{PackDescriptor, RecoveryPackCodecUsage};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use cognivium_storage_api::{SnapshotReader, SnapshotRow};
 use std::io::BufWriter;
@@ -53,6 +53,7 @@ pub struct RecoveryStats {
     pub recovery_pack_pages: u64,
     pub recovery_pack_raw_pages: u64,
     pub recovery_pack_compressed_pages: u64,
+    pub recovery_pack_codec: RecoveryPackCodecUsage,
     pub recovery_anchor: u64,
     pub checkpoint_records: u64,
     pub proof_capacity_bytes: usize,
@@ -67,6 +68,7 @@ pub(super) struct RecoveryProof {
     prefix: Option<OrdinalProofTable>,
     tail: Option<OrdinalProofTable>,
     pack: Option<PackDescriptor>,
+    pack_codec_usage: RecoveryPackCodecUsage,
     canonical_bytes: u64,
     budget: usize,
 }
@@ -78,6 +80,7 @@ impl RecoveryProof {
             prefix: None,
             tail: None,
             pack: None,
+            pack_codec_usage: RecoveryPackCodecUsage::default(),
             canonical_bytes: 0,
             budget: config.proof_budget_bytes,
         })
@@ -162,7 +165,7 @@ impl RecoveryProof {
             ))
         })?;
         let mut prefix = OrdinalProofTable::new(remaining).map_err(proof_error)?;
-        recovery_pack::visit(
+        let inspection = recovery_pack::visit(
             database_dir,
             &config.pack,
             &descriptor,
@@ -174,6 +177,8 @@ impl RecoveryProof {
                 prefix.append(physical_seq, digest).map_err(proof_error)
             },
         )?;
+        self.pack_codec_usage
+            .saturating_merge(inspection.codec_usage);
         if prefix.last_ordinal() != Some(anchor.commit_seq)
             || prefix.len() != anchor.commit_seq
             || prefix
@@ -331,7 +336,7 @@ impl RecoveryProof {
         let migrate = authority::needs_migration(storage, head)?;
         let mut state = State::default();
         if let Some(descriptor) = self.pack.clone() {
-            recovery_pack::visit(
+            let inspection = recovery_pack::visit(
                 &config.data_dir,
                 &config.recovery.pack,
                 &descriptor,
@@ -344,6 +349,8 @@ impl RecoveryProof {
                     apply_durable_record(&mut state, record)
                 },
             )?;
+            self.pack_codec_usage
+                .saturating_merge(inspection.codec_usage);
         }
         let inspection = wal::visit_records_with_governor_and_context(
             &config.data_dir,
@@ -381,6 +388,7 @@ impl RecoveryProof {
                 .pack
                 .as_ref()
                 .map_or(0, |pack| pack.compressed_pages),
+            recovery_pack_codec: self.pack_codec_usage,
             recovery_anchor: self.anchor(),
             checkpoint_records: self.marked(),
             proof_capacity_bytes: self.allocated_bytes(),

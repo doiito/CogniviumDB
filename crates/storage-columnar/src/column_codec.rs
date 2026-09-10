@@ -314,8 +314,17 @@ mod tests {
         )
         .unwrap();
         encoder.push(expected.clone()).unwrap();
-        let (sink, _) = encoder.finish_into().unwrap();
+        let (sink, stats) = encoder.finish_into().unwrap();
         let bytes = sink.into_inner();
+        assert_eq!(stats.payload_codec.compression_attempts, 1);
+        assert_eq!(stats.payload_codec.compression_accepted_pages, 1);
+        assert_eq!(stats.payload_codec.compressed_pages, 1);
+        assert_eq!(stats.payload_codec.codec_encode.calls, 1);
+        assert_eq!(stats.payload_codec.codec_encode.input_bytes, 4 * 1024);
+        assert_eq!(stats.payload_codec.codec_encode.output_bytes, 1);
+        assert_eq!(stats.payload_codec.encoded_crc_bytes, 1);
+        assert_eq!(stats.payload_codec.decoded_crc_bytes, 4 * 1024);
+        assert!(stats.payload_codec.invariants_hold());
 
         assert_eq!(
             SegmentReader::open(bytes.clone(), limits.clone())
@@ -324,8 +333,15 @@ mod tests {
             "INCOMPATIBLE_FORMAT"
         );
         let reader = SegmentReader::open_with_codec_registry(bytes, limits, registry).unwrap();
+        assert_eq!(reader.payload_codec_usage().compressed_pages, 1);
         assert_eq!(reader.all_rows().unwrap(), vec![expected.clone()]);
+        assert_eq!(reader.payload_codec_usage().compressed_pages, 2);
         let lazy = reader.lazy_cursor().next_row().unwrap().unwrap();
         assert_eq!(lazy.materialize().unwrap(), expected);
+        let usage = reader.payload_codec_usage();
+        assert_eq!(usage.compressed_pages, 3);
+        assert_eq!(usage.codec_decode.calls, 3);
+        assert_eq!(usage.decoded_crc_calls, 3);
+        assert!(usage.invariants_hold());
     }
 }

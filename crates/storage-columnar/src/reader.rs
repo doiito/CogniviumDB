@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
 mod filter_tests;
@@ -44,6 +44,8 @@ pub struct SegmentReader {
     pub(crate) codec_registry: Arc<ColumnCodecRegistry>,
     pub(crate) filter_counters: Arc<crate::point_filter::FilterReadCounters>,
     format_major: u16,
+    opened_payload_codec_usage: crate::PayloadCodecUsage,
+    runtime_payload_codec_usage: Arc<Mutex<crate::PayloadCodecUsage>>,
 }
 
 impl SegmentReader {
@@ -159,6 +161,8 @@ impl SegmentReader {
             codec_registry,
             filter_counters,
             format_major: if is_v3 { 3 } else { 2 },
+            opened_payload_codec_usage: parsed.payload_codec_usage,
+            runtime_payload_codec_usage: Arc::new(Mutex::new(crate::PayloadCodecUsage::default())),
         })
     }
 
@@ -201,6 +205,18 @@ impl SegmentReader {
         self.lazy_counters.usage()
     }
 
+    pub fn payload_codec_usage(&self) -> crate::PayloadCodecUsage {
+        let mut usage = self.opened_payload_codec_usage;
+        usage.saturating_merge(
+            *self
+                .runtime_payload_codec_usage
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        usage.saturating_merge(self.lazy_counters.usage().payload_codec);
+        usage
+    }
+
     pub const fn max_lazy_materializations_per_batch(&self) -> usize {
         self.limits.max_lazy_materializations_per_batch
     }
@@ -233,6 +249,7 @@ impl SegmentReader {
         if parsed.file_digest != self.file_digest || parsed.file_crc32 != self.file_crc32 {
             return Err(corrupt("columnar segment changed after it was opened"));
         }
+        self.record_runtime_payload_codec(parsed.payload_codec_usage);
         Ok(())
     }
 
@@ -388,8 +405,18 @@ impl SegmentReader {
                 group.offset,
                 group.first_row,
             )
-            .map(|(_, rows)| rows),
+            .map(|(_, rows, usage)| {
+                self.record_runtime_payload_codec(usage);
+                rows
+            }),
         }
+    }
+
+    fn record_runtime_payload_codec(&self, usage: crate::PayloadCodecUsage) {
+        self.runtime_payload_codec_usage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .saturating_merge(usage);
     }
 
     fn lazy_group(&self, group: &GroupMetadata) -> Result<Vec<LazyPhysicalRow>> {

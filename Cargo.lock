@@ -383,6 +383,7 @@ name = "cognivium-page-codec"
 version = "0.1.0"
 dependencies = [
  "cognivium-common",
+ "serde",
  "zstd",
 ]
 

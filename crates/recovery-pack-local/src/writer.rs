@@ -1,5 +1,6 @@
 use crate::{
-    PackCompression, PackDescriptor, PublishedPack, RecoveryPackConfig, files,
+    PackCompression, PackDescriptor, PublishedPack, RecoveryPackCodecUsage, RecoveryPackConfig,
+    files,
     format::{self, FileHeader, PageHeader},
     model::{FaultPoint, Hooks},
 };
@@ -180,6 +181,7 @@ fn publish_inner(
             compressed_pages: summary.compressed_pages,
             compression: config.compression,
         },
+        codec_usage: summary.codec_usage,
     })
 }
 
@@ -188,6 +190,7 @@ struct Summary {
     pages: u64,
     raw_pages: u64,
     compressed_pages: u64,
+    codec_usage: RecoveryPackCodecUsage,
 }
 
 struct BodyWriter<'a, W> {
@@ -255,6 +258,13 @@ impl<'a, W: Write> BodyWriter<'a, W> {
             }
         }
         format::push_record(&mut self.decoded, seq, payload)?;
+        self.summary.codec_usage.record_crc_calls =
+            self.summary.codec_usage.record_crc_calls.saturating_add(1);
+        self.summary.codec_usage.record_crc_bytes = self
+            .summary
+            .codec_usage
+            .record_crc_bytes
+            .saturating_add(to_u64(payload.len()));
         self.records = self
             .records
             .checked_add(1)
@@ -286,11 +296,17 @@ impl<'a, W: Write> BodyWriter<'a, W> {
         }
         let decoded_crc32 = checksum::hash(&self.decoded);
         let (codec, encoded) = if self.config.compression == PackCompression::AdaptiveZstdLevel1 {
+            self.summary.codec_usage.compression_attempts = self
+                .summary
+                .codec_usage
+                .compression_attempts
+                .saturating_add(1);
             let maximum_decoded = self
                 .config
                 .max_record_bytes
                 .saturating_add(format::RECORD_HEADER_BYTES)
                 .max(self.config.page_decoded_bytes);
+            let before = self.encoders.usage();
             let compressed = self
                 .encoders
                 .encode(
@@ -299,7 +315,12 @@ impl<'a, W: Write> BodyWriter<'a, W> {
                     maximum_decoded,
                     maximum_decoded.saturating_mul(2),
                 )
-                .map_err(codec_error)?;
+                .map_err(codec_error);
+            self.summary
+                .codec_usage
+                .codec
+                .saturating_merge(self.encoders.usage().saturating_difference(before));
+            let compressed = compressed?;
             if compressed
                 .len()
                 .checked_add(self.config.min_compression_savings_bytes)
@@ -310,8 +331,18 @@ impl<'a, W: Write> BodyWriter<'a, W> {
                         .saturating_mul(self.config.max_expansion_ratio)
                         .max(self.config.page_decoded_bytes)
             {
+                self.summary.codec_usage.compression_accepted_pages = self
+                    .summary
+                    .codec_usage
+                    .compression_accepted_pages
+                    .saturating_add(1);
                 (format::CODEC_ZSTD_LEVEL1, compressed)
             } else {
+                self.summary.codec_usage.compression_fallback_pages = self
+                    .summary
+                    .codec_usage
+                    .compression_fallback_pages
+                    .saturating_add(1);
                 (format::CODEC_RAW, self.decoded.clone())
             }
         } else {
@@ -322,6 +353,25 @@ impl<'a, W: Write> BodyWriter<'a, W> {
         let decoded_len = u32::try_from(self.decoded.len())
             .map_err(|_| format::limit("decoded page exceeds u32"))?;
         let last_seq = self.next_seq - 1;
+        self.summary.codec_usage.encoded_crc_calls =
+            self.summary.codec_usage.encoded_crc_calls.saturating_add(1);
+        self.summary.codec_usage.encoded_crc_bytes = self
+            .summary
+            .codec_usage
+            .encoded_crc_bytes
+            .saturating_add(to_u64(encoded.len()));
+        let encoded_crc32 = if codec == format::CODEC_RAW {
+            decoded_crc32
+        } else {
+            self.summary.codec_usage.decoded_crc_calls =
+                self.summary.codec_usage.decoded_crc_calls.saturating_add(1);
+            self.summary.codec_usage.decoded_crc_bytes = self
+                .summary
+                .codec_usage
+                .decoded_crc_bytes
+                .saturating_add(to_u64(self.decoded.len()));
+            checksum::hash(&encoded)
+        };
         let header = format::page_header(PageHeader {
             codec,
             encoded_bytes: encoded_len,
@@ -329,7 +379,7 @@ impl<'a, W: Write> BodyWriter<'a, W> {
             records: self.records,
             first_seq: self.first_seq,
             last_seq,
-            encoded_crc32: checksum::hash(&encoded),
+            encoded_crc32,
             decoded_crc32,
         });
         let addition = (header.len() as u64)
@@ -349,9 +399,14 @@ impl<'a, W: Write> BodyWriter<'a, W> {
         self.summary.pages += 1;
         if codec == format::CODEC_RAW {
             self.summary.raw_pages += 1;
+            self.summary.codec_usage.raw_pages =
+                self.summary.codec_usage.raw_pages.saturating_add(1);
         } else {
             self.summary.compressed_pages += 1;
+            self.summary.codec_usage.compressed_pages =
+                self.summary.codec_usage.compressed_pages.saturating_add(1);
         }
+        debug_assert!(self.summary.codec_usage.invariants_hold());
         self.decoded.clear();
         self.records = 0;
         Ok(())
@@ -360,4 +415,8 @@ impl<'a, W: Write> BodyWriter<'a, W> {
 
 fn codec_error(error: impl std::fmt::Display) -> StableError {
     StableError::new("RECOVERY_PACK_CODEC", error.to_string())
+}
+
+fn to_u64(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
 }

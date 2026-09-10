@@ -3,6 +3,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
+use serde::Serialize;
 
 use crate::builtins::{RawCodec, ZstdLevel1Codec};
 
@@ -13,7 +14,7 @@ pub const FIRST_EXTENSION_CODEC_ID: u16 = 1024;
 const MAX_REGISTERED_CODECS: usize = 256;
 const MAX_CODEC_NAME_BYTES: usize = 48;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct PageCodecKey {
     pub id: u16,
     pub version: u16,

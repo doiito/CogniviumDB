@@ -157,6 +157,15 @@ fn recovery_stream_replays_multisegment_checkpoint_and_tail_with_idempotency() {
             );
             assert!(stats.proof_capacity_bytes <= stats.proof_budget_bytes);
             assert!(stats.canonical_bytes_hashed > 0);
+            assert!(stats.recovery_pack_codec.invariants_hold());
+            assert_eq!(
+                stats.recovery_pack_codec.encoded_crc_calls,
+                stats.recovery_pack_pages.saturating_mul(2)
+            );
+            assert_eq!(
+                stats.recovery_pack_codec.record_crc_calls,
+                stats.recovery_pack_records.saturating_mul(2)
+            );
             for seq in 1..=21 {
                 assert_eq!(
                     db.resource("t", &format!("r-{seq}"), Some(seq))

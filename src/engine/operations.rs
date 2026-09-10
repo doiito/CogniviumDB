@@ -312,6 +312,7 @@ impl Database {
             storage_lazy_payload_available_bytes: storage.lazy_payload_available_bytes,
             storage_lazy_payload_materialized_bytes: storage.lazy_payload_materialized_bytes,
             storage_lazy_payload_errors: storage.lazy_payload_errors,
+            storage_payload_codec: storage.payload_codec,
             storage_active_runs,
             storage_freezes_total: storage.freezes_total,
             storage_compactions_total: storage.compactions_total,

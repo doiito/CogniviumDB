@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use cognivium_common::{Result, Retained, StableError};
 use cognivium_page_codec::{PageCodecDecoderPool, PageCodecRegistry};
 
+use crate::codec_usage::PayloadCodecUsage;
 use crate::model::{ColumnarLimits, PhysicalRow, RowHeader, V3PayloadPage};
 use crate::source::{ByteSource, read_source_bytes};
 
@@ -21,6 +22,7 @@ pub struct LazyReadUsage {
     pub payload_available_bytes: u64,
     pub payload_materialized_bytes: u64,
     pub payload_errors: u64,
+    pub payload_codec: PayloadCodecUsage,
 }
 
 #[derive(Debug, Default)]
@@ -36,6 +38,7 @@ pub(crate) struct LazyReadCounters {
     payload_available_bytes: AtomicU64,
     payload_materialized_bytes: AtomicU64,
     payload_errors: AtomicU64,
+    payload_codec: Mutex<PayloadCodecUsage>,
 }
 
 impl LazyReadCounters {
@@ -71,6 +74,13 @@ impl LazyReadCounters {
         saturating_add(&self.payload_errors, 1);
     }
 
+    pub(crate) fn record_codec(&self, usage: PayloadCodecUsage) {
+        self.payload_codec
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .saturating_merge(usage);
+    }
+
     pub(crate) fn usage(&self) -> LazyReadUsage {
         LazyReadUsage {
             metadata_read_calls: self.metadata_read_calls.load(Ordering::Relaxed),
@@ -84,6 +94,10 @@ impl LazyReadCounters {
             payload_available_bytes: self.payload_available_bytes.load(Ordering::Relaxed),
             payload_materialized_bytes: self.payload_materialized_bytes.load(Ordering::Relaxed),
             payload_errors: self.payload_errors.load(Ordering::Relaxed),
+            payload_codec: *self
+                .payload_codec
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
         }
     }
 }
@@ -478,6 +492,7 @@ impl PayloadPageReader {
             .try_reserve_exact(decoded_capacity)
             .map_err(|_| limit("lazy decoded extent exceeds address space"))?;
         let mut decoders = PageCodecDecoderPool::new(Arc::clone(&self.page_codecs));
+        let mut codec_usage = PayloadCodecUsage::default();
         for page in &self.pages[first_page..end_page] {
             let start = page
                 .physical_range
@@ -492,7 +507,7 @@ impl PayloadPageReader {
             let page_bytes = bytes
                 .get(start..end)
                 .ok_or_else(|| corrupt("lazy payload page is outside its extent"))?;
-            let page_decoded = crate::payload_codec::decode_checked(
+            let page_decoded = crate::payload_codec::decode_checked_accounted(
                 page_bytes,
                 crate::payload_codec::PageDescriptor {
                     decoded_len: page.logical_range.len(),
@@ -503,9 +518,18 @@ impl PayloadPageReader {
                 },
                 &self.limits,
                 &mut decoders,
-            )?;
+                &mut codec_usage,
+            );
+            let page_decoded = match page_decoded {
+                Ok(decoded) => decoded,
+                Err(error) => {
+                    self.counters.record_codec(codec_usage);
+                    return Err(error);
+                }
+            };
             decoded.extend_from_slice(&page_decoded);
         }
+        self.counters.record_codec(codec_usage);
         self.counters
             .record_extent(end_page - first_page, bytes.len(), decoded.len());
         *cached = Some(CachedExtent {
