@@ -24,6 +24,7 @@ CogniviumDB 采用端口与适配器架构。事务、知识语义和安全策�
 ~~~text
 crates/
 ├── common/                 Error、时钟、deadline、digest、限额、原子文件工具
+├── resource-governor/      父子内存账本、按设备I/O准入、公平调度与资源快照
 ├── types/                  ID、值、快照、批次、CandidateSet、公开 DTO
 ├── catalog/                Schema、IndexDescriptor、generation、manifest
 ├── index-catalog/          generation 状态机、watermark 门禁、activate/rollback
@@ -90,6 +91,7 @@ flowchart TB
 强制规则：
 
 - common 不依赖其他产品 crate；types 只依赖 common 和序列化基础库。
+- resource-governor 只依赖 common；组件通过组合根注入同一父预算和设备句柄，不创建隐式全局旁路。
 - index-api 不依赖具体索引；query 不直接依赖具体索引实现。
 - engine 是唯一组合根，通过 registry 注入实现。
 - server 不读取存储文件或直接操作索引。
