@@ -82,6 +82,20 @@ Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善�
 
 成功压缩页的均值变化分别为 +5.80%、+2.72%、-0.23%，说明动态分派和账本不是零成本；16 KiB P95 为 98.0→116.7 µs，仍须在独占双架构环境继续追踪。全部实际 Raw 页（包括 adaptive 预筛选拒绝）因少一次扫描，配对均值改善 31.0%～39.8%。结果支持采用共通注册表和 Raw 单 CRC，但不支持把微基准解释为 HDD 收益，也不支持更改默认压缩、增加自有 SIMD 或启用 `io_uring`。
 
+### 受治理 codec session 的最终 CPU 回归
+
+2026-09-11 的[原始报告](performance-reports/2026-09-11-codec-session-memory-final.json)在 ADR-0067 实现后，以相同15配置、30个交替样本和每批128次操作重跑。报告及 `TMPDIR` 都位于 `/dev-data` 的 ext4 持久工作盘；页输入仍驻留内存，设备仍是 WSL2 Virtual Disk，因此只裁决内存准入与每调用 retained 契约检查的 CPU 固定成本。新臂的共享32 MiB Runtime在计时前完成session reservation和factory；每次codec调用后的实际retained上界检查保留在计时内。
+
+| 成功压缩的重复输入 | encoded | 旧/新 decode P50（128次/批） | 配对均值变化 | 95% 区间 | 同时保留的 session reservation |
+|---|---:|---:|---:|---:|---:|
+| 16 KiB | 84 B | 84.8 / 87.6 µs | +1.73% | -0.32%～+3.29% | 12,681,216 B |
+| 32 KiB | 84 B | 165.6 / 168.8 µs | +1.75% | +0.28%～+3.19% | 12,779,520 B |
+| 64 KiB | 84 B | 325.7 / 333.7 µs | +1.96% | +0.70%～+3.15% | 12,976,128 B |
+
+三个成功压缩页的区间上界都低于既定10% CPU核心路径门槛；Raw及adaptive预筛选回退页因单CRC扫描，均值改善31.0%～36.8%。压缩case同时保留一个encoder和一个decoder session，两次reservation的used/peak始终相等且小于32 MiB limit，rejection和contract failure均为0。功能门禁另证明多pool并发恰好占满上限不越界、拒绝后可重试、增长只预留差额、谎报与panic/unwind不泄漏，以及Engine checkpoint/reopen静止后used归零。
+
+这证明当前x86-64主机上新增资源治理的CPU固定成本受控，不证明物理HDD、原生ARM64、端到端P99或RSS/cgroup门禁。默认继续为Raw；自有SIMD、`io_uring`和Direct I/O仍等待目标介质的独立设计与数据。
+
 另对代码提交 `762e10b` 执行[100k 实际文件组件诊断](performance-reports/2026-09-09-crc-admission-file-100k.json)：100k × 128 B、Raw、10 次 freeze/2 次 compaction、Run/Base 各 30 次完整 100k 行 scan，覆盖 reopen、checkpoint、pin/reclaim 与后续更新/删除。发布 65.9k/s，Run/Base scan P95 为 30.94/29.65 ms，单次 checkpoint 294.3 ms，最大编码缓冲 2048 行/555264 B，峰值 RSS 35400 KiB。实际 storage write 49,205,248 B、read 0 B，说明读命中 OS cache；不是 HDD 冷读。该样本不能与此前 58.7k/s 非配对运行直接归因比较，也不代替 30 次独立维护或全进程超内存验收。
 
 ## WAL 前候选构造与发布成本（ADR-0047）

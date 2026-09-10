@@ -14,7 +14,7 @@ HDD 规格见 ADR-0048。32 KiB 页/1 MiB extent 是当前实现起点，不是�
 
 ## 全局资源与设备 I/O 准入
 
-`--process-retained-memory-bytes` / `COGNIVIUM_PROCESS_RETAINED_MEMORY_BYTES` 默认 4 GiB。当前 storage memtable 的 `--memtable-retained-bytes` 是该父池的一个子池，要求父池不小于子池；配置在创建数据库目录前验证。指标中的 `retained_memory.used/peak/limit` 是已接入对象的保守 ownership 计量，不是 RSS/cgroup memory。Engine State、索引、row-group/filter cache、恢复/查询/压缩 scratch 未全部纳管，容量规划仍须把它们单列。
+`--process-retained-memory-bytes` / `COGNIVIUM_PROCESS_RETAINED_MEMORY_BYTES` 默认 4 GiB。storage memtable 的 `--memtable-retained-bytes` 与 `--page-codec-session-memory-bytes` / `COGNIVIUM_PAGE_CODEC_SESSION_MEMORY_BYTES`（默认 512 MiB）都是该父池的子池，单项不得大于父池。启用 adaptive Columnar 或 recovery-pack 压缩时，启动会在创建数据库目录前验证所选 codec 的 encoder/decoder session 上界可被子池容纳；运行中并发不足返回可重试内存错误，不在持久写入途中回退 Raw。`page_codec_memory.sessions.used/peak/limit`、reservation/bytes/rejection/contract-failure 与父级 `retained_memory` 同时公开，静止后 used 必须归零。该计量覆盖算法上下文与 session 保留工作区，不含调用方最终页缓冲，也不是 RSS/cgroup memory。Engine State、索引、row-group/filter cache、查询及其他 scratch 未全部纳管，容量规划仍须把它们单列。
 
 Base/Run positioned source 共享一个 device governor。初始 HDD profile 可通过 `--device-io-label`、`--device-io-inflight-operations`（4）、`--device-io-inflight-bytes`（4 MiB）、`--device-io-max-request-bytes`（1 MiB）、`--device-io-queued-operations`（4096）和 `--device-io-wait-millis`（30000）配置；括号内为默认值。inflight bytes 必须至少等于 request bytes × operation slots。权重由 `--device-io-commit-weight`（8）、`--device-io-interactive-weight`（4）、`--device-io-maintenance-weight`（2）、`--device-io-bulk-weight`（1）配置，不能为零。
 

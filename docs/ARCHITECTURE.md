@@ -22,7 +22,7 @@
 
 ## 组件
 
-HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and-checksum-codec-kernels.md)。共通 `checksum` 固定 IEEE 多项式，以 runtime capability 和自检选择现有加速依赖或 portable slicing-by-8；不向存储层泄漏 intrinsic，不改文件字节。[ADR-0066](adr/0066-versioned-page-codec-registry-and-work-accounting.md) 将页变换拆为独立、版本化且有界的 codec 注册表与复用 session，持久格式负责显式 ID 映射，部署时注入不能改变旧格式的接受集合。`storage-columnar::payload_codec` 集中版本/长度/膨胀比与 encoded/decoded CRC 校验，供 eager/lazy 共用；Raw 以同一 CRC 验证两个声明，压缩页不合并校验。调用侧按批合并 codec/CRC 工作量普通计数，避免热路径原子竞争和逐页计时。`testkit::benchmark` 复用持久报告路径检查、环境清单、原始分位数及配对 bootstrap，避免不同基准悄悄改变统计口径。
+HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and-checksum-codec-kernels.md)。共通 `checksum` 固定 IEEE 多项式，以 runtime capability 和自检选择现有加速依赖或 portable slicing-by-8；不向存储层泄漏 intrinsic，不改文件字节。[ADR-0066](adr/0066-versioned-page-codec-registry-and-work-accounting.md) 将页变换拆为独立、版本化且有界的 codec 注册表与复用 session，持久格式负责显式 ID 映射，部署时注入不能改变旧格式的接受集合。[ADR-0067](adr/0067-governed-page-codec-session-memory.md)以单一 `PageCodecRuntime` 组合不可变注册表和父级内存子池；Columnar writer/eager/lazy reader 与 recovery pack 共用其 session reservation，首次调用和增长前准入，pool 最后所有者释放时归还。`storage-columnar::payload_codec` 集中版本/长度/膨胀比与 encoded/decoded CRC 校验，供 eager/lazy 共用；Raw 以同一 CRC 验证两个声明，压缩页不合并校验。调用侧按批合并 codec/CRC 工作量普通计数，避免热路径原子竞争和逐页计时。`testkit::benchmark` 复用持久报告路径检查、环境清单、原始分位数及配对 bootstrap，避免不同基准悄悄改变统计口径。
 
 [ADR-0059](adr/0059-process-resource-governor-and-device-io-admission.md)规定全进程父子 retained-memory 账本和按物理设备共享的 I/O 准入：commit/recovery、交互读取、必要维护和 bulk 采用有界加权轮转，同类 workload 公平；operation、bytes、队列和 deadline 均为硬边界。该层只负责准入与计量，不改变持久格式，也不把软件 source 字节冒充设备 I/O；只有实际持有 RAII reservation 的组件才算接入全局内存治理。
 
@@ -30,7 +30,7 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 
 - `model`：稳定 API 数据模型、ID、状态机、双时态和值类型。
 - `wal`：带 magic/version/length/CRC/commit-marker 的分段日志、hash chain、Manifest、严格同步和恢复扫描。
-- `page-codec`：不依赖 Engine/WAL/文件系统的页压缩 SPI，提供稳定 `(id,version)`、内置与扩展身份隔离、有界不可变注册表、预调用输出上界和可复用 encoder/decoder session；算法策略不与文件格式或启用策略耦合。
+- `page-codec`：不依赖 Engine/WAL/文件系统的页压缩 SPI，提供稳定 `(id,version)`、内置与扩展身份隔离、有界不可变注册表、预调用输出上界、可复用 encoder/decoder session、声明/实测 retained 上界及共享 RAII reservation；算法策略不与文件格式、启用策略或 I/O 后端耦合。
 - `storage-columnar`：无 Engine/WAL/文件系统依赖的不可变列式 row-group foundation，提供v2只读兼容与v3可扩展列目录、object-safe 列 codec registry、注入式版本化页 codec、字典/delta/RLE/bitmap/offset/paged-bytes codec、页级双CRC、raw/adaptive压缩、codec/CRC工作量账本、合并extent读取、内容寻址数据库级cache、MVCC安全延迟物化、有序目录lower-bound和稳定point。
 - `common::memory`：checked 原子共享预算、used/peak/limit 与最后所有者释放的 reservation；计量 allocation estimate，不冒充 RSS。
 - `common::closed_ranges`：借用端点的有界闭区间峰值扫描，返回计数和见证；同端点先 start 后 end，适用于保守来源预算，不混用半开有效时间区间算法。

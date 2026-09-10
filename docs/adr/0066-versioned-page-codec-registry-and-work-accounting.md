@@ -35,7 +35,7 @@ codec SPI 的身份不自动成为任何文件格式字段。每个持久格式�
 
 所有 decode 在调用 codec 前检查非零 encoded/decoded 长度、页上限和最大膨胀比；codec 返回后必须得到精确 decoded 长度。Raw 还要求 encoded/decoded 长度和两个 CRC 声明一致。压缩错误在列式层映射为 `COLUMNAR_CORRUPT`，在恢复包层映射为 `RECOVERY_PACK_CODEC` 或损坏错误；未知 codec/version 是格式不兼容而不是静默 Raw 回退。
 
-encoder 的结果先执行最小节省与膨胀约束，未达标即写 Raw。扩展算法失败会使本次构建失败，不得写一半后悄悄换算法。页缓冲仍受调用者的列/页/文件限额约束；codec context 的独立内存上界和全局 reservation 仍是后续资源账本门禁，在完成前不得将扩展 codec 标记为生产可用。
+encoder 的结果先执行最小节省与膨胀约束，未达标即写 Raw。扩展算法失败会使本次构建失败，不得写一半后悄悄换算法。页缓冲仍受调用者的列/页/文件限额约束；codec context 的独立内存上界和全局 reservation 已由 [ADR-0067](0067-governed-page-codec-session-memory.md) 接入进程父预算。调用者最终持有的页/列输出缓冲仍是独立资源接入项，不能与 session 账本混称。
 
 ### 精确工作量账本
 

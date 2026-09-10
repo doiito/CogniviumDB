@@ -1,7 +1,7 @@
 # ADR 0067：页 Codec Session/Scratch 全局内存准入
 
-- 状态：Accepted；实现与验证进行中
-- 日期：2026-09-10
+- 状态：Implemented；本机功能/质量门禁通过，目标物理 HDD 与原生 ARM64 性能门禁待外部环境
+- 日期：2026-09-11
 - 关联：ADR-0043、0048、0059、0066；HDD CPU/I/O 权衡、可扩展算法、x86-64/ARM64 硬门禁
 
 ## 问题与审计结论
@@ -75,6 +75,16 @@ Columnar 对不兼容身份仍映射为 `INCOMPATIBLE_FORMAT`，格式损坏仍�
 5. 更新需求追踪、架构、运维、测试与性能文档，再执行全量门禁。
 
 每个源文件继续保持 3,000 行以内；Runtime、memory、pool 和内置算法分别成模块，不能把逻辑重新堆入 Engine。
+
+## 实现与当前证据
+
+独立 `PageCodecRuntime`、声明/实测 session 内存契约、差额 reservation、调用方输出缓冲接口和饱和指标已经实现。Columnar writer/eager/lazy reader、delta compaction、本地 checkpoint/迁移与 recovery pack startup/checkpoint/verify 都从组合根复用同一 Runtime；恢复包使用独立 `RecoveryPackResources` 聚合 I/O 类别与 codec 资源。Engine 在创建数据库目录前验证所选 adaptive writer 的最大 encoder/decoder session 能被子池容纳，`/metrics` 同时暴露父级与 codec 子池快照。
+
+模型测试覆盖多 pool 并发恰好占满额度、竞争拒绝及释放后重试、增长差额、算法上界谎报、panic/unwind、最终 owner 释放；恢复包测试证明预算失败先于目录/临时文件，正常 adaptive write/read 后 used 归零；Engine checkpoint/reopen 证明子池 peak 被父级 peak 覆盖且静止后归零。
+
+源码 `8d00cab` 已通过12项page-codec测试、11项recovery-pack测试、完整workspace fmt/clippy/test、locked production构建、架构/正式文档、故障注入/独立进程退出、真实旧writer兼容及六组HTTP E2E。新增测试还分别覆盖encoder/decoder factory失败和输出capacity越界，预留token均归零且越界session立即丢弃。本机是x86-64；CI中的原生ARM64仍是合并硬门禁，不能由本行替代。
+
+[x86-64 CPU 最终报告](../performance-reports/2026-09-11-codec-session-memory-final.json)在`/dev-data`持久ext4路径运行15个配置，每项30个交替样本×128次。成功压缩的16/32/64 KiB页相对旧直接分派均值变化为+1.73%/+1.75%/+1.96%，95%区间上界均不超过+3.29%；Raw单CRC均值改善31.0%～36.8%。32 MiB测试Runtime内同时保留的encoder+decoder reservation峰值分别为12,681,216/12,779,520/12,976,128 bytes，均无拒绝或契约失败。这是热内存、虚拟持久工作盘上的CPU固定成本证据，不是物理HDD或ARM64认证。
 
 ## 测试与硬门禁
 

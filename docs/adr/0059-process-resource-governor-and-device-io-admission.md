@@ -92,7 +92,7 @@ storage contract 必须证明每次真实 file read 都经过 admission，成功
 
 父子并发、scheduler 模型、超限/超时/取消、线程上下文 unwind、文件截断和 Engine checkpoint/reopen/权威读取测试已通过。这里的 `completed_bytes_total` 是用户态 positioned source 完成字节，不是块设备物理读取；OS cache 命中仍会增加该值。
 
-当前根内存只实际覆盖 storage retained memtable；row-group/filter cache、Engine State、各索引热集/builder、WAL/recovery pack/backup copy、查询 scratch 和目录对象尚未全部持有父级 token。storage Manifest 内容读取已按 ADR-0060 接入，但 WAL、recovery pack、实际 backup copy、artifact 与多数 namespace/durability I/O 尚未使用 device permit；多数据库同设备注册表与自动设备身份未实现。因此状态保持 Partial，真实 HDD、超缓存、混合维护、双原生性能及长稳门禁均未通过。
+当前根内存实际覆盖 storage retained memtable，以及 ADR-0067 的 Columnar/recovery-pack codec session 上下文和保留工作区；row-group/filter cache、Engine State、各索引热集/builder、WAL/backup 调用方缓冲、查询 scratch 和目录对象尚未全部持有父级 token。storage Manifest、WAL、recovery pack、backup、index artifact 与 Engine root 的主要内容/耐久路径已依次接入 device permit，普通目录枚举/stat 仍未完全覆盖；ADR-0065 已提供多数据库同设备注册表与可注入身份解析。因此状态保持 Partial，真实 HDD、超缓存、混合维护、双原生性能及长稳门禁均未通过。
 
 ## 无竞争准入优化设计
 
