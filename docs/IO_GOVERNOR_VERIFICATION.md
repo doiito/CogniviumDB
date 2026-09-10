@@ -1,6 +1,6 @@
 # Positioned I/O Governor 首轮验证
 
-本记录对应 ADR-0059/0060 的 Base/Run positioned source、顺序流 adapter、storage Manifest 和 WAL 接入。现有 A/B 只量化 positioned 准入层固定成本，不代表 recovery pack、backup copy、artifact 或全进程内存已经完成。
+本记录对应 ADR-0059～0062 的 Base/Run positioned source、顺序流 adapter、storage Manifest、WAL、recovery pack 和 backup copy 接入。现有 A/B 只量化 positioned 准入层固定成本，不代表 artifact 或全进程内存已经完成。
 
 ## 可复现输入
 
@@ -59,3 +59,12 @@ governed arm 完成 17,280 次、2,516,582,400 bytes，source 与 governor 计�
 - Engine 资源用例确认 checkpoint 后 maintenance completed bytes 增加，带 pack 重开后 commit-recovery 有完成量，backup 后 bulk completed bytes 增加。该证据验证路由与计量，不证明设备性能。
 
 本批未生成 production A/B；真实 HDD、受控冷缓存、混合并发和双架构性能门禁不变。
+
+## Backup 双设备角色与复制计量
+
+- 设计提交 `61a25c5`，实现提交 `01ef885`。不可变 `BackupIo` 聚合 source/destination governor 和 context；Engine 使用 shared bulk 实例，库调用方可传两个设备实例。
+- backup-local 10 tests、Engine 87 tests（1 个性能测试忽略）、backup integrity 2 tests、独立进程 error/unwind/exit 2 tests 全部通过。原 source proof、target readback、Manifest old/new publication 与只读 verifier 语义保持不变。
+- 16-byte request cap、两个独立 governor 的 oracle 中，16-byte 非空源使 source completed bytes=`16`、destination completed bytes=`32 + manifest_bytes`；独立 verifier completed bytes=`16 + manifest_bytes`。兼容与显式路径输出逐文件相同，三者静止 in-flight operation/bytes 均为零。
+- 同一 governor 时，copy read、write、readback 是三个真实数据面方向，指标合计约为 payload 的三倍而不是逻辑备份大小。容量规划与告警必须使用分项 operation/bytes 和实际块设备指标，不能把软件完成量解释成物理介质写入量。
+
+本批没有新的 production 报告；Engine 尚未自动发现 destination device，真实同盘/跨盘 HDD 性能和干扰门禁保持未完成。

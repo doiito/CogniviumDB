@@ -1,6 +1,6 @@
 # ADR-0062：受治理备份复制与源/目标设备角色
 
-- 状态：Accepted，待实现与验证
+- 状态：Implemented；性能与硬件认证未完成
 - 日期：2026-09-10
 - 前置：ADR-0053、0059～0061
 
@@ -48,3 +48,11 @@ governor admission stable error 穿过 `Read/Write` 后由 backup 边界恢复�
 6. production 30 对必须分别报告 source/destination governor bytes、进程 read/write syscall、storage bytes、文件规模分布、P50/P95/P99 和配对区间，并在持久工作盘而非 `/tmp` 执行。
 
 真实机械 HDD 的同盘/跨盘、冷/热、队列深度 1/2/4、并发 query/maintenance、原生 x86-64/ARM64 和长期运行仍是硬门禁。本设计不授权 io_uring、Direct I/O、reflink 或 sendfile；这些路径必须能维持相同摘要、限额、publication/fault 语义并以端到端证据独立评审。
+
+## 实现结果
+
+backup-local 已提供不可变 `BackupIo` 值对象和显式 publish API，source、destination 与 context 不再扩散为长参数列表。兼容 publish/verify 使用隔离默认 governor；Engine 构造 shared `BackupIo` 并固定 bulk，实际文件 copy、目标 readback、Manifest 写入及所有创建/sync/rename 屏障进入同一进程级 governor。底层 I/O 错误仍映射 `BACKUP_IO_ERROR`，admission stable error 保持原 code/retryable。
+
+backup-local 10 tests、Engine 87 tests（1 个性能测试忽略）、2 个 backup integrity 和 2 个独立进程 backup fault/exit 测试通过。16-byte cap 双 governor oracle 中，16-byte 非空源使 source completed bytes 精确为 16，destination 精确为 `2*16 + manifest_bytes`，独立 verifier 精确为 `16 + manifest_bytes`；受治理输出和兼容输出逐文件相同，所有 governor 静止归零。
+
+本批没有新的 production A/B 报告。Engine 尚不能自动识别 backup destination 的物理设备；当前 shared 策略保守但可能限制真实跨盘并行度，多设备 registry 完成前不得声称跨盘最优。
