@@ -15,7 +15,8 @@ frame 独立拆为 header/version、decoder、vectored/fault writer；Manifest �
 - 独立 bitwise IEEE 和固定 v2 字节 oracle；完整头 256 bit 翻转、长度伪装、0/最大序号、错序/重复/错段、空/64 KiB/64 MiB、短读/Interrupted/未对齐以及合法尾部 every-byte。
 - 26 种非法 Manifest，v1 缺省字段、未知/缺失/不匹配版本、sealed 尺寸/coverage，open/inspect 错误后 WAL namespace 逐字节不变。
 - 九种旧 sealed/current 布局；13 升级点 × 两类 Error/unwind × 三种布局，连同模拟旧 Manifest 分支检查头、旧文件和孤儿跳号；所有原追加/轮转/初始化/恢复故障测试保留。
-- 独立进程新增 26 个升级 exit 和 26 个旧 namespace 分支；保留原 39 exit、13 旧 Manifest 与 12 组真实 HTTP、进程内核锁门禁。进程 exit 不是硬件断电。
+- 升级成功后的首次 v2 业务帧另覆盖全部 10 个追加位置 × Error/unwind × 空/非空旧 current，共 40 个组合；保留旧前缀、已发布 v2 边界和完整/部分帧的重开语义。
+- 独立进程新增 26 个升级 exit、26 个旧 namespace 分支及 20 个首次 v2 追加 exit；保留原 39 exit、13 旧 Manifest 与 12 组真实 HTTP、进程内核锁门禁。进程 exit 不是硬件断电。
 - 固定旧业务 payload 经独立 v1 编码，Raw/adaptive × Off/On × 空/非空 current 验证两种 CLI CRC、历史、原键和备份重开；实际旧提交 `3bc7c7e4275966c463da8f0452c25e3284d5ea40` 的默认 writer 须先通过旧夹具，再拒绝 v2 空/部分/完整 current，WAL 不变。
 - 两个原生 quality、audit 和双向多段 v2 WAL/v5 Base 备份为最终提交硬门禁，不以模拟或交叉编译替代。完整结果与确切 CI SHA 在运行结束后追加。
 

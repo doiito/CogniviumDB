@@ -221,3 +221,50 @@ fn wal_legacy_cutover_preflight_rejects_without_fence_or_mutation() {
     wal.append(2, b"new v2 current").unwrap();
     assert_eq!(wal.manifest().sealed.len(), 1);
 }
+
+#[test]
+fn wal_legacy_first_v2_append_errors_and_unwinds_preserve_cutover_and_original_prefix() {
+    for empty_current in [false, true] {
+        for action in [FaultAction::Error, FaultAction::Panic] {
+            for (index, point) in FaultPoint::APPEND.into_iter().enumerate() {
+                let directory = tempfile::tempdir().unwrap();
+                let prefix = [b"acknowledged".as_slice()];
+                legacy_database(
+                    directory.path(),
+                    if empty_current { &prefix } else { &[] },
+                    if empty_current { &[] } else { &prefix },
+                )
+                .unwrap();
+                let original = bytes(directory.path());
+                let (mut wal, _) = SegmentedWal::open(directory.path(), 1024).unwrap();
+                wal.fault_controller().arm(point, 1, action).unwrap();
+                fault_matrix::fails(action, || wal.append(2, b"uncertain first v2 write"));
+                assert!(wal.fault_controller().was_triggered());
+                assert_eq!(
+                    wal.manifest().format_version,
+                    2,
+                    "cutover is already durable"
+                );
+                fault_matrix::fenced(&mut wal, directory.path());
+                drop(wal);
+                let before = bytes(directory.path());
+                let expected = if index >= 5 { 2 } else { 1 };
+                assert_eq!(
+                    inspect(directory.path(), &config()).unwrap().recovered_head,
+                    expected
+                );
+                assert_eq!(bytes(directory.path()), before);
+                let (mut reopened, frames) = SegmentedWal::open(directory.path(), 1024).unwrap();
+                assert_eq!(frames[0].payload, b"acknowledged");
+                assert_eq!(reopened.manifest().format_version, 2);
+                for (name, value) in original {
+                    if name != files::MANIFEST_NAME {
+                        assert_eq!(fs::read(reopened.directory.join(name)).unwrap(), value);
+                    }
+                }
+                reopened.append(expected + 1, b"controlled retry").unwrap();
+                assert_eq!(verify(directory.path()).unwrap().len() as u64, expected + 1);
+            }
+        }
+    }
+}

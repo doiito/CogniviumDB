@@ -229,3 +229,45 @@ fn wal_legacy_cutover_process_exit_and_old_namespace_recovery_matrix() {
         }
     }
 }
+
+#[test]
+fn wal_legacy_first_v2_frame_process_exit_at_every_append_point() {
+    for empty_current in [false, true] {
+        for (index, point) in FaultPoint::APPEND.into_iter().enumerate() {
+            let directory = tempfile::tempdir().unwrap();
+            let prefix = [b"acknowledged".as_slice()];
+            legacy_database(
+                directory.path(),
+                if empty_current { &prefix } else { &[] },
+                if empty_current { &[] } else { &prefix },
+            )
+            .unwrap();
+            let original = fs::read(directory.path().join("wal/WAL-000001.log")).unwrap();
+            assert_eq!(
+                run(&mut command(directory.path(), "crash", "upgrade", point, 1))
+                    .unwrap()
+                    .code(),
+                Some(86)
+            );
+            let expected = if index >= 5 { 2 } else { 1 };
+            let inspection = cognivium_wal::inspect(directory.path(), &Default::default()).unwrap();
+            assert_eq!(inspection.manifest.format_version, 2);
+            assert_eq!(inspection.recovered_head, expected);
+            assert!(
+                run(&mut command(
+                    directory.path(),
+                    "verify",
+                    "upgrade",
+                    point,
+                    expected
+                ))
+                .unwrap()
+                .success()
+            );
+            assert_eq!(
+                fs::read(directory.path().join("wal/WAL-000001.log")).unwrap(),
+                original
+            );
+        }
+    }
+}

@@ -2,7 +2,7 @@
 
 ## WAL v2 与旧格式切换（ADR-0055）
 
-新增独立逐 bit IEEE/固定 v2 头 oracle，256 个 header 位翻转及每字节合法尾部、64 MiB 上限、错序/重复/错段、26 种 Manifest 损坏、旧尾部歧义保留。13 个升级边界 × Error/unwind × 三种空/非空布局，逐分支验证旧文件不变及孤儿跳号；进程门禁另增空/非空升级的 26 个 exit 点和 26 个模拟旧 Manifest 分支。旧 JSON payload 固定在 `tests/fixtures/wal-v1-resource.json`，v1 envelope/Manifest 由独立 testkit oracle 构造，Engine 验证历史、幂等、备份、两种 CRC 策略及 Raw/adaptive × Off/On。旧 368 项默认门禁不移除。
+新增独立逐 bit IEEE/固定 v2 头 oracle，256 个 header 位翻转及每字节合法尾部、64 MiB 上限、错序/重复/错段、26 种 Manifest 损坏、旧尾部歧义保留。13 个升级边界 × Error/unwind × 三种空/非空布局，逐分支验证旧文件不变及孤儿跳号；首次 v2 业务帧另覆盖 10 点 × 两类故障 × 空/非空旧 current。进程门禁另增空/非空升级的 26 个 exit 点、26 个模拟旧 Manifest 分支和首次 v2 追加的 20 个 exit 点。旧 JSON payload 固定在 `tests/fixtures/wal-v1-resource.json`，v1 envelope/Manifest 由独立 testkit oracle 构造，Engine 验证历史、幂等、备份、两种 CRC 策略及 Raw/adaptive × Off/On。旧 368 项默认门禁不移除。
 
 `scripts/verify.sh` 另要求干净的固定旧源码：在仓库运行 `git worktree add --detach .legacy-writer 3bc7c7e4275966c463da8f0452c25e3284d5ea40`，或设置 `COGNIVIUM_LEGACY_SOURCE` 指向该提交的干净独立目录。不要在此目录开发；门禁拒绝脏源码或错误 SHA。`bash scripts/test-wal-legacy-writer.sh .legacy-writer` 构建真实旧默认 writer，先证明可读旧夹具，再断言 v2 空/部分/完整 current 均被未知 Manifest 拒绝，WAL 文件逐字节不变。两个原生 CI quality job 自动提供该源码并强制执行；此测试的普通 ignored 状态不算通过。
 
