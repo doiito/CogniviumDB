@@ -255,6 +255,9 @@ fn governor_error(error: StableError) -> Error {
 }
 
 #[cfg(test)]
+mod performance;
+
+#[cfg(test)]
 mod tests {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
