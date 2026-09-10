@@ -209,6 +209,24 @@ impl Database {
                 .metrics
                 .index_rebuild_failures
                 .load(Ordering::Relaxed),
+            wal_reclaimed_segments_total: self
+                .metrics
+                .wal_reclaimed_segments
+                .load(Ordering::Relaxed),
+            wal_reclaimed_bytes_total: self.metrics.wal_reclaimed_bytes.load(Ordering::Relaxed),
+            wal_reclaim_pending: self.metrics.wal_reclaim_pending.load(Ordering::Relaxed),
+            recovery_pack_reclaimed_files_total: self
+                .metrics
+                .recovery_pack_reclaimed_files
+                .load(Ordering::Relaxed),
+            recovery_pack_reclaimed_bytes_total: self
+                .metrics
+                .recovery_pack_reclaimed_bytes
+                .load(Ordering::Relaxed),
+            recovery_pack_reclaim_pending: self
+                .metrics
+                .recovery_pack_reclaim_pending
+                .load(Ordering::Relaxed),
             index_rebuild_pending,
             index_rebuild_oldest_lag,
             ready: self.is_ready(),
@@ -363,10 +381,56 @@ impl Database {
                 recovery::publish_checkpoint_pack(&self.config, &expected, &self.storage)?;
             let anchor = recovery_pack::anchor_from_descriptor(&published.descriptor)?;
             let publication = wal.advance_retention(anchor)?;
+            let pack_reclaim = recovery_pack::reconcile(
+                &self.config.data_dir,
+                &self.config.recovery.pack,
+                Some(&published.descriptor),
+            )
+            .unwrap_or_else(|_| cognivium_recovery_pack_local::ReclaimReport {
+                pending_files: 1,
+                last_error_code: Some("RECOVERY_PACK_RECLAIM_SCAN".into()),
+                ..Default::default()
+            });
+            let wal_reclaim = wal.reconcile_unreferenced_segments().unwrap_or_else(|_| {
+                cognivium_wal::WalReclaimReport {
+                    pending_segments: 1,
+                    last_error_code: Some("WAL_RECLAIM_SCAN".into()),
+                    ..Default::default()
+                }
+            });
+            self.metrics
+                .wal_reclaimed_segments
+                .fetch_add(wal_reclaim.deleted_segments, Ordering::Relaxed);
+            self.metrics
+                .wal_reclaimed_bytes
+                .fetch_add(wal_reclaim.deleted_bytes, Ordering::Relaxed);
+            self.metrics.wal_reclaim_pending.store(
+                wal_reclaim
+                    .pending_segments
+                    .saturating_add(u64::from(wal_reclaim.directory_sync_pending)),
+                Ordering::Relaxed,
+            );
+            self.metrics
+                .recovery_pack_reclaimed_files
+                .fetch_add(pack_reclaim.deleted_files, Ordering::Relaxed);
+            self.metrics
+                .recovery_pack_reclaimed_bytes
+                .fetch_add(pack_reclaim.deleted_bytes, Ordering::Relaxed);
+            self.metrics.recovery_pack_reclaim_pending.store(
+                pack_reclaim
+                    .pending_files
+                    .saturating_add(u64::from(pack_reclaim.directory_sync_pending)),
+                Ordering::Relaxed,
+            );
             (
                 publication.anchor.commit_seq,
                 publication.anchor.artifact_bytes,
-                publication.retired_segments.len(),
+                usize::try_from(
+                    wal_reclaim
+                        .pending_segments
+                        .saturating_add(u64::from(wal_reclaim.directory_sync_pending)),
+                )
+                .unwrap_or(usize::MAX),
             )
         };
         Ok(StorageCheckpointReport {

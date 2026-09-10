@@ -34,6 +34,15 @@ pub struct PackInspection {
     pub maximum_encoded_page_bytes: usize,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ReclaimReport {
+    pub deleted_files: u64,
+    pub deleted_bytes: u64,
+    pub pending_files: u64,
+    pub directory_sync_pending: bool,
+    pub last_error_code: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FaultPoint {

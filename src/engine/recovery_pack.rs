@@ -123,3 +123,16 @@ pub(super) fn provider_error(error: StableError) -> Error {
         message: error.message,
     }
 }
+
+pub(super) fn reconcile(
+    database_dir: &Path,
+    config: &RecoveryPackConfig,
+    descriptor: Option<&PackDescriptor>,
+) -> Result<cognivium_recovery_pack_local::ReclaimReport> {
+    cognivium_recovery_pack_local::reconcile(
+        &directory(database_dir),
+        descriptor.map(|value| value.file_name.as_str()),
+        config,
+    )
+    .map_err(provider_error)
+}

@@ -75,7 +75,7 @@ pub fn temporary_name(id: u64) -> String {
         .map_or(0, |v| v.as_nanos());
     format!(".PACK-{id:020}.tmp-{}-{nanos}", std::process::id())
 }
-fn is_temporary(name: &str) -> bool {
+pub(crate) fn is_temporary(name: &str) -> bool {
     name.strip_prefix(".PACK-")
         .and_then(|v| v.split_once(".tmp-"))
         .is_some_and(|(id, tail)| {

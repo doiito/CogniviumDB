@@ -184,6 +184,7 @@ fn repeated_full_checkpoints_reanchor_pack_plus_tail_without_losing_history() {
     }
     let first = db.checkpoint().unwrap();
     assert_eq!(first.retention_anchor, 12);
+    assert_eq!(first.retired_wal_segments_pending, 0);
     for seq in 13..=21 {
         db.upsert_resource("t", &format!("k-{seq}"), &request(seq))
             .unwrap();
@@ -197,6 +198,12 @@ fn repeated_full_checkpoints_reanchor_pack_plus_tail_without_losing_history() {
     assert_eq!(db.verify().unwrap().commit_seq, 21);
     let second = db.checkpoint().unwrap();
     assert_eq!(second.retention_anchor, 21);
+    assert_eq!(second.retired_wal_segments_pending, 0);
+    let metrics = db.metrics().unwrap();
+    assert!(metrics.wal_reclaimed_segments_total > 0);
+    assert_eq!(metrics.recovery_pack_reclaimed_files_total, 1);
+    assert_eq!(metrics.wal_reclaim_pending, 0);
+    assert_eq!(metrics.recovery_pack_reclaim_pending, 0);
     drop(db);
 
     let db = Database::open(config).unwrap();
@@ -211,6 +218,33 @@ fn repeated_full_checkpoints_reanchor_pack_plus_tail_without_losing_history() {
             seq
         );
     }
+}
+
+#[test]
+fn anchored_startup_reconciles_only_canonical_unreferenced_artifacts() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = DatabaseConfig::new(directory.path());
+    let db = Database::open(config.clone()).unwrap();
+    db.upsert_resource("t", "k-1", &request(1)).unwrap();
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let orphan_pack = cognivium_recovery_pack_local::publish(
+        &recovery_pack::directory(directory.path()),
+        &config.recovery.pack,
+        1,
+        |sink| sink(1, b"orphan"),
+    )
+    .unwrap();
+    let orphan_wal = directory.path().join("wal/WAL-999999.log");
+    fs::write(&orphan_wal, b"orphan").unwrap();
+    let db = Database::open(config).unwrap();
+    assert!(!orphan_pack.path.exists());
+    assert!(!orphan_wal.exists());
+    let metrics = db.metrics().unwrap();
+    assert_eq!(metrics.recovery_pack_reclaimed_files_total, 1);
+    assert_eq!(metrics.wal_reclaimed_segments_total, 1);
+    assert_eq!(db.verify().unwrap().commit_seq, 1);
 }
 
 #[test]

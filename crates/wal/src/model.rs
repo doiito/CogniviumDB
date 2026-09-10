@@ -89,6 +89,15 @@ pub struct WalRetentionPublication {
     pub retired_segments: Vec<std::path::PathBuf>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct WalReclaimReport {
+    pub deleted_segments: u64,
+    pub deleted_bytes: u64,
+    pub pending_segments: u64,
+    pub directory_sync_pending: bool,
+    pub last_error_code: Option<String>,
+}
+
 /// Lock-independent, read-only view of this writer's sticky health.
 #[derive(Debug, Clone, Default)]
 pub struct WalHealth {

@@ -15,6 +15,7 @@ mod files;
 mod frame;
 mod manifest;
 mod model;
+mod reclaim;
 mod recovery;
 mod retention;
 mod rotation;
@@ -23,8 +24,8 @@ pub use config::{OpenMode, WalConfig};
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{FaultAction, FaultController, FaultPoint};
 pub use model::{
-    RecoveredFrame, SegmentDescriptor, WalHealth, WalInspection, WalManifest, WalRetentionAnchor,
-    WalRetentionPublication,
+    RecoveredFrame, SegmentDescriptor, WalHealth, WalInspection, WalManifest, WalReclaimReport,
+    WalRetentionAnchor, WalRetentionPublication,
 };
 
 #[derive(Debug)]

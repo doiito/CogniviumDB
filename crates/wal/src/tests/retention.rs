@@ -75,6 +75,40 @@ fn retention_manifest_re_roots_contiguous_tail_and_survives_rotations() {
 }
 
 #[test]
+fn reclaim_removes_only_manifest_unreferenced_segments_and_syncs_namespace() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut wal = populated(directory.path());
+    let publication = wal.advance_retention(anchor(20)).unwrap();
+    assert!(
+        publication
+            .retired_segments
+            .iter()
+            .all(|path| path.exists())
+    );
+    let active = wal.current_path();
+    let report = wal.reconcile_unreferenced_segments().unwrap();
+    assert_eq!(
+        report.deleted_segments as usize,
+        publication.retired_segments.len()
+    );
+    assert_eq!(report.pending_segments, 0);
+    assert!(report.deleted_bytes > 0);
+    assert!(active.exists());
+    assert!(
+        publication
+            .retired_segments
+            .iter()
+            .all(|path| !path.exists())
+    );
+    wal.append(21, b"after-reclaim").unwrap();
+    drop(wal);
+    let (wal, frames) =
+        SegmentedWal::open_with_config(directory.path(), config(), OpenMode::Existing).unwrap();
+    assert_eq!(wal.head(), 21);
+    assert_eq!(frames.len(), 1);
+}
+
+#[test]
 fn invalid_anchor_is_rejected_before_namespace_or_health_changes() {
     let directory = tempfile::tempdir().unwrap();
     let mut wal = populated(directory.path());

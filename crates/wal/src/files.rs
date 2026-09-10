@@ -15,7 +15,7 @@ pub(crate) const MANIFEST_NAME: &str = "MANIFEST.json";
 #[derive(Debug)]
 pub(crate) struct Inventory {
     pub entries: usize,
-    pub segments: BTreeSet<u64>,
+    pub(crate) segments: BTreeSet<u64>,
     pub initialization_only: bool,
 }
 

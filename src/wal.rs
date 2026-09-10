@@ -118,6 +118,12 @@ impl Wal {
         self.inner.advance_retention(anchor).map_err(map_error)
     }
 
+    pub fn reconcile_unreferenced_segments(&self) -> Result<cognivium_wal::WalReclaimReport> {
+        self.inner
+            .reconcile_unreferenced_segments()
+            .map_err(map_error)
+    }
+
     #[cfg(feature = "fault-injection")]
     pub fn fault_controller(&self) -> cognivium_wal::FaultController {
         self.inner.fault_controller()

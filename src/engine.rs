@@ -182,6 +182,12 @@ pub struct Metrics {
     index_rebuild_attempts: AtomicU64,
     index_rebuild_successes: AtomicU64,
     index_rebuild_failures: AtomicU64,
+    wal_reclaimed_segments: AtomicU64,
+    wal_reclaimed_bytes: AtomicU64,
+    wal_reclaim_pending: AtomicU64,
+    recovery_pack_reclaimed_files: AtomicU64,
+    recovery_pack_reclaimed_bytes: AtomicU64,
+    recovery_pack_reclaim_pending: AtomicU64,
     ready: AtomicBool,
 }
 
@@ -218,6 +224,12 @@ pub struct MetricsSnapshot {
     pub index_rebuild_attempts_total: u64,
     pub index_rebuild_successes_total: u64,
     pub index_rebuild_failures_total: u64,
+    pub wal_reclaimed_segments_total: u64,
+    pub wal_reclaimed_bytes_total: u64,
+    pub wal_reclaim_pending: u64,
+    pub recovery_pack_reclaimed_files_total: u64,
+    pub recovery_pack_reclaimed_bytes_total: u64,
+    pub recovery_pack_reclaim_pending: u64,
     pub index_rebuild_pending: usize,
     pub index_rebuild_oldest_lag: u64,
     pub ready: bool,
@@ -420,6 +432,17 @@ impl Database {
             &config.recovery,
             wal_snapshot.retention_anchor.as_ref(),
         )?;
+        let active_pack = wal_snapshot
+            .retention_anchor
+            .as_ref()
+            .map(recovery_pack::descriptor_from_anchor)
+            .transpose()?;
+        let pack_reclaim = recovery_pack::reconcile(
+            &config.data_dir,
+            &config.recovery.pack,
+            active_pack.as_ref(),
+        )?;
+        let wal_reclaim = wal.reconcile_unreferenced_segments()?;
         if !has_format {
             initialize_directory(&config.data_dir)?;
         }
@@ -461,6 +484,30 @@ impl Database {
         metrics
             .index_artifact_physical_pending
             .store(artifact_recovery.physical_pending, Ordering::Relaxed);
+        metrics
+            .wal_reclaimed_segments
+            .store(wal_reclaim.deleted_segments, Ordering::Relaxed);
+        metrics
+            .wal_reclaimed_bytes
+            .store(wal_reclaim.deleted_bytes, Ordering::Relaxed);
+        metrics.wal_reclaim_pending.store(
+            wal_reclaim
+                .pending_segments
+                .saturating_add(u64::from(wal_reclaim.directory_sync_pending)),
+            Ordering::Relaxed,
+        );
+        metrics
+            .recovery_pack_reclaimed_files
+            .store(pack_reclaim.deleted_files, Ordering::Relaxed);
+        metrics
+            .recovery_pack_reclaimed_bytes
+            .store(pack_reclaim.deleted_bytes, Ordering::Relaxed);
+        metrics.recovery_pack_reclaim_pending.store(
+            pack_reclaim
+                .pending_files
+                .saturating_add(u64::from(pack_reclaim.directory_sync_pending)),
+            Ordering::Relaxed,
+        );
         metrics.ready.store(true, Ordering::Release);
         Ok(Self {
             config,
