@@ -1,0 +1,23 @@
+[package]
+name = "cognivium-recovery-pack-local"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.1"
+license = "Apache-2.0"
+
+[features]
+default = []
+fault-injection = ["dep:cognivium-testkit"]
+
+[dependencies]
+cognivium-common = { path = "../common" }
+serde = { version = "1.0.229", features = ["derive"] }
+zstd = { version = "0.13.3", default-features = false }
+cognivium-testkit = { path = "../testkit", optional = true }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+cognivium-testkit = { path = "../testkit" }
+
+[lints]
+workspace = true

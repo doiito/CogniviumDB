@@ -1,0 +1,304 @@
+use super::*;
+use cognivium_common::{Digest, StableError, checksum};
+use std::{
+    fs,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
+
+fn input() -> Vec<Vec<u8>> {
+    let mut seed = 0x1234_5678_9abc_def0_u64;
+    let random = (0..70_001)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        })
+        .collect();
+    vec![
+        Vec::new(),
+        b"one".to_vec(),
+        vec![b'x'; 4095],
+        vec![b'y'; 65_535],
+        (0..100_003).map(|n| (n % 251) as u8).collect(),
+        random,
+        "边界与转义\"\\λ".repeat(3072).into_bytes(),
+    ]
+}
+
+fn publish_values(
+    directory: &std::path::Path,
+    config: &RecoveryPackConfig,
+    values: &[Vec<u8>],
+) -> cognivium_common::Result<PublishedPack> {
+    publish(directory, config, values.len() as u64, |visitor| {
+        for (index, value) in values.iter().enumerate() {
+            visitor(index as u64 + 1, value)?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn raw_and_adaptive_roundtrip_empty_boundaries_and_dedicated_pages() {
+    for compression in [PackCompression::Raw, PackCompression::AdaptiveZstdLevel1] {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("recovery");
+        let mut config = RecoveryPackConfig {
+            compression,
+            ..Default::default()
+        };
+        config.max_record_bytes = 128 * 1024;
+        let values = input();
+        let published = publish_values(&directory, &config, &values).unwrap();
+        assert_eq!(published.descriptor.record_count, values.len() as u64);
+        assert_eq!(published.descriptor.first_commit_seq, 1);
+        assert!(published.descriptor.page_count >= 4);
+        if compression == PackCompression::Raw {
+            assert_eq!(published.descriptor.compressed_pages, 0);
+        } else {
+            assert!(published.descriptor.compressed_pages > 0);
+            assert!(published.descriptor.raw_pages > 0);
+        }
+        let mut actual = Vec::new();
+        let report = visit(
+            &directory,
+            &published.descriptor,
+            &config,
+            |seq, payload| {
+                actual.push((seq, payload.to_vec()));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            actual,
+            values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (i as u64 + 1, v.clone()))
+                .collect::<Vec<_>>()
+        );
+        assert!(report.maximum_decoded_page_bytes > config.page_decoded_bytes);
+        assert_eq!(
+            verify(&directory, &published.descriptor, &config).unwrap(),
+            report
+        );
+
+        let empty = publish_values(&directory, &config, &[]).unwrap();
+        assert_eq!(
+            (
+                empty.descriptor.first_commit_seq,
+                empty.descriptor.last_commit_seq,
+                empty.descriptor.page_count
+            ),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            verify(&directory, &empty.descriptor, &config)
+                .unwrap()
+                .decoded_bytes,
+            0
+        );
+    }
+}
+
+#[test]
+fn publisher_rejects_sequence_size_count_and_directory_limits_without_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("recovery");
+    let config = RecoveryPackConfig {
+        max_record_bytes: 3,
+        ..Default::default()
+    };
+    assert!(publish(&directory, &config, 1, |v| v(1, b"four")).is_err());
+    assert!(publish(&directory, &config, 2, |v| v(1, b"one")).is_err());
+    assert!(publish(&directory, &config, 1, |v| v(2, b"one")).is_err());
+    assert!(
+        publish(&directory, &config, 1, |v| {
+            v(1, b"one")?;
+            v(2, b"two")
+        })
+        .is_err()
+    );
+    assert!(
+        fs::read_dir(&directory).unwrap().all(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with('.'))
+    );
+    let bad = [
+        RecoveryPackConfig {
+            page_decoded_bytes: 4095,
+            ..Default::default()
+        },
+        RecoveryPackConfig {
+            max_record_bytes: 0,
+            ..Default::default()
+        },
+        RecoveryPackConfig {
+            max_records: 0,
+            ..Default::default()
+        },
+        RecoveryPackConfig {
+            max_directory_entries: 3,
+            ..Default::default()
+        },
+        RecoveryPackConfig {
+            max_expansion_ratio: 0,
+            ..Default::default()
+        },
+    ];
+    for config in bad {
+        assert!(config.validate().is_err());
+    }
+}
+
+#[test]
+fn every_header_bit_and_payload_corruption_rejects_even_with_reforged_file_digest() {
+    let values = vec![b"payload-check".repeat(7000)];
+    let config = RecoveryPackConfig {
+        max_record_bytes: 128 * 1024,
+        compression: PackCompression::AdaptiveZstdLevel1,
+        ..Default::default()
+    };
+    let source = tempfile::tempdir().unwrap();
+    let published = publish_values(&source.path().join("recovery"), &config, &values).unwrap();
+    let original = fs::read(&published.path).unwrap();
+    for byte in 0..format::FILE_HEADER_BYTES + format::PAGE_HEADER_BYTES {
+        for bit in 0..8 {
+            let target = tempfile::tempdir().unwrap();
+            let directory = target.path().join("recovery");
+            fs::create_dir(&directory).unwrap();
+            let mut changed = original.clone();
+            changed[byte] ^= 1 << bit;
+            let path = directory.join(&published.descriptor.file_name);
+            fs::write(&path, &changed).unwrap();
+            let mut descriptor = published.descriptor.clone();
+            descriptor.digest = Digest::blake3(&changed);
+            assert!(
+                verify(&directory, &descriptor, &config).is_err(),
+                "byte {byte} bit {bit}"
+            );
+        }
+    }
+    let target = tempfile::tempdir().unwrap();
+    let directory = target.path().join("recovery");
+    fs::create_dir(&directory).unwrap();
+    let mut changed = original;
+    *changed.last_mut().unwrap() ^= 1;
+    fs::write(directory.join(&published.descriptor.file_name), &changed).unwrap();
+    let mut descriptor = published.descriptor;
+    descriptor.digest = Digest::blake3(&changed);
+    assert!(verify(&directory, &descriptor, &config).is_err());
+}
+
+#[test]
+fn forged_outer_layers_still_cannot_hide_decoded_record_corruption_or_trailing_bytes() {
+    let config = RecoveryPackConfig::default();
+    let source = tempfile::tempdir().unwrap();
+    let published = publish_values(
+        &source.path().join("recovery"),
+        &config,
+        &[b"record".to_vec()],
+    )
+    .unwrap();
+    let mut bytes = fs::read(&published.path).unwrap();
+    let payload =
+        format::FILE_HEADER_BYTES + format::PAGE_HEADER_BYTES + format::RECORD_HEADER_BYTES;
+    bytes[payload] ^= 1;
+    let page_start = format::FILE_HEADER_BYTES;
+    let body_start = page_start + format::PAGE_HEADER_BYTES;
+    let body_crc = checksum::hash(&bytes[body_start..]);
+    bytes[page_start + 40..page_start + 44].copy_from_slice(&body_crc.to_le_bytes());
+    bytes[page_start + 44..page_start + 48].copy_from_slice(&body_crc.to_le_bytes());
+    let header_crc = checksum::hash(&bytes[page_start..page_start + 60]);
+    bytes[page_start + 60..page_start + 64].copy_from_slice(&header_crc.to_le_bytes());
+    let target = tempfile::tempdir().unwrap();
+    let directory = target.path().join("recovery");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join(&published.descriptor.file_name), &bytes).unwrap();
+    let mut descriptor = published.descriptor.clone();
+    descriptor.digest = Digest::blake3(&bytes);
+    assert!(
+        verify(&directory, &descriptor, &config).is_err(),
+        "payload CRC remains independent"
+    );
+
+    bytes.push(0);
+    fs::write(directory.join(&published.descriptor.file_name), &bytes).unwrap();
+    descriptor.bytes += 1;
+    descriptor.digest = Digest::blake3(&bytes);
+    assert!(verify(&directory, &descriptor, &config).is_err());
+}
+
+#[test]
+fn visitor_failure_is_propagated_and_descriptor_path_is_strict() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("recovery");
+    let config = RecoveryPackConfig::default();
+    let published =
+        publish_values(&directory, &config, &[b"one".to_vec(), b"two".to_vec()]).unwrap();
+    let mut calls = 0;
+    let error = visit(&directory, &published.descriptor, &config, |_, _| {
+        calls += 1;
+        Err(StableError::new("CALLER_STOP", "stop"))
+    })
+    .unwrap_err();
+    assert_eq!((calls, error.code.as_str()), (1, "CALLER_STOP"));
+    for name in [
+        "../escape",
+        "PACK-1.cvpack",
+        "PACK-00000000000000000000.cvpack",
+    ] {
+        let mut descriptor = published.descriptor.clone();
+        descriptor.file_name = name.into();
+        assert!(verify(&directory, &descriptor, &config).is_err());
+    }
+    #[cfg(unix)]
+    {
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&directory, &link).unwrap();
+        assert!(verify(&link, &published.descriptor, &config).is_err());
+    }
+}
+
+#[test]
+fn all_publication_errors_and_unwinds_return_no_receipt_and_later_pack_is_valid() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        for point in FaultPoint::ALL {
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("recovery");
+            let controller = FaultController::default();
+            controller.arm(point, 1, action).unwrap();
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                publish_with_faults(
+                    &directory,
+                    &RecoveryPackConfig::default(),
+                    1,
+                    |v| v(1, b"record"),
+                    controller.clone(),
+                )
+            }));
+            match action {
+                FaultAction::Error => assert!(result.unwrap().is_err(), "{point:?}"),
+                FaultAction::Panic => assert!(result.is_err(), "{point:?}"),
+                FaultAction::Exit => unreachable!(),
+            }
+            assert!(controller.was_triggered(), "{point:?}");
+            let published = publish_values(
+                &directory,
+                &RecoveryPackConfig::default(),
+                &[b"retry".to_vec()],
+            )
+            .unwrap();
+            verify(
+                &directory,
+                &published.descriptor,
+                &RecoveryPackConfig::default(),
+            )
+            .unwrap();
+        }
+    }
+}

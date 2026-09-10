@@ -393,6 +393,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-recovery-pack-local"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-testkit",
+ "serde",
+ "tempfile",
+ "zstd",
+]
+
+[[package]]
 name = "cognivium-resource-api"
 version = "0.1.0"
 dependencies = [

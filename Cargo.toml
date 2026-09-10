@@ -29,6 +29,7 @@ members = [
     "crates/testkit",
     "crates/wal",
     "crates/backup-local",
+    "crates/recovery-pack-local",
 ]
 resolver = "3"
 

@@ -11,6 +11,49 @@ pub struct DigestWriter {
     bytes: u64,
 }
 
+/// Forwarding writer that hashes exactly the bytes accepted by its destination.
+/// A short/erroring write only hashes the reported committed prefix.
+#[derive(Debug)]
+pub struct DigestingWriter<W> {
+    inner: W,
+    hasher: blake3::Hasher,
+    bytes: u64,
+}
+
+impl<W> DigestingWriter<W> {
+    pub fn new(inner: W) -> Self {
+        Self {
+            inner,
+            hasher: blake3::Hasher::new(),
+            bytes: 0,
+        }
+    }
+    pub fn finish(self) -> (W, [u8; 32], u64) {
+        (self.inner, *self.hasher.finalize().as_bytes(), self.bytes)
+    }
+}
+
+impl<W: Write> Write for DigestingWriter<W> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.bytes
+            .checked_add(buffer.len() as u64)
+            .ok_or_else(|| io::Error::other("stream byte count overflow"))?;
+        let count = self.inner.write(buffer)?;
+        if count > buffer.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "writer exceeded supplied buffer",
+            ));
+        }
+        self.bytes += count as u64;
+        self.hasher.update(&buffer[..count]);
+        Ok(count)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 impl DigestWriter {
     pub fn finish(self) -> ([u8; 32], u64) {
         (*self.hasher.finalize().as_bytes(), self.bytes)
@@ -186,6 +229,33 @@ mod tests {
         };
         assert!(writer.write(b"x").is_err());
         assert_eq!(writer.finish(), (*blake3::hash(b"").as_bytes(), u64::MAX));
+    }
+
+    #[test]
+    fn forwarding_digest_tracks_only_destination_accepted_bytes_and_errors() {
+        let mut output = ShortWriter {
+            bytes: Vec::new(),
+            max: 3,
+            interrupted: false,
+            stop: None,
+        };
+        let mut writer = DigestingWriter::new(&mut output);
+        writer.write_all(b"abcdefgh").unwrap();
+        writer.flush().unwrap();
+        let (_, digest, count) = writer.finish();
+        assert_eq!((digest, count), (*blake3::hash(b"abcdefgh").as_bytes(), 8));
+        assert_eq!(output.bytes, b"abcdefgh");
+
+        let mut output = ShortWriter {
+            bytes: Vec::new(),
+            max: 2,
+            interrupted: false,
+            stop: Some(2),
+        };
+        let mut writer = DigestingWriter::new(&mut output);
+        assert!(writer.write_all(b"abcdef").is_err());
+        let (_, digest, count) = writer.finish();
+        assert_eq!((digest, count), (*blake3::hash(b"ab").as_bytes(), 2));
     }
     struct ShortWriter {
         bytes: Vec<u8>,

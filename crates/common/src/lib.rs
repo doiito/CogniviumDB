@@ -89,6 +89,13 @@ impl Digest {
             value: blake3::hash(bytes).to_hex().to_string(),
         }
     }
+
+    pub fn from_blake3_bytes(bytes: [u8; 32]) -> Self {
+        Self {
+            algorithm: "blake3".into(),
+            value: bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

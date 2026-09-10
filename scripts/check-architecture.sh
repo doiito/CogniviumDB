@@ -35,7 +35,8 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
   crates/ordered-statistics/Cargo.toml \
   crates/persistent-map/Cargo.toml \
   crates/wal/Cargo.toml \
-  crates/backup-local/Cargo.toml
+  crates/backup-local/Cargo.toml \
+  crates/recovery-pack-local/Cargo.toml
 
 gate_reject_matches 'architecture violation: unsafe block in a safe foundation crate' \
   -n 'unsafe[[:space:]]*\{' \
@@ -62,9 +63,10 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/index-scalar \
   crates/resource-api \
   crates/wal \
-  crates/backup-local
+  crates/backup-local \
+  crates/recovery-pack-local
 
 cargo metadata --offline --no-deps --format-version 1 >/dev/null
 gate_reject_matches 'architecture violation: storage CRC must use the common checksum adapter' \
-  -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local Cargo.toml
+  -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local crates/recovery-pack-local Cargo.toml
 echo 'ARCHITECTURE PASS: source size, dependency direction and safe-core boundaries'

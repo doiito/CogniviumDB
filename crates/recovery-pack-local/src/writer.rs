@@ -1,0 +1,300 @@
+use crate::{
+    PackCompression, PackDescriptor, PublishedPack, RecoveryPackConfig, files,
+    format::{self, FileHeader, PageHeader},
+    model::{FaultPoint, Hooks},
+};
+use cognivium_common::{Digest, Result, StableError, checksum, stream_io::DigestingWriter};
+use std::{
+    fs::{self, OpenOptions},
+    io::{BufWriter, Write},
+    path::Path,
+};
+
+pub fn publish(
+    directory: &Path,
+    config: &RecoveryPackConfig,
+    last_commit_seq: u64,
+    producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
+) -> Result<PublishedPack> {
+    publish_inner(
+        directory,
+        config,
+        last_commit_seq,
+        producer,
+        Hooks::default(),
+    )
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub fn publish_with_faults(
+    directory: &Path,
+    config: &RecoveryPackConfig,
+    last_commit_seq: u64,
+    producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
+    controller: crate::FaultController,
+) -> Result<PublishedPack> {
+    publish_inner(
+        directory,
+        config,
+        last_commit_seq,
+        producer,
+        Hooks { controller },
+    )
+}
+
+fn publish_inner(
+    directory: &Path,
+    config: &RecoveryPackConfig,
+    last_commit_seq: u64,
+    producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
+    hooks: Hooks,
+) -> Result<PublishedPack> {
+    config.validate()?;
+    if last_commit_seq > config.max_records {
+        return Err(format::limit("recovery pack record count exceeds capacity"));
+    }
+    let (inventory, created) = files::prepare(directory, config)?;
+    if created {
+        hooks.hit(FaultPoint::DirectoryCreated)?;
+    }
+    let file_name = files::pack_name(inventory.next_id);
+    let final_path = directory.join(&file_name);
+    let temporary = directory.join(files::temporary_name(inventory.next_id));
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&temporary)
+        .map_err(format::io_error)?;
+    hooks.hit(FaultPoint::TemporaryCreated)?;
+    let mut digesting = DigestingWriter::new(BufWriter::with_capacity(64 * 1024, &mut file));
+    let file_header = format::file_header(FileHeader {
+        page_target: config.page_decoded_bytes as u32,
+        first_seq: u64::from(last_commit_seq > 0),
+        last_seq: last_commit_seq,
+        records: last_commit_seq,
+    });
+    digesting
+        .write_all(&file_header)
+        .map_err(format::io_error)?;
+    hooks.hit(FaultPoint::FileHeaderWritten)?;
+    let mut writer = BodyWriter::new(config, &mut digesting, &hooks)?;
+    producer(&mut |seq, payload| writer.push(seq, payload))?;
+    writer.finish(last_commit_seq)?;
+    let summary = writer.summary;
+    hooks.hit(FaultPoint::BeforeFlush)?;
+    digesting.flush().map_err(format::io_error)?;
+    hooks.hit(FaultPoint::Flushed)?;
+    let (buffered, digest, bytes) = digesting.finish();
+    drop(buffered);
+    if bytes > config.max_file_bytes {
+        return Err(format::limit("recovery pack exceeds file byte capacity"));
+    }
+    hooks.hit(FaultPoint::BeforeFileSync)?;
+    file.sync_all().map_err(format::io_error)?;
+    hooks.hit(FaultPoint::FileSynced)?;
+    hooks.hit(FaultPoint::BeforeLink)?;
+    fs::hard_link(&temporary, &final_path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            StableError::new(
+                "RECOVERY_PACK_CONFLICT",
+                "immutable recovery pack already exists",
+            )
+        } else {
+            format::io_error(error)
+        }
+    })?;
+    hooks.hit(FaultPoint::Linked)?;
+    fs::remove_file(&temporary).map_err(format::io_error)?;
+    hooks.hit(FaultPoint::TemporaryRemoved)?;
+    hooks.hit(FaultPoint::BeforeDirectorySync)?;
+    files::sync_directory(directory)?;
+    hooks.hit(FaultPoint::DirectorySynced)?;
+    Ok(PublishedPack {
+        path: final_path,
+        descriptor: PackDescriptor {
+            format_version: format::FORMAT_VERSION,
+            file_name,
+            bytes,
+            digest: Digest::from_blake3_bytes(digest),
+            first_commit_seq: u64::from(last_commit_seq > 0),
+            last_commit_seq,
+            record_count: last_commit_seq,
+            page_decoded_bytes: config.page_decoded_bytes,
+            page_count: summary.pages,
+            raw_pages: summary.raw_pages,
+            compressed_pages: summary.compressed_pages,
+            compression: config.compression,
+        },
+    })
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Summary {
+    pages: u64,
+    raw_pages: u64,
+    compressed_pages: u64,
+}
+
+struct BodyWriter<'a, W> {
+    config: &'a RecoveryPackConfig,
+    output: &'a mut W,
+    hooks: &'a Hooks,
+    decoded: Vec<u8>,
+    first_seq: u64,
+    records: u32,
+    next_seq: u64,
+    compressor: Option<zstd::bulk::Compressor<'static>>,
+    summary: Summary,
+    written: u64,
+}
+
+impl<'a, W: Write> BodyWriter<'a, W> {
+    fn new(config: &'a RecoveryPackConfig, output: &'a mut W, hooks: &'a Hooks) -> Result<Self> {
+        let mut decoded = Vec::new();
+        decoded
+            .try_reserve_exact(config.page_decoded_bytes)
+            .map_err(|_| format::limit("recovery page allocation failed"))?;
+        Ok(Self {
+            config,
+            output,
+            hooks,
+            decoded,
+            first_seq: 0,
+            records: 0,
+            next_seq: 1,
+            compressor: None,
+            summary: Summary::default(),
+            written: format::FILE_HEADER_BYTES as u64,
+        })
+    }
+
+    fn push(&mut self, seq: u64, payload: &[u8]) -> Result<()> {
+        if seq != self.next_seq {
+            return Err(format::corrupt(
+                "recovery pack input sequence is not contiguous",
+            ));
+        }
+        if payload.len() > self.config.max_record_bytes {
+            return Err(format::limit("recovery record exceeds byte capacity"));
+        }
+        let frame = format::RECORD_HEADER_BYTES
+            .checked_add(payload.len())
+            .ok_or_else(|| format::limit("record frame size overflow"))?;
+        if !self.decoded.is_empty()
+            && self
+                .decoded
+                .len()
+                .checked_add(frame)
+                .is_none_or(|size| size > self.config.page_decoded_bytes)
+        {
+            self.flush_page()?;
+        }
+        if self.decoded.is_empty() {
+            self.first_seq = seq;
+            if frame > self.decoded.capacity() {
+                self.decoded
+                    .try_reserve_exact(frame - self.decoded.capacity())
+                    .map_err(|_| format::limit("dedicated recovery page allocation failed"))?;
+            }
+        }
+        format::push_record(&mut self.decoded, seq, payload)?;
+        self.records = self
+            .records
+            .checked_add(1)
+            .ok_or_else(|| format::limit("page record count overflow"))?;
+        self.next_seq = self
+            .next_seq
+            .checked_add(1)
+            .ok_or_else(|| format::limit("commit sequence exhausted"))?;
+        if self.decoded.len() >= self.config.page_decoded_bytes {
+            self.flush_page()?;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, expected_last: u64) -> Result<()> {
+        self.flush_page()?;
+        let actual_last = self.next_seq - 1;
+        if actual_last != expected_last {
+            return Err(format::corrupt(
+                "producer did not supply declared recovery range",
+            ));
+        }
+        Ok(())
+    }
+
+    fn flush_page(&mut self) -> Result<()> {
+        if self.decoded.is_empty() {
+            return Ok(());
+        }
+        let decoded_crc32 = checksum::hash(&self.decoded);
+        let (codec, encoded) = if self.config.compression == PackCompression::AdaptiveZstdLevel1 {
+            let compressor = match self.compressor.as_mut() {
+                Some(compressor) => compressor,
+                None => self
+                    .compressor
+                    .insert(zstd::bulk::Compressor::new(1).map_err(codec_error)?),
+            };
+            let compressed = compressor.compress(&self.decoded).map_err(codec_error)?;
+            if compressed
+                .len()
+                .checked_add(self.config.min_compression_savings_bytes)
+                .is_some_and(|size| size <= self.decoded.len())
+                && self.decoded.len()
+                    <= compressed
+                        .len()
+                        .saturating_mul(self.config.max_expansion_ratio)
+                        .max(self.config.page_decoded_bytes)
+            {
+                (format::CODEC_ZSTD_LEVEL1, compressed)
+            } else {
+                (format::CODEC_RAW, self.decoded.clone())
+            }
+        } else {
+            (format::CODEC_RAW, self.decoded.clone())
+        };
+        let encoded_len =
+            u32::try_from(encoded.len()).map_err(|_| format::limit("encoded page exceeds u32"))?;
+        let decoded_len = u32::try_from(self.decoded.len())
+            .map_err(|_| format::limit("decoded page exceeds u32"))?;
+        let last_seq = self.next_seq - 1;
+        let header = format::page_header(PageHeader {
+            codec,
+            encoded_bytes: encoded_len,
+            decoded_bytes: decoded_len,
+            records: self.records,
+            first_seq: self.first_seq,
+            last_seq,
+            encoded_crc32: checksum::hash(&encoded),
+            decoded_crc32,
+        });
+        let addition = (header.len() as u64)
+            .checked_add(encoded.len() as u64)
+            .ok_or_else(|| format::limit("file byte count overflow"))?;
+        self.written = self
+            .written
+            .checked_add(addition)
+            .ok_or_else(|| format::limit("file byte count overflow"))?;
+        if self.written > self.config.max_file_bytes {
+            return Err(format::limit("recovery pack exceeds file byte capacity"));
+        }
+        self.output.write_all(&header).map_err(format::io_error)?;
+        self.hooks.hit(FaultPoint::PageHeaderWritten)?;
+        self.output.write_all(&encoded).map_err(format::io_error)?;
+        self.hooks.hit(FaultPoint::PagePayloadWritten)?;
+        self.summary.pages += 1;
+        if codec == format::CODEC_RAW {
+            self.summary.raw_pages += 1;
+        } else {
+            self.summary.compressed_pages += 1;
+        }
+        self.decoded.clear();
+        self.records = 0;
+        Ok(())
+    }
+}
+
+fn codec_error(error: impl std::fmt::Display) -> StableError {
+    StableError::new("RECOVERY_PACK_CODEC", error.to_string())
+}
