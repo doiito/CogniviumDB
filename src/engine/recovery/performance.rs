@@ -7,69 +7,26 @@ use cognivium_testkit::benchmark::{
 use cognivium_testkit::process::copy_tree;
 use serde_json::{Value, json};
 
-fn old_recovery(config: &DatabaseConfig, storage: &LocalStorage) -> (State, usize) {
-    let (_wal, records) = Wal::open_with_config(
+fn sample(config: &DatabaseConfig, storage: &LocalStorage) -> (State, u64, Value) {
+    let before = process_io_counters();
+    let start = Instant::now();
+    let mut proof = RecoveryProof::new(&config.recovery).unwrap();
+    let wal = Wal::open_with_visitor(
         &config.data_dir,
         config.wal.clone(),
         cognivium_wal::OpenMode::Existing,
+        |record| proof.append(record),
     )
     .unwrap();
-    let head = storage.head().unwrap().0;
-    assert!(!authority::needs_migration(storage, head).unwrap());
-    let checkpoint = load_checkpoint_records(storage, head).unwrap();
-    let payloads: BTreeMap<_, _> = checkpoint
-        .iter()
-        .map(|r| (r.commit_seq(), serde_json::to_vec(r).unwrap()))
-        .collect();
-    let retained_bytes = payloads.values().map(Vec::capacity).sum();
-    let mut state = State::default();
-    for record in checkpoint {
-        apply_durable_record(&mut state, record).unwrap();
-    }
-    assert_eq!(state.commit_seq, head);
-    for record in records {
-        if record.commit_seq() <= head {
-            assert_eq!(
-                payloads[&record.commit_seq()],
-                serde_json::to_vec(&record).unwrap()
-            );
-        } else {
-            apply_durable_record(&mut state, record).unwrap();
-        }
-    }
-    (state, retained_bytes)
-}
-
-fn sample(config: &DatabaseConfig, storage: &LocalStorage, new: bool) -> (State, u64, Value) {
-    let before = process_io_counters();
-    let start = Instant::now();
-    let (state, capacity, canonical_bytes) = if new {
-        let mut proof = RecoveryProof::new(&config.recovery).unwrap();
-        let wal = Wal::open_with_visitor(
+    let snapshot = wal.snapshot();
+    proof
+        .attach_anchor(
             &config.data_dir,
-            config.wal.clone(),
-            cognivium_wal::OpenMode::Existing,
-            |record| proof.append(record),
+            &config.recovery,
+            snapshot.retention_anchor.as_ref(),
         )
         .unwrap();
-        let snapshot = wal.snapshot();
-        proof
-            .attach_anchor(
-                &config.data_dir,
-                &config.recovery,
-                snapshot.retention_anchor.as_ref(),
-            )
-            .unwrap();
-        let (state, stats) = proof.restore(config, &wal, storage).unwrap();
-        (
-            state,
-            stats.proof_capacity_bytes,
-            Some(stats.canonical_bytes_hashed),
-        )
-    } else {
-        let (state, bytes) = old_recovery(config, storage);
-        (state, bytes, None)
-    };
+    let (state, stats) = proof.restore(config, &wal, storage).unwrap();
     let ns = u64::try_from(start.elapsed().as_nanos()).unwrap();
     let io = before.zip(process_io_counters()).map(|(a,b)| json!({
         "storage_bytes":[b.storage_bytes[0].saturating_sub(a.storage_bytes[0]),b.storage_bytes[1].saturating_sub(a.storage_bytes[1])],
@@ -78,7 +35,9 @@ fn sample(config: &DatabaseConfig, storage: &LocalStorage, new: bool) -> (State,
     (
         state,
         ns,
-        json!({"capacity_bytes":capacity,"canonical_buffer_bytes":if new { CANONICAL_BUFFER_BYTES } else { 0 },"canonical_bytes_hashed":canonical_bytes,"process_io":io}),
+        json!({"proof_capacity_bytes":stats.proof_capacity_bytes,"canonical_buffer_bytes":CANONICAL_BUFFER_BYTES,
+            "canonical_bytes_hashed":stats.canonical_bytes_hashed,"pack_records":stats.recovery_pack_records,
+            "retained_wal_records":stats.retained_wal_records,"process_io":io}),
     )
 }
 
@@ -169,8 +128,8 @@ fn bounded_recovery_cost_and_complete_engine_open() {
                     pack_config.storage.clone(),
                 )
                 .unwrap();
-                let mut old = Vec::new();
-                let mut new = Vec::new();
+                let mut full_wal = Vec::new();
+                let mut recovery_pack = Vec::new();
                 let mut counters = Vec::new();
                 for round in 0..30 {
                     let mut pair = serde_json::Map::new();
@@ -180,17 +139,25 @@ fn bounded_recovery_cost_and_complete_engine_open() {
                         [true, false]
                     } {
                         let (state, ns, costs) = if candidate {
-                            sample(&pack_config, &pack_storage, true)
+                            sample(&pack_config, &pack_storage)
                         } else {
-                            sample(&full_config, &full_storage, false)
+                            sample(&full_config, &full_storage)
                         };
                         assert_state(&state, count + tail_records);
                         if candidate {
-                            new.push(ns);
+                            recovery_pack.push(ns);
                         } else {
-                            old.push(ns);
+                            full_wal.push(ns);
                         }
-                        pair.insert(if candidate { "new" } else { "old" }.into(), costs);
+                        pair.insert(
+                            if candidate {
+                                "recovery_pack"
+                            } else {
+                                "full_wal"
+                            }
+                            .into(),
+                            costs,
+                        );
                     }
                     counters.push(pair);
                 }
@@ -214,13 +181,14 @@ fn bounded_recovery_cost_and_complete_engine_open() {
             "component_records":count + tail_records,"pack_records":count,"tail_records":tail_records,
             "resource_payload_bytes":4096,"checkpoint_conversion_ns":checkpoint_ns,
             "recovery_pack_bytes":checkpoint.recovery_pack_bytes,
-            "old_component":distribution(&old),"new_component":distribution(&new),"paired_change_ci95":paired_change_ci95(&old,&new),
+            "full_wal_component":distribution(&full_wal),"recovery_pack_component":distribution(&recovery_pack),
+            "pack_relative_to_full_wal_ci95":paired_change_ci95(&full_wal,&recovery_pack),
             "component_counters":counters,"complete_engine_open":distribution(&opens),"complete_engine_verify":distribution(&verifies),"recovery_stats":stats}));
             }
         }
     }
     write_report(report, &json!({"format_version":1,"source_commit":commit,"source_dirty":dirty,"environment":environment,
-        "scope":"Component includes WAL open/sync, checkpoint proof and State rebuild; preopened storage excludes startup deep validation and index construction. Full Engine open measured separately without old full-Engine baseline. capacity old=canonical checkpoint Vec capacities only, new=proof pages+directory; neither is global peak RSS. Software process I/O is not device requests.","cases":cases})).unwrap();
+        "scope":"Paired component paths use the same bounded two-pass proof and State rebuild over identical logical data: one retains full WAL, one uses recovery pack plus tail. Preopened storage excludes startup deep validation and index construction. Full Engine pack open is measured separately. Proof capacity is not global peak RSS. Software process I/O is not device requests.","cases":cases})).unwrap();
 }
 
 fn request(seq: u64) -> ResourceWriteRequest {
