@@ -20,6 +20,15 @@ governed arm 完成 17,280 次、2,516,582,400 bytes，source 与 governor 计�
 
 首轮实现为了统一公平性，把无竞争请求也完整送入 ticket/有序 waiter/scheduler 路径。ADR-0059 已增加同锁内直接 admission 设计：仅当没有已登记 waiter 且容量足够时绕过队列结构，竞争路径和全部公平/硬限额语义保持不变。优化后必须用新的输出文件重跑，首轮原始报告不得覆盖。
 
+## 同锁直接路径复测
+
+- 优化源码：`b9481c0086b3474998989496acb228bb29601b52`。
+- 原始报告：[2026-09-10-io-governor-positioned-fast-path.json](performance-reports/2026-09-10-io-governor-positioned-fast-path.json)，SHA-256 `8c29fe53822fbf0243e8a220b81c6c6e6aa3856c60d212c4d14bc3d83c776f66`。
+- 1 MiB 顺读配对均值 -3.42%，95% 区间 -7.90%～-0.10%；不同运行窗口、热缓存和共享宿主下的小幅负值不能解释为设备提速。
+- 32 KiB 随机页读 baseline/governed P50 为 500.2/656.7 µs、P95 为 665.6/757.9 µs；均值 +30.24%，95% 区间 +25.51%～+33.99%。相对首轮已有改善，但仍明确回归。
+
+计数再次为 17,280 次、2,516,582,400 bytes 且零失败/取消/残留。裁决是不停在同锁优化：ADR-0059 继续冻结原子无竞争 capacity/metrics 与 queue-count 公平屏障设计，排队路径仍使用原 mutex scheduler。该实现完成前不把第二轮称为最终性能结果。
+
 ## 未完成门禁
 
 尚未覆盖队列深度 1/2/4、并发查询与维护、checkpoint/recovery/backup 完整路径、冷缓存、超缓存规模、真实机械 HDD 和原生 ARM64。即使优化后热缓存固定成本下降，也不能据此启用 io_uring、Direct I/O、改变 Raw 默认或声称 HDD SLA 已通过。

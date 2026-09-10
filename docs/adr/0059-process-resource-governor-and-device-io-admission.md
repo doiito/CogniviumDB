@@ -99,3 +99,7 @@ storage contract 必须证明每次真实 file read 都经过 admission，成功
 首轮 production A/B 显示，现有 acquire 即使没有竞争也会分配 ticket、插入 `BTreeMap`、运行加权选择并再次删除 waiter；32 KiB 热缓存页读的固定成本显著。优化只缩短无排队路径，不降低任何硬边界：完成输入/deadline 校验并取得同一 state mutex 后，只有 `waiters.is_empty()` 且 operation/byte 均可容纳时才直接 admission。检查与 reservation 在同一临界区完成，因此新请求不能越过已经登记的 waiter，也不能和排队线程同时超额。
 
 直接路径与 scheduler 路径必须调用同一个 `admit` 记账函数，统一更新全局/class in-flight、峰值、admitted count/bytes 和 wait time。无 waiter 时不消耗加权 schedule slot；一旦任何请求排队，所有后来请求继续进入原公平队列。release、finish、cancel、deadline、故障与 snapshot 语义不变。测试须证明无竞争不产生 queued/ticket、存在 waiter 时直接路径关闭、容量仍受限且两条路径计数一致；之后在相同提交、相同文件和样本顺序下生成第二份报告，保留首轮不利数据。
+
+第二轮同锁直接路径虽降低固定成本，但 32 KiB 热缓存请求仍未达到回归门槛。下一优化把 capacity/metrics 与竞争队列分离：无竞争请求使用原子 operation slot、in-flight bytes 和 class counters；只有排队、公平选择、deadline 清理才持有 queue mutex。queue-count 原子屏障在取得 queue mutex 前发布；fast path 在 reservation 前后各检查屏障，若期间出现 waiter 则回滚容量并触发 queue scheduler。第二次检查是线性化点：在它之后发布的 waiter 排在该已 admission 请求之后，在它之前发布的 waiter 不得被越过。
+
+配置已要求 `max_inflight_bytes >= max_request_bytes × max_inflight_operations`，因此先 CAS 取得一个 operation slot 后，对一个合法请求增加 bytes 不会越过 byte 上限；回滚和 release 均先归还 bytes、再归还 operation。全局及每 class 计数使用 `AtomicU64/AtomicUsize` 与 saturating peak/counter update，x86-64 与 ARM64 均有原生支持；snapshot 在并发中是逐字段近似视图，静止时必须精确归零并与总数一致。queue mutex 一旦 poisoned 必须设置 sticky fence；fast path 在 reservation 前后检查 fence，不能在调度状态损坏后继续旁路 I/O。排队路径、class/workload 公平、同 workload FIFO、deadline、错误码和持久格式均不变。
