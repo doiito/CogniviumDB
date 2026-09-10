@@ -127,6 +127,16 @@ impl ResourceGovernorConfig {
         }
         self.io.validate()
     }
+
+    pub fn validate_child_memory_limit(&self, hard_bytes: usize) -> Result<()> {
+        if hard_bytes == 0 || hard_bytes > self.retained_memory_hard_bytes {
+            return Err(StableError::new(
+                "RESOURCE_GOVERNOR_CONFIG",
+                "memory pool hard limit must fit the process retained-memory limit",
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn invalid() -> StableError {

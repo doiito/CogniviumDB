@@ -3,6 +3,7 @@
 mod config;
 mod context;
 mod io;
+mod registry;
 pub mod stream_io;
 
 use cognivium_common::{Digest, MemoryUsage, Result, SharedMemoryBudget, StableError};
@@ -13,6 +14,9 @@ pub use context::{IoContext, IoContextGuard, current_io_context, current_io_cont
 pub use io::{
     DeviceIoGovernor, DeviceIoSnapshot, IoClass, IoClassSnapshot, IoOutcome, IoPermit, IoRequest,
     IoRequestKind, WorkloadId,
+};
+pub use registry::{
+    DeviceIdentity, DeviceIoRegistry, DeviceIoRegistrySnapshot, RegisteredDeviceIoSnapshot,
 };
 
 #[derive(Debug, Clone)]
@@ -32,7 +36,21 @@ pub struct ResourceGovernorSnapshot {
 
 impl ResourceGovernor {
     pub fn new(config: ResourceGovernorConfig) -> Result<Self> {
+        let device_io = DeviceIoGovernor::new(config.io.clone())?;
+        Self::with_device_io(config, device_io)
+    }
+
+    pub fn with_device_io(
+        config: ResourceGovernorConfig,
+        device_io: DeviceIoGovernor,
+    ) -> Result<Self> {
         config.validate()?;
+        if device_io.config() != &config.io {
+            return Err(StableError::new(
+                "RESOURCE_GOVERNOR_CONFIG",
+                "injected device governor does not match the resource policy",
+            ));
+        }
         let encoded = serde_json::to_vec(&config).map_err(|error| {
             StableError::new(
                 "RESOURCE_GOVERNOR_CONFIG",
@@ -40,7 +58,6 @@ impl ResourceGovernor {
             )
         })?;
         let retained_memory = SharedMemoryBudget::new(config.retained_memory_hard_bytes);
-        let device_io = DeviceIoGovernor::new(config.io.clone())?;
         Ok(Self {
             config,
             config_digest: Digest::blake3(&encoded),
@@ -58,12 +75,7 @@ impl ResourceGovernor {
     }
 
     pub fn memory_pool(&self, hard_bytes: usize) -> Result<SharedMemoryBudget> {
-        if hard_bytes == 0 || hard_bytes > self.config.retained_memory_hard_bytes {
-            return Err(StableError::new(
-                "RESOURCE_GOVERNOR_CONFIG",
-                "memory pool hard limit must fit the process retained-memory limit",
-            ));
-        }
+        self.config.validate_child_memory_limit(hard_bytes)?;
         Ok(self.retained_memory.child(hard_bytes))
     }
 
@@ -113,5 +125,19 @@ mod tests {
         assert_eq!(first.config_digest, second.config_digest);
         assert_eq!(first.retained_memory.used, 0);
         assert_eq!(first.device_io.device_label, "database-root");
+    }
+
+    #[test]
+    fn injected_device_policy_must_match_exactly() {
+        let config = ResourceGovernorConfig::default();
+        let mut different = config.io.clone();
+        different.max_queued_operations += 1;
+        let device_io = DeviceIoGovernor::new(different).unwrap();
+        assert_eq!(
+            ResourceGovernor::with_device_io(config, device_io)
+                .unwrap_err()
+                .code,
+            "RESOURCE_GOVERNOR_CONFIG"
+        );
     }
 }

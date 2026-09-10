@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
 
-use cognivium_resource_governor::IoClass;
+use cognivium_resource_governor::{DeviceIdentity, DeviceIoRegistry, IoClass};
+
+use crate::device_io::{DatabaseRuntime, DeviceIdentityResolver};
 
 use super::*;
 
@@ -98,4 +102,116 @@ fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
     );
     assert_eq!(bulk.device_io.inflight_operations, 0);
     assert_eq!(bulk.device_io.inflight_bytes, 0);
+}
+
+#[derive(Debug)]
+struct FixedDevice;
+
+impl DeviceIdentityResolver for FixedDevice {
+    fn identify_directory(&self, _path: &Path) -> Result<DeviceIdentity> {
+        DeviceIdentity::parse("fixed-device").map_err(resource_error)
+    }
+}
+
+#[test]
+fn shared_runtime_combines_database_domains_and_rejects_policy_conflicts_pre_format() {
+    let runtime = DatabaseRuntime::new(DeviceIoRegistry::new(2).unwrap(), Arc::new(FixedDevice));
+    let parent = tempfile::tempdir().unwrap();
+    let first_root = parent.path().join("first");
+    let second_root = parent.path().join("second");
+    let first =
+        Database::open_with_runtime(DatabaseConfig::new(&first_root), runtime.clone()).unwrap();
+    let second =
+        Database::open_with_runtime(DatabaseConfig::new(&second_root), runtime.clone()).unwrap();
+    assert_eq!(
+        first
+            .metrics()
+            .unwrap()
+            .device_io_registry
+            .registered_devices,
+        1
+    );
+    let before = second
+        .metrics()
+        .unwrap()
+        .resource_governor
+        .device_io
+        .classes[&IoClass::CommitRecovery]
+        .completed_bytes_total;
+    first
+        .ingest("tenant-shared", "shared-write", input())
+        .unwrap();
+    let after = second
+        .metrics()
+        .unwrap()
+        .resource_governor
+        .device_io
+        .classes[&IoClass::CommitRecovery]
+        .completed_bytes_total;
+    assert!(after > before);
+
+    let conflict_root = parent.path().join("conflict");
+    let mut conflict = DatabaseConfig::new(&conflict_root);
+    conflict.resources.io.max_queued_operations += 1;
+    assert!(matches!(
+        Database::open_with_runtime(conflict, runtime),
+        Err(Error::InvalidInput(message)) if message.contains("DEVICE_IO_CONFIG_CONFLICT")
+    ));
+    assert!(!conflict_root.exists());
+}
+
+#[derive(Debug)]
+struct SplitDevice {
+    destination: std::path::PathBuf,
+}
+
+impl DeviceIdentityResolver for SplitDevice {
+    fn identify_directory(&self, path: &Path) -> Result<DeviceIdentity> {
+        let identity = if path.starts_with(&self.destination) {
+            "destination-device"
+        } else {
+            "source-device"
+        };
+        DeviceIdentity::parse(identity).map_err(resource_error)
+    }
+}
+
+#[test]
+fn backup_uses_destination_domain_for_copy_and_validation() {
+    let source_parent = tempfile::tempdir().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let runtime = DatabaseRuntime::new(
+        DeviceIoRegistry::new(2).unwrap(),
+        Arc::new(SplitDevice {
+            destination: destination.path().to_path_buf(),
+        }),
+    );
+    let db = Database::open_with_runtime(
+        DatabaseConfig::new(source_parent.path().join("database")),
+        runtime,
+    )
+    .unwrap();
+    db.ingest("tenant-split", "split-write", input()).unwrap();
+    db.backup(&destination.path().join("snapshot")).unwrap();
+    let metrics = db.metrics().unwrap();
+    assert_eq!(metrics.device_io_registry.registered_devices, 2);
+    let source = metrics
+        .device_io_registry
+        .devices
+        .iter()
+        .find(|entry| entry.identity.as_str() == "source-device")
+        .unwrap();
+    let destination = metrics
+        .device_io_registry
+        .devices
+        .iter()
+        .find(|entry| entry.identity.as_str() == "destination-device")
+        .unwrap();
+    assert!(source.io.classes[&IoClass::Bulk].completed_bytes_total > 0);
+    assert!(destination.io.classes[&IoClass::Bulk].completed_bytes_total > 0);
+    assert!(destination.io.classes[&IoClass::Bulk].metadata_admitted_total > 0);
+    for snapshot in [&source.io, &destination.io] {
+        assert_eq!(snapshot.inflight_operations, 0);
+        assert_eq!(snapshot.inflight_bytes, 0);
+    }
 }

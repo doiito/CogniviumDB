@@ -46,6 +46,7 @@ use cognivium_storage_local::{LocalStorage, LocalStorageConfig, StorageResources
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use cognivium_vector_graph::DeterministicLayeredGraph;
 
+use crate::device_io::DatabaseRuntime;
 use crate::error::{Error, Result};
 use crate::model::*;
 use crate::retrieval;
@@ -354,6 +355,7 @@ pub struct MetricsSnapshot {
     pub wal: crate::wal::WalSnapshot,
     pub recovery: RecoveryStats,
     pub resource_governor: cognivium_resource_governor::ResourceGovernorSnapshot,
+    pub device_io_registry: cognivium_resource_governor::DeviceIoRegistrySnapshot,
 }
 
 #[derive(Debug)]
@@ -364,6 +366,7 @@ pub struct Database {
     wal_health: cognivium_wal::WalHealth,
     recovery_stats: RecoveryStats,
     resource_governor: ResourceGovernor,
+    device_io_runtime: DatabaseRuntime,
     commit_lock: Mutex<()>,
     metrics: Metrics,
     claim_index: RwLock<Arc<dyn MutableIndex>>,
@@ -409,23 +412,33 @@ struct PendingRebuild {
 
 impl Database {
     pub fn open(config: DatabaseConfig) -> Result<Self> {
+        Self::open_with_runtime(config, DatabaseRuntime::default())
+    }
+
+    pub fn open_with_runtime(config: DatabaseConfig, runtime: DatabaseRuntime) -> Result<Self> {
         config.wal.validate().map_err(wal::map_error)?;
         config.storage.validate().map_err(storage_error)?;
+        config.resources.validate().map_err(resource_error)?;
+        config
+            .resources
+            .validate_child_memory_limit(config.storage.memtable_retained_hard_bytes)
+            .map_err(resource_error)?;
+        let mut proof = recovery::RecoveryProof::new(&config.recovery)?;
+        let bootstrap_io =
+            runtime.acquire_target_directory(&config.data_dir, &config.resources.io)?;
+        let root_io_context = IoContext::commit_recovery();
+        create_data_directory(&config.data_dir, &bootstrap_io, root_io_context)?;
+        let device_io =
+            runtime.acquire_existing_directory(&config.data_dir, &config.resources.io)?;
         let resource_governor =
-            ResourceGovernor::new(config.resources.clone()).map_err(resource_error)?;
+            ResourceGovernor::with_device_io(config.resources.clone(), device_io)
+                .map_err(resource_error)?;
         let storage_resources = StorageResources::new(
             resource_governor
                 .memory_pool(config.storage.memtable_retained_hard_bytes)
                 .map_err(resource_error)?,
             resource_governor.device_io().clone(),
         );
-        let mut proof = recovery::RecoveryProof::new(&config.recovery)?;
-        let root_io_context = IoContext::commit_recovery();
-        create_data_directory(
-            &config.data_dir,
-            resource_governor.device_io(),
-            root_io_context,
-        )?;
         let lock = DatabaseLock::acquire(
             &config.data_dir,
             resource_governor.device_io(),
@@ -580,6 +593,7 @@ impl Database {
             wal_health,
             recovery_stats,
             resource_governor,
+            device_io_runtime: runtime,
             commit_lock: Mutex::new(()),
             metrics,
             claim_index: RwLock::new(indexes.claim),

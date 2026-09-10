@@ -25,9 +25,15 @@ impl Database {
         >,
         #[cfg(not(feature = "fault-injection"))] _controller: Option<()>,
     ) -> Result<BackupManifest> {
+        let output_parent = output.parent().filter(|path| !path.as_os_str().is_empty());
+        let output_parent = output_parent.unwrap_or_else(|| Path::new("."));
+        let destination_io = self
+            .device_io_runtime
+            .acquire_existing_directory(output_parent, &self.config.resources.io)?;
         let _commit_guard = self.lock_commit()?;
-        let backup_io = BackupIo::shared(
+        let backup_io = BackupIo::new(
             self.resource_governor.device_io().clone(),
+            destination_io,
             cognivium_resource_governor::IoContext::bulk(),
         );
         let seq = self.state.read().map_err(lock_error)?.commit_seq;
@@ -127,13 +133,14 @@ impl Database {
             }
         }
         drop(artifact_io_scope);
+        let validation_io = backup_io.destination().clone();
         let validate = |target: &Path| -> cognivium_common::Result<()> {
             let mut target_config = self.config.clone();
             target_config.data_dir = target.to_path_buf();
             recovery::visit_validated_records(
                 &target_config,
                 &wal_snapshot,
-                self.resource_governor.device_io(),
+                &validation_io,
                 cognivium_resource_governor::IoContext::bulk(),
                 |_| Ok(()),
             )
