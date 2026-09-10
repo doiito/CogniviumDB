@@ -1,0 +1,125 @@
+//! Engine ownership of recovery-pack provider selection and WAL anchor binding.
+use super::*;
+use cognivium_common::StableError;
+use cognivium_recovery_pack_local::{PackDescriptor, PublishedPack, RecoveryPackConfig};
+use cognivium_wal::WalRetentionAnchor;
+
+pub(super) const PROVIDER: &str = "cognivium.recovery-pack.local.v1";
+const DIRECTORY: &str = "recovery";
+
+pub(super) fn directory(database_dir: &Path) -> PathBuf {
+    database_dir.join(DIRECTORY)
+}
+
+pub(super) fn anchor_from_descriptor(descriptor: &PackDescriptor) -> Result<WalRetentionAnchor> {
+    let provider_descriptor = serde_json::to_value(descriptor)?;
+    Ok(WalRetentionAnchor {
+        commit_seq: descriptor.last_commit_seq,
+        provider: PROVIDER.into(),
+        artifact_path: format!("{DIRECTORY}/{}", descriptor.file_name),
+        artifact_format_version: descriptor.format_version,
+        artifact_bytes: descriptor.bytes,
+        artifact_digest: descriptor.digest.clone(),
+        first_commit_seq: descriptor.first_commit_seq,
+        last_commit_seq: descriptor.last_commit_seq,
+        record_count: descriptor.record_count,
+        provider_descriptor,
+    })
+}
+
+pub(super) fn descriptor_from_anchor(anchor: &WalRetentionAnchor) -> Result<PackDescriptor> {
+    if anchor.provider != PROVIDER {
+        return Err(Error::IncompatibleFormat(format!(
+            "unsupported WAL retention provider {}",
+            anchor.provider
+        )));
+    }
+    let descriptor: PackDescriptor = serde_json::from_value(anchor.provider_descriptor.clone())
+        .map_err(|error| corrupt_message(format!("invalid recovery pack descriptor: {error}")))?;
+    let expected_path = format!("{DIRECTORY}/{}", descriptor.file_name);
+    if anchor.commit_seq == 0
+        || anchor.artifact_path != expected_path
+        || anchor.artifact_format_version != descriptor.format_version
+        || anchor.artifact_bytes != descriptor.bytes
+        || anchor.artifact_digest != descriptor.digest
+        || anchor.first_commit_seq != descriptor.first_commit_seq
+        || anchor.last_commit_seq != descriptor.last_commit_seq
+        || anchor.record_count != descriptor.record_count
+        || descriptor.first_commit_seq != 1
+        || descriptor.last_commit_seq != anchor.commit_seq
+        || descriptor.record_count != anchor.commit_seq
+    {
+        return Err(corrupt_message(
+            "WAL retention anchor and recovery pack descriptor disagree",
+        ));
+    }
+    Ok(descriptor)
+}
+
+pub(super) fn visit(
+    database_dir: &Path,
+    config: &RecoveryPackConfig,
+    descriptor: &PackDescriptor,
+    mut visitor: impl FnMut(u64, &[u8]) -> Result<()>,
+) -> Result<cognivium_recovery_pack_local::PackInspection> {
+    let mut callback_error = None;
+    let result = cognivium_recovery_pack_local::visit(
+        &directory(database_dir),
+        descriptor,
+        config,
+        |seq, payload| match visitor(seq, payload) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                callback_error = Some(error);
+                Err(StableError::new(
+                    "RECOVERY_PACK_VISITOR",
+                    "recovery pack record validation failed",
+                ))
+            }
+        },
+    );
+    match callback_error {
+        Some(error) => Err(error),
+        None => result.map_err(provider_error),
+    }
+}
+
+pub(super) fn publish(
+    database_dir: &Path,
+    config: &RecoveryPackConfig,
+    last_commit_seq: u64,
+    producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
+) -> Result<PublishedPack> {
+    let mut producer = Some(producer);
+    let mut callback_error = None;
+    let result = cognivium_recovery_pack_local::publish(
+        &directory(database_dir),
+        config,
+        last_commit_seq,
+        |provider_sink| {
+            let mut sink =
+                |seq, payload: &[u8]| provider_sink(seq, payload).map_err(provider_error);
+            match producer.take().expect("recovery pack producer called once")(&mut sink) {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    callback_error = Some(error);
+                    Err(StableError::new(
+                        "RECOVERY_PACK_PRODUCER",
+                        "recovery pack source traversal failed",
+                    ))
+                }
+            }
+        },
+    );
+    match callback_error {
+        Some(error) => Err(error),
+        None => result.map_err(provider_error),
+    }
+}
+
+pub(super) fn provider_error(error: StableError) -> Error {
+    Error::RecoveryRequired {
+        code: error.code,
+        message: error.message,
+    }
+}

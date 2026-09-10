@@ -643,14 +643,24 @@ fn checkpoint_and_backup_restore_preserve_durable_state() {
     }
     let checkpoint = db.checkpoint().unwrap();
     assert_eq!(checkpoint.commit_seq, 3);
+    assert_eq!(checkpoint.retention_anchor, 3);
+    assert!(checkpoint.recovery_pack_bytes > 0);
     db.ingest("t", "key-after-checkpoint", input()).unwrap();
     let manifest = db.backup(&backup).unwrap();
     assert_eq!(manifest.commit_seq, 4);
     assert!(manifest.files.contains_key("base/MANIFEST.json"));
+    assert!(
+        manifest
+            .files
+            .keys()
+            .any(|name| name.starts_with("recovery/PACK-"))
+    );
     drop(db);
 
     let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
     assert_eq!(restored.verify().unwrap().commit_seq, 4);
+    assert_eq!(restored.recovery_stats.recovery_pack_records, 3);
+    assert_eq!(restored.recovery_stats.retained_wal_records, 1);
     assert_eq!(restored.current_claims("t", 1, None, 10).unwrap().len(), 4);
 }
 

@@ -1,6 +1,7 @@
 //! Recovery coordination; the proof budget excludes business State and indexes.
 use super::*;
 use cognivium_common::{StableError, ordinal_proof::OrdinalProofTable, stream_io::DigestWriter};
+use cognivium_recovery_pack_local::PackDescriptor;
 use cognivium_storage_api::{SnapshotReader, SnapshotRow};
 use std::io::BufWriter;
 
@@ -16,12 +17,14 @@ mod tests;
 #[derive(Debug, Clone, Serialize)]
 pub struct RecoveryConfig {
     pub proof_budget_bytes: usize,
+    pub pack: RecoveryPackConfig,
 }
 
 impl Default for RecoveryConfig {
     fn default() -> Self {
         Self {
             proof_budget_bytes: 64 * 1024 * 1024,
+            pack: RecoveryPackConfig::default(),
         }
     }
 }
@@ -33,6 +36,9 @@ impl RecoveryConfig {
                 "recovery proof budget must be 64 bytes..1 GiB".into(),
             ));
         }
+        self.pack
+            .validate()
+            .map_err(|error| Error::InvalidInput(error.to_string()))?;
         Ok(())
     }
 }
@@ -40,16 +46,26 @@ impl RecoveryConfig {
 #[derive(Debug, Clone, Serialize)]
 pub struct RecoveryStats {
     pub wal_records: u64,
+    pub retained_wal_records: u64,
+    pub recovery_pack_records: u64,
+    pub recovery_pack_bytes: u64,
+    pub recovery_pack_pages: u64,
+    pub recovery_pack_raw_pages: u64,
+    pub recovery_pack_compressed_pages: u64,
+    pub recovery_anchor: u64,
     pub checkpoint_records: u64,
     pub proof_capacity_bytes: usize,
     pub proof_budget_bytes: usize,
     pub wal_scan_passes: u64,
+    pub recovery_pack_scan_passes: u64,
     pub canonical_bytes_hashed: u64,
     pub canonical_buffer_bytes: usize,
 }
 
 pub(super) struct RecoveryProof {
-    table: OrdinalProofTable,
+    prefix: Option<OrdinalProofTable>,
+    tail: Option<OrdinalProofTable>,
+    pack: Option<PackDescriptor>,
     canonical_bytes: u64,
     budget: usize,
 }
@@ -58,7 +74,9 @@ impl RecoveryProof {
     pub fn new(config: &RecoveryConfig) -> Result<Self> {
         config.validate()?;
         Ok(Self {
-            table: OrdinalProofTable::new(config.proof_budget_bytes).map_err(proof_error)?,
+            prefix: None,
+            tail: None,
+            pack: None,
             canonical_bytes: 0,
             budget: config.proof_budget_bytes,
         })
@@ -87,9 +105,156 @@ impl RecoveryProof {
 
     pub fn append(&mut self, record: DurableRecord) -> Result<()> {
         let digest = self.fingerprint(&record)?;
-        self.table
+        if self.tail.is_none() {
+            self.tail = Some(
+                OrdinalProofTable::with_first(record.commit_seq(), self.budget)
+                    .map_err(proof_error)?,
+            );
+        }
+        self.tail
+            .as_mut()
+            .expect("tail initialized")
             .append(record.commit_seq(), digest)
             .map_err(proof_error)
+    }
+
+    pub fn attach_anchor(
+        &mut self,
+        database_dir: &Path,
+        config: &RecoveryConfig,
+        anchor: Option<&cognivium_wal::WalRetentionAnchor>,
+    ) -> Result<()> {
+        let Some(anchor) = anchor else {
+            if self
+                .tail
+                .as_ref()
+                .is_some_and(|tail| tail.first_ordinal() != 1)
+            {
+                return Err(corrupt_message("unanchored WAL does not start at commit 1"));
+            }
+            return Ok(());
+        };
+        let descriptor = recovery_pack::descriptor_from_anchor(anchor)?;
+        let expected_tail = anchor
+            .commit_seq
+            .checked_add(1)
+            .ok_or_else(|| corrupt_message("recovery anchor exhausts commit sequence"))?;
+        if self
+            .tail
+            .as_ref()
+            .is_some_and(|tail| tail.first_ordinal() != expected_tail)
+        {
+            return Err(corrupt_message(
+                "retained WAL does not begin after the recovery anchor",
+            ));
+        }
+        let tail_bytes = self
+            .tail
+            .as_ref()
+            .map_or(0, OrdinalProofTable::allocated_bytes);
+        let remaining = self.budget.checked_sub(tail_bytes).ok_or_else(|| {
+            proof_error(StableError::new(
+                "ORDINAL_PROOF_BUDGET",
+                "retained WAL proof exceeds recovery budget",
+            ))
+        })?;
+        let mut prefix = OrdinalProofTable::new(remaining).map_err(proof_error)?;
+        recovery_pack::visit(
+            database_dir,
+            &config.pack,
+            &descriptor,
+            |physical_seq, payload| {
+                let record = decode_pack_record(physical_seq, payload)?;
+                let digest = self.fingerprint(&record)?;
+                prefix.append(physical_seq, digest).map_err(proof_error)
+            },
+        )?;
+        if prefix.last_ordinal() != Some(anchor.commit_seq)
+            || prefix.len() != anchor.commit_seq
+            || prefix
+                .allocated_bytes()
+                .checked_add(tail_bytes)
+                .is_none_or(|bytes| bytes > self.budget)
+        {
+            return Err(corrupt_message(
+                "recovery pack proof does not cover its retention anchor",
+            ));
+        }
+        self.prefix = Some(prefix);
+        self.pack = Some(descriptor);
+        Ok(())
+    }
+
+    fn anchor(&self) -> u64 {
+        self.pack.as_ref().map_or(0, |pack| pack.last_commit_seq)
+    }
+
+    fn validated_head(&self) -> Result<u64> {
+        let anchor = self.anchor();
+        match &self.tail {
+            Some(tail) => {
+                let expected = anchor
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt_message("recovery sequence exhausted"))?;
+                if tail.first_ordinal() != expected {
+                    return Err(corrupt_message("recovery proof has a sequence gap"));
+                }
+                anchor
+                    .checked_add(tail.len())
+                    .ok_or_else(|| corrupt_message("recovery sequence overflow"))
+            }
+            None => Ok(anchor),
+        }
+    }
+
+    fn matches(&self, seq: u64, digest: &[u8; 32]) -> Result<()> {
+        if seq <= self.anchor() {
+            self.prefix
+                .as_ref()
+                .ok_or_else(|| corrupt_message("recovery pack proof is missing"))?
+                .matches(seq, digest)
+                .map_err(proof_error)
+        } else {
+            self.tail
+                .as_ref()
+                .ok_or_else(|| corrupt_message("retained WAL proof is missing"))?
+                .matches(seq, digest)
+                .map_err(proof_error)
+        }
+    }
+
+    fn match_and_mark(&mut self, seq: u64, digest: &[u8; 32]) -> Result<()> {
+        if seq <= self.anchor() {
+            self.prefix
+                .as_mut()
+                .ok_or_else(|| corrupt_message("recovery pack proof is missing"))?
+                .match_and_mark(seq, digest)
+                .map_err(proof_error)
+        } else {
+            self.tail
+                .as_mut()
+                .ok_or_else(|| corrupt_message("retained WAL proof is missing"))?
+                .match_and_mark(seq, digest)
+                .map_err(proof_error)
+        }
+    }
+
+    fn marked(&self) -> u64 {
+        self.prefix
+            .as_ref()
+            .map_or(0, OrdinalProofTable::marked)
+            .saturating_add(self.tail.as_ref().map_or(0, OrdinalProofTable::marked))
+    }
+
+    fn allocated_bytes(&self) -> usize {
+        self.prefix
+            .as_ref()
+            .map_or(0, OrdinalProofTable::allocated_bytes)
+            .saturating_add(
+                self.tail
+                    .as_ref()
+                    .map_or(0, OrdinalProofTable::allocated_bytes),
+            )
     }
 
     fn checkpoint_row(&mut self, row: &SnapshotRow, head: u64) -> Result<()> {
@@ -111,7 +276,7 @@ impl RecoveryProof {
             )));
         }
         let digest = self.fingerprint(&record)?;
-        self.table.match_and_mark(seq, &digest).map_err(|error| {
+        self.match_and_mark(seq, &digest).map_err(|error| {
             corrupt_message(format!(
                 "checkpoint and WAL disagree at commit {seq}: {error}"
             ))
@@ -119,9 +284,10 @@ impl RecoveryProof {
     }
 
     fn checkpoint(&mut self, snapshot: &dyn SnapshotReader, head: u64) -> Result<()> {
-        if head > self.table.len() {
+        let validated_head = self.validated_head()?;
+        if head < self.anchor() || head > validated_head {
             return Err(corrupt_message(
-                "checkpoint head is newer than WAL durable head",
+                "checkpoint head is outside recovery pack and WAL coverage",
             ));
         }
         snapshot
@@ -134,10 +300,10 @@ impl RecoveryProof {
                 Ok(true)
             })
             .map_err(storage_error)?;
-        if self.table.marked() != head {
+        if self.marked() != head {
             return Err(corrupt_message(format!(
                 "checkpoint sequence mismatch: expected {head} records, verified {}",
-                self.table.marked()
+                self.marked()
             )));
         }
         Ok(())
@@ -159,17 +325,31 @@ impl RecoveryProof {
         )?;
         let migrate = authority::needs_migration(storage, head)?;
         let mut state = State::default();
+        if let Some(descriptor) = self.pack.clone() {
+            recovery_pack::visit(
+                &config.data_dir,
+                &config.recovery.pack,
+                &descriptor,
+                |physical_seq, payload| {
+                    let record = decode_pack_record(physical_seq, payload)?;
+                    let digest = self.fingerprint(&record)?;
+                    self.matches(physical_seq, &digest)?;
+                    apply_durable_record(&mut state, record)
+                },
+            )?;
+        }
         let inspection = wal::visit_records(&config.data_dir, &config.wal, |record| {
             let seq = record.commit_seq();
             let digest = self.fingerprint(&record)?;
-            self.table.matches(seq, &digest).map_err(proof_error)?;
+            self.matches(seq, &digest)?;
             if seq > head {
                 publish_storage_record(storage, &state, &record, !migrate)?;
             }
             apply_durable_record(&mut state, record)
         })?;
         check_inspection(&inspection, &wal.snapshot())?;
-        if state.commit_seq != self.table.len() {
+        let validated_head = self.validated_head()?;
+        if state.commit_seq != validated_head {
             return Err(corrupt_message(
                 "replay did not reach the validated WAL head",
             ));
@@ -178,16 +358,41 @@ impl RecoveryProof {
             authority::migrate(storage, &state)?;
         }
         let stats = RecoveryStats {
-            wal_records: self.table.len(),
-            checkpoint_records: self.table.marked(),
-            proof_capacity_bytes: self.table.allocated_bytes(),
+            wal_records: validated_head,
+            retained_wal_records: self.tail.as_ref().map_or(0, OrdinalProofTable::len),
+            recovery_pack_records: self.anchor(),
+            recovery_pack_bytes: self.pack.as_ref().map_or(0, |pack| pack.bytes),
+            recovery_pack_pages: self.pack.as_ref().map_or(0, |pack| pack.page_count),
+            recovery_pack_raw_pages: self.pack.as_ref().map_or(0, |pack| pack.raw_pages),
+            recovery_pack_compressed_pages: self
+                .pack
+                .as_ref()
+                .map_or(0, |pack| pack.compressed_pages),
+            recovery_anchor: self.anchor(),
+            checkpoint_records: self.marked(),
+            proof_capacity_bytes: self.allocated_bytes(),
             proof_budget_bytes: self.budget,
             wal_scan_passes: 2,
+            recovery_pack_scan_passes: u64::from(self.pack.is_some()) * 2,
             canonical_bytes_hashed: self.canonical_bytes,
             canonical_buffer_bytes: CANONICAL_BUFFER_BYTES,
         };
         Ok((state, stats))
     }
+}
+
+fn decode_pack_record(physical_seq: u64, payload: &[u8]) -> Result<DurableRecord> {
+    let record: DurableRecord = serde_json::from_slice(payload).map_err(|error| {
+        corrupt_message(format!(
+            "recovery pack contains an invalid durable record: {error}"
+        ))
+    })?;
+    if record.commit_seq() != physical_seq || record.format_version() != 1 {
+        return Err(corrupt_message(
+            "recovery pack physical and durable record sequences disagree",
+        ));
+    }
+    Ok(record)
 }
 
 fn proof_error(error: StableError) -> Error {
@@ -214,6 +419,7 @@ fn check_inspection(
         || actual.manifest.current_segment_id != expected.current_segment_id
         || actual.manifest.current_frame_version != expected.current_frame_version
         || actual.manifest.sealed.len() != expected.sealed_segments
+        || actual.manifest.retention_anchor != expected.retention_anchor
     {
         return Err(corrupt_message(
             "WAL changed since validated open or contains an incomplete live tail",
@@ -222,28 +428,94 @@ fn check_inspection(
     Ok(())
 }
 
+pub(super) fn visit_validated_records(
+    config: &DatabaseConfig,
+    expected: &wal::WalSnapshot,
+    mut visitor: impl FnMut(DurableRecord) -> Result<()>,
+) -> Result<()> {
+    let mut next_seq = 1_u64;
+    if let Some(anchor) = &expected.retention_anchor {
+        let descriptor = recovery_pack::descriptor_from_anchor(anchor)?;
+        recovery_pack::visit(
+            &config.data_dir,
+            &config.recovery.pack,
+            &descriptor,
+            |physical_seq, payload| {
+                if physical_seq != next_seq {
+                    return Err(corrupt_message("recovery history contains a sequence gap"));
+                }
+                let record = decode_pack_record(physical_seq, payload)?;
+                visitor(record)?;
+                next_seq = next_seq
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt_message("recovery sequence exhausted"))?;
+                Ok(())
+            },
+        )?;
+    }
+    let inspection = wal::visit_records(&config.data_dir, &config.wal, |record| {
+        if record.commit_seq() != next_seq {
+            return Err(corrupt_message("recovery history contains a sequence gap"));
+        }
+        visitor(record)?;
+        next_seq = next_seq
+            .checked_add(1)
+            .ok_or_else(|| corrupt_message("recovery sequence exhausted"))?;
+        Ok(())
+    })?;
+    check_inspection(&inspection, expected)?;
+    if next_seq.checked_sub(1) != Some(expected.head) {
+        return Err(corrupt_message(
+            "recovery history does not reach the validated WAL head",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn publish_checkpoint_pack(
+    config: &DatabaseConfig,
+    expected: &wal::WalSnapshot,
+    storage: &LocalStorage,
+) -> Result<cognivium_recovery_pack_local::PublishedPack> {
+    if expected.head == 0 {
+        return Err(Error::InvalidInput(
+            "an empty database does not require a recovery pack".into(),
+        ));
+    }
+    let published = recovery_pack::publish(
+        &config.data_dir,
+        &config.recovery.pack,
+        expected.head,
+        |sink| {
+            visit_validated_records(config, expected, |record| {
+                let seq = record.commit_seq();
+                let payload = serde_json::to_vec(&record)?;
+                sink(seq, &payload)
+            })
+        },
+    )?;
+    let anchor = recovery_pack::anchor_from_descriptor(&published.descriptor)?;
+    let mut proof = RecoveryProof::new(&config.recovery)?;
+    proof.attach_anchor(&config.data_dir, &config.recovery, Some(&anchor))?;
+    proof.checkpoint(
+        storage
+            .snapshot(CommitSeq(expected.head))
+            .map_err(storage_error)?
+            .as_ref(),
+        expected.head,
+    )?;
+    Ok(published)
+}
+
 pub(super) fn verify_stream(
     config: &DatabaseConfig,
     expected: &wal::WalSnapshot,
 ) -> Result<VerificationReport> {
     let mut state = State::default();
-    let inspection = wal::visit_records(&config.data_dir, &config.wal, |record| {
-        if let DurableRecord::Knowledge(knowledge) = &record
-            && let Some(claim) = &knowledge.claim
-        {
-            let item = knowledge.evidence.as_ref().ok_or_else(|| {
-                corrupt_message(format!("claim {} has no evidence transaction", claim.id))
-            })?;
-            if !claim.evidence_ids.contains(&item.id) || claim.tenant_id != item.tenant_id {
-                return Err(corrupt_message(format!(
-                    "claim {} evidence linkage invalid",
-                    claim.id
-                )));
-            }
-        }
+    visit_validated_records(config, expected, |record| {
+        validate_semantic_record(&record)?;
         apply_durable_record(&mut state, record)
     })?;
-    check_inspection(&inspection, expected)?;
     Ok(VerificationReport {
         valid: true,
         transaction_count: usize::try_from(state.commit_seq)
@@ -252,4 +524,21 @@ pub(super) fn verify_stream(
         claims: state.claims.len(),
         evidence: state.evidence.len(),
     })
+}
+
+fn validate_semantic_record(record: &DurableRecord) -> Result<()> {
+    if let DurableRecord::Knowledge(knowledge) = record
+        && let Some(claim) = &knowledge.claim
+    {
+        let item = knowledge.evidence.as_ref().ok_or_else(|| {
+            corrupt_message(format!("claim {} has no evidence transaction", claim.id))
+        })?;
+        if !claim.evidence_ids.contains(&item.id) || claim.tenant_id != item.tenant_id {
+            return Err(corrupt_message(format!(
+                "claim {} evidence linkage invalid",
+                claim.id
+            )));
+        }
+    }
+    Ok(())
 }

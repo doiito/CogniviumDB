@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use cognivium_wal::{OpenMode, RecoveredFrame, SegmentedWal, WalConfig, WalHealth};
+use cognivium_wal::{
+    OpenMode, RecoveredFrame, SegmentedWal, WalConfig, WalHealth, WalRetentionAnchor,
+    WalRetentionPublication,
+};
 
 use crate::error::{Error, Result};
 use crate::model::DurableRecord;
@@ -15,7 +18,7 @@ pub struct Wal {
     inner: SegmentedWal,
 }
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct WalSnapshot {
     pub publication: cognivium_common::publication::RecoveryStatus,
     pub head: u64,
@@ -25,6 +28,7 @@ pub struct WalSnapshot {
     pub manifest_format_version: u16,
     pub current_frame_version: u16,
     pub legacy_sealed_segments: usize,
+    pub retention_anchor: Option<WalRetentionAnchor>,
     pub config: WalConfig,
 }
 
@@ -102,8 +106,16 @@ impl Wal {
                 .iter()
                 .filter(|segment| segment.frame_version == 1)
                 .count(),
+            retention_anchor: self.inner.retention_anchor().cloned(),
             config: self.inner.config().clone(),
         }
+    }
+
+    pub fn advance_retention(
+        &mut self,
+        anchor: WalRetentionAnchor,
+    ) -> Result<WalRetentionPublication> {
+        self.inner.advance_retention(anchor).map_err(map_error)
     }
 
     #[cfg(feature = "fault-injection")]

@@ -101,7 +101,7 @@ path = "src/bin/cognivium-columnar-storage-bench.rs"
 
 [features]
 default = []
-fault-injection = ["cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection"]
+fault-injection = ["cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection"]
 
 [dependencies]
 axum = "0.8.9"
@@ -137,6 +137,7 @@ cognivium-storage-api = { path = "crates/storage-api" }
 cognivium-storage-columnar = { path = "crates/storage-columnar" }
 cognivium-storage-local = { path = "crates/storage-local" }
 cognivium-wal = { path = "crates/wal" }
+cognivium-recovery-pack-local = { path = "crates/recovery-pack-local" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

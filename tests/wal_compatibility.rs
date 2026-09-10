@@ -116,7 +116,7 @@ fn wal_legacy_fixture_cutover_history_idempotency_backup_and_cli_crc_policies() 
                         metrics.current_frame_version,
                         metrics.legacy_sealed_segments
                     ),
-                    (2, 2, 1)
+                    (3, 2, 0)
                 );
                 db.checkpoint().unwrap();
                 let backup = directory.path().join("backup");

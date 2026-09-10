@@ -540,6 +540,7 @@ dependencies = [
  "cognivium-index-scalar",
  "cognivium-ordered-statistics",
  "cognivium-query",
+ "cognivium-recovery-pack-local",
  "cognivium-resource-api",
  "cognivium-scalar",
  "cognivium-semantic",

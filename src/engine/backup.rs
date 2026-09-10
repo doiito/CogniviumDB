@@ -27,13 +27,14 @@ impl Database {
     ) -> Result<BackupManifest> {
         let _commit_guard = self.lock_commit()?;
         let seq = self.state.read().map_err(lock_error)?.commit_seq;
-        let wal_files = {
+        let (wal_files, wal_snapshot) = {
             let wal = self.wal.lock().map_err(lock_error)?;
             wal.sync()?;
-            if wal.snapshot().head != seq {
+            let snapshot = wal.snapshot();
+            if snapshot.head != seq {
                 return Err(corrupt_message("backup WAL head differs from state"));
             }
-            wal.backup_files()?
+            (wal.backup_files()?, snapshot)
         };
         let storage_backup = self.storage.backup_view().map_err(storage_error)?;
         let mut plan = BackupPlan::new(BackupLimits::default()).map_err(backup_error)?;
@@ -48,6 +49,18 @@ impl Database {
                 Some(&FileIntegrity {
                     bytes: bytes.len() as u64,
                     digest: Digest::blake3(bytes),
+                }),
+            )?;
+        }
+        if let Some(anchor) = &wal_snapshot.retention_anchor {
+            let descriptor = recovery_pack::descriptor_from_anchor(anchor)?;
+            add_source(
+                &mut plan,
+                anchor.artifact_path.clone(),
+                recovery_pack::directory(&self.config.data_dir).join(&descriptor.file_name),
+                Some(&FileIntegrity {
+                    bytes: descriptor.bytes,
+                    digest: descriptor.digest,
                 }),
             )?;
         }
@@ -107,26 +120,10 @@ impl Database {
             }
         }
         let validate = |target: &Path| -> cognivium_common::Result<()> {
-            let inspected = cognivium_wal::visit(target, &self.config.wal, |frame| {
-                let record: DurableRecord = serde_json::from_slice(&frame.payload)
-                    .map_err(|e| StableError::new("BACKUP_CORRUPT", e.to_string()))?;
-                if record.commit_seq() != frame.commit_seq {
-                    return Err(StableError::new(
-                        "BACKUP_CORRUPT",
-                        "backup payload commit sequence mismatch",
-                    ));
-                }
-                Ok(())
-            })?;
-            if inspected.recovered_head != seq
-                || inspected.valid_current_bytes != inspected.observed_current_bytes
-            {
-                return Err(StableError::new(
-                    "BACKUP_CORRUPT",
-                    "backup WAL does not exactly cover snapshot",
-                ));
-            }
-            Ok(())
+            let mut target_config = self.config.clone();
+            target_config.data_dir = target.to_path_buf();
+            recovery::visit_validated_records(&target_config, &wal_snapshot, |_| Ok(()))
+                .map_err(|error| StableError::new("BACKUP_CORRUPT", error.to_string()))
         };
         #[cfg(feature = "fault-injection")]
         if let Some(controller) = controller {

@@ -173,6 +173,76 @@ fn recovery_stream_replays_multisegment_checkpoint_and_tail_with_idempotency() {
 }
 
 #[test]
+fn repeated_full_checkpoints_reanchor_pack_plus_tail_without_losing_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = DatabaseConfig::new(directory.path());
+    config.wal.segment_bytes = 4096;
+    let db = Database::open(config.clone()).unwrap();
+    for seq in 1..=12 {
+        db.upsert_resource("t", &format!("k-{seq}"), &request(seq))
+            .unwrap();
+    }
+    let first = db.checkpoint().unwrap();
+    assert_eq!(first.retention_anchor, 12);
+    for seq in 13..=21 {
+        db.upsert_resource("t", &format!("k-{seq}"), &request(seq))
+            .unwrap();
+    }
+    drop(db);
+
+    let db = Database::open(config.clone()).unwrap();
+    assert_eq!(db.recovery_stats.recovery_pack_records, 12);
+    assert_eq!(db.recovery_stats.retained_wal_records, 9);
+    assert_eq!(db.recovery_stats.wal_records, 21);
+    assert_eq!(db.verify().unwrap().commit_seq, 21);
+    let second = db.checkpoint().unwrap();
+    assert_eq!(second.retention_anchor, 21);
+    drop(db);
+
+    let db = Database::open(config).unwrap();
+    assert_eq!(db.recovery_stats.recovery_pack_records, 21);
+    assert_eq!(db.recovery_stats.retained_wal_records, 0);
+    assert_eq!(db.recovery_stats.checkpoint_records, 21);
+    for seq in 1..=21 {
+        assert_eq!(
+            db.resource("t", &format!("r-{seq}"), Some(seq))
+                .unwrap()
+                .system_from,
+            seq
+        );
+    }
+}
+
+#[test]
+fn anchored_open_requires_the_exact_recovery_pack() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = DatabaseConfig::new(directory.path());
+    let db = Database::open(config.clone()).unwrap();
+    db.upsert_resource("t", "k-1", &request(1)).unwrap();
+    db.checkpoint().unwrap();
+    let descriptor = recovery_pack::descriptor_from_anchor(
+        db.wal
+            .lock()
+            .unwrap()
+            .snapshot()
+            .retention_anchor
+            .as_ref()
+            .unwrap(),
+    )
+    .unwrap();
+    drop(db);
+    let path = recovery_pack::directory(directory.path()).join(descriptor.file_name);
+    let mut bytes = fs::read(&path).unwrap();
+    let index = bytes.len() - 1;
+    bytes[index] ^= 1;
+    fs::write(path, bytes).unwrap();
+    assert!(matches!(
+        Database::open(config),
+        Err(Error::RecoveryRequired { .. })
+    ));
+}
+
+#[test]
 fn recovery_budget_failure_does_not_truncate_wal_and_retry_recovers() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = DatabaseConfig::new(directory.path());

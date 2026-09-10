@@ -30,6 +30,7 @@ use cognivium_query::{
     PhysicalPlanner, PredicateOperator, QueryStatistics, RelationshipAccessStrategy,
     RelationshipKind, RelationshipSeekCandidate, StatisticsProvider, StatisticsSource,
 };
+use cognivium_recovery_pack_local::RecoveryPackConfig;
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
     canonical_json, compile_context, compile_ontology, compile_projection, compile_shapes,
@@ -70,6 +71,7 @@ mod query;
 #[cfg(test)]
 mod query_tests;
 mod recovery;
+mod recovery_pack;
 mod resources;
 pub use recovery::{RecoveryConfig, RecoveryStats};
 mod semantic;
@@ -412,6 +414,12 @@ impl Database {
         let wal = Wal::open_with_visitor(&config.data_dir, config.wal.clone(), mode, |record| {
             proof.append(record)
         })?;
+        let wal_snapshot = wal.snapshot();
+        proof.attach_anchor(
+            &config.data_dir,
+            &config.recovery,
+            wal_snapshot.retention_anchor.as_ref(),
+        )?;
         if !has_format {
             initialize_directory(&config.data_dir)?;
         }

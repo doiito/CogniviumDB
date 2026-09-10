@@ -344,16 +344,40 @@ impl Database {
     pub fn checkpoint(&self) -> Result<StorageCheckpointReport> {
         let _commit_guard = self.lock_commit()?;
         let seq = self.state.read().map_err(lock_error)?.commit_seq;
+        let mut wal = self.wal.lock().map_err(lock_error)?;
+        wal.sync()?;
+        let expected = wal.snapshot();
+        if expected.head != seq {
+            return Err(corrupt_message(
+                "State and WAL heads disagree before checkpoint",
+            ));
+        }
         let checkpoint = self
             .storage
             .checkpoint(CommitSeq(seq))
             .map_err(storage_error)?;
+        let (retention_anchor, recovery_pack_bytes, retired_wal_segments_pending) = if seq == 0 {
+            (0, 0, 0)
+        } else {
+            let published =
+                recovery::publish_checkpoint_pack(&self.config, &expected, &self.storage)?;
+            let anchor = recovery_pack::anchor_from_descriptor(&published.descriptor)?;
+            let publication = wal.advance_retention(anchor)?;
+            (
+                publication.anchor.commit_seq,
+                publication.anchor.artifact_bytes,
+                publication.retired_segments.len(),
+            )
+        };
         Ok(StorageCheckpointReport {
             commit_seq: checkpoint.commit_seq.0,
             manifest_digest: format!(
                 "{}:{}",
                 checkpoint.manifest_digest.algorithm, checkpoint.manifest_digest.value
             ),
+            retention_anchor,
+            recovery_pack_bytes,
+            retired_wal_segments_pending,
         })
     }
 
@@ -390,4 +414,7 @@ pub struct VerificationReport {
 pub struct StorageCheckpointReport {
     pub commit_seq: u64,
     pub manifest_digest: String,
+    pub retention_anchor: u64,
+    pub recovery_pack_bytes: u64,
+    pub retired_wal_segments_pending: usize,
 }

@@ -163,10 +163,14 @@ fn pinned_reader_pressure_is_retryable_without_restart_or_idempotency_loss() {
         .unwrap_err();
     assert!(matches!(error, Error::Backpressure { .. }));
     assert_eq!(db.state.read().unwrap().commit_seq, 1);
-    assert_eq!(
-        crate::wal::verify_database(directory.path()).unwrap().len(),
-        1
+    assert!(
+        crate::wal::verify_database(directory.path())
+            .unwrap()
+            .is_empty()
     );
+    let wal = db.wal.lock().unwrap().snapshot();
+    assert_eq!(wal.head, 1);
+    assert_eq!(wal.retention_anchor.unwrap().commit_seq, 1);
     assert!(db.is_ready());
     assert!(
         !db.storage
