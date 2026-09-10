@@ -50,4 +50,6 @@ StableError 使用非自动重试的 `STORAGE_RECOVERY_REQUIRED`；HTTP 返回 5
 
 默认生产查询无需新增逐行/逐页原子操作；状态检查位于提交/维护准入及健康查询，guard 位于每次 Manifest 发布。不新增正常路径文件同步次数，唯一有意增加的是重开前的持久化屏障，其延迟需明确计入 open。注入 hooks 在默认构建中不分配/不查锁、不读环境。复用现有基准或增加 30 样本 healthy-admission 与 reopen 分项；真实 HDD、受控 ARM64 性能和断电/ENOSPC/介质写回失败仍是独立硬门禁。
 
+新快照捕获需要 state 读锁，发布期间跨 Manifest 文件/目录同步持有 state 写锁，因此新捕获可能等待介质同步；已捕获 reader 的逐行读不持有该锁。准入 CPU 与独立 open 的低成本不能证明维护下点查 P99 没有回退；必须在并发/HDD 尾延迟硬门禁中单列测量。后续读视图发布优化须保留本 ADR 的不确定性隔离和唯一完整视图语义。
+
 实施顺序：共通 fence/RAII oracle → 每实例发布器及统一安装预检 → storage 隔离与恢复屏障 → Engine commit guard/错误/metrics → 故障 feature/probe、全路径与进程/HTTP矩阵 → 性能/双架构/兼容门禁和报告。

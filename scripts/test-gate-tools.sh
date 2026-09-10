@@ -28,6 +28,12 @@ done
 unset -f rg
 cargo() {
   if [[ "$1" == tree ]]; then
+    # The self-test checks scanner logic, not the host's populated Cargo cache.
+    # The real dependency graph is checked again by test-publication-faults.sh.
+    if [[ "${publication_gate_case}" == healthy ]]; then
+      echo 'cogniviumdb v0.1.0 default'
+      return 0
+    fi
     if [[ "${publication_gate_case}" == dependency ]]; then
       echo 'cognivium-storage-local v0.1.0 fault-injection'
       return 0
@@ -44,11 +50,15 @@ for publication_gate_case in healthy dependency command_failure; do
   publication_gate_status=0
   publication_gate_output="$(./scripts/check-publication-feature.sh 2>&1)" || publication_gate_status=$?
   if [[ "${publication_gate_case}" == healthy ]]; then
-    test "${publication_gate_status}" = 0
-    [[ "${publication_gate_output}" == *'PASS:'* ]]
+    if [[ "${publication_gate_status}" != 0 || "${publication_gate_output}" != *'PASS:'* ]]; then
+      echo "publication gate self-test healthy case failed (exit ${publication_gate_status}): ${publication_gate_output}" >&2
+      exit 1
+    fi
   else
-    test "${publication_gate_status}" != 0
-    [[ "${publication_gate_output}" != *'PASS:'* ]]
+    if [[ "${publication_gate_status}" == 0 || "${publication_gate_output}" == *'PASS:'* ]]; then
+      echo "publication gate self-test accepted ${publication_gate_case}: ${publication_gate_output}" >&2
+      exit 1
+    fi
   fi
 done
 unset -f cargo

@@ -31,6 +31,8 @@ jobs:
           toolchain: 1.94.1
           components: rustfmt,clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Prepare locked dependencies for offline gates
+        run: cargo fetch --locked
       - run: cargo fmt --all --check
       - run: ./scripts/test-gate-tools.sh
       - run: ./scripts/check-architecture.sh
