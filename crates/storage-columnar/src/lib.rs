@@ -14,6 +14,10 @@ mod source;
 mod stream_encoder;
 
 pub use cache::{ReadCachePool, RowGroupCachePool, RowGroupCacheUsage};
+pub use cognivium_page_codec::{
+    FIRST_EXTENSION_CODEC_ID as FIRST_EXTENSION_PAGE_CODEC_ID, PageCodec, PageCodecDecoder,
+    PageCodecEncoder, PageCodecKey, PageCodecRegistry, PageCodecUsage,
+};
 pub use column_codec::{ColumnCodec, ColumnCodecCapability, ColumnCodecRegistry};
 pub use lazy::{LazyPhysicalRow, LazyReadUsage};
 pub use model::{

@@ -1,5 +1,6 @@
 use crate::{PackDescriptor, PackInspection, RecoveryPackConfig, files, format};
 use cognivium_common::{Result, StableError, checksum, stream_io::DigestReader};
+use cognivium_page_codec::{PageCodecDecoderPool, PageCodecKey, PageCodecRegistry};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::GovernedReader};
 use std::{
     io::{BufReader, Read},
@@ -92,6 +93,8 @@ pub fn visit_with_governor(
     let mut decoded_total = 0_u64;
     let mut max_decoded = 0_usize;
     let mut max_encoded = 0_usize;
+    let mut decoders =
+        PageCodecDecoderPool::new(std::sync::Arc::new(PageCodecRegistry::with_builtins()));
     while pages < descriptor.page_count {
         let mut bytes = [0; format::PAGE_HEADER_BYTES];
         reader.read_exact(&mut bytes).map_err(format::io_error)?;
@@ -116,7 +119,21 @@ pub fn visit_with_governor(
             encoded
         } else {
             compressed_pages += 1;
-            zstd::bulk::decompress(&encoded, decoded_len).map_err(codec_error)?
+            let expansion_ratio = config
+                .max_expansion_ratio
+                .max(descriptor.page_decoded_bytes.div_ceil(encoded_len.max(1)));
+            decoders
+                .decode(
+                    PageCodecKey::zstd_level1(),
+                    &encoded,
+                    decoded_len,
+                    config
+                        .max_record_bytes
+                        .saturating_add(format::RECORD_HEADER_BYTES)
+                        .max(descriptor.page_decoded_bytes),
+                    expansion_ratio,
+                )
+                .map_err(codec_error)?
         };
         if decoded.len() != decoded_len
             || (page.codec != format::CODEC_RAW && checksum::hash(&decoded) != page.decoded_crc32)

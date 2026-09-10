@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
 use cognivium_membership::{FilterAlgorithm, FilterRegistry};
+use cognivium_page_codec::{PageCodec, PageCodecRegistry};
 
 pub const CODEC_DICTIONARY: u16 = 1;
 pub const CODEC_U32: u16 = 2;
@@ -40,6 +41,7 @@ pub trait ColumnCodec: Debug + Send + Sync {
 pub struct ColumnCodecRegistry {
     codecs: BTreeMap<u16, Arc<dyn ColumnCodec>>,
     filters: FilterRegistry,
+    page_codecs: Arc<PageCodecRegistry>,
 }
 
 impl ColumnCodecRegistry {
@@ -50,6 +52,7 @@ impl ColumnCodecRegistry {
     pub fn with_builtins() -> Self {
         let mut registry = Self::new();
         registry.filters = FilterRegistry::with_builtins();
+        registry.page_codecs = Arc::new(PageCodecRegistry::with_builtins());
         for (id, capability) in [
             (CODEC_DICTIONARY, ColumnCodecCapability::Dictionary),
             (CODEC_U32, ColumnCodecCapability::FixedWidth),
@@ -73,6 +76,18 @@ impl ColumnCodecRegistry {
 
     pub fn filters(&self) -> &FilterRegistry {
         &self.filters
+    }
+
+    pub fn register_page_codec(&mut self, codec: Arc<dyn PageCodec>) -> Result<()> {
+        Arc::make_mut(&mut self.page_codecs).register(codec)
+    }
+
+    pub fn page_codecs(&self) -> &PageCodecRegistry {
+        &self.page_codecs
+    }
+
+    pub(crate) fn page_codecs_arc(&self) -> Arc<PageCodecRegistry> {
+        Arc::clone(&self.page_codecs)
     }
 
     pub fn register(&mut self, codec: Arc<dyn ColumnCodec>) -> Result<()> {
@@ -147,7 +162,18 @@ fn invalid(message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
+    use cognivium_page_codec::{
+        FIRST_EXTENSION_CODEC_ID, PageCodecDecoder, PageCodecEncoder, PageCodecKey,
+    };
+    use cognivium_types::{CommitSeq, ResourceId};
+
     use super::*;
+    use crate::{
+        ColumnarLimits, PayloadCompression, PhysicalRow, RowOperation, SegmentReader,
+        SortedSegmentEncoder,
+    };
 
     #[derive(Debug)]
     struct ExtensionCodec;
@@ -196,5 +222,110 @@ mod tests {
                 .code,
             "INCOMPATIBLE_FORMAT"
         );
+    }
+
+    #[derive(Debug)]
+    struct RepeatedByteCodec;
+
+    #[derive(Debug)]
+    struct RepeatedByteSession;
+
+    impl PageCodec for RepeatedByteCodec {
+        fn key(&self) -> PageCodecKey {
+            PageCodecKey::new(FIRST_EXTENSION_CODEC_ID, 7)
+        }
+
+        fn name(&self) -> &'static str {
+            "repeated_byte_test"
+        }
+
+        fn maximum_encoded_bytes(&self, decoded_bytes: usize) -> Result<usize> {
+            Ok(decoded_bytes.min(1))
+        }
+
+        fn encoder(&self) -> Result<Box<dyn PageCodecEncoder>> {
+            Ok(Box::new(RepeatedByteSession))
+        }
+
+        fn decoder(&self) -> Result<Box<dyn PageCodecDecoder>> {
+            Ok(Box::new(RepeatedByteSession))
+        }
+    }
+
+    impl PageCodecEncoder for RepeatedByteSession {
+        fn encode(&mut self, decoded: &[u8]) -> Result<Vec<u8>> {
+            let Some(first) = decoded.first().copied() else {
+                return Ok(Vec::new());
+            };
+            if decoded.iter().all(|byte| *byte == first) {
+                Ok(vec![first])
+            } else {
+                Err(StableError::new(
+                    "PAGE_CODEC_FAILURE",
+                    "test codec only accepts repeated bytes",
+                ))
+            }
+        }
+    }
+
+    impl PageCodecDecoder for RepeatedByteSession {
+        fn decode(&mut self, encoded: &[u8], decoded_bytes: usize) -> Result<Vec<u8>> {
+            if decoded_bytes == 0 && encoded.is_empty() {
+                return Ok(Vec::new());
+            }
+            if encoded.len() != 1 {
+                return Err(StableError::new(
+                    "PAGE_CODEC_FAILURE",
+                    "test codec payload is not canonical",
+                ));
+            }
+            Ok(vec![encoded[0]; decoded_bytes])
+        }
+    }
+
+    #[test]
+    fn extension_page_codec_round_trips_eager_and_lazy_and_is_required_on_open() {
+        let key = PageCodecKey::new(FIRST_EXTENSION_CODEC_ID, 7);
+        let mut registry = ColumnCodecRegistry::with_builtins();
+        registry
+            .register_page_codec(Arc::new(RepeatedByteCodec))
+            .unwrap();
+        let registry = Arc::new(registry);
+        let limits = ColumnarLimits {
+            row_group_rows: 1,
+            payload_page_bytes: 4 * 1024,
+            payload_compression: PayloadCompression::adaptive(key.id, key.version),
+            max_page_expansion_ratio: 4_096,
+            ..ColumnarLimits::default()
+        };
+        let expected = PhysicalRow {
+            resource_id: ResourceId::parse("extension-page-codec").unwrap(),
+            commit_seq: CommitSeq(1),
+            type_url: "codec.test".into(),
+            schema_version: 1,
+            operation: RowOperation::Put,
+            payload: vec![0x5a; 4 * 1024],
+        };
+        let mut encoder = SortedSegmentEncoder::with_sink_at_and_codecs(
+            Cursor::new(Vec::new()),
+            0,
+            limits.clone(),
+            Arc::clone(&registry),
+        )
+        .unwrap();
+        encoder.push(expected.clone()).unwrap();
+        let (sink, _) = encoder.finish_into().unwrap();
+        let bytes = sink.into_inner();
+
+        assert_eq!(
+            SegmentReader::open(bytes.clone(), limits.clone())
+                .unwrap_err()
+                .code,
+            "INCOMPATIBLE_FORMAT"
+        );
+        let reader = SegmentReader::open_with_codec_registry(bytes, limits, registry).unwrap();
+        assert_eq!(reader.all_rows().unwrap(), vec![expected.clone()]);
+        let lazy = reader.lazy_cursor().next_row().unwrap().unwrap();
+        assert_eq!(lazy.materialize().unwrap(), expected);
     }
 }

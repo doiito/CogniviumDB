@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/common",
+    "crates/page-codec",
     "crates/resource-governor",
     "crates/membership",
     "crates/graph-topology",

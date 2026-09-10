@@ -14,6 +14,16 @@ pub enum RowOperation {
 pub enum PayloadCompression {
     Raw,
     AdaptiveZstdLevel1,
+    Adaptive { codec_id: u16, codec_version: u16 },
+}
+
+impl PayloadCompression {
+    pub const fn adaptive(codec_id: u16, codec_version: u16) -> Self {
+        Self::Adaptive {
+            codec_id,
+            codec_version,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -122,6 +132,19 @@ impl Default for ColumnarLimits {
 
 impl ColumnarLimits {
     pub fn validate(&self) -> Result<()> {
+        if matches!(
+            self.payload_compression,
+            PayloadCompression::Adaptive { codec_id: 0, .. }
+                | PayloadCompression::Adaptive {
+                    codec_version: 0,
+                    ..
+                }
+        ) {
+            return Err(StableError::new(
+                "INVALID_COLUMNAR_LIMITS",
+                "payload codec ID and version must be non-zero",
+            ));
+        }
         if matches!(
             self.point_filter,
             PointFilterPolicy::Algorithm { id: 0, .. }

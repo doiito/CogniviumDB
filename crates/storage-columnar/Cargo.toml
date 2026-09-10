@@ -9,8 +9,8 @@ license = "Apache-2.0"
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
 cognivium-membership = { path = "../membership" }
+cognivium-page-codec = { path = "../page-codec" }
 cognivium-types = { path = "../types" }
-zstd = { version = "0.13.3", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 
 [lints]
@@ -20,3 +20,4 @@ workspace = true
 cognivium-testkit = { path = "../testkit" }
 serde_json = "1.0.151"
 tempfile = "3.27.0"
+zstd = { version = "0.13.3", default-features = false }

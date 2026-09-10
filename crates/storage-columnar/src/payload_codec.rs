@@ -1,11 +1,15 @@
 //! Shared page validation for eager and deferred materialization.
 use cognivium_common::{Result, StableError, checksum};
+#[cfg(test)]
+use cognivium_page_codec::CODEC_ZSTD_LEVEL1;
+use cognivium_page_codec::{BUILTIN_CODEC_VERSION, CODEC_RAW, PageCodecDecoderPool, PageCodecKey};
 
 use crate::ColumnarLimits;
 
-pub(crate) const PAGE_CODEC_RAW: u16 = 1;
-pub(crate) const PAGE_CODEC_ZSTD: u16 = 2;
-pub(crate) const PAGE_CODEC_VERSION: u16 = 1;
+pub(crate) const PAGE_CODEC_RAW: u16 = CODEC_RAW;
+#[cfg(test)]
+pub(crate) const PAGE_CODEC_ZSTD: u16 = CODEC_ZSTD_LEVEL1;
+pub(crate) const PAGE_CODEC_VERSION: u16 = BUILTIN_CODEC_VERSION;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PageDescriptor {
@@ -20,7 +24,7 @@ pub(crate) fn decode_checked(
     encoded: &[u8],
     page: PageDescriptor,
     limits: &ColumnarLimits,
-    decompressor: &mut Option<zstd::bulk::Decompressor<'static>>,
+    decoders: &mut PageCodecDecoderPool,
 ) -> Result<Vec<u8>> {
     if checksum::hash(encoded) != page.encoded_crc32 {
         return Err(corrupt("v3 encoded payload page checksum is invalid"));
@@ -35,7 +39,7 @@ pub(crate) fn decode_checked(
         page.codec_id,
         page.codec_version,
         limits,
-        decompressor,
+        decoders,
     )?;
     if page.codec_id != PAGE_CODEC_RAW && checksum::hash(&decoded) != page.decoded_crc32 {
         return Err(corrupt("v3 decoded payload page checksum is invalid"));
@@ -50,9 +54,9 @@ fn decode_payload_page(
     codec_id: u16,
     codec_version: u16,
     limits: &ColumnarLimits,
-    decompressor: &mut Option<zstd::bulk::Decompressor<'static>>,
+    decoders: &mut PageCodecDecoderPool,
 ) -> Result<Vec<u8>> {
-    if codec_version != PAGE_CODEC_VERSION {
+    if codec_id == PAGE_CODEC_RAW && codec_version != PAGE_CODEC_VERSION {
         return Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
             "v3 payload page codec version is unsupported",
@@ -70,22 +74,15 @@ fn decode_payload_page(
     let decoded = match codec_id {
         PAGE_CODEC_RAW if encoded.len() == decoded_len => encoded.to_vec(),
         PAGE_CODEC_RAW => return Err(corrupt("v3 raw payload page length is invalid")),
-        PAGE_CODEC_ZSTD => {
-            if decompressor.is_none() {
-                *decompressor = Some(zstd::bulk::Decompressor::new().map_err(codec_error)?);
-            }
-            decompressor
-                .as_mut()
-                .expect("decompressor initialized above")
-                .decompress(encoded, decoded_len)
-                .map_err(codec_error)?
-        }
-        _ => {
-            return Err(StableError::new(
-                "INCOMPATIBLE_FORMAT",
-                "v3 payload page codec is unsupported",
-            ));
-        }
+        _ => decoders
+            .decode(
+                PageCodecKey::new(codec_id, codec_version),
+                encoded,
+                decoded_len,
+                limits.payload_page_bytes,
+                limits.max_page_expansion_ratio,
+            )
+            .map_err(codec_error)?,
     };
     if decoded.len() != decoded_len {
         return Err(corrupt("v3 decoded payload page length is invalid"));
@@ -101,8 +98,12 @@ fn limit(message: &str) -> StableError {
     StableError::new("COLUMNAR_LIMIT", message)
 }
 
-fn codec_error(error: std::io::Error) -> StableError {
-    StableError::new("COLUMNAR_CORRUPT", error.to_string())
+fn codec_error(error: StableError) -> StableError {
+    match error.code.as_str() {
+        "PAGE_CODEC_UNAVAILABLE" => StableError::new("INCOMPATIBLE_FORMAT", error.message),
+        "PAGE_CODEC_LIMIT" => limit(&error.message),
+        _ => corrupt(&error.message),
+    }
 }
 
 #[cfg(test)]

@@ -379,6 +379,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-page-codec"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "zstd",
+]
+
+[[package]]
 name = "cognivium-persistent-map"
 version = "0.1.0"
 dependencies = [
@@ -399,11 +407,11 @@ name = "cognivium-recovery-pack-local"
 version = "0.1.0"
 dependencies = [
  "cognivium-common",
+ "cognivium-page-codec",
  "cognivium-resource-governor",
  "cognivium-testkit",
  "serde",
  "tempfile",
- "zstd",
 ]
 
 [[package]]
@@ -458,6 +466,7 @@ dependencies = [
  "blake3",
  "cognivium-common",
  "cognivium-membership",
+ "cognivium-page-codec",
  "cognivium-testkit",
  "cognivium-types",
  "serde",

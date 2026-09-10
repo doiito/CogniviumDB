@@ -11,9 +11,9 @@ fault-injection = ["dep:cognivium-testkit"]
 
 [dependencies]
 cognivium-common = { path = "../common" }
+cognivium-page-codec = { path = "../page-codec" }
 cognivium-resource-governor = { path = "../resource-governor" }
 serde = { version = "1.0.229", features = ["derive"] }
-zstd = { version = "0.13.3", default-features = false }
 cognivium-testkit = { path = "../testkit", optional = true }
 
 [dev-dependencies]

@@ -1,7 +1,11 @@
 use std::hint::black_box;
+use std::sync::Arc;
 use std::time::Instant;
 
 use cognivium_common::Digest;
+use cognivium_page_codec::{
+    PageCodecDecoderPool, PageCodecEncoderPool, PageCodecKey, PageCodecRegistry,
+};
 use cognivium_testkit::benchmark::{
     distribution, paired_change_ci95, report_from_env, write_report,
 };
@@ -14,7 +18,7 @@ fn legacy_checked(
     encoded: &[u8],
     page: PageDescriptor,
     limits: &ColumnarLimits,
-    decoder: &mut Option<zstd::bulk::Decompressor<'static>>,
+    decoder: &mut PageCodecDecoderPool,
 ) -> Result<Vec<u8>> {
     if checksum::hash(encoded) != page.encoded_crc32 {
         return Err(corrupt("v3 encoded payload page checksum is invalid"));
@@ -66,26 +70,28 @@ fn checked_page_ab() {
                     }
                 })
                 .collect();
-            let mut compressor = None;
+            let registry = Arc::new(PageCodecRegistry::with_builtins());
+            let mut compressor = PageCodecEncoderPool::new(Arc::clone(&registry));
             let (encoded, codec) =
                 format_v3::encode_payload_page(&bytes, &limits, &mut compressor).unwrap();
             assert_eq!(
-                codec == PAGE_CODEC_ZSTD,
+                codec == PageCodecKey::zstd_level1(),
                 pattern == "repeated" && compression == PayloadCompression::AdaptiveZstdLevel1
             );
             assert!(encoded.len() <= bytes.len());
             let descriptor = PageDescriptor {
                 decoded_len: bytes.len(),
-                codec_id: codec,
-                codec_version: PAGE_CODEC_VERSION,
+                codec_id: codec.id,
+                codec_version: codec.version,
                 encoded_crc32: checksum::hash(&encoded),
                 decoded_crc32: checksum::hash(&bytes),
             };
             let iterations = 128;
-            let mut decoder = None;
+            let mut legacy_decoder = PageCodecDecoderPool::new(Arc::clone(&registry));
+            let mut decoder = PageCodecDecoderPool::new(registry);
             for _ in 0..8 {
                 assert_eq!(
-                    legacy_checked(&encoded, descriptor, &limits, &mut decoder).unwrap(),
+                    legacy_checked(&encoded, descriptor, &limits, &mut legacy_decoder).unwrap(),
                     bytes
                 );
                 assert_eq!(
@@ -114,7 +120,7 @@ fn checked_page_ab() {
                                 black_box(&encoded),
                                 black_box(descriptor),
                                 &limits,
-                                &mut decoder,
+                                &mut legacy_decoder,
                             )
                         }
                         .unwrap();
@@ -129,7 +135,7 @@ fn checked_page_ab() {
                     assert_eq!(observed, bytes);
                 }
                 let start = Instant::now();
-                let mut observed = (Vec::new(), 0);
+                let mut observed = (Vec::new(), PageCodecKey::raw());
                 for _ in 0..iterations {
                     observed = black_box(
                         format_v3::encode_payload_page(black_box(&bytes), &limits, &mut compressor)
@@ -140,7 +146,7 @@ fn checked_page_ab() {
                 assert_eq!(observed, (encoded.clone(), codec));
             }
             cases.push(json!({"page_bytes":size,"pattern":pattern,"compression":format!("{compression:?}"),
-                "codec_id":codec,"encoded_bytes":encoded.len(),"iterations_per_sample":iterations,"digest":Digest::blake3(&bytes),
+                "codec_id":codec.id,"codec_version":codec.version,"encoded_bytes":encoded.len(),"iterations_per_sample":iterations,"digest":Digest::blake3(&bytes),
                 "legacy_dual_hash_decode":distribution(&old),"shared_checked_decode":distribution(&new),
                 "encode_page_without_crc":distribution(&encode),"decode_relative_change_ci95":paired_change_ci95(&old,&new)}));
         }

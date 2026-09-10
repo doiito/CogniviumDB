@@ -427,6 +427,7 @@ impl SegmentReader {
                     Arc::clone(&layout.payload_pages),
                     &self.limits,
                     Arc::clone(&self.lazy_counters),
+                    self.codec_registry.page_codecs_arc(),
                 );
                 Ok(headers
                     .into_iter()

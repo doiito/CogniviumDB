@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cognivium_common::{Result, Retained, StableError};
+use cognivium_page_codec::{PageCodecDecoderPool, PageCodecRegistry};
 
 use crate::model::{ColumnarLimits, PhysicalRow, RowHeader, V3PayloadPage};
 use crate::source::{ByteSource, read_source_bytes};
@@ -280,6 +281,7 @@ pub(crate) struct PayloadPageReader {
     pages: Arc<[V3PayloadPage]>,
     limits: ColumnarLimits,
     counters: Arc<LazyReadCounters>,
+    page_codecs: Arc<PageCodecRegistry>,
     cached: Mutex<Option<CachedExtent>>,
 }
 
@@ -304,6 +306,7 @@ impl PayloadPageReader {
         pages: Arc<[V3PayloadPage]>,
         limits: &ColumnarLimits,
         counters: Arc<LazyReadCounters>,
+        page_codecs: Arc<PageCodecRegistry>,
     ) -> Arc<Self> {
         Arc::new(Self {
             source,
@@ -311,6 +314,7 @@ impl PayloadPageReader {
             pages,
             limits: limits.clone(),
             counters,
+            page_codecs,
             cached: Mutex::new(None),
         })
     }
@@ -473,7 +477,7 @@ impl PayloadPageReader {
         decoded
             .try_reserve_exact(decoded_capacity)
             .map_err(|_| limit("lazy decoded extent exceeds address space"))?;
-        let mut decompressor = None;
+        let mut decoders = PageCodecDecoderPool::new(Arc::clone(&self.page_codecs));
         for page in &self.pages[first_page..end_page] {
             let start = page
                 .physical_range
@@ -498,7 +502,7 @@ impl PayloadPageReader {
                     decoded_crc32: page.decoded_crc32,
                 },
                 &self.limits,
-                &mut decompressor,
+                &mut decoders,
             )?;
             decoded.extend_from_slice(&page_decoded);
         }

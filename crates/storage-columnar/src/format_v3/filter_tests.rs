@@ -19,10 +19,10 @@ fn forged_all_checksums_cannot_hide_an_authority_key_or_wrong_key_count() {
         point_filter: PointFilterPolicy::blocked_bloom12(),
         ..Default::default()
     };
-    let codecs = ColumnCodecRegistry::with_builtins();
     let rows = vec![row(1), row(2)];
     for wrong_count in [false, true] {
-        let mut columns = encoded_authority_columns(&rows, &config).unwrap();
+        let codecs = ColumnCodecRegistry::with_builtins();
+        let mut columns = encoded_authority_columns(&rows, &config, &codecs).unwrap();
         let mut bytes = crate::point_filter::encode(&rows, &config, &codecs, 65536)
             .unwrap()
             .unwrap();
@@ -52,9 +52,9 @@ fn unknown_optional_membership_algorithm_is_verified_but_not_used() {
         point_filter: PointFilterPolicy::blocked_bloom12(),
         ..Default::default()
     };
-    let codecs = ColumnCodecRegistry::with_builtins();
     let rows = vec![row(1), row(2)];
-    let mut columns = encoded_authority_columns(&rows, &config).unwrap();
+    let codecs = ColumnCodecRegistry::with_builtins();
+    let mut columns = encoded_authority_columns(&rows, &config, &codecs).unwrap();
     let mut bytes = crate::point_filter::encode(&rows, &config, &codecs, 65536)
         .unwrap()
         .unwrap();

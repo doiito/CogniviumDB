@@ -1,0 +1,13 @@
+[package]
+name = "cognivium-page-codec"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.1"
+license = "Apache-2.0"
+
+[dependencies]
+cognivium-common = { path = "../common" }
+zstd = { version = "0.13.3", default-features = false }
+
+[lints]
+workspace = true

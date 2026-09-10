@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, StableError};
+use cognivium_page_codec::{PageCodecDecoderPool, PageCodecEncoderPool, PageCodecKey};
 use cognivium_types::CommitSeq;
 
 use crate::codec::{
@@ -17,9 +18,9 @@ use crate::model::{
     ColumnarLimits, GroupMetadata, GroupStorage, PayloadCompression, PhysicalRow, V3ColumnLocation,
     V3GroupLayout, V3PayloadPage,
 };
-use crate::payload_codec::{
-    PAGE_CODEC_RAW, PAGE_CODEC_VERSION, PAGE_CODEC_ZSTD, PageDescriptor, decode_checked,
-};
+use crate::payload_codec::{PAGE_CODEC_RAW, PageDescriptor, decode_checked};
+#[cfg(test)]
+use crate::payload_codec::{PAGE_CODEC_VERSION, PAGE_CODEC_ZSTD};
 use crate::source::{ByteSource, SourceBytes, read_source_bytes, validate_source_region};
 
 const FILE_MAGIC: &[u8; 8] = b"CVCLSG03";
@@ -264,7 +265,7 @@ fn encode_group(
     limits: &ColumnarLimits,
     codecs: &ColumnCodecRegistry,
 ) -> Result<(Vec<u8>, usize)> {
-    let mut columns = encoded_authority_columns(rows, limits)?;
+    let mut columns = encoded_authority_columns(rows, limits, codecs)?;
     let mut filter_bytes = 0;
     if limits.max_columns_per_group > AUTHORITY_COLUMN_COUNT {
         let authority_bytes = columns.iter().try_fold(0usize, |total, column| {
@@ -299,9 +300,10 @@ fn encode_group(
 fn encoded_authority_columns(
     rows: &[PhysicalRow],
     limits: &ColumnarLimits,
+    codecs: &ColumnCodecRegistry,
 ) -> Result<Vec<EncodedColumn>> {
     let authority = encode_authority_columns(rows)?;
-    let paged_payload = encode_paged_payload(&authority[8], limits)?;
+    let paged_payload = encode_paged_payload(&authority[8], limits, codecs)?;
     let mut columns = Vec::with_capacity(AUTHORITY_COLUMN_COUNT);
     for (index, bytes) in authority[..8].iter().enumerate() {
         columns.push(EncodedColumn {
@@ -432,9 +434,14 @@ struct EncodedPayloadPage {
     encoded_crc32: u32,
     decoded_crc32: u32,
     codec_id: u16,
+    codec_version: u16,
 }
 
-fn encode_paged_payload(payload: &[u8], limits: &ColumnarLimits) -> Result<Vec<u8>> {
+fn encode_paged_payload(
+    payload: &[u8],
+    limits: &ColumnarLimits,
+    codecs: &ColumnCodecRegistry,
+) -> Result<Vec<u8>> {
     let page_count = if payload.is_empty() {
         0
     } else {
@@ -456,14 +463,14 @@ fn encode_paged_payload(payload: &[u8], limits: &ColumnarLimits) -> Result<Vec<u
         .map_err(|_| limit("payload page metadata exceeds address space"))?;
     let mut logical_start = 0usize;
     let mut encoded_bytes = 0usize;
-    let mut compressor = None;
+    let mut encoders = PageCodecEncoderPool::new(codecs.page_codecs_arc());
     for page in payload.chunks(limits.payload_page_bytes) {
-        let (encoded, codec_id) = encode_payload_page(page, limits, &mut compressor)?;
+        let (encoded, key) = encode_payload_page(page, limits, &mut encoders)?;
         encoded_bytes = encoded_bytes
             .checked_add(encoded.len())
             .ok_or_else(|| limit("encoded payload byte count overflow"))?;
         let decoded_crc32 = cognivium_common::checksum::hash(page);
-        let encoded_crc32 = if codec_id == PAGE_CODEC_RAW {
+        let encoded_crc32 = if key.id == PAGE_CODEC_RAW {
             decoded_crc32
         } else {
             cognivium_common::checksum::hash(&encoded)
@@ -474,7 +481,8 @@ fn encode_paged_payload(payload: &[u8], limits: &ColumnarLimits) -> Result<Vec<u
             encoded_crc32,
             decoded_crc32,
             encoded,
-            codec_id,
+            codec_id: key.id,
+            codec_version: key.version,
         });
         logical_start = logical_start
             .checked_add(page.len())
@@ -501,7 +509,7 @@ fn encode_paged_payload(payload: &[u8], limits: &ColumnarLimits) -> Result<Vec<u
         push_u32(&mut bytes, page.encoded_crc32);
         push_u32(&mut bytes, page.decoded_crc32);
         push_u16(&mut bytes, page.codec_id);
-        push_u16(&mut bytes, PAGE_CODEC_VERSION);
+        push_u16(&mut bytes, page.codec_version);
         push_u32(&mut bytes, 0);
         physical_start = physical_start
             .checked_add(page.encoded.len())
@@ -517,18 +525,18 @@ fn encode_paged_payload(payload: &[u8], limits: &ColumnarLimits) -> Result<Vec<u
 pub(crate) fn encode_payload_page(
     page: &[u8],
     limits: &ColumnarLimits,
-    compressor: &mut Option<zstd::bulk::Compressor<'static>>,
-) -> Result<(Vec<u8>, u16)> {
-    if limits.payload_compression == PayloadCompression::AdaptiveZstdLevel1
+    encoders: &mut PageCodecEncoderPool,
+) -> Result<(Vec<u8>, PageCodecKey)> {
+    if let Some(key) = compression_key(limits.payload_compression)
         && should_attempt_compression(page)
     {
-        if compressor.is_none() {
-            *compressor = Some(zstd::bulk::Compressor::new(1).map_err(codec_error)?);
-        }
-        let compressed = compressor
-            .as_mut()
-            .expect("compressor initialized above")
-            .compress(page)
+        let compressed = encoders
+            .encode(
+                key,
+                page,
+                limits.payload_page_bytes,
+                limits.max_column_bytes,
+            )
             .map_err(codec_error)?;
         let minimum_saving = page.len().div_ceil(8);
         let expansion_allowed = page.len()
@@ -541,10 +549,21 @@ pub(crate) fn encode_payload_page(
                 .checked_add(minimum_saving)
                 .is_some_and(|length| length <= page.len())
         {
-            return Ok((compressed, PAGE_CODEC_ZSTD));
+            return Ok((compressed, key));
         }
     }
-    Ok((page.to_vec(), PAGE_CODEC_RAW))
+    Ok((page.to_vec(), PageCodecKey::raw()))
+}
+
+fn compression_key(compression: PayloadCompression) -> Option<PageCodecKey> {
+    match compression {
+        PayloadCompression::Raw => None,
+        PayloadCompression::AdaptiveZstdLevel1 => Some(PageCodecKey::zstd_level1()),
+        PayloadCompression::Adaptive {
+            codec_id,
+            codec_version,
+        } => Some(PageCodecKey::new(codec_id, codec_version)),
+    }
 }
 
 fn should_attempt_compression(page: &[u8]) -> bool {
@@ -962,6 +981,7 @@ fn parse_block(
         payload_location.range.start,
         payload_location.logical_bytes,
         limits,
+        codecs,
     )?;
     if cognivium_common::checksum::hash(&payload_column[..directory_len]) != payload_location.crc32
     {
@@ -1036,6 +1056,7 @@ fn parse_payload_pages(
     absolute_column_start: usize,
     expected_logical_bytes: usize,
     limits: &ColumnarLimits,
+    codecs: &ColumnCodecRegistry,
 ) -> Result<(Vec<V3PayloadPage>, usize, Vec<u8>)> {
     if bytes.len() < PAGE_HEADER_LEN || bytes.get(..8) != Some(PAGE_MAGIC.as_slice()) {
         return Err(corrupt("v3 payload page directory is truncated"));
@@ -1070,7 +1091,7 @@ fn parse_payload_pages(
         .map_err(|_| limit("v3 decoded payload exceeds address space"))?;
     let mut expected_logical = 0usize;
     let mut expected_physical = directory_len;
-    let mut decompressor = None;
+    let mut decoders = PageCodecDecoderPool::new(codecs.page_codecs_arc());
     for index in 0..page_count {
         let base = PAGE_HEADER_LEN + index * PAGE_ENTRY_LEN;
         let logical_start = to_usize(read_u64_at(bytes, base)?)?;
@@ -1108,7 +1129,7 @@ fn parse_payload_pages(
                 decoded_crc32,
             },
             limits,
-            &mut decompressor,
+            &mut decoders,
         )?;
         decoded_payload.extend_from_slice(&decoded);
         pages.push(V3PayloadPage {
@@ -1331,8 +1352,12 @@ fn io_error(error: std::io::Error) -> StableError {
     StableError::new("IO_ERROR", error.to_string())
 }
 
-fn codec_error(error: std::io::Error) -> StableError {
-    StableError::new("COLUMNAR_CORRUPT", error.to_string())
+fn codec_error(error: StableError) -> StableError {
+    match error.code.as_str() {
+        "PAGE_CODEC_UNAVAILABLE" => StableError::new("INCOMPATIBLE_FORMAT", error.message),
+        "PAGE_CODEC_LIMIT" => limit(error.message),
+        _ => corrupt(error.message),
+    }
 }
 
 #[cfg(test)]
@@ -1357,7 +1382,8 @@ mod tests {
     fn optional_extension_is_verified_and_skipped_but_required_is_rejected() {
         let limits = ColumnarLimits::default();
         let rows = vec![row()];
-        let mut columns = encoded_authority_columns(&rows, &limits).unwrap();
+        let codecs = ColumnCodecRegistry::with_builtins();
+        let mut columns = encoded_authority_columns(&rows, &limits, &codecs).unwrap();
         columns.push(EncodedColumn {
             column_id: 1_024,
             codec_id: u16::MAX,
@@ -1373,7 +1399,7 @@ mod tests {
         assert_eq!(parsed.rows, rows);
         assert_eq!(parsed.metadata.storage.v3_column_count(), Some(10));
 
-        let mut columns = encoded_authority_columns(&rows, &limits).unwrap();
+        let mut columns = encoded_authority_columns(&rows, &limits, &codecs).unwrap();
         columns.push(EncodedColumn {
             column_id: 1_024,
             codec_id: u16::MAX,
@@ -1396,7 +1422,8 @@ mod tests {
     fn descriptor_limits_and_authority_codec_fail_closed() {
         let limits = ColumnarLimits::default();
         let rows = vec![row()];
-        let mut columns = encoded_authority_columns(&rows, &limits).unwrap();
+        let codecs = ColumnCodecRegistry::with_builtins();
+        let mut columns = encoded_authority_columns(&rows, &limits, &codecs).unwrap();
         columns[0].codec_id = CODEC_BITMAP;
         let block = encode_group_columns(&rows, columns, &limits).unwrap();
         assert_eq!(
@@ -1406,7 +1433,7 @@ mod tests {
             "INCOMPATIBLE_FORMAT"
         );
 
-        let mut columns = encoded_authority_columns(&rows, &limits).unwrap();
+        let mut columns = encoded_authority_columns(&rows, &limits, &codecs).unwrap();
         columns.push(EncodedColumn {
             column_id: 1_024,
             codec_id: u16::MAX,
@@ -1444,8 +1471,9 @@ mod tests {
         for ordinal in 0..16_384usize {
             payload.push(b'a' + (ordinal % 4) as u8);
         }
-        let first = encode_paged_payload(&payload, &limits).unwrap();
-        let second = encode_paged_payload(&payload, &limits).unwrap();
+        let codecs = ColumnCodecRegistry::with_builtins();
+        let first = encode_paged_payload(&payload, &limits, &codecs).unwrap();
+        let second = encode_paged_payload(&payload, &limits, &codecs).unwrap();
         assert_eq!(first, second);
         assert_eq!(
             blake3::hash(&first).to_hex().as_str(),
@@ -1453,7 +1481,7 @@ mod tests {
         );
         assert!(first.len() < payload.len() / 4);
         let (pages, directory_len, decoded) =
-            parse_payload_pages(&first, 7_000, payload.len(), &limits).unwrap();
+            parse_payload_pages(&first, 7_000, payload.len(), &limits, &codecs).unwrap();
         assert_eq!(decoded, payload);
         assert_eq!(pages.len(), 4);
         assert!(pages.iter().all(|page| page.codec_id == PAGE_CODEC_ZSTD));
@@ -1481,8 +1509,10 @@ mod tests {
             chunk.copy_from_slice(&state.to_le_bytes()[..chunk.len()]);
         }
         assert!(!should_attempt_compression(&payload));
-        let (encoded, codec) = encode_payload_page(&payload, &limits, &mut None).unwrap();
-        assert_eq!(codec, PAGE_CODEC_RAW);
+        let codecs = Arc::new(ColumnCodecRegistry::with_builtins());
+        let mut encoders = PageCodecEncoderPool::new(codecs.page_codecs_arc());
+        let (encoded, codec) = encode_payload_page(&payload, &limits, &mut encoders).unwrap();
+        assert_eq!(codec, PageCodecKey::raw());
         assert_eq!(encoded, payload);
 
         let repeated_alphabet = (0u8..=u8::MAX)
@@ -1491,10 +1521,10 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(should_attempt_compression(&repeated_alphabet));
         assert_eq!(
-            encode_payload_page(&repeated_alphabet, &limits, &mut None)
+            encode_payload_page(&repeated_alphabet, &limits, &mut encoders)
                 .unwrap()
                 .1,
-            PAGE_CODEC_ZSTD
+            PageCodecKey::zstd_level1()
         );
     }
 
@@ -1506,12 +1536,13 @@ mod tests {
             ..ColumnarLimits::default()
         };
         let payload = vec![0x5a; limits.payload_page_bytes];
-        let encoded = encode_paged_payload(&payload, &limits).unwrap();
+        let codecs = ColumnCodecRegistry::with_builtins();
+        let encoded = encode_paged_payload(&payload, &limits, &codecs).unwrap();
 
         let mut corrupt_encoded = encoded.clone();
         *corrupt_encoded.last_mut().unwrap() ^= 0x80;
         assert_eq!(
-            parse_payload_pages(&corrupt_encoded, 0, payload.len(), &limits)
+            parse_payload_pages(&corrupt_encoded, 0, payload.len(), &limits, &codecs)
                 .unwrap_err()
                 .code,
             "COLUMNAR_CORRUPT"
@@ -1521,7 +1552,7 @@ mod tests {
         corrupt_decoded_crc[PAGE_HEADER_LEN + 36..PAGE_HEADER_LEN + 40]
             .copy_from_slice(&0u32.to_le_bytes());
         assert_eq!(
-            parse_payload_pages(&corrupt_decoded_crc, 0, payload.len(), &limits)
+            parse_payload_pages(&corrupt_decoded_crc, 0, payload.len(), &limits, &codecs,)
                 .unwrap_err()
                 .code,
             "COLUMNAR_CORRUPT"
@@ -1544,7 +1575,7 @@ mod tests {
                     decoded_crc32: cognivium_common::checksum::hash(&payload),
                 },
                 &restrictive,
-                &mut None,
+                &mut PageCodecDecoderPool::new(codecs.page_codecs_arc()),
             )
             .unwrap_err()
             .code,

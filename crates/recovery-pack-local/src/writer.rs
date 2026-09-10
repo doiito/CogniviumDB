@@ -4,6 +4,7 @@ use crate::{
     model::{FaultPoint, Hooks},
 };
 use cognivium_common::{Digest, Result, StableError, checksum, stream_io::DigestingWriter};
+use cognivium_page_codec::{PageCodecEncoderPool, PageCodecKey, PageCodecRegistry};
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext,
     stream_io::{GovernedWriter, metadata_operation, metadata_result_operation},
@@ -197,7 +198,7 @@ struct BodyWriter<'a, W> {
     first_seq: u64,
     records: u32,
     next_seq: u64,
-    compressor: Option<zstd::bulk::Compressor<'static>>,
+    encoders: PageCodecEncoderPool,
     summary: Summary,
     written: u64,
 }
@@ -216,7 +217,9 @@ impl<'a, W: Write> BodyWriter<'a, W> {
             first_seq: 0,
             records: 0,
             next_seq: 1,
-            compressor: None,
+            encoders: PageCodecEncoderPool::new(std::sync::Arc::new(
+                PageCodecRegistry::with_builtins(),
+            )),
             summary: Summary::default(),
             written: format::FILE_HEADER_BYTES as u64,
         })
@@ -283,13 +286,20 @@ impl<'a, W: Write> BodyWriter<'a, W> {
         }
         let decoded_crc32 = checksum::hash(&self.decoded);
         let (codec, encoded) = if self.config.compression == PackCompression::AdaptiveZstdLevel1 {
-            let compressor = match self.compressor.as_mut() {
-                Some(compressor) => compressor,
-                None => self
-                    .compressor
-                    .insert(zstd::bulk::Compressor::new(1).map_err(codec_error)?),
-            };
-            let compressed = compressor.compress(&self.decoded).map_err(codec_error)?;
+            let maximum_decoded = self
+                .config
+                .max_record_bytes
+                .saturating_add(format::RECORD_HEADER_BYTES)
+                .max(self.config.page_decoded_bytes);
+            let compressed = self
+                .encoders
+                .encode(
+                    PageCodecKey::zstd_level1(),
+                    &self.decoded,
+                    maximum_decoded,
+                    maximum_decoded.saturating_mul(2),
+                )
+                .map_err(codec_error)?;
             if compressed
                 .len()
                 .checked_add(self.config.min_compression_savings_bytes)

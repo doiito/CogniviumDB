@@ -2,13 +2,16 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, StableError};
+use cognivium_page_codec::PageCodecKey;
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::format_v3::{
     EncodedGroupEntry, begin_encoded_segment, encode_group_into, finish_encoded_segment,
     segment_fixed_estimate,
 };
-use crate::{ColumnCodecRegistry, ColumnarLimits, PhysicalRow, PointFilterPolicy};
+use crate::{
+    ColumnCodecRegistry, ColumnarLimits, PayloadCompression, PhysicalRow, PointFilterPolicy,
+};
 
 const BUFFER_FIXED_ESTIMATE: usize = 256;
 const ROW_BUFFER_ESTIMATE: usize = 96;
@@ -87,6 +90,22 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             return Err(StableError::new(
                 "INCOMPATIBLE_FORMAT",
                 "configured membership writer algorithm is not registered",
+            ));
+        }
+        let payload_codec = match limits.payload_compression {
+            PayloadCompression::Raw => None,
+            PayloadCompression::AdaptiveZstdLevel1 => Some(PageCodecKey::zstd_level1()),
+            PayloadCompression::Adaptive {
+                codec_id,
+                codec_version,
+            } => Some(PageCodecKey::new(codec_id, codec_version)),
+        };
+        if let Some(key) = payload_codec
+            && codecs.page_codecs().codec(key).is_none()
+        {
+            return Err(StableError::new(
+                "INCOMPATIBLE_FORMAT",
+                "configured payload writer codec is not registered",
             ));
         }
         let row_group_rows = limits.row_group_rows;
