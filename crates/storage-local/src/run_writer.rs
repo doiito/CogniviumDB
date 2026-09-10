@@ -2,6 +2,7 @@
 use std::fs;
 
 use cognivium_common::{Digest, Result};
+use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_storage_columnar::{ColumnarLimits, RowGroupCachePool};
 use cognivium_storage_delta::{ImmutableRun, RunEncodeStats};
 
@@ -20,17 +21,19 @@ pub(crate) fn publish(
     stats: RunEncodeStats,
     limits: ColumnarLimits,
     cache: RowGroupCachePool,
+    governor: &DeviceIoGovernor,
 ) -> Result<PublishedRun> {
     let path = staged.commit()?;
     let maximum = limits
         .max_segment_bytes
         .checked_add(1_024)
         .ok_or_else(|| corrupt("delta run byte limit overflow"))?;
-    let source = crate::file_source::open_bounded(
+    let source = crate::file_source::open_bounded_with_governor(
         &path,
         u64::try_from(stats.encoded_bytes)
             .map_err(|_| corrupt("delta run length exceeds byte address space"))?,
         maximum,
+        governor,
     )?;
     let run = ImmutableRun::open_source_region_with_cache(
         source,
@@ -102,7 +105,8 @@ mod tests {
         assert_eq!(stats.digest, Digest::blake3(&expected));
         assert_eq!(stats.crc32, cognivium_common::checksum::hash(&expected));
         let cache = RowGroupCachePool::from_limits(&limits).unwrap();
-        let published = publish(staged, stats, limits, cache).unwrap();
+        let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let published = publish(staged, stats, limits, cache, &governor).unwrap();
         assert_eq!(published.run.row_count(), 3);
         assert_eq!(fs::read(directory.path().join(name)).unwrap(), expected);
     }

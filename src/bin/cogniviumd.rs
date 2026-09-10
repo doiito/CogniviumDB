@@ -59,6 +59,60 @@ mod cli_tests {
     }
 
     #[test]
+    fn process_memory_and_device_io_limits_reach_the_shared_governor() {
+        let cli = Cli::try_parse_from([
+            "cogniviumd",
+            "verify",
+            "--data-dir",
+            "unused",
+            "--process-retained-memory-bytes",
+            "3221225472",
+            "--device-io-label",
+            "hdd-0",
+            "--device-io-inflight-operations",
+            "2",
+            "--device-io-inflight-bytes",
+            "2097152",
+            "--device-io-max-request-bytes",
+            "1048576",
+            "--device-io-queued-operations",
+            "17",
+            "--device-io-wait-millis",
+            "250",
+            "--device-io-commit-weight",
+            "7",
+            "--device-io-interactive-weight",
+            "5",
+            "--device-io-maintenance-weight",
+            "3",
+            "--device-io-bulk-weight",
+            "1",
+        ])
+        .unwrap();
+        let Command::Verify { data_dir, storage } = cli.command else {
+            unreachable!()
+        };
+        let resources = database_config(data_dir, &storage).resources;
+        assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
+        assert_eq!(resources.io.device_label, "hdd-0");
+        assert_eq!(resources.io.max_inflight_operations, 2);
+        assert_eq!(resources.io.max_inflight_bytes, 2_097_152);
+        assert_eq!(resources.io.max_request_bytes, 1_048_576);
+        assert_eq!(resources.io.max_queued_operations, 17);
+        assert_eq!(resources.io.default_wait_millis, 250);
+        assert_eq!(
+            resources.io.weights,
+            cogniviumdb::IoWeights {
+                commit_recovery: 7,
+                interactive: 5,
+                maintenance: 3,
+                bulk: 1,
+            }
+        );
+        resources.validate().unwrap();
+    }
+
+    #[test]
     fn recovery_pack_cli_policy_and_resource_caps_reach_validated_config() {
         let cli = Cli::try_parse_from([
             "cogniviumd",
@@ -238,6 +292,64 @@ impl From<CompressionMode> for PackCompression {
 
 #[derive(Debug, Clone, Args)]
 struct StorageTuning {
+    #[arg(
+        long,
+        env = "COGNIVIUM_PROCESS_RETAINED_MEMORY_BYTES",
+        default_value_t = 4_usize * 1024 * 1024 * 1024
+    )]
+    process_retained_memory_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_DEVICE_IO_LABEL",
+        default_value = "database-root"
+    )]
+    device_io_label: String,
+    #[arg(
+        long,
+        env = "COGNIVIUM_DEVICE_IO_INFLIGHT_OPERATIONS",
+        default_value_t = 4
+    )]
+    device_io_inflight_operations: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_DEVICE_IO_INFLIGHT_BYTES",
+        default_value_t = 4_u64 * 1024 * 1024
+    )]
+    device_io_inflight_bytes: u64,
+    #[arg(
+        long,
+        env = "COGNIVIUM_DEVICE_IO_MAX_REQUEST_BYTES",
+        default_value_t = 1024_u64 * 1024
+    )]
+    device_io_max_request_bytes: u64,
+    #[arg(
+        long,
+        env = "COGNIVIUM_DEVICE_IO_QUEUED_OPERATIONS",
+        default_value_t = 4096
+    )]
+    device_io_queued_operations: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_DEVICE_IO_WAIT_MILLIS",
+        default_value_t = 30_000
+    )]
+    device_io_wait_millis: u64,
+    #[arg(long, env = "COGNIVIUM_DEVICE_IO_COMMIT_WEIGHT", default_value_t = 8)]
+    device_io_commit_weight: u16,
+    #[arg(
+        long,
+        env = "COGNIVIUM_DEVICE_IO_INTERACTIVE_WEIGHT",
+        default_value_t = 4
+    )]
+    device_io_interactive_weight: u16,
+    #[arg(
+        long,
+        env = "COGNIVIUM_DEVICE_IO_MAINTENANCE_WEIGHT",
+        default_value_t = 2
+    )]
+    device_io_maintenance_weight: u16,
+    #[arg(long, env = "COGNIVIUM_DEVICE_IO_BULK_WEIGHT", default_value_t = 1)]
+    device_io_bulk_weight: u16,
     #[arg(long, env = "COGNIVIUM_RECOVERY_PROOF_BUDGET_BYTES", default_value_t = 64 * 1024 * 1024)]
     recovery_proof_budget_bytes: usize,
     #[arg(
@@ -507,6 +619,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 range_source_hard_limit = storage.range_source_hard_limit,
                 compaction_plan_candidates = storage.compaction_plan_candidates,
                 memtable_retained_bytes = storage.memtable_retained_bytes,
+                process_retained_memory_bytes = storage.process_retained_memory_bytes,
+                device_io_label = storage.device_io_label,
+                device_io_inflight_operations = storage.device_io_inflight_operations,
+                device_io_inflight_bytes = storage.device_io_inflight_bytes,
+                device_io_max_request_bytes = storage.device_io_max_request_bytes,
+                device_io_queued_operations = storage.device_io_queued_operations,
                 "CogniviumDB is ready"
             );
             let result = axum::serve(
@@ -567,6 +685,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(data_dir);
+    config.resources.retained_memory_hard_bytes = tuning.process_retained_memory_bytes;
+    config.resources.io.device_label = tuning.device_io_label.clone();
+    config.resources.io.max_inflight_operations = tuning.device_io_inflight_operations;
+    config.resources.io.max_inflight_bytes = tuning.device_io_inflight_bytes;
+    config.resources.io.max_request_bytes = tuning.device_io_max_request_bytes;
+    config.resources.io.max_queued_operations = tuning.device_io_queued_operations;
+    config.resources.io.default_wait_millis = tuning.device_io_wait_millis;
+    config.resources.io.weights = cogniviumdb::IoWeights {
+        commit_recovery: tuning.device_io_commit_weight,
+        interactive: tuning.device_io_interactive_weight,
+        maintenance: tuning.device_io_maintenance_weight,
+        bulk: tuning.device_io_bulk_weight,
+    };
     config.recovery.proof_budget_bytes = tuning.recovery_proof_budget_bytes;
     config.recovery.pack.compression = tuning.recovery_pack_compression.into();
     config.recovery.pack.page_decoded_bytes = tuning.recovery_pack_page_bytes;

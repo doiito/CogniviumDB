@@ -12,6 +12,7 @@ use crate::{manifest, publisher, run_writer};
 
 impl LocalStorage {
     pub(crate) fn freeze_locked(&self) -> Result<bool> {
+        let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         self.ensure_freeze_source_budget_locked()?;
         self.best_effort_reclaim_locked();
         let capture = {
@@ -87,6 +88,7 @@ impl LocalStorage {
             encoded,
             self.config.columnar.clone(),
             self.row_group_cache.clone(),
+            &self.device_io,
         )?;
         let binding = manifest::bind_run(
             publisher::file_id(generation, 0),
@@ -129,6 +131,7 @@ impl LocalStorage {
     }
 
     pub(crate) fn compact_until_stable_locked(&self) -> Result<usize> {
+        let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         self.best_effort_reclaim_locked();
         let mut compacted = 0usize;
         while self.compact_once_locked()? {
@@ -207,6 +210,7 @@ impl LocalStorage {
             encoded,
             self.config.columnar.clone(),
             self.row_group_cache.clone(),
+            &self.device_io,
         )?;
         let binding = manifest::bind_run(
             publisher::file_id(generation, 0),

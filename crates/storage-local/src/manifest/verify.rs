@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
+use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_storage_columnar::{ByteSource, read_source_bytes};
 use cognivium_types::CommitSeq;
 
@@ -192,16 +193,18 @@ pub(crate) fn read_bound_file(
     directory: &Path,
     binding: &FileBinding,
     config: &LocalStorageConfig,
+    governor: &DeviceIoGovernor,
 ) -> Result<Vec<u8>> {
     validate_binding(binding)?;
     let path = directory.join(&binding.name);
     let maximum = maximum_file_bytes(binding, config)?;
-    let source = file_source::open_verified(
+    let source = file_source::open_verified_with_governor(
         &path,
         binding.bytes,
         &binding.digest,
         binding.crc32,
         maximum,
+        governor,
     )?;
     let length = to_usize(source.len())?;
     Ok(read_source_bytes(source.as_ref(), 0, length)?.to_vec())
@@ -211,10 +214,16 @@ pub(crate) fn open_bound_source(
     directory: &Path,
     binding: &FileBinding,
     config: &LocalStorageConfig,
+    governor: &DeviceIoGovernor,
 ) -> Result<Arc<dyn ByteSource>> {
     validate_binding(binding)?;
     let path = directory.join(&binding.name);
-    file_source::open_bounded(&path, binding.bytes, maximum_file_bytes(binding, config)?)
+    file_source::open_bounded_with_governor(
+        &path,
+        binding.bytes,
+        maximum_file_bytes(binding, config)?,
+        governor,
+    )
 }
 
 pub(crate) fn verify_source_integrity(

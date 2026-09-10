@@ -13,6 +13,7 @@ fault-injection = ["dep:cognivium-testkit"]
 cognivium-testkit = { path = "../testkit", optional = true }
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
+cognivium-resource-governor = { path = "../resource-governor" }
 cognivium-types = { path = "../types" }
 cognivium-storage-api = { path = "../storage-api" }
 cognivium-storage-columnar = { path = "../storage-columnar" }

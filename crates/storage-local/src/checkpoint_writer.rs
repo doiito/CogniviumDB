@@ -6,6 +6,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use cognivium_common::Digest;
 use cognivium_common::{Result, StableError};
+use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_storage_columnar::{
     PhysicalRow, RowGroupCachePool, SegmentReader, SortedSegmentEncoder,
 };
@@ -151,32 +152,13 @@ fn base_limits(config: &LocalStorageConfig) -> cognivium_storage_columnar::Colum
     limits
 }
 
-#[cfg(test)]
-fn publish_bases(
-    directory: &Path,
-    generation: u64,
-    readers: &[&SegmentReader],
-    tail: Vec<PhysicalRow>,
-    target: CommitSeq,
-    config: &LocalStorageConfig,
-    cache: &RowGroupCachePool,
-) -> Result<PublishedBases> {
-    let mut cursor = PhysicalMergeCursor::through(readers, tail, target)?;
-    publish_sorted_bases(
-        directory,
-        generation,
-        std::iter::from_fn(move || cursor.next_row().transpose()),
-        config,
-        cache,
-    )
-}
-
 pub(crate) fn publish_sorted_bases(
     directory: &Path,
     generation: u64,
     rows: impl Iterator<Item = Result<PhysicalRow>>,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    governor: &DeviceIoGovernor,
 ) -> Result<PublishedBases> {
     let mut accumulator = SegmentAccumulator::new();
     let mut outputs = BaseOutputs::default();
@@ -194,6 +176,7 @@ pub(crate) fn publish_sorted_bases(
                 &mut outputs,
                 config,
                 cache,
+                governor,
             )?;
         }
         accumulator.push(row, directory, generation, outputs.bindings.len(), config)?;
@@ -206,6 +189,7 @@ pub(crate) fn publish_sorted_bases(
             &mut outputs,
             config,
             cache,
+            governor,
         )?;
     }
     Ok(PublishedBases {
@@ -225,6 +209,7 @@ fn publish_accumulated(
     outputs: &mut BaseOutputs,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    governor: &DeviceIoGovernor,
 ) -> Result<()> {
     if outputs.bindings.len() >= config.max_base_segments {
         return Err(limit("checkpoint exceeds the active base segment limit"));
@@ -271,10 +256,11 @@ fn publish_accumulated(
     let ordinal = outputs.bindings.len();
     let name = publisher::base_name(generation, ordinal);
     let path = staged.commit()?;
-    let source = crate::file_source::open_bounded(
+    let source = crate::file_source::open_bounded_with_governor(
         &path,
         crate::usize_to_u64(stats.encoded_bytes)?,
         config.max_base_segment_bytes,
+        governor,
     )?;
     let reopened = SegmentReader::open_source_region_with_cache(
         source,
@@ -437,14 +423,17 @@ mod tests {
         };
         config.validate().unwrap();
         let cache = RowGroupCachePool::from_limits(&columnar).unwrap();
-        let published = publish_bases(
+        let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let mut cursor =
+            PhysicalMergeCursor::through(&[], vec![row("large", 1, 800_000)], CommitSeq(1))
+                .unwrap();
+        let published = publish_sorted_bases(
             directory.path(),
             1,
-            &[],
-            vec![row("large", 1, 800_000)],
-            CommitSeq(1),
+            std::iter::from_fn(move || cursor.next_row().transpose()),
             &config,
             &cache,
+            &governor,
         )
         .unwrap();
         assert_eq!(published.bindings.len(), 1);

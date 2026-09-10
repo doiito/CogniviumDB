@@ -340,6 +340,7 @@ impl Database {
             storage_publication: storage.publication,
             wal,
             recovery: self.recovery_stats.clone(),
+            resource_governor: self.resource_governor.snapshot().map_err(storage_error)?,
         })
     }
 

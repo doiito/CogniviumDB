@@ -6,7 +6,7 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 ## 快速开始
 
-活跃 memtable 使用共享不可变有序树，捕获快照不复制全表；点查、扫描和维护共享行生命周期。`--memtable-retained-bytes`（默认 2 GiB）限制同一数据库的新旧 memtable 节点/payload 保留估计，快照释放后归还额度。Delta 候选在 WAL 前完成实际预留，容量不足返回可重试 503，不新增事务。它不是进程内存上限；完整 Engine 流式恢复和全进程预算仍未完成，详见[架构与边界](docs/ARCHITECTURE.md)及[运维限制](docs/OPERATIONS.md)。
+活跃 memtable 使用共享不可变有序树，捕获快照不复制全表；点查、扫描和维护共享行生命周期。`--memtable-retained-bytes`（默认 2 GiB）限制同一数据库的新旧 memtable 节点/payload 保留估计，快照释放后归还额度。Delta 候选在 WAL 前完成实际预留，容量不足返回可重试 503，不新增事务。该预算现已作为 `--process-retained-memory-bytes`（默认 4 GiB）的子池记账，但 Engine State、索引、其他 cache 和 scratch 尚未全部接入父池，因此仍不能称为完整进程内存上限；精确边界见[架构与边界](docs/ARCHITECTURE.md)及[运维限制](docs/OPERATIONS.md)。
 
 ```bash
 cargo build --release
@@ -73,6 +73,8 @@ cargo run --release --bin cogniviumd -- verify-backup --directory ./backups/snap
 [ADR-0057](docs/adr/0057-bounded-recovery-proof-and-streamed-replay.md) 将恢复对照拆成有界分页指纹、checkpoint 顺扫与两遍历史重放；[ADR-0058](docs/adr/0058-checkpoint-recovery-pack-and-wal-retention.md)进一步用顺序不可变 recovery pack 固定 `1..D`，WAL v3 只保留 `D+1..H`，并接入三方交叉证明、备份、旧/新根故障恢复和未引用文件回收。[恢复包验证记录](docs/RECOVERY_PACK_VERIFICATION.md)保留全部故障与性能证据；全进程 State/索引内存、真实 HDD、远端保留目标和双原生 CI 仍为未完成门禁，不代表全产品生产认证。
 
 HDD 存储与性能验收以 [ADR-0048](docs/adr/0048-hdd-profile-and-checksum-codec-kernels.md) 为规格：控制 source/page/回表与维护债务，区分真实 HDD、虚拟持久盘和热缓存。CRC 保持跨架构 IEEE 格式，支持共通 auto/portable/hardware 内核；Raw 页去重校验，压缩页仍有双 CRC。默认压缩仍为 Raw，未认证的算法和 I/O 后端不会自动启用。
+
+[ADR-0059](docs/adr/0059-process-resource-governor-and-device-io-admission.md) 已接入父子 retained-memory 基础层、storage memtable 子池和 Base/Run positioned-read 的按设备准入。commit/recovery、交互读取、维护和 bulk 采用有界加权轮转，CLI 可配置 operation/byte/request/queue/deadline/weights，`/metrics` 暴露排队、在途峰值、等待/服务和完成/失败/取消计数。WAL、Manifest、artifact、backup copy 及 State/索引内存仍待接入；软件完成字节不等于物理 HDD I/O。
 
 [ADR-0054](docs/adr/0054-wal-failure-atomicity-rotation-and-read-only-verification.md) 将 WAL 写入/同步/轮转不确定性统一隔离，支持完整 vectored 追加、单遍摘要恢复、只读 WAL 校验和可配置段目标；已有库缺失日志不会被重建成空库。根初始化使用内核文件锁，升级旧 PID 锁版本必须先停服务。实际故障覆盖、性能与旧格式限制见 [WAL 验证记录](docs/WAL_RECOVERY_VERIFICATION.md)。
 

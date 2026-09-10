@@ -83,7 +83,10 @@ fn persistent_partition_filter_build_ab() {
             file.sync_all().unwrap();
             builds[mode].push(u64::try_from(start.elapsed().as_nanos()).unwrap());
             drop(file);
-            let source = Arc::new(crate::file_source::FileByteSource::open(&path).unwrap());
+            let governor =
+                cognivium_resource_governor::DeviceIoGovernor::new(Default::default()).unwrap();
+            let source =
+                Arc::new(crate::file_source::FileByteSource::open(&path, governor).unwrap());
             let start = Instant::now();
             let cache = RowGroupCachePool::from_limits(&limits).unwrap();
             let reader = SegmentReader::open_source_region_with_cache(

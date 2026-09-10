@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cognivium_common::{Digest, Result, StableError};
+use cognivium_resource_governor::{DeviceIoGovernor, IoOutcome, IoRequest, current_io_context};
 use cognivium_storage_columnar::{ByteSource, ByteSourceUsage};
 
 const VERIFY_BUFFER_BYTES: usize = 128 * 1024;
@@ -14,13 +15,14 @@ const VERIFY_BUFFER_BYTES: usize = 128 * 1024;
 pub(crate) struct FileByteSource {
     file: File,
     length: u64,
+    device_io: DeviceIoGovernor,
     read_calls: AtomicU64,
     read_bytes: AtomicU64,
     read_errors: AtomicU64,
 }
 
 impl FileByteSource {
-    pub(crate) fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path, device_io: DeviceIoGovernor) -> Result<Self> {
         let path_metadata = symlink_metadata(path).map_err(io_error)?;
         if !path_metadata.file_type().is_file() {
             return Err(corrupt("storage byte source is not a regular file"));
@@ -33,6 +35,7 @@ impl FileByteSource {
         Ok(Self {
             file,
             length: metadata.len(),
+            device_io,
             read_calls: AtomicU64::new(0),
             read_bytes: AtomicU64::new(0),
             read_errors: AtomicU64::new(0),
@@ -63,25 +66,71 @@ impl ByteSource for FileByteSource {
                 "file source range exceeds its fixed length",
             ));
         }
+        if buffer.is_empty() {
+            return Ok(());
+        }
         let mut position = offset;
         while !buffer.is_empty() {
-            match self.file.read_at(buffer, position) {
-                Ok(0) => {
-                    return self.fail(Error::new(
-                        ErrorKind::UnexpectedEof,
-                        "file source was truncated after open",
-                    ));
-                }
-                Ok(read) => {
-                    self.read_bytes.fetch_add(read as u64, Ordering::Relaxed);
-                    position = position.checked_add(read as u64).ok_or_else(|| {
-                        Error::new(ErrorKind::InvalidInput, "file source offset overflow")
-                    })?;
-                    buffer = &mut buffer[read..];
-                }
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            let chunk_length = buffer
+                .len()
+                .min(self.device_io.config().max_request_bytes as usize);
+            let context = current_io_context();
+            let permit = match self
+                .device_io
+                .acquire_default(IoRequest::new(
+                    context.class,
+                    context.workload,
+                    chunk_length as u64,
+                ))
+                .map_err(governor_error)
+            {
+                Ok(permit) => permit,
                 Err(error) => return self.fail(error),
+            };
+            let (chunk, rest) = buffer.split_at_mut(chunk_length);
+            let mut remaining = chunk;
+            let mut actual = 0u64;
+            let result = loop {
+                match self.file.read_at(remaining, position) {
+                    Ok(0) => {
+                        break Err(Error::new(
+                            ErrorKind::UnexpectedEof,
+                            "file source was truncated after open",
+                        ));
+                    }
+                    Ok(read) => {
+                        actual = actual.saturating_add(read as u64);
+                        self.read_bytes.fetch_add(read as u64, Ordering::Relaxed);
+                        match position.checked_add(read as u64) {
+                            Some(next) => position = next,
+                            None => {
+                                break Err(Error::new(
+                                    ErrorKind::InvalidInput,
+                                    "file source offset overflow",
+                                ));
+                            }
+                        }
+                        remaining = &mut remaining[read..];
+                        if remaining.is_empty() {
+                            break Ok(());
+                        }
+                    }
+                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                    Err(error) => break Err(error),
+                }
+            };
+            let outcome = if result.is_ok() {
+                IoOutcome::Success
+            } else {
+                IoOutcome::Failed
+            };
+            if let Err(error) = permit.finish(actual, outcome) {
+                return self.fail(governor_error(error));
             }
+            if let Err(error) = result {
+                return self.fail(error);
+            }
+            buffer = rest;
         }
         Ok(())
     }
@@ -99,6 +148,7 @@ impl ByteSource for FileByteSource {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn open_verified(
     path: &Path,
     expected_bytes: u64,
@@ -106,7 +156,27 @@ pub(crate) fn open_verified(
     expected_crc32: u32,
     maximum_bytes: usize,
 ) -> Result<Arc<dyn ByteSource>> {
-    let source = open_bounded(path, expected_bytes, maximum_bytes)?;
+    let governor = DeviceIoGovernor::new(Default::default())?;
+    open_verified_with_governor(
+        path,
+        expected_bytes,
+        expected_digest,
+        expected_crc32,
+        maximum_bytes,
+        &governor,
+    )
+}
+
+pub(crate) fn open_verified_with_governor(
+    path: &Path,
+    expected_bytes: u64,
+    expected_digest: &Digest,
+    expected_crc32: u32,
+    maximum_bytes: usize,
+    governor: &DeviceIoGovernor,
+) -> Result<Arc<dyn ByteSource>> {
+    let _context = cognivium_resource_governor::IoContext::commit_recovery().enter()?;
+    let source = open_bounded_with_governor(path, expected_bytes, maximum_bytes, governor)?;
     let mut hasher = blake3::Hasher::new();
     let mut crc = cognivium_common::checksum::Hasher::new();
     let mut offset = 0u64;
@@ -135,12 +205,23 @@ pub(crate) fn open_verified(
     Ok(source)
 }
 
+#[cfg(test)]
 pub(crate) fn open_bounded(
     path: &Path,
     expected_bytes: u64,
     maximum_bytes: usize,
 ) -> Result<Arc<dyn ByteSource>> {
-    let source = Arc::new(FileByteSource::open(path)?);
+    let governor = DeviceIoGovernor::new(Default::default())?;
+    open_bounded_with_governor(path, expected_bytes, maximum_bytes, &governor)
+}
+
+pub(crate) fn open_bounded_with_governor(
+    path: &Path,
+    expected_bytes: u64,
+    maximum_bytes: usize,
+    governor: &DeviceIoGovernor,
+) -> Result<Arc<dyn ByteSource>> {
+    let source = Arc::new(FileByteSource::open(path, governor.clone())?);
     if source.len() != expected_bytes
         || usize::try_from(source.len())
             .ok()
@@ -163,6 +244,16 @@ fn io_error(error: std::io::Error) -> StableError {
     StableError::new("IO_ERROR", error.to_string())
 }
 
+fn governor_error(error: StableError) -> Error {
+    let kind = match error.code.as_str() {
+        "IO_ADMISSION_TIMEOUT" => ErrorKind::TimedOut,
+        "IO_REQUEST_LIMIT" => ErrorKind::InvalidInput,
+        _ if error.retryable => ErrorKind::WouldBlock,
+        _ => ErrorKind::Other,
+    };
+    Error::new(kind, format!("{}: {}", error.code, error.message))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::{self, OpenOptions};
@@ -183,15 +274,29 @@ mod tests {
             .map(|value| (value % 251) as u8)
             .collect::<Vec<_>>();
         fs::write(&path, &bytes).unwrap();
-        let source = open_verified(
+        let governor = DeviceIoGovernor::new(cognivium_resource_governor::IoGovernorConfig {
+            max_inflight_operations: 4,
+            max_inflight_bytes: 4 * 1024,
+            max_request_bytes: 1024,
+            ..Default::default()
+        })
+        .unwrap();
+        let source = open_verified_with_governor(
             &path,
             bytes.len() as u64,
             &Digest::blake3(&bytes),
             cognivium_common::checksum::hash(&bytes),
             bytes.len(),
+            &governor,
         )
         .unwrap();
         assert_eq!(source.backend_name(), "file-positioned");
+        let verified = governor.snapshot().unwrap();
+        assert_eq!(
+            verified.classes[&cognivium_resource_governor::IoClass::CommitRecovery]
+                .completed_bytes_total,
+            bytes.len() as u64
+        );
 
         let mut threads = Vec::new();
         for index in 0..8usize {
@@ -227,6 +332,12 @@ mod tests {
             ErrorKind::UnexpectedEof
         );
         assert_eq!(source.usage().read_errors, 1);
+        let usage = governor.snapshot().unwrap();
+        let interactive = &usage.classes[&cognivium_resource_governor::IoClass::Interactive];
+        assert!(interactive.completed_total >= 36);
+        assert_eq!(interactive.failed_total, 1);
+        assert_eq!(usage.inflight_operations, 0);
+        assert_eq!(usage.inflight_bytes, 0);
     }
 
     #[test]

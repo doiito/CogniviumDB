@@ -481,6 +481,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "cognivium-common",
+ "cognivium-resource-governor",
  "cognivium-storage-api",
  "cognivium-storage-columnar",
  "cognivium-storage-delta",

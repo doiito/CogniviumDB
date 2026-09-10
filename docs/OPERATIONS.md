@@ -8,7 +8,15 @@
 
 三种策略写入完全相同的 IEEE CRC，切换策略或 x64/ARM64 恢复不要求格式迁移；CRC32C 不是可替换选项。Raw 页去重校验不会取消 decoded CRC 验证；压缩页仍分别校验前后字节。自检不能替代文件完整性验证、备份和故障测试。
 
-HDD 规格见 ADR-0048。32 KiB 页/1 MiB extent 是当前实现起点，不是所有 HDD 的最优值；页和连续读取粒度分别配置。未经实测不提高默认压缩等级或设备队列。性能报告必须标明物理介质/虚拟化、缓存温度及实际读写；当前开发工作盘 ROTA=1/Virtual Disk 不能作为真实机械盘认证。全局进程预算、局部 checkpoint 和按盘调度尚未完成，不按参考预算表直接声称支持 1 GiB 超内存生产库。
+HDD 规格见 ADR-0048。32 KiB 页/1 MiB extent 是当前实现起点，不是所有 HDD 的最优值；页和连续读取粒度分别配置。未经实测不提高默认压缩等级或设备队列。性能报告必须标明物理介质/虚拟化、缓存温度及实际读写；当前开发工作盘 ROTA=1/Virtual Disk 不能作为真实机械盘认证。局部 checkpoint 已实现；全进程资源与按盘调度只完成首批接入，不按参考预算表直接声称支持 1 GiB 超内存生产库。
+
+## 全局资源与设备 I/O 准入
+
+`--process-retained-memory-bytes` / `COGNIVIUM_PROCESS_RETAINED_MEMORY_BYTES` 默认 4 GiB。当前 storage memtable 的 `--memtable-retained-bytes` 是该父池的一个子池，要求父池不小于子池；配置在创建数据库目录前验证。指标中的 `retained_memory.used/peak/limit` 是已接入对象的保守 ownership 计量，不是 RSS/cgroup memory。Engine State、索引、row-group/filter cache、恢复/查询/压缩 scratch 未全部纳管，容量规划仍须把它们单列。
+
+Base/Run positioned source 共享一个 device governor。初始 HDD profile 可通过 `--device-io-label`、`--device-io-inflight-operations`（4）、`--device-io-inflight-bytes`（4 MiB）、`--device-io-max-request-bytes`（1 MiB）、`--device-io-queued-operations`（4096）和 `--device-io-wait-millis`（30000）配置；括号内为默认值。inflight bytes 必须至少等于 request bytes × operation slots。权重由 `--device-io-commit-weight`（8）、`--device-io-interactive-weight`（4）、`--device-io-maintenance-weight`（2）、`--device-io-bulk-weight`（1）配置，不能为零。
+
+`/metrics` 的 `resource_governor.device_io` 分 class 报告 queued/inflight、admitted/completed/failed/cancelled/timeout/rejected、完成字节以及累计 wait/service 微秒。逻辑读取大于 request 上限时顺序分块；超时返回可重试错误，不回退旧数据。label 当前是显式运维身份，不会自动证明两个路径属于同一物理盘；一个服务进程部署多个数据库时尚需外部确保同盘不会各建独立额度。Manifest、WAL、recovery pack、backup copy 和 index artifact I/O 尚未纳管，指标只代表已经接入的 positioned source，更不能替代 `/proc/self/io`、块设备和延迟观测。
 
 ADR-0049 新增 `storage_point_delta_hits_total`、`storage_point_run_readers_touched_total`、`storage_point_future_runs_pruned_total`、`storage_point_range_runs_pruned_total`。原 `storage_point_base_readers_touched_total` 现在仅在实际调用 Base reader 时增加，memtable/Run 短路不再计 Base 触碰。reader 触碰可命中 cache，不能当作设备 seek；实际调用/字节仍看 `storage_source_read_calls/bytes`，实际块设备读取另行采集。未命中可能仍需访问全部合格来源，不承诺常数 I/O。
 

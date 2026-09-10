@@ -35,6 +35,7 @@ pub(super) fn write_outputs(
             std::iter::from_fn(move || cursor.next_row().transpose()),
             &storage.config,
             &storage.row_group_cache,
+            &storage.device_io,
         )?;
         let expected = plan
             .bases
@@ -111,6 +112,7 @@ pub(super) fn write_outputs(
             encoded,
             storage.config.columnar.clone(),
             storage.row_group_cache.clone(),
+            &storage.device_io,
         )?;
         if published.run.row_count() != residual_rows {
             return Err(corrupt("range residual does not conserve input history"));

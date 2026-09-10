@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use cognivium_common::{Digest, Result, StableError};
+use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_storage_columnar::{PhysicalRow, RowGroupCachePool, RowOperation, SegmentReader};
 use cognivium_storage_delta::ImmutableRun;
 use cognivium_types::{CommitSeq, ResourceId};
@@ -30,6 +31,7 @@ pub(crate) fn open(
     directory: &Path,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    governor: &DeviceIoGovernor,
 ) -> Result<Option<OpenedManifest>> {
     let manifest_path = directory.join("MANIFEST.json");
     if !manifest_path.exists() {
@@ -50,9 +52,9 @@ pub(crate) fn open(
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| corrupt("storage manifest has no format version"))?;
     match version {
-        1 | 2 => open_legacy_manifest(directory, &bytes, config, cache),
-        3 => open_v3(directory, &bytes, config, cache),
-        4 | 5 => open_v4(directory, &bytes, config, cache),
+        1 | 2 => open_legacy_manifest(directory, &bytes, config, cache, governor),
+        3 => open_v3(directory, &bytes, config, cache, governor),
+        4 | 5 => open_v4(directory, &bytes, config, cache, governor),
         _ => Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
             "unsupported storage manifest",
@@ -66,6 +68,7 @@ fn open_legacy_manifest(
     bytes: &[u8],
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    governor: &DeviceIoGovernor,
 ) -> Result<OpenedManifest> {
     let legacy: LegacyManifest = serde_json::from_slice(bytes).map_err(json_error)?;
     if !matches!(legacy.format_version, 1 | 2) || legacy.generation == 0 {
@@ -88,10 +91,10 @@ fn open_legacy_manifest(
         max_commit: CommitSeq(0),
     };
     let reader = if legacy.format_version == 1 {
-        let segment = verify::read_bound_file(directory, &provisional, config)?;
+        let segment = verify::read_bound_file(directory, &provisional, config, governor)?;
         open_legacy_segment(&segment, legacy.commit_seq, config, cache)?
     } else {
-        let source = verify::open_bound_source(directory, &provisional, config)?;
+        let source = verify::open_bound_source(directory, &provisional, config, governor)?;
         let reader = SegmentReader::open_source_region_with_cache(
             source,
             0..provisional.bytes,
@@ -140,13 +143,23 @@ fn open_v3(
     bytes: &[u8],
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    governor: &DeviceIoGovernor,
 ) -> Result<OpenedManifest> {
     let legacy: ManifestV3 = serde_json::from_slice(bytes).map_err(json_error)?;
     verify::validate_v3_structure(&legacy, config)?;
     let opened_base = legacy
         .base
         .as_ref()
-        .map(|binding| open_base(directory, binding, legacy.base_watermark, config, cache))
+        .map(|binding| {
+            open_base(
+                directory,
+                binding,
+                legacy.base_watermark,
+                config,
+                cache,
+                governor,
+            )
+        })
         .transpose()?;
     let bases = legacy
         .base
@@ -167,7 +180,7 @@ fn open_v3(
     let runs = manifest
         .runs
         .iter()
-        .map(|binding| open_run(directory, binding, config, cache))
+        .map(|binding| open_run(directory, binding, config, cache, governor))
         .collect::<Result<Vec<_>>>()?;
     Ok(OpenedManifest {
         manifest,
@@ -181,6 +194,7 @@ fn open_v4(
     bytes: &[u8],
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    governor: &DeviceIoGovernor,
 ) -> Result<OpenedManifest> {
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(json_error)?;
     verify::validate_structure(&manifest, config)?;
@@ -199,6 +213,7 @@ fn open_v4(
                 },
                 config,
                 cache,
+                governor,
             )?;
             validate_base_range(&reader, binding)?;
             Ok(reader)
@@ -207,7 +222,7 @@ fn open_v4(
     let runs = manifest
         .runs
         .iter()
-        .map(|binding| open_run(directory, binding, config, cache))
+        .map(|binding| open_run(directory, binding, config, cache, governor))
         .collect::<Result<Vec<_>>>()?;
     Ok(OpenedManifest {
         manifest,
@@ -222,14 +237,15 @@ fn open_base(
     watermark: CommitSeq,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    governor: &DeviceIoGovernor,
 ) -> Result<SegmentReader> {
     let reader = match binding.file_format {
         FileFormat::LegacyJsonV1 => {
-            let bytes = verify::read_bound_file(directory, binding, config)?;
+            let bytes = verify::read_bound_file(directory, binding, config, governor)?;
             open_legacy_segment(&bytes, watermark, config, cache)?
         }
         FileFormat::ColumnarV2 => {
-            let source = verify::open_bound_source(directory, binding, config)?;
+            let source = verify::open_bound_source(directory, binding, config, governor)?;
             let reader = SegmentReader::open_source_region_with_cache(
                 source,
                 0..binding.bytes,
@@ -254,8 +270,9 @@ fn open_run(
     binding: &RunBinding,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    governor: &DeviceIoGovernor,
 ) -> Result<ImmutableRun> {
-    let source = verify::open_bound_source(directory, &binding.file, config)?;
+    let source = verify::open_bound_source(directory, &binding.file, config, governor)?;
     let run = ImmutableRun::open_source_region_with_cache(
         source,
         0..binding.file.bytes,
@@ -435,8 +452,9 @@ pub(crate) fn active_files(
     directory: &Path,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    governor: &DeviceIoGovernor,
 ) -> Result<crate::BackupFiles> {
-    let Some(opened) = open(directory, config, cache)? else {
+    let Some(opened) = open(directory, config, cache, governor)? else {
         return Ok(crate::BackupFiles::default());
     };
     let view = crate::read_view::FileReadView::new(

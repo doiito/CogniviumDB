@@ -12,6 +12,7 @@ use crate::{manifest, publisher, run_writer};
 
 impl LocalStorage {
     pub(crate) fn checkpoint_locked(&self, target: CommitSeq) -> Result<Checkpoint> {
+        let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         let started = Instant::now();
         self.best_effort_reclaim_locked();
         let capture = {
@@ -64,6 +65,7 @@ impl LocalStorage {
             std::iter::from_fn(move || cursor.next_row().transpose()),
             &self.config,
             &self.row_group_cache,
+            &self.device_io,
         )?;
 
         let mut residual = crossing
@@ -103,6 +105,7 @@ impl LocalStorage {
                     encoded,
                     self.config.columnar.clone(),
                     self.row_group_cache.clone(),
+                    &self.device_io,
                 )?;
                 Ok((index, name, run))
             })

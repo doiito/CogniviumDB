@@ -15,6 +15,7 @@ mod publisher;
 pub use publication_faults::{FaultAction, FaultController, FaultPoint};
 mod range_checkpoint;
 mod read_view;
+mod resources;
 mod run_writer;
 mod snapshot;
 mod source_policy;
@@ -46,6 +47,7 @@ use serde::Serialize;
 pub use config::LocalStorageConfig;
 use manifest::Manifest;
 use read_view::{FileReadView, PointReadCounters};
+pub use resources::StorageResources;
 use snapshot::LocalSnapshot;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -233,6 +235,7 @@ pub struct LocalStorage {
     prepared_gate: ExclusiveGate,
     row_group_cache: RowGroupCachePool,
     delta_budget: SharedMemoryBudget,
+    device_io: cognivium_resource_governor::DeviceIoGovernor,
     point: Arc<PointReadCounters>,
     source_policy: source_policy::SourcePolicyCounters,
     publication_fence: cognivium_common::publication::RecoveryFence,
@@ -245,9 +248,19 @@ impl LocalStorage {
     }
 
     pub fn open_with_config(database_dir: &Path, config: LocalStorageConfig) -> Result<Self> {
+        let resources = StorageResources::isolated(&config)?;
+        Self::open_with_resources(database_dir, config, resources)
+    }
+
+    pub fn open_with_resources(
+        database_dir: &Path,
+        config: LocalStorageConfig,
+        resources: StorageResources,
+    ) -> Result<Self> {
         Self::open_with_hooks(
             database_dir,
             config,
+            resources,
             publication_faults::PublicationHooks::default(),
         )
     }
@@ -258,9 +271,21 @@ impl LocalStorage {
         config: LocalStorageConfig,
         controller: FaultController,
     ) -> Result<Self> {
+        let resources = StorageResources::isolated(&config)?;
+        Self::open_with_faults_and_resources(database_dir, config, resources, controller)
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_faults_and_resources(
+        database_dir: &Path,
+        config: LocalStorageConfig,
+        resources: StorageResources,
+        controller: FaultController,
+    ) -> Result<Self> {
         Self::open_with_hooks(
             database_dir,
             config,
+            resources,
             publication_faults::PublicationHooks { controller },
         )
     }
@@ -268,9 +293,12 @@ impl LocalStorage {
     fn open_with_hooks(
         database_dir: &Path,
         config: LocalStorageConfig,
+        resources: StorageResources,
         hooks: publication_faults::PublicationHooks,
     ) -> Result<Self> {
         config.validate()?;
+        resources.validate(&config)?;
+        let _io_context = cognivium_resource_governor::IoContext::commit_recovery().enter()?;
         let directory = database_dir.join("base");
         fs::create_dir_all(&directory).map_err(manifest::io_error)?;
         let directory_metadata = fs::symlink_metadata(&directory).map_err(manifest::io_error)?;
@@ -278,7 +306,7 @@ impl LocalStorage {
             return Err(corrupt("storage base path is not a directory"));
         }
         let row_group_cache = RowGroupCachePool::from_limits(&config.columnar)?;
-        let opened = manifest::open(&directory, &config, &row_group_cache)?;
+        let opened = manifest::open(&directory, &config, &row_group_cache, resources.device_io())?;
         let has_manifest = opened.is_some();
         let (manifest, bases, runs) = opened.map_or_else(
             || (Manifest::empty(), Vec::new(), Vec::new()),
@@ -294,7 +322,7 @@ impl LocalStorage {
         publication::seal_recovery(&directory, has_manifest, &hooks)?;
         let startup = lifecycle::reconcile_startup(&directory, &file_view.manifest, &config)?;
         let head = file_view.manifest.durable_delta_watermark;
-        let delta_budget = SharedMemoryBudget::new(config.memtable_retained_hard_bytes);
+        let delta_budget = resources.retained_memory().clone();
         let delta = DeltaMemTable::with_budget(config.delta_limits(), delta_budget.clone())?;
         Ok(Self {
             directory,
@@ -337,6 +365,7 @@ impl LocalStorage {
             prepared_gate: ExclusiveGate::default(),
             row_group_cache,
             delta_budget,
+            device_io: resources.device_io().clone(),
             point: Arc::new(PointReadCounters::default()),
             source_policy: source_policy::SourcePolicyCounters::default(),
             publication_fence: cognivium_common::publication::RecoveryFence::default(),
@@ -354,7 +383,13 @@ impl LocalStorage {
 
     pub fn backup_view(&self) -> Result<StorageBackupLease<'_>> {
         let maintenance = self.lock_maintenance()?;
-        let files = manifest::active_files(&self.directory, &self.config, &self.row_group_cache)?;
+        let _io_context = cognivium_resource_governor::IoContext::bulk().enter()?;
+        let files = manifest::active_files(
+            &self.directory,
+            &self.config,
+            &self.row_group_cache,
+            &self.device_io,
+        )?;
         Ok(StorageBackupLease {
             _maintenance: maintenance,
             files,

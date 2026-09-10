@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod context;
 mod io;
 
 use cognivium_common::{Digest, MemoryUsage, Result, SharedMemoryBudget, StableError};
 use serde::Serialize;
 
 pub use config::{IoGovernorConfig, IoWeights, ResourceGovernorConfig};
+pub use context::{IoContext, IoContextGuard, current_io_context};
 pub use io::{
     DeviceIoGovernor, DeviceIoSnapshot, IoClass, IoClassSnapshot, IoOutcome, IoPermit, IoRequest,
     WorkloadId,

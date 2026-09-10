@@ -31,6 +31,7 @@ use cognivium_query::{
     RelationshipKind, RelationshipSeekCandidate, StatisticsProvider, StatisticsSource,
 };
 use cognivium_recovery_pack_local::RecoveryPackConfig;
+use cognivium_resource_governor::{ResourceGovernor, ResourceGovernorConfig};
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
     canonical_json, compile_context, compile_ontology, compile_projection, compile_shapes,
@@ -39,7 +40,7 @@ use cognivium_semantic::{
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
 };
-use cognivium_storage_local::{LocalStorage, LocalStorageConfig};
+use cognivium_storage_local::{LocalStorage, LocalStorageConfig, StorageResources};
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use cognivium_vector_graph::DeterministicLayeredGraph;
 
@@ -74,6 +75,8 @@ mod query;
 mod query_tests;
 mod recovery;
 mod recovery_pack;
+#[cfg(test)]
+mod resource_governor_tests;
 mod resources;
 pub use recovery::{RecoveryConfig, RecoveryStats};
 mod semantic;
@@ -101,6 +104,7 @@ pub struct DatabaseConfig {
     pub storage: LocalStorageConfig,
     pub wal: cognivium_wal::WalConfig,
     pub recovery: RecoveryConfig,
+    pub resources: ResourceGovernorConfig,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
     #[cfg(feature = "fault-injection")]
@@ -118,6 +122,7 @@ impl DatabaseConfig {
             storage: LocalStorageConfig::default(),
             wal: cognivium_wal::WalConfig::default(),
             recovery: RecoveryConfig::default(),
+            resources: ResourceGovernorConfig::default(),
             #[cfg(feature = "fault-injection")]
             wal_faults: None,
             #[cfg(feature = "fault-injection")]
@@ -346,6 +351,7 @@ pub struct MetricsSnapshot {
     pub storage_publication: cognivium_common::publication::RecoveryStatus,
     pub wal: crate::wal::WalSnapshot,
     pub recovery: RecoveryStats,
+    pub resource_governor: cognivium_resource_governor::ResourceGovernorSnapshot,
 }
 
 #[derive(Debug)]
@@ -355,6 +361,7 @@ pub struct Database {
     wal: Mutex<Wal>,
     wal_health: cognivium_wal::WalHealth,
     recovery_stats: RecoveryStats,
+    resource_governor: ResourceGovernor,
     commit_lock: Mutex<()>,
     metrics: Metrics,
     claim_index: RwLock<Arc<dyn MutableIndex>>,
@@ -402,6 +409,14 @@ impl Database {
     pub fn open(config: DatabaseConfig) -> Result<Self> {
         config.wal.validate().map_err(wal::map_error)?;
         config.storage.validate().map_err(storage_error)?;
+        let resource_governor =
+            ResourceGovernor::new(config.resources.clone()).map_err(resource_error)?;
+        let storage_resources = StorageResources::new(
+            resource_governor
+                .memory_pool(config.storage.memtable_retained_hard_bytes)
+                .map_err(resource_error)?,
+            resource_governor.device_io().clone(),
+        );
         let mut proof = recovery::RecoveryProof::new(&config.recovery)?;
         fs::create_dir_all(&config.data_dir)?;
         let lock = DatabaseLock::acquire(&config.data_dir)?;
@@ -453,8 +468,12 @@ impl Database {
             initialize_directory(&config.data_dir)?;
         }
         let wal_health = wal.health();
-        let storage = LocalStorage::open_with_config(&config.data_dir, config.storage.clone())
-            .map_err(storage_error)?;
+        let storage = LocalStorage::open_with_resources(
+            &config.data_dir,
+            config.storage.clone(),
+            storage_resources,
+        )
+        .map_err(storage_error)?;
         let artifact_store = LocalArtifactStore::open(config.data_dir.join("index-artifacts"))
             .map_err(index_error)?;
         let (state, recovery_stats) = proof.restore(&config, &wal, &storage)?;
@@ -521,6 +540,7 @@ impl Database {
             wal: Mutex::new(wal),
             wal_health,
             recovery_stats,
+            resource_governor,
             commit_lock: Mutex::new(()),
             metrics,
             claim_index: RwLock::new(indexes.claim),

@@ -1,6 +1,6 @@
 # ADR-0059：全进程资源 Governor 与按设备 I/O 准入
 
-- 状态：Accepted；设计先于实现
+- 状态：Partially implemented；foundation、memtable 父子预算、positioned source 与 Engine/CLI/metrics 已接入，其余路径继续受门禁约束
 - 日期：2026-09-10
 - 前置：ADR-0031/0032/0036/0042/0046/0047/0048/0057/0058
 
@@ -85,3 +85,11 @@ storage contract 必须证明每次真实 file read 都经过 admission，成功
 持久介质报告使用 production build、至少 30 对相同输入，记录 governor off/on 的点查、scan、checkpoint、恢复和备份 P50/P95/P99、配对区间、source 与 governor 字节、排队/服务时间、进程 I/O、RSS/cgroup 和设备信息。另跑队列深度 1/2/4、并发查询加维护及明显超缓存数据。虚拟持久盘不称为真实 HDD，warm cache 不称为冷读。
 
 新调度默认启用前要求语义一致、无饥饿、核心 P95/P99 在既有门槛内且维护债务有界。io_uring、Direct I/O、自有 SIMD、自动设备探测和动态权重分别需要独立 ADR、capability fallback、双原生及真实设备证据；本 ADR 不据此启用它们。
+
+## 首批实现边界
+
+独立 `resource-governor` crate、父子 retained-memory reservation、四类加权轮转、同类 workload 轮转、有界队列/deadline、RAII permit、快照和配置摘要已实现。Engine 在创建数据库目录前验证根配置，把 storage memtable 子池及同一个 device governor 显式注入本地存储；Base/Run positioned source 对超过单次上限的逻辑读取顺序分块，每块 permit 覆盖短读、`Interrupted` 重试和最终错误。checkpoint/freeze/compaction、startup/open、普通读取和 backup view 分别进入 maintenance、commit-recovery、interactive、bulk 上下文。CLI/env 与 `/metrics` 已公开全部初始硬边界和分级计数。
+
+父子并发、scheduler 模型、超限/超时/取消、线程上下文 unwind、文件截断和 Engine checkpoint/reopen/权威读取测试已通过。这里的 `completed_bytes_total` 是用户态 positioned source 完成字节，不是块设备物理读取；OS cache 命中仍会增加该值。
+
+当前根内存只实际覆盖 storage retained memtable；row-group/filter cache、Engine State、各索引热集/builder、WAL/recovery pack/backup copy、查询 scratch 和目录对象尚未全部持有父级 token。Manifest 元数据读取、WAL 与 artifact 文件 I/O 也尚未使用 device permit；多数据库同设备注册表与自动设备身份未实现。因此状态保持 Partial，真实 HDD、超缓存、混合维护、双原生性能及长稳门禁均未通过。
