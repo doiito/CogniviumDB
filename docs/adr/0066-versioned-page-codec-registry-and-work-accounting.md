@@ -1,6 +1,6 @@
 # ADR 0066：版本化页 Codec 注册表与工作量账本
 
-- 状态：Accepted；等待按本文实现与验证
+- 状态：Implemented；本机功能/质量门禁通过，目标物理 HDD 与原生 ARM64 性能门禁待外部环境
 - 日期：2026-09-10
 - 关联：ADR-0031、0043、0048、0058、0059；HDD 存储性能、可扩展算法、x64/ARM64 硬门禁
 
@@ -8,7 +8,7 @@
 
 当前 CRC 已固定为 CRC-32/ISO-HDLC，`auto` 在 x86-64 和 little-endian ARM64 上按运行时 capability 选择经过自检的实现，Raw 页只扫描一次字节。压缩页必须先验证 encoded CRC、解压、再验证 decoded CRC；两次校验保护不同故障域，不能合并。现有正确性边界保持不变。
 
-仍有三个生产缺口：列式 payload 与恢复包分别直接持有具体压缩实现；列式页虽已持久化 codec ID/version，解码仍由固定分支决定；线上指标只知道读写字节，不能区分压缩尝试、收益不足回退、Raw/压缩页与 codec 工作字节。这样既不利于增加低延迟或专用 codec，也不能用生产工作量解释 HDD 的 I/O/CPU 权衡。
+设计前存在三个生产缺口：列式 payload 与恢复包分别直接持有具体压缩实现；列式页虽已持久化 codec ID/version，解码仍由固定分支决定；线上指标只知道读写字节，不能区分压缩尝试、收益不足回退、Raw/压缩页与 codec 工作字节。这样既不利于增加低延迟或专用 codec，也不能用生产工作量解释 HDD 的 I/O/CPU 权衡。
 
 ## 决策
 
@@ -51,12 +51,20 @@ CRC 继续使用已有运行时分派和 portable 差分权威，不实现新的
 
 io_uring、Direct I/O、预取和 codec 是正交决策。只有真实目标 HDD 上的队列深度、冷热读 P95/P99、CPU、读取字节和维护干扰共同改善，才允许调整默认 I/O 后端或压缩策略。
 
+## 实现与当前证据
+
+独立 `page-codec` crate 已实现稳定 key、内置 Raw/Zstandard level 1、扩展 ID 隔离、有界注册表、预调用输出上界检查及复用 encoder/decoder session。Columnar v3 的 writer、eager reader 和 lazy reader 使用同一注入注册表；测试扩展 codec 可被写入并由两条读取路径重开，缺少注入时稳定拒绝。Recovery pack v1 通过显式适配复用共通 session，旧格式接受集合与持久摘要不变。
+
+`PayloadCodecUsage` 精确记录页数、预筛选拒绝、压缩尝试/接受/回退、encoded/decoded CRC calls/bytes、codec calls/input/output/failures 和错误；encode 通过 `SegmentEncodeStats` 返回，活跃 reader 经 `StorageMetrics` 与 Engine `/metrics` 聚合。恢复包 publish/inspection 也返回同口径工作量。所有字段使用饱和合并，测试对拍成功、回退、扩展、损坏和 lazy/eager 路径的不变量。Raw 页及恢复包 Raw 页现在只扫描一次相同 payload CRC，压缩页仍保留前后两次独立校验。
+
+[最终 CPU A/B](../performance-reports/2026-09-10-codec-registry-final.json) 在 `/dev-data` 所在持久 ext4 报告路径运行，输入本身为热内存；x86-64 `auto` 实际选择 `x86_pclmulqdq`。成功压缩页相对旧直接分派的均值变化在 16/32/64 KiB 分别为 +5.80%、+2.72%、-0.23%，95% 区间上界分别为 +9.74%、+4.81%、+1.43%；Raw 单 CRC 路径均值改善约 31.0%～39.8%。这只证明当前 host 上注册分派/账本的 CPU 固定成本受控，不是 HDD、端到端或 ARM64 认证，也不足以切换默认压缩。
+
 ## 实施顺序
 
-1. 新增共通 crate、注册表、会话池、内置实现和边界/并发/动态分派测试。
-2. Columnar writer/reader/lazy reader 注入注册表，移除直接算法类型；扩展 adaptive 策略，保持 golden bytes。
-3. Recovery pack v1 通过显式映射复用会话，保持 parser 接受集合和文件 digest。
-4. 暴露并聚合 codec/CRC 工作量指标，补不变量和错误路径测试。
+1. 新增共通 crate、注册表、会话池、内置实现和边界/并发/动态分派测试。（完成）
+2. Columnar writer/reader/lazy reader 注入注册表，移除直接算法类型；扩展 adaptive 策略，保持 golden bytes。（完成）
+3. Recovery pack v1 通过显式映射复用会话，保持 parser 接受集合和文件 digest。（完成）
+4. 暴露并聚合 codec/CRC 工作量指标，补不变量和错误路径测试。（完成）
 5. 在持久工作盘运行完整回归、E2E、损坏/恢复以及 CPU 与实际读写路径 A/B；x64 与原生 ARM64 各自执行硬门禁。
 
 设计、实现、测试证据分别提交。任一步未完成时，需求矩阵保持 Partial；持久虚拟盘结果不称为物理 HDD 认证，QEMU 结果不称为原生 ARM64 认证。

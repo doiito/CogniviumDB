@@ -8,6 +8,8 @@
 
 三种策略写入完全相同的 IEEE CRC，切换策略或 x64/ARM64 恢复不要求格式迁移；CRC32C 不是可替换选项。Raw 页去重校验不会取消 decoded CRC 验证；压缩页仍分别校验前后字节。自检不能替代文件完整性验证、备份和故障测试。
 
+页压缩通过不可变 `PageCodecRegistry` 注入 Columnar reader/writer；注册身份是稳定非零 `(id,version)`，扩展 ID 从 1024 开始，重复、越界、不可逆空输入或未注册 codec 均拒绝。CLI 当前只开放已认证的 raw/adaptive 策略；自定义算法是显式库集成能力，不能靠部署时注册使旧恢复包格式接受新 ID。新增算法必须给出 scratch 上限、跨架构互换和目标介质数据，未通过时不得作为默认值。
+
 HDD 规格见 ADR-0048。32 KiB 页/1 MiB extent 是当前实现起点，不是所有 HDD 的最优值；页和连续读取粒度分别配置。未经实测不提高默认压缩等级或设备队列。性能报告必须标明物理介质/虚拟化、缓存温度及实际读写；当前开发工作盘 ROTA=1/Virtual Disk 不能作为真实机械盘认证。局部 checkpoint 已实现；全进程资源与按盘调度只完成首批接入，不按参考预算表直接声称支持 1 GiB 超内存生产库。
 
 ## 全局资源与设备 I/O 准入
@@ -68,7 +70,7 @@ WAL v2 增加独立 header CRC 和 sequence。旧库合法读取与幂等重放�
 
 ADR-0057 的 `--recovery-proof-budget-bytes` / `COGNIVIUM_RECOVERY_PROOF_BUDGET_BYTES` 默认 67108864，允许 64 byte..1 GiB；库对应 `DatabaseConfig.recovery.proof_budget_bytes`。启动用分页摘要表核对完整 WAL 与 checkpoint，预算不足返回 `RECOVERY_PROOF_BUDGET` 并保留既有 WAL 尾部，不是数据损坏。受控增加预算后重开；不要删 WAL 或关闭核验。表约每条 33 byte，加有界页目录/容量余量，预算限制可恢复的记录数；它不是全进程内存配额，State、索引、单帧和 storage 缓存另计。全局内存治理仍待完成。
 
-`/metrics.recovery` 记录本次启动的全局 `wal_records/checkpoint_records/proof_capacity_bytes/proof_budget_bytes/canonical_bytes_hashed/canonical_buffer_bytes`，并把 `recovery_pack_records/bytes/pages/raw_pages/compressed_pages/scan_passes/recovery_anchor` 与 `retained_wal_records/wal_scan_passes` 分开；后续提交不改变这些启动统计。规范化摘要使用独立 8 KiB 缓冲，其容量不混入证明表账本。启动以两遍大块顺序读恢复包和短 WAL 尾部、再顺序扫描 checkpoint，避免全量 payload 对照/排序与逐记录随机回表。`verify` 流式重建两部分组成的完整语义状态，同时检查实际 Manifest/head 一致，拒绝缺包、错包、序号 gap、截短或新出现的不完整尾部。详见 [有界恢复设计](adr/0057-bounded-recovery-proof-and-streamed-replay.md)和[恢复包/保留设计](adr/0058-checkpoint-recovery-pack-and-wal-retention.md)。
+`/metrics.recovery` 记录本次启动的全局 `wal_records/checkpoint_records/proof_capacity_bytes/proof_budget_bytes/canonical_bytes_hashed/canonical_buffer_bytes`，并把 `recovery_pack_records/bytes/pages/raw_pages/compressed_pages/scan_passes/recovery_anchor` 与 `retained_wal_records/wal_scan_passes` 分开；`recovery_pack_codec` 进一步记录两遍实际启动扫描累计的 Raw/压缩页、codec、页 CRC 和 record CRC calls/bytes。后续提交不改变这些启动统计。规范化摘要使用独立 8 KiB 缓冲，其容量不混入证明表账本。启动以两遍大块顺序读恢复包和短 WAL 尾部、再顺序扫描 checkpoint，避免全量 payload 对照/排序与逐记录随机回表。`verify` 流式重建两部分组成的完整语义状态，同时检查实际 Manifest/head 一致，拒绝缺包、错包、序号 gap、截短或新出现的不完整尾部。详见 [有界恢复设计](adr/0057-bounded-recovery-proof-and-streamed-replay.md)和[恢复包/保留设计](adr/0058-checkpoint-recovery-pack-and-wal-retention.md)。
 
 `checkpoint` 在固定 commit sequence 生成按 ResourceID 范围排序的不可变 Base segments，逐个校验并同步后原子切换 base Manifest；随后顺序读取旧恢复根生成 `1..H` 不可变 recovery pack，完整回读，并逐记录与 storage durable_record 交叉证明，最后才原子发布 WAL Manifest v3 锚点。新 Manifest 持久后只回收不再引用的规范 pack/WAL 文件并同步目录；回收失败形成 `wal_reclaim_pending/recovery_pack_reclaim_pending` 债务而不否定逻辑 checkpoint，启动会在验证活动根以后重试。`wal_reclaimed_segments/bytes_total` 和 `recovery_pack_reclaimed_files/bytes_total` 是软件文件计数，不冒充设备 I/O。
 
@@ -81,6 +83,8 @@ ADR-0057 的 `--recovery-proof-budget-bytes` / `COGNIVIUM_RECOVERY_PROOF_BUDGET_
 恢复前先执行 `cogniviumd verify-backup --directory <不可变备份>`：有界检查 v1 清单、实际文件集合、size/BLAKE3；拒绝未知字段/版本、重复键、额外或缺失文件、链接/特殊文件和预算溢出。它不会打开数据库、创建 LOCK 或修复；唯一运行时文件例外是根 `LOCK`（至多 32 字节的数字/换行），空目录允许但计入预算。报告 `scope=file-integrity`，不代表业务语义或硬件断电认证。把通过校验的备份复制到新恢复目录后，再运行常规 `verify` 和业务恢复演练，最后切换服务；不要覆盖活动目录。常规 `verify` 会打开数据库，可能恢复/重建文件，不能替代上述原备份只读检查。详见 ADR-0056。
 
 新checkpoint使用Columnar Base v3与Manifest v4。默认payload页为32 KiB、合并读取extent为1 MiB、压缩为raw；已在目标工作负载完成认证的部署可显式选择adaptive Zstandard level 1，高熵或节省不足12.5%的页会自动回退raw。incremental encoder内存只保留一个row group，按ResourceID history原子切段；发布前会逐个重开并深度校验descriptor、page双CRC与MVCC顺序，先发布不可变`.cvseg`/必要residual run，再原子替换`base/MANIFEST.json`；旧snapshot通过`Arc` view继续读取原视图。备份开始前重新验证Manifest的精确Base/run集合、文件类型、resource/commit coverage、长度、CRC和强摘要，损坏时fail-closed。既有Columnar v2、v1 JSON、扁平v2和单Base v3 Manifest可打开，并在下一次checkpoint自然迁移。
+
+`/metrics.storage_payload_codec` 汇总当前活动 Base/Run reader 打开及随后读取实际发生的 `raw_pages/compressed_pages`、预筛选/尝试/接受/回退、encoded/decoded CRC calls/bytes、codec input/output/failures 与错误。reader 被维护切换后计数随活动视图更新，不是进程永久累计值；编码侧同口径由库接口 `SegmentEncodeStats.payload_codec` 随每个输出返回，调用方必须在自己的维护/作业账本中持久汇总。计数是不读逐页时钟的工作量，不等于 CPU 时间或物理盘字节；`encoded_crc_calls = raw_pages + compressed_pages`、`decoded_crc_calls = compressed_pages` 应持续成立，异常表示实现或采集漂移。
 
 ADR-0045 引入逻辑对象投影：旧库首次 `Database::open`（包括通过该入口运行的离线命令）会检查 coverage；缺失或落后时由已校验的事务历史生成 Resource/Claim 对象与历史 closure，流式重写 Base 并原子切换 Manifest，不增加业务 commit。升级前保留完整备份并预留旧活动集合与新输出同时存在的空间。迁移中途失败不覆盖冲突版本，未引用输出由正常 orphan 协调处理；未知投影版本、coverage 超前或现有对象内容冲突会阻止启动。不要手工修改 coverage 来跳过迁移。当前迁移仍需要完整 Engine 恢复及历史键/引用排序内存，不适用于宣称已完成的超内存部署；降级使用升级前完整备份，不在活动目录混用新旧 writer。
 

@@ -70,6 +70,18 @@ Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善�
 
 已增加 auto/portable 独立进程 Raw/adaptive 文件逐字节对拍、eager/lazy/损坏及膨胀限制测试；原生双架构 CI 的四组合 E2E 和跨 kernel 双向备份是功能硬门禁，不替代以上 pending 性能要求。
 
+### 版本化页 codec 注册表与工作量账本
+
+2026-09-10 的[最终原始报告](performance-reports/2026-09-10-codec-registry-final.json)在实现 ADR-0066 后重新运行相同 15 配置。报告路径位于 `/dev-data` 持久 ext4，输入仍为 CPU resident；x86-64 `auto` 实际选择 `x86_pclmulqdq`，宿主为 WSL2 Virtual Disk、非独占且未收集硬件计数。旧臂使用改造前的直接 codec 分派，新臂使用版本注册表、复用 session 和精确工作量计数；两臂的成功压缩页都保留 encoded/decoded 两次 CRC，只有 Raw 新臂把相同字节的两个声明合并为一次 CRC。
+
+| 成功压缩的重复输入 | encoded | 旧/新 decode P50（128次/批） | 配对均值变化的 95% 区间 |
+|---|---:|---:|---:|
+| 16 KiB | 84 B | 84.7 / 87.8 µs | +2.26%～+9.74% |
+| 32 KiB | 84 B | 164.4 / 169.1 µs | +0.85%～+4.81% |
+| 64 KiB | 84 B | 325.0 / 328.2 µs | -2.34%～+1.43% |
+
+成功压缩页的均值变化分别为 +5.80%、+2.72%、-0.23%，说明动态分派和账本不是零成本；16 KiB P95 为 98.0→116.7 µs，仍须在独占双架构环境继续追踪。全部实际 Raw 页（包括 adaptive 预筛选拒绝）因少一次扫描，配对均值改善 31.0%～39.8%。结果支持采用共通注册表和 Raw 单 CRC，但不支持把微基准解释为 HDD 收益，也不支持更改默认压缩、增加自有 SIMD 或启用 `io_uring`。
+
 另对代码提交 `762e10b` 执行[100k 实际文件组件诊断](performance-reports/2026-09-09-crc-admission-file-100k.json)：100k × 128 B、Raw、10 次 freeze/2 次 compaction、Run/Base 各 30 次完整 100k 行 scan，覆盖 reopen、checkpoint、pin/reclaim 与后续更新/删除。发布 65.9k/s，Run/Base scan P95 为 30.94/29.65 ms，单次 checkpoint 294.3 ms，最大编码缓冲 2048 行/555264 B，峰值 RSS 35400 KiB。实际 storage write 49,205,248 B、read 0 B，说明读命中 OS cache；不是 HDD 冷读。该样本不能与此前 58.7k/s 非配对运行直接归因比较，也不代替 30 次独立维护或全进程超内存验收。
 
 ## WAL 前候选构造与发布成本（ADR-0047）
