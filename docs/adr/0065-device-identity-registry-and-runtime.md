@@ -1,6 +1,6 @@
 # ADR-0065：设备身份注册表与可共享数据库 Runtime
 
-- 状态：Accepted，待实现与验证
+- 状态：Implemented；production 性能与复杂拓扑认证未完成
 - 日期：2026-09-10
 - 前置：ADR-0059～0064
 
@@ -63,3 +63,13 @@ Database 保存 runtime。backup 在获取已有输出父目录的 identity 后�
 6. production HDD 门禁需要同盘双库、跨盘 backup、队列深度 1/2/4、query+maintenance、集中重启及 24h/7d/30d，报告 P50/P95/P99、registry/software bytes、进程与块设备 I/O。Virtual Disk/ROTA=1 只能做功能与初步 A/B。
 
 本设计不声称 `st_dev` 等于物理 spindle；复杂拓扑必须由部署 resolver 显式建模。它也不授权 io_uring、Direct I/O、mmap 或改变 CRC/压缩策略；backend 选择仍由相同双架构真实设备证据决定。
+
+## 实现结果
+
+设计提交为 `75e9697`，实现提交为 `b764373`。`resource-governor::registry` 已提供有界 identity、默认 64/最大 4,096 设备容量、相同配置共享、冲突拒绝、确定排序 snapshot 与锁中毒 fail-closed；注册表持有 governor 直至 runtime 释放，使一次性备份完成后的目标计数仍可观测。`ResourceGovernor::with_device_io` 只接受完全匹配的注入 policy。
+
+根 crate 已提供公开 `DeviceIdentityResolver` SPI、默认 Unix `st_dev` resolver 和可 clone `DatabaseRuntime`。新根先用最近存在目录的设备额度治理创建，再以实际根重新绑定；全部 resource/storage/recovery 配置及 memtable 子池边界先于目录变更验证。`Database::open_with_runtime` 支持多库显式共享，兼容 `Database::open` 保持单库隔离 runtime。
+
+backup 现在解析已存在的输出父目录：同 identity 自动共享 source/destination governor，不同 identity 自动分离，目标 copy/write/readback/Manifest/目录屏障与 pack+WAL validation 全部使用 destination 域。`MetricsSnapshot.device_io_registry` 报告 runtime 内每个 identity 的累计 snapshot，原 source `resource_governor.device_io` 保持兼容。
+
+resource-governor 18/18、runtime resolver 3/3、Engine 95/95 非性能用例通过；共享两库测试证明跨实例累计量可见且 policy conflict 在根目录/FORMAT/WAL 前拒绝，双设备测试证明 source/destination bulk 分离且静止零 in-flight。备份完整性 2/2、独立进程错误/退出 2/2、workspace clippy `-D warnings`、架构/3000 行、正式引用和完整 HTTP E2E 均通过。测试临时文件位于 `/dev/sdd1` ext4；Virtual Disk/ROTA=1 不能替代真实 HDD、复杂 RAID/LVM 或 ARM64 性能认证。

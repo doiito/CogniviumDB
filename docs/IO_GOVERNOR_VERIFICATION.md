@@ -1,6 +1,6 @@
 # Positioned I/O Governor 首轮验证
 
-本记录对应 ADR-0059～0064 的 Base/Run positioned source、顺序流 adapter、storage Manifest、WAL、recovery pack、backup copy、index artifact 和 Engine 根元数据接入。现有 A/B 只量化 positioned 准入层固定成本，不代表全进程内存或全部 metadata 已经完成。
+本记录对应 ADR-0059～0065 的 Base/Run positioned source、顺序流 adapter、storage Manifest、WAL、recovery pack、backup copy、index artifact、Engine 根元数据和设备 identity registry 接入。现有 A/B 只量化 positioned 准入层固定成本，不代表全进程内存或全部 metadata 已经完成。
 
 ## 可复现输入
 
@@ -84,4 +84,13 @@ governed arm 完成 17,280 次、2,516,582,400 bytes，source 与 governor 计�
 - 读取同时验证命名路径与已打开文件的类型、长度、Unix inode identity、EOF 和精确字节。初始化只接受 empty、正确 CURRENT 前缀、完整 root 三种状态；错误字节、缺失 CURRENT 的 FORMAT、symlink 和非普通文件不修复、不覆盖。
 - 8-byte cap 测试验证 data/metadata 多次 admission、稳定 LOCK 的 32 线程单 winner、正确前缀续接、admission timeout 不落盘及静止零 in-flight。Engine 根用例 7/7、全工作区库测试和完整 HTTP E2E 在 `/dev/sdd1` 持久临时路径通过。
 
-本批未运行启动 production A/B，也未改变文件格式、CRC/压缩或 backend。多数据库同设备 registry、普通 path metadata、集中重启、真实 HDD 冷热和原生 x86-64/ARM64 仍是后续硬门禁。
+本批未运行启动 production A/B，也未改变文件格式、CRC/压缩或 backend。普通 path metadata、集中重启、真实 HDD 冷热和原生 x86-64/ARM64 仍是后续硬门禁；多数据库同设备 registry 的后续实现与边界见下一节。
+
+## Device identity registry 与备份自动分域
+
+- 设计提交 `75e9697`，实现提交 `b764373`。foundation registry 按 bounded opaque identity 共享 governor，默认容量 64、硬上限 4,096；同 identity 的 policy 必须完全一致，snapshot 确定排序且在 runtime 生命周期内保留累计量。
+- 公开 `DatabaseRuntime` 聚合 registry 与可注入 resolver。默认 Unix resolver 使用 `st_dev`；新根先按最近存在目录治理创建，再按实际根绑定。多库宿主显式复用 runtime，兼容单库 open 不使用隐式全局状态。
+- backup 解析已存在输出父目录，同 identity 复用源域，异 identity 分离目标域；copy/write/readback/Manifest/目录屏障及目标 pack+WAL validation 都计入 destination。metrics 保留兼容 source snapshot，并新增逐 identity registry snapshot。
+- registry 18 tests、runtime 3 tests、Engine 95 tests（1 个性能项忽略）、backup integrity 2 tests、backup 独立进程 2 tests及完整 HTTP E2E 在 `/dev/sdd1` 持久路径通过。同设备双库累计量可见，policy conflict 在目录/FORMAT/WAL 前失败；注入双设备 resolver 后两侧 bulk 独立增加且静止零 in-flight。
+
+本批没有 production A/B。`st_dev` 不是物理 spindle 证明；同盘多库/跨盘备份、复杂 RAID/LVM、集中重启、混合负载、真实 HDD 和原生 x86-64/ARM64 仍必须实测，不能据此启用新的 I/O backend。

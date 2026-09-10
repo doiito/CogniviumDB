@@ -55,4 +55,4 @@ backup-local 已提供不可变 `BackupIo` 值对象和显式 publish API，sour
 
 backup-local 10 tests、Engine 87 tests（1 个性能测试忽略）、2 个 backup integrity 和 2 个独立进程 backup fault/exit 测试通过。16-byte cap 双 governor oracle 中，16-byte 非空源使 source completed bytes 精确为 16，destination 精确为 `2*16 + manifest_bytes`，独立 verifier 精确为 `16 + manifest_bytes`；受治理输出和兼容输出逐文件相同，所有 governor 静止归零。
 
-本批没有新的 production A/B 报告。Engine 尚不能自动识别 backup destination 的物理设备；当前 shared 策略保守但可能限制真实跨盘并行度，多设备 registry 完成前不得声称跨盘最优。
+本批没有新的 production A/B 报告。后续 ADR-0065 已增加显式 `DatabaseRuntime`、有界设备 registry 与可注入 identity resolver；Engine 在同一 runtime 内按已存在输出父目录自动共享或分离 source/destination governor，目标 validation 也使用 destination 域。默认 Unix `st_dev` 只是文件系统调度域，不能证明 RAID/LVM 的物理 spindle 拓扑；真实跨盘并行度仍须目标硬件验证。
