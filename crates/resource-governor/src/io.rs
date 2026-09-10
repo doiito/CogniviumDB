@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::IoGovernorConfig;
 
+mod counters;
+use counters::AtomicIoCounters;
+
 const CLASS_COUNT: usize = 4;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -83,6 +86,7 @@ pub struct IoClassSnapshot {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct DeviceIoSnapshot {
     pub device_label: String,
+    pub fenced: bool,
     pub inflight_operations: usize,
     pub inflight_bytes: u64,
     pub peak_inflight_operations: usize,
@@ -102,6 +106,7 @@ struct Inner {
     config: IoGovernorConfig,
     state: Mutex<State>,
     changed: Condvar,
+    counters: AtomicIoCounters,
 }
 
 #[derive(Debug)]
@@ -112,22 +117,12 @@ struct Waiter {
     admitted: bool,
 }
 
-#[derive(Debug, Default)]
-struct ClassState {
-    snapshot: IoClassSnapshot,
-    last_workload: Option<WorkloadId>,
-}
-
 #[derive(Debug)]
 struct State {
     next_ticket: u64,
     schedule_slot: usize,
     waiters: BTreeMap<u64, Waiter>,
-    inflight_operations: usize,
-    inflight_bytes: u64,
-    peak_inflight_operations: usize,
-    peak_inflight_bytes: u64,
-    classes: [ClassState; CLASS_COUNT],
+    last_workloads: [Option<WorkloadId>; CLASS_COUNT],
 }
 
 impl Default for State {
@@ -136,11 +131,7 @@ impl Default for State {
             next_ticket: 0,
             schedule_slot: 0,
             waiters: BTreeMap::new(),
-            inflight_operations: 0,
-            inflight_bytes: 0,
-            peak_inflight_operations: 0,
-            peak_inflight_bytes: 0,
-            classes: std::array::from_fn(|_| ClassState::default()),
+            last_workloads: [None; CLASS_COUNT],
         }
     }
 }
@@ -161,6 +152,7 @@ impl DeviceIoGovernor {
             config,
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
+            counters: AtomicIoCounters::default(),
         })))
     }
 
@@ -176,14 +168,11 @@ impl DeviceIoGovernor {
     }
 
     pub fn acquire(&self, request: IoRequest, deadline: Deadline) -> Result<IoPermit> {
-        let mut state = self.lock()?;
+        if self.0.counters.is_fenced() {
+            return Err(lock_error());
+        }
         if request.bytes == 0 || request.bytes > self.0.config.max_request_bytes {
-            state.classes[request.class.index()]
-                .snapshot
-                .oversized_rejected_total = state.classes[request.class.index()]
-                .snapshot
-                .oversized_rejected_total
-                .saturating_add(1);
+            self.0.counters.record_oversized(request.class);
             return Err(retryable(
                 "IO_REQUEST_LIMIT",
                 "I/O request is empty or exceeds the configured device request limit",
@@ -195,32 +184,47 @@ impl DeviceIoGovernor {
                 "device I/O admission deadline expired",
             )
         })?;
-        if state.waiters.is_empty() && has_capacity(&state, &self.0.config, request.bytes) {
-            admit(&mut state, request.class, request.bytes, 0);
-            return Ok(IoPermit {
-                governor: self.clone(),
-                class: request.class,
-                reserved_bytes: request.bytes,
-                admitted_at: Instant::now(),
-                active: true,
-            });
+        if self.0.counters.queued() == 0
+            && self.0.counters.try_reserve(&self.0.config, request.bytes)
+        {
+            if self.0.counters.is_fenced() {
+                self.0.counters.rollback_reservation(request.bytes);
+                return Err(lock_error());
+            }
+            if self.0.counters.queued() == 0 {
+                self.0
+                    .counters
+                    .record_admission(request.class, request.bytes, 0);
+                return Ok(self.permit(request));
+            }
+            self.0.counters.rollback_reservation(request.bytes);
         }
-        if state.waiters.len() >= self.0.config.max_queued_operations {
-            state.classes[request.class.index()]
-                .snapshot
-                .queue_rejected_total = state.classes[request.class.index()]
-                .snapshot
-                .queue_rejected_total
-                .saturating_add(1);
+        if !self
+            .0
+            .counters
+            .begin_queue(request.class, self.0.config.max_queued_operations)
+        {
             return Err(retryable(
                 "IO_QUEUE_FULL",
                 "device I/O admission queue is full",
             ));
         }
+        if self.0.counters.is_fenced() {
+            self.0.counters.leave_queue(request.class);
+            return Err(lock_error());
+        }
+        let mut state = match self.lock() {
+            Ok(state) => state,
+            Err(error) => {
+                self.0.counters.leave_queue(request.class);
+                return Err(error);
+            }
+        };
         if state.next_ticket == u64::MAX {
-            if state.waiters.is_empty() && state.inflight_operations == 0 {
+            if state.waiters.is_empty() && self.0.counters.inflight_operations() == 0 {
                 state.next_ticket = 0;
             } else {
+                self.0.counters.leave_queue(request.class);
                 return Err(StableError::new(
                     "IO_TICKET_EXHAUSTED",
                     "device I/O admission ticket space is exhausted",
@@ -238,7 +242,6 @@ impl DeviceIoGovernor {
                 admitted: false,
             },
         );
-        state.classes[request.class.index()].snapshot.queued += 1;
         self.schedule(&mut state);
         loop {
             if !state.waiters.contains_key(&ticket) {
@@ -255,13 +258,7 @@ impl DeviceIoGovernor {
                 let waiter = state.waiters.remove(&ticket).ok_or_else(|| {
                     StableError::new("IO_GOVERNOR_STATE", "admitted I/O waiter disappeared")
                 })?;
-                return Ok(IoPermit {
-                    governor: self.clone(),
-                    class: waiter.request.class,
-                    reserved_bytes: waiter.request.bytes,
-                    admitted_at: Instant::now(),
-                    active: true,
-                });
+                return Ok(self.permit(waiter.request));
             }
             let remaining = deadline.remaining();
             if remaining.is_zero() {
@@ -273,12 +270,18 @@ impl DeviceIoGovernor {
                     "device I/O admission deadline expired",
                 ));
             }
-            let (next, timed) = self
-                .0
-                .changed
-                .wait_timeout(state, remaining)
-                .map_err(|_| lock_error())?;
-            state = next;
+            let timed = match self.0.changed.wait_timeout(state, remaining) {
+                Ok((next, timed)) => {
+                    state = next;
+                    timed
+                }
+                Err(poisoned) => {
+                    self.0.counters.fence();
+                    let (mut poisoned_state, _) = poisoned.into_inner();
+                    self.abort_waiter(&mut poisoned_state, ticket);
+                    return Err(lock_error());
+                }
+            };
             if timed.timed_out()
                 && !state
                     .waiters
@@ -297,17 +300,21 @@ impl DeviceIoGovernor {
     }
 
     pub fn snapshot(&self) -> Result<DeviceIoSnapshot> {
-        let state = self.lock()?;
+        if self.0.state.is_poisoned() {
+            self.0.counters.fence();
+        }
+        let global = self.0.counters.global_snapshot();
         let classes = IoClass::ALL
             .into_iter()
-            .map(|class| (class, state.classes[class.index()].snapshot.clone()))
+            .map(|class| (class, self.0.counters.class_snapshot(class)))
             .collect();
         Ok(DeviceIoSnapshot {
             device_label: self.0.config.device_label.clone(),
-            inflight_operations: state.inflight_operations,
-            inflight_bytes: state.inflight_bytes,
-            peak_inflight_operations: state.peak_inflight_operations,
-            peak_inflight_bytes: state.peak_inflight_bytes,
+            fenced: global.fenced,
+            inflight_operations: global.inflight_operations,
+            inflight_bytes: global.inflight_bytes,
+            peak_inflight_operations: global.peak_inflight_operations,
+            peak_inflight_bytes: global.peak_inflight_bytes,
             max_inflight_operations: self.0.config.max_inflight_operations,
             max_inflight_bytes: self.0.config.max_inflight_bytes,
             max_request_bytes: self.0.config.max_request_bytes,
@@ -317,27 +324,27 @@ impl DeviceIoGovernor {
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, State>> {
-        self.0.state.lock().map_err(|_| lock_error())
+        self.0.state.lock().map_err(|_| {
+            self.0.counters.fence();
+            lock_error()
+        })
     }
 
     fn remove_timeout(&self, state: &mut State, ticket: u64, class: IoClass) {
         if state.waiters.remove(&ticket).is_some() {
-            let snapshot = &mut state.classes[class.index()].snapshot;
-            snapshot.queued = snapshot.queued.saturating_sub(1);
-            snapshot.timed_out_total = snapshot.timed_out_total.saturating_add(1);
+            self.0.counters.record_timeout(class);
         }
     }
 
     fn schedule(&self, state: &mut State) {
-        expire_waiters(state);
+        expire_waiters(state, &self.0.counters);
         let mut changed = false;
-        while state.inflight_operations < self.0.config.max_inflight_operations {
-            let available_bytes = self
-                .0
-                .config
-                .max_inflight_bytes
-                .saturating_sub(state.inflight_bytes);
-            let Some(ticket) = select_waiter(state, &self.0.config, available_bytes) else {
+        while self
+            .0
+            .counters
+            .has_operation_capacity(self.0.config.max_inflight_operations)
+        {
+            let Some(ticket) = select_waiter(state, &self.0.config) else {
                 break;
             };
             let (class, bytes, waited) = {
@@ -352,7 +359,16 @@ impl DeviceIoGovernor {
                     elapsed_micros(waiter.queued_at.elapsed()),
                 )
             };
-            admit(state, class, bytes, waited);
+            if !self.0.counters.try_reserve(&self.0.config, bytes) {
+                state
+                    .waiters
+                    .get_mut(&ticket)
+                    .expect("selected waiter remains registered")
+                    .admitted = false;
+                break;
+            }
+            self.0.counters.leave_queue(class);
+            self.0.counters.record_admission(class, bytes, waited);
             changed = true;
         }
         if changed {
@@ -361,57 +377,37 @@ impl DeviceIoGovernor {
     }
 
     fn release(&self, class: IoClass, bytes: u64, completion: Option<(u64, IoOutcome, u64)>) {
-        let Ok(mut state) = self.0.state.lock() else {
+        self.0.counters.complete(class, bytes, completion);
+        if self.0.counters.queued() > 0
+            && let Ok(mut state) = self.lock()
+        {
+            self.schedule(&mut state);
+            self.0.changed.notify_all();
+        }
+    }
+
+    fn permit(&self, request: IoRequest) -> IoPermit {
+        IoPermit {
+            governor: self.clone(),
+            class: request.class,
+            reserved_bytes: request.bytes,
+            admitted_at: Instant::now(),
+            active: true,
+        }
+    }
+
+    fn abort_waiter(&self, state: &mut State, ticket: u64) {
+        let Some(waiter) = state.waiters.remove(&ticket) else {
             return;
         };
-        state.inflight_operations = state.inflight_operations.saturating_sub(1);
-        state.inflight_bytes = state.inflight_bytes.saturating_sub(bytes);
-        let snapshot = &mut state.classes[class.index()].snapshot;
-        snapshot.inflight_operations = snapshot.inflight_operations.saturating_sub(1);
-        snapshot.inflight_bytes = snapshot.inflight_bytes.saturating_sub(bytes);
-        match completion {
-            Some((actual_bytes, outcome, service_micros)) => {
-                snapshot.completed_total = snapshot.completed_total.saturating_add(1);
-                snapshot.completed_bytes_total = snapshot
-                    .completed_bytes_total
-                    .saturating_add(actual_bytes.min(bytes));
-                snapshot.service_micros_total =
-                    snapshot.service_micros_total.saturating_add(service_micros);
-                if outcome == IoOutcome::Failed {
-                    snapshot.failed_total = snapshot.failed_total.saturating_add(1);
-                }
-            }
-            None => {
-                snapshot.cancelled_total = snapshot.cancelled_total.saturating_add(1);
-            }
+        if waiter.admitted {
+            self.0
+                .counters
+                .complete(waiter.request.class, waiter.request.bytes, None);
+        } else {
+            self.0.counters.record_cancelled_queue(waiter.request.class);
         }
-        self.schedule(&mut state);
-        self.0.changed.notify_all();
     }
-}
-
-fn has_capacity(state: &State, config: &IoGovernorConfig, bytes: u64) -> bool {
-    state.inflight_operations < config.max_inflight_operations
-        && state
-            .inflight_bytes
-            .checked_add(bytes)
-            .is_some_and(|total| total <= config.max_inflight_bytes)
-}
-
-fn admit(state: &mut State, class: IoClass, bytes: u64, waited_micros: u64) {
-    state.inflight_operations += 1;
-    state.inflight_bytes += bytes;
-    state.peak_inflight_operations = state
-        .peak_inflight_operations
-        .max(state.inflight_operations);
-    state.peak_inflight_bytes = state.peak_inflight_bytes.max(state.inflight_bytes);
-    let snapshot = &mut state.classes[class.index()].snapshot;
-    snapshot.queued = snapshot.queued.saturating_sub(1);
-    snapshot.inflight_operations += 1;
-    snapshot.inflight_bytes += bytes;
-    snapshot.admitted_total = snapshot.admitted_total.saturating_add(1);
-    snapshot.admitted_bytes_total = snapshot.admitted_bytes_total.saturating_add(bytes);
-    snapshot.wait_micros_total = snapshot.wait_micros_total.saturating_add(waited_micros);
 }
 
 impl IoPermit {
@@ -446,22 +442,22 @@ impl Drop for IoPermit {
     }
 }
 
-fn select_waiter(state: &mut State, config: &IoGovernorConfig, available: u64) -> Option<u64> {
+fn select_waiter(state: &mut State, config: &IoGovernorConfig) -> Option<u64> {
     let weights = config.weights.values();
     let total = config.weights.total();
     for distance in 0..total {
         let slot = (state.schedule_slot + distance) % total;
         let class = class_for_slot(slot, weights);
-        if let Some((ticket, workload)) = select_class_waiter(state, class, available) {
+        if let Some((ticket, workload)) = select_class_waiter(state, class) {
             state.schedule_slot = (slot + 1) % total;
-            state.classes[class.index()].last_workload = Some(workload);
+            state.last_workloads[class.index()] = Some(workload);
             return Some(ticket);
         }
     }
     None
 }
 
-fn expire_waiters(state: &mut State) {
+fn expire_waiters(state: &mut State, counters: &AtomicIoCounters) {
     let expired = state
         .waiters
         .iter()
@@ -472,9 +468,7 @@ fn expire_waiters(state: &mut State) {
         let Some(waiter) = state.waiters.remove(&ticket) else {
             continue;
         };
-        let snapshot = &mut state.classes[waiter.request.class.index()].snapshot;
-        snapshot.queued = snapshot.queued.saturating_sub(1);
-        snapshot.timed_out_total = snapshot.timed_out_total.saturating_add(1);
+        counters.record_timeout(waiter.request.class);
     }
 }
 
@@ -489,30 +483,21 @@ fn class_for_slot(mut slot: usize, weights: [u16; CLASS_COUNT]) -> IoClass {
     IoClass::Bulk
 }
 
-fn select_class_waiter(state: &State, class: IoClass, available: u64) -> Option<(u64, WorkloadId)> {
+fn select_class_waiter(state: &State, class: IoClass) -> Option<(u64, WorkloadId)> {
     let mut heads = BTreeMap::<WorkloadId, u64>::new();
     for (&ticket, waiter) in &state.waiters {
         if !waiter.admitted && waiter.request.class == class {
             heads.entry(waiter.request.workload).or_insert(ticket);
         }
     }
-    let eligible = heads
-        .into_iter()
-        .filter(|(_, ticket)| {
-            state
-                .waiters
-                .get(ticket)
-                .is_some_and(|waiter| waiter.request.bytes <= available)
-        })
-        .collect::<BTreeMap<_, _>>();
-    let last = state.classes[class.index()].last_workload;
+    let last = state.last_workloads[class.index()];
     let selected = last
         .and_then(|last| {
-            eligible
+            heads
                 .range((std::ops::Bound::Excluded(last), std::ops::Bound::Unbounded))
                 .next()
         })
-        .or_else(|| eligible.first_key_value())?;
+        .or_else(|| heads.first_key_value())?;
     Some((*selected.1, *selected.0))
 }
 
@@ -535,6 +520,7 @@ fn lock_error() -> StableError {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{Barrier, mpsc};
     use std::thread;
 
@@ -652,6 +638,57 @@ mod tests {
     }
 
     #[test]
+    fn queue_limit_rejects_and_poison_sticky_fences_the_fast_path() {
+        let mut limits = config(1, 100);
+        limits.max_queued_operations = 1;
+        let governor = DeviceIoGovernor::new(limits).unwrap();
+        let held = governor
+            .acquire_default(request(IoClass::Interactive, 1, 100))
+            .unwrap();
+        let queued = governor.clone();
+        let thread = thread::spawn(move || {
+            queued
+                .acquire_default(request(IoClass::Maintenance, 2, 100))
+                .unwrap()
+        });
+        while governor.snapshot().unwrap().classes[&IoClass::Maintenance].queued == 0 {
+            thread::yield_now();
+        }
+        assert_eq!(
+            governor
+                .acquire_default(request(IoClass::Bulk, 3, 10))
+                .unwrap_err()
+                .code,
+            "IO_QUEUE_FULL"
+        );
+        held.finish(100, IoOutcome::Success).unwrap();
+        thread
+            .join()
+            .unwrap()
+            .finish(100, IoOutcome::Success)
+            .unwrap();
+        assert_eq!(
+            governor.snapshot().unwrap().classes[&IoClass::Bulk].queue_rejected_total,
+            1
+        );
+
+        let poisoned = governor.clone();
+        let _ = catch_unwind(AssertUnwindSafe(move || {
+            let _guard = poisoned.0.state.lock().unwrap();
+            panic!("injected queue-state poison");
+        }));
+        let snapshot = governor.snapshot().unwrap();
+        assert!(snapshot.fenced);
+        assert_eq!(
+            governor
+                .acquire_default(request(IoClass::Interactive, 4, 10))
+                .unwrap_err()
+                .code,
+            "LOCK_POISONED"
+        );
+    }
+
+    #[test]
     fn scheduler_rotates_classes_and_workloads_without_overtaking_a_workload_head() {
         let cfg = config(1, 100);
         let mut state = State::default();
@@ -677,13 +714,11 @@ mod tests {
                 },
             );
         }
-        assert_eq!(select_waiter(&mut state, &cfg, 1), Some(5));
-        assert_eq!(select_waiter(&mut state, &cfg, 1), Some(2));
-        state.waiters.get_mut(&2).unwrap().admitted = true;
-        assert_eq!(select_waiter(&mut state, &cfg, 1), Some(3));
-        state.waiters.get_mut(&3).unwrap().admitted = true;
-        assert_eq!(select_waiter(&mut state, &cfg, 1), Some(4));
-        assert_ne!(select_waiter(&mut state, &cfg, 1), Some(1));
+        for expected in [5, 0, 3, 4, 2] {
+            assert_eq!(select_waiter(&mut state, &cfg), Some(expected));
+            state.waiters.get_mut(&expected).unwrap().admitted = true;
+        }
+        assert_eq!(select_waiter(&mut state, &cfg), Some(1));
     }
 
     #[test]
