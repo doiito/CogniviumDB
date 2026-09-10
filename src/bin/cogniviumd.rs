@@ -5,7 +5,7 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use cognivium_storage_columnar::PointFilterPolicy;
 use cogniviumdb::api::{self, ApiKeys};
-use cogniviumdb::{Database, DatabaseConfig, PayloadCompression};
+use cogniviumdb::{Database, DatabaseConfig, PackCompression, PayloadCompression};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -56,6 +56,51 @@ mod cli_tests {
             assert_eq!(config.recovery.proof_budget_bytes, budget);
             assert_eq!(config.recovery.validate().is_ok(), valid);
         }
+    }
+
+    #[test]
+    fn recovery_pack_cli_policy_and_resource_caps_reach_validated_config() {
+        let cli = Cli::try_parse_from([
+            "cogniviumd",
+            "checkpoint",
+            "--data-dir",
+            "unused",
+            "--recovery-pack-compression",
+            "adaptive-zstd-level1",
+            "--recovery-pack-page-bytes",
+            "131072",
+            "--recovery-pack-max-record-bytes",
+            "1048576",
+            "--recovery-pack-max-file-bytes",
+            "1073741824",
+            "--recovery-pack-max-records",
+            "1000000",
+            "--recovery-pack-max-directory-entries",
+            "4096",
+            "--recovery-pack-max-expansion-ratio",
+            "32",
+            "--recovery-pack-min-compression-savings-bytes",
+            "128",
+        ])
+        .unwrap();
+        let Command::Checkpoint { data_dir, storage } = cli.command else {
+            unreachable!()
+        };
+        let pack = database_config(data_dir, &storage).recovery.pack;
+        assert_eq!(pack.compression, PackCompression::AdaptiveZstdLevel1);
+        assert_eq!(
+            (
+                pack.page_decoded_bytes,
+                pack.max_record_bytes,
+                pack.max_file_bytes,
+                pack.max_records,
+                pack.max_directory_entries,
+                pack.max_expansion_ratio,
+                pack.min_compression_savings_bytes,
+            ),
+            (131_072, 1_048_576, 1_073_741_824, 1_000_000, 4096, 32, 128)
+        );
+        assert!(pack.validate().is_ok());
     }
 
     #[test]
@@ -182,10 +227,56 @@ impl From<CompressionMode> for PayloadCompression {
     }
 }
 
+impl From<CompressionMode> for PackCompression {
+    fn from(value: CompressionMode) -> Self {
+        match value {
+            CompressionMode::Raw => Self::Raw,
+            CompressionMode::AdaptiveZstdLevel1 => Self::AdaptiveZstdLevel1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Args)]
 struct StorageTuning {
     #[arg(long, env = "COGNIVIUM_RECOVERY_PROOF_BUDGET_BYTES", default_value_t = 64 * 1024 * 1024)]
     recovery_proof_budget_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_RECOVERY_PACK_COMPRESSION",
+        value_enum,
+        default_value = "raw"
+    )]
+    recovery_pack_compression: CompressionMode,
+    #[arg(long, env = "COGNIVIUM_RECOVERY_PACK_PAGE_BYTES", default_value_t = 64 * 1024)]
+    recovery_pack_page_bytes: usize,
+    #[arg(long, env = "COGNIVIUM_RECOVERY_PACK_MAX_RECORD_BYTES", default_value_t = 64 * 1024 * 1024)]
+    recovery_pack_max_record_bytes: usize,
+    #[arg(long, env = "COGNIVIUM_RECOVERY_PACK_MAX_FILE_BYTES", default_value_t = 1_u64 << 40)]
+    recovery_pack_max_file_bytes: u64,
+    #[arg(
+        long,
+        env = "COGNIVIUM_RECOVERY_PACK_MAX_RECORDS",
+        default_value_t = 1_000_000_000
+    )]
+    recovery_pack_max_records: u64,
+    #[arg(
+        long,
+        env = "COGNIVIUM_RECOVERY_PACK_MAX_DIRECTORY_ENTRIES",
+        default_value_t = 65_536
+    )]
+    recovery_pack_max_directory_entries: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_RECOVERY_PACK_MAX_EXPANSION_RATIO",
+        default_value_t = 64
+    )]
+    recovery_pack_max_expansion_ratio: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_RECOVERY_PACK_MIN_COMPRESSION_SAVINGS_BYTES",
+        default_value_t = 64
+    )]
+    recovery_pack_min_compression_savings_bytes: usize,
     #[arg(long, env = "COGNIVIUM_WAL_SEGMENT_BYTES", default_value_t = 64 * 1024 * 1024)]
     wal_segment_bytes: u64,
     #[arg(long, env = "COGNIVIUM_WAL_MAX_MANIFEST_BYTES", default_value_t = 16 * 1024 * 1024)]
@@ -477,6 +568,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(data_dir);
     config.recovery.proof_budget_bytes = tuning.recovery_proof_budget_bytes;
+    config.recovery.pack.compression = tuning.recovery_pack_compression.into();
+    config.recovery.pack.page_decoded_bytes = tuning.recovery_pack_page_bytes;
+    config.recovery.pack.max_record_bytes = tuning.recovery_pack_max_record_bytes;
+    config.recovery.pack.max_file_bytes = tuning.recovery_pack_max_file_bytes;
+    config.recovery.pack.max_records = tuning.recovery_pack_max_records;
+    config.recovery.pack.max_directory_entries = tuning.recovery_pack_max_directory_entries;
+    config.recovery.pack.max_expansion_ratio = tuning.recovery_pack_max_expansion_ratio;
+    config.recovery.pack.min_compression_savings_bytes =
+        tuning.recovery_pack_min_compression_savings_bytes;
     config.wal.segment_bytes = tuning.wal_segment_bytes;
     config.wal.max_manifest_bytes = tuning.wal_max_manifest_bytes;
     config.wal.max_sealed_segments = tuning.wal_max_sealed_segments;
