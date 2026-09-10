@@ -5,6 +5,7 @@ mod codec;
 mod codec_usage;
 mod column_codec;
 mod dictionary;
+mod encode_memory;
 mod format_v3;
 mod lazy;
 mod model;
@@ -15,13 +16,16 @@ mod reader;
 mod source;
 mod stream_encoder;
 
-pub use cache::{ReadCachePool, RowGroupCachePool, RowGroupCacheUsage};
+pub use cache::{
+    ReadCachePool, RowGroupCachePool, RowGroupCacheUsage, maximum_isolated_columnar_memory_bytes,
+};
 pub use codec_usage::PayloadCodecUsage;
 pub use cognivium_page_codec::{
     FIRST_EXTENSION_CODEC_ID as FIRST_EXTENSION_PAGE_CODEC_ID, PageCodec, PageCodecDecoder,
     PageCodecEncoder, PageCodecKey, PageCodecRegistry, PageCodecUsage,
 };
 pub use column_codec::{ColumnCodec, ColumnCodecCapability, ColumnCodecRegistry};
+pub use encode_memory::{EncodeMemoryPool, EncodeMemoryUsage};
 pub use lazy::{LazyPhysicalRow, LazyReadUsage};
 pub use model::{
     ColumnarLimits, PayloadCompression, PhysicalRow, PointFilterPolicy, RowHeader, RowOperation,
@@ -32,7 +36,7 @@ pub use source::{
     ByteSource, ByteSourceUsage, MemoryByteSource, SourceBytes, read_source_bytes,
     validate_source_region,
 };
-pub use stream_encoder::{SegmentEncodeStats, SortedSegmentEncoder};
+pub use stream_encoder::{SegmentEncodeStats, SortedSegmentEncoder, maximum_encode_memory_bytes};
 
 #[cfg(test)]
 mod tests {
@@ -42,6 +46,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use cognivium_common::SharedMemoryBudget;
     use cognivium_types::{CommitSeq, ResourceId};
 
     use super::*;
@@ -73,6 +78,7 @@ mod tests {
             max_filter_cache_entries: 16 * 1024,
             max_filter_cache_bytes: 16 * 1024 * 1024,
             max_row_group_bytes: 100_000,
+            max_decoded_row_group_bytes: 100_000,
             max_column_bytes: 90_000,
             max_columns_per_group: 64,
             payload_page_bytes: 64,
@@ -534,6 +540,75 @@ mod tests {
             "COLUMNAR_ENCODER_STATE"
         );
         assert_eq!(failed.finish().unwrap_err().code, "COLUMNAR_ENCODER_STATE");
+    }
+
+    #[test]
+    fn writer_splits_on_decoded_bytes_and_releases_shared_memory() {
+        let mut bounded = limits();
+        bounded.row_group_rows = 10;
+        bounded.max_rows = 10;
+        bounded.max_row_groups = 10;
+        bounded.max_cached_row_groups = 2;
+        bounded.max_decoded_row_group_bytes = 1_600;
+        let root = SharedMemoryBudget::new(maximum_encode_memory_bytes(&bounded).unwrap());
+        let memory = EncodeMemoryPool::new(&root);
+        let mut encoder = SortedSegmentEncoder::with_sink_at_and_codecs_and_memory(
+            Cursor::new(Vec::new()),
+            0,
+            bounded.clone(),
+            Arc::new(ColumnCodecRegistry::with_builtins()),
+            memory.clone(),
+        )
+        .unwrap();
+        for (id, seq) in [("a", 1), ("b", 2), ("c", 3)] {
+            let mut value = row(id, seq, "type", RowOperation::Put);
+            value.payload = vec![seq as u8; 600];
+            encoder.push(value).unwrap();
+        }
+        let (bytes, stats) = encoder.finish().unwrap();
+        assert_eq!(stats.rows, 3);
+        assert_eq!(stats.groups, 3);
+        assert_eq!(stats.maximum_buffered_rows, 1);
+        assert!(stats.maximum_buffered_admitted_bytes > 0);
+        assert!(stats.maximum_scratch_admitted_bytes > 0);
+        assert_eq!(SegmentReader::open(bytes, bounded).unwrap().row_count(), 3);
+        let usage = memory.usage();
+        assert_eq!(usage.buffered.used, 0);
+        assert_eq!(usage.scratch.used, 0);
+        assert!(usage.buffered.peak > 0);
+        assert!(usage.scratch.peak > 0);
+        assert_eq!(root.usage().used, 0);
+    }
+
+    #[test]
+    fn writer_scratch_rejection_is_retryable_terminal_and_leak_free() {
+        let mut bounded = limits();
+        bounded.row_group_rows = 10;
+        bounded.max_rows = 10;
+        bounded.max_row_groups = 10;
+        bounded.max_cached_row_groups = 2;
+        bounded.max_decoded_row_group_bytes = 1_600;
+        let root = SharedMemoryBudget::new(32 * 1024);
+        let memory = EncodeMemoryPool::new(&root);
+        let mut encoder = SortedSegmentEncoder::with_sink_at_and_codecs_and_memory(
+            Cursor::new(Vec::new()),
+            0,
+            bounded,
+            Arc::new(ColumnCodecRegistry::with_builtins()),
+            memory.clone(),
+        )
+        .unwrap();
+        encoder
+            .push(row("a", 1, "type", RowOperation::Put))
+            .unwrap();
+        let error = encoder.finish().unwrap_err();
+        assert_eq!(error.code, "COLUMNAR_ENCODE_MEMORY");
+        assert!(error.retryable);
+        let usage = memory.usage();
+        assert_eq!(usage.buffered.used, 0);
+        assert_eq!(usage.scratch.used, 0);
+        assert_eq!(usage.scratch_rejections, 1);
+        assert_eq!(root.usage().used, 0);
     }
 
     #[test]

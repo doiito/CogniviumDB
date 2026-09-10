@@ -2,7 +2,7 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
-use cognivium_storage_columnar::{ColumnCodecRegistry, ColumnarLimits};
+use cognivium_storage_columnar::{ColumnCodecRegistry, ColumnarLimits, EncodeMemoryPool};
 use cognivium_types::CommitSeq;
 
 use crate::cursor::PhysicalMergeCursor;
@@ -18,6 +18,8 @@ pub struct CompactionBuildStats {
     pub output_bytes: usize,
     pub maximum_buffered_rows: usize,
     pub maximum_buffered_estimated_bytes: usize,
+    pub maximum_buffered_admitted_bytes: usize,
+    pub maximum_scratch_admitted_bytes: usize,
 }
 
 pub fn compact_runs(
@@ -74,7 +76,37 @@ pub fn compact_run_into_with_codecs<S: Read + Write + Seek>(
             "compaction inputs must share a level and output to the next level",
         ));
     }
-    merge_run_into(runs, output_level, limits, sink, codecs)
+    merge_run_into(runs, output_level, limits, sink, codecs, None)
+}
+
+pub fn compact_run_into_with_codecs_and_memory<S: Read + Write + Seek>(
+    runs: &[&ImmutableRun],
+    output_level: u8,
+    limits: ColumnarLimits,
+    sink: S,
+    codecs: Arc<ColumnCodecRegistry>,
+    encode_memory: EncodeMemoryPool,
+) -> Result<(S, CompactionBuildStats, RunEncodeStats)> {
+    let first = runs.first().ok_or_else(|| {
+        StableError::new("INVALID_COMPACTION", "compaction requires at least one run")
+    })?;
+    if output_level > MAX_RUN_LEVEL
+        || runs.iter().any(|run| run.level() != first.level())
+        || first.level().checked_add(1) != Some(output_level)
+    {
+        return Err(StableError::new(
+            "INVALID_COMPACTION",
+            "compaction inputs must share a level and output to the next level",
+        ));
+    }
+    merge_run_into(
+        runs,
+        output_level,
+        limits,
+        sink,
+        codecs,
+        Some(encode_memory),
+    )
 }
 
 /// Merge a contiguous time window without a level promotion or history removal.
@@ -109,7 +141,35 @@ pub fn coalesce_run_into_with_codecs<S: Read + Write + Seek>(
         .map(|run| run.level())
         .max()
         .expect("two inputs");
-    merge_run_into(runs, output_level, limits, sink, codecs)
+    merge_run_into(runs, output_level, limits, sink, codecs, None)
+}
+
+pub fn coalesce_run_into_with_codecs_and_memory<S: Read + Write + Seek>(
+    runs: &[&ImmutableRun],
+    limits: ColumnarLimits,
+    sink: S,
+    codecs: Arc<ColumnCodecRegistry>,
+    encode_memory: EncodeMemoryPool,
+) -> Result<(S, CompactionBuildStats, RunEncodeStats)> {
+    if runs.len() < 2 {
+        return Err(StableError::new(
+            "INVALID_COMPACTION",
+            "coalescing requires at least two runs",
+        ));
+    }
+    let output_level = runs
+        .iter()
+        .map(|run| run.level())
+        .max()
+        .expect("two inputs");
+    merge_run_into(
+        runs,
+        output_level,
+        limits,
+        sink,
+        codecs,
+        Some(encode_memory),
+    )
 }
 
 fn merge_run_into<S: Read + Write + Seek>(
@@ -118,6 +178,7 @@ fn merge_run_into<S: Read + Write + Seek>(
     limits: ColumnarLimits,
     sink: S,
     codecs: Arc<ColumnCodecRegistry>,
+    encode_memory: Option<EncodeMemoryPool>,
 ) -> Result<(S, CompactionBuildStats, RunEncodeStats)> {
     let first = runs.first().expect("validated input count");
     for pair in runs.windows(2) {
@@ -149,14 +210,25 @@ fn merge_run_into<S: Read + Write + Seek>(
     let coverage_end = runs.last().expect("non-empty checked").coverage_end();
     let readers = runs.iter().map(|run| run.reader()).collect::<Vec<_>>();
     let mut cursor = PhysicalMergeCursor::new(&readers, Vec::new())?;
-    let mut encoder = SortedRunEncoder::with_sink_and_codecs(
-        sink,
-        coverage_start,
-        coverage_end,
-        output_level,
-        limits,
-        codecs,
-    )?;
+    let mut encoder = match encode_memory {
+        Some(memory) => SortedRunEncoder::with_sink_and_codecs_and_memory(
+            sink,
+            coverage_start,
+            coverage_end,
+            output_level,
+            limits,
+            codecs,
+            memory,
+        )?,
+        None => SortedRunEncoder::with_sink_and_codecs(
+            sink,
+            coverage_start,
+            coverage_end,
+            output_level,
+            limits,
+            codecs,
+        )?,
+    };
     let mut output_rows = 0usize;
     while let Some(row) = cursor.next_row()? {
         if row.commit_seq < coverage_start || row.commit_seq > coverage_end {
@@ -187,6 +259,8 @@ fn merge_run_into<S: Read + Write + Seek>(
             output_bytes,
             maximum_buffered_rows: encoded.maximum_buffered_rows,
             maximum_buffered_estimated_bytes: encoded.maximum_buffered_estimated_bytes,
+            maximum_buffered_admitted_bytes: encoded.maximum_buffered_admitted_bytes,
+            maximum_scratch_admitted_bytes: encoded.maximum_scratch_admitted_bytes,
         },
         encoded,
     ))

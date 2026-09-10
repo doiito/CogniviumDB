@@ -1,10 +1,11 @@
 use std::io::{Cursor, Read, Seek, Write};
 use std::sync::Arc;
 
-use cognivium_common::{Digest, Result, StableError};
+use cognivium_common::{Digest, MemoryReservation, Result, SharedMemoryBudget, StableError};
 use cognivium_page_codec::PageCodecKey;
 use cognivium_types::{CommitSeq, ResourceId};
 
+use crate::encode_memory::EncodeMemoryPool;
 use crate::format_v3::{
     EncodedGroupEntry, begin_encoded_segment, encode_group_into, finish_encoded_segment,
     segment_fixed_estimate,
@@ -16,6 +17,9 @@ use crate::{
 
 const BUFFER_FIXED_ESTIMATE: usize = 256;
 const ROW_BUFFER_ESTIMATE: usize = 96;
+const PREVIOUS_KEY_ESTIMATE: usize = 4 * std::mem::size_of::<usize>();
+const FINISH_HASH_BUFFER_BYTES: usize = 128 * 1024;
+const ENCODE_SCRATCH_MULTIPLIER: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentEncodeStats {
@@ -24,6 +28,8 @@ pub struct SegmentEncodeStats {
     pub encoded_bytes: usize,
     pub maximum_buffered_rows: usize,
     pub maximum_buffered_estimated_bytes: usize,
+    pub maximum_buffered_admitted_bytes: usize,
+    pub maximum_scratch_admitted_bytes: usize,
     pub filter_encoded_bytes: usize,
     pub maximum_filter_scratch_bytes: usize,
     pub payload_codec: PayloadCodecUsage,
@@ -45,6 +51,8 @@ pub struct SortedSegmentEncoder<S = Cursor<Vec<u8>>> {
     current_buffered_estimated_bytes: usize,
     maximum_buffered_rows: usize,
     maximum_buffered_estimated_bytes: usize,
+    maximum_buffered_admitted_bytes: usize,
+    maximum_scratch_admitted_bytes: usize,
     min_commit: Option<CommitSeq>,
     max_commit: Option<CommitSeq>,
     previous: Option<(ResourceId, CommitSeq)>,
@@ -53,6 +61,10 @@ pub struct SortedSegmentEncoder<S = Cursor<Vec<u8>>> {
     filter_encoded_bytes: usize,
     maximum_filter_scratch_bytes: usize,
     payload_codec: PayloadCodecUsage,
+    encode_memory: EncodeMemoryPool,
+    buffered_reservation: MemoryReservation,
+    group_dynamic_bytes: usize,
+    previous_key_bytes: usize,
 }
 
 impl SortedSegmentEncoder<Cursor<Vec<u8>>> {
@@ -101,6 +113,18 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
         limits: ColumnarLimits,
         codecs: Arc<ColumnCodecRegistry>,
     ) -> Result<Self> {
+        let memory_limit = maximum_encode_memory_bytes(&limits)?;
+        let memory = EncodeMemoryPool::new(&SharedMemoryBudget::new(memory_limit));
+        Self::with_sink_at_and_codecs_and_memory(sink, region_start, limits, codecs, memory)
+    }
+
+    pub fn with_sink_at_and_codecs_and_memory(
+        sink: S,
+        region_start: u64,
+        limits: ColumnarLimits,
+        codecs: Arc<ColumnCodecRegistry>,
+        encode_memory: EncodeMemoryPool,
+    ) -> Result<Self> {
         limits.validate()?;
         if let PointFilterPolicy::Algorithm { id, version } = limits.point_filter
             && codecs.filters().algorithm(id, version).is_none()
@@ -127,12 +151,23 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             ));
         }
         let row_group_rows = limits.row_group_rows;
+        let fixed_buffer_bytes = fixed_buffer_estimate(&limits)?;
+        let buffered_reservation = encode_memory.reserve_buffered(fixed_buffer_bytes)?;
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(limits.max_row_groups)
+            .map_err(|_| limit("columnar group directory allocation failed"))?;
+        let mut group = Vec::new();
+        group
+            .try_reserve_exact(row_group_rows)
+            .map_err(|_| limit("columnar row-group slot allocation failed"))?;
+        let sink = begin_encoded_segment(sink, region_start)?;
         Ok(Self {
             limits,
-            sink: begin_encoded_segment(sink, region_start)?,
+            sink,
             region_start,
-            entries: Vec::new(),
-            group: Vec::with_capacity(row_group_rows),
+            entries,
+            group,
             row_count: 0,
             total_payload_bytes: 0,
             conservative_encoded_bytes: segment_fixed_estimate()?,
@@ -140,6 +175,8 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             current_buffered_estimated_bytes: BUFFER_FIXED_ESTIMATE,
             maximum_buffered_rows: 0,
             maximum_buffered_estimated_bytes: BUFFER_FIXED_ESTIMATE,
+            maximum_buffered_admitted_bytes: fixed_buffer_bytes,
+            maximum_scratch_admitted_bytes: 0,
             min_commit: None,
             max_commit: None,
             previous: None,
@@ -148,6 +185,10 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             filter_encoded_bytes: 0,
             maximum_filter_scratch_bytes: 0,
             payload_codec: PayloadCodecUsage::default(),
+            encode_memory,
+            buffered_reservation,
+            group_dynamic_bytes: 0,
+            previous_key_bytes: 0,
         })
     }
 
@@ -167,6 +208,12 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             return Err(state_error());
         }
         self.flush_group()?;
+        let _scratch = self
+            .encode_memory
+            .reserve_scratch(FINISH_HASH_BUFFER_BYTES)?;
+        self.maximum_scratch_admitted_bytes = self
+            .maximum_scratch_admitted_bytes
+            .max(FINISH_HASH_BUFFER_BYTES);
         let min_commit = self.min_commit.unwrap_or_default();
         let max_commit = self.max_commit.unwrap_or_default();
         let finished = finish_encoded_segment(
@@ -184,6 +231,8 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             encoded_bytes: finished.encoded_bytes,
             maximum_buffered_rows: self.maximum_buffered_rows,
             maximum_buffered_estimated_bytes: self.maximum_buffered_estimated_bytes,
+            maximum_buffered_admitted_bytes: self.maximum_buffered_admitted_bytes,
+            maximum_scratch_admitted_bytes: self.maximum_scratch_admitted_bytes,
             filter_encoded_bytes: self.filter_encoded_bytes,
             maximum_filter_scratch_bytes: self.maximum_filter_scratch_bytes,
             payload_codec: self.payload_codec,
@@ -236,14 +285,36 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             return Err(corrupt("MVCC rows are not strictly ordered"));
         }
         let row_estimate = buffered_row_estimate(&row)?;
-        let next_buffered = self
+        let mut next_buffered = self
             .current_buffered_estimated_bytes
             .checked_add(row_estimate)
             .ok_or_else(|| limit("row group buffer estimate overflow"))?;
+        if next_buffered > self.limits.max_decoded_row_group_bytes && !self.group.is_empty() {
+            self.flush_group()?;
+            next_buffered = BUFFER_FIXED_ESTIMATE
+                .checked_add(row_estimate)
+                .ok_or_else(|| limit("row group buffer estimate overflow"))?;
+        }
+        if next_buffered > self.limits.max_decoded_row_group_bytes {
+            return Err(limit(
+                "one decoded row exceeds the configured row-group memory limit",
+            ));
+        }
         let next_logical = self
             .logical_estimated_bytes
             .checked_add(row_estimate)
             .ok_or_else(|| limit("segment logical estimate overflow"))?;
+        let next_previous_key_bytes = row
+            .resource_id
+            .as_str()
+            .len()
+            .checked_add(PREVIOUS_KEY_ESTIMATE)
+            .ok_or_else(|| limit("row ordering key estimate overflow"))?;
+        let growth = row_estimate
+            .checked_add(next_previous_key_bytes)
+            .ok_or_else(|| limit("row-group ownership estimate overflow"))?;
+        self.encode_memory
+            .grow_buffered(&mut self.buffered_reservation, growth)?;
         self.previous = Some((row.resource_id.clone(), row.commit_seq));
         self.min_commit = Some(
             self.min_commit
@@ -259,6 +330,15 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
         self.current_buffered_estimated_bytes = next_buffered;
         self.logical_estimated_bytes = next_logical;
         self.group.push(row);
+        self.group_dynamic_bytes = self
+            .group_dynamic_bytes
+            .checked_add(row_estimate)
+            .ok_or_else(|| limit("row-group ownership estimate overflow"))?;
+        self.buffered_reservation.shrink(self.previous_key_bytes)?;
+        self.previous_key_bytes = next_previous_key_bytes;
+        self.maximum_buffered_admitted_bytes = self
+            .maximum_buffered_admitted_bytes
+            .max(self.buffered_reservation.bytes());
         self.maximum_buffered_rows = self.maximum_buffered_rows.max(self.group.len());
         self.maximum_buffered_estimated_bytes =
             self.maximum_buffered_estimated_bytes.max(next_buffered);
@@ -275,14 +355,15 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
         if self.entries.len() >= self.limits.max_row_groups {
             return Err(limit("row group count exceeds configured maximum"));
         }
-        let group = std::mem::replace(
-            &mut self.group,
-            Vec::with_capacity(self.limits.row_group_rows),
-        );
+        let mut group = std::mem::take(&mut self.group);
         let first_row = self
             .row_count
             .checked_sub(group.len())
             .ok_or_else(|| corrupt("row group start underflow"))?;
+        let scratch_bytes = encode_scratch_estimate(self.current_buffered_estimated_bytes)?;
+        let _scratch = self.encode_memory.reserve_scratch(scratch_bytes)?;
+        self.maximum_scratch_admitted_bytes =
+            self.maximum_scratch_admitted_bytes.max(scratch_bytes);
         let usage = encode_group_into(
             &mut self.sink,
             &mut self.entries,
@@ -308,7 +389,11 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
                 .checked_add(scratch)
                 .ok_or_else(|| limit("filter buffer estimate overflow"))?,
         );
+        self.buffered_reservation.shrink(self.group_dynamic_bytes)?;
+        self.group_dynamic_bytes = 0;
         self.current_buffered_estimated_bytes = BUFFER_FIXED_ESTIMATE;
+        group.clear();
+        self.group = group;
         Ok(())
     }
 }
@@ -321,6 +406,44 @@ fn buffered_row_estimate(row: &PhysicalRow) -> Result<usize> {
         .and_then(|value| value.checked_add(row.payload.len()))
         .and_then(|value| value.checked_add(ROW_BUFFER_ESTIMATE))
         .ok_or_else(|| limit("row group buffer estimate overflow"))
+}
+
+fn fixed_buffer_estimate(limits: &ColumnarLimits) -> Result<usize> {
+    limits
+        .row_group_rows
+        .checked_mul(std::mem::size_of::<PhysicalRow>())
+        .and_then(|bytes| {
+            limits
+                .max_row_groups
+                .checked_mul(std::mem::size_of::<EncodedGroupEntry>())
+                .and_then(|entries| bytes.checked_add(entries))
+        })
+        .and_then(|bytes| bytes.checked_add(BUFFER_FIXED_ESTIMATE))
+        .ok_or_else(|| limit("columnar encoder fixed buffer estimate overflow"))
+}
+
+fn encode_scratch_estimate(buffered_bytes: usize) -> Result<usize> {
+    buffered_bytes
+        .checked_mul(ENCODE_SCRATCH_MULTIPLIER)
+        .and_then(|bytes| bytes.checked_add(FINISH_HASH_BUFFER_BYTES))
+        .ok_or_else(|| limit("columnar encode scratch estimate overflow"))
+}
+
+pub fn maximum_encode_memory_bytes(limits: &ColumnarLimits) -> Result<usize> {
+    fixed_buffer_estimate(limits)?
+        .checked_add(limits.max_decoded_row_group_bytes)
+        .and_then(|bytes| {
+            limits
+                .max_resource_id_bytes
+                .checked_add(PREVIOUS_KEY_ESTIMATE)
+                .and_then(|previous| bytes.checked_add(previous))
+        })
+        .and_then(|bytes| {
+            encode_scratch_estimate(limits.max_decoded_row_group_bytes)
+                .ok()
+                .and_then(|scratch| bytes.checked_add(scratch))
+        })
+        .ok_or_else(|| limit("isolated columnar encode memory limit overflow"))
 }
 
 fn state_error() -> StableError {

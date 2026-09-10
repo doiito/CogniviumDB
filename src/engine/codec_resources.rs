@@ -35,6 +35,9 @@ pub(super) fn validate_page_codec_resource_config(config: &DatabaseConfig) -> Re
 }
 
 pub(super) fn validate_columnar_read_memory_resource_config(config: &DatabaseConfig) -> Result<()> {
+    let maximum_encode =
+        cognivium_storage_columnar::maximum_encode_memory_bytes(&config.storage.columnar)
+            .map_err(resource_error)?;
     for (purpose, limit) in [
         (
             "row-group cache",
@@ -48,6 +51,7 @@ pub(super) fn validate_columnar_read_memory_resource_config(config: &DatabaseCon
             "row-group source buffer",
             config.storage.columnar.max_row_group_bytes,
         ),
+        ("columnar writer", maximum_encode),
     ] {
         config
             .resources

@@ -81,14 +81,16 @@ pub(super) fn write_outputs(
             &storage.config,
         )?;
         let name = publisher::run_name(generation, ordinal);
-        let staged = publisher::stage_immutable(&storage.directory, &name)?;
-        let mut encoder = SortedRunEncoder::with_sink_and_codecs(
+        let staged =
+            publisher::stage_immutable_governed(&storage.directory, &name, &storage.device_io)?;
+        let mut encoder = SortedRunEncoder::with_sink_and_codecs_and_memory(
             staged,
             old.coverage_start(),
             old.coverage_end(),
             old.level(),
             storage.config.columnar.clone(),
             storage.column_codecs.clone(),
+            storage.row_group_cache.encode_memory_pool(),
         )?;
         let mut cursor =
             SelectedSegmentCursor::new(old.reader(), Arc::new(ResidualRows(plan.selected.clone())));

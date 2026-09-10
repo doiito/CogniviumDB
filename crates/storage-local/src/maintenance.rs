@@ -4,7 +4,8 @@ use std::time::Instant;
 
 use cognivium_common::{Result, StableError};
 use cognivium_storage_delta::{
-    SortedRunEncoder, coalesce_run_into_with_codecs, compact_run_into_with_codecs,
+    SortedRunEncoder, coalesce_run_into_with_codecs_and_memory,
+    compact_run_into_with_codecs_and_memory,
 };
 use cognivium_types::CommitSeq;
 
@@ -65,14 +66,15 @@ impl LocalStorage {
         )?;
         let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
         let name = publisher::run_name(generation, 0);
-        let staged = publisher::stage_immutable(&self.directory, &name)?;
-        let mut encoder = SortedRunEncoder::with_sink_and_codecs(
+        let staged = publisher::stage_immutable_governed(&self.directory, &name, &self.device_io)?;
+        let mut encoder = SortedRunEncoder::with_sink_and_codecs_and_memory(
             staged,
             start,
             end,
             0,
             self.config.columnar.clone(),
             self.column_codecs.clone(),
+            self.row_group_cache.encode_memory_pool(),
         )?;
         for row in rows.cursor().filter(|row| row.commit_seq <= end) {
             encoder.push((**row).clone())?;
@@ -186,20 +188,22 @@ impl LocalStorage {
             .collect::<Vec<_>>();
         let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
         let name = publisher::run_name(generation, 0);
-        let staged = publisher::stage_immutable(&self.directory, &name)?;
+        let staged = publisher::stage_immutable_governed(&self.directory, &name, &self.device_io)?;
         let (staged, build, encoded) = match kind {
-            MergeKind::Promote(output_level) => compact_run_into_with_codecs(
+            MergeKind::Promote(output_level) => compact_run_into_with_codecs_and_memory(
                 &inputs,
                 output_level,
                 self.config.columnar.clone(),
                 staged,
                 self.column_codecs.clone(),
+                self.row_group_cache.encode_memory_pool(),
             )?,
-            MergeKind::Coalesce => coalesce_run_into_with_codecs(
+            MergeKind::Coalesce => coalesce_run_into_with_codecs_and_memory(
                 &inputs,
                 self.config.columnar.clone(),
                 staged,
                 self.column_codecs.clone(),
+                self.row_group_cache.encode_memory_pool(),
             )?,
         };
         if build.input_bytes != input_total || build.output_bytes != encoded.encoded_bytes {

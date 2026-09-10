@@ -1,11 +1,13 @@
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{IoSlice, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::publication_faults::{FaultPoint, PublicationHooks};
 use cognivium_common::publication::{PublicationAttempt, RecoveryFence};
 use cognivium_common::{Result, StableError};
+use cognivium_resource_governor::stream_io::{GovernedReader, GovernedWriter};
+use cognivium_resource_governor::{DeviceIoGovernor, current_io_context};
 
 #[derive(Debug)]
 pub(crate) struct StagedImmutable {
@@ -13,6 +15,7 @@ pub(crate) struct StagedImmutable {
     temporary: PathBuf,
     final_path: PathBuf,
     committed: bool,
+    governor: Option<DeviceIoGovernor>,
 }
 
 impl StagedImmutable {
@@ -33,13 +36,35 @@ impl StagedImmutable {
 
 impl Read for StagedImmutable {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        self.file.read(buffer)
+        match &self.governor {
+            Some(governor) => {
+                GovernedReader::new(&mut self.file, governor.clone(), current_io_context())
+                    .read(buffer)
+            }
+            None => self.file.read(buffer),
+        }
     }
 }
 
 impl Write for StagedImmutable {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        self.file.write(buffer)
+        match &self.governor {
+            Some(governor) => {
+                GovernedWriter::new(&mut self.file, governor.clone(), current_io_context())
+                    .write(buffer)
+            }
+            None => self.file.write(buffer),
+        }
+    }
+
+    fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> std::io::Result<usize> {
+        match &self.governor {
+            Some(governor) => {
+                GovernedWriter::new(&mut self.file, governor.clone(), current_io_context())
+                    .write_vectored(buffers)
+            }
+            None => self.file.write_vectored(buffers),
+        }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -101,7 +126,24 @@ pub(crate) fn file_id(generation: u64, ordinal: usize) -> String {
     format!("{generation:020}-{ordinal:04}")
 }
 
+#[cfg(test)]
 pub(crate) fn stage_immutable(directory: &Path, name: &str) -> Result<StagedImmutable> {
+    stage_immutable_with_governor(directory, name, None)
+}
+
+pub(crate) fn stage_immutable_governed(
+    directory: &Path,
+    name: &str,
+    governor: &DeviceIoGovernor,
+) -> Result<StagedImmutable> {
+    stage_immutable_with_governor(directory, name, Some(governor.clone()))
+}
+
+fn stage_immutable_with_governor(
+    directory: &Path,
+    name: &str,
+    governor: Option<DeviceIoGovernor>,
+) -> Result<StagedImmutable> {
     let final_path = directory.join(name);
     if final_path.exists() {
         return Err(StableError::new(
@@ -121,6 +163,7 @@ pub(crate) fn stage_immutable(directory: &Path, name: &str) -> Result<StagedImmu
         temporary,
         final_path,
         committed: false,
+        governor,
     })
 }
 

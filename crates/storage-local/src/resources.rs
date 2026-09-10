@@ -1,6 +1,8 @@
 use cognivium_common::{Result, SharedMemoryBudget, StableError};
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
-use cognivium_storage_columnar::ColumnCodecRegistry;
+use cognivium_storage_columnar::{
+    ColumnCodecRegistry, maximum_encode_memory_bytes, maximum_isolated_columnar_memory_bytes,
+};
 use std::sync::Arc;
 
 use crate::LocalStorageConfig;
@@ -58,15 +60,8 @@ impl StorageResources {
     }
 
     pub(crate) fn isolated(config: &LocalStorageConfig) -> Result<Self> {
-        let columnar_limit = config
-            .columnar
-            .max_cached_row_group_bytes
-            .checked_add(config.columnar.max_filter_cache_bytes)
-            .and_then(|bytes| bytes.checked_add(config.columnar.max_row_group_bytes))
-            .and_then(|bytes| bytes.checked_add(config.columnar.max_row_group_bytes))
-            .and_then(|bytes| bytes.checked_add(config.columnar.max_row_group_bytes))
-            .and_then(|bytes| bytes.checked_add(config.columnar.max_read_extent_bytes))
-            .ok_or_else(|| {
+        let columnar_limit =
+            maximum_isolated_columnar_memory_bytes(&config.columnar).map_err(|_| {
                 StableError::new(
                     "INVALID_STORAGE_RESOURCES",
                     "isolated storage memory limit overflow",
@@ -98,13 +93,20 @@ impl StorageResources {
             ));
         }
         let columnar_limit = self.columnar_read_memory.usage().limit;
+        let maximum_encode = maximum_encode_memory_bytes(&config.columnar).map_err(|_| {
+            StableError::new(
+                "INVALID_STORAGE_RESOURCES",
+                "columnar writer memory requirement overflow",
+            )
+        })?;
         if columnar_limit < config.columnar.max_cached_row_group_bytes
             || columnar_limit < config.columnar.max_filter_cache_bytes
             || columnar_limit < config.columnar.max_row_group_bytes
+            || columnar_limit < maximum_encode
         {
             return Err(StableError::new(
                 "INVALID_STORAGE_RESOURCES",
-                "storage columnar-read pool is smaller than a configured cache or source-buffer limit",
+                "storage columnar pool is smaller than a configured read or writer memory limit",
             ));
         }
         self.device_io.config().validate()

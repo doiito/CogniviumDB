@@ -85,14 +85,16 @@ impl LocalStorage {
                 )?;
                 let ordinal = published.bindings.len();
                 let name = publisher::run_name(generation, ordinal);
-                let staged = publisher::stage_immutable(&self.directory, &name)?;
-                let mut encoder = SortedRunEncoder::with_sink_and_codecs(
+                let staged =
+                    publisher::stage_immutable_governed(&self.directory, &name, &self.device_io)?;
+                let mut encoder = SortedRunEncoder::with_sink_and_codecs_and_memory(
                     staged,
                     start,
                     binding.coverage_end,
                     binding.level,
                     self.config.columnar.clone(),
                     self.column_codecs.clone(),
+                    self.row_group_cache.encode_memory_pool(),
                 )?;
                 let mut cursor = old_runs[index].cursor();
                 while let Some(row) = cursor.next_row()? {

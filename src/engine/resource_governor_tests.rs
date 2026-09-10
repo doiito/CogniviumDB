@@ -43,7 +43,7 @@ fn invalid_process_memory_fails_before_creating_the_database_directory() {
 }
 
 #[test]
-fn undersized_process_memory_for_columnar_readers_fails_before_directory_creation() {
+fn undersized_process_memory_for_columnar_work_fails_before_directory_creation() {
     let parent = tempfile::tempdir().unwrap();
     for (name, configure) in [
         (
@@ -64,12 +64,20 @@ fn undersized_process_memory_for_columnar_readers_fails_before_directory_creatio
                 config.storage.columnar.max_row_group_bytes = 512 * 1024 * 1024;
             }) as fn(&mut DatabaseConfig),
         ),
+        (
+            "writer",
+            (|config: &mut DatabaseConfig| {
+                config.storage.columnar.max_decoded_row_group_bytes = 64 * 1024 * 1024;
+            }) as fn(&mut DatabaseConfig),
+        ),
     ] {
         let path = parent.path().join(name);
         let mut config = DatabaseConfig::new(&path);
         config.resources.retained_memory_hard_bytes = 256 * 1024 * 1024;
         config.resources.page_codec_session_hard_bytes = 128 * 1024 * 1024;
         config.storage.memtable_retained_hard_bytes = 128 * 1024 * 1024;
+        config.storage.columnar.max_payload_bytes = 1024 * 1024;
+        config.storage.columnar.max_decoded_row_group_bytes = 2 * 1024 * 1024;
         configure(&mut config);
         assert!(matches!(
             Database::open(config),
@@ -133,13 +141,24 @@ fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
             > before_ingest.device_io.classes[&IoClass::CommitRecovery].metadata_admitted_total
     );
     db.checkpoint().unwrap();
-    let checkpoint = db.metrics().unwrap().resource_governor;
+    let checkpoint_metrics = db.metrics().unwrap();
+    let checkpoint = &checkpoint_metrics.resource_governor;
     assert!(checkpoint.device_io.classes[&IoClass::Maintenance].completed_total > 0);
     assert!(
         checkpoint.device_io.classes[&IoClass::Maintenance].completed_bytes_total
             > after_ingest.device_io.classes[&IoClass::Maintenance].completed_bytes_total
     );
     assert_eq!(checkpoint.device_io.inflight_operations, 0);
+    assert_eq!(checkpoint_metrics.storage_encode_buffered_memory.used, 0);
+    assert_eq!(checkpoint_metrics.storage_encode_scratch_memory.used, 0);
+    assert!(checkpoint_metrics.storage_encode_buffered_memory.peak > 0);
+    assert!(checkpoint_metrics.storage_encode_scratch_memory.peak > 0);
+    assert!(
+        checkpoint.retained_memory.peak >= checkpoint_metrics.storage_encode_buffered_memory.peak
+    );
+    assert!(
+        checkpoint.retained_memory.peak >= checkpoint_metrics.storage_encode_scratch_memory.peak
+    );
     assert_eq!(
         checkpoint.retained_memory.limit,
         config.resources.retained_memory_hard_bytes

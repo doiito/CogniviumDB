@@ -1,4 +1,4 @@
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{IoSlice, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -53,6 +53,8 @@ const KNOWN_COLUMN_FLAGS: u32 = PAGED_COLUMN_FLAG | REQUIRED_COLUMN_FLAG;
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
 #[cfg(test)]
 mod filter_tests;
+#[cfg(test)]
+mod writer_bench;
 
 const AUTHORITY_CODECS: [u16; AUTHORITY_COLUMN_COUNT] = [
     CODEC_DICTIONARY,
@@ -154,26 +156,24 @@ pub(crate) fn encode_group_into<S: Read + Write + Seek>(
     codecs: &ColumnCodecRegistry,
 ) -> Result<GroupEncodeUsage> {
     let offset = relative_position(sink, region_start)?;
-    let (block, usage) = encode_group(group, limits, codecs)?;
-    if block.len() > limits.max_row_group_bytes {
-        return Err(limit("encoded row group exceeds configured byte maximum"));
-    }
+    let (block, usage) = prepare_group(group, limits, codecs)?;
     let complete_size = entries
         .len()
         .checked_add(1)
         .and_then(|count| count.checked_mul(DIRECTORY_ENTRY_LEN))
         .and_then(|size| size.checked_add(DIRECTORY_HEADER_LEN + FOOTER_LEN))
         .and_then(|size| size.checked_add(offset))
-        .and_then(|size| size.checked_add(block.len()))
+        .and_then(|size| size.checked_add(block.total_len))
         .ok_or_else(|| limit("encoded segment size overflow"))?;
     if complete_size > limits.max_segment_bytes {
         return Err(limit("encoded segment exceeds configured maximum"));
     }
-    let block_crc = read_u32_at(&block, block.len() - 8)?;
-    sink.write_all(&block).map_err(io_error)?;
+    let block_len = block.total_len;
+    let block_crc = block.block_crc;
+    block.write_into(sink)?;
     entries.push(EncodedGroupEntry {
         offset,
-        length: block.len(),
+        length: block_len,
         first_row,
         row_count: group.len(),
         block_crc,
@@ -277,11 +277,52 @@ struct EncodedColumn {
     directory_crc_only: bool,
 }
 
-fn encode_group(
+#[derive(Debug)]
+struct EncodedGroupParts {
+    header: [u8; BLOCK_HEADER_LEN],
+    descriptors: Vec<u8>,
+    columns: Vec<EncodedColumn>,
+    footer: [u8; BLOCK_FOOTER_LEN],
+    total_len: usize,
+    block_crc: u32,
+}
+
+impl EncodedGroupParts {
+    fn write_into(self, sink: &mut impl Write) -> Result<()> {
+        let mut buffers = Vec::new();
+        buffers
+            .try_reserve_exact(self.columns.len() + 3)
+            .map_err(|_| limit("row-group I/O vector allocation failed"))?;
+        buffers.push(IoSlice::new(&self.header));
+        buffers.push(IoSlice::new(&self.descriptors));
+        buffers.extend(
+            self.columns
+                .iter()
+                .map(|column| IoSlice::new(&column.bytes)),
+        );
+        buffers.push(IoSlice::new(&self.footer));
+        cognivium_common::stream_io::write_all_vectored(sink, &mut buffers).map_err(io_error)
+    }
+
+    #[cfg(test)]
+    fn into_bytes(self) -> Vec<u8> {
+        let mut block = Vec::with_capacity(self.total_len);
+        block.extend_from_slice(&self.header);
+        block.extend_from_slice(&self.descriptors);
+        for column in self.columns {
+            block.extend_from_slice(&column.bytes);
+        }
+        block.extend_from_slice(&self.footer);
+        debug_assert_eq!(block.len(), self.total_len);
+        block
+    }
+}
+
+fn prepare_group(
     rows: &[PhysicalRow],
     limits: &ColumnarLimits,
     codecs: &ColumnCodecRegistry,
-) -> Result<(Vec<u8>, GroupEncodeUsage)> {
+) -> Result<(EncodedGroupParts, GroupEncodeUsage)> {
     let (mut columns, payload_codec) = encoded_authority_columns_accounted(rows, limits, codecs)?;
     let mut filter_bytes = 0;
     if limits.max_columns_per_group > AUTHORITY_COLUMN_COUNT {
@@ -312,7 +353,7 @@ fn encode_group(
         }
     }
     Ok((
-        encode_group_columns(rows, columns, limits)?,
+        prepare_group_columns(rows, columns, limits)?,
         GroupEncodeUsage {
             filter_bytes,
             payload_codec,
@@ -325,17 +366,38 @@ fn encoded_authority_columns_accounted(
     limits: &ColumnarLimits,
     codecs: &ColumnCodecRegistry,
 ) -> Result<(Vec<EncodedColumn>, PayloadCodecUsage)> {
-    let authority = encode_authority_columns(rows)?;
-    let (paged_payload, usage) = encode_paged_payload_accounted(&authority[8], limits, codecs)?;
+    let [
+        resource_dictionary,
+        id_ordinals,
+        type_dictionary,
+        type_ordinals,
+        commit_sequences,
+        schema_versions,
+        operations,
+        payload_offsets,
+        payload,
+    ] = encode_authority_columns(rows)?;
+    let payload_logical_bytes = payload.len();
+    let (paged_payload, usage) = encode_paged_payload_accounted(&payload, limits, codecs)?;
     let mut columns = Vec::with_capacity(AUTHORITY_COLUMN_COUNT);
-    for (index, bytes) in authority[..8].iter().enumerate() {
+    let authority = [
+        resource_dictionary,
+        id_ordinals,
+        type_dictionary,
+        type_ordinals,
+        commit_sequences,
+        schema_versions,
+        operations,
+        payload_offsets,
+    ];
+    for (index, bytes) in authority.into_iter().enumerate() {
         columns.push(EncodedColumn {
             column_id: to_u16(index + 1)?,
             codec_id: AUTHORITY_CODECS[index],
             flags: REQUIRED_COLUMN_FLAG,
             logical_values: rows.len(),
             logical_bytes: bytes.len(),
-            bytes: bytes.clone(),
+            bytes,
             directory_crc_only: false,
         });
     }
@@ -344,7 +406,7 @@ fn encoded_authority_columns_accounted(
         codec_id: CODEC_PAGED_BYTES,
         flags: REQUIRED_COLUMN_FLAG | PAGED_COLUMN_FLAG,
         logical_values: rows.len(),
-        logical_bytes: authority[8].len(),
+        logical_bytes: payload_logical_bytes,
         bytes: paged_payload,
         directory_crc_only: true,
     });
@@ -360,11 +422,11 @@ fn encoded_authority_columns(
     encoded_authority_columns_accounted(rows, limits, codecs).map(|(columns, _)| columns)
 }
 
-fn encode_group_columns(
+fn prepare_group_columns(
     rows: &[PhysicalRow],
     columns: Vec<EncodedColumn>,
     limits: &ColumnarLimits,
-) -> Result<Vec<u8>> {
+) -> Result<EncodedGroupParts> {
     if columns.len() < AUTHORITY_COLUMN_COUNT || columns.len() > limits.max_columns_per_group {
         return Err(limit("encoded column count exceeds configured maximum"));
     }
@@ -380,10 +442,8 @@ fn encode_group_columns(
     let data_start = BLOCK_HEADER_LEN
         .checked_add(descriptor_bytes)
         .ok_or_else(|| limit("row group header size overflow"))?;
-    let mut offsets = Vec::with_capacity(columns.len());
     let mut cursor = data_start;
     for column in &columns {
-        offsets.push(cursor);
         cursor = cursor
             .checked_add(column.bytes.len())
             .ok_or_else(|| limit("row group column range overflow"))?;
@@ -420,7 +480,8 @@ fn encode_group_columns(
     put_u32(&mut header, 56, crc);
 
     let mut descriptors = Vec::with_capacity(descriptor_bytes);
-    for (index, column) in columns.iter().enumerate() {
+    let mut column_offset = data_start;
+    for column in &columns {
         let encoded_crc = if column.directory_crc_only {
             let directory_len = paged_directory_len(&column.bytes, limits)?;
             cognivium_common::checksum::hash(&column.bytes[..directory_len])
@@ -430,22 +491,25 @@ fn encode_group_columns(
         push_u16(&mut descriptors, column.column_id);
         push_u16(&mut descriptors, column.codec_id);
         push_u32(&mut descriptors, column.flags);
-        push_u64(&mut descriptors, to_u64(offsets[index])?);
+        push_u64(&mut descriptors, to_u64(column_offset)?);
         push_u64(&mut descriptors, to_u64(column.bytes.len())?);
         push_u64(&mut descriptors, to_u64(column.logical_values)?);
         push_u64(&mut descriptors, to_u64(column.logical_bytes)?);
         push_u32(&mut descriptors, encoded_crc);
         push_u32(&mut descriptors, 0);
+        column_offset = column_offset
+            .checked_add(column.bytes.len())
+            .ok_or_else(|| limit("row group column range overflow"))?;
     }
     debug_assert_eq!(descriptors.len(), descriptor_bytes);
 
-    let mut block = Vec::with_capacity(total_len);
-    block.extend_from_slice(&header);
-    block.extend_from_slice(&descriptors);
-    for column in columns {
-        block.extend_from_slice(&column.bytes);
+    let mut block_crc = cognivium_common::checksum::Hasher::new();
+    block_crc.update(&header);
+    block_crc.update(&descriptors);
+    for column in &columns {
+        block_crc.update(&column.bytes);
     }
-    let block_crc = cognivium_common::checksum::hash(&block);
+    let block_crc = block_crc.finalize();
     let mut footer = [0u8; BLOCK_FOOTER_LEN];
     footer[..8].copy_from_slice(BLOCK_FOOTER_MAGIC);
     put_u64(&mut footer, 8, to_u64(total_len)?);
@@ -453,20 +517,45 @@ fn encode_group_columns(
     put_u32(&mut footer, 48, block_crc);
     let footer_crc = cognivium_common::checksum::hash(&footer[..52]);
     put_u32(&mut footer, 52, footer_crc);
-    block.extend_from_slice(&footer);
-    debug_assert_eq!(block.len(), total_len);
-    Ok(block)
+    Ok(EncodedGroupParts {
+        header,
+        descriptors,
+        columns,
+        footer,
+        total_len,
+        block_crc,
+    })
+}
+
+#[cfg(test)]
+fn encode_group_columns(
+    rows: &[PhysicalRow],
+    columns: Vec<EncodedColumn>,
+    limits: &ColumnarLimits,
+) -> Result<Vec<u8>> {
+    prepare_group_columns(rows, columns, limits).map(EncodedGroupParts::into_bytes)
 }
 
 #[derive(Debug)]
-struct EncodedPayloadPage {
-    logical_start: usize,
-    logical_len: usize,
-    encoded: Vec<u8>,
-    encoded_crc32: u32,
-    decoded_crc32: u32,
-    codec_id: u16,
-    codec_version: u16,
+enum EncodedPayloadPage {
+    Raw,
+    Owned { bytes: Vec<u8>, key: PageCodecKey },
+}
+
+impl EncodedPayloadPage {
+    fn bytes<'a>(&'a self, raw: &'a [u8]) -> &'a [u8] {
+        match self {
+            Self::Raw => raw,
+            Self::Owned { bytes, .. } => bytes,
+        }
+    }
+
+    fn key(&self) -> PageCodecKey {
+        match self {
+            Self::Raw => PageCodecKey::raw(),
+            Self::Owned { key, .. } => *key,
+        }
+    }
 }
 
 fn encode_paged_payload_accounted(
@@ -489,25 +578,38 @@ fn encode_paged_payload_accounted(
                 .ok_or_else(|| limit("payload page directory overflow"))?,
         )
         .ok_or_else(|| limit("payload page directory overflow"))?;
-    let mut pages = Vec::new();
-    pages
-        .try_reserve_exact(page_count)
-        .map_err(|_| limit("payload page metadata exceeds address space"))?;
+    let maximum_total_len = directory_len
+        .checked_add(payload.len())
+        .ok_or_else(|| limit("paged payload length overflow"))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(maximum_total_len.min(limits.max_column_bytes))
+        .map_err(|_| limit("paged payload allocation exceeds address space"))?;
+    bytes.extend_from_slice(PAGE_MAGIC);
+    push_u32(&mut bytes, to_u32(page_count)?);
+    push_u32(&mut bytes, 0);
+    push_u64(&mut bytes, to_u64(payload.len())?);
+    push_u64(&mut bytes, to_u64(directory_len)?);
+    bytes.resize(directory_len, 0);
     let mut logical_start = 0usize;
-    let mut encoded_bytes = 0usize;
+    let mut physical_start = directory_len;
     let mut usage = PayloadCodecUsage::default();
     let mut encoders = PageCodecEncoderPool::with_runtime(codecs.page_codec_runtime().clone());
-    for page in payload.chunks(limits.payload_page_bytes) {
-        let (encoded, key) =
-            encode_payload_page_accounted(page, limits, &mut encoders, &mut usage)?;
-        encoded_bytes = encoded_bytes
-            .checked_add(encoded.len())
+    for (index, page) in payload.chunks(limits.payload_page_bytes).enumerate() {
+        let encoded = encode_payload_page_accounted(page, limits, &mut encoders, &mut usage)?;
+        let key = encoded.key();
+        let encoded_bytes = encoded.bytes(page);
+        let next_physical_start = physical_start
+            .checked_add(encoded_bytes.len())
             .ok_or_else(|| limit("encoded payload byte count overflow"))?;
+        if next_physical_start > limits.max_column_bytes {
+            return Err(limit("paged payload exceeds configured column maximum"));
+        }
         let decoded_crc32 = cognivium_common::checksum::hash(page);
         usage.encoded_crc_calls = usage.encoded_crc_calls.saturating_add(1);
         usage.encoded_crc_bytes = usage
             .encoded_crc_bytes
-            .saturating_add(usage_u64(encoded.len()));
+            .saturating_add(usage_u64(encoded_bytes.len()));
         let encoded_crc32 = if key.id == PAGE_CODEC_RAW {
             decoded_crc32
         } else {
@@ -515,52 +617,31 @@ fn encode_paged_payload_accounted(
             usage.decoded_crc_bytes = usage
                 .decoded_crc_bytes
                 .saturating_add(usage_u64(page.len()));
-            cognivium_common::checksum::hash(&encoded)
+            cognivium_common::checksum::hash(encoded_bytes)
         };
-        pages.push(EncodedPayloadPage {
-            logical_start,
-            logical_len: page.len(),
-            encoded_crc32,
-            decoded_crc32,
-            encoded,
-            codec_id: key.id,
-            codec_version: key.version,
-        });
+        let entry = PAGE_HEADER_LEN
+            .checked_add(
+                index
+                    .checked_mul(PAGE_ENTRY_LEN)
+                    .ok_or_else(|| limit("payload page directory overflow"))?,
+            )
+            .ok_or_else(|| limit("payload page directory overflow"))?;
+        put_u64(&mut bytes, entry, to_u64(logical_start)?);
+        put_u64(&mut bytes, entry + 8, to_u64(page.len())?);
+        put_u64(&mut bytes, entry + 16, to_u64(physical_start)?);
+        put_u64(&mut bytes, entry + 24, to_u64(encoded_bytes.len())?);
+        put_u32(&mut bytes, entry + 32, encoded_crc32);
+        put_u32(&mut bytes, entry + 36, decoded_crc32);
+        put_u16(&mut bytes, entry + 40, key.id);
+        put_u16(&mut bytes, entry + 42, key.version);
+        put_u32(&mut bytes, entry + 44, 0);
+        bytes.extend_from_slice(encoded_bytes);
         logical_start = logical_start
             .checked_add(page.len())
             .ok_or_else(|| limit("payload logical offset overflow"))?;
+        physical_start = next_physical_start;
     }
-    let total_len = directory_len
-        .checked_add(encoded_bytes)
-        .ok_or_else(|| limit("paged payload length overflow"))?;
-    if total_len > limits.max_column_bytes {
-        return Err(limit("paged payload exceeds configured column maximum"));
-    }
-    let mut bytes = Vec::with_capacity(total_len);
-    bytes.extend_from_slice(PAGE_MAGIC);
-    push_u32(&mut bytes, to_u32(page_count)?);
-    push_u32(&mut bytes, 0);
-    push_u64(&mut bytes, to_u64(payload.len())?);
-    push_u64(&mut bytes, to_u64(directory_len)?);
-    let mut physical_start = directory_len;
-    for page in &pages {
-        push_u64(&mut bytes, to_u64(page.logical_start)?);
-        push_u64(&mut bytes, to_u64(page.logical_len)?);
-        push_u64(&mut bytes, to_u64(physical_start)?);
-        push_u64(&mut bytes, to_u64(page.encoded.len())?);
-        push_u32(&mut bytes, page.encoded_crc32);
-        push_u32(&mut bytes, page.decoded_crc32);
-        push_u16(&mut bytes, page.codec_id);
-        push_u16(&mut bytes, page.codec_version);
-        push_u32(&mut bytes, 0);
-        physical_start = physical_start
-            .checked_add(page.encoded.len())
-            .ok_or_else(|| limit("payload page offset overflow"))?;
-    }
-    debug_assert_eq!(bytes.len(), directory_len);
-    for page in pages {
-        bytes.extend_from_slice(&page.encoded);
-    }
+    debug_assert_eq!(bytes.len(), physical_start);
     debug_assert!(usage.invariants_hold());
     Ok((bytes, usage))
 }
@@ -579,7 +660,7 @@ fn encode_payload_page_accounted(
     limits: &ColumnarLimits,
     encoders: &mut PageCodecEncoderPool,
     usage: &mut PayloadCodecUsage,
-) -> Result<(Vec<u8>, PageCodecKey)> {
+) -> Result<EncodedPayloadPage> {
     if let Some(key) = compression_key(limits.payload_compression) {
         if !should_attempt_compression(page) {
             usage.compression_prescreen_rejected_pages =
@@ -614,13 +695,16 @@ fn encode_payload_page_accounted(
                 usage.compression_accepted_pages =
                     usage.compression_accepted_pages.saturating_add(1);
                 usage.compressed_pages = usage.compressed_pages.saturating_add(1);
-                return Ok((compressed, key));
+                return Ok(EncodedPayloadPage::Owned {
+                    bytes: compressed,
+                    key,
+                });
             }
             usage.compression_fallback_pages = usage.compression_fallback_pages.saturating_add(1);
         }
     }
     usage.raw_pages = usage.raw_pages.saturating_add(1);
-    Ok((page.to_vec(), PageCodecKey::raw()))
+    Ok(EncodedPayloadPage::Raw)
 }
 
 #[cfg(test)]
@@ -629,7 +713,9 @@ pub(crate) fn encode_payload_page(
     limits: &ColumnarLimits,
     encoders: &mut PageCodecEncoderPool,
 ) -> Result<(Vec<u8>, PageCodecKey)> {
-    encode_payload_page_accounted(page, limits, encoders, &mut PayloadCodecUsage::default())
+    let encoded =
+        encode_payload_page_accounted(page, limits, encoders, &mut PayloadCodecUsage::default())?;
+    Ok((encoded.bytes(page).to_vec(), encoded.key()))
 }
 
 fn compression_key(compression: PayloadCompression) -> Option<PageCodecKey> {
@@ -1100,6 +1186,11 @@ fn parse_block(
         .windows(2)
         .all(|pair| pair[0].resource_id != pair[1].resource_id);
     let decoded_estimated_bytes = decoded_rows_estimate(&rows)?;
+    if decoded_estimated_bytes > limits.max_decoded_row_group_bytes {
+        return Err(limit(
+            "decoded v3 row group exceeds configured memory maximum",
+        ));
+    }
     Ok(ParsedBlock {
         metadata: GroupMetadata {
             offset: absolute_offset,

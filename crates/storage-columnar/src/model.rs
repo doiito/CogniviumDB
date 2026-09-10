@@ -85,6 +85,7 @@ pub struct ColumnarLimits {
     pub max_filter_cache_entries: usize,
     pub max_filter_cache_bytes: usize,
     pub max_row_group_bytes: usize,
+    pub max_decoded_row_group_bytes: usize,
     pub max_column_bytes: usize,
     pub max_columns_per_group: usize,
     pub payload_page_bytes: usize,
@@ -113,6 +114,7 @@ impl Default for ColumnarLimits {
             max_filter_cache_entries: 16 * 1024,
             max_filter_cache_bytes: 16 * 1024 * 1024,
             max_row_group_bytes: 128 * 1024 * 1024,
+            max_decoded_row_group_bytes: 128 * 1024 * 1024,
             max_column_bytes: 128 * 1024 * 1024,
             max_columns_per_group: 1_024,
             payload_page_bytes: 32 * 1024,
@@ -132,6 +134,11 @@ impl Default for ColumnarLimits {
 
 impl ColumnarLimits {
     pub fn validate(&self) -> Result<()> {
+        let minimum_decoded_row = self
+            .max_resource_id_bytes
+            .checked_add(self.max_type_url_bytes)
+            .and_then(|bytes| bytes.checked_add(self.max_payload_bytes))
+            .and_then(|bytes| bytes.checked_add(96 + 256));
         if matches!(
             self.payload_compression,
             PayloadCompression::Adaptive { codec_id: 0, .. }
@@ -167,6 +174,8 @@ impl ColumnarLimits {
             || self.max_cached_row_group_bytes > self.max_segment_bytes
             || self.max_row_group_bytes == 0
             || self.max_row_group_bytes > self.max_segment_bytes
+            || self.max_decoded_row_group_bytes == 0
+            || minimum_decoded_row.is_none_or(|minimum| self.max_decoded_row_group_bytes < minimum)
             || self.max_column_bytes == 0
             || self.max_columns_per_group < 9
             || self.max_columns_per_group > u32::MAX as usize

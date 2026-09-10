@@ -2,11 +2,11 @@ use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::sync::Arc;
 
-use cognivium_common::{Digest, Result, StableError};
+use cognivium_common::{Digest, Result, SharedMemoryBudget, StableError};
 use cognivium_storage_columnar::{
-    ByteSource, ColumnCodecRegistry, ColumnarLimits, MemoryByteSource, PhysicalRow,
-    RowGroupCachePool, SegmentCursor, SegmentEncodeStats, SegmentReader, SortedSegmentEncoder,
-    read_source_bytes, validate_source_region,
+    ByteSource, ColumnCodecRegistry, ColumnarLimits, EncodeMemoryPool, MemoryByteSource,
+    PhysicalRow, RowGroupCachePool, SegmentCursor, SegmentEncodeStats, SegmentReader,
+    SortedSegmentEncoder, maximum_encode_memory_bytes, read_source_bytes, validate_source_region,
 };
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -28,6 +28,8 @@ pub struct RunEncodeStats {
     pub encoded_bytes: usize,
     pub maximum_buffered_rows: usize,
     pub maximum_buffered_estimated_bytes: usize,
+    pub maximum_buffered_admitted_bytes: usize,
+    pub maximum_scratch_admitted_bytes: usize,
     pub digest: Digest,
     pub crc32: u32,
 }
@@ -39,6 +41,7 @@ pub struct SortedRunEncoder<S = Cursor<Vec<u8>>> {
     coverage_end: CommitSeq,
     level: u8,
     failed: bool,
+    encode_memory: EncodeMemoryPool,
 }
 
 impl SortedRunEncoder<Cursor<Vec<u8>>> {
@@ -82,12 +85,34 @@ impl<S: Read + Write + Seek> SortedRunEncoder<S> {
     }
 
     pub fn with_sink_and_codecs(
+        sink: S,
+        coverage_start: CommitSeq,
+        coverage_end: CommitSeq,
+        level: u8,
+        limits: ColumnarLimits,
+        codecs: Arc<ColumnCodecRegistry>,
+    ) -> Result<Self> {
+        let memory_limit = maximum_encode_memory_bytes(&limits)?;
+        let encode_memory = EncodeMemoryPool::new(&SharedMemoryBudget::new(memory_limit));
+        Self::with_sink_and_codecs_and_memory(
+            sink,
+            coverage_start,
+            coverage_end,
+            level,
+            limits,
+            codecs,
+            encode_memory,
+        )
+    }
+
+    pub fn with_sink_and_codecs_and_memory(
         mut sink: S,
         coverage_start: CommitSeq,
         coverage_end: CommitSeq,
         level: u8,
         limits: ColumnarLimits,
         codecs: Arc<ColumnCodecRegistry>,
+        encode_memory: EncodeMemoryPool,
     ) -> Result<Self> {
         validate_envelope(coverage_start, coverage_end, level)?;
         if sink.seek(SeekFrom::End(0)).map_err(io_error)? != 0 {
@@ -99,16 +124,18 @@ impl<S: Read + Write + Seek> SortedRunEncoder<S> {
         sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
         sink.write_all(&[0; HEADER_LEN]).map_err(io_error)?;
         Ok(Self {
-            inner: SortedSegmentEncoder::with_sink_at_and_codecs(
+            inner: SortedSegmentEncoder::with_sink_at_and_codecs_and_memory(
                 sink,
                 HEADER_LEN as u64,
                 limits,
                 codecs,
+                encode_memory.clone(),
             )?,
             coverage_start,
             coverage_end,
             level,
             failed: false,
+            encode_memory,
         })
     }
 
@@ -138,7 +165,14 @@ impl<S: Read + Write + Seek> SortedRunEncoder<S> {
         let coverage_end = self.coverage_end;
         let level = self.level;
         let (sink, inner) = self.inner.finish_into()?;
-        finish_run_sink(sink, inner, coverage_start, coverage_end, level)
+        finish_run_sink(
+            sink,
+            inner,
+            coverage_start,
+            coverage_end,
+            level,
+            &self.encode_memory,
+        )
     }
 }
 
@@ -148,6 +182,7 @@ fn finish_run_sink<S: Read + Write + Seek>(
     coverage_start: CommitSeq,
     coverage_end: CommitSeq,
     level: u8,
+    encode_memory: &EncodeMemoryPool,
 ) -> Result<(S, RunEncodeStats)> {
     let footer_offset = HEADER_LEN
         .checked_add(inner.encoded_bytes)
@@ -180,7 +215,9 @@ fn finish_run_sink<S: Read + Write + Seek>(
     let mut file_hasher = blake3::Hasher::new();
     let mut file_crc = cognivium_common::checksum::Hasher::new();
     let mut remaining = footer_offset;
-    let mut buffer = vec![0u8; HASH_BUFFER_BYTES.min(remaining.max(1))];
+    let buffer_bytes = HASH_BUFFER_BYTES.min(remaining.max(1));
+    let _scratch = encode_memory.reserve_scratch(buffer_bytes)?;
+    let mut buffer = vec![0u8; buffer_bytes];
     while remaining > 0 {
         let requested = buffer.len().min(remaining);
         sink.read_exact(&mut buffer[..requested])
@@ -213,6 +250,8 @@ fn finish_run_sink<S: Read + Write + Seek>(
             encoded_bytes: total_length,
             maximum_buffered_rows: inner.maximum_buffered_rows,
             maximum_buffered_estimated_bytes: inner.maximum_buffered_estimated_bytes,
+            maximum_buffered_admitted_bytes: inner.maximum_buffered_admitted_bytes,
+            maximum_scratch_admitted_bytes: inner.maximum_scratch_admitted_bytes.max(buffer_bytes),
             digest,
             crc32: file_crc.finalize(),
         },

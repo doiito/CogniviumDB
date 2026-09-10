@@ -5,8 +5,10 @@ use std::sync::{Arc, Mutex};
 
 use cognivium_common::{MemoryReservation, Result, SharedMemoryBudget, StableError};
 
+use crate::encode_memory::EncodeMemoryPool;
 use crate::model::{ColumnarLimits, PhysicalRow};
 use crate::read_memory::ReadMemoryPool;
+use crate::stream_encoder::maximum_encode_memory_bytes;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct RowGroupCacheUsage {
@@ -40,6 +42,10 @@ pub struct RowGroupCacheUsage {
     pub lazy_extent_memory_rejections: u64,
     pub lazy_decode_memory: cognivium_common::MemoryUsage,
     pub lazy_decode_memory_rejections: u64,
+    pub encode_buffered_memory: cognivium_common::MemoryUsage,
+    pub encode_buffered_memory_rejections: u64,
+    pub encode_scratch_memory: cognivium_common::MemoryUsage,
+    pub encode_scratch_memory_rejections: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +57,7 @@ pub struct ReadCachePool {
     resident_memory: SharedMemoryBudget,
     transient_memory: SharedMemoryBudget,
     read_memory: ReadMemoryPool,
+    encode_memory: EncodeMemoryPool,
     pub(crate) filters: crate::point_filter::FilterCache,
 }
 
@@ -183,6 +190,7 @@ impl RowGroupCachePool {
         let resident_memory = parent.child(max_estimated_bytes);
         let transient_memory = parent.child(parent.usage().limit);
         let read_memory = ReadMemoryPool::new(&parent);
+        let encode_memory = EncodeMemoryPool::new(&parent);
         Ok(Self {
             inner: Arc::new(Mutex::new(CacheState::default())),
             admit_all: Arc::new(AtomicBool::new(true)),
@@ -191,6 +199,7 @@ impl RowGroupCachePool {
             resident_memory,
             transient_memory,
             read_memory,
+            encode_memory,
             filters: crate::point_filter::FilterCache::with_budget(
                 max_filter_entries,
                 parent.child(max_filter_bytes),
@@ -199,7 +208,7 @@ impl RowGroupCachePool {
     }
 
     pub fn from_limits(limits: &ColumnarLimits) -> Result<Self> {
-        let isolated_limit = limits.max_segment_bytes.min(isize::MAX as usize);
+        let isolated_limit = maximum_isolated_columnar_memory_bytes(limits)?;
         Self::from_limits_with_memory(limits, SharedMemoryBudget::new(isolated_limit))
     }
 
@@ -222,6 +231,7 @@ impl RowGroupCachePool {
         let resident = self.resident_memory.usage();
         let transient = self.transient_memory.usage();
         let read = self.read_memory.usage();
+        let encode = self.encode_memory.usage();
         Ok(RowGroupCacheUsage {
             registered_segments: state.registered_segments.len(),
             registered_groups: state.registered_groups,
@@ -257,11 +267,19 @@ impl RowGroupCachePool {
             lazy_extent_memory_rejections: read.lazy_extent_rejections,
             lazy_decode_memory: read.lazy_decode,
             lazy_decode_memory_rejections: read.lazy_decode_rejections,
+            encode_buffered_memory: encode.buffered,
+            encode_buffered_memory_rejections: encode.buffered_rejections,
+            encode_scratch_memory: encode.scratch,
+            encode_scratch_memory_rejections: encode.scratch_rejections,
         })
     }
 
     pub(crate) fn read_memory(&self) -> &ReadMemoryPool {
         &self.read_memory
+    }
+
+    pub fn encode_memory_pool(&self) -> EncodeMemoryPool {
+        self.encode_memory.clone()
     }
 
     pub fn filter_usage(&self) -> Result<cognivium_common::cache::CacheUsage> {
@@ -595,6 +613,24 @@ impl RowGroupCachePool {
             Ordering::Release,
         );
     }
+}
+
+pub fn maximum_isolated_columnar_memory_bytes(limits: &ColumnarLimits) -> Result<usize> {
+    limits.validate()?;
+    limits
+        .max_cached_row_group_bytes
+        .checked_add(limits.max_filter_cache_bytes)
+        .and_then(|bytes| bytes.checked_add(limits.max_row_group_bytes))
+        .and_then(|bytes| bytes.checked_add(limits.max_row_group_bytes))
+        .and_then(|bytes| bytes.checked_add(limits.max_row_group_bytes))
+        .and_then(|bytes| bytes.checked_add(limits.max_read_extent_bytes))
+        .and_then(|bytes| {
+            maximum_encode_memory_bytes(limits)
+                .ok()
+                .and_then(|encode| bytes.checked_add(encode))
+        })
+        .filter(|bytes| *bytes <= isize::MAX as usize)
+        .ok_or_else(|| cache_error("isolated columnar memory limit overflow"))
 }
 
 impl Drop for RowGroupCacheRegistration {

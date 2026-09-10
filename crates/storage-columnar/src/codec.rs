@@ -648,6 +648,9 @@ pub(crate) fn decode_group(
         .windows(2)
         .all(|pair| pair[0].resource_id != pair[1].resource_id);
     let decoded_estimated_bytes = decoded_rows_estimate(&rows)?;
+    if decoded_estimated_bytes > limits.max_decoded_row_group_bytes {
+        return Err(limit("decoded row group exceeds configured memory maximum"));
+    }
     Ok((
         GroupMetadata {
             offset: absolute_offset,

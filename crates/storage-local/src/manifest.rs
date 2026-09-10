@@ -4,6 +4,7 @@ mod verify;
 pub(crate) use coverage::{CoverageMap, coverage_map, uniform_coverage};
 
 use std::fs::{self, File};
+use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -346,8 +347,13 @@ fn open_legacy_segment(
     rows.sort_by(|left, right| {
         (&left.resource_id, left.commit_seq).cmp(&(&right.resource_id, right.commit_seq))
     });
-    let mut encoder =
-        SortedSegmentEncoder::new_with_codecs(config.columnar.clone(), codecs.clone())?;
+    let mut encoder = SortedSegmentEncoder::with_sink_at_and_codecs_and_memory(
+        Cursor::new(Vec::new()),
+        0,
+        config.columnar.clone(),
+        codecs.clone(),
+        cache.encode_memory_pool(),
+    )?;
     for row in rows {
         encoder.push(row)?;
     }
