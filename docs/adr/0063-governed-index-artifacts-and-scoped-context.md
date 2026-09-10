@@ -1,6 +1,6 @@
 # ADR-0063：受治理索引 Artifact 与作用域 I/O 上下文
 
-- 状态：Accepted，待实现与验证
+- 状态：Implemented；production 性能与硬件认证未完成
 - 日期：2026-09-10
 - 前置：ADR-0010、0035、0059～0062
 
@@ -50,3 +50,11 @@ RAII guard 在正常返回与 unwind 后恢复；错误不得污染后续请求�
 5. 真实 HDD 冷/热、目录规模 1k generation、query+rebuild 干扰、原生 x86-64/ARM64 和长期 sweep 债务仍是硬门禁。
 
 本设计不改变索引算法 SPI、artifact 格式或压缩/CRC 默认，也不授权 mmap、io_uring、Direct I/O。任何新 backend 必须复用相同有界读取、强校验、publication 和回退契约。
+
+## 实现结果
+
+设计提交为 `a63b817`，实现提交为 `f6fe8da`。`LocalArtifactStore` 已持有 caller-owned device governor；兼容构造函数使用隔离实例，Engine 则复用进程级实例。独立 `io.rs` 收口有界 read/write、file/directory sync、namespace mutation 和稳定错误映射，`ArtifactStore` SPI、Manifest 与 payload 字节格式均未改变。
+
+同步线程作用域提供显式 context 覆盖和 maintenance fallback。Engine 启动初始化、generation reconcile/open/verify 归入 commit-recovery，backup metadata export 归入 bulk，在线 publish/quarantine/sweep 保持 maintenance；guard 在正常返回与 unwind 后恢复。export 只读取 Manifest，实际 payload 仍由 backup source governor 读取，不发生双读。
+
+16-byte request cap oracle 验证 publish 完成字节精确等于 `payload 15 bytes + manifest bytes`，open 的 commit-recovery 完成字节精确等于同一数值，export 的 bulk 完成字节精确等于 Manifest；分块 admission 多于文件数且静止 in-flight operation/bytes 为零。resource-governor 14 tests、artifact 12 tests、Engine 87 tests（1 个性能项按门禁忽略）、backup/process/checkpoint 集成路径及完整 HTTP E2E 通过。回归临时目录位于 `/dev/sdd1` ext4 的持久路径，不在 `/tmp`；该设备仍是 Virtual Disk/ROTA=1，结果只证明功能、分类和软件计量，不是物理 HDD 或 ARM64 性能认证。

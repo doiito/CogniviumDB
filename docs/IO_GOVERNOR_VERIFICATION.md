@@ -1,6 +1,6 @@
 # Positioned I/O Governor 首轮验证
 
-本记录对应 ADR-0059～0062 的 Base/Run positioned source、顺序流 adapter、storage Manifest、WAL、recovery pack 和 backup copy 接入。现有 A/B 只量化 positioned 准入层固定成本，不代表 artifact 或全进程内存已经完成。
+本记录对应 ADR-0059～0063 的 Base/Run positioned source、顺序流 adapter、storage Manifest、WAL、recovery pack、backup copy 和 index artifact 接入。现有 A/B 只量化 positioned 准入层固定成本，不代表全进程内存或全部 metadata 已经完成。
 
 ## 可复现输入
 
@@ -68,3 +68,12 @@ governed arm 完成 17,280 次、2,516,582,400 bytes，source 与 governor 计�
 - 同一 governor 时，copy read、write、readback 是三个真实数据面方向，指标合计约为 payload 的三倍而不是逻辑备份大小。容量规划与告警必须使用分项 operation/bytes 和实际块设备指标，不能把软件完成量解释成物理介质写入量。
 
 本批没有新的 production 报告；Engine 尚未自动发现 destination device，真实同盘/跨盘 HDD 性能和干扰门禁保持未完成。
+
+## Index artifact 与同步作用域分类
+
+- 设计提交 `a63b817`，实现提交 `f6fe8da`。`LocalArtifactStore` 复用 caller-owned governor，独立 `io.rs` 负责有界内容读写、file/directory sync、namespace mutation 和稳定错误映射；provider-neutral `ArtifactStore` SPI 与既有文件格式不变。
+- fallback maintenance 与同步线程 `IoContext` scope 共同决定 class：Engine startup/reconcile/open 为 commit-recovery，在线 publish/quarantine/sweep 为 maintenance，backup export 为 bulk。scope 不保存 governor、不跨线程，正常返回与 unwind 均恢复。
+- 16-byte request cap oracle 中，publish maintenance completed bytes 精确为 `15 + manifest_bytes`，open commit-recovery 精确为 `15 + manifest_bytes`，export bulk 精确为 `manifest_bytes`；数据分块且静止 in-flight operation/bytes 为零。export 不读取 payload，后续复制由 backup source governor 计量。
+- resource-governor 14 tests、artifact 12 tests、Engine 87 tests（1 个性能项忽略）、备份/恢复进程用例与完整 HTTP E2E 通过。测试临时文件固定在 `/dev/sdd1` ext4，不在 `/tmp`；设备为 Virtual Disk/ROTA=1，因此这里只证明 byte identity、分类、限额与故障语义。
+
+本批未生成 artifact production A/B。小文件多 generation、大 postings/vector/graph、1k generation 启动、query+rebuild、长期 sweep、真实 HDD 冷热缓存和原生 x86-64/ARM64 仍须独立报告；未达到门槛前不得据此启用 io_uring、Direct I/O、mmap 或改变压缩默认。
