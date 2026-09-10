@@ -1,6 +1,6 @@
 # WAL 故障原子性与磁盘成本验证
 
-状态：ADR-0054 实现及定向测试已落地；最终全量门禁与性能报告单独记录，不等于整个产品生产认证。
+状态：ADR-0054 实现、本地全量门禁及 30 样本已完成；源码 `11e07f2c94954725534c8e4efbfcae70429ae1da`，设计提交 `9baa2b2` 与锁协议补充 `933a9de`。产品仍为 Production Preview，不等于整个产品生产认证。
 
 ## 实现边界
 
@@ -16,7 +16,39 @@ frame v1/Manifest v1 不变，IEEE CRC 共通 auto/portable/hardware、列式 Ra
 - 进程：39 个 exit(86) 位置，轮转另跑 13 个模拟旧 Manifest 分支；12 组真实 HTTP 在 Raw/adaptive、Off/On、部分/完整帧之间验证 503 非重试、ready/live、旧资源可读和重开幂等。32 线程只允许一个锁持有者；独立进程持锁时修改 PID 诊断不绕过锁，强杀后重新获取。
 - feature：默认 dependency graph 不启用注入，两个 probe 必须显式 feature，独立 target 不混入部署制品；两个原生 quality 和双向多段 WAL/v5 backup 是最终提交硬门禁。
 
-初始本地定向 WAL 14 项、Engine `wal_` 过滤 13 项及独立进程 3 项已通过；后续增加了 payload 序号、帧/Manifest 编码容量和真实压缩/过滤 Base 夹具。过滤测试含以前已有项目，不能相加当作新增独立测试数。第一次沙箱 HTTP 监听被拒绝，获准后的相同命令通过。全量结果和原始 30 样本报告待完成后补录。
+外部持久目录 `CogniviumDB-verify-tmp/wal-verify-r1.log` 保存本地完整 `scripts/verify.sh`：默认 368 passed、0 failed、13 opt-in ignored；隔离 feature/process suite 重复部分测试后累计 419 passed、0 failed、14 ignored，不是 419 个独立测试。完整六组 HTTP E2E、fmt、默认/全 feature clippy、locked production build、默认注入排除、源文件 3000 行/依赖方向和正式文档门禁全部通过。WAL 单元最终为 15 项，Engine `wal_` 过滤最终为 14 项，独立 WAL 进程为 3 项；包含以前已有测试，不能加总宣称新增独立功能数。
+
+第一次沙箱 HTTP 监听被拒绝，获准后的相同命令通过；后续全量运行还验证了真实 Raw/adaptive、Off/On Base 夹具。实现提交的 [CI run 34430554605](https://github.com/doiito/CogniviumDB/actions/runs/34430554605) 已全部成功：`quality-x86-64`、`quality-arm64`、`audit`、`portable-x86-64-to-arm64`、`portable-arm64-to-x86-64`。归档文档提交仍须通过同一最终门禁。
+
+## 30 样本实测
+
+原始报告：[WAL durable I/O cost](performance-reports/2026-09-10-wal-durable-io-cost.json)，SHA-256 `ba8854f8241ecbf695fdad88b1471a8dcd8ab02381f82f1bab830dda6a0f12b7`。测试源码为上述干净提交；在全部本地磁盘测试结束后独立运行 83.54 秒，使用默认 feature 的实际库、production 优化，CRC auto 实际选择 `x86_pclmulqdq`。命令：
+
+```sh
+TMPDIR=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp \
+COGNIVIUM_WAL_BENCH_REPORT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/wal-durable-io-cost-r1.json \
+cargo test --locked --offline --profile production -p cognivium-wal --test performance wal_durable_io_cost -- --ignored --nocapture
+```
+
+以下追加分位数为 **每样本 16 次 strict 追加的批次耗时**，不是单个事务的分位数。对照为同 CRC/字节/一次 sync_data 的三次写；新实现同时包含序号/容量/健康准入，因此不能把全部差异只归因于 writev。
+
+| Payload | 旧 P50 / P95（ms/批） | 新 P50 / P95（ms/批） | 配对平均变化及 95% 区间 |
+|---|---:|---:|---:|
+| 128 B | 383.584 / 462.356 | 374.690 / 500.613 | -0.66% [-7.96%, +6.02%] |
+| 4 KiB | 367.850 / 551.665 | 351.412 / 744.164 | +1.60% [-9.39%, +13.16%] |
+| 64 KiB | 307.710 / 392.663 | 284.921 / 472.527 | -4.50% [-17.04%, +8.87%] |
+
+所有均值区间跨零，**不支持宣称显著提速**；三组新路径样本 P95 均更高，4 KiB 组尤其需要尾延迟复测。不能只引用较好的 P50。两条路径的每笔 strict 同步与累计写出相同，减少调用次数并没有证明降低物理写量。安全隔离/恢复协议必须保留；本轮不据此提高稳定吞吐承诺或启用新 I/O 后端。
+
+| 一个操作/样本 | 64 KiB sealed frame P50 / P95（ms） | 1 MiB sealed frame P50 / P95（ms） |
+|---|---:|---:|
+| 轮转并追加 4 KiB 新帧 | 75.995 / 132.827 | 48.432 / 127.295 |
+| 完整重开（含恢复同步） | 1.391 / 6.664 | 1.952 / 10.878 |
+| 只读 WAL verifier | 0.076 / 0.126 | 0.395 / 0.818 |
+
+轮转样本受共享虚拟介质波动影响，不能把较大段的较小 P50 解释为规模增长反而更快。open 与 verifier 耐久契约不同，不能拿二者相减声称恢复算法收益；默认 64 MiB 段、多个大 sealed 段、冷缓存和维护并发仍需专门测量。
+
+介质为 `/dev/sdd1` ext4、Virtual Disk/ROTA=1。30 样本每组的 `/proc/self/io` read/write 合计（bytes）：128 B 追加旧/新均 0/1966080；4 KiB 旧 20480/3932160、新 4096/3932160；64 KiB 旧/新均 0/33423360。64 KiB 轮转 167936/368640，1 MiB 轮转 0/368640；两组 open/verify 均为 0/0。这是进程存储计数，非目标文件独占读量或设备级物理放大。OS 缓存由创建与验证预热，不能声称 HDD 冷读认证。
 
 ## 性能协议与未完成项
 
