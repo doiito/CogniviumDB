@@ -32,6 +32,7 @@ impl LocalStorage {
             .key_range()
             .map_err(|error| StableError::new("INVALID_CHECKPOINT_RANGE", error.message))?;
         let _maintenance = self.lock_maintenance()?;
+        let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         // Invalid requests cannot trigger a successful freeze as a side effect.
         let durable = {
             let state = self.read_state()?;

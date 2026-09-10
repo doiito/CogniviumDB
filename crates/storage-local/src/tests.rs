@@ -61,6 +61,24 @@ fn publish(
         .unwrap();
 }
 
+fn open_with_device_io(
+    database_dir: &Path,
+    config: LocalStorageConfig,
+) -> (LocalStorage, cognivium_resource_governor::DeviceIoGovernor) {
+    let isolated = StorageResources::isolated(&config).unwrap();
+    let device_io = cognivium_resource_governor::DeviceIoGovernor::new(Default::default()).unwrap();
+    let resources = StorageResources::new_with_columnar_memory(
+        isolated.retained_memory().clone(),
+        isolated.columnar_read_memory().clone(),
+        isolated.column_codecs().clone(),
+        device_io.clone(),
+    );
+    (
+        LocalStorage::open_with_resources(database_dir, config, resources).unwrap(),
+        device_io,
+    )
+}
+
 #[test]
 fn contract_preserves_snapshots_delete_batch_scan_and_columnar_reopen() {
     let directory = tempfile::tempdir().unwrap();

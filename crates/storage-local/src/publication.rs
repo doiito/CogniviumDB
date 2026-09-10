@@ -7,7 +7,6 @@ use cognivium_common::{
     Result, StableError,
     publication::{PublicationAttempt, RecoveryStatus},
 };
-use std::fs::OpenOptions;
 use std::path::Path;
 
 impl LocalStorage {
@@ -35,6 +34,7 @@ impl LocalStorage {
             bytes,
             &self.publication_fence,
             &self.publication_hooks,
+            &self.device_io,
         )
         .map_err(|error| {
             if self.is_write_healthy() {
@@ -80,16 +80,47 @@ pub(crate) fn seal_recovery(
     directory: &Path,
     has_manifest: bool,
     hooks: &PublicationHooks,
+    governor: &cognivium_resource_governor::DeviceIoGovernor,
 ) -> Result<()> {
+    let context = cognivium_resource_governor::IoContext::commit_recovery();
     if has_manifest {
         hooks.hit(FaultPoint::OpenFileSync)?;
-        OpenOptions::new()
-            .read(true)
-            .open(directory.join("MANIFEST.json"))
-            .map_err(crate::manifest::io_error)?
-            .sync_all()
-            .map_err(crate::manifest::io_error)?;
+        publisher::sync_existing_file_governed(
+            &directory.join("MANIFEST.json"),
+            governor,
+            context,
+        )?;
     }
     hooks.hit(FaultPoint::OpenDirectorySync)?;
-    publisher::sync_directory(directory)
+    publisher::sync_directory_governed(directory, governor, context)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use cognivium_resource_governor::{DeviceIoGovernor, IoClass, IoGovernorConfig};
+
+    use super::*;
+
+    #[test]
+    fn recovery_seal_is_governed_as_commit_recovery_before_gc() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("MANIFEST.json"), b"validated earlier").unwrap();
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        seal_recovery(
+            directory.path(),
+            true,
+            &PublicationHooks::default(),
+            &governor,
+        )
+        .unwrap();
+        let snapshot = governor.snapshot().unwrap();
+        let recovery = &snapshot.classes[&IoClass::CommitRecovery];
+        assert_eq!(recovery.metadata_admitted_total, 2);
+        assert_eq!(recovery.completed_total, 2);
+        assert_eq!(recovery.failed_total, 0);
+        assert_eq!(snapshot.inflight_operations, 0);
+        assert_eq!(snapshot.inflight_bytes, 0);
+    }
 }

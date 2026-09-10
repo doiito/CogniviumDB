@@ -23,6 +23,30 @@ fn config() -> LocalStorageConfig {
     }
 }
 
+#[test]
+fn range_checkpoint_publication_is_classified_as_maintenance_io() {
+    let directory = tempfile::tempdir().unwrap();
+    let (storage, device_io) = open_with_device_io(directory.path(), config());
+    let mut oracle = Vec::new();
+    write(&storage, 1, &["a"], &mut oracle);
+    let before = device_io.snapshot().unwrap();
+    storage
+        .checkpoint_range(&range(Some("a"), Some("b")), CommitSeq(1))
+        .unwrap();
+    let after = device_io.snapshot().unwrap();
+    let before_maintenance = &before.classes[&cognivium_resource_governor::IoClass::Maintenance];
+    let after_maintenance = &after.classes[&cognivium_resource_governor::IoClass::Maintenance];
+    assert!(after_maintenance.data_admitted_total > before_maintenance.data_admitted_total);
+    assert!(after_maintenance.metadata_admitted_total > before_maintenance.metadata_admitted_total);
+    assert_eq!(
+        after.classes[&cognivium_resource_governor::IoClass::Interactive].admitted_total,
+        before.classes[&cognivium_resource_governor::IoClass::Interactive].admitted_total
+    );
+    assert_eq!(after.inflight_operations, 0);
+    assert_eq!(after.inflight_bytes, 0);
+    assert_history(&storage, &oracle);
+}
+
 pub(super) fn write(storage: &LocalStorage, seq: u64, ids: &[&str], oracle: &mut Vec<PhysicalRow>) {
     let rows: Vec<_> = ids
         .iter()

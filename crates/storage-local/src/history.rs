@@ -20,6 +20,7 @@ impl LocalStorage {
         history: impl IntoIterator<Item = Result<HistoryMutation>>,
     ) -> Result<Checkpoint> {
         let _maintenance = self.lock_maintenance()?;
+        let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         let (old_manifest, bases, runs, delta_rows) = {
             let state = self.read_state()?;
             if state.head != expected_head {

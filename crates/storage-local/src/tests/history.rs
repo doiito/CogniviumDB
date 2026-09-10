@@ -15,6 +15,38 @@ fn entry(id: &str, seq: u64, value: &[u8]) -> Result<HistoryMutation> {
 }
 
 #[test]
+fn history_publication_is_classified_as_maintenance_io() {
+    let directory = tempfile::tempdir().unwrap();
+    let (storage, device_io) = open_with_device_io(directory.path(), LocalStorageConfig::default());
+    let id = ResourceId::parse("history-io").unwrap();
+    publish(
+        &storage,
+        1,
+        &id,
+        "history",
+        MutationOperation::Put,
+        b"value",
+    );
+    let before = device_io.snapshot().unwrap();
+    storage.augment_history(CommitSeq(1), []).unwrap();
+    let after = device_io.snapshot().unwrap();
+    let before_maintenance = &before.classes[&cognivium_resource_governor::IoClass::Maintenance];
+    let after_maintenance = &after.classes[&cognivium_resource_governor::IoClass::Maintenance];
+    assert!(after_maintenance.data_admitted_total > before_maintenance.data_admitted_total);
+    assert!(after_maintenance.metadata_admitted_total > before_maintenance.metadata_admitted_total);
+    assert_eq!(
+        after.classes[&cognivium_resource_governor::IoClass::Interactive].admitted_total,
+        before.classes[&cognivium_resource_governor::IoClass::Interactive].admitted_total
+    );
+    assert_eq!(after.inflight_operations, 0);
+    assert_eq!(after.inflight_bytes, 0);
+    assert_eq!(
+        storage.snapshot(CommitSeq(1)).unwrap().get(&id).unwrap(),
+        Some(b"value".to_vec())
+    );
+}
+
+#[test]
 fn augmentation_preserves_old_and_new_history_pins_backup_and_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let config = LocalStorageConfig {

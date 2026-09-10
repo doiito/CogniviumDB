@@ -351,7 +351,7 @@ impl LocalStorage {
             },
         );
         let file_view = FileReadView::new(manifest, bases, runs, &config)?;
-        publication::seal_recovery(&directory, has_manifest, &hooks)?;
+        publication::seal_recovery(&directory, has_manifest, &hooks, resources.device_io())?;
         let startup = lifecycle::reconcile_startup(&directory, &file_view.manifest, &config)?;
         let head = file_view.manifest.durable_delta_watermark;
         let delta_budget = resources.retained_memory().clone();
