@@ -72,6 +72,11 @@ path = "src/bin/cognivium-backup-probe.rs"
 required-features = ["fault-injection"]
 
 [[bin]]
+name = "cognivium-checkpoint-recovery-probe"
+path = "src/bin/cognivium-checkpoint-recovery-probe.rs"
+required-features = ["fault-injection"]
+
+[[bin]]
 name = "cognivium-bench"
 path = "src/bin/cognivium-bench.rs"
 
