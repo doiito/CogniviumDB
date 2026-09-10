@@ -15,6 +15,7 @@ impl LocalArtifactStore {
         key: &ArtifactKey,
         expected_manifest: &Digest,
     ) -> Result<ArtifactExportView> {
+        let context = self.io_context();
         let directory = self.generation_path(key)?;
         validate_digest(expected_manifest)?;
         let directory_metadata = fs::symlink_metadata(&directory).map_err(io_error)?;
@@ -35,7 +36,18 @@ impl LocalArtifactStore {
         if manifest_metadata.len() > MAX_MANIFEST_BYTES as u64 {
             return Err(error("ARTIFACT_CORRUPT", "artifact manifest exceeds limit"));
         }
-        let manifest_bytes = fs::read(manifest_path).map_err(io_error)?;
+        let manifest_bytes = io::read_bounded(
+            &manifest_path,
+            MAX_MANIFEST_BYTES as u64,
+            &self.device_io,
+            context,
+        )?;
+        if manifest_bytes.len() as u64 != manifest_metadata.len() {
+            return Err(error(
+                "ARTIFACT_CORRUPT",
+                "artifact manifest length changed while reading",
+            ));
+        }
         if manifest_bytes.len() > MAX_MANIFEST_BYTES {
             return Err(error("ARTIFACT_CORRUPT", "artifact manifest exceeds limit"));
         }

@@ -87,12 +87,16 @@ struct ContextStack {
 }
 
 pub fn current_io_context() -> IoContext {
+    current_io_context_or(IoContext::default())
+}
+
+pub fn current_io_context_or(fallback: IoContext) -> IoContext {
     CONTEXTS.with(|contexts| {
         contexts
             .try_borrow()
             .ok()
             .and_then(|contexts| contexts.entries.last().map(|(_, context)| *context))
-            .unwrap_or_default()
+            .unwrap_or(fallback)
     })
 }
 
@@ -112,8 +116,16 @@ mod tests {
     #[test]
     fn nested_out_of_order_and_unwind_scopes_restore_context() {
         assert_eq!(current_io_context(), IoContext::default());
+        assert_eq!(
+            current_io_context_or(IoContext::maintenance()),
+            IoContext::maintenance()
+        );
         let outer = IoContext::maintenance().enter().unwrap();
         assert_eq!(current_io_context(), IoContext::maintenance());
+        assert_eq!(
+            current_io_context_or(IoContext::bulk()),
+            IoContext::maintenance()
+        );
         let inner = IoContext::bulk().enter().unwrap();
         assert_eq!(current_io_context(), IoContext::bulk());
         drop(outer);

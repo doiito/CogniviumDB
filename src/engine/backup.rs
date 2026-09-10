@@ -90,6 +90,9 @@ impl Database {
                 Some(proof),
             )?;
         }
+        let artifact_io_scope = cognivium_resource_governor::IoContext::bulk()
+            .enter()
+            .map_err(resource_error)?;
         {
             let state = self.state.read().map_err(lock_error)?;
             for id in ["claim-fulltext", "claim-vector", "claim-graph"] {
@@ -123,6 +126,7 @@ impl Database {
                 }
             }
         }
+        drop(artifact_io_scope);
         let validate = |target: &Path| -> cognivium_common::Result<()> {
             let mut target_config = self.config.clone();
             target_config.data_dir = target.to_path_buf();

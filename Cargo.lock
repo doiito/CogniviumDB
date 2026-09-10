@@ -293,6 +293,7 @@ version = "0.1.0"
 dependencies = [
  "cognivium-common",
  "cognivium-index-api",
+ "cognivium-resource-governor",
  "cognivium-types",
  "serde_json",
  "tempfile",

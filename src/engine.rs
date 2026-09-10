@@ -31,7 +31,7 @@ use cognivium_query::{
     RelationshipKind, RelationshipSeekCandidate, StatisticsProvider, StatisticsSource,
 };
 use cognivium_recovery_pack_local::RecoveryPackConfig;
-use cognivium_resource_governor::{ResourceGovernor, ResourceGovernorConfig};
+use cognivium_resource_governor::{IoContext, ResourceGovernor, ResourceGovernorConfig};
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
     canonical_json, compile_context, compile_ontology, compile_projection, compile_shapes,
@@ -487,12 +487,19 @@ impl Database {
             storage_resources,
         )
         .map_err(storage_error)?;
-        let artifact_store = LocalArtifactStore::open(config.data_dir.join("index-artifacts"))
-            .map_err(index_error)?;
+        let artifact_io_scope = IoContext::commit_recovery()
+            .enter()
+            .map_err(resource_error)?;
+        let artifact_store = LocalArtifactStore::open_with_governor(
+            config.data_dir.join("index-artifacts"),
+            resource_governor.device_io().clone(),
+        )
+        .map_err(index_error)?;
         let (state, recovery_stats) = proof.restore(&config, &wal, &storage)?;
         let artifact_recovery =
             reconcile_reclaimed_artifacts(&state, &artifact_store, None).map_err(index_error)?;
         let indexes = build_indexes(&state, &artifact_store)?;
+        drop(artifact_io_scope);
         let mut retained_indexes = BTreeMap::new();
         for index in [
             &indexes.claim,

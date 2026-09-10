@@ -1,0 +1,90 @@
+use std::{
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    path::Path,
+};
+
+use cognivium_common::{Result, StableError};
+use cognivium_resource_governor::{
+    DeviceIoGovernor, IoContext,
+    stream_io::{GovernedReader, GovernedWriter, metadata_operation},
+};
+
+use crate::{error, io_error};
+
+pub(crate) fn read_bounded(
+    path: &Path,
+    maximum: u64,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<Vec<u8>> {
+    let file = File::open(path).map_err(io_error)?;
+    let metadata = file.metadata().map_err(io_error)?;
+    if !metadata.is_file() || metadata.len() > maximum {
+        return Err(error(
+            "ARTIFACT_CORRUPT",
+            "artifact file type or length exceeds the admitted limit",
+        ));
+    }
+    let length = usize::try_from(metadata.len())
+        .map_err(|_| error("ARTIFACT_LIMIT", "artifact file exceeds address space"))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| error("ARTIFACT_LIMIT", "artifact file allocation failed"))?;
+    bytes.resize(length, 0);
+    let mut reader = GovernedReader::new(file, governor.clone(), context);
+    reader.read_exact(&mut bytes).map_err(io_error)?;
+    let mut extra = [0; 1];
+    if reader.read(&mut extra).map_err(io_error)? != 0 {
+        return Err(error(
+            "ARTIFACT_CORRUPT",
+            "artifact file grew beyond admitted length",
+        ));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn write_new_synced(
+    path: &Path,
+    bytes: &[u8],
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(io_error)?;
+    {
+        let mut writer = GovernedWriter::new(&mut file, governor.clone(), context);
+        writer.write_all(bytes).map_err(io_error)?;
+    }
+    metadata(governor, context, || file.sync_all())
+}
+
+pub(crate) fn sync_directory(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    metadata(governor, context, || {
+        OpenOptions::new().read(true).open(path)?.sync_all()
+    })
+}
+
+pub(crate) fn metadata<T>(
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    operation: impl FnOnce() -> std::io::Result<T>,
+) -> Result<T> {
+    metadata_operation(governor, context, operation).map_err(component_io_error)
+}
+
+fn component_io_error(value: StableError) -> StableError {
+    if value.code == "IO_ERROR" {
+        error("ARTIFACT_IO", value.message)
+    } else {
+        value
+    }
+}

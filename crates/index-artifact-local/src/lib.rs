@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 #[cfg(test)]
 use std::sync::Mutex;
@@ -13,9 +12,13 @@ use cognivium_index_api::{
     ArtifactFile, ArtifactKey, ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed,
     ArtifactQuarantineReceipt, ArtifactSnapshot, ArtifactStore, ArtifactSweepReport,
 };
+use cognivium_resource_governor::{
+    DeviceIoGovernor, IoContext, IoGovernorConfig, current_io_context_or,
+};
 use uuid::Uuid;
 
 mod export;
+mod io;
 pub use export::ArtifactExportView;
 
 const MANIFEST_FILE: &str = "MANIFEST.json";
@@ -28,6 +31,8 @@ pub struct LocalArtifactStore {
     root: PathBuf,
     max_file_bytes: u64,
     max_generation_bytes: u64,
+    device_io: DeviceIoGovernor,
+    fallback_io_context: IoContext,
     #[cfg(test)]
     failure: Mutex<Option<PublishFailurePoint>>,
 }
@@ -43,17 +48,36 @@ enum PublishFailurePoint {
 
 impl LocalArtifactStore {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        Self::open_with_governor(root, DeviceIoGovernor::new(IoGovernorConfig::default())?)
+    }
+
+    pub fn open_with_governor(
+        root: impl Into<PathBuf>,
+        device_io: DeviceIoGovernor,
+    ) -> Result<Self> {
         let root = root.into();
-        fs::create_dir_all(root.join("generations")).map_err(io_error)?;
-        fs::create_dir_all(root.join("quarantine")).map_err(io_error)?;
-        sync_directory(&root)?;
+        let fallback_io_context = IoContext::maintenance();
+        let context = current_io_context_or(fallback_io_context);
+        io::metadata(&device_io, context, || {
+            fs::create_dir_all(root.join("generations"))
+        })?;
+        io::metadata(&device_io, context, || {
+            fs::create_dir_all(root.join("quarantine"))
+        })?;
+        io::sync_directory(&root, &device_io, context)?;
         Ok(Self {
             root,
             max_file_bytes: 256 * 1024 * 1024,
             max_generation_bytes: 1024 * 1024 * 1024,
+            device_io,
+            fallback_io_context,
             #[cfg(test)]
             failure: Mutex::new(None),
         })
+    }
+
+    fn io_context(&self) -> IoContext {
+        current_io_context_or(self.fallback_io_context)
     }
 
     pub fn with_limits(mut self, max_file_bytes: u64, max_generation_bytes: u64) -> Result<Self> {
@@ -97,7 +121,7 @@ impl LocalArtifactStore {
         }
     }
 
-    fn quarantine_uncertain_publish(&self, final_path: &Path) {
+    fn quarantine_uncertain_publish(&self, final_path: &Path, context: IoContext) {
         if !final_path.exists() {
             return;
         }
@@ -105,9 +129,13 @@ impl LocalArtifactStore {
             .root
             .join("quarantine")
             .join(format!("uncertain-{}", Uuid::now_v7()));
-        if fs::rename(final_path, destination).is_ok() {
-            let _ = sync_directory(&self.root.join("generations"));
-            let _ = sync_directory(&self.root.join("quarantine"));
+        if io::metadata(&self.device_io, context, || {
+            fs::rename(final_path, destination)
+        })
+        .is_ok()
+        {
+            let _ = io::sync_directory(&self.root.join("generations"), &self.device_io, context);
+            let _ = io::sync_directory(&self.root.join("quarantine"), &self.device_io, context);
         }
     }
 }
@@ -118,6 +146,7 @@ impl ArtifactStore for LocalArtifactStore {
         seed: ArtifactManifestSeed,
         files: BTreeMap<String, Vec<u8>>,
     ) -> Result<ArtifactManifest> {
+        let context = self.io_context();
         validate_key(&seed.key)?;
         validate_digest(&seed.descriptor_digest)?;
         validate_digest(&seed.config_digest)?;
@@ -181,43 +210,56 @@ impl ArtifactStore for LocalArtifactStore {
             .parent()
             .ok_or_else(|| error("INVALID_ARTIFACT_PATH", "artifact parent is missing"))?;
         let temporary = parent.join(format!(".tmp-{}", Uuid::now_v7()));
-        fs::create_dir(&temporary).map_err(io_error)?;
+        io::metadata(&self.device_io, context, || fs::create_dir(&temporary))?;
         let result = (|| {
             for (name, bytes) in &files {
                 #[cfg(test)]
                 self.maybe_fail(PublishFailurePoint::FileSync)?;
-                write_new_synced(&temporary.join(name), bytes)?;
+                io::write_new_synced(&temporary.join(name), bytes, &self.device_io, context)?;
             }
             #[cfg(test)]
             self.maybe_fail(PublishFailurePoint::FileSync)?;
-            write_new_synced(&temporary.join(MANIFEST_FILE), &manifest_bytes)?;
+            io::write_new_synced(
+                &temporary.join(MANIFEST_FILE),
+                &manifest_bytes,
+                &self.device_io,
+                context,
+            )?;
             #[cfg(test)]
             self.maybe_fail(PublishFailurePoint::TemporaryDirectorySync)?;
-            sync_directory(&temporary)?;
+            io::sync_directory(&temporary, &self.device_io, context)?;
             #[cfg(test)]
             self.maybe_fail(PublishFailurePoint::Rename)?;
-            fs::rename(&temporary, &final_path).map_err(io_error)?;
+            io::metadata(&self.device_io, context, || {
+                fs::rename(&temporary, &final_path)
+            })?;
             #[cfg(test)]
             self.maybe_fail(PublishFailurePoint::ParentDirectorySync)
-                .inspect_err(|_| self.quarantine_uncertain_publish(&final_path))?;
-            if let Err(value) = sync_directory(parent) {
-                self.quarantine_uncertain_publish(&final_path);
+                .inspect_err(|_| self.quarantine_uncertain_publish(&final_path, context))?;
+            if let Err(value) = io::sync_directory(parent, &self.device_io, context) {
+                self.quarantine_uncertain_publish(&final_path, context);
                 return Err(value);
             }
             Ok(manifest)
         })();
         if result.is_err() && temporary.exists() {
-            let _ = fs::remove_dir_all(&temporary);
+            let _ = io::metadata(&self.device_io, context, || fs::remove_dir_all(&temporary));
         }
         result
     }
 
     fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot> {
+        let context = self.io_context();
         let view = self.export_view(key, expected_manifest)?;
         let directory = self.generation_path(key)?;
         let mut files = BTreeMap::new();
         for (name, metadata) in &view.manifest.body.files {
-            let bytes = fs::read(directory.join(name)).map_err(io_error)?;
+            let bytes = io::read_bounded(
+                &directory.join(name),
+                self.max_file_bytes,
+                &self.device_io,
+                context,
+            )?;
             if bytes.len() as u64 != metadata.bytes || Digest::blake3(&bytes) != metadata.digest {
                 return Err(error(
                     "ARTIFACT_CORRUPT",
@@ -246,6 +288,7 @@ impl ArtifactStore for LocalArtifactStore {
     }
 
     fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<ArtifactQuarantineReceipt> {
+        let context = self.io_context();
         if reason.trim().is_empty() || reason.len() > 1024 {
             return Err(error("INVALID_QUARANTINE", "bounded reason is required"));
         }
@@ -269,15 +312,18 @@ impl ArtifactStore for LocalArtifactStore {
                 "quarantine target already exists",
             ));
         }
-        fs::rename(source, &destination).map_err(io_error)?;
-        sync_directory(&self.root.join("generations"))?;
-        sync_directory(&self.root.join("quarantine"))?;
+        io::metadata(&self.device_io, context, || {
+            fs::rename(source, &destination)
+        })?;
+        io::sync_directory(&self.root.join("generations"), &self.device_io, context)?;
+        io::sync_directory(&self.root.join("quarantine"), &self.device_io, context)?;
         // The namespace transition is authoritative even when a corrupt tree cannot be sized.
         let moved_bytes = checked_tree_bytes(&destination).unwrap_or(0);
         Ok(ArtifactQuarantineReceipt { moved_bytes })
     }
 
     fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport> {
+        let context = self.io_context();
         if limit == 0 || limit > MAX_SWEEP_ENTRIES {
             return Err(error(
                 "INVALID_SWEEP_LIMIT",
@@ -314,8 +360,8 @@ impl ArtifactStore for LocalArtifactStore {
                 continue;
             }
             let bytes = checked_tree_bytes(&path)?;
-            fs::remove_dir_all(path).map_err(io_error)?;
-            sync_directory(&quarantine)?;
+            io::metadata(&self.device_io, context, || fs::remove_dir_all(path))?;
+            io::sync_directory(&quarantine, &self.device_io, context)?;
             purged = purged.saturating_add(1);
             purged_bytes = purged_bytes
                 .checked_add(bytes)
@@ -425,25 +471,13 @@ fn validate_digest(digest: &Digest) -> Result<()> {
     }
 }
 
-fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(io_error)?;
-    file.write_all(bytes).map_err(io_error)?;
-    file.sync_all().map_err(io_error)
-}
-
-fn sync_directory(path: &Path) -> Result<()> {
-    OpenOptions::new()
-        .read(true)
-        .open(path)
-        .and_then(|directory| directory.sync_all())
-        .map_err(io_error)
-}
-
 fn io_error(value: std::io::Error) -> StableError {
+    if let Some(stable) = value
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<StableError>())
+    {
+        return stable.clone();
+    }
     error("ARTIFACT_IO", value.to_string())
 }
 
@@ -459,6 +493,7 @@ fn error(code: impl Into<String>, message: impl Into<String>) -> StableError {
 mod tests {
     use super::*;
     use cognivium_index_api::{ArtifactManifestSeed, FormatVersion, IndexWatermark};
+    use cognivium_resource_governor::IoClass;
     use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId};
 
     fn artifact_key(generation: u64) -> ArtifactKey {
@@ -542,6 +577,72 @@ mod tests {
                 .open(&artifact_key(1), &manifest.manifest_digest)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn governed_io_is_chunked_accounted_and_routed_by_workload() {
+        let directory = tempfile::tempdir().unwrap();
+        let governor = DeviceIoGovernor::new(IoGovernorConfig {
+            max_inflight_operations: 1,
+            max_inflight_bytes: 16,
+            max_request_bytes: 16,
+            ..Default::default()
+        })
+        .unwrap();
+        let store =
+            LocalArtifactStore::open_with_governor(directory.path(), governor.clone()).unwrap();
+        let baseline = governor.snapshot().unwrap();
+
+        let manifest = store.publish(seed(1), files()).unwrap();
+        let manifest_bytes = fs::metadata(
+            store
+                .generation_path(&artifact_key(1))
+                .unwrap()
+                .join(MANIFEST_FILE),
+        )
+        .unwrap()
+        .len();
+        let published = governor.snapshot().unwrap();
+        let baseline_maintenance = &baseline.classes[&IoClass::Maintenance];
+        let publish_maintenance = &published.classes[&IoClass::Maintenance];
+        assert_eq!(
+            publish_maintenance.completed_bytes_total - baseline_maintenance.completed_bytes_total,
+            15 + manifest_bytes
+        );
+        assert!(
+            publish_maintenance.data_admitted_total - baseline_maintenance.data_admitted_total > 3
+        );
+        assert!(
+            publish_maintenance.metadata_admitted_total
+                > baseline_maintenance.metadata_admitted_total
+        );
+
+        {
+            let _scope = IoContext::commit_recovery().enter().unwrap();
+            let snapshot = store
+                .open(&artifact_key(1), &manifest.manifest_digest)
+                .unwrap();
+            assert_eq!(snapshot.files, files());
+        }
+        let opened = governor.snapshot().unwrap();
+        assert_eq!(
+            opened.classes[&IoClass::CommitRecovery].completed_bytes_total,
+            15 + manifest_bytes
+        );
+
+        {
+            let _scope = IoContext::bulk().enter().unwrap();
+            store
+                .export_view(&artifact_key(1), &manifest.manifest_digest)
+                .unwrap();
+        }
+        let exported = governor.snapshot().unwrap();
+        assert_eq!(
+            exported.classes[&IoClass::Bulk].completed_bytes_total,
+            manifest_bytes
+        );
+        assert_eq!(exported.inflight_operations, 0);
+        assert_eq!(exported.inflight_bytes, 0);
     }
 
     #[test]

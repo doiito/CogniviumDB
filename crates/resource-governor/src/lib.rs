@@ -9,7 +9,7 @@ use cognivium_common::{Digest, MemoryUsage, Result, SharedMemoryBudget, StableEr
 use serde::Serialize;
 
 pub use config::{IoGovernorConfig, IoWeights, ResourceGovernorConfig};
-pub use context::{IoContext, IoContextGuard, current_io_context};
+pub use context::{IoContext, IoContextGuard, current_io_context, current_io_context_or};
 pub use io::{
     DeviceIoGovernor, DeviceIoSnapshot, IoClass, IoClassSnapshot, IoOutcome, IoPermit, IoRequest,
     IoRequestKind, WorkloadId,
