@@ -487,7 +487,7 @@ fn encode_paged_payload_accounted(
     let mut logical_start = 0usize;
     let mut encoded_bytes = 0usize;
     let mut usage = PayloadCodecUsage::default();
-    let mut encoders = PageCodecEncoderPool::new(codecs.page_codecs_arc());
+    let mut encoders = PageCodecEncoderPool::with_runtime(codecs.page_codec_runtime().clone());
     for page in payload.chunks(limits.payload_page_bytes) {
         let (encoded, key) =
             encode_payload_page_accounted(page, limits, &mut encoders, &mut usage)?;
@@ -1164,7 +1164,7 @@ fn parse_payload_pages(
     let mut expected_logical = 0usize;
     let mut expected_physical = directory_len;
     let mut usage = PayloadCodecUsage::default();
-    let mut decoders = PageCodecDecoderPool::new(codecs.page_codecs_arc());
+    let mut decoders = PageCodecDecoderPool::with_runtime(codecs.page_codec_runtime().clone());
     for index in 0..page_count {
         let base = PAGE_HEADER_LEN + index * PAGE_ENTRY_LEN;
         let logical_start = to_usize(read_u64_at(bytes, base)?)?;
@@ -1431,6 +1431,12 @@ fn codec_error(error: StableError) -> StableError {
     match error.code.as_str() {
         "PAGE_CODEC_UNAVAILABLE" => StableError::new("INCOMPATIBLE_FORMAT", error.message),
         "PAGE_CODEC_LIMIT" => limit(error.message),
+        "PAGE_CODEC_MEMORY_LIMIT" => StableError {
+            code: "COLUMNAR_CODEC_MEMORY".into(),
+            message: error.message,
+            retryable: error.retryable,
+        },
+        "PAGE_CODEC_MEMORY_CONTRACT" => StableError::new("COLUMNAR_CODEC_CONTRACT", error.message),
         _ => corrupt(error.message),
     }
 }
@@ -1588,7 +1594,7 @@ mod tests {
         }
         assert!(!should_attempt_compression(&payload));
         let codecs = Arc::new(ColumnCodecRegistry::with_builtins());
-        let mut encoders = PageCodecEncoderPool::new(codecs.page_codecs_arc());
+        let mut encoders = PageCodecEncoderPool::with_runtime(codecs.page_codec_runtime().clone());
         let (encoded, codec) = encode_payload_page(&payload, &limits, &mut encoders).unwrap();
         assert_eq!(codec, PageCodecKey::raw());
         assert_eq!(encoded, payload);
@@ -1706,7 +1712,7 @@ mod tests {
                     decoded_crc32: cognivium_common::checksum::hash(&payload),
                 },
                 &restrictive,
-                &mut PageCodecDecoderPool::new(codecs.page_codecs_arc()),
+                &mut PageCodecDecoderPool::with_runtime(codecs.page_codec_runtime().clone(),),
             )
             .unwrap_err()
             .code,

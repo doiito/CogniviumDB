@@ -3,7 +3,9 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use cognivium_common::{Result, StableError};
-use cognivium_storage_delta::{SortedRunEncoder, coalesce_run_into, compact_run_into};
+use cognivium_storage_delta::{
+    SortedRunEncoder, coalesce_run_into_with_codecs, compact_run_into_with_codecs,
+};
 use cognivium_types::CommitSeq;
 
 use crate::source_policy::{self, MergeKind, MergePlan};
@@ -64,8 +66,14 @@ impl LocalStorage {
         let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
         let name = publisher::run_name(generation, 0);
         let staged = publisher::stage_immutable(&self.directory, &name)?;
-        let mut encoder =
-            SortedRunEncoder::with_sink(staged, start, end, 0, self.config.columnar.clone())?;
+        let mut encoder = SortedRunEncoder::with_sink_and_codecs(
+            staged,
+            start,
+            end,
+            0,
+            self.config.columnar.clone(),
+            self.column_codecs.clone(),
+        )?;
         for row in rows.cursor().filter(|row| row.commit_seq <= end) {
             encoder.push((**row).clone())?;
         }
@@ -88,6 +96,7 @@ impl LocalStorage {
             encoded,
             self.config.columnar.clone(),
             self.row_group_cache.clone(),
+            self.column_codecs.clone(),
             &self.device_io,
         )?;
         let binding = manifest::bind_run(
@@ -179,12 +188,19 @@ impl LocalStorage {
         let name = publisher::run_name(generation, 0);
         let staged = publisher::stage_immutable(&self.directory, &name)?;
         let (staged, build, encoded) = match kind {
-            MergeKind::Promote(output_level) => {
-                compact_run_into(&inputs, output_level, self.config.columnar.clone(), staged)?
-            }
-            MergeKind::Coalesce => {
-                coalesce_run_into(&inputs, self.config.columnar.clone(), staged)?
-            }
+            MergeKind::Promote(output_level) => compact_run_into_with_codecs(
+                &inputs,
+                output_level,
+                self.config.columnar.clone(),
+                staged,
+                self.column_codecs.clone(),
+            )?,
+            MergeKind::Coalesce => coalesce_run_into_with_codecs(
+                &inputs,
+                self.config.columnar.clone(),
+                staged,
+                self.column_codecs.clone(),
+            )?,
         };
         if build.input_bytes != input_total || build.output_bytes != encoded.encoded_bytes {
             return Err(corrupt("compaction byte accounting is inconsistent"));
@@ -210,6 +226,7 @@ impl LocalStorage {
             encoded,
             self.config.columnar.clone(),
             self.row_group_cache.clone(),
+            self.column_codecs.clone(),
             &self.device_io,
         )?;
         let binding = manifest::bind_run(

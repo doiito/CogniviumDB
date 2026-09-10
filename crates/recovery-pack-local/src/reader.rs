@@ -1,8 +1,9 @@
 use crate::{
-    PackDescriptor, PackInspection, RecoveryPackCodecUsage, RecoveryPackConfig, files, format,
+    PackDescriptor, PackInspection, RecoveryPackCodecUsage, RecoveryPackConfig,
+    RecoveryPackResources, files, format,
 };
 use cognivium_common::{Result, StableError, checksum, stream_io::DigestReader};
-use cognivium_page_codec::{PageCodecDecoderPool, PageCodecKey, PageCodecRegistry};
+use cognivium_page_codec::{PageCodecDecoderPool, PageCodecKey};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::GovernedReader};
 use std::{
     io::{BufReader, Read},
@@ -30,9 +31,22 @@ pub fn verify_with_governor(
     governor: &DeviceIoGovernor,
     context: IoContext,
 ) -> Result<PackInspection> {
-    visit_with_governor(directory, descriptor, config, governor, context, |_, _| {
-        Ok(())
-    })
+    let codecs = crate::default_codec_runtime();
+    verify_with_resources(
+        directory,
+        descriptor,
+        config,
+        RecoveryPackResources::new(governor, context, &codecs),
+    )
+}
+
+pub fn verify_with_resources(
+    directory: &Path,
+    descriptor: &PackDescriptor,
+    config: &RecoveryPackConfig,
+    resources: RecoveryPackResources<'_>,
+) -> Result<PackInspection> {
+    visit_with_resources(directory, descriptor, config, resources, |_, _| Ok(()))
 }
 
 pub fn visit(
@@ -57,10 +71,38 @@ pub fn visit_with_governor(
     config: &RecoveryPackConfig,
     governor: &DeviceIoGovernor,
     context: IoContext,
+    visitor: impl FnMut(u64, &[u8]) -> Result<()>,
+) -> Result<PackInspection> {
+    let codecs = crate::default_codec_runtime();
+    visit_with_resources(
+        directory,
+        descriptor,
+        config,
+        RecoveryPackResources::new(governor, context, &codecs),
+        visitor,
+    )
+}
+
+pub fn visit_with_resources(
+    directory: &Path,
+    descriptor: &PackDescriptor,
+    config: &RecoveryPackConfig,
+    resources: RecoveryPackResources<'_>,
     mut visitor: impl FnMut(u64, &[u8]) -> Result<()>,
 ) -> Result<PackInspection> {
     config.validate()?;
     validate_descriptor(descriptor, config)?;
+    let mut decoders = PageCodecDecoderPool::with_runtime(resources.page_codecs.clone());
+    if descriptor.compressed_pages > 0 {
+        let maximum_decoded = config
+            .max_record_bytes
+            .checked_add(format::RECORD_HEADER_BYTES)
+            .ok_or_else(|| format::limit("page limit overflow"))?
+            .max(descriptor.page_decoded_bytes);
+        decoders
+            .prepare(PageCodecKey::zstd_level1(), maximum_decoded)
+            .map_err(codec_error)?;
+    }
     files::ensure_directory(directory)?;
     let path = files::descriptor_path(directory, &descriptor.file_name)?;
     let file = files::open_regular(&path, false)?;
@@ -69,7 +111,7 @@ pub fn visit_with_governor(
             "recovery pack length differs from descriptor",
         ));
     }
-    let governed = GovernedReader::new(file, governor.clone(), context);
+    let governed = GovernedReader::new(file, resources.device_io.clone(), resources.context);
     let mut reader = DigestReader::new(BufReader::with_capacity(64 * 1024, governed));
     let mut header_bytes = [0; format::FILE_HEADER_BYTES];
     reader
@@ -96,8 +138,6 @@ pub fn visit_with_governor(
     let mut max_decoded = 0_usize;
     let mut max_encoded = 0_usize;
     let mut codec_usage = RecoveryPackCodecUsage::default();
-    let mut decoders =
-        PageCodecDecoderPool::new(std::sync::Arc::new(PageCodecRegistry::with_builtins()));
     while pages < descriptor.page_count {
         let mut bytes = [0; format::PAGE_HEADER_BYTES];
         reader.read_exact(&mut bytes).map_err(format::io_error)?;
@@ -316,8 +356,16 @@ fn parse_records(
     Ok(())
 }
 
-fn codec_error(error: impl std::fmt::Display) -> StableError {
-    StableError::new("RECOVERY_PACK_CODEC", error.to_string())
+fn codec_error(error: StableError) -> StableError {
+    if error.code == "PAGE_CODEC_MEMORY_LIMIT" {
+        StableError {
+            code: "RECOVERY_PACK_CODEC_MEMORY".into(),
+            message: error.message,
+            retryable: error.retryable,
+        }
+    } else {
+        StableError::new("RECOVERY_PACK_CODEC", error.to_string())
+    }
 }
 
 fn to_u64(value: usize) -> u64 {

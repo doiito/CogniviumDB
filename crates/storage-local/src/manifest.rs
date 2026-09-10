@@ -5,10 +5,14 @@ pub(crate) use coverage::{CoverageMap, coverage_map, uniform_coverage};
 
 use std::fs::{self, File};
 use std::path::Path;
+use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_resource_governor::DeviceIoGovernor;
-use cognivium_storage_columnar::{PhysicalRow, RowGroupCachePool, RowOperation, SegmentReader};
+use cognivium_storage_columnar::{
+    ColumnCodecRegistry, PhysicalRow, RowGroupCachePool, RowOperation, SegmentReader,
+    SortedSegmentEncoder,
+};
 use cognivium_storage_delta::ImmutableRun;
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -31,6 +35,7 @@ pub(crate) fn open(
     directory: &Path,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    codecs: &Arc<ColumnCodecRegistry>,
     governor: &DeviceIoGovernor,
 ) -> Result<Option<OpenedManifest>> {
     let manifest_path = directory.join("MANIFEST.json");
@@ -52,9 +57,9 @@ pub(crate) fn open(
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| corrupt("storage manifest has no format version"))?;
     match version {
-        1 | 2 => open_legacy_manifest(directory, &bytes, config, cache, governor),
-        3 => open_v3(directory, &bytes, config, cache, governor),
-        4 | 5 => open_v4(directory, &bytes, config, cache, governor),
+        1 | 2 => open_legacy_manifest(directory, &bytes, config, cache, codecs, governor),
+        3 => open_v3(directory, &bytes, config, cache, codecs, governor),
+        4 | 5 => open_v4(directory, &bytes, config, cache, codecs, governor),
         _ => Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
             "unsupported storage manifest",
@@ -68,6 +73,7 @@ fn open_legacy_manifest(
     bytes: &[u8],
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    codecs: &Arc<ColumnCodecRegistry>,
     governor: &DeviceIoGovernor,
 ) -> Result<OpenedManifest> {
     let legacy: LegacyManifest = serde_json::from_slice(bytes).map_err(json_error)?;
@@ -92,14 +98,15 @@ fn open_legacy_manifest(
     };
     let reader = if legacy.format_version == 1 {
         let segment = verify::read_bound_file(directory, &provisional, config, governor)?;
-        open_legacy_segment(&segment, legacy.commit_seq, config, cache)?
+        open_legacy_segment(&segment, legacy.commit_seq, config, cache, codecs)?
     } else {
         let source = verify::open_bound_source(directory, &provisional, config, governor)?;
-        let reader = SegmentReader::open_source_region_with_cache(
+        let reader = SegmentReader::open_source_region_with_cache_and_codecs(
             source,
             0..provisional.bytes,
             config.columnar.clone(),
             cache.clone(),
+            codecs.clone(),
         )
         .map_err(format_error)?;
         verify::verify_source_integrity(&provisional, reader.file_digest(), reader.file_crc32())?;
@@ -143,6 +150,7 @@ fn open_v3(
     bytes: &[u8],
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    codecs: &Arc<ColumnCodecRegistry>,
     governor: &DeviceIoGovernor,
 ) -> Result<OpenedManifest> {
     let legacy: ManifestV3 = serde_json::from_slice(bytes).map_err(json_error)?;
@@ -157,6 +165,7 @@ fn open_v3(
                 legacy.base_watermark,
                 config,
                 cache,
+                codecs,
                 governor,
             )
         })
@@ -180,7 +189,7 @@ fn open_v3(
     let runs = manifest
         .runs
         .iter()
-        .map(|binding| open_run(directory, binding, config, cache, governor))
+        .map(|binding| open_run(directory, binding, config, cache, codecs, governor))
         .collect::<Result<Vec<_>>>()?;
     Ok(OpenedManifest {
         manifest,
@@ -194,6 +203,7 @@ fn open_v4(
     bytes: &[u8],
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    codecs: &Arc<ColumnCodecRegistry>,
     governor: &DeviceIoGovernor,
 ) -> Result<OpenedManifest> {
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(json_error)?;
@@ -213,6 +223,7 @@ fn open_v4(
                 },
                 config,
                 cache,
+                codecs,
                 governor,
             )?;
             validate_base_range(&reader, binding)?;
@@ -222,7 +233,7 @@ fn open_v4(
     let runs = manifest
         .runs
         .iter()
-        .map(|binding| open_run(directory, binding, config, cache, governor))
+        .map(|binding| open_run(directory, binding, config, cache, codecs, governor))
         .collect::<Result<Vec<_>>>()?;
     Ok(OpenedManifest {
         manifest,
@@ -237,20 +248,22 @@ fn open_base(
     watermark: CommitSeq,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    codecs: &Arc<ColumnCodecRegistry>,
     governor: &DeviceIoGovernor,
 ) -> Result<SegmentReader> {
     let reader = match binding.file_format {
         FileFormat::LegacyJsonV1 => {
             let bytes = verify::read_bound_file(directory, binding, config, governor)?;
-            open_legacy_segment(&bytes, watermark, config, cache)?
+            open_legacy_segment(&bytes, watermark, config, cache, codecs)?
         }
         FileFormat::ColumnarV2 => {
             let source = verify::open_bound_source(directory, binding, config, governor)?;
-            let reader = SegmentReader::open_source_region_with_cache(
+            let reader = SegmentReader::open_source_region_with_cache_and_codecs(
                 source,
                 0..binding.bytes,
                 config.columnar.clone(),
                 cache.clone(),
+                codecs.clone(),
             )
             .map_err(format_error)?;
             verify::verify_source_integrity(binding, reader.file_digest(), reader.file_crc32())?;
@@ -270,14 +283,16 @@ fn open_run(
     binding: &RunBinding,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    codecs: &Arc<ColumnCodecRegistry>,
     governor: &DeviceIoGovernor,
 ) -> Result<ImmutableRun> {
     let source = verify::open_bound_source(directory, &binding.file, config, governor)?;
-    let run = ImmutableRun::open_source_region_with_cache(
+    let run = ImmutableRun::open_source_region_with_cache_and_codecs(
         source,
         0..binding.file.bytes,
         config.columnar.clone(),
         cache.clone(),
+        codecs.clone(),
     )
     .map_err(format_error)?;
     verify::verify_source_integrity(&binding.file, run.file_digest(), run.file_crc32())?;
@@ -298,6 +313,7 @@ fn open_legacy_segment(
     watermark: CommitSeq,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    codecs: &Arc<ColumnCodecRegistry>,
 ) -> Result<SegmentReader> {
     let segment: LegacySegment = serde_json::from_slice(bytes).map_err(json_error)?;
     if segment.magic != LEGACY_MAGIC || segment.commit_seq != watermark {
@@ -327,8 +343,26 @@ fn open_legacy_segment(
             });
         }
     }
-    let (encoded, _) = SegmentReader::build(rows, config.columnar.clone())?;
-    SegmentReader::open_with_cache(encoded, config.columnar.clone(), cache.clone())
+    rows.sort_by(|left, right| {
+        (&left.resource_id, left.commit_seq).cmp(&(&right.resource_id, right.commit_seq))
+    });
+    let mut encoder =
+        SortedSegmentEncoder::new_with_codecs(config.columnar.clone(), codecs.clone())?;
+    for row in rows {
+        encoder.push(row)?;
+    }
+    let (encoded, _) = encoder.finish()?;
+    let length = encoded.len() as u64;
+    let source: Arc<dyn cognivium_storage_columnar::ByteSource> = Arc::new(
+        cognivium_storage_columnar::MemoryByteSource::from_vec(encoded),
+    );
+    SegmentReader::open_source_region_with_cache_and_codecs(
+        source,
+        0..length,
+        config.columnar.clone(),
+        cache.clone(),
+        codecs.clone(),
+    )
 }
 
 pub(crate) fn bind_base(
@@ -452,9 +486,10 @@ pub(crate) fn active_files(
     directory: &Path,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    codecs: &Arc<ColumnCodecRegistry>,
     governor: &DeviceIoGovernor,
 ) -> Result<crate::BackupFiles> {
-    let Some(opened) = open(directory, config, cache, governor)? else {
+    let Some(opened) = open(directory, config, cache, codecs, governor)? else {
         return Ok(crate::BackupFiles::default());
     };
     let view = crate::read_view::FileReadView::new(

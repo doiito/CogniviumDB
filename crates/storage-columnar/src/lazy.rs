@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cognivium_common::{Result, Retained, StableError};
-use cognivium_page_codec::{PageCodecDecoderPool, PageCodecRegistry};
+use cognivium_page_codec::{PageCodecDecoderPool, PageCodecRuntime};
 
 use crate::codec_usage::PayloadCodecUsage;
 use crate::model::{ColumnarLimits, PhysicalRow, RowHeader, V3PayloadPage};
@@ -295,7 +295,7 @@ pub(crate) struct PayloadPageReader {
     pages: Arc<[V3PayloadPage]>,
     limits: ColumnarLimits,
     counters: Arc<LazyReadCounters>,
-    page_codecs: Arc<PageCodecRegistry>,
+    page_codecs: PageCodecRuntime,
     cached: Mutex<Option<CachedExtent>>,
 }
 
@@ -320,7 +320,7 @@ impl PayloadPageReader {
         pages: Arc<[V3PayloadPage]>,
         limits: &ColumnarLimits,
         counters: Arc<LazyReadCounters>,
-        page_codecs: Arc<PageCodecRegistry>,
+        page_codecs: PageCodecRuntime,
     ) -> Arc<Self> {
         Arc::new(Self {
             source,
@@ -491,7 +491,7 @@ impl PayloadPageReader {
         decoded
             .try_reserve_exact(decoded_capacity)
             .map_err(|_| limit("lazy decoded extent exceeds address space"))?;
-        let mut decoders = PageCodecDecoderPool::new(Arc::clone(&self.page_codecs));
+        let mut decoders = PageCodecDecoderPool::with_runtime(self.page_codecs.clone());
         let mut codec_usage = PayloadCodecUsage::default();
         for page in &self.pages[first_page..end_page] {
             let start = page

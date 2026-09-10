@@ -7,6 +7,7 @@ mod format;
 mod model;
 mod reader;
 mod reclaim;
+mod resources;
 mod writer;
 
 pub use config::{PackCompression, RecoveryPackConfig};
@@ -15,16 +16,26 @@ pub use model::{FaultAction, FaultController, FaultPoint};
 pub use model::{
     PackDescriptor, PackInspection, PublishedPack, ReclaimReport, RecoveryPackCodecUsage,
 };
-pub use reader::{verify, verify_with_governor, visit, visit_with_governor};
+pub use reader::{
+    verify, verify_with_governor, verify_with_resources, visit, visit_with_governor,
+    visit_with_resources,
+};
 pub use reclaim::{reconcile, reconcile_with_governor};
-pub use writer::{publish, publish_with_governor};
+pub use resources::RecoveryPackResources;
+pub use writer::{publish, publish_with_governor, publish_with_resources};
 #[cfg(any(test, feature = "fault-injection"))]
-pub use writer::{publish_with_faults, publish_with_faults_and_governor};
+pub use writer::{
+    publish_with_faults, publish_with_faults_and_governor, publish_with_faults_and_resources,
+};
 
 fn default_governor() -> cognivium_common::Result<cognivium_resource_governor::DeviceIoGovernor> {
     cognivium_resource_governor::DeviceIoGovernor::new(
         cognivium_resource_governor::IoGovernorConfig::default(),
     )
+}
+
+fn default_codec_runtime() -> cognivium_page_codec::PageCodecRuntime {
+    cognivium_page_codec::PageCodecRuntime::isolated_with_builtins()
 }
 
 #[cfg(test)]

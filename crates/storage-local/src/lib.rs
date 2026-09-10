@@ -235,6 +235,7 @@ pub struct LocalStorage {
     maintenance: Mutex<()>,
     prepared_gate: ExclusiveGate,
     row_group_cache: RowGroupCachePool,
+    column_codecs: Arc<cognivium_storage_columnar::ColumnCodecRegistry>,
     delta_budget: SharedMemoryBudget,
     device_io: cognivium_resource_governor::DeviceIoGovernor,
     point: Arc<PointReadCounters>,
@@ -307,7 +308,14 @@ impl LocalStorage {
             return Err(corrupt("storage base path is not a directory"));
         }
         let row_group_cache = RowGroupCachePool::from_limits(&config.columnar)?;
-        let opened = manifest::open(&directory, &config, &row_group_cache, resources.device_io())?;
+        let column_codecs = resources.column_codecs().clone();
+        let opened = manifest::open(
+            &directory,
+            &config,
+            &row_group_cache,
+            &column_codecs,
+            resources.device_io(),
+        )?;
         let has_manifest = opened.is_some();
         let (manifest, bases, runs) = opened.map_or_else(
             || (Manifest::empty(), Vec::new(), Vec::new()),
@@ -365,6 +373,7 @@ impl LocalStorage {
             maintenance: Mutex::new(()),
             prepared_gate: ExclusiveGate::default(),
             row_group_cache,
+            column_codecs,
             delta_budget,
             device_io: resources.device_io().clone(),
             point: Arc::new(PointReadCounters::default()),
@@ -389,6 +398,7 @@ impl LocalStorage {
             &self.directory,
             &self.config,
             &self.row_group_cache,
+            &self.column_codecs,
             &self.device_io,
         )?;
         Ok(StorageBackupLease {

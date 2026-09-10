@@ -8,7 +8,7 @@ use cognivium_common::Digest;
 use cognivium_common::{Result, StableError};
 use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_storage_columnar::{
-    PhysicalRow, RowGroupCachePool, SegmentReader, SortedSegmentEncoder,
+    ColumnCodecRegistry, PhysicalRow, RowGroupCachePool, SegmentReader, SortedSegmentEncoder,
 };
 #[cfg(test)]
 use cognivium_storage_delta::PhysicalMergeCursor;
@@ -47,6 +47,15 @@ struct BaseOutputs {
     maximum_buffered_bytes: usize,
 }
 
+struct BasePublishContext<'a> {
+    directory: &'a Path,
+    generation: u64,
+    config: &'a LocalStorageConfig,
+    cache: &'a RowGroupCachePool,
+    codecs: &'a Arc<ColumnCodecRegistry>,
+    governor: &'a DeviceIoGovernor,
+}
+
 impl SegmentAccumulator {
     fn new() -> Self {
         Self {
@@ -83,9 +92,10 @@ impl SegmentAccumulator {
         generation: u64,
         ordinal: usize,
         config: &LocalStorageConfig,
+        codecs: &Arc<ColumnCodecRegistry>,
     ) -> Result<()> {
         if self.encoder.is_none() {
-            self.encoder = Some(new_encoder(directory, generation, ordinal, config)?);
+            self.encoder = Some(new_encoder(directory, generation, ordinal, config, codecs)?);
         }
         let encoder = self
             .encoder
@@ -129,10 +139,11 @@ fn new_encoder(
     generation: u64,
     ordinal: usize,
     config: &LocalStorageConfig,
+    codecs: &Arc<ColumnCodecRegistry>,
 ) -> Result<SortedSegmentEncoder<publisher::StagedImmutable>> {
     let name = publisher::base_name(generation, ordinal);
     let staged = publisher::stage_immutable(directory, &name)?;
-    SortedSegmentEncoder::with_sink(staged, base_limits(config))
+    SortedSegmentEncoder::with_sink_and_codecs(staged, base_limits(config), codecs.clone())
 }
 
 fn base_limits(config: &LocalStorageConfig) -> cognivium_storage_columnar::ColumnarLimits {
@@ -158,8 +169,17 @@ pub(crate) fn publish_sorted_bases(
     rows: impl Iterator<Item = Result<PhysicalRow>>,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
+    codecs: &Arc<ColumnCodecRegistry>,
     governor: &DeviceIoGovernor,
 ) -> Result<PublishedBases> {
+    let context = BasePublishContext {
+        directory,
+        generation,
+        config,
+        cache,
+        codecs,
+        governor,
+    };
     let mut accumulator = SegmentAccumulator::new();
     let mut outputs = BaseOutputs::default();
     let mut input_rows = 0usize;
@@ -169,28 +189,19 @@ pub(crate) fn publish_sorted_bases(
             .checked_add(1)
             .ok_or_else(|| limit("checkpoint input row count overflow"))?;
         if accumulator.should_flush_before(&row, config)? {
-            publish_accumulated(
-                directory,
-                generation,
-                &mut accumulator,
-                &mut outputs,
-                config,
-                cache,
-                governor,
-            )?;
+            publish_accumulated(&context, &mut accumulator, &mut outputs)?;
         }
-        accumulator.push(row, directory, generation, outputs.bindings.len(), config)?;
-    }
-    if !accumulator.is_empty() {
-        publish_accumulated(
+        accumulator.push(
+            row,
             directory,
             generation,
-            &mut accumulator,
-            &mut outputs,
+            outputs.bindings.len(),
             config,
-            cache,
-            governor,
+            codecs,
         )?;
+    }
+    if !accumulator.is_empty() {
+        publish_accumulated(&context, &mut accumulator, &mut outputs)?;
     }
     Ok(PublishedBases {
         bindings: outputs.bindings,
@@ -203,14 +214,16 @@ pub(crate) fn publish_sorted_bases(
 }
 
 fn publish_accumulated(
-    directory: &Path,
-    generation: u64,
+    context: &BasePublishContext<'_>,
     accumulator: &mut SegmentAccumulator,
     outputs: &mut BaseOutputs,
-    config: &LocalStorageConfig,
-    cache: &RowGroupCachePool,
-    governor: &DeviceIoGovernor,
 ) -> Result<()> {
+    let directory = context.directory;
+    let generation = context.generation;
+    let config = context.config;
+    let cache = context.cache;
+    let codecs = context.codecs;
+    let governor = context.governor;
     if outputs.bindings.len() >= config.max_base_segments {
         return Err(limit("checkpoint exceeds the active base segment limit"));
     }
@@ -262,11 +275,12 @@ fn publish_accumulated(
         config.max_base_segment_bytes,
         governor,
     )?;
-    let reopened = SegmentReader::open_source_region_with_cache(
+    let reopened = SegmentReader::open_source_region_with_cache_and_codecs(
         source,
         0..crate::usize_to_u64(stats.encoded_bytes)?,
         base_limits(config),
         cache.clone(),
+        codecs.clone(),
     )?;
     if reopened.row_count() != stats.rows
         || reopened.file_digest() != &stats.digest
@@ -329,11 +343,12 @@ mod tests {
             ..LocalStorageConfig::default()
         };
         let mut accumulator = SegmentAccumulator::new();
+        let codecs = Arc::new(ColumnCodecRegistry::with_builtins());
         accumulator
-            .push(row("a", 1, 1), directory.path(), 1, 0, &config)
+            .push(row("a", 1, 1), directory.path(), 1, 0, &config, &codecs)
             .unwrap();
         accumulator
-            .push(row("a", 2, 1), directory.path(), 1, 0, &config)
+            .push(row("a", 2, 1), directory.path(), 1, 0, &config, &codecs)
             .unwrap();
         assert!(
             !accumulator
@@ -341,7 +356,7 @@ mod tests {
                 .unwrap()
         );
         accumulator
-            .push(row("a", 3, 1), directory.path(), 1, 0, &config)
+            .push(row("a", 3, 1), directory.path(), 1, 0, &config, &codecs)
             .unwrap();
         assert!(
             accumulator
@@ -360,15 +375,16 @@ mod tests {
             ..LocalStorageConfig::default()
         };
         let mut accumulator = SegmentAccumulator::new();
+        let codecs = Arc::new(ColumnCodecRegistry::with_builtins());
         accumulator
-            .push(row("a", 1, 1), directory.path(), 1, 0, &config)
+            .push(row("a", 1, 1), directory.path(), 1, 0, &config, &codecs)
             .unwrap();
         accumulator
-            .push(row("a", 2, 1), directory.path(), 1, 0, &config)
+            .push(row("a", 2, 1), directory.path(), 1, 0, &config, &codecs)
             .unwrap();
         assert_eq!(
             accumulator
-                .push(row("a", 3, 1), directory.path(), 1, 0, &config)
+                .push(row("a", 3, 1), directory.path(), 1, 0, &config, &codecs)
                 .unwrap_err()
                 .code,
             "STORAGE_LIMIT"
@@ -389,7 +405,8 @@ mod tests {
         let expected = SegmentReader::build_sorted(rows.clone(), base_limits(&config))
             .unwrap()
             .0;
-        let mut encoder = new_encoder(directory.path(), 7, 0, &config).unwrap();
+        let codecs = Arc::new(ColumnCodecRegistry::with_builtins());
+        let mut encoder = new_encoder(directory.path(), 7, 0, &config, &codecs).unwrap();
         for value in rows {
             encoder.push(value).unwrap();
         }
@@ -423,6 +440,7 @@ mod tests {
         };
         config.validate().unwrap();
         let cache = RowGroupCachePool::from_limits(&columnar).unwrap();
+        let codecs = Arc::new(ColumnCodecRegistry::with_builtins());
         let governor = DeviceIoGovernor::new(Default::default()).unwrap();
         let mut cursor =
             PhysicalMergeCursor::through(&[], vec![row("large", 1, 800_000)], CommitSeq(1))
@@ -433,6 +451,7 @@ mod tests {
             std::iter::from_fn(move || cursor.next_row().transpose()),
             &config,
             &cache,
+            &codecs,
             &governor,
         )
         .unwrap();

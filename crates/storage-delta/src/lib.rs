@@ -9,7 +9,8 @@ mod run;
 mod selection;
 
 pub use compact::{
-    CompactionBuildStats, coalesce_run_into, compact_run_bytes, compact_run_into, compact_runs,
+    CompactionBuildStats, coalesce_run_into, coalesce_run_into_with_codecs, compact_run_bytes,
+    compact_run_into, compact_run_into_with_codecs, compact_runs,
 };
 pub use cursor::{
     PhysicalMergeCursor, merge_physical_rows, merge_physical_rows_through, rows_after,

@@ -118,6 +118,7 @@ impl LocalStorage {
             merged,
             &self.config,
             &self.row_group_cache,
+            &self.column_codecs,
             &self.device_io,
         )?;
         let next_manifest = manifest::Manifest {

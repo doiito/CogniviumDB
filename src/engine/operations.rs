@@ -342,6 +342,7 @@ impl Database {
             wal,
             recovery: self.recovery_stats.clone(),
             resource_governor: self.resource_governor.snapshot().map_err(storage_error)?,
+            page_codec_memory: self.page_codecs.memory_snapshot(),
             device_io_registry: self.device_io_runtime.snapshot()?,
         })
     }
@@ -359,7 +360,12 @@ impl Database {
             wal.sync()?;
             wal.snapshot()
         };
-        recovery::verify_stream(&self.config, &expected, self.resource_governor.device_io())
+        recovery::verify_stream(
+            &self.config,
+            &expected,
+            self.resource_governor.device_io(),
+            &self.page_codecs,
+        )
     }
 
     pub fn checkpoint(&self) -> Result<StorageCheckpointReport> {
@@ -385,6 +391,7 @@ impl Database {
                 &expected,
                 &self.storage,
                 self.resource_governor.device_io(),
+                &self.page_codecs,
             )?;
             let anchor = recovery_pack::anchor_from_descriptor(&published.descriptor)?;
             let publication = wal.advance_retention(anchor)?;

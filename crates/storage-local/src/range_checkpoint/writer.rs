@@ -35,6 +35,7 @@ pub(super) fn write_outputs(
             std::iter::from_fn(move || cursor.next_row().transpose()),
             &storage.config,
             &storage.row_group_cache,
+            &storage.column_codecs,
             &storage.device_io,
         )?;
         let expected = plan
@@ -81,12 +82,13 @@ pub(super) fn write_outputs(
         )?;
         let name = publisher::run_name(generation, ordinal);
         let staged = publisher::stage_immutable(&storage.directory, &name)?;
-        let mut encoder = SortedRunEncoder::with_sink(
+        let mut encoder = SortedRunEncoder::with_sink_and_codecs(
             staged,
             old.coverage_start(),
             old.coverage_end(),
             old.level(),
             storage.config.columnar.clone(),
+            storage.column_codecs.clone(),
         )?;
         let mut cursor =
             SelectedSegmentCursor::new(old.reader(), Arc::new(ResidualRows(plan.selected.clone())));
@@ -112,6 +114,7 @@ pub(super) fn write_outputs(
             encoded,
             storage.config.columnar.clone(),
             storage.row_group_cache.clone(),
+            storage.column_codecs.clone(),
             &storage.device_io,
         )?;
         if published.run.row_count() != residual_rows {

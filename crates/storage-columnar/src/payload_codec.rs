@@ -153,6 +153,12 @@ fn codec_error(error: StableError) -> StableError {
     match error.code.as_str() {
         "PAGE_CODEC_UNAVAILABLE" => StableError::new("INCOMPATIBLE_FORMAT", error.message),
         "PAGE_CODEC_LIMIT" => limit(&error.message),
+        "PAGE_CODEC_MEMORY_LIMIT" => StableError {
+            code: "COLUMNAR_CODEC_MEMORY".into(),
+            message: error.message,
+            retryable: error.retryable,
+        },
+        "PAGE_CODEC_MEMORY_CONTRACT" => StableError::new("COLUMNAR_CODEC_CONTRACT", error.message),
         _ => corrupt(&error.message),
     }
 }

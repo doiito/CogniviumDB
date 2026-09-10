@@ -1,11 +1,11 @@
 use crate::{
     PackCompression, PackDescriptor, PublishedPack, RecoveryPackCodecUsage, RecoveryPackConfig,
-    files,
+    RecoveryPackResources, files,
     format::{self, FileHeader, PageHeader},
     model::{FaultPoint, Hooks},
 };
 use cognivium_common::{Digest, Result, StableError, checksum, stream_io::DigestingWriter};
-use cognivium_page_codec::{PageCodecEncoderPool, PageCodecKey, PageCodecRegistry};
+use cognivium_page_codec::{PageCodecEncoderPool, PageCodecKey};
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext,
     stream_io::{GovernedWriter, metadata_operation, metadata_result_operation},
@@ -40,14 +40,30 @@ pub fn publish_with_governor(
     context: IoContext,
     producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
 ) -> Result<PublishedPack> {
+    let codecs = crate::default_codec_runtime();
+    publish_with_resources(
+        directory,
+        config,
+        last_commit_seq,
+        RecoveryPackResources::new(governor, context, &codecs),
+        producer,
+    )
+}
+
+pub fn publish_with_resources(
+    directory: &Path,
+    config: &RecoveryPackConfig,
+    last_commit_seq: u64,
+    resources: RecoveryPackResources<'_>,
+    producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
+) -> Result<PublishedPack> {
     publish_inner(
         directory,
         config,
         last_commit_seq,
         producer,
         Hooks::default(),
-        governor,
-        context,
+        resources,
     )
 }
 
@@ -80,14 +96,33 @@ pub fn publish_with_faults_and_governor(
     governor: &DeviceIoGovernor,
     context: IoContext,
 ) -> Result<PublishedPack> {
+    let codecs = crate::default_codec_runtime();
+    publish_with_faults_and_resources(
+        directory,
+        config,
+        last_commit_seq,
+        producer,
+        controller,
+        RecoveryPackResources::new(governor, context, &codecs),
+    )
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub fn publish_with_faults_and_resources(
+    directory: &Path,
+    config: &RecoveryPackConfig,
+    last_commit_seq: u64,
+    producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
+    controller: crate::FaultController,
+    resources: RecoveryPackResources<'_>,
+) -> Result<PublishedPack> {
     publish_inner(
         directory,
         config,
         last_commit_seq,
         producer,
         Hooks { controller },
-        governor,
-        context,
+        resources,
     )
 }
 
@@ -97,14 +132,20 @@ fn publish_inner(
     last_commit_seq: u64,
     producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
     hooks: Hooks,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
+    resources: RecoveryPackResources<'_>,
 ) -> Result<PublishedPack> {
     config.validate()?;
     if last_commit_seq > config.max_records {
         return Err(format::limit("recovery pack record count exceeds capacity"));
     }
-    let (inventory, created) = files::prepare(directory, config, governor, context)?;
+    let mut encoders = PageCodecEncoderPool::with_runtime(resources.page_codecs.clone());
+    if config.compression == PackCompression::AdaptiveZstdLevel1 {
+        encoders
+            .prepare(PageCodecKey::zstd_level1(), maximum_decoded(config))
+            .map_err(codec_error)?;
+    }
+    let (inventory, created) =
+        files::prepare(directory, config, resources.device_io, resources.context)?;
     if created {
         hooks.hit(FaultPoint::DirectoryCreated)?;
     }
@@ -118,7 +159,7 @@ fn publish_inner(
         .open(&temporary)
         .map_err(format::io_error)?;
     hooks.hit(FaultPoint::TemporaryCreated)?;
-    let governed = GovernedWriter::new(&mut file, governor.clone(), context);
+    let governed = GovernedWriter::new(&mut file, resources.device_io.clone(), resources.context);
     let mut digesting = DigestingWriter::new(BufWriter::with_capacity(64 * 1024, governed));
     let file_header = format::file_header(FileHeader {
         page_target: config.page_decoded_bytes as u32,
@@ -130,7 +171,7 @@ fn publish_inner(
         .write_all(&file_header)
         .map_err(format::io_error)?;
     hooks.hit(FaultPoint::FileHeaderWritten)?;
-    let mut writer = BodyWriter::new(config, &mut digesting, &hooks)?;
+    let mut writer = BodyWriter::new(config, &mut digesting, &hooks, encoders)?;
     producer(&mut |seq, payload| writer.push(seq, payload))?;
     writer.finish(last_commit_seq)?;
     let summary = writer.summary;
@@ -143,10 +184,11 @@ fn publish_inner(
         return Err(format::limit("recovery pack exceeds file byte capacity"));
     }
     hooks.hit(FaultPoint::BeforeFileSync)?;
-    metadata_operation(governor, context, || file.sync_all()).map_err(format::governed_io_error)?;
+    metadata_operation(resources.device_io, resources.context, || file.sync_all())
+        .map_err(format::governed_io_error)?;
     hooks.hit(FaultPoint::FileSynced)?;
     hooks.hit(FaultPoint::BeforeLink)?;
-    metadata_result_operation(governor, context, || {
+    metadata_result_operation(resources.device_io, resources.context, || {
         fs::hard_link(&temporary, &final_path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 StableError::new(
@@ -159,11 +201,13 @@ fn publish_inner(
         })
     })?;
     hooks.hit(FaultPoint::Linked)?;
-    metadata_operation(governor, context, || fs::remove_file(&temporary))
-        .map_err(format::governed_io_error)?;
+    metadata_operation(resources.device_io, resources.context, || {
+        fs::remove_file(&temporary)
+    })
+    .map_err(format::governed_io_error)?;
     hooks.hit(FaultPoint::TemporaryRemoved)?;
     hooks.hit(FaultPoint::BeforeDirectorySync)?;
-    files::sync_directory(directory, governor, context)?;
+    files::sync_directory(directory, resources.device_io, resources.context)?;
     hooks.hit(FaultPoint::DirectorySynced)?;
     Ok(PublishedPack {
         path: final_path,
@@ -207,7 +251,12 @@ struct BodyWriter<'a, W> {
 }
 
 impl<'a, W: Write> BodyWriter<'a, W> {
-    fn new(config: &'a RecoveryPackConfig, output: &'a mut W, hooks: &'a Hooks) -> Result<Self> {
+    fn new(
+        config: &'a RecoveryPackConfig,
+        output: &'a mut W,
+        hooks: &'a Hooks,
+        encoders: PageCodecEncoderPool,
+    ) -> Result<Self> {
         let mut decoded = Vec::new();
         decoded
             .try_reserve_exact(config.page_decoded_bytes)
@@ -220,9 +269,7 @@ impl<'a, W: Write> BodyWriter<'a, W> {
             first_seq: 0,
             records: 0,
             next_seq: 1,
-            encoders: PageCodecEncoderPool::new(std::sync::Arc::new(
-                PageCodecRegistry::with_builtins(),
-            )),
+            encoders,
             summary: Summary::default(),
             written: format::FILE_HEADER_BYTES as u64,
         })
@@ -301,11 +348,7 @@ impl<'a, W: Write> BodyWriter<'a, W> {
                 .codec_usage
                 .compression_attempts
                 .saturating_add(1);
-            let maximum_decoded = self
-                .config
-                .max_record_bytes
-                .saturating_add(format::RECORD_HEADER_BYTES)
-                .max(self.config.page_decoded_bytes);
+            let maximum_decoded = maximum_decoded(self.config);
             let before = self.encoders.usage();
             let compressed = self
                 .encoders
@@ -413,8 +456,23 @@ impl<'a, W: Write> BodyWriter<'a, W> {
     }
 }
 
-fn codec_error(error: impl std::fmt::Display) -> StableError {
-    StableError::new("RECOVERY_PACK_CODEC", error.to_string())
+fn maximum_decoded(config: &RecoveryPackConfig) -> usize {
+    config
+        .max_record_bytes
+        .saturating_add(format::RECORD_HEADER_BYTES)
+        .max(config.page_decoded_bytes)
+}
+
+fn codec_error(error: StableError) -> StableError {
+    if error.code == "PAGE_CODEC_MEMORY_LIMIT" {
+        StableError {
+            code: "RECOVERY_PACK_CODEC_MEMORY".into(),
+            message: error.message,
+            retryable: error.retryable,
+        }
+    } else {
+        StableError::new("RECOVERY_PACK_CODEC", error.to_string())
+    }
 }
 
 fn to_u64(value: usize) -> u64 {

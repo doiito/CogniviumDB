@@ -1,18 +1,26 @@
 use cognivium_common::{Result, SharedMemoryBudget, StableError};
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
+use cognivium_storage_columnar::ColumnCodecRegistry;
+use std::sync::Arc;
 
 use crate::LocalStorageConfig;
 
 #[derive(Debug, Clone)]
 pub struct StorageResources {
     retained_memory: SharedMemoryBudget,
+    column_codecs: Arc<ColumnCodecRegistry>,
     device_io: DeviceIoGovernor,
 }
 
 impl StorageResources {
-    pub fn new(retained_memory: SharedMemoryBudget, device_io: DeviceIoGovernor) -> Self {
+    pub fn new(
+        retained_memory: SharedMemoryBudget,
+        column_codecs: Arc<ColumnCodecRegistry>,
+        device_io: DeviceIoGovernor,
+    ) -> Self {
         Self {
             retained_memory,
+            column_codecs,
             device_io,
         }
     }
@@ -25,9 +33,14 @@ impl StorageResources {
         &self.device_io
     }
 
+    pub fn column_codecs(&self) -> &Arc<ColumnCodecRegistry> {
+        &self.column_codecs
+    }
+
     pub(crate) fn isolated(config: &LocalStorageConfig) -> Result<Self> {
         Ok(Self {
             retained_memory: SharedMemoryBudget::new(config.memtable_retained_hard_bytes),
+            column_codecs: Arc::new(ColumnCodecRegistry::with_builtins()),
             device_io: DeviceIoGovernor::new(IoGovernorConfig::default())?,
         })
     }
@@ -55,6 +68,7 @@ mod tests {
         };
         let resources = StorageResources::new(
             SharedMemoryBudget::new(1023),
+            Arc::new(ColumnCodecRegistry::with_builtins()),
             DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap(),
         );
         assert_eq!(

@@ -26,6 +26,7 @@ use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_graph::GraphIndexProvider;
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_scalar::ScalarIndexProvider;
+use cognivium_page_codec::{PageCodecMemorySnapshot, PageCodecRuntime};
 use cognivium_query::{
     AccessConstraint, AccessMethod, AccessPathCandidate, BoundPredicate, BoundProjection,
     BoundQuery, BuiltinCostPlanner, EntityKind, ExplainMode, PhysicalOperator, PhysicalPlan,
@@ -42,6 +43,7 @@ use cognivium_semantic::{
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
 };
+use cognivium_storage_columnar::ColumnCodecRegistry;
 use cognivium_storage_local::{LocalStorage, LocalStorageConfig, StorageResources};
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use cognivium_vector_graph::DeterministicLayeredGraph;
@@ -62,6 +64,7 @@ mod authority;
 mod backup;
 #[cfg(all(test, feature = "fault-injection"))]
 mod checkpoint_recovery_tests;
+mod codec_resources;
 #[cfg(test)]
 mod graph_tests;
 mod indexes;
@@ -356,6 +359,7 @@ pub struct MetricsSnapshot {
     pub wal: crate::wal::WalSnapshot,
     pub recovery: RecoveryStats,
     pub resource_governor: cognivium_resource_governor::ResourceGovernorSnapshot,
+    pub page_codec_memory: PageCodecMemorySnapshot,
     pub device_io_registry: cognivium_resource_governor::DeviceIoRegistrySnapshot,
 }
 
@@ -367,6 +371,7 @@ pub struct Database {
     wal_health: cognivium_wal::WalHealth,
     recovery_stats: RecoveryStats,
     resource_governor: ResourceGovernor,
+    page_codecs: PageCodecRuntime,
     device_io_runtime: DatabaseRuntime,
     commit_lock: Mutex<()>,
     metrics: Metrics,
@@ -419,12 +424,13 @@ impl Database {
     pub fn open_with_runtime(config: DatabaseConfig, runtime: DatabaseRuntime) -> Result<Self> {
         config.wal.validate().map_err(wal::map_error)?;
         config.storage.validate().map_err(storage_error)?;
+        config.recovery.validate()?;
         config.resources.validate().map_err(resource_error)?;
         config
             .resources
             .validate_child_memory_limit(config.storage.memtable_retained_hard_bytes)
             .map_err(resource_error)?;
-        let mut proof = recovery::RecoveryProof::new(&config.recovery)?;
+        codec_resources::validate_page_codec_resource_config(&config)?;
         let bootstrap_io =
             runtime.acquire_target_directory(&config.data_dir, &config.resources.io)?;
         let root_io_context = IoContext::commit_recovery();
@@ -434,10 +440,22 @@ impl Database {
         let resource_governor =
             ResourceGovernor::with_device_io(config.resources.clone(), device_io)
                 .map_err(resource_error)?;
+        let page_codecs = PageCodecRuntime::with_builtins(
+            resource_governor
+                .memory_pool(config.resources.page_codec_session_hard_bytes)
+                .map_err(resource_error)?,
+        )
+        .map_err(resource_error)?;
+        let mut proof =
+            recovery::RecoveryProof::new_with_codecs(&config.recovery, page_codecs.clone())?;
+        let column_codecs = Arc::new(ColumnCodecRegistry::with_builtins_and_page_codecs(
+            page_codecs.clone(),
+        ));
         let storage_resources = StorageResources::new(
             resource_governor
                 .memory_pool(config.storage.memtable_retained_hard_bytes)
                 .map_err(resource_error)?,
+            column_codecs,
             resource_governor.device_io().clone(),
         );
         let lock = DatabaseLock::acquire(
@@ -594,6 +612,7 @@ impl Database {
             wal_health,
             recovery_stats,
             resource_governor,
+            page_codecs,
             device_io_runtime: runtime,
             commit_lock: Mutex::new(()),
             metrics,

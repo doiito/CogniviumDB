@@ -3,7 +3,7 @@ use std::fs;
 
 use cognivium_common::{Digest, Result};
 use cognivium_resource_governor::DeviceIoGovernor;
-use cognivium_storage_columnar::{ColumnarLimits, RowGroupCachePool};
+use cognivium_storage_columnar::{ColumnCodecRegistry, ColumnarLimits, RowGroupCachePool};
 use cognivium_storage_delta::{ImmutableRun, RunEncodeStats};
 
 use crate::{corrupt, publisher};
@@ -21,6 +21,7 @@ pub(crate) fn publish(
     stats: RunEncodeStats,
     limits: ColumnarLimits,
     cache: RowGroupCachePool,
+    codecs: std::sync::Arc<ColumnCodecRegistry>,
     governor: &DeviceIoGovernor,
 ) -> Result<PublishedRun> {
     let path = staged.commit()?;
@@ -35,12 +36,13 @@ pub(crate) fn publish(
         maximum,
         governor,
     )?;
-    let run = ImmutableRun::open_source_region_with_cache(
+    let run = ImmutableRun::open_source_region_with_cache_and_codecs(
         source,
         0..u64::try_from(stats.encoded_bytes)
             .map_err(|_| corrupt("delta run length exceeds byte address space"))?,
         limits,
         cache,
+        codecs,
     )?;
     if run.row_count() != stats.rows
         || run.file_digest() != &stats.digest
@@ -105,8 +107,9 @@ mod tests {
         assert_eq!(stats.digest, Digest::blake3(&expected));
         assert_eq!(stats.crc32, cognivium_common::checksum::hash(&expected));
         let cache = RowGroupCachePool::from_limits(&limits).unwrap();
+        let codecs = std::sync::Arc::new(ColumnCodecRegistry::with_builtins());
         let governor = DeviceIoGovernor::new(Default::default()).unwrap();
-        let published = publish(staged, stats, limits, cache, &governor).unwrap();
+        let published = publish(staged, stats, limits, cache, codecs, &governor).unwrap();
         assert_eq!(published.run.row_count(), 3);
         assert_eq!(fs::read(directory.path().join(name)).unwrap(), expected);
     }

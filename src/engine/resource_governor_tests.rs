@@ -43,6 +43,40 @@ fn invalid_process_memory_fails_before_creating_the_database_directory() {
 }
 
 #[test]
+fn undersized_codec_memory_fails_before_creating_the_database_directory() {
+    use cognivium_recovery_pack_local::PackCompression;
+    use cognivium_storage_columnar::PayloadCompression;
+
+    let parent = tempfile::tempdir().unwrap();
+    for (name, configure) in [
+        (
+            "recovery",
+            (|config: &mut DatabaseConfig| {
+                config.recovery.pack.compression = PackCompression::AdaptiveZstdLevel1;
+                config.recovery.pack.max_record_bytes = 128 * 1024;
+            }) as fn(&mut DatabaseConfig),
+        ),
+        (
+            "columnar",
+            (|config: &mut DatabaseConfig| {
+                config.storage.columnar.payload_compression =
+                    PayloadCompression::AdaptiveZstdLevel1;
+            }) as fn(&mut DatabaseConfig),
+        ),
+    ] {
+        let path = parent.path().join(name);
+        let mut config = DatabaseConfig::new(&path);
+        config.resources.page_codec_session_hard_bytes = 1024 * 1024;
+        configure(&mut config);
+        assert!(matches!(
+            Database::open(config),
+            Err(Error::InvalidInput(message)) if message.contains("page codec requires")
+        ));
+        assert!(!path.exists());
+    }
+}
+
+#[test]
 fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = DatabaseConfig::new(directory.path());
@@ -102,6 +136,57 @@ fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
     );
     assert_eq!(bulk.device_io.inflight_operations, 0);
     assert_eq!(bulk.device_io.inflight_bytes, 0);
+}
+
+#[test]
+fn checkpoint_and_reopen_charge_page_codec_sessions_to_the_process_root() {
+    use cognivium_recovery_pack_local::PackCompression;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = DatabaseConfig::new(directory.path());
+    config.recovery.pack.compression = PackCompression::AdaptiveZstdLevel1;
+    config.recovery.pack.max_record_bytes = 128 * 1024;
+    config.resources.page_codec_session_hard_bytes = 16 * 1024 * 1024;
+
+    let db = Database::open(config.clone()).unwrap();
+    db.ingest("tenant-codec-memory", "write-1", input())
+        .unwrap();
+    db.checkpoint().unwrap();
+    let checkpoint = db.metrics().unwrap();
+    assert_eq!(
+        checkpoint.page_codec_memory.sessions.limit,
+        config.resources.page_codec_session_hard_bytes
+    );
+    assert_eq!(checkpoint.page_codec_memory.sessions.used, 0);
+    assert!(checkpoint.page_codec_memory.sessions.peak > 0);
+    assert!(
+        checkpoint.page_codec_memory.sessions.peak <= checkpoint.page_codec_memory.sessions.limit
+    );
+    assert!(checkpoint.page_codec_memory.reservations >= 2);
+    assert_eq!(checkpoint.page_codec_memory.rejections, 0);
+    assert_eq!(checkpoint.page_codec_memory.contract_failures, 0);
+    assert!(
+        checkpoint.resource_governor.retained_memory.peak
+            >= checkpoint.page_codec_memory.sessions.peak
+    );
+    drop(db);
+
+    let reopened = Database::open(config).unwrap();
+    let opened = reopened.metrics().unwrap();
+    assert_eq!(opened.page_codec_memory.sessions.used, 0);
+    assert!(opened.page_codec_memory.sessions.peak > 0);
+    assert!(opened.page_codec_memory.reservations >= 2);
+    assert_eq!(opened.page_codec_memory.rejections, 0);
+    assert!(
+        opened.resource_governor.retained_memory.peak >= opened.page_codec_memory.sessions.peak
+    );
+    assert_eq!(
+        reopened
+            .current_claims("tenant-codec-memory", 1, None, 10)
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[derive(Debug)]

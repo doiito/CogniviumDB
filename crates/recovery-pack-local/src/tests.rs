@@ -1,5 +1,7 @@
 use super::*;
 use cognivium_common::{Digest, StableError, checksum};
+use cognivium_page_codec::PageCodecRuntime;
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext, IoGovernorConfig};
 use std::{
     fs,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -37,6 +39,10 @@ fn publish_values(
         }
         Ok(())
     })
+}
+
+fn codec_runtime(limit: usize) -> PageCodecRuntime {
+    PageCodecRuntime::with_builtins(cognivium_common::SharedMemoryBudget::new(limit)).unwrap()
 }
 
 #[test]
@@ -343,7 +349,7 @@ fn all_publication_errors_and_unwinds_return_no_receipt_and_later_pack_is_valid(
 
 #[test]
 fn governed_pack_is_byte_identical_bounded_classified_and_leak_free() {
-    use cognivium_resource_governor::{DeviceIoGovernor, IoClass, IoContext, IoGovernorConfig};
+    use cognivium_resource_governor::IoClass;
 
     let authority = tempfile::tempdir().unwrap();
     let governed_root = tempfile::tempdir().unwrap();
@@ -414,4 +420,95 @@ fn governed_pack_is_byte_identical_bounded_classified_and_leak_free() {
     );
     assert_eq!(after_visit.inflight_operations, 0);
     assert_eq!(after_visit.inflight_bytes, 0);
+}
+
+#[test]
+fn codec_memory_rejection_precedes_every_filesystem_mutation() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("must-not-exist");
+    let config = RecoveryPackConfig {
+        max_record_bytes: 128 * 1024,
+        compression: PackCompression::AdaptiveZstdLevel1,
+        ..Default::default()
+    };
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let codecs = codec_runtime(1024 * 1024);
+
+    let error = publish_with_resources(
+        &directory,
+        &config,
+        1,
+        RecoveryPackResources::new(&governor, IoContext::maintenance(), &codecs),
+        |sink| sink(1, b"record"),
+    )
+    .unwrap_err();
+
+    assert_eq!(error.code, "RECOVERY_PACK_CODEC_MEMORY");
+    assert!(error.retryable);
+    assert!(!directory.exists());
+    let memory = codecs.memory_snapshot();
+    assert_eq!(memory.sessions.used, 0);
+    assert_eq!(memory.reservations, 0);
+    assert_eq!(memory.rejections, 1);
+}
+
+#[test]
+fn adaptive_roundtrip_shares_bounded_codec_memory_and_releases_every_session() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("recovery");
+    let config = RecoveryPackConfig {
+        page_decoded_bytes: 16 * 1024,
+        max_record_bytes: 128 * 1024,
+        compression: PackCompression::AdaptiveZstdLevel1,
+        ..Default::default()
+    };
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let codecs = codec_runtime(16 * 1024 * 1024);
+    let values = input();
+
+    let published = publish_with_resources(
+        &directory,
+        &config,
+        values.len() as u64,
+        RecoveryPackResources::new(&governor, IoContext::maintenance(), &codecs),
+        |sink| {
+            for (index, value) in values.iter().enumerate() {
+                sink(index as u64 + 1, value)?;
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(published.descriptor.compressed_pages > 0);
+    let after_publish = codecs.memory_snapshot();
+    assert_eq!(after_publish.sessions.used, 0);
+    assert!(after_publish.sessions.peak > 0);
+    assert!(after_publish.sessions.peak <= after_publish.sessions.limit);
+    assert_eq!(after_publish.reservations, 1);
+
+    let mut observed = Vec::new();
+    visit_with_resources(
+        &directory,
+        &published.descriptor,
+        &config,
+        RecoveryPackResources::new(&governor, IoContext::commit_recovery(), &codecs),
+        |seq, payload| {
+            observed.push((seq, payload.to_vec()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        observed,
+        values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| (index as u64 + 1, value.clone()))
+            .collect::<Vec<_>>()
+    );
+    let after_visit = codecs.memory_snapshot();
+    assert_eq!(after_visit.sessions.used, 0);
+    assert_eq!(after_visit.reservations, 2);
+    assert_eq!(after_visit.rejections, 0);
+    assert_eq!(after_visit.contract_failures, 0);
 }

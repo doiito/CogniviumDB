@@ -1,10 +1,9 @@
 use std::hint::black_box;
-use std::sync::Arc;
 use std::time::Instant;
 
-use cognivium_common::Digest;
+use cognivium_common::{Digest, SharedMemoryBudget};
 use cognivium_page_codec::{
-    PageCodecDecoderPool, PageCodecEncoderPool, PageCodecKey, PageCodecRegistry,
+    PageCodecDecoderPool, PageCodecEncoderPool, PageCodecKey, PageCodecRuntime,
 };
 use cognivium_testkit::benchmark::{
     distribution, paired_change_ci95, report_from_env, write_report,
@@ -92,8 +91,9 @@ fn checked_page_ab() {
                     }
                 })
                 .collect();
-            let registry = Arc::new(PageCodecRegistry::with_builtins());
-            let mut compressor = PageCodecEncoderPool::new(Arc::clone(&registry));
+            let runtime =
+                PageCodecRuntime::with_builtins(SharedMemoryBudget::new(32 * 1024 * 1024)).unwrap();
+            let mut compressor = PageCodecEncoderPool::with_runtime(runtime.clone());
             let (encoded, codec) =
                 format_v3::encode_payload_page(&bytes, &limits, &mut compressor).unwrap();
             assert_eq!(
@@ -110,7 +110,7 @@ fn checked_page_ab() {
             };
             let iterations = 128;
             let mut legacy_decoder = None;
-            let mut decoder = PageCodecDecoderPool::new(registry);
+            let mut decoder = PageCodecDecoderPool::with_runtime(runtime.clone());
             for _ in 0..8 {
                 assert_eq!(
                     legacy_checked(&encoded, descriptor, &limits, &mut legacy_decoder).unwrap(),
@@ -167,12 +167,16 @@ fn checked_page_ab() {
                 encode.push(start.elapsed().as_nanos() as u64);
                 assert_eq!(observed, (encoded.clone(), codec));
             }
+            let memory = runtime.memory_snapshot();
+            assert!(memory.sessions.used <= memory.sessions.limit);
+            assert!(memory.sessions.peak <= memory.sessions.limit);
             cases.push(json!({"page_bytes":size,"pattern":pattern,"compression":format!("{compression:?}"),
                 "codec_id":codec.id,"codec_version":codec.version,"encoded_bytes":encoded.len(),"iterations_per_sample":iterations,"digest":Digest::blake3(&bytes),
                 "legacy_dual_hash_decode":distribution(&old),"shared_checked_decode":distribution(&new),
-                "encode_page_without_crc":distribution(&encode),"decode_relative_change_ci95":paired_change_ci95(&old,&new)}));
+                "encode_page_without_crc":distribution(&encode),"decode_relative_change_ci95":paired_change_ci95(&old,&new),
+                "codec_session_memory":memory}));
         }
     }
     write_report(report, &json!({"schema":1,"kind":"checked-page-cpu-ab","environment":environment,
-        "kernel":checksum::process_kernel().info(),"scope":"CPU resident 16/32/64 KiB pages, 30 alternating pairs, 128 operations per batch. The legacy path is the prior direct codec dispatch and the current path uses the versioned registry, reused sessions and exact work accounting. Raw legacy decoding hashes the identical encoded/decoded bytes twice; current Raw decoding shares one CRC. Successfully compressed pages keep distinct encoded and decoded CRC checks. Timings include page allocations and previous output Drop, exclude final Drop/oracle. Encode includes actual adaptive prescreen/compression but not CRC or file descriptors. No WAL/fsync/HDD/HTTP/whole-process budget claim.","cases":cases})).unwrap();
+        "kernel":checksum::process_kernel().info(),"scope":"CPU resident 16/32/64 KiB pages, 30 alternating pairs, 128 operations per batch. The legacy path is the prior direct codec dispatch and the current path uses the versioned registry, reused sessions, a shared governed memory runtime and exact work accounting. Session reservation and factory creation finish before timed loops; per-call retained-memory contract checks remain timed. Raw legacy decoding hashes the identical encoded/decoded bytes twice; current Raw decoding shares one CRC. Successfully compressed pages keep distinct encoded and decoded CRC checks. Timings include page allocations and previous output Drop, exclude final Drop/oracle. Encode includes actual adaptive prescreen/compression but not CRC or file descriptors. No WAL/fsync/HDD/HTTP/whole-process budget claim.","cases":cases})).unwrap();
 }

@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_storage_columnar::{
-    ByteSource, ColumnarLimits, MemoryByteSource, PhysicalRow, RowGroupCachePool, SegmentCursor,
-    SegmentEncodeStats, SegmentReader, SortedSegmentEncoder, read_source_bytes,
-    validate_source_region,
+    ByteSource, ColumnCodecRegistry, ColumnarLimits, MemoryByteSource, PhysicalRow,
+    RowGroupCachePool, SegmentCursor, SegmentEncodeStats, SegmentReader, SortedSegmentEncoder,
+    read_source_bytes, validate_source_region,
 };
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -65,11 +65,29 @@ impl SortedRunEncoder<Cursor<Vec<u8>>> {
 
 impl<S: Read + Write + Seek> SortedRunEncoder<S> {
     pub fn with_sink(
+        sink: S,
+        coverage_start: CommitSeq,
+        coverage_end: CommitSeq,
+        level: u8,
+        limits: ColumnarLimits,
+    ) -> Result<Self> {
+        Self::with_sink_and_codecs(
+            sink,
+            coverage_start,
+            coverage_end,
+            level,
+            limits,
+            Arc::new(ColumnCodecRegistry::with_builtins()),
+        )
+    }
+
+    pub fn with_sink_and_codecs(
         mut sink: S,
         coverage_start: CommitSeq,
         coverage_end: CommitSeq,
         level: u8,
         limits: ColumnarLimits,
+        codecs: Arc<ColumnCodecRegistry>,
     ) -> Result<Self> {
         validate_envelope(coverage_start, coverage_end, level)?;
         if sink.seek(SeekFrom::End(0)).map_err(io_error)? != 0 {
@@ -81,7 +99,12 @@ impl<S: Read + Write + Seek> SortedRunEncoder<S> {
         sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
         sink.write_all(&[0; HEADER_LEN]).map_err(io_error)?;
         Ok(Self {
-            inner: SortedSegmentEncoder::with_sink_at(sink, HEADER_LEN as u64, limits)?,
+            inner: SortedSegmentEncoder::with_sink_at_and_codecs(
+                sink,
+                HEADER_LEN as u64,
+                limits,
+                codecs,
+            )?,
             coverage_start,
             coverage_end,
             level,
@@ -208,6 +231,7 @@ pub struct ImmutableRun {
     level: u8,
     file_digest: Digest,
     file_crc32: u32,
+    codecs: Arc<ColumnCodecRegistry>,
 }
 
 impl ImmutableRun {
@@ -271,6 +295,22 @@ impl ImmutableRun {
         region: Range<u64>,
         limits: ColumnarLimits,
         cache: RowGroupCachePool,
+    ) -> Result<Self> {
+        Self::open_source_region_with_cache_and_codecs(
+            source,
+            region,
+            limits,
+            cache,
+            Arc::new(ColumnCodecRegistry::with_builtins()),
+        )
+    }
+
+    pub fn open_source_region_with_cache_and_codecs(
+        source: Arc<dyn ByteSource>,
+        region: Range<u64>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+        codecs: Arc<ColumnCodecRegistry>,
     ) -> Result<Self> {
         limits.validate()?;
         validate_source_region(source.as_ref(), &region).map_err(source_error)?;
@@ -337,11 +377,12 @@ impl ImmutableRun {
         let inner_end = inner_start
             .checked_add(inner_length as u64)
             .ok_or_else(|| corrupt("run inner source range overflow"))?;
-        let reader = SegmentReader::open_source_region_with_cache(
+        let reader = SegmentReader::open_source_region_with_cache_and_codecs(
             source.clone(),
             inner_start..inner_end,
             limits.clone(),
             cache,
+            codecs.clone(),
         )?;
         if reader.row_count() != row_count {
             return Err(corrupt("run row count does not match inner segment"));
@@ -358,6 +399,7 @@ impl ImmutableRun {
             level,
             file_digest,
             file_crc32,
+            codecs,
         })
     }
 
@@ -416,11 +458,12 @@ impl ImmutableRun {
 
     pub fn verify(&self) -> Result<()> {
         let cache = RowGroupCachePool::from_limits(&self.limits)?;
-        let reopened = Self::open_source_region_with_cache(
+        let reopened = Self::open_source_region_with_cache_and_codecs(
             self.source.clone(),
             self.region_start..self.region_end,
             self.limits.clone(),
             cache,
+            self.codecs.clone(),
         )?;
         if reopened.coverage_start != self.coverage_start
             || reopened.coverage_end != self.coverage_end

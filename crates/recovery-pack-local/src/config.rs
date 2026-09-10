@@ -38,6 +38,15 @@ impl Default for RecoveryPackConfig {
 }
 
 impl RecoveryPackConfig {
+    pub fn maximum_decoded_page_bytes(&self) -> Result<usize> {
+        self.max_record_bytes
+            .checked_add(crate::format::RECORD_HEADER_BYTES)
+            .map(|record_page| record_page.max(self.page_decoded_bytes))
+            .ok_or_else(|| {
+                StableError::new("RECOVERY_PACK_INVALID_CONFIG", "record size overflows")
+            })
+    }
+
     pub fn validate(&self) -> Result<()> {
         if !(4096..=1024 * 1024).contains(&self.page_decoded_bytes)
             || !(1..=64 * 1024 * 1024).contains(&self.max_record_bytes)
@@ -54,9 +63,7 @@ impl RecoveryPackConfig {
                 "recovery pack limits are outside supported bounded ranges",
             ));
         }
-        self.max_record_bytes.checked_add(16).ok_or_else(|| {
-            StableError::new("RECOVERY_PACK_INVALID_CONFIG", "record size overflows")
-        })?;
+        self.maximum_decoded_page_bytes()?;
         Ok(())
     }
 }

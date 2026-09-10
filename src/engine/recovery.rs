@@ -1,7 +1,10 @@
 //! Recovery coordination; the proof budget excludes business State and indexes.
 use super::*;
 use cognivium_common::{StableError, ordinal_proof::OrdinalProofTable, stream_io::DigestWriter};
-use cognivium_recovery_pack_local::{PackDescriptor, RecoveryPackCodecUsage};
+use cognivium_page_codec::PageCodecRuntime;
+use cognivium_recovery_pack_local::{
+    PackDescriptor, RecoveryPackCodecUsage, RecoveryPackResources,
+};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use cognivium_storage_api::{SnapshotReader, SnapshotRow};
 use std::io::BufWriter;
@@ -71,10 +74,16 @@ pub(super) struct RecoveryProof {
     pack_codec_usage: RecoveryPackCodecUsage,
     canonical_bytes: u64,
     budget: usize,
+    page_codecs: PageCodecRuntime,
 }
 
 impl RecoveryProof {
+    #[cfg(test)]
     pub fn new(config: &RecoveryConfig) -> Result<Self> {
+        Self::new_with_codecs(config, PageCodecRuntime::isolated_with_builtins())
+    }
+
+    pub fn new_with_codecs(config: &RecoveryConfig, page_codecs: PageCodecRuntime) -> Result<Self> {
         config.validate()?;
         Ok(Self {
             prefix: None,
@@ -83,6 +92,7 @@ impl RecoveryProof {
             pack_codec_usage: RecoveryPackCodecUsage::default(),
             canonical_bytes: 0,
             budget: config.proof_budget_bytes,
+            page_codecs,
         })
     }
 
@@ -165,12 +175,12 @@ impl RecoveryProof {
             ))
         })?;
         let mut prefix = OrdinalProofTable::new(remaining).map_err(proof_error)?;
+        let page_codecs = self.page_codecs.clone();
         let inspection = recovery_pack::visit(
             database_dir,
             &config.pack,
             &descriptor,
-            device_io,
-            context,
+            RecoveryPackResources::new(device_io, context, &page_codecs),
             |physical_seq, payload| {
                 let record = decode_pack_record(physical_seq, payload)?;
                 let digest = self.fingerprint(&record)?;
@@ -336,12 +346,16 @@ impl RecoveryProof {
         let migrate = authority::needs_migration(storage, head)?;
         let mut state = State::default();
         if let Some(descriptor) = self.pack.clone() {
+            let page_codecs = self.page_codecs.clone();
             let inspection = recovery_pack::visit(
                 &config.data_dir,
                 &config.recovery.pack,
                 &descriptor,
-                wal.device_io(),
-                IoContext::commit_recovery(),
+                RecoveryPackResources::new(
+                    wal.device_io(),
+                    IoContext::commit_recovery(),
+                    &page_codecs,
+                ),
                 |physical_seq, payload| {
                     let record = decode_pack_record(physical_seq, payload)?;
                     let digest = self.fingerprint(&record)?;
@@ -454,6 +468,7 @@ pub(super) fn visit_validated_records(
     expected: &wal::WalSnapshot,
     device_io: &DeviceIoGovernor,
     context: IoContext,
+    page_codecs: &PageCodecRuntime,
     mut visitor: impl FnMut(DurableRecord) -> Result<()>,
 ) -> Result<()> {
     let mut next_seq = 1_u64;
@@ -463,8 +478,7 @@ pub(super) fn visit_validated_records(
             &config.data_dir,
             &config.recovery.pack,
             &descriptor,
-            device_io,
-            context,
+            RecoveryPackResources::new(device_io, context, page_codecs),
             |physical_seq, payload| {
                 if physical_seq != next_seq {
                     return Err(corrupt_message("recovery history contains a sequence gap"));
@@ -508,6 +522,7 @@ pub(super) fn publish_checkpoint_pack(
     expected: &wal::WalSnapshot,
     storage: &LocalStorage,
     device_io: &DeviceIoGovernor,
+    page_codecs: &PageCodecRuntime,
 ) -> Result<cognivium_recovery_pack_local::PublishedPack> {
     if expected.head == 0 {
         return Err(Error::InvalidInput(
@@ -518,8 +533,7 @@ pub(super) fn publish_checkpoint_pack(
         &config.data_dir,
         &config.recovery.pack,
         expected.head,
-        device_io,
-        IoContext::maintenance(),
+        RecoveryPackResources::new(device_io, IoContext::maintenance(), page_codecs),
         #[cfg(feature = "fault-injection")]
         config.recovery_pack_faults.clone(),
         |sink| {
@@ -528,6 +542,7 @@ pub(super) fn publish_checkpoint_pack(
                 expected,
                 device_io,
                 IoContext::maintenance(),
+                page_codecs,
                 |record| {
                     let seq = record.commit_seq();
                     let payload = serde_json::to_vec(&record)?;
@@ -537,7 +552,7 @@ pub(super) fn publish_checkpoint_pack(
         },
     )?;
     let anchor = recovery_pack::anchor_from_descriptor(&published.descriptor)?;
-    let mut proof = RecoveryProof::new(&config.recovery)?;
+    let mut proof = RecoveryProof::new_with_codecs(&config.recovery, page_codecs.clone())?;
     proof.attach_anchor(
         &config.data_dir,
         &config.recovery,
@@ -559,6 +574,7 @@ pub(super) fn verify_stream(
     config: &DatabaseConfig,
     expected: &wal::WalSnapshot,
     device_io: &DeviceIoGovernor,
+    page_codecs: &PageCodecRuntime,
 ) -> Result<VerificationReport> {
     let mut state = State::default();
     visit_validated_records(
@@ -566,6 +582,7 @@ pub(super) fn verify_stream(
         expected,
         device_io,
         IoContext::maintenance(),
+        page_codecs,
         |record| {
             validate_semantic_record(&record)?;
             apply_durable_record(&mut state, record)

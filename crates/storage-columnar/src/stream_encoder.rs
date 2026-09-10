@@ -60,6 +60,13 @@ impl SortedSegmentEncoder<Cursor<Vec<u8>>> {
         Self::with_sink(Cursor::new(Vec::new()), limits)
     }
 
+    pub fn new_with_codecs(
+        limits: ColumnarLimits,
+        codecs: Arc<ColumnCodecRegistry>,
+    ) -> Result<Self> {
+        Self::with_sink_and_codecs(Cursor::new(Vec::new()), limits, codecs)
+    }
+
     pub fn finish(self) -> Result<(Vec<u8>, SegmentEncodeStats)> {
         self.finish_into()
             .map(|(sink, stats)| (sink.into_inner(), stats))
@@ -69,6 +76,14 @@ impl SortedSegmentEncoder<Cursor<Vec<u8>>> {
 impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
     pub fn with_sink(sink: S, limits: ColumnarLimits) -> Result<Self> {
         Self::with_sink_at(sink, 0, limits)
+    }
+
+    pub fn with_sink_and_codecs(
+        sink: S,
+        limits: ColumnarLimits,
+        codecs: Arc<ColumnCodecRegistry>,
+    ) -> Result<Self> {
+        Self::with_sink_at_and_codecs(sink, 0, limits, codecs)
     }
 
     pub fn with_sink_at(sink: S, region_start: u64, limits: ColumnarLimits) -> Result<Self> {

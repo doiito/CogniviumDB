@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
 use cognivium_membership::{FilterAlgorithm, FilterRegistry};
-use cognivium_page_codec::{PageCodec, PageCodecRegistry};
+use cognivium_page_codec::{PageCodec, PageCodecRegistry, PageCodecRuntime};
 
 pub const CODEC_DICTIONARY: u16 = 1;
 pub const CODEC_U32: u16 = 2;
@@ -37,11 +37,21 @@ pub trait ColumnCodec: Debug + Send + Sync {
     fn validate_parameters(&self, parameters: &[u8]) -> Result<()>;
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ColumnCodecRegistry {
     codecs: BTreeMap<u16, Arc<dyn ColumnCodec>>,
     filters: FilterRegistry,
-    page_codecs: Arc<PageCodecRegistry>,
+    page_codecs: PageCodecRuntime,
+}
+
+impl Default for ColumnCodecRegistry {
+    fn default() -> Self {
+        Self {
+            codecs: BTreeMap::new(),
+            filters: FilterRegistry::default(),
+            page_codecs: PageCodecRuntime::isolated(Arc::new(PageCodecRegistry::new())),
+        }
+    }
 }
 
 impl ColumnCodecRegistry {
@@ -50,9 +60,15 @@ impl ColumnCodecRegistry {
     }
 
     pub fn with_builtins() -> Self {
-        let mut registry = Self::new();
+        Self::with_builtins_and_page_codecs(PageCodecRuntime::isolated_with_builtins())
+    }
+
+    pub fn with_builtins_and_page_codecs(page_codecs: PageCodecRuntime) -> Self {
+        let mut registry = Self {
+            page_codecs,
+            ..Self::new()
+        };
         registry.filters = FilterRegistry::with_builtins();
-        registry.page_codecs = Arc::new(PageCodecRegistry::with_builtins());
         for (id, capability) in [
             (CODEC_DICTIONARY, ColumnCodecCapability::Dictionary),
             (CODEC_U32, ColumnCodecCapability::FixedWidth),
@@ -79,15 +95,15 @@ impl ColumnCodecRegistry {
     }
 
     pub fn register_page_codec(&mut self, codec: Arc<dyn PageCodec>) -> Result<()> {
-        Arc::make_mut(&mut self.page_codecs).register(codec)
+        self.page_codecs.register(codec)
     }
 
     pub fn page_codecs(&self) -> &PageCodecRegistry {
-        &self.page_codecs
+        self.page_codecs.registry()
     }
 
-    pub(crate) fn page_codecs_arc(&self) -> Arc<PageCodecRegistry> {
-        Arc::clone(&self.page_codecs)
+    pub fn page_codec_runtime(&self) -> &PageCodecRuntime {
+        &self.page_codecs
     }
 
     pub fn register(&mut self, codec: Arc<dyn ColumnCodec>) -> Result<()> {
@@ -243,6 +259,14 @@ mod tests {
             Ok(decoded_bytes.min(1))
         }
 
+        fn encoder_session_memory_bound(&self, _: usize) -> Result<usize> {
+            Ok(64)
+        }
+
+        fn decoder_session_memory_bound(&self, _: usize) -> Result<usize> {
+            Ok(64)
+        }
+
         fn encoder(&self) -> Result<Box<dyn PageCodecEncoder>> {
             Ok(Box::new(RepeatedByteSession))
         }
@@ -253,12 +277,13 @@ mod tests {
     }
 
     impl PageCodecEncoder for RepeatedByteSession {
-        fn encode(&mut self, decoded: &[u8]) -> Result<Vec<u8>> {
+        fn encode_into(&mut self, decoded: &[u8], encoded: &mut Vec<u8>) -> Result<()> {
             let Some(first) = decoded.first().copied() else {
-                return Ok(Vec::new());
+                return Ok(());
             };
             if decoded.iter().all(|byte| *byte == first) {
-                Ok(vec![first])
+                encoded.push(first);
+                Ok(())
             } else {
                 Err(StableError::new(
                     "PAGE_CODEC_FAILURE",
@@ -266,12 +291,21 @@ mod tests {
                 ))
             }
         }
+
+        fn retained_memory_bytes(&mut self) -> usize {
+            64
+        }
     }
 
     impl PageCodecDecoder for RepeatedByteSession {
-        fn decode(&mut self, encoded: &[u8], decoded_bytes: usize) -> Result<Vec<u8>> {
+        fn decode_into(
+            &mut self,
+            encoded: &[u8],
+            decoded_bytes: usize,
+            decoded: &mut Vec<u8>,
+        ) -> Result<()> {
             if decoded_bytes == 0 && encoded.is_empty() {
-                return Ok(Vec::new());
+                return Ok(());
             }
             if encoded.len() != 1 {
                 return Err(StableError::new(
@@ -279,7 +313,12 @@ mod tests {
                     "test codec payload is not canonical",
                 ));
             }
-            Ok(vec![encoded[0]; decoded_bytes])
+            decoded.resize(decoded_bytes, encoded[0]);
+            Ok(())
+        }
+
+        fn retained_memory_bytes(&mut self) -> usize {
+            64
         }
     }
 

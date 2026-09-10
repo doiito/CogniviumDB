@@ -1,7 +1,8 @@
 use std::io::{Cursor, Read, Seek, Write};
+use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
-use cognivium_storage_columnar::ColumnarLimits;
+use cognivium_storage_columnar::{ColumnCodecRegistry, ColumnarLimits};
 use cognivium_types::CommitSeq;
 
 use crate::cursor::PhysicalMergeCursor;
@@ -45,6 +46,22 @@ pub fn compact_run_into<S: Read + Write + Seek>(
     limits: ColumnarLimits,
     sink: S,
 ) -> Result<(S, CompactionBuildStats, RunEncodeStats)> {
+    compact_run_into_with_codecs(
+        runs,
+        output_level,
+        limits,
+        sink,
+        Arc::new(ColumnCodecRegistry::with_builtins()),
+    )
+}
+
+pub fn compact_run_into_with_codecs<S: Read + Write + Seek>(
+    runs: &[&ImmutableRun],
+    output_level: u8,
+    limits: ColumnarLimits,
+    sink: S,
+    codecs: Arc<ColumnCodecRegistry>,
+) -> Result<(S, CompactionBuildStats, RunEncodeStats)> {
     let first = runs.first().ok_or_else(|| {
         StableError::new("INVALID_COMPACTION", "compaction requires at least one run")
     })?;
@@ -57,7 +74,7 @@ pub fn compact_run_into<S: Read + Write + Seek>(
             "compaction inputs must share a level and output to the next level",
         ));
     }
-    merge_run_into(runs, output_level, limits, sink)
+    merge_run_into(runs, output_level, limits, sink, codecs)
 }
 
 /// Merge a contiguous time window without a level promotion or history removal.
@@ -66,6 +83,20 @@ pub fn coalesce_run_into<S: Read + Write + Seek>(
     runs: &[&ImmutableRun],
     limits: ColumnarLimits,
     sink: S,
+) -> Result<(S, CompactionBuildStats, RunEncodeStats)> {
+    coalesce_run_into_with_codecs(
+        runs,
+        limits,
+        sink,
+        Arc::new(ColumnCodecRegistry::with_builtins()),
+    )
+}
+
+pub fn coalesce_run_into_with_codecs<S: Read + Write + Seek>(
+    runs: &[&ImmutableRun],
+    limits: ColumnarLimits,
+    sink: S,
+    codecs: Arc<ColumnCodecRegistry>,
 ) -> Result<(S, CompactionBuildStats, RunEncodeStats)> {
     if runs.len() < 2 {
         return Err(StableError::new(
@@ -78,7 +109,7 @@ pub fn coalesce_run_into<S: Read + Write + Seek>(
         .map(|run| run.level())
         .max()
         .expect("two inputs");
-    merge_run_into(runs, output_level, limits, sink)
+    merge_run_into(runs, output_level, limits, sink, codecs)
 }
 
 fn merge_run_into<S: Read + Write + Seek>(
@@ -86,6 +117,7 @@ fn merge_run_into<S: Read + Write + Seek>(
     output_level: u8,
     limits: ColumnarLimits,
     sink: S,
+    codecs: Arc<ColumnCodecRegistry>,
 ) -> Result<(S, CompactionBuildStats, RunEncodeStats)> {
     let first = runs.first().expect("validated input count");
     for pair in runs.windows(2) {
@@ -117,8 +149,14 @@ fn merge_run_into<S: Read + Write + Seek>(
     let coverage_end = runs.last().expect("non-empty checked").coverage_end();
     let readers = runs.iter().map(|run| run.reader()).collect::<Vec<_>>();
     let mut cursor = PhysicalMergeCursor::new(&readers, Vec::new())?;
-    let mut encoder =
-        SortedRunEncoder::with_sink(sink, coverage_start, coverage_end, output_level, limits)?;
+    let mut encoder = SortedRunEncoder::with_sink_and_codecs(
+        sink,
+        coverage_start,
+        coverage_end,
+        output_level,
+        limits,
+        codecs,
+    )?;
     let mut output_rows = 0usize;
     while let Some(row) = cursor.next_row()? {
         if row.commit_seq < coverage_start || row.commit_seq > coverage_end {

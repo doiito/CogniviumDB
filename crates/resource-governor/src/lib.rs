@@ -100,6 +100,7 @@ mod tests {
     fn child_pools_borrow_but_cannot_cross_the_process_boundary() {
         let config = ResourceGovernorConfig {
             retained_memory_hard_bytes: 256,
+            page_codec_session_hard_bytes: 128,
             ..ResourceGovernorConfig::default()
         };
         let governor = ResourceGovernor::new(config).unwrap();

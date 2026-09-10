@@ -65,6 +65,7 @@ impl LocalStorage {
             std::iter::from_fn(move || cursor.next_row().transpose()),
             &self.config,
             &self.row_group_cache,
+            &self.column_codecs,
             &self.device_io,
         )?;
 
@@ -85,12 +86,13 @@ impl LocalStorage {
                 let ordinal = published.bindings.len();
                 let name = publisher::run_name(generation, ordinal);
                 let staged = publisher::stage_immutable(&self.directory, &name)?;
-                let mut encoder = SortedRunEncoder::with_sink(
+                let mut encoder = SortedRunEncoder::with_sink_and_codecs(
                     staged,
                     start,
                     binding.coverage_end,
                     binding.level,
                     self.config.columnar.clone(),
+                    self.column_codecs.clone(),
                 )?;
                 let mut cursor = old_runs[index].cursor();
                 while let Some(row) = cursor.next_row()? {
@@ -105,6 +107,7 @@ impl LocalStorage {
                     encoded,
                     self.config.columnar.clone(),
                     self.row_group_cache.clone(),
+                    self.column_codecs.clone(),
                     &self.device_io,
                 )?;
                 Ok((index, name, run))

@@ -42,17 +42,34 @@ pub trait PageCodec: Debug + Send + Sync {
     /// A hard upper bound used before invoking the encoder.
     fn maximum_encoded_bytes(&self, decoded_bytes: usize) -> Result<usize>;
 
+    /// Conservative retained-memory bound for one encoder session after it
+    /// has processed an input up to `maximum_decoded_bytes`.
+    fn encoder_session_memory_bound(&self, maximum_decoded_bytes: usize) -> Result<usize>;
+
+    /// Conservative retained-memory bound for one decoder session after it
+    /// has produced an output up to `maximum_decoded_bytes`.
+    fn decoder_session_memory_bound(&self, maximum_decoded_bytes: usize) -> Result<usize>;
+
     fn encoder(&self) -> Result<Box<dyn PageCodecEncoder>>;
 
     fn decoder(&self) -> Result<Box<dyn PageCodecDecoder>>;
 }
 
 pub trait PageCodecEncoder: Debug + Send {
-    fn encode(&mut self, decoded: &[u8]) -> Result<Vec<u8>>;
+    fn encode_into(&mut self, decoded: &[u8], encoded: &mut Vec<u8>) -> Result<()>;
+
+    fn retained_memory_bytes(&mut self) -> usize;
 }
 
 pub trait PageCodecDecoder: Debug + Send {
-    fn decode(&mut self, encoded: &[u8], decoded_bytes: usize) -> Result<Vec<u8>>;
+    fn decode_into(
+        &mut self,
+        encoded: &[u8],
+        decoded_bytes: usize,
+        decoded: &mut Vec<u8>,
+    ) -> Result<()>;
+
+    fn retained_memory_bytes(&mut self) -> usize;
 }
 
 #[derive(Debug, Clone)]
@@ -133,11 +150,14 @@ impl PageCodecRegistry {
             return Err(invalid("page codec ID and version are already registered"));
         }
         codec.maximum_encoded_bytes(0)?;
-        let mut encoder = codec.encoder()?;
-        let encoded = encoder.encode(&[])?;
-        let mut decoder = codec.decoder()?;
-        if !decoder.decode(&encoded, 0)?.is_empty() {
-            return Err(invalid("page codec empty-input probe is not reversible"));
+        let encoder_memory = codec.encoder_session_memory_bound(0)?;
+        let decoder_memory = codec.decoder_session_memory_bound(0)?;
+        if encoder_memory == 0
+            || decoder_memory == 0
+            || encoder_memory > isize::MAX as usize
+            || decoder_memory > isize::MAX as usize
+        {
+            return Err(invalid("page codec session-memory bound is invalid"));
         }
         self.codecs.insert(key, codec);
         Ok(())
@@ -183,6 +203,14 @@ mod tests {
             Ok(decoded_bytes)
         }
 
+        fn encoder_session_memory_bound(&self, _: usize) -> Result<usize> {
+            Ok(64)
+        }
+
+        fn decoder_session_memory_bound(&self, _: usize) -> Result<usize> {
+            Ok(64)
+        }
+
         fn encoder(&self) -> Result<Box<dyn PageCodecEncoder>> {
             Ok(Box::new(IdentitySession))
         }
@@ -193,14 +221,24 @@ mod tests {
     }
 
     impl PageCodecEncoder for IdentitySession {
-        fn encode(&mut self, decoded: &[u8]) -> Result<Vec<u8>> {
-            Ok(decoded.to_vec())
+        fn encode_into(&mut self, decoded: &[u8], encoded: &mut Vec<u8>) -> Result<()> {
+            encoded.extend_from_slice(decoded);
+            Ok(())
+        }
+
+        fn retained_memory_bytes(&mut self) -> usize {
+            64
         }
     }
 
     impl PageCodecDecoder for IdentitySession {
-        fn decode(&mut self, encoded: &[u8], _: usize) -> Result<Vec<u8>> {
-            Ok(encoded.to_vec())
+        fn decode_into(&mut self, encoded: &[u8], _: usize, decoded: &mut Vec<u8>) -> Result<()> {
+            decoded.extend_from_slice(encoded);
+            Ok(())
+        }
+
+        fn retained_memory_bytes(&mut self) -> usize {
+            64
         }
     }
 

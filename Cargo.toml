@@ -143,6 +143,7 @@ cognivium-query = { path = "crates/query" }
 cognivium-semantic = { path = "crates/semantic" }
 cognivium-storage-api = { path = "crates/storage-api" }
 cognivium-storage-columnar = { path = "crates/storage-columnar" }
+cognivium-page-codec = { path = "crates/page-codec" }
 cognivium-storage-local = { path = "crates/storage-local" }
 cognivium-wal = { path = "crates/wal" }
 cognivium-recovery-pack-local = { path = "crates/recovery-pack-local" }
