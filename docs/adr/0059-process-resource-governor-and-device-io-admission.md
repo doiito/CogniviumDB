@@ -93,3 +93,9 @@ storage contract 必须证明每次真实 file read 都经过 admission，成功
 父子并发、scheduler 模型、超限/超时/取消、线程上下文 unwind、文件截断和 Engine checkpoint/reopen/权威读取测试已通过。这里的 `completed_bytes_total` 是用户态 positioned source 完成字节，不是块设备物理读取；OS cache 命中仍会增加该值。
 
 当前根内存只实际覆盖 storage retained memtable；row-group/filter cache、Engine State、各索引热集/builder、WAL/recovery pack/backup copy、查询 scratch 和目录对象尚未全部持有父级 token。Manifest 元数据读取、WAL 与 artifact 文件 I/O 也尚未使用 device permit；多数据库同设备注册表与自动设备身份未实现。因此状态保持 Partial，真实 HDD、超缓存、混合维护、双原生性能及长稳门禁均未通过。
+
+## 无竞争准入优化设计
+
+首轮 production A/B 显示，现有 acquire 即使没有竞争也会分配 ticket、插入 `BTreeMap`、运行加权选择并再次删除 waiter；32 KiB 热缓存页读的固定成本显著。优化只缩短无排队路径，不降低任何硬边界：完成输入/deadline 校验并取得同一 state mutex 后，只有 `waiters.is_empty()` 且 operation/byte 均可容纳时才直接 admission。检查与 reservation 在同一临界区完成，因此新请求不能越过已经登记的 waiter，也不能和排队线程同时超额。
+
+直接路径与 scheduler 路径必须调用同一个 `admit` 记账函数，统一更新全局/class in-flight、峰值、admitted count/bytes 和 wait time。无 waiter 时不消耗加权 schedule slot；一旦任何请求排队，所有后来请求继续进入原公平队列。release、finish、cancel、deadline、故障与 snapshot 语义不变。测试须证明无竞争不产生 queued/ticket、存在 waiter 时直接路径关闭、容量仍受限且两条路径计数一致；之后在相同提交、相同文件和样本顺序下生成第二份报告，保留首轮不利数据。

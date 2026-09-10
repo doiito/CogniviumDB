@@ -1,0 +1,25 @@
+# Positioned I/O Governor 首轮验证
+
+本记录对应 ADR-0059 的首批 Base/Run positioned source 接入。它只量化准入层固定成本，不代表 Manifest、WAL、backup、artifact 或全进程内存已经完成。
+
+## 可复现输入
+
+- 基准源码提交：`f09d1fe1eb523ca276bb9c79672e3fde44d68ed0`。
+- 原始报告：[2026-09-10-io-governor-positioned-ab.json](performance-reports/2026-09-10-io-governor-positioned-ab.json)，SHA-256 `a435cb8f84eee6bf71134e73bbfd806475b3a7031c9f07155a570fb10e513dcd`。
+- production profile，30 对交替样本；相同 64 MiB 文件、offset、buffer 尺寸和结果 probe。baseline 直接使用 positioned read；governed 使用生产 `FileByteSource`。
+- 数据与报告位于 `/dev/sdd1` ext4 的 `/dev-data`，不是 `/tmp`。设备报告 Virtual Disk、`ROTA=1`，文件刚创建并同步，未清 OS cache；因此只能称持久虚拟工作盘上的热缓存分项。
+
+## 首轮结果与裁决
+
+| 请求序列 | baseline P50/P95 | governed P50/P95 | 配对均值变化与 95% 区间 | 裁决 |
+|---|---:|---:|---:|---|
+| 每样本 64×1 MiB 顺读 | 3.773/6.662 ms | 3.828/7.703 ms | +2.13%，-0.61%～+5.94% | 区间跨零，不证明回归或收益 |
+| 每样本 512×32 KiB 随机页读 | 508.5/600.3 µs | 812.0/922.2 µs | +57.54%，+52.25%～+61.54% | 固定准入成本过高，必须优化 |
+
+governed arm 完成 17,280 次、2,516,582,400 bytes，source 与 governor 计数完全一致；失败、取消和残留 in-flight 均为零。两臂合计 34,564 次进程 read syscall，`read_bytes=0` 说明样本主要命中 OS cache，不能推断物理盘读取。
+
+首轮实现为了统一公平性，把无竞争请求也完整送入 ticket/有序 waiter/scheduler 路径。ADR-0059 已增加同锁内直接 admission 设计：仅当没有已登记 waiter 且容量足够时绕过队列结构，竞争路径和全部公平/硬限额语义保持不变。优化后必须用新的输出文件重跑，首轮原始报告不得覆盖。
+
+## 未完成门禁
+
+尚未覆盖队列深度 1/2/4、并发查询与维护、checkpoint/recovery/backup 完整路径、冷缓存、超缓存规模、真实机械 HDD 和原生 ARM64。即使优化后热缓存固定成本下降，也不能据此启用 io_uring、Direct I/O、改变 Raw 默认或声称 HDD SLA 已通过。
