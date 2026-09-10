@@ -44,6 +44,10 @@ pub(super) fn validate_columnar_read_memory_resource_config(config: &DatabaseCon
             "point-filter cache",
             config.storage.columnar.max_filter_cache_bytes,
         ),
+        (
+            "row-group source buffer",
+            config.storage.columnar.max_row_group_bytes,
+        ),
     ] {
         config
             .resources

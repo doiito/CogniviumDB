@@ -19,8 +19,8 @@ use crate::format_v3;
 use crate::lazy::{LazyPhysicalRow, LazyReadCounters, LazyReadUsage, PayloadPageReader};
 use crate::model::{ColumnarLimits, GroupMetadata, GroupStorage, PhysicalRow, RowOperation};
 use crate::source::{
-    ByteSource, ByteSourceUsage, MemoryByteSource, SourceBytes, read_source_bytes,
-    validate_source_region,
+    ByteSource, ByteSourceUsage, GovernedSourceBytes, MemoryByteSource, columnar_source_error,
+    read_source_bytes_governed, validate_source_region,
 };
 
 #[derive(Debug, Clone)]
@@ -121,17 +121,23 @@ impl SegmentReader {
         cache: RowGroupCachePool,
         codec_registry: Arc<ColumnCodecRegistry>,
     ) -> Result<Self> {
-        validate_source_region(source.as_ref(), &region).map_err(source_error)?;
-        let is_v3 = format_v3::source_is_v3(source.as_ref(), &region)?;
+        validate_source_region(source.as_ref(), &region).map_err(columnar_source_error)?;
+        let is_v3 = format_v3::source_is_v3(source.as_ref(), &region, cache.read_memory())?;
         let parsed = if is_v3 {
             format_v3::parse_source(
                 source.as_ref(),
                 region.clone(),
                 &limits,
                 codec_registry.as_ref(),
+                cache.read_memory(),
             )?
         } else {
-            parse_source(source.as_ref(), region.clone(), &limits)?
+            parse_source(
+                source.as_ref(),
+                region.clone(),
+                &limits,
+                cache.read_memory(),
+            )?
         };
         let cache_registration = cache.register_segment(
             parsed.content_digest,
@@ -234,15 +240,25 @@ impl SegmentReader {
 
     pub fn verify(&self) -> Result<()> {
         let region = self.region_start..self.region_end;
-        let parsed = if format_v3::source_is_v3(self.source.as_ref(), &region)? {
+        let parsed = if format_v3::source_is_v3(
+            self.source.as_ref(),
+            &region,
+            self.decoded_groups.read_memory(),
+        )? {
             format_v3::parse_source(
                 self.source.as_ref(),
                 region,
                 &self.limits,
                 self.codec_registry.as_ref(),
+                self.decoded_groups.read_memory(),
             )?
         } else {
-            parse_source(self.source.as_ref(), region, &self.limits)?
+            parse_source(
+                self.source.as_ref(),
+                region,
+                &self.limits,
+                self.decoded_groups.read_memory(),
+            )?
         };
         if parsed.file_digest != self.file_digest || parsed.file_crc32 != self.file_crc32 {
             return Err(corrupt("columnar segment changed after it was opened"));
@@ -382,7 +398,7 @@ impl SegmentReader {
         }
     }
 
-    fn block(&self, group: &GroupMetadata) -> Result<SourceBytes<'_>> {
+    fn block(&self, group: &GroupMetadata) -> Result<GovernedSourceBytes<'_>> {
         let start = self
             .region_start
             .checked_add(
@@ -398,7 +414,13 @@ impl SegmentReader {
             .filter(|end| *end <= self.region_end)
             .ok_or_else(|| corrupt("row group source range is invalid"))?;
         debug_assert_eq!(end - start, group.length as u64);
-        read_source_bytes(self.source.as_ref(), start, group.length).map_err(source_error)
+        read_source_bytes_governed(
+            self.source.as_ref(),
+            start,
+            group.length,
+            self.decoded_groups.read_memory(),
+        )
+        .map_err(columnar_source_error)
     }
 
     fn decode_block(&self, group: &GroupMetadata, block: &[u8]) -> Result<Vec<PhysicalRow>> {
@@ -435,17 +457,22 @@ impl SegmentReader {
                     .collect())
             }
             GroupStorage::V3(layout) => {
-                let columns = format_v3::read_lazy_metadata_columns(
-                    self.source.as_ref(),
-                    self.region_start,
-                    layout,
-                    &self.limits,
-                )?;
                 let metadata_bytes = layout.columns[7]
                     .range
                     .end
                     .checked_sub(layout.columns[0].range.start)
                     .ok_or_else(|| corrupt("lazy metadata extent range is invalid"))?;
+                let _metadata = self
+                    .decoded_groups
+                    .read_memory()
+                    .reserve_lazy_decode(metadata_bytes)?;
+                let columns = format_v3::read_lazy_metadata_columns(
+                    self.source.as_ref(),
+                    self.region_start,
+                    layout,
+                    &self.limits,
+                    self.decoded_groups.read_memory(),
+                )?;
                 self.lazy_counters.record_metadata(1, metadata_bytes);
                 self.lazy_counters
                     .record_payload_available(layout.payload_logical_bytes);
@@ -463,6 +490,7 @@ impl SegmentReader {
                     &self.limits,
                     Arc::clone(&self.lazy_counters),
                     self.codec_registry.page_codec_runtime().clone(),
+                    self.decoded_groups.read_memory().clone(),
                 );
                 Ok(headers
                     .into_iter()
@@ -559,15 +587,4 @@ impl LazyRowCursor {
 
 fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("COLUMNAR_CORRUPT", message)
-}
-
-fn source_error(error: StableError) -> StableError {
-    StableError::new(
-        if error.code == "BYTE_SOURCE_LIMIT" {
-            "COLUMNAR_LIMIT"
-        } else {
-            "COLUMNAR_CORRUPT"
-        },
-        error.message,
-    )
 }

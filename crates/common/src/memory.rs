@@ -16,7 +16,7 @@ struct Budget {
 #[derive(Debug, Clone)]
 pub struct SharedMemoryBudget(Arc<Budget>);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct MemoryUsage {
     pub used: usize,
     pub peak: usize,

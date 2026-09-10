@@ -71,17 +71,22 @@ impl SegmentReader {
         id: &ResourceId,
         snapshot: CommitSeq,
     ) -> Result<Option<LazyPhysicalRow>> {
-        let columns = format_v3::read_lazy_metadata_columns(
-            self.source.as_ref(),
-            self.region_start,
-            layout,
-            &self.limits,
-        )?;
         let metadata_bytes = layout.columns[7]
             .range
             .end
             .checked_sub(layout.columns[0].range.start)
             .ok_or_else(|| corrupt("point metadata extent range is invalid"))?;
+        let _metadata = self
+            .decoded_groups
+            .read_memory()
+            .reserve_lazy_decode(metadata_bytes)?;
+        let columns = format_v3::read_lazy_metadata_columns(
+            self.source.as_ref(),
+            self.region_start,
+            layout,
+            &self.limits,
+            self.decoded_groups.read_memory(),
+        )?;
         self.lazy_counters.record_metadata(1, metadata_bytes);
         self.lazy_counters
             .record_payload_available(layout.payload_logical_bytes);
@@ -104,6 +109,7 @@ impl SegmentReader {
             &self.limits,
             Arc::clone(&self.lazy_counters),
             self.codec_registry.page_codec_runtime().clone(),
+            self.decoded_groups.read_memory().clone(),
         );
         Ok(Some(LazyPhysicalRow::paged(header, page_reader, range)))
     }

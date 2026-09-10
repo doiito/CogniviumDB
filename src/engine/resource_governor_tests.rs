@@ -43,7 +43,7 @@ fn invalid_process_memory_fails_before_creating_the_database_directory() {
 }
 
 #[test]
-fn undersized_process_memory_for_columnar_cache_fails_before_directory_creation() {
+fn undersized_process_memory_for_columnar_readers_fails_before_directory_creation() {
     let parent = tempfile::tempdir().unwrap();
     for (name, configure) in [
         (
@@ -58,6 +58,12 @@ fn undersized_process_memory_for_columnar_cache_fails_before_directory_creation(
                 config.storage.columnar.max_filter_cache_bytes = 512 * 1024 * 1024;
             }) as fn(&mut DatabaseConfig),
         ),
+        (
+            "source-buffer",
+            (|config: &mut DatabaseConfig| {
+                config.storage.columnar.max_row_group_bytes = 512 * 1024 * 1024;
+            }) as fn(&mut DatabaseConfig),
+        ),
     ] {
         let path = parent.path().join(name);
         let mut config = DatabaseConfig::new(&path);
@@ -67,7 +73,7 @@ fn undersized_process_memory_for_columnar_cache_fails_before_directory_creation(
         configure(&mut config);
         assert!(matches!(
             Database::open(config),
-            Err(Error::InvalidInput(message)) if message.contains("cache memory limit")
+            Err(Error::InvalidInput(message)) if message.contains("memory limit")
         ));
         assert!(!path.exists());
     }
@@ -158,6 +164,12 @@ fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
 
     let read_metrics = reopened.metrics().unwrap();
     assert!(read_metrics.storage_row_group_cache_resident_memory_peak_bytes > 0);
+    assert_eq!(read_metrics.storage_source_buffer_memory.used, 0);
+    assert!(read_metrics.storage_source_buffer_memory.peak > 0);
+    assert_eq!(
+        read_metrics.storage_source_buffer_memory.limit,
+        read_metrics.resource_governor.retained_memory.limit
+    );
     assert!(
         read_metrics.storage_row_group_cache_resident_memory_used_bytes
             <= read_metrics.storage_row_group_cache_resident_memory_limit_bytes
@@ -170,6 +182,10 @@ fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
     assert!(
         read_metrics.resource_governor.retained_memory.peak
             >= read_metrics.storage_row_group_cache_resident_memory_peak_bytes
+    );
+    assert!(
+        read_metrics.resource_governor.retained_memory.peak
+            >= read_metrics.storage_source_buffer_memory.peak
     );
 
     let backup_parent = tempfile::tempdir().unwrap();

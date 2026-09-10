@@ -306,6 +306,12 @@ impl Database {
                 .row_group_cache_transient_memory_peak_bytes,
             storage_row_group_cache_transient_memory_limit_bytes: storage
                 .row_group_cache_transient_memory_limit_bytes,
+            storage_source_buffer_memory: storage.source_buffer_memory,
+            storage_source_buffer_memory_rejections: storage.source_buffer_memory_rejections,
+            storage_lazy_extent_memory: storage.lazy_extent_memory,
+            storage_lazy_extent_memory_rejections: storage.lazy_extent_memory_rejections,
+            storage_lazy_decode_memory: storage.lazy_decode_memory,
+            storage_lazy_decode_memory_rejections: storage.lazy_decode_memory_rejections,
             storage_source_file_readers: storage.source_file_readers,
             storage_source_memory_readers: storage.source_memory_readers,
             storage_source_other_readers: storage.source_other_readers,

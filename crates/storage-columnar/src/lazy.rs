@@ -2,13 +2,14 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cognivium_common::{Result, Retained, StableError};
+use cognivium_common::{MemoryReservation, Result, Retained, StableError};
 use cognivium_page_codec::{PageCodecDecoderPool, PageCodecRuntime};
 
 use crate::cache::SharedDecodedRows;
 use crate::codec_usage::PayloadCodecUsage;
 use crate::model::{ColumnarLimits, PhysicalRow, RowHeader, V3PayloadPage};
-use crate::source::{ByteSource, read_source_bytes};
+use crate::read_memory::ReadMemoryPool;
+use crate::source::{ByteSource, columnar_source_error, read_source_bytes_governed};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LazyReadUsage {
@@ -297,6 +298,7 @@ pub(crate) struct PayloadPageReader {
     limits: ColumnarLimits,
     counters: Arc<LazyReadCounters>,
     page_codecs: PageCodecRuntime,
+    read_memory: ReadMemoryPool,
     cached: Mutex<Option<CachedExtent>>,
 }
 
@@ -306,6 +308,7 @@ struct CachedExtent {
     end_page: usize,
     logical_start: usize,
     bytes: Vec<u8>,
+    _reservation: MemoryReservation,
 }
 
 impl CachedExtent {
@@ -322,6 +325,7 @@ impl PayloadPageReader {
         limits: &ColumnarLimits,
         counters: Arc<LazyReadCounters>,
         page_codecs: PageCodecRuntime,
+        read_memory: ReadMemoryPool,
     ) -> Arc<Self> {
         Arc::new(Self {
             source,
@@ -330,6 +334,7 @@ impl PayloadPageReader {
             limits: limits.clone(),
             counters,
             page_codecs,
+            read_memory,
             cached: Mutex::new(None),
         })
     }
@@ -479,6 +484,11 @@ impl PayloadPageReader {
             .checked_sub(logical_start)
             .filter(|bytes| *bytes <= self.limits.max_read_extent_bytes)
             .ok_or_else(|| limit("lazy decoded extent exceeds configured maximum"))?;
+        let maximum_page_bytes = self.pages[first_page..end_page]
+            .iter()
+            .map(|page| page.logical_range.len())
+            .max()
+            .ok_or_else(|| corrupt("lazy payload extent has no pages"))?;
         let source_start = self
             .region_start
             .checked_add(
@@ -486,8 +496,18 @@ impl PayloadPageReader {
                     .map_err(|_| corrupt("lazy payload extent offset exceeds address space"))?,
             )
             .ok_or_else(|| corrupt("lazy payload extent source offset overflow"))?;
-        let bytes = read_source_bytes(self.source.as_ref(), source_start, read_bytes)
-            .map_err(payload_source_error)?;
+        // The previous single-slot extent cannot serve this request. Release it
+        // before admission so replacement does not require two resident extents.
+        drop(cached.take());
+        let extent_reservation = self.read_memory.reserve_lazy_extent(decoded_capacity)?;
+        let _page_decode = self.read_memory.reserve_lazy_decode(maximum_page_bytes)?;
+        let bytes = read_source_bytes_governed(
+            self.source.as_ref(),
+            source_start,
+            read_bytes,
+            &self.read_memory,
+        )
+        .map_err(columnar_source_error)?;
         let mut decoded = Vec::new();
         decoded
             .try_reserve_exact(decoded_capacity)
@@ -538,6 +558,7 @@ impl PayloadPageReader {
             end_page,
             logical_start,
             bytes: decoded,
+            _reservation: extent_reservation,
         });
         Ok(())
     }
@@ -573,17 +594,6 @@ impl PayloadPageReader {
         );
         Ok(())
     }
-}
-
-fn payload_source_error(error: StableError) -> StableError {
-    StableError::new(
-        if error.code == "BYTE_SOURCE_LIMIT" {
-            "COLUMNAR_LIMIT"
-        } else {
-            "COLUMNAR_CORRUPT"
-        },
-        error.message,
-    )
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {

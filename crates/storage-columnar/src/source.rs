@@ -3,7 +3,9 @@ use std::io::{Error, ErrorKind};
 use std::ops::{Deref, Range};
 use std::sync::Arc;
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{MemoryReservation, Result, StableError};
+
+use crate::read_memory::ReadMemoryPool;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ByteSourceUsage {
@@ -109,6 +111,20 @@ impl Deref for SourceBytes<'_> {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct GovernedSourceBytes<'a> {
+    bytes: SourceBytes<'a>,
+    _reservation: Option<MemoryReservation>,
+}
+
+impl Deref for GovernedSourceBytes<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        &self.bytes
+    }
+}
+
 pub fn read_source_bytes(
     source: &dyn ByteSource,
     offset: u64,
@@ -130,6 +146,45 @@ pub fn read_source_bytes(
         .read_exact_at(offset, &mut bytes)
         .map_err(source_io_error)?;
     Ok(SourceBytes::Owned(bytes))
+}
+
+pub(crate) fn read_source_bytes_governed<'a>(
+    source: &'a dyn ByteSource,
+    offset: u64,
+    length: usize,
+    memory: &ReadMemoryPool,
+) -> Result<GovernedSourceBytes<'a>> {
+    validate_source_range(source, offset, length)?;
+    if let Some(bytes) = source.resident_slice(offset, length) {
+        if bytes.len() != length {
+            return Err(corrupt("byte source returned an invalid resident slice"));
+        }
+        return Ok(GovernedSourceBytes {
+            bytes: SourceBytes::Borrowed(bytes),
+            _reservation: None,
+        });
+    }
+    let reservation = memory.reserve_source(length)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| limit("byte source allocation exceeds the address space"))?;
+    bytes.resize(length, 0);
+    source
+        .read_exact_at(offset, &mut bytes)
+        .map_err(source_io_error)?;
+    Ok(GovernedSourceBytes {
+        bytes: SourceBytes::Owned(bytes),
+        _reservation: Some(reservation),
+    })
+}
+
+pub(crate) fn columnar_source_error(error: StableError) -> StableError {
+    match error.code.as_str() {
+        "BYTE_SOURCE_LIMIT" => StableError::new("COLUMNAR_LIMIT", error.message),
+        "COLUMNAR_READ_MEMORY" => error,
+        _ => StableError::new("COLUMNAR_CORRUPT", error.message),
+    }
 }
 
 pub fn validate_source_region(source: &dyn ByteSource, region: &Range<u64>) -> Result<()> {
@@ -164,7 +219,31 @@ fn limit(message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use cognivium_common::SharedMemoryBudget;
+
     use super::*;
+    use crate::read_memory::ReadMemoryPool;
+
+    #[derive(Debug)]
+    struct CountingSource {
+        bytes: Vec<u8>,
+        calls: AtomicU64,
+    }
+
+    impl ByteSource for CountingSource {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let start = usize::try_from(offset).unwrap();
+            buffer.copy_from_slice(&self.bytes[start..start + buffer.len()]);
+            Ok(())
+        }
+    }
 
     #[test]
     fn memory_source_checks_eof_and_offset_overflow_before_access() {
@@ -183,5 +262,42 @@ mod tests {
             validate_source_region(&source, &reversed).unwrap_err().code,
             "BYTE_SOURCE_CORRUPT"
         );
+    }
+
+    #[test]
+    fn governed_owned_read_admits_before_io_and_releases_with_bytes() {
+        let parent = SharedMemoryBudget::new(16);
+        let memory = ReadMemoryPool::new(&parent);
+        let source = CountingSource {
+            bytes: vec![7; 16],
+            calls: AtomicU64::new(0),
+        };
+        let competing = parent.reserve(1).unwrap();
+        let error = read_source_bytes_governed(&source, 0, 16, &memory).unwrap_err();
+        assert_eq!(error.code, "COLUMNAR_READ_MEMORY");
+        assert!(error.retryable);
+        assert_eq!(source.calls.load(Ordering::Relaxed), 0);
+        assert_eq!(memory.usage().source_rejections, 1);
+        drop(competing);
+
+        let bytes = read_source_bytes_governed(&source, 0, 16, &memory).unwrap();
+        assert_eq!(&*bytes, &[7; 16]);
+        assert_eq!(source.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(memory.usage().source.used, 16);
+        drop(bytes);
+        assert_eq!(memory.usage().source.used, 0);
+        assert_eq!(parent.usage().used, 0);
+    }
+
+    #[test]
+    fn governed_resident_slice_has_no_duplicate_source_charge() {
+        let parent = SharedMemoryBudget::new(1);
+        let memory = ReadMemoryPool::new(&parent);
+        let source = MemoryByteSource::from_vec(vec![1, 2, 3, 4]);
+        let bytes = read_source_bytes_governed(&source, 1, 2, &memory).unwrap();
+        assert_eq!(&*bytes, &[2, 3]);
+        assert_eq!(memory.usage().source.used, 0);
+        assert_eq!(memory.usage().source.peak, 0);
+        assert_eq!(parent.usage().peak, 0);
     }
 }

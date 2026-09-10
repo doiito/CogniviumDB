@@ -10,6 +10,7 @@ mod lazy;
 mod model;
 mod payload_codec;
 mod point_filter;
+mod read_memory;
 mod reader;
 mod source;
 mod stream_encoder;
@@ -212,6 +213,7 @@ mod tests {
             SegmentReader::build(rows.into_iter().rev().collect(), limits()).unwrap();
         assert_eq!(bytes, reordered);
         assert_eq!(reader.row_count(), 6);
+        assert_eq!(reader.cache_usage().unwrap().source_buffer_memory.peak, 0);
         assert_eq!(reader.min_commit(), CommitSeq(1));
         assert_eq!(reader.max_commit(), CommitSeq(6));
         assert_eq!(reader.all_rows().unwrap(), reopened.all_rows().unwrap());
@@ -252,7 +254,7 @@ mod tests {
         ];
         let bytes = crate::codec::encode_v2_fixture(rows.clone(), &limits()).unwrap();
         assert_eq!(&bytes[..8], b"CVCLSG02");
-        let reader = SegmentReader::open(bytes, limits()).unwrap();
+        let reader = SegmentReader::open(bytes.clone(), limits()).unwrap();
         assert_eq!(reader.format_major(), 2);
         assert_eq!(reader.all_rows().unwrap(), rows);
         let mut lazy = reader.lazy_cursor();
@@ -261,6 +263,19 @@ mod tests {
             materialized.push(row.materialize().unwrap());
         }
         assert_eq!(materialized, rows);
+
+        let source = Arc::new(CountingSource::new(bytes.clone()));
+        let cache = RowGroupCachePool::from_limits(&limits()).unwrap();
+        let file_reader = SegmentReader::open_source_region_with_cache(
+            source,
+            0..bytes.len() as u64,
+            limits(),
+            cache.clone(),
+        )
+        .unwrap();
+        assert_eq!(file_reader.format_major(), 2);
+        assert!(cache.usage().unwrap().source_buffer_memory.peak > 0);
+        assert_eq!(cache.usage().unwrap().source_buffer_memory.used, 0);
     }
 
     #[test]
@@ -286,7 +301,7 @@ mod tests {
             source.clone(),
             0..encoded.len() as u64,
             configured,
-            cache,
+            cache.clone(),
         )
         .unwrap();
         assert_eq!(reader.format_major(), 3);
@@ -337,9 +352,11 @@ mod tests {
             Arc::new(CountingSource::new(encoded.clone())),
             0..encoded.len() as u64,
             configured,
-            cache,
+            cache.clone(),
         )
         .unwrap();
+        assert_eq!(cache.usage().unwrap().source_buffer_memory.used, 0);
+        assert!(cache.usage().unwrap().source_buffer_memory.peak > 0);
         let mut cursor = reader.lazy_cursor();
         let first = cursor.next_row().unwrap().unwrap();
         let second = cursor.next_row().unwrap().unwrap();
@@ -350,6 +367,16 @@ mod tests {
         assert_eq!(usage.payload_read_extents, 1);
         assert_eq!(usage.payload_read_pages, 1);
         assert_eq!(usage.payload_extent_cache_hits, 1);
+        let memory = cache.usage().unwrap();
+        assert!(memory.lazy_extent_memory.used > 0);
+        assert!(memory.lazy_extent_memory.peak <= memory.lazy_extent_memory.limit);
+        assert_eq!(memory.lazy_decode_memory.used, 0);
+        assert!(memory.lazy_decode_memory.peak > 0);
+        assert_eq!(memory.source_buffer_memory.used, 0);
+        drop(first);
+        drop(second);
+        drop(cursor);
+        assert_eq!(cache.usage().unwrap().lazy_extent_memory.used, 0);
     }
 
     #[test]
@@ -378,7 +405,7 @@ mod tests {
             source.clone(),
             0..encoded.len() as u64,
             configured,
-            cache,
+            cache.clone(),
         )
         .unwrap();
         let row = reader.lazy_cursor().next_row().unwrap().unwrap();
@@ -390,6 +417,10 @@ mod tests {
         assert_eq!(usage.payload_codec.encoded_crc_calls, 1);
         assert_eq!(usage.payload_codec.errors, 1);
         assert!(usage.payload_codec.invariants_hold());
+        let memory = cache.usage().unwrap();
+        assert_eq!(memory.source_buffer_memory.used, 0);
+        assert_eq!(memory.lazy_extent_memory.used, 0);
+        assert_eq!(memory.lazy_decode_memory.used, 0);
     }
 
     #[test]
@@ -661,6 +692,108 @@ mod tests {
     }
 
     #[test]
+    fn source_buffer_rejection_follows_row_admission_but_precedes_io() {
+        let mut bounded = limits();
+        bounded.row_group_rows = 2;
+        bounded.max_cached_row_groups = 2;
+        bounded.max_cached_row_group_bytes = 900_000;
+        let rows = vec![
+            row("source-a", 1, "type", RowOperation::Put),
+            row("source-b", 2, "type", RowOperation::Put),
+        ];
+        let encoded = SegmentReader::build_sorted(rows.clone(), bounded.clone())
+            .unwrap()
+            .0;
+        let source = Arc::new(CountingSource::new(encoded.clone()));
+        let parent = cognivium_common::SharedMemoryBudget::new(2 * 1024 * 1024);
+        let cache = RowGroupCachePool::from_limits_with_memory(&bounded, parent.clone()).unwrap();
+        let reader = SegmentReader::open_source_region_with_cache(
+            source.clone(),
+            0..encoded.len() as u64,
+            bounded,
+            cache.clone(),
+        )
+        .unwrap();
+        let decoded = cache.usage().unwrap().registered_estimated_bytes;
+        let competing = parent.reserve(parent.usage().limit - decoded).unwrap();
+        let before = source.usage();
+        let error = reader.all_rows().unwrap_err();
+        assert_eq!(error.code, "COLUMNAR_READ_MEMORY");
+        assert!(error.retryable);
+        assert_eq!(source.usage(), before);
+        let usage = cache.usage().unwrap();
+        assert_eq!(usage.source_buffer_memory_rejections, 1);
+        assert_eq!(usage.source_buffer_memory.used, 0);
+        assert_eq!(usage.resident_memory_used_bytes, 0);
+
+        drop(competing);
+        assert_eq!(reader.all_rows().unwrap(), rows);
+        assert!(source.usage().read_calls > before.read_calls);
+        assert_eq!(cache.usage().unwrap().source_buffer_memory.used, 0);
+    }
+
+    #[test]
+    fn lazy_metadata_and_extent_reject_before_io_then_release_last_owner() {
+        let mut bounded = limits();
+        bounded.row_group_rows = 2;
+        bounded.payload_page_bytes = 64;
+        bounded.max_read_extent_bytes = 128;
+        let rows = vec![PhysicalRow {
+            resource_id: ResourceId::parse("lazy-memory").unwrap(),
+            commit_seq: CommitSeq(1),
+            type_url: "type".into(),
+            schema_version: 1,
+            operation: RowOperation::Put,
+            payload: vec![9; 200],
+        }];
+        let encoded = SegmentReader::build_sorted(rows.clone(), bounded.clone())
+            .unwrap()
+            .0;
+        let source = Arc::new(CountingSource::new(encoded.clone()));
+        let parent = cognivium_common::SharedMemoryBudget::new(1024 * 1024);
+        let cache = RowGroupCachePool::from_limits_with_memory(&bounded, parent.clone()).unwrap();
+        let reader = SegmentReader::open_source_region_with_cache(
+            source.clone(),
+            0..encoded.len() as u64,
+            bounded,
+            cache.clone(),
+        )
+        .unwrap();
+
+        let held = parent.reserve(parent.usage().limit).unwrap();
+        let before_metadata = source.usage();
+        let error = reader
+            .visible_lazy(&ResourceId::parse("lazy-memory").unwrap(), CommitSeq(1))
+            .unwrap_err();
+        assert_eq!(error.code, "COLUMNAR_READ_MEMORY");
+        assert_eq!(source.usage(), before_metadata);
+        assert_eq!(cache.usage().unwrap().lazy_decode_memory_rejections, 1);
+        drop(held);
+
+        let lazy = reader
+            .visible_lazy(&ResourceId::parse("lazy-memory").unwrap(), CommitSeq(1))
+            .unwrap()
+            .unwrap();
+        let held = parent.reserve(parent.usage().limit).unwrap();
+        let before_payload = source.usage();
+        let error = lazy.materialize().unwrap_err();
+        assert_eq!(error.code, "COLUMNAR_READ_MEMORY");
+        assert_eq!(source.usage(), before_payload);
+        assert_eq!(cache.usage().unwrap().lazy_extent_memory_rejections, 1);
+        drop(held);
+
+        assert_eq!(lazy.materialize().unwrap(), rows[0]);
+        let usage = cache.usage().unwrap();
+        assert!(usage.lazy_extent_memory.used > 0);
+        assert_eq!(usage.source_buffer_memory.used, 0);
+        assert_eq!(usage.lazy_decode_memory.used, 0);
+        assert!(parent.usage().used >= usage.lazy_extent_memory.used);
+        drop(lazy);
+        assert_eq!(cache.usage().unwrap().lazy_extent_memory.used, 0);
+        assert_eq!(parent.usage().used, 0);
+    }
+
+    #[test]
     fn source_errors_and_oversized_group_fail_before_group_allocation() {
         let cache = RowGroupCachePool::from_limits(&limits()).unwrap();
         assert_eq!(
@@ -668,12 +801,14 @@ mod tests {
                 Arc::new(FailingSource { length: 1_000 }),
                 0..1_000,
                 limits(),
-                cache,
+                cache.clone(),
             )
             .unwrap_err()
             .code,
             "COLUMNAR_CORRUPT"
         );
+        assert_eq!(cache.usage().unwrap().source_buffer_memory.used, 0);
+        assert!(cache.usage().unwrap().source_buffer_memory.peak > 0);
 
         let mut bounded = limits();
         bounded.row_group_rows = 1;

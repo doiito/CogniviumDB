@@ -63,6 +63,9 @@ impl StorageResources {
             .max_cached_row_group_bytes
             .checked_add(config.columnar.max_filter_cache_bytes)
             .and_then(|bytes| bytes.checked_add(config.columnar.max_row_group_bytes))
+            .and_then(|bytes| bytes.checked_add(config.columnar.max_row_group_bytes))
+            .and_then(|bytes| bytes.checked_add(config.columnar.max_row_group_bytes))
+            .and_then(|bytes| bytes.checked_add(config.columnar.max_read_extent_bytes))
             .ok_or_else(|| {
                 StableError::new(
                     "INVALID_STORAGE_RESOURCES",
@@ -97,10 +100,11 @@ impl StorageResources {
         let columnar_limit = self.columnar_read_memory.usage().limit;
         if columnar_limit < config.columnar.max_cached_row_group_bytes
             || columnar_limit < config.columnar.max_filter_cache_bytes
+            || columnar_limit < config.columnar.max_row_group_bytes
         {
             return Err(StableError::new(
                 "INVALID_STORAGE_RESOURCES",
-                "storage columnar-read pool is smaller than a configured cache limit",
+                "storage columnar-read pool is smaller than a configured cache or source-buffer limit",
             ));
         }
         self.device_io.config().validate()

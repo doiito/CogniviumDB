@@ -22,7 +22,11 @@ use crate::model::{
 use crate::payload_codec::{PAGE_CODEC_RAW, PageDescriptor, decode_checked_accounted};
 #[cfg(test)]
 use crate::payload_codec::{PAGE_CODEC_VERSION, PAGE_CODEC_ZSTD, decode_checked};
-use crate::source::{ByteSource, SourceBytes, read_source_bytes, validate_source_region};
+use crate::read_memory::ReadMemoryPool;
+use crate::source::{
+    ByteSource, GovernedSourceBytes, columnar_source_error, read_source_bytes_governed,
+    validate_source_region,
+};
 
 const FILE_MAGIC: &[u8; 8] = b"CVCLSG03";
 const BLOCK_MAGIC: &[u8; 8] = b"CVCLBL03";
@@ -102,13 +106,18 @@ struct ParsedBlock {
     payload_codec_usage: PayloadCodecUsage,
 }
 
-pub(crate) fn source_is_v3(source: &dyn ByteSource, region: &Range<u64>) -> Result<bool> {
-    validate_source_region(source, region).map_err(source_error)?;
+pub(crate) fn source_is_v3(
+    source: &dyn ByteSource,
+    region: &Range<u64>,
+    memory: &ReadMemoryPool,
+) -> Result<bool> {
+    validate_source_region(source, region).map_err(columnar_source_error)?;
     if region.end.saturating_sub(region.start) < FILE_MAGIC.len() as u64 {
         return Ok(false);
     }
     Ok(
-        &*read_source_bytes(source, region.start, FILE_MAGIC.len()).map_err(source_error)?
+        &*read_source_bytes_governed(source, region.start, FILE_MAGIC.len(), memory)
+            .map_err(columnar_source_error)?
             == FILE_MAGIC,
     )
 }
@@ -672,9 +681,10 @@ pub(crate) fn parse_source(
     region: Range<u64>,
     limits: &ColumnarLimits,
     codecs: &ColumnCodecRegistry,
+    memory: &ReadMemoryPool,
 ) -> Result<ParsedSegment> {
     limits.validate()?;
-    validate_source_region(source, &region).map_err(source_error)?;
+    validate_source_region(source, &region).map_err(columnar_source_error)?;
     let segment_len = to_usize(
         region
             .end
@@ -687,7 +697,7 @@ pub(crate) fn parse_source(
     if segment_len < HEADER_LEN + DIRECTORY_HEADER_LEN + FOOTER_LEN {
         return Err(corrupt("segment is truncated"));
     }
-    let header = read_region(source, &region, 0, HEADER_LEN)?;
+    let header = read_region(source, &region, 0, HEADER_LEN, memory)?;
     if header.get(..8) != Some(FILE_MAGIC.as_slice())
         || read_u16_at(&header, 8)? != MAJOR
         || read_u16_at(&header, 10)? > MINOR
@@ -727,7 +737,7 @@ pub(crate) fn parse_source(
     let footer_offset = segment_len
         .checked_sub(FOOTER_LEN)
         .ok_or_else(|| corrupt("segment footer is truncated"))?;
-    let footer = read_region(source, &region, footer_offset, FOOTER_LEN)?;
+    let footer = read_region(source, &region, footer_offset, FOOTER_LEN, memory)?;
     verify_footer(&footer, segment_len, directory_offset)?;
     let content_digest: [u8; 32] = footer[24..56]
         .try_into()
@@ -747,7 +757,7 @@ pub(crate) fn parse_source(
     {
         return Err(corrupt("segment directory is invalid"));
     }
-    let directory = read_region(source, &region, directory_offset, directory_len)?;
+    let directory = read_region(source, &region, directory_offset, directory_len, memory)?;
     if directory.get(..8) != Some(DIRECTORY_MAGIC.as_slice())
         || to_usize(read_u32_at(&directory, 8)?.into())? != group_count
         || read_u32_at(&directory, 12)? != 0
@@ -789,7 +799,7 @@ pub(crate) fn parse_source(
             .checked_add(length)
             .filter(|end| *end <= directory_offset)
             .ok_or_else(|| corrupt("row group range is invalid"))?;
-        let block = read_region(source, &region, offset, length)?;
+        let block = read_region(source, &region, offset, length, memory)?;
         content_hasher.update(&block);
         file_hasher.update(&block);
         file_crc.update(&block);
@@ -1232,6 +1242,7 @@ pub(crate) fn read_lazy_metadata_columns(
     region_start: u64,
     layout: &V3GroupLayout,
     limits: &ColumnarLimits,
+    memory: &ReadMemoryPool,
 ) -> Result<[Vec<u8>; AUTHORITY_COLUMN_COUNT - 1]> {
     let mut columns: [Vec<u8>; AUTHORITY_COLUMN_COUNT - 1] = Default::default();
     let locations = &layout.columns[..AUTHORITY_COLUMN_COUNT - 1];
@@ -1252,7 +1263,8 @@ pub(crate) fn read_lazy_metadata_columns(
     let source_start = region_start
         .checked_add(to_u64(extent_start)?)
         .ok_or_else(|| corrupt("v3 authority metadata source offset overflow"))?;
-    let extent = read_source_bytes(source, source_start, extent_len).map_err(source_error)?;
+    let extent = read_source_bytes_governed(source, source_start, extent_len, memory)
+        .map_err(columnar_source_error)?;
     for (index, location) in locations.iter().enumerate() {
         let length = location.range.len();
         if length > limits.max_column_bytes {
@@ -1321,7 +1333,8 @@ fn read_region<'a>(
     region: &Range<u64>,
     offset: usize,
     length: usize,
-) -> Result<SourceBytes<'a>> {
+    memory: &ReadMemoryPool,
+) -> Result<GovernedSourceBytes<'a>> {
     let end = offset
         .checked_add(length)
         .ok_or_else(|| corrupt("segment relative range overflow"))?;
@@ -1332,7 +1345,7 @@ fn read_region<'a>(
         .start
         .checked_add(to_u64(offset)?)
         .ok_or_else(|| corrupt("segment physical offset overflow"))?;
-    read_source_bytes(source, physical, length).map_err(source_error)
+    read_source_bytes_governed(source, physical, length, memory).map_err(columnar_source_error)
 }
 
 fn read_u16_at(bytes: &[u8], offset: usize) -> Result<u16> {
@@ -1404,17 +1417,6 @@ fn relative_position<S: Seek>(sink: &mut S, region_start: u64) -> Result<usize> 
         .checked_sub(region_start)
         .ok_or_else(|| corrupt("segment sink position precedes its region"))?;
     to_usize(relative)
-}
-
-fn source_error(error: StableError) -> StableError {
-    StableError::new(
-        if error.code == "BYTE_SOURCE_LIMIT" {
-            "COLUMNAR_LIMIT"
-        } else {
-            "COLUMNAR_CORRUPT"
-        },
-        error.message,
-    )
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {

@@ -8,7 +8,11 @@ use cognivium_types::{CommitSeq, ResourceId};
 use crate::PayloadCodecUsage;
 use crate::dictionary;
 use crate::model::{ColumnarLimits, GroupMetadata, GroupStorage, PhysicalRow, RowOperation};
-use crate::source::{ByteSource, SourceBytes, read_source_bytes, validate_source_region};
+use crate::read_memory::ReadMemoryPool;
+use crate::source::{
+    ByteSource, GovernedSourceBytes, columnar_source_error, read_source_bytes_governed,
+    validate_source_region,
+};
 
 const FILE_MAGIC: &[u8; 8] = b"CVCLSG02";
 const BLOCK_MAGIC: &[u8; 8] = b"CVCLBL02";
@@ -325,6 +329,7 @@ pub(crate) fn parse_source(
     source: &dyn ByteSource,
     region: Range<u64>,
     limits: &ColumnarLimits,
+    memory: &ReadMemoryPool,
 ) -> Result<ParsedSegment> {
     limits.validate()?;
     validate_source_region(source, &region).map_err(columnar_source_error)?;
@@ -340,7 +345,7 @@ pub(crate) fn parse_source(
     if segment_len < HEADER_LEN + DIRECTORY_HEADER_LEN + FOOTER_LEN {
         return Err(corrupt("segment is truncated"));
     }
-    let header = read_region(source, &region, 0, HEADER_LEN)?;
+    let header = read_region(source, &region, 0, HEADER_LEN, memory)?;
     if header.get(..8) != Some(FILE_MAGIC.as_slice()) {
         return Err(corrupt("segment magic is invalid"));
     }
@@ -380,7 +385,7 @@ pub(crate) fn parse_source(
     let footer_offset = segment_len
         .checked_sub(FOOTER_LEN)
         .ok_or_else(|| corrupt("segment footer is truncated"))?;
-    let footer = read_region(source, &region, footer_offset, FOOTER_LEN)?;
+    let footer = read_region(source, &region, footer_offset, FOOTER_LEN, memory)?;
     verify_footer(&footer, segment_len, directory_offset)?;
     let content_digest = footer[24..56]
         .try_into()
@@ -400,7 +405,13 @@ pub(crate) fn parse_source(
     {
         return Err(corrupt("segment directory is invalid"));
     }
-    let directory = read_region(source, &region, directory_offset, expected_directory_len)?;
+    let directory = read_region(
+        source,
+        &region,
+        directory_offset,
+        expected_directory_len,
+        memory,
+    )?;
     if directory.get(..8) != Some(DIRECTORY_MAGIC.as_slice())
         || to_usize(read_u32_at(&directory, 8)?.into())? != group_count
         || read_u32_at(&directory, 12)? != 0
@@ -442,7 +453,7 @@ pub(crate) fn parse_source(
         if end > directory_offset {
             return Err(corrupt("row group is truncated"));
         }
-        let block = read_region(source, &region, offset, length)?;
+        let block = read_region(source, &region, offset, length, memory)?;
         content_hasher.update(&block);
         file_hasher.update(&block);
         file_crc.update(&block);
@@ -533,7 +544,8 @@ fn read_region<'a>(
     region: &Range<u64>,
     offset: usize,
     length: usize,
-) -> Result<SourceBytes<'a>> {
+    memory: &ReadMemoryPool,
+) -> Result<GovernedSourceBytes<'a>> {
     let relative_end = offset
         .checked_add(length)
         .ok_or_else(|| corrupt("segment relative range overflow"))?;
@@ -553,18 +565,8 @@ fn read_region<'a>(
                 .map_err(|_| limit("segment offset exceeds the byte address space"))?,
         )
         .ok_or_else(|| corrupt("segment physical offset overflow"))?;
-    read_source_bytes(source, physical_offset, length).map_err(columnar_source_error)
-}
-
-fn columnar_source_error(error: StableError) -> StableError {
-    StableError::new(
-        if error.code == "BYTE_SOURCE_LIMIT" {
-            "COLUMNAR_LIMIT"
-        } else {
-            "COLUMNAR_CORRUPT"
-        },
-        error.message,
-    )
+    read_source_bytes_governed(source, physical_offset, length, memory)
+        .map_err(columnar_source_error)
 }
 
 fn decoded_rows_estimate_from(mut total: usize, rows: &[PhysicalRow]) -> Result<usize> {

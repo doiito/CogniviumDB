@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use cognivium_common::{MemoryReservation, Result, SharedMemoryBudget, StableError};
 
 use crate::model::{ColumnarLimits, PhysicalRow};
+use crate::read_memory::ReadMemoryPool;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RowGroupCacheUsage {
@@ -33,6 +34,12 @@ pub struct RowGroupCacheUsage {
     pub transient_memory_used_bytes: usize,
     pub transient_memory_peak_bytes: usize,
     pub transient_memory_limit_bytes: usize,
+    pub source_buffer_memory: cognivium_common::MemoryUsage,
+    pub source_buffer_memory_rejections: u64,
+    pub lazy_extent_memory: cognivium_common::MemoryUsage,
+    pub lazy_extent_memory_rejections: u64,
+    pub lazy_decode_memory: cognivium_common::MemoryUsage,
+    pub lazy_decode_memory_rejections: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +50,7 @@ pub struct ReadCachePool {
     max_estimated_bytes: usize,
     resident_memory: SharedMemoryBudget,
     transient_memory: SharedMemoryBudget,
+    read_memory: ReadMemoryPool,
     pub(crate) filters: crate::point_filter::FilterCache,
 }
 
@@ -174,6 +182,7 @@ impl RowGroupCachePool {
         }
         let resident_memory = parent.child(max_estimated_bytes);
         let transient_memory = parent.child(parent.usage().limit);
+        let read_memory = ReadMemoryPool::new(&parent);
         Ok(Self {
             inner: Arc::new(Mutex::new(CacheState::default())),
             admit_all: Arc::new(AtomicBool::new(true)),
@@ -181,6 +190,7 @@ impl RowGroupCachePool {
             max_estimated_bytes,
             resident_memory,
             transient_memory,
+            read_memory,
             filters: crate::point_filter::FilterCache::with_budget(
                 max_filter_entries,
                 parent.child(max_filter_bytes),
@@ -211,6 +221,7 @@ impl RowGroupCachePool {
         let state = self.inner.lock().map_err(|_| lock_error())?;
         let resident = self.resident_memory.usage();
         let transient = self.transient_memory.usage();
+        let read = self.read_memory.usage();
         Ok(RowGroupCacheUsage {
             registered_segments: state.registered_segments.len(),
             registered_groups: state.registered_groups,
@@ -240,7 +251,17 @@ impl RowGroupCachePool {
             transient_memory_used_bytes: transient.used,
             transient_memory_peak_bytes: transient.peak,
             transient_memory_limit_bytes: transient.limit,
+            source_buffer_memory: read.source,
+            source_buffer_memory_rejections: read.source_rejections,
+            lazy_extent_memory: read.lazy_extent,
+            lazy_extent_memory_rejections: read.lazy_extent_rejections,
+            lazy_decode_memory: read.lazy_decode,
+            lazy_decode_memory_rejections: read.lazy_decode_rejections,
         })
+    }
+
+    pub(crate) fn read_memory(&self) -> &ReadMemoryPool {
+        &self.read_memory
     }
 
     pub fn filter_usage(&self) -> Result<cognivium_common::cache::CacheUsage> {
