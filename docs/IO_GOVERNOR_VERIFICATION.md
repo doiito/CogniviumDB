@@ -1,6 +1,6 @@
 # Positioned I/O Governor 首轮验证
 
-本记录对应 ADR-0059～0063 的 Base/Run positioned source、顺序流 adapter、storage Manifest、WAL、recovery pack、backup copy 和 index artifact 接入。现有 A/B 只量化 positioned 准入层固定成本，不代表全进程内存或全部 metadata 已经完成。
+本记录对应 ADR-0059～0064 的 Base/Run positioned source、顺序流 adapter、storage Manifest、WAL、recovery pack、backup copy、index artifact 和 Engine 根元数据接入。现有 A/B 只量化 positioned 准入层固定成本，不代表全进程内存或全部 metadata 已经完成。
 
 ## 可复现输入
 
@@ -77,3 +77,11 @@ governed arm 完成 17,280 次、2,516,582,400 bytes，source 与 governor 计�
 - resource-governor 14 tests、artifact 12 tests、Engine 87 tests（1 个性能项忽略）、备份/恢复进程用例与完整 HTTP E2E 通过。测试临时文件固定在 `/dev/sdd1` ext4，不在 `/tmp`；设备为 Virtual Disk/ROTA=1，因此这里只证明 byte identity、分类、限额与故障语义。
 
 本批未生成 artifact production A/B。小文件多 generation、大 postings/vector/graph、1k generation 启动、query+rebuild、长期 sweep、真实 HDD 冷热缓存和原生 x86-64/ARM64 仍须独立报告；未达到门槛前不得据此启用 io_uring、Direct I/O、mmap 或改变压缩默认。
+
+## Engine 根元数据与初始化续接
+
+- 设计提交 `d928eec`，实现提交 `a542f9d`。`engine/initialization/io.rs` 收口数据根 mutation、LOCK create/truncate/write/sync、FORMAT/CURRENT 固定内容读取、exclusive temporary write、无覆盖 hard-link publication、清理和目录同步；所有内容按 request cap 分块。
+- 读取同时验证命名路径与已打开文件的类型、长度、Unix inode identity、EOF 和精确字节。初始化只接受 empty、正确 CURRENT 前缀、完整 root 三种状态；错误字节、缺失 CURRENT 的 FORMAT、symlink 和非普通文件不修复、不覆盖。
+- 8-byte cap 测试验证 data/metadata 多次 admission、稳定 LOCK 的 32 线程单 winner、正确前缀续接、admission timeout 不落盘及静止零 in-flight。Engine 根用例 7/7、全工作区库测试和完整 HTTP E2E 在 `/dev/sdd1` 持久临时路径通过。
+
+本批未运行启动 production A/B，也未改变文件格式、CRC/压缩或 backend。多数据库同设备 registry、普通 path metadata、集中重启、真实 HDD 冷热和原生 x86-64/ARM64 仍是后续硬门禁。

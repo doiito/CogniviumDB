@@ -1,6 +1,6 @@
 # ADR-0064：受治理的数据库根元数据与可重试初始化
 
-- 状态：Accepted，待实现与验证
+- 状态：Implemented；production 性能与硬件认证未完成
 - 日期：2026-09-10
 - 前置：ADR-0053、0054、0059～0063
 
@@ -52,3 +52,11 @@ Engine 继续在任何文件系统变更前验证 WAL、storage 和 resource 配
 5. production 启动 A/B 必须报告空库、已有库、并发多库重启的 P50/P95/P99、syscall、software governor bytes、`/proc/self/io` 与块设备数据；Virtual Disk/ROTA=1 结果不替代真实 HDD 冷/热或 x86-64/ARM64 门禁。
 
 本批不修改 CRC 多项式、压缩算法、文件格式和默认策略，也不授权 mmap、io_uring、Direct I/O。根文件很小，异步后端没有先验收益；只有统一 publication/错误语义和双架构目标 HDD 证据同时成立时才可另立 backend。
+
+## 实现结果
+
+设计提交为 `d928eec`，实现提交为 `a542f9d`。独立 `engine/initialization/io.rs` 已收口根目录 mutation、LOCK create/truncate/PID write/sync、固定内容读取、exclusive 临时文件写入、无覆盖 hard-link publication、清理与目录同步。内容使用共通 governed reader/writer 按 request cap 分块；路径预检后还会核对已打开文件的类型、长度和 Unix inode identity，并检查 EOF 与精确字节。
+
+初始化状态机允许缺少 `FORMAT` 时复用字节完全匹配的 `CURRENT`，使两次根 publication 之间退出后可重试；错误内容、缺失 CURRENT 的已发布 FORMAT、symlink 和非普通文件仍 fail closed。metadata/data admission 超时保持 `IO_ADMISSION_TIMEOUT` 和 retryable Engine backpressure，且不会创建目标目录。稳定 LOCK 不被 unlink，32 线程竞争仍只有一个 winner。
+
+8-byte request cap 下根初始化定向测试 7/7 通过；全工作区库测试在 `/dev/sdd1` ext4 持久临时目录通过，其中 storage 80 passed/8 performance ignored、WAL 31 passed/1 performance ignored、Engine 90 passed/1 performance ignored。workspace clippy `-D warnings`、架构/3000 行和正式引用门禁、完整 HTTP E2E 均通过。开发盘仍为 Virtual Disk/ROTA=1，本批没有 production A/B，也不构成真实 HDD 或 ARM64 性能认证。
