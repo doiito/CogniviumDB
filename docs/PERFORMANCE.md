@@ -501,3 +501,11 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 每个 eager/planned reader 集合各用一个 512 MiB 父预算。64 MiB resident cache 可容纳时，1/4 source 的 128 B footprint 为 259,072/1,036,288 bytes，4 KiB 为 4,322,304/17,289,216 bytes，used 等于 peak 且均不越界；16 source 超过 64-group 门禁时 resident used/peak 都为 0，没有通过扩大 byte quota 绕过 group cap。1-byte cache 的 14 个 case 在计时后各执行 1,024 行完整 cursor；128 B/4 KiB 单 group transient peak 分别为 32,384/540,288 bytes，cursor drop 后 used 全部回到 0，Raw/adaptive 与 Delete 均通过完整结果摘要。
 
 热点可容纳 case 的 point P95 为 0.3～2.9 µs；16-source 工作集不容纳时 planned P95 为 40.0～48.5 µs，Raw/adaptive 4 KiB 的配对改善区间分别为 56.93%～62.07% 和 63.39%～67.29%。1-source 纳秒级 case 的区间跨零，不能据此宣称收益。与两天前报告的独立运行比较存在明显共享环境噪声，不能作为严格的接入前/后回归区间；本轮证明的是治理后的结果正确性、父预算边界及原有选择性策略仍工作。独占目标 HDD、受控 cold-cache、并发维护 P99、cgroup RSS 和原生 ARM64 仍是启用门禁。
+
+### Source buffer 与 lazy extent 父预算复测（ADR-0069）
+
+日期：2026-09-11。原始报告：[governed-source-lazy-memory.json](performance-reports/2026-09-11-governed-source-lazy-memory.json)，SHA-256 `d79702b0746f51eb325c089d1391c74e54f1f169dac6cd3b823619e1cfa9d7ee`。基准保持 production profile、20 个配置、每配置 30 个交替批次 × 128 点查；根目录与 `TMPDIR` 都位于 `/dev/sdd1` ext4 持久卷。设备报告 `ROTA=1`，但它是 WSL2 Virtual Disk；全部 case 的 `/proc/self/io` physical read 增量仍为 0，因此这里只是持久文件/热 OS 缓存验证，不是物理 HDD 冷读认证。
+
+20 个 planned case 的 source-buffer 峰值为 3,689/4,502/11,582/265,870 bytes，lazy decoded extent 峰值为 0/8,192/32,768 bytes，lazy decode scratch 峰值为 0/2,106/8,192/32,768 bytes；差异与压缩后的 metadata/block、payload 页和 Delete 零 payload 语义一致。三个域在每个 case 结束时 used 均为 0，拒绝总数均为 0；父池峰值 4,502～17,554,434 bytes，始终低于 512 MiB。16-source、4 KiB、1-byte cache 的 planned P50/P95/P99 分别为 Raw Put 43.1/52.0/61.4 µs、Raw Delete 40.4/49.7/59.1 µs、Adaptive Put 43.3/48.8/56.9 µs、Adaptive Delete 39.8/46.0/63.5 µs；相对同轮 eager 的配对改善区间分别为 56.32%～57.47%、58.69%～59.72%、62.14%～62.78%、63.40%～64.86%。
+
+这不是内存治理接入前/后的同二进制消融：与 ADR-0068 的独立运行相比，部分 P95 上升，环境噪声与新增计费成本无法分离，不能宣称零性能回归。可以得出的结论只限于选择性算法收益仍显著、内存峰值有界且生命周期归零。若要把该路径升级为发布延迟门禁，仍须在独占目标 HDD 上做相邻 A/B、受控 cold/warm cache、并发维护 P99，并在原生 x86-64/ARM64 分别复测；在这些证据前不改默认页/extent、压缩或 I/O backend。

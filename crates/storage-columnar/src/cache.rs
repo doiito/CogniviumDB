@@ -8,7 +8,7 @@ use cognivium_common::{MemoryReservation, Result, SharedMemoryBudget, StableErro
 use crate::model::{ColumnarLimits, PhysicalRow};
 use crate::read_memory::ReadMemoryPool;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct RowGroupCacheUsage {
     pub registered_segments: usize,
     pub registered_groups: usize,

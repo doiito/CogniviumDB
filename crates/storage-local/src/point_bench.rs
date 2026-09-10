@@ -308,11 +308,20 @@ fn run_case(
         json!({"rows": rows, "parent_before": before, "parent_after": after,
             "result_digest": digest.finalize().to_hex().as_str()})
     });
+    let eager_read_memory = eager_readers[0].cache_usage().unwrap();
+    let planned_read_memory = deferred_readers[0].cache_usage().unwrap();
+    assert_eq!(eager_read_memory.source_buffer_memory.used, 0);
+    assert_eq!(planned_read_memory.source_buffer_memory.used, 0);
+    assert_eq!(eager_read_memory.lazy_decode_memory.used, 0);
+    assert_eq!(planned_read_memory.lazy_decode_memory.used, 0);
+    assert_eq!(eager_read_memory.lazy_extent_memory.used, 0);
+    assert_eq!(planned_read_memory.lazy_extent_memory.used, 0);
     let report = json!({ "sources": versions, "records_per_source": RECORDS, "payload_bytes": payload_bytes,
         "compression": format!("{compression:?}"), "latest_is_delete": delete, "cache_budget_bytes": config.max_cached_row_group_bytes,
         "samples": SAMPLES, "queries_per_sample": QUERIES, "source_digests": digests,
         "payload_pattern": "index/commit little-endian prefixes followed by repeated commit byte",
         "eager_parent_memory": eager_memory.usage(), "planned_parent_memory": deferred_memory.usage(),
+        "eager_read_memory": eager_read_memory, "planned_read_memory": planned_read_memory,
         "transient_scan_probe": transient_scan, "physical_read_bytes": physical_timed_read_bytes,
         "paired_query_time_improvement_percent_ci95": paired_improvement_interval(&elapsed), "results": reports });
     eprintln!(
