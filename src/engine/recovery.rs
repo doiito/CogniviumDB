@@ -4,6 +4,8 @@ use cognivium_common::{StableError, ordinal_proof::OrdinalProofTable, stream_io:
 use cognivium_storage_api::{SnapshotReader, SnapshotRow};
 
 #[cfg(all(test, not(feature = "fault-injection")))]
+mod hash_performance;
+#[cfg(all(test, not(feature = "fault-injection")))]
 mod performance;
 #[cfg(test)]
 mod tests;
