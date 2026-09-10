@@ -68,7 +68,7 @@ fn sample(config: &DatabaseConfig, storage: &LocalStorage, new: bool) -> (State,
     (
         state,
         ns,
-        json!({"capacity_bytes":capacity,"canonical_bytes_hashed":canonical_bytes,"process_io":io}),
+        json!({"capacity_bytes":capacity,"canonical_buffer_bytes":if new { CANONICAL_BUFFER_BYTES } else { 0 },"canonical_bytes_hashed":canonical_bytes,"process_io":io}),
     )
 }
 

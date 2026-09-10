@@ -2,6 +2,9 @@
 use super::*;
 use cognivium_common::{StableError, ordinal_proof::OrdinalProofTable, stream_io::DigestWriter};
 use cognivium_storage_api::{SnapshotReader, SnapshotRow};
+use std::io::BufWriter;
+
+const CANONICAL_BUFFER_BYTES: usize = 8 * 1024;
 
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod hash_performance;
@@ -42,6 +45,7 @@ pub struct RecoveryStats {
     pub proof_budget_bytes: usize,
     pub wal_scan_passes: u64,
     pub canonical_bytes_hashed: u64,
+    pub canonical_buffer_bytes: usize,
 }
 
 pub(super) struct RecoveryProof {
@@ -67,9 +71,13 @@ impl RecoveryProof {
                 record.format_version()
             )));
         }
-        let mut writer = DigestWriter::default();
-        serde_json::to_writer(&mut writer, record)?;
-        let (digest, bytes) = writer.finish();
+        let mut sink = DigestWriter::default();
+        {
+            let mut writer = BufWriter::with_capacity(CANONICAL_BUFFER_BYTES, &mut sink);
+            serde_json::to_writer(&mut writer, record)?;
+            writer.flush()?;
+        }
+        let (digest, bytes) = sink.finish();
         self.canonical_bytes = self
             .canonical_bytes
             .checked_add(bytes)
@@ -176,6 +184,7 @@ impl RecoveryProof {
             proof_budget_bytes: self.budget,
             wal_scan_passes: 2,
             canonical_bytes_hashed: self.canonical_bytes,
+            canonical_buffer_bytes: CANONICAL_BUFFER_BYTES,
         };
         Ok((state, stats))
     }

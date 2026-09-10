@@ -279,3 +279,32 @@ fn replay_rejects_changed_records_before_storage_publication() {
         "unproven payload must not publish"
     );
 }
+
+#[test]
+fn buffered_canonical_digest_matches_whole_record_at_chunk_and_escape_boundaries() {
+    let seed = records(1).remove(0);
+    for len in [0, 8191, 8192, 8193, 65537] {
+        let mut record = seed.clone();
+        let DurableRecord::Integration(integration) = &mut record else {
+            panic!("expected integration")
+        };
+        let IntegrationOperation::UpsertResource { object } = &mut integration.operation else {
+            panic!("expected resource")
+        };
+        object.attributes.insert(
+            "data".into(),
+            serde_json::Value::String("λ\"\\".repeat(len)),
+        );
+        let canonical = serde_json::to_vec(&record).unwrap();
+        let mut proof = proof(&[]);
+        let digest = proof.fingerprint(&record).unwrap();
+        assert_eq!(
+            Digest::blake3(&canonical).value,
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        assert_eq!(proof.canonical_bytes, canonical.len() as u64);
+    }
+}
