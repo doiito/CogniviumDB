@@ -102,6 +102,7 @@ pub(crate) fn open(
     mode: OpenMode,
     hooks: &Hooks,
     health: &WalHealth,
+    visitor: &mut impl FnMut(crate::RecoveredFrame) -> Result<()>,
 ) -> Result<Scanned> {
     config.validate()?;
     if mode != OpenMode::Existing {
@@ -129,7 +130,7 @@ pub(crate) fn open(
         inventory.admit_outputs(if inventory.segments.is_empty() { 2 } else { 1 }, config)?;
         initialize(database_dir, config, hooks, health)?;
     }
-    let mut scanned = scan(&directory, config, true)?;
+    let mut scanned = scan_with(&directory, config, true, visitor)?;
     if mode == OpenMode::InitializeEmpty
         && (!scanned.inspection.manifest.sealed.is_empty()
             || scanned.inspection.observed_current_bytes != 0

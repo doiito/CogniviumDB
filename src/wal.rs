@@ -5,8 +5,10 @@ use cognivium_wal::{OpenMode, RecoveredFrame, SegmentedWal, WalConfig, WalHealth
 use crate::error::{Error, Result};
 use crate::model::DurableRecord;
 
+mod streaming;
 #[cfg(test)]
 mod tests;
+pub use streaming::visit_records;
 
 #[derive(Debug)]
 pub struct Wal {
@@ -137,29 +139,29 @@ fn decode_records(frames: Vec<RecoveredFrame>) -> Result<Vec<DurableRecord>> {
     frames
         .into_iter()
         .enumerate()
-        .map(|(ordinal, frame)| {
-            let record: DurableRecord =
-                serde_json::from_slice(&frame.payload).map_err(|error| Error::Corruption {
-                    offset: frame.offset,
-                    reason: format!(
-                        "segment {} contains an invalid durable record: {error}",
-                        frame.segment_id
-                    ),
-                })?;
-            if Some(frame.commit_seq) != (ordinal as u64).checked_add(1)
-                || record.commit_seq() != frame.commit_seq
-            {
-                return Err(Error::Corruption {
-                    offset: frame.offset,
-                    reason: format!(
-                        "segment {} durable record sequence differs from physical frame ordinal",
-                        frame.segment_id
-                    ),
-                });
-            }
-            Ok(record)
-        })
+        .map(|(ordinal, frame)| decode_frame(frame, (ordinal as u64).checked_add(1)))
         .collect()
+}
+
+fn decode_frame(frame: RecoveredFrame, expected: Option<u64>) -> Result<DurableRecord> {
+    let record: DurableRecord =
+        serde_json::from_slice(&frame.payload).map_err(|error| Error::Corruption {
+            offset: frame.offset,
+            reason: format!(
+                "segment {} contains an invalid durable record: {error}",
+                frame.segment_id
+            ),
+        })?;
+    if Some(frame.commit_seq) != expected || record.commit_seq() != frame.commit_seq {
+        return Err(Error::Corruption {
+            offset: frame.offset,
+            reason: format!(
+                "segment {} durable record sequence differs from physical frame ordinal",
+                frame.segment_id
+            ),
+        });
+    }
+    Ok(record)
 }
 
 pub(crate) fn map_error(error: cognivium_common::StableError) -> Error {

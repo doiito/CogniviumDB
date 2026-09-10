@@ -4,6 +4,34 @@ use std::io::{self, IoSlice, Read, Write};
 #[cfg(test)]
 mod copy_tests;
 
+/// Hash-only serialization sink: never retains serialized payload bytes.
+#[derive(Debug, Default)]
+pub struct DigestWriter {
+    hasher: blake3::Hasher,
+    bytes: u64,
+}
+
+impl DigestWriter {
+    pub fn finish(self) -> ([u8; 32], u64) {
+        (*self.hasher.finalize().as_bytes(), self.bytes)
+    }
+}
+
+impl Write for DigestWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let bytes = self
+            .bytes
+            .checked_add(buffer.len() as u64)
+            .ok_or_else(|| io::Error::other("stream byte count overflow"))?;
+        self.hasher.update(buffer);
+        self.bytes = bytes;
+        Ok(buffer.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileIntegrity {
     pub bytes: u64,
@@ -136,6 +164,29 @@ pub fn write_all_vectored(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn digest_writer_matches_complete_bytes_across_chunks_and_overflow() {
+        for len in [0, 1, 63, 64, 65, 1024, 65536, 65537] {
+            let bytes: Vec<u8> = (0..len).map(|n| (n % 251) as u8).collect();
+            for chunk in [1, 7, 64, 4096, 65536] {
+                let mut writer = DigestWriter::default();
+                for part in bytes.chunks(chunk) {
+                    writer.write_all(part).unwrap();
+                }
+                writer.flush().unwrap();
+                assert_eq!(
+                    writer.finish(),
+                    (*blake3::hash(&bytes).as_bytes(), len as u64)
+                );
+            }
+        }
+        let mut writer = DigestWriter {
+            bytes: u64::MAX,
+            ..Default::default()
+        };
+        assert!(writer.write(b"x").is_err());
+        assert_eq!(writer.finish(), (*blake3::hash(b"").as_bytes(), u64::MAX));
+    }
     struct ShortWriter {
         bytes: Vec<u8>,
         max: usize,

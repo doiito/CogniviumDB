@@ -321,6 +321,7 @@ impl Database {
             storage_maintenance_last_error_code: storage.last_error_code,
             storage_publication: storage.publication,
             wal,
+            recovery: self.recovery_stats.clone(),
         })
     }
 
@@ -332,9 +333,12 @@ impl Database {
 
     pub fn verify(&self) -> Result<VerificationReport> {
         let _commit_guard = self.lock_commit()?;
-        self.wal.lock().map_err(lock_error)?.sync()?;
-        let records = wal::verify_with_config(&self.config.data_dir, &self.config.wal)?;
-        verify_records(&records)
+        let expected = {
+            let wal = self.wal.lock().map_err(lock_error)?;
+            wal.sync()?;
+            wal.snapshot()
+        };
+        recovery::verify_stream(&self.config, &expected)
     }
 
     pub fn checkpoint(&self) -> Result<StorageCheckpointReport> {

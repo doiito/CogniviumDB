@@ -1,0 +1,71 @@
+use super::*;
+use cognivium_common::{Result as ProviderResult, StableError};
+
+impl Wal {
+    /// Stream decoded records before recovery synchronization and tail repair.
+    pub fn open_with_visitor(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        visitor: impl FnMut(DurableRecord) -> Result<()>,
+    ) -> Result<Self> {
+        let inner = decoded_visit(visitor, |callback| {
+            SegmentedWal::open_with_visitor(database_dir, config, mode, callback)
+        })?;
+        Ok(Self { inner })
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub fn open_with_visitor_and_faults(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        controller: cognivium_wal::FaultController,
+        visitor: impl FnMut(DurableRecord) -> Result<()>,
+    ) -> Result<Self> {
+        let inner = decoded_visit(visitor, |callback| {
+            SegmentedWal::open_with_visitor_and_faults(
+                database_dir,
+                config,
+                mode,
+                controller,
+                callback,
+            )
+        })?;
+        Ok(Self { inner })
+    }
+}
+
+/// Read-only traversal over an externally pinned namespace. Effects must remain
+/// transient until success, or be independently proven against a completed scan.
+pub fn visit_records(
+    database_dir: &Path,
+    config: &WalConfig,
+    visitor: impl FnMut(DurableRecord) -> Result<()>,
+) -> Result<cognivium_wal::WalStreamInspection> {
+    decoded_visit(visitor, |callback| {
+        cognivium_wal::visit(database_dir, config, callback)
+    })
+}
+
+fn decoded_visit<T>(
+    mut visitor: impl FnMut(DurableRecord) -> Result<()>,
+    run: impl FnOnce(&mut dyn FnMut(RecoveredFrame) -> ProviderResult<()>) -> ProviderResult<T>,
+) -> Result<T> {
+    let mut head = 0_u64;
+    let mut callback_error = None;
+    let result = run(&mut |frame| {
+        let result = decode_frame(frame, head.checked_add(1)).and_then(|record| {
+            head = record.commit_seq();
+            visitor(record)
+        });
+        result.map_err(|error| {
+            callback_error = Some(error);
+            StableError::new("WAL_RECORD_VISITOR", "durable record validation failed")
+        })
+    });
+    match callback_error {
+        Some(error) => Err(error),
+        None => result.map_err(map_error),
+    }
+}

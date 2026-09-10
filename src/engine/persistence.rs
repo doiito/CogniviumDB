@@ -40,6 +40,7 @@ pub(super) fn publish_storage_record(
         .map_err(storage_error)
 }
 
+#[cfg(test)]
 pub(super) fn load_checkpoint_records(
     storage: &LocalStorage,
     head: u64,
@@ -1006,35 +1007,4 @@ pub(super) fn close_memory_version(state: &mut State, next: &MemoryRecord, seq: 
         previous.system_to = Some(seq);
     }
     Ok(())
-}
-
-pub(super) fn verify_records(records: &[DurableRecord]) -> Result<VerificationReport> {
-    let mut state = State::default();
-    for record in records.iter().cloned() {
-        if let DurableRecord::Knowledge(knowledge) = &record
-            && let Some(claim) = &knowledge.claim
-        {
-            let item = knowledge
-                .evidence
-                .as_ref()
-                .ok_or_else(|| Error::Corruption {
-                    offset: 0,
-                    reason: format!("claim {} has no evidence transaction", claim.id),
-                })?;
-            if !claim.evidence_ids.contains(&item.id) || claim.tenant_id != item.tenant_id {
-                return Err(Error::Corruption {
-                    offset: 0,
-                    reason: format!("claim {} evidence linkage invalid", claim.id),
-                });
-            }
-        }
-        apply_durable_record(&mut state, record)?;
-    }
-    Ok(VerificationReport {
-        valid: true,
-        transaction_count: records.len(),
-        commit_seq: records.last().map_or(0, DurableRecord::commit_seq),
-        claims: state.claims.len(),
-        evidence: state.evidence.len(),
-    })
 }

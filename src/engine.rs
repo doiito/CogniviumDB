@@ -69,7 +69,9 @@ mod publication_tests;
 mod query;
 #[cfg(test)]
 mod query_tests;
+mod recovery;
 mod resources;
+pub use recovery::{RecoveryConfig, RecoveryStats};
 mod semantic;
 #[cfg(test)]
 mod tests;
@@ -94,6 +96,7 @@ pub struct DatabaseConfig {
     pub data_dir: PathBuf,
     pub storage: LocalStorageConfig,
     pub wal: cognivium_wal::WalConfig,
+    pub recovery: RecoveryConfig,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
     pub max_text_bytes: usize,
@@ -108,6 +111,7 @@ impl DatabaseConfig {
             data_dir: data_dir.into(),
             storage: LocalStorageConfig::default(),
             wal: cognivium_wal::WalConfig::default(),
+            recovery: RecoveryConfig::default(),
             #[cfg(feature = "fault-injection")]
             wal_faults: None,
             max_text_bytes: 1024 * 1024,
@@ -321,6 +325,7 @@ pub struct MetricsSnapshot {
     pub storage_maintenance_last_error_code: Option<String>,
     pub storage_publication: cognivium_common::publication::RecoveryStatus,
     pub wal: crate::wal::WalSnapshot,
+    pub recovery: RecoveryStats,
 }
 
 #[derive(Debug)]
@@ -329,6 +334,7 @@ pub struct Database {
     state: RwLock<State>,
     wal: Mutex<Wal>,
     wal_health: cognivium_wal::WalHealth,
+    recovery_stats: RecoveryStats,
     commit_lock: Mutex<()>,
     metrics: Metrics,
     claim_index: RwLock<Arc<dyn MutableIndex>>,
@@ -376,6 +382,7 @@ impl Database {
     pub fn open(config: DatabaseConfig) -> Result<Self> {
         config.wal.validate().map_err(wal::map_error)?;
         config.storage.validate().map_err(storage_error)?;
+        let mut proof = recovery::RecoveryProof::new(&config.recovery)?;
         fs::create_dir_all(&config.data_dir)?;
         let lock = DatabaseLock::acquire(&config.data_dir)?;
         let has_format = initialization::format_present(&config.data_dir)?;
@@ -388,18 +395,23 @@ impl Database {
             cognivium_wal::OpenMode::InitializeEmpty
         };
         #[cfg(feature = "fault-injection")]
-        let (wal, records) = if let Some(controller) = &config.wal_faults {
-            Wal::open_with_faults(
+        let wal = if let Some(controller) = &config.wal_faults {
+            Wal::open_with_visitor_and_faults(
                 &config.data_dir,
                 config.wal.clone(),
                 mode,
                 controller.clone(),
+                |record| proof.append(record),
             )?
         } else {
-            Wal::open_with_config(&config.data_dir, config.wal.clone(), mode)?
+            Wal::open_with_visitor(&config.data_dir, config.wal.clone(), mode, |record| {
+                proof.append(record)
+            })?
         };
         #[cfg(not(feature = "fault-injection"))]
-        let (wal, records) = Wal::open_with_config(&config.data_dir, config.wal.clone(), mode)?;
+        let wal = Wal::open_with_visitor(&config.data_dir, config.wal.clone(), mode, |record| {
+            proof.append(record)
+        })?;
         if !has_format {
             initialize_directory(&config.data_dir)?;
         }
@@ -408,53 +420,7 @@ impl Database {
             .map_err(storage_error)?;
         let artifact_store = LocalArtifactStore::open(config.data_dir.join("index-artifacts"))
             .map_err(index_error)?;
-        let storage_head = storage.head().map_err(storage_error)?.0;
-        let migrate_authority = authority::needs_migration(&storage, storage_head)?;
-        let wal_head = records.last().map_or(0, DurableRecord::commit_seq);
-        if storage_head > wal_head {
-            return Err(Error::Corruption {
-                offset: 0,
-                reason: "checkpoint head is newer than WAL durable head".into(),
-            });
-        }
-        let mut state = State::default();
-        let checkpoint_records = load_checkpoint_records(&storage, storage_head)?;
-        let checkpoint_payloads: BTreeMap<_, _> = checkpoint_records
-            .iter()
-            .map(|record| Ok((record.commit_seq(), serde_json::to_vec(record)?)))
-            .collect::<Result<_>>()?;
-        for record in checkpoint_records {
-            apply_durable_record(&mut state, record)?;
-        }
-        if state.commit_seq != storage_head {
-            return Err(Error::Corruption {
-                offset: 0,
-                reason: format!(
-                    "checkpoint sequence mismatch: expected {storage_head}, recovered {}",
-                    state.commit_seq
-                ),
-            });
-        }
-        for record in records {
-            if record.commit_seq() <= storage_head {
-                let wal_payload = serde_json::to_vec(&record)?;
-                if checkpoint_payloads.get(&record.commit_seq()) != Some(&wal_payload) {
-                    return Err(Error::Corruption {
-                        offset: 0,
-                        reason: format!(
-                            "checkpoint and WAL disagree at commit {}",
-                            record.commit_seq()
-                        ),
-                    });
-                }
-                continue;
-            }
-            publish_storage_record(&storage, &state, &record, !migrate_authority)?;
-            apply_durable_record(&mut state, record)?;
-        }
-        if migrate_authority {
-            authority::migrate(&storage, &state)?;
-        }
+        let (state, recovery_stats) = proof.restore(&config, &wal, &storage)?;
         let artifact_recovery =
             reconcile_reclaimed_artifacts(&state, &artifact_store, None).map_err(index_error)?;
         let indexes = build_indexes(&state, &artifact_store)?;
@@ -493,6 +459,7 @@ impl Database {
             state: RwLock::new(state),
             wal: Mutex::new(wal),
             wal_health,
+            recovery_stats,
             commit_lock: Mutex::new(()),
             metrics,
             claim_index: RwLock::new(indexes.claim),

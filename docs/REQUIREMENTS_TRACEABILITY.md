@@ -2,6 +2,8 @@
 
 状态：Living document。每个 `Complete` 必须同时有实现、自动化测试和运维边界；只有 SPI 或设计不得标记完成。
 
+ADR-0057 的[有界恢复对照设计](adr/0057-bounded-recovery-proof-and-streamed-replay.md)续接恢复内存待办：新增共通分页摘要表与流式序列化摘要、打开前 visitor、checkpoint 顺扫核对及两遍 WAL 重放，移除生产启动全量 payload 对照/排序；启动配额与统计、流式语义 verify 同时接入。此项仍为 Partial：State/索引尚非全进程有界，WAL 没有回收 anchor/保留协议，真实 HDD 冷读和双原生完整验证必须单独提供，不能把多一次顺序读宣称为必然提速。
+
 ## 功能验收
 
 | 需求域 | 状态 | 当前证据 | 下一硬门禁 |

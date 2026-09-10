@@ -33,6 +33,32 @@ mod cli_tests {
     use cognivium_common::checksum::Crc32Mode;
 
     #[test]
+    fn recovery_proof_cli_budget_is_explicit_and_validated() {
+        for (budget, valid) in [
+            (63, false),
+            (64, true),
+            (67_108_864, true),
+            (1_073_741_825, false),
+        ] {
+            let cli = Cli::try_parse_from([
+                "cogniviumd",
+                "verify",
+                "--data-dir",
+                "unused",
+                "--recovery-proof-budget-bytes",
+                &budget.to_string(),
+            ])
+            .unwrap();
+            let Command::Verify { data_dir, storage } = cli.command else {
+                panic!("wrong command")
+            };
+            let config = database_config(data_dir, &storage);
+            assert_eq!(config.recovery.proof_budget_bytes, budget);
+            assert_eq!(config.recovery.validate().is_ok(), valid);
+        }
+    }
+
+    #[test]
     fn wal_cli_segment_target_reaches_database_config_and_rejects_invalid_limit() {
         for target in ["1024", "4096", "67108864", "1"] {
             let cli = Cli::try_parse_from([
@@ -158,6 +184,8 @@ impl From<CompressionMode> for PayloadCompression {
 
 #[derive(Debug, Clone, Args)]
 struct StorageTuning {
+    #[arg(long, env = "COGNIVIUM_RECOVERY_PROOF_BUDGET_BYTES", default_value_t = 64 * 1024 * 1024)]
+    recovery_proof_budget_bytes: usize,
     #[arg(long, env = "COGNIVIUM_WAL_SEGMENT_BYTES", default_value_t = 64 * 1024 * 1024)]
     wal_segment_bytes: u64,
     #[arg(long, env = "COGNIVIUM_WAL_MAX_MANIFEST_BYTES", default_value_t = 16 * 1024 * 1024)]
@@ -448,6 +476,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(data_dir);
+    config.recovery.proof_budget_bytes = tuning.recovery_proof_budget_bytes;
     config.wal.segment_bytes = tuning.wal_segment_bytes;
     config.wal.max_manifest_bytes = tuning.wal_max_manifest_bytes;
     config.wal.max_sealed_segments = tuning.wal_max_sealed_segments;

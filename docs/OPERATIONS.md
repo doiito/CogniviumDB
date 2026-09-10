@@ -54,6 +54,10 @@ WAL v2 增加独立 header CRC 和 sequence。旧库合法读取与幂等重放�
 
 ## 备份与恢复
 
+ADR-0057 的 `--recovery-proof-budget-bytes` / `COGNIVIUM_RECOVERY_PROOF_BUDGET_BYTES` 默认 67108864，允许 64 byte..1 GiB；库对应 `DatabaseConfig.recovery.proof_budget_bytes`。启动用分页摘要表核对完整 WAL 与 checkpoint，预算不足返回 `RECOVERY_PROOF_BUDGET` 并保留既有 WAL 尾部，不是数据损坏。受控增加预算后重开；不要删 WAL 或关闭核验。表约每条 33 byte，加有界页目录/容量余量，预算限制可恢复的记录数；它不是全进程内存配额，State、索引、单帧和 storage 缓存另计。全局内存治理仍待完成。
+
+`/metrics.recovery` 记录本次启动的 `wal_records/checkpoint_records/proof_capacity_bytes/proof_budget_bytes/wal_scan_passes/canonical_bytes_hashed`，后续提交不改变这些启动统计。当前恢复两遍顺序读 WAL，并顺序扫描 checkpoint，避免全量 payload 对照/排序与逐记录随机回表；不预设 HDD 启动更快。`verify` 流式重建语义状态，同时检查实际 WAL 与运行实例 head 一致，拒绝截短或新出现的不完整尾部。详见 [恢复设计](adr/0057-bounded-recovery-proof-and-streamed-replay.md)。
+
 `checkpoint` 在固定 commit sequence 生成按 ResourceID 范围排序的不可变 Base segments，逐个校验并同步后原子切换 base Manifest。`backup` 持有提交锁与 storage maintenance lease，固定连续 WAL、活动 Base/Run 与未回收索引 generation。独立 provider 使用 64 KiB 缓冲复制并核对来源证明，逐文件同步及有界读回校验，再核对目标 WAL 完整边界和 snapshot；从叶到根同步目录和输出父目录后，原子发布并同步 `BACKUP-MANIFEST.json`。这是可在线调用但阻塞新提交的全备份，不是无阻塞增量归档。
 
 目标目录必须不存在；Unix 输出目录以 0700、数据和 Manifest 文件以 0600 创建，umask 可进一步收紧，跨用户移交需操作员显式授权。失败保留取证目录，不覆盖、不自动清理。最终 Manifest 缺失表示不完整；rename 后错误可能已经留下完整目标，但错误不是成功耐久回执。请使用新路径重试。备份父目录及源 namespace 必须由可信操作员管理，路径检查不是对恶意本机并发修改的沙箱。

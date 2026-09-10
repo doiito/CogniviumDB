@@ -71,22 +71,69 @@ impl SegmentedWal {
         mode: OpenMode,
         hooks: faults::Hooks,
     ) -> Result<(Self, Vec<RecoveredFrame>)> {
+        let mut frames = Vec::new();
+        let wal = Self::open_with_visitor_hooks(database_dir, config, mode, hooks, &mut |frame| {
+            frames.push(frame);
+            Ok(())
+        })?;
+        Ok((wal, frames))
+    }
+
+    /// Validate payloads without collecting frames. The callback must only stage
+    /// transient state: sealed digests are checked after their last frame. Callback
+    /// failure occurs before existing WAL synchronization or tail truncation.
+    pub fn open_with_visitor(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        mut visitor: impl FnMut(RecoveredFrame) -> Result<()>,
+    ) -> Result<Self> {
+        Self::open_with_visitor_hooks(
+            database_dir,
+            config,
+            mode,
+            faults::Hooks::default(),
+            &mut visitor,
+        )
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_visitor_and_faults(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        controller: FaultController,
+        mut visitor: impl FnMut(RecoveredFrame) -> Result<()>,
+    ) -> Result<Self> {
+        Self::open_with_visitor_hooks(
+            database_dir,
+            config,
+            mode,
+            faults::Hooks { controller },
+            &mut visitor,
+        )
+    }
+
+    fn open_with_visitor_hooks(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        hooks: faults::Hooks,
+        visitor: &mut impl FnMut(RecoveredFrame) -> Result<()>,
+    ) -> Result<Self> {
         let health = WalHealth::default();
-        let scanned = recovery::open(database_dir, &config, mode, &hooks, &health)?;
+        let scanned = recovery::open(database_dir, &config, mode, &hooks, &health, visitor)?;
         let inspection = scanned.inspection;
-        Ok((
-            Self {
-                directory: database_dir.join("wal"),
-                file: scanned.current,
-                manifest: inspection.manifest,
-                valid_len: inspection.valid_current_bytes,
-                config,
-                last_seq: inspection.recovered_head,
-                health,
-                hooks,
-            },
-            inspection.frames,
-        ))
+        Ok(Self {
+            directory: database_dir.join("wal"),
+            file: scanned.current,
+            manifest: inspection.manifest,
+            valid_len: inspection.valid_current_bytes,
+            config,
+            last_seq: inspection.recovered_head,
+            health,
+            hooks,
+        })
     }
     /// Payload-aware callers may cross-check, but never override, the frame ordinal.
     pub fn set_recovered_head(&mut self, commit_seq: u64) -> Result<()> {
