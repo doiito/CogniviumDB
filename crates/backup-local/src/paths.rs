@@ -30,6 +30,27 @@ pub(crate) fn directory(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+pub(crate) fn create_directory(path: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+pub(crate) fn create_file(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
 pub(crate) fn directory_chain(path: &Path) -> Result<()> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()

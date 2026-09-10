@@ -9,7 +9,7 @@ use cognivium_common::{
 };
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
+    fs,
     io::{self, BufWriter, Seek, SeekFrom, Write},
     path::Path,
 };
@@ -101,7 +101,7 @@ fn publish_inner(
             return Err(corrupt("backup source changed length before copying"));
         }
     }
-    fs::create_dir(output).map_err(|e| {
+    paths::create_directory(output).map_err(|e| {
         if e.kind() == io::ErrorKind::AlreadyExists {
             StableError::new(
                 "BACKUP_EXISTS",
@@ -113,7 +113,7 @@ fn publish_inner(
     })?;
     hooks.hit(P::RootCreated)?;
     for directory in &directories {
-        fs::create_dir(output.join(directory)).map_err(io_error)?;
+        paths::create_directory(&output.join(directory)).map_err(io_error)?;
         hooks.hit(P::DirectoryCreated)?;
     }
     let mut files = BTreeMap::new();
@@ -122,12 +122,7 @@ fn publish_inner(
         if input.metadata().map_err(io_error)?.len() != source.bytes {
             return Err(corrupt("backup source length changed"));
         }
-        let mut target = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(output.join(&name))
-            .map_err(io_error)?;
+        let mut target = paths::create_file(&output.join(&name)).map_err(io_error)?;
         hooks.hit(P::FileCreated)?;
         let copied = blake3_copy_exact(&mut input, &mut target, source.bytes).map_err(io_error)?;
         if source
@@ -170,11 +165,7 @@ fn publish_inner(
         created_at,
         files,
     };
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output.join(TEMPORARY))
-        .map_err(io_error)?;
+    let mut file = paths::create_file(&output.join(TEMPORARY)).map_err(io_error)?;
     hooks.hit(P::ManifestCreated)?;
     let mut buffered = BufWriter::with_capacity(64 * 1024, &mut file);
     serde_json::to_writer_pretty(

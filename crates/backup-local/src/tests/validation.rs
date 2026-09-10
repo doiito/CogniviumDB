@@ -197,3 +197,26 @@ fn backup_rejects_source_destination_and_tree_symlinks_and_special_files() {
     );
     assert!(!root.path().join("fifo-source").exists());
 }
+#[cfg(unix)]
+#[test]
+fn backup_data_directories_and_completion_marker_are_private_by_default() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("backup");
+    publish(plan(root.path()), &output, 7, 1, |_| Ok(())).unwrap();
+    for path in [
+        output.clone(),
+        output.join("nested"),
+        output.join("nested/deep"),
+        output.join("empty"),
+        output.join("nested/deep/payload"),
+        output.join(MANIFEST),
+    ] {
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+            0,
+            "{}",
+            path.display()
+        );
+    }
+}

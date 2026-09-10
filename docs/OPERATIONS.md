@@ -56,7 +56,7 @@ WAL v2 增加独立 header CRC 和 sequence。旧库合法读取与幂等重放�
 
 `checkpoint` 在固定 commit sequence 生成按 ResourceID 范围排序的不可变 Base segments，逐个校验并同步后原子切换 base Manifest。`backup` 持有提交锁与 storage maintenance lease，固定连续 WAL、活动 Base/Run 与未回收索引 generation。独立 provider 使用 64 KiB 缓冲复制并核对来源证明，逐文件同步及有界读回校验，再核对目标 WAL 完整边界和 snapshot；从叶到根同步目录和输出父目录后，原子发布并同步 `BACKUP-MANIFEST.json`。这是可在线调用但阻塞新提交的全备份，不是无阻塞增量归档。
 
-目标目录必须不存在；失败保留取证目录，不覆盖、不自动清理。最终 Manifest 缺失表示不完整；rename 后错误可能已经留下完整目标，但错误不是成功耐久回执。请使用新路径重试。备份父目录及源 namespace 必须由可信操作员管理，路径检查不是对恶意本机并发修改的沙箱。
+目标目录必须不存在；Unix 输出目录以 0700、数据和 Manifest 文件以 0600 创建，umask 可进一步收紧，跨用户移交需操作员显式授权。失败保留取证目录，不覆盖、不自动清理。最终 Manifest 缺失表示不完整；rename 后错误可能已经留下完整目标，但错误不是成功耐久回执。请使用新路径重试。备份父目录及源 namespace 必须由可信操作员管理，路径检查不是对恶意本机并发修改的沙箱。
 
 恢复前先执行 `cogniviumd verify-backup --directory <不可变备份>`：有界检查 v1 清单、实际文件集合、size/BLAKE3；拒绝未知字段/版本、重复键、额外或缺失文件、链接/特殊文件和预算溢出。它不会打开数据库、创建 LOCK 或修复；唯一运行时文件例外是根 `LOCK`（至多 32 字节的数字/换行），空目录允许但计入预算。报告 `scope=file-integrity`，不代表业务语义或硬件断电认证。把通过校验的备份复制到新恢复目录后，再运行常规 `verify` 和业务恢复演练，最后切换服务；不要覆盖活动目录。常规 `verify` 会打开数据库，可能恢复/重建文件，不能替代上述原备份只读检查。详见 ADR-0056。
 
