@@ -38,10 +38,33 @@ pub enum FaultPoint {
     BeforeTruncate,
     Truncated,
     TruncateSynced,
+    RetentionBegin,
+    RetentionCurrentSynced,
+    RetentionNextFileCreated,
+    RetentionNextFileSynced,
+    RetentionDirectorySynced,
+    RetentionBeforeInstall,
+    RetentionInstalled,
 }
 
 #[cfg(any(test, feature = "fault-injection"))]
 impl FaultPoint {
+    pub const RETENTION: [Self; 14] = [
+        Self::RetentionBegin,
+        Self::RetentionCurrentSynced,
+        Self::RetentionNextFileCreated,
+        Self::RetentionNextFileSynced,
+        Self::RetentionDirectorySynced,
+        Self::ManifestCreated,
+        Self::ManifestWritten,
+        Self::ManifestFileSynced,
+        Self::BeforeReplace,
+        Self::ManifestReplaced,
+        Self::ManifestDirectorySynced,
+        Self::RetentionBeforeInstall,
+        Self::RetentionInstalled,
+        Self::BeforeDataSync,
+    ];
     pub const APPEND: [Self; 10] = [
         Self::AppendBegin,
         Self::HeaderPartial,

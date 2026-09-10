@@ -52,11 +52,14 @@ fn decoded_visit<T>(
     mut visitor: impl FnMut(DurableRecord) -> Result<()>,
     run: impl FnOnce(&mut dyn FnMut(RecoveredFrame) -> ProviderResult<()>) -> ProviderResult<T>,
 ) -> Result<T> {
-    let mut head = 0_u64;
+    let mut head = None;
     let mut callback_error = None;
     let result = run(&mut |frame| {
-        let result = decode_frame(frame, head.checked_add(1)).and_then(|record| {
-            head = record.commit_seq();
+        let expected = head
+            .and_then(|value: u64| value.checked_add(1))
+            .unwrap_or(frame.commit_seq);
+        let result = decode_frame(frame, Some(expected)).and_then(|record| {
+            head = Some(record.commit_seq());
             visitor(record)
         });
         result.map_err(|error| {

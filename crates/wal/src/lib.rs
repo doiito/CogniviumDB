@@ -16,12 +16,16 @@ mod frame;
 mod manifest;
 mod model;
 mod recovery;
+mod retention;
 mod rotation;
 mod writer;
 pub use config::{OpenMode, WalConfig};
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{FaultAction, FaultController, FaultPoint};
-pub use model::{RecoveredFrame, SegmentDescriptor, WalHealth, WalInspection, WalManifest};
+pub use model::{
+    RecoveredFrame, SegmentDescriptor, WalHealth, WalInspection, WalManifest, WalRetentionAnchor,
+    WalRetentionPublication,
+};
 
 #[derive(Debug)]
 pub struct SegmentedWal {
@@ -162,6 +166,9 @@ impl SegmentedWal {
     }
     pub fn config(&self) -> &WalConfig {
         &self.config
+    }
+    pub fn retention_anchor(&self) -> Option<&WalRetentionAnchor> {
+        self.manifest.retention_anchor.as_ref()
     }
     #[cfg(any(test, feature = "fault-injection"))]
     pub fn fault_controller(&self) -> FaultController {

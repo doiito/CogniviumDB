@@ -27,6 +27,23 @@ pub struct WalManifest {
     pub current_frame_version: u16,
     pub current_first_commit_seq: u64,
     pub durable_head: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_anchor: Option<WalRetentionAnchor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WalRetentionAnchor {
+    pub commit_seq: u64,
+    pub provider: String,
+    pub artifact_path: String,
+    pub artifact_format_version: u16,
+    pub artifact_bytes: u64,
+    pub artifact_digest: Digest,
+    pub first_commit_seq: u64,
+    pub last_commit_seq: u64,
+    pub record_count: u64,
+    pub provider_descriptor: serde_json::Value,
 }
 
 const fn legacy_version() -> u16 {
@@ -43,6 +60,7 @@ impl WalManifest {
             current_frame_version: 2,
             current_first_commit_seq: 1,
             durable_head: 0,
+            retention_anchor: None,
         }
     }
 }
@@ -63,6 +81,12 @@ pub struct WalInspection {
     pub recovered_head: u64,
     pub valid_current_bytes: u64,
     pub observed_current_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalRetentionPublication {
+    pub anchor: WalRetentionAnchor,
+    pub retired_segments: Vec<std::path::PathBuf>,
 }
 
 /// Lock-independent, read-only view of this writer's sticky health.

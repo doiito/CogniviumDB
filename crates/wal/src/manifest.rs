@@ -16,13 +16,15 @@ use std::{
 };
 
 pub(crate) fn validate(manifest: &WalManifest, config: &WalConfig) -> Result<()> {
-    if !matches!(manifest.format_version, 1 | 2) {
+    if !matches!(manifest.format_version, 1..=3) {
         return Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
             "unsupported WAL Manifest version",
         ));
     }
-    if manifest.current_frame_version != manifest.format_version {
+    if (manifest.format_version == 1 && manifest.current_frame_version != 1)
+        || (manifest.format_version >= 2 && manifest.current_frame_version != 2)
+    {
         return Err(corrupt("WAL Manifest/current frame version mismatch"));
     }
     if manifest.generation == 0 {
@@ -32,13 +34,21 @@ pub(crate) fn validate(manifest: &WalManifest, config: &WalConfig) -> Result<()>
         return Err(limit("sealed WAL count exceeds capacity"));
     }
     let mut previous_id = 0;
-    let mut next_seq = 1;
+    let anchor = validate_anchor(manifest)?;
+    let mut next_seq = anchor
+        .checked_add(1)
+        .ok_or_else(|| corrupt("WAL retention anchor sequence exhausted"))?;
     let mut previous_digest = None;
-    let mut durable_head = 0;
+    let mut durable_head = anchor;
     for segment in &manifest.sealed {
         let version = FrameVersion::from_number(segment.frame_version)?;
         if manifest.format_version == 1 && version != FrameVersion::Legacy {
             return Err(corrupt("legacy WAL Manifest cannot contain v2 frames"));
+        }
+        if manifest.format_version == 3 && version != FrameVersion::Checksummed {
+            return Err(corrupt(
+                "anchored WAL Manifest cannot contain legacy frames",
+            ));
         }
         if segment.id <= previous_id
             || segment.first_commit_seq != next_seq
@@ -72,6 +82,54 @@ pub(crate) fn validate(manifest: &WalManifest, config: &WalConfig) -> Result<()>
         return Err(corrupt("WAL active segment or durable coverage mismatch"));
     }
     Ok(())
+}
+
+fn validate_anchor(manifest: &WalManifest) -> Result<u64> {
+    let Some(anchor) = &manifest.retention_anchor else {
+        if manifest.format_version == 3 {
+            return Err(corrupt("WAL Manifest v3 lacks a retention anchor"));
+        }
+        return Ok(0);
+    };
+    if manifest.format_version != 3
+        || anchor.commit_seq == 0
+        || anchor.first_commit_seq != 1
+        || anchor.last_commit_seq != anchor.commit_seq
+        || anchor.record_count != anchor.commit_seq
+        || anchor.provider.is_empty()
+        || anchor.provider.len() > 64
+        || !anchor
+            .provider
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        || !valid_artifact_path(&anchor.artifact_path)
+        || anchor.artifact_format_version == 0
+        || anchor.artifact_bytes == 0
+        || anchor.artifact_digest.algorithm != "blake3"
+        || anchor.artifact_digest.value.len() != 64
+        || !anchor
+            .artifact_digest
+            .value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || !anchor.provider_descriptor.is_object()
+    {
+        return Err(corrupt("WAL retention anchor is invalid"));
+    }
+    Ok(anchor.commit_seq)
+}
+
+fn valid_artifact_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 1024
+        && !path.starts_with('/')
+        && !path.ends_with('/')
+        && !path.contains('\\')
+        && !path.bytes().any(|byte| byte.is_ascii_control())
+        && path
+            .split('/')
+            .enumerate()
+            .all(|(index, part)| index < 16 && !part.is_empty() && !matches!(part, "." | ".."))
 }
 
 pub(crate) fn encode(manifest: &WalManifest, config: &WalConfig) -> Result<Vec<u8>> {

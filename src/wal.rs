@@ -57,8 +57,13 @@ impl Wal {
     fn decode(
         (mut inner, frames): (SegmentedWal, Vec<RecoveredFrame>),
     ) -> Result<(Self, Vec<DurableRecord>)> {
-        let records = decode_records(frames)?;
-        let recovered_head = records.last().map_or(0, DurableRecord::commit_seq);
+        let first = inner
+            .retention_anchor()
+            .map_or(1, |anchor| anchor.commit_seq + 1);
+        let records = decode_records(frames, first)?;
+        let recovered_head = records
+            .last()
+            .map_or_else(|| inner.head(), DurableRecord::commit_seq);
         inner
             .set_recovered_head(recovered_head)
             .map_err(map_error)?;
@@ -128,18 +133,20 @@ pub fn verify_database(database_dir: &Path) -> Result<Vec<DurableRecord>> {
 }
 
 pub fn verify_with_config(database_dir: &Path, config: &WalConfig) -> Result<Vec<DurableRecord>> {
-    decode_records(
-        cognivium_wal::inspect(database_dir, config)
-            .map_err(map_error)?
-            .frames,
-    )
+    let inspection = cognivium_wal::inspect(database_dir, config).map_err(map_error)?;
+    let first = inspection
+        .manifest
+        .retention_anchor
+        .as_ref()
+        .map_or(1, |anchor| anchor.commit_seq + 1);
+    decode_records(inspection.frames, first)
 }
 
-fn decode_records(frames: Vec<RecoveredFrame>) -> Result<Vec<DurableRecord>> {
+fn decode_records(frames: Vec<RecoveredFrame>, first: u64) -> Result<Vec<DurableRecord>> {
     frames
         .into_iter()
         .enumerate()
-        .map(|(ordinal, frame)| decode_frame(frame, (ordinal as u64).checked_add(1)))
+        .map(|(ordinal, frame)| decode_frame(frame, first.checked_add(ordinal as u64)))
         .collect()
 }
 

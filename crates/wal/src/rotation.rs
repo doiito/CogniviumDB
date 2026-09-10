@@ -52,7 +52,11 @@ impl SegmentedWal {
                     .map(|segment| segment.digest.clone()),
             });
         }
-        candidate.format_version = 2;
+        candidate.format_version = if candidate.retention_anchor.is_some() {
+            3
+        } else {
+            2
+        };
         candidate.current_frame_version = 2;
         candidate.current_segment_id = next_id;
         candidate.current_first_commit_seq = next_first;
