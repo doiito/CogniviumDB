@@ -13,6 +13,7 @@ fn old_recovery(config: &DatabaseConfig, storage: &LocalStorage) -> (State, usiz
     )
     .unwrap();
     let head = storage.head().unwrap().0;
+    assert!(!authority::needs_migration(storage, head).unwrap());
     let checkpoint = load_checkpoint_records(storage, head).unwrap();
     let payloads: BTreeMap<_, _> = checkpoint
         .iter()
@@ -143,6 +144,15 @@ fn bounded_recovery_cost_and_complete_engine_open() {
             counters.push(pair);
         }
         drop(storage);
+        // Full startup additionally recovers a non-checkpointed durable commit.
+        let db = Database::open(config.clone()).unwrap();
+        let tail: ResourceWriteRequest =
+            serde_json::from_value(json!({"id":format!("r-{}", count + 1),
+            "payload":{"kind":"resource","iri":"urn:tail","scope":"recovery-bench"},
+            "attributes":{"data":"x".repeat(4096)}}))
+            .unwrap();
+        db.upsert_resource("t", "tail-key", &tail).unwrap();
+        drop(db);
         let mut opens = Vec::new();
         let mut verifies = Vec::new();
         let mut stats = Vec::new();
@@ -151,12 +161,14 @@ fn bounded_recovery_cost_and_complete_engine_open() {
             let db = Database::open(config.clone()).unwrap();
             opens.push(u64::try_from(start.elapsed().as_nanos()).unwrap());
             stats.push(serde_json::to_value(&db.recovery_stats).unwrap());
-            assert_state(&db.state.read().unwrap(), count);
+            assert_state(&db.state.read().unwrap(), count + 1);
+            assert_eq!(db.recovery_stats.checkpoint_records, count);
+            db.upsert_resource("t", "tail-key", &tail).unwrap();
             let start = Instant::now();
-            assert_eq!(db.verify().unwrap().commit_seq, count);
+            assert_eq!(db.verify().unwrap().commit_seq, count + 1);
             verifies.push(u64::try_from(start.elapsed().as_nanos()).unwrap());
         }
-        cases.push(json!({"adaptive":adaptive,"records":count,"resource_payload_bytes":4096,
+        cases.push(json!({"adaptive":adaptive,"component_records":count,"full_engine_records":count + 1,"full_engine_checkpoint_records":count,"resource_payload_bytes":4096,
             "old_component":distribution(&old),"new_component":distribution(&new),"paired_change_ci95":paired_change_ci95(&old,&new),
             "component_counters":counters,"complete_engine_open":distribution(&opens),"complete_engine_verify":distribution(&verifies),"recovery_stats":stats}));
     }
