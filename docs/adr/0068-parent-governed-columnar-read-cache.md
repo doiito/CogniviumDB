@@ -1,6 +1,6 @@
 # ADR 0068：父预算治理的列式读缓存与解码准入
 
-- 状态：Accepted；实现与验证进行中
+- 状态：Implemented；本机功能/质量门禁通过，目标物理 HDD 与原生 ARM64 性能门禁待外部环境
 - 日期：2026-09-11
 - 关联：ADR-0032、0044、0048、0050、0059、0067；HDD 热点读取、全进程内存硬边界
 
@@ -85,6 +85,14 @@ filter cache 的 `CacheUsage.used_bytes/peak_bytes/limit_bytes` 来自父预算�
 3. 把 per-group decoded estimate 写入解析元数据，移除 miss 后再估算和先分配后准入。
 4. 在 `StorageResources`/Engine 组合唯一父池，并把 filter cache 接入其子池。
 5. 补齐 metrics、需求追踪、架构和运维语义，再执行格式、clippy、全量测试、故障/E2E 与持久工作盘基准。
+
+## 实现与当前证据
+
+`9f2cddc` 已实现注入预算的通用 `BoundedCache`、带 token 的 `SharedDecodedRows`、resident/transient admission、per-group validated estimate、无深拷贝 transient iterator、LocalStorage/Engine 父预算装配、启动前配置预检和完整 metrics。row-group/filter cache 与 page-codec/memtable 使用同一个 process root，但保持各自局部上限；LRU 驱逐、segment unregister 或 cache drop 后的外部 pin 继续计入 used。
+
+模型测试覆盖两个 cache 子池竞争、八线程 duplicate loader、oversized/transient、父预算拒绝后重试、loader error、panic/unwind、pinned eviction、segment unregister 与最后 owner 释放。真实 `CountingSource` 测试证明额度拒绝前 source read calls/bytes 不变；Engine checkpoint/reopen 权威读证明 resident child peak 被 process peak 覆盖。不相容 row/filter limit 在数据库目录创建前失败。
+
+[持久盘原始报告](../performance-reports/2026-09-11-parent-governed-read-cache.json)在 x86-64 `/dev/sdd1` ext4 路径以 production profile 完成 20 个配置，每个 30 个交替批次×128 point；1-byte cache case 另逐一完成 1,024 行 transient cursor oracle。可容纳 resident peak 最大 17,289,216 bytes；128 B/4 KiB 单 group transient peak 为 32,384/540,288 bytes，cursor drop 后 used 均归零。16-source 4 KiB planned P95 为 40.0～48.5 µs，原有选择性计划仍生效。该设备是 WSL2 Virtual Disk，计时窗口 physical read 增量为 0，不能称为物理 HDD 冷读认证。完整口径见[验证记录](../PARENT_GOVERNED_READ_CACHE_VERIFICATION.md)。
 
 ## 验收门禁
 

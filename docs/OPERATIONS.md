@@ -14,7 +14,7 @@ HDD 规格见 ADR-0048。32 KiB 页/1 MiB extent 是当前实现起点，不是�
 
 ## 全局资源与设备 I/O 准入
 
-`--process-retained-memory-bytes` / `COGNIVIUM_PROCESS_RETAINED_MEMORY_BYTES` 默认 4 GiB。storage memtable 的 `--memtable-retained-bytes` 与 `--page-codec-session-memory-bytes` / `COGNIVIUM_PAGE_CODEC_SESSION_MEMORY_BYTES`（默认 512 MiB）都是该父池的子池，单项不得大于父池。启用 adaptive Columnar 或 recovery-pack 压缩时，启动会在创建数据库目录前验证所选 codec 的 encoder/decoder session 上界可被子池容纳；运行中并发不足返回可重试内存错误，不在持久写入途中回退 Raw。`page_codec_memory.sessions.used/peak/limit`、reservation/bytes/rejection/contract-failure 与父级 `retained_memory` 同时公开，静止后 used 必须归零。该计量覆盖算法上下文与 session 保留工作区，不含调用方最终页缓冲，也不是 RSS/cgroup memory。Engine State、索引、row-group/filter cache、查询及其他 scratch 未全部纳管，容量规划仍须把它们单列。
+`--process-retained-memory-bytes` / `COGNIVIUM_PROCESS_RETAINED_MEMORY_BYTES` 默认 4 GiB。storage memtable 的 `--memtable-retained-bytes`、`--page-codec-session-memory-bytes` / `COGNIVIUM_PAGE_CODEC_SESSION_MEMORY_BYTES`（默认 512 MiB）、row-group/filter cache 和 transient full-group decode 都派生自该父池，局部 cache/session 单项不得大于父池。启用 adaptive Columnar 或 recovery-pack 压缩时，启动会在创建数据库目录前验证所选 codec 的 encoder/decoder session 上界；row-group/filter cache 与父池不相容也在创建目录前失败。运行中并发额度不足返回可重试内存错误，不在持久写入途中回退 Raw。`page_codec_memory.sessions.used/peak/limit`、row-group resident/transient memory、filter cache used/peak/limit 与父级 `retained_memory` 同时公开。该计量是 allocation ownership estimate，不是 RSS/cgroup memory；Engine State、索引、调用方最终页/列/响应缓冲、lazy extent 和其他 scratch 未全部纳管，容量规划仍须把它们单列。
 
 Base/Run positioned source 共享一个 device governor。初始 HDD profile 可通过 `--device-io-label`、`--device-io-inflight-operations`（4）、`--device-io-inflight-bytes`（4 MiB）、`--device-io-max-request-bytes`（1 MiB）、`--device-io-queued-operations`（4096）和 `--device-io-wait-millis`（30000）配置；括号内为默认值。inflight bytes 必须至少等于 request bytes × operation slots。权重由 `--device-io-commit-weight`（8）、`--device-io-interactive-weight`（4）、`--device-io-maintenance-weight`（2）、`--device-io-bulk-weight`（1）配置，不能为零。
 
@@ -92,7 +92,7 @@ ADR-0045 引入逻辑对象投影：旧库首次 `Database::open`（包括通过
 
 post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run；相邻同层 run 达到 fan-in 后由流式 k-way compaction 级联合并。维护快照区分 logical head、Base watermark、durable delta watermark、Base 段/行/bytes 分布、point 路由触碰数、row-group cache occupancy/eviction、checkpoint 与 compaction 输入/输出/缓冲/耗时、各 level 文件、retired debt、lease skip、quarantine/purge、活动/受管 bytes、物理放大和最近错误。新 Manifest 切换后，旧 Base/run 等 reader lease 释放才移入 `base/quarantine/`，再按 grace、文件数和字节预算有界删除；启动会协调严格受管 orphan，未知文件、symlink、特殊文件或目录使启动 fail-closed。备份在复制完整活动集合期间持有 maintenance lease。达到 memtable/run/Base 或目录 bytes/entry hard limit 时返回可重试 backpressure，失败维护不改变活动 Manifest。不得手工删除 Base/run/quarantine/WAL 文件或编辑 Manifest。
 
-`max_cached_row_groups` 与 `max_cached_row_group_bytes` 是每个数据库唯一 cache pool 的硬上限，不是每个 Base/run reader 的独立额度。监控 registered segment/group/estimated bytes 与 resident group/estimated bytes：前者是活动不可变内容的完整 decoded footprint，后者才是 pool 持有的 cache。活动集合合计超过任一上限时，point 自动改走选择性解码、scan 使用单 group owned buffer，resident 不增长；整体可容纳时才允许全组复用。不要通过增加 Base segment 数量推算或放大 cache 额度。持续 duplicate decode 或 pinned eviction skip 表示并发热点/长 cursor，需要先 profile，再决定分片或 admission 调整。
+`max_cached_row_groups` 与 `max_cached_row_group_bytes` 是每个数据库唯一 cache pool 的硬上限，不是每个 Base/run reader 的独立额度。监控 registered segment/group/estimated bytes 与 resident group/estimated bytes：前者是活动不可变内容的完整 decoded footprint，后者是 map 当前持有的 cache。`row_group_cache_resident_memory_{used,peak,limit}_bytes` 还包括已逐出但被 cursor pin 的 owner 与在途 duplicate loader；`transient_memory_*` 覆盖绕过 cache 的完整 group decode。两组 used 与 filter cache used 都同时计入 process retained 父池，历史 peak 不得简单相加。父池不足时在 source read 前返回可重试 `COLUMNAR_CACHE_MEMORY`；释放竞争 reservation 或旧 pin 后可重试，不要把它当作介质损坏。活动集合超过 cache 上限时 point 自动改走选择性解码，scan 使用单 group transient owner，resident 不增长。持续 duplicate decode、pinned eviction skip、transient load 或 memory rejection 表示并发热点、长 cursor 或额度不匹配，需要先 profile，再决定分片或 admission 调整。
 
 ## 故障处置
 
@@ -106,7 +106,7 @@ Manifest 发布尝试替换活动指针之后发生 I/O 错误或安装未完成
 
 上述保证只针对 WAL 前的 delta 准入失败。真实 WAL I/O、锁损坏或 WAL durable 后异常不能当成明确回滚；存储发布落后时仍进入 not-ready/受控重放，保留原幂等键查询提交结果，不能换 key 盲目重写。请求解析、WAL 编码、Engine/索引和恢复尚未纳入全进程 governor；当前版本仍为 Production Preview。详见 [ADR-0047](adr/0047-pre-wal-admission-and-owned-prepared-publication.md)。
 
-服务和离线 checkpoint 的 `--row-group-cache-bytes` / `COGNIVIUM_ROW_GROUP_CACHE_BYTES` 设置唯一 pool 的 byte 上限，默认 64 MiB，0 为非法值。超预算 point 按 ADR-0044 先归并 Base/Run/memtable 可见头部，仅物化 winner；完整集合可容纳时保留整行 cache 策略。该额度只约束存储 row-group cache，当前 Engine 恢复的完整内存状态和索引另有占用，不能将其用作进程内存上限。
+服务和离线 checkpoint 的 `--row-group-cache-bytes` / `COGNIVIUM_ROW_GROUP_CACHE_BYTES` 设置唯一 resident pool 的 byte 上限，默认 64 MiB，0 为非法值。超预算 point 按 ADR-0044 先归并 Base/Run/memtable 可见头部，仅物化 winner；完整集合可容纳时保留整行 cache 策略。该额度是进程父池下的局部上限；transient decode 可借用父池剩余量但不能越过进程硬边界。Engine 恢复状态和索引仍另有未纳管占用，不能只凭这一项宣称进程内存完成治理。
 
 - current segment 尾部不完整 WAL：启动时忽略，随后 append 前截到最后有效偏移。
 - sealed segment hash chain 或任意中部 CRC/marker 错误：启动失败，保持数据不变；从已验证备份恢复。

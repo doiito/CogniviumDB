@@ -462,7 +462,7 @@ impl Database {
         let column_codecs = Arc::new(ColumnCodecRegistry::with_builtins_and_page_codecs(
             page_codecs.clone(),
         ));
-        let storage_resources = StorageResources::new(
+        let storage_resources = StorageResources::new_with_columnar_memory(
             resource_governor
                 .memory_pool(config.storage.memtable_retained_hard_bytes)
                 .map_err(resource_error)?,

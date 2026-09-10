@@ -16,6 +16,19 @@ pub struct StorageResources {
 impl StorageResources {
     pub fn new(
         retained_memory: SharedMemoryBudget,
+        column_codecs: Arc<ColumnCodecRegistry>,
+        device_io: DeviceIoGovernor,
+    ) -> Self {
+        Self::new_with_columnar_memory(
+            retained_memory.clone(),
+            retained_memory,
+            column_codecs,
+            device_io,
+        )
+    }
+
+    pub fn new_with_columnar_memory(
+        retained_memory: SharedMemoryBudget,
         columnar_read_memory: SharedMemoryBudget,
         column_codecs: Arc<ColumnCodecRegistry>,
         device_io: DeviceIoGovernor,
@@ -106,7 +119,6 @@ mod tests {
         };
         let resources = StorageResources::new(
             SharedMemoryBudget::new(1023),
-            SharedMemoryBudget::new(1024 * 1024 * 1024),
             Arc::new(ColumnCodecRegistry::with_builtins()),
             DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap(),
         );

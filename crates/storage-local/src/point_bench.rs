@@ -259,6 +259,9 @@ fn run_case(
         usage_diff(before_eager, usage(&eager_readers)),
         usage_diff(before_deferred, usage(&deferred_readers)),
     ];
+    let physical_timed_read_bytes = physical_before
+        .zip(io_read_bytes())
+        .map(|(before, after)| after - before);
     if !cached {
         assert_eq!(
             counts[1]["payload_materializations"],
@@ -286,12 +289,31 @@ fn run_case(
             "result_digest": result_digests[mode].finalize().to_hex().as_str(),
         })
     });
+    let transient_scan = (!cached).then(|| {
+        let before = eager_memory.usage();
+        let mut cursor = eager_readers[0].cursor();
+        let mut rows = 0usize;
+        let mut digest = blake3::Hasher::new();
+        while let Some(row) = cursor.next_row().unwrap() {
+            rows += 1;
+            digest.update(row.resource_id.as_str().as_bytes());
+            digest.update(&row.commit_seq.0.to_le_bytes());
+            digest.update(&row.payload);
+        }
+        drop(cursor);
+        let after = eager_memory.usage();
+        assert_eq!(rows, RECORDS);
+        assert_eq!(after.used, before.used);
+        assert!(after.peak > before.peak);
+        json!({"rows": rows, "parent_before": before, "parent_after": after,
+            "result_digest": digest.finalize().to_hex().as_str()})
+    });
     let report = json!({ "sources": versions, "records_per_source": RECORDS, "payload_bytes": payload_bytes,
         "compression": format!("{compression:?}"), "latest_is_delete": delete, "cache_budget_bytes": config.max_cached_row_group_bytes,
         "samples": SAMPLES, "queries_per_sample": QUERIES, "source_digests": digests,
         "payload_pattern": "index/commit little-endian prefixes followed by repeated commit byte",
         "eager_parent_memory": eager_memory.usage(), "planned_parent_memory": deferred_memory.usage(),
-        "physical_read_bytes": physical_before.zip(io_read_bytes()).map(|(a,b)| b - a),
+        "transient_scan_probe": transient_scan, "physical_read_bytes": physical_timed_read_bytes,
         "paired_query_time_improvement_percent_ci95": paired_improvement_interval(&elapsed), "results": reports });
     eprintln!(
         "point A/B sources={versions} payload={payload_bytes} compression={compression:?} delete={delete} cache={cached}: eager/planned P95={}/{} ns",

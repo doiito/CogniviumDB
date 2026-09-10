@@ -493,3 +493,11 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 该结果暴露了后续必须解决的成本：仍保留完整事务行与 Engine 历史，逻辑对象是额外派生存储；覆盖标记也有版本维护成本；历史查询增加 closure 点查；无缓存读取存在 metadata/页读放大。接下来须推进其余对象与 Cypher/GraphRAG 的共同权威接口、typed property 列、租户/键范围有界扫描、全局预算与流式恢复，再执行独占 HDD/NVMe 冷缓存、双架构、超内存和维护干扰认证。
 
 复现：在持久目录设置 `COGNIVIUM_POINT_BENCH_ROOT`，另指定尚不存在的 `COGNIVIUM_POINT_BENCH_REPORT`，执行 `cargo test --locked --offline -p cognivium-storage-local --profile production point_bench::persistent_point_history_ab -- --ignored --nocapture`。benchmark 拒绝 `/tmp`、`/dev/shm`、tmpfs/ramfs，按实际 20 配置生成文件并在 case 结束后清理测试目录，保留 JSON 原始报告。
+
+### 父预算列式读缓存复测（ADR-0068）
+
+日期：2026-09-11。原始报告：[parent-governed-read-cache.json](performance-reports/2026-09-11-parent-governed-read-cache.json)，SHA-256 `9e4132135a075ca50fb9639e2b11fd2694c84e769aa7b12d0078ec5dbe87e223`。production profile 在 `/dev/sdd1` ext4 持久路径运行相同 20 个 point 配置，每个配置 30 个交替批次 × 128 查询；x86-64、WSL2、设备报告 `ROTA=1` 且型号为 Virtual Disk。该环境没有 drop-cache，`/proc/self/io` 的物理读取增量为 0，不是物理 HDD 冷读认证。
+
+每个 eager/planned reader 集合各用一个 512 MiB 父预算。64 MiB resident cache 可容纳时，1/4 source 的 128 B footprint 为 259,072/1,036,288 bytes，4 KiB 为 4,322,304/17,289,216 bytes，used 等于 peak 且均不越界；16 source 超过 64-group 门禁时 resident used/peak 都为 0，没有通过扩大 byte quota 绕过 group cap。1-byte cache 的 14 个 case 在计时后各执行 1,024 行完整 cursor；128 B/4 KiB 单 group transient peak 分别为 32,384/540,288 bytes，cursor drop 后 used 全部回到 0，Raw/adaptive 与 Delete 均通过完整结果摘要。
+
+热点可容纳 case 的 point P95 为 0.3～2.9 µs；16-source 工作集不容纳时 planned P95 为 40.0～48.5 µs，Raw/adaptive 4 KiB 的配对改善区间分别为 56.93%～62.07% 和 63.39%～67.29%。1-source 纳秒级 case 的区间跨零，不能据此宣称收益。与两天前报告的独立运行比较存在明显共享环境噪声，不能作为严格的接入前/后回归区间；本轮证明的是治理后的结果正确性、父预算边界及原有选择性策略仍工作。独占目标 HDD、受控 cold-cache、并发维护 P99、cgroup RSS 和原生 ARM64 仍是启用门禁。
