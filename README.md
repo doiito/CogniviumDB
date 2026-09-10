@@ -76,6 +76,8 @@ HDD 存储与性能验收以 [ADR-0048](docs/adr/0048-hdd-profile-and-checksum-c
 
 [ADR-0059](docs/adr/0059-process-resource-governor-and-device-io-admission.md) 已接入父子 retained-memory 基础层、storage memtable 子池和 Base/Run positioned-read 的按设备准入。commit/recovery、交互读取、维护和 bulk 采用有界加权轮转，CLI 可配置 operation/byte/request/queue/deadline/weights，`/metrics` 暴露排队、在途峰值、等待/服务和完成/失败/取消计数。WAL、Manifest、artifact、backup copy 及 State/索引内存仍待接入；软件完成字节不等于物理 HDD I/O。
 
+[I/O Governor 验证记录](docs/IO_GOVERNOR_VERIFICATION.md)保留三轮相同持久文件的 production 30 对原始样本。无竞争原子快路径把 32 KiB 热缓存 fixed-cost 回归由 +57.54% 降至 +14.40%，约 167 ns/请求；该组件结果仍未达到低层 3% 门槛，且不是冷读或物理 HDD 认证。完整点查、维护干扰、恢复/备份、ARM64 与真实 HDD 门禁继续为未完成。
+
 [ADR-0054](docs/adr/0054-wal-failure-atomicity-rotation-and-read-only-verification.md) 将 WAL 写入/同步/轮转不确定性统一隔离，支持完整 vectored 追加、单遍摘要恢复、只读 WAL 校验和可配置段目标；已有库缺失日志不会被重建成空库。根初始化使用内核文件锁，升级旧 PID 锁版本必须先停服务。实际故障覆盖、性能与旧格式限制见 [WAL 验证记录](docs/WAL_RECOVERY_VERIFICATION.md)。
 
 [ADR-0055](docs/adr/0055-checksummed-wal-v2-and-atomic-legacy-cutover.md) 的 WAL v2 增加独立帧头 CRC 和连续提交序号，每帧多 12 字节、不增加同步次数。旧分段 WAL 可读，首次新写入原子切换；旧二进制拒绝新 Manifest，降级须恢复升级前备份。旧格式无法区分的损坏/不完整 payload 尾部保留并报错，不自动丢弃。兼容性、双原生门禁与成本见 [WAL v2 验证](docs/WAL_V2_VERIFICATION.md)；这不代表真实 HDD 或全产品认证已完成。

@@ -29,6 +29,15 @@ governed arm 完成 17,280 次、2,516,582,400 bytes，source 与 governor 计�
 
 计数再次为 17,280 次、2,516,582,400 bytes 且零失败/取消/残留。裁决是不停在同锁优化：ADR-0059 继续冻结原子无竞争 capacity/metrics 与 queue-count 公平屏障设计，排队路径仍使用原 mutex scheduler。该实现完成前不把第二轮称为最终性能结果。
 
+## 原子无竞争路径复测
+
+- 优化源码：`4ee791ff0796bca843489fce4ea8c344fbab3476`。
+- 原始报告：[2026-09-10-io-governor-positioned-atomic.json](performance-reports/2026-09-10-io-governor-positioned-atomic.json)，SHA-256 `199d70117baaf0625c348d603491c3abde3a83dc2a75485bf6ebb1c90f88dbb1`。
+- 1 MiB 顺读 baseline/governed P50 为 4.011/4.027 ms；配对均值 +1.90%，95% 区间 -0.98%～+6.60%，仍不证明改善或明确回归。
+- 32 KiB 随机页读 baseline/governed P50 为 503.3/588.8 µs，折合每请求中位增量约 167 ns；配对均值 +14.40%，95% 区间 +9.50%～+18.26%。相对最初 +57.54% 的固定回归约减少 75%，但低层热缓存分项仍未达到 ≤3% 门槛。
+
+第三轮仍精确完成 17,280 次、2,516,582,400 bytes，`fenced=false` 且全部 queue/failure/cancel/in-flight 为零。原子 capacity/metrics 与 queue mutex 分离实现保留，因为它明显降低开销且不放宽公平和硬限额；这不是完整性能验收。下一裁决必须看生产点查、scan、checkpoint、recovery、backup 的 P95/P99 和混合维护债务，不能要求极短微基准的均值替代端到端门禁，也不能因本轮 P95 数字受离群点影响而宣称尾延迟改善。
+
 ## 未完成门禁
 
 尚未覆盖队列深度 1/2/4、并发查询与维护、checkpoint/recovery/backup 完整路径、冷缓存、超缓存规模、真实机械 HDD 和原生 ARM64。即使优化后热缓存固定成本下降，也不能据此启用 io_uring、Direct I/O、改变 Raw 默认或声称 HDD SLA 已通过。
