@@ -24,6 +24,8 @@ fn sample(config: &DatabaseConfig, storage: &LocalStorage) -> (State, u64, Value
             &config.data_dir,
             &config.recovery,
             snapshot.retention_anchor.as_ref(),
+            wal.device_io(),
+            cognivium_resource_governor::IoContext::commit_recovery(),
         )
         .unwrap();
     let (state, stats) = proof.restore(config, &wal, storage).unwrap();

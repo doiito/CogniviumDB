@@ -1,5 +1,6 @@
 use crate::{PackDescriptor, PackInspection, RecoveryPackConfig, files, format};
 use cognivium_common::{Result, StableError, checksum, stream_io::DigestReader};
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::GovernedReader};
 use std::{
     io::{BufReader, Read},
     path::Path,
@@ -10,13 +11,49 @@ pub fn verify(
     descriptor: &PackDescriptor,
     config: &RecoveryPackConfig,
 ) -> Result<PackInspection> {
-    visit(directory, descriptor, config, |_, _| Ok(()))
+    verify_with_governor(
+        directory,
+        descriptor,
+        config,
+        &crate::default_governor()?,
+        IoContext::commit_recovery(),
+    )
+}
+
+pub fn verify_with_governor(
+    directory: &Path,
+    descriptor: &PackDescriptor,
+    config: &RecoveryPackConfig,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<PackInspection> {
+    visit_with_governor(directory, descriptor, config, governor, context, |_, _| {
+        Ok(())
+    })
 }
 
 pub fn visit(
     directory: &Path,
     descriptor: &PackDescriptor,
     config: &RecoveryPackConfig,
+    visitor: impl FnMut(u64, &[u8]) -> Result<()>,
+) -> Result<PackInspection> {
+    visit_with_governor(
+        directory,
+        descriptor,
+        config,
+        &crate::default_governor()?,
+        IoContext::commit_recovery(),
+        visitor,
+    )
+}
+
+pub fn visit_with_governor(
+    directory: &Path,
+    descriptor: &PackDescriptor,
+    config: &RecoveryPackConfig,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
     mut visitor: impl FnMut(u64, &[u8]) -> Result<()>,
 ) -> Result<PackInspection> {
     config.validate()?;
@@ -29,7 +66,8 @@ pub fn visit(
             "recovery pack length differs from descriptor",
         ));
     }
-    let mut reader = DigestReader::new(BufReader::with_capacity(64 * 1024, file));
+    let governed = GovernedReader::new(file, governor.clone(), context);
+    let mut reader = DigestReader::new(BufReader::with_capacity(64 * 1024, governed));
     let mut header_bytes = [0; format::FILE_HEADER_BYTES];
     reader
         .read_exact(&mut header_bytes)

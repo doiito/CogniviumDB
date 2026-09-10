@@ -397,6 +397,7 @@ name = "cognivium-recovery-pack-local"
 version = "0.1.0"
 dependencies = [
  "cognivium-common",
+ "cognivium-resource-governor",
  "cognivium-testkit",
  "serde",
  "tempfile",

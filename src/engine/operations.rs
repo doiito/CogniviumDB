@@ -390,6 +390,8 @@ impl Database {
                 &self.config.data_dir,
                 &self.config.recovery.pack,
                 Some(&published.descriptor),
+                self.resource_governor.device_io(),
+                cognivium_resource_governor::IoContext::maintenance(),
             )
             .unwrap_or_else(|_| cognivium_recovery_pack_local::ReclaimReport {
                 pending_files: 1,

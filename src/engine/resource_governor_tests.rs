@@ -60,6 +60,10 @@ fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
     db.checkpoint().unwrap();
     let checkpoint = db.metrics().unwrap().resource_governor;
     assert!(checkpoint.device_io.classes[&IoClass::Maintenance].completed_total > 0);
+    assert!(
+        checkpoint.device_io.classes[&IoClass::Maintenance].completed_bytes_total
+            > after_ingest.device_io.classes[&IoClass::Maintenance].completed_bytes_total
+    );
     assert_eq!(checkpoint.device_io.inflight_operations, 0);
     assert_eq!(
         checkpoint.retained_memory.limit,
@@ -85,9 +89,13 @@ fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
 
     let backup_parent = tempfile::tempdir().unwrap();
     let backup = backup_parent.path().join("snapshot");
+    let before_backup = reopened.metrics().unwrap().resource_governor;
     reopened.backup(&backup).unwrap();
     let bulk = reopened.metrics().unwrap().resource_governor;
-    assert!(bulk.device_io.classes[&IoClass::Bulk].completed_total > 0);
+    assert!(
+        bulk.device_io.classes[&IoClass::Bulk].completed_bytes_total
+            > before_backup.device_io.classes[&IoClass::Bulk].completed_bytes_total
+    );
     assert_eq!(bulk.device_io.inflight_operations, 0);
     assert_eq!(bulk.device_io.inflight_bytes, 0);
 }

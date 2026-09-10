@@ -2,6 +2,7 @@
 use super::*;
 use cognivium_common::StableError;
 use cognivium_recovery_pack_local::{PackDescriptor, PublishedPack, RecoveryPackConfig};
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use cognivium_wal::WalRetentionAnchor;
 
 pub(super) const PROVIDER: &str = "cognivium.recovery-pack.local.v1";
@@ -60,13 +61,17 @@ pub(super) fn visit(
     database_dir: &Path,
     config: &RecoveryPackConfig,
     descriptor: &PackDescriptor,
+    device_io: &DeviceIoGovernor,
+    context: IoContext,
     mut visitor: impl FnMut(u64, &[u8]) -> Result<()>,
 ) -> Result<cognivium_recovery_pack_local::PackInspection> {
     let mut callback_error = None;
-    let result = cognivium_recovery_pack_local::visit(
+    let result = cognivium_recovery_pack_local::visit_with_governor(
         &directory(database_dir),
         descriptor,
         config,
+        device_io,
+        context,
         |seq, payload| match visitor(seq, payload) {
             Ok(()) => Ok(()),
             Err(error) => {
@@ -88,6 +93,8 @@ pub(super) fn publish(
     database_dir: &Path,
     config: &RecoveryPackConfig,
     last_commit_seq: u64,
+    device_io: &DeviceIoGovernor,
+    context: IoContext,
     #[cfg(feature = "fault-injection")] controller: Option<
         cognivium_recovery_pack_local::FaultController,
     >,
@@ -110,25 +117,31 @@ pub(super) fn publish(
     };
     #[cfg(feature = "fault-injection")]
     let result = match controller {
-        Some(controller) => cognivium_recovery_pack_local::publish_with_faults(
+        Some(controller) => cognivium_recovery_pack_local::publish_with_faults_and_governor(
             &directory(database_dir),
             config,
             last_commit_seq,
             run,
             controller,
+            device_io,
+            context,
         ),
-        None => cognivium_recovery_pack_local::publish(
+        None => cognivium_recovery_pack_local::publish_with_governor(
             &directory(database_dir),
             config,
             last_commit_seq,
+            device_io,
+            context,
             run,
         ),
     };
     #[cfg(not(feature = "fault-injection"))]
-    let result = cognivium_recovery_pack_local::publish(
+    let result = cognivium_recovery_pack_local::publish_with_governor(
         &directory(database_dir),
         config,
         last_commit_seq,
+        device_io,
+        context,
         run,
     );
     match callback_error {
@@ -148,11 +161,15 @@ pub(super) fn reconcile(
     database_dir: &Path,
     config: &RecoveryPackConfig,
     descriptor: Option<&PackDescriptor>,
+    device_io: &DeviceIoGovernor,
+    context: IoContext,
 ) -> Result<cognivium_recovery_pack_local::ReclaimReport> {
-    cognivium_recovery_pack_local::reconcile(
+    cognivium_recovery_pack_local::reconcile_with_governor(
         &directory(database_dir),
         descriptor.map(|value| value.file_name.as_str()),
         config,
+        device_io,
+        context,
     )
     .map_err(provider_error)
 }

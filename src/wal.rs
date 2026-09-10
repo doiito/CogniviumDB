@@ -12,7 +12,9 @@ use crate::model::DurableRecord;
 mod streaming;
 #[cfg(test)]
 mod tests;
-pub use streaming::{visit_records, visit_records_with_governor};
+pub use streaming::{
+    visit_records, visit_records_with_governor, visit_records_with_governor_and_context,
+};
 
 #[derive(Debug)]
 pub struct Wal {

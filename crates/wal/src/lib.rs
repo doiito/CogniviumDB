@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use cognivium_common::Result;
-use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext, IoGovernorConfig};
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -287,7 +287,14 @@ pub fn inspect_with_governor(
     device_io: &DeviceIoGovernor,
 ) -> Result<WalInspection> {
     config.validate()?;
-    Ok(recovery::scan(&database_dir.join("wal"), config, false, device_io)?.inspection)
+    Ok(recovery::scan(
+        &database_dir.join("wal"),
+        config,
+        false,
+        device_io,
+        IoContext::maintenance(),
+    )?
+    .inspection)
 }
 
 pub fn verify(database_dir: &Path) -> Result<Vec<RecoveredFrame>> {
@@ -317,6 +324,22 @@ pub fn visit_with_governor(
     database_dir: &Path,
     config: &WalConfig,
     device_io: &DeviceIoGovernor,
+    visitor: impl FnMut(RecoveredFrame) -> Result<()>,
+) -> Result<WalStreamInspection> {
+    visit_with_governor_and_context(
+        database_dir,
+        config,
+        device_io,
+        IoContext::commit_recovery(),
+        visitor,
+    )
+}
+
+pub fn visit_with_governor_and_context(
+    database_dir: &Path,
+    config: &WalConfig,
+    device_io: &DeviceIoGovernor,
+    context: IoContext,
     mut visitor: impl FnMut(RecoveredFrame) -> Result<()>,
 ) -> Result<WalStreamInspection> {
     config.validate()?;
@@ -325,6 +348,7 @@ pub fn visit_with_governor(
         config,
         false,
         device_io,
+        context,
         &mut visitor,
     )?
     .inspection;

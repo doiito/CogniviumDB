@@ -1,5 +1,6 @@
 use crate::{ReclaimReport, RecoveryPackConfig, files, format};
 use cognivium_common::Result;
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::metadata_operation};
 use std::{fs, path::Path};
 
 /// Remove only canonical, inactive pack artifacts. The caller must first prove
@@ -8,6 +9,22 @@ pub fn reconcile(
     directory: &Path,
     active_file_name: Option<&str>,
     config: &RecoveryPackConfig,
+) -> Result<ReclaimReport> {
+    reconcile_with_governor(
+        directory,
+        active_file_name,
+        config,
+        &crate::default_governor()?,
+        IoContext::maintenance(),
+    )
+}
+
+pub fn reconcile_with_governor(
+    directory: &Path,
+    active_file_name: Option<&str>,
+    config: &RecoveryPackConfig,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
 ) -> Result<ReclaimReport> {
     config.validate()?;
     if let Some(active) = active_file_name
@@ -46,7 +63,7 @@ pub fn reconcile(
             continue;
         }
         let bytes = entry.metadata().map_err(format::io_error)?.len();
-        match fs::remove_file(entry.path()) {
+        match metadata_operation(governor, context, || fs::remove_file(entry.path())) {
             Ok(()) => {
                 report.deleted_files = report.deleted_files.saturating_add(1);
                 report.deleted_bytes = report.deleted_bytes.saturating_add(bytes);
@@ -54,7 +71,7 @@ pub fn reconcile(
             Err(_) => record_pending(&mut report, "RECOVERY_PACK_RECLAIM_IO"),
         }
     }
-    if report.deleted_files > 0 && files::sync_directory(directory).is_err() {
+    if report.deleted_files > 0 && files::sync_directory(directory, governor, context).is_err() {
         report.directory_sync_pending = true;
         report.last_error_code = Some("RECOVERY_PACK_RECLAIM_SYNC".into());
     }

@@ -3,6 +3,7 @@ use crate::{
     format::{corrupt, io_error, limit},
 };
 use cognivium_common::Result;
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::metadata_operation};
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
@@ -13,7 +14,12 @@ pub struct Inventory {
     pub next_id: u64,
 }
 
-pub fn prepare(directory: &Path, config: &RecoveryPackConfig) -> Result<(Inventory, bool)> {
+pub fn prepare(
+    directory: &Path,
+    config: &RecoveryPackConfig,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<(Inventory, bool)> {
     let created = if directory.try_exists().map_err(io_error)? {
         false
     } else {
@@ -21,8 +27,8 @@ pub fn prepare(directory: &Path, config: &RecoveryPackConfig) -> Result<(Invento
             .parent()
             .ok_or_else(|| corrupt("recovery directory has no parent"))?;
         ensure_directory(parent)?;
-        fs::create_dir(directory).map_err(io_error)?;
-        sync_directory(parent)?;
+        metadata_operation(governor, context, || fs::create_dir(directory))?;
+        sync_directory(parent, governor, context)?;
         true
     };
     ensure_directory(directory)?;
@@ -122,10 +128,7 @@ pub fn ensure_directory(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-pub fn sync_directory(path: &Path) -> Result<()> {
+pub fn sync_directory(path: &Path, governor: &DeviceIoGovernor, context: IoContext) -> Result<()> {
     ensure_directory(path)?;
-    File::open(path)
-        .map_err(io_error)?
-        .sync_all()
-        .map_err(io_error)
+    metadata_operation(governor, context, || File::open(path)?.sync_all())
 }

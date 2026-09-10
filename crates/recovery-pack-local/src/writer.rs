@@ -4,6 +4,10 @@ use crate::{
     model::{FaultPoint, Hooks},
 };
 use cognivium_common::{Digest, Result, StableError, checksum, stream_io::DigestingWriter};
+use cognivium_resource_governor::{
+    DeviceIoGovernor, IoContext,
+    stream_io::{GovernedWriter, metadata_operation, metadata_result_operation},
+};
 use std::{
     fs::{self, OpenOptions},
     io::{BufWriter, Write},
@@ -16,12 +20,32 @@ pub fn publish(
     last_commit_seq: u64,
     producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
 ) -> Result<PublishedPack> {
+    publish_with_governor(
+        directory,
+        config,
+        last_commit_seq,
+        &crate::default_governor()?,
+        IoContext::maintenance(),
+        producer,
+    )
+}
+
+pub fn publish_with_governor(
+    directory: &Path,
+    config: &RecoveryPackConfig,
+    last_commit_seq: u64,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
+) -> Result<PublishedPack> {
     publish_inner(
         directory,
         config,
         last_commit_seq,
         producer,
         Hooks::default(),
+        governor,
+        context,
     )
 }
 
@@ -33,12 +57,35 @@ pub fn publish_with_faults(
     producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
     controller: crate::FaultController,
 ) -> Result<PublishedPack> {
+    publish_with_faults_and_governor(
+        directory,
+        config,
+        last_commit_seq,
+        producer,
+        controller,
+        &crate::default_governor()?,
+        IoContext::maintenance(),
+    )
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub fn publish_with_faults_and_governor(
+    directory: &Path,
+    config: &RecoveryPackConfig,
+    last_commit_seq: u64,
+    producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
+    controller: crate::FaultController,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<PublishedPack> {
     publish_inner(
         directory,
         config,
         last_commit_seq,
         producer,
         Hooks { controller },
+        governor,
+        context,
     )
 }
 
@@ -48,12 +95,14 @@ fn publish_inner(
     last_commit_seq: u64,
     producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
     hooks: Hooks,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
 ) -> Result<PublishedPack> {
     config.validate()?;
     if last_commit_seq > config.max_records {
         return Err(format::limit("recovery pack record count exceeds capacity"));
     }
-    let (inventory, created) = files::prepare(directory, config)?;
+    let (inventory, created) = files::prepare(directory, config, governor, context)?;
     if created {
         hooks.hit(FaultPoint::DirectoryCreated)?;
     }
@@ -67,7 +116,8 @@ fn publish_inner(
         .open(&temporary)
         .map_err(format::io_error)?;
     hooks.hit(FaultPoint::TemporaryCreated)?;
-    let mut digesting = DigestingWriter::new(BufWriter::with_capacity(64 * 1024, &mut file));
+    let governed = GovernedWriter::new(&mut file, governor.clone(), context);
+    let mut digesting = DigestingWriter::new(BufWriter::with_capacity(64 * 1024, governed));
     let file_header = format::file_header(FileHeader {
         page_target: config.page_decoded_bytes as u32,
         first_seq: u64::from(last_commit_seq > 0),
@@ -91,24 +141,26 @@ fn publish_inner(
         return Err(format::limit("recovery pack exceeds file byte capacity"));
     }
     hooks.hit(FaultPoint::BeforeFileSync)?;
-    file.sync_all().map_err(format::io_error)?;
+    metadata_operation(governor, context, || file.sync_all())?;
     hooks.hit(FaultPoint::FileSynced)?;
     hooks.hit(FaultPoint::BeforeLink)?;
-    fs::hard_link(&temporary, &final_path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::AlreadyExists {
-            StableError::new(
-                "RECOVERY_PACK_CONFLICT",
-                "immutable recovery pack already exists",
-            )
-        } else {
-            format::io_error(error)
-        }
+    metadata_result_operation(governor, context, || {
+        fs::hard_link(&temporary, &final_path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                StableError::new(
+                    "RECOVERY_PACK_CONFLICT",
+                    "immutable recovery pack already exists",
+                )
+            } else {
+                format::io_error(error)
+            }
+        })
     })?;
     hooks.hit(FaultPoint::Linked)?;
-    fs::remove_file(&temporary).map_err(format::io_error)?;
+    metadata_operation(governor, context, || fs::remove_file(&temporary))?;
     hooks.hit(FaultPoint::TemporaryRemoved)?;
     hooks.hit(FaultPoint::BeforeDirectorySync)?;
-    files::sync_directory(directory)?;
+    files::sync_directory(directory, governor, context)?;
     hooks.hit(FaultPoint::DirectorySynced)?;
     Ok(PublishedPack {
         path: final_path,

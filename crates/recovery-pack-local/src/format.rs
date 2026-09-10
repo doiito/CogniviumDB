@@ -149,5 +149,11 @@ pub fn limit(message: impl Into<String>) -> StableError {
     StableError::new("RECOVERY_PACK_LIMIT", message)
 }
 pub fn io_error(error: std::io::Error) -> StableError {
+    if let Some(stable) = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<StableError>())
+    {
+        return stable.clone();
+    }
     StableError::new("RECOVERY_PACK_IO", error.to_string())
 }

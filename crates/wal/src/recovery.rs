@@ -26,12 +26,20 @@ pub(crate) fn scan(
     config: &WalConfig,
     writable: bool,
     governor: &DeviceIoGovernor,
+    context: IoContext,
 ) -> Result<Scanned> {
     let mut frames = Vec::new();
-    let mut scanned = scan_with(directory, config, writable, governor, &mut |frame| {
-        frames.push(frame);
-        Ok(())
-    })?;
+    let mut scanned = scan_with(
+        directory,
+        config,
+        writable,
+        governor,
+        context,
+        &mut |frame| {
+            frames.push(frame);
+            Ok(())
+        },
+    )?;
     scanned.inspection.frames = frames;
     Ok(scanned)
 }
@@ -41,10 +49,10 @@ pub(crate) fn scan_with(
     config: &WalConfig,
     writable: bool,
     governor: &DeviceIoGovernor,
+    context: IoContext,
     visitor: &mut impl FnMut(crate::RecoveredFrame) -> Result<()>,
 ) -> Result<Scanned> {
     files::Inventory::read(directory, config)?;
-    let context = IoContext::commit_recovery();
     let (manifest, manifest_file) = manifest::read(directory, config, governor, context)?;
     for segment in &manifest.sealed {
         let file = files::open_regular(&files::segment_path(directory, segment.id), false)?;
@@ -146,7 +154,14 @@ pub(crate) fn open(
         inventory.admit_outputs(if inventory.segments.is_empty() { 2 } else { 1 }, config)?;
         initialize(database_dir, config, hooks, health, governor)?;
     }
-    let mut scanned = scan_with(&directory, config, true, governor, visitor)?;
+    let mut scanned = scan_with(
+        &directory,
+        config,
+        true,
+        governor,
+        IoContext::commit_recovery(),
+        visitor,
+    )?;
     if mode == OpenMode::InitializeEmpty
         && (!scanned.inspection.manifest.sealed.is_empty()
             || scanned.inspection.observed_current_bytes != 0

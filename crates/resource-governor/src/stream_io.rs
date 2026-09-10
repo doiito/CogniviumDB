@@ -12,6 +12,85 @@ pub struct GovernedReader<R> {
     context: IoContext,
 }
 
+#[derive(Debug)]
+pub struct GovernedWriter<W> {
+    inner: W,
+    governor: DeviceIoGovernor,
+    context: IoContext,
+}
+
+impl<W> GovernedWriter<W> {
+    pub fn new(inner: W, governor: DeviceIoGovernor, context: IoContext) -> Self {
+        Self {
+            inner,
+            governor,
+            context,
+        }
+    }
+
+    pub fn into_inner(self) -> W {
+        self.inner
+    }
+}
+
+impl<W: Write> Write for GovernedWriter<W> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let maximum = io_request_limit(&self.governor)?;
+        let length = buffer.len().min(maximum);
+        let permit = self
+            .governor
+            .acquire_default(IoRequest::new(
+                self.context.class,
+                self.context.workload,
+                length as u64,
+            ))
+            .map_err(stable_io_error)?;
+        let result = loop {
+            match self.inner.write(&buffer[..length]) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                result => break result,
+            }
+        };
+        finish_write_call(permit, length, result)
+    }
+
+    fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
+        let maximum = io_request_limit(&self.governor)?;
+        let available = buffers.iter().try_fold(0usize, |total, buffer| {
+            total.checked_add(buffer.len()).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "vectored byte count overflow")
+            })
+        })?;
+        if available == 0 {
+            return Ok(0);
+        }
+        let length = available.min(maximum);
+        let window = iovec_window(buffers, length);
+        let permit = self
+            .governor
+            .acquire_default(IoRequest::new(
+                self.context.class,
+                self.context.workload,
+                length as u64,
+            ))
+            .map_err(stable_io_error)?;
+        let result = loop {
+            match self.inner.write_vectored(&window) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                result => break result,
+            }
+        };
+        finish_write_call(permit, length, result)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 impl<R> GovernedReader<R> {
     pub fn new(inner: R, governor: DeviceIoGovernor, context: IoContext) -> Self {
         Self {
@@ -221,9 +300,70 @@ pub fn metadata_operation<T>(
     }
 }
 
+pub fn metadata_result_operation<T>(
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    operation: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let permit = governor.acquire_default(IoRequest::metadata(context.class, context.workload))?;
+    match operation() {
+        Ok(value) => {
+            permit.finish(0, IoOutcome::Success)?;
+            Ok(value)
+        }
+        Err(error) => {
+            permit.finish(0, IoOutcome::Failed)?;
+            Err(error)
+        }
+    }
+}
+
 fn request_limit(governor: &DeviceIoGovernor) -> Result<usize> {
     usize::try_from(governor.config().max_request_bytes)
         .map_err(|_| StableError::new("IO_REQUEST_LIMIT", "I/O request limit exceeds usize"))
+}
+
+fn io_request_limit(governor: &DeviceIoGovernor) -> io::Result<usize> {
+    request_limit(governor).map_err(stable_io_error)
+}
+
+fn finish_write_call(
+    permit: crate::IoPermit,
+    reserved: usize,
+    result: io::Result<usize>,
+) -> io::Result<usize> {
+    match result {
+        Ok(0) => {
+            permit
+                .finish(0, IoOutcome::Failed)
+                .map_err(stable_io_error)?;
+            Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "governed writer made no progress",
+            ))
+        }
+        Ok(written) if written <= reserved => {
+            permit
+                .finish(written as u64, IoOutcome::Success)
+                .map_err(stable_io_error)?;
+            Ok(written)
+        }
+        Ok(_) => {
+            permit
+                .finish(0, IoOutcome::Failed)
+                .map_err(stable_io_error)?;
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "writer exceeded governed buffers",
+            ))
+        }
+        Err(error) => {
+            permit
+                .finish(0, IoOutcome::Failed)
+                .map_err(stable_io_error)?;
+            Err(error)
+        }
+    }
 }
 
 fn finish_io(permit: crate::IoPermit, actual: u64, result: io::Result<()>) -> Result<()> {
@@ -500,6 +640,58 @@ mod tests {
         assert!(stable.retryable);
         drop(held);
         let snapshot = governor.snapshot().unwrap();
+        assert_eq!(snapshot.inflight_operations, 0);
+        assert_eq!(snapshot.inflight_bytes, 0);
+    }
+
+    #[test]
+    fn governed_writer_caps_real_calls_and_accounts_short_write_zero_and_stable_errors() {
+        let governor = governor();
+        let inner = ShortWriter {
+            bytes: Vec::new(),
+            maximum: 3,
+            interrupted: false,
+            write_zero_at: None,
+        };
+        let mut writer = GovernedWriter::new(inner, governor.clone(), IoContext::maintenance());
+        writer.write_all(b"abcdefghij").unwrap();
+        assert_eq!(writer.into_inner().bytes, b"abcdefghij");
+
+        let inner = ShortWriter {
+            bytes: Vec::new(),
+            maximum: 4,
+            interrupted: true,
+            write_zero_at: Some(0),
+        };
+        let mut writer = GovernedWriter::new(inner, governor.clone(), IoContext::bulk());
+        assert_eq!(
+            writer.write(b"failure").unwrap_err().kind(),
+            io::ErrorKind::WriteZero
+        );
+        let expected = StableError {
+            code: "METADATA_TEST".into(),
+            message: "preserve component error".into(),
+            retryable: true,
+        };
+        assert_eq!(
+            metadata_result_operation(&governor, IoContext::interactive(WorkloadId(7)), || {
+                Err::<(), _>(expected.clone())
+            })
+            .unwrap_err(),
+            expected
+        );
+
+        let snapshot = governor.snapshot().unwrap();
+        assert_eq!(
+            snapshot.classes[&IoClass::Maintenance].completed_bytes_total,
+            10
+        );
+        assert_eq!(
+            snapshot.classes[&IoClass::Maintenance].data_admitted_total,
+            4
+        );
+        assert_eq!(snapshot.classes[&IoClass::Bulk].failed_total, 1);
+        assert_eq!(snapshot.classes[&IoClass::Interactive].failed_total, 1);
         assert_eq!(snapshot.inflight_operations, 0);
         assert_eq!(snapshot.inflight_bytes, 0);
     }

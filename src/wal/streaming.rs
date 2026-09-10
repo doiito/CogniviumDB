@@ -1,6 +1,6 @@
 use super::*;
 use cognivium_common::{Result as ProviderResult, StableError};
-use cognivium_resource_governor::DeviceIoGovernor;
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
 impl Wal {
     /// Stream decoded records before recovery synchronization and tail repair.
@@ -98,6 +98,24 @@ pub fn visit_records_with_governor(
 ) -> Result<cognivium_wal::WalStreamInspection> {
     decoded_visit(visitor, |callback| {
         cognivium_wal::visit_with_governor(database_dir, config, device_io, callback)
+    })
+}
+
+pub fn visit_records_with_governor_and_context(
+    database_dir: &Path,
+    config: &WalConfig,
+    device_io: &DeviceIoGovernor,
+    context: IoContext,
+    visitor: impl FnMut(DurableRecord) -> Result<()>,
+) -> Result<cognivium_wal::WalStreamInspection> {
+    decoded_visit(visitor, |callback| {
+        cognivium_wal::visit_with_governor_and_context(
+            database_dir,
+            config,
+            device_io,
+            context,
+            callback,
+        )
     })
 }
 

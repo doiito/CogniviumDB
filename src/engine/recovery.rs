@@ -2,7 +2,7 @@
 use super::*;
 use cognivium_common::{StableError, ordinal_proof::OrdinalProofTable, stream_io::DigestWriter};
 use cognivium_recovery_pack_local::PackDescriptor;
-use cognivium_resource_governor::DeviceIoGovernor;
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use cognivium_storage_api::{SnapshotReader, SnapshotRow};
 use std::io::BufWriter;
 
@@ -124,6 +124,8 @@ impl RecoveryProof {
         database_dir: &Path,
         config: &RecoveryConfig,
         anchor: Option<&cognivium_wal::WalRetentionAnchor>,
+        device_io: &DeviceIoGovernor,
+        context: IoContext,
     ) -> Result<()> {
         let Some(anchor) = anchor else {
             if self
@@ -164,6 +166,8 @@ impl RecoveryProof {
             database_dir,
             &config.pack,
             &descriptor,
+            device_io,
+            context,
             |physical_seq, payload| {
                 let record = decode_pack_record(physical_seq, payload)?;
                 let digest = self.fingerprint(&record)?;
@@ -331,6 +335,8 @@ impl RecoveryProof {
                 &config.data_dir,
                 &config.recovery.pack,
                 &descriptor,
+                wal.device_io(),
+                IoContext::commit_recovery(),
                 |physical_seq, payload| {
                     let record = decode_pack_record(physical_seq, payload)?;
                     let digest = self.fingerprint(&record)?;
@@ -339,10 +345,11 @@ impl RecoveryProof {
                 },
             )?;
         }
-        let inspection = wal::visit_records_with_governor(
+        let inspection = wal::visit_records_with_governor_and_context(
             &config.data_dir,
             &config.wal,
             wal.device_io(),
+            IoContext::commit_recovery(),
             |record| {
                 let seq = record.commit_seq();
                 let digest = self.fingerprint(&record)?;
@@ -438,6 +445,7 @@ pub(super) fn visit_validated_records(
     config: &DatabaseConfig,
     expected: &wal::WalSnapshot,
     device_io: &DeviceIoGovernor,
+    context: IoContext,
     mut visitor: impl FnMut(DurableRecord) -> Result<()>,
 ) -> Result<()> {
     let mut next_seq = 1_u64;
@@ -447,6 +455,8 @@ pub(super) fn visit_validated_records(
             &config.data_dir,
             &config.recovery.pack,
             &descriptor,
+            device_io,
+            context,
             |physical_seq, payload| {
                 if physical_seq != next_seq {
                     return Err(corrupt_message("recovery history contains a sequence gap"));
@@ -460,8 +470,12 @@ pub(super) fn visit_validated_records(
             },
         )?;
     }
-    let inspection =
-        wal::visit_records_with_governor(&config.data_dir, &config.wal, device_io, |record| {
+    let inspection = wal::visit_records_with_governor_and_context(
+        &config.data_dir,
+        &config.wal,
+        device_io,
+        context,
+        |record| {
             if record.commit_seq() != next_seq {
                 return Err(corrupt_message("recovery history contains a sequence gap"));
             }
@@ -470,7 +484,8 @@ pub(super) fn visit_validated_records(
                 .checked_add(1)
                 .ok_or_else(|| corrupt_message("recovery sequence exhausted"))?;
             Ok(())
-        })?;
+        },
+    )?;
     check_inspection(&inspection, expected)?;
     if next_seq.checked_sub(1) != Some(expected.head) {
         return Err(corrupt_message(
@@ -495,19 +510,33 @@ pub(super) fn publish_checkpoint_pack(
         &config.data_dir,
         &config.recovery.pack,
         expected.head,
+        device_io,
+        IoContext::maintenance(),
         #[cfg(feature = "fault-injection")]
         config.recovery_pack_faults.clone(),
         |sink| {
-            visit_validated_records(config, expected, device_io, |record| {
-                let seq = record.commit_seq();
-                let payload = serde_json::to_vec(&record)?;
-                sink(seq, &payload)
-            })
+            visit_validated_records(
+                config,
+                expected,
+                device_io,
+                IoContext::maintenance(),
+                |record| {
+                    let seq = record.commit_seq();
+                    let payload = serde_json::to_vec(&record)?;
+                    sink(seq, &payload)
+                },
+            )
         },
     )?;
     let anchor = recovery_pack::anchor_from_descriptor(&published.descriptor)?;
     let mut proof = RecoveryProof::new(&config.recovery)?;
-    proof.attach_anchor(&config.data_dir, &config.recovery, Some(&anchor))?;
+    proof.attach_anchor(
+        &config.data_dir,
+        &config.recovery,
+        Some(&anchor),
+        device_io,
+        IoContext::maintenance(),
+    )?;
     proof.checkpoint(
         storage
             .snapshot(CommitSeq(expected.head))
@@ -524,10 +553,16 @@ pub(super) fn verify_stream(
     device_io: &DeviceIoGovernor,
 ) -> Result<VerificationReport> {
     let mut state = State::default();
-    visit_validated_records(config, expected, device_io, |record| {
-        validate_semantic_record(&record)?;
-        apply_durable_record(&mut state, record)
-    })?;
+    visit_validated_records(
+        config,
+        expected,
+        device_io,
+        IoContext::maintenance(),
+        |record| {
+            validate_semantic_record(&record)?;
+            apply_durable_record(&mut state, record)
+        },
+    )?;
     Ok(VerificationReport {
         valid: true,
         transaction_count: usize::try_from(state.commit_seq)

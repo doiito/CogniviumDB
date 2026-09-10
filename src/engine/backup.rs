@@ -126,6 +126,7 @@ impl Database {
                 &target_config,
                 &wal_snapshot,
                 self.resource_governor.device_io(),
+                cognivium_resource_governor::IoContext::bulk(),
                 |_| Ok(()),
             )
             .map_err(|error| StableError::new("BACKUP_CORRUPT", error.to_string()))

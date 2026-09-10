@@ -461,6 +461,8 @@ impl Database {
             &config.data_dir,
             &config.recovery,
             wal_snapshot.retention_anchor.as_ref(),
+            resource_governor.device_io(),
+            cognivium_resource_governor::IoContext::commit_recovery(),
         )?;
         let active_pack = wal_snapshot
             .retention_anchor
@@ -471,6 +473,8 @@ impl Database {
             &config.data_dir,
             &config.recovery.pack,
             active_pack.as_ref(),
+            resource_governor.device_io(),
+            cognivium_resource_governor::IoContext::maintenance(),
         )?;
         let wal_reclaim = wal.reconcile_unreferenced_segments()?;
         if !has_format {

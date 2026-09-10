@@ -302,3 +302,78 @@ fn all_publication_errors_and_unwinds_return_no_receipt_and_later_pack_is_valid(
         }
     }
 }
+
+#[test]
+fn governed_pack_is_byte_identical_bounded_classified_and_leak_free() {
+    use cognivium_resource_governor::{DeviceIoGovernor, IoClass, IoContext, IoGovernorConfig};
+
+    let authority = tempfile::tempdir().unwrap();
+    let governed_root = tempfile::tempdir().unwrap();
+    let config = RecoveryPackConfig {
+        page_decoded_bytes: 4096,
+        ..Default::default()
+    };
+    let records = [(1, vec![0x11; 100]), (2, vec![0x22; 5000])];
+    let expected = publish(authority.path(), &config, 2, |sink| {
+        for (seq, payload) in &records {
+            sink(*seq, payload)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let governor = DeviceIoGovernor::new(IoGovernorConfig {
+        max_inflight_operations: 1,
+        max_inflight_bytes: 16,
+        max_request_bytes: 16,
+        ..Default::default()
+    })
+    .unwrap();
+    let published = publish_with_governor(
+        governed_root.path(),
+        &config,
+        2,
+        &governor,
+        IoContext::maintenance(),
+        |sink| {
+            for (seq, payload) in &records {
+                sink(*seq, payload)?;
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(expected.path).unwrap(),
+        fs::read(&published.path).unwrap()
+    );
+    let after_publish = governor.snapshot().unwrap();
+    let maintenance = &after_publish.classes[&IoClass::Maintenance];
+    assert_eq!(
+        maintenance.completed_bytes_total,
+        published.descriptor.bytes
+    );
+    assert!(maintenance.data_admitted_total > 1);
+    assert!(maintenance.metadata_admitted_total >= 4);
+
+    let mut observed = Vec::new();
+    visit_with_governor(
+        governed_root.path(),
+        &published.descriptor,
+        &config,
+        &governor,
+        IoContext::bulk(),
+        |seq, payload| {
+            observed.push((seq, payload.to_vec()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(observed, records);
+    let after_visit = governor.snapshot().unwrap();
+    assert_eq!(
+        after_visit.classes[&IoClass::Bulk].completed_bytes_total,
+        published.descriptor.bytes
+    );
+    assert_eq!(after_visit.inflight_operations, 0);
+    assert_eq!(after_visit.inflight_bytes, 0);
+}
