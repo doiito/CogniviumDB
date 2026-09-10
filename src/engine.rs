@@ -54,6 +54,7 @@ mod admission;
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod admission_bench;
 mod authority;
+mod backup;
 #[cfg(test)]
 mod graph_tests;
 mod indexes;
@@ -82,6 +83,7 @@ use self::persistence::*;
 use self::query::*;
 use self::resources::*;
 use self::semantic::*;
+pub use cognivium_backup_local::{BackupFile, BackupManifest};
 const FORMAT_CONTENT: &str = "cogniviumdb\nformat=1\nwal=1\n";
 
 type IndexGenerationKey = (IndexId, Generation);

@@ -105,3 +105,8 @@ Base 只含 `seq <= W(id)` 的版本，Run 只含 `seq > W(id)` 的版本，二�
 新建checkpoint写Manifest v4与一个或多个Columnar Base v3；Delta Run v1内部同样使用v3 segment。reader仍能读取既有Columnar v2、v1 JSON checkpoint、扁平v2和单Base v3 Manifest，并只在下一次freeze/checkpoint自然迁移，绝不原地改写。reader遇到未知major、required feature/column/codec、文件角色、重叠/无序Base range或coverage缺口时fail-closed。格式变更需要golden fixture、旧版本只读和故障点矩阵。自更早单WAL预览格式的在线迁移和已checkpoint WAL回收尚未启用，两者在专用迁移/保留策略落地前保持fail-closed。
 
 上述 v4 写入仅适用于未使用局部水位的路径；一旦发布 v5，不自动降级为 v4。仍复用的 v1 JSON Base 按原统一锚点核对旧 header，不能错误地拿局部最大水位验证它。
+## 物理备份完成标记
+
+`BACKUP-MANIFEST.json` v1 保留 format_version、commit_seq、created_at 和按规范相对路径排序的 files，每项包含 u64 bytes 与小写 BLAKE3。严格解析拒绝未知字段/版本、重复 key、非法 digest、路径穿越和文件/目录前缀冲突。默认硬上限为 16 MiB Manifest、65,536 文件、131,072 总目录项、1,024 字节相对路径/16 层；bytes 累加不得溢出。数据格式不依赖 CPU 架构。
+
+只有数据文件同步及读回校验、固定 snapshot 的目标 WAL 完整验证、所有子目录/根与父目录同步完成后，才同步临时 Manifest、rename 并同步根/父目录。无最终标记不是完成备份，标记存在也必须校验全部依赖；rename 后同步错误不能被描述为确定未发布。只读 `verify-backup` 不执行 Database::open，检查范围为文件完整性而非业务恢复或密码学签名。详细协议见 ADR-0056。

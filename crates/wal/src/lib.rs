@@ -133,5 +133,32 @@ pub fn verify(database_dir: &Path) -> Result<Vec<RecoveredFrame>> {
     Ok(inspect(database_dir, &WalConfig::default())?.frames)
 }
 
+#[derive(Debug)]
+pub struct WalStreamInspection {
+    pub manifest: WalManifest,
+    pub recovered_head: u64,
+    pub valid_current_bytes: u64,
+    pub observed_current_bytes: u64,
+}
+
+/// Bounded, read-only frame traversal over a caller-pinned namespace. Callbacks
+/// must not publish effects until the entire scan succeeds (sealed hashes follow
+/// their frames). The caller decides whether a legal incomplete tail is allowed.
+pub fn visit(
+    database_dir: &Path,
+    config: &WalConfig,
+    mut visitor: impl FnMut(RecoveredFrame) -> Result<()>,
+) -> Result<WalStreamInspection> {
+    config.validate()?;
+    let scanned =
+        recovery::scan_with(&database_dir.join("wal"), config, false, &mut visitor)?.inspection;
+    Ok(WalStreamInspection {
+        manifest: scanned.manifest,
+        recovered_head: scanned.recovered_head,
+        valid_current_bytes: scanned.valid_current_bytes,
+        observed_current_bytes: scanned.observed_current_bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests;

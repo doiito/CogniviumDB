@@ -279,6 +279,11 @@ enum Command {
         #[command(flatten)]
         storage: StorageTuning,
     },
+    /// Read-only backup file integrity. Does not open or repair a database.
+    VerifyBackup {
+        #[arg(long)]
+        directory: PathBuf,
+    },
     Verify {
         #[arg(long)]
         data_dir: PathBuf,
@@ -395,6 +400,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 maintenance.abort();
             }
             result?;
+        }
+        Command::VerifyBackup { directory } => {
+            let report = cognivium_backup_local::verify(&directory, &Default::default())?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::Verify { data_dir, storage } => {
             let database = Database::open(database_config(data_dir, &storage))?;

@@ -2764,3 +2764,28 @@ fn exact_claim_access_path_matches_authority_and_is_tenant_safe() {
     assert_eq!(result.plan.scanned_rows, Some(1));
     assert!(!result.plan.degraded);
 }
+fn regular_files_below(root: &Path) -> Result<Vec<PathBuf>> {
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut directories = vec![root.to_owned()];
+    let mut files = Vec::new();
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.file_type().is_symlink() {
+                return Err(corrupt_message("test tree symlink"));
+            }
+            if metadata.is_dir() {
+                directories.push(entry.path());
+            } else if metadata.is_file() {
+                files.push(entry.path());
+            } else {
+                return Err(corrupt_message("test tree special file"));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}

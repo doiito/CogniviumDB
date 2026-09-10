@@ -170,12 +170,21 @@ pub struct StorageReclaimReport {
 #[derive(Debug)]
 pub struct StorageBackupLease<'a> {
     _maintenance: MutexGuard<'a, ()>,
+    files: BackupFiles,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct BackupFiles {
     files: Vec<PathBuf>,
+    integrity: std::collections::BTreeMap<PathBuf, cognivium_common::stream_io::FileIntegrity>,
 }
 
 impl StorageBackupLease<'_> {
     pub fn files(&self) -> &[PathBuf] {
-        &self.files
+        &self.files.files
+    }
+    pub fn integrity(&self, path: &Path) -> Option<&cognivium_common::stream_io::FileIntegrity> {
+        self.files.integrity.get(path)
     }
 }
 
@@ -340,7 +349,7 @@ impl LocalStorage {
     }
 
     pub fn backup_files(&self) -> Result<Vec<PathBuf>> {
-        Ok(self.backup_view()?.files)
+        Ok(self.backup_view()?.files.files)
     }
 
     pub fn backup_view(&self) -> Result<StorageBackupLease<'_>> {

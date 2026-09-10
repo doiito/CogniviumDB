@@ -289,6 +289,9 @@ range_wal_after="$(find "${data_dir}/wal" -type f -exec sha256sum {} + | sort)"
 test "${range_wal_before}" = "${range_wal_after}"
 backup_output="$(target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup")"
 assert_contains "${backup_output}" '"commit_seq": 56' 'backup'
+backup_integrity="$(target/production/cogniviumd verify-backup --directory "${test_root}/backup")"
+assert_contains "${backup_integrity}" '"scope": "file-integrity"' 'backup integrity'
+assert_contains "${backup_integrity}" '"commit_seq": 56' 'backup integrity snapshot'
 backup_verify_output="$(COGNIVIUM_POINT_FILTER=off target/production/cogniviumd verify --data-dir "${test_root}/backup")"
 assert_contains "${backup_verify_output}" '"valid": true' 'backup verify'
 grep -q '"format_version": 5' "${test_root}/backup/base/MANIFEST.json"

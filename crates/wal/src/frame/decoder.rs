@@ -16,16 +16,32 @@ pub(crate) struct FrameContext {
     pub first_commit_seq: u64,
 }
 
+#[cfg(test)]
 pub(crate) fn recover(
     reader: &mut impl Read,
     context: FrameContext,
     file_len: u64,
     allow_tail: bool,
 ) -> Result<(Vec<RecoveredFrame>, u64)> {
+    let mut frames = Vec::new();
+    let (_, valid_len) = visit(reader, context, file_len, allow_tail, &mut |frame| {
+        frames.push(frame);
+        Ok(())
+    })?;
+    Ok((frames, valid_len))
+}
+
+pub(crate) fn visit(
+    reader: &mut impl Read,
+    context: FrameContext,
+    file_len: u64,
+    allow_tail: bool,
+    visitor: &mut impl FnMut(RecoveredFrame) -> Result<()>,
+) -> Result<(u64, u64)> {
     if context.first_commit_seq == 0 {
         return Err(corrupt("zero WAL first commit sequence"));
     }
-    let mut frames = Vec::new();
+    let mut frames = 0_u64;
     let mut offset = 0_u64;
     let corruption = |offset, reason| {
         corrupt(format!(
@@ -58,7 +74,7 @@ pub(crate) fn recover(
             .map_err(io_error)?;
         let commit_seq = context
             .first_commit_seq
-            .checked_add(frames.len() as u64)
+            .checked_add(frames)
             .ok_or_else(|| corruption(offset, "commit sequence overflow"))?;
         let decoded = header::decode(&bytes, context.version, commit_seq)?;
         let frame_len = header_len as u64 + decoded.length + MARKER.len() as u64;
@@ -91,13 +107,16 @@ pub(crate) fn recover(
         if checksum::hash(&payload) != decoded.payload_crc {
             return Err(corruption(offset, "payload checksum mismatch"));
         }
-        frames.push(RecoveredFrame {
+        visitor(RecoveredFrame {
             segment_id: context.segment_id,
             offset,
             payload,
             format_version: context.version as u16,
             commit_seq,
-        });
+        })?;
+        frames = frames
+            .checked_add(1)
+            .ok_or_else(|| corruption(offset, "frame count overflow"))?;
         offset += frame_len;
     }
     Ok((frames, offset))

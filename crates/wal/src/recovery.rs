@@ -18,16 +18,30 @@ pub(crate) struct Scanned {
 }
 
 pub(crate) fn scan(directory: &Path, config: &WalConfig, writable: bool) -> Result<Scanned> {
+    let mut frames = Vec::new();
+    let mut scanned = scan_with(directory, config, writable, &mut |frame| {
+        frames.push(frame);
+        Ok(())
+    })?;
+    scanned.inspection.frames = frames;
+    Ok(scanned)
+}
+
+pub(crate) fn scan_with(
+    directory: &Path,
+    config: &WalConfig,
+    writable: bool,
+    visitor: &mut impl FnMut(crate::RecoveredFrame) -> Result<()>,
+) -> Result<Scanned> {
     files::Inventory::read(directory, config)?;
     let (manifest, manifest_file) = manifest::read(directory, config)?;
-    let mut frames = Vec::new();
     for segment in &manifest.sealed {
         let file = files::open_regular(&files::segment_path(directory, segment.id), false)?;
         if file.metadata().map_err(io_error)?.len() != segment.bytes {
             return Err(corrupt("sealed WAL length mismatch"));
         }
         let mut reader = DigestReader::new(BufReader::with_capacity(64 * 1024, file));
-        let (mut recovered, valid_len) = frame::recover(
+        let (recovered, valid_len) = frame::visit(
             &mut reader,
             frame::FrameContext {
                 segment_id: segment.id,
@@ -36,25 +50,25 @@ pub(crate) fn scan(directory: &Path, config: &WalConfig, writable: bool) -> Resu
             },
             segment.bytes,
             false,
+            visitor,
         )?;
         let (_, digest, read_bytes) = reader.finish();
         if digest != segment.digest
             || valid_len != segment.bytes
             || read_bytes != segment.bytes
-            || recovered.len() as u64 != segment.last_commit_seq - segment.first_commit_seq + 1
+            || recovered != segment.last_commit_seq - segment.first_commit_seq + 1
         {
             return Err(corrupt(
                 "sealed WAL digest, frame count or coverage mismatch",
             ));
         }
-        frames.append(&mut recovered);
     }
     let mut current = files::open_regular(
         &files::segment_path(directory, manifest.current_segment_id),
         writable,
     )?;
     let observed_current_bytes = current.metadata().map_err(io_error)?.len();
-    let (mut current_frames, valid_current_bytes) = frame::recover(
+    let (current_frames, valid_current_bytes) = frame::visit(
         &mut BufReader::with_capacity(64 * 1024, &mut current),
         frame::FrameContext {
             segment_id: manifest.current_segment_id,
@@ -63,16 +77,16 @@ pub(crate) fn scan(directory: &Path, config: &WalConfig, writable: bool) -> Resu
         },
         observed_current_bytes,
         true,
+        visitor,
     )?;
     let recovered_head = manifest
         .durable_head
-        .checked_add(current_frames.len() as u64)
+        .checked_add(current_frames)
         .ok_or_else(|| corrupt("recovered WAL head overflow"))?;
-    frames.append(&mut current_frames);
     Ok(Scanned {
         inspection: WalInspection {
             manifest,
-            frames,
+            frames: Vec::new(),
             recovered_head,
             valid_current_bytes,
             observed_current_bytes,

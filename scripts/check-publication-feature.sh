@@ -11,7 +11,7 @@ cargo metadata --locked --offline --no-deps --format-version 1 | python3 -c '
 import json, sys
 packages = json.load(sys.stdin)["packages"]
 root = next(p for p in packages if p["name"] == "cogniviumdb")
-for name in ["cognivium-publication-probe", "cognivium-wal-probe"]:
+for name in ["cognivium-publication-probe", "cognivium-wal-probe", "cognivium-backup-probe"]:
     probe = next(t for t in root["targets"] if t["name"] == name)
     assert probe.get("required-features") == ["fault-injection"], f"{name} must require the explicit fault feature"
 '

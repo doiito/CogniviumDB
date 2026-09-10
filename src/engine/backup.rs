@@ -1,0 +1,186 @@
+//! Snapshot coordination only; file publication belongs to backup-local.
+use super::*;
+use cognivium_backup_local::{BackupLimits, BackupPlan, BackupSource};
+use cognivium_common::{StableError, stream_io::FileIntegrity};
+
+impl Database {
+    pub fn backup(&self, output: &Path) -> Result<BackupManifest> {
+        self.backup_inner(output, None)
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub fn backup_with_faults(
+        &self,
+        output: &Path,
+        controller: cognivium_backup_local::FaultController,
+    ) -> Result<BackupManifest> {
+        self.backup_inner(output, Some(controller))
+    }
+
+    fn backup_inner(
+        &self,
+        output: &Path,
+        #[cfg(feature = "fault-injection")] controller: Option<
+            cognivium_backup_local::FaultController,
+        >,
+        #[cfg(not(feature = "fault-injection"))] _controller: Option<()>,
+    ) -> Result<BackupManifest> {
+        let _commit_guard = self.lock_commit()?;
+        let seq = self.state.read().map_err(lock_error)?.commit_seq;
+        let wal_files = {
+            let wal = self.wal.lock().map_err(lock_error)?;
+            wal.sync()?;
+            if wal.snapshot().head != seq {
+                return Err(corrupt_message("backup WAL head differs from state"));
+            }
+            wal.backup_files()?
+        };
+        let storage_backup = self.storage.backup_view().map_err(storage_error)?;
+        let mut plan = BackupPlan::new(BackupLimits::default()).map_err(backup_error)?;
+        for (name, bytes) in [
+            ("FORMAT", FORMAT_CONTENT.as_bytes()),
+            ("CURRENT", b"wal/MANIFEST.json\n".as_slice()),
+        ] {
+            add_source(
+                &mut plan,
+                name.into(),
+                self.config.data_dir.join(name),
+                Some(&FileIntegrity {
+                    bytes: bytes.len() as u64,
+                    digest: Digest::blake3(bytes),
+                }),
+            )?;
+        }
+        for source in wal_files {
+            let name = source
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| corrupt_message("invalid WAL backup name"))?;
+            add_source(&mut plan, format!("wal/{name}"), source, None)?;
+        }
+        for source in storage_backup.files() {
+            let name = source
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| corrupt_message("invalid storage backup name"))?;
+            let proof = storage_backup
+                .integrity(source)
+                .ok_or_else(|| corrupt_message("storage backup lacks integrity proof"))?;
+            add_source(
+                &mut plan,
+                format!("base/{name}"),
+                source.clone(),
+                Some(proof),
+            )?;
+        }
+        {
+            let state = self.state.read().map_err(lock_error)?;
+            for id in ["claim-fulltext", "claim-vector", "claim-graph"] {
+                for record in state
+                    .index_catalog
+                    .records(&IndexId::parse(id).map_err(index_error)?)
+                    .map_err(index_error)?
+                {
+                    let Some(binding) = &record.artifact else {
+                        continue;
+                    };
+                    if record.state == LifecycleState::Reclaimed {
+                        continue;
+                    }
+                    let key = ArtifactKey {
+                        index_id: record.descriptor.id,
+                        generation: record.descriptor.generation,
+                    };
+                    let view = self
+                        .artifact_store
+                        .export_view(&key, &binding.manifest_digest)
+                        .map_err(index_error)?;
+                    for (relative, (source, integrity)) in view.files {
+                        add_source(
+                            &mut plan,
+                            format!("index-artifacts/{relative}"),
+                            source,
+                            Some(&integrity),
+                        )?;
+                    }
+                }
+            }
+        }
+        let validate = |target: &Path| -> cognivium_common::Result<()> {
+            let inspected = cognivium_wal::visit(target, &self.config.wal, |frame| {
+                let record: DurableRecord = serde_json::from_slice(&frame.payload)
+                    .map_err(|e| StableError::new("BACKUP_CORRUPT", e.to_string()))?;
+                if record.commit_seq() != frame.commit_seq {
+                    return Err(StableError::new(
+                        "BACKUP_CORRUPT",
+                        "backup payload commit sequence mismatch",
+                    ));
+                }
+                Ok(())
+            })?;
+            if inspected.recovered_head != seq
+                || inspected.valid_current_bytes != inspected.observed_current_bytes
+            {
+                return Err(StableError::new(
+                    "BACKUP_CORRUPT",
+                    "backup WAL does not exactly cover snapshot",
+                ));
+            }
+            Ok(())
+        };
+        #[cfg(feature = "fault-injection")]
+        if let Some(controller) = controller {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cognivium_backup_local::publish_with_faults(
+                    plan,
+                    output,
+                    seq,
+                    now_millis(),
+                    validate,
+                    controller,
+                )
+            }));
+            // Fault-unwind is confined to the destination. Release source leases
+            // outside the unwind so test-mode panics cannot poison source locks.
+            drop(storage_backup);
+            drop(_commit_guard);
+            return match result {
+                Ok(result) => result.map_err(backup_error),
+                Err(payload) => std::panic::resume_unwind(payload),
+            };
+        }
+        cognivium_backup_local::publish(plan, output, seq, now_millis(), validate)
+            .map_err(backup_error)
+    }
+}
+
+fn add_source(
+    plan: &mut BackupPlan,
+    name: String,
+    source: PathBuf,
+    integrity: Option<&FileIntegrity>,
+) -> Result<()> {
+    let bytes = integrity.map_or_else(
+        || fs::metadata(&source).map(|m| m.len()),
+        |proof| Ok(proof.bytes),
+    )?;
+    plan.add(
+        name,
+        BackupSource {
+            source,
+            bytes,
+            expected_digest: integrity.map(|proof| proof.digest.clone()),
+        },
+    )
+    .map_err(backup_error)
+}
+fn backup_error(error: StableError) -> Error {
+    if error.code == "BACKUP_EXISTS" {
+        Error::Conflict(error.message)
+    } else {
+        Error::Corruption {
+            offset: 0,
+            reason: format!("{}: {}", error.code, error.message),
+        }
+    }
+}

@@ -15,6 +15,9 @@ use cognivium_index_api::{
 };
 use uuid::Uuid;
 
+mod export;
+pub use export::ArtifactExportView;
+
 const MANIFEST_FILE: &str = "MANIFEST.json";
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ARTIFACT_FILES: usize = 4_096;
@@ -210,125 +213,23 @@ impl ArtifactStore for LocalArtifactStore {
     }
 
     fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot> {
+        let view = self.export_view(key, expected_manifest)?;
         let directory = self.generation_path(key)?;
-        validate_digest(expected_manifest)?;
-        let directory_metadata = fs::symlink_metadata(&directory).map_err(io_error)?;
-        if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
-            return Err(error(
-                "ARTIFACT_CORRUPT",
-                "artifact generation is not a regular directory",
-            ));
-        }
-        let manifest_path = directory.join(MANIFEST_FILE);
-        let manifest_metadata = fs::symlink_metadata(&manifest_path).map_err(io_error)?;
-        if manifest_metadata.file_type().is_symlink() || !manifest_metadata.is_file() {
-            return Err(error(
-                "ARTIFACT_CORRUPT",
-                "artifact manifest is not a regular file",
-            ));
-        }
-        if manifest_metadata.len() > MAX_MANIFEST_BYTES as u64 {
-            return Err(error("ARTIFACT_CORRUPT", "artifact manifest exceeds limit"));
-        }
-        let manifest_bytes = fs::read(manifest_path).map_err(io_error)?;
-        if manifest_bytes.len() > MAX_MANIFEST_BYTES {
-            return Err(error("ARTIFACT_CORRUPT", "artifact manifest exceeds limit"));
-        }
-        let manifest: ArtifactManifest = serde_json::from_slice(&manifest_bytes)
-            .map_err(|value| error("ARTIFACT_CORRUPT", value.to_string()))?;
-        if manifest.body.files.is_empty() || manifest.body.files.len() > MAX_ARTIFACT_FILES {
-            return Err(error(
-                "ARTIFACT_CORRUPT",
-                "artifact file count is outside the allowed range",
-            ));
-        }
-        validate_digest(&manifest.manifest_digest)
-            .map_err(|value| error("ARTIFACT_CORRUPT", value.message))?;
-        validate_digest(&manifest.body.seed.descriptor_digest)
-            .map_err(|value| error("ARTIFACT_CORRUPT", value.message))?;
-        validate_digest(&manifest.body.seed.config_digest)
-            .map_err(|value| error("ARTIFACT_CORRUPT", value.message))?;
-        if manifest.body.total_bytes > self.max_generation_bytes {
-            return Err(error(
-                "ARTIFACT_CORRUPT",
-                "artifact generation exceeds limit",
-            ));
-        }
-        let body_bytes = serde_json::to_vec(&manifest.body).map_err(json_error)?;
-        if &manifest.manifest_digest != expected_manifest
-            || Digest::blake3(&body_bytes) != manifest.manifest_digest
-            || &manifest.body.seed.key != key
-        {
-            return Err(error(
-                "ARTIFACT_CORRUPT",
-                "artifact manifest identity or digest mismatch",
-            ));
-        }
-        let mut expected_entries = manifest.body.files.keys().cloned().collect::<BTreeSet<_>>();
-        expected_entries.insert(MANIFEST_FILE.to_owned());
-        let mut actual_entries = BTreeSet::new();
-        for entry in fs::read_dir(&directory).map_err(io_error)? {
-            if actual_entries.len() > MAX_ARTIFACT_FILES {
-                return Err(error(
-                    "ARTIFACT_CORRUPT",
-                    "artifact directory contains too many entries",
-                ));
-            }
-            let entry = entry.map_err(io_error)?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| error("ARTIFACT_CORRUPT", "artifact filename is not UTF-8"))?;
-            actual_entries.insert(name);
-        }
-        if actual_entries != expected_entries {
-            return Err(error(
-                "ARTIFACT_CORRUPT",
-                "artifact directory entries do not match manifest",
-            ));
-        }
         let mut files = BTreeMap::new();
-        let mut total_bytes = 0_u64;
-        for (name, metadata) in &manifest.body.files {
-            validate_filename(name)?;
-            if metadata.bytes > self.max_file_bytes {
-                return Err(error("ARTIFACT_CORRUPT", "artifact file exceeds limit"));
-            }
-            let path = directory.join(name);
-            let file_metadata = fs::symlink_metadata(&path).map_err(io_error)?;
-            if file_metadata.file_type().is_symlink() || !file_metadata.is_file() {
-                return Err(error(
-                    "ARTIFACT_CORRUPT",
-                    "artifact entry is not a regular file",
-                ));
-            }
-            if file_metadata.len() != metadata.bytes {
-                return Err(error("ARTIFACT_CORRUPT", "artifact file length mismatch"));
-            }
-            let bytes = fs::read(path).map_err(io_error)?;
-            if u64::try_from(bytes.len()).ok() != Some(metadata.bytes)
-                || Digest::blake3(&bytes) != metadata.digest
-            {
+        for (name, metadata) in &view.manifest.body.files {
+            let bytes = fs::read(directory.join(name)).map_err(io_error)?;
+            if bytes.len() as u64 != metadata.bytes || Digest::blake3(&bytes) != metadata.digest {
                 return Err(error(
                     "ARTIFACT_CORRUPT",
                     "artifact file verification failed",
                 ));
             }
-            total_bytes = total_bytes
-                .checked_add(metadata.bytes)
-                .ok_or_else(|| error("ARTIFACT_CORRUPT", "artifact size overflow"))?;
-            if total_bytes > self.max_generation_bytes {
-                return Err(error(
-                    "ARTIFACT_CORRUPT",
-                    "artifact generation exceeds limit",
-                ));
-            }
             files.insert(name.clone(), bytes);
         }
-        if total_bytes != manifest.body.total_bytes {
-            return Err(error("ARTIFACT_CORRUPT", "artifact total size mismatch"));
-        }
-        Ok(ArtifactSnapshot { manifest, files })
+        Ok(ArtifactSnapshot {
+            manifest: view.manifest,
+            files,
+        })
     }
 
     fn contains(&self, key: &ArtifactKey) -> Result<bool> {
@@ -606,6 +507,41 @@ mod tests {
         let second_store = LocalArtifactStore::open(second_directory.path()).unwrap();
         let second = second_store.publish(seed(1), files()).unwrap();
         assert_eq!(first.manifest_digest, second.manifest_digest);
+    }
+
+    #[test]
+    fn export_view_preserves_original_manifest_bytes_and_exposes_payload_proofs() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        let manifest = store.publish(seed(1), files()).unwrap();
+        let view = store
+            .export_view(&artifact_key(1), &manifest.manifest_digest)
+            .unwrap();
+        assert_eq!(view.manifest, manifest);
+        assert_eq!(view.files.len(), 3);
+        for (relative, (path, integrity)) in &view.files {
+            assert_eq!(path, &directory.path().join(relative));
+            let bytes = fs::read(path).unwrap();
+            assert_eq!(integrity.bytes, bytes.len() as u64);
+            assert_eq!(integrity.digest, Digest::blake3(&bytes));
+        }
+        let path = store
+            .generation_path(&artifact_key(1))
+            .unwrap()
+            .join("postings.bin");
+        fs::write(&path, [8, 5, 3, 2, 1]).unwrap();
+        // Metadata export is not payload verification: the copy consumer must use
+        // the original expected digest and reject these same-length damaged bytes.
+        let view = store
+            .export_view(&artifact_key(1), &manifest.manifest_digest)
+            .unwrap();
+        let proof = view.files.values().find(|(file, _)| file == &path).unwrap();
+        assert_ne!(proof.1.digest, Digest::blake3(&fs::read(&path).unwrap()));
+        assert!(
+            store
+                .open(&artifact_key(1), &manifest.manifest_digest)
+                .is_err()
+        );
     }
 
     #[test]

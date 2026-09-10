@@ -1,6 +1,51 @@
 //! Provider-neutral bounded streaming integrity and complete vectored writes.
 use crate::Digest;
 use std::io::{self, IoSlice, Read, Write};
+#[cfg(test)]
+mod copy_tests;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileIntegrity {
+    pub bytes: u64,
+    pub digest: Digest,
+}
+
+/// One bounded source pass; callers own destination synchronization and publication.
+/// A failure can leave a partial destination and must never publish it as complete.
+pub fn blake3_copy_exact(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    bytes: u64,
+) -> io::Result<FileIntegrity> {
+    let mut reader = DigestReader::new(reader);
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut remaining = bytes;
+    while remaining > 0 {
+        let count = remaining.min(buffer.len() as u64) as usize;
+        reader.read_exact(&mut buffer[..count])?;
+        writer.write_all(&buffer[..count])?;
+        remaining -= count as u64;
+    }
+    require_eof(&mut reader)?;
+    let (_, digest, bytes) = reader.finish();
+    Ok(FileIntegrity { bytes, digest })
+}
+
+fn require_eof(reader: &mut impl Read) -> io::Result<()> {
+    loop {
+        match reader.read(&mut [0; 1]) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stream exceeds declared length",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct DigestReader<R> {
@@ -48,19 +93,7 @@ pub fn blake3_read_exact(reader: &mut impl Read, bytes: u64) -> io::Result<Diges
         reader.read_exact(&mut buffer[..count])?;
         remaining -= count as u64;
     }
-    loop {
-        match reader.read(&mut buffer[..1]) {
-            Ok(0) => break,
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "stream exceeds declared length",
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
-    }
+    require_eof(&mut reader)?;
     Ok(reader.finish().1)
 }
 

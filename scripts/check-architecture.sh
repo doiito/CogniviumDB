@@ -34,7 +34,8 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
   crates/interval/Cargo.toml \
   crates/ordered-statistics/Cargo.toml \
   crates/persistent-map/Cargo.toml \
-  crates/wal/Cargo.toml
+  crates/wal/Cargo.toml \
+  crates/backup-local/Cargo.toml
 
 gate_reject_matches 'architecture violation: unsafe block in a safe foundation crate' \
   -n 'unsafe[[:space:]]*\{' \
@@ -60,7 +61,8 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/index-catalog \
   crates/index-scalar \
   crates/resource-api \
-  crates/wal
+  crates/wal \
+  crates/backup-local
 
 cargo metadata --offline --no-deps --format-version 1 >/dev/null
 gate_reject_matches 'architecture violation: storage CRC must use the common checksum adapter' \

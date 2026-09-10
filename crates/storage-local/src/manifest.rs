@@ -4,7 +4,7 @@ mod verify;
 pub(crate) use coverage::{CoverageMap, coverage_map, uniform_coverage};
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_storage_columnar::{PhysicalRow, RowGroupCachePool, RowOperation, SegmentReader};
@@ -435,9 +435,9 @@ pub(crate) fn active_files(
     directory: &Path,
     config: &LocalStorageConfig,
     cache: &RowGroupCachePool,
-) -> Result<Vec<PathBuf>> {
+) -> Result<crate::BackupFiles> {
     let Some(opened) = open(directory, config, cache)? else {
-        return Ok(Vec::new());
+        return Ok(crate::BackupFiles::default());
     };
     let view = crate::read_view::FileReadView::new(
         opened.manifest,
@@ -445,7 +445,36 @@ pub(crate) fn active_files(
         opened.runs.into_iter().map(std::sync::Arc::new).collect(),
         config,
     )?;
-    Ok(verify::active_paths(directory, &view.manifest))
+    let files = verify::active_paths(directory, &view.manifest);
+    let mut integrity = std::collections::BTreeMap::new();
+    for binding in view
+        .manifest
+        .bases
+        .iter()
+        .map(|base| &base.file)
+        .chain(view.manifest.runs.iter().map(|run| &run.file))
+    {
+        integrity.insert(
+            directory.join(&binding.name),
+            cognivium_common::stream_io::FileIntegrity {
+                bytes: binding.bytes,
+                digest: binding.digest.clone(),
+            },
+        );
+    }
+    let path = directory.join("MANIFEST.json");
+    let mut file = std::fs::File::open(&path).map_err(io_error)?;
+    let bytes = file.metadata().map_err(io_error)?.len();
+    if bytes > config.max_manifest_bytes as u64 {
+        return Err(limit("backup manifest byte limit"));
+    }
+    let digest =
+        cognivium_common::stream_io::blake3_read_exact(&mut file, bytes).map_err(io_error)?;
+    integrity.insert(
+        path,
+        cognivium_common::stream_io::FileIntegrity { bytes, digest },
+    );
+    Ok(crate::BackupFiles { files, integrity })
 }
 
 fn to_u64(value: usize) -> Result<u64> {

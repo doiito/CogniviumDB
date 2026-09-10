@@ -50,6 +50,9 @@ wait_for_ready() {
   return 1
 }
 
+integrity="$(target/production/cogniviumd verify-backup --directory "${backup_dir}")"
+assert_contains "${integrity}" '"scope": "file-integrity"' 'immutable backup integrity'
+assert_contains "${integrity}" '"commit_seq": 56' 'immutable backup snapshot'
 before="$(COGNIVIUM_POINT_FILTER=off target/production/cogniviumd verify --data-dir "${backup_dir}")"
 grep -q '"format_version": 5' "${backup_dir}/base/MANIFEST.json"
 assert_contains "${before}" '"valid": true' 'initial verify'

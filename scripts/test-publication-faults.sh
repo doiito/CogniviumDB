@@ -8,4 +8,5 @@ cargo test --locked --workspace --lib --features fault-injection --offline publi
 cargo test --locked --features fault-injection --offline --test publication_process
 cargo test --locked --workspace --lib --features fault-injection --offline wal_
 cargo test --locked --features fault-injection --offline --test wal_process
+cargo test --locked --features fault-injection --offline --test backup_process
 echo 'PUBLICATION FAULT PASS: storage and WAL state machines, admission, HTTP, process recovery and kernel locks'

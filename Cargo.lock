@@ -232,6 +232,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-backup-local"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-testkit",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cognivium-common"
 version = "0.1.0"
 dependencies = [
@@ -506,6 +517,7 @@ dependencies = [
  "blake3",
  "clap",
  "cognivium-analyzer-unicode",
+ "cognivium-backup-local",
  "cognivium-common",
  "cognivium-index-ann",
  "cognivium-index-api",

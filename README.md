@@ -54,6 +54,7 @@ curl -X POST http://127.0.0.1:8080/v1/retrieval/graph-rag \
 cargo run --release --bin cogniviumd -- verify --data-dir ./data
 cargo run --release --bin cogniviumd -- checkpoint --data-dir ./data
 cargo run --release --bin cogniviumd -- backup --data-dir ./data --output ./backups/snapshot-1
+cargo run --release --bin cogniviumd -- verify-backup --directory ./backups/snapshot-1
 ```
 
 ## 安全默认值

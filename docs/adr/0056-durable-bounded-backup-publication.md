@@ -30,7 +30,7 @@
 ## 发布协议
 
 1. 固定 commit S、健康状态、WAL head/长度、storage lease 和未 Reclaimed 的索引绑定，预检来源、路径/元数据预算和目标父目录。所有错误在可能时先于输出创建。
-2. 创建新输出根与计划需要的目录；逐文件 create_new，64 KiB 单遍复制并计算 BLAKE3，核对固定长度/可用来源摘要，sync_all。索引 Manifest 原字节复制，不重新编码改变其身份。
+2. 创建新输出根与计划需要的目录；逐文件 create_new，64 KiB 单遍源复制并计算 BLAKE3，核对固定长度/可用来源摘要，sync_all，然后以同样有界缓冲完整读回目标并核对摘要。读回可能命中 OS cache，不是绕缓存介质认证；不能仅把成功 write 调用当作目标校验。索引 Manifest 原字节复制，不重新编码改变其身份。
 3. 在未发布目标上用共用 WAL visitor 验证头/帧/封口摘要、完整尾部、物理 head=S 和业务记录序号；FORMAT/CURRENT 固定身份亦核对。源 storage 的完整结构/覆盖验证及复制摘要提供 Base/Run 证明。遇损坏不发布完成标记。
 4. 自最深层向上同步所有已创建目录，包含输出根；同步输出父目录，使输出目录项先于完成标记耐久。
 5. create_new 临时 Manifest，以有界 writer 编码、完整写入、sync_all；rename 为最终 Manifest，sync 输出根，最后再次 sync 父目录。仅完成全部同步后返回成功。

@@ -54,7 +54,11 @@ WAL v2 增加独立 header CRC 和 sequence。旧库合法读取与幂等重放�
 
 ## 备份与恢复
 
-`checkpoint` 在固定 commit sequence 生成按 ResourceID 范围排序的不可变 Base segments，逐个校验并同步后原子切换 base Manifest。`backup` 在固定提交点复制 FORMAT、CURRENT、WAL Manifest 所引用的 segment 及 base Manifest 所引用的全部 Base/run，逐文件计算 BLAKE3，并原子发布 `BACKUP-MANIFEST.json`。目标目录必须不存在，避免覆盖历史备份。恢复时把整个备份复制到新的空目录，先运行 `verify`，再切换服务；不要直接覆盖活动数据目录。
+`checkpoint` 在固定 commit sequence 生成按 ResourceID 范围排序的不可变 Base segments，逐个校验并同步后原子切换 base Manifest。`backup` 持有提交锁与 storage maintenance lease，固定连续 WAL、活动 Base/Run 与未回收索引 generation。独立 provider 使用 64 KiB 缓冲复制并核对来源证明，逐文件同步及有界读回校验，再核对目标 WAL 完整边界和 snapshot；从叶到根同步目录和输出父目录后，原子发布并同步 `BACKUP-MANIFEST.json`。这是可在线调用但阻塞新提交的全备份，不是无阻塞增量归档。
+
+目标目录必须不存在；失败保留取证目录，不覆盖、不自动清理。最终 Manifest 缺失表示不完整；rename 后错误可能已经留下完整目标，但错误不是成功耐久回执。请使用新路径重试。备份父目录及源 namespace 必须由可信操作员管理，路径检查不是对恶意本机并发修改的沙箱。
+
+恢复前先执行 `cogniviumd verify-backup --directory <不可变备份>`：有界检查 v1 清单、实际文件集合、size/BLAKE3；拒绝未知字段/版本、重复键、额外或缺失文件、链接/特殊文件和预算溢出。它不会打开数据库、创建 LOCK 或修复；唯一运行时文件例外是根 `LOCK`（至多 32 字节的数字/换行），空目录允许但计入预算。报告 `scope=file-integrity`，不代表业务语义或硬件断电认证。把通过校验的备份复制到新恢复目录后，再运行常规 `verify` 和业务恢复演练，最后切换服务；不要覆盖活动目录。常规 `verify` 会打开数据库，可能恢复/重建文件，不能替代上述原备份只读检查。详见 ADR-0056。
 
 新checkpoint使用Columnar Base v3与Manifest v4。默认payload页为32 KiB、合并读取extent为1 MiB、压缩为raw；已在目标工作负载完成认证的部署可显式选择adaptive Zstandard level 1，高熵或节省不足12.5%的页会自动回退raw。incremental encoder内存只保留一个row group，按ResourceID history原子切段；发布前会逐个重开并深度校验descriptor、page双CRC与MVCC顺序，先发布不可变`.cvseg`/必要residual run，再原子替换`base/MANIFEST.json`；旧snapshot通过`Arc` view继续读取原视图。备份开始前重新验证Manifest的精确Base/run集合、文件类型、resource/commit coverage、长度、CRC和强摘要，损坏时fail-closed。既有Columnar v2、v1 JSON、扁平v2和单Base v3 Manifest可打开，并在下一次checkpoint自然迁移。
 

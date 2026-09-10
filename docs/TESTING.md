@@ -75,3 +75,8 @@ CLI 的 E2E 断言必须先等待命令成功并完整捕获 stdout，再检查 
 ## 尚需外部认证
 
 30 天混合负载、断电级故障、磁盘满、文件系统差异、KMS/密钥轮换、漏洞扫描、渗透测试和跨版本滚动升级需要独立环境与时间窗口。通过这些门禁前版本标识保持 Production Preview。
+## 有界备份发布门禁
+
+ADR-0056 使用独立 backup-local 的清单/路径/预算/摘要矩阵、共通 64 KiB exact copy 的短读写/Interrupted/错误 oracle、WAL visitor 与原 collecting reader 对拍，以及 metadata-only artifact export 证明。`tests/backup_integrity.rs` 覆盖 Raw/adaptive Base、WAL tail、历史/幂等、只读 CLI 和源 WAL 损坏拒绝。`tests/backup_process.rs` 在独立 feature target 执行发布边界 exit 和 source lock 的 Error/unwind 恢复；默认构建不得包含 backup probe 或测试注入。完整 E2E 与双向原生备份消费者在首次数据库打开前调用 `verify-backup`。
+
+可选 30 样本组件基准：在持久目录设置 `COGNIVIUM_BACKUP_REPORT` 和 `TMPDIR`，执行 `cargo test --locked --offline --profile production -p cognivium-backup-local --test performance -- --ignored --nocapture`。分别记录内核 copy+整文件读回、流式 copy+有界读回、完整 provider 发布和只读完整性验证；前两者文件字节/同步调用相同，但复制路径和来源证明不同。完整 provider 基准使用空业务 validator，不是 Engine 备份/RTO；不能声称进程 RSS 只占 64 KiB，也不能用热缓存虚拟盘代替真实 HDD、ARM64 或并发维护认证。

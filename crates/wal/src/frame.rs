@@ -7,7 +7,9 @@ use std::io::Write;
 mod decoder;
 mod header;
 
-pub(crate) use decoder::{FrameContext, recover};
+#[cfg(test)]
+pub(crate) use decoder::recover;
+pub(crate) use decoder::{FrameContext, visit};
 #[cfg(test)]
 pub(crate) use header::MAX_FRAME_BYTES;
 pub(crate) use header::{FrameVersion, HEADER_LEN, header};

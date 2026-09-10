@@ -1,0 +1,105 @@
+use super::*;
+use cognivium_common::Digest;
+use std::{fs, path::Path};
+mod validation;
+
+fn plan(root: &Path) -> BackupPlan {
+    let mut plan = BackupPlan::new(BackupLimits::default()).unwrap();
+    for (name, data) in [
+        ("empty", b"".as_slice()),
+        ("nested/deep/payload", b"a backup payload".as_slice()),
+    ] {
+        let path = root.join(name.replace('/', "-"));
+        fs::write(&path, data).unwrap();
+        plan.add(
+            name.into(),
+            BackupSource {
+                source: path,
+                bytes: data.len() as u64,
+                expected_digest: Some(Digest::blake3(data)),
+            },
+        )
+        .unwrap();
+    }
+    plan
+}
+
+#[test]
+fn publication_backup_roundtrip_is_exclusive_and_readonly_verifier_detects_corruption() {
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("backup");
+    let manifest = publish(plan(root.path()), &output, 7, 1, |_| Ok(())).unwrap();
+    let report = verify(&output, &BackupLimits::default()).unwrap();
+    assert_eq!((report.commit_seq, report.files, report.bytes), (7, 2, 16));
+    assert_eq!(report.scope, "file-integrity");
+    assert_eq!(manifest.files["empty"].blake3, Digest::blake3(b"").value);
+    assert_eq!(
+        publish(plan(root.path()), &output, 7, 1, |_| Ok(()))
+            .unwrap_err()
+            .code,
+        "BACKUP_EXISTS"
+    );
+    fs::write(output.join("nested/deep/payload"), b"A backup payload").unwrap();
+    let before = fs::read(output.join("nested/deep/payload")).unwrap();
+    assert!(verify(&output, &BackupLimits::default()).is_err());
+    assert_eq!(
+        before,
+        fs::read(output.join("nested/deep/payload")).unwrap()
+    );
+    assert!(!output.join("LOCK").exists());
+}
+
+#[test]
+fn publication_backup_every_boundary_error_and_unwind_preserves_source_and_partial_output() {
+    for (point, occurrence) in FaultPoint::ALL
+        .into_iter()
+        .map(|p| (p, 1))
+        .chain(FaultPoint::REPEATABLE.into_iter().map(|p| (p, 2)))
+    {
+        for action in [FaultAction::Error, FaultAction::Panic] {
+            let root = tempfile::tempdir().unwrap();
+            let output = root.path().join("backup");
+            let plan = plan(root.path());
+            let controller = FaultController::default();
+            controller.arm(point, occurrence, action).unwrap();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                publish_with_faults(plan, &output, 7, 1, |_| Ok(()), controller.clone())
+            }));
+            assert!(result.is_err() || result.unwrap().is_err());
+            assert!(controller.was_triggered(), "{point:?}");
+            assert_eq!(
+                fs::read(root.path().join("nested-deep-payload")).unwrap(),
+                b"a backup payload"
+            );
+            assert!(output.is_dir());
+            let published = matches!(
+                point,
+                FaultPoint::ManifestRenamed | FaultPoint::RootSynced | FaultPoint::ParentSynced
+            );
+            assert_eq!(
+                verify(&output, &BackupLimits::default()).is_ok(),
+                published,
+                "{point:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn publication_backup_validation_and_source_proof_fail_before_marker() {
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("invalid");
+    assert!(
+        publish(plan(root.path()), &output, 0, 0, |_| Err(corrupt(
+            "invalid snapshot"
+        )))
+        .is_err()
+    );
+    assert!(!output.join(MANIFEST).exists());
+    let mut changed = plan(root.path());
+    let source = changed.sources.get_mut("nested/deep/payload").unwrap();
+    source.expected_digest = Some(Digest::blake3(b"other"));
+    let output = root.path().join("bad-digest");
+    assert!(publish(changed, &output, 0, 0, |_| Ok(())).is_err());
+    assert!(!output.join(MANIFEST).exists());
+}
