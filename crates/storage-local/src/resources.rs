@@ -8,6 +8,7 @@ use crate::LocalStorageConfig;
 #[derive(Debug, Clone)]
 pub struct StorageResources {
     retained_memory: SharedMemoryBudget,
+    columnar_read_memory: SharedMemoryBudget,
     column_codecs: Arc<ColumnCodecRegistry>,
     device_io: DeviceIoGovernor,
 }
@@ -15,11 +16,13 @@ pub struct StorageResources {
 impl StorageResources {
     pub fn new(
         retained_memory: SharedMemoryBudget,
+        columnar_read_memory: SharedMemoryBudget,
         column_codecs: Arc<ColumnCodecRegistry>,
         device_io: DeviceIoGovernor,
     ) -> Self {
         Self {
             retained_memory,
+            columnar_read_memory,
             column_codecs,
             device_io,
         }
@@ -27,6 +30,10 @@ impl StorageResources {
 
     pub fn retained_memory(&self) -> &SharedMemoryBudget {
         &self.retained_memory
+    }
+
+    pub fn columnar_read_memory(&self) -> &SharedMemoryBudget {
+        &self.columnar_read_memory
     }
 
     pub fn device_io(&self) -> &DeviceIoGovernor {
@@ -38,8 +45,30 @@ impl StorageResources {
     }
 
     pub(crate) fn isolated(config: &LocalStorageConfig) -> Result<Self> {
+        let columnar_limit = config
+            .columnar
+            .max_cached_row_group_bytes
+            .checked_add(config.columnar.max_filter_cache_bytes)
+            .and_then(|bytes| bytes.checked_add(config.columnar.max_row_group_bytes))
+            .ok_or_else(|| {
+                StableError::new(
+                    "INVALID_STORAGE_RESOURCES",
+                    "isolated storage memory limit overflow",
+                )
+            })?;
+        let root_limit = config
+            .memtable_retained_hard_bytes
+            .checked_add(columnar_limit)
+            .ok_or_else(|| {
+                StableError::new(
+                    "INVALID_STORAGE_RESOURCES",
+                    "isolated storage memory limit overflow",
+                )
+            })?;
+        let root = SharedMemoryBudget::new(root_limit);
         Ok(Self {
-            retained_memory: SharedMemoryBudget::new(config.memtable_retained_hard_bytes),
+            retained_memory: root.child(config.memtable_retained_hard_bytes),
+            columnar_read_memory: root.child(columnar_limit),
             column_codecs: Arc::new(ColumnCodecRegistry::with_builtins()),
             device_io: DeviceIoGovernor::new(IoGovernorConfig::default())?,
         })
@@ -50,6 +79,15 @@ impl StorageResources {
             return Err(StableError::new(
                 "INVALID_STORAGE_RESOURCES",
                 "storage retained-memory pool is smaller than the configured memtable limit",
+            ));
+        }
+        let columnar_limit = self.columnar_read_memory.usage().limit;
+        if columnar_limit < config.columnar.max_cached_row_group_bytes
+            || columnar_limit < config.columnar.max_filter_cache_bytes
+        {
+            return Err(StableError::new(
+                "INVALID_STORAGE_RESOURCES",
+                "storage columnar-read pool is smaller than a configured cache limit",
             ));
         }
         self.device_io.config().validate()
@@ -68,6 +106,7 @@ mod tests {
         };
         let resources = StorageResources::new(
             SharedMemoryBudget::new(1023),
+            SharedMemoryBudget::new(1024 * 1024 * 1024),
             Arc::new(ColumnCodecRegistry::with_builtins()),
             DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap(),
         );

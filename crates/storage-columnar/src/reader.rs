@@ -10,12 +10,10 @@ use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::cache::{
-    RowGroupCacheKey, RowGroupCachePool, RowGroupCacheRegistration, RowGroupCacheUsage,
+    DecodedRowsIntoIter, RowGroupCacheKey, RowGroupCachePool, RowGroupCacheRegistration,
+    RowGroupCacheUsage, SharedDecodedRows, into_decoded_rows,
 };
-use crate::codec::{
-    decode_authority_headers, decode_group, decoded_rows_estimate, encode, encode_sorted,
-    parse_source,
-};
+use crate::codec::{decode_authority_headers, decode_group, encode, encode_sorted, parse_source};
 use crate::column_codec::ColumnCodecRegistry;
 use crate::format_v3;
 use crate::lazy::{LazyPhysicalRow, LazyReadCounters, LazyReadUsage, PayloadPageReader};
@@ -260,7 +258,7 @@ impl SegmentReader {
             if cache_decoded_groups {
                 rows.extend(self.decode(group)?.iter().cloned());
             } else {
-                rows.extend(self.decode_uncached_rows(group)?);
+                rows.extend(into_decoded_rows(self.decode_uncached_rows(group)?)?);
             }
         }
         Ok(rows)
@@ -311,7 +309,7 @@ impl SegmentReader {
                     visible.insert(row.resource_id.clone(), row.clone());
                 }
             } else {
-                for row in self.decode_uncached_rows(group)? {
+                for row in into_decoded_rows(self.decode_uncached_rows(group)?)? {
                     if row.commit_seq <= snapshot {
                         visible.insert(row.resource_id.clone(), row);
                     }
@@ -333,25 +331,34 @@ impl SegmentReader {
             .collect())
     }
 
-    fn decode(&self, group: &GroupMetadata) -> Result<Arc<[PhysicalRow]>> {
-        let key = self.cache_key(group);
-        if let Some(rows) = self.decoded_groups.get(&key)? {
-            return Ok(rows);
-        }
-        self.decode_after_cache_miss(group)
+    fn decode(&self, group: &GroupMetadata) -> Result<SharedDecodedRows> {
+        self.decoded_groups.get_or_decode(
+            self.cache_key(group),
+            group.decoded_estimated_bytes,
+            || {
+                let block = self.block(group)?;
+                self.decode_block(group, &block)
+            },
+        )
     }
 
-    fn decode_after_cache_miss(&self, group: &GroupMetadata) -> Result<Arc<[PhysicalRow]>> {
-        let block = self.block(group)?;
-        let decoded: Arc<[PhysicalRow]> = Arc::from(self.decode_block(group, &block)?);
-        let estimated_bytes = decoded_rows_estimate(&decoded)?;
+    fn decode_after_cache_miss(&self, group: &GroupMetadata) -> Result<SharedDecodedRows> {
+        self.decoded_groups.decode_after_miss(
+            self.cache_key(group),
+            group.decoded_estimated_bytes,
+            || {
+                let block = self.block(group)?;
+                self.decode_block(group, &block)
+            },
+        )
+    }
+
+    fn decode_uncached_rows(&self, group: &GroupMetadata) -> Result<SharedDecodedRows> {
         self.decoded_groups
-            .insert_or_get(self.cache_key(group), decoded, estimated_bytes)
-    }
-
-    fn decode_uncached_rows(&self, group: &GroupMetadata) -> Result<Vec<PhysicalRow>> {
-        let block = self.block(group)?;
-        self.decode_block(group, &block)
+            .decode_transient(group.decoded_estimated_bytes, || {
+                let block = self.block(group)?;
+                self.decode_block(group, &block)
+            })
     }
 
     fn cache_can_hold_all(&self) -> bool {
@@ -421,11 +428,12 @@ impl SegmentReader {
 
     fn lazy_group(&self, group: &GroupMetadata) -> Result<Vec<LazyPhysicalRow>> {
         match &group.storage {
-            GroupStorage::V2 => Ok(self
-                .decode_uncached_rows(group)?
-                .into_iter()
-                .map(LazyPhysicalRow::inline)
-                .collect()),
+            GroupStorage::V2 => {
+                let rows = self.decode_uncached_rows(group)?;
+                Ok((0..rows.len())
+                    .map(|index| LazyPhysicalRow::shared(rows.clone(), index))
+                    .collect())
+            }
             GroupStorage::V3(layout) => {
                 let columns = format_v3::read_lazy_metadata_columns(
                     self.source.as_ref(),
@@ -480,10 +488,10 @@ pub struct SegmentCursor {
 enum CursorRows {
     Empty,
     Shared {
-        rows: Arc<[PhysicalRow]>,
+        rows: SharedDecodedRows,
         index: usize,
     },
-    Owned(std::vec::IntoIter<PhysicalRow>),
+    Owned(DecodedRowsIntoIter),
 }
 
 impl SegmentCursor {
@@ -520,7 +528,7 @@ impl SegmentCursor {
                     index: 0,
                 }
             } else {
-                CursorRows::Owned(self.reader.decode_uncached_rows(group)?.into_iter())
+                CursorRows::Owned(into_decoded_rows(self.reader.decode_uncached_rows(group)?)?)
             };
             self.group_index += 1;
         }

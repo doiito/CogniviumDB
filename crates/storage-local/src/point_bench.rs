@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
+use cognivium_common::SharedMemoryBudget;
 use cognivium_storage_columnar::{
     ColumnarLimits, PayloadCompression, PhysicalRow, RowGroupCachePool, RowOperation,
     SegmentReader, SortedSegmentEncoder,
@@ -40,9 +41,13 @@ fn row(index: usize, seq: usize, payload_bytes: usize, delete: bool) -> Physical
     }
 }
 
-fn readers(paths: &[std::path::PathBuf], config: &ColumnarLimits) -> Vec<SegmentReader> {
-    let cache = RowGroupCachePool::from_limits(config).unwrap();
-    paths
+fn readers(
+    paths: &[std::path::PathBuf],
+    config: &ColumnarLimits,
+) -> (Vec<SegmentReader>, SharedMemoryBudget) {
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let cache = RowGroupCachePool::from_limits_with_memory(config, parent.clone()).unwrap();
+    let readers = paths
         .iter()
         .map(|path| {
             let length = fs::metadata(path).unwrap().len();
@@ -56,7 +61,8 @@ fn readers(paths: &[std::path::PathBuf], config: &ColumnarLimits) -> Vec<Segment
             )
             .unwrap()
         })
-        .collect()
+        .collect();
+    (readers, parent)
 }
 
 fn eager(
@@ -197,8 +203,8 @@ fn run_case(
         digests.push(stats.digest.value);
         paths.push(path);
     }
-    let eager_readers = readers(&paths, &config);
-    let deferred_readers = readers(&paths, &config);
+    let (eager_readers, eager_memory) = readers(&paths, &config);
+    let (deferred_readers, deferred_memory) = readers(&paths, &config);
     let eager_refs = eager_readers.iter().collect::<Vec<_>>();
     let deferred_refs = deferred_readers.iter().collect::<Vec<_>>();
     let delta = DeltaSnapshot::default();
@@ -284,6 +290,7 @@ fn run_case(
         "compression": format!("{compression:?}"), "latest_is_delete": delete, "cache_budget_bytes": config.max_cached_row_group_bytes,
         "samples": SAMPLES, "queries_per_sample": QUERIES, "source_digests": digests,
         "payload_pattern": "index/commit little-endian prefixes followed by repeated commit byte",
+        "eager_parent_memory": eager_memory.usage(), "planned_parent_memory": deferred_memory.usage(),
         "physical_read_bytes": physical_before.zip(io_read_bytes()).map(|(a,b)| b - a),
         "paired_query_time_improvement_percent_ci95": paired_improvement_interval(&elapsed), "results": reports });
     eprintln!(

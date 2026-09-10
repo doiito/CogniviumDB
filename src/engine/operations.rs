@@ -290,6 +290,22 @@ impl Database {
             storage_row_group_cache_duplicate_decodes: storage.row_group_cache_duplicate_decodes,
             storage_row_group_cache_pinned_eviction_skips: storage
                 .row_group_cache_pinned_eviction_skips,
+            storage_row_group_cache_resident_loads: storage.row_group_cache_resident_loads,
+            storage_row_group_cache_transient_loads: storage.row_group_cache_transient_loads,
+            storage_row_group_cache_loader_failures: storage.row_group_cache_loader_failures,
+            storage_row_group_cache_memory_rejections: storage.row_group_cache_memory_rejections,
+            storage_row_group_cache_resident_memory_used_bytes: storage
+                .row_group_cache_resident_memory_used_bytes,
+            storage_row_group_cache_resident_memory_peak_bytes: storage
+                .row_group_cache_resident_memory_peak_bytes,
+            storage_row_group_cache_resident_memory_limit_bytes: storage
+                .row_group_cache_resident_memory_limit_bytes,
+            storage_row_group_cache_transient_memory_used_bytes: storage
+                .row_group_cache_transient_memory_used_bytes,
+            storage_row_group_cache_transient_memory_peak_bytes: storage
+                .row_group_cache_transient_memory_peak_bytes,
+            storage_row_group_cache_transient_memory_limit_bytes: storage
+                .row_group_cache_transient_memory_limit_bytes,
             storage_source_file_readers: storage.source_file_readers,
             storage_source_memory_readers: storage.source_memory_readers,
             storage_source_other_readers: storage.source_other_readers,

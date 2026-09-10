@@ -34,6 +34,30 @@ pub(super) fn validate_page_codec_resource_config(config: &DatabaseConfig) -> Re
     Ok(())
 }
 
+pub(super) fn validate_columnar_read_memory_resource_config(config: &DatabaseConfig) -> Result<()> {
+    for (purpose, limit) in [
+        (
+            "row-group cache",
+            config.storage.columnar.max_cached_row_group_bytes,
+        ),
+        (
+            "point-filter cache",
+            config.storage.columnar.max_filter_cache_bytes,
+        ),
+    ] {
+        config
+            .resources
+            .validate_child_memory_limit(limit)
+            .map_err(|error| {
+                Error::InvalidInput(format!(
+                    "{purpose} memory limit is incompatible with the process parent: {}",
+                    error.message
+                ))
+            })?;
+    }
+    Ok(())
+}
+
 fn compression_key(compression: PayloadCompression) -> Option<PageCodecKey> {
     match compression {
         PayloadCompression::Raw => None,

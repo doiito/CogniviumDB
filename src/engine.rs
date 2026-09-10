@@ -310,6 +310,16 @@ pub struct MetricsSnapshot {
     pub storage_row_group_cache_capacity_bypasses: u64,
     pub storage_row_group_cache_duplicate_decodes: u64,
     pub storage_row_group_cache_pinned_eviction_skips: u64,
+    pub storage_row_group_cache_resident_loads: u64,
+    pub storage_row_group_cache_transient_loads: u64,
+    pub storage_row_group_cache_loader_failures: u64,
+    pub storage_row_group_cache_memory_rejections: u64,
+    pub storage_row_group_cache_resident_memory_used_bytes: usize,
+    pub storage_row_group_cache_resident_memory_peak_bytes: usize,
+    pub storage_row_group_cache_resident_memory_limit_bytes: usize,
+    pub storage_row_group_cache_transient_memory_used_bytes: usize,
+    pub storage_row_group_cache_transient_memory_peak_bytes: usize,
+    pub storage_row_group_cache_transient_memory_limit_bytes: usize,
     pub storage_source_file_readers: usize,
     pub storage_source_memory_readers: usize,
     pub storage_source_other_readers: usize,
@@ -430,6 +440,7 @@ impl Database {
             .resources
             .validate_child_memory_limit(config.storage.memtable_retained_hard_bytes)
             .map_err(resource_error)?;
+        codec_resources::validate_columnar_read_memory_resource_config(&config)?;
         codec_resources::validate_page_codec_resource_config(&config)?;
         let bootstrap_io =
             runtime.acquire_target_directory(&config.data_dir, &config.resources.io)?;
@@ -455,6 +466,7 @@ impl Database {
             resource_governor
                 .memory_pool(config.storage.memtable_retained_hard_bytes)
                 .map_err(resource_error)?,
+            resource_governor.retained_memory().clone(),
             column_codecs,
             resource_governor.device_io().clone(),
         );

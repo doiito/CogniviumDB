@@ -645,12 +645,14 @@ pub(crate) fn decode_group(
     let unique_resource_ids = rows
         .windows(2)
         .all(|pair| pair[0].resource_id != pair[1].resource_id);
+    let decoded_estimated_bytes = decoded_rows_estimate(&rows)?;
     Ok((
         GroupMetadata {
             offset: absolute_offset,
             length: block.len(),
             first_row,
             row_count,
+            decoded_estimated_bytes,
             min_commit,
             max_commit,
             min_id: rows

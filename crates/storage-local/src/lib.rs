@@ -112,6 +112,16 @@ pub struct StorageMaintenanceSnapshot {
     pub row_group_cache_capacity_bypasses: u64,
     pub row_group_cache_duplicate_decodes: u64,
     pub row_group_cache_pinned_eviction_skips: u64,
+    pub row_group_cache_resident_loads: u64,
+    pub row_group_cache_transient_loads: u64,
+    pub row_group_cache_loader_failures: u64,
+    pub row_group_cache_memory_rejections: u64,
+    pub row_group_cache_resident_memory_used_bytes: usize,
+    pub row_group_cache_resident_memory_peak_bytes: usize,
+    pub row_group_cache_resident_memory_limit_bytes: usize,
+    pub row_group_cache_transient_memory_used_bytes: usize,
+    pub row_group_cache_transient_memory_peak_bytes: usize,
+    pub row_group_cache_transient_memory_limit_bytes: usize,
     pub source_file_readers: usize,
     pub source_memory_readers: usize,
     pub source_other_readers: usize,
@@ -307,7 +317,10 @@ impl LocalStorage {
         if !directory_metadata.file_type().is_dir() {
             return Err(corrupt("storage base path is not a directory"));
         }
-        let row_group_cache = RowGroupCachePool::from_limits(&config.columnar)?;
+        let row_group_cache = RowGroupCachePool::from_limits_with_memory(
+            &config.columnar,
+            resources.columnar_read_memory().clone(),
+        )?;
         let column_codecs = resources.column_codecs().clone();
         let opened = manifest::open(
             &directory,
@@ -624,6 +637,20 @@ impl LocalStorage {
             row_group_cache_capacity_bypasses: row_group_cache.capacity_bypasses,
             row_group_cache_duplicate_decodes: row_group_cache.duplicate_decodes,
             row_group_cache_pinned_eviction_skips: row_group_cache.pinned_eviction_skips,
+            row_group_cache_resident_loads: row_group_cache.resident_loads,
+            row_group_cache_transient_loads: row_group_cache.transient_loads,
+            row_group_cache_loader_failures: row_group_cache.loader_failures,
+            row_group_cache_memory_rejections: row_group_cache.memory_rejections,
+            row_group_cache_resident_memory_used_bytes: row_group_cache.resident_memory_used_bytes,
+            row_group_cache_resident_memory_peak_bytes: row_group_cache.resident_memory_peak_bytes,
+            row_group_cache_resident_memory_limit_bytes: row_group_cache
+                .resident_memory_limit_bytes,
+            row_group_cache_transient_memory_used_bytes: row_group_cache
+                .transient_memory_used_bytes,
+            row_group_cache_transient_memory_peak_bytes: row_group_cache
+                .transient_memory_peak_bytes,
+            row_group_cache_transient_memory_limit_bytes: row_group_cache
+                .transient_memory_limit_bytes,
             source_file_readers,
             source_memory_readers,
             source_other_readers,

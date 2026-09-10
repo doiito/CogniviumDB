@@ -43,6 +43,37 @@ fn invalid_process_memory_fails_before_creating_the_database_directory() {
 }
 
 #[test]
+fn undersized_process_memory_for_columnar_cache_fails_before_directory_creation() {
+    let parent = tempfile::tempdir().unwrap();
+    for (name, configure) in [
+        (
+            "row-cache",
+            (|config: &mut DatabaseConfig| {
+                config.storage.columnar.max_cached_row_group_bytes = 512 * 1024 * 1024;
+            }) as fn(&mut DatabaseConfig),
+        ),
+        (
+            "filter-cache",
+            (|config: &mut DatabaseConfig| {
+                config.storage.columnar.max_filter_cache_bytes = 512 * 1024 * 1024;
+            }) as fn(&mut DatabaseConfig),
+        ),
+    ] {
+        let path = parent.path().join(name);
+        let mut config = DatabaseConfig::new(&path);
+        config.resources.retained_memory_hard_bytes = 256 * 1024 * 1024;
+        config.resources.page_codec_session_hard_bytes = 128 * 1024 * 1024;
+        config.storage.memtable_retained_hard_bytes = 128 * 1024 * 1024;
+        configure(&mut config);
+        assert!(matches!(
+            Database::open(config),
+            Err(Error::InvalidInput(message)) if message.contains("cache memory limit")
+        ));
+        assert!(!path.exists());
+    }
+}
+
+#[test]
 fn undersized_codec_memory_fails_before_creating_the_database_directory() {
     use cognivium_recovery_pack_local::PackCompression;
     use cognivium_storage_columnar::PayloadCompression;
@@ -124,6 +155,22 @@ fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
     assert!(read.device_io.classes[&IoClass::Interactive].completed_total > interactive_before);
     assert_eq!(read.device_io.inflight_operations, 0);
     assert_eq!(read.device_io.inflight_bytes, 0);
+
+    let read_metrics = reopened.metrics().unwrap();
+    assert!(read_metrics.storage_row_group_cache_resident_memory_peak_bytes > 0);
+    assert!(
+        read_metrics.storage_row_group_cache_resident_memory_used_bytes
+            <= read_metrics.storage_row_group_cache_resident_memory_limit_bytes
+    );
+    assert!(
+        read_metrics.resource_governor.retained_memory.used
+            >= read_metrics.storage_row_group_cache_resident_memory_used_bytes
+                + read_metrics.storage_filter_cache.used_bytes
+    );
+    assert!(
+        read_metrics.resource_governor.retained_memory.peak
+            >= read_metrics.storage_row_group_cache_resident_memory_peak_bytes
+    );
 
     let backup_parent = tempfile::tempdir().unwrap();
     let backup = backup_parent.path().join("snapshot");

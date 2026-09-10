@@ -145,3 +145,38 @@ fn recency_wrap_and_shared_budget_competition_are_bounded() {
     cache.clear().unwrap();
     assert_eq!(cache.usage().unwrap().used_bytes, 0);
 }
+
+#[test]
+fn injected_child_budgets_compete_through_the_parent() {
+    let parent = SharedMemoryBudget::new(2_048);
+    let first = BoundedCache::with_budget(4, parent.child(2_048));
+    let second = BoundedCache::with_budget(4, parent.child(2_048));
+    let pinned = first
+        .get_or_load(1u64, 800, || Ok(vec![1; 800]))
+        .unwrap()
+        .unwrap();
+    let parent_after_first = parent.usage();
+    assert_eq!(parent_after_first.used, first.usage().unwrap().used_bytes);
+    assert!(parent_after_first.used >= 800);
+
+    assert!(
+        second
+            .get_or_load(2u64, 800, || panic!("parent admission must precede loader"))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(second.usage().unwrap().loads, 0);
+    assert_eq!(parent.usage().used, parent_after_first.used);
+
+    first.clear().unwrap();
+    assert_eq!(parent.usage().used, parent_after_first.used);
+    drop(pinned);
+    assert_eq!(parent.usage().used, 0);
+    assert!(
+        second
+            .get_or_load(2, 800, || Ok(vec![2; 800]))
+            .unwrap()
+            .is_some()
+    );
+    assert!(parent.usage().used <= parent.usage().limit);
+}

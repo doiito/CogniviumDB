@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use cognivium_common::{Result, Retained, StableError};
 use cognivium_page_codec::{PageCodecDecoderPool, PageCodecRuntime};
 
+use crate::cache::SharedDecodedRows;
 use crate::codec_usage::PayloadCodecUsage;
 use crate::model::{ColumnarLimits, PhysicalRow, RowHeader, V3PayloadPage};
 use crate::source::{ByteSource, read_source_bytes};
@@ -163,7 +164,7 @@ impl LazyPhysicalRow {
         }
     }
 
-    pub(crate) fn shared(rows: Arc<[PhysicalRow]>, index: usize) -> Self {
+    pub(crate) fn shared(rows: SharedDecodedRows, index: usize) -> Self {
         let row = &rows[index];
         Self {
             header: RowHeader {
@@ -268,7 +269,7 @@ enum DeferredPayload {
     Inline(Vec<u8>),
     Retained(Arc<Retained<PhysicalRow>>),
     Shared {
-        rows: Arc<[PhysicalRow]>,
+        rows: SharedDecodedRows,
         index: usize,
     },
     Paged {

@@ -621,6 +621,46 @@ mod tests {
     }
 
     #[test]
+    fn parent_memory_rejection_precedes_cache_miss_source_read_and_can_retry() {
+        let mut bounded = limits();
+        bounded.row_group_rows = 2;
+        bounded.max_cached_row_groups = 2;
+        bounded.max_cached_row_group_bytes = 900_000;
+        let rows = vec![
+            row("a", 1, "type", RowOperation::Put),
+            row("b", 2, "type", RowOperation::Put),
+        ];
+        let encoded = SegmentReader::build_sorted(rows.clone(), bounded.clone())
+            .unwrap()
+            .0;
+        let source = Arc::new(CountingSource::new(encoded.clone()));
+        let parent = cognivium_common::SharedMemoryBudget::new(1024 * 1024);
+        let cache = RowGroupCachePool::from_limits_with_memory(&bounded, parent.clone()).unwrap();
+        let reader = SegmentReader::open_source_region_with_cache(
+            source.clone(),
+            0..encoded.len() as u64,
+            bounded,
+            cache.clone(),
+        )
+        .unwrap();
+        let competing = parent.reserve(parent.usage().limit - 1).unwrap();
+        let before = source.usage();
+        let error = reader.all_rows().unwrap_err();
+        assert_eq!(error.code, "COLUMNAR_CACHE_MEMORY");
+        assert!(error.retryable);
+        assert_eq!(source.usage(), before);
+        assert_eq!(cache.usage().unwrap().memory_rejections, 1);
+
+        drop(competing);
+        assert_eq!(reader.all_rows().unwrap(), rows);
+        let usage = cache.usage().unwrap();
+        assert_eq!(usage.groups, 1);
+        assert!(usage.resident_memory_used_bytes > 0);
+        assert!(usage.resident_memory_peak_bytes <= usage.resident_memory_limit_bytes);
+        assert!(parent.usage().peak <= parent.usage().limit);
+    }
+
+    #[test]
     fn source_errors_and_oversized_group_fail_before_group_allocation() {
         let cache = RowGroupCachePool::from_limits(&limits()).unwrap();
         assert_eq!(

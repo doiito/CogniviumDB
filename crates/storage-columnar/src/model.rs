@@ -216,6 +216,7 @@ pub(crate) struct GroupMetadata {
     pub length: usize,
     pub first_row: usize,
     pub row_count: usize,
+    pub decoded_estimated_bytes: usize,
     pub min_commit: CommitSeq,
     pub max_commit: CommitSeq,
     pub min_id: String,

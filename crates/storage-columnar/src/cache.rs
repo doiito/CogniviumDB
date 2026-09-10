@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{MemoryReservation, Result, SharedMemoryBudget, StableError};
 
 use crate::model::{ColumnarLimits, PhysicalRow};
 
@@ -22,6 +23,16 @@ pub struct RowGroupCacheUsage {
     pub capacity_bypasses: u64,
     pub duplicate_decodes: u64,
     pub pinned_eviction_skips: u64,
+    pub resident_loads: u64,
+    pub transient_loads: u64,
+    pub loader_failures: u64,
+    pub memory_rejections: u64,
+    pub resident_memory_used_bytes: usize,
+    pub resident_memory_peak_bytes: usize,
+    pub resident_memory_limit_bytes: usize,
+    pub transient_memory_used_bytes: usize,
+    pub transient_memory_peak_bytes: usize,
+    pub transient_memory_limit_bytes: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -30,6 +41,8 @@ pub struct ReadCachePool {
     admit_all: Arc<AtomicBool>,
     max_groups: usize,
     max_estimated_bytes: usize,
+    resident_memory: SharedMemoryBudget,
+    transient_memory: SharedMemoryBudget,
     pub(crate) filters: crate::point_filter::FilterCache,
 }
 
@@ -50,9 +63,61 @@ pub(crate) struct RowGroupCacheKey {
 
 #[derive(Debug)]
 struct CacheEntry {
-    rows: Arc<[PhysicalRow]>,
+    rows: SharedDecodedRows,
     estimated_bytes: usize,
     last_access: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct DecodedRows {
+    rows: Box<[PhysicalRow]>,
+    _reservation: MemoryReservation,
+}
+
+impl Deref for DecodedRows {
+    type Target = [PhysicalRow];
+
+    fn deref(&self) -> &Self::Target {
+        &self.rows
+    }
+}
+
+pub(crate) type SharedDecodedRows = Arc<DecodedRows>;
+
+#[derive(Debug)]
+pub(crate) struct DecodedRowsIntoIter {
+    rows: std::vec::IntoIter<PhysicalRow>,
+    _reservation: MemoryReservation,
+}
+
+impl Iterator for DecodedRowsIntoIter {
+    type Item = PhysicalRow;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.rows.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.rows.size_hint()
+    }
+}
+
+impl ExactSizeIterator for DecodedRowsIntoIter {}
+
+pub(crate) fn into_decoded_rows(rows: SharedDecodedRows) -> Result<DecodedRowsIntoIter> {
+    let DecodedRows { rows, _reservation } = Arc::try_unwrap(rows)
+        .map_err(|_| cache_error("transient decoded row-group unexpectedly has multiple owners"))?;
+    Ok(DecodedRowsIntoIter {
+        rows: rows.into_vec().into_iter(),
+        _reservation,
+    })
+}
+
+#[derive(Debug)]
+enum DecodeAdmission {
+    Hit(SharedDecodedRows),
+    Resident(MemoryReservation),
+    Transient(MemoryReservation),
 }
 
 #[derive(Debug, Default)]
@@ -72,6 +137,10 @@ struct CacheState {
     capacity_bypasses: u64,
     duplicate_decodes: u64,
     pinned_eviction_skips: u64,
+    resident_loads: u64,
+    transient_loads: u64,
+    loader_failures: u64,
+    memory_rejections: u64,
 }
 
 #[derive(Debug)]
@@ -83,33 +152,65 @@ struct RegisteredSegment {
 
 impl RowGroupCachePool {
     pub fn new(max_groups: usize, max_estimated_bytes: usize) -> Result<Self> {
-        if max_groups == 0 || max_estimated_bytes == 0 {
+        let isolated_limit = max_estimated_bytes.max(512 * 1024 * 1024);
+        Self::with_memory(
+            max_groups,
+            max_estimated_bytes,
+            0,
+            0,
+            SharedMemoryBudget::new(isolated_limit),
+        )
+    }
+
+    fn with_memory(
+        max_groups: usize,
+        max_estimated_bytes: usize,
+        max_filter_entries: usize,
+        max_filter_bytes: usize,
+        parent: SharedMemoryBudget,
+    ) -> Result<Self> {
+        if max_groups == 0 || max_estimated_bytes == 0 || parent.usage().limit == 0 {
             return Err(cache_error("row-group cache limits must be positive"));
         }
+        let resident_memory = parent.child(max_estimated_bytes);
+        let transient_memory = parent.child(parent.usage().limit);
         Ok(Self {
             inner: Arc::new(Mutex::new(CacheState::default())),
             admit_all: Arc::new(AtomicBool::new(true)),
             max_groups,
             max_estimated_bytes,
-            filters: crate::point_filter::FilterCache::new(0, 0),
+            resident_memory,
+            transient_memory,
+            filters: crate::point_filter::FilterCache::with_budget(
+                max_filter_entries,
+                parent.child(max_filter_bytes),
+            ),
         })
     }
 
     pub fn from_limits(limits: &ColumnarLimits) -> Result<Self> {
+        let isolated_limit = limits.max_segment_bytes.min(isize::MAX as usize);
+        Self::from_limits_with_memory(limits, SharedMemoryBudget::new(isolated_limit))
+    }
+
+    pub fn from_limits_with_memory(
+        limits: &ColumnarLimits,
+        parent: SharedMemoryBudget,
+    ) -> Result<Self> {
         limits.validate()?;
-        let mut pool = Self::new(
+        Self::with_memory(
             limits.max_cached_row_groups,
             limits.max_cached_row_group_bytes,
-        )?;
-        pool.filters = crate::point_filter::FilterCache::new(
             limits.max_filter_cache_entries,
             limits.max_filter_cache_bytes,
-        );
-        Ok(pool)
+            parent,
+        )
     }
 
     pub fn usage(&self) -> Result<RowGroupCacheUsage> {
         let state = self.inner.lock().map_err(|_| lock_error())?;
+        let resident = self.resident_memory.usage();
+        let transient = self.transient_memory.usage();
         Ok(RowGroupCacheUsage {
             registered_segments: state.registered_segments.len(),
             registered_groups: state.registered_groups,
@@ -129,6 +230,16 @@ impl RowGroupCachePool {
             capacity_bypasses: state.capacity_bypasses,
             duplicate_decodes: state.duplicate_decodes,
             pinned_eviction_skips: state.pinned_eviction_skips,
+            resident_loads: state.resident_loads,
+            transient_loads: state.transient_loads,
+            loader_failures: state.loader_failures,
+            memory_rejections: state.memory_rejections,
+            resident_memory_used_bytes: resident.used,
+            resident_memory_peak_bytes: resident.peak,
+            resident_memory_limit_bytes: resident.limit,
+            transient_memory_used_bytes: transient.used,
+            transient_memory_peak_bytes: transient.peak,
+            transient_memory_limit_bytes: transient.limit,
         })
     }
 
@@ -187,7 +298,7 @@ impl RowGroupCachePool {
         self.admit_all.load(Ordering::Acquire)
     }
 
-    pub(crate) fn get(&self, key: &RowGroupCacheKey) -> Result<Option<Arc<[PhysicalRow]>>> {
+    pub(crate) fn get(&self, key: &RowGroupCacheKey) -> Result<Option<SharedDecodedRows>> {
         let mut state = self.inner.lock().map_err(|_| lock_error())?;
         let Some(previous_access) = state.entries.get(key).map(|entry| entry.last_access) else {
             state.misses = state.misses.saturating_add(1);
@@ -210,12 +321,188 @@ impl RowGroupCachePool {
         Ok(Some(rows))
     }
 
-    pub(crate) fn insert_or_get(
+    pub(crate) fn get_or_decode(
         &self,
         key: RowGroupCacheKey,
-        decoded: Arc<[PhysicalRow]>,
         estimated_bytes: usize,
-    ) -> Result<Arc<[PhysicalRow]>> {
+        loader: impl FnOnce() -> Result<Vec<PhysicalRow>>,
+    ) -> Result<SharedDecodedRows> {
+        if estimated_bytes == 0 || estimated_bytes > isize::MAX as usize {
+            return Err(cache_error("decoded row-group estimate is invalid"));
+        }
+        if let Some(rows) = self.get(&key)? {
+            return Ok(rows);
+        }
+        self.decode_after_miss(key, estimated_bytes, loader)
+    }
+
+    pub(crate) fn decode_after_miss(
+        &self,
+        key: RowGroupCacheKey,
+        estimated_bytes: usize,
+        loader: impl FnOnce() -> Result<Vec<PhysicalRow>>,
+    ) -> Result<SharedDecodedRows> {
+        if estimated_bytes == 0 || estimated_bytes > isize::MAX as usize {
+            return Err(cache_error("decoded row-group estimate is invalid"));
+        }
+        let admission = self.admit_decode(&key, estimated_bytes)?;
+        if let DecodeAdmission::Hit(rows) = admission {
+            return Ok(rows);
+        }
+        let decoded = match loader() {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                self.record_loader_failure();
+                return Err(error);
+            }
+        };
+        let actual = match crate::codec::decoded_rows_estimate(&decoded) {
+            Ok(actual) => actual,
+            Err(error) => {
+                self.record_loader_failure();
+                return Err(error);
+            }
+        };
+        if actual != estimated_bytes {
+            self.record_loader_failure();
+            return Err(cache_error(
+                "decoded row-group footprint changed after segment validation",
+            ));
+        }
+        let resident = matches!(admission, DecodeAdmission::Resident(_));
+        let reservation = match admission {
+            DecodeAdmission::Resident(reservation) | DecodeAdmission::Transient(reservation) => {
+                reservation
+            }
+            DecodeAdmission::Hit(_) => unreachable!("cache hit returned before loader"),
+        };
+        let decoded = Arc::new(DecodedRows {
+            rows: decoded.into_boxed_slice(),
+            _reservation: reservation,
+        });
+        if !resident {
+            return Ok(decoded);
+        }
+        self.publish_decoded(key, decoded, estimated_bytes)
+    }
+
+    pub(crate) fn decode_transient(
+        &self,
+        estimated_bytes: usize,
+        loader: impl FnOnce() -> Result<Vec<PhysicalRow>>,
+    ) -> Result<SharedDecodedRows> {
+        if estimated_bytes == 0 || estimated_bytes > isize::MAX as usize {
+            return Err(cache_error("decoded row-group estimate is invalid"));
+        }
+        let reservation = match self.transient_memory.reserve(estimated_bytes) {
+            Ok(reservation) => {
+                let mut state = self.inner.lock().map_err(|_| lock_error())?;
+                state.transient_loads = state.transient_loads.saturating_add(1);
+                reservation
+            }
+            Err(error) => {
+                let mut state = self.inner.lock().map_err(|_| lock_error())?;
+                state.memory_rejections = state.memory_rejections.saturating_add(1);
+                return Err(memory_error(error));
+            }
+        };
+        let decoded = match loader() {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                self.record_loader_failure();
+                return Err(error);
+            }
+        };
+        let actual = match crate::codec::decoded_rows_estimate(&decoded) {
+            Ok(actual) => actual,
+            Err(error) => {
+                self.record_loader_failure();
+                return Err(error);
+            }
+        };
+        if actual != estimated_bytes {
+            self.record_loader_failure();
+            return Err(cache_error(
+                "decoded row-group footprint changed after segment validation",
+            ));
+        }
+        Ok(Arc::new(DecodedRows {
+            rows: decoded.into_boxed_slice(),
+            _reservation: reservation,
+        }))
+    }
+
+    fn admit_decode(
+        &self,
+        key: &RowGroupCacheKey,
+        estimated_bytes: usize,
+    ) -> Result<DecodeAdmission> {
+        let resident = {
+            let mut state = self.inner.lock().map_err(|_| lock_error())?;
+            if let Some(previous_access) = state.entries.get(key).map(|entry| entry.last_access) {
+                let access = state.next_access();
+                state.recency.remove(&(previous_access, key.clone()));
+                let rows = {
+                    let entry = state
+                        .entries
+                        .get_mut(key)
+                        .ok_or_else(|| cache_error("cache entry disappeared during admission"))?;
+                    entry.last_access = access;
+                    entry.rows.clone()
+                };
+                if !state.recency.insert((access, key.clone())) {
+                    return Err(cache_error("cache recency key collided during admission"));
+                }
+                state.hits = state.hits.saturating_add(1);
+                return Ok(DecodeAdmission::Hit(rows));
+            }
+            if estimated_bytes > self.max_estimated_bytes {
+                state.oversized_bypasses = state.oversized_bypasses.saturating_add(1);
+                None
+            } else {
+                loop {
+                    let logical_fits = state.entries.len() < self.max_groups
+                        && state
+                            .estimated_bytes
+                            .checked_add(estimated_bytes)
+                            .is_some_and(|bytes| bytes <= self.max_estimated_bytes);
+                    if logical_fits
+                        && let Ok(reservation) = self.resident_memory.reserve(estimated_bytes)
+                    {
+                        state.resident_loads = state.resident_loads.saturating_add(1);
+                        break Some(reservation);
+                    }
+                    if !state.evict_one()? {
+                        state.capacity_bypasses = state.capacity_bypasses.saturating_add(1);
+                        break None;
+                    }
+                }
+            }
+        };
+        if let Some(reservation) = resident {
+            return Ok(DecodeAdmission::Resident(reservation));
+        }
+        match self.transient_memory.reserve(estimated_bytes) {
+            Ok(reservation) => {
+                let mut state = self.inner.lock().map_err(|_| lock_error())?;
+                state.transient_loads = state.transient_loads.saturating_add(1);
+                drop(state);
+                Ok(DecodeAdmission::Transient(reservation))
+            }
+            Err(error) => {
+                let mut state = self.inner.lock().map_err(|_| lock_error())?;
+                state.memory_rejections = state.memory_rejections.saturating_add(1);
+                Err(memory_error(error))
+            }
+        }
+    }
+
+    fn publish_decoded(
+        &self,
+        key: RowGroupCacheKey,
+        decoded: SharedDecodedRows,
+        estimated_bytes: usize,
+    ) -> Result<SharedDecodedRows> {
         let mut state = self.inner.lock().map_err(|_| lock_error())?;
         if let Some(previous_access) = state.entries.get(&key).map(|entry| entry.last_access) {
             let access = state.next_access();
@@ -233,10 +520,6 @@ impl RowGroupCachePool {
             }
             state.duplicate_decodes = state.duplicate_decodes.saturating_add(1);
             return Ok(rows);
-        }
-        if estimated_bytes > self.max_estimated_bytes {
-            state.oversized_bypasses = state.oversized_bypasses.saturating_add(1);
-            return Ok(decoded);
         }
         while state.entries.len() >= self.max_groups
             || state
@@ -276,6 +559,12 @@ impl RowGroupCachePool {
         state.estimated_bytes = next_bytes;
         state.insertions = state.insertions.saturating_add(1);
         Ok(decoded)
+    }
+
+    fn record_loader_failure(&self) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.loader_failures = state.loader_failures.saturating_add(1);
+        }
     }
 
     fn publish_admission(&self, state: &CacheState) {
@@ -373,6 +662,14 @@ fn cache_error(message: impl Into<String>) -> StableError {
     StableError::new("COLUMNAR_CACHE_LIMIT", message)
 }
 
+fn memory_error(error: StableError) -> StableError {
+    StableError {
+        code: "COLUMNAR_CACHE_MEMORY".into(),
+        message: error.message,
+        retryable: error.retryable,
+    }
+}
+
 fn lock_error() -> StableError {
     StableError::new("LOCK_POISONED", "columnar row-group cache lock poisoned")
 }
@@ -394,35 +691,46 @@ mod tests {
         }
     }
 
-    fn rows(id: &str) -> Arc<[PhysicalRow]> {
-        Arc::from([PhysicalRow {
+    fn rows(id: &str) -> Vec<PhysicalRow> {
+        vec![PhysicalRow {
             resource_id: ResourceId::parse(id).unwrap(),
             commit_seq: CommitSeq(1),
             type_url: "cache.test".into(),
             schema_version: 1,
             operation: RowOperation::Put,
             payload: vec![1, 2, 3],
-        }])
+        }]
+    }
+
+    fn estimate(id: &str) -> usize {
+        crate::codec::decoded_rows_estimate(&rows(id)).unwrap()
+    }
+
+    fn load(cache: &RowGroupCachePool, key: RowGroupCacheKey, id: &str) -> SharedDecodedRows {
+        cache
+            .get_or_decode(key, estimate(id), || Ok(rows(id)))
+            .unwrap()
     }
 
     #[test]
     fn pinned_entries_bypass_without_exceeding_capacity_then_evict() {
         let cache = RowGroupCachePool::new(1, 1_000).unwrap();
-        drop(cache.insert_or_get(key(1), rows("a"), 100).unwrap());
+        drop(load(&cache, key(1), "a"));
         let pinned = cache.get(&key(1)).unwrap().unwrap();
 
-        let bypassed = cache.insert_or_get(key(2), rows("b"), 100).unwrap();
+        let bypassed = load(&cache, key(2), "b");
         assert_eq!(bypassed[0].resource_id.as_str(), "b");
         let usage = cache.usage().unwrap();
         assert_eq!(usage.groups, 1);
-        assert_eq!(usage.estimated_bytes, 100);
+        assert_eq!(usage.estimated_bytes, estimate("a"));
         assert_eq!(usage.pinned_groups, 1);
         assert_eq!(usage.capacity_bypasses, 1);
         assert_eq!(usage.pinned_eviction_skips, 1);
+        assert_eq!(usage.transient_loads, 1);
 
         drop(bypassed);
         drop(pinned);
-        drop(cache.insert_or_get(key(2), rows("b"), 100).unwrap());
+        drop(load(&cache, key(2), "b"));
         let usage = cache.usage().unwrap();
         assert_eq!(usage.groups, 1);
         assert_eq!(usage.evictions, 1);
@@ -434,36 +742,43 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_and_oversized_insertions_are_accounted_once() {
-        let cache = RowGroupCachePool::new(2, 100).unwrap();
-        let original = rows("a");
-        drop(cache.insert_or_get(key(1), original.clone(), 50).unwrap());
-        let winner = cache.insert_or_get(key(1), rows("other"), 50).unwrap();
+    fn hits_and_oversized_decodes_are_accounted_once() {
+        let resident_limit = estimate("a");
+        let cache = RowGroupCachePool::new(2, resident_limit).unwrap();
+        let original = load(&cache, key(1), "a");
+        let winner = load(&cache, key(1), "other");
         assert!(Arc::ptr_eq(&winner, &original));
         drop(winner);
 
-        let oversized = cache.insert_or_get(key(2), rows("b"), 101).unwrap();
-        assert_eq!(oversized[0].resource_id.as_str(), "b");
+        let oversized = load(&cache, key(2), "oversized");
+        assert_eq!(oversized[0].resource_id.as_str(), "oversized");
         let usage = cache.usage().unwrap();
         assert_eq!(usage.groups, 1);
         assert_eq!(usage.insertions, 1);
-        assert_eq!(usage.duplicate_decodes, 1);
+        assert_eq!(usage.hits, 1);
         assert_eq!(usage.oversized_bypasses, 1);
+        assert_eq!(usage.transient_loads, 1);
     }
 
     #[test]
     fn concurrent_duplicate_decodes_publish_one_accounted_entry() {
         const WORKERS: usize = 8;
-        let cache = RowGroupCachePool::new(2, 1_000).unwrap();
+        let per_group = estimate("worker-0");
+        let cache = RowGroupCachePool::new(2, per_group * WORKERS).unwrap();
         let barrier = Arc::new(Barrier::new(WORKERS));
         let handles = (0..WORKERS)
             .map(|worker| {
                 let cache = cache.clone();
                 let barrier = barrier.clone();
                 thread::spawn(move || {
-                    let decoded = rows(&format!("worker-{worker}"));
-                    barrier.wait();
-                    cache.insert_or_get(key(1), decoded, 100).unwrap()
+                    let id = format!("worker-{worker}");
+                    cache
+                        .get_or_decode(key(1), per_group, || {
+                            let decoded = rows(&id);
+                            barrier.wait();
+                            Ok(decoded)
+                        })
+                        .unwrap()
                 })
             })
             .collect::<Vec<_>>();
@@ -480,9 +795,82 @@ mod tests {
         );
         let usage = cache.usage().unwrap();
         assert_eq!(usage.groups, 1);
-        assert_eq!(usage.estimated_bytes, 100);
+        assert_eq!(usage.estimated_bytes, per_group);
         assert_eq!(usage.insertions, 1);
         assert_eq!(usage.duplicate_decodes, (WORKERS - 1) as u64);
         assert_eq!(usage.evictions, 0);
+        drop(winners);
+        assert_eq!(cache.usage().unwrap().resident_memory_used_bytes, per_group);
+    }
+
+    #[test]
+    fn parent_rejection_precedes_loader_and_retry_releases_cleanly() {
+        let bytes = estimate("a");
+        let parent = SharedMemoryBudget::new(bytes);
+        let cache = RowGroupCachePool::with_memory(1, bytes, 0, 0, parent.clone()).unwrap();
+        let competing = parent.reserve(1).unwrap();
+        let called = AtomicBool::new(false);
+        let error = cache
+            .get_or_decode(key(1), bytes, || {
+                called.store(true, Ordering::Relaxed);
+                Ok(rows("a"))
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "COLUMNAR_CACHE_MEMORY");
+        assert!(error.retryable);
+        assert!(!called.load(Ordering::Relaxed));
+        assert_eq!(cache.usage().unwrap().memory_rejections, 1);
+        drop(competing);
+
+        let loaded = load(&cache, key(1), "a");
+        assert_eq!(loaded[0].resource_id.as_str(), "a");
+        drop(loaded);
+        assert_eq!(parent.usage().used, bytes);
+        drop(cache);
+        assert_eq!(parent.usage().used, 0);
+    }
+
+    #[test]
+    fn loader_error_and_unwind_release_admission_before_retry() {
+        let bytes = estimate("a");
+        let parent = SharedMemoryBudget::new(bytes * 2);
+        let cache = RowGroupCachePool::with_memory(1, bytes, 0, 0, parent.clone()).unwrap();
+        let error = cache
+            .get_or_decode(key(1), bytes, || {
+                Err(StableError::new("TEST_DECODE", "failed"))
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "TEST_DECODE");
+        assert_eq!(parent.usage().used, 0);
+        assert_eq!(cache.usage().unwrap().loader_failures, 1);
+
+        let panic = std::panic::catch_unwind(|| {
+            let _ = cache.get_or_decode(key(1), bytes, || panic!("cancelled decoder"));
+        });
+        assert!(panic.is_err());
+        assert_eq!(parent.usage().used, 0);
+
+        drop(load(&cache, key(1), "a"));
+        assert_eq!(cache.usage().unwrap().groups, 1);
+        assert_eq!(parent.usage().used, bytes);
+    }
+
+    #[test]
+    fn segment_unregister_keeps_pinned_owner_charged_until_last_drop() {
+        let bytes = estimate("a");
+        let parent = SharedMemoryBudget::new(bytes * 2);
+        let cache = RowGroupCachePool::with_memory(1, bytes, 0, 0, parent.clone()).unwrap();
+        let registration = cache.register_segment([1; 32], 1, bytes).unwrap();
+        drop(load(&cache, key(1), "a"));
+        let pinned = cache.get(&key(1)).unwrap().unwrap();
+        drop(registration);
+
+        let usage = cache.usage().unwrap();
+        assert_eq!(usage.groups, 0);
+        assert_eq!(usage.registered_segments, 0);
+        assert_eq!(usage.resident_memory_used_bytes, bytes);
+        drop(pinned);
+        assert_eq!(cache.usage().unwrap().resident_memory_used_bytes, 0);
+        assert_eq!(parent.usage().used, 0);
     }
 }

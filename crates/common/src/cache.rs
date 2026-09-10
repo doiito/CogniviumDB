@@ -73,6 +73,12 @@ impl<K, V> Clone for BoundedCache<K, V> {
 
 impl<K: Copy + Ord, V> BoundedCache<K, V> {
     pub fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self::with_budget(max_entries, SharedMemoryBudget::new(max_bytes))
+    }
+
+    /// Builds a cache whose resident and externally pinned values remain
+    /// charged to the supplied budget until their last owner is dropped.
+    pub fn with_budget(max_entries: usize, budget: SharedMemoryBudget) -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
                 entries: BTreeMap::new(),
@@ -80,7 +86,7 @@ impl<K: Copy + Ord, V> BoundedCache<K, V> {
                 clock: 0,
                 usage: CacheUsage::default(),
             })),
-            budget: SharedMemoryBudget::new(max_bytes),
+            budget,
             max_entries,
         }
     }
