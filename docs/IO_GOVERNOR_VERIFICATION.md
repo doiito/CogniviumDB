@@ -50,3 +50,12 @@ governed arm 完成 17,280 次、2,516,582,400 bytes，source 与 governor 计�
 - workspace all-feature tests 在持久工作盘临时目录执行；storage 80 passed/8 ignored、Engine 87 passed/1 ignored。HTTP 进程用例在受限沙箱因禁止 TCP listen 失败，同一测试在允许本机监听的环境重跑通过。
 
 本批没有生成新的 WAL 性能报告。下一步必须先给 production WAL strict append/recovery 建立相同文件、相同 sync policy 的 raw/governed 30 对基准，再据结果决定是否优化 syscall 窗口；不得从功能测试推导 HDD 吞吐或尾延迟结论。
+
+## Recovery pack 与显式 workload 分类
+
+- 设计提交 `172843e`，实现提交 `69ed5f0`。共通 `GovernedWriter` 在真实底层 scalar/vectored write 处按 request cap admission，recovery pack 的 writer/reader/publication/reclaim 与 Engine 注入按 ADR-0061 落地。
+- resource-governor 14 tests、recovery pack 9 tests 通过；原 pack raw/adaptive、CRC/digest、损坏、visitor、publication error/unwind 与 reclaim 用例保持通过。
+- 16-byte cap pack oracle 包含 100-byte 普通记录与 5,000-byte dedicated 页。显式治理输出与兼容输出逐字节相同；maintenance publish 和 bulk visit 的 completed bytes 都精确等于 descriptor bytes，metadata 有独立计数，静止 in-flight operation/bytes 为零。
+- Engine 资源用例确认 checkpoint 后 maintenance completed bytes 增加，带 pack 重开后 commit-recovery 有完成量，backup 后 bulk completed bytes 增加。该证据验证路由与计量，不证明设备性能。
+
+本批未生成 production A/B；真实 HDD、受控冷缓存、混合并发和双架构性能门禁不变。

@@ -1,6 +1,6 @@
 # ADR-0061：Recovery Pack 受治理数据路径与显式 I/O 上下文
 
-- 状态：Accepted，待实现与验证
+- 状态：Implemented；性能与硬件认证未完成
 - 日期：2026-09-10
 - 前置：ADR-0058～0060
 
@@ -70,3 +70,11 @@ class 由编排层选择，WAL/recovery-pack crate 只执行显式上下文。�
 5. 真实机械 HDD 的冷/热、队列深度 1/2/4、checkpoint 与查询混合干扰、原生 x86-64/ARM64、24h/7d/30d 仍是硬门禁。
 
 本设计不授权启用 io_uring、Direct I/O 或更改压缩默认。只有端到端证据在两个架构和目标设备上同时满足收益、正确性与尾延迟门槛时，才能以独立 backend ADR 评审。
+
+## 实现结果
+
+`GovernedWriter`、stable metadata operation、recovery pack 显式 governor/context API 与 Engine 分类注入已经落地。writer 的实际层次和 reader 的实际层次与本 ADR 一致；pack/WAL 格式、CRC、压缩决策与强摘要未改变。兼容 API 仍可独立使用，Engine 不走隔离默认 governor。
+
+共通层 14 个测试和 recovery pack 9 个测试通过。新增 pack oracle 在 16-byte request cap 下生成含普通页和 dedicated oversized 页的文件，与兼容路径逐字节相同；publish 的 maintenance completed bytes 等于 descriptor bytes，bulk visit 的 completed bytes 同样等于 descriptor bytes，data/metadata 均有计数且静止后无 in-flight。Engine 分类测试确认 checkpoint、restart 和 backup 分别增加 maintenance、commit-recovery 与 bulk 的完成字节。
+
+尚无本批 production 30 对报告，普通 open/stat/目录枚举仍未逐项 admission，真实机械 HDD、原生 ARM64 与长期混合负载门禁保持未完成。

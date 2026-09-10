@@ -1,6 +1,6 @@
 # ADR-0060：受治理的顺序 I/O 与耐久边界
 
-- 状态：Partially implemented；adapter、storage Manifest 与 WAL 已接入，recovery pack/backup copy/artifact 待接入
+- 状态：Partially implemented；adapter、storage Manifest、WAL 与 recovery pack 已接入，backup copy/artifact 待接入
 - 日期：2026-09-10
 - 前置：ADR-0048、0054～0059
 
@@ -62,4 +62,4 @@ WAL 的 Manifest/segment 顺序读取、无复制分窗 vectored append、轮转
 
 准入错误作为标准 `io::Error` source 穿过 `Read` trait，并在 WAL 边界恢复原稳定错误码和 retryable 标志，避免 `IO_ADMISSION_TIMEOUT` 被误报为介质错误。目录枚举和普通 open/stat 尚未逐项 admission；它们仍受目录/segment 数量硬限额，但不是完整 metadata IOPS 治理。
 
-recovery pack 内容与发布、实际 backup copy、index artifact 尚未接入，因此本 ADR 和 HDD 资源项保持 Partial。
+recovery pack 的顺序读写、发布耐久屏障与回收已按 ADR-0061 接入，并由 Engine 对启动、checkpoint/verify 和 backup validation 显式区分 commit-recovery、maintenance 与 bulk。实际 backup copy、index artifact 尚未接入，因此本 ADR 和 HDD 资源项保持 Partial。
