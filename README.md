@@ -70,6 +70,8 @@ cargo run --release --bin cogniviumd -- verify-backup --directory ./backups/snap
 
 ## 工程质量
 
+[ADR-0057](docs/adr/0057-bounded-recovery-proof-and-streamed-replay.md) 将恢复对照拆成有界分页指纹、checkpoint 顺扫与两遍 WAL 重放，采用实测选择的 8 KiB 哈希缓冲，并提供启动预算/统计和流式语义校验。[恢复验证记录](docs/RECOVERY_STREAM_VERIFICATION.md)保留容量收益与延迟回归；全进程内存、真实 HDD、双原生 CI 和 WAL 保留/回收仍为未完成门禁，不代表全产品生产认证。
+
 HDD 存储与性能验收以 [ADR-0048](docs/adr/0048-hdd-profile-and-checksum-codec-kernels.md) 为规格：控制 source/page/回表与维护债务，区分真实 HDD、虚拟持久盘和热缓存。CRC 保持跨架构 IEEE 格式，支持共通 auto/portable/hardware 内核；Raw 页去重校验，压缩页仍有双 CRC。默认压缩仍为 Raw，未认证的算法和 I/O 后端不会自动启用。
 
 [ADR-0054](docs/adr/0054-wal-failure-atomicity-rotation-and-read-only-verification.md) 将 WAL 写入/同步/轮转不确定性统一隔离，支持完整 vectored 追加、单遍摘要恢复、只读 WAL 校验和可配置段目标；已有库缺失日志不会被重建成空库。根初始化使用内核文件锁，升级旧 PID 锁版本必须先停服务。实际故障覆盖、性能与旧格式限制见 [WAL 验证记录](docs/WAL_RECOVERY_VERIFICATION.md)。
