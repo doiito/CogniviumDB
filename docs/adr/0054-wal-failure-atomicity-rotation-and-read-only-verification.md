@@ -48,6 +48,8 @@ WAL health 为独立可克隆只读句柄，内部共用原子 fence，不借用
 
 ## 初始化、缺失文件与恢复屏障
 
+初始化顺序变更同时要求真实独占：旧 PID/create_new 锁文件存在“文件已创建而 PID 未完整写入”窗口，另一 opener 可能当成 stale 并删除。改为安全标准库 File::try_lock 持有的内核独占锁，先锁再读写根元数据；LOCK 文件保留、只靠句柄生命周期释放锁，不按 PID 删除，也不以文件存在代表持锁。PID 只作诊断；进程退出由内核释放。主 crate 的 rust-version 与已固定验证工具链对齐为 1.94.1，见 [File locking](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock)。原生双架构必须验证同进程竞争、独立进程排他及强制退出后重新获取。旧 PID 协议本身无法提供新旧二进制并发互斥，升级/回滚必须先停止旧实例；本轮不宣称在线混合版本运行认证。
+
 WAL 支持显式 Existing、InitializeEmpty，以及 standalone 的 OpenOrCreate 模式。Existing 不创建丢失目录、Manifest 或 current；缺失任一活动文件是错误，不把数据丢失变成空库。InitializeEmpty 仅接受确证为空的初始化布局：没有业务 frame、sealed 覆盖或非空编号段；残留空首段/已知暂存 Manifest 可按相同协议恢复。无 Manifest 但有非空 WAL，必须拒绝，不能扫描猜测活动集合。
 
 新库先创建并同步首个空 WAL 段，再发布并同步 WAL Manifest、WAL 目录和父目录。Engine 先创建目录并取得独占锁；已有 FORMAT 要求 Existing WAL；没有 FORMAT 时仅允许 InitializeEmpty，并在空 WAL 初始化成功后持久化 FORMAT/CURRENT。这样创建中断可重试，而已有 FORMAT 的数据库丢失 WAL 不会悄悄重建。缺失 FORMAT 但存在非空 WAL 同样拒绝。原来“FORMAT 已写、WAL 未创建”的不可区分旧初始化残留保守拒绝，不猜测此前没有提交。
