@@ -46,7 +46,7 @@
 
 ADR-0054 的[WAL 验证记录](WAL_RECOVERY_VERIFICATION.md)单独追踪日志自身的故障原子性、内核锁与顺序 I/O 成本；源码 `11e07f2` 的本地 368 默认测试、六组 E2E 和五项原生 CI 全部通过。128 B/4 KiB/64 KiB 各 30 对 strict 追加的均值区间均跨零，新路径样本 P95 更高，没有证明 HDD 提速；轮转、open/只读 verifier、实际进程 I/O 分项完整保留。ADR-0053 中原 WAL 待办由此续接，不代表所有 artifact、硬件耐久或全产品认证完成。
 
-ADR-0055 的 [WAL v2 验证](WAL_V2_VERIFICATION.md)续接 v1 长度头缺少独立 CRC 的问题：新校验头/sequence、Manifest v2、旧分段 WAL 原子切换、旧尾部歧义拒绝、显式预算/版本指标、独立旧夹具、实际旧 writer 拒绝、历史幂等和备份门禁已实现。最终提交的完整双原生/双向备份 CI 和 30 样本 v2 成本需独立保存，不能复用 v1 成绩。真实设备故障、备份发布耐久性、WAL 保留/回收与全局恢复预算仍为 Partial，不因格式切换收窄全产品验收目标。
+ADR-0055 的 [WAL v2 验证](WAL_V2_VERIFICATION.md)续接 v1 长度头缺少独立 CRC 的问题：新校验头/sequence、Manifest v2、旧分段 WAL 原子切换、旧尾部歧义拒绝、显式预算/版本指标、独立旧夹具、实际旧 writer 拒绝、历史幂等和备份门禁已实现。源码 `5fe39ac` 的 379 默认测试、六组 E2E 和五项原生 CI 通过；30 样本 v2 成本及原始数据独立归档，不能复用 v1 成绩。正常写调用 48→16/批，但三种 payload 的追加延迟区间均跨零，没有证明 HDD 提速；头 CRC/sequence 的 CPU 成本亦完整保留。真实设备故障、备份发布耐久性、WAL 保留/回收与全局恢复预算仍为 Partial，不因格式切换收窄全产品验收目标。
 
 ADR-0053 的[发布恢复验证记录](PUBLICATION_RECOVERY_VERIFICATION.md)保留逐位置故障、独立进程与 HTTP、默认 feature 隔离和 30 样本的适用边界：正常准入增加约 2.1 ns/次，但不能据此推断维护锁下点查尾延迟或真实 HDD 成本已经通过。
 
