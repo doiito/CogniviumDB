@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "original_report": "recovery-pack-benchmark-r3.json",
+  "original_sha256": "f70df139ad17020d5aafea96272238bc9c4fd04112d568415ae0b3983dc64c90",
+  "header_file": "r3-header.json",
+  "case_files": [
+    "r3-case-00.json",
+    "r3-case-01.json",
+    "r3-case-02.json",
+    "r3-case-03.json",
+    "r3-case-04.json",
+    "r3-case-05.json",
+    "r3-case-06.json",
+    "r3-case-07.json",
+    "r3-case-08.json",
+    "r3-case-09.json",
+    "r3-case-10.json",
+    "r3-case-11.json"
+  ]
+}

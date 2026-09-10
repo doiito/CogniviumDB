@@ -1,0 +1,1758 @@
+{
+  "checkpoint_conversion_ns": 337390201,
+  "complete_engine_open": {
+    "p50_ns": 27826800,
+    "p95_ns": 51264300,
+    "p99_ns": 62178300,
+    "samples_ns": [
+      31019100,
+      27213300,
+      22853400,
+      31257700,
+      23205800,
+      24247900,
+      27826800,
+      46506400,
+      27448000,
+      29806600,
+      24551700,
+      37738900,
+      25559900,
+      23081100,
+      32504500,
+      38735200,
+      24539400,
+      28903900,
+      31590800,
+      24868700,
+      32927000,
+      27684800,
+      34893401,
+      51264300,
+      62178300,
+      22834200,
+      24893200,
+      21698700,
+      27869700,
+      28444200
+    ]
+  },
+  "complete_engine_verify": {
+    "p50_ns": 5704100,
+    "p95_ns": 11394200,
+    "p99_ns": 19298701,
+    "samples_ns": [
+      5704100,
+      5590100,
+      5946200,
+      5345600,
+      5640000,
+      11394200,
+      5763100,
+      19298701,
+      9210100,
+      9495000,
+      5425100,
+      5553800,
+      5921700,
+      5787200,
+      5488000,
+      7539700,
+      5797200,
+      5402400,
+      5663800,
+      5559900,
+      5295200,
+      5578100,
+      5570700,
+      7803300,
+      6198900,
+      10783800,
+      5396400,
+      6798400,
+      5557900,
+      8428300
+    ]
+  },
+  "component_counters": [
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3727734,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            105,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3727734,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            69,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    },
+    {
+      "full_wal": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 0,
+        "process_io": {
+          "read_write_calls": [
+            103,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 147096,
+        "retained_wal_records": 257
+      },
+      "recovery_pack": {
+        "canonical_buffer_bytes": 8192,
+        "canonical_bytes_hashed": 3732579,
+        "pack_records": 256,
+        "process_io": {
+          "read_write_calls": [
+            67,
+            0
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "proof_capacity_bytes": 294168,
+        "retained_wal_records": 1
+      }
+    }
+  ],
+  "component_records": 257,
+  "full_wal_component": {
+    "p50_ns": 13299000,
+    "p95_ns": 26127000,
+    "p99_ns": 40841900,
+    "samples_ns": [
+      26127000,
+      12911200,
+      15927900,
+      12857000,
+      14898100,
+      13203300,
+      12585000,
+      12915200,
+      12854200,
+      18979400,
+      17481900,
+      12783700,
+      12556800,
+      13513900,
+      12598300,
+      13299000,
+      12553800,
+      16761600,
+      13180100,
+      14651700,
+      12012700,
+      13049700,
+      40841900,
+      16399800,
+      18472800,
+      14158100,
+      15908200,
+      12776800,
+      17170200,
+      23239100
+    ]
+  },
+  "pack_compression": "raw",
+  "pack_records": 256,
+  "pack_relative_to_full_wal_ci95": {
+    "lower": -0.08002053854085116,
+    "mean_relative_change": 0.05813637106440668,
+    "replicates": 2000,
+    "upper": 0.23936182157223068
+  },
+  "recovery_pack_bytes": 1244788,
+  "recovery_pack_component": {
+    "p50_ns": 14096500,
+    "p95_ns": 25121200,
+    "p99_ns": 36097100,
+    "samples_ns": [
+      22290600,
+      36097100,
+      18620400,
+      11665700,
+      25121200,
+      11999800,
+      11798100,
+      11575600,
+      19869800,
+      11628300,
+      14096500,
+      11340300,
+      11737000,
+      14269400,
+      17780000,
+      18861200,
+      16379400,
+      11505300,
+      11978700,
+      17106400,
+      11509300,
+      11658700,
+      16832601,
+      24925200,
+      16673900,
+      15606000,
+      11808400,
+      12029400,
+      11916300,
+      15899700
+    ]
+  },
+  "recovery_stats": [
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    },
+    {
+      "canonical_buffer_bytes": 8192,
+      "canonical_bytes_hashed": 3727734,
+      "checkpoint_records": 256,
+      "proof_budget_bytes": 67108864,
+      "proof_capacity_bytes": 294168,
+      "recovery_anchor": 256,
+      "recovery_pack_bytes": 1244788,
+      "recovery_pack_compressed_pages": 0,
+      "recovery_pack_pages": 20,
+      "recovery_pack_raw_pages": 20,
+      "recovery_pack_records": 256,
+      "recovery_pack_scan_passes": 2,
+      "retained_wal_records": 1,
+      "wal_records": 257,
+      "wal_scan_passes": 2
+    }
+  ],
+  "resource_payload_bytes": 4096,
+  "storage_adaptive": true,
+  "tail_records": 1
+}
