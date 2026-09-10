@@ -110,7 +110,7 @@ fn publication_pre_wal_prepare_failure_leaves_wal_and_business_head_unchanged() 
     db.publication_faults()
         .arm(FaultPoint::BeforeInstall, 1, FaultAction::Error)
         .unwrap();
-    let mut found = false;
+    let mut rejected = None;
     for seq in 2..=64 {
         let before = wal_bytes(directory.path());
         value.expected_version = Some(seq - 1);
@@ -118,7 +118,8 @@ fn publication_pre_wal_prepare_failure_leaves_wal_and_business_head_unchanged() 
         if matches!(outcome, Err(Error::RecoveryRequired { .. })) {
             assert_eq!(wal_bytes(directory.path()), before);
             assert_eq!(db.metrics().unwrap().commit_seq, seq - 1);
-            found = true;
+            assert_eq!(db.storage.head().unwrap(), CommitSeq(seq - 1));
+            rejected = Some((seq, value.clone()));
             break;
         }
         assert!(
@@ -127,8 +128,25 @@ fn publication_pre_wal_prepare_failure_leaves_wal_and_business_head_unchanged() 
         );
         outcome.unwrap();
     }
-    assert!(found);
+    let (seq, rejected_value) = rejected.expect("fixture reaches pre-WAL publication failure");
     assert!(db.publication_faults().was_triggered());
+    drop(db);
+    let reopened = Database::open(config).unwrap();
+    let key = format!("key-{seq}");
+    let committed = reopened
+        .upsert_resource("tenant", &key, &rejected_value)
+        .unwrap();
+    assert_eq!(committed.commit_seq, seq);
+    assert!(
+        !committed.idempotent_replay,
+        "rejected key was not consumed"
+    );
+    assert!(
+        reopened
+            .upsert_resource("tenant", &key, &rejected_value)
+            .unwrap()
+            .idempotent_replay
+    );
 }
 
 async fn http(

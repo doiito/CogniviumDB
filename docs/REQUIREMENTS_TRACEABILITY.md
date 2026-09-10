@@ -18,7 +18,7 @@
 | CDC/Transactional Outbox | Complete | 与知识事务共提交、tenant+consumer cursor、单调幂等 ack、lag metric、恢复测试 | 持续做多消费者压测 |
 | 活跃 memtable 共享快照与保留预算 | Partial | ADR-0046：独立 persistent-map、共享预算/RAII、O(1) root snapshot、MVCC floor、路径 AVL、失败原子性、共享 lazy row/cursor；维护不全量复制 delta payload，跨旧 reader 共用 retained hard limit。ADR-0047：WAL 前真实候选预留、owned permit、无二次 admission 发布、取消释放/维护互斥、HTTP 503 retryable；六类提交入口验证拒绝后 WAL byte/head/幂等不变及 ready 成功，pin 释放后同 key 重试；完整文件/E2E 与 30 样本 prepare/publish/cancel 分项 | 全 scan/维护并发与 30 样本回归、100k/超内存、ARM64 性能、全进程 governor；纯写入节点分配回退仍需优化 |
 | 备份/恢复/校验/迁移 | Partial | 分段 WAL、checkpoint、持久索引 artifact 强校验复制、backup/verify 与恢复 E2E | 专用 migrate、保留策略与 WAL 安全回收 |
-| Manifest 发布不确定性与恢复隔离 | Partial | ADR-0053：共通 sticky publication capability；五条发布的预检/安装协议、storage/Engine 准入隔离、非重试 503/readiness、恢复回收前文件与目录同步；逐位置错误/unwind、WAL 前后时序及独立进程/HTTP 测试设计 | 最终提交双原生架构验证与性能记录；真实断电、ENOSPC/介质错误、WAL 自身和所有 artifact 发布协议仍独立待验 |
+| Manifest 发布不确定性与恢复隔离 | Partial | ADR-0053：共通 sticky publication capability；五条发布的预检/安装协议、storage/Engine 准入隔离、非重试 503/readiness、恢复回收前文件与目录同步；180 个错误组合、20 个 unwind 组合、100 个进程 exit 组合、四组真实 HTTP、WAL 前后时序；默认 344 测试与六组 E2E 通过，30 对准入及重开成本详见发布验证记录 | 最终提交双原生架构门禁；真实断电、ENOSPC/介质错误、维护下点查 P99、WAL 自身和所有 artifact 发布协议仍独立待验 |
 | Delta-LSM/列式基座/compaction | Partial | 独立`storage-columnar`/`storage-delta` foundation；Columnar Base v3与v2只读兼容、Delta Run v1、Manifest v4有序Base range/连续coverage；v3稳定descriptor、object-safe codec registry、未知optional/required契约、32 KiB paged payload、encoded/decoded双CRC、raw/adaptive Zstandard、1 MiB合并extent、MVCC安全延迟物化与可证明full-decode快路；有界原子memtable、incremental encoder、稳定k-way batch、流式compaction/multi-Base checkpoint、选择性point、有序group lower-bound、数据库级hard-budget cache、backpressure、backup/reader lease、orphan协调、两阶段回收、空间admission及v1/v2/v3→v4迁移；1m页尺寸和100k大payload选择率门禁已在持久工作盘通过 | typed Resource/Claim property列、并发/受控冷缓存/故障点/磁盘满/指定HDD与NVMe矩阵；adaptive压缩默认启用前的30样本与双架构性能认证 |
 | Rust/Go/Java 8 SDK/C ABI | Missing | Rust crate 仅为内部 API | 版本化客户端与 ABI 兼容测试 |
 | 范围局部 checkpoint | Partial | ADR-0052：共通不可变半开水位图、行头先选择的物理 merge、Manifest v5、Base/Run 唯一物理归属与独立全局连续覆盖；不相交冷 Base 复用、残余 Run/空覆盖、完整历史、预算/旧 pin/并发/备份/重开、全局维护兼容；独立 SPI/管理 CLI/指标；原生双向备份门禁使用非均匀 v5 | 全量验证及性能证据见局部维护记录；独立列组水位、历史 GC/冷段、热度调度、逐 fsync/断电/磁盘满与超缓存/真实 HDD/受控 ARM64/长期债务仍待完成 |
@@ -43,6 +43,8 @@
 | 长稳和升级 | Missing | CI 单次门禁 | 30 天 soak、磁盘满、密钥轮换、上一版本升级/回滚 |
 
 ## 完成规则
+
+ADR-0053 的[发布恢复验证记录](PUBLICATION_RECOVERY_VERIFICATION.md)保留逐位置故障、独立进程与 HTTP、默认 feature 隔离和 30 样本的适用边界：正常准入增加约 2.1 ns/次，但不能据此推断维护锁下点查尾延迟或真实 HDD 成本已经通过。
 
 ADR-0051 的[范围来源预算验证记录](RANGE_SOURCE_VERIFICATION.md)保存实现 SHA、本地 317 项测试/六组 HTTP E2E、Raw/adaptive 各 30 对点查样本及一次文件形成全成本。缺失读取 17→5 与历史读取 2→2.125、形成时间 2.70×/2.18× 同时记录；这不改变本矩阵的生产性能、长稳或全局预算 `Partial/Missing` 状态。
 
