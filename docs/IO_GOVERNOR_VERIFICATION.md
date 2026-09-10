@@ -1,6 +1,6 @@
 # Positioned I/O Governor 首轮验证
 
-本记录对应 ADR-0059 的首批 Base/Run positioned source 接入。它只量化准入层固定成本，不代表 Manifest、WAL、backup、artifact 或全进程内存已经完成。
+本记录对应 ADR-0059/0060 的 Base/Run positioned source、顺序流 adapter、storage Manifest 和 WAL 接入。现有 A/B 只量化 positioned 准入层固定成本，不代表 recovery pack、backup copy、artifact 或全进程内存已经完成。
 
 ## 可复现输入
 
@@ -41,3 +41,12 @@ governed arm 完成 17,280 次、2,516,582,400 bytes，source 与 governor 计�
 ## 未完成门禁
 
 尚未覆盖队列深度 1/2/4、并发查询与维护、checkpoint/recovery/backup 完整路径、冷缓存、超缓存规模、真实机械 HDD 和原生 ARM64。即使优化后热缓存固定成本下降，也不能据此启用 io_uring、Direct I/O、改变 Raw 默认或声称 HDD SLA 已通过。
+
+## WAL 顺序流与耐久屏障接入验证
+
+- 实现提交：`41c69cd`。WAL Manifest/segment read、frame append、rotation digest、Manifest publish/rename、file/directory sync、tail truncate、retention 和 reclaim 使用共享 data/metadata admission；Engine 的打开、第二遍恢复、在线 verify、checkpoint 的 WAL 遍历及备份目标 WAL 验证注入同一实例。
+- 13 个 resource-governor 测试通过；稳定准入错误穿过标准 `Read` 后仍恢复 `IO_ADMISSION_TIMEOUT` 与 `retryable=true`。WAL 31 passed/1 performance ignored，既有 frame byte oracle、最大帧、旧格式、错误/unwind/轮转/retention 矩阵保持通过。
+- 新 WAL oracle 将 `max_request_bytes` 设为 16 bytes，追加 100-byte payload；完整 140-byte frame 的 completed bytes 精确一致，data 与 metadata admission 均增加，离开操作后 operation/byte in-flight 均为零。该测试证明分窗、分类和归还，不是性能收益证明。
+- workspace all-feature tests 在持久工作盘临时目录执行；storage 80 passed/8 ignored、Engine 87 passed/1 ignored。HTTP 进程用例在受限沙箱因禁止 TCP listen 失败，同一测试在允许本机监听的环境重跑通过。
+
+本批没有生成新的 WAL 性能报告。下一步必须先给 production WAL strict append/recovery 建立相同文件、相同 sync policy 的 raw/governed 30 对基准，再据结果决定是否优化 syscall 窗口；不得从功能测试推导 HDD 吞吐或尾延迟结论。

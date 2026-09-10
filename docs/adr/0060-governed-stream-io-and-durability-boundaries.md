@@ -1,6 +1,6 @@
 # ADR-0060：受治理的顺序 I/O 与耐久边界
 
-- 状态：Partially implemented；adapter 与 storage Manifest 已接入，WAL/recovery pack/backup copy/artifact 待接入
+- 状态：Partially implemented；adapter、storage Manifest 与 WAL 已接入，recovery pack/backup copy/artifact 待接入
 - 日期：2026-09-10
 - 前置：ADR-0048、0054～0059
 
@@ -58,4 +58,8 @@ io_uring/Direct I/O 不在 adapter 首批实现中。只有在相同 publication
 
 storage Manifest 的有界读取和 backup-view Manifest 摘要已使用同一 shared device governor；startup/open 归入 commit-recovery，backup view 归入 bulk。原有文件长度/结构校验保留，Manifest 格式字节不变。单测覆盖跨 request 切片、scalar/vectored byte identity、metadata、非法 kind、部分 EOF/WriteZero 与 unwind；Engine 测试覆盖 checkpoint→restart→authority read→backup 的 maintenance/commit-recovery/interactive/bulk 分类和静止归零。
 
-WAL、recovery pack、实际 backup copy、index artifact、目录同步与 rename 尚未接入，因此本 ADR 和 HDD 资源项保持 Partial。
+WAL 的 Manifest/segment 顺序读取、无复制分窗 vectored append、轮转摘要读取、Manifest 写入与 replace、file/directory sync、tail truncate、retention 和 segment reclaim 已接入；Engine 打开、第二遍恢复、在线 verify、checkpoint pack 构造所需的 WAL 遍历和备份目标 WAL 验证均注入同一个进程级 governor。WAL 独立 API 为兼容调用方建立隔离的默认实例，并提供显式 governor API，避免 Engine 旁路。16-byte request 上限测试验证 140-byte frame 被拆分而格式字节不变，data/metadata 分项增加且静止后 in-flight 归零；原有错误/unwind/进程故障矩阵保持通过。
+
+准入错误作为标准 `io::Error` source 穿过 `Read` trait，并在 WAL 边界恢复原稳定错误码和 retryable 标志，避免 `IO_ADMISSION_TIMEOUT` 被误报为介质错误。目录枚举和普通 open/stat 尚未逐项 admission；它们仍受目录/segment 数量硬限额，但不是完整 metadata IOPS 治理。
+
+recovery pack 内容与发布、实际 backup copy、index artifact 尚未接入，因此本 ADR 和 HDD 资源项保持 Partial。
