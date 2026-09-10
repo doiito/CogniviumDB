@@ -3,7 +3,7 @@ mod model;
 mod verify;
 pub(crate) use coverage::{CoverageMap, coverage_map, uniform_coverage};
 
-use std::fs;
+use std::fs::{self, File};
 use std::path::Path;
 
 use cognivium_common::{Digest, Result, StableError};
@@ -45,7 +45,7 @@ pub(crate) fn open(
     {
         return Err(limit("storage manifest exceeds configured byte limit"));
     }
-    let bytes = fs::read(&manifest_path).map_err(io_error)?;
+    let bytes = read_manifest_bytes(&manifest_path, metadata.len(), governor)?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(json_error)?;
     let version = value
         .get("format_version")
@@ -481,18 +481,34 @@ pub(crate) fn active_files(
         );
     }
     let path = directory.join("MANIFEST.json");
-    let mut file = std::fs::File::open(&path).map_err(io_error)?;
+    let file = File::open(&path).map_err(io_error)?;
     let bytes = file.metadata().map_err(io_error)?.len();
     if bytes > config.max_manifest_bytes as u64 {
         return Err(limit("backup manifest byte limit"));
     }
-    let digest =
-        cognivium_common::stream_io::blake3_read_exact(&mut file, bytes).map_err(io_error)?;
+    let manifest = read_manifest_bytes(&path, bytes, governor)?;
+    let digest = Digest::blake3(&manifest);
     integrity.insert(
         path,
         cognivium_common::stream_io::FileIntegrity { bytes, digest },
     );
     Ok(crate::BackupFiles { files, integrity })
+}
+
+fn read_manifest_bytes(path: &Path, bytes: u64, governor: &DeviceIoGovernor) -> Result<Vec<u8>> {
+    let length = usize::try_from(bytes).map_err(|_| limit("storage manifest byte limit"))?;
+    let mut file = File::open(path).map_err(io_error)?;
+    let mut output = vec![0u8; length];
+    cognivium_resource_governor::stream_io::read_exact(
+        &mut file,
+        &mut output,
+        governor,
+        cognivium_resource_governor::current_io_context(),
+    )?;
+    if file.metadata().map_err(io_error)?.len() != bytes {
+        return Err(corrupt("storage manifest length changed while reading"));
+    }
+    Ok(output)
 }
 
 fn to_u64(value: usize) -> Result<u64> {

@@ -1,6 +1,6 @@
 # ADR-0060：受治理的顺序 I/O 与耐久边界
 
-- 状态：Accepted；设计先于实现
+- 状态：Partially implemented；adapter 与 storage Manifest 已接入，WAL/recovery pack/backup copy/artifact 待接入
 - 日期：2026-09-10
 - 前置：ADR-0048、0054～0059
 
@@ -51,3 +51,11 @@ metadata operation 与 data 共用 operation cap 和 class fairness但不占 byt
 - 持久工作盘仍标 Virtual Disk/ROTA=1；真实 HDD 冷缓存、队列深度 1/2/4、并发 query+maintenance、24h/7d/30d、原生 x64/ARM64 和双向备份是硬门禁。
 
 io_uring/Direct I/O 不在 adapter 首批实现中。只有在相同 publication/CRC/压缩/错误语义和上述双架构真实设备门禁下证明端到端收益，才能增加独立 backend；同步 buffered positioned/stream I/O 保持默认 fallback。
+
+## 首批实现
+
+`IoRequestKind::Data/Metadata`、分项 admission 指标、bounded exact read、complete write、分块 vectored write 和 metadata operation 已落地。所有 helper 只借用 caller-owned reader/writer，处理短 I/O 与 `Interrupted`，错误/EOF/WriteZero 以实际完成字节结束 failed permit；空数据为 no-op。vectored 窗口只复制 iovec 元数据，不拼接 payload。
+
+storage Manifest 的有界读取和 backup-view Manifest 摘要已使用同一 shared device governor；startup/open 归入 commit-recovery，backup view 归入 bulk。原有文件长度/结构校验保留，Manifest 格式字节不变。单测覆盖跨 request 切片、scalar/vectored byte identity、metadata、非法 kind、部分 EOF/WriteZero 与 unwind；Engine 测试覆盖 checkpoint→restart→authority read→backup 的 maintenance/commit-recovery/interactive/bulk 分类和静止归零。
+
+WAL、recovery pack、实际 backup copy、index artifact、目录同步与 rename 尚未接入，因此本 ADR 和 HDD 资源项保持 Partial。

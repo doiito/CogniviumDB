@@ -1,7 +1,7 @@
 use std::array;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use super::{CLASS_COUNT, IoClass, IoClassSnapshot, IoGovernorConfig, IoOutcome};
+use super::{CLASS_COUNT, IoClass, IoClassSnapshot, IoGovernorConfig, IoOutcome, IoRequestKind};
 
 #[derive(Debug, Default)]
 struct AtomicClassCounters {
@@ -9,6 +9,8 @@ struct AtomicClassCounters {
     inflight_operations: AtomicUsize,
     inflight_bytes: AtomicU64,
     admitted_total: AtomicU64,
+    data_admitted_total: AtomicU64,
+    metadata_admitted_total: AtomicU64,
     completed_total: AtomicU64,
     failed_total: AtomicU64,
     cancelled_total: AtomicU64,
@@ -146,11 +148,21 @@ impl AtomicIoCounters {
         self.inflight_operations.fetch_sub(1, Ordering::SeqCst);
     }
 
-    pub fn record_admission(&self, class: IoClass, bytes: u64, waited_micros: u64) {
+    pub fn record_admission(
+        &self,
+        class: IoClass,
+        kind: IoRequestKind,
+        bytes: u64,
+        waited_micros: u64,
+    ) {
         let counters = &self.classes[class.index()];
         counters.inflight_operations.fetch_add(1, Ordering::Relaxed);
         counters.inflight_bytes.fetch_add(bytes, Ordering::Relaxed);
         saturating_add(&counters.admitted_total, 1);
+        match kind {
+            IoRequestKind::Data => saturating_add(&counters.data_admitted_total, 1),
+            IoRequestKind::Metadata => saturating_add(&counters.metadata_admitted_total, 1),
+        }
         saturating_add(&counters.admitted_bytes_total, bytes);
         saturating_add(&counters.wait_micros_total, waited_micros);
     }
@@ -200,6 +212,8 @@ impl AtomicIoCounters {
             inflight_operations: counters.inflight_operations.load(Ordering::Relaxed),
             inflight_bytes: counters.inflight_bytes.load(Ordering::Relaxed),
             admitted_total: counters.admitted_total.load(Ordering::Relaxed),
+            data_admitted_total: counters.data_admitted_total.load(Ordering::Relaxed),
+            metadata_admitted_total: counters.metadata_admitted_total.load(Ordering::Relaxed),
             completed_total: counters.completed_total.load(Ordering::Relaxed),
             failed_total: counters.failed_total.load(Ordering::Relaxed),
             cancelled_total: counters.cancelled_total.load(Ordering::Relaxed),

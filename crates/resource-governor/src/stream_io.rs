@@ -1,0 +1,401 @@
+//! Format-neutral, bounded synchronous I/O helpers.
+use std::io::{self, IoSlice, Read, Write};
+
+use cognivium_common::{Result, StableError};
+
+use crate::{DeviceIoGovernor, IoContext, IoOutcome, IoRequest};
+
+pub fn read_exact(
+    reader: &mut impl Read,
+    mut buffer: &mut [u8],
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    let maximum = request_limit(governor)?;
+    while !buffer.is_empty() {
+        let length = buffer.len().min(maximum);
+        let (chunk, rest) = buffer.split_at_mut(length);
+        let permit = governor.acquire_default(IoRequest::new(
+            context.class,
+            context.workload,
+            length as u64,
+        ))?;
+        let mut remaining = chunk;
+        let mut actual = 0u64;
+        let result = loop {
+            match reader.read(remaining) {
+                Ok(0) => {
+                    break Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "governed stream ended before the requested bytes",
+                    ));
+                }
+                Ok(read) => {
+                    actual += read as u64;
+                    remaining = &mut remaining[read..];
+                    if remaining.is_empty() {
+                        break Ok(());
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => break Err(error),
+            }
+        };
+        finish_io(permit, actual, result)?;
+        buffer = rest;
+    }
+    Ok(())
+}
+
+pub fn write_all(
+    writer: &mut impl Write,
+    mut buffer: &[u8],
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    let maximum = request_limit(governor)?;
+    while !buffer.is_empty() {
+        let length = buffer.len().min(maximum);
+        let (chunk, rest) = buffer.split_at(length);
+        let permit = governor.acquire_default(IoRequest::new(
+            context.class,
+            context.workload,
+            length as u64,
+        ))?;
+        let mut remaining = chunk;
+        let mut actual = 0u64;
+        let result = loop {
+            match writer.write(remaining) {
+                Ok(0) => {
+                    break Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "governed stream could not complete the requested write",
+                    ));
+                }
+                Ok(written) => {
+                    actual += written as u64;
+                    remaining = &remaining[written..];
+                    if remaining.is_empty() {
+                        break Ok(());
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => break Err(error),
+            }
+        };
+        finish_io(permit, actual, result)?;
+        buffer = rest;
+    }
+    Ok(())
+}
+
+pub fn write_all_vectored(
+    writer: &mut impl Write,
+    mut buffers: &mut [IoSlice<'_>],
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    let maximum = request_limit(governor)?;
+    let mut remaining = buffers.iter().try_fold(0usize, |total, buffer| {
+        total
+            .checked_add(buffer.len())
+            .ok_or_else(|| StableError::new("IO_ERROR", "vectored I/O byte count overflow"))
+    })?;
+    while remaining > 0 {
+        let window_bytes = remaining.min(maximum);
+        let mut window = iovec_window(buffers, window_bytes);
+        let permit = governor.acquire_default(IoRequest::new(
+            context.class,
+            context.workload,
+            window_bytes as u64,
+        ))?;
+        let mut active = window.as_mut_slice();
+        let mut actual = 0usize;
+        let result = loop {
+            match writer.write_vectored(active) {
+                Ok(0) => {
+                    break Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "governed vectored stream could not complete the write",
+                    ));
+                }
+                Ok(written) if written <= window_bytes - actual => {
+                    actual += written;
+                    IoSlice::advance_slices(&mut active, written);
+                    if actual == window_bytes {
+                        break Ok(());
+                    }
+                }
+                Ok(_) => {
+                    break Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "writer exceeded governed vectored buffers",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => break Err(error),
+            }
+        };
+        finish_io(permit, actual as u64, result)?;
+        IoSlice::advance_slices(&mut buffers, window_bytes);
+        remaining -= window_bytes;
+    }
+    Ok(())
+}
+
+pub fn metadata_operation<T>(
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    operation: impl FnOnce() -> io::Result<T>,
+) -> Result<T> {
+    let permit = governor.acquire_default(IoRequest::metadata(context.class, context.workload))?;
+    match operation() {
+        Ok(value) => {
+            permit.finish(0, IoOutcome::Success)?;
+            Ok(value)
+        }
+        Err(error) => {
+            permit.finish(0, IoOutcome::Failed)?;
+            Err(io_error(error))
+        }
+    }
+}
+
+fn request_limit(governor: &DeviceIoGovernor) -> Result<usize> {
+    usize::try_from(governor.config().max_request_bytes)
+        .map_err(|_| StableError::new("IO_REQUEST_LIMIT", "I/O request limit exceeds usize"))
+}
+
+fn finish_io(permit: crate::IoPermit, actual: u64, result: io::Result<()>) -> Result<()> {
+    match result {
+        Ok(()) => permit.finish(actual, IoOutcome::Success),
+        Err(error) => {
+            permit.finish(actual, IoOutcome::Failed)?;
+            Err(io_error(error))
+        }
+    }
+}
+
+fn iovec_window<'a>(buffers: &'a [IoSlice<'a>], mut bytes: usize) -> Vec<IoSlice<'a>> {
+    let mut window = Vec::with_capacity(buffers.len());
+    for buffer in buffers {
+        if bytes == 0 {
+            break;
+        }
+        let length = bytes.min(buffer.len());
+        if length > 0 {
+            window.push(IoSlice::new(&buffer[..length]));
+            bytes -= length;
+        }
+    }
+    window
+}
+
+fn io_error(error: io::Error) -> StableError {
+    StableError::new("IO_ERROR", error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use crate::{IoClass, IoGovernorConfig, IoRequestKind, WorkloadId};
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct ShortReader {
+        bytes: Vec<u8>,
+        position: usize,
+        maximum: usize,
+        interrupted: bool,
+    }
+
+    impl Read for ShortReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.position == self.bytes.len() {
+                return Ok(0);
+            }
+            let count = buffer
+                .len()
+                .min(self.maximum)
+                .min(self.bytes.len() - self.position);
+            buffer[..count].copy_from_slice(&self.bytes[self.position..self.position + count]);
+            self.position += count;
+            Ok(count)
+        }
+    }
+
+    #[derive(Debug)]
+    struct ShortWriter {
+        bytes: Vec<u8>,
+        maximum: usize,
+        interrupted: bool,
+        write_zero_at: Option<usize>,
+    }
+
+    impl Write for ShortWriter {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.write_vectored(&[IoSlice::new(buffer)])
+        }
+
+        fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.write_zero_at.is_some_and(|at| self.bytes.len() >= at) {
+                return Ok(0);
+            }
+            let mut written = 0usize;
+            for buffer in buffers {
+                let count = buffer.len().min(self.maximum - written);
+                self.bytes.extend_from_slice(&buffer[..count]);
+                written += count;
+                if written == self.maximum {
+                    break;
+                }
+            }
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn governor() -> DeviceIoGovernor {
+        DeviceIoGovernor::new(IoGovernorConfig {
+            max_inflight_operations: 1,
+            max_inflight_bytes: 4,
+            max_request_bytes: 4,
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn exact_read_write_vectored_and_metadata_split_without_changing_bytes() {
+        let governor = governor();
+        let bytes = b"abcdefghij";
+        let mut reader = ShortReader {
+            bytes: bytes.to_vec(),
+            position: 0,
+            maximum: 2,
+            interrupted: false,
+        };
+        let mut read = [0u8; 10];
+        read_exact(
+            &mut reader,
+            &mut read,
+            &governor,
+            IoContext::commit_recovery(),
+        )
+        .unwrap();
+        assert_eq!(&read, bytes);
+
+        let mut scalar = ShortWriter {
+            bytes: Vec::new(),
+            maximum: 2,
+            interrupted: false,
+            write_zero_at: None,
+        };
+        write_all(&mut scalar, bytes, &governor, IoContext::maintenance()).unwrap();
+        assert_eq!(scalar.bytes, bytes);
+
+        let mut vectored = ShortWriter {
+            bytes: Vec::new(),
+            maximum: 3,
+            interrupted: false,
+            write_zero_at: None,
+        };
+        let parts: [&[u8]; 4] = [b"ab", b"", b"cdefg", b"hij"];
+        write_all_vectored(
+            &mut vectored,
+            &mut parts.map(IoSlice::new),
+            &governor,
+            IoContext::bulk(),
+        )
+        .unwrap();
+        assert_eq!(vectored.bytes, bytes);
+        assert_eq!(
+            metadata_operation(&governor, IoContext::maintenance(), || Ok(7)).unwrap(),
+            7
+        );
+
+        let snapshot = governor.snapshot().unwrap();
+        for class in [IoClass::CommitRecovery, IoClass::Maintenance, IoClass::Bulk] {
+            assert_eq!(snapshot.classes[&class].data_admitted_total, 3);
+        }
+        assert_eq!(
+            snapshot.classes[&IoClass::Maintenance].metadata_admitted_total,
+            1
+        );
+        assert_eq!(snapshot.inflight_operations, 0);
+        assert_eq!(snapshot.inflight_bytes, 0);
+    }
+
+    #[test]
+    fn eof_write_zero_invalid_kind_and_unwind_are_failed_or_cancelled() {
+        let governor = governor();
+        let mut reader = ShortReader {
+            bytes: b"abc".to_vec(),
+            position: 0,
+            maximum: 2,
+            interrupted: true,
+        };
+        assert_eq!(
+            read_exact(
+                &mut reader,
+                &mut [0; 4],
+                &governor,
+                IoContext::commit_recovery(),
+            )
+            .unwrap_err()
+            .code,
+            "IO_ERROR"
+        );
+        let mut writer = ShortWriter {
+            bytes: Vec::new(),
+            maximum: 2,
+            interrupted: true,
+            write_zero_at: Some(2),
+        };
+        assert_eq!(
+            write_all(&mut writer, b"abcd", &governor, IoContext::maintenance(),)
+                .unwrap_err()
+                .code,
+            "IO_ERROR"
+        );
+        assert_eq!(writer.bytes, b"ab");
+        assert_eq!(
+            governor
+                .acquire_default(IoRequest {
+                    class: IoClass::Interactive,
+                    workload: WorkloadId(0),
+                    bytes: 1,
+                    kind: IoRequestKind::Metadata,
+                })
+                .unwrap_err()
+                .code,
+            "IO_REQUEST_LIMIT"
+        );
+        let unwind = catch_unwind(AssertUnwindSafe(|| {
+            let _: Result<()> =
+                metadata_operation(&governor, IoContext::interactive(WorkloadId(9)), || {
+                    panic!("injected metadata unwind")
+                });
+        }));
+        assert!(unwind.is_err());
+        let snapshot = governor.snapshot().unwrap();
+        assert_eq!(snapshot.classes[&IoClass::CommitRecovery].failed_total, 1);
+        assert_eq!(snapshot.classes[&IoClass::Maintenance].failed_total, 1);
+        assert_eq!(snapshot.classes[&IoClass::Interactive].cancelled_total, 1);
+        assert_eq!(snapshot.inflight_operations, 0);
+        assert_eq!(snapshot.inflight_bytes, 0);
+    }
+}

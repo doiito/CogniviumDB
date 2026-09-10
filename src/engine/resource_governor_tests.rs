@@ -72,4 +72,12 @@ fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
     assert!(read.device_io.classes[&IoClass::Interactive].completed_total > interactive_before);
     assert_eq!(read.device_io.inflight_operations, 0);
     assert_eq!(read.device_io.inflight_bytes, 0);
+
+    let backup_parent = tempfile::tempdir().unwrap();
+    let backup = backup_parent.path().join("snapshot");
+    reopened.backup(&backup).unwrap();
+    let bulk = reopened.metrics().unwrap().resource_governor;
+    assert!(bulk.device_io.classes[&IoClass::Bulk].completed_total > 0);
+    assert_eq!(bulk.device_io.inflight_operations, 0);
+    assert_eq!(bulk.device_io.inflight_bytes, 0);
 }

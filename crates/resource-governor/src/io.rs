@@ -43,10 +43,17 @@ impl IoClass {
 pub struct WorkloadId(pub u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IoRequestKind {
+    Data,
+    Metadata,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IoRequest {
     pub class: IoClass,
     pub workload: WorkloadId,
     pub bytes: u64,
+    pub kind: IoRequestKind,
 }
 
 impl IoRequest {
@@ -55,6 +62,16 @@ impl IoRequest {
             class,
             workload,
             bytes,
+            kind: IoRequestKind::Data,
+        }
+    }
+
+    pub const fn metadata(class: IoClass, workload: WorkloadId) -> Self {
+        Self {
+            class,
+            workload,
+            bytes: 0,
+            kind: IoRequestKind::Metadata,
         }
     }
 }
@@ -71,6 +88,8 @@ pub struct IoClassSnapshot {
     pub inflight_operations: usize,
     pub inflight_bytes: u64,
     pub admitted_total: u64,
+    pub data_admitted_total: u64,
+    pub metadata_admitted_total: u64,
     pub completed_total: u64,
     pub failed_total: u64,
     pub cancelled_total: u64,
@@ -171,7 +190,10 @@ impl DeviceIoGovernor {
         if self.0.counters.is_fenced() {
             return Err(lock_error());
         }
-        if request.bytes == 0 || request.bytes > self.0.config.max_request_bytes {
+        if (request.kind == IoRequestKind::Data && request.bytes == 0)
+            || (request.kind == IoRequestKind::Metadata && request.bytes != 0)
+            || request.bytes > self.0.config.max_request_bytes
+        {
             self.0.counters.record_oversized(request.class);
             return Err(retryable(
                 "IO_REQUEST_LIMIT",
@@ -194,7 +216,7 @@ impl DeviceIoGovernor {
             if self.0.counters.queued() == 0 {
                 self.0
                     .counters
-                    .record_admission(request.class, request.bytes, 0);
+                    .record_admission(request.class, request.kind, request.bytes, 0);
                 return Ok(self.permit(request));
             }
             self.0.counters.rollback_reservation(request.bytes);
@@ -347,7 +369,7 @@ impl DeviceIoGovernor {
             let Some(ticket) = select_waiter(state, &self.0.config) else {
                 break;
             };
-            let (class, bytes, waited) = {
+            let (class, kind, bytes, waited) = {
                 let waiter = state
                     .waiters
                     .get_mut(&ticket)
@@ -355,6 +377,7 @@ impl DeviceIoGovernor {
                 waiter.admitted = true;
                 (
                     waiter.request.class,
+                    waiter.request.kind,
                     waiter.request.bytes,
                     elapsed_micros(waiter.queued_at.elapsed()),
                 )
@@ -368,7 +391,7 @@ impl DeviceIoGovernor {
                 break;
             }
             self.0.counters.leave_queue(class);
-            self.0.counters.record_admission(class, bytes, waited);
+            self.0.counters.record_admission(class, kind, bytes, waited);
             changed = true;
         }
         if changed {
