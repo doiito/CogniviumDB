@@ -95,6 +95,80 @@ impl Drop for MemoryReservation {
     }
 }
 
+impl MemoryReservation {
+    pub const fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Extends this non-cloneable owner without creating a second token.
+    /// Ancestors are admitted first and rolled back if this local cap rejects.
+    pub fn grow(&mut self, additional: usize) -> Result<()> {
+        if additional == 0 {
+            return Ok(());
+        }
+        let next_bytes = self.bytes.checked_add(additional).ok_or_else(|| {
+            StableError::new(
+                "MEMORY_SIZE_OVERFLOW",
+                "retained allocation growth exceeds address space",
+            )
+        })?;
+        if let Some(parent) = self._parent.as_mut() {
+            parent.grow(additional)?;
+        }
+        let admitted =
+            self.budget
+                .0
+                .used
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                    used.checked_add(additional)
+                        .filter(|&next| next <= self.budget.0.limit)
+                });
+        let previous = match admitted {
+            Ok(previous) => previous,
+            Err(_) => {
+                if let Some(parent) = self._parent.as_mut() {
+                    parent.shrink_exact(additional);
+                }
+                return Err(StableError {
+                    code: "MEMORY_BUDGET_EXCEEDED".into(),
+                    message: "shared retained allocation budget exhausted".into(),
+                    retryable: true,
+                });
+            }
+        };
+        self.budget
+            .0
+            .peak
+            .fetch_max(previous + additional, Ordering::Relaxed);
+        self.bytes = next_bytes;
+        Ok(())
+    }
+
+    /// Returns part of this owner's charge while preserving the same budget
+    /// lineage. Over-release is a caller contract error and changes nothing.
+    pub fn shrink(&mut self, bytes: usize) -> Result<()> {
+        if bytes > self.bytes {
+            return Err(StableError::new(
+                "MEMORY_RESERVATION_SHRINK",
+                "cannot release more bytes than the reservation owns",
+            ));
+        }
+        self.shrink_exact(bytes);
+        Ok(())
+    }
+
+    fn shrink_exact(&mut self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        self.bytes -= bytes;
+        self.budget.0.used.fetch_sub(bytes, Ordering::Relaxed);
+        if let Some(parent) = self._parent.as_mut() {
+            parent.shrink_exact(bytes);
+        }
+    }
+}
+
 /// Couples a value's lifetime to its allocation charge, including deferred readers.
 #[derive(Debug)]
 pub struct Retained<T> {
@@ -149,6 +223,69 @@ mod tests {
         drop(old);
         assert_eq!(budget.usage().used, 0);
         assert_eq!(budget.usage().peak, used);
+    }
+
+    #[test]
+    fn adjustable_reservation_rolls_back_every_failed_growth() {
+        let root = SharedMemoryBudget::new(100);
+        let child = root.child(50);
+        let mut owned = child.reserve(40).unwrap();
+        assert_eq!(owned.bytes(), 40);
+        assert!(owned.grow(20).unwrap_err().retryable);
+        assert_eq!(owned.bytes(), 40);
+        assert_eq!(child.usage().used, 40);
+        assert_eq!(root.usage().used, 40);
+
+        let competing = root.reserve(50).unwrap();
+        assert!(owned.grow(20).unwrap_err().retryable);
+        assert_eq!(owned.bytes(), 40);
+        assert_eq!(child.usage().used, 40);
+        assert_eq!(root.usage().used, 90);
+        drop(competing);
+        owned.grow(10).unwrap();
+        assert_eq!(owned.bytes(), 50);
+        assert_eq!(child.usage().used, 50);
+        assert_eq!(root.usage().used, 50);
+        drop(owned);
+        assert_eq!(child.usage().used, 0);
+        assert_eq!(root.usage().used, 0);
+    }
+
+    #[test]
+    fn adjustable_reservation_shrink_overflow_and_unwind_are_exact() {
+        let root = SharedMemoryBudget::new(96);
+        let child = root.child(80);
+        let mut owned = child.reserve(32).unwrap();
+        owned.grow(16).unwrap();
+        owned.shrink(7).unwrap();
+        assert_eq!(owned.bytes(), 41);
+        assert_eq!(child.usage().used, 41);
+        assert_eq!(root.usage().used, 41);
+        assert_eq!(
+            owned.shrink(42).unwrap_err().code,
+            "MEMORY_RESERVATION_SHRINK"
+        );
+        assert_eq!(owned.bytes(), 41);
+        assert_eq!(
+            owned.grow(usize::MAX).unwrap_err().code,
+            "MEMORY_SIZE_OVERFLOW"
+        );
+        assert_eq!(child.usage().used, 41);
+        assert_eq!(root.usage().used, 41);
+
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut temporary = child.reserve(8).unwrap();
+            temporary.grow(4).unwrap();
+            panic!("exercise adjustable reservation unwind");
+        }));
+        assert!(unwind.is_err());
+        assert_eq!(child.usage().used, 41);
+        assert_eq!(root.usage().used, 41);
+        owned.shrink(41).unwrap();
+        assert_eq!(owned.bytes(), 0);
+        drop(owned);
+        assert_eq!(child.usage().used, 0);
+        assert_eq!(root.usage().used, 0);
     }
 
     #[test]
