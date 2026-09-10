@@ -2,6 +2,7 @@
 use super::*;
 use cognivium_common::{StableError, ordinal_proof::OrdinalProofTable, stream_io::DigestWriter};
 use cognivium_recovery_pack_local::PackDescriptor;
+use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_storage_api::{SnapshotReader, SnapshotRow};
 use std::io::BufWriter;
 
@@ -338,15 +339,20 @@ impl RecoveryProof {
                 },
             )?;
         }
-        let inspection = wal::visit_records(&config.data_dir, &config.wal, |record| {
-            let seq = record.commit_seq();
-            let digest = self.fingerprint(&record)?;
-            self.matches(seq, &digest)?;
-            if seq > head {
-                publish_storage_record(storage, &state, &record, !migrate)?;
-            }
-            apply_durable_record(&mut state, record)
-        })?;
+        let inspection = wal::visit_records_with_governor(
+            &config.data_dir,
+            &config.wal,
+            wal.device_io(),
+            |record| {
+                let seq = record.commit_seq();
+                let digest = self.fingerprint(&record)?;
+                self.matches(seq, &digest)?;
+                if seq > head {
+                    publish_storage_record(storage, &state, &record, !migrate)?;
+                }
+                apply_durable_record(&mut state, record)
+            },
+        )?;
         check_inspection(&inspection, &wal.snapshot())?;
         let validated_head = self.validated_head()?;
         if state.commit_seq != validated_head {
@@ -431,6 +437,7 @@ fn check_inspection(
 pub(super) fn visit_validated_records(
     config: &DatabaseConfig,
     expected: &wal::WalSnapshot,
+    device_io: &DeviceIoGovernor,
     mut visitor: impl FnMut(DurableRecord) -> Result<()>,
 ) -> Result<()> {
     let mut next_seq = 1_u64;
@@ -453,16 +460,17 @@ pub(super) fn visit_validated_records(
             },
         )?;
     }
-    let inspection = wal::visit_records(&config.data_dir, &config.wal, |record| {
-        if record.commit_seq() != next_seq {
-            return Err(corrupt_message("recovery history contains a sequence gap"));
-        }
-        visitor(record)?;
-        next_seq = next_seq
-            .checked_add(1)
-            .ok_or_else(|| corrupt_message("recovery sequence exhausted"))?;
-        Ok(())
-    })?;
+    let inspection =
+        wal::visit_records_with_governor(&config.data_dir, &config.wal, device_io, |record| {
+            if record.commit_seq() != next_seq {
+                return Err(corrupt_message("recovery history contains a sequence gap"));
+            }
+            visitor(record)?;
+            next_seq = next_seq
+                .checked_add(1)
+                .ok_or_else(|| corrupt_message("recovery sequence exhausted"))?;
+            Ok(())
+        })?;
     check_inspection(&inspection, expected)?;
     if next_seq.checked_sub(1) != Some(expected.head) {
         return Err(corrupt_message(
@@ -476,6 +484,7 @@ pub(super) fn publish_checkpoint_pack(
     config: &DatabaseConfig,
     expected: &wal::WalSnapshot,
     storage: &LocalStorage,
+    device_io: &DeviceIoGovernor,
 ) -> Result<cognivium_recovery_pack_local::PublishedPack> {
     if expected.head == 0 {
         return Err(Error::InvalidInput(
@@ -489,7 +498,7 @@ pub(super) fn publish_checkpoint_pack(
         #[cfg(feature = "fault-injection")]
         config.recovery_pack_faults.clone(),
         |sink| {
-            visit_validated_records(config, expected, |record| {
+            visit_validated_records(config, expected, device_io, |record| {
                 let seq = record.commit_seq();
                 let payload = serde_json::to_vec(&record)?;
                 sink(seq, &payload)
@@ -512,9 +521,10 @@ pub(super) fn publish_checkpoint_pack(
 pub(super) fn verify_stream(
     config: &DatabaseConfig,
     expected: &wal::WalSnapshot,
+    device_io: &DeviceIoGovernor,
 ) -> Result<VerificationReport> {
     let mut state = State::default();
-    visit_validated_records(config, expected, |record| {
+    visit_validated_records(config, expected, device_io, |record| {
         validate_semantic_record(&record)?;
         apply_durable_record(&mut state, record)
     })?;

@@ -5,6 +5,66 @@ use cognivium_common::{Result, StableError};
 
 use crate::{DeviceIoGovernor, IoContext, IoOutcome, IoRequest};
 
+#[derive(Debug)]
+pub struct GovernedReader<R> {
+    inner: R,
+    governor: DeviceIoGovernor,
+    context: IoContext,
+}
+
+impl<R> GovernedReader<R> {
+    pub fn new(inner: R, governor: DeviceIoGovernor, context: IoContext) -> Self {
+        Self {
+            inner,
+            governor,
+            context,
+        }
+    }
+
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+}
+
+impl<R: Read> Read for GovernedReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let maximum = usize::try_from(self.governor.config().max_request_bytes)
+            .map_err(|_| io::Error::other("I/O request limit exceeds usize"))?;
+        let length = buffer.len().min(maximum);
+        let permit = self
+            .governor
+            .acquire_default(IoRequest::new(
+                self.context.class,
+                self.context.workload,
+                length as u64,
+            ))
+            .map_err(stable_io_error)?;
+        let result = loop {
+            match self.inner.read(&mut buffer[..length]) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                result => break result,
+            }
+        };
+        match result {
+            Ok(read) => {
+                permit
+                    .finish(read as u64, IoOutcome::Success)
+                    .map_err(stable_io_error)?;
+                Ok(read)
+            }
+            Err(error) => {
+                permit
+                    .finish(0, IoOutcome::Failed)
+                    .map_err(stable_io_error)?;
+                Err(error)
+            }
+        }
+    }
+}
+
 pub fn read_exact(
     reader: &mut impl Read,
     mut buffer: &mut [u8],
@@ -193,6 +253,19 @@ fn iovec_window<'a>(buffers: &'a [IoSlice<'a>], mut bytes: usize) -> Vec<IoSlice
 
 fn io_error(error: io::Error) -> StableError {
     StableError::new("IO_ERROR", error.to_string())
+}
+
+fn stable_io_error(error: StableError) -> io::Error {
+    let kind = match error.code.as_str() {
+        "IO_ADMISSION_TIMEOUT" => io::ErrorKind::TimedOut,
+        "IO_REQUEST_LIMIT" => io::ErrorKind::InvalidInput,
+        _ if error.retryable => io::ErrorKind::WouldBlock,
+        _ => io::ErrorKind::Other,
+    };
+    // Preserve the stable error as the source so layered `Read` consumers can
+    // recover admission/backpressure semantics instead of flattening them into
+    // a generic media I/O error.
+    io::Error::new(kind, error)
 }
 
 #[cfg(test)]
@@ -395,6 +468,38 @@ mod tests {
         assert_eq!(snapshot.classes[&IoClass::CommitRecovery].failed_total, 1);
         assert_eq!(snapshot.classes[&IoClass::Maintenance].failed_total, 1);
         assert_eq!(snapshot.classes[&IoClass::Interactive].cancelled_total, 1);
+        assert_eq!(snapshot.inflight_operations, 0);
+        assert_eq!(snapshot.inflight_bytes, 0);
+    }
+
+    #[test]
+    fn reader_preserves_stable_admission_error_as_io_source() {
+        let governor = DeviceIoGovernor::new(IoGovernorConfig {
+            max_inflight_operations: 1,
+            max_inflight_bytes: 4,
+            max_request_bytes: 4,
+            default_wait_millis: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let held = governor
+            .acquire_default(IoRequest::new(IoClass::Interactive, WorkloadId(1), 4))
+            .unwrap();
+        let mut reader = GovernedReader::new(
+            io::Cursor::new(b"data"),
+            governor.clone(),
+            IoContext::commit_recovery(),
+        );
+        let error = reader.read(&mut [0; 4]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        let stable = error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<StableError>())
+            .expect("stable admission error source");
+        assert_eq!(stable.code, "IO_ADMISSION_TIMEOUT");
+        assert!(stable.retryable);
+        drop(held);
+        let snapshot = governor.snapshot().unwrap();
         assert_eq!(snapshot.inflight_operations, 0);
         assert_eq!(snapshot.inflight_bytes, 0);
     }

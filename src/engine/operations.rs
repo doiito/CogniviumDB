@@ -357,7 +357,7 @@ impl Database {
             wal.sync()?;
             wal.snapshot()
         };
-        recovery::verify_stream(&self.config, &expected)
+        recovery::verify_stream(&self.config, &expected, self.resource_governor.device_io())
     }
 
     pub fn checkpoint(&self) -> Result<StorageCheckpointReport> {
@@ -378,8 +378,12 @@ impl Database {
         let (retention_anchor, recovery_pack_bytes, retired_wal_segments_pending) = if seq == 0 {
             (0, 0, 0)
         } else {
-            let published =
-                recovery::publish_checkpoint_pack(&self.config, &expected, &self.storage)?;
+            let published = recovery::publish_checkpoint_pack(
+                &self.config,
+                &expected,
+                &self.storage,
+                self.resource_governor.device_io(),
+            )?;
             let anchor = recovery_pack::anchor_from_descriptor(&published.descriptor)?;
             let publication = wal.advance_retention(anchor)?;
             let pack_reclaim = recovery_pack::reconcile(

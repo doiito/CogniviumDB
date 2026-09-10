@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use cognivium_common::Result;
+use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -38,6 +39,7 @@ pub struct SegmentedWal {
     last_seq: u64,
     health: WalHealth,
     hooks: faults::Hooks,
+    device_io: DeviceIoGovernor,
 }
 
 impl SegmentedWal {
@@ -59,7 +61,22 @@ impl SegmentedWal {
         config: WalConfig,
         mode: OpenMode,
     ) -> Result<(Self, Vec<RecoveredFrame>)> {
-        Self::open_with_hooks(database_dir, config, mode, faults::Hooks::default())
+        Self::open_with_governor(database_dir, config, mode, default_governor()?)
+    }
+
+    pub fn open_with_governor(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        device_io: DeviceIoGovernor,
+    ) -> Result<(Self, Vec<RecoveredFrame>)> {
+        Self::open_with_hooks(
+            database_dir,
+            config,
+            mode,
+            faults::Hooks::default(),
+            device_io,
+        )
     }
     #[cfg(any(test, feature = "fault-injection"))]
     pub fn open_with_faults(
@@ -68,19 +85,50 @@ impl SegmentedWal {
         mode: OpenMode,
         controller: FaultController,
     ) -> Result<(Self, Vec<RecoveredFrame>)> {
-        Self::open_with_hooks(database_dir, config, mode, faults::Hooks { controller })
+        Self::open_with_faults_and_governor(
+            database_dir,
+            config,
+            mode,
+            controller,
+            default_governor()?,
+        )
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_faults_and_governor(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        controller: FaultController,
+        device_io: DeviceIoGovernor,
+    ) -> Result<(Self, Vec<RecoveredFrame>)> {
+        Self::open_with_hooks(
+            database_dir,
+            config,
+            mode,
+            faults::Hooks { controller },
+            device_io,
+        )
     }
     fn open_with_hooks(
         database_dir: &Path,
         config: WalConfig,
         mode: OpenMode,
         hooks: faults::Hooks,
+        device_io: DeviceIoGovernor,
     ) -> Result<(Self, Vec<RecoveredFrame>)> {
         let mut frames = Vec::new();
-        let wal = Self::open_with_visitor_hooks(database_dir, config, mode, hooks, &mut |frame| {
-            frames.push(frame);
-            Ok(())
-        })?;
+        let wal = Self::open_with_visitor_hooks(
+            database_dir,
+            config,
+            mode,
+            hooks,
+            device_io,
+            &mut |frame| {
+                frames.push(frame);
+                Ok(())
+            },
+        )?;
         Ok((wal, frames))
     }
 
@@ -91,6 +139,22 @@ impl SegmentedWal {
         database_dir: &Path,
         config: WalConfig,
         mode: OpenMode,
+        visitor: impl FnMut(RecoveredFrame) -> Result<()>,
+    ) -> Result<Self> {
+        Self::open_with_visitor_and_governor(
+            database_dir,
+            config,
+            mode,
+            default_governor()?,
+            visitor,
+        )
+    }
+
+    pub fn open_with_visitor_and_governor(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        device_io: DeviceIoGovernor,
         mut visitor: impl FnMut(RecoveredFrame) -> Result<()>,
     ) -> Result<Self> {
         Self::open_with_visitor_hooks(
@@ -98,6 +162,7 @@ impl SegmentedWal {
             config,
             mode,
             faults::Hooks::default(),
+            device_io,
             &mut visitor,
         )
     }
@@ -108,6 +173,25 @@ impl SegmentedWal {
         config: WalConfig,
         mode: OpenMode,
         controller: FaultController,
+        visitor: impl FnMut(RecoveredFrame) -> Result<()>,
+    ) -> Result<Self> {
+        Self::open_with_visitor_faults_and_governor(
+            database_dir,
+            config,
+            mode,
+            controller,
+            default_governor()?,
+            visitor,
+        )
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_visitor_faults_and_governor(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        controller: FaultController,
+        device_io: DeviceIoGovernor,
         mut visitor: impl FnMut(RecoveredFrame) -> Result<()>,
     ) -> Result<Self> {
         Self::open_with_visitor_hooks(
@@ -115,6 +199,7 @@ impl SegmentedWal {
             config,
             mode,
             faults::Hooks { controller },
+            device_io,
             &mut visitor,
         )
     }
@@ -124,10 +209,19 @@ impl SegmentedWal {
         config: WalConfig,
         mode: OpenMode,
         hooks: faults::Hooks,
+        device_io: DeviceIoGovernor,
         visitor: &mut impl FnMut(RecoveredFrame) -> Result<()>,
     ) -> Result<Self> {
         let health = WalHealth::default();
-        let scanned = recovery::open(database_dir, &config, mode, &hooks, &health, visitor)?;
+        let scanned = recovery::open(
+            database_dir,
+            &config,
+            mode,
+            &hooks,
+            &health,
+            &device_io,
+            visitor,
+        )?;
         let inspection = scanned.inspection;
         Ok(Self {
             directory: database_dir.join("wal"),
@@ -138,6 +232,7 @@ impl SegmentedWal {
             last_seq: inspection.recovered_head,
             health,
             hooks,
+            device_io,
         })
     }
     /// Payload-aware callers may cross-check, but never override, the frame ordinal.
@@ -168,6 +263,9 @@ impl SegmentedWal {
     pub fn config(&self) -> &WalConfig {
         &self.config
     }
+    pub fn device_io(&self) -> &DeviceIoGovernor {
+        &self.device_io
+    }
     pub fn retention_anchor(&self) -> Option<&WalRetentionAnchor> {
         self.manifest.retention_anchor.as_ref()
     }
@@ -180,8 +278,16 @@ impl SegmentedWal {
 /// Offline read-only validation: no file creation, synchronization, truncation or GC.
 /// The caller must exclude concurrent writers for a coherent inspection.
 pub fn inspect(database_dir: &Path, config: &WalConfig) -> Result<WalInspection> {
+    inspect_with_governor(database_dir, config, &default_governor()?)
+}
+
+pub fn inspect_with_governor(
+    database_dir: &Path,
+    config: &WalConfig,
+    device_io: &DeviceIoGovernor,
+) -> Result<WalInspection> {
     config.validate()?;
-    Ok(recovery::scan(&database_dir.join("wal"), config, false)?.inspection)
+    Ok(recovery::scan(&database_dir.join("wal"), config, false, device_io)?.inspection)
 }
 
 pub fn verify(database_dir: &Path) -> Result<Vec<RecoveredFrame>> {
@@ -202,17 +308,36 @@ pub struct WalStreamInspection {
 pub fn visit(
     database_dir: &Path,
     config: &WalConfig,
+    visitor: impl FnMut(RecoveredFrame) -> Result<()>,
+) -> Result<WalStreamInspection> {
+    visit_with_governor(database_dir, config, &default_governor()?, visitor)
+}
+
+pub fn visit_with_governor(
+    database_dir: &Path,
+    config: &WalConfig,
+    device_io: &DeviceIoGovernor,
     mut visitor: impl FnMut(RecoveredFrame) -> Result<()>,
 ) -> Result<WalStreamInspection> {
     config.validate()?;
-    let scanned =
-        recovery::scan_with(&database_dir.join("wal"), config, false, &mut visitor)?.inspection;
+    let scanned = recovery::scan_with(
+        &database_dir.join("wal"),
+        config,
+        false,
+        device_io,
+        &mut visitor,
+    )?
+    .inspection;
     Ok(WalStreamInspection {
         manifest: scanned.manifest,
         recovered_head: scanned.recovered_head,
         valid_current_bytes: scanned.valid_current_bytes,
         observed_current_bytes: scanned.observed_current_bytes,
     })
+}
+
+fn default_governor() -> Result<DeviceIoGovernor> {
+    DeviceIoGovernor::new(IoGovernorConfig::default())
 }
 
 #[cfg(test)]

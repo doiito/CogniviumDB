@@ -46,7 +46,17 @@ fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
     config.resources.io.max_inflight_bytes = 64 * 1024;
     config.resources.io.max_request_bytes = 32 * 1024;
     let db = Database::open(config.clone()).unwrap();
+    let before_ingest = db.metrics().unwrap().resource_governor;
     db.ingest("tenant-governed", "write-1", input()).unwrap();
+    let after_ingest = db.metrics().unwrap().resource_governor;
+    assert!(
+        after_ingest.device_io.classes[&IoClass::CommitRecovery].data_admitted_total
+            > before_ingest.device_io.classes[&IoClass::CommitRecovery].data_admitted_total
+    );
+    assert!(
+        after_ingest.device_io.classes[&IoClass::CommitRecovery].metadata_admitted_total
+            > before_ingest.device_io.classes[&IoClass::CommitRecovery].metadata_admitted_total
+    );
     db.checkpoint().unwrap();
     let checkpoint = db.metrics().unwrap().resource_governor;
     assert!(checkpoint.device_io.classes[&IoClass::Maintenance].completed_total > 0);

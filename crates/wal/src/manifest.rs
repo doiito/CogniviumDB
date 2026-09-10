@@ -9,9 +9,12 @@ use cognivium_common::{
     Result, StableError,
     publication::{IoAttempt, PublicationPhase},
 };
+use cognivium_resource_governor::{
+    DeviceIoGovernor, IoContext,
+    stream_io::{metadata_operation, write_all},
+};
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
     path::Path,
 };
 
@@ -142,9 +145,14 @@ pub(crate) fn encode(manifest: &WalManifest, config: &WalConfig) -> Result<Vec<u
     Ok(bytes)
 }
 
-pub(crate) fn read(directory: &Path, config: &WalConfig) -> Result<(WalManifest, File)> {
+pub(crate) fn read(
+    directory: &Path,
+    config: &WalConfig,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<(WalManifest, File)> {
     let mut file = files::open_regular(&directory.join(files::MANIFEST_NAME), false)?;
-    let bytes = files::read_bounded(&mut file, config.max_manifest_bytes)?;
+    let bytes = files::read_bounded(&mut file, config.max_manifest_bytes, governor, context)?;
     let manifest: WalManifest = serde_json::from_slice(&bytes)
         .map_err(|error| StableError::new("MANIFEST_INVALID", error.to_string()))?;
     validate(&manifest, config)?;
@@ -156,6 +164,8 @@ pub(crate) fn publish(
     bytes: &[u8],
     attempt: &mut IoAttempt<'_>,
     hooks: &Hooks,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
 ) -> Result<()> {
     attempt.at(PublicationPhase::FileCreate);
     let temporary = files::temporary_path(directory);
@@ -165,17 +175,19 @@ pub(crate) fn publish(
         .open(&temporary)
         .map_err(io_error)?;
     hooks.hit(FaultPoint::ManifestCreated)?;
-    file.write_all(bytes).map_err(io_error)?;
+    write_all(&mut file, bytes, governor, context)?;
     hooks.hit(FaultPoint::ManifestWritten)?;
     attempt.at(PublicationPhase::FileSync);
-    file.sync_all().map_err(io_error)?;
+    metadata_operation(governor, context, || file.sync_all())?;
     hooks.hit(FaultPoint::ManifestFileSynced)?;
     attempt.at(PublicationPhase::PointerReplace);
     hooks.hit(FaultPoint::BeforeReplace)?;
-    fs::rename(temporary, directory.join(files::MANIFEST_NAME)).map_err(io_error)?;
+    metadata_operation(governor, context, || {
+        fs::rename(temporary, directory.join(files::MANIFEST_NAME))
+    })?;
     attempt.at(PublicationPhase::DirectorySync);
     hooks.hit(FaultPoint::ManifestReplaced)?;
-    files::sync_directory(directory)?;
+    files::sync_directory(directory, governor, context)?;
     attempt.at(PublicationPhase::MemoryInstall);
     hooks.hit(FaultPoint::ManifestDirectorySynced)?;
     Ok(())

@@ -1,11 +1,6 @@
-use crate::{
-    SegmentedWal,
-    faults::FaultPoint,
-    frame,
-    model::{io_error, limit},
-    recovery,
-};
+use crate::{SegmentedWal, faults::FaultPoint, frame, model::limit, recovery};
 use cognivium_common::{Result, StableError, publication::PublicationPhase};
+use cognivium_resource_governor::{IoContext, stream_io::metadata_operation};
 
 impl SegmentedWal {
     pub fn append(&mut self, commit_seq: u64, payload: &[u8]) -> Result<()> {
@@ -31,11 +26,19 @@ impl SegmentedWal {
         let result = (|| {
             let mut attempt = self.health.fence.begin_io(PublicationPhase::DataWrite)?;
             self.hooks.hit(FaultPoint::AppendBegin)?;
-            frame::write(&mut self.file, &header, payload, &self.hooks)?;
+            let context = IoContext::commit_recovery();
+            frame::write(
+                &mut self.file,
+                &header,
+                payload,
+                &self.hooks,
+                &self.device_io,
+                context,
+            )?;
             self.hooks.hit(FaultPoint::FrameWritten)?;
             attempt.at(PublicationPhase::DataSync);
             self.hooks.hit(FaultPoint::BeforeDataSync)?;
-            self.file.sync_data().map_err(io_error)?;
+            metadata_operation(&self.device_io, context, || self.file.sync_data())?;
             self.hooks.hit(FaultPoint::DataSynced)?;
             attempt.at(PublicationPhase::MemoryInstall);
             self.hooks.hit(FaultPoint::BeforeInstall)?;
@@ -53,7 +56,9 @@ impl SegmentedWal {
         let result = (|| {
             let attempt = self.health.fence.begin_io(PublicationPhase::DataSync)?;
             self.hooks.hit(FaultPoint::BeforeDataSync)?;
-            self.file.sync_data().map_err(io_error)?;
+            metadata_operation(&self.device_io, IoContext::commit_recovery(), || {
+                self.file.sync_data()
+            })?;
             self.hooks.hit(FaultPoint::DataSynced)?;
             attempt.complete();
             Ok(())

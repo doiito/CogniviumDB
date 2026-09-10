@@ -122,8 +122,13 @@ impl Database {
         let validate = |target: &Path| -> cognivium_common::Result<()> {
             let mut target_config = self.config.clone();
             target_config.data_dir = target.to_path_buf();
-            recovery::visit_validated_records(&target_config, &wal_snapshot, |_| Ok(()))
-                .map_err(|error| StableError::new("BACKUP_CORRUPT", error.to_string()))
+            recovery::visit_validated_records(
+                &target_config,
+                &wal_snapshot,
+                self.resource_governor.device_io(),
+                |_| Ok(()),
+            )
+            .map_err(|error| StableError::new("BACKUP_CORRUPT", error.to_string()))
         };
         #[cfg(feature = "fault-injection")]
         if let Some(controller) = controller {

@@ -6,6 +6,7 @@ use crate::{
     recovery,
 };
 use cognivium_common::{Result, publication::PublicationPhase};
+use cognivium_resource_governor::{IoContext, stream_io::metadata_operation};
 use std::fs::OpenOptions;
 
 impl SegmentedWal {
@@ -56,10 +57,11 @@ impl SegmentedWal {
             .chain(std::iter::once(self.current_path()))
             .collect::<Vec<_>>();
         let result = (|| {
+            let context = IoContext::commit_recovery();
             let mut attempt = self.health.fence.begin_io(PublicationPhase::RotationRead)?;
             self.hooks.hit(FaultPoint::RetentionBegin)?;
             self.hooks.hit(FaultPoint::BeforeDataSync)?;
-            self.file.sync_all().map_err(io_error)?;
+            metadata_operation(&self.device_io, context, || self.file.sync_all())?;
             self.hooks.hit(FaultPoint::RetentionCurrentSynced)?;
             attempt.at(PublicationPhase::FileCreate);
             let next_file = OpenOptions::new()
@@ -70,12 +72,19 @@ impl SegmentedWal {
                 .map_err(io_error)?;
             self.hooks.hit(FaultPoint::RetentionNextFileCreated)?;
             attempt.at(PublicationPhase::FileSync);
-            next_file.sync_all().map_err(io_error)?;
+            metadata_operation(&self.device_io, context, || next_file.sync_all())?;
             self.hooks.hit(FaultPoint::RetentionNextFileSynced)?;
             attempt.at(PublicationPhase::DirectorySync);
-            files::sync_directory(&self.directory)?;
+            files::sync_directory(&self.directory, &self.device_io, context)?;
             self.hooks.hit(FaultPoint::RetentionDirectorySynced)?;
-            manifest::publish(&self.directory, &bytes, &mut attempt, &self.hooks)?;
+            manifest::publish(
+                &self.directory,
+                &bytes,
+                &mut attempt,
+                &self.hooks,
+                &self.device_io,
+                context,
+            )?;
             self.hooks.hit(FaultPoint::RetentionBeforeInstall)?;
             self.file = next_file;
             self.manifest = candidate;

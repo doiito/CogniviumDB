@@ -3,6 +3,10 @@ use crate::{
     model::{corrupt, io_error, limit},
 };
 use cognivium_common::Result;
+use cognivium_resource_governor::{
+    DeviceIoGovernor, IoContext,
+    stream_io::{GovernedReader, metadata_operation},
+};
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
@@ -142,12 +146,18 @@ pub(crate) fn open_regular(path: &Path, writable: bool) -> Result<File> {
     Ok(file)
 }
 
-pub(crate) fn read_bounded(file: &mut File, maximum: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_bounded(
+    file: &mut File,
+    maximum: usize,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<Vec<u8>> {
     if file.metadata().map_err(io_error)?.len() > maximum as u64 {
         return Err(limit("WAL Manifest exceeds byte budget"));
     }
     let mut bytes = Vec::new();
-    file.take(maximum as u64 + 1)
+    GovernedReader::new(file, governor.clone(), context)
+        .take(maximum as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
     if bytes.len() > maximum {
@@ -156,12 +166,13 @@ pub(crate) fn read_bounded(file: &mut File, maximum: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn sync_directory(path: &Path) -> Result<()> {
+pub(crate) fn sync_directory(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
     ensure_directory(path)?;
-    File::open(path)
-        .map_err(io_error)?
-        .sync_all()
-        .map_err(io_error)
+    metadata_operation(governor, context, || File::open(path)?.sync_all())
 }
 
 pub(crate) fn temporary_path(directory: &Path) -> PathBuf {

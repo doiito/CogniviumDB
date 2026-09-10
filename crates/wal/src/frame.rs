@@ -1,7 +1,8 @@
 #[cfg(any(test, feature = "fault-injection"))]
 use crate::faults::FaultPoint;
-use crate::{faults::Hooks, model::io_error};
+use crate::faults::Hooks;
 use cognivium_common::Result;
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use std::io::Write;
 
 mod decoder;
@@ -21,23 +22,35 @@ pub(crate) fn write(
     header: &[u8; HEADER_LEN],
     payload: &[u8],
     _hooks: &Hooks,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
 ) -> Result<()> {
     #[cfg(not(any(test, feature = "fault-injection")))]
     {
-        write_vectored(writer, header, payload)?;
+        write_vectored(writer, header, payload, governor, context)?;
     }
     #[cfg(any(test, feature = "fault-injection"))]
     {
-        writer.write_all(&header[..7]).map_err(io_error)?;
+        cognivium_resource_governor::stream_io::write_all(writer, &header[..7], governor, context)?;
         _hooks.hit(FaultPoint::HeaderPartial)?;
-        writer.write_all(&header[7..]).map_err(io_error)?;
+        cognivium_resource_governor::stream_io::write_all(writer, &header[7..], governor, context)?;
         _hooks.hit(FaultPoint::HeaderWritten)?;
         let middle = payload.len() / 2;
-        writer.write_all(&payload[..middle]).map_err(io_error)?;
+        cognivium_resource_governor::stream_io::write_all(
+            writer,
+            &payload[..middle],
+            governor,
+            context,
+        )?;
         _hooks.hit(FaultPoint::PayloadPartial)?;
-        writer.write_all(&payload[middle..]).map_err(io_error)?;
+        cognivium_resource_governor::stream_io::write_all(
+            writer,
+            &payload[middle..],
+            governor,
+            context,
+        )?;
         _hooks.hit(FaultPoint::PayloadWritten)?;
-        writer.write_all(&MARKER).map_err(io_error)?;
+        cognivium_resource_governor::stream_io::write_all(writer, &MARKER, governor, context)?;
     }
     Ok(())
 }
@@ -47,15 +60,18 @@ pub(crate) fn write_vectored(
     writer: &mut impl Write,
     header: &[u8; HEADER_LEN],
     payload: &[u8],
+    governor: &DeviceIoGovernor,
+    context: IoContext,
 ) -> Result<()> {
     use std::io::IoSlice;
-    cognivium_common::stream_io::write_all_vectored(
+    cognivium_resource_governor::stream_io::write_all_vectored(
         writer,
         &mut [
             IoSlice::new(header),
             IoSlice::new(payload),
             IoSlice::new(&MARKER),
         ],
+        governor,
+        context,
     )
-    .map_err(io_error)
 }

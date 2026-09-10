@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_wal::{
     OpenMode, RecoveredFrame, SegmentedWal, WalConfig, WalHealth, WalRetentionAnchor,
     WalRetentionPublication,
@@ -11,7 +12,7 @@ use crate::model::DurableRecord;
 mod streaming;
 #[cfg(test)]
 mod tests;
-pub use streaming::visit_records;
+pub use streaming::{visit_records, visit_records_with_governor};
 
 #[derive(Debug)]
 pub struct Wal {
@@ -45,6 +46,18 @@ impl Wal {
         Self::decode(SegmentedWal::open_with_config(database_dir, config, mode).map_err(map_error)?)
     }
 
+    pub fn open_with_config_and_governor(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        device_io: DeviceIoGovernor,
+    ) -> Result<(Self, Vec<DurableRecord>)> {
+        Self::decode(
+            SegmentedWal::open_with_governor(database_dir, config, mode, device_io)
+                .map_err(map_error)?,
+        )
+    }
+
     #[cfg(feature = "fault-injection")]
     pub fn open_with_faults(
         database_dir: &Path,
@@ -55,6 +68,26 @@ impl Wal {
         Self::decode(
             SegmentedWal::open_with_faults(database_dir, config, mode, controller)
                 .map_err(map_error)?,
+        )
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub fn open_with_faults_and_governor(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        controller: cognivium_wal::FaultController,
+        device_io: DeviceIoGovernor,
+    ) -> Result<(Self, Vec<DurableRecord>)> {
+        Self::decode(
+            SegmentedWal::open_with_faults_and_governor(
+                database_dir,
+                config,
+                mode,
+                controller,
+                device_io,
+            )
+            .map_err(map_error)?,
         )
     }
 
@@ -88,6 +121,10 @@ impl Wal {
 
     pub fn health(&self) -> WalHealth {
         self.inner.health()
+    }
+
+    pub fn device_io(&self) -> &DeviceIoGovernor {
+        self.inner.device_io()
     }
 
     pub fn snapshot(&self) -> WalSnapshot {

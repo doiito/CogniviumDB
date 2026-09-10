@@ -1,5 +1,6 @@
 use super::*;
 use cognivium_common::{Result as ProviderResult, StableError};
+use cognivium_resource_governor::DeviceIoGovernor;
 
 impl Wal {
     /// Stream decoded records before recovery synchronization and tail repair.
@@ -11,6 +12,25 @@ impl Wal {
     ) -> Result<Self> {
         let inner = decoded_visit(visitor, |callback| {
             SegmentedWal::open_with_visitor(database_dir, config, mode, callback)
+        })?;
+        Ok(Self { inner })
+    }
+
+    pub fn open_with_visitor_and_governor(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        device_io: DeviceIoGovernor,
+        visitor: impl FnMut(DurableRecord) -> Result<()>,
+    ) -> Result<Self> {
+        let inner = decoded_visit(visitor, |callback| {
+            SegmentedWal::open_with_visitor_and_governor(
+                database_dir,
+                config,
+                mode,
+                device_io,
+                callback,
+            )
         })?;
         Ok(Self { inner })
     }
@@ -34,6 +54,28 @@ impl Wal {
         })?;
         Ok(Self { inner })
     }
+
+    #[cfg(feature = "fault-injection")]
+    pub fn open_with_visitor_faults_and_governor(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        controller: cognivium_wal::FaultController,
+        device_io: DeviceIoGovernor,
+        visitor: impl FnMut(DurableRecord) -> Result<()>,
+    ) -> Result<Self> {
+        let inner = decoded_visit(visitor, |callback| {
+            SegmentedWal::open_with_visitor_faults_and_governor(
+                database_dir,
+                config,
+                mode,
+                controller,
+                device_io,
+                callback,
+            )
+        })?;
+        Ok(Self { inner })
+    }
 }
 
 /// Read-only traversal over an externally pinned namespace. Effects must remain
@@ -45,6 +87,17 @@ pub fn visit_records(
 ) -> Result<cognivium_wal::WalStreamInspection> {
     decoded_visit(visitor, |callback| {
         cognivium_wal::visit(database_dir, config, callback)
+    })
+}
+
+pub fn visit_records_with_governor(
+    database_dir: &Path,
+    config: &WalConfig,
+    device_io: &DeviceIoGovernor,
+    visitor: impl FnMut(DurableRecord) -> Result<()>,
+) -> Result<cognivium_wal::WalStreamInspection> {
+    decoded_visit(visitor, |callback| {
+        cognivium_wal::visit_with_governor(database_dir, config, device_io, callback)
     })
 }
 

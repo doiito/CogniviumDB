@@ -82,3 +82,61 @@ fn truncates_only_current_tail_and_rejects_sealed_corruption() {
     file.sync_all().unwrap();
     assert!(verify(directory.path()).is_err());
 }
+
+#[test]
+fn wal_streams_and_durability_barriers_share_bounded_device_admission() {
+    use cognivium_resource_governor::{IoClass, IoGovernorConfig};
+
+    let directory = tempfile::tempdir().unwrap();
+    let governor = DeviceIoGovernor::new(IoGovernorConfig {
+        max_inflight_operations: 1,
+        max_inflight_bytes: 16,
+        max_request_bytes: 16,
+        ..Default::default()
+    })
+    .unwrap();
+    let (mut wal, frames) = SegmentedWal::open_with_governor(
+        directory.path(),
+        WalConfig {
+            segment_bytes: 4096,
+            ..Default::default()
+        },
+        OpenMode::InitializeEmpty,
+        governor.clone(),
+    )
+    .unwrap();
+    assert!(frames.is_empty());
+    let before = governor.snapshot().unwrap();
+    wal.append(1, &[0x5a; 100]).unwrap();
+    let appended = governor.snapshot().unwrap();
+    let before_commit = &before.classes[&IoClass::CommitRecovery];
+    let after_commit = &appended.classes[&IoClass::CommitRecovery];
+    assert_eq!(
+        after_commit.completed_bytes_total - before_commit.completed_bytes_total,
+        32 + 100 + frame::MARKER.len() as u64
+    );
+    assert!(after_commit.data_admitted_total > before_commit.data_admitted_total);
+    assert!(after_commit.metadata_admitted_total > before_commit.metadata_admitted_total);
+    assert_eq!(appended.inflight_operations, 0);
+    assert_eq!(appended.inflight_bytes, 0);
+    drop(wal);
+
+    let inspection = inspect_with_governor(
+        directory.path(),
+        &WalConfig {
+            segment_bytes: 4096,
+            ..Default::default()
+        },
+        &governor,
+    )
+    .unwrap();
+    assert_eq!(inspection.recovered_head, 1);
+    assert_eq!(inspection.frames[0].payload, vec![0x5a; 100]);
+    let inspected = governor.snapshot().unwrap();
+    assert!(
+        inspected.classes[&IoClass::CommitRecovery].completed_bytes_total
+            > after_commit.completed_bytes_total
+    );
+    assert_eq!(inspected.inflight_operations, 0);
+    assert_eq!(inspected.inflight_bytes, 0);
+}

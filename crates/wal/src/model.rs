@@ -143,5 +143,11 @@ pub(crate) fn limit(message: impl Into<String>) -> StableError {
     }
 }
 pub(crate) fn io_error(error: std::io::Error) -> StableError {
+    if let Some(stable) = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<StableError>())
+    {
+        return stable.clone();
+    }
     StableError::new("IO_ERROR", error.to_string())
 }

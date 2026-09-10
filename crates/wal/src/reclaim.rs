@@ -1,5 +1,6 @@
 use crate::{SegmentedWal, WalReclaimReport, files};
 use cognivium_common::Result;
+use cognivium_resource_governor::{IoContext, stream_io::metadata_operation};
 use std::{collections::BTreeSet, fs};
 
 impl SegmentedWal {
@@ -7,6 +8,7 @@ impl SegmentedWal {
     /// must validate every retention-anchor dependency before invoking this.
     pub fn reconcile_unreferenced_segments(&self) -> Result<WalReclaimReport> {
         self.health.ensure_healthy()?;
+        let context = IoContext::maintenance();
         let inventory = files::Inventory::read(&self.directory, &self.config)?;
         let active = self
             .manifest
@@ -25,7 +27,7 @@ impl SegmentedWal {
                     continue;
                 }
             };
-            match fs::remove_file(path) {
+            match metadata_operation(&self.device_io, context, || fs::remove_file(path)) {
                 Ok(()) => {
                     report.deleted_segments = report.deleted_segments.saturating_add(1);
                     report.deleted_bytes = report.deleted_bytes.saturating_add(bytes);
@@ -33,7 +35,9 @@ impl SegmentedWal {
                 Err(_) => record_pending(&mut report, "WAL_RECLAIM_IO"),
             }
         }
-        if report.deleted_segments > 0 && files::sync_directory(&self.directory).is_err() {
+        if report.deleted_segments > 0
+            && files::sync_directory(&self.directory, &self.device_io, context).is_err()
+        {
             report.directory_sync_pending = true;
             report.last_error_code = Some("WAL_RECLAIM_SYNC".into());
         }

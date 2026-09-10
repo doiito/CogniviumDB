@@ -21,10 +21,13 @@ impl Read for ShortReader<'_> {
 
 fn encode(sequence: u64, payload: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::new();
+    let governor = default_governor().unwrap();
     frame::write_vectored(
         &mut bytes,
         &frame::header(sequence, payload).unwrap(),
         payload,
+        &governor,
+        cognivium_resource_governor::IoContext::commit_recovery(),
     )
     .unwrap();
     bytes
@@ -48,11 +51,14 @@ fn wal_vectored_and_fault_encoders_match_v2_byte_oracle() {
         let bytes = encode(1, &payload);
         assert_eq!(bytes, v2_frame(1, &payload));
         let mut injected = Vec::new();
+        let governor = default_governor().unwrap();
         frame::write(
             &mut injected,
             &frame::header(1, &payload).unwrap(),
             &payload,
             &faults::Hooks::default(),
+            &governor,
+            cognivium_resource_governor::IoContext::commit_recovery(),
         )
         .unwrap();
         assert_eq!(bytes, injected);

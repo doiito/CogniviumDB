@@ -431,22 +431,31 @@ impl Database {
         };
         #[cfg(feature = "fault-injection")]
         let wal = if let Some(controller) = &config.wal_faults {
-            Wal::open_with_visitor_and_faults(
+            Wal::open_with_visitor_faults_and_governor(
                 &config.data_dir,
                 config.wal.clone(),
                 mode,
                 controller.clone(),
+                resource_governor.device_io().clone(),
                 |record| proof.append(record),
             )?
         } else {
-            Wal::open_with_visitor(&config.data_dir, config.wal.clone(), mode, |record| {
-                proof.append(record)
-            })?
+            Wal::open_with_visitor_and_governor(
+                &config.data_dir,
+                config.wal.clone(),
+                mode,
+                resource_governor.device_io().clone(),
+                |record| proof.append(record),
+            )?
         };
         #[cfg(not(feature = "fault-injection"))]
-        let wal = Wal::open_with_visitor(&config.data_dir, config.wal.clone(), mode, |record| {
-            proof.append(record)
-        })?;
+        let wal = Wal::open_with_visitor_and_governor(
+            &config.data_dir,
+            config.wal.clone(),
+            mode,
+            resource_governor.device_io().clone(),
+            |record| proof.append(record),
+        )?;
         let wal_snapshot = wal.snapshot();
         proof.attach_anchor(
             &config.data_dir,

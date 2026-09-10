@@ -8,6 +8,10 @@ use crate::{
 use cognivium_common::{
     Digest, Result, publication::PublicationPhase, stream_io::blake3_read_exact,
 };
+use cognivium_resource_governor::{
+    IoContext,
+    stream_io::{GovernedReader, metadata_operation},
+};
 use std::{
     fs::OpenOptions,
     io::{Seek, SeekFrom},
@@ -64,12 +68,17 @@ impl SegmentedWal {
         candidate.generation = next_generation;
         let admitted_bytes = manifest::encode(&candidate, &self.config)?.len();
         let result = (|| {
+            let context = IoContext::commit_recovery();
             let mut attempt = self.health.fence.begin_io(PublicationPhase::RotationRead)?;
             self.hooks.hit(FaultPoint::RotationRead)?;
-            self.file.sync_all().map_err(io_error)?;
+            metadata_operation(&self.device_io, context, || self.file.sync_all())?;
             self.hooks.hit(FaultPoint::RotationFileSynced)?;
             self.file.seek(SeekFrom::Start(0)).map_err(io_error)?;
-            let digest = blake3_read_exact(&mut self.file, self.valid_len).map_err(io_error)?;
+            let digest = {
+                let mut reader =
+                    GovernedReader::new(&mut self.file, self.device_io.clone(), context);
+                blake3_read_exact(&mut reader, self.valid_len).map_err(io_error)?
+            };
             if seal_current {
                 candidate
                     .sealed
@@ -90,12 +99,19 @@ impl SegmentedWal {
                 .map_err(io_error)?;
             self.hooks.hit(FaultPoint::NextFileCreated)?;
             attempt.at(PublicationPhase::FileSync);
-            next_file.sync_all().map_err(io_error)?;
+            metadata_operation(&self.device_io, context, || next_file.sync_all())?;
             self.hooks.hit(FaultPoint::NextFileSynced)?;
             attempt.at(PublicationPhase::DirectorySync);
-            files::sync_directory(&self.directory)?;
+            files::sync_directory(&self.directory, &self.device_io, context)?;
             self.hooks.hit(FaultPoint::NextDirectorySynced)?;
-            manifest::publish(&self.directory, &bytes, &mut attempt, &self.hooks)?;
+            manifest::publish(
+                &self.directory,
+                &bytes,
+                &mut attempt,
+                &self.hooks,
+                &self.device_io,
+                context,
+            )?;
             self.hooks.hit(FaultPoint::RotationBeforeInstall)?;
             self.file = next_file;
             self.manifest = candidate;
