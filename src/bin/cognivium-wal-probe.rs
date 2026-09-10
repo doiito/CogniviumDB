@@ -20,6 +20,8 @@ enum Mode {
 enum Operation {
     Append,
     Rotation,
+    Upgrade,
+    UpgradeEmpty,
     Initialization,
     Recovery,
 }
@@ -39,6 +41,8 @@ struct Args {
     adaptive: bool,
     #[arg(long)]
     filtered: bool,
+    #[arg(long, default_value = "auto")]
+    crc32_kernel: cognivium_common::checksum::Crc32Mode,
 }
 
 fn wal_config() -> WalConfig {
@@ -51,6 +55,7 @@ fn wal_config() -> WalConfig {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    cognivium_common::checksum::configure(args.crc32_kernel)?;
     let point: FaultPoint = serde_json::from_value(serde_json::Value::String(args.point.clone()))?;
     if matches!(args.mode, Mode::Serve | Mode::Hold) {
         let mut config = DatabaseConfig::new(&args.directory);
@@ -128,7 +133,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     OpenMode::Existing,
                 )?;
                 wal.fault_controller().arm(point, 1, FaultAction::Exit)?;
-                wal.append(2, b"uncertain candidate")?;
+                wal.append(wal.head() + 1, b"uncertain candidate")?;
             }
             return Err("armed exit was not reached".into());
         }

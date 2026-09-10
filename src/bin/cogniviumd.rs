@@ -91,6 +91,53 @@ mod cli_tests {
         .unwrap();
         assert_eq!(cli.crc32_kernel, Crc32Mode::Hardware);
     }
+
+    #[test]
+    fn wal_cli_metadata_caps_are_explicit_bounded_and_keep_defaults() {
+        for (manifest, sealed, entries, valid) in [
+            (32 * 1024 * 1024, 32_768, 131_072, true),
+            (1023, 1, 4, false),
+            (64 * 1024 * 1024 + 1, 1, 4, false),
+            (1024, 0, 4, false),
+            (1024, 2, 4, false),
+            (1024, 1, 3, false),
+        ] {
+            let cli = Cli::try_parse_from([
+                "cogniviumd",
+                "verify",
+                "--data-dir",
+                "unused",
+                "--wal-max-manifest-bytes",
+                &manifest.to_string(),
+                "--wal-max-sealed-segments",
+                &sealed.to_string(),
+                "--wal-max-directory-entries",
+                &entries.to_string(),
+            ])
+            .unwrap();
+            let Command::Verify { data_dir, storage } = cli.command else {
+                unreachable!()
+            };
+            let wal = database_config(data_dir, &storage).wal;
+            assert_eq!(
+                (
+                    wal.max_manifest_bytes,
+                    wal.max_sealed_segments,
+                    wal.max_directory_entries
+                ),
+                (manifest, sealed, entries)
+            );
+            assert_eq!(wal.validate().is_ok(), valid);
+        }
+        let cli = Cli::try_parse_from(["cogniviumd", "verify", "--data-dir", "unused"]).unwrap();
+        let Command::Verify { data_dir, storage } = cli.command else {
+            unreachable!()
+        };
+        assert_eq!(
+            database_config(data_dir, &storage).wal,
+            cognivium_wal::WalConfig::default()
+        );
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -113,6 +160,20 @@ impl From<CompressionMode> for PayloadCompression {
 struct StorageTuning {
     #[arg(long, env = "COGNIVIUM_WAL_SEGMENT_BYTES", default_value_t = 64 * 1024 * 1024)]
     wal_segment_bytes: u64,
+    #[arg(long, env = "COGNIVIUM_WAL_MAX_MANIFEST_BYTES", default_value_t = 16 * 1024 * 1024)]
+    wal_max_manifest_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_WAL_MAX_SEALED_SEGMENTS",
+        default_value_t = 16_384
+    )]
+    wal_max_sealed_segments: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_WAL_MAX_DIRECTORY_ENTRIES",
+        default_value_t = 65_536
+    )]
+    wal_max_directory_entries: usize,
     #[arg(long, env = "COGNIVIUM_FREEZE_ROWS", default_value_t = 65_536)]
     freeze_rows: usize,
     #[arg(
@@ -379,6 +440,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(data_dir);
     config.wal.segment_bytes = tuning.wal_segment_bytes;
+    config.wal.max_manifest_bytes = tuning.wal_max_manifest_bytes;
+    config.wal.max_sealed_segments = tuning.wal_max_sealed_segments;
+    config.wal.max_directory_entries = tuning.wal_max_directory_entries;
     config.storage.range_source_soft_limit = tuning.range_source_soft_limit;
     config.storage.range_source_hard_limit = tuning.range_source_hard_limit;
     config.storage.max_compaction_plan_candidates = tuning.compaction_plan_candidates;

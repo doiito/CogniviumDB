@@ -71,6 +71,8 @@ HDD 存储与性能验收以 [ADR-0048](docs/adr/0048-hdd-profile-and-checksum-c
 
 [ADR-0054](docs/adr/0054-wal-failure-atomicity-rotation-and-read-only-verification.md) 将 WAL 写入/同步/轮转不确定性统一隔离，支持完整 vectored 追加、单遍摘要恢复、只读 WAL 校验和可配置段目标；已有库缺失日志不会被重建成空库。根初始化使用内核文件锁，升级旧 PID 锁版本必须先停服务。实际故障覆盖、性能与旧格式限制见 [WAL 验证记录](docs/WAL_RECOVERY_VERIFICATION.md)。
 
+[ADR-0055](docs/adr/0055-checksummed-wal-v2-and-atomic-legacy-cutover.md) 的 WAL v2 增加独立帧头 CRC 和连续提交序号，每帧多 12 字节、不增加同步次数。旧分段 WAL 可读，首次新写入原子切换；旧二进制拒绝新 Manifest，降级须恢复升级前备份。旧格式无法区分的损坏/不完整 payload 尾部保留并报错，不自动丢弃。兼容性、双原生门禁与成本见 [WAL v2 验证](docs/WAL_V2_VERIFICATION.md)；这不代表真实 HDD 或全产品认证已完成。
+
 [ADR-0049](docs/adr/0049-certified-temporal-point-routing.md) 用不可变文件读视图绑定已验证提交区间：点查命中 memtable 或较新 Run 后停止读取旧来源，同文件长版本链逆序定位；旧快照继续 pin 原文件。
 
 [ADR-0051](docs/adr/0051-bounded-range-sources-and-coverage-preserving-coalescing.md) 将每个完整 ResourceID 的持久增量来源限制为默认 soft=4/hard=8。独立范围规划器选择保留全历史、时间连续的有界归并，并计量输入/输出与维护耗时；无法维护时停止发布超限文件，必要时在 WAL 前返回可重试背压。Base 与活跃 memtable 各另计至多一个来源，这不是设备 I/O 次数上限。旧库超过限额时须显式提高配置执行校验、备份和 checkpoint；真实 HDD 性能认证仍未完成。

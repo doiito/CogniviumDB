@@ -42,6 +42,14 @@ jobs:
       - run: cargo build --locked --workspace --profile production
       - name: Run isolated publication fault and process recovery gates
         run: ./scripts/test-publication-faults.sh
+      - name: Check out pinned previous writer for downgrade rejection
+        uses: actions/checkout@v4
+        with:
+          ref: 3bc7c7e4275966c463da8f0452c25e3284d5ea40
+          path: .legacy-writer
+          persist-credentials: false
+      - name: Verify actual previous writer rejects WAL v2 without mutation
+        run: bash ./scripts/test-wal-legacy-writer.sh .legacy-writer
       - name: Run default E2E
         run: ./scripts/test-e2e.sh
       - name: Run adaptive compression E2E

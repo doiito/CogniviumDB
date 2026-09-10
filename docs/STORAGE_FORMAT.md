@@ -1,12 +1,12 @@
 # WAL、Manifest 与 Checkpoint 格式设计
 
-状态：WAL v1 + Columnar Base v3（v2只读兼容）+ Delta Run v1 + Base Manifest v4/v5 implemented；生产验收状态见需求矩阵。
+状态：WAL v2（v1 可读、首次写入原子切换）+ Columnar Base v3（v2只读兼容）+ Delta Run v1 + Base Manifest v4/v5 implemented；生产验收状态见需求矩阵。
 
 ## 不变量
 
 1. strict 成功只在完整 frame 和 commit marker 完成 sync 后返回。
 2. sealed WAL segment 不可修改，Manifest 中保存 size、首末提交序列、内容强 hash 和前段 hash。
-3. 当前 segment 只容忍末尾不完整 frame；sealed segment 的任何不完整或校验错误均使恢复失败。
+3. 当前 v2 segment 只容忍有效头约束下的不完整尾部；v1 完整头后的不完整 payload/marker 因歧义拒绝。sealed 的任何不完整或校验错误均使恢复失败。
 4. Manifest 通过临时文件、文件 sync、原子 rename 和目录 sync 发布。
 5. Manifest 只能引用已经创建并同步的文件；目录扫描不能猜测 active generation。
 6. checkpoint 固定 commit sequence，先发布不可变数据文件，再原子更新 Manifest。
@@ -34,7 +34,21 @@ CURRENT 只包含 `wal/MANIFEST.json` 和换行，用于显式标识 durable tru
 
 ## WAL frame
 
-现有 version 1 frame 保持可读：
+ADR-0055 的默认 writer 使用固定 32 字节 v2 头，所有整数 little-endian：
+
+| 偏移 | 字段 | 字节 |
+|---:|---|---:|
+| 0 | magic `CGWL` | 4 |
+| 4 | frame version=2 | 2 |
+| 6 | flags=0 | 2 |
+| 8 | payload length，最大 64 MiB | 8 |
+| 16 | payload CRC-32/IEEE | 4 |
+| 20 | 正数 commit sequence，必须等于 Manifest coverage 推导的帧 ordinal | 8 |
+| 28 | 前 28 字节的 CRC-32/IEEE | 4 |
+
+头后为 payload 与固定 `COMMIT!!` 8 字节 marker。必须先验证完整 header CRC，再信任 length 并判断 payload/marker 是否完整；不允许因长度位损坏自动丢弃已提交帧。相比 v1 每帧增加 12 字节，不增加同步次数。CRC 不是密码学认证。
+
+既有 version 1 frame 保持可读，头长 20 字节：
 
 ~~~text
 magic[4] | version:u16 | flags:u16 | payload_len:u64 | crc32:u32
@@ -42,16 +56,18 @@ payload
 commit_marker[8]
 ~~~
 
-payload 是 versioned durable record。新语义只增加 payload record variant，不更改 frame envelope。magic 固定 `CGWL`、version=1、flags=0、整数 little-endian、CRC 为 IEEE、marker 固定 `COMMIT!!`。ADR-0054 在下一笔追加前 seal 上一满段，上一笔成功不再依赖随后轮转；单个超大合法 frame 允许 segment 超过目标尺寸，但 payload 上限保持 64 MiB。默认 vectored write 处理短写/Interrupted，不拼接额外 payload。写入或同步结果不确定则隔离整个 writer，禁止在坏尾部继续写。
+业务 payload 的 record version 不变。两种帧均要求 magic/flags/marker 正确，CRC 使用同一 common auto/portable/hardware IEEE 内核。ADR-0054 在下一笔追加前 seal 上一满段，上一笔成功不依赖随后轮转；单个合法大 frame 允许 segment 超过目标尺寸。默认三片 vectored write 处理短写/Interrupted，不拼接额外 payload。写入或同步结果不确定则隔离整个 writer。
 
-WAL Manifest v1 的 sealed ID 严格递增，允许因残留空段跳号；提交覆盖必须从 1 连续且与实际 frame 数完全一致。`durable_head` 只等于最后 sealed 的提交，current first 是其后继；活动 current 中完整帧决定恢复 head。孤儿段不能覆盖/截断，下次分配跳过占用编号。主 crate MSRV 为 1.94.1，文件格式不依赖 CPU 位宽或可选指令。
+WAL Manifest v2 增加 `current_frame_version` 与 sealed descriptor 的 `frame_version`。缺失字段只默认成 1；Manifest v1 仅允许 v1 段，Manifest v2 允许继承 v1 sealed，但 current 必须为 v2。每段同版本，解析长度由 Manifest 声明决定，不根据未校验头猜测。sealed 最小帧长度分别为 28/40 字节。两版 sealed ID 均严格递增，允许孤儿跳号；提交覆盖从 1 连续，与实际帧数和 v2 header sequence 一致。`durable_head` 等于最后 sealed 的提交，current first 是其后继；current 完整帧决定恢复 head。
+
+旧库合法 open/inspect 不升级。首次 append 先预检，再复用原子轮转发布 v2 Manifest 和新的空 v2 current，最后才写业务帧。非空旧 current 成为 v1 sealed；空旧 current 不产生 descriptor，但仍新建段并保留旧空文件。任意旧 sealed 和孤儿均不覆盖、不自动删除。v2 Manifest 在任何 v2 帧之前同步，旧 reader 先拒绝未知格式；降级必须停服务并恢复升级前验证备份，禁止原地降级 writer。根 FORMAT/CURRENT 不变。主 crate MSRV 为 1.94.1，格式不依赖 CPU 位宽或可选指令。
 
 ## 恢复
 
 1. 获取内核独占文件锁；LOCK 是稳定 inode，退出不删除。已有 FORMAT/CURRENT 必须为内容精确匹配的 regular files。
 2. 已有 FORMAT 要求 WAL 目录、Manifest、全部引用段存在，不创建丢失状态。没有 FORMAT 时只能继续可证明为空的初始化，先同步 WAL，再发布 CURRENT，最后发布 FORMAT。
 3. 有界读取 Manifest，按顺序单遍校验 sealed size、CRC、BLAKE3 chain 和实际 frame 数；校验 current 的完整前缀，完整损坏一律拒绝。
-4. 在任何修复前同步已观察到的 current、Manifest、WAL 目录与父目录；同步失败不执行尾部截断。仅 current 物理不完整尾部可截断，并同步截断后 seek 到完整前缀结尾。
+4. 少于 20 字节的 current 尾部按未完成头处理；v2 的 20～31 字节须先验证固定前缀，完整头先验证 CRC/sequence/length，再允许未完成 payload 尾部。v1 完整头但 payload/marker 不完整返回非重试 `WAL_LEGACY_TAIL_AMBIGUOUS`，保留所有字节，不能猜测修复。确认可截断后，先同步 current、Manifest、WAL 目录与父目录；任一失败不截断，再同步截断并 seek 到完整前缀末尾。
 5. 打开 checkpoint 并验证全部引用文件；从 checkpoint 重建状态，与 WAL 重叠 payload 逐条对拍，再重放尾部。每个 payload 序号都必须等于物理 frame ordinal。
 6. 验证最终 commit sequence、完整覆盖与两个存储层一致。
 7. Base 的未引用受管文件遵循隔离回收协议；WAL 孤儿/暂存文件保留、不自动删除或激活，并受目录容量约束。只读 WAL `inspect/verify` 不执行上述同步、截断、创建或回收；管理 CLI 先调用 Database::open，仍具有正常恢复副作用。

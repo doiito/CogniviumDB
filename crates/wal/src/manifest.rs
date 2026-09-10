@@ -2,6 +2,7 @@ use crate::{
     WalConfig, WalManifest,
     faults::{FaultPoint, Hooks},
     files,
+    frame::FrameVersion,
     model::{corrupt, io_error, limit},
 };
 use cognivium_common::{
@@ -15,11 +16,14 @@ use std::{
 };
 
 pub(crate) fn validate(manifest: &WalManifest, config: &WalConfig) -> Result<()> {
-    if manifest.format_version != 1 {
+    if !matches!(manifest.format_version, 1 | 2) {
         return Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
             "unsupported WAL Manifest version",
         ));
+    }
+    if manifest.current_frame_version != manifest.format_version {
+        return Err(corrupt("WAL Manifest/current frame version mismatch"));
     }
     if manifest.generation == 0 {
         return Err(corrupt("zero WAL generation"));
@@ -32,10 +36,14 @@ pub(crate) fn validate(manifest: &WalManifest, config: &WalConfig) -> Result<()>
     let mut previous_digest = None;
     let mut durable_head = 0;
     for segment in &manifest.sealed {
+        let version = FrameVersion::from_number(segment.frame_version)?;
+        if manifest.format_version == 1 && version != FrameVersion::Legacy {
+            return Err(corrupt("legacy WAL Manifest cannot contain v2 frames"));
+        }
         if segment.id <= previous_id
             || segment.first_commit_seq != next_seq
             || segment.last_commit_seq < next_seq
-            || segment.bytes < (crate::frame::HEADER_LEN + crate::frame::MARKER.len()) as u64
+            || segment.bytes < (version.header_len() + crate::frame::MARKER.len()) as u64
             || segment.previous_digest.as_ref() != previous_digest
             || segment.digest.algorithm != "blake3"
             || segment.digest.value.len() != 64

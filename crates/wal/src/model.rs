@@ -8,6 +8,8 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SegmentDescriptor {
     pub id: u64,
+    #[serde(default = "legacy_version")]
+    pub frame_version: u16,
     pub first_commit_seq: u64,
     pub last_commit_seq: u64,
     pub bytes: u64,
@@ -21,17 +23,24 @@ pub struct WalManifest {
     pub generation: u64,
     pub sealed: Vec<SegmentDescriptor>,
     pub current_segment_id: u64,
+    #[serde(default = "legacy_version")]
+    pub current_frame_version: u16,
     pub current_first_commit_seq: u64,
     pub durable_head: u64,
+}
+
+const fn legacy_version() -> u16 {
+    1
 }
 
 impl WalManifest {
     pub(crate) fn empty() -> Self {
         Self {
-            format_version: 1,
+            format_version: 2,
             generation: 1,
             sealed: Vec::new(),
             current_segment_id: 1,
+            current_frame_version: 2,
             current_first_commit_seq: 1,
             durable_head: 0,
         }
@@ -41,6 +50,8 @@ impl WalManifest {
 #[derive(Debug, Clone)]
 pub struct RecoveredFrame {
     pub segment_id: u64,
+    pub format_version: u16,
+    pub commit_seq: u64,
     pub offset: u64,
     pub payload: Vec<u8>,
 }

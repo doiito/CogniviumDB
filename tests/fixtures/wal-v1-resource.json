@@ -1,0 +1,31 @@
+{
+  "format_version": 1,
+  "commit_seq": 1,
+  "committed_at": 1700000000000,
+  "tenant_id": "tenant",
+  "idempotency_key": "legacy-key",
+  "operation": {
+    "type": "upsert_resource",
+    "object": {
+      "id": "legacy-resource",
+      "tenant_id": "tenant",
+      "payload": { "kind": "resource", "iri": "urn:legacy-resource", "scope": "test" },
+      "attributes": { "origin": "legacy" },
+      "version": 1,
+      "system_from": 1,
+      "system_to": null,
+      "deleted": false
+    }
+  },
+  "audit": {
+    "id": "audit-legacy-1",
+    "tenant_id": "tenant",
+    "action": "resource.upsert",
+    "subject": "legacy-resource",
+    "object_ids": ["legacy-resource"],
+    "outcome": "success",
+    "timestamp": 1700000000000,
+    "commit_seq": 1
+  },
+  "outbox": null
+}

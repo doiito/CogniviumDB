@@ -17,14 +17,14 @@ impl SegmentedWal {
                 format!("expected {expected}, got {commit_seq}"),
             ));
         }
-        let header = frame::header(payload)?;
+        let header = frame::header(commit_seq, payload)?;
         let frame_bytes = (header.len() + payload.len() + frame::MARKER.len()) as u64;
         let mut next_len = self
             .valid_len
             .checked_add(frame_bytes)
             .ok_or_else(|| limit("WAL byte count overflow"))?;
         // A prior successful frame never becomes a failed transaction due to rotation.
-        if self.valid_len >= self.config.segment_bytes {
+        if self.manifest.format_version == 1 || self.valid_len >= self.config.segment_bytes {
             self.rotate()?;
             next_len = frame_bytes;
         }

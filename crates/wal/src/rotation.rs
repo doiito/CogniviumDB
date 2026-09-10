@@ -16,10 +16,11 @@ use std::{
 impl SegmentedWal {
     pub(crate) fn rotate(&mut self) -> Result<()> {
         self.health.ensure_healthy()?;
-        if self.valid_len == 0 {
+        let seal_current = self.valid_len != 0;
+        if !seal_current && self.manifest.format_version == 2 {
             return Ok(());
         }
-        if self.manifest.sealed.len() >= self.config.max_sealed_segments {
+        if seal_current && self.manifest.sealed.len() >= self.config.max_sealed_segments {
             return Err(limit("WAL sealed segment capacity exhausted"));
         }
         let inventory = files::Inventory::read(&self.directory, &self.config)?;
@@ -32,22 +33,27 @@ impl SegmentedWal {
             .ok_or_else(|| limit("WAL generation exhausted"))?;
         let next_first = recovery::next_head(self.last_seq)?;
         let mut candidate = self.manifest.clone();
-        candidate
-            .sealed
-            .try_reserve(1)
-            .map_err(|_| limit("WAL descriptor allocation failed"))?;
-        candidate.sealed.push(SegmentDescriptor {
-            id: self.manifest.current_segment_id,
-            first_commit_seq: self.manifest.current_first_commit_seq,
-            last_commit_seq: self.last_seq,
-            bytes: self.valid_len,
-            digest: Digest::blake3(&[]), // Fixed-width placeholder for pre-I/O size admission.
-            previous_digest: self
-                .manifest
+        if seal_current {
+            candidate
                 .sealed
-                .last()
-                .map(|segment| segment.digest.clone()),
-        });
+                .try_reserve(1)
+                .map_err(|_| limit("WAL descriptor allocation failed"))?;
+            candidate.sealed.push(SegmentDescriptor {
+                id: self.manifest.current_segment_id,
+                frame_version: self.manifest.current_frame_version,
+                first_commit_seq: self.manifest.current_first_commit_seq,
+                last_commit_seq: self.last_seq,
+                bytes: self.valid_len,
+                digest: Digest::blake3(&[]), // Fixed-width placeholder for pre-I/O size admission.
+                previous_digest: self
+                    .manifest
+                    .sealed
+                    .last()
+                    .map(|segment| segment.digest.clone()),
+            });
+        }
+        candidate.format_version = 2;
+        candidate.current_frame_version = 2;
         candidate.current_segment_id = next_id;
         candidate.current_first_commit_seq = next_first;
         candidate.durable_head = self.last_seq;
@@ -60,11 +66,13 @@ impl SegmentedWal {
             self.hooks.hit(FaultPoint::RotationFileSynced)?;
             self.file.seek(SeekFrom::Start(0)).map_err(io_error)?;
             let digest = blake3_read_exact(&mut self.file, self.valid_len).map_err(io_error)?;
-            candidate
-                .sealed
-                .last_mut()
-                .expect("prepared descriptor")
-                .digest = digest;
+            if seal_current {
+                candidate
+                    .sealed
+                    .last_mut()
+                    .expect("prepared descriptor")
+                    .digest = digest;
+            }
             let bytes = manifest::encode(&candidate, &self.config)?;
             if bytes.len() != admitted_bytes {
                 return Err(limit("WAL digest changed admitted Manifest length"));

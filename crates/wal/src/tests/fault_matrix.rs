@@ -1,7 +1,7 @@
 use super::*;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-fn fails(action: FaultAction, operation: impl FnOnce() -> cognivium_common::Result<()>) {
+pub(super) fn fails(action: FaultAction, operation: impl FnOnce() -> cognivium_common::Result<()>) {
     let result = catch_unwind(AssertUnwindSafe(operation));
     match action {
         FaultAction::Error => {
@@ -12,7 +12,7 @@ fn fails(action: FaultAction, operation: impl FnOnce() -> cognivium_common::Resu
     }
 }
 
-fn fenced(wal: &mut SegmentedWal, directory: &Path) {
+pub(super) fn fenced(wal: &mut SegmentedWal, directory: &Path) {
     assert!(!wal.health().is_healthy());
     let before = bytes(directory);
     let status = wal.health().status();

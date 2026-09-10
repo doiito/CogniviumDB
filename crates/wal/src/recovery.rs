@@ -27,8 +27,16 @@ pub(crate) fn scan(directory: &Path, config: &WalConfig, writable: bool) -> Resu
             return Err(corrupt("sealed WAL length mismatch"));
         }
         let mut reader = DigestReader::new(BufReader::with_capacity(64 * 1024, file));
-        let (mut recovered, valid_len) =
-            frame::recover(&mut reader, segment.id, segment.bytes, false)?;
+        let (mut recovered, valid_len) = frame::recover(
+            &mut reader,
+            frame::FrameContext {
+                segment_id: segment.id,
+                version: frame::FrameVersion::from_number(segment.frame_version)?,
+                first_commit_seq: segment.first_commit_seq,
+            },
+            segment.bytes,
+            false,
+        )?;
         let (_, digest, read_bytes) = reader.finish();
         if digest != segment.digest
             || valid_len != segment.bytes
@@ -48,7 +56,11 @@ pub(crate) fn scan(directory: &Path, config: &WalConfig, writable: bool) -> Resu
     let observed_current_bytes = current.metadata().map_err(io_error)?.len();
     let (mut current_frames, valid_current_bytes) = frame::recover(
         &mut BufReader::with_capacity(64 * 1024, &mut current),
-        manifest.current_segment_id,
+        frame::FrameContext {
+            segment_id: manifest.current_segment_id,
+            version: frame::FrameVersion::from_number(manifest.current_frame_version)?,
+            first_commit_seq: manifest.current_first_commit_seq,
+        },
         observed_current_bytes,
         true,
     )?;

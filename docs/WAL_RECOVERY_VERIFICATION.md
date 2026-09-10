@@ -1,5 +1,7 @@
 # WAL 故障原子性与磁盘成本验证
 
+本文为 ADR-0054 的 v1 格式历史基线，绑定下列源码和报告，不代表当前 writer 格式。后续 header CRC/sequence、Manifest v2 和原子旧格式切换见 [ADR-0055](adr/0055-checksummed-wal-v2-and-atomic-legacy-cutover.md) 与 [WAL v2 验证](WAL_V2_VERIFICATION.md)。
+
 状态：ADR-0054 实现、本地全量门禁及 30 样本已完成；源码 `11e07f2c94954725534c8e4efbfcae70429ae1da`，设计提交 `9baa2b2` 与锁协议补充 `933a9de`。产品仍为 Production Preview，不等于整个产品生产认证。
 
 ## 实现边界

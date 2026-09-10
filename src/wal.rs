@@ -20,6 +20,9 @@ pub struct WalSnapshot {
     pub current_segment_id: u64,
     pub current_bytes: u64,
     pub sealed_segments: usize,
+    pub manifest_format_version: u16,
+    pub current_frame_version: u16,
+    pub legacy_sealed_segments: usize,
     pub config: WalConfig,
 }
 
@@ -83,6 +86,15 @@ impl Wal {
             current_segment_id: self.inner.manifest().current_segment_id,
             current_bytes: self.inner.valid_len(),
             sealed_segments: self.inner.manifest().sealed.len(),
+            manifest_format_version: self.inner.manifest().format_version,
+            current_frame_version: self.inner.manifest().current_frame_version,
+            legacy_sealed_segments: self
+                .inner
+                .manifest()
+                .sealed
+                .iter()
+                .filter(|segment| segment.frame_version == 1)
+                .count(),
             config: self.inner.config().clone(),
         }
     }
@@ -134,7 +146,9 @@ fn decode_records(frames: Vec<RecoveredFrame>) -> Result<Vec<DurableRecord>> {
                         frame.segment_id
                     ),
                 })?;
-            if Some(record.commit_seq()) != (ordinal as u64).checked_add(1) {
+            if Some(frame.commit_seq) != (ordinal as u64).checked_add(1)
+                || record.commit_seq() != frame.commit_seq
+            {
                 return Err(Error::Corruption {
                     offset: frame.offset,
                     reason: format!(
@@ -149,7 +163,10 @@ fn decode_records(frames: Vec<RecoveredFrame>) -> Result<Vec<DurableRecord>> {
 }
 
 pub(crate) fn map_error(error: cognivium_common::StableError) -> Error {
-    if error.code == "WAL_RECOVERY_REQUIRED" {
+    if matches!(
+        error.code.as_str(),
+        "WAL_RECOVERY_REQUIRED" | "WAL_LEGACY_TAIL_AMBIGUOUS"
+    ) {
         Error::RecoveryRequired {
             code: error.code,
             message: error.message,

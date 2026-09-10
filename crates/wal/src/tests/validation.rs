@@ -45,14 +45,14 @@ fn wal_readonly_missing_state_is_never_created_or_repaired() {
 
 #[test]
 fn wal_manifest_structure_and_actual_coverage_fail_closed_without_mutation() {
-    for case in 0..18 {
+    for case in 0..26 {
         let directory = tempfile::tempdir().unwrap();
         let wal = seed(directory.path());
         let path = directory.path().join("wal/MANIFEST.json");
         let mut value = serde_json::to_value(wal.manifest()).unwrap();
         drop(wal);
         match case {
-            0 => value["format_version"] = json!(2),
+            0 => value["format_version"] = json!(3),
             1 => value["generation"] = json!(0),
             2 => value["current_segment_id"] = json!(0),
             3 => value["current_segment_id"] = json!(1),
@@ -64,7 +64,10 @@ fn wal_manifest_structure_and_actual_coverage_fail_closed_without_mutation() {
             9 => value["sealed"][0]["last_commit_seq"] = json!(0),
             10 => value["sealed"][1]["last_commit_seq"] = json!(u64::MAX),
             11 => value["sealed"][0]["bytes"] = json!(0),
-            12 => value["sealed"][0]["bytes"] = json!(1053),
+            12 => {
+                value["sealed"][0]["bytes"] =
+                    json!(value["sealed"][0]["bytes"].as_u64().unwrap() + 1)
+            }
             13 => value["sealed"][0]["digest"]["algorithm"] = json!("unknown"),
             14 => value["sealed"][0]["digest"]["value"] = json!("A".repeat(64)),
             15 => value["sealed"][1]["previous_digest"] = serde_json::Value::Null,
@@ -75,6 +78,27 @@ fn wal_manifest_structure_and_actual_coverage_fail_closed_without_mutation() {
                 value["durable_head"] = json!(3);
                 value["current_first_commit_seq"] = json!(4);
             }
+            18 => value["current_frame_version"] = json!(1),
+            19 => value["current_frame_version"] = json!(3),
+            20 => {
+                value
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("current_frame_version");
+            }
+            21 => value["sealed"][0]["frame_version"] = json!(3),
+            22 => {
+                value["sealed"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("frame_version");
+            }
+            23 => {
+                value["format_version"] = json!(1);
+                value["current_frame_version"] = json!(1);
+            }
+            24 => value["sealed"][0]["frame_version"] = json!(1),
+            25 => value["sealed"][0]["bytes"] = json!(39),
             _ => unreachable!(),
         }
         fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();

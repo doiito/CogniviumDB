@@ -29,6 +29,29 @@ pub fn process_storage_bytes() -> Option<[u64; 2]> {
     Some([field("read_bytes:")?, field("write_bytes:")?])
 }
 
+/// Process-wide Linux read/write syscall accounting; excludes fsync and device requests.
+/// The reads used to observe /proc/self/io are themselves included in syscr.
+pub fn process_io_counters() -> Option<ProcessIoCounters> {
+    parse_io_counters(&std::fs::read_to_string("/proc/self/io").ok()?)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ProcessIoCounters {
+    pub storage_bytes: [u64; 2],
+    pub read_write_calls: [u64; 2],
+}
+
+fn parse_io_counters(text: &str) -> Option<ProcessIoCounters> {
+    let field = |name| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name)?.trim().parse().ok())
+    };
+    Some(ProcessIoCounters {
+        storage_bytes: [field("read_bytes:")?, field("write_bytes:")?],
+        read_write_calls: [field("syscr:")?, field("syscw:")?],
+    })
+}
+
 /// Refuses volatile paths and existing output. No shared-host cache mutation.
 pub fn report_from_env(variable: &str) -> io::Result<(File, Value)> {
     let path = PathBuf::from(std::env::var(variable).map_err(io::Error::other)?);
@@ -131,5 +154,18 @@ mod tests {
         let interval = paired_change_ci95(&[100; 30], &[50; 30]);
         assert_eq!(interval["lower"], -0.5);
         assert_eq!(interval["upper"], -0.5);
+    }
+
+    #[test]
+    fn process_io_fields_are_explicit_and_missing_is_not_zero() {
+        let text = "rchar: 99\nread_bytes: 4096\nwrite_bytes: 8192\nsyscr: 3\nsyscw: 4\n";
+        let counters = parse_io_counters(text).unwrap();
+        assert_eq!(counters.storage_bytes, [4096, 8192]);
+        assert_eq!(counters.read_write_calls, [3, 4]);
+        assert!(parse_io_counters("").is_none());
+        assert!(parse_io_counters(&text.replace("syscw: 4", "syscw: unknown")).is_none());
+        assert!(
+            parse_io_counters(&text.replace("read_bytes: 4096", "unavailable: 4096")).is_none()
+        );
     }
 }

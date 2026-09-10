@@ -1,6 +1,14 @@
 # 测试与发布门禁
 
-## WAL 原子性与初始化（ADR-0054）
+## WAL v2 与旧格式切换（ADR-0055）
+
+新增独立逐 bit IEEE/固定 v2 头 oracle，256 个 header 位翻转及每字节合法尾部、64 MiB 上限、错序/重复/错段、26 种 Manifest 损坏、旧尾部歧义保留。13 个升级边界 × Error/unwind × 三种空/非空布局，逐分支验证旧文件不变及孤儿跳号；进程门禁另增空/非空升级的 26 个 exit 点和 26 个模拟旧 Manifest 分支。旧 JSON payload 固定在 `tests/fixtures/wal-v1-resource.json`，v1 envelope/Manifest 由独立 testkit oracle 构造，Engine 验证历史、幂等、备份、两种 CRC 策略及 Raw/adaptive × Off/On。旧 368 项默认门禁不移除。
+
+`scripts/verify.sh` 另要求干净的固定旧源码：在仓库运行 `git worktree add --detach .legacy-writer 3bc7c7e4275966c463da8f0452c25e3284d5ea40`，或设置 `COGNIVIUM_LEGACY_SOURCE` 指向该提交的干净独立目录。不要在此目录开发；门禁拒绝脏源码或错误 SHA。`bash scripts/test-wal-legacy-writer.sh .legacy-writer` 构建真实旧默认 writer，先证明可读旧夹具，再断言 v2 空/部分/完整 current 均被未知 Manifest 拒绝，WAL 文件逐字节不变。两个原生 CI quality job 自动提供该源码并强制执行；此测试的普通 ignored 状态不算通过。
+
+当前磁盘基准 `wal_durable_io_cost` 输出 schema v2，比较同 v2 字节的三写/实际 vectored strict 路径，并区分 v2 轮转与旧格式切换。另在新 `COGNIVIUM_WAL_HEADER_REPORT` 路径运行 `cargo test --locked --offline --profile production -p cognivium-wal wal_header_cpu_cost -- --ignored --nocapture`，以同 CRC 策略测 v1/v2 header 的 CPU 安全成本；它不是相同格式或磁盘提速对照。历史 v1 报告保留原 SHA，不用新代码重解释旧样本。
+
+## WAL 原子性与初始化（ADR-0054 历史基线）
 
 WAL 单元矩阵覆盖 10 个追加、13 个轮转、9 个初始化、7 个恢复位置，每处 Error/unwind；另有 sync 隔离、18 种非法 Manifest、缺失文件、只读字节不变、counter/容量、帧序号与逐字节兼容、短 I/O oracle。Engine 对六类提交 × 四个追加位置验证旧业务视图、WAL/维护准入、ready 与原键重开语义。默认库使用 vectored encoder，注入库用可中断分片 encoder；二者必须字节一致。
 

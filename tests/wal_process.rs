@@ -2,6 +2,7 @@
 //! Process exit and old/new namespace branches are not hardware power-cut tests.
 use cognivium_storage_columnar::{PayloadCompression, PointFilterPolicy};
 use cognivium_testkit::process::{ChildGuard, copy_tree, http_json, run};
+use cognivium_testkit::wal_fixture::legacy_database;
 use cognivium_wal::FaultPoint;
 use cogniviumdb::{Database, DatabaseConfig};
 use std::{fs, path::Path, process::Command};
@@ -180,4 +181,51 @@ fn wal_kernel_database_lock_survives_process_competition_and_releases_on_kill() 
     assert!(directory.path().join("LOCK").is_file());
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     assert!(db.is_ready());
+}
+
+#[test]
+fn wal_legacy_cutover_process_exit_and_old_namespace_recovery_matrix() {
+    for empty in [false, true] {
+        for point in FaultPoint::ROTATION {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("original");
+            let current: Vec<&[u8]> = if empty { vec![] } else { vec![b"acknowledged"] };
+            legacy_database(&path, &[], &current).unwrap();
+            let original_frame = fs::read(path.join("wal/WAL-000001.log")).unwrap();
+            let old_manifest = fs::read(path.join("wal/MANIFEST.json")).unwrap();
+            let operation = if empty { "upgrade-empty" } else { "upgrade" };
+            let head = u64::from(!empty);
+            assert_eq!(
+                run(&mut command(&path, "crash", operation, point, head))
+                    .unwrap()
+                    .code(),
+                Some(86),
+                "{operation} {point:?}"
+            );
+            assert_eq!(
+                fs::read(path.join("wal/WAL-000001.log")).unwrap(),
+                original_frame
+            );
+            let rollback = directory.path().join("modeled-old-manifest");
+            copy_tree(&path, &rollback).unwrap();
+            fs::write(rollback.join("wal/MANIFEST.json"), old_manifest).unwrap();
+            for branch in [&path, &rollback] {
+                assert!(
+                    run(&mut command(branch, "verify", operation, point, head))
+                        .unwrap()
+                        .success(),
+                    "{operation} {point:?}"
+                );
+                let manifest: serde_json::Value =
+                    serde_json::from_slice(&fs::read(branch.join("wal/MANIFEST.json")).unwrap())
+                        .unwrap();
+                assert_eq!(manifest["format_version"], 2);
+                assert_eq!(manifest["current_frame_version"], 2);
+                assert_eq!(
+                    fs::read(branch.join("wal/WAL-000001.log")).unwrap(),
+                    original_frame
+                );
+            }
+        }
+    }
 }

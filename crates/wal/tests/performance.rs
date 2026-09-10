@@ -1,6 +1,7 @@
 #![cfg(not(feature = "fault-injection"))]
 //! Opt-in actual default-library I/O, not the unit-test split-write fault encoder.
 use cognivium_testkit::benchmark::{self, distribution, paired_change_ci95};
+use cognivium_testkit::wal_fixture::legacy_database;
 use cognivium_wal::{OpenMode, SegmentedWal, WalConfig, inspect};
 use serde_json::{Value, json};
 use std::{
@@ -17,33 +18,47 @@ const APPENDS: u64 = 16;
 struct Measurements {
     ns: Vec<u64>,
     storage_bytes: Vec<Option<[u64; 2]>>,
+    read_write_calls: Vec<Option<[u64; 2]>>,
 }
 impl Measurements {
     fn measure<T>(&mut self, operation: impl FnOnce() -> T) -> T {
-        let before = benchmark::process_storage_bytes();
+        let before = benchmark::process_io_counters();
         let start = Instant::now();
         let result = operation();
         self.ns.push(start.elapsed().as_nanos().try_into().unwrap());
-        let after = benchmark::process_storage_bytes();
-        self.storage_bytes.push(
-            before
-                .zip(after)
-                .map(|(before, after)| [after[0] - before[0], after[1] - before[1]]),
-        );
+        let after = benchmark::process_io_counters();
+        self.storage_bytes
+            .push(before.zip(after).map(|(before, after)| {
+                [
+                    after.storage_bytes[0] - before.storage_bytes[0],
+                    after.storage_bytes[1] - before.storage_bytes[1],
+                ]
+            }));
+        self.read_write_calls
+            .push(before.zip(after).map(|(before, after)| {
+                [
+                    after.read_write_calls[0] - before.read_write_calls[0],
+                    after.read_write_calls[1] - before.read_write_calls[1],
+                ]
+            }));
         result
     }
     fn report(&self) -> Value {
-        json!({"latency":distribution(&self.ns), "proc_io_storage_bytes_read_write":self.storage_bytes})
+        json!({"latency":distribution(&self.ns), "proc_io_storage_bytes_read_write":self.storage_bytes,
+            "proc_io_read_write_calls":self.read_write_calls})
     }
 }
 
-fn old_append(file: &mut File, payload: &[u8]) {
-    // Byte-compatible three-write baseline; same checksum policy and strict sync.
-    let mut header = [0_u8; 20];
+fn three_write_append(file: &mut File, sequence: u64, payload: &[u8]) {
+    // Independent v2 three-write baseline; same checksum policy, sequence and strict sync.
+    let mut header = [0_u8; 32];
     header[..4].copy_from_slice(b"CGWL");
-    header[4..6].copy_from_slice(&1_u16.to_le_bytes());
+    header[4..6].copy_from_slice(&2_u16.to_le_bytes());
     header[8..16].copy_from_slice(&(payload.len() as u64).to_le_bytes());
     header[16..20].copy_from_slice(&cognivium_common::checksum::hash(payload).to_le_bytes());
+    header[20..28].copy_from_slice(&sequence.to_le_bytes());
+    let crc = cognivium_common::checksum::hash(&header[..28]);
+    header[28..32].copy_from_slice(&crc.to_le_bytes());
     file.write_all(&header).unwrap();
     file.write_all(payload).unwrap();
     file.write_all(b"COMMIT!!").unwrap();
@@ -75,8 +90,8 @@ fn append_case(parent: &Path, length: usize) -> Value {
                 });
             } else {
                 old.measure(|| {
-                    for _ in 1..=APPENDS {
-                        old_append(&mut old_file, &payload);
+                    for seq in 1..=APPENDS {
+                        three_write_append(&mut old_file, seq, &payload);
                     }
                 });
             }
@@ -95,12 +110,13 @@ fn append_case(parent: &Path, length: usize) -> Value {
         );
     }
     json!({"payload_bytes":length, "appends_per_sample":APPENDS,
-        "old_three_write_and_sync":old.report(), "new_vectored_fenced_append":new.report(),
+        "v2_three_write_and_sync":old.report(), "v2_vectored_fenced_append":new.report(),
         "paired_relative_change_ci95":paired_change_ci95(&old.ns, &new.ns),
-        "scope":"baseline excludes new admission and health bookkeeping; identical bytes and one sync_data per frame; file initialization and verification outside timing"})
+        "frame_version":2, "encoded_frame_bytes":length+40, "extra_bytes_vs_v1_per_frame":12,
+        "scope":"v2 baseline excludes admission and health bookkeeping; identical bytes and one sync_data per frame; file initialization and verification outside timing; not the historical v1 report"})
 }
 
-fn rotation_case(parent: &Path, length: usize) -> Value {
+fn rotation_case(parent: &Path, length: usize, legacy: bool) -> Value {
     let payload = vec![7; length];
     let mut rotation = Measurements::default();
     let mut open = Measurements::default();
@@ -111,13 +127,22 @@ fn rotation_case(parent: &Path, length: usize) -> Value {
             segment_bytes: length as u64,
             ..Default::default()
         };
+        if legacy {
+            legacy_database(directory.path(), &[], &[&payload]).unwrap();
+        }
         let (mut wal, _) = SegmentedWal::open_with_config(
             directory.path(),
             config.clone(),
-            OpenMode::InitializeEmpty,
+            if legacy {
+                OpenMode::Existing
+            } else {
+                OpenMode::InitializeEmpty
+            },
         )
         .unwrap();
-        wal.append(1, &payload).unwrap();
+        if !legacy {
+            wal.append(1, &payload).unwrap();
+        }
         assert!(wal.manifest().sealed.is_empty());
         rotation.measure(|| wal.append(2, &[3; 4096]).unwrap());
         assert_eq!(wal.manifest().sealed.len(), 1);
@@ -145,10 +170,12 @@ fn rotation_case(parent: &Path, length: usize) -> Value {
         }
     }
     json!({"sealed_frame_payload_bytes":length, "segment_target_bytes":length,
+        "sealed_frame_version":if legacy {1} else {2}, "current_frame_version":2,
+        "operation":if legacy {"legacy_cutover_and_append"} else {"v2_rotation_and_append"},
         "tail_frame_payload_bytes":4096, "operations_per_sample":1,
         "rotation_and_next_append":rotation.report(), "reopen_with_recovery_sync":open.report(),
         "readonly_verify":verify.report(),
-        "scope":"one sealed frame plus one current frame; open and verify have different durability contracts, not an A/B speedup; no tail repair; warmed OS cache"})
+        "scope":"one sealed frame plus one current frame; open and verify have different durability contracts, not an A/B speedup; legacy fixture construction (independent scalar CRC) is outside timing; no tail repair; warmed OS cache"})
 }
 
 #[test]
@@ -170,12 +197,18 @@ fn wal_durable_io_cost() {
         .collect();
     let rotation: Vec<_> = [65536, 1024 * 1024]
         .into_iter()
-        .map(|length| rotation_case(&parent, length))
+        .flat_map(|length| {
+            [false, true]
+                .into_iter()
+                .map(move |legacy| (length, legacy))
+        })
+        .map(|(length, legacy)| rotation_case(&parent, length, legacy))
         .collect();
-    benchmark::write_report(file, &json!({"schema":"cognivium.wal-durable-io-cost.v1",
+    benchmark::write_report(file, &json!({"schema":"cognivium.wal-durable-io-cost.v2",
         "source_commit":source, "source_dirty":dirty, "environment":environment, "samples":SAMPLES,
         "build":"production-profile integration test, actual default-feature WAL library; no fault hooks; test harness unwind, deployed binaries abort",
         "checksum":cognivium_common::checksum::process_kernel().info(),
+        "syscall_scope":"Linux process syscr/syscw include observation reads and any test-harness I/O; not fsync counts, per-device requests or exclusive per-function accounting",
         "append":append, "maintenance":rotation,
         "limitations":["Virtual persistent disk is not certified physical HDD", "No concurrent maintenance, cold-cache or power-cut result", "proc_io is process accounting, not per-device I/O or physical write amplification", "30 adjacent samples on one shared host are not independent host replication"]})).unwrap();
 }

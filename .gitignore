@@ -1,4 +1,5 @@
 /target/
+/.legacy-writer/
 /.idea/
 /.vscode/
 *.log

@@ -1,32 +1,18 @@
 #[cfg(any(test, feature = "fault-injection"))]
 use crate::faults::FaultPoint;
-use crate::{
-    RecoveredFrame,
-    faults::Hooks,
-    model::{corrupt, io_error},
-};
-use cognivium_common::{Result, StableError};
-use std::io::{Read, Write};
+use crate::{faults::Hooks, model::io_error};
+use cognivium_common::Result;
+use std::io::Write;
 
-pub(crate) const HEADER_LEN: usize = 20;
+mod decoder;
+mod header;
+
+pub(crate) use decoder::{FrameContext, recover};
+#[cfg(test)]
+pub(crate) use header::MAX_FRAME_BYTES;
+pub(crate) use header::{FrameVersion, HEADER_LEN, header};
+
 pub(crate) const MARKER: [u8; 8] = *b"COMMIT!!";
-pub(crate) const MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
-const MAGIC: [u8; 4] = *b"CGWL";
-
-pub(crate) fn header(payload: &[u8]) -> Result<[u8; HEADER_LEN]> {
-    if payload.len() as u64 > MAX_FRAME_BYTES {
-        return Err(StableError::new(
-            "FRAME_TOO_LARGE",
-            "WAL frame exceeds 64 MiB",
-        ));
-    }
-    let mut header = [0; HEADER_LEN];
-    header[..4].copy_from_slice(&MAGIC);
-    header[4..6].copy_from_slice(&1_u16.to_le_bytes());
-    header[8..16].copy_from_slice(&(payload.len() as u64).to_le_bytes());
-    header[16..20].copy_from_slice(&cognivium_common::checksum::hash(payload).to_le_bytes());
-    Ok(header)
-}
 
 pub(crate) fn write(
     writer: &mut impl Write,
@@ -70,63 +56,4 @@ pub(crate) fn write_vectored(
         ],
     )
     .map_err(io_error)
-}
-
-pub(crate) fn recover(
-    reader: &mut impl Read,
-    segment_id: u64,
-    file_len: u64,
-    allow_tail: bool,
-) -> Result<(Vec<RecoveredFrame>, u64)> {
-    let mut frames = Vec::new();
-    let mut offset = 0_u64;
-    let corruption =
-        |offset, reason| corrupt(format!("segment {segment_id} byte {offset}: {reason}"));
-    while offset < file_len {
-        let remaining = file_len - offset;
-        if remaining < HEADER_LEN as u64 {
-            if allow_tail {
-                break;
-            }
-            return Err(corruption(offset, "incomplete header"));
-        }
-        let mut header = [0; HEADER_LEN];
-        reader.read_exact(&mut header).map_err(io_error)?;
-        if header[..4] != MAGIC || header[4..6] != 1_u16.to_le_bytes() || header[6..8] != [0; 2] {
-            return Err(corruption(
-                offset,
-                "invalid magic, version or reserved flags",
-            ));
-        }
-        let length = u64::from_le_bytes(header[8..16].try_into().expect("fixed slice"));
-        let crc = u32::from_le_bytes(header[16..20].try_into().expect("fixed slice"));
-        if length > MAX_FRAME_BYTES {
-            return Err(corruption(offset, "frame exceeds limit"));
-        }
-        let frame_len = HEADER_LEN as u64 + length + MARKER.len() as u64;
-        if remaining < frame_len {
-            if allow_tail {
-                break;
-            }
-            return Err(corruption(offset, "incomplete frame"));
-        }
-        let mut payload =
-            vec![0; usize::try_from(length).map_err(|_| corruption(offset, "length overflow"))?];
-        reader.read_exact(&mut payload).map_err(io_error)?;
-        let mut marker = [0; MARKER.len()];
-        reader.read_exact(&mut marker).map_err(io_error)?;
-        if marker != MARKER {
-            return Err(corruption(offset, "missing commit marker"));
-        }
-        if cognivium_common::checksum::hash(&payload) != crc {
-            return Err(corruption(offset, "checksum mismatch"));
-        }
-        frames.push(RecoveredFrame {
-            segment_id,
-            offset,
-            payload,
-        });
-        offset += frame_len;
-    }
-    Ok((frames, offset))
 }

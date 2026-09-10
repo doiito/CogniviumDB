@@ -8,6 +8,8 @@ use std::{
 
 mod fault_matrix;
 mod frame_oracle;
+mod frame_performance;
+mod legacy;
 mod validation;
 
 fn config() -> WalConfig {

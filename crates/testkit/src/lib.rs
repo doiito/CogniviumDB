@@ -3,6 +3,7 @@
 pub mod benchmark;
 pub mod fault;
 pub mod process;
+pub mod wal_fixture;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
