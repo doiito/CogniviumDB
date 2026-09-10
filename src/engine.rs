@@ -56,6 +56,8 @@ mod admission;
 mod admission_bench;
 mod authority;
 mod backup;
+#[cfg(all(test, feature = "fault-injection"))]
+mod checkpoint_recovery_tests;
 #[cfg(test)]
 mod graph_tests;
 mod indexes;
@@ -101,6 +103,8 @@ pub struct DatabaseConfig {
     pub recovery: RecoveryConfig,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
+    #[cfg(feature = "fault-injection")]
+    pub recovery_pack_faults: Option<cognivium_recovery_pack_local::FaultController>,
     pub max_text_bytes: usize,
     pub max_embedding_dimensions: usize,
     pub auto_promote_confidence: f32,
@@ -116,6 +120,8 @@ impl DatabaseConfig {
             recovery: RecoveryConfig::default(),
             #[cfg(feature = "fault-injection")]
             wal_faults: None,
+            #[cfg(feature = "fault-injection")]
+            recovery_pack_faults: None,
             max_text_bytes: 1024 * 1024,
             max_embedding_dimensions: 4096,
             auto_promote_confidence: 0.80,

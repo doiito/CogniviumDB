@@ -88,28 +88,48 @@ pub(super) fn publish(
     database_dir: &Path,
     config: &RecoveryPackConfig,
     last_commit_seq: u64,
+    #[cfg(feature = "fault-injection")] controller: Option<
+        cognivium_recovery_pack_local::FaultController,
+    >,
     producer: impl FnOnce(&mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<()>,
 ) -> Result<PublishedPack> {
     let mut producer = Some(producer);
     let mut callback_error = None;
+    let run = |provider_sink: &mut dyn FnMut(u64, &[u8]) -> cognivium_common::Result<()>| {
+        let mut sink = |seq, payload: &[u8]| provider_sink(seq, payload).map_err(provider_error);
+        match producer.take().expect("recovery pack producer called once")(&mut sink) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                callback_error = Some(error);
+                Err(StableError::new(
+                    "RECOVERY_PACK_PRODUCER",
+                    "recovery pack source traversal failed",
+                ))
+            }
+        }
+    };
+    #[cfg(feature = "fault-injection")]
+    let result = match controller {
+        Some(controller) => cognivium_recovery_pack_local::publish_with_faults(
+            &directory(database_dir),
+            config,
+            last_commit_seq,
+            run,
+            controller,
+        ),
+        None => cognivium_recovery_pack_local::publish(
+            &directory(database_dir),
+            config,
+            last_commit_seq,
+            run,
+        ),
+    };
+    #[cfg(not(feature = "fault-injection"))]
     let result = cognivium_recovery_pack_local::publish(
         &directory(database_dir),
         config,
         last_commit_seq,
-        |provider_sink| {
-            let mut sink =
-                |seq, payload: &[u8]| provider_sink(seq, payload).map_err(provider_error);
-            match producer.take().expect("recovery pack producer called once")(&mut sink) {
-                Ok(()) => Ok(()),
-                Err(error) => {
-                    callback_error = Some(error);
-                    Err(StableError::new(
-                        "RECOVERY_PACK_PRODUCER",
-                        "recovery pack source traversal failed",
-                    ))
-                }
-            }
-        },
+        run,
     );
     match callback_error {
         Some(error) => Err(error),

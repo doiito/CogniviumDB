@@ -486,6 +486,8 @@ pub(super) fn publish_checkpoint_pack(
         &config.data_dir,
         &config.recovery.pack,
         expected.head,
+        #[cfg(feature = "fault-injection")]
+        config.recovery_pack_faults.clone(),
         |sink| {
             visit_validated_records(config, expected, |record| {
                 let seq = record.commit_seq();
