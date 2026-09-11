@@ -32,7 +32,7 @@ metadata-only `export_view` 返回后不保留 Manifest encoded buffer，因此�
 
 `ResourceGovernorConfig` 增加 `index_artifact_load_hard_bytes`，默认 1 GiB + 8 MiB，必须非零且不大于 `retained_memory_hard_bytes`。CLI/环境变量为 `--index-artifact-load-memory-bytes` / `COGNIVIUM_INDEX_ARTIFACT_LOAD_MEMORY_BYTES`。Engine 在创建数据目录前验证该 child limit，并在构造本地 store 前从进程父池建立子池。
 
-预算不足映射为 retryable `ARTIFACT_MEMORY`，不改写为 corrupt，不 quarantine 已验证 generation，不读取 payload，不发布 catalog，不创建部分输出。Manifest 自身预算不足允许 metadata stat，但必须在文件内容 read 前失败。释放竞争 owner 后相同操作可重试。
+预算不足映射为 retryable `ARTIFACT_MEMORY`，不改写为 corrupt，不读取 payload、不发布 catalog。启动恢复打开 catalog 已激活 generation 时，该错误必须作为背压直接阻止启动，绝不能 quarantine 健康 artifact 或降级为“损坏后重建”。在线构建刚发布、但尚未写入 catalog 的同操作输出没有活动引用；为保持 generation immutability 且允许同编号重试，可以把该孤立输出移入 quarantine，但 reason 必须明确为资源失败而非校验损坏。Manifest 自身预算不足允许 metadata stat，但必须在文件内容 read 前失败。释放竞争 owner后相同操作可重试。
 
 `ArtifactLoadMemorySnapshot` 至少包含 `used/peak/limit/rejections`；Engine `/metrics` 增加 `index_artifact_load_memory` 与 `index_artifact_load_memory_rejections`。静止且没有返回 snapshot owner 时 used 必须为零。metrics 是 allocation ownership，不是 RSS、page cache 或 provider 常驻内存。
 
