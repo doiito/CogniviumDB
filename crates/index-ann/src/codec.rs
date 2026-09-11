@@ -6,6 +6,14 @@ use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
 use crate::{DocumentKey, VectorRecord};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct VectorTableShape {
+    pub records: u64,
+    pub tenant_bytes: u64,
+    pub resource_bytes: u64,
+    pub vector_elements: u64,
+}
+
 const MAGIC: &[u8; 8] = b"CGVECT01";
 const MAX_STRING_BYTES: usize = 4_096;
 
@@ -88,6 +96,44 @@ pub(crate) fn decode(
     Ok(vectors)
 }
 
+pub(crate) fn inspect(
+    spec: &VectorBuildSpec,
+    bytes: &[u8],
+    max_documents: u64,
+) -> Result<VectorTableShape> {
+    let mut reader = Reader::new(bytes)?;
+    if reader.u32()? != spec.dimension {
+        return Err(corrupt());
+    }
+    let count = reader.u64()?;
+    if count > max_documents {
+        return Err(corrupt());
+    }
+    let dimension = usize::try_from(spec.dimension).map_err(|_| corrupt())?;
+    let vector_bytes = dimension.checked_mul(4).ok_or_else(corrupt)?;
+    let mut shape = VectorTableShape {
+        records: count,
+        vector_elements: count
+            .checked_mul(u64::from(spec.dimension))
+            .ok_or_else(corrupt)?,
+        ..VectorTableShape::default()
+    };
+    for _ in 0..count {
+        shape.tenant_bytes = shape
+            .tenant_bytes
+            .checked_add(u64::try_from(reader.skip_string()?).map_err(|_| corrupt())?)
+            .ok_or_else(corrupt)?;
+        shape.resource_bytes = shape
+            .resource_bytes
+            .checked_add(u64::try_from(reader.skip_string()?).map_err(|_| corrupt())?)
+            .ok_or_else(corrupt)?;
+        reader.u64()?;
+        reader.take(vector_bytes)?;
+    }
+    reader.finish()?;
+    Ok(shape)
+}
+
 fn put_string(output: &mut Vec<u8>, value: &str) -> Result<()> {
     if value.is_empty() || value.len() > MAX_STRING_BYTES {
         return Err(limit());
@@ -155,11 +201,19 @@ impl<'a> Reader<'a> {
     }
 
     fn string(&mut self) -> Result<String> {
+        String::from_utf8(self.string_bytes()?.to_vec()).map_err(|_| corrupt())
+    }
+
+    fn string_bytes(&mut self) -> Result<&'a [u8]> {
         let length = usize::from(self.u16()?);
         if length == 0 || length > MAX_STRING_BYTES {
             return Err(corrupt());
         }
-        String::from_utf8(self.take(length)?.to_vec()).map_err(|_| corrupt())
+        self.take(length)
+    }
+
+    fn skip_string(&mut self) -> Result<usize> {
+        self.string_bytes().map(<[u8]>::len)
     }
 
     fn finish(self) -> Result<()> {

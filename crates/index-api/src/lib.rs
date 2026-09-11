@@ -293,6 +293,39 @@ pub struct VectorPoint {
     pub vector: Vec<f32>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VectorMemoryInput {
+    pub point_count: u64,
+    pub tenant_bytes: u64,
+    pub resource_id_bytes: u64,
+    pub vector_elements: u64,
+}
+
+impl VectorMemoryInput {
+    pub fn from_points(points: &[VectorPoint]) -> Result<Self> {
+        let mut value = Self::default();
+        for point in points {
+            value.point_count = value
+                .point_count
+                .checked_add(1)
+                .ok_or_else(|| memory::contract("vector point count overflow"))?;
+            value.tenant_bytes = value
+                .tenant_bytes
+                .checked_add(memory::to_u64(point.tenant.as_str().len())?)
+                .ok_or_else(|| memory::contract("vector tenant bytes overflow"))?;
+            value.resource_id_bytes = value
+                .resource_id_bytes
+                .checked_add(memory::to_u64(point.resource_id.as_str().len())?)
+                .ok_or_else(|| memory::contract("vector resource bytes overflow"))?;
+            value.vector_elements = value
+                .vector_elements
+                .checked_add(memory::to_u64(point.vector.len())?)
+                .ok_or_else(|| memory::contract("vector element count overflow"))?;
+        }
+        Ok(value)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VectorBuildSpec {
     pub dimension: u32,
@@ -326,7 +359,7 @@ pub trait VectorAlgorithm: Send + Sync + std::fmt::Debug {
     fn build_memory(
         &self,
         _spec: &VectorBuildSpec,
-        _points: &[VectorPoint],
+        _input: VectorMemoryInput,
     ) -> Result<memory::IndexMemoryEstimate> {
         Err(memory::contract_required("vector algorithm build"))
     }

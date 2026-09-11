@@ -24,6 +24,12 @@ macro_rules! string_id {
             pub fn as_str(&self) -> &str {
                 &self.0
             }
+
+            /// Heap payload owned by this identifier. Collection and allocator
+            /// overhead is charged by the owning runtime.
+            pub fn allocation_bytes(&self) -> usize {
+                self.0.capacity()
+            }
         }
     };
 }

@@ -2,6 +2,7 @@ use cognivium_common::Result;
 use cognivium_index_api::{VectorBuildSpec, VectorMetric};
 use cognivium_types::{ResourceId, TenantId};
 
+use crate::memory::GraphShape;
 use crate::{Graph, Node, corrupt, entries, invalid_spec, lookup, validate_spec};
 
 const MAGIC: &[u8; 8] = b"CGVGRPH1";
@@ -101,6 +102,67 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Graph> {
     })
 }
 
+pub(crate) fn inspect(bytes: &[u8]) -> Result<(VectorBuildSpec, GraphShape)> {
+    let mut reader = Reader::new(bytes)?;
+    let dimension = reader.u32()?;
+    let metric = match reader.u8()? {
+        0 => VectorMetric::Cosine,
+        1 => VectorMetric::L2,
+        _ => return Err(corrupt()),
+    };
+    let spec = VectorBuildSpec {
+        dimension,
+        metric,
+        max_neighbors: reader.u16()?,
+        max_layers: reader.u8()?,
+        build_seed: reader.u64()?,
+    };
+    validate_spec(&spec).map_err(|_| corrupt())?;
+    let node_count = usize::try_from(reader.u32()?).map_err(|_| corrupt())?;
+    validate_minimum_size(reader.remaining(), node_count, &spec)?;
+    let vector_bytes = usize::try_from(dimension)
+        .ok()
+        .and_then(|value| value.checked_mul(4))
+        .ok_or_else(corrupt)?;
+    let mut shape = GraphShape {
+        nodes: u64::try_from(node_count).map_err(|_| corrupt())?,
+        vector_elements: u64::try_from(node_count)
+            .ok()
+            .and_then(|count| count.checked_mul(u64::from(dimension)))
+            .ok_or_else(corrupt)?,
+        ..GraphShape::default()
+    };
+    for _ in 0..node_count {
+        shape.tenant_bytes = shape
+            .tenant_bytes
+            .checked_add(u64::try_from(reader.skip_string()?).map_err(|_| corrupt())?)
+            .ok_or_else(corrupt)?;
+        shape.resource_bytes = shape
+            .resource_bytes
+            .checked_add(u64::try_from(reader.skip_string()?).map_err(|_| corrupt())?)
+            .ok_or_else(corrupt)?;
+        let level = reader.u8()?;
+        if level >= spec.max_layers {
+            return Err(corrupt());
+        }
+        reader.take(vector_bytes)?;
+        for _ in 0..=level {
+            let count = usize::from(reader.u16()?);
+            if count > usize::from(spec.max_neighbors) {
+                return Err(corrupt());
+            }
+            shape.layers = shape.layers.checked_add(1).ok_or_else(corrupt)?;
+            shape.neighbors = shape
+                .neighbors
+                .checked_add(u64::try_from(count).map_err(|_| corrupt())?)
+                .ok_or_else(corrupt)?;
+            reader.take(count.checked_mul(4).ok_or_else(corrupt)?)?;
+        }
+    }
+    reader.finish()?;
+    Ok((spec, shape))
+}
+
 fn validate_minimum_size(
     remaining: usize,
     node_count: usize,
@@ -197,11 +259,19 @@ impl<'a> Reader<'a> {
     }
 
     fn string(&mut self) -> Result<String> {
+        String::from_utf8(self.string_bytes()?.to_vec()).map_err(|_| corrupt())
+    }
+
+    fn string_bytes(&mut self) -> Result<&'a [u8]> {
         let length = usize::from(self.u16()?);
         if length == 0 || length > MAX_STRING_BYTES {
             return Err(corrupt());
         }
-        String::from_utf8(self.take(length)?.to_vec()).map_err(|_| corrupt())
+        self.take(length)
+    }
+
+    fn skip_string(&mut self) -> Result<usize> {
+        self.string_bytes().map(<[u8]>::len)
     }
 
     fn finish(self) -> Result<()> {

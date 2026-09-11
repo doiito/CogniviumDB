@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
 
 mod codec;
+mod memory;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use cognivium_common::{Digest, Result, StableError};
+use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
-    FormatVersion, VectorAlgorithm, VectorBuildSpec, VectorCandidateIndex, VectorPoint,
-    vector_distance,
+    FormatVersion, VectorAlgorithm, VectorBuildSpec, VectorCandidateIndex, VectorMemoryInput,
+    VectorPoint, vector_distance,
 };
 use cognivium_types::{ProviderId, ResourceId, TenantId};
 
@@ -210,6 +212,10 @@ impl VectorCandidateIndex for Graph {
         }
         Ok(())
     }
+
+    fn resident_memory_bytes(&self) -> Result<u64> {
+        memory::resident(self)
+    }
 }
 
 #[derive(Debug)]
@@ -234,6 +240,14 @@ impl VectorAlgorithm for DeterministicLayeredGraph {
 
     fn validate(&self, spec: &VectorBuildSpec) -> Result<()> {
         validate_spec(spec)
+    }
+
+    fn build_memory(
+        &self,
+        spec: &VectorBuildSpec,
+        input: VectorMemoryInput,
+    ) -> Result<IndexMemoryEstimate> {
+        memory::build(spec, input)
     }
 
     fn build(&self, spec: &VectorBuildSpec, points: &[VectorPoint]) -> Result<Vec<u8>> {
@@ -310,6 +324,18 @@ impl VectorAlgorithm for DeterministicLayeredGraph {
         }
         graph.verify()?;
         Ok(Box::new(graph))
+    }
+
+    fn open_memory(&self, spec: &VectorBuildSpec, artifact: &[u8]) -> Result<IndexMemoryEstimate> {
+        validate_spec(spec)?;
+        let (encoded_spec, shape) = codec::inspect(artifact)?;
+        if &encoded_spec != spec {
+            return Err(StableError::new(
+                "VECTOR_ARTIFACT_MISMATCH",
+                "vector graph spec does not match artifact",
+            ));
+        }
+        memory::open(shape, artifact.len())
     }
 }
 
@@ -515,12 +541,18 @@ mod tests {
         let algorithm = algorithm();
         let spec = spec(VectorMetric::L2);
         let points = points();
+        let build_plan = algorithm
+            .build_memory(&spec, VectorMemoryInput::from_points(&points).unwrap())
+            .unwrap();
         let first = algorithm.build(&spec, &points).unwrap();
+        assert!(u64::try_from(first.capacity()).unwrap() <= build_plan.retained_bytes);
         let mut reversed = points.clone();
         reversed.reverse();
         assert_eq!(first, algorithm.build(&spec, &reversed).unwrap());
 
+        let open_plan = algorithm.open_memory(&spec, &first).unwrap();
         let graph = algorithm.open(&spec, &first).unwrap();
+        assert!(graph.resident_memory_bytes().unwrap() <= open_plan.retained_bytes);
         graph.verify().unwrap();
         let tenant = TenantId::parse("tenant-a").unwrap();
         let query = [7.2, 1.0];
