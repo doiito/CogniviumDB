@@ -3,12 +3,12 @@ set -euo pipefail
 source ./scripts/lib/gates.sh
 require_gate_tools rg find sort wc cargo
 
-max_rust_source_lines=3000
-source_files="$(find src crates -type f -name '*.rs' -print | sort)"
+max_source_lines=3000
+source_files="$(find src crates sdk scripts tests -type f \( -name '*.rs' -o -name '*.go' -o -name '*.java' -o -name '*.c' -o -name '*.h' -o -name '*.sh' \) -print | sort)"
 while IFS= read -r source_file; do
   source_lines="$(wc -l <"${source_file}")"
-  if (( source_lines > max_rust_source_lines )); then
-    echo "architecture violation: ${source_file} has ${source_lines} lines; maximum is ${max_rust_source_lines}" >&2
+  if (( source_lines > max_source_lines )); then
+    echo "architecture violation: ${source_file} has ${source_lines} lines; maximum is ${max_source_lines}" >&2
     exit 1
   fi
 done <<<"${source_files}"
@@ -71,4 +71,4 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
 cargo metadata --offline --no-deps --format-version 1 >/dev/null
 gate_reject_matches 'architecture violation: storage CRC must use the common checksum adapter' \
   -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local crates/recovery-pack-local Cargo.toml
-echo 'ARCHITECTURE PASS: source size, dependency direction and safe-core boundaries'
+echo 'ARCHITECTURE PASS: cross-language source size, dependency direction and safe-core boundaries'

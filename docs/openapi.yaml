@@ -2,9 +2,36 @@ openapi: 3.1.0
 info:
   title: CogniviumDB API
   version: 0.1.0
+  description: All /v1 clients may send X-Cognivium-Protocol-Version 1 and every /v1 response returns the selected version. Unsupported non-empty versions fail before business handling with a structured error.
+  x-cognivium-protocol-version: "1"
 servers:
   - url: http://127.0.0.1:8080
 components:
+  parameters:
+    ProtocolVersion:
+      in: header
+      name: X-Cognivium-Protocol-Version
+      required: false
+      description: Omit for legacy v1 compatibility or send the exact value 1.
+      schema: { type: string, enum: ["1"] }
+  headers:
+    ProtocolVersion:
+      description: Selected wire protocol major version.
+      required: true
+      schema: { type: string, const: "1" }
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [code, retryable, message, trace_id, details]
+      properties:
+        code: { type: string }
+        retryable: { type: boolean }
+        message: { type: string }
+        trace_id: { type: string }
+        details:
+          type: object
+          additionalProperties: { type: string }
+      additionalProperties: true
   securitySchemes:
     bearerAuth:
       type: http

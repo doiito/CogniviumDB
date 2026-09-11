@@ -1,0 +1,360 @@
+package io.cogniviumdb;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import javax.net.ssl.HttpsURLConnection;
+
+public final class CogniviumClient implements AutoCloseable {
+    public static final String PROTOCOL_VERSION = "1";
+    public static final String PROTOCOL_VERSION_HEADER = "X-Cognivium-Protocol-Version";
+    private static final int MAX_IDEMPOTENCY_KEY_BYTES = 512;
+
+    private final ClientConfig config;
+    private final Tls12SocketFactory tlsFactory;
+    private final AtomicBoolean closed = new AtomicBoolean();
+
+    public CogniviumClient(ClientConfig config) throws ClientException {
+        if (config == null) {
+            throw new ClientException(ClientException.Kind.CONFIGURATION, "config is required");
+        }
+        this.config = config;
+        try {
+            this.tlsFactory = new Tls12SocketFactory(HttpsURLConnection.getDefaultSSLSocketFactory());
+        } catch (RuntimeException error) {
+            throw new ClientException(ClientException.Kind.CONFIGURATION, "TLS initialization failed", error);
+        }
+    }
+
+    public Response execute(Endpoint endpoint, byte[] jsonBody, RequestOptions options)
+            throws ClientException, ApiException {
+        if (endpoint == null || options == null) {
+            throw invalid("endpoint and options are required");
+        }
+        if (closed.get()) {
+            throw invalid("client is closed");
+        }
+        validateRequest(endpoint, jsonBody, options);
+        if (jsonBody != null && jsonBody.length > config.maxRequestBytes()) {
+            throw new ClientException(ClientException.Kind.REQUEST_TOO_LARGE,
+                    "request exceeds " + config.maxRequestBytes() + " bytes");
+        }
+        long deadlineNanos = System.nanoTime() + millisToNanos(effectiveTimeout(options));
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(trimSlash(config.baseUri().toASCIIString()) + endpoint.pathAndQuery());
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestMethod(endpoint.method());
+            connection.setConnectTimeout(Math.min(config.connectTimeoutMillis(), remainingMillis(deadlineNanos)));
+            connection.setReadTimeout(remainingMillis(deadlineNanos));
+            connection.setRequestProperty("Authorization", "Bearer " + config.bearerToken());
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("User-Agent", config.userAgent());
+            connection.setRequestProperty(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION);
+            if (connection instanceof HttpsURLConnection) {
+                ((HttpsURLConnection) connection).setSSLSocketFactory(tlsFactory);
+            }
+            if (jsonBody != null) {
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json");
+                String key = options.idempotencyKey();
+                if (key != null) {
+                    connection.setRequestProperty("Idempotency-Key", key);
+                }
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(jsonBody);
+                }
+            } else {
+                connection.connect();
+            }
+            connection.setReadTimeout(remainingMillis(deadlineNanos));
+            int status = connection.getResponseCode();
+            String version = connection.getHeaderField(PROTOCOL_VERSION_HEADER);
+            if (!PROTOCOL_VERSION.equals(version)) {
+                connection.disconnect();
+                throw new ClientException(ClientException.Kind.PROTOCOL,
+                        "missing or unsupported response protocol version " + version);
+            }
+            long declaredLength = connection.getContentLengthLong();
+            if (declaredLength > config.maxResponseBytes()) {
+                connection.disconnect();
+                throw new ClientException(ClientException.Kind.RESPONSE_TOO_LARGE,
+                        "response exceeds " + config.maxResponseBytes() + " bytes");
+            }
+            connection.setReadTimeout(remainingMillis(deadlineNanos));
+            InputStream stream = responseStream(connection, status);
+            byte[] body = stream == null ? new byte[0] : readBounded(stream, config.maxResponseBytes());
+            if (body.length != 0 && !"application/json".equals(mediaType(connection.getContentType()))) {
+                throw new ClientException(ClientException.Kind.PROTOCOL,
+                        "non-empty response is not application/json");
+            }
+            if (status < 200 || status >= 300) {
+                throw apiError(status, body);
+            }
+            return new Response(status, version, connection.getHeaderField("X-Request-ID"), body);
+        } catch (SocketTimeoutException error) {
+            throw new ClientException(ClientException.Kind.TIMEOUT, "request deadline exceeded", error);
+        } catch (ClientException | ApiException error) {
+            throw error;
+        } catch (IOException error) {
+            throw new ClientException(ClientException.Kind.TRANSPORT, "HTTP transport failed", error);
+        }
+    }
+
+    public Response execute(Endpoint endpoint, String jsonBody, RequestOptions options)
+            throws ClientException, ApiException {
+        return execute(endpoint,
+                jsonBody == null ? null : jsonBody.getBytes(StandardCharsets.UTF_8), options);
+    }
+
+    public Response ingest(String idempotencyKey, String jsonBody) throws ClientException, ApiException {
+        return execute(Endpoint.ingest(), jsonBody, RequestOptions.idempotent(idempotencyKey));
+    }
+
+    public Response query(String jsonBody) throws ClientException, ApiException {
+        return execute(Endpoint.query(), jsonBody, RequestOptions.defaults());
+    }
+
+    public Response graphRag(String jsonBody) throws ClientException, ApiException {
+        return execute(Endpoint.graphRag(), jsonBody, RequestOptions.defaults());
+    }
+
+    public Response verifyAnswer(String jsonBody) throws ClientException, ApiException {
+        return execute(Endpoint.verifyAnswer(), jsonBody, RequestOptions.defaults());
+    }
+
+    public Response upsertResource(String idempotencyKey, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(Endpoint.upsertResource(), jsonBody, RequestOptions.idempotent(idempotencyKey));
+    }
+
+    public Response getResource(String id, Long snapshotSeq) throws ClientException, ApiException {
+        return execute(Endpoint.getResource(id, snapshotSeq), (byte[]) null, RequestOptions.defaults());
+    }
+
+    public Response deleteResource(String id, String idempotencyKey, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(Endpoint.deleteResource(id), jsonBody, RequestOptions.idempotent(idempotencyKey));
+    }
+
+    public Response searchResources(String jsonBody) throws ClientException, ApiException {
+        return execute(Endpoint.searchResources(), jsonBody, RequestOptions.defaults());
+    }
+
+    public Response upsertMemory(String idempotencyKey, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(Endpoint.upsertMemory(), jsonBody, RequestOptions.idempotent(idempotencyKey));
+    }
+
+    public Response listMemories(String agentId) throws ClientException, ApiException {
+        return execute(Endpoint.listMemories(agentId), (byte[]) null, RequestOptions.defaults());
+    }
+
+    public Response deleteMemory(String id, String idempotencyKey, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(Endpoint.deleteMemory(id), jsonBody, RequestOptions.idempotent(idempotencyKey));
+    }
+
+    public Response outbox(String consumer, Long afterSeq, Integer limit)
+            throws ClientException, ApiException {
+        return execute(Endpoint.outbox(consumer, afterSeq, limit), (byte[]) null, RequestOptions.defaults());
+    }
+
+    public Response ackOutbox(String idempotencyKey, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(Endpoint.ackOutbox(), jsonBody, RequestOptions.idempotent(idempotencyKey));
+    }
+
+    @Override
+    public void close() {
+        closed.set(true);
+    }
+
+    @Override
+    public String toString() {
+        return "CogniviumClient{config=" + config + '}';
+    }
+
+    private void validateRequest(Endpoint endpoint, byte[] body, RequestOptions options)
+            throws ClientException {
+        if (endpoint.bodyPolicy() == Endpoint.BodyPolicy.REQUIRED && body == null) {
+            throw invalid("this endpoint requires a JSON body");
+        }
+        if (endpoint.bodyPolicy() == Endpoint.BodyPolicy.FORBIDDEN && body != null) {
+            throw invalid("this endpoint does not accept a body");
+        }
+        String key = options.idempotencyKey();
+        if (endpoint.requiresIdempotency() && key == null) {
+            throw invalid("this endpoint requires an idempotency key");
+        }
+        if (!endpoint.requiresIdempotency() && key != null) {
+            throw invalid("idempotency key is not accepted by this endpoint");
+        }
+        if (key != null && (key.isEmpty()
+                || key.getBytes(StandardCharsets.UTF_8).length > MAX_IDEMPOTENCY_KEY_BYTES
+                || containsControl(key))) {
+            throw invalid("idempotency key must be 1..=512 bytes without controls");
+        }
+        if (options.timeoutMillis() < 0 || options.timeoutMillis() > config.requestTimeoutMillis()) {
+            throw invalid("request timeout must not exceed the configured client timeout");
+        }
+    }
+
+    private int effectiveTimeout(RequestOptions options) {
+        return options.timeoutMillis() == 0 ? config.requestTimeoutMillis() : options.timeoutMillis();
+    }
+
+    private static byte[] readBounded(InputStream input, int maximum) throws IOException, ClientException {
+        try (InputStream source = input; ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maximum, 8192))) {
+            byte[] buffer = new byte[8192];
+            int total = 0;
+            while (true) {
+                int read = source.read(buffer);
+                if (read < 0) {
+                    return output.toByteArray();
+                }
+                total = Math.addExact(total, read);
+                if (total > maximum) {
+                    throw new ClientException(ClientException.Kind.RESPONSE_TOO_LARGE,
+                            "response exceeds " + maximum + " bytes");
+                }
+                output.write(buffer, 0, read);
+            }
+        } catch (ArithmeticException error) {
+            throw new ClientException(ClientException.Kind.RESPONSE_TOO_LARGE,
+                    "response length overflow", error);
+        }
+    }
+
+    private static InputStream responseStream(HttpURLConnection connection, int status)
+            throws IOException {
+        if (status < 400) {
+            return connection.getInputStream();
+        }
+        InputStream stream = connection.getErrorStream();
+        if (stream != null) {
+            return stream;
+        }
+        try {
+            return connection.getInputStream();
+        } catch (IOException error) {
+            stream = connection.getErrorStream();
+            if (stream != null) {
+                return stream;
+            }
+            throw error;
+        }
+    }
+
+    private static ApiException apiError(int status, byte[] body) throws ClientException {
+        String json = decodeUtf8(body);
+        Map<String, Object> object = JsonObjectParser.parse(json);
+        String code = requiredString(object, "code");
+        String message = requiredString(object, "message");
+        String traceId = requiredString(object, "trace_id");
+        Object retry = object.get("retryable");
+        if (!(retry instanceof Boolean)) {
+            throw new ClientException(ClientException.Kind.PROTOCOL,
+                    "error retryable field must be boolean");
+        }
+        Map<String, String> details = new LinkedHashMap<String, String>();
+        Object rawDetails = object.get("details");
+        if (rawDetails != null) {
+            if (!(rawDetails instanceof Map)) {
+                throw new ClientException(ClientException.Kind.PROTOCOL,
+                        "error details field must be an object");
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> values = (Map<String, Object>) rawDetails;
+            for (Map.Entry<String, Object> entry : values.entrySet()) {
+                if (!(entry.getValue() instanceof String)) {
+                    throw new ClientException(ClientException.Kind.PROTOCOL,
+                            "error detail values must be strings");
+                }
+                details.put(entry.getKey(), (String) entry.getValue());
+            }
+        }
+        return new ApiException(status, code, ((Boolean) retry).booleanValue(), message,
+                traceId, Collections.unmodifiableMap(details), body);
+    }
+
+    private static String requiredString(Map<String, Object> object, String field)
+            throws ClientException {
+        Object value = object.get(field);
+        if (!(value instanceof String) || ((String) value).isEmpty()) {
+            throw new ClientException(ClientException.Kind.PROTOCOL,
+                    "error " + field + " field must be a non-empty string");
+        }
+        return (String) value;
+    }
+
+    private static String decodeUtf8(byte[] input) throws ClientException {
+        try {
+            CharBuffer decoded = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(input));
+            return decoded.toString();
+        } catch (CharacterCodingException error) {
+            throw new ClientException(ClientException.Kind.PROTOCOL,
+                    "response is not valid UTF-8", error);
+        }
+    }
+
+    private static int remainingMillis(long deadlineNanos) throws SocketTimeoutException {
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0L) {
+            throw new SocketTimeoutException("request deadline exceeded");
+        }
+        long millis = (remaining + 999999L) / 1000000L;
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(1L, millis));
+    }
+
+    private static long millisToNanos(int millis) throws ClientException {
+        try {
+            return Math.multiplyExact((long) millis, 1000000L);
+        } catch (ArithmeticException error) {
+            throw invalid("request timeout overflow");
+        }
+    }
+
+    private static String trimSlash(String value) {
+        return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
+    }
+
+    private static String mediaType(String value) {
+        if (value == null) {
+            return "";
+        }
+        int separator = value.indexOf(';');
+        return (separator < 0 ? value : value.substring(0, separator)).trim().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private static boolean containsControl(String value) {
+        for (int index = 0; index < value.length(); index++) {
+            char current = value.charAt(index);
+            if (current < 0x20 || current == 0x7f) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static ClientException invalid(String message) {
+        return new ClientException(ClientException.Kind.INVALID_REQUEST, message);
+    }
+}

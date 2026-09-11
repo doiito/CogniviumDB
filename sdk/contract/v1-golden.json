@@ -1,0 +1,27 @@
+{
+  "protocol_version": "1",
+  "resource_path": {
+    "id": "urn:资源/a?x#y",
+    "snapshot_seq": 7,
+    "path_and_query": "/v1/resources/urn:%E8%B5%84%E6%BA%90%2Fa%3Fx%23y?snapshot_seq=7"
+  },
+  "outbox_path": {
+    "consumer": "worker/a & b",
+    "after_seq": 3,
+    "limit": 10,
+    "path_and_query": "/v1/events/outbox?consumer=worker%2Fa%20%26%20b&after_seq=3&limit=10"
+  },
+  "server_error": {
+    "status": 503,
+    "body": {
+      "code": "STORAGE_BACKPRESSURE",
+      "retryable": true,
+      "message": "设备繁忙",
+      "trace_id": "trace-1",
+      "details": {
+        "class": "interactive"
+      },
+      "future_field": "must be preserved in raw body"
+    }
+  }
+}

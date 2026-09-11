@@ -1,0 +1,164 @@
+package io.cogniviumdb;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+public final class Endpoint {
+    enum BodyPolicy {
+        REQUIRED,
+        FORBIDDEN
+    }
+
+    private static final int MAX_PATH_SEGMENT_BYTES = 4096;
+    private static final int MAX_QUERY_VALUE_BYTES = 16 * 1024;
+
+    private final String method;
+    private final String pathAndQuery;
+    private final boolean requiresIdempotency;
+    private final BodyPolicy bodyPolicy;
+
+    private Endpoint(String method, String pathAndQuery, boolean requiresIdempotency, BodyPolicy bodyPolicy) {
+        this.method = method;
+        this.pathAndQuery = pathAndQuery;
+        this.requiresIdempotency = requiresIdempotency;
+        this.bodyPolicy = bodyPolicy;
+    }
+
+    public static Endpoint ingest() {
+        return fixed("POST", "/v1/knowledge/external-observations", true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint graphRag() {
+        return fixed("POST", "/v1/retrieval/graph-rag", false, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint verifyAnswer() {
+        return fixed("POST", "/v1/knowledge/verify-answer", false, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint query() {
+        return fixed("POST", "/v1/query", false, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint upsertResource() {
+        return fixed("POST", "/v1/resources", true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint getResource(String id, Long snapshotSeq) throws ClientException {
+        String path = "/v1/resources/" + encode(id, MAX_PATH_SEGMENT_BYTES, "resource ID");
+        if (snapshotSeq != null) {
+            if (snapshotSeq.longValue() < 0L) {
+                throw invalid("snapshot sequence must not be negative");
+            }
+            path += "?snapshot_seq=" + snapshotSeq;
+        }
+        return fixed("GET", path, false, BodyPolicy.FORBIDDEN);
+    }
+
+    public static Endpoint deleteResource(String id) throws ClientException {
+        return fixed("DELETE", "/v1/resources/" + encode(id, MAX_PATH_SEGMENT_BYTES, "resource ID"), true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint searchResources() {
+        return fixed("POST", "/v1/resources/search", false, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint upsertMemory() {
+        return fixed("POST", "/v1/memories", true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint listMemories(String agentId) throws ClientException {
+        if (agentId == null || agentId.isEmpty()) {
+            return fixed("GET", "/v1/memories", false, BodyPolicy.FORBIDDEN);
+        }
+        return fixed("GET", "/v1/memories?agent_id=" + encode(agentId, MAX_QUERY_VALUE_BYTES, "agent ID"), false, BodyPolicy.FORBIDDEN);
+    }
+
+    public static Endpoint deleteMemory(String id) throws ClientException {
+        return fixed("DELETE", "/v1/memories/" + encode(id, MAX_PATH_SEGMENT_BYTES, "memory ID"), true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint outbox(String consumer, Long afterSeq, Integer limit) throws ClientException {
+        List<String> query = new ArrayList<String>();
+        if (consumer != null && !consumer.isEmpty()) {
+            query.add("consumer=" + encode(consumer, MAX_QUERY_VALUE_BYTES, "consumer"));
+        }
+        if (afterSeq != null) {
+            if (afterSeq.longValue() < 0L) {
+                throw invalid("after sequence must not be negative");
+            }
+            query.add("after_seq=" + afterSeq);
+        }
+        if (limit != null) {
+            if (limit.intValue() < 1 || limit.intValue() > 10000) {
+                throw invalid("outbox limit must be within 1..=10000");
+            }
+            query.add("limit=" + limit);
+        }
+        StringBuilder path = new StringBuilder("/v1/events/outbox");
+        for (int index = 0; index < query.size(); index++) {
+            path.append(index == 0 ? '?' : '&').append(query.get(index));
+        }
+        return fixed("GET", path.toString(), false, BodyPolicy.FORBIDDEN);
+    }
+
+    public static Endpoint ackOutbox() {
+        return fixed("POST", "/v1/events/outbox/ack", true, BodyPolicy.REQUIRED);
+    }
+
+    String method() {
+        return method;
+    }
+
+    String pathAndQuery() {
+        return pathAndQuery;
+    }
+
+    boolean requiresIdempotency() {
+        return requiresIdempotency;
+    }
+
+    BodyPolicy bodyPolicy() {
+        return bodyPolicy;
+    }
+
+    private static Endpoint fixed(String method, String path, boolean idempotency, BodyPolicy policy) {
+        return new Endpoint(method, path, idempotency, policy);
+    }
+
+    private static String encode(String value, int maximum, String name) throws ClientException {
+        if (value == null || value.isEmpty()) {
+            throw invalid(name + " is required");
+        }
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > maximum) {
+            throw invalid(name + " exceeds " + maximum + " bytes");
+        }
+        ByteArrayOutputStream output = new ByteArrayOutputStream(bytes.length);
+        char[] hexadecimal = "0123456789ABCDEF".toCharArray();
+        for (byte signed : bytes) {
+            int current = signed & 0xff;
+            if (isUnreserved(current) || current == ':') {
+                output.write(current);
+            } else {
+                output.write('%');
+                output.write(hexadecimal[current >>> 4]);
+                output.write(hexadecimal[current & 0x0f]);
+            }
+        }
+        return new String(output.toByteArray(), StandardCharsets.US_ASCII);
+    }
+
+    private static boolean isUnreserved(int value) {
+        return value >= 'a' && value <= 'z'
+                || value >= 'A' && value <= 'Z'
+                || value >= '0' && value <= '9'
+                || value == '-' || value == '.' || value == '_' || value == '~';
+    }
+
+    private static ClientException invalid(String message) {
+        return new ClientException(ClientException.Kind.INVALID_REQUEST, message);
+    }
+}

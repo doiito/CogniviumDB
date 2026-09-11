@@ -1,0 +1,219 @@
+package io.cogniviumdb;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public final class ClientContractTest {
+    private ClientContractTest() {}
+
+    public static void main(String[] arguments) throws Exception {
+        if (arguments.length != 1) {
+            throw new AssertionError("golden contract path is required");
+        }
+        goldenPaths(arguments[0]);
+        configurationAndRedaction();
+        httpContract();
+        timeoutIsNotRetried();
+    }
+
+    private static void goldenPaths(String path) throws Exception {
+        String source = new String(Files.readAllBytes(Paths.get(path)), StandardCharsets.UTF_8);
+        Map<String, Object> root = JsonObjectParser.parse(source);
+        equal("1", root.get("protocol_version"), "protocol version");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> resource = (Map<String, Object>) root.get("resource_path");
+        Endpoint endpoint = Endpoint.getResource((String) resource.get("id"),
+                Long.valueOf((String) resource.get("snapshot_seq")));
+        equal(resource.get("path_and_query"), endpoint.pathAndQuery(), "resource path");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> outbox = (Map<String, Object>) root.get("outbox_path");
+        endpoint = Endpoint.outbox((String) outbox.get("consumer"),
+                Long.valueOf((String) outbox.get("after_seq")),
+                Integer.valueOf((String) outbox.get("limit")));
+        equal(outbox.get("path_and_query"), endpoint.pathAndQuery(), "outbox path");
+    }
+
+    private static void configurationAndRedaction() throws Exception {
+        expectClientKind(ClientException.Kind.CONFIGURATION, new CheckedAction() {
+            @Override public void run() throws Exception {
+                ClientConfig.builder("http://example.com", "secret-token")
+                        .allowInsecureLoopback(true).build();
+            }
+        });
+        ClientConfig config = ClientConfig.builder("https://db.example", "secret-token").build();
+        ClientConfig.builder("https://db.example", "密钥值").build();
+        CogniviumClient client = new CogniviumClient(config);
+        if (config.toString().contains("secret-token") || client.toString().contains("secret-token")) {
+            throw new AssertionError("token leaked from toString");
+        }
+        client.close();
+        expectClientKind(ClientException.Kind.INVALID_REQUEST, new CheckedAction() {
+            @Override public void run() throws Exception {
+                client.query("{}");
+            }
+        });
+        expectClientKind(ClientException.Kind.PROTOCOL, new CheckedAction() {
+            @Override public void run() throws Exception {
+                JsonObjectParser.parse("{\"x\":null,\"x\":1}");
+            }
+        });
+        expectClientKind(ClientException.Kind.PROTOCOL, new CheckedAction() {
+            @Override public void run() throws Exception {
+                JsonObjectParser.parse("{\"x\":١}");
+            }
+        });
+    }
+
+    private static void httpContract() throws Exception {
+        final AtomicInteger queryCalls = new AtomicInteger();
+        final byte[] error = ("{\"code\":\"STORAGE_BACKPRESSURE\",\"retryable\":true,"
+                + "\"message\":\"设备繁忙\",\"trace_id\":\"trace-1\","
+                + "\"details\":{\"class\":\"interactive\"},\"future_field\":\"kept\"}")
+                .getBytes(StandardCharsets.UTF_8);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/query", new HttpHandler() {
+            @Override public void handle(HttpExchange exchange) throws IOException {
+                queryCalls.incrementAndGet();
+                equal("1", exchange.getRequestHeaders().getFirst(CogniviumClient.PROTOCOL_VERSION_HEADER), "request version");
+                if ("Bearer secret-token".equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+                    respond(exchange, 503, error, true);
+                } else {
+                    byte[] unauthorized = ("{\"code\":\"UNAUTHORIZED\",\"retryable\":false,"
+                            + "\"message\":\"unauthorized\",\"trace_id\":\"trace-auth\",\"details\":{}}")
+                            .getBytes(StandardCharsets.UTF_8);
+                    respond(exchange, 401, unauthorized, true);
+                }
+            }
+        });
+        server.createContext("/v1/retrieval/graph-rag", new HttpHandler() {
+            @Override public void handle(HttpExchange exchange) throws IOException {
+                respond(exchange, 200, new byte[65], true);
+            }
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            CogniviumClient client = new CogniviumClient(ClientConfig.builder(base, "secret-token")
+                    .allowInsecureLoopback(true).maxRequestBytes(64).maxResponseBytes(4096).build());
+            try {
+                client.query("{\"cypher\":\"RETURN 1\"}");
+                throw new AssertionError("server error accepted");
+            } catch (ApiException failure) {
+                equal("STORAGE_BACKPRESSURE", failure.getCode(), "error code");
+                equal("interactive", failure.getDetails().get("class"), "error detail");
+                if (!failure.isRetryable() || !new String(failure.getRawBody(), StandardCharsets.UTF_8).contains("future_field")) {
+                    throw new AssertionError("error fidelity lost");
+                }
+            }
+            expectClientKind(ClientException.Kind.REQUEST_TOO_LARGE, new CheckedAction() {
+                @Override public void run() throws Exception {
+                    client.query("{\"cypher\":\"" + repeat('x', 80) + "\"}");
+                }
+            });
+            expectClientKind(ClientException.Kind.RESPONSE_TOO_LARGE, new CheckedAction() {
+                @Override public void run() throws Exception {
+                    CogniviumClient bounded = new CogniviumClient(ClientConfig.builder(base, "secret-token")
+                            .allowInsecureLoopback(true).maxResponseBytes(64).build());
+                    bounded.graphRag("{}");
+                }
+            });
+            final Endpoint get = Endpoint.getResource("id", null);
+            expectClientKind(ClientException.Kind.INVALID_REQUEST, new CheckedAction() {
+                @Override public void run() throws Exception {
+                    client.execute(get, "{}", RequestOptions.defaults());
+                }
+            });
+            CogniviumClient unauthorized = new CogniviumClient(ClientConfig.builder(base, "wrong-token")
+                    .allowInsecureLoopback(true).build());
+            try {
+                unauthorized.query("{}");
+                throw new AssertionError("authorization failure accepted");
+            } catch (ApiException failure) {
+                equal("UNAUTHORIZED", failure.getCode(), "authorization error code");
+            } finally {
+                unauthorized.close();
+            }
+            equal(Integer.valueOf(2), Integer.valueOf(queryCalls.get()), "query call count");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void timeoutIsNotRetried() throws Exception {
+        final AtomicInteger calls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/query", new HttpHandler() {
+            @Override public void handle(HttpExchange exchange) throws IOException {
+                calls.incrementAndGet();
+                try {
+                    Thread.sleep(100L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                respond(exchange, 200, "{}".getBytes(StandardCharsets.UTF_8), true);
+            }
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            final CogniviumClient client = new CogniviumClient(ClientConfig.builder(base, "secret-token")
+                    .allowInsecureLoopback(true).requestTimeoutMillis(1000).build());
+            expectClientKind(ClientException.Kind.TIMEOUT, new CheckedAction() {
+                @Override public void run() throws Exception {
+                    client.execute(Endpoint.query(), "{}", RequestOptions.defaults().withTimeoutMillis(10));
+                }
+            });
+            Thread.sleep(120L);
+            equal(Integer.valueOf(1), Integer.valueOf(calls.get()), "retry count");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void respond(HttpExchange exchange, int status, byte[] body, boolean version) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        if (version) {
+            exchange.getResponseHeaders().set(CogniviumClient.PROTOCOL_VERSION_HEADER, "1");
+        }
+        exchange.sendResponseHeaders(status, body.length);
+        try (OutputStream output = exchange.getResponseBody()) {
+            output.write(body);
+        }
+    }
+
+    private static String repeat(char value, int count) {
+        StringBuilder output = new StringBuilder(count);
+        for (int index = 0; index < count; index++) {
+            output.append(value);
+        }
+        return output.toString();
+    }
+
+    private static void expectClientKind(ClientException.Kind kind, CheckedAction action) throws Exception {
+        try {
+            action.run();
+            throw new AssertionError("expected client failure " + kind);
+        } catch (ClientException failure) {
+            equal(kind, failure.getKind(), "client failure kind");
+        }
+    }
+
+    private static void equal(Object expected, Object actual, String name) {
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError(name + ": expected " + expected + ", got " + actual);
+        }
+    }
+
+    private interface CheckedAction {
+        void run() throws Exception;
+    }
+}

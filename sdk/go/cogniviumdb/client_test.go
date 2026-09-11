@@ -1,0 +1,224 @@
+package cogniviumdb
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type goldenContract struct {
+	ProtocolVersion string `json:"protocol_version"`
+	ResourcePath    struct {
+		ID           string `json:"id"`
+		SnapshotSeq  uint64 `json:"snapshot_seq"`
+		PathAndQuery string `json:"path_and_query"`
+	} `json:"resource_path"`
+	OutboxPath struct {
+		Consumer     string `json:"consumer"`
+		AfterSeq     uint64 `json:"after_seq"`
+		Limit        int    `json:"limit"`
+		PathAndQuery string `json:"path_and_query"`
+	} `json:"outbox_path"`
+	ServerError struct {
+		Status int             `json:"status"`
+		Body   json.RawMessage `json:"body"`
+	} `json:"server_error"`
+}
+
+func loadGolden(t *testing.T) goldenContract {
+	t.Helper()
+	data, err := os.ReadFile("../../contract/v1-golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var golden goldenContract
+	if err := json.Unmarshal(data, &golden); err != nil {
+		t.Fatal(err)
+	}
+	return golden
+}
+
+func TestGoldenPathsAndConfiguration(t *testing.T) {
+	golden := loadGolden(t)
+	if golden.ProtocolVersion != ProtocolVersion {
+		t.Fatalf("protocol version %q", golden.ProtocolVersion)
+	}
+	resource, err := GetResourceEndpoint(golden.ResourcePath.ID, &golden.ResourcePath.SnapshotSeq)
+	if err != nil || resource.pathAndQuery != golden.ResourcePath.PathAndQuery {
+		t.Fatalf("resource endpoint: %#v %v", resource, err)
+	}
+	outbox, err := OutboxEndpoint(golden.OutboxPath.Consumer, &golden.OutboxPath.AfterSeq, golden.OutboxPath.Limit)
+	if err != nil || outbox.pathAndQuery != golden.OutboxPath.PathAndQuery {
+		t.Fatalf("outbox endpoint: %#v %v", outbox, err)
+	}
+	if _, err := NewClient(Config{BaseURL: "http://example.com", BearerToken: "secret-token", AllowInsecureLoopback: true}); err == nil {
+		t.Fatal("non-loopback HTTP accepted")
+	}
+	if _, err := NewClient(Config{BaseURL: "https://db.example?", BearerToken: "secret-token"}); err == nil {
+		t.Fatal("base URL with an empty query marker accepted")
+	}
+	client, err := NewClient(Config{BaseURL: "https://db.example", BearerToken: "secret-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(client.String(), "secret-token") {
+		t.Fatal("token leaked from String")
+	}
+}
+
+func TestRequestContractErrorAndBounds(t *testing.T) {
+	golden := loadGolden(t)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Header.Get(ProtocolVersionHeader) != ProtocolVersion || request.Header.Get("Authorization") != "Bearer secret-token" {
+			t.Error("protocol or auth header mismatch")
+		}
+		writer.Header().Set(ProtocolVersionHeader, ProtocolVersion)
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(golden.ServerError.Status)
+		_, _ = writer.Write(golden.ServerError.Body)
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{BaseURL: server.URL, BearerToken: "secret-token", AllowInsecureLoopback: true, MaxRequestBytes: 32, MaxResponseBytes: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Do(context.Background(), QueryEndpoint(), map[string]string{"cypher": "RETURN 1"}, RequestOptions{})
+	var apiError *APIError
+	if !errors.As(err, &apiError) || apiError.Code != "STORAGE_BACKPRESSURE" || !apiError.Retryable || apiError.Details["class"] != "interactive" {
+		t.Fatalf("unexpected API error: %#v", err)
+	}
+	if !strings.Contains(string(apiError.RawBody), "future_field") {
+		t.Fatal("unknown error field was not retained")
+	}
+	_, err = client.Do(context.Background(), QueryEndpoint(), map[string]string{"cypher": strings.Repeat("x", 64)}, RequestOptions{})
+	var clientError *ClientError
+	if !errors.As(err, &clientError) || clientError.Kind != FailureRequestTooLarge {
+		t.Fatalf("expected request limit, got %#v", err)
+	}
+	resource, _ := GetResourceEndpoint("id", nil)
+	_, err = client.Do(context.Background(), resource, map[string]string{}, RequestOptions{})
+	if !errors.As(err, &clientError) || clientError.Kind != FailureInvalidRequest {
+		t.Fatalf("expected body policy, got %#v", err)
+	}
+}
+
+func TestTimeoutAndRedirectNeverRetryOrLeakToken(t *testing.T) {
+	var slowCalls atomic.Int32
+	slow := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		slowCalls.Add(1)
+		time.Sleep(100 * time.Millisecond)
+		writer.Header().Set(ProtocolVersionHeader, ProtocolVersion)
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte("{}"))
+	}))
+	defer slow.Close()
+	client, err := NewClient(Config{BaseURL: slow.URL, BearerToken: "secret-token", AllowInsecureLoopback: true, RequestTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Do(context.Background(), QueryEndpoint(), map[string]string{"cypher": "RETURN 1"}, RequestOptions{Timeout: 10 * time.Millisecond})
+	var clientError *ClientError
+	if !errors.As(err, &clientError) || clientError.Kind != FailureTimeout {
+		t.Fatalf("expected timeout, got %#v", err)
+	}
+	time.Sleep(120 * time.Millisecond)
+	if slowCalls.Load() != 1 {
+		t.Fatalf("request retried %d times", slowCalls.Load())
+	}
+
+	var destinationCalls atomic.Int32
+	destination := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		destinationCalls.Add(1)
+		if request.Header.Get("Authorization") != "" {
+			t.Error("authorization leaked across redirect")
+		}
+	}))
+	defer destination.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Location", destination.URL)
+		writer.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer redirect.Close()
+	redirectClient, err := NewClient(Config{BaseURL: redirect.URL, BearerToken: "secret-token", AllowInsecureLoopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = redirectClient.Do(context.Background(), QueryEndpoint(), map[string]string{"cypher": "RETURN 1"}, RequestOptions{})
+	if destinationCalls.Load() != 0 {
+		t.Fatal("redirect was followed")
+	}
+}
+
+func TestResponseLimitAndMissingVersionFailClosed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		if request.URL.Query().Get("large") == "true" {
+			writer.Header().Set(ProtocolVersionHeader, ProtocolVersion)
+			_, _ = writer.Write([]byte(strings.Repeat("x", 65)))
+			return
+		}
+		_, _ = writer.Write([]byte("{}"))
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{BaseURL: server.URL, BearerToken: "secret-token", AllowInsecureLoopback: true, MaxResponseBytes: 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Do(context.Background(), QueryEndpoint(), map[string]string{}, RequestOptions{})
+	var clientError *ClientError
+	if !errors.As(err, &clientError) || clientError.Kind != FailureProtocol {
+		t.Fatalf("expected protocol error, got %#v", err)
+	}
+	large := QueryEndpoint()
+	large.pathAndQuery += "?large=true"
+	_, err = client.Do(context.Background(), large, map[string]string{}, RequestOptions{})
+	if !errors.As(err, &clientError) || clientError.Kind != FailureResponseTooLarge {
+		t.Fatalf("expected response limit, got %#v", err)
+	}
+}
+
+func TestMalformedErrorAndInvalidUTF8FailClosed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set(ProtocolVersionHeader, ProtocolVersion)
+		writer.Header().Set("Content-Type", "application/json")
+		if request.Header.Get("X-Test-Invalid-UTF8") == "true" {
+			_, _ = writer.Write([]byte{0xff})
+			return
+		}
+		writer.WriteHeader(http.StatusInternalServerError)
+		_, _ = writer.Write([]byte(`{"code":"BROKEN","message":"broken","trace_id":"trace"}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{BaseURL: server.URL, BearerToken: "secret-token", AllowInsecureLoopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Do(context.Background(), QueryEndpoint(), map[string]string{}, RequestOptions{})
+	var clientError *ClientError
+	if !errors.As(err, &clientError) || clientError.Kind != FailureProtocol {
+		t.Fatalf("malformed error envelope accepted: %#v", err)
+	}
+
+	client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		request.Header.Set("X-Test-Invalid-UTF8", "true")
+		return http.DefaultTransport.RoundTrip(request)
+	})
+	var destination map[string]any
+	err = client.Query(context.Background(), map[string]string{}, &destination)
+	if !errors.As(err, &clientError) || clientError.Kind != FailureProtocol {
+		t.Fatalf("invalid UTF-8 accepted: %#v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return function(request)
+}

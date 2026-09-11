@@ -30,6 +30,13 @@ jobs:
         with:
           toolchain: 1.94.1
           components: rustfmt,clippy
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
       - uses: Swatinem/rust-cache@v2
       - name: Prepare locked dependencies for offline gates
         run: cargo fetch --locked
@@ -40,6 +47,10 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --all-targets
       - run: cargo build --locked --workspace --profile production
+      - name: Verify Rust, Go and Java 8 SDK contracts
+        run: ./scripts/check-client-sdk.sh
+      - name: Run cross-language SDK E2E on the native architecture
+        run: ./scripts/test-client-sdk-e2e.sh
       - name: Run isolated publication fault and process recovery gates
         run: ./scripts/test-publication-faults.sh
       - name: Check out pinned previous writer for downgrade rejection

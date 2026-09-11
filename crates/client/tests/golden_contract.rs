@@ -1,0 +1,115 @@
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
+use cognivium_client::{
+    Client, ClientConfig, ClientError, Endpoint, PROTOCOL_VERSION, RequestOptions, Transport,
+    TransportFuture, TransportRequest, TransportResponse,
+};
+use serde_json::Value;
+
+#[derive(Clone)]
+struct GoldenTransport {
+    status: u16,
+    body: Vec<u8>,
+    observed: Arc<Mutex<Vec<TransportRequest>>>,
+}
+
+impl fmt::Debug for GoldenTransport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GoldenTransport")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Transport for GoldenTransport {
+    fn execute(&self, request: TransportRequest) -> TransportFuture<'_> {
+        self.observed.lock().unwrap().push(request);
+        let response = TransportResponse::new(
+            self.status,
+            [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                (
+                    "x-cognivium-protocol-version".to_owned(),
+                    PROTOCOL_VERSION.to_owned(),
+                ),
+            ],
+            self.body.clone(),
+        );
+        Box::pin(async move { Ok(response) })
+    }
+}
+
+fn golden() -> Value {
+    serde_json::from_str(include_str!("../../../sdk/contract/v1-golden.json")).unwrap()
+}
+
+#[tokio::test]
+async fn shared_golden_contract_matches_paths_headers_and_server_errors() {
+    let golden = golden();
+    assert_eq!(golden["protocol_version"], PROTOCOL_VERSION);
+    let resource = &golden["resource_path"];
+    let resource_endpoint = Endpoint::get_resource(
+        resource["id"].as_str().unwrap(),
+        resource["snapshot_seq"].as_u64(),
+    )
+    .unwrap();
+    assert_eq!(
+        resource_endpoint.path_and_query(),
+        resource["path_and_query"].as_str().unwrap()
+    );
+    let outbox = &golden["outbox_path"];
+    let outbox_endpoint = Endpoint::outbox(
+        outbox["consumer"].as_str(),
+        outbox["after_seq"].as_u64(),
+        outbox["limit"].as_u64().map(|value| value as usize),
+    )
+    .unwrap();
+    assert_eq!(
+        outbox_endpoint.path_and_query(),
+        outbox["path_and_query"].as_str().unwrap()
+    );
+
+    let server = &golden["server_error"];
+    let body = serde_json::to_vec(&server["body"]).unwrap();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let transport = Arc::new(GoldenTransport {
+        status: server["status"].as_u64().unwrap() as u16,
+        body,
+        observed: observed.clone(),
+    });
+    let config = ClientConfig::builder("https://db.example", "secret-token")
+        .build()
+        .unwrap();
+    let client = Client::with_transport(config, transport);
+    let error = client
+        .execute(
+            &Endpoint::query(),
+            Some(&serde_json::json!({"cypher": "RETURN 1"})),
+            RequestOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    let ClientError::Server(error) = error else {
+        panic!("expected shared server error, got {error:?}");
+    };
+    assert_eq!(error.status, 503);
+    assert_eq!(error.code, "STORAGE_BACKPRESSURE");
+    assert!(error.retryable);
+    assert_eq!(error.message, "设备繁忙");
+    assert_eq!(error.details["class"], "interactive");
+    assert!(
+        String::from_utf8(error.raw_body)
+            .unwrap()
+            .contains("future_field")
+    );
+
+    let request = observed.lock().unwrap().pop().unwrap();
+    assert!(request.headers.iter().any(|header| {
+        header
+            .name()
+            .eq_ignore_ascii_case("x-cognivium-protocol-version")
+            && header.value() == PROTOCOL_VERSION
+    }));
+}

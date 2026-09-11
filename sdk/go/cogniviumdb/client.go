@@ -1,0 +1,264 @@
+package cogniviumdb
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	ProtocolVersion       = "1"
+	ProtocolVersionHeader = "X-Cognivium-Protocol-Version"
+	maxIdempotencyBytes   = 512
+)
+
+type Client struct {
+	config validatedConfig
+	http   *http.Client
+}
+
+type RequestOptions struct {
+	IdempotencyKey string
+	Timeout        time.Duration
+}
+
+type Response struct {
+	Status          int
+	ProtocolVersion string
+	TraceID         string
+	Body            []byte
+}
+
+func NewClient(config Config) (*Client, error) {
+	validated, err := config.validate()
+	if err != nil {
+		return nil, err
+	}
+	return &Client{
+		config: validated,
+		http: &http.Client{
+			Transport: validated.transport,
+			Timeout:   validated.requestTimeout,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}, nil
+}
+
+func (client *Client) String() string {
+	return fmt.Sprintf("CogniviumDBClient{baseURL=%s, bearerToken=[REDACTED]}", client.config.baseURL.Redacted())
+}
+
+func (client *Client) Do(ctx context.Context, endpoint Endpoint, body any, options RequestOptions) (*Response, error) {
+	if ctx == nil {
+		return nil, invalidRequest("context is required")
+	}
+	hasBody := body != nil
+	if endpoint.bodyPolicy == bodyRequired && !hasBody {
+		return nil, invalidRequest("this endpoint requires a JSON body")
+	}
+	if endpoint.bodyPolicy == bodyForbidden && hasBody {
+		return nil, invalidRequest("this endpoint does not accept a body")
+	}
+	if err := validateOptions(endpoint, options, client.config.requestTimeout); err != nil {
+		return nil, err
+	}
+	var encoded []byte
+	var err error
+	if body != nil {
+		encoded, err = json.Marshal(body)
+		if err != nil {
+			return nil, invalidRequest("request is not valid JSON: " + err.Error())
+		}
+		if int64(len(encoded)) > client.config.maxRequestBytes {
+			return nil, &ClientError{Kind: FailureRequestTooLarge, Message: fmt.Sprintf("request exceeds %d bytes", client.config.maxRequestBytes)}
+		}
+	}
+	requestURL := strings.TrimSuffix(client.config.baseURL.String(), "/") + endpoint.pathAndQuery
+	request, err := http.NewRequestWithContext(ctx, endpoint.method, requestURL, bytes.NewReader(encoded))
+	if err != nil {
+		return nil, invalidRequest(err.Error())
+	}
+	request.Header.Set("Authorization", "Bearer "+client.config.bearerToken)
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", client.config.userAgent)
+	request.Header.Set(ProtocolVersionHeader, ProtocolVersion)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if options.IdempotencyKey != "" {
+		request.Header.Set("Idempotency-Key", options.IdempotencyKey)
+	}
+	timeout := options.Timeout
+	if timeout == 0 {
+		timeout = client.config.requestTimeout
+	}
+	requestContext, cancel := context.WithTimeout(request.Context(), timeout)
+	defer cancel()
+	request = request.WithContext(requestContext)
+	response, err := client.http.Do(request)
+	if err != nil {
+		kind := FailureTransport
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(requestContext.Err(), context.DeadlineExceeded) {
+			kind = FailureTimeout
+		}
+		return nil, &ClientError{Kind: kind, Message: err.Error(), Cause: err}
+	}
+	defer response.Body.Close()
+	if response.ContentLength > client.config.maxResponseBytes {
+		return nil, &ClientError{Kind: FailureResponseTooLarge, Message: fmt.Sprintf("response exceeds %d bytes", client.config.maxResponseBytes)}
+	}
+	limited := io.LimitReader(response.Body, client.config.maxResponseBytes+1)
+	responseBody, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, &ClientError{Kind: FailureTransport, Message: err.Error(), Cause: err}
+	}
+	if int64(len(responseBody)) > client.config.maxResponseBytes {
+		return nil, &ClientError{Kind: FailureResponseTooLarge, Message: fmt.Sprintf("response exceeds %d bytes", client.config.maxResponseBytes)}
+	}
+	version := response.Header.Get(ProtocolVersionHeader)
+	if version != ProtocolVersion {
+		return nil, &ClientError{Kind: FailureProtocol, Message: fmt.Sprintf("unsupported or missing response protocol version %q", version)}
+	}
+	if len(responseBody) != 0 && mediaType(response.Header.Get("Content-Type")) != "application/json" {
+		return nil, &ClientError{Kind: FailureProtocol, Message: "non-empty response is not application/json"}
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, decodeAPIError(response.StatusCode, responseBody)
+	}
+	return &Response{
+		Status:          response.StatusCode,
+		ProtocolVersion: version,
+		TraceID:         response.Header.Get("X-Request-ID"),
+		Body:            responseBody,
+	}, nil
+}
+
+func (client *Client) DoJSON(ctx context.Context, endpoint Endpoint, request, destination any, options RequestOptions) error {
+	response, err := client.Do(ctx, endpoint, request, options)
+	if err != nil {
+		return err
+	}
+	if destination == nil {
+		return invalidRequest("response destination is required")
+	}
+	if !utf8.Valid(response.Body) {
+		return &ClientError{Kind: FailureProtocol, Message: "response is not valid UTF-8"}
+	}
+	if err := json.Unmarshal(response.Body, destination); err != nil {
+		return &ClientError{Kind: FailureProtocol, Message: "response is not valid JSON", Cause: err}
+	}
+	return nil
+}
+
+func (client *Client) Ingest(ctx context.Context, key string, request, destination any) error {
+	return client.DoJSON(ctx, IngestEndpoint(), request, destination, RequestOptions{IdempotencyKey: key})
+}
+
+func (client *Client) Query(ctx context.Context, request, destination any) error {
+	return client.DoJSON(ctx, QueryEndpoint(), request, destination, RequestOptions{})
+}
+
+func (client *Client) GraphRAG(ctx context.Context, request, destination any) error {
+	return client.DoJSON(ctx, GraphRAGEndpoint(), request, destination, RequestOptions{})
+}
+
+func (client *Client) VerifyAnswer(ctx context.Context, request, destination any) error {
+	return client.DoJSON(ctx, VerifyAnswerEndpoint(), request, destination, RequestOptions{})
+}
+
+func (client *Client) UpsertResource(ctx context.Context, key string, request, destination any) error {
+	return client.DoJSON(ctx, UpsertResourceEndpoint(), request, destination, RequestOptions{IdempotencyKey: key})
+}
+
+func (client *Client) GetResource(ctx context.Context, id string, snapshotSeq *uint64, destination any) error {
+	endpoint, err := GetResourceEndpoint(id, snapshotSeq)
+	if err != nil {
+		return err
+	}
+	return client.DoJSON(ctx, endpoint, nil, destination, RequestOptions{})
+}
+
+func (client *Client) DeleteResource(ctx context.Context, id, key string, request, destination any) error {
+	endpoint, err := DeleteResourceEndpoint(id)
+	if err != nil {
+		return err
+	}
+	return client.DoJSON(ctx, endpoint, request, destination, RequestOptions{IdempotencyKey: key})
+}
+
+func (client *Client) SearchResources(ctx context.Context, request, destination any) error {
+	return client.DoJSON(ctx, SearchResourcesEndpoint(), request, destination, RequestOptions{})
+}
+
+func (client *Client) UpsertMemory(ctx context.Context, key string, request, destination any) error {
+	return client.DoJSON(ctx, UpsertMemoryEndpoint(), request, destination, RequestOptions{IdempotencyKey: key})
+}
+
+func (client *Client) ListMemories(ctx context.Context, agentID string, destination any) error {
+	endpoint, err := ListMemoriesEndpoint(agentID)
+	if err != nil {
+		return err
+	}
+	return client.DoJSON(ctx, endpoint, nil, destination, RequestOptions{})
+}
+
+func (client *Client) DeleteMemory(ctx context.Context, id, key string, request, destination any) error {
+	endpoint, err := DeleteMemoryEndpoint(id)
+	if err != nil {
+		return err
+	}
+	return client.DoJSON(ctx, endpoint, request, destination, RequestOptions{IdempotencyKey: key})
+}
+
+func (client *Client) Outbox(ctx context.Context, consumer string, afterSeq *uint64, limit int, destination any) error {
+	endpoint, err := OutboxEndpoint(consumer, afterSeq, limit)
+	if err != nil {
+		return err
+	}
+	return client.DoJSON(ctx, endpoint, nil, destination, RequestOptions{})
+}
+
+func (client *Client) AckOutbox(ctx context.Context, key string, request, destination any) error {
+	return client.DoJSON(ctx, AckOutboxEndpoint(), request, destination, RequestOptions{IdempotencyKey: key})
+}
+
+func (client *Client) CloseIdleConnections() {
+	client.http.CloseIdleConnections()
+}
+
+func validateOptions(endpoint Endpoint, options RequestOptions, configuredTimeout time.Duration) error {
+	key := options.IdempotencyKey
+	if key != "" && (len(key) > maxIdempotencyBytes || containsControl(key)) {
+		return invalidRequest("idempotency key must be 1..=512 bytes without control characters")
+	}
+	if endpoint.requiresIdempotency && key == "" {
+		return invalidRequest("this endpoint requires an idempotency key")
+	}
+	if !endpoint.requiresIdempotency && key != "" {
+		return invalidRequest("idempotency key is not accepted by this endpoint")
+	}
+	if options.Timeout < 0 || options.Timeout > configuredTimeout {
+		return invalidRequest("request timeout must be positive and not exceed the client timeout")
+	}
+	return nil
+}
+
+func invalidRequest(message string) error {
+	return &ClientError{Kind: FailureInvalidRequest, Message: message}
+}
+
+func mediaType(value string) string {
+	if separator := strings.IndexByte(value, ';'); separator >= 0 {
+		value = value[:separator]
+	}
+	return strings.TrimSpace(strings.ToLower(value))
+}
