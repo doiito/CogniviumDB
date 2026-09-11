@@ -24,12 +24,14 @@ Columnar 与 recovery pack 的 writer 配置分别保存 probe key；既有配�
 
 算法固定为两个短路阶段，所有索引、乘加和采样位置使用 checked/有界 `usize`：
 
-1. 少于 128 bytes 直接拒绝。对整页最多均匀采 256 个 byte；不同 byte 不超过 144 时尝试压缩，保留当前低基数行为。
-2. 高基数时，从页首和页尾各取至多 512-byte 窗口。每个窗口顺序观察相邻 2-byte anchor，用 256-entry、固定 1 KiB 的栈上表保存同 anchor 的最近位置；散列碰撞只覆盖候选，不能产生肯定结论。发现重复 anchor 后，对该距离最多均匀比较 64 对 byte；至少 36 对相等才尝试。每页最多验证 8 个候选距离，达到上限或成功即停止。
+1. 少于 128 bytes 直接拒绝。从页首、约 1/3、约 2/3 和页尾各观察至多 64 个连续 byte，总计至多 256 byte；重叠位置允许重复计入但不能越界。不同 byte 不超过 144 时尝试压缩。连续小窗口避免 16/32/64 KiB 页的 64/128/256 采样步长与每四 byte 噪声位置发生系统性混叠，同时覆盖分散位置而不是只观察页首。
+2. 高基数时，从页首和页尾各取至多 512-byte 窗口。以每个窗口的首个 2-byte anchor 为基准，顺序寻找同 anchor 的后续位置；每次复现形成一个候选 lag，并对该 lag 最多均匀比较 64 对 byte，至少 36 对相等才尝试。每个窗口最多验证 8 个候选，达到上限或成功即停止。随机窗口通常没有 anchor 复现，因此不清零表、不计算逐位置 hash，也不进入相关性比较。
 
-因此最坏工作量与页大小无关：256 个 byte sample、至多 1,022 个 anchor、至多 512 个相关性 byte 比较和两次 1 KiB 表清零；没有二次循环、输入相关分配或未界定搜索。`period=251` 在 512-byte 窗口内产生相同 anchor 和强相关；75% 结构化 mixed 页在 lag 64 上超过阈值；随机页偶然重复 2-byte anchor 后仍会因相关性不足而拒绝。
+因此最坏工作量与页大小无关：256 个 byte observation、至多 1,020 个直接 2-byte anchor 比较、至多 1,024 个相关性 byte 比较；没有二次循环、输入相关分配或大块栈清零。`period=251` 在 512-byte 窗口内复现首 anchor 并产生强相关；75% 结构化 mixed 页由分散连续窗口的低基数短路接受；随机页以高概率在 anchor 搜索后拒绝。
 
-散列只用于寻找待验证候选，最终判断始终比较原 byte，不能把 hash collision 当作重复证明。采样、little-endian anchor 和阈值是跨架构逻辑；x86-64/ARM64 必须对固定和随机语料得到相同决策。编译器自动向量化可以使用，禁止为了该探针加入手写 SIMD、`unsafe` 或 `target-cpu=native`。
+anchor 相等和最终相关性始终比较原 byte，不存在把 hash collision 当作重复证明的路径。窗口位置、little-endian anchor 和阈值是跨架构逻辑；x86-64/ARM64 必须对固定和随机语料得到相同决策。编译器自动向量化可以使用，禁止为了该探针加入手写 SIMD、`unsafe` 或 `target-cpu=native`。
+
+第一版 256-entry anchor table 原型在完整 16 KiB/LZ4 随机 writer 路径的本机拒绝性运行中产生约 23.9% 均值回归，超过 5%/10% 门禁，故未作为最终算法接受。该失败数据不作为通过报告发布；以上无表方案必须重新通过同一门禁，不能以持久文件 `sync_all` 噪声代替 CPU 裁决。
 
 ### 3. 接受、回退与兼容
 
@@ -47,7 +49,7 @@ metrics 同时记录 probe 调用/input bytes、prescreen rejection、codec atte
 
 ## 验收与性能门禁
 
-正确性必须覆盖：0/127/128 byte 边界、单 byte、全部 256 byte、period 64/251、mixed、确定性随机、首尾窗口、collision、候选上限、同输入重复与多线程确定性；注册表的身份、容量、共享后注册及未知 key；Columnar/recovery pack 的 accepted/rejected/fallback/error 计账；既有 Raw/Zstandard/LZ4 digest；损坏与资源拒绝路径。
+正确性必须覆盖：0/127/128 byte 边界、单 byte、全部 256 byte、period 64/251、mixed、确定性随机、四个分散 observation 窗口、首尾 correlation 窗口、候选上限、同输入重复与多线程确定性；注册表的身份、容量、共享后注册及未知 key；Columnar/recovery pack 的 accepted/rejected/fallback/error 计账；既有 Raw/Zstandard/LZ4 digest；损坏与资源拒绝路径。
 
 CPU component benchmark 在 production profile 下对 16/32/64 KiB 的 repeated、periodic251、mixed 和 random 各做至少 30 个交替配对样本，保存原始值和 95% 区间。必须同时报告 probe-only 与完整 encode/CRC，不能用成功压缩页掩盖随机页回归。随机页完整 writer CPU 均值回归目标不超过 5%，95% 区间上界不超过 10%；若失败则缩小窗口/候选或保留旧探针。
 
