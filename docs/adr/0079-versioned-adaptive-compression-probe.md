@@ -1,6 +1,6 @@
 # ADR 0079：版本化自适应压缩探针与 HDD 假阴性治理
 
-- 状态：Accepted，设计冻结；实现与性能证据待完成
+- 状态：Implemented；本机功能/CPU/持久文件门禁通过，原生 ARM64 与目标物理 HDD 认证待外部环境
 - 日期：2026-09-11
 - 关联：ADR-0031、0043、0048、0066、0067、0078
 
@@ -64,3 +64,9 @@ x86-64 与 ARM64 原生 job 都要运行 probe oracle、完整 workspace、auto/
 3. Columnar 与 recovery pack 接入配置、预检、usage 和兼容 digest；再扩展 CLI/E2E 配置回归。
 4. 增加 probe-only、完整 encode 和持久文件 A/B；依据随机页回归裁决窗口/候选参数，不修改阈值迁就分数。
 5. 更新正式运维、性能与需求追踪；原生双架构和目标物理 HDD 通过前保持显式 adaptive、默认 Raw。
+
+## 实施与证据
+
+SPI、注册表、runtime、Columnar/recovery pack 接入、预检、usage、兼容与随机/并发 oracle 已实现。第一版 anchor table 因随机完整 writer CPU 回归超门禁而被拒绝；最终无表算法的 6 个随机 case 均满足均值≤5%、95% 上界≤10%。period=251 持久文件减少 96.7%～98.5%，mixed 减少 15.7%～41.2%，随机页保持 Raw 且不调用 codec。三份 production 原始报告、SHA-256、完整门禁和复现命令见[自适应压缩探测器验证记录](../COMPRESSION_PROBE_VERIFICATION.md)。
+
+本机 `/dev/sdd1` 是 WSL2 `ROTA=1 Virtual Disk`，立即重开 physical read bytes 为零；原生 ARM64 和目标物理 HDD 的 cold/warm、超内存、维护干扰与长稳证据仍保持开放，默认压缩仍为 Raw。

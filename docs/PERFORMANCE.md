@@ -598,3 +598,11 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 repeated 的 2.12 MB Raw group 使用 LZ4 后为 46,137/38,329/34,361 B；write+sync 相对 Raw 配对均值改善 49.98%/46.36%/46.69%，warm reopen/decode 改善 40.93%/44.61%/37.72%，全部区间上界小于零。Zstandard 文件更小，64 KiB 的整体写/读也更优；CPU-only 对照显示 LZ4 主要在 16/32 KiB encode 较快，decode 并非更快。mixed/random 被 adaptive prescreen 拒绝并生成逐 byte Raw，LZ4 的时间区间跨零。
 
 设备是 WSL2 `ROTA=1 Virtual Disk`，主机非独占且 read physical bytes 全为零；因此只把 LZ4保留为显式候选，默认仍为 Raw。该证据不关闭物理 HDD cold/warm、超缓存、维护干扰、长稳或原生 ARM64 门禁，也不授权启用 io_uring、Direct I/O 或自定义 SIMD。
+
+### 版本化自适应压缩探测器（ADR-0079）
+
+日期：2026-09-11。完整方法、原始报告、SHA-256、正确性和复现见[探测器验证记录](COMPRESSION_PROBE_VERIFICATION.md)。probe-only production 对照覆盖 16/32/64 KiB × repeated/periodic251/mixed/random，每 case 30 对、每样本 512 次；最终策略对前三类返回 true、对 random 返回 false。随机探测绝对 P50 约 0.50～0.52 µs/页，不能用相对 probe-only 百分比替代完整 writer 裁决。
+
+完整 512 × 4 KiB writer CPU 路径包含 probe、选择的 codec、所有 authority/payload/page/group CRC 和 immutable parts 构造。随机页的 LZ4/Zstandard 六项均保持 Raw 且 codec calls=0，均值变化为 -0.07%～+3.37%，95% 上界最高 +4.92%，通过均值≤5%、上界≤10%的硬门禁。首个 1 KiB anchor-table 原型曾产生约 +23.9% 均值回归，已被相同门禁拒绝并改为无表算法。
+
+持久 `/dev/sdd1` ext4 的 fresh-file/`sync_all`/立即重开对照显示：period=251 的 2.12 MB 旧 Raw group 使用新策略后为 32,409～70,073 B，减少 96.7%～98.5%；mixed 为 1,247,284～1,791,328 B，减少 15.7%～41.2%；random 文件、摘要和写入量逐 byte 相同。结构化页新增真实 codec 工作，且共享虚拟盘计时抖动明显，所以不声称 write latency 全面改善；physical read bytes 全为零，也不构成物理 HDD cold-read 或原生 ARM64 认证。Raw 继续为默认。
