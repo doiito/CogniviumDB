@@ -2,12 +2,14 @@
 
 mod codec;
 mod config;
+mod memory;
 mod model;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
+use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
     Analyzer, AnalyzerRegistry, ArtifactSnapshot, CapabilitySet, ConsistencyCapability,
     DeltaOperation, FormatVersion, FullTextMode, Index, IndexBuildOutput, IndexBuilder, IndexDelta,
@@ -354,9 +356,19 @@ impl Index for Bm25Index {
         }
         Ok(())
     }
+
+    fn resident_memory_bytes(&self) -> Result<u64> {
+        let overlay = self.overlay()?;
+        memory::resident(&self.base, &overlay)
+    }
 }
 
 impl MutableIndex for Bm25Index {
+    fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
+        let overlay = self.overlay()?;
+        memory::apply(&self.base, &overlay, self.analyzer.as_ref(), deltas)
+    }
+
     fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
         let mut overlay = self
             .overlay
@@ -594,6 +606,16 @@ impl IndexProvider for Bm25IndexProvider {
         Ok(digest)
     }
 
+    fn build_memory(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        deltas: &[IndexDelta],
+    ) -> Result<IndexMemoryEstimate> {
+        let (_, analyzer) = self.validated(descriptor, normalized_config)?;
+        memory::build(analyzer.as_ref(), deltas)
+    }
+
     fn create(
         &self,
         descriptor: IndexDescriptor,
@@ -697,6 +719,16 @@ impl IndexProvider for Bm25IndexProvider {
         };
         index.verify()?;
         Ok(Box::new(index))
+    }
+
+    fn open_memory(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        artifact: &ArtifactSnapshot,
+    ) -> Result<IndexMemoryEstimate> {
+        self.validated(descriptor, normalized_config)?;
+        memory::open(artifact)
     }
 }
 
@@ -1125,10 +1157,13 @@ mod tests {
             &config,
             &[delta(1, "tenant-a", "doc-1", "old database")],
         );
-        output
+        let replacement = delta(2, "tenant-a", "doc-1", "replacement agent");
+        let apply_plan = output
             .index
-            .apply(&[delta(2, "tenant-a", "doc-1", "replacement agent")])
+            .apply_memory(std::slice::from_ref(&replacement))
             .unwrap();
+        output.index.apply(&[replacement]).unwrap();
+        assert!(output.index.resident_memory_bytes().unwrap() <= apply_plan.retained_bytes);
         assert!(
             search(
                 output.index.as_ref(),
@@ -1183,7 +1218,24 @@ mod tests {
     #[test]
     fn artifact_round_trip_is_deterministic_and_query_equivalent() {
         let (provider, descriptor, config) = setup(b"{}");
-        let output = build(&provider, descriptor.clone(), &config, &fixture());
+        let values = fixture();
+        let build_plan = provider
+            .build_memory(&descriptor, &config, &values)
+            .unwrap();
+        let output = build(&provider, descriptor.clone(), &config, &values);
+        let output_ownership = cognivium_index_api::memory::checked_add(
+            output.index.resident_memory_bytes().unwrap(),
+            cognivium_index_api::memory::artifact_file_map_memory_bytes(
+                output
+                    .artifact_files
+                    .iter()
+                    .map(|(name, bytes)| (name.len(), bytes.capacity())),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(output.index.resident_memory_bytes().unwrap() <= build_plan.retained_bytes);
+        assert!(output_ownership <= build_plan.peak_bytes);
         let original = search(
             output.index.as_ref(),
             "tenant-a",
@@ -1213,9 +1265,13 @@ mod tests {
         let artifact = store
             .open(&manifest.body.seed.key, &manifest.manifest_digest)
             .unwrap();
+        let open_plan = provider
+            .open_memory(&descriptor, &config, &artifact)
+            .unwrap();
         let reopened = provider
             .open(descriptor.clone(), &config, artifact)
             .unwrap();
+        assert!(reopened.resident_memory_bytes().unwrap() <= open_plan.retained_bytes);
         let recovered = search(
             reopened.as_ref(),
             "tenant-a",
@@ -1226,7 +1282,7 @@ mod tests {
         assert_eq!(original.scores, recovered.scores);
         reopened.verify().unwrap();
 
-        let reversed = fixture().into_iter().rev().collect::<Vec<_>>();
+        let reversed = values.into_iter().rev().collect::<Vec<_>>();
         let second = build(&provider, descriptor, &config, &reversed);
         assert_eq!(output.artifact_files, second.artifact_files);
     }

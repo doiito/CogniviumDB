@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
 use cognivium_common::{Digest, Result, StableError};
+use cognivium_index_api::memory::{
+    IndexMemoryEstimate, MemoryEstimator, checked_add, checked_mul, to_u64,
+};
 use cognivium_index_api::{AnalyzedToken, Analyzer, AnalyzerLimits, FormatVersion};
 use cognivium_types::ProviderId;
 
@@ -62,6 +65,27 @@ impl Analyzer for UnicodeAnalyzer {
 
     fn config_digest(&self) -> Digest {
         self.config_digest.clone()
+    }
+
+    fn analyze_memory(&self, text: &str) -> Result<IndexMemoryEstimate> {
+        if u64::try_from(text.len()).unwrap_or(u64::MAX) > self.limits.max_input_bytes {
+            return Err(StableError::new(
+                "ANALYZER_INPUT_LIMIT",
+                "analyzer input exceeds byte limit",
+            ));
+        }
+        let input = to_u64(text.len())?;
+        let token_bound = checked_mul(input, 2)?.min(u64::from(self.limits.max_tokens));
+        let mut retained = MemoryEstimator::new();
+        retained.add(512)?;
+        retained.add_allocation(checked_mul(token_bound, 128)?)?;
+        retained.add_product(token_bound, 32)?;
+        retained.add_allocation(checked_mul(input, 6)?)?;
+        let peak = checked_add(
+            retained.bytes(),
+            checked_add(checked_mul(input, 4)?, 4_096)?,
+        )?;
+        IndexMemoryEstimate::new(peak, retained.bytes())
     }
 
     fn analyze(&self, text: &str) -> Result<Vec<AnalyzedToken>> {
@@ -261,6 +285,24 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0, 1, 2, 3]
         );
+    }
+
+    #[test]
+    fn memory_contract_covers_unicode_terms_and_is_input_monotonic() {
+        let analyzer = analyzer();
+        let small = analyzer.analyze_memory("a").unwrap();
+        let input = "知识 Database-AGENT，证据链".repeat(64);
+        let plan = analyzer.analyze_memory(&input).unwrap();
+        let tokens = analyzer.analyze(&input).unwrap();
+        let mut actual = MemoryEstimator::new();
+        actual.add(512).unwrap();
+        actual.add_vec_capacity(tokens.capacity(), 64).unwrap();
+        for token in tokens {
+            actual.add_string_capacity(token.term.capacity()).unwrap();
+        }
+        assert!(plan.retained_bytes >= actual.bytes());
+        assert!(plan.peak_bytes >= plan.retained_bytes);
+        assert!(plan.retained_bytes > small.retained_bytes);
     }
 
     #[test]
