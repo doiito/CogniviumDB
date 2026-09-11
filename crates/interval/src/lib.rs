@@ -158,6 +158,12 @@ impl<V: Ord> IntervalIndex<V> {
         result
     }
 
+    /// Visits the canonical in-order representation without allocating a
+    /// temporary entry vector. Intended for verification and memory ledgers.
+    pub fn visit_all(&self, mut visitor: impl FnMut(i64, Option<i64>, &V)) {
+        visit_all_nodes(&self.root, &mut visitor);
+    }
+
     pub fn verify(&self) -> Result<(), IntervalError> {
         let entries = self.entries();
         for pair in entries.windows(2) {
@@ -340,6 +346,15 @@ where
         visitor(&node.value)?;
     }
     visit_node(&node.right, point, visitor)
+}
+
+fn visit_all_nodes<V>(link: &Link<V>, visitor: &mut impl FnMut(i64, Option<i64>, &V)) {
+    let Some(node) = link.as_deref() else {
+        return;
+    };
+    visit_all_nodes(&node.left, visitor);
+    visitor(node.start, node.end, &node.value);
+    visit_all_nodes(&node.right, visitor);
 }
 
 fn collect_entries<'a, V>(link: &'a Link<V>, output: &mut Vec<(i64, Option<i64>, &'a V)>) {

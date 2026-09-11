@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod candidate_collector;
+mod memory;
 mod prefix;
 mod temporal;
 
@@ -9,6 +10,7 @@ use std::ops::Bound;
 use std::sync::RwLock;
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
+use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
     CapabilitySet, ConsistencyCapability, DeltaOperation, Index, IndexBuildOutput, IndexBuilder,
     IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
@@ -277,9 +279,19 @@ impl Index for ScalarIndex {
         }
         Ok(())
     }
+
+    fn resident_memory_bytes(&self) -> Result<u64> {
+        let data = self.read()?;
+        memory::resident(&data)
+    }
 }
 
 impl MutableIndex for ScalarIndex {
+    fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
+        let data = self.read()?;
+        memory::apply(memory::resident(&data)?, deltas)
+    }
+
     fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
         let mut data = self
             .data
@@ -398,11 +410,35 @@ impl IndexProvider for ScalarIndexProvider {
         Ok(Digest::blake3(config))
     }
 
+    fn build_memory(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        deltas: &[IndexDelta],
+    ) -> Result<IndexMemoryEstimate> {
+        self.validate_descriptor(descriptor, normalized_config)?;
+        memory::build(deltas)
+    }
+
     fn create(
         &self,
         descriptor: IndexDescriptor,
         normalized_config: &[u8],
     ) -> Result<Box<dyn IndexBuilder>> {
+        self.validate_descriptor(&descriptor, normalized_config)?;
+        Ok(Box::new(Builder {
+            descriptor,
+            deltas: Vec::new(),
+        }))
+    }
+}
+
+impl ScalarIndexProvider {
+    fn validate_descriptor(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<()> {
         if descriptor.provider != self.id {
             return Err(StableError::new(
                 "PROVIDER_MISMATCH",
@@ -415,10 +451,7 @@ impl IndexProvider for ScalarIndexProvider {
                 "provider config does not match the descriptor digest",
             ));
         }
-        Ok(Box::new(Builder {
-            descriptor,
-            deltas: Vec::new(),
-        }))
+        Ok(())
     }
 }
 
@@ -1132,5 +1165,36 @@ mod tests {
                 .create(descriptor(provider_id), b"{\"tampered\":true}")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn build_and_apply_memory_contracts_cover_actual_secondary_structures() {
+        let provider_id = ProviderId::parse("scalar").unwrap();
+        let provider = ScalarIndexProvider::new(provider_id.clone());
+        let descriptor = descriptor(provider_id);
+        let values = vec![
+            numeric_delta(1, "tenant-a", "resource-1", "123.45"),
+            delta(
+                1,
+                "tenant-a",
+                "resource-2",
+                &[("name", "知识库"), ("valid_from", "10"), ("valid_to", "20")],
+            ),
+        ];
+        let build_plan = provider.build_memory(&descriptor, b"{}", &values).unwrap();
+        let mut builder = provider.create(descriptor, b"{}").unwrap();
+        builder.ingest(&values).unwrap();
+        let index = builder.finish().unwrap().index;
+        assert!(index.resident_memory_bytes().unwrap() <= build_plan.retained_bytes);
+
+        let update = delta(
+            2,
+            "tenant-a",
+            "resource-3",
+            &[("name", "expanded"), ("valid_from", "-10")],
+        );
+        let apply_plan = index.apply_memory(std::slice::from_ref(&update)).unwrap();
+        index.apply(&[update]).unwrap();
+        assert!(index.resident_memory_bytes().unwrap() <= apply_plan.retained_bytes);
     }
 }

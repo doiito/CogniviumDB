@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod memory;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::RwLock;
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
+use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
     CapabilitySet, ConsistencyCapability, DeltaOperation, FullTextMode, Index, IndexBuildOutput,
     IndexBuilder, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
@@ -249,9 +252,19 @@ impl Index for MemoryIndex {
         }
         Ok(())
     }
+
+    fn resident_memory_bytes(&self) -> Result<u64> {
+        let data = self.data()?;
+        memory::resident(&data)
+    }
 }
 
 impl MutableIndex for MemoryIndex {
+    fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
+        let data = self.data()?;
+        memory::apply(memory::resident(&data)?, deltas)
+    }
+
     fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
         let mut data = self
             .data
@@ -393,11 +406,35 @@ impl IndexProvider for MemoryIndexProvider {
         Ok(Digest::blake3(config))
     }
 
+    fn build_memory(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        deltas: &[IndexDelta],
+    ) -> Result<IndexMemoryEstimate> {
+        self.validate_descriptor(descriptor, normalized_config)?;
+        memory::build(deltas)
+    }
+
     fn create(
         &self,
         descriptor: IndexDescriptor,
         normalized_config: &[u8],
     ) -> Result<Box<dyn IndexBuilder>> {
+        self.validate_descriptor(&descriptor, normalized_config)?;
+        Ok(Box::new(Builder {
+            descriptor,
+            deltas: Vec::new(),
+        }))
+    }
+}
+
+impl MemoryIndexProvider {
+    fn validate_descriptor(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<()> {
         if descriptor.provider != self.id {
             return Err(StableError::new(
                 "PROVIDER_MISMATCH",
@@ -410,10 +447,7 @@ impl IndexProvider for MemoryIndexProvider {
                 "provider config does not match the descriptor digest",
             ));
         }
-        Ok(Box::new(Builder {
-            descriptor,
-            deltas: Vec::new(),
-        }))
+        Ok(())
     }
 }
 
@@ -666,5 +700,46 @@ mod tests {
             config_digest: Digest::blake3(b"{}"),
         };
         assert!(provider.create(descriptor, b"{\"tampered\":true}").is_err());
+    }
+
+    #[test]
+    fn build_and_apply_memory_contracts_cover_actual_ownership() {
+        let provider_id = ProviderId::parse("memory.hybrid").unwrap();
+        let provider = MemoryIndexProvider::new(provider_id.clone());
+        let descriptor = IndexDescriptor {
+            id: IndexId::parse("claims").unwrap(),
+            provider: provider_id,
+            domain: Domain::Claim,
+            capabilities: provider.capabilities(),
+            format: FormatVersion { major: 1, minor: 0 },
+            generation: Generation(1),
+            config_digest: Digest::blake3(b"{}"),
+        };
+        let value = IndexDelta {
+            commit_seq: CommitSeq(1),
+            tenant: TenantId::parse("tenant-a").unwrap(),
+            resource_id: ResourceId::parse("claim-1").unwrap(),
+            operation: DeltaOperation::Upsert,
+            fields: BTreeMap::from([("subject".into(), "entity:1".into())]),
+            ordered_fields: BTreeMap::new(),
+            text: Some("可验证 knowledge".into()),
+            vector: Some(vec![1.0, 2.0, 3.0]),
+            links: Vec::new(),
+            graph: None,
+        };
+        let build_plan = provider
+            .build_memory(&descriptor, b"{}", std::slice::from_ref(&value))
+            .unwrap();
+        let mut builder = provider.create(descriptor, b"{}").unwrap();
+        builder.ingest(std::slice::from_ref(&value)).unwrap();
+        let index = builder.finish().unwrap().index;
+        assert!(index.resident_memory_bytes().unwrap() <= build_plan.retained_bytes);
+
+        let mut update = value;
+        update.commit_seq = CommitSeq(2);
+        update.text = Some("larger replacement value".repeat(4));
+        let apply_plan = index.apply_memory(std::slice::from_ref(&update)).unwrap();
+        index.apply(&[update]).unwrap();
+        assert!(index.resident_memory_bytes().unwrap() <= apply_plan.retained_bytes);
     }
 }

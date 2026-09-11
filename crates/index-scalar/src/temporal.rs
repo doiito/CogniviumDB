@@ -129,6 +129,28 @@ impl TemporalPostings {
             .sum()
     }
 
+    pub(crate) fn memory_bytes(&self) -> Result<u64> {
+        let mut estimate = cognivium_index_api::memory::MemoryEstimator::new();
+        estimate.add_btree_entries(self.tenants.len())?;
+        for (tenant, index) in &self.tenants {
+            estimate.add_string_capacity(tenant.capacity())?;
+            estimate.add_product(
+                cognivium_index_api::memory::to_u64(index.len())?,
+                super::memory::INTERVAL_NODE_V1,
+            )?;
+            let mut error = None;
+            index.visit_all(|_, _, id| {
+                if error.is_none() {
+                    error = estimate.add_string_capacity(id.capacity()).err();
+                }
+            });
+            if let Some(error) = error {
+                return Err(error);
+            }
+        }
+        Ok(estimate.bytes())
+    }
+
     pub(crate) fn verify(&self) -> Result<()> {
         if self.tenants.values().any(IntervalIndex::is_empty) {
             return Err(StableError::new(
