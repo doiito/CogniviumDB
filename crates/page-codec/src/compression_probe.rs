@@ -141,20 +141,24 @@ impl CompressionProbe for SampledCorrelationProbe {
 
 fn sampled_correlation_should_attempt(decoded: &[u8]) -> bool {
     const MINIMUM_BYTES: usize = 128;
-    const SYMBOL_SAMPLES: usize = 256;
+    const OBSERVATION_WINDOW_BYTES: usize = 64;
     const MAX_HIGH_ENTROPY_SYMBOLS: usize = 144;
     const WINDOW_BYTES: usize = 512;
 
     if decoded.len() < MINIMUM_BYTES {
         return false;
     }
-    let stride = decoded.len().div_ceil(SYMBOL_SAMPLES);
+    let last_start = decoded.len() - OBSERVATION_WINDOW_BYTES;
+    let one_third = last_start / 3;
+    let two_thirds = one_third * 2 + (last_start % 3) * 2 / 3;
     let mut symbols = [false; 256];
     let mut unique = 0usize;
-    for byte in decoded.iter().step_by(stride).take(SYMBOL_SAMPLES) {
-        if !symbols[usize::from(*byte)] {
-            symbols[usize::from(*byte)] = true;
-            unique += 1;
+    for start in [0, one_third, two_thirds, last_start] {
+        for byte in &decoded[start..start + OBSERVATION_WINDOW_BYTES] {
+            if !symbols[usize::from(*byte)] {
+                symbols[usize::from(*byte)] = true;
+                unique += 1;
+            }
         }
     }
     if unique <= MAX_HIGH_ENTROPY_SYMBOLS {
@@ -170,19 +174,16 @@ fn sampled_correlation_should_attempt(decoded: &[u8]) -> bool {
 }
 
 fn window_has_correlation(window: &[u8]) -> bool {
-    const TABLE_ENTRIES: usize = 256;
     const MAX_CANDIDATES: usize = 8;
 
-    let mut anchors = [0u32; TABLE_ENTRIES];
+    if window.len() < 2 {
+        return false;
+    }
+    let anchor = [window[0], window[1]];
     let mut candidates = 0usize;
-    for position in 0..window.len().saturating_sub(1) {
-        let pair = u16::from_le_bytes([window[position], window[position + 1]]);
-        let slot = ((u32::from(pair).wrapping_mul(0x9e37_79b1)) >> 24) as usize;
-        let previous = anchors[slot];
-        if previous != 0 && previous as u16 == pair {
-            let previous_position = (previous >> 16) as usize - 1;
-            let lag = position - previous_position;
-            if correlation_is_strong(window, lag) {
+    for position in 1..window.len() - 1 {
+        if window[position] == anchor[0] && window[position + 1] == anchor[1] {
+            if correlation_is_strong(window, position) {
                 return true;
             }
             candidates += 1;
@@ -190,7 +191,6 @@ fn window_has_correlation(window: &[u8]) -> bool {
                 return false;
             }
         }
-        anchors[slot] = ((position as u32 + 1) << 16) | u32::from(pair);
     }
     false
 }
@@ -253,11 +253,14 @@ mod tests {
     }
 
     #[test]
-    fn sampled_probe_detects_low_cardinality_periodic_and_mixed_inputs() {
+    fn sampled_probe_handles_boundaries_periodic_and_stride_aliasing_inputs() {
         let probe = SampledCorrelationProbe;
         assert!(!probe.should_attempt(&[]));
         assert!(!probe.should_attempt(&[0; 127]));
         assert!(probe.should_attempt(&[0; 128]));
+        assert!(!probe.should_attempt(&(0..=u8::MAX).collect::<Vec<_>>()));
+        let repeated_alphabet = (0..512).map(|index| index as u8).collect::<Vec<_>>();
+        assert!(probe.should_attempt(&repeated_alphabet));
         for size in [16 * 1024, 32 * 1024, 64 * 1024] {
             let periodic251 = (0..size)
                 .map(|index| (index % 251) as u8)
@@ -282,6 +285,36 @@ mod tests {
     }
 
     #[test]
+    fn sampled_probe_checks_tail_window_and_caps_false_candidates() {
+        let probe = SampledCorrelationProbe;
+        let mut state = 0xf137_2c09_5bd4_8a61u64;
+        let mut tail_periodic = (0..16 * 1024)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect::<Vec<_>>();
+        let tail_start = tail_periodic.len() - 512;
+        for (index, byte) in tail_periodic[tail_start..].iter_mut().enumerate() {
+            *byte = (index % 251) as u8;
+        }
+        assert!(probe.should_attempt(&tail_periodic));
+
+        let periodic = (0..512)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        assert!(window_has_correlation(&periodic));
+        let mut capped = periodic;
+        for position in [16, 32, 48, 64, 80, 96, 112, 128] {
+            capped[position] = capped[0];
+            capped[position + 1] = capped[1];
+        }
+        assert!(!window_has_correlation(&capped));
+    }
+
+    #[test]
     fn sampled_probe_rejects_deterministic_random_pages() {
         let probe = SampledCorrelationProbe;
         for size in [16 * 1024, 32 * 1024, 64 * 1024] {
@@ -298,6 +331,31 @@ mod tests {
                 assert!(!probe.should_attempt(&random), "size={size} seed={seed}");
             }
         }
+    }
+
+    #[test]
+    fn sampled_probe_is_deterministic_across_threads() {
+        let cases = [
+            (0..64 * 1024)
+                .map(|index| (index % 251) as u8)
+                .collect::<Vec<_>>(),
+            (0usize..64 * 1024)
+                .map(|index| index.wrapping_mul(157) as u8)
+                .collect::<Vec<_>>(),
+        ];
+        let expected: [bool; 2] =
+            std::array::from_fn(|index| SampledCorrelationProbe.should_attempt(&cases[index]));
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..1_000 {
+                        for (case, decision) in cases.iter().zip(expected) {
+                            assert_eq!(SampledCorrelationProbe.should_attempt(case), decision);
+                        }
+                    }
+                });
+            }
+        });
     }
 
     #[test]
