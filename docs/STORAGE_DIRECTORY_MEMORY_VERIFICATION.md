@@ -43,6 +43,8 @@
 - generation 的 130 个 future orphan 仍为单遍；capacity/startup/orphan/quarantine/purge/lease/space admission/backup 和旧格式测试不得减少。
 - 全 workspace、all-features Clippy、locked production build、3,000 行、safe-core、正式文档、fault/process、六轮 HTTP E2E、原生 x86-64/ARM64 是发布门禁；本报告只提供本机 x86-64 证据。
 
+2026-09-11 对提交 `67fa640` 执行完整 `./scripts/verify.sh`：固定 gate-tool 自测、fmt、严格 Clippy、workspace all-target tests、locked production build、架构/3,000 行/safe-core/正式文档、Storage/WAL/recovery-pack/backup 的故障与独立进程矩阵、实际旧 writer 兼容以及六轮 HTTP E2E 全部通过。该结果来自本地 x86-64，不能代替原生 ARM64 job。
+
 ## 复现
 
 ```bash
