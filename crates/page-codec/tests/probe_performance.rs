@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use cognivium_page_codec::{CompressionProbeKey, CompressionProbeRegistry};
 use cognivium_testkit::benchmark::{
-    distribution, paired_change_ci95, report_from_env, write_report,
+    command, distribution, paired_change_ci95, report_from_env, write_report,
 };
 use serde_json::json;
 
@@ -57,6 +57,7 @@ fn sampled_compression_probe_ab() {
         &json!({
             "schema":"cognivium-compression-probe-cpu-ab-v1",
             "environment":environment,
+            "implementation_revision":command("git", &["rev-parse", "HEAD"]).unwrap(),
             "scope":"resident input and probe decision only; no codec, allocation, CRC, I/O, fsync or HDD claim",
             "cases":cases,
         }),
