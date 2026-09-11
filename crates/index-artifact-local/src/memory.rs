@@ -1,0 +1,154 @@
+use std::mem::size_of;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use cognivium_common::{MemoryReservation, MemoryUsage, Result, SharedMemoryBudget, StableError};
+
+const MANIFEST_WORKING_MULTIPLIER: usize = 4;
+const MANIFEST_FIXED_OVERHEAD: usize = 512;
+const SNAPSHOT_ENTRY_OVERHEAD: usize = 128;
+const SNAPSHOT_FIXED_OVERHEAD: usize = 256;
+
+#[derive(Debug, Clone)]
+pub struct ArtifactLoadMemory {
+    budget: SharedMemoryBudget,
+    rejections: Arc<AtomicU64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArtifactLoadMemorySnapshot {
+    pub memory: MemoryUsage,
+    pub rejections: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct ArtifactLoadReservation(MemoryReservation);
+
+impl ArtifactLoadReservation {
+    pub(crate) fn bytes(&self) -> usize {
+        self.0.bytes()
+    }
+}
+
+impl ArtifactLoadMemory {
+    pub fn new(budget: SharedMemoryBudget) -> Self {
+        Self {
+            budget,
+            rejections: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn isolated(limit: usize) -> Self {
+        Self::new(SharedMemoryBudget::new(limit))
+    }
+
+    pub fn snapshot(&self) -> ArtifactLoadMemorySnapshot {
+        ArtifactLoadMemorySnapshot {
+            memory: self.budget.usage(),
+            rejections: self.rejections.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn reserve(&self, bytes: usize) -> Result<ArtifactLoadReservation> {
+        self.budget
+            .reserve(bytes)
+            .map(ArtifactLoadReservation)
+            .map_err(|error| {
+                self.rejections.fetch_add(1, Ordering::Relaxed);
+                StableError {
+                    code: "ARTIFACT_MEMORY".into(),
+                    message: format!(
+                        "index artifact load memory admission failed: {}",
+                        error.message
+                    ),
+                    retryable: true,
+                }
+            })
+    }
+}
+
+pub(crate) fn manifest_working_charge(encoded_bytes: usize) -> Result<usize> {
+    encoded_bytes
+        .checked_mul(MANIFEST_WORKING_MULTIPLIER)
+        .and_then(|bytes| bytes.checked_add(MANIFEST_FIXED_OVERHEAD))
+        .ok_or_else(memory_size_overflow)
+}
+
+pub(crate) fn snapshot_charge(
+    payload_bytes: u64,
+    manifest_encoded_bytes: usize,
+    file_count: usize,
+) -> Result<usize> {
+    let payload_bytes = usize::try_from(payload_bytes).map_err(|_| memory_size_overflow())?;
+    let manifest = manifest_working_charge(manifest_encoded_bytes)?;
+    let entries = file_count
+        .checked_mul(SNAPSHOT_ENTRY_OVERHEAD)
+        .ok_or_else(memory_size_overflow)?;
+    payload_bytes
+        .checked_add(manifest)
+        .and_then(|bytes| bytes.checked_add(entries))
+        .and_then(|bytes| bytes.checked_add(SNAPSHOT_FIXED_OVERHEAD))
+        .and_then(|bytes| bytes.checked_add(size_of::<ArtifactLoadReservation>()))
+        .ok_or_else(memory_size_overflow)
+}
+
+fn memory_size_overflow() -> StableError {
+    StableError::new(
+        "ARTIFACT_MEMORY_SIZE",
+        "index artifact load memory charge exceeds the address space",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn charges_are_checked_monotonic_and_cover_payload() {
+        assert!(manifest_working_charge(1).unwrap() > 1);
+        let small = snapshot_charge(1, 128, 1).unwrap();
+        let more_payload = snapshot_charge(2, 128, 1).unwrap();
+        let more_manifest = snapshot_charge(2, 129, 1).unwrap();
+        let more_files = snapshot_charge(2, 129, 2).unwrap();
+        assert!(small >= 1);
+        assert!(more_payload > small);
+        assert!(more_manifest > more_payload);
+        assert!(more_files > more_manifest);
+        assert_eq!(
+            snapshot_charge(u64::MAX, usize::MAX, usize::MAX)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_MEMORY_SIZE"
+        );
+    }
+
+    #[test]
+    fn clones_share_parent_and_last_reservation_releases() {
+        let parent = SharedMemoryBudget::new(1_024);
+        let memory = ArtifactLoadMemory::new(parent.child(1_024));
+        let first = Arc::new(memory.reserve(512).unwrap());
+        let second = first.clone();
+        assert_eq!(memory.snapshot().memory.used, 512);
+        assert_eq!(parent.usage().used, 512);
+        drop(first);
+        assert_eq!(memory.snapshot().memory.used, 512);
+        drop(second);
+        assert_eq!(memory.snapshot().memory.used, 0);
+        assert_eq!(parent.usage().used, 0);
+    }
+
+    #[test]
+    fn rejection_is_retryable_counted_and_retry_succeeds() {
+        let memory = ArtifactLoadMemory::isolated(512);
+        let held = memory.reserve(400).unwrap();
+        let error = memory.reserve(200).unwrap_err();
+        assert_eq!(error.code, "ARTIFACT_MEMORY");
+        assert!(error.retryable);
+        assert_eq!(memory.snapshot().rejections, 1);
+        drop(held);
+        let retry = memory.reserve(512).unwrap();
+        assert_eq!(memory.snapshot().memory.used, 512);
+        drop(retry);
+        assert_eq!(memory.snapshot().memory.used, 0);
+    }
+}

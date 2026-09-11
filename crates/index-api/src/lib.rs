@@ -211,6 +211,32 @@ pub struct ArtifactManifest {
 pub struct ArtifactSnapshot {
     pub manifest: ArtifactManifest,
     pub files: BTreeMap<String, Vec<u8>>,
+    _memory_owner: Option<Arc<dyn std::fmt::Debug + Send + Sync>>,
+}
+
+impl ArtifactSnapshot {
+    pub fn new(manifest: ArtifactManifest, files: BTreeMap<String, Vec<u8>>) -> Self {
+        Self {
+            manifest,
+            files,
+            _memory_owner: None,
+        }
+    }
+
+    pub fn with_memory_owner<T>(
+        manifest: ArtifactManifest,
+        files: BTreeMap<String, Vec<u8>>,
+        memory_owner: T,
+    ) -> Self
+    where
+        T: std::fmt::Debug + Send + Sync + 'static,
+    {
+        Self {
+            manifest,
+            files,
+            _memory_owner: Some(Arc::new(memory_owner)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

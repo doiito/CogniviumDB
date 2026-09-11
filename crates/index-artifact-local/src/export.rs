@@ -7,6 +7,7 @@ pub struct ArtifactExportView {
     pub manifest: ArtifactManifest,
     /// Names are relative to this artifact store root, not the database root.
     pub files: BTreeMap<String, (PathBuf, FileIntegrity)>,
+    pub(crate) manifest_encoded_bytes: usize,
 }
 
 impl LocalArtifactStore {
@@ -36,11 +37,17 @@ impl LocalArtifactStore {
         if manifest_metadata.len() > MAX_MANIFEST_BYTES as u64 {
             return Err(error("ARTIFACT_CORRUPT", "artifact manifest exceeds limit"));
         }
-        let manifest_bytes = io::read_bounded(
+        let manifest_charge = memory::manifest_working_charge(
+            usize::try_from(manifest_metadata.len())
+                .map_err(|_| error("ARTIFACT_LIMIT", "artifact manifest exceeds address space"))?,
+        )?;
+        let manifest_reservation = self.load_memory.reserve(manifest_charge)?;
+        let manifest_bytes = io::read_bounded_accounted(
             &manifest_path,
             MAX_MANIFEST_BYTES as u64,
             &self.device_io,
             context,
+            &manifest_reservation,
         )?;
         if manifest_bytes.len() as u64 != manifest_metadata.len() {
             return Err(error(
@@ -163,6 +170,10 @@ impl LocalArtifactStore {
                 },
             ),
         );
-        Ok(ArtifactExportView { manifest, files })
+        Ok(ArtifactExportView {
+            manifest,
+            files,
+            manifest_encoded_bytes: manifest_bytes.len(),
+        })
     }
 }

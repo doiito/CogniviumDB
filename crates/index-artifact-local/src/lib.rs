@@ -19,12 +19,15 @@ use uuid::Uuid;
 
 mod export;
 mod io;
+mod memory;
 pub use export::ArtifactExportView;
+pub use memory::{ArtifactLoadMemory, ArtifactLoadMemorySnapshot};
 
 const MANIFEST_FILE: &str = "MANIFEST.json";
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ARTIFACT_FILES: usize = 4_096;
 const MAX_SWEEP_ENTRIES: u32 = 4_096;
+pub const DEFAULT_ARTIFACT_LOAD_MEMORY_BYTES: usize = 1024 * 1024 * 1024 + 8 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct LocalArtifactStore {
@@ -32,6 +35,7 @@ pub struct LocalArtifactStore {
     max_file_bytes: u64,
     max_generation_bytes: u64,
     device_io: DeviceIoGovernor,
+    load_memory: ArtifactLoadMemory,
     fallback_io_context: IoContext,
     #[cfg(test)]
     failure: Mutex<Option<PublishFailurePoint>>,
@@ -55,6 +59,18 @@ impl LocalArtifactStore {
         root: impl Into<PathBuf>,
         device_io: DeviceIoGovernor,
     ) -> Result<Self> {
+        Self::open_with_resources(
+            root,
+            device_io,
+            ArtifactLoadMemory::isolated(DEFAULT_ARTIFACT_LOAD_MEMORY_BYTES),
+        )
+    }
+
+    pub fn open_with_resources(
+        root: impl Into<PathBuf>,
+        device_io: DeviceIoGovernor,
+        load_memory: ArtifactLoadMemory,
+    ) -> Result<Self> {
         let root = root.into();
         let fallback_io_context = IoContext::maintenance();
         let context = current_io_context_or(fallback_io_context);
@@ -70,6 +86,7 @@ impl LocalArtifactStore {
             max_file_bytes: 256 * 1024 * 1024,
             max_generation_bytes: 1024 * 1024 * 1024,
             device_io,
+            load_memory,
             fallback_io_context,
             #[cfg(test)]
             failure: Mutex::new(None),
@@ -78,6 +95,10 @@ impl LocalArtifactStore {
 
     fn io_context(&self) -> IoContext {
         current_io_context_or(self.fallback_io_context)
+    }
+
+    pub fn load_memory_snapshot(&self) -> ArtifactLoadMemorySnapshot {
+        self.load_memory.snapshot()
     }
 
     pub fn with_limits(mut self, max_file_bytes: u64, max_generation_bytes: u64) -> Result<Self> {
@@ -252,13 +273,25 @@ impl ArtifactStore for LocalArtifactStore {
         let context = self.io_context();
         let view = self.export_view(key, expected_manifest)?;
         let directory = self.generation_path(key)?;
+        let reservation = self.load_memory.reserve(memory::snapshot_charge(
+            view.manifest.body.total_bytes,
+            view.manifest_encoded_bytes,
+            view.manifest.body.files.len(),
+        )?)?;
+        let ArtifactExportView {
+            manifest,
+            files: export_files,
+            ..
+        } = view;
+        drop(export_files);
         let mut files = BTreeMap::new();
-        for (name, metadata) in &view.manifest.body.files {
-            let bytes = io::read_bounded(
+        for (name, metadata) in &manifest.body.files {
+            let bytes = io::read_bounded_accounted(
                 &directory.join(name),
                 self.max_file_bytes,
                 &self.device_io,
                 context,
+                &reservation,
             )?;
             if bytes.len() as u64 != metadata.bytes || Digest::blake3(&bytes) != metadata.digest {
                 return Err(error(
@@ -268,10 +301,11 @@ impl ArtifactStore for LocalArtifactStore {
             }
             files.insert(name.clone(), bytes);
         }
-        Ok(ArtifactSnapshot {
-            manifest: view.manifest,
+        Ok(ArtifactSnapshot::with_memory_owner(
+            manifest,
             files,
-        })
+            reservation,
+        ))
     }
 
     fn contains(&self, key: &ArtifactKey) -> Result<bool> {
@@ -492,6 +526,7 @@ fn error(code: impl Into<String>, message: impl Into<String>) -> StableError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cognivium_common::SharedMemoryBudget;
     use cognivium_index_api::{ArtifactManifestSeed, FormatVersion, IndexWatermark};
     use cognivium_resource_governor::IoClass;
     use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId};
@@ -643,6 +678,87 @@ mod tests {
         );
         assert_eq!(exported.inflight_operations, 0);
         assert_eq!(exported.inflight_bytes, 0);
+    }
+
+    #[test]
+    fn artifact_memory_rejects_before_content_or_payload_io_and_clone_pins_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let writer = LocalArtifactStore::open(directory.path()).unwrap();
+        let manifest = writer.publish(seed(1), files()).unwrap();
+        let manifest_path = writer
+            .generation_path(&artifact_key(1))
+            .unwrap()
+            .join(MANIFEST_FILE);
+        let manifest_bytes = usize::try_from(fs::metadata(manifest_path).unwrap().len()).unwrap();
+
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let manifest_rejected = ArtifactLoadMemory::isolated(1);
+        let store = LocalArtifactStore::open_with_resources(
+            directory.path(),
+            governor.clone(),
+            manifest_rejected.clone(),
+        )
+        .unwrap();
+        let baseline =
+            governor.snapshot().unwrap().classes[&IoClass::Maintenance].completed_bytes_total;
+        let error = store
+            .export_view(&artifact_key(1), &manifest.manifest_digest)
+            .unwrap_err();
+        assert_eq!(error.code, "ARTIFACT_MEMORY");
+        assert!(error.retryable);
+        assert_eq!(
+            governor.snapshot().unwrap().classes[&IoClass::Maintenance].completed_bytes_total,
+            baseline
+        );
+        assert_eq!(manifest_rejected.snapshot().rejections, 1);
+        assert_eq!(manifest_rejected.snapshot().memory.used, 0);
+
+        let manifest_charge = memory::manifest_working_charge(manifest_bytes).unwrap();
+        let snapshot_rejected = ArtifactLoadMemory::isolated(manifest_charge);
+        let store = LocalArtifactStore::open_with_resources(
+            directory.path(),
+            governor.clone(),
+            snapshot_rejected.clone(),
+        )
+        .unwrap();
+        let baseline =
+            governor.snapshot().unwrap().classes[&IoClass::Maintenance].completed_bytes_total;
+        let error = store
+            .open(&artifact_key(1), &manifest.manifest_digest)
+            .unwrap_err();
+        assert_eq!(error.code, "ARTIFACT_MEMORY");
+        assert_eq!(
+            governor.snapshot().unwrap().classes[&IoClass::Maintenance].completed_bytes_total
+                - baseline,
+            manifest_bytes as u64
+        );
+        assert_eq!(snapshot_rejected.snapshot().rejections, 1);
+        assert_eq!(snapshot_rejected.snapshot().memory.used, 0);
+
+        let charge = memory::snapshot_charge(
+            manifest.body.total_bytes,
+            manifest_bytes,
+            manifest.body.files.len(),
+        )
+        .unwrap();
+        let parent = SharedMemoryBudget::new(charge);
+        let admitted = ArtifactLoadMemory::new(parent.child(charge));
+        let store =
+            LocalArtifactStore::open_with_resources(directory.path(), governor, admitted.clone())
+                .unwrap();
+        let snapshot = store
+            .open(&artifact_key(1), &manifest.manifest_digest)
+            .unwrap();
+        assert_eq!(snapshot.files, files());
+        assert_eq!(admitted.snapshot().memory.used, charge);
+        assert_eq!(parent.usage().used, charge);
+        let clone = snapshot.clone();
+        assert_eq!(admitted.snapshot().memory.used, charge);
+        drop(snapshot);
+        assert_eq!(admitted.snapshot().memory.used, charge);
+        drop(clone);
+        assert_eq!(admitted.snapshot().memory.used, 0);
+        assert_eq!(parent.usage().used, 0);
     }
 
     #[test]

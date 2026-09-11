@@ -10,13 +10,14 @@ use cognivium_resource_governor::{
     stream_io::{GovernedReader, GovernedWriter, metadata_operation},
 };
 
-use crate::{error, io_error};
+use crate::{error, io_error, memory::ArtifactLoadReservation};
 
-pub(crate) fn read_bounded(
+pub(crate) fn read_bounded_accounted(
     path: &Path,
     maximum: u64,
     governor: &DeviceIoGovernor,
     context: IoContext,
+    reservation: &ArtifactLoadReservation,
 ) -> Result<Vec<u8>> {
     let file = File::open(path).map_err(io_error)?;
     let metadata = file.metadata().map_err(io_error)?;
@@ -28,6 +29,7 @@ pub(crate) fn read_bounded(
     }
     let length = usize::try_from(metadata.len())
         .map_err(|_| error("ARTIFACT_LIMIT", "artifact file exceeds address space"))?;
+    debug_assert!(reservation.bytes() >= length);
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(length)
