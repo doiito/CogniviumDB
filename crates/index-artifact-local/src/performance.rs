@@ -229,10 +229,17 @@ fn reservation_ablation(charge: usize) -> Value {
         snapshot.snapshot_admissions,
         (SAMPLES * RESERVATION_ITERATIONS) as u64
     );
+    let baseline_distribution = distribution(&baseline);
+    let governed_distribution = distribution(&governed);
+    let per_operation = |field: &str| {
+        governed_distribution[field].as_u64().unwrap() as f64 / RESERVATION_ITERATIONS as f64
+    };
     json!({
         "iterations_per_sample":RESERVATION_ITERATIONS,
-        "no_reservation":distribution(&baseline),
-        "parent_child_reservation":distribution(&governed),
+        "no_reservation":baseline_distribution,
+        "parent_child_reservation":governed_distribution,
+        "parent_child_ns_per_reservation":{"p50":per_operation("p50_ns"),
+            "p95":per_operation("p95_ns"),"p99":per_operation("p99_ns")},
         "governed_relative_change_ci95":paired_change_ci95(&baseline, &governed),
         "successful_snapshot_admissions":snapshot.snapshot_admissions,
         "rejections":snapshot.rejections,
