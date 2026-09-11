@@ -54,6 +54,8 @@ Engine 在 management commit lock 内执行：
 
 如果步骤 5 或 7 失败，数据库保持 ready，报告 `physical_pending` 并增加指标；后续请求或启动恢复重试。逻辑回收已使 generation 不可回滚，因此不会出现错误地打开残缺文件。若步骤 4 失败，则不移动任何制品。
 
+资源背压不属于内容失败。启动读取 Catalog 已引用的 active artifact 遇到 `ARTIFACT_MEMORY` 时必须原样返回可重试错误，不能进入 quarantine、pending rebuild 或精确降级；释放父池竞争 owner 或提高显式上限后重试同一 generation。在线 build 在原子发布之后、Catalog commit 之前打开自己刚产生的输出失败时，该 generation 尚无 durable 引用，可以用明确的资源失败 reason 移入 quarantine，使同编号重试不违反不可变 namespace。
+
 ## ArtifactStore 扩展
 
 SPI 增加：
@@ -83,4 +85,3 @@ WAL replay 使 `reclaimed` 状态成为真相。启动时不因 orphan 阻塞 ac
 - store：symlink/special file、grace、limit、稳定顺序、目录 sync、重复 sweep；
 - API/E2E：build→activate→retire→受策略保留→reclaim→rollback 拒绝→restart→purge；
 - 性能：1k retired generations 的候选扫描有界，单次 purge 不超过配置预算。
-

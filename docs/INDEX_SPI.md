@@ -49,7 +49,7 @@ pub trait Index: Send + Sync {
 }
 ~~~
 
-MutableIndex 额外提供批量 apply 与 flush；IndexBuilder 提供 ingest 和 finish，finish 统一返回运行时 handle 与可选的算法无关 artifact bytes。`IndexProvider::create` 同时接收 immutable descriptor 与已经规范化的 provider config，并必须重算、比对 `config_digest`；支持持久化的 provider 还实现 `open`，从 ArtifactStore 已完成强校验的 bytes 重建 handle。查询与变更 envelope 带 type URL 与 schema version；未知类型返回 UNSUPPORTED_CAPABILITY。
+MutableIndex 额外提供批量 apply 与 flush；IndexBuilder 提供 ingest 和 finish，finish 统一返回运行时 handle 与可选的算法无关 artifact bytes。`IndexProvider::create` 同时接收 immutable descriptor 与已经规范化的 provider config，并必须重算、比对 `config_digest`；支持持久化的 provider 还实现 `open`，从 ArtifactStore 已完成强校验的 bytes 重建 handle。`ArtifactSnapshot` 可携带私有资源 owner，本地实现的 clone 共享同一次原始 byte charge，最后 owner 释放；provider 不得假设该 charge 覆盖其解码后常驻结构，后者必须由独立 provider memory contract 在分配前声明和准入。查询与变更 envelope 带 type URL 与 schema version；未知类型返回 UNSUPPORTED_CAPABILITY。
 
 ## 能力协商
 
@@ -81,7 +81,7 @@ ABSENT -> BUILDING -> STAGED -> VERIFYING -> ACTIVE
                                            RETIRING -> DROPPED
 ~~~
 
-Build 读取固定快照并记录 delta 起点；staged artifact 完成校验和、强 hash 和目录 sync；verifying 执行 exact 抽样及安全测试；activate 是单一 Catalog 事务；旧 generation 在查询 lease 释放后删除。失败 generation 永不覆盖 active descriptor。
+Build 读取固定快照并记录 delta 起点；staged artifact 完成校验和、强 hash 和目录 sync；verifying 执行 exact 抽样及安全测试；activate 是单一 Catalog 事务；旧 generation 在查询 lease 释放后删除。失败 generation 永不覆盖 active descriptor。打开 active generation 的资源准入失败是可重试背压，不得改写为损坏、quarantine 或精确降级；同一在线构建刚发布但尚未写入 Catalog 的孤儿输出可因资源失败进入 quarantine，以允许相同 generation 安全重试。
 
 ## 水位与一致性
 

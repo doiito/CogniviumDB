@@ -2,6 +2,12 @@
 
 最新范围来源预算对照见[ADR-0051 验证记录](RANGE_SOURCE_VERIFICATION.md)：同完整历史下将重叠 Run 16→4，缺失点查实际读取 17→5；同时报告形成文件的额外维护/写入成本和历史点查回归。旧过滤/路由实验的结论保留各自提交及配置语境，不将新夹具冒充同一组历史基准。
 
+## 父级治理的索引制品加载（ADR-0080）
+
+[验证记录](INDEX_ARTIFACT_MEMORY_VERIFICATION.md)与[原始 JSON](performance-reports/2026-09-11-index-artifact-load-memory.json)保存 x86-64 production、`/dev/sdd1` ext4 持久路径的 1 文件/64 KiB、64 文件/8 MiB、4,096 文件/56 MiB 三组各 30 次完整 warm open。P50/P95/P99 分别为 0.026/0.042/0.105 ms、3.685/4.026/4.525 ms、45.492/47.341/48.222 ms；每次 governor 完成字节严格等于 Manifest+payload，read syscall 计数固定为 8/134/8,198。
+
+三组 snapshot charge 为 70,732/8,454,296/62,640,284 B，最后 owner 释放后子池与进程父池 used 均为零；每组恰好 30 次 Manifest 和 30 次 snapshot 准入、零拒绝。父+子两级 reservation-only 消融每样本 4,096 次，P50 为 55.3～56.4 ns/次，P95 为 57.2～61.9 ns/次，满足本机 100 ns P95 固定成本门禁。全部 `/proc/self/io` physical read bytes 为零且设备是共享 Virtual Disk，因此这里只关闭 warm-cache 软件计量和固定成本门禁，不证明物理 HDD 冷读、原生 ARM64、完整启动 RTO、query+rebuild 干扰或 provider 解码后内存上限。
+
 ## Manifest-bound v3 延迟打开（ADR-0076）
 
 [完整验证记录](STORAGE_DEFERRED_OPEN_VERIFICATION.md)与[原始 JSON](performance-reports/2026-09-11-storage-deferred-open-ab.json)保存 x86-64 production、`/dev/sdd1` ext4 持久路径上的 Raw/adaptive × 1/16/128 groups × 30 对交替样本。每行 16 KiB、每组 8 行；两臂打开相同不可变 v3 文件并核对 row/range/identity/末行 payload。

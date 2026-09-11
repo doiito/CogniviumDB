@@ -6,7 +6,7 @@
 
 [ADR-0047](adr/0047-pre-wal-admission-and-owned-prepared-publication.md) 在 WAL 前构造并实际预留完整 delta 候选。不可复制的 prepared 凭证绑定数据库实例、下一提交序号及 Manifest generation；publish 消费同一候选，不再分配 delta 节点。`common::ExclusiveGate` 的 owned permit 协调 pending 与维护，不跨 WAL 持有存储 mutex；读者仍见已发布视图。取消归还预算，竞争写入/维护返回可重试 busy，指标保持可读。
 
-恢复仍全量重建 Engine 状态；Cypher、GraphRAG、其他对象域、索引构建/统计与写入验证尚未全部转为文件权威路径。初期迁移排序只保存键和借用引用，但仍随版本数增长。delta retained estimate 已包含 prepared 候选，storage 生命周期目录也已有独立父级子池，但上述 Engine/索引内存、请求/WAL 编码、临时转换数组、其他组件目录、输出和操作系统缓存仍未全部计入。继续收口这些 owner，是超内存生产部署的前置要求。
+恢复仍全量重建 Engine 状态；Cypher、GraphRAG、其他对象域、索引构建/统计与写入验证尚未全部转为文件权威路径。初期迁移排序只保存键和借用引用，但仍随版本数增长。delta retained estimate 已包含 prepared 候选，storage 生命周期目录和索引原始 artifact snapshot 已有独立父级子池，但 Engine State、provider 解码后的索引常驻结构、请求/WAL 编码、临时转换数组、其他组件目录、输出和操作系统缓存仍未全部计入。继续收口这些 owner，是超内存生产部署的前置要求。
 
 ## 不变量
 
@@ -25,6 +25,8 @@
 HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and-checksum-codec-kernels.md)。共通 `checksum` 固定 IEEE 多项式，以 runtime capability 和自检选择现有加速依赖或 portable slicing-by-8；不向存储层泄漏 intrinsic，不改文件字节。[ADR-0066](adr/0066-versioned-page-codec-registry-and-work-accounting.md) 将页变换拆为独立、版本化且有界的 codec 注册表与复用 session，持久格式负责显式 ID 映射，部署时注入不能改变旧格式的接受集合。[ADR-0067](adr/0067-governed-page-codec-session-memory.md)以单一 `PageCodecRuntime` 组合不可变注册表和父级内存子池；Columnar writer/eager/lazy reader 与 recovery pack 共用其 session reservation，首次调用和增长前准入，pool 最后所有者释放时归还。[ADR-0068](adr/0068-parent-governed-columnar-read-cache.md)将 row-group/filter resident cache 与 transient full-group decode 派生到同一进程父池；validated per-group estimate 在 source read 前准入，decoded rows 与 token 由同一个不可拆分 owner 持有，LRU 驱逐、segment unregister 和 cache drop 后的 cursor pin 仍持续计费。[ADR-0069](adr/0069-parent-governed-source-and-lazy-extent-memory.md)用独立 `read_memory` 模块进一步治理文件 source buffer、lazy metadata 列、decoded extent 与 page output scratch；resident slice 零重复计费，owned bytes/decoded extent 与不可复制 reservation 同生命周期。[ADR-0070](adr/0070-governed-streaming-columnar-writer-memory.md)以独立 `encode_memory` buffered/scratch 域治理固定 slots、采用行、authority/filter/page 和摘要缓冲；decoded-byte/row 双边界切组，生产 writer 显式共享数据库 pool。v3 格式层移动列所有权、Raw 页不建中间集合，大 group 用 vectored emission，小 group 只允许最多 128 KiB 有界合并。`storage-columnar::payload_codec` 集中版本/长度/膨胀比与 encoded/decoded CRC 校验，供 eager/lazy 共用；Raw 以同一 CRC 验证两个声明，压缩页不合并校验。调用侧按批合并 codec/CRC 工作量普通计数，避免热路径原子竞争和逐页计时。`testkit::benchmark` 复用持久报告路径检查、环境清单、原始分位数及配对 bootstrap，避免不同基准悄悄改变统计口径。
 
 [ADR-0059](adr/0059-process-resource-governor-and-device-io-admission.md)规定全进程父子 retained-memory 账本和按物理设备共享的 I/O 准入：commit/recovery、交互读取、必要维护和 bulk 采用有界加权轮转，同类 workload 公平；operation、bytes、队列和 deadline 均为硬边界。该层只负责准入与计量，不改变持久格式，也不把软件 source 字节冒充设备 I/O；只有实际持有 RAII reservation 的组件才算接入全局内存治理。
+
+[ADR-0080](adr/0080-parent-governed-index-artifact-load-memory.md)在 `index-artifact-local::memory` 中隔离 Manifest 瞬时 charge、完整 snapshot charge 和父子 reservation。`ArtifactSnapshot` 的私有 opaque owner 随 clone 共享，避免返回或跨 provider 交接时提前释放；Manifest 按实际编码长度先准入，完整 snapshot 在首个 payload byte 前一次准入，accounted read primitive 必须借用 reservation capability。该边界只拥有强校验后的原始 artifact bytes，不拥有 provider 解码的 postings/vector/graph 常驻分配。
 
 [ADR-0071](adr/0071-governed-storage-publication-durability.md)要求 `storage-local` 的不可变 segment staging、Manifest 发布和启动恢复 seal 使用调用方拥有的同设备 governor。`publisher::io` 只封装 namespace/durability 系统调用，内容仍复用共通分块 stream adapter，publication fence 仍单独拥有旧/新 generation 的可见性状态机。history 与 range checkpoint 安装 maintenance context，启动 seal 使用 commit-recovery。
 
@@ -63,7 +65,7 @@ planner 只排序 borrowed ordinal 并以完整 `ResourceId` 去重，最终按�
 - `index-scalar`：通过 IndexProvider SPI 提供 exact/string-range/numeric-range/prefix/temporal 候选召回；prefix 适配器在 tenant/field typed ordered posting 上做 Unicode lexical range seek，temporal 适配器维护按租户隔离的增广区间树，两者共用稳定 ID/budget/deadline collector，不拥有权限或可见性真相。
 - `index-graph`：通过 IndexProvider SPI 提供 Claim incidence 的持久 CSR/CSC generation、双向 base+delta 展开、半开有效时间/关系类型过滤、资源预算和 artifact 交叉校验。
 - `index-catalog`：独立验证 generation 的 building/ready/active/retired/failed 状态机、watermark 门禁、乐观激活与安全回滚。
-- `index-artifact-local`：实现与索引算法解耦的 byte-oriented ArtifactStore；统一生成 manifest，原子发布不可变 generation，打开前校验身份、摘要、长度、目录集合和资源上限，并隔离不可信制品。
+- `index-artifact-local`：实现与索引算法解耦的 byte-oriented ArtifactStore；统一生成 manifest，原子发布不可变 generation，打开前校验身份、摘要、长度、目录集合和资源上限；Manifest 与完整 snapshot 使用调用方注入的父级内存子池，clone 共享唯一 charge，资源背压与内容损坏分离，只有不可信或未引用制品进入隔离。
 - `analyzer-unicode`：Index API 下的可注册文本分析器实现，提供确定性中文 unigram/bigram 与 Latin 归一、position/offset 和三层资源限制。
 - `index-bm25`：仅依赖 Index/Analyzer contracts 的持久全文 provider；二进制文档表和 tenant 前缀 postings 保存 delta-coded positions，支持 Any/All/Phrase、稳定 BM25 排序、bounded delta overlay、artifact reopen 与结构复核。
 - `vector-graph`：VectorAlgorithm 子 SPI 的确定性分层邻接图；构建顺序、level、邻接和 tie-break 固定，tenant 间无入口或边，artifact decoder 使用 checked arithmetic 并在分配前验证最小尺寸。

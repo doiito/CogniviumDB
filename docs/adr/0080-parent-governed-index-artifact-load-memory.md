@@ -1,6 +1,6 @@
 # ADR-0080：父级治理的索引 Artifact 加载内存
 
-- 状态：Accepted，设计冻结；实现与性能证据待完成
+- 状态：Implemented；本地功能与持久 warm-cache 组件证据完成，原生 ARM64、物理 HDD 和 provider decoded-memory 门禁开放
 - 日期：2026-09-11
 - 关联：ADR-0010、0031、0048、0059、0063、0068～0070
 
@@ -58,6 +58,8 @@ Engine 必须覆盖 child limit 在数据目录创建前拒绝、启动恢复 ar
 production component benchmark 在持久报告路径运行，至少覆盖 1/64/4,096 文件和小/中/接近配置上限的 payload，每 case 30 个轮换样本，报告 snapshot charge、实际 payload、peak、read calls/bytes、P50/P95/P99 和 host/device/cache。另做 reservation-only 配对消融，保存原始样本与 95% 区间；完整 open 不得以 tmpfs 证明 HDD 结果。目标是一次 snapshot admission，不随文件数增加原子 reservation 次数；资源治理不能改变 bytes/digest 或额外读取 payload。
 
 共享虚拟盘、warm cache 或 physical read 为零只能关闭功能与软件计量门禁。目标物理 HDD 的 cold/warm、超内存启动、query+rebuild 干扰、P95/P99 和长期 generation 债务保持开放。
+
+本地 production 消融的父+子两级 reservation 目标为 P95 不高于 100 ns/次；完整 open 不设置脱离目标介质的绝对延迟 SLO，但必须满足每次恰好一次 Manifest 和一次 snapshot 成功准入、governor 完成字节等于 Manifest+payload、charge 不超过配置且最后 owner 释放后父子 used 同时归零。此目标只裁决本机固定治理成本，不能替代原生 ARM64 或物理 HDD 阈值。
 
 ## 实施顺序
 
