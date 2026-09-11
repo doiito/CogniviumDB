@@ -1,0 +1,504 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::OpenOptions;
+use std::os::unix::fs::FileExt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cognivium_common::{Deadline, Digest, ResourceBudget};
+use cognivium_index_api::{
+    ArtifactKey, ArtifactManifest, ArtifactManifestSeed, ArtifactOpenMode, ArtifactStore,
+    DeltaOperation, FormatVersion, IndexBuilder, IndexDelta, IndexDescriptor, IndexProvider,
+    IndexQuery, QueryCapability, VectorMetric, descriptor_digest, vector_distance,
+};
+use cognivium_index_artifact_local::LocalArtifactStore;
+use cognivium_index_runtime::IndexMemoryRuntime;
+use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
+use tempfile::TempDir;
+
+use super::*;
+
+const DIMENSION: usize = 16;
+
+fn provider(query_memory_bytes: usize) -> PagedVectorIndexProvider {
+    PagedVectorIndexProvider::new(
+        ProviderId::parse("builtin.vector.paged-exact").unwrap(),
+        PagedVectorResources::isolated(query_memory_bytes),
+    )
+}
+
+fn config(compression: PagedVectorCompression) -> PagedVectorConfig {
+    PagedVectorConfig {
+        dimension: DIMENSION as u32,
+        metric: VectorMetric::Cosine,
+        data_page_bytes: 16 * 1024,
+        directory_leaf_bytes: 16 * 1024,
+        compression,
+        max_page_expansion_ratio: 128,
+        max_documents: 10_000,
+        max_tenants: 1_000,
+        max_pages: 10_000,
+        max_overlay_documents: 1_000,
+        max_query_k: 100,
+    }
+}
+
+fn normalized(
+    provider: &PagedVectorIndexProvider,
+    config: &PagedVectorConfig,
+) -> (Vec<u8>, Digest) {
+    let encoded = serde_json::to_vec(config).unwrap();
+    let normalized = provider.normalize_config(&encoded).unwrap();
+    let digest = provider.validate(&normalized).unwrap();
+    (normalized, digest)
+}
+
+fn descriptor(
+    provider: &PagedVectorIndexProvider,
+    config_digest: Digest,
+    generation: u64,
+) -> IndexDescriptor {
+    IndexDescriptor {
+        id: IndexId::parse("claim-vector-paged").unwrap(),
+        provider: provider.provider_id(),
+        domain: Domain::Claim,
+        capabilities: provider.capabilities(),
+        format: FormatVersion { major: 1, minor: 0 },
+        generation: Generation(generation),
+        config_digest,
+    }
+}
+
+fn vector(seed: usize) -> Vec<f32> {
+    (0..DIMENSION)
+        .map(|column| {
+            let value = ((seed.wrapping_mul(17) + column.wrapping_mul(31)) % 97) as f32;
+            (value + 1.0) / 97.0
+        })
+        .collect()
+}
+
+fn upsert(sequence: u64, tenant: &str, id: &str, vector: Vec<f32>) -> IndexDelta {
+    IndexDelta {
+        commit_seq: CommitSeq(sequence),
+        tenant: TenantId::parse(tenant).unwrap(),
+        resource_id: ResourceId::parse(id).unwrap(),
+        operation: DeltaOperation::Upsert,
+        fields: BTreeMap::new(),
+        ordered_fields: BTreeMap::new(),
+        text: None,
+        vector: Some(vector),
+        links: Vec::new(),
+        graph: None,
+    }
+}
+
+fn delete(sequence: u64, tenant: &str, id: &str) -> IndexDelta {
+    IndexDelta {
+        operation: DeltaOperation::Delete,
+        vector: None,
+        ..upsert(sequence, tenant, id, vector(0))
+    }
+}
+
+fn noop(sequence: u64) -> IndexDelta {
+    IndexDelta {
+        operation: DeltaOperation::Noop,
+        vector: None,
+        ..upsert(sequence, "tenant-alpha", "noop", vector(0))
+    }
+}
+
+fn fixture() -> Vec<IndexDelta> {
+    let mut deltas = Vec::new();
+    let mut sequence = 1_u64;
+    for row in 0..700 {
+        deltas.push(upsert(
+            sequence,
+            "tenant-alpha",
+            &format!("vector-{row:05}"),
+            vector(row),
+        ));
+        sequence += 1;
+    }
+    // Hundreds of tenant entries force a multi-leaf directory while keeping
+    // each non-primary tenant to a single small data page.
+    for tenant in 0..300 {
+        deltas.push(upsert(
+            sequence,
+            &format!("tenant-{tenant:04}"),
+            &format!("isolated-{tenant:04}"),
+            vector(tenant + 10_000),
+        ));
+        sequence += 1;
+    }
+    deltas
+}
+
+fn alpha_only(count: usize) -> Vec<IndexDelta> {
+    (0..count)
+        .map(|row| {
+            upsert(
+                row as u64 + 1,
+                "tenant-alpha",
+                &format!("vector-{row:05}"),
+                vector(row),
+            )
+        })
+        .collect()
+}
+
+fn seed(descriptor: &IndexDescriptor, watermark: IndexWatermark) -> ArtifactManifestSeed {
+    ArtifactManifestSeed {
+        format: descriptor.format,
+        key: ArtifactKey {
+            index_id: descriptor.id.clone(),
+            generation: descriptor.generation,
+        },
+        provider: descriptor.provider.clone(),
+        descriptor_digest: descriptor_digest(descriptor).unwrap(),
+        config_digest: descriptor.config_digest.clone(),
+        watermark,
+    }
+}
+
+fn budget() -> ResourceBudget {
+    ResourceBudget::new(
+        1_000_000,
+        1024 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(10)),
+    )
+}
+
+fn query(tenant: &str, vector: Vec<f32>, limit: usize, snapshot: CommitSeq) -> IndexQuery {
+    IndexQuery::VectorKnn {
+        tenant: TenantId::parse(tenant).unwrap(),
+        vector,
+        limit,
+        snapshot,
+    }
+}
+
+fn expected(
+    deltas: &[IndexDelta],
+    tenant: &str,
+    query: &[f32],
+    limit: usize,
+) -> Vec<(String, u32)> {
+    let mut live = BTreeMap::<String, Vec<f32>>::new();
+    for delta in deltas
+        .iter()
+        .filter(|delta| delta.tenant.as_str() == tenant)
+    {
+        match delta.operation {
+            DeltaOperation::Upsert => {
+                if let Some(vector) = &delta.vector {
+                    live.insert(delta.resource_id.as_str().to_owned(), vector.clone());
+                } else {
+                    live.remove(delta.resource_id.as_str());
+                }
+            }
+            DeltaOperation::Delete => {
+                live.remove(delta.resource_id.as_str());
+            }
+            DeltaOperation::Noop => {}
+        }
+    }
+    let mut scores = live
+        .into_iter()
+        .map(|(id, vector)| {
+            let score = 1.0 - vector_distance(VectorMetric::Cosine, query, &vector).unwrap();
+            (id, score)
+        })
+        .collect::<Vec<_>>();
+    scores.sort_by(|left, right| {
+        right
+            .1
+            .total_cmp(&left.1)
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    scores.truncate(limit);
+    scores
+        .into_iter()
+        .map(|(id, score)| (id, score.to_bits()))
+        .collect()
+}
+
+fn observed(result: &cognivium_types::CandidateSet) -> Vec<(String, u32)> {
+    result
+        .scores
+        .iter()
+        .map(|score| (score.id.as_str().to_owned(), score.score.to_bits()))
+        .collect()
+}
+
+struct OpenFixture {
+    _root: TempDir,
+    store: LocalArtifactStore,
+    provider: PagedVectorIndexProvider,
+    runtime: IndexMemoryRuntime,
+    manifest: ArtifactManifest,
+    index: Arc<dyn MutableIndex>,
+}
+
+fn publish_and_open(
+    config: PagedVectorConfig,
+    deltas: &[IndexDelta],
+    query_memory_bytes: usize,
+) -> OpenFixture {
+    let provider = provider(query_memory_bytes);
+    let (normalized, digest) = normalized(&provider, &config);
+    let descriptor = descriptor(&provider, digest, 1);
+    let runtime = IndexMemoryRuntime::isolated(512 * 1024 * 1024);
+    let output = runtime
+        .build(&provider, descriptor.clone(), &normalized, deltas)
+        .unwrap();
+    let artifact_seed = seed(&descriptor, output.watermark());
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let published = output.publish(&store, artifact_seed).unwrap();
+    let artifact = store
+        .open_range(
+            &published.manifest.body.seed.key,
+            &published.manifest.manifest_digest,
+        )
+        .unwrap();
+    let index = runtime
+        .open_range(&provider, descriptor.clone(), &normalized, artifact)
+        .unwrap();
+    OpenFixture {
+        _root: root,
+        store,
+        provider,
+        runtime,
+        manifest: published.manifest,
+        index,
+    }
+}
+
+#[test]
+fn paged_reopen_is_bit_exact_for_all_codecs_and_tenant_isolated() {
+    let deltas = fixture();
+    let needle = vector(37);
+    for compression in [
+        PagedVectorCompression::Raw,
+        PagedVectorCompression::AdaptiveLz4Fast,
+        PagedVectorCompression::AdaptiveZstdLevel1,
+    ] {
+        let opened = publish_and_open(config(compression), &deltas, 16 * 1024 * 1024);
+        let snapshot = opened.index.watermark().delta_seq;
+        let actual = opened
+            .index
+            .search(
+                &query("tenant-alpha", needle.clone(), 25, snapshot),
+                &mut budget(),
+            )
+            .unwrap();
+        assert_eq!(
+            observed(&actual),
+            expected(&deltas, "tenant-alpha", &needle, 25),
+            "codec {compression:?} changed exact search semantics"
+        );
+        assert!(
+            actual
+                .ids
+                .iter()
+                .all(|id| id.as_str().starts_with("vector-"))
+        );
+
+        let absent = opened
+            .index
+            .search(
+                &query("tenant-missing", needle.clone(), 25, snapshot),
+                &mut budget(),
+            )
+            .unwrap();
+        assert!(absent.ids.is_empty());
+
+        let eager = opened
+            .store
+            .open(
+                &opened.manifest.body.seed.key,
+                &opened.manifest.manifest_digest,
+            )
+            .unwrap();
+        let metadata: ArtifactMetadata = serde_json::from_slice(&eager.files[META_FILE]).unwrap();
+        assert!(metadata.page_count > 1);
+        assert!(metadata.tenant_count > 1);
+        match compression {
+            PagedVectorCompression::Raw => assert_eq!(metadata.compressed_pages, 0),
+            _ => assert!(metadata.compressed_pages > 0),
+        }
+    }
+}
+
+#[test]
+fn governed_overlay_delete_upsert_and_noop_preserve_accounting() {
+    let deltas = alpha_only(80);
+    let opened = publish_and_open(
+        config(PagedVectorCompression::Raw),
+        &deltas,
+        8 * 1024 * 1024,
+    );
+    let base_snapshot = opened.index.watermark().delta_seq;
+    let before = opened
+        .index
+        .search(
+            &query("tenant-alpha", vector(0), 10, base_snapshot),
+            &mut budget(),
+        )
+        .unwrap();
+    assert!(
+        before
+            .ids
+            .contains(&ResourceId::parse("vector-00000").unwrap())
+    );
+
+    opened
+        .index
+        .apply(&[
+            delete(base_snapshot.0 + 1, "tenant-alpha", "vector-00000"),
+            upsert(base_snapshot.0 + 2, "tenant-alpha", "vector-new", vector(0)),
+        ])
+        .unwrap();
+    let updated_snapshot = opened.index.watermark().delta_seq;
+    let after = opened
+        .index
+        .search(
+            &query("tenant-alpha", vector(0), 10, updated_snapshot),
+            &mut budget(),
+        )
+        .unwrap();
+    assert!(
+        !after
+            .ids
+            .contains(&ResourceId::parse("vector-00000").unwrap())
+    );
+    assert!(
+        after
+            .ids
+            .contains(&ResourceId::parse("vector-new").unwrap())
+    );
+
+    let memory_before_noop = opened.runtime.snapshot().memory.used;
+    opened.index.apply(&[noop(updated_snapshot.0 + 1)]).unwrap();
+    assert_eq!(opened.runtime.snapshot().memory.used, memory_before_noop);
+    assert_eq!(opened.index.watermark().delta_seq.0, updated_snapshot.0 + 1);
+    assert_eq!(opened.provider.query_memory_snapshot().memory.used, 0);
+}
+
+#[test]
+fn query_memory_rejection_happens_before_any_directory_or_data_read() {
+    let provider = provider(1);
+    let config = config(PagedVectorCompression::Raw);
+    let (normalized, digest) = normalized(&provider, &config);
+    let descriptor = descriptor(&provider, digest, 1);
+    let runtime = IndexMemoryRuntime::isolated(128 * 1024 * 1024);
+    let output = runtime
+        .build(&provider, descriptor.clone(), &normalized, &alpha_only(40))
+        .unwrap();
+    let artifact_seed = seed(&descriptor, output.watermark());
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let published = output.publish(&store, artifact_seed).unwrap();
+    let artifact = store
+        .open_range(
+            &published.manifest.body.seed.key,
+            &published.manifest.manifest_digest,
+        )
+        .unwrap();
+    let directory = artifact.files[DIRECTORY_FILE].source.clone();
+    let data = artifact.files[DATA_FILE].source.clone();
+    let index = runtime
+        .open_range(&provider, descriptor, &normalized, artifact)
+        .unwrap();
+    let directory_before = directory.usage();
+    let data_before = data.usage();
+    let snapshot = index.watermark().delta_seq;
+    let error = index
+        .search(
+            &query("tenant-alpha", vector(1), 10, snapshot),
+            &mut budget(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "INDEX_QUERY_MEMORY");
+    assert_eq!(directory.usage(), directory_before);
+    assert_eq!(data.usage(), data_before);
+    assert_eq!(provider.query_memory_snapshot().rejections, 1);
+}
+
+#[test]
+fn page_crc_detects_damage_after_verified_range_open() {
+    let opened = publish_and_open(
+        config(PagedVectorCompression::Raw),
+        &alpha_only(100),
+        8 * 1024 * 1024,
+    );
+    let view = opened
+        .store
+        .export_view(
+            &opened.manifest.body.seed.key,
+            &opened.manifest.manifest_digest,
+        )
+        .unwrap();
+    let data_path = view
+        .files
+        .values()
+        .map(|(path, _)| path)
+        .find(|path| path.file_name().is_some_and(|name| name == DATA_FILE))
+        .unwrap();
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(data_path)
+        .unwrap();
+    let offset = format::FIRST_PAGE_PAYLOAD_OFFSET;
+    let mut byte = [0_u8; 1];
+    file.read_exact_at(&mut byte, offset).unwrap();
+    byte[0] ^= 0x80;
+    assert_eq!(file.write_at(&byte, offset).unwrap(), 1);
+    file.sync_data().unwrap();
+
+    let snapshot = opened.index.watermark().delta_seq;
+    let error = opened
+        .index
+        .search(
+            &query("tenant-alpha", vector(2), 10, snapshot),
+            &mut budget(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "PAGED_VECTOR_CORRUPT");
+    assert!(error.message.contains("encoded checksum"));
+}
+
+#[test]
+fn artifact_bytes_are_canonical_across_generation_numbers() {
+    let provider = provider(8 * 1024 * 1024);
+    let config = config(PagedVectorCompression::AdaptiveLz4Fast);
+    let (normalized, digest) = normalized(&provider, &config);
+    let deltas = alpha_only(100);
+    let mut artifacts = Vec::new();
+    for generation in [1, 99] {
+        let mut builder: Box<dyn IndexBuilder> = provider
+            .create(
+                descriptor(&provider, digest.clone(), generation),
+                &normalized,
+            )
+            .unwrap();
+        builder.ingest(&deltas).unwrap();
+        artifacts.push(builder.finish().unwrap().artifact_files);
+    }
+    assert_eq!(artifacts[0], artifacts[1]);
+}
+
+#[test]
+fn capability_contract_is_exact_and_range_open_only() {
+    let provider = provider(8 * 1024 * 1024);
+    assert_eq!(
+        provider.artifact_open_mode(),
+        ArtifactOpenMode::VerifiedRange
+    );
+    assert_eq!(
+        provider.capabilities().queries,
+        BTreeSet::from([QueryCapability::VectorKnn])
+    );
+}

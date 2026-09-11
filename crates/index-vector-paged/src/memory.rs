@@ -1,0 +1,184 @@
+use std::collections::BTreeMap;
+
+use cognivium_common::Result;
+use cognivium_index_api::memory::{
+    IndexMemoryEstimate, MemoryEstimator, checked_add, checked_mul, contract,
+    index_deltas_memory_bytes, to_u64,
+};
+use cognivium_index_api::{ArtifactRangeSnapshot, DeltaOperation, IndexDelta};
+
+use crate::config::{MAX_METADATA_BYTES, MAX_STRING_BYTES, PagedVectorConfig};
+use crate::model::{DocumentKey, OverlayData, VectorRecord};
+
+const INDEX_FIXED_V1: u64 = 4_096;
+
+pub(crate) fn records_bytes(records: &BTreeMap<DocumentKey, VectorRecord>) -> Result<u64> {
+    let mut value = MemoryEstimator::new();
+    value.add_btree_entries(records.len())?;
+    for (key, record) in records {
+        value.add(64)?;
+        value.add_string_capacity(key.tenant.capacity())?;
+        value.add_string_capacity(key.id.capacity())?;
+        value.add_vec_capacity(record.vector.capacity(), 4)?;
+    }
+    Ok(value.bytes())
+}
+
+pub(crate) fn overlay_bytes(overlay: &OverlayData) -> Result<u64> {
+    let mut value = MemoryEstimator::new();
+    value.add(256)?;
+    value.add_btree_entries(overlay.changes.len())?;
+    for (key, record) in &overlay.changes {
+        value.add(64)?;
+        value.add_string_capacity(key.tenant.capacity())?;
+        value.add_string_capacity(key.id.capacity())?;
+        if let Some(record) = record {
+            value.add_vec_capacity(record.vector.capacity(), 4)?;
+            value.add(16)?;
+        }
+    }
+    Ok(value.bytes())
+}
+
+pub(crate) fn build(
+    config: &PagedVectorConfig,
+    deltas: &[IndexDelta],
+) -> Result<IndexMemoryEstimate> {
+    let source = index_deltas_memory_bytes(deltas)?;
+    let mut records = MemoryEstimator::new();
+    let mut artifact = 96_u64;
+    let mut count = 0_u64;
+    for delta in deltas {
+        if delta.operation != DeltaOperation::Upsert {
+            continue;
+        }
+        let Some(vector) = &delta.vector else {
+            continue;
+        };
+        if vector.len() != usize::try_from(config.dimension).unwrap_or(usize::MAX)
+            || vector.iter().any(|value| !value.is_finite())
+        {
+            return Err(contract("paged vector memory input has an invalid vector"));
+        }
+        count = checked_add(count, 1)?;
+        records.add_btree_entries(1)?;
+        records.add(64)?;
+        records.add_string_len(delta.tenant.as_str().len())?;
+        records.add_string_len(delta.resource_id.as_str().len())?;
+        records.add_vec_capacity(vector.len(), 4)?;
+        artifact = checked_add(
+            artifact,
+            checked_add(
+                128 + 96,
+                checked_add(
+                    to_u64(delta.resource_id.as_str().len() + 10)?,
+                    checked_mul(to_u64(vector.len())?, 4)?,
+                )?,
+            )?,
+        )?;
+    }
+    if count > config.max_documents {
+        return Err(contract("paged vector memory input exceeds document limit"));
+    }
+    let retained = checked_add(INDEX_FIXED_V1 + 256, records.bytes())?;
+    let page_working = checked_mul(to_u64(config.data_page_bytes)?, 4)?;
+    let peak = checked_add(
+        checked_mul(records.bytes(), 3)?,
+        checked_add(
+            checked_mul(source, 2)?,
+            checked_add(checked_mul(artifact, 2)?, page_working)?,
+        )?,
+    )?;
+    IndexMemoryEstimate::new(checked_add(peak, INDEX_FIXED_V1)?, retained)
+}
+
+pub(crate) fn open_range(
+    _config: &PagedVectorConfig,
+    artifact: &ArtifactRangeSnapshot,
+    root_memory_bytes: u64,
+) -> Result<IndexMemoryEstimate> {
+    let retained = checked_add(INDEX_FIXED_V1 + 256, root_memory_bytes)?;
+    let metadata = artifact
+        .files
+        .get(crate::META_FILE)
+        .ok_or_else(|| contract("paged vector metadata artifact is missing"))?
+        .metadata
+        .bytes;
+    if metadata > MAX_METADATA_BYTES as u64 {
+        return Err(contract("paged vector metadata exceeds its byte limit"));
+    }
+    let peak = checked_add(
+        retained,
+        checked_add(
+            checked_mul(metadata, 4)?,
+            checked_mul(root_memory_bytes, 2)?,
+        )?,
+    )?;
+    IndexMemoryEstimate::new(peak, retained)
+}
+
+pub(crate) fn apply(
+    current: u64,
+    base: u64,
+    config: &PagedVectorConfig,
+    deltas: &[IndexDelta],
+) -> Result<IndexMemoryEstimate> {
+    if deltas
+        .iter()
+        .all(|delta| delta.operation == DeltaOperation::Noop)
+    {
+        return Ok(IndexMemoryEstimate::retained(current));
+    }
+    let transient = current
+        .checked_sub(base)
+        .ok_or_else(|| contract("paged vector resident charge is below base"))?;
+    let mut growth = MemoryEstimator::new();
+    for delta in deltas
+        .iter()
+        .filter(|delta| delta.operation != DeltaOperation::Noop)
+    {
+        growth.add_btree_entries(1)?;
+        growth.add(64)?;
+        growth.add_string_len(delta.tenant.as_str().len())?;
+        growth.add_string_len(delta.resource_id.as_str().len())?;
+        if delta.operation == DeltaOperation::Upsert {
+            if let Some(vector) = &delta.vector {
+                if vector.len() != usize::try_from(config.dimension).unwrap_or(usize::MAX)
+                    || vector.iter().any(|value| !value.is_finite())
+                {
+                    return Err(contract("paged vector apply input has an invalid vector"));
+                }
+                growth.add_vec_capacity(vector.len(), 4)?;
+                growth.add(16)?;
+            }
+        }
+    }
+    let retained = checked_add(current, growth.bytes())?;
+    let source = index_deltas_memory_bytes(deltas)?;
+    IndexMemoryEstimate::new(
+        checked_add(retained, checked_add(transient, source)?)?,
+        retained,
+    )
+}
+
+pub(crate) fn query_scratch_bytes(config: &PagedVectorConfig, limit: usize) -> Result<usize> {
+    let page = config
+        .data_page_bytes
+        .checked_mul(4)
+        .ok_or_else(|| contract("paged vector query page memory overflow"))?;
+    let leaf = config
+        .directory_leaf_bytes
+        .checked_mul(2)
+        .ok_or_else(|| contract("paged vector query leaf memory overflow"))?;
+    let heap = limit
+        .checked_mul(MAX_STRING_BYTES + 128)
+        .ok_or_else(|| contract("paged vector top-k memory overflow"))?;
+    page.checked_add(leaf)
+        .and_then(|bytes| bytes.checked_add(heap))
+        .and_then(|bytes| bytes.checked_add(64 * 1024))
+        .ok_or_else(|| contract("paged vector query memory overflow"))
+}
+
+pub(crate) fn paged_base_bytes(root_memory_bytes: u64) -> Result<u64> {
+    checked_add(INDEX_FIXED_V1, root_memory_bytes)
+}

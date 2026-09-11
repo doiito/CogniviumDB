@@ -1,0 +1,788 @@
+#![forbid(unsafe_code)]
+
+mod config;
+mod distance;
+mod format;
+mod memory;
+mod model;
+mod query_memory;
+mod topk;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+
+use cognivium_common::{Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
+use cognivium_index_api::memory::IndexMemoryEstimate;
+use cognivium_index_api::{
+    ArtifactOpenMode, ArtifactRangeSnapshot, CapabilitySet, ConsistencyCapability, DeltaOperation,
+    FormatVersion, Index, IndexBuildOutput, IndexBuilder, IndexDelta, IndexDescriptor,
+    IndexProvider, IndexQuery, IndexStatistics, IndexVerificationReport, IndexWatermark,
+    MutableIndex, QueryCapability, VectorMetric, descriptor_digest, vector_distance,
+};
+use cognivium_page_codec::PageCodecRuntime;
+use cognivium_types::{
+    CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, TenantId,
+};
+use serde::{Deserialize, Serialize};
+
+pub use config::{PagedVectorCompression, PagedVectorConfig};
+pub use query_memory::{PagedVectorQueryMemory, PagedVectorQueryMemorySnapshot};
+
+use crate::format::{DataIndex, DirectoryIndex};
+use crate::model::{DocumentKey, OverlayData, VectorRecord};
+use crate::topk::StableTopK;
+
+pub(crate) const META_FILE: &str = "vector.meta.json";
+pub(crate) const DIRECTORY_FILE: &str = "vector.directory.bin";
+pub(crate) const DATA_FILE: &str = "vector.data.bin";
+
+#[derive(Debug, Clone)]
+pub struct PagedVectorResources {
+    pub page_codecs: PageCodecRuntime,
+    pub query_memory: PagedVectorQueryMemory,
+}
+
+impl PagedVectorResources {
+    pub fn new(page_codecs: PageCodecRuntime, query_memory: SharedMemoryBudget) -> Self {
+        Self {
+            page_codecs,
+            query_memory: PagedVectorQueryMemory::new(query_memory),
+        }
+    }
+
+    pub fn isolated(query_memory_bytes: usize) -> Self {
+        Self {
+            page_codecs: PageCodecRuntime::isolated_with_builtins(),
+            query_memory: PagedVectorQueryMemory::isolated(query_memory_bytes),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ArtifactMetadata {
+    format: FormatVersion,
+    config: PagedVectorConfig,
+    vector_count: u64,
+    tenant_count: u64,
+    page_count: u64,
+    directory_bytes: u64,
+    data_bytes: u64,
+    raw_pages: u64,
+    compressed_pages: u64,
+}
+
+#[derive(Debug)]
+enum BaseStorage {
+    Memory(Arc<BTreeMap<DocumentKey, VectorRecord>>),
+    Paged {
+        directory: DirectoryIndex,
+        data: DataIndex,
+        _artifact: Box<ArtifactRangeSnapshot>,
+    },
+}
+
+#[derive(Debug)]
+pub struct PagedVectorIndex {
+    descriptor: IndexDescriptor,
+    config: PagedVectorConfig,
+    resources: PagedVectorResources,
+    base: BaseStorage,
+    base_count: u64,
+    base_watermark: IndexWatermark,
+    base_resident_bytes: u64,
+    artifact_bytes: u64,
+    overlay: RwLock<Arc<OverlayData>>,
+    delta_watermark: AtomicU64,
+    resident_bytes: AtomicU64,
+}
+
+impl PagedVectorIndex {
+    fn overlay(&self) -> Result<Arc<OverlayData>> {
+        self.overlay
+            .read()
+            .map(|overlay| Arc::clone(&overlay))
+            .map_err(|_| StableError::new("LOCK_POISONED", "paged vector overlay lock poisoned"))
+    }
+
+    fn search_vector(
+        &self,
+        tenant: &TenantId,
+        query: &[f32],
+        limit: usize,
+        snapshot: CommitSeq,
+        budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        if snapshot != self.watermark().delta_seq {
+            return Err(StableError::new(
+                "UNSUPPORTED_SNAPSHOT",
+                "paged vector generation only serves its current watermark",
+            ));
+        }
+        if limit == 0 || limit > self.config.max_query_k as usize {
+            return Err(StableError::new(
+                "INVALID_VECTOR_QUERY",
+                "vector query limit is outside the configured range",
+            ));
+        }
+        format::validate_vector(&self.config, query)?;
+        let _query_memory = self
+            .resources
+            .query_memory
+            .reserve(memory::query_scratch_bytes(&self.config, limit)?)?;
+        let overlay = self.overlay()?;
+        let overlay_work = overlay
+            .changes
+            .keys()
+            .filter(|key| key.tenant == tenant.as_str())
+            .count();
+        budget.consume_candidates(overlay_work)?;
+        let mut top = StableTopK::new(limit);
+        match &self.base {
+            BaseStorage::Memory(records) => {
+                let base_work = records
+                    .keys()
+                    .filter(|key| key.tenant == tenant.as_str())
+                    .count();
+                budget.consume_candidates(base_work)?;
+                for (key, record) in records
+                    .iter()
+                    .filter(|(key, _)| key.tenant == tenant.as_str())
+                {
+                    budget.check_deadline()?;
+                    if overlay.changes.contains_key(key) {
+                        continue;
+                    }
+                    top.insert(
+                        ResourceId::parse(key.id.clone()).map_err(|_| corrupt_identity())?,
+                        score_vector(self.config.metric, query, &record.vector)?,
+                    );
+                }
+            }
+            BaseStorage::Paged {
+                directory, data, ..
+            } => {
+                if let Some(location) = directory.find_tenant_budgeted(tenant, budget)? {
+                    budget.consume_candidates(usize::try_from(location.record_count).map_err(
+                        |_| {
+                            StableError::new(
+                                "BUDGET_EXCEEDED",
+                                "tenant vector count exceeds address space",
+                            )
+                        },
+                    )?)?;
+                    budget.consume_io(location.data_end - location.data_start)?;
+                    data.scan_tenant(
+                        tenant,
+                        location,
+                        self.base_watermark.base_seq,
+                        &self.config,
+                        &self.resources.page_codecs,
+                        |resource, _, vector| {
+                            let key = DocumentKey::new(tenant.as_str(), resource.as_str());
+                            if !overlay.changes.contains_key(&key) {
+                                top.insert(
+                                    resource.clone(),
+                                    distance::score_bytes(self.config.metric, query, vector)?,
+                                );
+                            }
+                            Ok(())
+                        },
+                    )?;
+                }
+            }
+        }
+        for (key, record) in overlay
+            .changes
+            .iter()
+            .filter(|(key, _)| key.tenant == tenant.as_str())
+        {
+            budget.check_deadline()?;
+            if let Some(record) = record {
+                top.insert(
+                    ResourceId::parse(key.id.clone()).map_err(|_| corrupt_identity())?,
+                    score_vector(self.config.metric, query, &record.vector)?,
+                );
+            }
+        }
+        candidate_set(
+            self.descriptor.domain,
+            snapshot,
+            self.base_watermark.policy_generation,
+            top.finish(),
+        )
+    }
+}
+
+impl Index for PagedVectorIndex {
+    fn descriptor(&self) -> &IndexDescriptor {
+        &self.descriptor
+    }
+
+    fn watermark(&self) -> IndexWatermark {
+        let delta_seq = CommitSeq(self.delta_watermark.load(Ordering::Acquire));
+        IndexWatermark {
+            delta_seq,
+            ..self.base_watermark
+        }
+    }
+
+    fn search(&self, query: &IndexQuery, budget: &mut ResourceBudget) -> Result<CandidateSet> {
+        match query {
+            IndexQuery::VectorKnn {
+                tenant,
+                vector,
+                limit,
+                snapshot,
+            } => self.search_vector(tenant, vector, *limit, *snapshot, budget),
+            _ => Err(StableError::new(
+                "UNSUPPORTED_CAPABILITY",
+                "paged vector provider only supports vector queries",
+            )),
+        }
+    }
+
+    fn statistics(&self) -> Result<IndexStatistics> {
+        let overlay = self.overlay()?;
+        let additions = overlay
+            .changes
+            .values()
+            .filter(|record| record.is_some())
+            .count() as u64;
+        let removals = overlay
+            .changes
+            .values()
+            .filter(|record| record.is_none())
+            .count() as u64;
+        Ok(IndexStatistics {
+            entries: self
+                .base_count
+                .saturating_add(additions)
+                .saturating_sub(removals.min(self.base_count)),
+            bytes: self
+                .artifact_bytes
+                .saturating_add(memory::overlay_bytes(&overlay)?),
+            watermark: self.watermark(),
+        })
+    }
+
+    fn verify(&self) -> Result<()> {
+        match &self.base {
+            BaseStorage::Memory(records) => {
+                if records.len() as u64 != self.base_count {
+                    return Err(corrupt("in-memory base count is invalid"));
+                }
+                for (key, record) in records.iter() {
+                    validate_key(key)?;
+                    if record.source_commit > self.base_watermark.base_seq {
+                        return Err(corrupt("base vector commit exceeds watermark"));
+                    }
+                    format::validate_vector(&self.config, &record.vector)
+                        .map_err(|_| corrupt("base vector is invalid"))?;
+                }
+            }
+            BaseStorage::Paged {
+                directory, data, ..
+            } => {
+                if directory.record_count != self.base_count
+                    || data.record_count() != self.base_count
+                    || data.page_count() > self.config.max_pages
+                {
+                    return Err(corrupt("paged base shape is inconsistent"));
+                }
+            }
+        }
+        let overlay = self.overlay()?;
+        let delta_watermark = CommitSeq(self.delta_watermark.load(Ordering::Acquire));
+        if delta_watermark < self.base_watermark.base_seq
+            || overlay.changes.len() as u64 > self.config.max_overlay_documents
+        {
+            return Err(corrupt("paged vector overlay shape is invalid"));
+        }
+        for (key, record) in &overlay.changes {
+            validate_key(key)?;
+            if let Some(record) = record {
+                if record.source_commit > delta_watermark {
+                    return Err(corrupt("overlay vector commit exceeds watermark"));
+                }
+                format::validate_vector(&self.config, &record.vector)
+                    .map_err(|_| corrupt("overlay vector is invalid"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn resident_memory_bytes(&self) -> Result<u64> {
+        Ok(self.resident_bytes.load(Ordering::Acquire))
+    }
+}
+
+impl MutableIndex for PagedVectorIndex {
+    fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
+        memory::apply(
+            self.resident_bytes.load(Ordering::Acquire),
+            self.base_resident_bytes,
+            &self.config,
+            deltas,
+        )
+    }
+
+    fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
+        let mut current = self
+            .overlay
+            .write()
+            .map_err(|_| StableError::new("LOCK_POISONED", "paged vector overlay lock poisoned"))?;
+        if deltas
+            .iter()
+            .all(|delta| delta.operation == DeltaOperation::Noop)
+        {
+            let watermark = CommitSeq(self.delta_watermark.load(Ordering::Acquire));
+            if deltas.iter().any(|delta| delta.commit_seq < watermark) {
+                return Err(watermark_regression());
+            }
+            if let Some(last) = deltas.last() {
+                self.delta_watermark
+                    .store(last.commit_seq.0, Ordering::Release);
+            }
+            return Ok(self.watermark());
+        }
+        let mut next = (**current).clone();
+        let mut watermark = CommitSeq(self.delta_watermark.load(Ordering::Acquire));
+        for delta in deltas {
+            if delta.commit_seq < watermark {
+                return Err(watermark_regression());
+            }
+            let key = DocumentKey::new(delta.tenant.as_str(), delta.resource_id.as_str());
+            match delta.operation {
+                DeltaOperation::Upsert => {
+                    let record = delta
+                        .vector
+                        .as_ref()
+                        .map(|vector| {
+                            format::validate_vector(&self.config, vector)?;
+                            Ok(VectorRecord {
+                                vector: vector.clone(),
+                                source_commit: delta.commit_seq,
+                            })
+                        })
+                        .transpose()?;
+                    next.changes.insert(key, record);
+                }
+                DeltaOperation::Delete => {
+                    next.changes.insert(key, None);
+                }
+                DeltaOperation::Noop => {}
+            }
+            watermark = delta.commit_seq;
+        }
+        if next.changes.len() as u64 > self.config.max_overlay_documents {
+            return Err(StableError::new(
+                "INDEX_DELTA_LIMIT",
+                "paged vector overlay exceeds its configured limit",
+            ));
+        }
+        let resident = memory::paged_base_bytes(self.base_resident_bytes)?
+            .checked_add(memory::overlay_bytes(&next)?)
+            .ok_or_else(|| corrupt("paged vector resident memory overflow"))?;
+        *current = Arc::new(next);
+        self.delta_watermark.store(watermark.0, Ordering::Release);
+        self.resident_bytes.store(resident, Ordering::Release);
+        Ok(self.watermark())
+    }
+
+    fn flush(&self) -> Result<IndexWatermark> {
+        Ok(self.watermark())
+    }
+}
+
+#[derive(Debug)]
+struct Builder {
+    descriptor: IndexDescriptor,
+    config: PagedVectorConfig,
+    resources: PagedVectorResources,
+    records: BTreeMap<DocumentKey, VectorRecord>,
+    watermark: CommitSeq,
+}
+
+impl IndexBuilder for Builder {
+    fn ingest(&mut self, deltas: &[IndexDelta]) -> Result<()> {
+        let mut records = self.records.clone();
+        let mut watermark = self.watermark;
+        for delta in deltas {
+            if delta.commit_seq < watermark {
+                return Err(watermark_regression());
+            }
+            let key = DocumentKey::new(delta.tenant.as_str(), delta.resource_id.as_str());
+            match delta.operation {
+                DeltaOperation::Upsert => {
+                    if let Some(vector) = &delta.vector {
+                        format::validate_vector(&self.config, vector)?;
+                        records.insert(
+                            key,
+                            VectorRecord {
+                                vector: vector.clone(),
+                                source_commit: delta.commit_seq,
+                            },
+                        );
+                    } else {
+                        records.remove(&key);
+                    }
+                }
+                DeltaOperation::Delete => {
+                    records.remove(&key);
+                }
+                DeltaOperation::Noop => {}
+            }
+            watermark = delta.commit_seq;
+        }
+        if records.len() as u64 > self.config.max_documents {
+            return Err(StableError::new(
+                "INDEX_BUILD_LIMIT",
+                "paged vector count exceeds configured limit",
+            ));
+        }
+        self.records = records;
+        self.watermark = watermark;
+        Ok(())
+    }
+
+    fn finish(self: Box<Self>) -> Result<IndexBuildOutput> {
+        let encoded =
+            format::encode_data(&self.records, &self.config, &self.resources.page_codecs)?;
+        let directory =
+            format::encode_directory(&encoded.locations, &self.config, self.records.len() as u64)?;
+        let metadata = ArtifactMetadata {
+            format: self.descriptor.format,
+            config: self.config.clone(),
+            vector_count: self.records.len() as u64,
+            tenant_count: encoded.locations.len() as u64,
+            page_count: encoded.page_count,
+            directory_bytes: directory.len() as u64,
+            data_bytes: encoded.bytes.len() as u64,
+            raw_pages: encoded.raw_pages,
+            compressed_pages: encoded.compressed_pages,
+        };
+        let metadata = serde_json::to_vec(&metadata)
+            .map_err(|value| StableError::new("INDEX_FORMAT", value.to_string()))?;
+        let artifact_files = BTreeMap::from([
+            (META_FILE.to_owned(), metadata),
+            (DIRECTORY_FILE.to_owned(), directory),
+            (DATA_FILE.to_owned(), encoded.bytes),
+        ]);
+        let artifact_bytes = artifact_files
+            .values()
+            .map(|bytes| bytes.len() as u64)
+            .sum();
+        let base_watermark = IndexWatermark {
+            base_seq: self.watermark,
+            delta_seq: self.watermark,
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        };
+        let base_resident = memory::records_bytes(&self.records)?;
+        let overlay = Arc::new(OverlayData {
+            changes: BTreeMap::new(),
+        });
+        let resident = memory::paged_base_bytes(base_resident)?
+            .checked_add(memory::overlay_bytes(&overlay)?)
+            .ok_or_else(|| corrupt("paged vector resident memory overflow"))?;
+        let checked_entries = self.records.len() as u64;
+        let index = PagedVectorIndex {
+            descriptor: self.descriptor,
+            config: self.config,
+            resources: self.resources,
+            base: BaseStorage::Memory(Arc::new(self.records)),
+            base_count: checked_entries,
+            base_watermark,
+            base_resident_bytes: base_resident,
+            artifact_bytes,
+            overlay: RwLock::new(overlay),
+            delta_watermark: AtomicU64::new(self.watermark.0),
+            resident_bytes: AtomicU64::new(resident),
+        };
+        index.verify()?;
+        Ok(IndexBuildOutput {
+            index: Box::new(index),
+            artifact_files,
+            verification: IndexVerificationReport {
+                checked_files: 3,
+                checked_entries,
+                exact_samples: u32::try_from(checked_entries).unwrap_or(u32::MAX),
+                recall_at_k: Some(1.0),
+                recall_k: Some(1),
+            },
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct PagedVectorIndexProvider {
+    id: ProviderId,
+    resources: PagedVectorResources,
+}
+
+impl PagedVectorIndexProvider {
+    pub fn new(id: ProviderId, resources: PagedVectorResources) -> Self {
+        Self { id, resources }
+    }
+
+    pub fn normalize_config(&self, config: &[u8]) -> Result<Vec<u8>> {
+        config::parse_config(config).map(|(_, canonical, _)| canonical)
+    }
+
+    pub fn query_memory_snapshot(&self) -> PagedVectorQueryMemorySnapshot {
+        self.resources.query_memory.snapshot()
+    }
+
+    fn validated(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<PagedVectorConfig> {
+        if descriptor.provider != self.id {
+            return Err(StableError::new(
+                "PROVIDER_MISMATCH",
+                "descriptor provider does not match paged vector provider",
+            ));
+        }
+        if descriptor.format.major != 1 {
+            return Err(StableError::new(
+                "UNSUPPORTED_INDEX_FORMAT",
+                "paged vector index format major is unsupported",
+            ));
+        }
+        if descriptor.capabilities != self.capabilities() {
+            return Err(StableError::new(
+                "CAPABILITY_MISMATCH",
+                "descriptor capabilities do not match paged vector provider",
+            ));
+        }
+        let (config, _, digest) = config::parse_config(normalized_config)?;
+        if digest != descriptor.config_digest {
+            return Err(StableError::new(
+                "CONFIG_DIGEST_MISMATCH",
+                "paged vector config does not match descriptor digest",
+            ));
+        }
+        Ok(config)
+    }
+}
+
+impl IndexProvider for PagedVectorIndexProvider {
+    fn provider_id(&self) -> ProviderId {
+        self.id.clone()
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        CapabilitySet {
+            queries: BTreeSet::from([QueryCapability::VectorKnn]),
+            consistency: ConsistencyCapability::DeltaAware,
+            supports_pre_filter: true,
+            supports_delete: true,
+        }
+    }
+
+    fn artifact_open_mode(&self) -> ArtifactOpenMode {
+        ArtifactOpenMode::VerifiedRange
+    }
+
+    fn validate(&self, config: &[u8]) -> Result<Digest> {
+        config::parse_config(config).map(|(_, _, digest)| digest)
+    }
+
+    fn build_memory(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        deltas: &[IndexDelta],
+    ) -> Result<IndexMemoryEstimate> {
+        memory::build(&self.validated(descriptor, normalized_config)?, deltas)
+    }
+
+    fn create(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<Box<dyn IndexBuilder>> {
+        let config = self.validated(&descriptor, normalized_config)?;
+        Ok(Box::new(Builder {
+            descriptor,
+            config,
+            resources: self.resources.clone(),
+            records: BTreeMap::new(),
+            watermark: CommitSeq(0),
+        }))
+    }
+
+    fn open_range_memory(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        artifact: &ArtifactRangeSnapshot,
+    ) -> Result<IndexMemoryEstimate> {
+        let config = self.validated(descriptor, normalized_config)?;
+        let directory = artifact
+            .files
+            .get(DIRECTORY_FILE)
+            .ok_or_else(|| corrupt("paged vector directory file is missing"))?;
+        let root_memory = format::inspect_root_memory(directory.source.as_ref(), &config)?;
+        memory::open_range(&config, artifact, root_memory)
+    }
+
+    fn open_range(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+        artifact: ArtifactRangeSnapshot,
+    ) -> Result<Box<dyn MutableIndex>> {
+        let config = self.validated(&descriptor, normalized_config)?;
+        validate_artifact_binding(&descriptor, &artifact)?;
+        let expected = BTreeSet::from([
+            META_FILE.to_owned(),
+            DIRECTORY_FILE.to_owned(),
+            DATA_FILE.to_owned(),
+        ]);
+        if artifact.files.keys().cloned().collect::<BTreeSet<_>>() != expected {
+            return Err(corrupt("paged vector artifact file set is invalid"));
+        }
+        let metadata_file = &artifact.files[META_FILE];
+        if metadata_file.metadata.bytes > config::MAX_METADATA_BYTES as u64 {
+            return Err(corrupt("paged vector metadata exceeds its byte limit"));
+        }
+        let metadata_bytes = format::read_source_vec(
+            metadata_file.source.as_ref(),
+            0,
+            metadata_file.metadata.bytes as usize,
+        )?;
+        let metadata: ArtifactMetadata =
+            serde_json::from_slice(&metadata_bytes).map_err(|value| corrupt(value.to_string()))?;
+        let directory_file = &artifact.files[DIRECTORY_FILE];
+        let data_file = &artifact.files[DATA_FILE];
+        let directory = DirectoryIndex::open(directory_file.source.clone(), &config)?;
+        let data = DataIndex::open(data_file.source.clone(), &config)?;
+        if metadata.format != descriptor.format
+            || metadata.config != config
+            || metadata.vector_count != directory.record_count
+            || metadata.vector_count != data.record_count()
+            || metadata.tenant_count != directory.tenant_count
+            || metadata.page_count != data.page_count()
+            || metadata.raw_pages.saturating_add(metadata.compressed_pages) != metadata.page_count
+            || metadata.directory_bytes != directory_file.metadata.bytes
+            || metadata.data_bytes != data.file_bytes()
+        {
+            return Err(corrupt("paged vector metadata and file shapes disagree"));
+        }
+        let base_watermark = artifact.manifest.body.seed.watermark;
+        let root_memory = directory.root_memory_bytes();
+        let base_resident = memory::paged_base_bytes(root_memory)?;
+        let overlay = Arc::new(OverlayData {
+            changes: BTreeMap::new(),
+        });
+        let resident = base_resident
+            .checked_add(memory::overlay_bytes(&overlay)?)
+            .ok_or_else(|| corrupt("paged vector resident memory overflow"))?;
+        let artifact_bytes = artifact.manifest.body.total_bytes;
+        let index = PagedVectorIndex {
+            descriptor,
+            config,
+            resources: self.resources.clone(),
+            base: BaseStorage::Paged {
+                directory,
+                data,
+                _artifact: Box::new(artifact),
+            },
+            base_count: metadata.vector_count,
+            base_watermark,
+            base_resident_bytes: root_memory,
+            artifact_bytes,
+            overlay: RwLock::new(overlay),
+            delta_watermark: AtomicU64::new(base_watermark.base_seq.0),
+            resident_bytes: AtomicU64::new(resident),
+        };
+        index.verify()?;
+        Ok(Box::new(index))
+    }
+}
+
+fn validate_artifact_binding(
+    descriptor: &IndexDescriptor,
+    artifact: &ArtifactRangeSnapshot,
+) -> Result<()> {
+    let seed = &artifact.manifest.body.seed;
+    if seed.key.index_id != descriptor.id
+        || seed.key.generation != descriptor.generation
+        || seed.provider != descriptor.provider
+        || seed.format != descriptor.format
+        || seed.config_digest != descriptor.config_digest
+        || seed.descriptor_digest != descriptor_digest(descriptor)?
+        || seed.watermark.base_seq != seed.watermark.delta_seq
+    {
+        Err(StableError::new(
+            "ARTIFACT_DESCRIPTOR_MISMATCH",
+            "paged vector artifact is not bound to the requested descriptor",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_key(key: &DocumentKey) -> Result<()> {
+    let tenant = TenantId::parse(key.tenant.clone()).map_err(|_| corrupt_identity())?;
+    ResourceId::parse(key.id.clone()).map_err(|_| corrupt_identity())?;
+    if key.tenant_digest != *blake3::hash(tenant.as_str().as_bytes()).as_bytes() {
+        return Err(corrupt_identity());
+    }
+    Ok(())
+}
+
+fn score_vector(metric: VectorMetric, query: &[f32], vector: &[f32]) -> Result<f32> {
+    let distance = vector_distance(metric, query, vector)?;
+    Ok(match metric {
+        VectorMetric::Cosine => 1.0 - distance,
+        VectorMetric::L2 => -distance,
+    })
+}
+
+fn candidate_set(
+    domain: cognivium_types::Domain,
+    snapshot: CommitSeq,
+    policy_generation: Generation,
+    scores: Vec<cognivium_types::ScoredId>,
+) -> Result<CandidateSet> {
+    let mut ids = IdSet::default();
+    for score in &scores {
+        ids.insert(score.id.clone());
+    }
+    let result = CandidateSet {
+        domain,
+        snapshot,
+        ids,
+        scores,
+        filter_provenance: FilterProvenance {
+            filters: vec!["tenant".into()],
+            policy_generation,
+        },
+        authoritative_acl_checked: false,
+    };
+    result.validate()?;
+    Ok(result)
+}
+
+fn watermark_regression() -> StableError {
+    StableError::new(
+        "WATERMARK_REGRESSION",
+        "paged vector sequence moved backwards",
+    )
+}
+
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("PAGED_VECTOR_CORRUPT", message)
+}
+
+fn corrupt_identity() -> StableError {
+    corrupt("paged vector record identity is invalid")
+}
+
+#[cfg(test)]
+mod tests;

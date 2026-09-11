@@ -1,0 +1,100 @@
+use cognivium_common::{Digest, Result, StableError};
+use cognivium_index_api::VectorMetric;
+use cognivium_page_codec::PageCodecKey;
+use serde::{Deserialize, Serialize};
+
+pub(crate) const MIN_PAGE_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_STRING_BYTES: usize = 4_096;
+pub(crate) const MAX_METADATA_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_ROOT_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_COLLISION_LEAVES: usize = 16;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PagedVectorCompression {
+    Raw,
+    #[default]
+    AdaptiveLz4Fast,
+    AdaptiveZstdLevel1,
+}
+
+impl PagedVectorCompression {
+    pub(crate) fn codec(self) -> Option<PageCodecKey> {
+        match self {
+            Self::Raw => None,
+            Self::AdaptiveLz4Fast => Some(PageCodecKey::lz4_fast()),
+            Self::AdaptiveZstdLevel1 => Some(PageCodecKey::zstd_level1()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PagedVectorConfig {
+    pub dimension: u32,
+    pub metric: VectorMetric,
+    pub data_page_bytes: usize,
+    pub directory_leaf_bytes: usize,
+    pub compression: PagedVectorCompression,
+    pub max_page_expansion_ratio: usize,
+    pub max_documents: u64,
+    pub max_tenants: u64,
+    pub max_pages: u64,
+    pub max_overlay_documents: u64,
+    pub max_query_k: u32,
+}
+
+impl Default for PagedVectorConfig {
+    fn default() -> Self {
+        Self {
+            dimension: 0,
+            metric: VectorMetric::Cosine,
+            data_page_bytes: 256 * 1024,
+            directory_leaf_bytes: 64 * 1024,
+            compression: PagedVectorCompression::AdaptiveLz4Fast,
+            max_page_expansion_ratio: 128,
+            max_documents: 100_000_000,
+            max_tenants: 10_000_000,
+            max_pages: 10_000_000,
+            max_overlay_documents: 100_000,
+            max_query_k: 10_000,
+        }
+    }
+}
+
+pub(crate) fn parse_config(bytes: &[u8]) -> Result<(PagedVectorConfig, Vec<u8>, Digest)> {
+    let config: PagedVectorConfig = serde_json::from_slice(bytes)
+        .map_err(|value| StableError::new("INVALID_INDEX_CONFIG", value.to_string()))?;
+    validate_config(&config)?;
+    let canonical = serde_json::to_vec(&config)
+        .map_err(|value| StableError::new("INVALID_INDEX_CONFIG", value.to_string()))?;
+    let digest = Digest::blake3(&canonical);
+    Ok((config, canonical, digest))
+}
+
+pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
+    let minimum_record = usize::try_from(config.dimension)
+        .ok()
+        .and_then(|dimension| dimension.checked_mul(4))
+        .and_then(|bytes| bytes.checked_add(2 + 1 + 8));
+    if config.dimension == 0
+        || config.dimension > 65_536
+        || !(MIN_PAGE_BYTES..=MAX_PAGE_BYTES).contains(&config.data_page_bytes)
+        || !(MIN_PAGE_BYTES..=MAX_PAGE_BYTES).contains(&config.directory_leaf_bytes)
+        || minimum_record.is_none_or(|bytes| bytes > config.data_page_bytes)
+        || config.max_page_expansion_ratio == 0
+        || config.max_page_expansion_ratio > 4_096
+        || config.max_documents == 0
+        || config.max_tenants == 0
+        || config.max_pages == 0
+        || config.max_overlay_documents == 0
+        || config.max_query_k == 0
+    {
+        return Err(StableError::new(
+            "INVALID_INDEX_CONFIG",
+            "paged vector configuration or hard limits are invalid",
+        ));
+    }
+    Ok(())
+}

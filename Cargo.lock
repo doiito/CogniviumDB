@@ -448,6 +448,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-index-vector-paged"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-index-artifact-local",
+ "cognivium-index-runtime",
+ "cognivium-page-codec",
+ "cognivium-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cognivium-interval"
 version = "0.1.0"
 
@@ -657,6 +673,7 @@ dependencies = [
  "cognivium-index-memory",
  "cognivium-index-runtime",
  "cognivium-index-scalar",
+ "cognivium-index-vector-paged",
  "cognivium-ordered-statistics",
  "cognivium-page-codec",
  "cognivium-query",

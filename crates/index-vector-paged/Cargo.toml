@@ -1,0 +1,23 @@
+[package]
+name = "cognivium-index-vector-paged"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+
+[dependencies]
+blake3 = "1.8.5"
+cognivium-common = { path = "../common" }
+cognivium-index-api = { path = "../index-api" }
+cognivium-page-codec = { path = "../page-codec" }
+cognivium-types = { path = "../types" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+
+[dev-dependencies]
+cognivium-index-artifact-local = { path = "../index-artifact-local" }
+cognivium-index-runtime = { path = "../index-runtime" }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true
