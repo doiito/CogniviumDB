@@ -258,11 +258,16 @@ pub(crate) fn open(
 }
 
 pub(crate) fn apply(
-    base: &BaseData,
+    current: u64,
     overlay: &OverlayData,
     deltas: &[IndexDelta],
 ) -> Result<IndexMemoryEstimate> {
-    let current = resident(base, overlay)?;
+    if deltas
+        .iter()
+        .all(|delta| delta.operation == cognivium_index_api::DeltaOperation::Noop)
+    {
+        return Ok(IndexMemoryEstimate::retained(current));
+    }
     let input = index_deltas_memory_bytes(deltas)?;
     let growth = checked_mul(input, 24)?;
     let retained = checked_add(current, growth)?;

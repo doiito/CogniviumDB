@@ -1,9 +1,9 @@
 use cognivium_common::Result;
-use cognivium_index_api::IndexDelta;
 use cognivium_index_api::memory::{
     IndexMemoryEstimate, MemoryEstimator, checked_add, checked_mul, contract,
     index_deltas_memory_bytes,
 };
+use cognivium_index_api::{DeltaOperation, IndexDelta};
 
 use crate::Data;
 
@@ -75,6 +75,12 @@ pub(crate) fn build(deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
 }
 
 pub(crate) fn apply(current: u64, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
+    if deltas
+        .iter()
+        .all(|delta| delta.operation == DeltaOperation::Noop)
+    {
+        return Ok(IndexMemoryEstimate::retained(current));
+    }
     let input = index_deltas_memory_bytes(deltas)?;
     let retained = checked_add(current, checked_mul(input, BUILD_MULTIPLIER_V1)?)?;
     IndexMemoryEstimate::new(checked_add(retained, checked_mul(input, 2)?)?, retained)

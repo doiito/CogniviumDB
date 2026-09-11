@@ -175,13 +175,17 @@ pub(crate) fn open(
 }
 
 pub(crate) fn apply(
-    graph_bytes: u64,
-    base: &BTreeMap<DocumentKey, VectorRecord>,
+    current: u64,
     overlay: &OverlayData,
     spec: &VectorBuildSpec,
     deltas: &[IndexDelta],
 ) -> Result<IndexMemoryEstimate> {
-    let current = resident(graph_bytes, base, overlay)?;
+    if deltas
+        .iter()
+        .all(|delta| delta.operation == cognivium_index_api::DeltaOperation::Noop)
+    {
+        return Ok(IndexMemoryEstimate::retained(current));
+    }
     input_shape(spec, deltas)?;
     let growth = overlay_growth(deltas)?;
     let retained = checked_add(current, growth)?;

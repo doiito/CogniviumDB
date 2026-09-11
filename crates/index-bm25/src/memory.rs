@@ -85,12 +85,17 @@ pub(crate) fn open(artifact: &ArtifactSnapshot) -> Result<IndexMemoryEstimate> {
 }
 
 pub(crate) fn apply(
-    base: &BaseData,
+    current: u64,
     overlay: &OverlayData,
     analyzer: &dyn Analyzer,
     deltas: &[IndexDelta],
 ) -> Result<IndexMemoryEstimate> {
-    let current = resident(base, overlay)?;
+    if deltas
+        .iter()
+        .all(|delta| delta.operation == DeltaOperation::Noop)
+    {
+        return Ok(IndexMemoryEstimate::retained(current));
+    }
     let work = delta_work(analyzer, deltas)?;
     let retained = checked_add(current, checked_mul(work, BUILD_EXPANSION_V1)?)?;
     let transient_clone = overlay_bytes(overlay)?;

@@ -6,6 +6,7 @@ mod memory;
 mod model;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
@@ -53,6 +54,7 @@ pub struct Bm25Index {
     base_watermark: IndexWatermark,
     overlay: RwLock<OverlayData>,
     artifact_bytes: u64,
+    resident_bytes: AtomicU64,
 }
 
 impl Bm25Index {
@@ -358,15 +360,19 @@ impl Index for Bm25Index {
     }
 
     fn resident_memory_bytes(&self) -> Result<u64> {
-        let overlay = self.overlay()?;
-        memory::resident(&self.base, &overlay)
+        Ok(self.resident_bytes.load(Ordering::Acquire))
     }
 }
 
 impl MutableIndex for Bm25Index {
     fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
         let overlay = self.overlay()?;
-        memory::apply(&self.base, &overlay, self.analyzer.as_ref(), deltas)
+        memory::apply(
+            self.resident_bytes.load(Ordering::Acquire),
+            &overlay,
+            self.analyzer.as_ref(),
+            deltas,
+        )
     }
 
     fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
@@ -374,6 +380,25 @@ impl MutableIndex for Bm25Index {
             .overlay
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "BM25 overlay lock poisoned"))?;
+        if deltas
+            .iter()
+            .all(|delta| delta.operation == DeltaOperation::Noop)
+        {
+            if deltas
+                .iter()
+                .any(|delta| delta.commit_seq < overlay.watermark)
+            {
+                return Err(StableError::new(
+                    "WATERMARK_REGRESSION",
+                    "BM25 delta sequence moved backwards",
+                ));
+            }
+            if let Some(last) = deltas.last() {
+                overlay.watermark = last.commit_seq;
+            }
+            drop(overlay);
+            return Ok(self.watermark());
+        }
         let mut next = overlay.clone();
         for delta in deltas {
             if delta.commit_seq < next.watermark {
@@ -413,7 +438,9 @@ impl MutableIndex for Bm25Index {
                 "BM25 delta overlay exceeds configured limits",
             ));
         }
+        let resident_bytes = memory::resident(&self.base, &next)?;
         *overlay = next;
+        self.resident_bytes.store(resident_bytes, Ordering::Release);
         drop(overlay);
         Ok(self.watermark())
     }
@@ -509,17 +536,20 @@ impl IndexBuilder for Builder {
             schema_generation: Generation(0),
             policy_generation: Generation(0),
         };
+        let overlay = OverlayData {
+            changes: BTreeMap::new(),
+            watermark: self.watermark,
+        };
+        let resident_bytes = memory::resident(&base, &overlay)?;
         let index = Bm25Index {
             descriptor: self.descriptor,
             analyzer: self.analyzer,
             config: self.config,
             base,
             base_watermark,
-            overlay: RwLock::new(OverlayData {
-                changes: BTreeMap::new(),
-                watermark: self.watermark,
-            }),
+            overlay: RwLock::new(overlay),
             artifact_bytes,
+            resident_bytes: AtomicU64::new(resident_bytes),
         };
         index.verify()?;
         Ok(IndexBuildOutput {
@@ -705,17 +735,20 @@ impl IndexProvider for Bm25IndexProvider {
                 "BM25 artifact must contain a closed base watermark",
             ));
         }
+        let overlay = OverlayData {
+            changes: BTreeMap::new(),
+            watermark: watermark.delta_seq,
+        };
+        let resident_bytes = memory::resident(&base, &overlay)?;
         let index = Bm25Index {
             descriptor,
             analyzer,
             config,
             base,
             base_watermark: watermark,
-            overlay: RwLock::new(OverlayData {
-                changes: BTreeMap::new(),
-                watermark: watermark.delta_seq,
-            }),
+            overlay: RwLock::new(overlay),
             artifact_bytes: artifact.manifest.body.total_bytes,
+            resident_bytes: AtomicU64::new(resident_bytes),
         };
         index.verify()?;
         Ok(Box::new(index))

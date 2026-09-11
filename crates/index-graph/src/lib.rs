@@ -8,6 +8,7 @@ mod traversal;
 mod verify;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
@@ -48,6 +49,7 @@ pub struct GraphIndex {
     base_watermark: IndexWatermark,
     overlay: RwLock<OverlayData>,
     artifact_bytes: u64,
+    resident_bytes: AtomicU64,
 }
 
 impl GraphIndex {
@@ -198,15 +200,18 @@ impl Index for GraphIndex {
     }
 
     fn resident_memory_bytes(&self) -> Result<u64> {
-        let overlay = self.overlay()?;
-        memory::resident(&self.base, &overlay)
+        Ok(self.resident_bytes.load(Ordering::Acquire))
     }
 }
 
 impl MutableIndex for GraphIndex {
     fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
         let overlay = self.overlay()?;
-        memory::apply(&self.base, &overlay, deltas)
+        memory::apply(
+            self.resident_bytes.load(Ordering::Acquire),
+            &overlay,
+            deltas,
+        )
     }
 
     fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
@@ -214,6 +219,25 @@ impl MutableIndex for GraphIndex {
             .overlay
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "graph overlay lock poisoned"))?;
+        if deltas
+            .iter()
+            .all(|delta| delta.operation == cognivium_index_api::DeltaOperation::Noop)
+        {
+            if deltas
+                .iter()
+                .any(|delta| delta.commit_seq < overlay.watermark)
+            {
+                return Err(StableError::new(
+                    "WATERMARK_REGRESSION",
+                    "graph delta sequence moved backwards",
+                ));
+            }
+            if let Some(last) = deltas.last() {
+                overlay.watermark = last.commit_seq;
+            }
+            drop(overlay);
+            return Ok(self.watermark());
+        }
         let (prepared, final_live_edges) = preflight(
             &self.base,
             &overlay,
@@ -234,6 +258,8 @@ impl MutableIndex for GraphIndex {
             overlay.watermark = last.commit_seq;
         }
         overlay.live_edges = final_live_edges;
+        let resident_bytes = memory::resident(&self.base, &overlay)?;
+        self.resident_bytes.store(resident_bytes, Ordering::Release);
         drop(overlay);
         Ok(self.watermark())
     }
@@ -454,13 +480,16 @@ impl IndexBuilder for Builder {
         });
         let edge_count =
             u64::try_from(base.documents.len()).map_err(|_| limit("edge count overflow"))?;
+        let overlay = OverlayData::empty(self.watermark, edge_count);
+        let resident_bytes = memory::resident(&base, &overlay)?;
         let index = GraphIndex {
             descriptor: self.descriptor,
             config: self.config,
             base: Arc::new(base),
             base_watermark,
-            overlay: RwLock::new(OverlayData::empty(self.watermark, edge_count)),
+            overlay: RwLock::new(overlay),
             artifact_bytes,
+            resident_bytes: AtomicU64::new(resident_bytes),
         };
         index.verify()?;
         Ok(IndexBuildOutput {
@@ -609,13 +638,16 @@ impl IndexProvider for GraphIndexProvider {
         verify::base(&base, &config, seed.watermark.base_seq)?;
         let edge_count =
             u64::try_from(base.documents.len()).map_err(|_| corrupt("edge count overflow"))?;
+        let overlay = OverlayData::empty(seed.watermark.delta_seq, edge_count);
+        let resident_bytes = memory::resident(&base, &overlay)?;
         let index = GraphIndex {
             descriptor,
             config,
             base: Arc::new(base),
             base_watermark: seed.watermark,
-            overlay: RwLock::new(OverlayData::empty(seed.watermark.delta_seq, edge_count)),
+            overlay: RwLock::new(overlay),
             artifact_bytes: artifact.manifest.body.total_bytes,
+            resident_bytes: AtomicU64::new(resident_bytes),
         };
         index.verify()?;
         Ok(Box::new(index))

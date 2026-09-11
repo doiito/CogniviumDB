@@ -8,6 +8,7 @@ mod temporal;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
@@ -46,13 +47,17 @@ struct Data {
 pub struct ScalarIndex {
     descriptor: IndexDescriptor,
     data: RwLock<Data>,
+    resident_bytes: AtomicU64,
 }
 
 impl ScalarIndex {
     pub fn empty(descriptor: IndexDescriptor) -> Self {
+        let data = Data::default();
+        let resident_bytes = memory::resident(&data).expect("empty scalar index charge is valid");
         Self {
             descriptor,
-            data: RwLock::new(Data::default()),
+            data: RwLock::new(data),
+            resident_bytes: AtomicU64::new(resident_bytes),
         }
     }
 
@@ -281,15 +286,13 @@ impl Index for ScalarIndex {
     }
 
     fn resident_memory_bytes(&self) -> Result<u64> {
-        let data = self.read()?;
-        memory::resident(&data)
+        Ok(self.resident_bytes.load(Ordering::Acquire))
     }
 }
 
 impl MutableIndex for ScalarIndex {
     fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
-        let data = self.read()?;
-        memory::apply(memory::resident(&data)?, deltas)
+        memory::apply(self.resident_bytes.load(Ordering::Acquire), deltas)
     }
 
     fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
@@ -297,6 +300,22 @@ impl MutableIndex for ScalarIndex {
             .data
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "scalar index lock poisoned"))?;
+        if deltas
+            .iter()
+            .all(|delta| delta.operation == DeltaOperation::Noop)
+        {
+            if deltas.iter().any(|delta| delta.commit_seq < data.watermark) {
+                return Err(StableError::new(
+                    "WATERMARK_REGRESSION",
+                    "scalar delta sequence moved backwards",
+                ));
+            }
+            if let Some(last) = deltas.last() {
+                data.watermark = last.commit_seq;
+            }
+            drop(data);
+            return Ok(self.watermark());
+        }
         let mut next_watermark = data.watermark;
         for delta in deltas {
             if delta.commit_seq < next_watermark {
@@ -314,6 +333,7 @@ impl MutableIndex for ScalarIndex {
                 DeltaOperation::Delete | DeltaOperation::Noop => Ok(None),
             })
             .collect::<Result<_>>()?;
+        let mut changed = false;
         for (delta, prepared_interval) in deltas.iter().zip(prepared_intervals) {
             let key = (
                 delta.tenant.as_str().to_owned(),
@@ -321,6 +341,7 @@ impl MutableIndex for ScalarIndex {
             );
             match delta.operation {
                 DeltaOperation::Upsert => {
+                    changed = true;
                     if let Some(previous) = data.documents.remove(&key) {
                         remove_secondary(&mut data, &key, &previous);
                     }
@@ -334,6 +355,7 @@ impl MutableIndex for ScalarIndex {
                     data.documents.insert(key, document);
                 }
                 DeltaOperation::Delete => {
+                    changed = true;
                     if let Some(previous) = data.documents.remove(&key) {
                         remove_secondary(&mut data, &key, &previous);
                     }
@@ -341,6 +363,10 @@ impl MutableIndex for ScalarIndex {
                 DeltaOperation::Noop => {}
             }
             data.watermark = delta.commit_seq;
+        }
+        if changed {
+            self.resident_bytes
+                .store(memory::resident(&data)?, Ordering::Release);
         }
         drop(data);
         Ok(self.watermark())

@@ -440,3 +440,22 @@ fn artifact_buffers_remain_charged_until_publish_consumes_them() {
     assert!(store.observed_used.load(Ordering::Relaxed) >= 64);
     assert_eq!(runtime.snapshot().memory.used, 0);
 }
+
+#[test]
+fn ephemeral_fallback_discards_artifacts_and_releases_on_last_owner() {
+    let runtime = IndexMemoryRuntime::isolated(4_096);
+    let mut provider = provider(IndexMemoryEstimate::new(1_024, 100).unwrap(), 100);
+    provider.artifacts = true;
+    let handle = runtime
+        .build(&provider, descriptor(&provider), b"{}", &[delta(0)])
+        .unwrap()
+        .into_ephemeral()
+        .unwrap()
+        .0;
+    assert_eq!(runtime.snapshot().memory.used, 100 + 512);
+    let clone = handle.clone();
+    drop(handle);
+    assert_eq!(runtime.snapshot().memory.used, 100 + 512);
+    drop(clone);
+    assert_eq!(runtime.snapshot().memory.used, 0);
+}

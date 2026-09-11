@@ -5,6 +5,7 @@ mod config;
 mod memory;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
@@ -71,10 +72,12 @@ pub struct AnnIndex {
     descriptor: IndexDescriptor,
     config: AnnConfig,
     graph: Box<dyn VectorCandidateIndex>,
+    graph_resident_bytes: u64,
     base: Arc<BTreeMap<DocumentKey, VectorRecord>>,
     base_watermark: IndexWatermark,
     overlay: RwLock<OverlayData>,
     artifact_bytes: u64,
+    resident_bytes: AtomicU64,
 }
 
 impl AnnIndex {
@@ -284,8 +287,7 @@ impl Index for AnnIndex {
     }
 
     fn resident_memory_bytes(&self) -> Result<u64> {
-        let overlay = self.overlay()?;
-        memory::resident(self.graph.resident_memory_bytes()?, &self.base, &overlay)
+        Ok(self.resident_bytes.load(Ordering::Acquire))
     }
 }
 
@@ -293,8 +295,7 @@ impl MutableIndex for AnnIndex {
     fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
         let overlay = self.overlay()?;
         memory::apply(
-            self.graph.resident_memory_bytes()?,
-            &self.base,
+            self.resident_bytes.load(Ordering::Acquire),
             &overlay,
             &self.config.spec(),
             deltas,
@@ -306,6 +307,25 @@ impl MutableIndex for AnnIndex {
             .overlay
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "ANN overlay lock poisoned"))?;
+        if deltas
+            .iter()
+            .all(|delta| delta.operation == DeltaOperation::Noop)
+        {
+            if deltas
+                .iter()
+                .any(|delta| delta.commit_seq < overlay.watermark)
+            {
+                return Err(StableError::new(
+                    "WATERMARK_REGRESSION",
+                    "ANN delta sequence moved backwards",
+                ));
+            }
+            if let Some(last) = deltas.last() {
+                overlay.watermark = last.commit_seq;
+            }
+            drop(overlay);
+            return Ok(self.watermark());
+        }
         let mut next = overlay.clone();
         for delta in deltas {
             if delta.commit_seq < next.watermark {
@@ -350,7 +370,9 @@ impl MutableIndex for AnnIndex {
                 "ANN delta overlay exceeds configured limits",
             ));
         }
+        let resident_bytes = memory::resident(self.graph_resident_bytes, &self.base, &next)?;
         *overlay = next;
+        self.resident_bytes.store(resident_bytes, Ordering::Release);
         drop(overlay);
         Ok(self.watermark())
     }
@@ -432,6 +454,7 @@ impl IndexBuilder for Builder {
                 ),
             ));
         }
+        let graph_resident_bytes = graph.resident_memory_bytes()?;
         let vector_bytes = codec::encode(&spec, &self.vectors)?;
         let metadata = ArtifactMetadata {
             format: self.descriptor.format,
@@ -459,17 +482,21 @@ impl IndexBuilder for Builder {
             schema_generation: Generation(0),
             policy_generation: Generation(0),
         };
+        let overlay = OverlayData {
+            changes: BTreeMap::new(),
+            watermark: self.watermark,
+        };
+        let resident_bytes = memory::resident(graph_resident_bytes, &self.vectors, &overlay)?;
         let index = AnnIndex {
             descriptor: self.descriptor,
             config: self.config,
             graph,
+            graph_resident_bytes,
             base: Arc::new(self.vectors),
             base_watermark,
-            overlay: RwLock::new(OverlayData {
-                changes: BTreeMap::new(),
-                watermark: self.watermark,
-            }),
+            overlay: RwLock::new(overlay),
             artifact_bytes,
+            resident_bytes: AtomicU64::new(resident_bytes),
         };
         index.verify()?;
         Ok(IndexBuildOutput {
@@ -660,18 +687,23 @@ impl IndexProvider for AnnIndexProvider {
                 .get(GRAPH_FILE)
                 .ok_or_else(|| StableError::new("INDEX_CORRUPT", "ANN graph is missing"))?,
         )?;
+        let graph_resident_bytes = graph.resident_memory_bytes()?;
         let watermark = seed.watermark;
+        let overlay = OverlayData {
+            changes: BTreeMap::new(),
+            watermark: watermark.base_seq,
+        };
+        let resident_bytes = memory::resident(graph_resident_bytes, &base, &overlay)?;
         let index = AnnIndex {
             descriptor,
             config,
             graph,
+            graph_resident_bytes,
             base,
             base_watermark: watermark,
-            overlay: RwLock::new(OverlayData {
-                changes: BTreeMap::new(),
-                watermark: watermark.base_seq,
-            }),
+            overlay: RwLock::new(overlay),
             artifact_bytes: artifact.manifest.body.total_bytes,
+            resident_bytes: AtomicU64::new(resident_bytes),
         };
         index.verify()?;
         Ok(Box::new(index))

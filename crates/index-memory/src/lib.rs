@@ -4,6 +4,7 @@ mod memory;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
@@ -37,13 +38,17 @@ struct Data {
 pub struct MemoryIndex {
     descriptor: IndexDescriptor,
     data: RwLock<Data>,
+    resident_bytes: AtomicU64,
 }
 
 impl MemoryIndex {
     pub fn empty(descriptor: IndexDescriptor) -> Self {
+        let data = Data::default();
+        let resident_bytes = memory::resident(&data).expect("empty memory index charge is valid");
         Self {
             descriptor,
-            data: RwLock::new(Data::default()),
+            data: RwLock::new(data),
+            resident_bytes: AtomicU64::new(resident_bytes),
         }
     }
 
@@ -254,15 +259,13 @@ impl Index for MemoryIndex {
     }
 
     fn resident_memory_bytes(&self) -> Result<u64> {
-        let data = self.data()?;
-        memory::resident(&data)
+        Ok(self.resident_bytes.load(Ordering::Acquire))
     }
 }
 
 impl MutableIndex for MemoryIndex {
     fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
-        let data = self.data()?;
-        memory::apply(memory::resident(&data)?, deltas)
+        memory::apply(self.resident_bytes.load(Ordering::Acquire), deltas)
     }
 
     fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
@@ -270,7 +273,24 @@ impl MutableIndex for MemoryIndex {
             .data
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "index write lock poisoned"))?;
+        if deltas
+            .iter()
+            .all(|delta| delta.operation == DeltaOperation::Noop)
+        {
+            if deltas.iter().any(|delta| delta.commit_seq < data.watermark) {
+                return Err(StableError::new(
+                    "WATERMARK_REGRESSION",
+                    "delta sequence moved backwards",
+                ));
+            }
+            if let Some(last) = deltas.last() {
+                data.watermark = last.commit_seq;
+            }
+            drop(data);
+            return Ok(self.watermark());
+        }
         let mut next_watermark = data.watermark;
+        let mut changed = false;
         for delta in deltas {
             if delta.commit_seq < next_watermark {
                 return Err(StableError::new(
@@ -287,6 +307,7 @@ impl MutableIndex for MemoryIndex {
             );
             match delta.operation {
                 DeltaOperation::Upsert => {
+                    changed = true;
                     if let Some(previous) = data.documents.remove(&key) {
                         remove_exact_postings(&mut data.exact, &key, &previous);
                     }
@@ -299,6 +320,7 @@ impl MutableIndex for MemoryIndex {
                     data.documents.insert(key, document);
                 }
                 DeltaOperation::Delete => {
+                    changed = true;
                     if let Some(previous) = data.documents.remove(&key) {
                         remove_exact_postings(&mut data.exact, &key, &previous);
                     }
@@ -306,6 +328,10 @@ impl MutableIndex for MemoryIndex {
                 DeltaOperation::Noop => {}
             }
             data.watermark = delta.commit_seq;
+        }
+        if changed {
+            self.resident_bytes
+                .store(memory::resident(&data)?, Ordering::Release);
         }
         drop(data);
         Ok(self.watermark())
