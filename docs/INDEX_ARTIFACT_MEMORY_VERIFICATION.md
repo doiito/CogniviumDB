@@ -17,7 +17,7 @@
 
 Engine 测试覆盖不相容 child limit 在建目录前失败；正常 BM25 publish/open 后子池 used=0、父池 peak 不小于子池；1-byte 上限返回 `ARTIFACT_MEMORY`，不写 Catalog，隔离未引用输出后同一幂等键重新生成 generation 2；启动 1-byte 上限不移动 active generation 或增加 quarantine，恢复默认预算后 generation 2 正常重开。成功路径每次恰好一次 Manifest 与一次 snapshot 准入，拒绝路径不伪造成功计数。
 
-本记录最终冻结前将运行完整 `scripts/verify.sh`，并在下节补记结果。单文件 3,000 行架构门禁已在实现阶段通过；新增生产模块最大 326 行，`engine.rs` 为 698 行。
+`TMPDIR=/dev-data/ai-test/project_report/td_agent/.cognivium-test-tmp ./scripts/verify.sh` 已在允许本地回环 socket 的执行边界以退出码 0 通过：format、workspace Clippy/tests、locked production build、Rust/Go/Java 8 SDK、C11/C++17 ABI、ASan/UBSan/LSan=0、发布/WAL/备份/恢复故障注入与独立进程退出矩阵、实际旧 writer，以及 Raw/Zstandard/LZ4 × auto/portable CRC 的八组服务 E2E。Engine 97 个非 ignored 测试全部通过，其中包含本批 4 个数据库级资源测试；`index-artifact-local` 16 个默认测试全部通过，人工持久性能项独立执行通过。单文件 3,000 行架构门禁通过；新增性能模块 326 行，`engine.rs` 为 698 行。
 
 ## 持久文件与固定成本
 
