@@ -26,7 +26,9 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 
 [ADR-0059](adr/0059-process-resource-governor-and-device-io-admission.md)规定全进程父子 retained-memory 账本和按物理设备共享的 I/O 准入：commit/recovery、交互读取、必要维护和 bulk 采用有界加权轮转，同类 workload 公平；operation、bytes、队列和 deadline 均为硬边界。该层只负责准入与计量，不改变持久格式，也不把软件 source 字节冒充设备 I/O；只有实际持有 RAII reservation 的组件才算接入全局内存治理。
 
-[ADR-0071](adr/0071-governed-storage-publication-durability.md)要求 `storage-local` 的不可变 segment staging、Manifest 发布和启动恢复 seal 使用调用方拥有的同设备 governor。`publisher::io` 只封装 namespace/durability 系统调用，内容仍复用共通分块 stream adapter，publication fence 仍单独拥有旧/新 generation 的可见性状态机。history 与 range checkpoint 安装 maintenance context，启动 seal 使用 commit-recovery；普通目录遍历与后台回收 metadata 尚未全部纳管。
+[ADR-0071](adr/0071-governed-storage-publication-durability.md)要求 `storage-local` 的不可变 segment staging、Manifest 发布和启动恢复 seal 使用调用方拥有的同设备 governor。`publisher::io` 只封装 namespace/durability 系统调用，内容仍复用共通分块 stream adapter，publication fence 仍单独拥有旧/新 generation 的可见性状态机。history 与 range checkpoint 安装 maintenance context，启动 seal 使用 commit-recovery。
+
+[ADR-0072](adr/0072-governed-bounded-storage-metadata-lifecycle.md)以独立 `metadata_io` 收口 storage root、Manifest/source 校验、目录创建/枚举、capacity、generation 和 orphan/quarantine/reclaim 的 filesystem metadata。调用者拥有 governor 与 workload；directory open 单独准入，随后每 64 entries 重新调度并在总 entry limit 前 fail closed。generation 单遍扫描所有可能冲突前缀，避免 gap 导致的重复全目录访问。purge 用部分成功报告保存已经发生的删除计数，错误与 directory sync 仍保留；该层不解析业务状态，也不改变 publication fence、文件格式、CRC/codec 或 I/O backend。
 
 完整 workspace 边界、依赖方向和扩展约束以 [DESIGN.md](DESIGN.md) 为准；索引能力协商、生命周期和水位协议以 [INDEX_SPI.md](INDEX_SPI.md) 为准。
 

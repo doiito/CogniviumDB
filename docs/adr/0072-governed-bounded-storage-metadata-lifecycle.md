@@ -1,6 +1,6 @@
 # ADR 0072：受治理且有界的 Storage 元数据与生命周期平面
 
-- 状态：Accepted；实现待完成
+- 状态：Accepted；Implemented
 - 日期：2026-09-11
 - 关联：ADR-0029、0048、0059、0060、0065、0071；HDD 目录成本、容量准入、orphan/quarantine/reclaim
 
@@ -71,3 +71,9 @@ directory open 单独取得一个 metadata permit。之后每个最多 64 entrie
 ## 非目标
 
 本 ADR 不引入持久容量 ledger，不把每次 metrics 目录扫描改为缓存值；若要消除扫描，必须另行设计 crash-reconstructible reservation 与 orphan accounting。本 ADR也不治理调用方最终返回行、Engine/index 内存，不改变 CRC/压缩/page/extent，不启用 `io_uring`、Direct I/O 或新的 SIMD 实现。
+
+## 实现与验证记录
+
+- 设计提交：`695d964`；实现提交：`e1d6620a11273ee909c7ca369b4ab92e304da817`。
+- 共通 `metadata_io`、64-entry 量子、单遍 generation、commit-recovery/maintenance/bulk 分类和 purge 部分成功计量均已落地。
+- production 持久工作盘 0/64/4,096 entries 各 30 对 A/B、原始样本、故障/兼容/架构边界见 [Storage 元数据验证记录](../STORAGE_METADATA_VERIFICATION.md)。

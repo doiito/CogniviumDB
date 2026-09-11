@@ -525,3 +525,15 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 4 KiB 的 raw/governed P50 为 33.618/33.604 ms，P95 为 51.030/53.438 ms，配对均值 +0.02%，95% CI -7.41%～+10.03%；1 MiB P50 为 56.758/57.907 ms，P95 为 108.494/116.731 ms，配对均值 +12.95%，95% CI -8.11%～+40.60%。两侧每 case 的进程 read/write call 和 physical write bytes 完全一致；两个区间均跨零，未证明稳定收益或回归。1 MiB 区间较宽，必须在独占目标盘继续复测。
 
 该环境是 x86-64 WSL2 Virtual Disk、非独占宿主机；没有 cache drop、设备完成延迟或介质写放大，不能作为物理 HDD 或 ARM64 性能认证。本轮接受的是发布系统调用的有界准入、公平、错误和计数契约，未减少同步强度，也未启用新 backend。完整计数、复现命令和边界见 [Storage 发布验证](STORAGE_PUBLICATION_VERIFICATION.md)。
+
+### Storage 元数据量子 A/B（ADR-0072）
+
+日期：2026-09-11。原始报告：[storage-metadata-governor-ab.json](performance-reports/2026-09-11-storage-metadata-governor-ab.json)，SHA-256 `e205d1e9e82c85ba9e85af11b5a9d4f1b9ea61bbd8bf32f3ae3fe8d0efca3ca8`，绑定实现提交 `e1d6620`。production profile，根目录和 `TMPDIR` 均在 `/dev/sdd1` ext4；0/64/4,096 entries 各 30 对交替 raw/governed warm scan。计时包含目录打开、迭代及 name/path/file-type 捕获，两臂逐次对拍。
+
+| 条目 | raw / governed P50 | raw / governed P95 | 配对均值变化与 95% 区间 |
+|---:|---:|---:|---:|
+| 0 | 1.5 / 1.8 µs | 1.6 / 1.9 µs | +18.21%，+14.61%～+20.83% |
+| 64 | 13.9 / 13.9 µs | 15.5 / 19.1 µs | +1.53%，-0.92%～+4.95% |
+| 4,096 | 816.8 / 822.7 µs | 948.0 / 976.4 µs | +0.85%，-1.80%～+3.59% |
+
+空目录稳定回归是 directory-open 与 EOF 两次准入的约 0.3 µs 固定成本，调整 entry quantum 不能消除。64 与 4,096 条目区间跨零，因此保留 64-entry quantum，以长扫描量子间让出额度；没有把整个大目录放进单一 permit。两臂的进程调用总数相同，physical read/write bytes 都为零，说明该结果主要测热缓存用户态固定成本。主机是非独占 x86-64 WSL2 Virtual Disk，不是物理 HDD；真实 HDD cold/warm、并发维护 P99、长期 GC 债务和原生 ARM64 仍未认证。完整操作计数、正确性和复现约束见 [Storage 元数据验证](STORAGE_METADATA_VERIFICATION.md)。
