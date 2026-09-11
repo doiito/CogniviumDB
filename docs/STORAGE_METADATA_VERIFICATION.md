@@ -39,6 +39,10 @@ generation 选择只进行一次有界目录扫描，求活动 generation 与所
 - 启动归类、维护扫描归类、备份 bulk 归类、generation 单遍、旧/新 Manifest authority、reader/backup lease、grace/file/byte purge、空间 backpressure 与重开测试通过。
 - publication Error/unwind/独立进程 exit、WAL/recovery pack/backup fault matrix 和 HTTP E2E 不得因本实现减少；完整门禁由 `./scripts/verify.sh` 执行。
 
+2026-09-11 在 `/dev/sdd1` ext4 工作区对验证文档提交前的完整实现执行 `./scripts/verify.sh`：gate-tool 自测、fmt、严格 Clippy、workspace tests、locked production build、架构/3,000 行/safe-core/正式文档门禁、publication/WAL/recovery-pack/backup 的 fault 与独立进程矩阵、实际旧 writer 兼容及六轮 HTTP E2E 全部通过。该本地结果是 x86-64 证据，不替代原生 ARM64。
+
+GitHub Actions [run 34546166662](https://github.com/doiito/CogniviumDB/actions/runs/34546166662) 对提交 `4100bd3` 的 `quality-x86-64`、`quality-arm64` 和 `audit` 均在 runner 分配前结束，三个 job 的 step 列表为空；平台 annotation 明确指出近期账户付款失败或 spending limit 需要提高。portable 互换 job 因上游未运行而跳过。因此远端红灯记录为外部 billing 阻塞，不解释成代码失败，也不把原生 ARM64/互换门禁降级为通过。
+
 ## 复现
 
 ```bash
