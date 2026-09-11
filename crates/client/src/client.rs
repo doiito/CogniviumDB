@@ -1,0 +1,224 @@
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::endpoint::BodyPolicy;
+use crate::error::ErrorEnvelope;
+use crate::transport::ReqwestTransport;
+use crate::{
+    ClientConfig, ClientError, Endpoint, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, ServerError,
+    Transport, TransportHeader, TransportRequest,
+};
+
+const MAX_IDEMPOTENCY_KEY_BYTES: usize = 512;
+
+#[derive(Clone)]
+pub struct Client {
+    config: ClientConfig,
+    transport: Arc<dyn Transport>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Client")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RequestOptions {
+    pub idempotency_key: Option<String>,
+    pub timeout: Option<Duration>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApiResponse {
+    pub status: u16,
+    pub protocol_version: String,
+    pub trace_id: Option<String>,
+    body: Vec<u8>,
+}
+
+impl ApiResponse {
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    pub fn into_body(self) -> Vec<u8> {
+        self.body
+    }
+
+    pub fn json<T: DeserializeOwned>(&self) -> Result<T, ClientError> {
+        Ok(serde_json::from_slice(&self.body)?)
+    }
+}
+
+impl Client {
+    pub fn new(config: ClientConfig) -> Result<Self, ClientError> {
+        let transport = Arc::new(ReqwestTransport::new(&config)?);
+        Ok(Self { config, transport })
+    }
+
+    pub fn with_transport(config: ClientConfig, transport: Arc<dyn Transport>) -> Self {
+        Self { config, transport }
+    }
+
+    pub async fn execute<T: Serialize + ?Sized>(
+        &self,
+        endpoint: &Endpoint,
+        body: Option<&T>,
+        options: RequestOptions,
+    ) -> Result<ApiResponse, ClientError> {
+        validate_options(
+            endpoint,
+            &options,
+            body.is_some(),
+            self.config.request_timeout,
+        )?;
+        let encoded_body = body.map(serde_json::to_vec).transpose()?;
+        if encoded_body
+            .as_ref()
+            .is_some_and(|body| body.len() > self.config.max_request_bytes)
+        {
+            return Err(ClientError::RequestTooLarge {
+                limit: self.config.max_request_bytes,
+            });
+        }
+        let url = self
+            .config
+            .base_url
+            .join(endpoint.path_and_query())
+            .map_err(|error| ClientError::request(format!("invalid endpoint URL: {error}")))?;
+        if url.origin() != self.config.base_url.origin() {
+            return Err(ClientError::request(
+                "endpoint changed the configured origin",
+            ));
+        }
+        let mut headers = vec![
+            TransportHeader::sensitive(
+                "authorization",
+                format!("Bearer {}", self.config.bearer_token),
+            ),
+            TransportHeader::public("accept", "application/json"),
+            TransportHeader::public(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION),
+            TransportHeader::public("user-agent", self.config.user_agent.clone()),
+        ];
+        if let Some(key) = &options.idempotency_key {
+            headers.push(TransportHeader::public("idempotency-key", key.clone()));
+        }
+        if encoded_body.is_some() {
+            headers.push(TransportHeader::public("content-type", "application/json"));
+        }
+        let response = self
+            .transport
+            .execute(TransportRequest {
+                method: endpoint.method(),
+                url: url.to_string(),
+                headers,
+                body: encoded_body,
+                timeout: options.timeout.unwrap_or(self.config.request_timeout),
+                max_response_bytes: self.config.max_response_bytes,
+            })
+            .await?;
+        let status = response.status;
+        let is_json = response.header("content-type").is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|media_type| media_type.trim() == "application/json")
+        });
+        let version = response
+            .header(PROTOCOL_VERSION_HEADER)
+            .ok_or_else(|| ClientError::Protocol("response omitted protocol version".into()))?
+            .to_owned();
+        if version != PROTOCOL_VERSION {
+            return Err(ClientError::Protocol(format!(
+                "server selected unsupported protocol version {version:?}"
+            )));
+        }
+        let trace_id = response.header("x-request-id").map(ToOwned::to_owned);
+        let bytes = response.body;
+        if !bytes.is_empty() && !is_json {
+            return Err(ClientError::Protocol(
+                "non-empty response is not application/json".into(),
+            ));
+        }
+        if !(200..300).contains(&status) {
+            let envelope: ErrorEnvelope = serde_json::from_slice(&bytes).map_err(|error| {
+                ClientError::Protocol(format!(
+                    "HTTP {status} response is not a valid error envelope: {error}"
+                ))
+            })?;
+            return Err(ClientError::Server(Box::new(ServerError {
+                status,
+                code: envelope.code,
+                retryable: envelope.retryable,
+                message: envelope.message,
+                trace_id: envelope.trace_id,
+                details: envelope.details,
+                raw_body: bytes,
+            })));
+        }
+        Ok(ApiResponse {
+            status,
+            protocol_version: version,
+            trace_id,
+            body: bytes,
+        })
+    }
+}
+
+fn validate_options(
+    endpoint: &Endpoint,
+    options: &RequestOptions,
+    has_body: bool,
+    configured_timeout: Duration,
+) -> Result<(), ClientError> {
+    match (endpoint.body_policy(), has_body) {
+        (BodyPolicy::Required, false) => {
+            return Err(ClientError::request("this endpoint requires a JSON body"));
+        }
+        (BodyPolicy::Forbidden, true) => {
+            return Err(ClientError::request("this endpoint does not accept a body"));
+        }
+        _ => {}
+    }
+    match &options.idempotency_key {
+        Some(key)
+            if key.is_empty()
+                || key.len() > MAX_IDEMPOTENCY_KEY_BYTES
+                || key.bytes().any(|byte| byte.is_ascii_control()) =>
+        {
+            return Err(ClientError::request(
+                "idempotency key must be 1..=512 bytes without control characters",
+            ));
+        }
+        None if endpoint.requires_idempotency() => {
+            return Err(ClientError::request(
+                "this endpoint requires an idempotency key",
+            ));
+        }
+        _ => {}
+    }
+    if !endpoint.requires_idempotency() && options.idempotency_key.is_some() {
+        return Err(ClientError::request(
+            "idempotency key is not accepted by this endpoint",
+        ));
+    }
+    if let Some(timeout) = options.timeout {
+        if timeout.is_zero() {
+            return Err(ClientError::request("request timeout must be non-zero"));
+        }
+        if timeout > configured_timeout {
+            return Err(ClientError::request(
+                "request timeout must not exceed the configured client timeout",
+            ));
+        }
+    }
+    Ok(())
+}

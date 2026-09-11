@@ -1,0 +1,214 @@
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::{Client, ClientError, Endpoint, RequestOptions};
+
+impl Client {
+    pub async fn ingest<Request, Response>(
+        &self,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(Endpoint::ingest(), request, keyed(idempotency_key))
+            .await
+    }
+
+    pub async fn graph_rag<Request, Response>(
+        &self,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(Endpoint::graph_rag(), request, RequestOptions::default())
+            .await
+    }
+
+    pub async fn query<Request, Response>(&self, request: &Request) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(Endpoint::query(), request, RequestOptions::default())
+            .await
+    }
+
+    pub async fn verify_answer<Request, Response>(
+        &self,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::verify_answer(),
+            request,
+            RequestOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn upsert_resource<Request, Response>(
+        &self,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(Endpoint::upsert_resource(), request, keyed(idempotency_key))
+            .await
+    }
+
+    pub async fn get_resource<Response>(
+        &self,
+        id: &str,
+        snapshot_seq: Option<u64>,
+    ) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.send_without_body(Endpoint::get_resource(id, snapshot_seq)?)
+            .await
+    }
+
+    pub async fn delete_resource<Request, Response>(
+        &self,
+        id: &str,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::delete_resource(id)?,
+            request,
+            keyed(idempotency_key),
+        )
+        .await
+    }
+
+    pub async fn search_resources<Request, Response>(
+        &self,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::search_resources(),
+            request,
+            RequestOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn upsert_memory<Request, Response>(
+        &self,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(Endpoint::upsert_memory(), request, keyed(idempotency_key))
+            .await
+    }
+
+    pub async fn list_memories<Response>(
+        &self,
+        agent_id: Option<&str>,
+    ) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.send_without_body(Endpoint::list_memories(agent_id)?)
+            .await
+    }
+
+    pub async fn delete_memory<Request, Response>(
+        &self,
+        id: &str,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::delete_memory(id)?,
+            request,
+            keyed(idempotency_key),
+        )
+        .await
+    }
+
+    pub async fn outbox<Response>(
+        &self,
+        consumer: Option<&str>,
+        after_seq: Option<u64>,
+        limit: Option<usize>,
+    ) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.send_without_body(Endpoint::outbox(consumer, after_seq, limit)?)
+            .await
+    }
+
+    pub async fn ack_outbox<Request, Response>(
+        &self,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(Endpoint::ack_outbox(), request, keyed(idempotency_key))
+            .await
+    }
+
+    async fn send_json<Request, Response>(
+        &self,
+        endpoint: Endpoint,
+        request: &Request,
+        options: RequestOptions,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.execute(&endpoint, Some(request), options)
+            .await?
+            .json()
+    }
+
+    async fn send_without_body<Response>(&self, endpoint: Endpoint) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.execute::<serde_json::Value>(&endpoint, None, RequestOptions::default())
+            .await?
+            .json()
+    }
+}
+
+fn keyed(idempotency_key: impl Into<String>) -> RequestOptions {
+    RequestOptions {
+        idempotency_key: Some(idempotency_key.into()),
+        timeout: None,
+    }
+}

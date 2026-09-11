@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -14,6 +15,9 @@ use uuid::Uuid;
 use crate::engine::{Database, now_millis};
 use crate::error::Error;
 use crate::model::*;
+
+pub const PROTOCOL_VERSION: &str = "1";
+pub const PROTOCOL_VERSION_HEADER: &str = "x-cognivium-protocol-version";
 
 #[derive(Debug, Clone)]
 pub struct ApiKeys {
@@ -160,7 +164,36 @@ pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(CatchPanicLayer::new())
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn(protocol_version))
         .with_state(state)
+}
+
+async fn protocol_version(request: Request, next: Next) -> Response {
+    let requested = request.headers().get(PROTOCOL_VERSION_HEADER);
+    let mut response = if requested.is_none_or(|value| value == PROTOCOL_VERSION) {
+        next.run(request).await
+    } else {
+        let trace_id = Uuid::now_v7().to_string();
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorEnvelope {
+                code: "UNSUPPORTED_PROTOCOL_VERSION".to_owned(),
+                retryable: false,
+                message: "unsupported CogniviumDB protocol version".to_owned(),
+                trace_id,
+                details: HashMap::from([(
+                    "supported_version".to_owned(),
+                    PROTOCOL_VERSION.to_owned(),
+                )]),
+            }),
+        )
+            .into_response()
+    };
+    response.headers_mut().insert(
+        PROTOCOL_VERSION_HEADER,
+        HeaderValue::from_static(PROTOCOL_VERSION),
+    );
+    response
 }
 
 async fn live() -> Json<Health> {
@@ -894,7 +927,49 @@ mod tests {
             .body(Body::from(r#"{"subject":"e:a","predicate":"p","object":{"type":"string","value":"v"},"confidence":0.9,"evidence":{"artifact_uri":"urn:a","content_hash":"sha256:a","locator":"line:1","trust":0.9}}"#)).unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(
+            response.headers().get(PROTOCOL_VERSION_HEADER).unwrap(),
+            PROTOCOL_VERSION
+        );
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         assert!(std::str::from_utf8(&body).unwrap().contains("commitSeq"));
+    }
+
+    #[tokio::test]
+    async fn protocol_version_is_negotiated_before_auth_and_present_on_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let app = router(
+            db,
+            ApiKeys::parse("test-key=tenant-a").unwrap(),
+            1024 * 1024,
+        );
+        let unsupported = Request::builder()
+            .uri("/metrics")
+            .header(PROTOCOL_VERSION_HEADER, "2")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(unsupported).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.headers().get(PROTOCOL_VERSION_HEADER).unwrap(),
+            PROTOCOL_VERSION
+        );
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(error["code"], "UNSUPPORTED_PROTOCOL_VERSION");
+        assert_eq!(error["retryable"], false);
+        assert_eq!(error["details"]["supported_version"], PROTOCOL_VERSION);
+
+        let missing = Request::builder()
+            .uri("/does-not-exist")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(missing).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.headers().get(PROTOCOL_VERSION_HEADER).unwrap(),
+            PROTOCOL_VERSION
+        );
     }
 }

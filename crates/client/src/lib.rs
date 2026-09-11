@@ -1,0 +1,19 @@
+#![forbid(unsafe_code)]
+
+mod client;
+mod config;
+mod endpoint;
+mod error;
+mod operations;
+mod transport;
+
+pub use client::{ApiResponse, Client, RequestOptions};
+pub use config::{ClientConfig, ClientConfigBuilder};
+pub use endpoint::{Endpoint, HttpMethod};
+pub use error::{ClientError, ServerError, TransportFailure};
+pub use transport::{
+    Transport, TransportFuture, TransportHeader, TransportRequest, TransportResponse,
+};
+
+pub const PROTOCOL_VERSION: &str = "1";
+pub const PROTOCOL_VERSION_HEADER: &str = "x-cognivium-protocol-version";

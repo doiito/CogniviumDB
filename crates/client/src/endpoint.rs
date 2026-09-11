@@ -1,0 +1,274 @@
+use crate::ClientError;
+
+const MAX_PATH_SEGMENT_BYTES: usize = 4096;
+const MAX_QUERY_VALUE_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyPolicy {
+    Required,
+    Forbidden,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    method: HttpMethod,
+    path_and_query: String,
+    requires_idempotency: bool,
+    body_policy: BodyPolicy,
+}
+
+impl Endpoint {
+    pub fn ingest() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/knowledge/external-observations",
+            true,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn graph_rag() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/retrieval/graph-rag",
+            false,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn verify_answer() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/knowledge/verify-answer",
+            false,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn query() -> Self {
+        Self::fixed(HttpMethod::Post, "/v1/query", false, BodyPolicy::Required)
+    }
+
+    pub fn upsert_resource() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/resources",
+            true,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn get_resource(id: &str, snapshot_seq: Option<u64>) -> Result<Self, ClientError> {
+        let mut path = format!("/v1/resources/{}", encode_path_segment(id)?);
+        if let Some(snapshot_seq) = snapshot_seq {
+            path.push_str("?snapshot_seq=");
+            path.push_str(&snapshot_seq.to_string());
+        }
+        Ok(Self::fixed(
+            HttpMethod::Get,
+            path,
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn delete_resource(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Delete,
+            format!("/v1/resources/{}", encode_path_segment(id)?),
+            true,
+            BodyPolicy::Required,
+        ))
+    }
+
+    pub fn search_resources() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/resources/search",
+            false,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn upsert_memory() -> Self {
+        Self::fixed(HttpMethod::Post, "/v1/memories", true, BodyPolicy::Required)
+    }
+
+    pub fn list_memories(agent_id: Option<&str>) -> Result<Self, ClientError> {
+        let mut query = Vec::new();
+        if let Some(value) = agent_id {
+            query.push(format!("agent_id={}", encode_query_value(value)?));
+        }
+        Ok(Self::with_query(
+            HttpMethod::Get,
+            "/v1/memories",
+            query,
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn delete_memory(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Delete,
+            format!("/v1/memories/{}", encode_path_segment(id)?),
+            true,
+            BodyPolicy::Required,
+        ))
+    }
+
+    pub fn outbox(
+        consumer: Option<&str>,
+        after_seq: Option<u64>,
+        limit: Option<usize>,
+    ) -> Result<Self, ClientError> {
+        let mut query = Vec::new();
+        if let Some(value) = consumer {
+            query.push(format!("consumer={}", encode_query_value(value)?));
+        }
+        if let Some(value) = after_seq {
+            query.push(format!("after_seq={value}"));
+        }
+        if let Some(value) = limit {
+            if !(1..=10_000).contains(&value) {
+                return Err(ClientError::request(
+                    "outbox limit must be within 1..=10000",
+                ));
+            }
+            query.push(format!("limit={value}"));
+        }
+        Ok(Self::with_query(
+            HttpMethod::Get,
+            "/v1/events/outbox",
+            query,
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn ack_outbox() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/events/outbox/ack",
+            true,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub const fn method(&self) -> HttpMethod {
+        self.method
+    }
+
+    pub fn path_and_query(&self) -> &str {
+        &self.path_and_query
+    }
+
+    pub const fn requires_idempotency(&self) -> bool {
+        self.requires_idempotency
+    }
+
+    pub(crate) const fn body_policy(&self) -> BodyPolicy {
+        self.body_policy
+    }
+
+    fn fixed(
+        method: HttpMethod,
+        path: impl Into<String>,
+        requires_idempotency: bool,
+        body_policy: BodyPolicy,
+    ) -> Self {
+        Self {
+            method,
+            path_and_query: path.into(),
+            requires_idempotency,
+            body_policy,
+        }
+    }
+
+    fn with_query(
+        method: HttpMethod,
+        path: &str,
+        query: Vec<String>,
+        requires_idempotency: bool,
+        body_policy: BodyPolicy,
+    ) -> Self {
+        let path_and_query = if query.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{}", query.join("&"))
+        };
+        Self::fixed(method, path_and_query, requires_idempotency, body_policy)
+    }
+}
+
+fn encode_path_segment(value: &str) -> Result<String, ClientError> {
+    encode_component(value, MAX_PATH_SEGMENT_BYTES, "path segment")
+}
+
+fn encode_query_value(value: &str) -> Result<String, ClientError> {
+    encode_component(value, MAX_QUERY_VALUE_BYTES, "query value")
+}
+
+fn encode_component(value: &str, max_bytes: usize, name: &str) -> Result<String, ClientError> {
+    if value.is_empty() || value.len() > max_bytes {
+        return Err(ClientError::request(format!(
+            "{name} length must be within 1..={max_bytes} bytes"
+        )));
+    }
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b':') {
+            encoded.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            write!(encoded, "%{byte:02X}").expect("writing to String cannot fail");
+        }
+    }
+    Ok(encoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_segments_and_queries_are_encoded_without_authority_escape() {
+        let endpoint = Endpoint::get_resource("urn:资源/a?x#y", Some(7)).unwrap();
+        assert_eq!(
+            endpoint.path_and_query(),
+            "/v1/resources/urn:%E8%B5%84%E6%BA%90%2Fa%3Fx%23y?snapshot_seq=7"
+        );
+        let endpoint = Endpoint::outbox(Some("worker/a & b"), Some(3), Some(10)).unwrap();
+        assert_eq!(
+            endpoint.path_and_query(),
+            "/v1/events/outbox?consumer=worker%2Fa%20%26%20b&after_seq=3&limit=10"
+        );
+    }
+
+    #[test]
+    fn mutation_idempotency_contract_is_explicit() {
+        assert!(Endpoint::ingest().requires_idempotency());
+        assert!(Endpoint::upsert_resource().requires_idempotency());
+        assert!(Endpoint::ack_outbox().requires_idempotency());
+        assert!(!Endpoint::query().requires_idempotency());
+        assert!(
+            !Endpoint::get_resource("id", None)
+                .unwrap()
+                .requires_idempotency()
+        );
+        assert!(Endpoint::outbox(None, None, Some(0)).is_err());
+        assert_eq!(
+            Endpoint::list_memories(Some("agent/a"))
+                .unwrap()
+                .path_and_query(),
+            "/v1/memories?agent_id=agent%2Fa"
+        );
+    }
+}

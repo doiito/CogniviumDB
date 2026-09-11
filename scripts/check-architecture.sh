@@ -24,6 +24,7 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
   crates/query/Cargo.toml \
   crates/semantic/Cargo.toml \
   crates/resource-api/Cargo.toml \
+  crates/client/Cargo.toml \
   crates/storage-api/Cargo.toml \
   crates/storage-columnar/Cargo.toml \
   crates/storage-delta/Cargo.toml \
@@ -62,6 +63,7 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/index-catalog \
   crates/index-scalar \
   crates/resource-api \
+  crates/client \
   crates/wal \
   crates/backup-local \
   crates/recovery-pack-local
