@@ -1,6 +1,6 @@
 # Positioned I/O Governor 首轮验证
 
-本记录对应 ADR-0059～0065、0071～0073 的 Base/Run positioned source、顺序流 adapter、storage Manifest、WAL、recovery pack、backup copy、index artifact、Engine 根元数据、设备 identity registry、storage 发布、元数据生命周期与目录扫描内存接入。各 A/B 只量化其声明的局部路径，不代表全进程内存或所有组件 metadata 已经完成。
+本记录对应 ADR-0059～0065、0071～0074 的 Base/Run positioned source、顺序流 adapter、storage Manifest、WAL、recovery pack、backup copy、index artifact、Engine 根元数据、设备 identity registry、storage 发布、元数据生命周期、目录扫描内存与操作级容量清单接入。各 A/B 只量化其声明的局部路径，不代表全进程内存或所有组件 metadata 已经完成。
 
 ## 可复现输入
 
@@ -107,3 +107,9 @@ governed arm 完成 17,280 次、2,516,582,400 bytes，source 与 governor 计�
 - ADR-0073 让 capacity/metrics/generation 以同一 scanner 流式折叠，只有 startup/purge preflight 保留 charged collection；64-entry 临时量子与集合都派生自进程父内存预算，visitor 在 metadata permit 之外运行，避免单 operation 配额下嵌套自锁。
 - 启动路径归入 commit-recovery，维护/容量/回收归入 maintenance，backup active Manifest 归入 bulk；单元测试要求 interactive 不增加、静止零 in-flight。purge 在错误时仍携带已成功删除的部分计数，不减少 rename/unlink 后 directory sync。
 - `/dev/sdd1` ext4 production 30 对 warm scan 中，64/4,096 entries 的配对均值变化为 +1.53%/+0.85%，95% 区间均跨零；空目录有约 0.3 µs、+18.21% 的稳定固定成本。两臂进程调用一致、physical bytes 为零。该结果支持保留 64-entry quantum，但不是物理 HDD、cold-cache 或 ARM64 认证；完整样本见 [Storage 元数据验证](STORAGE_METADATA_VERIFICATION.md)。
+
+## Storage 操作级容量清单
+
+- ADR-0074 用一次 root+quarantine 流式 fold 同时取得容量与最大 generation；maintenance guard 内的 Base/Run/Manifest 后续准入只检查内存态清单，并在 hard-link 前以实际 encoded bytes 推进。清单不持久、不代替 namespace，失败后的下一操作重新扫描。
+- 自动 freeze/compaction、multi-Base global checkpoint、history 与 range 测试硬断言 scan 按独立操作数增长；Engine 指标公开 scan/admission/reuse 饱和计数。
+- `/dev/sdd1` ext4 production 30 对 warm A/B 中，4,096-entry × 16/128 的配对均值下降 91.73%/98.87%，software metadata operation 从 2,001,840/16,231,680 降为 124,890；physical read bytes 为零。结论只覆盖重复 metadata scan 的消除，不是物理 HDD cold-cache、混合负载或 ARM64 认证；完整样本见 [Storage 容量清单验证](STORAGE_CAPACITY_INVENTORY_VERIFICATION.md)。

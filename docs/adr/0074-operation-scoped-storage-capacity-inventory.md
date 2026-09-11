@@ -1,6 +1,6 @@
 # ADR 0074：操作级 Storage 容量清单与单遍输出准入
 
-- 状态：Accepted；实现待完成
+- 状态：Implemented
 - 日期：2026-09-11
 - 关联：ADR-0028、0048、0051、0053、0059、0071～0073；HDD metadata 放大、checkpoint/compaction 发布
 
@@ -91,3 +91,11 @@ storage/Engine metrics 增加 operation inventory `scans_total`、`admissions_to
 ## 非目标
 
 本 ADR 不实现分级页目录、跨进程 quota、文件系统剩余空间探测、持久 space reservation，也不改变 CRC、压缩、SIMD、`io_uring`、Direct I/O、Manifest 或 Base/Run 格式。
+
+## 实现与证据
+
+- 设计提交：`982b386`；生产实现与 benchmark 提交：`8c84028`。
+- `OutputInventory` 由一次 root+quarantine 流式扫描取得 bytes、entries 与最大占用 generation；freeze、compaction、global/history/range checkpoint 全部迁移到操作级复用。
+- Base accumulator 在创建 staged sink 前取得不可复制 admission，完成编码后以实际 bytes 推进，再执行 no-replace hard-link；Run 与 Manifest 采用同一顺序。
+- storage/Engine metrics 暴露 `storage_output_inventory_scans_total`、`storage_output_inventory_admissions_total` 与 `storage_output_inventory_reused_admissions_total`。自动 freeze/compaction、multi-Base、history 和 range 测试硬断言每个独立维护操作只扫描一次。
+- 持久 ext4 production A/B 与适用边界见 [Storage 操作级容量清单验证](../STORAGE_CAPACITY_INVENTORY_VERIFICATION.md)。

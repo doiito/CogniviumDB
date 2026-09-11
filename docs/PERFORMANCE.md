@@ -549,3 +549,20 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 | 4,096 | 685.6 / 695.1 µs | 714.4 / 713.2 µs | +0.93%，-0.005%～+1.71% | 31,920,464 / 20,416 B |
 
 流式峰值不随实际条目数增长，降低 1,563.5 倍；4,096-entry 区间上界小于预定 5% 回归线。0/64 collect 的首轮样本存在预热长尾，未删除。两臂的软件 metadata operation、进程 read/write call 完全一致，physical read/write bytes 都为 0；因此采用结果基于明确的内存数量级收益和受控 CPU 成本，不宣称物理 HDD 提速。真实 HDD cold/warm、并发维护 P99、长周期回收与原生 ARM64 仍未认证；完整资源/错误语义和复现见 [Storage 目录内存验证](STORAGE_DIRECTORY_MEMORY_VERIFICATION.md)。
+
+### Storage 操作级容量清单 A/B（ADR-0074）
+
+日期：2026-09-11。原始报告：[storage-operation-capacity-inventory-ab.json](performance-reports/2026-09-11-storage-operation-capacity-inventory-ab.json)，SHA-256 `eaad5e023dc9d16cd0ddbd68a3932ef663c6293337aea846f6c57e2089c60232`，绑定实现提交 `8c84028`。production profile，持久 `/dev/sdd1` ext4；0/64/4,096 个初始受管文件、1/16/128 次输出准入各 30 对交替 warm 样本。两臂创建相同零字节受管输出并核对最终 entry 数；清理和目录 sync 不在计时范围。
+
+| 初始条目 / 准入 | repeated / inventory P50 | inventory 配对均值变化与 95% 区间 | repeated / inventory scan |
+|---:|---:|---:|---:|
+| 0 / 1 | 44.0 / 46.9 µs | +6.61%，-1.59%～+15.48% | 30 / 30 |
+| 0 / 16 | 251.5 / 87.6 µs | -63.29%，-66.99%～-59.15% | 480 / 30 |
+| 0 / 128 | 8.384 / 0.563 ms | -93.12%，-93.64%～-92.52% | 3,840 / 30 |
+| 64 / 16 | 1.260 / 0.195 ms | -85.43%，-87.26%～-83.69% | 480 / 30 |
+| 64 / 128 | 16.236 / 0.661 ms | -95.52%，-95.89%～-95.10% | 3,840 / 30 |
+| 4,096 / 1 | 5.559 / 5.362 ms | -2.92%，-7.36%～+1.77% | 30 / 30 |
+| 4,096 / 16 | 69.091 / 5.669 ms | -91.73%，-92.12%～-91.18% | 480 / 30 |
+| 4,096 / 128 | 553.847 / 6.247 ms | -98.87%，-98.92%～-98.81% | 3,840 / 30 |
+
+4,096-entry × 16/128 的软件 metadata operation 从 2,001,840/16,231,680 降为相同的 124,890，满足 95% 区间上界小于零的预定门槛。单次准入扫描数和 metadata operation 相同，区间跨零，没有宣称单输出提速。所有 process physical read bytes 为零，宿主非独占，因此只证明持久 ext4 warm-cache 下消除了 `O(outputs × entries)` 重扫，不是物理 HDD cold-cache、维护干扰 P99 或 ARM64 认证。完整语义与复现见 [Storage 容量清单验证](STORAGE_CAPACITY_INVENTORY_VERIFICATION.md)。
