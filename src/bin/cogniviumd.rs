@@ -69,6 +69,8 @@ mod cli_tests {
             "3221225472",
             "--page-codec-session-memory-bytes",
             "402653184",
+            "--index-artifact-load-memory-bytes",
+            "1073741824",
             "--storage-metadata-scan-memory-bytes",
             "50331648",
             "--device-io-label",
@@ -101,6 +103,7 @@ mod cli_tests {
         let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
         assert_eq!(resources.page_codec_session_hard_bytes, 402_653_184);
+        assert_eq!(resources.index_artifact_load_hard_bytes, 1_073_741_824);
         assert_eq!(resources.io.device_label, "hdd-0");
         assert_eq!(resources.io.max_inflight_operations, 2);
         assert_eq!(resources.io.max_inflight_bytes, 2_097_152);
@@ -342,6 +345,12 @@ struct StorageTuning {
         default_value_t = 512_usize * 1024 * 1024
     )]
     page_codec_session_memory_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_INDEX_ARTIFACT_LOAD_MEMORY_BYTES",
+        default_value_t = 1024_usize * 1024 * 1024 + 8 * 1024 * 1024
+    )]
+    index_artifact_load_memory_bytes: usize,
     #[arg(
         long,
         env = "COGNIVIUM_DEVICE_IO_LABEL",
@@ -672,6 +681,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 metadata_scan_memory_bytes = storage.storage_metadata_scan_memory_bytes,
                 process_retained_memory_bytes = storage.process_retained_memory_bytes,
                 page_codec_session_memory_bytes = storage.page_codec_session_memory_bytes,
+                index_artifact_load_memory_bytes = storage.index_artifact_load_memory_bytes,
                 device_io_label = storage.device_io_label,
                 device_io_inflight_operations = storage.device_io_inflight_operations,
                 device_io_inflight_bytes = storage.device_io_inflight_bytes,
@@ -739,6 +749,7 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     let mut config = DatabaseConfig::new(data_dir);
     config.resources.retained_memory_hard_bytes = tuning.process_retained_memory_bytes;
     config.resources.page_codec_session_hard_bytes = tuning.page_codec_session_memory_bytes;
+    config.resources.index_artifact_load_hard_bytes = tuning.index_artifact_load_memory_bytes;
     config.resources.io.device_label = tuning.device_io_label.clone();
     config.resources.io.max_inflight_operations = tuning.device_io_inflight_operations;
     config.resources.io.max_inflight_bytes = tuning.device_io_inflight_bytes;

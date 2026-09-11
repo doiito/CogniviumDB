@@ -75,6 +75,7 @@ fn undersized_process_memory_for_columnar_work_fails_before_directory_creation()
         let mut config = DatabaseConfig::new(&path);
         config.resources.retained_memory_hard_bytes = 256 * 1024 * 1024;
         config.resources.page_codec_session_hard_bytes = 128 * 1024 * 1024;
+        config.resources.index_artifact_load_hard_bytes = 128 * 1024 * 1024;
         config.storage.memtable_retained_hard_bytes = 128 * 1024 * 1024;
         config.storage.columnar.max_payload_bytes = 1024 * 1024;
         config.storage.columnar.max_decoded_row_group_bytes = 2 * 1024 * 1024;

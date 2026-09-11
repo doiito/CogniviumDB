@@ -107,6 +107,7 @@ impl IoGovernorConfig {
 pub struct ResourceGovernorConfig {
     pub retained_memory_hard_bytes: usize,
     pub page_codec_session_hard_bytes: usize,
+    pub index_artifact_load_hard_bytes: usize,
     pub io: IoGovernorConfig,
 }
 
@@ -115,6 +116,7 @@ impl Default for ResourceGovernorConfig {
         Self {
             retained_memory_hard_bytes: 4 * 1024 * 1024 * 1024,
             page_codec_session_hard_bytes: 512 * 1024 * 1024,
+            index_artifact_load_hard_bytes: 1024 * 1024 * 1024 + 8 * 1024 * 1024,
             io: IoGovernorConfig::default(),
         }
     }
@@ -126,6 +128,8 @@ impl ResourceGovernorConfig {
             || self.retained_memory_hard_bytes > isize::MAX as usize
             || self.page_codec_session_hard_bytes == 0
             || self.page_codec_session_hard_bytes > self.retained_memory_hard_bytes
+            || self.index_artifact_load_hard_bytes == 0
+            || self.index_artifact_load_hard_bytes > self.retained_memory_hard_bytes
         {
             return Err(invalid());
         }
@@ -167,6 +171,12 @@ mod tests {
         cases.push(config);
         let mut config = valid.clone();
         config.page_codec_session_hard_bytes = config.retained_memory_hard_bytes + 1;
+        cases.push(config);
+        let mut config = valid.clone();
+        config.index_artifact_load_hard_bytes = 0;
+        cases.push(config);
+        let mut config = valid.clone();
+        config.index_artifact_load_hard_bytes = config.retained_memory_hard_bytes + 1;
         cases.push(config);
         let mut config = valid.clone();
         config.io.device_label.clear();

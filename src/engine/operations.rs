@@ -122,6 +122,7 @@ impl Database {
                     reason: "storage run metric overflow".into(),
                 })
         })?;
+        let artifact_load_memory = self.artifact_store.load_memory_snapshot();
         Ok(MetricsSnapshot {
             commit_seq: state.commit_seq,
             observations: state.observations.len(),
@@ -175,6 +176,8 @@ impl Database {
                 .metrics
                 .index_artifact_quarantines
                 .load(Ordering::Relaxed),
+            index_artifact_load_memory: artifact_load_memory.memory,
+            index_artifact_load_memory_rejections: artifact_load_memory.rejections,
             index_generations_reclaimed_total: self
                 .metrics
                 .index_generations_reclaimed

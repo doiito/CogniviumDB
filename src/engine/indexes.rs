@@ -71,7 +71,12 @@ impl Database {
             let snapshot = match self.artifact_store.open(&key, &manifest.manifest_digest) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
-                    self.quarantine_artifact(&key, "post-publish open failed");
+                    let reason = if error.code == "ARTIFACT_MEMORY" {
+                        "post-publish artifact memory admission failed"
+                    } else {
+                        "post-publish open failed"
+                    };
+                    self.quarantine_artifact(&key, reason);
                     return Err(index_error(error));
                 }
             };
@@ -957,6 +962,7 @@ pub(super) fn build_indexes(
                 *target = index;
                 artifact_opens = artifact_opens.saturating_add(1);
             }
+            Err(error) if is_artifact_memory_pressure(&error) => return Err(error),
             Err(_) => {
                 artifact_fallbacks = artifact_fallbacks.saturating_add(1);
                 pending_rebuilds.insert(
@@ -1018,6 +1024,7 @@ pub(super) fn build_indexes(
                 claim_graph_index = index;
                 artifact_opens = artifact_opens.saturating_add(1);
             }
+            Err(error) if is_artifact_memory_pressure(&error) => return Err(error),
             Err(_) => {
                 artifact_fallbacks = artifact_fallbacks.saturating_add(1);
                 pending_rebuilds.insert(
@@ -1628,7 +1635,18 @@ pub(super) fn noop_index_delta(seq: u64) -> Result<IndexDelta> {
 }
 
 pub(super) fn index_error(error: cognivium_common::StableError) -> Error {
-    Error::Conflict(format!("index {}: {}", error.code, error.message))
+    if error.code == "ARTIFACT_MEMORY" {
+        Error::Backpressure {
+            code: error.code,
+            message: error.message,
+        }
+    } else {
+        Error::Conflict(format!("index {}: {}", error.code, error.message))
+    }
+}
+
+fn is_artifact_memory_pressure(error: &Error) -> bool {
+    matches!(error, Error::Backpressure { code, .. } if code == "ARTIFACT_MEMORY")
 }
 
 pub(super) fn semantic_error(error: cognivium_common::StableError) -> Error {

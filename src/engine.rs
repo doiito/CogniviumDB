@@ -67,6 +67,9 @@ mod checkpoint_recovery_tests;
 mod codec_resources;
 #[cfg(test)]
 mod graph_tests;
+#[cfg(test)]
+mod index_artifact_memory_tests;
+mod index_resources;
 mod indexes;
 mod initialization;
 #[cfg(test)]
@@ -231,6 +234,8 @@ pub struct MetricsSnapshot {
     pub index_artifact_opens_total: u64,
     pub index_artifact_fallbacks_total: u64,
     pub index_artifact_quarantines_total: u64,
+    pub index_artifact_load_memory: cognivium_common::MemoryUsage,
+    pub index_artifact_load_memory_rejections: u64,
     pub index_generations_reclaimed_total: u64,
     pub index_reclaim_lease_skips_total: u64,
     pub index_artifact_physical_pending_total: u64,
@@ -456,6 +461,7 @@ impl Database {
         config.wal.validate().map_err(wal::map_error)?;
         config.storage.validate().map_err(storage_error)?;
         config.recovery.validate()?;
+        index_resources::validate_index_artifact_memory_resource_config(&config)?;
         config.resources.validate().map_err(resource_error)?;
         config
             .resources
@@ -476,6 +482,8 @@ impl Database {
         let resource_governor =
             ResourceGovernor::with_device_io(config.resources.clone(), device_io)
                 .map_err(resource_error)?;
+        let artifact_load_memory =
+            index_resources::artifact_load_memory(&resource_governor, &config)?;
         let page_codecs = PageCodecRuntime::with_builtins(
             resource_governor
                 .memory_pool(config.resources.page_codec_session_hard_bytes)
@@ -581,9 +589,10 @@ impl Database {
         let artifact_io_scope = IoContext::commit_recovery()
             .enter()
             .map_err(resource_error)?;
-        let artifact_store = LocalArtifactStore::open_with_governor(
+        let artifact_store = LocalArtifactStore::open_with_resources(
             config.data_dir.join("index-artifacts"),
             resource_governor.device_io().clone(),
+            artifact_load_memory,
         )
         .map_err(index_error)?;
         let (state, recovery_stats) = proof.restore(&config, &wal, &storage)?;
