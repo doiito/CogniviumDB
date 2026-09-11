@@ -1,8 +1,8 @@
 //! Shared page validation for eager and deferred materialization.
 use cognivium_common::{Result, StableError, checksum};
-#[cfg(test)]
-use cognivium_page_codec::CODEC_ZSTD_LEVEL1;
 use cognivium_page_codec::{BUILTIN_CODEC_VERSION, CODEC_RAW, PageCodecDecoderPool, PageCodecKey};
+#[cfg(test)]
+use cognivium_page_codec::{CODEC_LZ4_FAST, CODEC_ZSTD_LEVEL1};
 
 use crate::ColumnarLimits;
 use crate::codec_usage::{PayloadCodecUsage, to_u64 as usage_u64};
@@ -10,6 +10,8 @@ use crate::codec_usage::{PayloadCodecUsage, to_u64 as usage_u64};
 pub(crate) const PAGE_CODEC_RAW: u16 = CODEC_RAW;
 #[cfg(test)]
 pub(crate) const PAGE_CODEC_ZSTD: u16 = CODEC_ZSTD_LEVEL1;
+#[cfg(test)]
+pub(crate) const PAGE_CODEC_LZ4: u16 = CODEC_LZ4_FAST;
 pub(crate) const PAGE_CODEC_VERSION: u16 = BUILTIN_CODEC_VERSION;
 
 #[derive(Debug, Clone, Copy)]

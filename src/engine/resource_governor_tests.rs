@@ -122,6 +122,25 @@ fn undersized_codec_memory_fails_before_creating_the_database_directory() {
 }
 
 #[test]
+fn bounded_lz4_sessions_fit_a_small_codec_budget_before_directory_creation() {
+    use cognivium_recovery_pack_local::PackCompression;
+    use cognivium_storage_columnar::PayloadCompression;
+
+    let parent = tempfile::tempdir().unwrap();
+    let path = parent.path().join("lz4-bounded");
+    let mut config = DatabaseConfig::new(&path);
+    config.resources.page_codec_session_hard_bytes = 64 * 1024;
+    config.storage.columnar.payload_compression = PayloadCompression::AdaptiveLz4Fast;
+    config.recovery.pack.compression = PackCompression::AdaptiveLz4Fast;
+    let database = Database::open(config).unwrap();
+    assert!(path.exists());
+    assert_eq!(
+        database.metrics().unwrap().page_codec_memory.sessions.limit,
+        64 * 1024
+    );
+}
+
+#[test]
 fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = DatabaseConfig::new(directory.path());

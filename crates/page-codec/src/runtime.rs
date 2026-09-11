@@ -168,6 +168,6 @@ mod tests {
             runtime.register(Arc::new(RawCodec)).unwrap_err().code,
             "PAGE_CODEC_RUNTIME_SHARED"
         );
-        assert_eq!(shared.registry().len(), 2);
+        assert_eq!(shared.registry().len(), 3);
     }
 }

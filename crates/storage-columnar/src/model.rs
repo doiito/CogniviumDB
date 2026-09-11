@@ -14,6 +14,7 @@ pub enum RowOperation {
 pub enum PayloadCompression {
     Raw,
     AdaptiveZstdLevel1,
+    AdaptiveLz4Fast,
     Adaptive { codec_id: u16, codec_version: u16 },
 }
 

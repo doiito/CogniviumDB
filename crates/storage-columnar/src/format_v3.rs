@@ -19,9 +19,9 @@ use crate::model::{
     ColumnarLimits, GroupMetadata, GroupStorage, PayloadCompression, PhysicalRow, V3ColumnLocation,
     V3GroupLayout, V3PayloadPage,
 };
-use crate::payload_codec::{PAGE_CODEC_RAW, PageDescriptor, decode_checked_accounted};
 #[cfg(test)]
-use crate::payload_codec::{PAGE_CODEC_VERSION, PAGE_CODEC_ZSTD, decode_checked};
+use crate::payload_codec::{PAGE_CODEC_LZ4, PAGE_CODEC_VERSION, PAGE_CODEC_ZSTD, decode_checked};
+use crate::payload_codec::{PAGE_CODEC_RAW, PageDescriptor, decode_checked_accounted};
 use crate::read_memory::ReadMemoryPool;
 use crate::source::{
     ByteSource, GovernedSourceBytes, columnar_source_error, read_source_bytes_governed,
@@ -726,6 +726,7 @@ fn compression_key(compression: PayloadCompression) -> Option<PageCodecKey> {
     match compression {
         PayloadCompression::Raw => None,
         PayloadCompression::AdaptiveZstdLevel1 => Some(PageCodecKey::zstd_level1()),
+        PayloadCompression::AdaptiveLz4Fast => Some(PageCodecKey::lz4_fast()),
         PayloadCompression::Adaptive {
             codec_id,
             codec_version,
@@ -1667,6 +1668,41 @@ mod tests {
         assert_eq!(decoded, payload);
         assert_eq!(pages.len(), 4);
         assert!(pages.iter().all(|page| page.codec_id == PAGE_CODEC_ZSTD));
+        assert!(
+            pages
+                .iter()
+                .all(|page| page.encoded_crc32 != page.decoded_crc32)
+        );
+        assert_eq!(directory_len, PAGE_HEADER_LEN + 4 * PAGE_ENTRY_LEN);
+        assert_eq!(usage.compressed_pages, 4);
+        assert_eq!(usage.decoded_crc_calls, 4);
+        assert!(usage.invariants_hold());
+    }
+
+    #[test]
+    fn lz4_pages_round_trip_deterministically_and_keep_dual_checksums() {
+        let limits = ColumnarLimits {
+            payload_page_bytes: 4 * 1024,
+            payload_compression: PayloadCompression::AdaptiveLz4Fast,
+            ..ColumnarLimits::default()
+        };
+        let payload: Vec<_> = (0..16_384usize)
+            .map(|ordinal| b'a' + (ordinal % 4) as u8)
+            .collect();
+        let codecs = ColumnCodecRegistry::with_builtins();
+        let first = encode_paged_payload(&payload, &limits, &codecs).unwrap();
+        let second = encode_paged_payload(&payload, &limits, &codecs).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            blake3::hash(&first).to_hex().as_str(),
+            "1ec1529cae5bc1a106d473b22e5338162b1756c1702610fc9df382d43b5df547"
+        );
+        assert!(first.len() < payload.len() / 4);
+        let (pages, directory_len, decoded, usage) =
+            parse_payload_pages(&first, 7_000, payload.len(), &limits, &codecs).unwrap();
+        assert_eq!(decoded, payload);
+        assert_eq!(pages.len(), 4);
+        assert!(pages.iter().all(|page| page.codec_id == PAGE_CODEC_LZ4));
         assert!(
             pages
                 .iter()

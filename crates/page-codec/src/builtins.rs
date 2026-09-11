@@ -172,6 +172,7 @@ mod tests {
         for codec in [
             &RawCodec as &dyn PageCodec,
             &ZstdLevel1Codec as &dyn PageCodec,
+            &crate::lz4_fast::Lz4FastCodec as &dyn PageCodec,
         ] {
             let mut encoder = codec.encoder().unwrap();
             let mut decoder = codec.decoder().unwrap();

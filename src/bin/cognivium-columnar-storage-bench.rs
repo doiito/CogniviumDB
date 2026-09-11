@@ -19,6 +19,8 @@ enum CompressionMode {
     Raw,
     #[value(alias = "zstd-level1")]
     AdaptiveZstdLevel1,
+    #[value(alias = "lz4-fast")]
+    AdaptiveLz4Fast,
 }
 
 impl From<CompressionMode> for PayloadCompression {
@@ -26,6 +28,7 @@ impl From<CompressionMode> for PayloadCompression {
         match value {
             CompressionMode::Raw => Self::Raw,
             CompressionMode::AdaptiveZstdLevel1 => Self::AdaptiveZstdLevel1,
+            CompressionMode::AdaptiveLz4Fast => Self::AdaptiveLz4Fast,
         }
     }
 }

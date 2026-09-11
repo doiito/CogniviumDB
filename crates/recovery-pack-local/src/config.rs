@@ -7,6 +7,7 @@ pub enum PackCompression {
     #[default]
     Raw,
     AdaptiveZstdLevel1,
+    AdaptiveLz4Fast,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

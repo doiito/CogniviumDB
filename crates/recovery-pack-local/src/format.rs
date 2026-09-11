@@ -8,6 +8,7 @@ const PAGE_MAGIC: &[u8; 4] = b"CVPG";
 pub const FORMAT_VERSION: u16 = 1;
 pub const CODEC_RAW: u16 = 0;
 pub const CODEC_ZSTD_LEVEL1: u16 = 1;
+pub const CODEC_LZ4_FAST: u16 = 2;
 
 #[derive(Debug, Clone, Copy)]
 pub struct FileHeader {
@@ -85,7 +86,7 @@ pub fn parse_page(bytes: &[u8; PAGE_HEADER_BYTES]) -> Result<PageHeader> {
     let codec = get_u16(bytes, 6);
     if &bytes[..4] != PAGE_MAGIC
         || get_u16(bytes, 4) != FORMAT_VERSION
-        || !matches!(codec, CODEC_RAW | CODEC_ZSTD_LEVEL1)
+        || !matches!(codec, CODEC_RAW | CODEC_ZSTD_LEVEL1 | CODEC_LZ4_FAST)
         || get_u32(bytes, 8) != PAGE_HEADER_BYTES as u32
         || bytes[48..60].iter().any(|byte| *byte != 0)
         || checksum::hash(&bytes[..60]) != get_u32(bytes, 60)

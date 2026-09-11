@@ -139,9 +139,9 @@ fn publish_inner(
         return Err(format::limit("recovery pack record count exceeds capacity"));
     }
     let mut encoders = PageCodecEncoderPool::with_runtime(resources.page_codecs.clone());
-    if config.compression == PackCompression::AdaptiveZstdLevel1 {
+    if let Some((_, key)) = compression_codec(config.compression) {
         encoders
-            .prepare(PageCodecKey::zstd_level1(), maximum_decoded(config))
+            .prepare(key, maximum_decoded(config))
             .map_err(codec_error)?;
     }
     let (inventory, created) =
@@ -342,55 +342,56 @@ impl<'a, W: Write> BodyWriter<'a, W> {
             return Ok(());
         }
         let decoded_crc32 = checksum::hash(&self.decoded);
-        let (codec, encoded) = if self.config.compression == PackCompression::AdaptiveZstdLevel1 {
-            self.summary.codec_usage.compression_attempts = self
-                .summary
-                .codec_usage
-                .compression_attempts
-                .saturating_add(1);
-            let maximum_decoded = maximum_decoded(self.config);
-            let before = self.encoders.usage();
-            let compressed = self
-                .encoders
-                .encode(
-                    PageCodecKey::zstd_level1(),
-                    &self.decoded,
-                    maximum_decoded,
-                    maximum_decoded.saturating_mul(2),
-                )
-                .map_err(codec_error);
-            self.summary
-                .codec_usage
-                .codec
-                .saturating_merge(self.encoders.usage().saturating_difference(before));
-            let compressed = compressed?;
-            if compressed
-                .len()
-                .checked_add(self.config.min_compression_savings_bytes)
-                .is_some_and(|size| size <= self.decoded.len())
-                && self.decoded.len()
-                    <= compressed
-                        .len()
-                        .saturating_mul(self.config.max_expansion_ratio)
-                        .max(self.config.page_decoded_bytes)
-            {
-                self.summary.codec_usage.compression_accepted_pages = self
+        let (codec, encoded) =
+            if let Some((format_codec, key)) = compression_codec(self.config.compression) {
+                self.summary.codec_usage.compression_attempts = self
                     .summary
                     .codec_usage
-                    .compression_accepted_pages
+                    .compression_attempts
                     .saturating_add(1);
-                (format::CODEC_ZSTD_LEVEL1, compressed)
+                let maximum_decoded = maximum_decoded(self.config);
+                let before = self.encoders.usage();
+                let compressed = self
+                    .encoders
+                    .encode(
+                        key,
+                        &self.decoded,
+                        maximum_decoded,
+                        maximum_decoded.saturating_mul(2),
+                    )
+                    .map_err(codec_error);
+                self.summary
+                    .codec_usage
+                    .codec
+                    .saturating_merge(self.encoders.usage().saturating_difference(before));
+                let compressed = compressed?;
+                if compressed
+                    .len()
+                    .checked_add(self.config.min_compression_savings_bytes)
+                    .is_some_and(|size| size <= self.decoded.len())
+                    && self.decoded.len()
+                        <= compressed
+                            .len()
+                            .saturating_mul(self.config.max_expansion_ratio)
+                            .max(self.config.page_decoded_bytes)
+                {
+                    self.summary.codec_usage.compression_accepted_pages = self
+                        .summary
+                        .codec_usage
+                        .compression_accepted_pages
+                        .saturating_add(1);
+                    (format_codec, compressed)
+                } else {
+                    self.summary.codec_usage.compression_fallback_pages = self
+                        .summary
+                        .codec_usage
+                        .compression_fallback_pages
+                        .saturating_add(1);
+                    (format::CODEC_RAW, self.decoded.clone())
+                }
             } else {
-                self.summary.codec_usage.compression_fallback_pages = self
-                    .summary
-                    .codec_usage
-                    .compression_fallback_pages
-                    .saturating_add(1);
                 (format::CODEC_RAW, self.decoded.clone())
-            }
-        } else {
-            (format::CODEC_RAW, self.decoded.clone())
-        };
+            };
         let encoded_len =
             u32::try_from(encoded.len()).map_err(|_| format::limit("encoded page exceeds u32"))?;
         let decoded_len = u32::try_from(self.decoded.len())
@@ -461,6 +462,18 @@ fn maximum_decoded(config: &RecoveryPackConfig) -> usize {
         .max_record_bytes
         .saturating_add(format::RECORD_HEADER_BYTES)
         .max(config.page_decoded_bytes)
+}
+
+fn compression_codec(compression: PackCompression) -> Option<(u16, PageCodecKey)> {
+    match compression {
+        PackCompression::Raw => None,
+        PackCompression::AdaptiveZstdLevel1 => {
+            Some((format::CODEC_ZSTD_LEVEL1, PageCodecKey::zstd_level1()))
+        }
+        PackCompression::AdaptiveLz4Fast => {
+            Some((format::CODEC_LZ4_FAST, PageCodecKey::lz4_fast()))
+        }
+    }
 }
 
 fn codec_error(error: StableError) -> StableError {

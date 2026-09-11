@@ -35,6 +35,8 @@ fn persistent_group_emission_ab() {
         ("random", PayloadCompression::Raw),
         ("repeated", PayloadCompression::AdaptiveZstdLevel1),
         ("random", PayloadCompression::AdaptiveZstdLevel1),
+        ("repeated", PayloadCompression::AdaptiveLz4Fast),
+        ("random", PayloadCompression::AdaptiveLz4Fast),
     ] {
         let rows = rows(pattern, 1_024, 4_096);
         let limits = ColumnarLimits {

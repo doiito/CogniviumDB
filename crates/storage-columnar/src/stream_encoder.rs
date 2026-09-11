@@ -137,6 +137,7 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
         let payload_codec = match limits.payload_compression {
             PayloadCompression::Raw => None,
             PayloadCompression::AdaptiveZstdLevel1 => Some(PageCodecKey::zstd_level1()),
+            PayloadCompression::AdaptiveLz4Fast => Some(PageCodecKey::lz4_fast()),
             PayloadCompression::Adaptive {
                 codec_id,
                 codec_version,

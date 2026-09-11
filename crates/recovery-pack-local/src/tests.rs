@@ -47,7 +47,11 @@ fn codec_runtime(limit: usize) -> PageCodecRuntime {
 
 #[test]
 fn raw_and_adaptive_roundtrip_empty_boundaries_and_dedicated_pages() {
-    for compression in [PackCompression::Raw, PackCompression::AdaptiveZstdLevel1] {
+    for compression in [
+        PackCompression::Raw,
+        PackCompression::AdaptiveZstdLevel1,
+        PackCompression::AdaptiveLz4Fast,
+    ] {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("recovery");
         let mut config = RecoveryPackConfig {
@@ -144,6 +148,64 @@ fn raw_and_adaptive_roundtrip_empty_boundaries_and_dedicated_pages() {
                 .decoded_bytes,
             0
         );
+    }
+}
+
+#[test]
+fn lz4_pack_has_stable_bytes_and_rejects_descriptor_codec_mismatch() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("recovery");
+    let config = RecoveryPackConfig {
+        page_decoded_bytes: 4096,
+        compression: PackCompression::AdaptiveLz4Fast,
+        ..Default::default()
+    };
+    let values = vec![
+        vec![b'a'; 3000],
+        (0..3000).map(|index| (index % 17) as u8).collect(),
+        vec![b'z'; 3000],
+    ];
+    let published = publish_values(&directory, &config, &values).unwrap();
+    assert_eq!(published.descriptor.raw_pages, 0);
+    assert_eq!(published.descriptor.compressed_pages, 3);
+    assert_eq!(
+        published.descriptor.digest.value,
+        "7f9b812426bc8b282e39dcd760a60eed9e237f66ed792383a3674c52b9f4e196"
+    );
+
+    let mut mismatched = published.descriptor.clone();
+    mismatched.compression = PackCompression::AdaptiveZstdLevel1;
+    assert_eq!(
+        verify(&directory, &mismatched, &config).unwrap_err().code,
+        "RECOVERY_PACK_CORRUPT"
+    );
+}
+
+#[test]
+fn existing_raw_and_zstd_pack_bytes_remain_stable() {
+    let values = vec![
+        vec![b'a'; 3000],
+        (0..3000).map(|index| (index % 17) as u8).collect(),
+        vec![b'z'; 3000],
+    ];
+    for (compression, expected) in [
+        (
+            PackCompression::Raw,
+            "72a8007f02c8d6b53f59d4a54a20df484b526fa760e23434f42603898dc23d8e",
+        ),
+        (
+            PackCompression::AdaptiveZstdLevel1,
+            "39f34990208c0f6670c3dc0936f7238ac7bdec912a6f7a4f6658cfea44fea1e4",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let config = RecoveryPackConfig {
+            page_decoded_bytes: 4096,
+            compression,
+            ..Default::default()
+        };
+        let published = publish_values(&root.path().join("recovery"), &config, &values).unwrap();
+        assert_eq!(published.descriptor.digest.value, expected);
     }
 }
 

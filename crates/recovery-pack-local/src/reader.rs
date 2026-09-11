@@ -93,14 +93,16 @@ pub fn visit_with_resources(
     config.validate()?;
     validate_descriptor(descriptor, config)?;
     let mut decoders = PageCodecDecoderPool::with_runtime(resources.page_codecs.clone());
-    if descriptor.compressed_pages > 0 {
+    if let Some(key) = descriptor_codec(descriptor.compression)
+        && descriptor.compressed_pages > 0
+    {
         let maximum_decoded = config
             .max_record_bytes
             .checked_add(format::RECORD_HEADER_BYTES)
             .ok_or_else(|| format::limit("page limit overflow"))?
             .max(descriptor.page_decoded_bytes);
         decoders
-            .prepare(PageCodecKey::zstd_level1(), maximum_decoded)
+            .prepare(key, maximum_decoded)
             .map_err(codec_error)?;
     }
     files::ensure_directory(directory)?;
@@ -175,9 +177,10 @@ pub fn visit_with_resources(
                 .max_expansion_ratio
                 .max(descriptor.page_decoded_bytes.div_ceil(encoded_len.max(1)));
             let before = decoders.usage();
+            let key = page_codec(page.codec)?;
             let decoded = decoders
                 .decode(
-                    PageCodecKey::zstd_level1(),
+                    key,
                     &encoded,
                     decoded_len,
                     config
@@ -294,7 +297,9 @@ fn validate_page(
         || encoded == 0
         || encoded > decoded
         || (decoded > descriptor.page_decoded_bytes && page.records != 1)
-        || (page.codec == format::CODEC_ZSTD_LEVEL1
+        || (page.codec != format::CODEC_RAW
+            && Some(page.codec) != descriptor_codec_id(descriptor.compression))
+        || (page.codec != format::CODEC_RAW
             && decoded
                 > encoded
                     .saturating_mul(config.max_expansion_ratio)
@@ -312,6 +317,30 @@ fn validate_page(
         )));
     }
     Ok(())
+}
+
+fn descriptor_codec(compression: crate::PackCompression) -> Option<PageCodecKey> {
+    match compression {
+        crate::PackCompression::Raw => None,
+        crate::PackCompression::AdaptiveZstdLevel1 => Some(PageCodecKey::zstd_level1()),
+        crate::PackCompression::AdaptiveLz4Fast => Some(PageCodecKey::lz4_fast()),
+    }
+}
+
+fn descriptor_codec_id(compression: crate::PackCompression) -> Option<u16> {
+    match compression {
+        crate::PackCompression::Raw => None,
+        crate::PackCompression::AdaptiveZstdLevel1 => Some(format::CODEC_ZSTD_LEVEL1),
+        crate::PackCompression::AdaptiveLz4Fast => Some(format::CODEC_LZ4_FAST),
+    }
+}
+
+fn page_codec(codec: u16) -> Result<PageCodecKey> {
+    match codec {
+        format::CODEC_ZSTD_LEVEL1 => Ok(PageCodecKey::zstd_level1()),
+        format::CODEC_LZ4_FAST => Ok(PageCodecKey::lz4_fast()),
+        _ => Err(format::corrupt("compressed recovery page codec is invalid")),
+    }
 }
 
 fn parse_records(

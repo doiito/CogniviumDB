@@ -32,6 +32,7 @@ fn crc_file_probe() {
     for compression in [
         PayloadCompression::Raw,
         PayloadCompression::AdaptiveZstdLevel1,
+        PayloadCompression::AdaptiveLz4Fast,
     ] {
         let config = ColumnarLimits {
             row_group_rows: 3,

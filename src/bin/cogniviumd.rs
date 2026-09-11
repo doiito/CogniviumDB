@@ -162,6 +162,33 @@ mod cli_tests {
             (131_072, 1_048_576, 1_073_741_824, 1_000_000, 4096, 32, 128)
         );
         assert!(pack.validate().is_ok());
+
+        let cli = Cli::try_parse_from([
+            "cogniviumd",
+            "verify",
+            "--data-dir",
+            "unused",
+            "--payload-compression",
+            "lz4-fast",
+            "--recovery-pack-compression",
+            "adaptive-lz4-fast",
+        ])
+        .unwrap();
+        let Command::Verify { data_dir, storage } = cli.command else {
+            unreachable!()
+        };
+        let config = database_config(data_dir, &storage);
+        assert_eq!(
+            config.storage.columnar.payload_compression,
+            PayloadCompression::AdaptiveLz4Fast
+        );
+        assert_eq!(
+            config.recovery.pack.compression,
+            PackCompression::AdaptiveLz4Fast
+        );
+        config.storage.validate().unwrap();
+        config.recovery.validate().unwrap();
+        config.resources.validate().unwrap();
     }
 
     #[test]
@@ -277,6 +304,8 @@ enum CompressionMode {
     Raw,
     #[value(alias = "zstd-level1")]
     AdaptiveZstdLevel1,
+    #[value(alias = "lz4-fast")]
+    AdaptiveLz4Fast,
 }
 
 impl From<CompressionMode> for PayloadCompression {
@@ -284,6 +313,7 @@ impl From<CompressionMode> for PayloadCompression {
         match value {
             CompressionMode::Raw => Self::Raw,
             CompressionMode::AdaptiveZstdLevel1 => Self::AdaptiveZstdLevel1,
+            CompressionMode::AdaptiveLz4Fast => Self::AdaptiveLz4Fast,
         }
     }
 }
@@ -293,6 +323,7 @@ impl From<CompressionMode> for PackCompression {
         match value {
             CompressionMode::Raw => Self::Raw,
             CompressionMode::AdaptiveZstdLevel1 => Self::AdaptiveZstdLevel1,
+            CompressionMode::AdaptiveLz4Fast => Self::AdaptiveLz4Fast,
         }
     }
 }

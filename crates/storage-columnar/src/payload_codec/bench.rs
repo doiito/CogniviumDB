@@ -70,6 +70,9 @@ fn checked_page_ab() {
             ("repeated", PayloadCompression::AdaptiveZstdLevel1),
             ("periodic251", PayloadCompression::AdaptiveZstdLevel1),
             ("random", PayloadCompression::AdaptiveZstdLevel1),
+            ("repeated", PayloadCompression::AdaptiveLz4Fast),
+            ("periodic251", PayloadCompression::AdaptiveLz4Fast),
+            ("random", PayloadCompression::AdaptiveLz4Fast),
         ] {
             let limits = ColumnarLimits {
                 payload_page_bytes: size,
@@ -96,10 +99,12 @@ fn checked_page_ab() {
             let mut compressor = PageCodecEncoderPool::with_runtime(runtime.clone());
             let (encoded, codec) =
                 format_v3::encode_payload_page(&bytes, &limits, &mut compressor).unwrap();
-            assert_eq!(
-                codec == PageCodecKey::zstd_level1(),
-                pattern == "repeated" && compression == PayloadCompression::AdaptiveZstdLevel1
-            );
+            let expected_codec = match (pattern, compression) {
+                ("repeated", PayloadCompression::AdaptiveZstdLevel1) => PageCodecKey::zstd_level1(),
+                ("repeated", PayloadCompression::AdaptiveLz4Fast) => PageCodecKey::lz4_fast(),
+                _ => PageCodecKey::raw(),
+            };
+            assert_eq!(codec, expected_codec);
             assert!(encoded.len() <= bytes.len());
             let descriptor = PageDescriptor {
                 decoded_len: bytes.len(),

@@ -31,6 +31,7 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
   crates/scalar/Cargo.toml \
   crates/types/Cargo.toml \
   crates/common/Cargo.toml \
+  crates/page-codec/Cargo.toml \
   crates/membership/Cargo.toml \
   crates/interval/Cargo.toml \
   crates/ordered-statistics/Cargo.toml \
@@ -42,6 +43,7 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
 gate_reject_matches 'architecture violation: unsafe block in a safe foundation crate' \
   -n 'unsafe[[:space:]]*\{' \
   crates/common \
+  crates/page-codec \
   crates/membership \
   crates/interval \
   crates/ordered-statistics \
@@ -79,4 +81,13 @@ gate_reject_matches 'architecture violation: C ABI unsafe escaped the audited ad
 cargo metadata --offline --no-deps --format-version 1 >/dev/null
 gate_reject_matches 'architecture violation: storage CRC must use the common checksum adapter' \
   -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local crates/recovery-pack-local Cargo.toml
+lz4_manifests="$(rg -l '^lz4_flex[[:space:]]*=' Cargo.toml crates/*/Cargo.toml || true)"
+if [[ "${lz4_manifests}" != "crates/page-codec/Cargo.toml" ]]; then
+  echo "architecture violation: lz4 dependency must be isolated in page-codec" >&2
+  exit 1
+fi
+if ! rg -q '^lz4_flex = \{ version = "=0\.14\.0", default-features = false, features = \["std", "safe-encode", "safe-decode", "checked-decode"\] \}$' crates/page-codec/Cargo.toml; then
+  echo "architecture violation: lz4 must use the frozen safe and checked feature set" >&2
+  exit 1
+fi
 echo 'ARCHITECTURE PASS: cross-language source size, dependency direction and safe-core boundaries'

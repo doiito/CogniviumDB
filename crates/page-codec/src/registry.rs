@@ -6,9 +6,11 @@ use cognivium_common::{Result, StableError};
 use serde::Serialize;
 
 use crate::builtins::{RawCodec, ZstdLevel1Codec};
+use crate::lz4_fast::Lz4FastCodec;
 
 pub const CODEC_RAW: u16 = 1;
 pub const CODEC_ZSTD_LEVEL1: u16 = 2;
+pub const CODEC_LZ4_FAST: u16 = 3;
 pub const BUILTIN_CODEC_VERSION: u16 = 1;
 pub const FIRST_EXTENSION_CODEC_ID: u16 = 1024;
 const MAX_REGISTERED_CODECS: usize = 256;
@@ -31,6 +33,10 @@ impl PageCodecKey {
 
     pub const fn zstd_level1() -> Self {
         Self::new(CODEC_ZSTD_LEVEL1, BUILTIN_CODEC_VERSION)
+    }
+
+    pub const fn lz4_fast() -> Self {
+        Self::new(CODEC_LZ4_FAST, BUILTIN_CODEC_VERSION)
     }
 }
 
@@ -100,6 +106,9 @@ impl PageCodecRegistry {
         registry
             .register_builtin(Arc::new(ZstdLevel1Codec))
             .expect("zstd page codec contract is valid");
+        registry
+            .register_builtin(Arc::new(Lz4FastCodec))
+            .expect("lz4 page codec contract is valid");
         registry
     }
 
@@ -245,8 +254,12 @@ mod tests {
     #[test]
     fn builtins_are_versioned_and_extensions_are_isolated() {
         let mut registry = PageCodecRegistry::with_builtins();
-        assert_eq!(registry.len(), 2);
+        assert_eq!(registry.len(), 3);
         assert_eq!(registry.require(PageCodecKey::raw()).unwrap().name(), "raw");
+        assert_eq!(
+            registry.require(PageCodecKey::lz4_fast()).unwrap().name(),
+            "lz4_fast"
+        );
         let key = PageCodecKey::new(FIRST_EXTENSION_CODEC_ID, 7);
         registry.register(Arc::new(IdentityExtension(key))).unwrap();
         assert_eq!(registry.require(key).unwrap().name(), "identity_extension");
@@ -259,7 +272,7 @@ mod tests {
         );
         assert_eq!(
             registry
-                .register(Arc::new(IdentityExtension(PageCodecKey::new(3, 1))))
+                .register(Arc::new(IdentityExtension(PageCodecKey::new(4, 1))))
                 .unwrap_err()
                 .code,
             "INVALID_PAGE_CODEC"

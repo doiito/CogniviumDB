@@ -16,12 +16,19 @@ pub(super) fn validate_page_codec_resource_config(config: &DatabaseConfig) -> Re
             "columnar payload",
         )?;
     }
-    if config.recovery.pack.compression
-        == cognivium_recovery_pack_local::PackCompression::AdaptiveZstdLevel1
-    {
+    let pack_codec = match config.recovery.pack.compression {
+        cognivium_recovery_pack_local::PackCompression::Raw => None,
+        cognivium_recovery_pack_local::PackCompression::AdaptiveZstdLevel1 => {
+            Some(PageCodecKey::zstd_level1())
+        }
+        cognivium_recovery_pack_local::PackCompression::AdaptiveLz4Fast => {
+            Some(PageCodecKey::lz4_fast())
+        }
+    };
+    if let Some(key) = pack_codec {
         validate_session_capacity(
             &registry,
-            PageCodecKey::zstd_level1(),
+            key,
             config
                 .recovery
                 .pack
@@ -70,6 +77,7 @@ fn compression_key(compression: PayloadCompression) -> Option<PageCodecKey> {
     match compression {
         PayloadCompression::Raw => None,
         PayloadCompression::AdaptiveZstdLevel1 => Some(PageCodecKey::zstd_level1()),
+        PayloadCompression::AdaptiveLz4Fast => Some(PageCodecKey::lz4_fast()),
         PayloadCompression::Adaptive {
             codec_id,
             codec_version,
