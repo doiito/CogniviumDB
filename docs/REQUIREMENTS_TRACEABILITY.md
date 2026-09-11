@@ -64,6 +64,8 @@ ADR-0074 的 [Storage 容量清单验证记录](STORAGE_CAPACITY_INVENTORY_VERIF
 
 ADR-0075 的 [Storage 批量点查验证记录](STORAGE_POINT_BATCH_VERIFICATION.md)把 API fallback、MVCC source 路由、group metadata 和 payload page 物化拆为独立边界，以 4,096-row/256 MiB 默认上限约束 planner 与最终展开。持久 ext4 的 30 对 A/B 在 dense/sparse 16～1,024 ID 均满足区间门槛，同 group metadata 由逐 ID 降为每 group 一次且稀疏页不跨 gap；单 ID 固定开销约 10%，所以不替换 `get_row`。physical read bytes 为零，因此不关闭物理 HDD cold/warm、维护干扰、超内存和原生 ARM64 门禁。
 
+ADR-0076 的 [Storage 延迟打开验证记录](STORAGE_DEFERRED_OPEN_VERIFICATION.md)扩展“Delta-LSM/列式基座”“HDD 存储与资源约束”“校验、压缩与硬件加速”“可观测/可复现”和“性能”行：Manifest-bound v3 Base/Run inner 只在 open 时读取强校验 metadata/page directory，命中页仍做双阶段 CRC，管理 verify/backup/publication 保持 full verification；指标区分 full/deferred 和跳过页/bytes。持久 ext4 30 对 A/B 的 16/128-group source bytes 为 full 的 Raw 0.94%/0.94%、adaptive 1.25%/1.24%，区间门槛通过；source calls 增至 5～5.85 倍且 physical read 为零，故真实 HDD cold/warm、完整 Engine RTO、分级目录、混合维护、超内存和原生 ARM64 仍为 Partial。
+
 ADR-0051 的[范围来源预算验证记录](RANGE_SOURCE_VERIFICATION.md)保存实现 SHA、本地 317 项测试/六组 HTTP E2E、Raw/adaptive 各 30 对点查样本及一次文件形成全成本。缺失读取 17→5 与历史读取 2→2.125、形成时间 2.70×/2.18× 同时记录；这不改变本矩阵的生产性能、长稳或全局预算 `Partial/Missing` 状态。
 
 局部范围覆盖的后续实现以 ADR-0052 和[局部维护记录](RANGE_CHECKPOINT_VERIFICATION.md)为准：全部列同步推进与物理唯一归属已接通，独立列组覆盖及上述生产门禁没有因此转为完成。HDD 行中原局部 coverage 待办由该独立验收行继续追踪。

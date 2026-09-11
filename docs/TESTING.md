@@ -1,5 +1,11 @@
 # 测试与发布门禁
 
+## Manifest-bound 延迟打开与完整 scrub（ADR-0076）
+
+Columnar 测试以可变 counting source 对拍 full/deferred 的 Raw/adaptive、多 group point/batch 与 `verify()`，并核对 metadata open 未读取 payload body、每组物理 offset 非递减。header/footer/directory/authority/page-directory/filter 损坏须在 open 阶段拒绝；未命中 payload body 损坏允许 deferred open，但命中页和 full verify 必须失败。LocalStorage 测试覆盖 Base+Run checkpoint/flush/reopen、integrity/bytes/pages metrics、正常点查、损坏页延迟发现和活动视图 scrub；Engine 集成测试在已打开数据库的 Base payload 上制造损坏，管理 `verify` 必须拒绝。
+
+持久 A/B 设置非 tmpfs 的 `COGNIVIUM_DEFERRED_OPEN_ROOT` 和尚不存在的 `COGNIVIUM_DEFERRED_OPEN_REPORT`，运行 `cargo test --locked --offline --profile production -p cognivium-storage-local deferred_open_bench::persistent_manifest_bound_open_ab -- --ignored --exact --nocapture`。用例执行 Raw/adaptive × 1/16/128 groups × 30 对交替样本，保留完整 P50/P95/P99、配对区间、source/process I/O、跳过的页/bytes 与环境；physical read 为零时不得解释为 HDD cold-start。详见 [STORAGE_DEFERRED_OPEN_VERIFICATION.md](STORAGE_DEFERRED_OPEN_VERIFICATION.md)。
+
 ## WAL v2 与旧格式切换（ADR-0055）
 
 新增独立逐 bit IEEE/固定 v2 头 oracle，256 个 header 位翻转及每字节合法尾部、64 MiB 上限、错序/重复/错段、26 种 Manifest 损坏、旧尾部歧义保留。13 个升级边界 × Error/unwind × 三种空/非空布局，逐分支验证旧文件不变及孤儿跳号；首次 v2 业务帧另覆盖 10 点 × 两类故障 × 空/非空旧 current。进程门禁另增空/非空升级的 26 个 exit 点、26 个模拟旧 Manifest 分支和首次 v2 追加的 20 个 exit 点。旧 JSON payload 固定在 `tests/fixtures/wal-v1-resource.json`，v1 envelope/Manifest 由独立 testkit oracle 构造，Engine 验证历史、幂等、备份、两种 CRC 策略及 Raw/adaptive × Off/On。旧 368 项默认门禁不移除。
@@ -79,6 +85,8 @@ ADR-0073 复用相同量子并增加 collect/stream 逐边界 name/type 对拍�
 ADR-0074 增加 root+quarantine bytes/entries/staged generation 单遍 oracle、130 个 future orphan、byte/entry exact boundary 与 `+1` 拒绝、实际 bytes 多输出推进、超 admission 不变、unknown/symlink/溢出 fail-closed。生产组合硬断言 4 freeze+3 compaction 只扫描 7 次、至少 4 个 Base 的 global checkpoint 只扫描 1 次，history 与 range 的每个独立维护步骤也只建一份 inventory；既有 Error/unwind/进程退出、lease、backup、旧格式与 E2E 不减少。持久 A/B 设置尚不存在的 `COGNIVIUM_CAPACITY_INVENTORY_REPORT` 与非 tmpfs `COGNIVIUM_CAPACITY_INVENTORY_ROOT`，运行 `cargo test --locked --offline --profile production -p cognivium-storage-local lifecycle::inventory_bench::persistent_operation_capacity_inventory_ab -- --ignored --exact --nocapture`。详见 [STORAGE_CAPACITY_INVENTORY_VERIFICATION.md](STORAGE_CAPACITY_INVENTORY_VERIFICATION.md)。
 
 ADR-0075 增加 storage-api fallback、local Delta/Run/Base 混合路由、重复与输入顺序、tombstone、旧 pinned view、checkpoint/flush/reopen、exact byte boundary、行数/deadline 拒绝和 metrics 门禁；Columnar 同时覆盖 v2/v3、Raw/压缩、cache/no-cache、filter、跨 group 历史、损坏、读取前字节拒绝、同页共享 extent 与稀疏页不跨 gap。持久 A/B 设置非 tmpfs 的 `COGNIVIUM_POINT_BATCH_ROOT` 和尚不存在的 `COGNIVIUM_POINT_BATCH_REPORT`，运行 `cargo test --locked --offline -p cognivium-storage-local --profile production point_batch_bench::persistent_point_batch_ab -- --ignored --exact --nocapture`。报告必须保留完整样本、结果 oracle、metadata/page/extent calls 和 process physical read bytes；零 physical bytes 不得解释为 HDD 提速。详见 [STORAGE_POINT_BATCH_VERIFICATION.md](STORAGE_POINT_BATCH_VERIFICATION.md)。
+
+ADR-0076 的延迟打开门禁不得替代现有 publication/backup/scrub 强校验。普通 storage 重开只对 Manifest-bound v3 延迟 payload；v2、无绑定 reader 与新发布文件仍 full open。`Database::verify` 必须在恢复流校验前执行活动 Base/Run scrub。双原生 quality job 需在 x86-64/ARM64 执行相同损坏矩阵、六组 E2E 和 production build；单机 x86-64 报告不能关闭 ARM64 门禁。
 
 `fmt`、`clippy -D warnings`、全部测试和 E2E 必须在 Linux x86-64 与原生 Linux ARM64 两个 Tier 1 job 通过；locked production 构建不得出现未提交生成物。WAL/模型格式变化必须增加兼容或明确拒绝测试。segment/run/Manifest golden digest 在两架构必须相同。性能结果必须同时记录样本量、构建模式、机器信息、正确性校验和延迟分位数。
 

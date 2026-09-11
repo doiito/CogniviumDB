@@ -1,6 +1,6 @@
 # ADR 0076：Manifest 绑定的延迟段打开与按页完整性验证
 
-- 状态：Accepted
+- 状态：Implemented；本机功能/质量及持久 ext4 warm A/B 通过，物理 HDD 与原生 ARM64 性能认证待外部环境
 - 日期：2026-09-11
 - 关联：ADR-0042、0043、0045、0048、0052、0056、0060～0062、0068～0069、0075；HDD 启动读放大、不可变文件、校验边界
 
@@ -41,7 +41,7 @@ manifest-bound 打开返回 `DeferredPayload` reader。它报告 Manifest 中的
 - v3 lazy point/batch/cursor 读取 payload 时继续通过现有共享 page reader 验证 encoded CRC、codec/version、decoded size/expansion 与 decoded CRC；任何错误只使整个调用失败，不返回部分 row。
 - full-row cache miss、`all_rows` 与 eager scan 读取完整 group，并验证 block CRC、所有 column CRC、payload page 和行级权威约束。
 - `verify()` 始终执行全段读取，重算完整文件 BLAKE3/CRC，并与 Manifest identity 比较；成功后不原地升级共享 reader 状态，避免并发调用把一次瞬时检查误作永久介质证明。
-- `LocalStorage::verify_active_files()` 在 maintenance 读锁与 maintenance I/O context 下固定当前不可变 FileReadView，逐一执行 Base `SegmentReader::verify()` 和 Run 外层+inner full verification；只读返回，不发布、不修复、不回收。`Database::verify()` 在 WAL sync 后先调用该物理校验，再验证 recovery pack/WAL 语义流，因此管理 CLI 的成功结果覆盖当前活动存储文件，而不是只覆盖日志。
+- `LocalStorage::verify_active_files()` 在 maintenance mutex 与 maintenance I/O context 下固定当前不可变 FileReadView，逐一执行 Base `SegmentReader::verify()` 和 Run 外层+inner full verification；只读返回，不发布、不修复、不回收。`Database::verify()` 在 WAL sync 后先调用该物理校验，再验证 recovery pack/WAL 语义流，因此管理 CLI 的成功结果覆盖当前活动存储文件，而不是只覆盖日志。
 - 新 Base/Run 在 Manifest 发布前必须使用完整打开或显式 `verify()`；backup readback、`verify-backup`、迁移输入和 scrub 不得用延迟打开替代完整校验。
 - 普通启动只对活动、Manifest 绑定的 v3 Base/Run 使用延迟打开。Manifest 解析、长度/行数或 digest 算法/编码不合法时拒绝；digest/CRC 值是既有发布证明，普通启动不把未重算的相等关系表述为当前介质校验结果。
 
@@ -97,3 +97,7 @@ Columnar reader 增加：
 ## 非目标
 
 本 ADR 不改变 segment/Run/Manifest/WAL 格式，不实现分页目录、远程对象存储、按需 authority directory、进程外 scrub scheduler、网络 readiness policy 或新 I/O backend。它只建立后续分级目录之前可独立验证的启动 payload 延迟读取边界。
+
+## 实施证据
+
+设计提交为 `283679f`，manifest-bound reader/Run/storage/metrics 与可复现基准提交为 `9e96e97`，HDD 组内单调偏移读取修正为 `7122a8b`，管理 verify 全文件 scrub 为 `a9d5136`。逐项正确性、损坏、完整门禁、持久 ext4 30 对 Raw/adaptive 数据、SHA-256 与未关闭边界见 [Storage 延迟打开验证记录](../STORAGE_DEFERRED_OPEN_VERIFICATION.md)。

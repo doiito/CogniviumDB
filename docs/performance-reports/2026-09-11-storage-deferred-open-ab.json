@@ -1,0 +1,692 @@
+{
+  "alternating_paired_order": true,
+  "cases": [
+    {
+      "compression": "Raw",
+      "deferred": {
+        "latency": {
+          "p50_ns": 6900,
+          "p95_ns": 12400,
+          "p99_ns": 12500,
+          "samples_ns": [
+            12400,
+            7800,
+            7800,
+            6800,
+            8000,
+            7100,
+            7000,
+            6700,
+            7000,
+            6700,
+            6600,
+            6600,
+            7600,
+            6900,
+            7700,
+            6900,
+            6800,
+            6900,
+            6900,
+            6600,
+            6800,
+            12500,
+            7500,
+            6900,
+            7400,
+            6700,
+            7300,
+            6800,
+            6700,
+            6800
+          ]
+        },
+        "read": {
+          "process_physical_read_bytes": 0,
+          "process_read_calls": 420,
+          "skipped_payload_bytes": 3932160,
+          "skipped_payload_pages": 120,
+          "source_bytes": 41520,
+          "source_calls": 300
+        }
+      },
+      "deferred_relative_change_ci95": {
+        "lower": -0.906397973641229,
+        "mean_relative_change": -0.9020765837095944,
+        "replicates": 2000,
+        "upper": -0.8968583833728697
+      },
+      "deferred_source_byte_ratio": 0.010451277714009544,
+      "encoded_bytes": 132416,
+      "file_digest": {
+        "algorithm": "blake3",
+        "value": "bcf5688108adc3e0dcf3a0351946ad642d5dc8640ea3f99aaff3786d977fee20"
+      },
+      "full": {
+        "latency": {
+          "p50_ns": 71600,
+          "p95_ns": 85100,
+          "p99_ns": 183200,
+          "samples_ns": [
+            183200,
+            80400,
+            71600,
+            70700,
+            70600,
+            72000,
+            70300,
+            70600,
+            70400,
+            70400,
+            71400,
+            77100,
+            71300,
+            76400,
+            72100,
+            70900,
+            70600,
+            71300,
+            72200,
+            71700,
+            70800,
+            80200,
+            85100,
+            73600,
+            71400,
+            76700,
+            73200,
+            72200,
+            71700,
+            71600
+          ]
+        },
+        "read": {
+          "process_physical_read_bytes": 0,
+          "process_read_calls": 270,
+          "skipped_payload_bytes": 0,
+          "skipped_payload_pages": 0,
+          "source_bytes": 3972720,
+          "source_calls": 150
+        }
+      },
+      "groups": 1,
+      "rows": 8
+    },
+    {
+      "compression": "Raw",
+      "deferred": {
+        "latency": {
+          "p50_ns": 72600,
+          "p95_ns": 81200,
+          "p99_ns": 82200,
+          "samples_ns": [
+            81200,
+            71700,
+            75000,
+            71600,
+            73900,
+            71300,
+            77400,
+            71800,
+            82200,
+            72200,
+            73000,
+            71300,
+            73100,
+            70100,
+            77300,
+            72000,
+            74100,
+            71500,
+            72700,
+            71200,
+            73400,
+            71100,
+            74200,
+            75300,
+            73300,
+            70700,
+            72600,
+            72200,
+            72900,
+            70500
+          ]
+        },
+        "read": {
+          "process_physical_read_bytes": 0,
+          "process_read_calls": 3120,
+          "skipped_payload_bytes": 62914560,
+          "skipped_payload_pages": 1920,
+          "source_bytes": 597720,
+          "source_calls": 3000
+        }
+      },
+      "deferred_relative_change_ci95": {
+        "lower": -0.9366898490943282,
+        "mean_relative_change": -0.9353800247243356,
+        "replicates": 2000,
+        "upper": -0.934128962261332
+      },
+      "deferred_source_byte_ratio": 0.009413369971330894,
+      "encoded_bytes": 2116556,
+      "file_digest": {
+        "algorithm": "blake3",
+        "value": "158a2e5018bf1610fced6cced7185e001b9fde72703d227d400676dc316d1bb3"
+      },
+      "full": {
+        "latency": {
+          "p50_ns": 1109200,
+          "p95_ns": 1321400,
+          "p99_ns": 1335200,
+          "samples_ns": [
+            1321400,
+            1260700,
+            1150300,
+            1335200,
+            1182200,
+            1104000,
+            1176100,
+            1100400,
+            1099600,
+            1107400,
+            1100300,
+            1108600,
+            1112000,
+            1158200,
+            1100900,
+            1106700,
+            1121100,
+            1104600,
+            1102500,
+            1152500,
+            1109200,
+            1104400,
+            1110700,
+            1137200,
+            1100700,
+            1113400,
+            1103500,
+            1131801,
+            1107500,
+            1109700
+          ]
+        },
+        "read": {
+          "process_physical_read_bytes": 0,
+          "process_read_calls": 720,
+          "skipped_payload_bytes": 0,
+          "skipped_payload_pages": 0,
+          "source_bytes": 63496920,
+          "source_calls": 600
+        }
+      },
+      "groups": 16,
+      "rows": 128
+    },
+    {
+      "compression": "Raw",
+      "deferred": {
+        "latency": {
+          "p50_ns": 567700,
+          "p95_ns": 679100,
+          "p99_ns": 751800,
+          "samples_ns": [
+            576300,
+            551000,
+            578600,
+            546700,
+            751800,
+            566800,
+            573600,
+            554500,
+            597800,
+            555500,
+            590800,
+            545100,
+            592700,
+            544100,
+            679100,
+            548500,
+            576000,
+            555800,
+            599600,
+            571500,
+            580100,
+            548400,
+            569900,
+            567500,
+            617700,
+            557400,
+            562800,
+            550800,
+            589500,
+            567700
+          ]
+        },
+        "read": {
+          "process_physical_read_bytes": 0,
+          "process_read_calls": 23280,
+          "skipped_payload_bytes": 503316480,
+          "skipped_payload_pages": 15360,
+          "source_bytes": 4750680,
+          "source_calls": 23160
+        }
+      },
+      "deferred_relative_change_ci95": {
+        "lower": -0.9409389891467926,
+        "mean_relative_change": -0.9397011988540354,
+        "replicates": 2000,
+        "upper": -0.9380528732789253
+      },
+      "deferred_source_byte_ratio": 0.009352758141109493,
+      "encoded_bytes": 16931468,
+      "file_digest": {
+        "algorithm": "blake3",
+        "value": "378df965afd9b18a021017f2c52082c2aba3ad42cf792434d59a27d2af61c276"
+      },
+      "full": {
+        "latency": {
+          "p50_ns": 9546200,
+          "p95_ns": 10154900,
+          "p99_ns": 10221100,
+          "samples_ns": [
+            10221100,
+            9575400,
+            9558400,
+            9489200,
+            9583801,
+            9488300,
+            9553000,
+            9448100,
+            9497200,
+            9517600,
+            9449900,
+            9463700,
+            9483800,
+            9519400,
+            10154900,
+            9627700,
+            9660100,
+            9783200,
+            9835600,
+            9689700,
+            9549800,
+            9546200,
+            9554300,
+            9529100,
+            9733800,
+            9519200,
+            9470201,
+            9498600,
+            9403500,
+            9596900
+          ]
+        },
+        "read": {
+          "process_physical_read_bytes": 0,
+          "process_read_calls": 4080,
+          "skipped_payload_bytes": 0,
+          "skipped_payload_pages": 0,
+          "source_bytes": 507944280,
+          "source_calls": 3960
+        }
+      },
+      "groups": 128,
+      "rows": 1024
+    },
+    {
+      "compression": "AdaptiveZstdLevel1",
+      "deferred": {
+        "latency": {
+          "p50_ns": 7700,
+          "p95_ns": 13200,
+          "p99_ns": 16500,
+          "samples_ns": [
+            16500,
+            8700,
+            8400,
+            7600,
+            7800,
+            7400,
+            8100,
+            7600,
+            7400,
+            7300,
+            7500,
+            8300,
+            7700,
+            7400,
+            7400,
+            7600,
+            7900,
+            8700,
+            7700,
+            7500,
+            8100,
+            7700,
+            7700,
+            7300,
+            7900,
+            13200,
+            8000,
+            7500,
+            8100,
+            7600
+          ]
+        },
+        "read": {
+          "process_physical_read_bytes": 0,
+          "process_read_calls": 420,
+          "skipped_payload_bytes": 2955960,
+          "skipped_payload_pages": 120,
+          "source_bytes": 41520,
+          "source_calls": 300
+        }
+      },
+      "deferred_relative_change_ci95": {
+        "lower": -0.9468985275469384,
+        "mean_relative_change": -0.9447086335980155,
+        "replicates": 2000,
+        "upper": -0.9417026528588833
+      },
+      "deferred_source_byte_ratio": 0.013856073044731888,
+      "encoded_bytes": 99876,
+      "file_digest": {
+        "algorithm": "blake3",
+        "value": "b6d234e1244da6ef0f70b3106fcd1dad0a2b0e7b7ea2e6493914bf27ccd544eb"
+      },
+      "full": {
+        "latency": {
+          "p50_ns": 141100,
+          "p95_ns": 175100,
+          "p99_ns": 373900,
+          "samples_ns": [
+            373900,
+            148400,
+            140800,
+            144800,
+            138700,
+            144400,
+            175100,
+            140100,
+            137600,
+            138000,
+            137500,
+            141100,
+            141900,
+            139600,
+            141400,
+            145100,
+            140200,
+            146100,
+            138600,
+            142600,
+            147200,
+            140200,
+            141500,
+            139900,
+            146500,
+            144300,
+            140500,
+            139900,
+            153300,
+            139600
+          ]
+        },
+        "read": {
+          "process_physical_read_bytes": 0,
+          "process_read_calls": 270,
+          "skipped_payload_bytes": 0,
+          "skipped_payload_pages": 0,
+          "source_bytes": 2996520,
+          "source_calls": 150
+        }
+      },
+      "groups": 1,
+      "rows": 8
+    },
+    {
+      "compression": "AdaptiveZstdLevel1",
+      "deferred": {
+        "latency": {
+          "p50_ns": 78000,
+          "p95_ns": 88900,
+          "p99_ns": 89600,
+          "samples_ns": [
+            88900,
+            74500,
+            79800,
+            76100,
+            78400,
+            75000,
+            79300,
+            73900,
+            78900,
+            81100,
+            78300,
+            74100,
+            81700,
+            74900,
+            81300,
+            89600,
+            78500,
+            73000,
+            79300,
+            83500,
+            87400,
+            72200,
+            75400,
+            72500,
+            78500,
+            73300,
+            78000,
+            75600,
+            76500,
+            72100
+          ]
+        },
+        "read": {
+          "process_physical_read_bytes": 0,
+          "process_read_calls": 3120,
+          "skipped_payload_bytes": 47335560,
+          "skipped_payload_pages": 1920,
+          "source_bytes": 597720,
+          "source_calls": 3000
+        }
+      },
+      "deferred_relative_change_ci95": {
+        "lower": -0.9663760198496,
+        "mean_relative_change": -0.9657557046562298,
+        "replicates": 2000,
+        "upper": -0.9650934944583383
+      },
+      "deferred_source_byte_ratio": 0.012473830249727032,
+      "encoded_bytes": 1597256,
+      "file_digest": {
+        "algorithm": "blake3",
+        "value": "f055d16d5ae63e9bbb5de348b6d3809e425c90b9ee25dbc0a06f13edf73c64b6"
+      },
+      "full": {
+        "latency": {
+          "p50_ns": 2274100,
+          "p95_ns": 2426600,
+          "p99_ns": 2439500,
+          "samples_ns": [
+            2439500,
+            2246400,
+            2289700,
+            2219500,
+            2223200,
+            2298000,
+            2242200,
+            2226600,
+            2244200,
+            2283700,
+            2274100,
+            2338300,
+            2300300,
+            2353900,
+            2257100,
+            2319400,
+            2284101,
+            2288700,
+            2426600,
+            2336900,
+            2284000,
+            2308700,
+            2201500,
+            2220300,
+            2248900,
+            2290100,
+            2229000,
+            2213900,
+            2272700,
+            2217300
+          ]
+        },
+        "read": {
+          "process_physical_read_bytes": 0,
+          "process_read_calls": 720,
+          "skipped_payload_bytes": 0,
+          "skipped_payload_pages": 0,
+          "source_bytes": 47917920,
+          "source_calls": 600
+        }
+      },
+      "groups": 16,
+      "rows": 128
+    },
+    {
+      "compression": "AdaptiveZstdLevel1",
+      "deferred": {
+        "latency": {
+          "p50_ns": 581600,
+          "p95_ns": 611800,
+          "p99_ns": 644800,
+          "samples_ns": [
+            580600,
+            561100,
+            594200,
+            560800,
+            606400,
+            546900,
+            588200,
+            543800,
+            608900,
+            565200,
+            588900,
+            549300,
+            608000,
+            577200,
+            593100,
+            581600,
+            590500,
+            547900,
+            594900,
+            550400,
+            644800,
+            569600,
+            599800,
+            611800,
+            583100,
+            556400,
+            585300,
+            578800,
+            581900,
+            545900
+          ]
+        },
+        "read": {
+          "process_physical_read_bytes": 0,
+          "process_read_calls": 23280,
+          "skipped_payload_bytes": 378954600,
+          "skipped_payload_pages": 15360,
+          "source_bytes": 4750680,
+          "source_calls": 23160
+        }
+      },
+      "deferred_relative_change_ci95": {
+        "lower": -0.9693346953446399,
+        "mean_relative_change": -0.9688715915295589,
+        "replicates": 2000,
+        "upper": -0.9683524778036382
+      },
+      "deferred_source_byte_ratio": 0.01238503122145333,
+      "encoded_bytes": 12786072,
+      "file_digest": {
+        "algorithm": "blake3",
+        "value": "5dc11d55ee78dd0980620a157b50220da6c3a20fadced8c8bd38968f4c480f84"
+      },
+      "full": {
+        "latency": {
+          "p50_ns": 18579600,
+          "p95_ns": 19271500,
+          "p99_ns": 19386401,
+          "samples_ns": [
+            19386401,
+            18445600,
+            18460300,
+            19271500,
+            18869300,
+            18641200,
+            18435900,
+            19060300,
+            18729100,
+            18389200,
+            18526400,
+            18468600,
+            18667901,
+            18640700,
+            18323500,
+            18455800,
+            18930200,
+            18601800,
+            18818900,
+            18609700,
+            18439400,
+            18513600,
+            18579600,
+            18495700,
+            18374101,
+            18391500,
+            18684000,
+            18698700,
+            18428600,
+            18619300
+          ]
+        },
+        "read": {
+          "process_physical_read_bytes": 0,
+          "process_read_calls": 4080,
+          "skipped_payload_bytes": 0,
+          "skipped_payload_pages": 0,
+          "source_bytes": 383582400,
+          "source_calls": 3960
+        }
+      },
+      "groups": 128,
+      "rows": 1024
+    }
+  ],
+  "counter_scope": "software positioned-read counters and Linux process counters; physical bytes may remain zero under warm cache and do not certify HDD latency",
+  "environment": {
+    "architecture": "x86_64",
+    "cache_state": "alternating warm opens after deterministic file creation and sync; no cache drop or physical-HDD claim",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8",
+    "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Core(TM) i9-14900KF\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                6374.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves umip gfni vaes vpclmulqdq rdpid fsrm md_clear flush_l1d arch_capabilities\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                32 MiB (16 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+    "data_mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "devices": "NAME   TYPE   SIZE ROTA MODEL\nsda    disk 356.9M    1 Virtual Disk\nsdb    disk 159.4M    1 Virtual Disk\nsdc    disk    24G    1 Virtual Disk\nsdd    disk   3.4T    1 Virtual Disk\n└─sdd1 part   3.4T    1 \nsde    disk     1T    1 Virtual Disk",
+    "hardware_counters": "not collected",
+    "host_exclusive": false,
+    "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+    "mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "timestamp": "2026-09-11T03:03:55Z"
+  },
+  "implementation_revision": "7122a8bc22936a325b2bcfd870d482feb657177c",
+  "invariants": "same immutable v3 bytes, row/range/identity and selected point payload; full mode recalculates whole-file BLAKE3/CRC, deferred mode validates routing metadata and page declarations",
+  "payload_bytes_per_row": 16384,
+  "rows_per_group": 8,
+  "samples_per_mode": 30,
+  "schema": "cognivium-manifest-bound-deferred-open-ab-v1",
+  "timed_scope": "production positioned source SegmentReader open; source file open, point oracle and metrics extraction excluded"
+}

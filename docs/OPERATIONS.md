@@ -16,6 +16,8 @@ HDD 规格见 ADR-0048。32 KiB 页/1 MiB extent 是当前实现起点，不是�
 
 容量规划和告警至少采集 `point_batch_requests_total`、`point_batch_input_ids_total`、`point_batch_unique_ids_total`、`point_batch_deduplicated_ids_total`、`point_batch_rejections_total`、`point_batch_result_materialized_bytes_total`，以及列式 `lazy_point_batch_calls`、`lazy_point_batch_ids`、`lazy_point_batch_groups`。rejection 上升应先检查调用 fan-out、重复展开后的 payload 峰值与 deadline，不应直接提高硬限额；group 数接近 unique ID 数通常表示请求稀疏或布局失配。持久虚拟盘 warm-cache A/B 只能用于验证软件放大，物理 HDD 上线仍须独立执行 cold/warm、设备队列和维护干扰门禁。
 
+Manifest-bound v3 Base/Run inner 在普通重开时只验证路由 metadata 与 payload page 声明，状态为 `deferred_payload`；不读取的冷页损坏可能到命中或完整校验时才暴露。`/metrics` 的 `storage_segment_full_opens/deferred_opens/full_verifications/full_verification_failures` 与 `storage_deferred_open_payload_pages/bytes` 必须纳入启动和 scrub 观察。管理 `cogniviumd verify` 会在 WAL 同步后完整读取并校验当前活动 Base/Run，再验证恢复流；它可能产生顺序读负载，应在维护窗口或受设备 governor 控制执行。`verify-backup` 仍对备份文件逐字节重算 BLAKE3。不得把 deferred 启动成功当作全库 bit-rot scrub 成功，也不得手工修改 Manifest digest/CRC。
+
 ## 全局资源与设备 I/O 准入
 
 `--process-retained-memory-bytes` / `COGNIVIUM_PROCESS_RETAINED_MEMORY_BYTES` 默认 4 GiB。storage memtable 的 `--memtable-retained-bytes`、`--page-codec-session-memory-bytes` / `COGNIVIUM_PAGE_CODEC_SESSION_MEMORY_BYTES`（默认 512 MiB）、row-group/filter cache、transient full-group decode、文件 source buffer、lazy metadata/decoded extent/page scratch，以及 writer buffered/encode scratch 都派生自该父池。启用 adaptive Columnar 或 recovery-pack 压缩时，启动会在创建数据库目录前验证 codec session 上界；cache/source 和一个由 `max_decoded_row_group_bytes` 推导的 writer 最坏工作集与父池不相容也会预先失败。运行中读额度不足返回可重试 `COLUMNAR_READ_MEMORY`，写额度不足返回可重试 `COLUMNAR_ENCODE_MEMORY`；不在持久写入途中关闭 CRC、跳过列或回退压缩策略。`page_codec_memory.sessions`、row-group resident/transient、filter cache、`source_buffer_memory`、`lazy_extent_memory`、`lazy_decode_memory`、`encode_buffered_memory`、`encode_scratch_memory` 的 used/peak/limit/rejections 与父级 `retained_memory` 同时公开。该计量是 allocation ownership estimate，不是 RSS/cgroup memory；Engine State、索引、调用方最终行/payload/响应缓冲和部分 eager 中间列仍须单列规划。
@@ -30,7 +32,7 @@ Base/Run positioned source 共享一个 device governor。初始 HDD profile 可
 
 ADR-0049 新增 `storage_point_delta_hits_total`、`storage_point_run_readers_touched_total`、`storage_point_future_runs_pruned_total`、`storage_point_range_runs_pruned_total`。原 `storage_point_base_readers_touched_total` 现在仅在实际调用 Base reader 时增加，memtable/Run 短路不再计 Base 触碰。reader 触碰可命中 cache，不能当作设备 seek；实际调用/字节仍看 `storage_source_read_calls/bytes`，实际块设备读取另行采集。未命中可能仍需访问全部合格来源，不承诺常数 I/O。
 
-点查只校验本次答案依赖的文件页：新版本覆盖的旧文件若在打开后损坏，短路点查可能仍成功。读取该旧版本、完整 verify、备份和重开仍会校验并拒绝损坏；不能把点查成功当作全库健康或取消定期完整验证。FileReadView 在持久发布前绑定实际已验证文件和覆盖区间，不放宽启动校验，也不跳过胜出页的 CRC。
+点查只校验本次答案依赖的文件页：新版本覆盖的旧文件若在打开后损坏，短路点查可能仍成功。读取该旧版本、完整 verify 和备份仍会校验并拒绝损坏；普通 Manifest-bound v3 重开只检查 metadata/page 声明，未命中 body 的 bit rot 可延迟发现。不能把点查或 deferred 重开成功当作全库健康或取消定期完整验证。FileReadView 在持久发布前绑定实际已验证文件和覆盖区间，不跳过胜出页的 CRC。
 
 ## 可选成员过滤
 

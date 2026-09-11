@@ -34,6 +34,8 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 
 [ADR-0074](adr/0074-operation-scoped-storage-capacity-inventory.md)在 maintenance mutex 内建立短寿命 `OutputInventory`：一次 root+quarantine 流式 fold 同时得到受管 bytes/entries 和最大占用 generation，Base/Run 在 staged create 前按最坏文件+link+Manifest 峰值准入，编码后以实际 bytes 在 hard-link 前推进。freeze、每次 compaction、global/history/range checkpoint 各持有一份清单；错误或 crash 后丢弃，下一操作从 namespace 重建。它不是持久格式或第二权威，通用 `metadata_io` 仍不解析业务文件名。
 
+[ADR-0076](adr/0076-manifest-bound-deferred-segment-open.md)在 `storage-columnar::format_v3::deferred` 隔离 Manifest-bound parser：它验证路由所需的完整 authority metadata、页目录与过滤分区，把 payload body 留给现有 checked page reader。无绑定通用 open、v2、staging/publication 仍完整验证；`SegmentIntegrityState` 防止把既有 Manifest identity 冒充当前介质重算。`storage-local` 是唯一默认选择 deferred 的边界，并提供固定不可变 FileReadView 的只读全文件 scrub；Engine 管理 verify 先 scrub Base/Run，再验证恢复流。组内读取按物理偏移单调前进，但当前 flat directory 仍为 `O(groups)`，根→叶按需目录需要新格式。
+
 ## 有界批量点查
 
 [ADR-0075](adr/0075-bounded-page-coalesced-point-batch.md)把批量点查分为三个可复用边界：`SnapshotReader` 定义兼容 fallback、调用 deadline 和稳定结果顺序；`FileReadView` 负责 Delta→Run→Base 的 MVCC 路由、覆盖水位和 tombstone 阻断；`SegmentReader` 负责 group 内有序 ID 查找、单遍权威 metadata 解码及共享 payload reader 的页物化。provider 可只实现单点接口，local provider 才启用优化路径，因而不把文件布局泄漏到通用 API。
@@ -45,12 +47,12 @@ planner 只排序 borrowed ordinal 并以完整 `ResourceId` 去重，最终按�
 - `model`：稳定 API 数据模型、ID、状态机、双时态和值类型。
 - `wal`：带 magic/version/length/CRC/commit-marker 的分段日志、hash chain、Manifest、严格同步和恢复扫描。
 - `page-codec`：不依赖 Engine/WAL/文件系统的页压缩 SPI，提供稳定 `(id,version)`、内置与扩展身份隔离、有界不可变注册表、预调用输出上界、可复用 encoder/decoder session、声明/实测 retained 上界及共享 RAII reservation；算法策略不与文件格式、启用策略或 I/O 后端耦合。
-- `storage-columnar`：无 Engine/WAL/文件系统依赖的不可变列式 row-group foundation，提供v2只读兼容与v3可扩展列目录、object-safe 列 codec registry、注入式版本化页 codec、字典/delta/RLE/bitmap/offset/paged-bytes codec、页级双CRC、raw/adaptive压缩、codec/CRC工作量账本、合并extent读取、内容寻址数据库级cache，以及共享父预算下的 resident/transient row、非resident source、lazy metadata/extent/page scratch 准入、MVCC安全延迟物化、有序目录lower-bound和稳定point。
+- `storage-columnar`：无 Engine/WAL/文件系统依赖的不可变列式 row-group foundation，提供v2只读兼容与v3可扩展列目录、object-safe 列 codec registry、注入式版本化页 codec、字典/delta/RLE/bitmap/offset/paged-bytes codec、页级双CRC、raw/adaptive压缩、codec/CRC工作量账本、合并extent读取、内容寻址数据库级cache，以及共享父预算下的 resident/transient row、非resident source、lazy metadata/extent/page scratch 准入、MVCC安全延迟物化、有序目录lower-bound、Manifest-bound metadata open、显式完整校验和稳定point。
 - `common::memory`：checked 原子共享预算、used/peak/limit 与最后所有者释放的 reservation；计量 allocation estimate，不冒充 RSS。
 - `common::closed_ranges`：借用端点的有界闭区间峰值扫描，返回计数和见证；同端点先 start 后 end，适用于保守来源预算，不混用半开有效时间区间算法。
 - `persistent-map`：无存储/Engine 依赖的泛型不可变 AVL，O(1) root clone、O(log N) floor/更新、按路径共享、失败原子安装和 owned ordered cursor；不要求 key/value 实现 Clone。
 - `storage-delta`：无 Engine/WAL 依赖的共享 MVCC memtable、logical 与 retained 双重 admission、独立自校验 immutable run、惰性 source cursor、稳定 k-way merge、单 row-group incremental encoder 和无版本回收的流式分层 compaction foundation。
-- `storage-local`：组合列式 multi-Base、持久 run 与 bounded memtable；Manifest v4 用有序 ResourceID 范围和连续 commit coverage 原子绑定活动文件，兼容 v1/v2/v3，提供自动 freeze、流式压实、任意 target multi-Base checkpoint、范围二分 point routing、选择性 point decode、单数据库双维度 hard-budget cache、流式批量 scan、pinned snapshot、backup maintenance lease、启动 orphan 协调、两阶段有界回收、操作级单遍 capacity/generation inventory、bytes/entry admission 和维护快照；只在 WAL durable receipt 之后发布。
+- `storage-local`：组合列式 multi-Base、持久 run 与 bounded memtable；Manifest v4 用有序 ResourceID 范围和连续 commit coverage 原子绑定活动文件，兼容 v1/v2/v3，提供自动 freeze、流式压实、任意 target multi-Base checkpoint、范围二分 point routing、选择性 point decode、Manifest-bound v3 payload 延迟打开、活动文件只读 scrub、单数据库双维度 hard-budget cache、流式批量 scan、pinned snapshot、backup maintenance lease、启动 orphan 协调、两阶段有界回收、操作级单遍 capacity/generation inventory、bytes/entry admission 和维护快照；只在 WAL durable receipt 之后发布。
 - `storage-local::read_view`：ADR-0049 的不可变 `FileReadView` 是 Manifest 与 reader 的唯一绑定，持久切换前校验区间和实际文件身份；快照 O(1) 共享文件集合。专用点查按 delta→逆序 Run→单 Base 短路，Segment 内逆序候选组；通用归并器继续检查重叠 source 和重复 MVCC key，不继承未经证明的时序假设。
 - `storage-local::source_policy`：ADR-0051 的独立纯规划层，用完整 Run 范围限制每键持久来源数（默认 soft=4/hard=8）；检查输出 hull，不在查询热路径重算重叠。候选窗口受数量、字节和行数约束，评分以剩余 soft 债务与少读写优先；执行层复用 `storage-delta` 的流式归并，跨层 coalesce 不晋升且保留全部版本及连续 coverage。冻结前预检与实际 reader 发布/重开双重强制 hard，不将来源峰值冒充局部 checkpoint 或 WAL 截断证明。
 - `resource-api`：Resource/Entity/Artifact/Chunk、Agent Memory、ExternalProvenanceRef 和 ExecutionReceipt 的稳定契约与有界校验。

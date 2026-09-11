@@ -2,6 +2,14 @@
 
 最新范围来源预算对照见[ADR-0051 验证记录](RANGE_SOURCE_VERIFICATION.md)：同完整历史下将重叠 Run 16→4，缺失点查实际读取 17→5；同时报告形成文件的额外维护/写入成本和历史点查回归。旧过滤/路由实验的结论保留各自提交及配置语境，不将新夹具冒充同一组历史基准。
 
+## Manifest-bound v3 延迟打开（ADR-0076）
+
+[完整验证记录](STORAGE_DEFERRED_OPEN_VERIFICATION.md)与[原始 JSON](performance-reports/2026-09-11-storage-deferred-open-ab.json)保存 x86-64 production、`/dev/sdd1` ext4 持久路径上的 Raw/adaptive × 1/16/128 groups × 30 对交替样本。每行 16 KiB、每组 8 行；两臂打开相同不可变 v3 文件并核对 row/range/identity/末行 payload。
+
+16/128-group 的 deferred/full source byte 比率为 Raw 0.94%/0.94%、adaptive 1.25%/1.24%；配对平均耗时分别变化 -93.54%/-93.97% 与 -96.58%/-96.89%，所有 95% 区间上界小于零。代价是 source calls/次从 20/132 增至 100/772；实现已硬断言每个 group 内读取偏移非递减，仍无法用 warm cache 推断机械寻道。所有 case 的 process physical read bytes 为零，设备是 Virtual Disk/ROTA=1，因此只关闭用户态全 payload 重读/解压问题，不证明物理 HDD cold-start、完整 Engine RTO、并发维护、超内存或 ARM64 性能。Run 外层仍顺序读全文件，只复用同一遍 inner digest 以避免第二次 inner 深读。
+
+CRC/压缩继续使用既有跨架构共通内核和版本化 codec session；没有因这组结果增加自有 SIMD、切换默认 adaptive 或启用 `io_uring`/Direct I/O。
+
 ## 经验证时序点查：实际文件 A/B（ADR-0049）
 
 2026-09-09，代码 `163671a`，production、x86-64、WSL2、非独占宿主机。数据与报告均位于 `/dev-data` 的 `/dev/sdd1` ext4；设备为 Virtual Disk/ROTA=1。所有构建与本任务其他测试停止后执行 A/B。Oracle 预热 OS cache，全部 case 的 `/proc/self/io` physical read 增量为 0；**不是机械 HDD 冷读认证，也不是完整 HTTP/SLO、ARM64 性能或超内存验收**。

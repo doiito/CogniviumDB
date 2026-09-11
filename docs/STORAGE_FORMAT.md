@@ -82,7 +82,9 @@ Base v3 以 `(resource_id, commit_seq)` 严格升序保存通用 MVCC physical r
 
 payload page默认32 KiB，page directory记录logical/physical range、raw或adaptive Zstandard level 1 codec/version、encoded CRC和decoded CRC。显式adaptive压缩先做固定无分配采样，只有预计可压缩才尝试level 1，且至少节省12.5%才写压缩页；高熵或收益不足逐页写raw。decoder在分配/解压前检查page绝对上限、encoded/decoded长度、expansion ratio与codec版本，先验encoded CRC、后验decoded CRC。默认配置保持raw，adaptive模式需要按工作负载显式启用。
 
-reader 在任何业务行可见前验证 count/descriptor/range/ordinal/RLE/bitmap padding、payload boundary、block/global MVCC 顺序、commit range、CRC 和强摘要。decoded row-group cache 由数据库级 content-key pool 同时限制 group 数和 estimated bytes；只有全部已注册唯一内容的完整 footprint 可驻留时，普通 point/scan 才填充 cache，更大的活动集合使用MVCC安全的metadata scan与延迟payload物化。authority metadata列一次连续读取；相邻payload page合并为默认不超过1 MiB的extent并由同group deferred rows复用。point先在有序group `max_id`目录做lower-bound，再对覆盖目标ID的连续group执行无分配dictionary/ordinal二分，只物化目标snapshot行。snapshot固定`Arc` multi-Base view和当时有界delta，checkpoint切换不会复制或改变旧view。
+无 Manifest 绑定的 reader、v2 reader 和新文件发布重开在返回前验证 count/descriptor/range/ordinal/RLE/bitmap padding、payload boundary、block/global MVCC 顺序、commit range、完整 CRC 和强摘要。当前 Manifest 绑定的 v3 Base/Run 重开采用 `DeferredPayload`：读取并验证文件/group/列/page 目录、全部 authority metadata 和可选过滤分区，不读取 payload body，也不把 Manifest digest/CRC 表述为本次已重算；命中 payload 页仍先验 encoded CRC、解码后验证长度/膨胀比与 decoded CRC。`Database::verify`、备份复制/读回和显式 scrub 保持全文件读取。v2 因缺少独立 payload 页校验仍完整打开。
+
+decoded row-group cache 由数据库级 content-key pool 同时限制 group 数和 estimated bytes；只有全部已注册唯一内容的完整 footprint 可驻留时，普通 point/scan 才填充 cache，更大的活动集合使用MVCC安全的metadata scan与延迟payload物化。authority metadata列一次连续读取；相邻payload page合并为默认不超过1 MiB的extent并由同group deferred rows复用。point先在有序group `max_id`目录做lower-bound，再对覆盖目标ID的连续group执行无分配dictionary/ordinal二分，只物化目标snapshot行。snapshot固定`Arc` multi-Base view和当时有界delta，checkpoint切换不会复制或改变旧view。
 
 Storage API 的 `scan_type_batches` 使用 1..=65,536 行的显式 batch，并允许 visitor 提前停止；收集型 `scan_type` 是兼容 helper。Base、多个 run 和 captured memtable 通过每 source 一个 cursor 的稳定最小堆归并，选出每个 ResourceID 在 snapshot 的最新版本后才执行 tombstone/type 过滤，不再物化完整 visible-ID map。
 
