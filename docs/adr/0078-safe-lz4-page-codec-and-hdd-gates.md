@@ -22,7 +22,7 @@ Recovery pack v1 的 codec 字段原先只定义 Raw 与 Zstandard，不能依�
 
 ## 安全实现与内存上限
 
-实现固定使用 `lz4_flex 0.14.0`，关闭默认 feature，只显式启用 `std`、`safe-encode` 与 `safe-decode`。依赖必须精确锁定在 `Cargo.lock`，纳入 license、advisory、来源和双架构构建门禁。产品 crate 继续 `unsafe_code = forbid`；若依赖 feature 图启用了未审计的 unsafe 路径，架构检查必须失败。
+实现固定使用 `lz4_flex 0.14.0`，关闭默认 feature，只显式启用 `std`、`safe-encode`、`safe-decode` 与 `checked-decode`。依赖必须精确锁定在 `Cargo.lock`，纳入 license、advisory、来源和双架构构建门禁。产品 crate 继续 `unsafe_code = forbid`；若依赖 feature 图启用了未审计的 unsafe 路径，架构检查必须失败。
 
 编码器持有可复用的 large compression table，使 64 KiB 上边界不会在调用中由 small table 隐式升级。session 创建时声明并预留保守固定内存上限，`retained_memory_bytes()` 计入 ADR-0067 父预算；不得把内部表藏在未计费堆内存中。解码器无长期增长状态，只声明固定 bookkeeping 上限。
 
