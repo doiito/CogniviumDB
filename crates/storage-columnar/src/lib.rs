@@ -31,7 +31,10 @@ pub use model::{
     ColumnarLimits, PayloadCompression, PhysicalRow, PointFilterPolicy, RowHeader, RowOperation,
 };
 pub use point_filter::{PointFilterUsage, PointLookup};
-pub use reader::{LazyRowCursor, SegmentCursor, SegmentReader};
+pub use reader::{
+    ExpectedSegmentIntegrity, LazyRowCursor, SegmentCursor, SegmentIntegrityState,
+    SegmentIntegrityUsage, SegmentReader,
+};
 pub use source::{
     ByteSource, ByteSourceUsage, MemoryByteSource, SourceBytes, read_source_bytes,
     validate_source_region,

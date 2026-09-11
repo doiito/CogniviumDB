@@ -42,7 +42,7 @@ manifest-bound 打开返回 `DeferredPayload` reader。它报告 Manifest 中的
 - full-row cache miss、`all_rows` 与 eager scan 读取完整 group，并验证 block CRC、所有 column CRC、payload page 和行级权威约束。
 - `verify()` 始终执行全段读取，重算完整文件 BLAKE3/CRC，并与 Manifest identity 比较；成功后不原地升级共享 reader 状态，避免并发调用把一次瞬时检查误作永久介质证明。
 - 新 Base/Run 在 Manifest 发布前必须使用完整打开或显式 `verify()`；backup readback、`verify-backup`、迁移输入和 scrub 不得用延迟打开替代完整校验。
-- 普通启动只对活动、Manifest 绑定的 v3 Base/Run 使用延迟打开。Manifest 解析、长度/行数/digest/CRC 算法和值不合法时在任何 data I/O 前拒绝。
+- 普通启动只对活动、Manifest 绑定的 v3 Base/Run 使用延迟打开。Manifest 解析、长度/行数或 digest 算法/编码不合法时拒绝；digest/CRC 值是既有发布证明，普通启动不把未重算的相等关系表述为当前介质校验结果。
 
 ### 信任、故障与生命周期
 
@@ -64,7 +64,7 @@ Columnar reader 增加：
 
 - v2/v3 字节格式、canonical digest 和跨架构结果不变；新 writer 仍输出 v3。
 - 没有 `ExpectedSegmentIntegrity` 的 API 行为不变，仍在返回 reader 前完成强校验。
-- expected length/rows/digest/CRC 任何不一致都拒绝。digest 必须是规范 64 位十六进制 BLAKE3；不接受未知算法。
+- expected length/rows 与当前 metadata 声明不一致时拒绝；digest 必须是规范 64 位小写十六进制 BLAKE3，不接受未知算法。deferred 模式保留 Manifest digest/CRC identity，但只有 `verify()`、backup copy/readback 或 scrub 的全量重算能够判断当前所有字节是否仍与该 identity 一致。
 - metadata open 生成的 group 路由、可见行、filter 结果与 full open 必须逐字节一致；删除、类型变更、跨 group 版本链和旧 snapshot 不得因延迟 payload 复活旧值。
 - 延迟打开不降低 page codec 注册表、CRC kernel 或压缩算法的兼容门禁；x86-64/ARM64 对相同文件必须得到相同路由和错误。
 
@@ -72,7 +72,7 @@ Columnar reader 增加：
 
 - 正确性：空/单/多 group、Raw/adaptive、filter off/on、cache/no-cache、point/batch/lazy/eager/all_rows 与 full-open oracle 对拍。
 - corruption：header/footer/directory、group header/descriptor/footer、authority、payload page directory 和 filter 在 open 阶段拒绝；未命中 payload body 损坏可延迟打开，但命中读取及 `verify()` 必须拒绝；不得返回部分 batch。
-- 信任：错误 expected length/rows/digest/CRC、非 BLAKE3、v2 请求延迟时均 fail closed 或明确走完整模式；staging/publication/backup 不得误用 deferred。
+- 信任：错误 expected length/rows、非规范/非 BLAKE3 digest、v2 请求延迟时均 fail closed 或明确走完整模式；篡改 Manifest digest/CRC 值不冒充“已重算”，并由显式 full verify/backup/scrub 检出；staging/publication/backup 不得误用 deferred。
 - 资源：最小父预算 exact boundary、`-1` 拒绝、I/O error、deadline/cancel（查询期）和 panic 后 reservation 归零；打开不保留 authority/payload-directory 大缓冲。
 - 集成：新发布仍执行完整校验；重启从 Manifest 使用 deferred；checkpoint/flush/reopen、backup/verify、旧 writer fixture、Error/unwind/独立进程退出和六轮 HTTP E2E 不减少。
 - 结构：单文件 3,000 行、safe-core、正式文档、locked production build，以及原生 Linux x86-64/ARM64 和双向 artifact 门禁。

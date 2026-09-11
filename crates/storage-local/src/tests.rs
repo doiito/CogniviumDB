@@ -5,6 +5,7 @@ use cognivium_types::ResourceId;
 
 use super::*;
 
+mod deferred_open;
 mod history;
 mod inventory;
 mod point;

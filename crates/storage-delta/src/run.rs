@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, SharedMemoryBudget, StableError};
 use cognivium_storage_columnar::{
-    ByteSource, ColumnCodecRegistry, ColumnarLimits, EncodeMemoryPool, MemoryByteSource,
-    PhysicalRow, RowGroupCachePool, SegmentCursor, SegmentEncodeStats, SegmentReader,
-    SortedSegmentEncoder, maximum_encode_memory_bytes, read_source_bytes, validate_source_region,
+    ByteSource, ColumnCodecRegistry, ColumnarLimits, EncodeMemoryPool, ExpectedSegmentIntegrity,
+    MemoryByteSource, PhysicalRow, RowGroupCachePool, SegmentCursor, SegmentEncodeStats,
+    SegmentReader, SortedSegmentEncoder, maximum_encode_memory_bytes, read_source_bytes,
+    validate_source_region,
 };
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -32,6 +33,13 @@ pub struct RunEncodeStats {
     pub maximum_scratch_admitted_bytes: usize,
     pub digest: Digest,
     pub crc32: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedRunIntegrity {
+    pub digest: Digest,
+    pub crc32: u32,
+    pub row_count: usize,
 }
 
 #[derive(Debug)]
@@ -351,6 +359,28 @@ impl ImmutableRun {
         cache: RowGroupCachePool,
         codecs: Arc<ColumnCodecRegistry>,
     ) -> Result<Self> {
+        Self::open_source_region_internal(source, region, limits, cache, codecs, None)
+    }
+
+    pub fn open_source_region_with_cache_and_codecs_manifest_bound(
+        source: Arc<dyn ByteSource>,
+        region: Range<u64>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+        codecs: Arc<ColumnCodecRegistry>,
+        expected: ExpectedRunIntegrity,
+    ) -> Result<Self> {
+        Self::open_source_region_internal(source, region, limits, cache, codecs, Some(expected))
+    }
+
+    fn open_source_region_internal(
+        source: Arc<dyn ByteSource>,
+        region: Range<u64>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+        codecs: Arc<ColumnCodecRegistry>,
+        expected: Option<ExpectedRunIntegrity>,
+    ) -> Result<Self> {
         limits.validate()?;
         validate_source_region(source.as_ref(), &region).map_err(source_error)?;
         let run_length = to_usize(
@@ -407,8 +437,20 @@ impl ImmutableRun {
         if footer_offset.checked_add(FOOTER_LEN) != Some(run_length) {
             return Err(corrupt("run inner length is inconsistent"));
         }
-        let (file_digest, file_crc32) =
-            verify_footer(source.as_ref(), &region, footer_offset, run_length)?;
+        let verified = verify_footer(
+            source.as_ref(),
+            &region,
+            footer_offset,
+            run_length,
+            inner_length,
+        )?;
+        if expected.as_ref().is_some_and(|expected| {
+            expected.digest != verified.file_digest
+                || expected.crc32 != verified.file_crc32
+                || expected.row_count != row_count
+        }) {
+            return Err(corrupt("delta run does not match its manifest proof"));
+        }
         let inner_start = region
             .start
             .checked_add(HEADER_LEN as u64)
@@ -416,13 +458,28 @@ impl ImmutableRun {
         let inner_end = inner_start
             .checked_add(inner_length as u64)
             .ok_or_else(|| corrupt("run inner source range overflow"))?;
-        let reader = SegmentReader::open_source_region_with_cache_and_codecs(
-            source.clone(),
-            inner_start..inner_end,
-            limits.clone(),
-            cache,
-            codecs.clone(),
-        )?;
+        let reader = if expected.is_some() {
+            SegmentReader::open_source_region_with_cache_and_codecs_manifest_bound(
+                source.clone(),
+                inner_start..inner_end,
+                limits.clone(),
+                cache,
+                codecs.clone(),
+                ExpectedSegmentIntegrity {
+                    digest: verified.inner_digest,
+                    crc32: verified.inner_crc32,
+                    row_count,
+                },
+            )?
+        } else {
+            SegmentReader::open_source_region_with_cache_and_codecs(
+                source.clone(),
+                inner_start..inner_end,
+                limits.clone(),
+                cache,
+                codecs.clone(),
+            )?
+        };
         if reader.row_count() != row_count {
             return Err(corrupt("run row count does not match inner segment"));
         }
@@ -436,8 +493,8 @@ impl ImmutableRun {
             coverage_start,
             coverage_end,
             level,
-            file_digest,
-            file_crc32,
+            file_digest: verified.file_digest,
+            file_crc32: verified.file_crc32,
             codecs,
         })
     }
@@ -537,12 +594,20 @@ fn validate_reader_coverage(
     Ok(())
 }
 
+struct VerifiedRunDigests {
+    file_digest: Digest,
+    file_crc32: u32,
+    inner_digest: Digest,
+    inner_crc32: u32,
+}
+
 fn verify_footer(
     source: &dyn ByteSource,
     region: &Range<u64>,
     footer_offset: usize,
     run_length: usize,
-) -> Result<(Digest, u32)> {
+    inner_length: usize,
+) -> Result<VerifiedRunDigests> {
     let footer = read_run_region(source, region, footer_offset, FOOTER_LEN)?;
     if footer.get(..8) != Some(FOOTER_MAGIC.as_slice())
         || to_usize(read_u64(&footer, 8)?)? != run_length
@@ -553,6 +618,15 @@ fn verify_footer(
     let mut hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
     let mut file_crc = cognivium_common::checksum::Hasher::new();
+    let mut inner_hasher = blake3::Hasher::new();
+    let mut inner_crc = cognivium_common::checksum::Hasher::new();
+    let inner_start = HEADER_LEN;
+    let inner_end = inner_start
+        .checked_add(inner_length)
+        .ok_or_else(|| corrupt("run inner digest range overflow"))?;
+    if inner_end != footer_offset {
+        return Err(corrupt("run inner digest range is inconsistent"));
+    }
     let mut offset = 0usize;
     while offset < footer_offset {
         let requested = HASH_BUFFER_BYTES.min(footer_offset - offset);
@@ -560,6 +634,17 @@ fn verify_footer(
         hasher.update(&bytes);
         file_hasher.update(&bytes);
         file_crc.update(&bytes);
+        let chunk_end = offset
+            .checked_add(requested)
+            .ok_or_else(|| corrupt("run digest offset overflow"))?;
+        let overlap_start = offset.max(inner_start);
+        let overlap_end = chunk_end.min(inner_end);
+        if overlap_start < overlap_end {
+            let relative_start = overlap_start - offset;
+            let relative_end = overlap_end - offset;
+            inner_hasher.update(&bytes[relative_start..relative_end]);
+            inner_crc.update(&bytes[relative_start..relative_end]);
+        }
         offset = offset
             .checked_add(requested)
             .ok_or_else(|| corrupt("run digest offset overflow"))?;
@@ -569,13 +654,18 @@ fn verify_footer(
     }
     file_hasher.update(&footer);
     file_crc.update(&footer);
-    Ok((
-        Digest {
+    Ok(VerifiedRunDigests {
+        file_digest: Digest {
             algorithm: "blake3".into(),
             value: file_hasher.finalize().to_hex().to_string(),
         },
-        file_crc.finalize(),
-    ))
+        file_crc32: file_crc.finalize(),
+        inner_digest: Digest {
+            algorithm: "blake3".into(),
+            value: inner_hasher.finalize().to_hex().to_string(),
+        },
+        inner_crc32: inner_crc.finalize(),
+    })
 }
 
 fn read_run_region<'a>(

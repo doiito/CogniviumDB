@@ -22,7 +22,9 @@ pub use merge::{
     visible_rows_sources, visit_visible_puts_of_type_readers, visit_visible_puts_of_type_sources,
 };
 pub use point::{visible_row, visible_row_readers, visible_row_sources};
-pub use run::{ImmutableRun, MAX_RUN_LEVEL, RunEncodeStats, SortedRunEncoder};
+pub use run::{
+    ExpectedRunIntegrity, ImmutableRun, MAX_RUN_LEVEL, RunEncodeStats, SortedRunEncoder,
+};
 pub use selection::{PhysicalInput, RowSelection, SelectedSegmentCursor};
 
 #[cfg(test)]

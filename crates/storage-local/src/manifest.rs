@@ -10,10 +10,10 @@ use std::sync::Arc;
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_resource_governor::{DeviceIoGovernor, current_io_context};
 use cognivium_storage_columnar::{
-    ColumnCodecRegistry, PhysicalRow, RowGroupCachePool, RowOperation, SegmentReader,
-    SortedSegmentEncoder,
+    ColumnCodecRegistry, ExpectedSegmentIntegrity, PhysicalRow, RowGroupCachePool, RowOperation,
+    SegmentReader, SortedSegmentEncoder,
 };
-use cognivium_storage_delta::ImmutableRun;
+use cognivium_storage_delta::{ExpectedRunIntegrity, ImmutableRun};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::config::LocalStorageConfig;
@@ -260,12 +260,18 @@ fn open_base(
         }
         FileFormat::ColumnarV2 => {
             let source = verify::open_bound_source(directory, binding, config, governor)?;
-            let reader = SegmentReader::open_source_region_with_cache_and_codecs(
+            let reader = SegmentReader::open_source_region_with_cache_and_codecs_manifest_bound(
                 source,
                 0..binding.bytes,
                 config.columnar.clone(),
                 cache.clone(),
                 codecs.clone(),
+                ExpectedSegmentIntegrity {
+                    digest: binding.digest.clone(),
+                    crc32: binding.crc32,
+                    row_count: usize::try_from(binding.row_count)
+                        .map_err(|_| limit("base row count exceeds address space"))?,
+                },
             )
             .map_err(format_error)?;
             verify::verify_source_integrity(binding, reader.file_digest(), reader.file_crc32())?;
@@ -289,12 +295,18 @@ fn open_run(
     governor: &DeviceIoGovernor,
 ) -> Result<ImmutableRun> {
     let source = verify::open_bound_source(directory, &binding.file, config, governor)?;
-    let run = ImmutableRun::open_source_region_with_cache_and_codecs(
+    let run = ImmutableRun::open_source_region_with_cache_and_codecs_manifest_bound(
         source,
         0..binding.file.bytes,
         config.columnar.clone(),
         cache.clone(),
         codecs.clone(),
+        ExpectedRunIntegrity {
+            digest: binding.file.digest.clone(),
+            crc32: binding.file.crc32,
+            row_count: usize::try_from(binding.file.row_count)
+                .map_err(|_| limit("run row count exceeds address space"))?,
+        },
     )
     .map_err(format_error)?;
     verify::verify_source_integrity(&binding.file, run.file_digest(), run.file_crc32())?;

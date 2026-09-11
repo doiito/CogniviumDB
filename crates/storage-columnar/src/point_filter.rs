@@ -283,6 +283,34 @@ pub(crate) fn verify(
     Ok(Some(*blake3::hash(bytes).as_bytes()))
 }
 
+pub(crate) fn verify_headers(
+    bytes: &[u8],
+    logical_bytes: usize,
+    headers: &[crate::model::RowHeader],
+    codecs: &ColumnCodecRegistry,
+) -> Result<Option<[u8; 32]>> {
+    if logical_bytes != bytes.len() {
+        return Err(corrupt("membership logical length is inconsistent"));
+    }
+    let Some(filter) = codecs.filters().view(bytes)? else {
+        return Ok(None);
+    };
+    let mut count = 0u64;
+    for (index, row) in headers.iter().enumerate() {
+        if index != 0 && headers[index - 1].resource_id == row.resource_id {
+            continue;
+        }
+        if !filter.may_contain(Fingerprint::for_key(row.resource_id.as_str().as_bytes()))? {
+            return Err(corrupt("membership partition omits an authority key"));
+        }
+        count = count.saturating_add(1);
+    }
+    if count != filter.envelope().key_count {
+        return Err(corrupt("membership key count does not match authority"));
+    }
+    Ok(Some(*blake3::hash(bytes).as_bytes()))
+}
+
 pub(crate) fn corrupt(message: &'static str) -> StableError {
     StableError::new("COLUMNAR_CORRUPT", message)
 }

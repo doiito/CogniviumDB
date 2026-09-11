@@ -24,6 +24,8 @@ pub use source_policy::RangeSourceMetrics;
 mod transaction;
 
 #[cfg(test)]
+mod deferred_open_bench;
+#[cfg(test)]
 mod point_batch_bench;
 #[cfg(test)]
 mod point_bench;
@@ -150,6 +152,12 @@ pub struct StorageMaintenanceSnapshot {
     pub source_other_readers: usize,
     pub source_format_v2_readers: usize,
     pub source_format_v3_readers: usize,
+    pub segment_full_opens: u64,
+    pub segment_deferred_opens: u64,
+    pub segment_full_verifications: u64,
+    pub segment_full_verification_failures: u64,
+    pub deferred_open_payload_pages: u64,
+    pub deferred_open_payload_bytes: u64,
     pub source_read_calls: u64,
     pub source_read_bytes: u64,
     pub source_read_errors: u64,
@@ -551,6 +559,12 @@ impl LocalStorage {
         let mut source_other_readers = 0usize;
         let mut source_format_v2_readers = 0usize;
         let mut source_format_v3_readers = 0usize;
+        let mut segment_full_opens = 0u64;
+        let mut segment_deferred_opens = 0u64;
+        let mut segment_full_verifications = 0u64;
+        let mut segment_full_verification_failures = 0u64;
+        let mut deferred_open_payload_pages = 0u64;
+        let mut deferred_open_payload_bytes = 0u64;
         let mut source_read_calls = 0u64;
         let mut source_read_bytes = 0u64;
         let mut source_read_errors = 0u64;
@@ -586,6 +600,18 @@ impl LocalStorage {
                 3 => source_format_v3_readers += 1,
                 _ => {}
             }
+            let integrity = reader.integrity_usage();
+            segment_full_opens = segment_full_opens.saturating_add(integrity.full_opens);
+            segment_deferred_opens =
+                segment_deferred_opens.saturating_add(integrity.deferred_opens);
+            segment_full_verifications =
+                segment_full_verifications.saturating_add(integrity.full_verifications);
+            segment_full_verification_failures = segment_full_verification_failures
+                .saturating_add(integrity.full_verification_failures);
+            deferred_open_payload_pages =
+                deferred_open_payload_pages.saturating_add(integrity.deferred_open_payload_pages);
+            deferred_open_payload_bytes =
+                deferred_open_payload_bytes.saturating_add(integrity.deferred_open_payload_bytes);
             let usage = reader.source_usage();
             filter.accumulate(reader.point_filter_usage());
             source_read_calls = source_read_calls.saturating_add(usage.read_calls);
@@ -738,6 +764,12 @@ impl LocalStorage {
             source_other_readers,
             source_format_v2_readers,
             source_format_v3_readers,
+            segment_full_opens,
+            segment_deferred_opens,
+            segment_full_verifications,
+            segment_full_verification_failures,
+            deferred_open_payload_pages,
+            deferred_open_payload_bytes,
             source_read_calls,
             source_read_bytes,
             source_read_errors,

@@ -52,6 +52,7 @@ const REQUIRED_COLUMN_FLAG: u32 = 1 << 1;
 const KNOWN_COLUMN_FLAGS: u32 = PAGED_COLUMN_FLAG | REQUIRED_COLUMN_FLAG;
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
 const GROUP_COALESCE_BYTES: usize = 128 * 1024;
+mod deferred;
 #[cfg(test)]
 mod filter_tests;
 #[cfg(test)]
@@ -970,6 +971,8 @@ pub(crate) fn parse_source(
         payload_codec_usage,
     })
 }
+
+pub(crate) use deferred::{DeferredParseUsage, parse_source_deferred};
 
 pub(crate) fn decode_group(
     block: &[u8],

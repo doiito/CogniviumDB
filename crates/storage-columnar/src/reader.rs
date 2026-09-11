@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
+mod deferred_tests;
 #[cfg(test)]
 mod filter_tests;
 mod point;
@@ -22,6 +25,40 @@ use crate::source::{
     ByteSource, ByteSourceUsage, GovernedSourceBytes, MemoryByteSource, columnar_source_error,
     read_source_bytes_governed, validate_source_region,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentIntegrityState {
+    FullyVerified,
+    DeferredPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedSegmentIntegrity {
+    pub digest: Digest,
+    pub crc32: u32,
+    pub row_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct SegmentIntegrityUsage {
+    pub full_opens: u64,
+    pub deferred_opens: u64,
+    pub full_verifications: u64,
+    pub full_verification_failures: u64,
+    pub deferred_open_payload_pages: u64,
+    pub deferred_open_payload_bytes: u64,
+}
+
+#[derive(Debug, Default)]
+struct SegmentIntegrityCounters {
+    full_opens: AtomicU64,
+    deferred_opens: AtomicU64,
+    full_verifications: AtomicU64,
+    full_verification_failures: AtomicU64,
+    deferred_open_payload_pages: AtomicU64,
+    deferred_open_payload_bytes: AtomicU64,
+}
 
 #[derive(Debug, Clone)]
 pub struct SegmentReader {
@@ -44,6 +81,8 @@ pub struct SegmentReader {
     format_major: u16,
     opened_payload_codec_usage: crate::PayloadCodecUsage,
     runtime_payload_codec_usage: Arc<Mutex<crate::PayloadCodecUsage>>,
+    integrity_state: SegmentIntegrityState,
+    integrity_counters: Arc<SegmentIntegrityCounters>,
 }
 
 impl SegmentReader {
@@ -139,6 +178,98 @@ impl SegmentReader {
                 cache.read_memory(),
             )?
         };
+        Self::from_parsed(
+            source,
+            region,
+            limits,
+            cache,
+            codec_registry,
+            parsed,
+            if is_v3 { 3 } else { 2 },
+            SegmentIntegrityState::FullyVerified,
+            format_v3::DeferredParseUsage::default(),
+        )
+    }
+
+    fn open_source_region_with_cache_and_codecs_deferred_v3(
+        source: Arc<dyn ByteSource>,
+        region: Range<u64>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+        codec_registry: Arc<ColumnCodecRegistry>,
+        expected: ExpectedSegmentIntegrity,
+    ) -> Result<Self> {
+        let (parsed, deferred) = format_v3::parse_source_deferred(
+            source.as_ref(),
+            region.clone(),
+            &limits,
+            codec_registry.as_ref(),
+            cache.read_memory(),
+            &expected,
+        )?;
+        Self::from_parsed(
+            source,
+            region,
+            limits,
+            cache,
+            codec_registry,
+            parsed,
+            3,
+            SegmentIntegrityState::DeferredPayload,
+            deferred,
+        )
+    }
+
+    pub fn open_source_region_with_cache_and_codecs_manifest_bound(
+        source: Arc<dyn ByteSource>,
+        region: Range<u64>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+        codec_registry: Arc<ColumnCodecRegistry>,
+        expected: ExpectedSegmentIntegrity,
+    ) -> Result<Self> {
+        validate_source_region(source.as_ref(), &region).map_err(columnar_source_error)?;
+        if format_v3::source_is_v3(source.as_ref(), &region, cache.read_memory())? {
+            Self::open_source_region_with_cache_and_codecs_deferred_v3(
+                source,
+                region,
+                limits,
+                cache,
+                codec_registry,
+                expected,
+            )
+        } else {
+            let reader = Self::open_source_region_with_cache_and_codecs(
+                source,
+                region,
+                limits,
+                cache,
+                codec_registry,
+            )?;
+            if reader.row_count != expected.row_count
+                || reader.file_digest != expected.digest
+                || reader.file_crc32 != expected.crc32
+            {
+                return Err(corrupt(
+                    "fully opened segment does not match its manifest proof",
+                ));
+            }
+            Ok(reader)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_parsed(
+        source: Arc<dyn ByteSource>,
+        region: Range<u64>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+        codec_registry: Arc<ColumnCodecRegistry>,
+        parsed: crate::codec::ParsedSegment,
+        format_major: u16,
+        integrity_state: SegmentIntegrityState,
+        deferred: format_v3::DeferredParseUsage,
+    ) -> Result<Self> {
         let cache_registration = cache.register_segment(
             parsed.content_digest,
             parsed.groups.len(),
@@ -147,6 +278,23 @@ impl SegmentReader {
         let filter_counters = Arc::new(crate::point_filter::FilterReadCounters::for_groups(
             &parsed.groups,
         ));
+        let integrity_counters = Arc::new(SegmentIntegrityCounters::default());
+        match integrity_state {
+            SegmentIntegrityState::FullyVerified => {
+                integrity_counters.full_opens.store(1, Ordering::Relaxed);
+            }
+            SegmentIntegrityState::DeferredPayload => {
+                integrity_counters
+                    .deferred_opens
+                    .store(1, Ordering::Relaxed);
+                integrity_counters
+                    .deferred_open_payload_pages
+                    .store(deferred.payload_pages, Ordering::Relaxed);
+                integrity_counters
+                    .deferred_open_payload_bytes
+                    .store(deferred.payload_bytes, Ordering::Relaxed);
+            }
+        }
         Ok(Self {
             source,
             region_start: region.start,
@@ -164,9 +312,11 @@ impl SegmentReader {
             lazy_counters: Arc::new(LazyReadCounters::default()),
             codec_registry,
             filter_counters,
-            format_major: if is_v3 { 3 } else { 2 },
+            format_major,
             opened_payload_codec_usage: parsed.payload_codec_usage,
             runtime_payload_codec_usage: Arc::new(Mutex::new(crate::PayloadCodecUsage::default())),
+            integrity_state,
+            integrity_counters,
         })
     }
 
@@ -205,6 +355,36 @@ impl SegmentReader {
         self.format_major
     }
 
+    pub const fn integrity_state(&self) -> SegmentIntegrityState {
+        self.integrity_state
+    }
+
+    pub fn integrity_usage(&self) -> SegmentIntegrityUsage {
+        SegmentIntegrityUsage {
+            full_opens: self.integrity_counters.full_opens.load(Ordering::Relaxed),
+            deferred_opens: self
+                .integrity_counters
+                .deferred_opens
+                .load(Ordering::Relaxed),
+            full_verifications: self
+                .integrity_counters
+                .full_verifications
+                .load(Ordering::Relaxed),
+            full_verification_failures: self
+                .integrity_counters
+                .full_verification_failures
+                .load(Ordering::Relaxed),
+            deferred_open_payload_pages: self
+                .integrity_counters
+                .deferred_open_payload_pages
+                .load(Ordering::Relaxed),
+            deferred_open_payload_bytes: self
+                .integrity_counters
+                .deferred_open_payload_bytes
+                .load(Ordering::Relaxed),
+        }
+    }
+
     pub fn lazy_usage(&self) -> LazyReadUsage {
         self.lazy_counters.usage()
     }
@@ -239,32 +419,43 @@ impl SegmentReader {
     }
 
     pub fn verify(&self) -> Result<()> {
+        self.integrity_counters
+            .full_verifications
+            .fetch_add(1, Ordering::Relaxed);
         let region = self.region_start..self.region_end;
-        let parsed = if format_v3::source_is_v3(
-            self.source.as_ref(),
-            &region,
-            self.decoded_groups.read_memory(),
-        )? {
-            format_v3::parse_source(
+        let result = (|| {
+            let parsed = if format_v3::source_is_v3(
                 self.source.as_ref(),
-                region,
-                &self.limits,
-                self.codec_registry.as_ref(),
+                &region,
                 self.decoded_groups.read_memory(),
-            )?
-        } else {
-            parse_source(
-                self.source.as_ref(),
-                region,
-                &self.limits,
-                self.decoded_groups.read_memory(),
-            )?
-        };
-        if parsed.file_digest != self.file_digest || parsed.file_crc32 != self.file_crc32 {
-            return Err(corrupt("columnar segment changed after it was opened"));
+            )? {
+                format_v3::parse_source(
+                    self.source.as_ref(),
+                    region,
+                    &self.limits,
+                    self.codec_registry.as_ref(),
+                    self.decoded_groups.read_memory(),
+                )?
+            } else {
+                parse_source(
+                    self.source.as_ref(),
+                    region,
+                    &self.limits,
+                    self.decoded_groups.read_memory(),
+                )?
+            };
+            if parsed.file_digest != self.file_digest || parsed.file_crc32 != self.file_crc32 {
+                return Err(corrupt("columnar segment changed after it was opened"));
+            }
+            self.record_runtime_payload_codec(parsed.payload_codec_usage);
+            Ok(())
+        })();
+        if result.is_err() {
+            self.integrity_counters
+                .full_verification_failures
+                .fetch_add(1, Ordering::Relaxed);
         }
-        self.record_runtime_payload_codec(parsed.payload_codec_usage);
-        Ok(())
+        result
     }
 
     pub fn all_rows(&self) -> Result<Vec<PhysicalRow>> {
