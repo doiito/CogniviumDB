@@ -1,4 +1,5 @@
 use cognivium_common::{Result, StableError};
+use cognivium_page_codec::CompressionProbeKey;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +22,8 @@ pub struct RecoveryPackConfig {
     pub max_expansion_ratio: usize,
     pub min_compression_savings_bytes: usize,
     pub compression: PackCompression,
+    #[serde(default = "default_compression_probe")]
+    pub compression_probe: CompressionProbeKey,
 }
 
 impl Default for RecoveryPackConfig {
@@ -34,6 +37,7 @@ impl Default for RecoveryPackConfig {
             max_expansion_ratio: 64,
             min_compression_savings_bytes: 64,
             compression: PackCompression::Raw,
+            compression_probe: default_compression_probe(),
         }
     }
 }
@@ -58,6 +62,8 @@ impl RecoveryPackConfig {
             || !(4..=1_000_000).contains(&self.max_directory_entries)
             || !(1..=1024).contains(&self.max_expansion_ratio)
             || self.min_compression_savings_bytes > self.page_decoded_bytes
+            || self.compression_probe.id == 0
+            || self.compression_probe.version == 0
         {
             return Err(StableError::new(
                 "RECOVERY_PACK_INVALID_CONFIG",
@@ -67,4 +73,8 @@ impl RecoveryPackConfig {
         self.maximum_decoded_page_bytes()?;
         Ok(())
     }
+}
+
+const fn default_compression_probe() -> CompressionProbeKey {
+    CompressionProbeKey::sampled_correlation()
 }

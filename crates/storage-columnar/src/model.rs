@@ -2,6 +2,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
+use cognivium_page_codec::CompressionProbeKey;
 use cognivium_types::{CommitSeq, ResourceId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +92,7 @@ pub struct ColumnarLimits {
     pub max_columns_per_group: usize,
     pub payload_page_bytes: usize,
     pub payload_compression: PayloadCompression,
+    pub payload_compression_probe: CompressionProbeKey,
     pub max_page_expansion_ratio: usize,
     pub max_read_extent_bytes: usize,
     pub max_payload_pages_per_group: usize,
@@ -120,6 +122,7 @@ impl Default for ColumnarLimits {
             max_columns_per_group: 1_024,
             payload_page_bytes: 32 * 1024,
             payload_compression: PayloadCompression::Raw,
+            payload_compression_probe: CompressionProbeKey::sampled_correlation(),
             max_page_expansion_ratio: 1_024,
             max_read_extent_bytes: 1024 * 1024,
             max_payload_pages_per_group: 65_536,
@@ -151,6 +154,12 @@ impl ColumnarLimits {
             return Err(StableError::new(
                 "INVALID_COLUMNAR_LIMITS",
                 "payload codec ID and version must be non-zero",
+            ));
+        }
+        if self.payload_compression_probe.id == 0 || self.payload_compression_probe.version == 0 {
+            return Err(StableError::new(
+                "INVALID_COLUMNAR_LIMITS",
+                "payload compression probe ID and version must be non-zero",
             ));
         }
         if matches!(

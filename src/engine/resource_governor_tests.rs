@@ -122,6 +122,42 @@ fn undersized_codec_memory_fails_before_creating_the_database_directory() {
 }
 
 #[test]
+fn unknown_compression_probe_fails_before_creating_the_database_directory() {
+    use cognivium_page_codec::{CompressionProbeKey, FIRST_EXTENSION_PROBE_ID};
+    use cognivium_recovery_pack_local::PackCompression;
+    use cognivium_storage_columnar::PayloadCompression;
+
+    let parent = tempfile::tempdir().unwrap();
+    for (name, configure) in [
+        (
+            "recovery-probe",
+            (|config: &mut DatabaseConfig| {
+                config.recovery.pack.compression = PackCompression::AdaptiveLz4Fast;
+                config.recovery.pack.compression_probe =
+                    CompressionProbeKey::new(FIRST_EXTENSION_PROBE_ID, 1);
+            }) as fn(&mut DatabaseConfig),
+        ),
+        (
+            "columnar-probe",
+            (|config: &mut DatabaseConfig| {
+                config.storage.columnar.payload_compression = PayloadCompression::AdaptiveLz4Fast;
+                config.storage.columnar.payload_compression_probe =
+                    CompressionProbeKey::new(FIRST_EXTENSION_PROBE_ID, 1);
+            }) as fn(&mut DatabaseConfig),
+        ),
+    ] {
+        let path = parent.path().join(name);
+        let mut config = DatabaseConfig::new(&path);
+        configure(&mut config);
+        assert!(matches!(
+            Database::open(config),
+            Err(Error::InvalidInput(message)) if message.contains("compression probe")
+        ));
+        assert!(!path.exists());
+    }
+}
+
+#[test]
 fn bounded_lz4_sessions_fit_a_small_codec_budget_before_directory_creation() {
     use cognivium_recovery_pack_local::PackCompression;
     use cognivium_storage_columnar::PayloadCompression;

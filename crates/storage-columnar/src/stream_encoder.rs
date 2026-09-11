@@ -151,6 +151,17 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
                 "configured payload writer codec is not registered",
             ));
         }
+        if payload_codec.is_some()
+            && codecs
+                .compression_probes()
+                .probe(limits.payload_compression_probe)
+                .is_none()
+        {
+            return Err(StableError::new(
+                "INCOMPATIBLE_FORMAT",
+                "configured payload compression probe is not registered",
+            ));
+        }
         let row_group_rows = limits.row_group_rows;
         let fixed_buffer_bytes = fixed_buffer_estimate(&limits)?;
         let buffered_reservation = encode_memory.reserve_buffered(fixed_buffer_bytes)?;

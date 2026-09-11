@@ -86,6 +86,8 @@ mod tests {
             max_columns_per_group: 64,
             payload_page_bytes: 64,
             payload_compression: PayloadCompression::Raw,
+            payload_compression_probe:
+                cognivium_page_codec::CompressionProbeKey::sampled_correlation(),
             max_page_expansion_ratio: 1_024,
             max_read_extent_bytes: 1_024,
             max_payload_pages_per_group: 1_000,

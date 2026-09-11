@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
 use cognivium_membership::{FilterAlgorithm, FilterRegistry};
-use cognivium_page_codec::{PageCodec, PageCodecRegistry, PageCodecRuntime};
+use cognivium_page_codec::{
+    CompressionProbe, CompressionProbeRegistry, PageCodec, PageCodecRegistry, PageCodecRuntime,
+};
 
 pub const CODEC_DICTIONARY: u16 = 1;
 pub const CODEC_U32: u16 = 2;
@@ -98,6 +100,14 @@ impl ColumnCodecRegistry {
         self.page_codecs.register(codec)
     }
 
+    pub fn register_compression_probe(&mut self, probe: Arc<dyn CompressionProbe>) -> Result<()> {
+        self.page_codecs.register_compression_probe(probe)
+    }
+
+    pub fn compression_probes(&self) -> &CompressionProbeRegistry {
+        self.page_codecs.compression_probes()
+    }
+
     pub fn page_codecs(&self) -> &PageCodecRegistry {
         self.page_codecs.registry()
     }
@@ -181,7 +191,8 @@ mod tests {
     use std::io::Cursor;
 
     use cognivium_page_codec::{
-        FIRST_EXTENSION_CODEC_ID, PageCodecDecoder, PageCodecEncoder, PageCodecKey,
+        CompressionProbe, CompressionProbeKey, FIRST_EXTENSION_CODEC_ID, FIRST_EXTENSION_PROBE_ID,
+        PageCodecDecoder, PageCodecEncoder, PageCodecKey,
     };
     use cognivium_types::{CommitSeq, ResourceId};
 
@@ -193,6 +204,23 @@ mod tests {
 
     #[derive(Debug)]
     struct ExtensionCodec;
+
+    #[derive(Debug)]
+    struct RejectingCompressionProbe;
+
+    impl CompressionProbe for RejectingCompressionProbe {
+        fn key(&self) -> CompressionProbeKey {
+            CompressionProbeKey::new(FIRST_EXTENSION_PROBE_ID, 1)
+        }
+
+        fn name(&self) -> &'static str {
+            "rejecting_test_probe"
+        }
+
+        fn should_attempt(&self, _: &[u8]) -> bool {
+            false
+        }
+    }
 
     impl ColumnCodec for ExtensionCodec {
         fn id(&self) -> u16 {
@@ -236,6 +264,55 @@ mod tests {
                 .require(CODEC_PAGED_BYTES, ColumnCodecCapability::Dictionary)
                 .unwrap_err()
                 .code,
+            "INCOMPATIBLE_FORMAT"
+        );
+    }
+
+    #[test]
+    fn extension_compression_probe_dispatches_and_unknown_fails_before_writer_creation() {
+        let probe_key = CompressionProbeKey::new(FIRST_EXTENSION_PROBE_ID, 1);
+        let mut registry = ColumnCodecRegistry::with_builtins();
+        registry
+            .register_compression_probe(Arc::new(RejectingCompressionProbe))
+            .unwrap();
+        let registry = Arc::new(registry);
+        let limits = ColumnarLimits {
+            row_group_rows: 1,
+            payload_page_bytes: 4 * 1024,
+            payload_compression: PayloadCompression::AdaptiveZstdLevel1,
+            payload_compression_probe: probe_key,
+            ..ColumnarLimits::default()
+        };
+        let expected = PhysicalRow {
+            resource_id: ResourceId::parse("extension-compression-probe").unwrap(),
+            commit_seq: CommitSeq(1),
+            type_url: "probe.test".into(),
+            schema_version: 1,
+            operation: RowOperation::Put,
+            payload: vec![0x5a; 4 * 1024],
+        };
+        let mut encoder = SortedSegmentEncoder::new_with_codecs(limits.clone(), registry).unwrap();
+        encoder.push(expected.clone()).unwrap();
+        let (bytes, stats) = encoder.finish().unwrap();
+        assert_eq!(stats.payload_codec.compression_probe_calls, 1);
+        assert_eq!(stats.payload_codec.compression_prescreen_rejected_pages, 1);
+        assert_eq!(stats.payload_codec.compression_attempts, 0);
+        assert_eq!(stats.payload_codec.codec_encode.calls, 0);
+        assert_eq!(
+            SegmentReader::open(bytes, limits)
+                .unwrap()
+                .all_rows()
+                .unwrap(),
+            vec![expected]
+        );
+
+        let missing = ColumnarLimits {
+            payload_compression: PayloadCompression::AdaptiveZstdLevel1,
+            payload_compression_probe: CompressionProbeKey::new(FIRST_EXTENSION_PROBE_ID + 1, 1),
+            ..ColumnarLimits::default()
+        };
+        assert_eq!(
+            SortedSegmentEncoder::new(missing).unwrap_err().code,
             "INCOMPATIBLE_FORMAT"
         );
     }

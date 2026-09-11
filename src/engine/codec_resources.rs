@@ -1,13 +1,19 @@
-use cognivium_page_codec::{PageCodecKey, PageCodecRegistry};
+use cognivium_page_codec::{CompressionProbeRegistry, PageCodecKey, PageCodecRegistry};
 use cognivium_storage_columnar::PayloadCompression;
 
 use super::*;
 
 pub(super) fn validate_page_codec_resource_config(config: &DatabaseConfig) -> Result<()> {
     let registry = PageCodecRegistry::with_builtins();
+    let probes = CompressionProbeRegistry::with_builtins();
     let limit = config.resources.page_codec_session_hard_bytes;
 
     if let Some(key) = compression_key(config.storage.columnar.payload_compression) {
+        validate_probe(
+            &probes,
+            config.storage.columnar.payload_compression_probe,
+            "columnar payload",
+        )?;
         validate_session_capacity(
             &registry,
             key,
@@ -26,6 +32,11 @@ pub(super) fn validate_page_codec_resource_config(config: &DatabaseConfig) -> Re
         }
     };
     if let Some(key) = pack_codec {
+        validate_probe(
+            &probes,
+            config.recovery.pack.compression_probe,
+            "recovery pack",
+        )?;
         validate_session_capacity(
             &registry,
             key,
@@ -37,6 +48,20 @@ pub(super) fn validate_page_codec_resource_config(config: &DatabaseConfig) -> Re
             limit,
             "recovery pack",
         )?;
+    }
+    Ok(())
+}
+
+fn validate_probe(
+    registry: &CompressionProbeRegistry,
+    key: cognivium_page_codec::CompressionProbeKey,
+    purpose: &str,
+) -> Result<()> {
+    if registry.probe(key).is_none() {
+        return Err(Error::InvalidInput(format!(
+            "{purpose} compression probe ({}, {}) is not registered",
+            key.id, key.version
+        )));
     }
     Ok(())
 }

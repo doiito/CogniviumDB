@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cognivium_common::{MemoryReservation, MemoryUsage, Result, SharedMemoryBudget, StableError};
 use serde::Serialize;
 
-use crate::{PageCodec, PageCodecKey, PageCodecRegistry};
+use crate::{
+    CompressionProbe, CompressionProbeKey, CompressionProbeRegistry, PageCodec, PageCodecKey,
+    PageCodecRegistry,
+};
 
 pub const DEFAULT_ISOLATED_SESSION_MEMORY_BYTES: usize = 512 * 1024 * 1024;
 
@@ -20,6 +23,7 @@ struct MemoryCounters {
 #[derive(Debug, Clone)]
 pub struct PageCodecRuntime {
     registry: Arc<PageCodecRegistry>,
+    probes: Arc<CompressionProbeRegistry>,
     memory: Arc<MemoryCounters>,
 }
 
@@ -37,6 +41,18 @@ impl PageCodecRuntime {
         registry: Arc<PageCodecRegistry>,
         session_memory: SharedMemoryBudget,
     ) -> Result<Self> {
+        Self::new_with_probes(
+            registry,
+            Arc::new(CompressionProbeRegistry::with_builtins()),
+            session_memory,
+        )
+    }
+
+    pub fn new_with_probes(
+        registry: Arc<PageCodecRegistry>,
+        probes: Arc<CompressionProbeRegistry>,
+        session_memory: SharedMemoryBudget,
+    ) -> Result<Self> {
         if session_memory.usage().limit == 0 {
             return Err(memory_limit(
                 "page codec session-memory limit must be non-zero",
@@ -45,6 +61,7 @@ impl PageCodecRuntime {
         }
         Ok(Self {
             registry,
+            probes,
             memory: Arc::new(MemoryCounters {
                 budget: session_memory,
                 reservations: AtomicU64::new(0),
@@ -79,6 +96,17 @@ impl PageCodecRuntime {
         self.registry.codec(key)
     }
 
+    pub fn compression_probes(&self) -> &CompressionProbeRegistry {
+        &self.probes
+    }
+
+    pub fn compression_probe(
+        &self,
+        key: CompressionProbeKey,
+    ) -> Option<&Arc<dyn CompressionProbe>> {
+        self.probes.probe(key)
+    }
+
     pub fn register(&mut self, codec: Arc<dyn PageCodec>) -> Result<()> {
         Arc::get_mut(&mut self.registry)
             .ok_or_else(|| {
@@ -88,6 +116,17 @@ impl PageCodecRuntime {
                 )
             })?
             .register(codec)
+    }
+
+    pub fn register_compression_probe(&mut self, probe: Arc<dyn CompressionProbe>) -> Result<()> {
+        Arc::get_mut(&mut self.probes)
+            .ok_or_else(|| {
+                StableError::new(
+                    "PAGE_CODEC_RUNTIME_SHARED",
+                    "compression probe registration must finish before sharing the runtime",
+                )
+            })?
+            .register(probe)
     }
 
     pub fn memory_snapshot(&self) -> PageCodecMemorySnapshot {
@@ -151,8 +190,26 @@ fn saturating_add(counter: &AtomicU64, value: u64) {
 #[cfg(test)]
 mod tests {
     use crate::builtins::RawCodec;
+    use crate::{CompressionProbe, CompressionProbeKey, FIRST_EXTENSION_PROBE_ID};
 
     use super::*;
+
+    #[derive(Debug)]
+    struct TestProbe;
+
+    impl CompressionProbe for TestProbe {
+        fn key(&self) -> CompressionProbeKey {
+            CompressionProbeKey::new(FIRST_EXTENSION_PROBE_ID, 1)
+        }
+
+        fn name(&self) -> &'static str {
+            "runtime_test_probe"
+        }
+
+        fn should_attempt(&self, _: &[u8]) -> bool {
+            true
+        }
+    }
 
     #[test]
     fn runtime_rejects_zero_budget_and_registration_after_sharing() {
@@ -168,6 +225,14 @@ mod tests {
             runtime.register(Arc::new(RawCodec)).unwrap_err().code,
             "PAGE_CODEC_RUNTIME_SHARED"
         );
+        assert_eq!(
+            runtime
+                .register_compression_probe(Arc::new(TestProbe))
+                .unwrap_err()
+                .code,
+            "PAGE_CODEC_RUNTIME_SHARED"
+        );
         assert_eq!(shared.registry().len(), 3);
+        assert_eq!(shared.compression_probes().len(), 1);
     }
 }

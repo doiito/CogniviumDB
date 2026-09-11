@@ -668,7 +668,16 @@ fn encode_payload_page_accounted(
     usage: &mut PayloadCodecUsage,
 ) -> Result<EncodedPayloadPage> {
     if let Some(key) = compression_key(limits.payload_compression) {
-        if !should_attempt_compression(page) {
+        let probe = encoders
+            .runtime()
+            .compression_probes()
+            .require(limits.payload_compression_probe)
+            .map_err(compression_probe_error)?;
+        usage.compression_probe_calls = usage.compression_probe_calls.saturating_add(1);
+        usage.compression_probe_input_bytes = usage
+            .compression_probe_input_bytes
+            .saturating_add(usage_u64(page.len()));
+        if !probe.should_attempt(page) {
             usage.compression_prescreen_rejected_pages =
                 usage.compression_prescreen_rejected_pages.saturating_add(1);
         } else {
@@ -736,37 +745,8 @@ fn compression_key(compression: PayloadCompression) -> Option<PageCodecKey> {
     }
 }
 
-fn should_attempt_compression(page: &[u8]) -> bool {
-    const SAMPLE_BYTES: usize = 256;
-    const MAX_HIGH_ENTROPY_SYMBOLS: usize = 144;
-    const REPETITION_BLOCK_BYTES: usize = 32;
-    const REPETITION_BLOCKS: usize = 16;
-
-    if page.len() < 128 {
-        return false;
-    }
-    let stride = page.len().div_ceil(SAMPLE_BYTES);
-    let mut symbols = [false; 256];
-    let mut unique = 0usize;
-    for byte in page.iter().step_by(stride).take(SAMPLE_BYTES) {
-        if !symbols[usize::from(*byte)] {
-            symbols[usize::from(*byte)] = true;
-            unique += 1;
-        }
-    }
-    if unique <= MAX_HIGH_ENTROPY_SYMBOLS {
-        return true;
-    }
-
-    page.chunks_exact(REPETITION_BLOCK_BYTES)
-        .take(REPETITION_BLOCKS)
-        .enumerate()
-        .any(|(index, block)| {
-            page.chunks_exact(REPETITION_BLOCK_BYTES)
-                .take(REPETITION_BLOCKS)
-                .skip(index + 1)
-                .any(|candidate| candidate == block)
-        })
+fn compression_probe_error(error: StableError) -> StableError {
+    StableError::new("COLUMNAR_COMPRESSION_PROBE", error.message)
 }
 
 pub(crate) fn parse_source(
@@ -1731,8 +1711,12 @@ mod tests {
             state ^= state << 17;
             chunk.copy_from_slice(&state.to_le_bytes()[..chunk.len()]);
         }
-        assert!(!should_attempt_compression(&payload));
         let codecs = Arc::new(ColumnCodecRegistry::with_builtins());
+        let probe = codecs
+            .compression_probes()
+            .require(limits.payload_compression_probe)
+            .unwrap();
+        assert!(!probe.should_attempt(&payload));
         let mut encoders = PageCodecEncoderPool::with_runtime(codecs.page_codec_runtime().clone());
         let (encoded, codec) = encode_payload_page(&payload, &limits, &mut encoders).unwrap();
         assert_eq!(codec, PageCodecKey::raw());
@@ -1742,13 +1726,58 @@ mod tests {
             .cycle()
             .take(limits.payload_page_bytes)
             .collect::<Vec<_>>();
-        assert!(should_attempt_compression(&repeated_alphabet));
+        assert!(probe.should_attempt(&repeated_alphabet));
         assert_eq!(
             encode_payload_page(&repeated_alphabet, &limits, &mut encoders)
                 .unwrap()
                 .1,
             PageCodecKey::zstd_level1()
         );
+    }
+
+    #[test]
+    fn sampled_probe_routes_periodic_and_partially_noisy_pages_to_both_codecs() {
+        let page_bytes = 32 * 1024;
+        let periodic251 = (0..page_bytes)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        let mut state = 0xa4ce_18b7_53d9_206fu64;
+        let mixed = (0..page_bytes)
+            .map(|index| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                if index % 4 == 0 {
+                    state as u8
+                } else {
+                    (index % 64) as u8
+                }
+            })
+            .collect::<Vec<_>>();
+        let codecs = ColumnCodecRegistry::with_builtins();
+        for (compression, key) in [
+            (
+                PayloadCompression::AdaptiveZstdLevel1,
+                PageCodecKey::zstd_level1(),
+            ),
+            (
+                PayloadCompression::AdaptiveLz4Fast,
+                PageCodecKey::lz4_fast(),
+            ),
+        ] {
+            let limits = ColumnarLimits {
+                payload_page_bytes: page_bytes,
+                payload_compression: compression,
+                ..ColumnarLimits::default()
+            };
+            let mut encoders =
+                PageCodecEncoderPool::with_runtime(codecs.page_codec_runtime().clone());
+            for page in [&periodic251, &mixed] {
+                let (encoded, actual) = encode_payload_page(page, &limits, &mut encoders).unwrap();
+                assert_eq!(actual, key);
+                assert!(encoded.len() + page.len().div_ceil(8) <= page.len());
+            }
+        }
     }
 
     #[test]
@@ -1784,12 +1813,15 @@ mod tests {
         };
         let (_, rejected) = encode_paged_payload_accounted(&random, &adaptive, &codecs).unwrap();
         assert_eq!(rejected.compression_prescreen_rejected_pages, 1);
+        assert_eq!(rejected.compression_probe_calls, 1);
+        assert_eq!(rejected.compression_probe_input_bytes, page_bytes as u64);
         assert_eq!(rejected.raw_pages, 1);
         assert_eq!(rejected.codec_encode.calls, 0);
         assert!(rejected.invariants_hold());
 
         let (_, fallback) = encode_paged_payload_accounted(&noisy_128, &adaptive, &codecs).unwrap();
         assert_eq!(fallback.compression_attempts, 1);
+        assert_eq!(fallback.compression_probe_calls, 1);
         assert_eq!(fallback.compression_fallback_pages, 1);
         assert_eq!(fallback.raw_pages, 1);
         assert_eq!(fallback.codec_encode.calls, 1);
@@ -1798,6 +1830,7 @@ mod tests {
         let (_, accepted) =
             encode_paged_payload_accounted(&compressible, &adaptive, &codecs).unwrap();
         assert_eq!(accepted.compression_attempts, 1);
+        assert_eq!(accepted.compression_probe_calls, 1);
         assert_eq!(accepted.compression_accepted_pages, 1);
         assert_eq!(accepted.compressed_pages, 1);
         assert!(accepted.encoded_crc_bytes < accepted.decoded_crc_bytes);

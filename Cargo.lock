@@ -492,6 +492,7 @@ dependencies = [
  "cognivium-resource-governor",
  "cognivium-testkit",
  "serde",
+ "serde_json",
  "tempfile",
 ]
 

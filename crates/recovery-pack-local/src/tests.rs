@@ -1,6 +1,8 @@
 use super::*;
 use cognivium_common::{Digest, StableError, checksum};
-use cognivium_page_codec::PageCodecRuntime;
+use cognivium_page_codec::{
+    CompressionProbe, CompressionProbeKey, FIRST_EXTENSION_PROBE_ID, PageCodecRuntime,
+};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext, IoGovernorConfig};
 use std::{
     fs,
@@ -46,6 +48,32 @@ fn codec_runtime(limit: usize) -> PageCodecRuntime {
 }
 
 #[test]
+fn legacy_config_without_probe_uses_the_stable_builtin() {
+    let expected = RecoveryPackConfig::default();
+    let mut value = serde_json::to_value(&expected).unwrap();
+    value.as_object_mut().unwrap().remove("compression_probe");
+    let decoded: RecoveryPackConfig = serde_json::from_value(value).unwrap();
+    assert_eq!(decoded, expected);
+}
+
+#[derive(Debug)]
+struct RejectingCompressionProbe;
+
+impl CompressionProbe for RejectingCompressionProbe {
+    fn key(&self) -> CompressionProbeKey {
+        CompressionProbeKey::new(FIRST_EXTENSION_PROBE_ID, 1)
+    }
+
+    fn name(&self) -> &'static str {
+        "recovery_reject_probe"
+    }
+
+    fn should_attempt(&self, _: &[u8]) -> bool {
+        false
+    }
+}
+
+#[test]
 fn raw_and_adaptive_roundtrip_empty_boundaries_and_dedicated_pages() {
     for compression in [
         PackCompression::Raw,
@@ -85,15 +113,23 @@ fn raw_and_adaptive_roundtrip_empty_boundaries_and_dedicated_pages() {
         );
         if compression == PackCompression::Raw {
             assert_eq!(written.compression_attempts, 0);
+            assert_eq!(written.compression_probe_calls, 0);
             assert_eq!(written.codec.calls, 0);
             assert_eq!(written.decoded_crc_bytes, 0);
         } else {
             assert_eq!(
-                written.compression_attempts,
+                written.compression_probe_calls,
                 written.raw_pages + written.compressed_pages
             );
+            assert_eq!(
+                written.compression_attempts,
+                written.compression_accepted_pages + written.compression_fallback_pages
+            );
+            assert_eq!(
+                written.compression_prescreen_rejected_pages + written.compression_fallback_pages,
+                written.raw_pages
+            );
             assert_eq!(written.compression_accepted_pages, written.compressed_pages);
-            assert_eq!(written.compression_fallback_pages, written.raw_pages);
             assert_eq!(written.codec.calls, written.compression_attempts);
         }
         assert!(written.invariants_hold());
@@ -512,6 +548,53 @@ fn codec_memory_rejection_precedes_every_filesystem_mutation() {
     assert_eq!(memory.sessions.used, 0);
     assert_eq!(memory.reservations, 0);
     assert_eq!(memory.rejections, 1);
+}
+
+#[test]
+fn probe_is_extensible_and_unknown_identity_precedes_filesystem_mutation() {
+    let root = tempfile::tempdir().unwrap();
+    let missing_directory = root.path().join("missing-probe-must-not-exist");
+    let mut config = RecoveryPackConfig {
+        compression: PackCompression::AdaptiveLz4Fast,
+        compression_probe: CompressionProbeKey::new(FIRST_EXTENSION_PROBE_ID + 1, 1),
+        ..Default::default()
+    };
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let mut codecs = codec_runtime(16 * 1024 * 1024);
+    let error = publish_with_resources(
+        &missing_directory,
+        &config,
+        1,
+        RecoveryPackResources::new(&governor, IoContext::maintenance(), &codecs),
+        |sink| sink(1, &[b'x'; 4096]),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "RECOVERY_PACK_COMPRESSION_PROBE");
+    assert!(!missing_directory.exists());
+    assert_eq!(codecs.memory_snapshot().reservations, 0);
+
+    codecs
+        .register_compression_probe(std::sync::Arc::new(RejectingCompressionProbe))
+        .unwrap();
+    config.compression_probe = CompressionProbeKey::new(FIRST_EXTENSION_PROBE_ID, 1);
+    let directory = root.path().join("extension-probe");
+    let published = publish_with_resources(
+        &directory,
+        &config,
+        1,
+        RecoveryPackResources::new(&governor, IoContext::maintenance(), &codecs),
+        |sink| sink(1, &[b'x'; 4096]),
+    )
+    .unwrap();
+    assert_eq!(published.descriptor.raw_pages, 1);
+    assert_eq!(published.codec_usage.compression_probe_calls, 1);
+    assert_eq!(
+        published.codec_usage.compression_prescreen_rejected_pages,
+        1
+    );
+    assert_eq!(published.codec_usage.compression_attempts, 0);
+    assert_eq!(published.codec_usage.codec.calls, 0);
+    assert!(published.codec_usage.invariants_hold());
 }
 
 #[test]

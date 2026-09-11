@@ -42,6 +42,9 @@ pub struct RecoveryPackCodecUsage {
     pub raw_pages: u64,
     pub compressed_pages: u64,
     pub compression_attempts: u64,
+    pub compression_probe_calls: u64,
+    pub compression_probe_input_bytes: u64,
+    pub compression_prescreen_rejected_pages: u64,
     pub compression_accepted_pages: u64,
     pub compression_fallback_pages: u64,
     pub encoded_crc_calls: u64,
@@ -60,6 +63,15 @@ impl RecoveryPackCodecUsage {
         self.compression_attempts = self
             .compression_attempts
             .saturating_add(other.compression_attempts);
+        self.compression_probe_calls = self
+            .compression_probe_calls
+            .saturating_add(other.compression_probe_calls);
+        self.compression_probe_input_bytes = self
+            .compression_probe_input_bytes
+            .saturating_add(other.compression_probe_input_bytes);
+        self.compression_prescreen_rejected_pages = self
+            .compression_prescreen_rejected_pages
+            .saturating_add(other.compression_prescreen_rejected_pages);
         self.compression_accepted_pages = self
             .compression_accepted_pages
             .saturating_add(other.compression_accepted_pages);
@@ -84,11 +96,15 @@ impl RecoveryPackCodecUsage {
     }
 
     pub fn invariants_hold(self) -> bool {
-        self.compression_attempts
+        self.compression_probe_calls
             == self
-                .compression_accepted_pages
-                .saturating_add(self.compression_fallback_pages)
-                .saturating_add(self.codec.failures)
+                .compression_prescreen_rejected_pages
+                .saturating_add(self.compression_attempts)
+            && self.compression_attempts
+                == self
+                    .compression_accepted_pages
+                    .saturating_add(self.compression_fallback_pages)
+                    .saturating_add(self.codec.failures)
             && self.compression_accepted_pages <= self.compressed_pages
             && self.encoded_crc_calls == self.raw_pages.saturating_add(self.compressed_pages)
             && self.decoded_crc_calls == self.compressed_pages

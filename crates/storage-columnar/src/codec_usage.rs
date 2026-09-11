@@ -6,6 +6,8 @@ pub struct PayloadCodecUsage {
     pub raw_pages: u64,
     pub compressed_pages: u64,
     pub compression_attempts: u64,
+    pub compression_probe_calls: u64,
+    pub compression_probe_input_bytes: u64,
     pub compression_prescreen_rejected_pages: u64,
     pub compression_accepted_pages: u64,
     pub compression_fallback_pages: u64,
@@ -25,6 +27,12 @@ impl PayloadCodecUsage {
         self.compression_attempts = self
             .compression_attempts
             .saturating_add(other.compression_attempts);
+        self.compression_probe_calls = self
+            .compression_probe_calls
+            .saturating_add(other.compression_probe_calls);
+        self.compression_probe_input_bytes = self
+            .compression_probe_input_bytes
+            .saturating_add(other.compression_probe_input_bytes);
         self.compression_prescreen_rejected_pages = self
             .compression_prescreen_rejected_pages
             .saturating_add(other.compression_prescreen_rejected_pages);
@@ -52,11 +60,15 @@ impl PayloadCodecUsage {
     }
 
     pub fn invariants_hold(self) -> bool {
-        self.compression_attempts
+        self.compression_probe_calls
             == self
-                .compression_accepted_pages
-                .saturating_add(self.compression_fallback_pages)
-                .saturating_add(self.codec_encode.failures)
+                .compression_prescreen_rejected_pages
+                .saturating_add(self.compression_attempts)
+            && self.compression_attempts
+                == self
+                    .compression_accepted_pages
+                    .saturating_add(self.compression_fallback_pages)
+                    .saturating_add(self.codec_encode.failures)
             && self.compression_accepted_pages <= self.compressed_pages
             && self.encoded_crc_calls == self.raw_pages.saturating_add(self.compressed_pages)
             && self.decoded_crc_calls <= self.compressed_pages
@@ -92,5 +104,7 @@ mod tests {
         usage.encoded_crc_calls = u64::MAX;
         usage.errors = 1;
         assert!(usage.invariants_hold());
+        usage.compression_probe_calls = 1;
+        assert!(!usage.invariants_hold());
     }
 }
