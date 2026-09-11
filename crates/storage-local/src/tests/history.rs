@@ -27,8 +27,10 @@ fn history_publication_is_classified_as_maintenance_io() {
         MutationOperation::Put,
         b"value",
     );
+    let before_inventory = storage.maintenance_snapshot().unwrap();
     let before = device_io.snapshot().unwrap();
     storage.augment_history(CommitSeq(1), []).unwrap();
+    let after_inventory = storage.maintenance_snapshot().unwrap();
     let after = device_io.snapshot().unwrap();
     let before_maintenance = &before.classes[&cognivium_resource_governor::IoClass::Maintenance];
     let after_maintenance = &after.classes[&cognivium_resource_governor::IoClass::Maintenance];
@@ -40,6 +42,21 @@ fn history_publication_is_classified_as_maintenance_io() {
     );
     assert_eq!(after.inflight_operations, 0);
     assert_eq!(after.inflight_bytes, 0);
+    assert_eq!(
+        after_inventory.output_inventory_scans_total
+            - before_inventory.output_inventory_scans_total,
+        1
+    );
+    assert_eq!(
+        after_inventory.output_inventory_admissions_total
+            - before_inventory.output_inventory_admissions_total,
+        2
+    );
+    assert_eq!(
+        after_inventory.output_inventory_reused_admissions_total
+            - before_inventory.output_inventory_reused_admissions_total,
+        1
+    );
     assert_eq!(
         storage.snapshot(CommitSeq(1)).unwrap().get(&id).unwrap(),
         Some(b"value".to_vec())

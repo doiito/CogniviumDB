@@ -252,6 +252,10 @@ impl Database {
             storage_memtable_retained_limit_bytes: storage.memtable_retained_limit_bytes,
             storage_metadata_scan_memory: storage.metadata_scan_memory,
             storage_metadata_scan_memory_rejections: storage.metadata_scan_memory_rejections,
+            storage_output_inventory_scans_total: storage.output_inventory_scans_total,
+            storage_output_inventory_admissions_total: storage.output_inventory_admissions_total,
+            storage_output_inventory_reused_admissions_total: storage
+                .output_inventory_reused_admissions_total,
             storage_prepared_write_pending: storage.prepared_write_pending,
             storage_base_segments: storage.base_segments,
             storage_base_rows: storage.base_rows,

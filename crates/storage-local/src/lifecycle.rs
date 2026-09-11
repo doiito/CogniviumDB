@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
@@ -48,6 +49,167 @@ struct ReclaimOutcome {
 struct PurgeOutcome {
     report: StorageReclaimReport,
     error: Option<StableError>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct OutputInventoryCounters {
+    scans: AtomicU64,
+    admissions: AtomicU64,
+    reused_admissions: AtomicU64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OutputInventoryMetrics {
+    pub(crate) scans: u64,
+    pub(crate) admissions: u64,
+    pub(crate) reused_admissions: u64,
+}
+
+impl OutputInventoryCounters {
+    pub(crate) fn snapshot(&self) -> OutputInventoryMetrics {
+        OutputInventoryMetrics {
+            scans: self.scans.load(Ordering::Relaxed),
+            admissions: self.admissions.load(Ordering::Relaxed),
+            reused_admissions: self.reused_admissions.load(Ordering::Relaxed),
+        }
+    }
+
+    fn record_scan(&self) {
+        saturating_increment(&self.scans);
+    }
+
+    fn record_admission(&self, reused: bool) {
+        saturating_increment(&self.admissions);
+        if reused {
+            saturating_increment(&self.reused_admissions);
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct OutputInventory {
+    managed_bytes: u64,
+    managed_entries: usize,
+    next_generation: u64,
+    admission_attempts: usize,
+    counters: Arc<OutputInventoryCounters>,
+}
+
+#[derive(Debug)]
+pub(crate) struct OutputAdmission {
+    maximum_bytes: u64,
+}
+
+impl OutputInventory {
+    pub(crate) fn open(
+        directory: &Path,
+        start_generation: u64,
+        config: &LocalStorageConfig,
+        governor: &DeviceIoGovernor,
+        memory: &metadata_io::MetadataMemoryPool,
+        counters: Arc<OutputInventoryCounters>,
+    ) -> Result<Self> {
+        counters.record_scan();
+        let mut maximum_generation = start_generation;
+        let (managed_bytes, managed_entries) = managed_directory_usage_with_root(
+            directory,
+            config,
+            governor,
+            current_io_context(),
+            memory,
+            |name| {
+                if let Some(generation) = occupied_generation(name) {
+                    maximum_generation = maximum_generation.max(generation);
+                }
+                Ok(())
+            },
+        )?;
+        let next_generation = maximum_generation
+            .checked_add(1)
+            .ok_or_else(|| limit("manifest generation exhausted"))?;
+        Ok(Self {
+            managed_bytes,
+            managed_entries,
+            next_generation,
+            admission_attempts: 0,
+            counters,
+        })
+    }
+
+    pub(crate) fn next_generation(&self) -> u64 {
+        self.next_generation
+    }
+
+    pub(crate) fn admit_file(
+        &mut self,
+        maximum_bytes: u64,
+        config: &LocalStorageConfig,
+    ) -> Result<OutputAdmission> {
+        self.record_admission_attempt();
+        self.ensure_capacity(maximum_bytes, 2, config)?;
+        Ok(OutputAdmission { maximum_bytes })
+    }
+
+    pub(crate) fn record_staged_file(
+        &mut self,
+        admission: OutputAdmission,
+        actual_bytes: u64,
+        config: &LocalStorageConfig,
+    ) -> Result<()> {
+        if actual_bytes > admission.maximum_bytes {
+            return Err(limit("encoded storage output exceeds its admission limit"));
+        }
+        let next_bytes = self
+            .managed_bytes
+            .checked_add(actual_bytes)
+            .ok_or_else(|| limit("storage output byte count overflow"))?;
+        let next_entries = self
+            .managed_entries
+            .checked_add(1)
+            .ok_or_else(|| limit("storage output entry count overflow"))?;
+        if next_bytes > config.max_storage_directory_bytes
+            || next_entries > config.max_directory_entries
+        {
+            return Err(backpressure());
+        }
+        self.managed_bytes = next_bytes;
+        self.managed_entries = next_entries;
+        Ok(())
+    }
+
+    pub(crate) fn admit_manifest(&mut self, config: &LocalStorageConfig) -> Result<()> {
+        self.record_admission_attempt();
+        self.ensure_capacity(0, 0, config)
+    }
+
+    fn ensure_capacity(
+        &self,
+        output_bytes: u64,
+        output_entries: usize,
+        config: &LocalStorageConfig,
+    ) -> Result<()> {
+        let manifest_reserve = usize_to_u64(config.max_manifest_bytes)?;
+        let peak_bytes = output_bytes
+            .checked_add(manifest_reserve)
+            .and_then(|bytes| self.managed_bytes.checked_add(bytes))
+            .ok_or_else(|| limit("storage output admission byte count overflow"))?;
+        let peak_entries = self
+            .managed_entries
+            .checked_add(output_entries)
+            .and_then(|entries| entries.checked_add(1))
+            .ok_or_else(|| limit("storage output admission entry count overflow"))?;
+        if peak_bytes > config.max_storage_directory_bytes
+            || peak_entries > config.max_directory_entries
+        {
+            return Err(backpressure());
+        }
+        Ok(())
+    }
+
+    fn record_admission_attempt(&mut self) {
+        self.counters.record_admission(self.admission_attempts > 0);
+        self.admission_attempts = self.admission_attempts.saturating_add(1);
+    }
 }
 
 pub(crate) fn retired_between(
@@ -179,6 +341,17 @@ fn managed_directory_usage(
     context: IoContext,
     memory: &metadata_io::MetadataMemoryPool,
 ) -> Result<(u64, usize)> {
+    managed_directory_usage_with_root(directory, config, governor, context, memory, |_| Ok(()))
+}
+
+fn managed_directory_usage_with_root(
+    directory: &Path,
+    config: &LocalStorageConfig,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    memory: &metadata_io::MetadataMemoryPool,
+    mut root_visitor: impl FnMut(&str) -> Result<()>,
+) -> Result<(u64, usize)> {
     let mut count = 0usize;
     let mut bytes = 0u64;
     metadata_io::try_fold_directory_bounded(
@@ -204,8 +377,12 @@ fn managed_directory_usage(
                     "storage directory contains an unexpected non-regular entry",
                 ));
             }
+            if name != MANIFEST_NAME && !is_managed_name(&name) && !is_temporary_name(&name) {
+                return Err(corrupt("storage directory contains an unmanaged file"));
+            }
             let path = directory.join(&name);
             bytes = checked_add_u64(bytes, metadata_len(&path, governor, context)?)?;
+            root_visitor(&name)?;
             Ok(())
         },
     )?;
@@ -235,6 +412,15 @@ fn managed_directory_usage(
     Ok((bytes, count))
 }
 
+fn occupied_generation(name: &str) -> Option<u64> {
+    let managed_name = name
+        .strip_prefix('.')
+        .and_then(|value| value.split_once(".tmp-"))
+        .map_or(name, |(target, _)| target);
+    crate::publisher::occupied_generation(managed_name)
+}
+
+#[cfg(test)]
 pub(crate) fn ensure_output_space(
     directory: &Path,
     output_bytes: u64,
@@ -280,6 +466,17 @@ pub(crate) fn maximum_output_bytes(
 }
 
 impl LocalStorage {
+    pub(crate) fn output_inventory(&self, start_generation: u64) -> Result<OutputInventory> {
+        OutputInventory::open(
+            &self.directory,
+            start_generation,
+            &self.config,
+            &self.device_io,
+            &self.metadata_memory,
+            self.output_inventory_counters.clone(),
+        )
+    }
+
     pub(crate) fn reclaim_locked(&self) -> Result<StorageReclaimReport> {
         self.ensure_write_healthy()?;
         let retired = {
@@ -702,3 +899,22 @@ fn checked_add_u64(left: u64, right: u64) -> Result<u64> {
 fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("STORAGE_CORRUPT", message)
 }
+
+fn backpressure() -> StableError {
+    StableError {
+        code: "STORAGE_BACKPRESSURE".into(),
+        message: "storage directory byte or entry admission limit reached".into(),
+        retryable: true,
+    }
+}
+
+fn saturating_increment(counter: &AtomicU64) {
+    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        Some(value.saturating_add(1))
+    });
+}
+
+#[cfg(test)]
+mod inventory_bench;
+#[cfg(test)]
+mod inventory_tests;

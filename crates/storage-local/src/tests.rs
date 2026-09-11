@@ -6,6 +6,7 @@ use cognivium_types::ResourceId;
 use super::*;
 
 mod history;
+mod inventory;
 mod point;
 mod publication;
 mod range_checkpoint;
@@ -707,6 +708,9 @@ fn automatic_freeze_cascades_compaction_and_reopens_without_wal_tail() {
     assert_eq!(metrics.memtable_rows, 0);
     assert_eq!(metrics.freezes_total, 4);
     assert_eq!(metrics.compactions_total, 3);
+    assert_eq!(metrics.output_inventory_scans_total, 7);
+    assert_eq!(metrics.output_inventory_admissions_total, 14);
+    assert_eq!(metrics.output_inventory_reused_admissions_total, 7);
     assert_eq!(metrics.source_file_readers, 1);
     assert_eq!(metrics.source_memory_readers, 0);
     assert!(metrics.source_read_bytes > 0);

@@ -7,7 +7,7 @@ use cognivium_storage_columnar::PhysicalRow;
 use cognivium_storage_delta::{DeltaMemTable, PhysicalMergeCursor};
 use cognivium_types::CommitSeq;
 
-use crate::{LocalStorage, checkpoint_writer, corrupt, lifecycle, manifest, publisher};
+use crate::{LocalStorage, checkpoint_writer, corrupt, lifecycle, manifest};
 
 impl LocalStorage {
     /// Atomically add a strictly key/commit-sorted history at the current head.
@@ -36,13 +36,8 @@ impl LocalStorage {
                 state.delta.snapshot().cursor(),
             )
         };
-        let generation = publisher::next_generation(
-            &self.directory,
-            old_manifest.generation,
-            self.config.max_directory_entries,
-            &self.device_io,
-            &self.metadata_memory,
-        )?;
+        let mut inventory = self.output_inventory(old_manifest.generation)?;
+        let generation = inventory.next_generation();
         let readers = bases
             .iter()
             .map(Arc::as_ref)
@@ -128,7 +123,7 @@ impl LocalStorage {
                 cache: &self.row_group_cache,
                 codecs: &self.column_codecs,
                 governor: &self.device_io,
-                metadata_memory: &self.metadata_memory,
+                inventory: &mut inventory,
             },
         )?;
         let next_manifest = manifest::Manifest {
@@ -149,14 +144,7 @@ impl LocalStorage {
         let bytes = manifest::encode(&next_manifest, &self.config)?;
         let manifest_digest = Digest::blake3(&bytes);
         let next_view = self.next_file_view(next_manifest, published.readers, Vec::new())?;
-        lifecycle::ensure_output_space(
-            &self.directory,
-            0,
-            0,
-            &self.config,
-            &self.device_io,
-            &self.metadata_memory,
-        )?;
+        inventory.admit_manifest(&self.config)?;
         // All fallible validation precedes publication. Keep the state guard
         // across the durable pointer switch, so no successful reader can observe
         // a published Manifest paired with an old in-process view.

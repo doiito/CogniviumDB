@@ -10,6 +10,7 @@ pub(super) fn write_outputs(
     storage: &LocalStorage,
     plan: &mut RangePlan,
     generation: u64,
+    inventory: &mut lifecycle::OutputInventory,
 ) -> Result<Arc<crate::read_view::FileReadView>> {
     let mut next_manifest = plan.previous.manifest.clone();
     next_manifest.format_version = 5;
@@ -38,7 +39,7 @@ pub(super) fn write_outputs(
                 cache: &storage.row_group_cache,
                 codecs: &storage.column_codecs,
                 governor: &storage.device_io,
-                metadata_memory: &storage.metadata_memory,
+                inventory,
             },
         )?;
         let expected = plan
@@ -77,13 +78,9 @@ pub(super) fn write_outputs(
             .output_base_segments
             .checked_add(offset)
             .ok_or_else(|| corrupt("range output ordinal overflow"))?;
-        lifecycle::ensure_output_space(
-            &storage.directory,
+        let admission = inventory.admit_file(
             lifecycle::maximum_output_bytes(1, &storage.config)?,
-            2,
             &storage.config,
-            &storage.device_io,
-            &storage.metadata_memory,
         )?;
         let name = publisher::run_name(generation, ordinal);
         let staged =
@@ -107,13 +104,10 @@ pub(super) fn write_outputs(
             .row_count()
             .checked_sub(moved)
             .ok_or_else(|| corrupt("range residual row count underflow"))?;
-        lifecycle::ensure_output_space(
-            &storage.directory,
-            0,
-            1,
+        inventory.record_staged_file(
+            admission,
+            crate::usize_to_u64(encoded.encoded_bytes)?,
             &storage.config,
-            &storage.device_io,
-            &storage.metadata_memory,
         )?;
         plan.stats.maximum_buffered_rows = plan
             .stats

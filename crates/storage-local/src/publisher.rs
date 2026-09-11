@@ -9,7 +9,6 @@ use std::io::{IoSlice, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::metadata_io;
 use crate::publication_faults::{FaultPoint, PublicationHooks};
 use cognivium_common::publication::{PublicationAttempt, RecoveryFence};
 use cognivium_common::{Result, StableError};
@@ -78,38 +77,7 @@ impl Drop for StagedImmutable {
     }
 }
 
-pub(crate) fn next_generation(
-    directory: &Path,
-    start_generation: u64,
-    maximum_entries: usize,
-    governor: &DeviceIoGovernor,
-    memory: &metadata_io::MetadataMemoryPool,
-) -> Result<u64> {
-    let context = current_io_context();
-    let mut maximum = start_generation;
-    metadata_io::try_fold_directory_bounded(
-        directory,
-        maximum_entries,
-        governor,
-        context,
-        memory,
-        |entry| {
-            let name = entry
-                .name
-                .into_string()
-                .map_err(|_| StableError::new("STORAGE_CORRUPT", "non-UTF-8 storage file name"))?;
-            if let Some(generation) = occupied_generation(&name) {
-                maximum = maximum.max(generation);
-            }
-            Ok(())
-        },
-    )?;
-    maximum
-        .checked_add(1)
-        .ok_or_else(|| StableError::new("STORAGE_LIMIT", "manifest generation exhausted"))
-}
-
-fn occupied_generation(name: &str) -> Option<u64> {
+pub(crate) fn occupied_generation(name: &str) -> Option<u64> {
     let body = name
         .strip_prefix("BASE-")
         .or_else(|| name.strip_prefix("RUN-"))?;
@@ -356,40 +324,6 @@ mod tests {
         assert_eq!(maintenance.metadata_admitted_total, 4);
         assert_eq!(maintenance.completed_bytes_total, bytes.len() as u64);
         assert_eq!(maintenance.failed_total, 0);
-        assert_eq!(snapshot.inflight_operations, 0);
-        assert_eq!(snapshot.inflight_bytes, 0);
-    }
-
-    #[test]
-    fn next_generation_scans_once_and_jumps_over_all_observed_orphans() {
-        let directory = tempfile::tempdir().unwrap();
-        let start = 7u64;
-        for offset in 1..=130u64 {
-            fs::write(
-                directory
-                    .path()
-                    .join(format!("BASE-{:020}-0000.cvseg", start + offset)),
-                b"orphan",
-            )
-            .unwrap();
-        }
-        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
-        let memory =
-            metadata_io::MetadataMemoryPool::new(cognivium_common::SharedMemoryBudget::new(
-                metadata_io::required_collection_memory_bytes(131).unwrap(),
-            ));
-        let _context = IoContext::maintenance().enter().unwrap();
-        assert_eq!(
-            next_generation(directory.path(), start, 131, &governor, &memory).unwrap(),
-            138
-        );
-        assert_eq!(memory.usage().used, 0);
-        assert!(memory.usage().peak > 0);
-        assert!(memory.usage().peak < metadata_io::required_collection_memory_bytes(131).unwrap());
-        let snapshot = governor.snapshot().unwrap();
-        let maintenance = &snapshot.classes[&IoClass::Maintenance];
-        assert_eq!(maintenance.metadata_admitted_total, 4);
-        assert_eq!(maintenance.completed_total, 4);
         assert_eq!(snapshot.inflight_operations, 0);
         assert_eq!(snapshot.inflight_bytes, 0);
     }

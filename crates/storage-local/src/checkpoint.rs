@@ -45,13 +45,8 @@ impl LocalStorage {
             .runs
             .iter()
             .position(|run| run.coverage_start <= target && target < run.coverage_end);
-        let generation = publisher::next_generation(
-            &self.directory,
-            old_manifest.generation,
-            self.config.max_directory_entries,
-            &self.device_io,
-            &self.metadata_memory,
-        )?;
+        let mut inventory = self.output_inventory(old_manifest.generation)?;
+        let generation = inventory.next_generation();
         let readers = old_bases
             .iter()
             .map(Arc::as_ref)
@@ -74,7 +69,7 @@ impl LocalStorage {
                 cache: &self.row_group_cache,
                 codecs: &self.column_codecs,
                 governor: &self.device_io,
-                metadata_memory: &self.metadata_memory,
+                inventory: &mut inventory,
             },
         )?;
 
@@ -86,13 +81,9 @@ impl LocalStorage {
                     .checked_add(1)
                     .map(CommitSeq)
                     .ok_or_else(|| corrupt("checkpoint residual coverage exhausted"))?;
-                lifecycle::ensure_output_space(
-                    &self.directory,
+                let admission = inventory.admit_file(
                     lifecycle::maximum_output_bytes(1, &self.config)?,
-                    2,
                     &self.config,
-                    &self.device_io,
-                    &self.metadata_memory,
                 )?;
                 let ordinal = published.bindings.len();
                 let name = publisher::run_name(generation, ordinal);
@@ -114,13 +105,10 @@ impl LocalStorage {
                     }
                 }
                 let (staged, encoded) = encoder.finish_into()?;
-                lifecycle::ensure_output_space(
-                    &self.directory,
-                    0,
-                    1,
+                inventory.record_staged_file(
+                    admission,
+                    crate::usize_to_u64(encoded.encoded_bytes)?,
                     &self.config,
-                    &self.device_io,
-                    &self.metadata_memory,
                 )?;
                 let run = run_writer::publish(
                     staged,
@@ -177,14 +165,7 @@ impl LocalStorage {
             lifecycle::retired_between(&old_manifest, &old_bases, &old_runs, &next_manifest)?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
         let next_view = self.next_file_view(next_manifest, published.readers, next_runs)?;
-        lifecycle::ensure_output_space(
-            &self.directory,
-            0,
-            0,
-            &self.config,
-            &self.device_io,
-            &self.metadata_memory,
-        )?;
+        inventory.admit_manifest(&self.config)?;
         let manifest_digest = Digest::blake3(&manifest_bytes);
         let encoded_bytes = published
             .encoded_bytes

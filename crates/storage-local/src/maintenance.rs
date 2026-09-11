@@ -58,20 +58,11 @@ impl LocalStorage {
             )
         };
         let (old_manifest, start, end, rows, next_delta, mut old_runs, old_bases) = capture;
-        lifecycle::ensure_output_space(
-            &self.directory,
+        let mut inventory = self.output_inventory(old_manifest.generation)?;
+        let generation = inventory.next_generation();
+        let admission = inventory.admit_file(
             lifecycle::maximum_output_bytes(1, &self.config)?,
-            2,
             &self.config,
-            &self.device_io,
-            &self.metadata_memory,
-        )?;
-        let generation = publisher::next_generation(
-            &self.directory,
-            old_manifest.generation,
-            self.config.max_directory_entries,
-            &self.device_io,
-            &self.metadata_memory,
         )?;
         let name = publisher::run_name(generation, 0);
         let staged = publisher::stage_immutable_governed(&self.directory, &name, &self.device_io)?;
@@ -89,13 +80,10 @@ impl LocalStorage {
         }
         drop(rows);
         let (staged, encoded) = encoder.finish_into()?;
-        lifecycle::ensure_output_space(
-            &self.directory,
-            0,
-            1,
+        inventory.record_staged_file(
+            admission,
+            crate::usize_to_u64(encoded.encoded_bytes)?,
             &self.config,
-            &self.device_io,
-            &self.metadata_memory,
         )?;
         let output_bytes = encoded.encoded_bytes;
         let active_bytes = old_runs.iter().try_fold(output_bytes, |total, run| {
@@ -129,6 +117,7 @@ impl LocalStorage {
         next_manifest.durable_delta_watermark = end;
         next_manifest.runs.push(binding);
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
+        inventory.admit_manifest(&self.config)?;
         old_runs.push(Arc::new(published.run));
         let next_view = self.next_file_view(next_manifest, old_bases, old_runs)?;
         let mut state = self
@@ -186,13 +175,11 @@ impl LocalStorage {
         };
         let (old_manifest, old_bases, old_runs, plan) = capture;
         let MergePlan { start, end, kind } = plan;
-        lifecycle::ensure_output_space(
-            &self.directory,
+        let mut inventory = self.output_inventory(old_manifest.generation)?;
+        let generation = inventory.next_generation();
+        let admission = inventory.admit_file(
             lifecycle::maximum_output_bytes(1, &self.config)?,
-            2,
             &self.config,
-            &self.device_io,
-            &self.metadata_memory,
         )?;
         let input_total = old_runs[start..end].iter().try_fold(0usize, |total, run| {
             total
@@ -203,13 +190,6 @@ impl LocalStorage {
             .iter()
             .map(Arc::as_ref)
             .collect::<Vec<_>>();
-        let generation = publisher::next_generation(
-            &self.directory,
-            old_manifest.generation,
-            self.config.max_directory_entries,
-            &self.device_io,
-            &self.metadata_memory,
-        )?;
         let name = publisher::run_name(generation, 0);
         let staged = publisher::stage_immutable_governed(&self.directory, &name, &self.device_io)?;
         let (staged, build, encoded) = match kind {
@@ -232,13 +212,10 @@ impl LocalStorage {
         if build.input_bytes != input_total || build.output_bytes != encoded.encoded_bytes {
             return Err(corrupt("compaction byte accounting is inconsistent"));
         }
-        lifecycle::ensure_output_space(
-            &self.directory,
-            0,
-            1,
+        inventory.record_staged_file(
+            admission,
+            crate::usize_to_u64(encoded.encoded_bytes)?,
             &self.config,
-            &self.device_io,
-            &self.metadata_memory,
         )?;
         let old_total = old_runs.iter().try_fold(0usize, |total, run| {
             total
@@ -277,6 +254,7 @@ impl LocalStorage {
         let retired =
             lifecycle::retired_between(&old_manifest, &old_bases, &old_runs, &next_manifest)?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
+        inventory.admit_manifest(&self.config)?;
         let mut next_runs = old_runs;
         next_runs.splice(start..end, [Arc::new(published.run)]);
         let next_view = self.next_file_view(next_manifest, old_bases, next_runs)?;

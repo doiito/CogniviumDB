@@ -74,6 +74,9 @@ pub struct StorageMaintenanceSnapshot {
     pub memtable_retained_limit_bytes: usize,
     pub metadata_scan_memory: cognivium_common::MemoryUsage,
     pub metadata_scan_memory_rejections: u64,
+    pub output_inventory_scans_total: u64,
+    pub output_inventory_admissions_total: u64,
+    pub output_inventory_reused_admissions_total: u64,
     pub prepared_write_pending: bool,
     pub base_segments: usize,
     pub base_rows: u64,
@@ -263,6 +266,7 @@ pub struct LocalStorage {
     device_io: cognivium_resource_governor::DeviceIoGovernor,
     point: Arc<PointReadCounters>,
     source_policy: source_policy::SourcePolicyCounters,
+    output_inventory_counters: Arc<lifecycle::OutputInventoryCounters>,
     publication_fence: cognivium_common::publication::RecoveryFence,
     publication_hooks: publication_faults::PublicationHooks,
 }
@@ -415,6 +419,7 @@ impl LocalStorage {
             device_io: resources.device_io().clone(),
             point: Arc::new(PointReadCounters::default()),
             source_policy: source_policy::SourcePolicyCounters::default(),
+            output_inventory_counters: Arc::new(lifecycle::OutputInventoryCounters::default()),
             publication_fence: cognivium_common::publication::RecoveryFence::default(),
             publication_hooks: hooks,
         })
@@ -605,6 +610,7 @@ impl LocalStorage {
                 .unwrap_or(u64::MAX)
         };
         let retained = self.delta_budget.usage();
+        let output_inventory = self.output_inventory_counters.snapshot();
         Ok(StorageMaintenanceSnapshot {
             publication: self.publication_status(),
             filter,
@@ -626,6 +632,9 @@ impl LocalStorage {
             memtable_retained_limit_bytes: retained.limit,
             metadata_scan_memory: self.metadata_memory.usage(),
             metadata_scan_memory_rejections: self.metadata_memory.rejections(),
+            output_inventory_scans_total: output_inventory.scans,
+            output_inventory_admissions_total: output_inventory.admissions,
+            output_inventory_reused_admissions_total: output_inventory.reused_admissions,
             prepared_write_pending: self.prepared_gate.is_held(),
             base_segments,
             base_rows,

@@ -29,10 +29,12 @@ fn range_checkpoint_publication_is_classified_as_maintenance_io() {
     let (storage, device_io) = open_with_device_io(directory.path(), config());
     let mut oracle = Vec::new();
     write(&storage, 1, &["a"], &mut oracle);
+    let before_inventory = storage.maintenance_snapshot().unwrap();
     let before = device_io.snapshot().unwrap();
-    storage
+    let receipt = storage
         .checkpoint_range(&range(Some("a"), Some("b")), CommitSeq(1))
         .unwrap();
+    let after_inventory = storage.maintenance_snapshot().unwrap();
     let after = device_io.snapshot().unwrap();
     let before_maintenance = &before.classes[&cognivium_resource_governor::IoClass::Maintenance];
     let after_maintenance = &after.classes[&cognivium_resource_governor::IoClass::Maintenance];
@@ -44,6 +46,22 @@ fn range_checkpoint_publication_is_classified_as_maintenance_io() {
     );
     assert_eq!(after.inflight_operations, 0);
     assert_eq!(after.inflight_bytes, 0);
+    assert!(receipt.preparation_freeze);
+    assert_eq!(
+        after_inventory.output_inventory_scans_total
+            - before_inventory.output_inventory_scans_total,
+        2
+    );
+    assert_eq!(
+        after_inventory.output_inventory_admissions_total
+            - before_inventory.output_inventory_admissions_total,
+        5
+    );
+    assert_eq!(
+        after_inventory.output_inventory_reused_admissions_total
+            - before_inventory.output_inventory_reused_admissions_total,
+        3
+    );
     assert_history(&storage, &oracle);
 }
 

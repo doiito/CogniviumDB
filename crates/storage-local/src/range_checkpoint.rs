@@ -10,7 +10,7 @@ use cognivium_common::{Digest, Result, StableError, range_watermark::KeyRange};
 use cognivium_storage_api::{CheckpointRange, RangeCheckpoint};
 use cognivium_types::{CommitSeq, ResourceId};
 
-use crate::{LocalStorage, corrupt, lifecycle, manifest, publisher};
+use crate::{LocalStorage, corrupt, lifecycle, manifest};
 use plan::RangePlan;
 
 impl LocalStorage {
@@ -98,14 +98,9 @@ impl LocalStorage {
     ) -> Result<RangeCheckpoint> {
         let started = Instant::now();
         let mut plan = RangePlan::new(self, range, target)?;
-        let generation = publisher::next_generation(
-            &self.directory,
-            plan.previous.manifest.generation,
-            self.config.max_directory_entries,
-            &self.device_io,
-            &self.metadata_memory,
-        )?;
-        let next_view = writer::write_outputs(self, &mut plan, generation)?;
+        let mut inventory = self.output_inventory(plan.previous.manifest.generation)?;
+        let generation = inventory.next_generation();
+        let next_view = writer::write_outputs(self, &mut plan, generation, &mut inventory)?;
         let retired = lifecycle::retired_between(
             &plan.previous.manifest,
             &plan.previous.bases,
@@ -114,14 +109,7 @@ impl LocalStorage {
         )?;
         let bytes = manifest::encode(&next_view.manifest, &self.config)?;
         let digest = Digest::blake3(&bytes);
-        lifecycle::ensure_output_space(
-            &self.directory,
-            0,
-            0,
-            &self.config,
-            &self.device_io,
-            &self.metadata_memory,
-        )?;
+        inventory.admit_manifest(&self.config)?;
         let mut state = self
             .state
             .write()
