@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
-require_gate_tools rg find sort wc cargo
+require_gate_tools rg find sort wc cargo python3
 
 max_source_lines=3000
-source_files="$(find src crates sdk scripts tests -type f \( -name '*.rs' -o -name '*.go' -o -name '*.java' -o -name '*.c' -o -name '*.h' -o -name '*.sh' \) -print | sort)"
+source_files="$(find src crates sdk scripts tests -type f \( -name '*.rs' -o -name '*.go' -o -name '*.java' -o -name '*.c' -o -name '*.h' -o -name '*.sh' -o -name '*.py' \) -print | sort)"
 while IFS= read -r source_file; do
   source_lines="$(wc -l <"${source_file}")"
   if (( source_lines > max_source_lines )); then
@@ -78,16 +78,8 @@ gate_reject_matches 'architecture violation: C ABI unsafe escaped the audited ad
   crates/ffi/src/registry.rs \
   crates/ffi/src/types.rs
 
-cargo metadata --offline --no-deps --format-version 1 >/dev/null
+cargo metadata --offline --no-deps --format-version 1 \
+  | python3 ./scripts/check-page-codec-dependency.py
 gate_reject_matches 'architecture violation: storage CRC must use the common checksum adapter' \
   -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local crates/recovery-pack-local Cargo.toml
-lz4_manifests="$(rg -l '^lz4_flex[[:space:]]*=' Cargo.toml crates/*/Cargo.toml || true)"
-if [[ "${lz4_manifests}" != "crates/page-codec/Cargo.toml" ]]; then
-  echo "architecture violation: lz4 dependency must be isolated in page-codec" >&2
-  exit 1
-fi
-if ! rg -q '^lz4_flex = \{ version = "=0\.14\.0", default-features = false, features = \["std", "safe-encode", "safe-decode", "checked-decode"\] \}$' crates/page-codec/Cargo.toml; then
-  echo "architecture violation: lz4 must use the frozen safe and checked feature set" >&2
-  exit 1
-fi
 echo 'ARCHITECTURE PASS: cross-language source size, dependency direction and safe-core boundaries'
