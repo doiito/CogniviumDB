@@ -28,6 +28,7 @@ const DIRECTORY_ENTRY_LEN: usize = 32;
 const FOOTER_LEN: usize = 60;
 pub(crate) const AUTHORITY_COLUMN_COUNT: usize = 9;
 const COLUMN_COUNT: usize = AUTHORITY_COLUMN_COUNT;
+pub(crate) type VisibleHeader = Option<(crate::model::RowHeader, Range<usize>)>;
 const ROW_DECODED_ESTIMATE: usize = 96;
 #[cfg(test)]
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
@@ -846,6 +847,231 @@ pub(crate) fn decode_authority_visible_header(
         },
         payload_range,
     )))
+}
+
+pub(crate) fn decode_authority_visible_headers_batch(
+    columns: [&[u8]; COLUMN_COUNT - 1],
+    payload_logical_bytes: usize,
+    row_count: usize,
+    limits: &ColumnarLimits,
+    resource_ids: &[&ResourceId],
+    snapshot: CommitSeq,
+) -> Result<Vec<VisibleHeader>> {
+    if resource_ids.len() > limits.max_lazy_materializations_per_batch {
+        return Err(limit("point batch exceeds lazy materialization limit"));
+    }
+    let needles = resource_ids
+        .iter()
+        .map(|id| id.as_str())
+        .collect::<Vec<_>>();
+    let (id_count, target_ordinals) = dictionary::find_ordinals(
+        columns[0],
+        &needles,
+        row_count,
+        limits.max_resource_id_bytes,
+    )?;
+    validate_fixed_ordinals(columns[1], row_count, id_count, true)?;
+    let present = target_ordinals
+        .iter()
+        .enumerate()
+        .filter_map(|(request, ordinal)| ordinal.map(|ordinal| (ordinal, request)))
+        .collect::<Vec<_>>();
+    let mut selected = vec![None; resource_ids.len()];
+    let mut commit_cursor = 0usize;
+    let mut previous_id = None;
+    let mut previous_commit = 0u64;
+    let mut target = 0usize;
+    for index in 0..row_count {
+        let id = fixed_ordinal_at(columns[1], index)?;
+        let encoded = decode_varint(columns[4], &mut commit_cursor)?;
+        let commit = if previous_id == Some(id) {
+            previous_commit
+                .checked_add(encoded)
+                .filter(|_| encoded > 0)
+                .ok_or_else(|| corrupt("commit delta is invalid"))?
+        } else {
+            encoded
+        };
+        while target < present.len() && present[target].0 < id {
+            target += 1;
+        }
+        if target < present.len() && present[target].0 == id && commit <= snapshot.0 {
+            selected[present[target].1] = Some((index, commit));
+        }
+        previous_id = Some(id);
+        previous_commit = commit;
+    }
+    if commit_cursor != columns[4].len() {
+        return Err(corrupt("commit delta column has trailing bytes"));
+    }
+
+    let positions = selected
+        .iter()
+        .enumerate()
+        .filter_map(|(request, selected)| selected.map(|(index, commit)| (request, index, commit)))
+        .collect::<Vec<_>>();
+    let indexes = positions
+        .iter()
+        .map(|(_, index, _)| *index)
+        .collect::<Vec<_>>();
+    let type_count = dictionary::entry_count(columns[2], row_count)?;
+    validate_fixed_ordinals(columns[3], row_count, type_count, false)?;
+    let type_ordinals = indexes
+        .iter()
+        .map(|index| fixed_ordinal_at(columns[3], *index))
+        .collect::<Result<Vec<_>>>()?;
+    let types = dictionary::values_at(
+        columns[2],
+        &type_ordinals,
+        row_count,
+        limits.max_type_url_bytes,
+    )?;
+    let schemas = schema_values_at(columns[5], row_count, &indexes)?;
+    let operations = operation_values_at(columns[6], row_count, &indexes)?;
+    let payload_ranges = payload_ranges_at(columns[7], payload_logical_bytes, row_count, &indexes)?;
+    let mut output = vec![None; resource_ids.len()];
+    for ((((request, _, commit), type_url), schema_version), (operation, payload_range)) in
+        positions
+            .into_iter()
+            .zip(types)
+            .zip(schemas)
+            .zip(operations.into_iter().zip(payload_ranges.into_iter()))
+    {
+        if type_url.trim().is_empty()
+            || schema_version == 0
+            || payload_range.len() > limits.max_payload_bytes
+            || operation == RowOperation::Delete && !payload_range.is_empty()
+        {
+            return Err(corrupt("stored row header is invalid"));
+        }
+        output[request] = Some((
+            crate::model::RowHeader {
+                resource_id: resource_ids[request].clone(),
+                commit_seq: CommitSeq(commit),
+                type_url,
+                schema_version,
+                operation,
+            },
+            payload_range,
+        ));
+    }
+    Ok(output)
+}
+
+fn schema_values_at(bytes: &[u8], row_count: usize, selected: &[usize]) -> Result<Vec<u32>> {
+    if selected.windows(2).any(|pair| pair[0] >= pair[1]) || bytes.len() < 4 {
+        return Err(corrupt("schema batch selection is invalid"));
+    }
+    let runs = to_usize(read_u32_at(bytes, 0)?.into())?;
+    if bytes.len()
+        != 4usize
+            .checked_add(
+                runs.checked_mul(8)
+                    .ok_or_else(|| corrupt("RLE size overflow"))?,
+            )
+            .ok_or_else(|| corrupt("RLE size overflow"))?
+    {
+        return Err(corrupt("schema RLE column length is invalid"));
+    }
+    let mut output = Vec::with_capacity(selected.len());
+    let mut requested = 0usize;
+    let mut covered = 0usize;
+    let mut previous = None;
+    for run in 0..runs {
+        let value = read_u32_at(bytes, 4 + run * 8)?;
+        let count = to_usize(read_u32_at(bytes, 8 + run * 8)?.into())?;
+        let end = covered
+            .checked_add(count)
+            .ok_or_else(|| corrupt("RLE row count overflow"))?;
+        if value == 0 || count == 0 || previous == Some(value) || end > row_count {
+            return Err(corrupt("schema RLE run is non-canonical"));
+        }
+        while requested < selected.len() && selected[requested] < end {
+            if selected[requested] < covered {
+                return Err(corrupt("schema batch selection is invalid"));
+            }
+            output.push(value);
+            requested += 1;
+        }
+        covered = end;
+        previous = Some(value);
+    }
+    if covered != row_count || requested != selected.len() {
+        return Err(corrupt("schema RLE rows do not match row count"));
+    }
+    Ok(output)
+}
+
+fn operation_values_at(
+    bytes: &[u8],
+    row_count: usize,
+    selected: &[usize],
+) -> Result<Vec<RowOperation>> {
+    if selected.windows(2).any(|pair| pair[0] >= pair[1])
+        || selected.last().is_some_and(|index| *index >= row_count)
+        || bytes.len() != row_count.div_ceil(8)
+    {
+        return Err(corrupt("operation batch selection is invalid"));
+    }
+    let used = row_count % 8;
+    if used != 0
+        && bytes
+            .last()
+            .is_some_and(|value| *value & !((1u8 << used) - 1) != 0)
+    {
+        return Err(corrupt("operation bitmap padding is non-zero"));
+    }
+    Ok(selected
+        .iter()
+        .map(|index| {
+            if bytes[*index / 8] & (1 << (*index % 8)) == 0 {
+                RowOperation::Delete
+            } else {
+                RowOperation::Put
+            }
+        })
+        .collect())
+}
+
+fn payload_ranges_at(
+    bytes: &[u8],
+    data_len: usize,
+    rows: usize,
+    selected: &[usize],
+) -> Result<Vec<Range<usize>>> {
+    let count = rows
+        .checked_add(1)
+        .ok_or_else(|| corrupt("payload offset count overflow"))?;
+    if selected.windows(2).any(|pair| pair[0] >= pair[1])
+        || selected.last().is_some_and(|index| *index >= rows)
+        || bytes.len()
+            != count
+                .checked_mul(8)
+                .ok_or_else(|| corrupt("payload offset size overflow"))?
+    {
+        return Err(corrupt("payload offsets are invalid"));
+    }
+    let mut output = Vec::with_capacity(selected.len());
+    let mut requested = 0usize;
+    let mut previous = to_usize(read_u64_at(bytes, 0)?)?;
+    if previous != 0 {
+        return Err(corrupt("payload offsets are invalid"));
+    }
+    for index in 0..rows {
+        let next = to_usize(read_u64_at(bytes, (index + 1) * 8)?)?;
+        if previous > next || next > data_len {
+            return Err(corrupt("payload offsets are invalid"));
+        }
+        if requested < selected.len() && selected[requested] == index {
+            output.push(previous..next);
+            requested += 1;
+        }
+        previous = next;
+    }
+    if previous != data_len || requested != selected.len() {
+        return Err(corrupt("payload offsets are invalid"));
+    }
+    Ok(output)
 }
 
 pub(crate) fn decode_visible(

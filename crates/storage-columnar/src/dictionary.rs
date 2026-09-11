@@ -104,6 +104,90 @@ pub(crate) fn find_ordinal(
     Ok((count, found))
 }
 
+/// Finds a strictly increasing batch of dictionary values in one validating pass.
+pub(crate) fn find_ordinals(
+    bytes: &[u8],
+    needles: &[&str],
+    max_values: usize,
+    max_value_bytes: usize,
+) -> Result<(usize, Vec<Option<u32>>)> {
+    if needles.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(corrupt("dictionary batch needles are not strictly ordered"));
+    }
+    let mut cursor = 0;
+    let count = read_u32(bytes, &mut cursor)? as usize;
+    if count > max_values {
+        return Err(limit());
+    }
+    let mut found = vec![None; needles.len()];
+    let mut needle = 0usize;
+    let mut previous = None;
+    for ordinal in 0..count {
+        let value = read_value(bytes, &mut cursor, max_value_bytes)?;
+        if previous.is_some_and(|prior| prior >= value) {
+            return Err(corrupt("dictionary is not in canonical order"));
+        }
+        while needle < needles.len() && needles[needle] < value {
+            needle += 1;
+        }
+        if needle < needles.len() && needles[needle] == value {
+            found[needle] = Some(u32::try_from(ordinal).map_err(|_| limit())?);
+            needle += 1;
+        }
+        previous = Some(value);
+    }
+    if cursor != bytes.len() {
+        return Err(corrupt("dictionary has trailing bytes"));
+    }
+    Ok((count, found))
+}
+
+/// Selects dictionary values by ordinal while validating the whole dictionary.
+pub(crate) fn values_at(
+    bytes: &[u8],
+    ordinals: &[u32],
+    max_values: usize,
+    max_value_bytes: usize,
+) -> Result<Vec<String>> {
+    let mut indexed = ordinals
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(output, ordinal)| (ordinal, output))
+        .collect::<Vec<_>>();
+    indexed.sort_unstable();
+    let mut cursor = 0;
+    let count = read_u32(bytes, &mut cursor)? as usize;
+    if count > max_values
+        || indexed
+            .last()
+            .is_some_and(|(ordinal, _)| *ordinal as usize >= count)
+    {
+        return Err(limit());
+    }
+    let mut selected = vec![None; ordinals.len()];
+    let mut requested = 0usize;
+    let mut previous = None;
+    for ordinal in 0..count {
+        let value = read_value(bytes, &mut cursor, max_value_bytes)?;
+        if previous.is_some_and(|prior| prior >= value) {
+            return Err(corrupt("dictionary is not in canonical order"));
+        }
+        while requested < indexed.len() && indexed[requested].0 as usize == ordinal {
+            selected[indexed[requested].1] = Some(value.to_owned());
+            requested += 1;
+        }
+        previous = Some(value);
+    }
+    if cursor != bytes.len() {
+        return Err(corrupt("dictionary has trailing bytes"));
+    }
+    selected
+        .into_iter()
+        .map(|value| value.ok_or_else(limit))
+        .collect()
+}
+
 pub(crate) fn value_at(
     bytes: &[u8],
     ordinal: u32,

@@ -24,6 +24,8 @@ pub use source_policy::RangeSourceMetrics;
 mod transaction;
 
 #[cfg(test)]
+mod point_batch_bench;
+#[cfg(test)]
 mod point_bench;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,6 +96,12 @@ pub struct StorageMaintenanceSnapshot {
     pub point_future_runs_pruned_total: u64,
     pub point_range_runs_pruned_total: u64,
     pub point_checkpoint_runs_pruned_total: u64,
+    pub point_batch_requests_total: u64,
+    pub point_batch_input_ids_total: u64,
+    pub point_batch_unique_ids_total: u64,
+    pub point_batch_deduplicated_ids_total: u64,
+    pub point_batch_rejections_total: u64,
+    pub point_batch_result_materialized_bytes_total: u64,
     pub filter: cognivium_storage_columnar::PointFilterUsage,
     pub filter_cache: cognivium_common::cache::CacheUsage,
     pub range_sources: RangeSourceMetrics,
@@ -147,6 +155,9 @@ pub struct StorageMaintenanceSnapshot {
     pub source_read_errors: u64,
     pub lazy_metadata_read_calls: u64,
     pub lazy_metadata_read_bytes: u64,
+    pub lazy_point_batch_calls: u64,
+    pub lazy_point_batch_ids: u64,
+    pub lazy_point_batch_groups: u64,
     pub lazy_payload_materializations: u64,
     pub lazy_payload_read_pages: u64,
     pub lazy_payload_read_extents: u64,
@@ -545,6 +556,9 @@ impl LocalStorage {
         let mut source_read_errors = 0u64;
         let mut lazy_metadata_read_calls = 0u64;
         let mut lazy_metadata_read_bytes = 0u64;
+        let mut lazy_point_batch_calls = 0u64;
+        let mut lazy_point_batch_ids = 0u64;
+        let mut lazy_point_batch_groups = 0u64;
         let mut lazy_payload_materializations = 0u64;
         let mut lazy_payload_read_pages = 0u64;
         let mut lazy_payload_read_extents = 0u64;
@@ -582,6 +596,10 @@ impl LocalStorage {
                 lazy_metadata_read_calls.saturating_add(lazy.metadata_read_calls);
             lazy_metadata_read_bytes =
                 lazy_metadata_read_bytes.saturating_add(lazy.metadata_read_bytes);
+            lazy_point_batch_calls = lazy_point_batch_calls.saturating_add(lazy.point_batch_calls);
+            lazy_point_batch_ids = lazy_point_batch_ids.saturating_add(lazy.point_batch_ids);
+            lazy_point_batch_groups =
+                lazy_point_batch_groups.saturating_add(lazy.point_batch_groups);
             lazy_payload_materializations =
                 lazy_payload_materializations.saturating_add(lazy.payload_materializations);
             lazy_payload_read_pages =
@@ -659,6 +677,18 @@ impl LocalStorage {
                 .point
                 .checkpoint_runs_pruned
                 .load(Ordering::Relaxed),
+            point_batch_requests_total: self.point.batch_requests.load(Ordering::Relaxed),
+            point_batch_input_ids_total: self.point.batch_input_ids.load(Ordering::Relaxed),
+            point_batch_unique_ids_total: self.point.batch_unique_ids.load(Ordering::Relaxed),
+            point_batch_deduplicated_ids_total: self
+                .point
+                .batch_deduplicated_ids
+                .load(Ordering::Relaxed),
+            point_batch_rejections_total: self.point.batch_rejections.load(Ordering::Relaxed),
+            point_batch_result_materialized_bytes_total: self
+                .point
+                .batch_result_materialized_bytes
+                .load(Ordering::Relaxed),
             last_checkpoint_input_rows: state.last_checkpoint_input_rows,
             last_checkpoint_output_segments: state.last_checkpoint_output_segments,
             last_checkpoint_max_buffered_rows: state.last_checkpoint_max_buffered_rows,
@@ -713,6 +743,9 @@ impl LocalStorage {
             source_read_errors,
             lazy_metadata_read_calls,
             lazy_metadata_read_bytes,
+            lazy_point_batch_calls,
+            lazy_point_batch_ids,
+            lazy_point_batch_groups,
             lazy_payload_materializations,
             lazy_payload_read_pages,
             lazy_payload_read_extents,
@@ -845,6 +878,8 @@ impl StorageEngine for LocalStorage {
             files: state.file_view.clone(),
             delta: state.delta.snapshot(),
             point: self.point.clone(),
+            max_point_batch_rows: self.config.max_point_batch_rows,
+            max_point_batch_materialized_bytes: self.config.max_point_batch_materialized_bytes,
         }))
     }
 

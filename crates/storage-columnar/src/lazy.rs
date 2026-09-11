@@ -1,8 +1,9 @@
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cognivium_common::{MemoryReservation, Result, Retained, StableError};
+use cognivium_common::{Deadline, MemoryReservation, Result, Retained, StableError};
 use cognivium_page_codec::{PageCodecDecoderPool, PageCodecRuntime};
 
 use crate::cache::SharedDecodedRows;
@@ -13,6 +14,9 @@ use crate::source::{ByteSource, columnar_source_error, read_source_bytes_governe
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LazyReadUsage {
+    pub point_batch_calls: u64,
+    pub point_batch_ids: u64,
+    pub point_batch_groups: u64,
     pub metadata_read_calls: u64,
     pub metadata_read_bytes: u64,
     pub payload_materializations: u64,
@@ -29,6 +33,9 @@ pub struct LazyReadUsage {
 
 #[derive(Debug, Default)]
 pub(crate) struct LazyReadCounters {
+    point_batch_calls: AtomicU64,
+    point_batch_ids: AtomicU64,
+    point_batch_groups: AtomicU64,
     metadata_read_calls: AtomicU64,
     metadata_read_bytes: AtomicU64,
     payload_materializations: AtomicU64,
@@ -44,6 +51,12 @@ pub(crate) struct LazyReadCounters {
 }
 
 impl LazyReadCounters {
+    pub(crate) fn record_point_batch(&self, ids: usize, groups: usize) {
+        saturating_add(&self.point_batch_calls, 1);
+        saturating_add(&self.point_batch_ids, ids);
+        saturating_add(&self.point_batch_groups, groups);
+    }
+
     pub(crate) fn record_metadata(&self, calls: usize, bytes: usize) {
         saturating_add(&self.metadata_read_calls, calls);
         saturating_add(&self.metadata_read_bytes, bytes);
@@ -85,6 +98,9 @@ impl LazyReadCounters {
 
     pub(crate) fn usage(&self) -> LazyReadUsage {
         LazyReadUsage {
+            point_batch_calls: self.point_batch_calls.load(Ordering::Relaxed),
+            point_batch_ids: self.point_batch_ids.load(Ordering::Relaxed),
+            point_batch_groups: self.point_batch_groups.load(Ordering::Relaxed),
             metadata_read_calls: self.metadata_read_calls.load(Ordering::Relaxed),
             metadata_read_bytes: self.metadata_read_bytes.load(Ordering::Relaxed),
             payload_materializations: self.payload_materializations.load(Ordering::Relaxed),
@@ -188,55 +204,103 @@ impl LazyPhysicalRow {
         Ok(self.with_payload(payload))
     }
 
+    pub fn payload_len(&self) -> usize {
+        match &self.payload {
+            DeferredPayload::Inline(bytes) => bytes.len(),
+            DeferredPayload::Retained(row) => row.payload.len(),
+            DeferredPayload::Shared { rows, index } => rows[*index].payload.len(),
+            DeferredPayload::Paged { range, .. } => range.len(),
+        }
+    }
+
+    pub fn estimated_materialized_bytes(&self) -> Result<usize> {
+        std::mem::size_of::<PhysicalRow>()
+            .checked_add(self.header.resource_id.as_str().len())
+            .and_then(|bytes| bytes.checked_add(self.header.type_url.len()))
+            .and_then(|bytes| bytes.checked_add(self.payload_len()))
+            .ok_or_else(|| limit("lazy row materialized size overflow"))
+    }
+
     pub fn materialize_batch(rows: Vec<Self>) -> Result<Vec<PhysicalRow>> {
+        Self::materialize_optional_batch(rows.into_iter().map(Some).collect(), usize::MAX, None)?
+            .into_iter()
+            .map(|row| row.ok_or_else(|| corrupt("materialized row batch lost a row")))
+            .collect()
+    }
+
+    pub fn materialize_optional_batch(
+        rows: Vec<Option<Self>>,
+        maximum_bytes: usize,
+        deadline: Option<Deadline>,
+    ) -> Result<Vec<Option<PhysicalRow>>> {
+        let estimated = rows.iter().try_fold(0usize, |bytes, row| {
+            let row_bytes = row
+                .as_ref()
+                .map(Self::estimated_materialized_bytes)
+                .transpose()?
+                .unwrap_or(0);
+            bytes
+                .checked_add(row_bytes)
+                .ok_or_else(|| limit("lazy row batch materialized size overflow"))
+        })?;
+        if estimated > maximum_bytes {
+            return Err(limit("lazy row batch exceeds materialized byte limit"));
+        }
+        if let Some(deadline) = deadline {
+            deadline.check()?;
+        }
         let mut output = Vec::new();
         output
             .try_reserve_exact(rows.len())
             .map_err(|_| limit("lazy row batch allocation exceeds address space"))?;
-        let max_group = rows.len();
-        let mut rows = rows.into_iter().peekable();
-        while let Some(row) = rows.next() {
+        output.resize_with(rows.len(), || None);
+        let mut paged = BTreeMap::<usize, PagedBatch>::new();
+        for (index, row) in rows.into_iter().enumerate() {
+            let Some(row) = row else { continue };
             match row.payload {
                 DeferredPayload::Inline(bytes) => {
-                    output.push(physical_from_parts(row.header, bytes));
+                    output[index] = Some(physical_from_parts(row.header, bytes));
                 }
-                DeferredPayload::Shared { rows, index } => {
-                    output.push(physical_from_parts(row.header, rows[index].payload.clone()));
+                DeferredPayload::Shared {
+                    rows,
+                    index: row_index,
+                } => {
+                    output[index] = Some(physical_from_parts(
+                        row.header,
+                        rows[row_index].payload.clone(),
+                    ));
                 }
                 DeferredPayload::Retained(shared) => {
-                    output.push(physical_from_parts(row.header, shared.payload.clone()));
+                    output[index] = Some(physical_from_parts(row.header, shared.payload.clone()));
                 }
                 DeferredPayload::Paged { reader, range } => {
-                    let mut headers = Vec::new();
-                    let mut ranges = Vec::new();
-                    headers
-                        .try_reserve_exact(max_group)
-                        .map_err(|_| limit("lazy header batch exceeds address space"))?;
-                    ranges
-                        .try_reserve_exact(max_group)
-                        .map_err(|_| limit("lazy range batch exceeds address space"))?;
-                    headers.push(row.header);
-                    ranges.push(range);
-                    while rows.peek().is_some_and(|next| match &next.payload {
-                        DeferredPayload::Paged {
-                            reader: candidate, ..
-                        } => Arc::ptr_eq(&reader, candidate),
-                        DeferredPayload::Inline(_)
-                        | DeferredPayload::Shared { .. }
-                        | DeferredPayload::Retained(_) => false,
-                    }) {
-                        let next = rows.next().expect("peeked lazy row exists");
-                        let DeferredPayload::Paged { range, .. } = next.payload else {
-                            unreachable!("peeked lazy row has the same paged reader")
-                        };
-                        headers.push(next.header);
-                        ranges.push(range);
-                    }
-                    let payloads = reader.materialize_many(&ranges)?;
-                    for (header, payload) in headers.into_iter().zip(payloads) {
-                        output.push(physical_from_parts(header, payload));
-                    }
+                    let key = Arc::as_ptr(&reader) as usize;
+                    paged
+                        .entry(key)
+                        .or_insert_with(|| PagedBatch {
+                            reader,
+                            rows: Vec::new(),
+                        })
+                        .rows
+                        .push((index, row.header, range));
                 }
+            }
+        }
+        for (_, mut batch) in paged {
+            if let Some(deadline) = deadline {
+                deadline.check()?;
+            }
+            batch.rows.sort_unstable_by(|left, right| {
+                (left.2.start, left.2.end, left.0).cmp(&(right.2.start, right.2.end, right.0))
+            });
+            let ranges = batch
+                .rows
+                .iter()
+                .map(|(_, _, range)| range.clone())
+                .collect::<Vec<_>>();
+            let payloads = batch.reader.materialize_many(&ranges, deadline)?;
+            for ((index, header, _), payload) in batch.rows.into_iter().zip(payloads) {
+                output[index] = Some(physical_from_parts(header, payload));
             }
         }
         Ok(output)
@@ -252,6 +316,12 @@ impl LazyPhysicalRow {
             payload,
         }
     }
+}
+
+#[derive(Debug)]
+struct PagedBatch {
+    reader: Arc<PayloadPageReader>,
+    rows: Vec<(usize, RowHeader, Range<usize>)>,
 }
 
 fn physical_from_parts(header: RowHeader, payload: Vec<u8>) -> PhysicalRow {
@@ -356,7 +426,15 @@ impl PayloadPageReader {
         result
     }
 
-    fn materialize_many(&self, requested: &[Range<usize>]) -> Result<Vec<Vec<u8>>> {
+    fn materialize_many(
+        &self,
+        requested: &[Range<usize>],
+        deadline: Option<Deadline>,
+    ) -> Result<Vec<Vec<u8>>> {
+        if requested.len() > self.limits.max_lazy_materializations_per_batch {
+            self.counters.record_error();
+            return Err(limit("lazy payload batch exceeds configured row limit"));
+        }
         self.counters.record_materializations(requested.len());
         self.counters.record_materialized_bytes(
             requested
@@ -371,7 +449,10 @@ impl PayloadPageReader {
             .cached
             .lock()
             .map_err(|_| corrupt("lazy payload extent cache is unavailable"))?;
-        for range in requested {
+        for (request_index, range) in requested.iter().enumerate() {
+            if let Some(deadline) = deadline {
+                deadline.check()?;
+            }
             if range.len() > self.limits.max_payload_bytes {
                 self.counters.record_error();
                 return Err(limit("lazy payload exceeds configured maximum"));
@@ -379,7 +460,38 @@ impl PayloadPageReader {
             let result = if range.is_empty() {
                 Ok(Vec::new())
             } else {
-                self.materialize_with_cache(range, &mut cached)
+                let (first, end) = self.requested_pages(range)?;
+                if !cached.as_ref().is_some_and(|extent| extent.contains(first)) {
+                    let mut planned_end = end;
+                    for future in &requested[request_index + 1..] {
+                        if future.is_empty() {
+                            continue;
+                        }
+                        let (future_first, future_end) = self.requested_pages(future)?;
+                        if future_first > planned_end {
+                            break;
+                        }
+                        let candidate_end = planned_end.max(future_end);
+                        let physical_bytes = self.pages[candidate_end - 1]
+                            .physical_range
+                            .end
+                            .checked_sub(self.pages[first].physical_range.start)
+                            .ok_or_else(|| corrupt("lazy payload extent range is invalid"))?;
+                        let decoded_bytes = self.pages[candidate_end - 1]
+                            .logical_range
+                            .end
+                            .checked_sub(self.pages[first].logical_range.start)
+                            .ok_or_else(|| corrupt("lazy payload logical extent is invalid"))?;
+                        if physical_bytes > self.limits.max_read_extent_bytes
+                            || decoded_bytes > self.limits.max_read_extent_bytes
+                        {
+                            break;
+                        }
+                        planned_end = candidate_end;
+                    }
+                    self.load_extent(&mut cached, first, planned_end, deadline)?;
+                }
+                self.materialize_with_cache(range, &mut cached, deadline)
             };
             match result {
                 Ok(payload) => output.push(payload),
@@ -397,23 +509,16 @@ impl PayloadPageReader {
             .cached
             .lock()
             .map_err(|_| corrupt("lazy payload extent cache is unavailable"))?;
-        self.materialize_with_cache(requested, &mut cached)
+        self.materialize_with_cache(requested, &mut cached, None)
     }
 
     fn materialize_with_cache(
         &self,
         requested: &Range<usize>,
         cached: &mut Option<CachedExtent>,
+        deadline: Option<Deadline>,
     ) -> Result<Vec<u8>> {
-        let first = self
-            .pages
-            .partition_point(|page| page.logical_range.end <= requested.start);
-        let end = self
-            .pages
-            .partition_point(|page| page.logical_range.start < requested.end);
-        if first >= end || end > self.pages.len() {
-            return Err(corrupt("lazy payload pages do not cover requested bytes"));
-        }
+        let (first, end) = self.requested_pages(requested)?;
         let mut output = Vec::new();
         output
             .try_reserve_exact(requested.len())
@@ -426,7 +531,7 @@ impl PayloadPageReader {
             {
                 self.counters.record_extent_cache_hit();
             } else {
-                self.load_extent(cached, page_index, end)?;
+                self.load_extent(cached, page_index, end, deadline)?;
             }
             let extent = cached
                 .as_ref()
@@ -443,15 +548,29 @@ impl PayloadPageReader {
         Ok(output)
     }
 
+    fn requested_pages(&self, requested: &Range<usize>) -> Result<(usize, usize)> {
+        let first = self
+            .pages
+            .partition_point(|page| page.logical_range.end <= requested.start);
+        let end = self
+            .pages
+            .partition_point(|page| page.logical_range.start < requested.end);
+        if first >= end || end > self.pages.len() {
+            return Err(corrupt("lazy payload pages do not cover requested bytes"));
+        }
+        Ok((first, end))
+    }
+
     fn load_extent(
         &self,
         cached: &mut Option<CachedExtent>,
         first_page: usize,
         requested_end: usize,
+        deadline: Option<Deadline>,
     ) -> Result<()> {
-        let sequential = cached
-            .as_ref()
-            .is_some_and(|extent| extent.end_page == first_page);
+        if let Some(deadline) = deadline {
+            deadline.check()?;
+        }
         let physical_start = self.pages[first_page].physical_range.start;
         let logical_start = self.pages[first_page].logical_range.start;
         let mut end_page = first_page + 1;
@@ -467,7 +586,7 @@ impl PayloadPageReader {
                 .ok_or_else(|| corrupt("lazy payload logical extent range is invalid"))?;
             if candidate_bytes > self.limits.max_read_extent_bytes
                 || candidate_decoded > self.limits.max_read_extent_bytes
-                || (!sequential && end_page >= requested_end)
+                || end_page >= requested_end
             {
                 break;
             }

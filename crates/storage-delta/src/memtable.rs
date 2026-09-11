@@ -82,6 +82,13 @@ impl DeltaSnapshot {
             .map(|entry| &**entry.value)
     }
 
+    pub fn visible_shared(&self, id: &ResourceId, snapshot: CommitSeq) -> Option<SharedDeltaRow> {
+        self.rows
+            .floor(&(id.clone(), snapshot))
+            .filter(|entry| &entry.key.0 == id)
+            .map(|entry| entry.value.clone())
+    }
+
     pub fn cursor(&self) -> DeltaCursor {
         DeltaCursor {
             rows: self.rows.cursor(),

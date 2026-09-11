@@ -1,11 +1,13 @@
-use cognivium_common::Result;
+use cognivium_common::{Deadline, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use std::sync::Arc;
 
 use super::{SegmentReader, corrupt};
 use crate::PointLookup;
-use crate::codec::{decode_authority_visible_header, decode_visible};
+use crate::codec::{
+    decode_authority_visible_header, decode_authority_visible_headers_batch, decode_visible,
+};
 use crate::format_v3;
 use crate::lazy::{LazyPhysicalRow, PayloadPageReader};
 use crate::model::{GroupMetadata, GroupStorage, PhysicalRow};
@@ -63,6 +65,150 @@ impl SegmentReader {
             }
         }
         Ok(None)
+    }
+
+    /// Selects a strictly ordered, unique batch without materializing v3 payloads.
+    pub fn visible_lazy_batch(
+        &self,
+        ids: &[&ResourceId],
+        snapshot: CommitSeq,
+        deadline: Option<Deadline>,
+    ) -> Result<Vec<Option<LazyPhysicalRow>>> {
+        if ids.len() > self.limits.max_lazy_materializations_per_batch
+            || ids.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(StableError::new(
+                "COLUMNAR_LIMIT",
+                "point batch must be strictly ordered, unique and within the row limit",
+            ));
+        }
+        let mut touched_groups = 0usize;
+        let result = (|| {
+            let mut output = Vec::new();
+            output
+                .try_reserve_exact(ids.len())
+                .map_err(|_| StableError::new("COLUMNAR_LIMIT", "point batch allocation failed"))?;
+            output.resize_with(ids.len(), || None);
+            for group in self
+                .groups
+                .iter()
+                .rev()
+                .filter(|group| group.min_commit <= snapshot)
+            {
+                if let Some(deadline) = deadline {
+                    deadline.check()?;
+                }
+                let start = ids.partition_point(|id| id.as_str() < group.min_id.as_str());
+                let end = ids.partition_point(|id| id.as_str() <= group.max_id.as_str());
+                if start == end || output[start..end].iter().all(Option::is_some) {
+                    continue;
+                }
+                if let Some(rows) = self.decoded_groups.get(&self.cache_key(group))? {
+                    touched_groups += 1;
+                    fill_from_decoded(ids, start..end, snapshot, rows, &mut output);
+                    continue;
+                }
+                let mut candidates = Vec::new();
+                candidates.try_reserve_exact(end - start).map_err(|_| {
+                    StableError::new("COLUMNAR_LIMIT", "point batch allocation failed")
+                })?;
+                for index in start..end {
+                    if output[index].is_none()
+                        && self.filter_may_contain(group, &PointLookup::new(ids[index]))?
+                    {
+                        candidates.push((index, ids[index]));
+                    }
+                }
+                if candidates.is_empty() {
+                    continue;
+                }
+                touched_groups += 1;
+                if self.cache_can_hold_all() {
+                    let rows = self.decode_after_cache_miss(group)?;
+                    fill_candidates_from_decoded(&candidates, snapshot, rows, &mut output);
+                    continue;
+                }
+                match &group.storage {
+                    GroupStorage::V2 => {
+                        let rows = self.decode_uncached_rows(group)?;
+                        fill_candidates_from_decoded(&candidates, snapshot, rows, &mut output);
+                    }
+                    GroupStorage::V3(layout) => {
+                        self.lazy_visible_batch_group(
+                            group,
+                            layout,
+                            &candidates,
+                            snapshot,
+                            &mut output,
+                        )?;
+                    }
+                }
+            }
+            Ok(output)
+        })();
+        self.lazy_counters
+            .record_point_batch(ids.len(), touched_groups);
+        result
+    }
+
+    fn lazy_visible_batch_group(
+        &self,
+        group: &GroupMetadata,
+        layout: &crate::model::V3GroupLayout,
+        candidates: &[(usize, &ResourceId)],
+        snapshot: CommitSeq,
+        output: &mut [Option<LazyPhysicalRow>],
+    ) -> Result<()> {
+        let metadata_bytes = layout.columns[7]
+            .range
+            .end
+            .checked_sub(layout.columns[0].range.start)
+            .ok_or_else(|| corrupt("point metadata extent range is invalid"))?;
+        let _metadata = self
+            .decoded_groups
+            .read_memory()
+            .reserve_lazy_decode(metadata_bytes)?;
+        let columns = format_v3::read_lazy_metadata_columns(
+            self.source.as_ref(),
+            self.region_start,
+            layout,
+            &self.limits,
+            self.decoded_groups.read_memory(),
+        )?;
+        self.lazy_counters.record_metadata(1, metadata_bytes);
+        self.lazy_counters
+            .record_payload_available(layout.payload_logical_bytes);
+        let refs = columns.each_ref().map(Vec::as_slice);
+        let ids = candidates.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+        let selected = decode_authority_visible_headers_batch(
+            refs,
+            layout.payload_logical_bytes,
+            group.row_count,
+            &self.limits,
+            &ids,
+            snapshot,
+        )?;
+        let page_reader = selected.iter().any(Option::is_some).then(|| {
+            PayloadPageReader::new(
+                Arc::clone(&self.source),
+                self.region_start,
+                Arc::clone(&layout.payload_pages),
+                &self.limits,
+                Arc::clone(&self.lazy_counters),
+                self.codec_registry.page_codec_runtime().clone(),
+                self.decoded_groups.read_memory().clone(),
+            )
+        });
+        for ((index, _), selected) in candidates.iter().zip(selected) {
+            if let Some((header, range)) = selected {
+                output[*index] = Some(LazyPhysicalRow::paged(
+                    header,
+                    Arc::clone(page_reader.as_ref().expect("selected row has page reader")),
+                    range,
+                ));
+            }
+        }
+        Ok(())
     }
     fn lazy_visible(
         &self,
@@ -191,12 +337,52 @@ fn visible_in_rows<'a>(
     matching.get(..visible_end).and_then(|rows| rows.last())
 }
 
+fn visible_index_in_rows(
+    rows: &[PhysicalRow],
+    id: &ResourceId,
+    snapshot: CommitSeq,
+) -> Option<usize> {
+    let first = rows.partition_point(|row| row.resource_id.as_str() < id.as_str());
+    let after = rows[first..].partition_point(|row| row.resource_id.as_str() == id.as_str());
+    let matching = &rows[first..first + after];
+    let visible_end = matching.partition_point(|row| row.commit_seq <= snapshot);
+    (visible_end != 0).then_some(first + visible_end - 1)
+}
+
+fn fill_from_decoded(
+    ids: &[&ResourceId],
+    range: std::ops::Range<usize>,
+    snapshot: CommitSeq,
+    rows: crate::cache::SharedDecodedRows,
+    output: &mut [Option<LazyPhysicalRow>],
+) {
+    let candidates = range
+        .filter(|index| output[*index].is_none())
+        .map(|index| (index, ids[index]))
+        .collect::<Vec<_>>();
+    fill_candidates_from_decoded(&candidates, snapshot, rows, output);
+}
+
+fn fill_candidates_from_decoded(
+    candidates: &[(usize, &ResourceId)],
+    snapshot: CommitSeq,
+    rows: crate::cache::SharedDecodedRows,
+    output: &mut [Option<LazyPhysicalRow>],
+) {
+    for (output_index, id) in candidates {
+        if let Some(row_index) = visible_index_in_rows(&rows, id, snapshot) {
+            output[*output_index] = Some(LazyPhysicalRow::shared(rows.clone(), row_index));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use super::*;
-    use crate::{ColumnarLimits, RowGroupCachePool, RowOperation};
+    use crate::{ColumnarLimits, PointFilterPolicy, RowGroupCachePool, RowOperation};
 
     fn row(seq: u64) -> crate::PhysicalRow {
         crate::PhysicalRow {
@@ -207,6 +393,126 @@ mod tests {
             operation: RowOperation::Put,
             payload: vec![seq as u8; 8_193],
         }
+    }
+
+    fn id_row(id: &str, seq: u64, bytes: usize) -> crate::PhysicalRow {
+        crate::PhysicalRow {
+            resource_id: ResourceId::parse(id).unwrap(),
+            commit_seq: CommitSeq(seq),
+            type_url: "batch".into(),
+            schema_version: 1,
+            operation: RowOperation::Put,
+            payload: vec![id.as_bytes()[0]; bytes],
+        }
+    }
+
+    #[test]
+    fn lazy_batch_reads_group_metadata_and_shared_payload_extent_once() {
+        let config = ColumnarLimits {
+            row_group_rows: 16,
+            max_cached_row_group_bytes: 1,
+            payload_page_bytes: 32 * 1024,
+            point_filter: PointFilterPolicy::blocked_bloom12(),
+            ..Default::default()
+        };
+        let rows = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|id| id_row(id, 1, 4_096))
+            .collect::<Vec<_>>();
+        let (_, reader) = SegmentReader::build(rows.clone(), config).unwrap();
+        let ids = ["a", "b", "c", "missing"].map(|id| ResourceId::parse(id).unwrap());
+        let selected = reader
+            .visible_lazy_batch(&ids.iter().collect::<Vec<_>>(), CommitSeq(1), None)
+            .unwrap();
+        assert_eq!(reader.lazy_usage().metadata_read_calls, 1);
+        assert_eq!(reader.lazy_usage().payload_read_pages, 0);
+        let actual =
+            LazyPhysicalRow::materialize_optional_batch(selected, 1_000_000, None).unwrap();
+        assert_eq!(actual[0], Some(rows[0].clone()));
+        assert_eq!(actual[1], Some(rows[1].clone()));
+        assert_eq!(actual[2], Some(rows[2].clone()));
+        assert_eq!(actual[3], None);
+        let usage = reader.lazy_usage();
+        assert_eq!(usage.point_batch_calls, 1);
+        assert_eq!(usage.point_batch_ids, 4);
+        assert_eq!(usage.point_batch_groups, 1);
+        assert_eq!(usage.metadata_read_calls, 1);
+        assert_eq!(usage.payload_read_extents, 1);
+        assert_eq!(usage.payload_read_pages, 1);
+        assert!(usage.payload_extent_cache_hits >= 2);
+        assert_eq!(reader.point_filter_usage().probes, 3);
+
+        let selected = reader
+            .visible_lazy_batch(&ids.iter().collect::<Vec<_>>(), CommitSeq(1), None)
+            .unwrap();
+        let before = reader.lazy_usage();
+        assert_eq!(
+            LazyPhysicalRow::materialize_optional_batch(selected, 1, None)
+                .unwrap_err()
+                .code,
+            "COLUMNAR_LIMIT"
+        );
+        assert_eq!(
+            reader.lazy_usage().payload_read_pages,
+            before.payload_read_pages
+        );
+    }
+
+    #[test]
+    fn lazy_batch_requires_strict_order_and_honors_deadline() {
+        let (_, reader) = SegmentReader::build(
+            vec![id_row("a", 1, 16), id_row("b", 1, 16)],
+            ColumnarLimits::default(),
+        )
+        .unwrap();
+        let a = ResourceId::parse("a").unwrap();
+        let b = ResourceId::parse("b").unwrap();
+        for ids in [vec![&b, &a], vec![&a, &a]] {
+            assert_eq!(
+                reader
+                    .visible_lazy_batch(&ids, CommitSeq(1), None)
+                    .unwrap_err()
+                    .code,
+                "COLUMNAR_LIMIT"
+            );
+        }
+        assert_eq!(
+            reader
+                .visible_lazy_batch(
+                    &[&a],
+                    CommitSeq(1),
+                    Some(cognivium_common::Deadline::after(Duration::ZERO)),
+                )
+                .unwrap_err()
+                .code,
+            "DEADLINE_EXCEEDED"
+        );
+    }
+
+    #[test]
+    fn lazy_batch_does_not_read_an_unrequested_page_gap() {
+        let config = ColumnarLimits {
+            row_group_rows: 16,
+            max_cached_row_group_bytes: 1,
+            payload_page_bytes: 4_096,
+            ..Default::default()
+        };
+        let rows = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|id| id_row(id, 1, 4_096))
+            .collect::<Vec<_>>();
+        let (_, reader) = SegmentReader::build(rows.clone(), config).unwrap();
+        let ids = ["a", "c"].map(|id| ResourceId::parse(id).unwrap());
+        let selected = reader
+            .visible_lazy_batch(&ids.iter().collect::<Vec<_>>(), CommitSeq(1), None)
+            .unwrap();
+        let actual =
+            LazyPhysicalRow::materialize_optional_batch(selected, 1_000_000, None).unwrap();
+        assert_eq!(actual, vec![Some(rows[0].clone()), Some(rows[2].clone())]);
+        let usage = reader.lazy_usage();
+        assert_eq!(usage.payload_read_pages, 2);
+        assert_eq!(usage.payload_read_extents, 2);
+        assert_eq!(usage.payload_read_bytes, 8_192);
     }
 
     #[test]
@@ -341,6 +647,31 @@ mod tests {
                                 expected
                             );
                         }
+                    }
+                    let batch_ids = ["before", "history", "inside-gap", "later", "missing"]
+                        .map(|id| ResourceId::parse(id).unwrap());
+                    let references = batch_ids.iter().collect::<Vec<_>>();
+                    for seq in [0, 1, 42, 43, 44, 129, 130, u64::MAX] {
+                        let expected = batch_ids
+                            .iter()
+                            .map(|id| {
+                                rows.iter()
+                                    .rfind(|row| row.resource_id == *id && row.commit_seq.0 <= seq)
+                                    .cloned()
+                            })
+                            .collect::<Vec<_>>();
+                        let selected = reader
+                            .visible_lazy_batch(&references, CommitSeq(seq), None)
+                            .unwrap();
+                        assert_eq!(
+                            LazyPhysicalRow::materialize_optional_batch(
+                                selected,
+                                usize::MAX,
+                                None,
+                            )
+                            .unwrap(),
+                            expected
+                        );
                     }
                 }
             }

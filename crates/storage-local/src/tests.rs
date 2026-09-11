@@ -8,6 +8,7 @@ use super::*;
 mod history;
 mod inventory;
 mod point;
+mod point_batch;
 mod publication;
 mod range_checkpoint;
 mod range_coverage;

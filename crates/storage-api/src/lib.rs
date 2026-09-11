@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use cognivium_common::Result;
+use cognivium_common::{Deadline, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 use serde::{Deserialize, Serialize};
 mod checkpoint;
@@ -58,10 +58,35 @@ pub struct SnapshotRow {
 
 pub type SnapshotBatchVisitor<'a> = dyn FnMut(&[SnapshotRow]) -> Result<bool> + 'a;
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PointBatchOptions {
+    pub deadline: Option<Deadline>,
+}
+
 pub trait SnapshotReader: Send + Sync {
     fn get_row(&self, id: &ResourceId) -> Result<Option<SnapshotRow>>;
     fn get(&self, id: &ResourceId) -> Result<Option<Vec<u8>>> {
         Ok(self.get_row(id)?.map(|row| row.payload))
+    }
+    fn get_rows(&self, ids: &[ResourceId]) -> Result<Vec<Option<SnapshotRow>>> {
+        self.get_rows_with_options(ids, PointBatchOptions::default())
+    }
+    fn get_rows_with_options(
+        &self,
+        ids: &[ResourceId],
+        options: PointBatchOptions,
+    ) -> Result<Vec<Option<SnapshotRow>>> {
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(ids.len()).map_err(|_| {
+            StableError::new("STORAGE_LIMIT", "point batch result exceeds address space")
+        })?;
+        for id in ids {
+            if let Some(deadline) = options.deadline {
+                deadline.check()?;
+            }
+            rows.push(self.get_row(id)?);
+        }
+        Ok(rows)
     }
     fn scan_type_batches(
         &self,
@@ -109,5 +134,67 @@ pub trait StorageEngine: Send + Sync {
             "UNSUPPORTED_STORAGE_OPERATION",
             "provider does not implement range-local checkpoints",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct FallbackReader {
+        calls: AtomicUsize,
+    }
+
+    impl SnapshotReader for FallbackReader {
+        fn get_row(&self, id: &ResourceId) -> Result<Option<SnapshotRow>> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok(Some(SnapshotRow {
+                resource_id: id.clone(),
+                commit_seq: CommitSeq(1),
+                type_url: "fallback".into(),
+                schema_version: 1,
+                payload: id.as_str().as_bytes().to_vec(),
+            }))
+        }
+
+        fn scan_type_batches(
+            &self,
+            _type_url: &str,
+            _batch_rows: usize,
+            _visitor: &mut SnapshotBatchVisitor<'_>,
+        ) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn point_batch_default_preserves_provider_compatibility_order_and_deadline() {
+        let reader = FallbackReader::default();
+        let ids = ["b", "a", "b"].map(|id| ResourceId::parse(id).unwrap());
+        let rows = reader.get_rows(&ids).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.as_ref().unwrap().resource_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b", "a", "b"]
+        );
+        assert_eq!(reader.calls.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            reader
+                .get_rows_with_options(
+                    &ids,
+                    PointBatchOptions {
+                        deadline: Some(Deadline::after(Duration::ZERO)),
+                    },
+                )
+                .unwrap_err()
+                .code,
+            "DEADLINE_EXCEEDED"
+        );
+        assert_eq!(reader.calls.load(Ordering::Relaxed), 3);
     }
 }
