@@ -2,6 +2,7 @@
 
 mod codec;
 mod config;
+mod memory;
 mod model;
 mod traversal;
 mod verify;
@@ -10,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
+use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
     ArtifactSnapshot, CapabilitySet, ConsistencyCapability, Index, IndexBuildOutput, IndexBuilder,
     IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
@@ -194,9 +196,19 @@ impl Index for GraphIndex {
             self.base_watermark.base_seq,
         )
     }
+
+    fn resident_memory_bytes(&self) -> Result<u64> {
+        let overlay = self.overlay()?;
+        memory::resident(&self.base, &overlay)
+    }
 }
 
 impl MutableIndex for GraphIndex {
+    fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
+        let overlay = self.overlay()?;
+        memory::apply(&self.base, &overlay, deltas)
+    }
+
     fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
         let mut overlay = self
             .overlay
@@ -511,6 +523,16 @@ impl IndexProvider for GraphIndexProvider {
         parse_config(config).map(|(_, _, digest)| digest)
     }
 
+    fn build_memory(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        deltas: &[IndexDelta],
+    ) -> Result<IndexMemoryEstimate> {
+        self.validated(descriptor, normalized_config)?;
+        memory::build(deltas)
+    }
+
     fn create(
         &self,
         descriptor: IndexDescriptor,
@@ -597,6 +619,16 @@ impl IndexProvider for GraphIndexProvider {
         };
         index.verify()?;
         Ok(Box::new(index))
+    }
+
+    fn open_memory(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        artifact: &ArtifactSnapshot,
+    ) -> Result<IndexMemoryEstimate> {
+        let config = self.validated(descriptor, normalized_config)?;
+        memory::open(artifact, &config)
     }
 }
 
@@ -720,17 +752,19 @@ mod tests {
         let provider = provider();
         let descriptor = descriptor(&provider);
         let mut builder = provider.create(descriptor.clone(), b"{}").unwrap();
-        builder
-            .ingest(&[
-                delta(1, "tenant-a", "edge-1", "a", Some("b")),
-                delta(1, "tenant-a", "edge-2", "a", Some("c")),
-                delta(1, "tenant-a", "edge-3", "d", Some("b")),
-                delta(1, "tenant-a", "edge-4", "c", Some("e")),
-                delta(1, "tenant-b", "foreign", "a", Some("b")),
-            ])
-            .unwrap();
+        builder.ingest(&fixture()).unwrap();
         let output = builder.finish().unwrap();
         (provider, descriptor, output)
+    }
+
+    fn fixture() -> Vec<IndexDelta> {
+        vec![
+            delta(1, "tenant-a", "edge-1", "a", Some("b")),
+            delta(1, "tenant-a", "edge-2", "a", Some("c")),
+            delta(1, "tenant-a", "edge-3", "d", Some("b")),
+            delta(1, "tenant-a", "edge-4", "c", Some("e")),
+            delta(1, "tenant-b", "foreign", "a", Some("b")),
+        ]
     }
 
     #[test]
@@ -755,7 +789,9 @@ mod tests {
         );
 
         let mut update = delta(2, "tenant-a", "edge-2", "x", Some("y"));
+        let apply_plan = index.apply_memory(std::slice::from_ref(&update)).unwrap();
         index.apply(std::slice::from_ref(&update)).unwrap();
+        assert!(index.resident_memory_bytes().unwrap() <= apply_plan.retained_bytes);
         let updated = index.search(&query(2, 10), &mut budget(10)).unwrap();
         assert_eq!(
             updated
@@ -898,6 +934,22 @@ mod tests {
     #[test]
     fn artifact_round_trip_is_deterministic_and_bound() {
         let (provider, descriptor, output) = build();
+        let build_plan = provider
+            .build_memory(&descriptor, b"{}", &fixture())
+            .unwrap();
+        let output_ownership = cognivium_index_api::memory::checked_add(
+            output.index.resident_memory_bytes().unwrap(),
+            cognivium_index_api::memory::artifact_file_map_memory_bytes(
+                output
+                    .artifact_files
+                    .iter()
+                    .map(|(name, bytes)| (name.len(), bytes.capacity())),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(output.index.resident_memory_bytes().unwrap() <= build_plan.retained_bytes);
+        assert!(output_ownership <= build_plan.peak_bytes);
         let mut second_builder = provider.create(descriptor.clone(), b"{}").unwrap();
         second_builder
             .ingest(&[
@@ -932,7 +984,9 @@ mod tests {
             )
             .unwrap();
         let artifact = store.open(&key, &manifest.manifest_digest).unwrap();
+        let open_plan = provider.open_memory(&descriptor, b"{}", &artifact).unwrap();
         let reopened = provider.open(descriptor, b"{}", artifact).unwrap();
+        assert!(reopened.resident_memory_bytes().unwrap() <= open_plan.retained_bytes);
         let expected = second.index.search(&query(1, 10), &mut budget(10)).unwrap();
         let actual = reopened.search(&query(1, 10), &mut budget(10)).unwrap();
         assert_eq!(actual.ids, expected.ids);

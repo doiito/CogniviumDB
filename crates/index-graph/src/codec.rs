@@ -5,6 +5,7 @@ use cognivium_graph_topology::{CsrCscTopology, TopologyEntry, TopologyParts};
 use cognivium_types::CommitSeq;
 
 use crate::config::GraphConfig;
+use crate::memory::{RowsShape, TopologyShape};
 use crate::model::{EdgeDocument, EdgeKey, VertexKey};
 
 const ROW_MAGIC: &[u8; 8] = b"CGGEDG01";
@@ -87,6 +88,48 @@ pub(crate) fn decode_rows(
     Ok(documents)
 }
 
+pub(crate) fn inspect_rows(bytes: &[u8], config: &GraphConfig) -> Result<RowsShape> {
+    let mut reader = Reader::new(bytes, ROW_MAGIC)?;
+    let count = reader.count(config.max_edges, 30)?;
+    let mut shape = RowsShape {
+        edges: u64::try_from(count).map_err(|_| corrupt("edge count overflow"))?,
+        ..RowsShape::default()
+    };
+    for _ in 0..count {
+        let tenant = reader.skip_string(MAX_ID_BYTES)?;
+        shape.tenant_bytes = checked_shape_add(shape.tenant_bytes, tenant)?;
+        shape.edge_id_bytes =
+            checked_shape_add(shape.edge_id_bytes, reader.skip_string(MAX_ID_BYTES)?)?;
+        shape.source_id_bytes =
+            checked_shape_add(shape.source_id_bytes, reader.skip_string(MAX_ID_BYTES)?)?;
+        if reader.flag()? {
+            shape.destinations = shape
+                .destinations
+                .checked_add(1)
+                .ok_or_else(|| corrupt("destination count overflow"))?;
+            shape.destination_tenant_bytes =
+                checked_shape_add(shape.destination_tenant_bytes, tenant)?;
+            shape.destination_id_bytes = checked_shape_add(
+                shape.destination_id_bytes,
+                reader.skip_string(MAX_ID_BYTES)?,
+            )?;
+        }
+        shape.relationship_bytes = checked_shape_add(
+            shape.relationship_bytes,
+            reader.skip_string(
+                usize::try_from(config.max_relationship_type_bytes).unwrap_or(usize::MAX),
+            )?,
+        )?;
+        reader.i64()?;
+        if reader.flag()? {
+            reader.i64()?;
+        }
+        reader.u64()?;
+    }
+    reader.finish()?;
+    Ok(shape)
+}
+
 pub(crate) fn encode_topology(topology: &CsrCscTopology<VertexKey, EdgeKey>) -> Result<Vec<u8>> {
     let parts = topology.parts();
     let mut output = TOPOLOGY_MAGIC.to_vec();
@@ -164,6 +207,49 @@ pub(crate) fn decode_topology(
         csc_edge_ordinals,
     })
     .map_err(|_| corrupt("topology invariants are invalid"))
+}
+
+pub(crate) fn inspect_topology(bytes: &[u8], config: &GraphConfig) -> Result<TopologyShape> {
+    let mut reader = Reader::new(bytes, TOPOLOGY_MAGIC)?;
+    let vertex_count = reader.count(config.max_vertices, 8)?;
+    let mut shape = TopologyShape {
+        vertices: u64::try_from(vertex_count).map_err(|_| corrupt("vertex count overflow"))?,
+        ..TopologyShape::default()
+    };
+    for _ in 0..vertex_count {
+        shape.vertex_tenant_bytes =
+            checked_shape_add(shape.vertex_tenant_bytes, reader.skip_string(MAX_ID_BYTES)?)?;
+        shape.vertex_id_bytes =
+            checked_shape_add(shape.vertex_id_bytes, reader.skip_string(MAX_ID_BYTES)?)?;
+    }
+    let edge_count = reader.count(config.max_edges, 13)?;
+    shape.edges = u64::try_from(edge_count).map_err(|_| corrupt("edge count overflow"))?;
+    for _ in 0..edge_count {
+        shape.edge_tenant_bytes =
+            checked_shape_add(shape.edge_tenant_bytes, reader.skip_string(MAX_ID_BYTES)?)?;
+        shape.edge_id_bytes =
+            checked_shape_add(shape.edge_id_bytes, reader.skip_string(MAX_ID_BYTES)?)?;
+        reader.u32()?;
+        if reader.flag()? {
+            reader.u32()?;
+        }
+    }
+    let expected_offsets = vertex_count
+        .checked_add(1)
+        .ok_or_else(|| corrupt("offset count overflow"))?;
+    shape.csr_offsets = reader.skip_u64_array_exact(expected_offsets)?;
+    shape.csr_adjacency = reader.skip_u32_array(config.max_adjacency_entries)?;
+    shape.csc_offsets = reader.skip_u64_array_exact(expected_offsets)?;
+    shape.csc_adjacency = reader.skip_u32_array(config.max_adjacency_entries)?;
+    if shape
+        .csr_adjacency
+        .checked_add(shape.csc_adjacency)
+        .is_none_or(|value| value > config.max_adjacency_entries)
+    {
+        return Err(corrupt("combined adjacency count exceeds configured limit"));
+    }
+    reader.finish()?;
+    Ok(shape)
 }
 
 fn encode_u32_array(output: &mut Vec<u8>, values: &[u32]) -> Result<()> {
@@ -268,12 +354,48 @@ impl<'a> Reader<'a> {
     }
 
     fn string(&mut self, maximum: usize) -> Result<String> {
+        String::from_utf8(self.string_bytes(maximum)?.to_vec())
+            .map_err(|_| corrupt("artifact string is not UTF-8"))
+    }
+
+    fn string_bytes(&mut self, maximum: usize) -> Result<&'a [u8]> {
         let length = self.u32()? as usize;
         if length == 0 || length > maximum {
             return Err(corrupt("artifact string length is invalid"));
         }
-        String::from_utf8(self.take(length)?.to_vec())
-            .map_err(|_| corrupt("artifact string is not UTF-8"))
+        self.take(length)
+    }
+
+    fn skip_string(&mut self, maximum: usize) -> Result<u64> {
+        u64::try_from(self.string_bytes(maximum)?.len())
+            .map_err(|_| corrupt("artifact string length overflow"))
+    }
+
+    fn skip_u64_array_exact(&mut self, expected: usize) -> Result<u64> {
+        let encoded = self.u64()?;
+        if encoded != u64::try_from(expected).map_err(|_| corrupt("array length overflow"))? {
+            return Err(corrupt("offset array length is invalid"));
+        }
+        self.take(
+            expected
+                .checked_mul(8)
+                .ok_or_else(|| corrupt("offset array size overflow"))?,
+        )?;
+        Ok(encoded)
+    }
+
+    fn skip_u32_array(&mut self, maximum: u64) -> Result<u64> {
+        let count = self.u64()?;
+        if count > maximum {
+            return Err(corrupt("artifact count exceeds configured limit"));
+        }
+        let count_usize = usize::try_from(count).map_err(|_| corrupt("array count overflow"))?;
+        self.take(
+            count_usize
+                .checked_mul(4)
+                .ok_or_else(|| corrupt("array size overflow"))?,
+        )?;
+        Ok(count)
     }
 
     fn flag(&mut self) -> Result<bool> {
@@ -335,6 +457,12 @@ impl<'a> Reader<'a> {
 
 fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("GRAPH_INDEX_CORRUPT", message)
+}
+
+fn checked_shape_add(current: u64, additional: u64) -> Result<u64> {
+    current
+        .checked_add(additional)
+        .ok_or_else(|| corrupt("artifact shape size overflow"))
 }
 
 #[cfg(test)]
