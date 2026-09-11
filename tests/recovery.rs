@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
-use std::io::{Seek, SeekFrom, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use cogniviumdb::model::{EvidenceInput, ObservationInput, TypedValue};
 use cogniviumdb::{Database, DatabaseConfig};
@@ -42,6 +42,36 @@ fn checksum_corruption_fails_closed() {
     file.write_all(b"X").unwrap();
     file.sync_all().unwrap();
     assert!(Database::open(DatabaseConfig::new(dir.path())).is_err());
+}
+
+#[test]
+fn administrative_verify_scrubs_deferred_active_base_payloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+    db.ingest("tenant", "deferred-verify", input()).unwrap();
+    db.checkpoint().unwrap();
+
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("base/MANIFEST.json")).unwrap()).unwrap();
+    let name = manifest["bases"][0]["file"]["name"].as_str().unwrap();
+    let path = dir.path().join("base").join(name);
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    let needle = b"recovery durable";
+    let offset = bytes
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .expect("raw durable record payload must be present");
+    file.seek(SeekFrom::Start(offset as u64)).unwrap();
+    file.write_all(&[bytes[offset] ^ 0x5a]).unwrap();
+    file.sync_all().unwrap();
+
+    assert!(db.verify().is_err());
 }
 
 #[test]

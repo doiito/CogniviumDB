@@ -468,6 +468,21 @@ impl LocalStorage {
         })
     }
 
+    /// Fully verifies every immutable file in one pinned active generation.
+    /// This read-only scrub never publishes, repairs or reclaims storage.
+    pub fn verify_active_files(&self) -> Result<()> {
+        let _maintenance = self.lock_maintenance_raw()?;
+        let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
+        let view = self.read_state()?.file_view.clone();
+        for base in &view.bases {
+            base.verify()?;
+        }
+        for run in &view.runs {
+            run.verify()?;
+        }
+        Ok(())
+    }
+
     pub fn maintenance_snapshot(&self) -> Result<StorageMaintenanceSnapshot> {
         let _maintenance = self.lock_maintenance_raw()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;

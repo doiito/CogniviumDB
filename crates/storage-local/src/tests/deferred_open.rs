@@ -163,13 +163,10 @@ fn deferred_base_reopen_delays_payload_corruption_until_hit_or_full_verify() {
             .code,
         "COLUMNAR_CORRUPT"
     );
-    {
-        let state = reopened.read_state().unwrap();
-        assert_eq!(
-            state.file_view.bases[0].verify().unwrap_err().code,
-            "COLUMNAR_CORRUPT"
-        );
-    }
+    assert_eq!(
+        reopened.verify_active_files().unwrap_err().code,
+        "COLUMNAR_CORRUPT"
+    );
     let metrics = reopened.maintenance_snapshot().unwrap();
     assert_eq!(metrics.segment_full_verifications, 1);
     assert_eq!(metrics.segment_full_verification_failures, 1);

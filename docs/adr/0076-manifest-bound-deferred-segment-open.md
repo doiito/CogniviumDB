@@ -41,6 +41,7 @@ manifest-bound 打开返回 `DeferredPayload` reader。它报告 Manifest 中的
 - v3 lazy point/batch/cursor 读取 payload 时继续通过现有共享 page reader 验证 encoded CRC、codec/version、decoded size/expansion 与 decoded CRC；任何错误只使整个调用失败，不返回部分 row。
 - full-row cache miss、`all_rows` 与 eager scan 读取完整 group，并验证 block CRC、所有 column CRC、payload page 和行级权威约束。
 - `verify()` 始终执行全段读取，重算完整文件 BLAKE3/CRC，并与 Manifest identity 比较；成功后不原地升级共享 reader 状态，避免并发调用把一次瞬时检查误作永久介质证明。
+- `LocalStorage::verify_active_files()` 在 maintenance 读锁与 maintenance I/O context 下固定当前不可变 FileReadView，逐一执行 Base `SegmentReader::verify()` 和 Run 外层+inner full verification；只读返回，不发布、不修复、不回收。`Database::verify()` 在 WAL sync 后先调用该物理校验，再验证 recovery pack/WAL 语义流，因此管理 CLI 的成功结果覆盖当前活动存储文件，而不是只覆盖日志。
 - 新 Base/Run 在 Manifest 发布前必须使用完整打开或显式 `verify()`；backup readback、`verify-backup`、迁移输入和 scrub 不得用延迟打开替代完整校验。
 - 普通启动只对活动、Manifest 绑定的 v3 Base/Run 使用延迟打开。Manifest 解析、长度/行数或 digest 算法/编码不合法时拒绝；digest/CRC 值是既有发布证明，普通启动不把未重算的相等关系表述为当前介质校验结果。
 

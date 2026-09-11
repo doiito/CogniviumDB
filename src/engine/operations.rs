@@ -398,6 +398,7 @@ impl Database {
             wal.sync()?;
             wal.snapshot()
         };
+        self.storage.verify_active_files().map_err(storage_error)?;
         recovery::verify_stream(
             &self.config,
             &expected,
