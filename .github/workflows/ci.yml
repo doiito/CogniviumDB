@@ -49,6 +49,10 @@ jobs:
       - run: cargo build --locked --workspace --profile production
       - name: Verify Rust, Go and Java 8 SDK contracts
         run: ./scripts/check-client-sdk.sh
+      - name: Verify C ABI headers, symbols, linking and sanitizers
+        env:
+          COGNIVIUM_ABI_LEAK_SANITIZER: '1'
+        run: ./scripts/check-client-abi.sh
       - name: Run cross-language SDK E2E on the native architecture
         run: ./scripts/test-client-sdk-e2e.sh
       - name: Run isolated publication fault and process recovery gates

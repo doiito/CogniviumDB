@@ -21,4 +21,4 @@
 
 本地结果只证明当前 x86-64 环境。原生 ARM64 结论必须以远端 native job 实际成功为准；cross compile 或模拟器不关闭门禁。SDK E2E 不是吞吐或介质性能实验，因此没有用它推断 HDD latency、压缩、CRC 或 SIMD 收益。
 
-当前只交付 ADR-0077 的 HTTP SDK 纵向切片。C ABI、Arrow C Stream、全部管理 endpoint 的 typed helper、包仓发布与长期兼容矩阵仍未完成，需求状态保持 `Partial`。
+本记录只证明 ADR-0077 的 HTTP SDK 纵向切片；C ABI 的独立证据见 [C ABI v1 验证记录](CLIENT_ABI_VERIFICATION.md)。Arrow C Stream、全部管理 endpoint 的 typed helper、包仓发布与长期兼容矩阵仍未完成，组合需求状态保持 `Partial`。

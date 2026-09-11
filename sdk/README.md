@@ -24,8 +24,15 @@ module 位于 `sdk/go`，最低语言版本为 Go 1.22。每次调用必须传�
 ./scripts/check-client-sdk.sh
 cargo build --locked --workspace --profile production --offline
 ./scripts/test-client-sdk-e2e.sh
+./scripts/check-client-abi.sh
 ```
 
 第一条命令执行 Rust tests/Clippy、Go test/vet/race、Java 8 `-Werror` 编译和 mock HTTP 负路径；第二条 E2E 使用仓库 `target/` 下的持久文件目录启动一个 production 服务实例，让 Rust、Go、Java 顺序验证鉴权、幂等 Resource、Memory、Outbox cursor，并在停服后执行离线校验。Linux x86-64 与原生 ARM64 CI 都运行相同门禁。
 
-当前 SDK 暴露 ingest、query、GraphRAG、answer verification、Resource、Memory 和 Outbox 的核心 helper，以及保留 JSON 的低层入口。Schema/index/semantic 管理 helper、发布制品签名和 C ABI/Arrow streaming 仍按 ADR-0077 分阶段交付，不应表述为已经完成。
+## C ABI v1
+
+冻结 header 位于 `crates/ffi/include/cogniviumdb.h`。ABI 只暴露非零 `uint64_t` handle、稳定 operation/status 数值和带 allocation token 的只读 buffer；Rust struct/allocator/capacity、trait object 与 panic payload不会跨界。`execute_json` 覆盖 query、ingest、GraphRAG、answer verification、Resource、Memory 和 Outbox 的 13 个 operation ID；写操作强制 envelope 携带幂等键。输入、结果、并发输入、数据库 handle 以及未释放输出的字节数和对象数均有独立硬上限，close/execute 通过 `Arc` 获取语义允许已开始调用完成而拒绝后续调用。
+
+`check-client-abi.sh` 验证 Rust 负路径与并发、C11/C++17 header、ABI manifest、共享/静态链接、动态符号 allowlist 及 ASan/UBSan。原生 CI 额外启用 LeakSanitizer。
+
+当前网络 SDK 暴露核心 helper 和保留 JSON 的低层入口；C ABI 完成相同核心纵向切片。Schema/index/semantic 管理 helper、发布制品签名、Arrow C Stream 和长期 ABI 兼容矩阵仍按 ADR-0077 分阶段交付，不应表述为已经完成。

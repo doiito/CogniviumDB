@@ -1,0 +1,5 @@
+cognivium_abi_version
+cognivium_v1_buffer_free
+cognivium_v1_close
+cognivium_v1_execute_json
+cognivium_v1_open

@@ -68,6 +68,14 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/backup-local \
   crates/recovery-pack-local
 
+gate_reject_matches 'architecture violation: C ABI unsafe escaped the audited adapter module' \
+  -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern' \
+  crates/ffi/src/lib.rs \
+  crates/ffi/src/dispatch.rs \
+  crates/ffi/src/failure.rs \
+  crates/ffi/src/registry.rs \
+  crates/ffi/src/types.rs
+
 cargo metadata --offline --no-deps --format-version 1 >/dev/null
 gate_reject_matches 'architecture violation: storage CRC must use the common checksum adapter' \
   -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local crates/recovery-pack-local Cargo.toml

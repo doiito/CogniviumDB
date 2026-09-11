@@ -1,0 +1,49 @@
+{
+  "abi_major": 1,
+  "abi_minor": 0,
+  "version_encoding": 65536,
+  "handle": "opaque_nonzero_u64",
+  "buffer_fields": ["data", "len", "allocation_id"],
+  "statuses": {
+    "ok": 0,
+    "invalid_argument": 1,
+    "invalid_handle": 2,
+    "invalid_operation": 3,
+    "database_error": 4,
+    "invalid_buffer": 5,
+    "internal_error": 6,
+    "resource_exhausted": 7,
+    "panic": 255
+  },
+  "limits": {
+    "open_config_bytes": 65536,
+    "execute_input_bytes": 16777216,
+    "execute_result_bytes": 67108864,
+    "inflight_input_bytes": 268435456,
+    "retained_output_bytes": 536870912,
+    "database_handles": 4096,
+    "retained_output_buffers": 65536
+  },
+  "operations": {
+    "query": 1,
+    "ingest": 2,
+    "graph_rag": 3,
+    "verify_answer": 4,
+    "upsert_resource": 5,
+    "get_resource": 6,
+    "delete_resource": 7,
+    "search_resources": 8,
+    "upsert_memory": 9,
+    "list_memories": 10,
+    "delete_memory": 11,
+    "outbox": 12,
+    "ack_outbox": 13
+  },
+  "exports": [
+    "cognivium_abi_version",
+    "cognivium_v1_buffer_free",
+    "cognivium_v1_close",
+    "cognivium_v1_execute_json",
+    "cognivium_v1_open"
+  ]
+}

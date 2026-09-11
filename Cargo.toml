@@ -33,6 +33,7 @@ members = [
     "crates/backup-local",
     "crates/recovery-pack-local",
     "crates/client",
+    "crates/ffi",
 ]
 resolver = "3"
 

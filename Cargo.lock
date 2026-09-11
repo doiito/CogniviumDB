@@ -323,6 +323,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-ffi"
+version = "0.1.0"
+dependencies = [
+ "cogniviumdb",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cognivium-graph-topology"
 version = "0.1.0"
 dependencies = [

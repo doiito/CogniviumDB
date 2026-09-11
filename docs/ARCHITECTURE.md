@@ -71,6 +71,8 @@ planner 只排序 borrowed ordinal 并以完整 `ResourceId` 去重，最终按�
 - `engine`：对外 facade 和单提交器装配根；内部按 knowledge、semantic、resources、indexes、query、persistence、operations、statistics 模块隔离幂等状态、索引水位、门禁、时态读取、checkpoint、备份与校验；query 再按 access session、scalar constraint 规范化和 relationship seek 拆分，statistics 的 typed temporal 与 scalar ordered delta 位于独立子模块；Claim 图 handle 与全文/向量共享 generation、水位、隔离和自愈生命周期。
 - `retrieval`：Unicode 文本词项/中文二元组、精确余弦、RRF 融合、CSR/CSC provider 或确定性权威回退的受预算图扩展、证据打包。
 - `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。
+- `client`：不依赖 Engine/storage/index 的 Rust async HTTP SDK；Transport SPI、版本协商、同 origin、TLS、幂等和有限响应读取保持在客户端边界。
+- `ffi`：唯一允许受审计 `unsafe` 的 C ABI adapter；opaque database/buffer registry、输入/结果/retained hard limit 和 JSON operation dispatch 分模块实现，不暴露 Rust 布局或 allocator。
 - `cogniviumd`：serve、verify、checkpoint、backup 管理命令。
 
 ## 写路径

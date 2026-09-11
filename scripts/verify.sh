@@ -6,6 +6,7 @@ cargo clippy --workspace --all-targets --offline -- -D warnings
 cargo test --workspace --all-targets --offline
 cargo build --locked --workspace --profile production --offline
 ./scripts/check-client-sdk.sh
+./scripts/check-client-abi.sh
 ./scripts/check-architecture.sh
 ./scripts/check-formal-docs.sh
 ./scripts/test-publication-faults.sh
