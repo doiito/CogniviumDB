@@ -228,11 +228,6 @@ fn parse_group_deferred(
         .checked_add(BLOCK_HEADER_LEN)
         .ok_or_else(|| corrupt("v3 descriptor offset overflow"))?;
     let descriptors = read_region(source, region, descriptor_offset, descriptor_len, memory)?;
-    let footer_offset = absolute_offset
-        .checked_add(block_len - BLOCK_FOOTER_LEN)
-        .ok_or_else(|| corrupt("v3 footer offset overflow"))?;
-    let footer = read_region(source, region, footer_offset, BLOCK_FOOTER_LEN, memory)?;
-    validate_group_footer(&footer, block_len, &descriptors, declared_crc)?;
     let locations = parse_column_locations(
         &descriptors,
         column_count,
@@ -319,6 +314,13 @@ fn parse_group_deferred(
     }
     let membership_digest =
         verify_membership(source, region, &locations, &headers, codecs, memory)?;
+    // Keep cold-HDD reads monotonic within a group: the footer physically follows
+    // authority metadata, skipped payload pages and the optional membership column.
+    let footer_offset = absolute_offset
+        .checked_add(block_len - BLOCK_FOOTER_LEN)
+        .ok_or_else(|| corrupt("v3 footer offset overflow"))?;
+    let footer = read_region(source, region, footer_offset, BLOCK_FOOTER_LEN, memory)?;
+    validate_group_footer(&footer, block_len, &descriptors, declared_crc)?;
     let decoded_estimated_bytes = decoded_headers_estimate(&headers, &ranges)?;
     if decoded_estimated_bytes > limits.max_decoded_row_group_bytes {
         return Err(limit(

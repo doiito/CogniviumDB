@@ -11,6 +11,7 @@ use crate::model::{PayloadCompression, RowOperation};
 #[derive(Debug)]
 struct CountingSource {
     bytes: Mutex<Vec<u8>>,
+    reads: Mutex<Vec<(u64, usize)>>,
     calls: AtomicU64,
     read_bytes: AtomicU64,
 }
@@ -19,6 +20,7 @@ impl CountingSource {
     fn new(bytes: Vec<u8>) -> Self {
         Self {
             bytes: Mutex::new(bytes),
+            reads: Mutex::new(Vec::new()),
             calls: AtomicU64::new(0),
             read_bytes: AtomicU64::new(0),
         }
@@ -26,6 +28,10 @@ impl CountingSource {
 
     fn flip(&self, offset: usize) {
         self.bytes.lock().unwrap()[offset] ^= 0x5a;
+    }
+
+    fn reads(&self) -> Vec<(u64, usize)> {
+        self.reads.lock().unwrap().clone()
     }
 }
 
@@ -36,6 +42,7 @@ impl ByteSource for CountingSource {
 
     fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
         self.calls.fetch_add(1, Ordering::Relaxed);
+        self.reads.lock().unwrap().push((offset, buffer.len()));
         let start = usize::try_from(offset)
             .map_err(|_| Error::new(ErrorKind::InvalidInput, "offset overflow"))?;
         let end = start
@@ -159,6 +166,21 @@ fn deferred_open_skips_payload_and_preserves_point_batch_and_verify() {
         assert!(
             usage.deferred_open_payload_bytes > 500_000 || compression != PayloadCompression::Raw
         );
+        let opening_reads = deferred_source.reads();
+        for group in full.groups.iter() {
+            let start = group.offset as u64;
+            let end = start + group.length as u64;
+            let offsets = opening_reads
+                .iter()
+                .filter(|(offset, _)| start <= *offset && *offset < end)
+                .map(|(offset, _)| *offset)
+                .collect::<Vec<_>>();
+            assert!(offsets.len() >= 5);
+            assert!(
+                offsets.windows(2).all(|pair| pair[0] <= pair[1]),
+                "deferred group reads must move monotonically for HDD: {offsets:?}"
+            );
+        }
 
         let ids = [
             ResourceId::parse("deferred-0002").unwrap(),
