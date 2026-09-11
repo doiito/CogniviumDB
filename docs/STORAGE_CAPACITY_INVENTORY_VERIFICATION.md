@@ -18,6 +18,8 @@ storage-local 针对性套件为 109 passed、12 ignored。新增覆盖 root+qua
 
 2026-09-11 对实现提交 `8c84028` 加本记录候选文档执行完整 `./scripts/verify.sh`：固定 gate-tool 自测、fmt、严格 Clippy、workspace all-target tests、locked production build、架构/3,000 行/safe-core/正式文档、Storage/WAL/recovery-pack/backup 的故障与独立进程矩阵、实际旧 writer 兼容以及六轮 HTTP E2E 全部通过。该结果来自本地 x86-64，不代替原生 ARM64 job。
 
+GitHub Actions [run 34552444684](https://github.com/doiito/CogniviumDB/actions/runs/34552444684) 对提交 `660d446` 的 `quality-x86-64`、`quality-arm64` 与 `audit` 均在任何 step 启动前结束，三个 job 的 annotation 一致报告近期账户付款失败或 spending limit 需要提高；跨架构 portable job 因上游未运行而 skipped。该红灯是外部 billing 阻塞，不解释成源码测试失败，也不把原生 ARM64 或跨架构互换门禁降级为通过。
+
 ## 持久 ext4 production A/B
 
 - 原始报告：[2026-09-11-storage-operation-capacity-inventory-ab.json](performance-reports/2026-09-11-storage-operation-capacity-inventory-ab.json)。
