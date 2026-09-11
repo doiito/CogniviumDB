@@ -1,6 +1,6 @@
 # ADR 0078：安全 LZ4 页 Codec 与 HDD 启用门禁
 
-- 状态：Accepted，设计冻结；实现与目标介质认证待完成
+- 状态：Implemented for explicit opt-in；本机 x86-64 功能与持久工作盘验证完成，物理 HDD/原生 ARM64 性能认证待完成
 - 日期：2026-09-11
 - 关联：ADR-0031、0048、0058、0066、0067；HDD 压缩、跨架构格式与资源治理
 
@@ -73,6 +73,14 @@ component benchmark 必须在 `/dev-data` 下的持久文件系统运行，禁�
 ## 与 I/O 后端的关系
 
 LZ4 只改变页编码。blocking positioned I/O 仍是权威默认；io_uring、预取与 Direct I/O 有独立的队列、buffer lifetime、取消、short completion、durability 和故障恢复证明。只有目标 HDD 的实际读取字节、P95/P99、CPU、queue wait 和维护干扰共同改善时，才分别启用这些 backend。不得用压缩收益推断异步 I/O 收益，也不得同时改变 codec 与 I/O backend 后归因给其中一项。
+
+## 实现与当前裁决
+
+`page-codec` 已实现 `(3,1)`、large table 会话、checked 最大输出、精确解码长度和固定内存账本；Columnar v3、recovery pack、Engine 资源预检、CLI、usage 指标及 auto/portable CRC E2E 已接入。Columnar 和 recovery pack 各有固定 digest，既有 Raw/Zstandard digest 保持不变；恢复包还拒绝 descriptor 与非 Raw 页 codec 错绑。架构门禁要求依赖只存在于共通 codec crate，并冻结安全 feature 集合。
+
+[验证记录](../LZ4_CODEC_VERIFICATION.md)保存本机正确性和三份 30 样本报告。x86-64 `/dev/sdd1` ext4 的 fresh-file+`fsync` 对照中，可压缩 2 MiB group 使用 16/32/64 KiB 页时，LZ4 相对 Raw 的 encode/write/sync 配对均值分别改善 49.98%/46.36%/46.69%，文件约减少 97.8%/98.2%/98.4%；warm reopen/decode 均值改善 40.93%/44.61%/37.72%。高熵和本次 mixed 输入都被 prescreen 拒绝并保持逐 byte Raw，LZ4 的时间区间跨零。
+
+这些数字来自 WSL2 `ROTA=1 Virtual Disk`，所有 read physical bytes 为零；它们证明候选实现和软件 I/O/空间效果，不是物理 HDD cold-read 认证。CPU 对照还显示 LZ4 并非在所有页长、encode/decode 方向都优于低等级 Zstandard，所以两者都只保留显式策略，默认维持 Raw。原生 ARM64 CI 尚未取得本提交的成功结果，不能据固定 digest 或 cross compile 宣称硬门禁关闭。
 
 ## 实施顺序
 

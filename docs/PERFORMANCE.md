@@ -590,3 +590,11 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 | sparse / 1,024 | 49.791 ms / 828.4 µs | -98.40%，-98.47%～-98.33% | 30,720 / 60 | 30,720 / 1,920 |
 
 单 ID batch 有约 10% 固定开销，所以保留独立 `get_row`；16 个以上的本组数据满足预定区间门槛。稀疏 case 没有跨未请求 page gap 合并，page calls 保留实际离散页数量。所有 process physical read bytes 均为零，主机是非独占 x86-64 WSL2 Virtual Disk；结果只证明持久文件 warm-cache 下消除了重复 metadata/source/page decode，不能声称物理 HDD 寻道或 cold-cache SLA。真实 HDD cold/warm、并发 checkpoint/compaction P99、超内存和原生 ARM64 仍是硬门禁；完整语义、测试与复现见 [Storage 批量点查验证](STORAGE_POINT_BATCH_VERIFICATION.md)。
+
+### 可选 LZ4 页 codec 对照（ADR-0078）
+
+日期：2026-09-11。完整原始报告、环境、正确性与复现见 [LZ4 验证记录](LZ4_CODEC_VERIFICATION.md)。production profile 在 `/dev/sdd1` ext4 的 fresh file 上执行 16/32/64 KiB × repeated/mixed/random × Raw/LZ4/Zstandard，每策略 30 个轮换样本；写范围包含完整 group encode/CRC/write/`sync_all`，读范围为立即重开后的权威 decode/CRC。
+
+repeated 的 2.12 MB Raw group 使用 LZ4 后为 46,137/38,329/34,361 B；write+sync 相对 Raw 配对均值改善 49.98%/46.36%/46.69%，warm reopen/decode 改善 40.93%/44.61%/37.72%，全部区间上界小于零。Zstandard 文件更小，64 KiB 的整体写/读也更优；CPU-only 对照显示 LZ4 主要在 16/32 KiB encode 较快，decode 并非更快。mixed/random 被 adaptive prescreen 拒绝并生成逐 byte Raw，LZ4 的时间区间跨零。
+
+设备是 WSL2 `ROTA=1 Virtual Disk`，主机非独占且 read physical bytes 全为零；因此只把 LZ4保留为显式候选，默认仍为 Raw。该证据不关闭物理 HDD cold/warm、超缓存、维护干扰、长稳或原生 ARM64 门禁，也不授权启用 io_uring、Direct I/O 或自定义 SIMD。

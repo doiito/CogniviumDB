@@ -8,7 +8,7 @@
 
 三种策略写入完全相同的 IEEE CRC，切换策略或 x64/ARM64 恢复不要求格式迁移；CRC32C 不是可替换选项。Raw 页去重校验不会取消 decoded CRC 验证；压缩页仍分别校验前后字节。自检不能替代文件完整性验证、备份和故障测试。
 
-页压缩通过不可变 `PageCodecRegistry` 注入 Columnar reader/writer；注册身份是稳定非零 `(id,version)`，扩展 ID 从 1024 开始，重复、越界、不可逆空输入或未注册 codec 均拒绝。CLI 当前只开放已认证的 raw/adaptive 策略；自定义算法是显式库集成能力，不能靠部署时注册使旧恢复包格式接受新 ID。新增算法必须给出 scratch 上限、跨架构互换和目标介质数据，未通过时不得作为默认值。
+页压缩通过不可变 `PageCodecRegistry` 注入 Columnar reader/writer；注册身份是稳定非零 `(id,version)`，扩展 ID 从 1024 开始，重复、越界、不可逆空输入或未注册 codec 均拒绝。CLI 开放 `raw`、`adaptive-zstd-level1` 和 `adaptive-lz4-fast`；后两者都是显式候选，不是默认授权。自定义算法是显式库集成能力，不能靠部署时注册使恢复包格式接受新 ID。新增算法必须给出 scratch 上限、跨架构互换和目标介质数据，未通过时不得作为默认值。
 
 HDD 规格见 ADR-0048。32 KiB 页/1 MiB extent 是当前实现起点，不是所有 HDD 的最优值；页和连续读取粒度分别配置。未经实测不提高默认压缩等级或设备队列。性能报告必须标明物理介质/虚拟化、缓存温度及实际读写；当前开发工作盘 ROTA=1/Virtual Disk 不能作为真实机械盘认证。局部 checkpoint 已实现；全进程资源与按盘调度只完成首批接入，不按参考预算表直接声称支持 1 GiB 超内存生产库。
 
@@ -80,7 +80,7 @@ ADR-0057 的 `--recovery-proof-budget-bytes` / `COGNIVIUM_RECOVERY_PROOF_BUDGET_
 
 `checkpoint` 在固定 commit sequence 生成按 ResourceID 范围排序的不可变 Base segments，逐个校验并同步后原子切换 base Manifest；随后顺序读取旧恢复根生成 `1..H` 不可变 recovery pack，完整回读，并逐记录与 storage durable_record 交叉证明，最后才原子发布 WAL Manifest v3 锚点。新 Manifest 持久后只回收不再引用的规范 pack/WAL 文件并同步目录；回收失败形成 `wal_reclaim_pending/recovery_pack_reclaim_pending` 债务而不否定逻辑 checkpoint，启动会在验证活动根以后重试。`wal_reclaimed_segments/bytes_total` 和 `recovery_pack_reclaimed_files/bytes_total` 是软件文件计数，不冒充设备 I/O。
 
-恢复包默认 64 KiB page、Raw，文件/page/record 均有 CRC-32/ISO-HDLC，文件身份另用 BLAKE3；CRC 复用全局 `auto|portable|hardware` 内核，`auto` 只在运行架构具备受支持指令时选择硬件路径，持久结果在 x64/ARM64 相同。已用真实目标数据和介质验证后，可对服务或 checkpoint 显式设置 `--recovery-pack-compression adaptive-zstd-level1`（环境变量 `COGNIVIUM_RECOVERY_PACK_COMPRESSION`）；只有节省达到阈值且满足膨胀比例时才逐页采用 level 1，否则保持 Raw。页、单记录、文件、记录数、目录项、最大膨胀比和最小节省分别有同名前缀的 `--recovery-pack-*` 参数及 `COGNIVIUM_RECOVERY_PACK_*` 环境变量。不应仅凭 CPU benchmark 开启压缩、io_uring 或 Direct I/O；需在目标物理 HDD、x64/ARM64、冷热缓存与并发负载上比较 checkpoint 持锁时间及恢复 P99。
+恢复包默认 64 KiB page、Raw，文件/page/record 均有 CRC-32/ISO-HDLC，文件身份另用 BLAKE3；CRC 复用全局 `auto|portable|hardware` 内核，`auto` 只在运行架构具备受支持指令时选择硬件路径，持久结果在 x64/ARM64 相同。已用目标数据和介质验证后，可对服务或 checkpoint 显式设置 `--recovery-pack-compression adaptive-zstd-level1|adaptive-lz4-fast`（环境变量 `COGNIVIUM_RECOVERY_PACK_COMPRESSION`）；只有节省达到阈值且满足膨胀比例时才逐页采用压缩，否则保持 Raw。页、单记录、文件、记录数、目录项、最大膨胀比和最小节省分别有同名前缀的 `--recovery-pack-*` 参数及 `COGNIVIUM_RECOVERY_PACK_*` 环境变量。不应仅凭 CPU benchmark 开启压缩、io_uring 或 Direct I/O；需在目标物理 HDD、x64/ARM64、冷热缓存与并发负载上比较 checkpoint 持锁时间及恢复 P99。
 
 `backup` 持有提交锁与 storage maintenance lease，固定活动 recovery pack、连续 WAL 尾部、活动 Base/Run 与未回收索引 generation。独立 provider 使用 64 KiB 缓冲复制并核对来源证明，逐文件同步及有界读回校验，再联合核对目标 pack+WAL 的 `1..H` 完整边界和 snapshot；从叶到根同步目录和输出父目录后，原子发布并同步 `BACKUP-MANIFEST.json`。这是可在线调用但阻塞新提交的全备份，不是无阻塞增量归档。
 
@@ -88,13 +88,13 @@ ADR-0057 的 `--recovery-proof-budget-bytes` / `COGNIVIUM_RECOVERY_PROOF_BUDGET_
 
 恢复前先执行 `cogniviumd verify-backup --directory <不可变备份>`：有界检查 v1 清单、实际文件集合、size/BLAKE3；拒绝未知字段/版本、重复键、额外或缺失文件、链接/特殊文件和预算溢出。它不会打开数据库、创建 LOCK 或修复；唯一运行时文件例外是根 `LOCK`（至多 32 字节的数字/换行），空目录允许但计入预算。报告 `scope=file-integrity`，不代表业务语义或硬件断电认证。把通过校验的备份复制到新恢复目录后，再运行常规 `verify` 和业务恢复演练，最后切换服务；不要覆盖活动目录。常规 `verify` 会打开数据库，可能恢复/重建文件，不能替代上述原备份只读检查。详见 ADR-0056。
 
-新checkpoint使用Columnar Base v3与Manifest v4。默认payload页为32 KiB、合并读取extent为1 MiB、压缩为raw；已在目标工作负载完成认证的部署可显式选择adaptive Zstandard level 1，高熵或节省不足12.5%的页会自动回退raw。incremental encoder内存只保留一个row group，按ResourceID history原子切段；发布前会逐个重开并深度校验descriptor、page双CRC与MVCC顺序，先发布不可变`.cvseg`/必要residual run，再原子替换`base/MANIFEST.json`；旧snapshot通过`Arc` view继续读取原视图。备份开始前重新验证Manifest的精确Base/run集合、文件类型、resource/commit coverage、长度、CRC和强摘要，损坏时fail-closed。既有Columnar v2、v1 JSON、扁平v2和单Base v3 Manifest可打开，并在下一次checkpoint自然迁移。
+新checkpoint使用Columnar Base v3与Manifest v4。默认payload页为32 KiB、合并读取extent为1 MiB、压缩为raw；已在目标工作负载完成认证的部署可显式选择adaptive Zstandard level 1或LZ4 fast block，高熵或节省不足12.5%的页会自动回退raw。incremental encoder内存只保留一个row group，按ResourceID history原子切段；发布前会逐个重开并深度校验descriptor、page双CRC与MVCC顺序，先发布不可变`.cvseg`/必要residual run，再原子替换`base/MANIFEST.json`；旧snapshot通过`Arc` view继续读取原视图。备份开始前重新验证Manifest的精确Base/run集合、文件类型、resource/commit coverage、长度、CRC和强摘要，损坏时fail-closed。既有Columnar v2、v1 JSON、扁平v2和单Base v3 Manifest可打开，并在下一次checkpoint自然迁移。
 
 `/metrics.storage_payload_codec` 汇总当前活动 Base/Run reader 打开及随后读取实际发生的 `raw_pages/compressed_pages`、预筛选/尝试/接受/回退、encoded/decoded CRC calls/bytes、codec input/output/failures 与错误。reader 被维护切换后计数随活动视图更新，不是进程永久累计值；编码侧同口径由库接口 `SegmentEncodeStats.payload_codec` 随每个输出返回，调用方必须在自己的维护/作业账本中持久汇总。计数是不读逐页时钟的工作量，不等于 CPU 时间或物理盘字节；`encoded_crc_calls = raw_pages + compressed_pages`、`decoded_crc_calls = compressed_pages` 应持续成立，异常表示实现或采集漂移。
 
 ADR-0045 引入逻辑对象投影：旧库首次 `Database::open`（包括通过该入口运行的离线命令）会检查 coverage；缺失或落后时由已校验的事务历史生成 Resource/Claim 对象与历史 closure，流式重写 Base 并原子切换 Manifest，不增加业务 commit。升级前保留完整备份并预留旧活动集合与新输出同时存在的空间。迁移中途失败不覆盖冲突版本，未引用输出由正常 orphan 协调处理；未知投影版本、coverage 超前或现有对象内容冲突会阻止启动。不要手工修改 coverage 来跳过迁移。当前迁移仍需要完整 Engine 恢复及历史键/引用排序内存，不适用于宣称已完成的超内存部署；降级使用升级前完整备份，不在活动目录混用新旧 writer。
 
-服务与离线checkpoint均接受`--payload-compression raw|adaptive-zstd-level1`、`--payload-page-bytes`和`--read-extent-bytes`；服务对应环境变量为`COGNIVIUM_PAYLOAD_COMPRESSION`、`COGNIVIUM_PAYLOAD_PAGE_BYTES`和`COGNIVIUM_READ_EXTENT_BYTES`。limits不合法会在开库前失败。压缩只影响后续新写Base/run，reader始终按每页持久codec读取已有混合文件。变更生产参数前先用相同数据分布和持久介质运行columnar benchmark，并保留raw回滚配置。
+服务与离线checkpoint均接受`--payload-compression raw|adaptive-zstd-level1|adaptive-lz4-fast`、`--payload-page-bytes`和`--read-extent-bytes`；服务对应环境变量为`COGNIVIUM_PAYLOAD_COMPRESSION`、`COGNIVIUM_PAYLOAD_PAGE_BYTES`和`COGNIVIUM_READ_EXTENT_BYTES`。limits不合法会在开库前失败。压缩只影响后续新写Base/run，reader始终按每页持久codec读取已有混合文件。变更生产参数前先用相同数据分布和持久介质运行columnar benchmark，并保留raw回滚配置；当前共享虚拟盘数据不授权切换默认值。
 
 post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run；相邻同层 run 达到 fan-in 后由流式 k-way compaction 级联合并。维护快照区分 logical head、Base watermark、durable delta watermark、Base 段/行/bytes 分布、point 路由触碰数、row-group cache occupancy/eviction、checkpoint 与 compaction 输入/输出/缓冲/耗时、各 level 文件、retired debt、lease skip、quarantine/purge、活动/受管 bytes、物理放大和最近错误。新 Manifest 切换后，旧 Base/run 等 reader lease 释放才移入 `base/quarantine/`，再按 grace、文件数和字节预算有界删除；启动会协调严格受管 orphan，未知文件、symlink、特殊文件或目录使启动 fail-closed。备份在复制完整活动集合期间持有 maintenance lease。达到 memtable/run/Base 或目录 bytes/entry hard limit 时返回可重试 backpressure，失败维护不改变活动 Manifest。不得手工删除 Base/run/quarantine/WAL 文件或编辑 Manifest。
 
