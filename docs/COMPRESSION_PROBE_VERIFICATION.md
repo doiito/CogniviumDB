@@ -16,7 +16,7 @@
 
 `TMPDIR=/dev-data/ai-test/project_report/td_agent/.cognivium-test-tmp ./scripts/verify.sh` 已在允许本地回环 socket 的执行边界以退出码 0 通过：format、workspace Clippy/tests、locked production build、Rust/Go/Java 8 SDK、C11/C++17 ABI 与 ASan/UBSan/LSan=0、发布/WAL/备份/恢复故障注入、实际旧 writer，以及 Raw/Zstandard/LZ4 × auto/portable CRC 的八组服务 E2E。架构门禁同时确认跨语言源码文件均不超过 3000 行、依赖方向和 safe-core 边界成立；正式文档引用门禁通过。
 
-原生 x86-64/ARM64 CI 已配置为阻断矩阵，但本轮提交还没有两侧成功运行记录，不能用本机固定决策、cross compile 或 QEMU 代替原生 ARM64 结论。目标物理 HDD 的 cold/warm、超内存、维护干扰和长期稳定性也仍为开放门禁。
+原生 x86-64/ARM64 CI 已配置为阻断矩阵，但提交 `393e6f8` 的 [CI run 34597277535](https://github.com/doiito/CogniviumDB/actions/runs/34597277535) 没有执行产品步骤：`quality-x86-64`、`quality-arm64`、`audit` 均为 `steps=[]`、`runner_id=0`，check-run 注解明确指出账户近期付款失败或 spending limit 需要提高；跨架构 consumer 随之 skipped。这是外部 runner/计费阻断，不是产品测试失败，也不能记为通过。不能用本机固定决策、cross compile 或 QEMU 代替原生 ARM64 结论。目标物理 HDD 的 cold/warm、超内存、维护干扰和长期稳定性也仍为开放门禁。
 
 ## Probe-only CPU 对照
 
