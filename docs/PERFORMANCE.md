@@ -566,3 +566,19 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 | 4,096 / 128 | 553.847 / 6.247 ms | -98.87%，-98.92%～-98.81% | 3,840 / 30 |
 
 4,096-entry × 16/128 的软件 metadata operation 从 2,001,840/16,231,680 降为相同的 124,890，满足 95% 区间上界小于零的预定门槛。单次准入扫描数和 metadata operation 相同，区间跨零，没有宣称单输出提速。所有 process physical read bytes 为零，宿主非独占，因此只证明持久 ext4 warm-cache 下消除了 `O(outputs × entries)` 重扫，不是物理 HDD cold-cache、维护干扰 P99 或 ARM64 认证。完整语义与复现见 [Storage 容量清单验证](STORAGE_CAPACITY_INVENTORY_VERIFICATION.md)。
+
+### Storage 有界批量点查 A/B（ADR-0075）
+
+日期：2026-09-11。原始报告：[storage-point-batch-ab.json](performance-reports/2026-09-11-storage-point-batch-ab.json)，SHA-256 `540b197500392f8b318d7f8ce73c54b03580b24a97cd44bf97f08592dfc32c71`，绑定完整实现提交 `090ba02110c3642ab58cb126302060912ce79b2d`。production profile、持久 `/dev/sdd1` ext4、4,096 × 512 B、2,048-row group、32 KiB page、1 MiB extent、decoded cache 1 B；每个 case 30 对交替 repeated `get_row` / `get_rows`，逐轮对拍完整结果。
+
+| 分布 / ID | repeated / batch P50 | batch 配对均值变化与 95% 区间 | repeated / batch metadata calls | repeated / batch page calls |
+|---:|---:|---:|---:|---:|
+| dense / 1 | 44.8 / 49.3 µs | +10.06%，+7.72%～+12.75% | 30 / 30 | 30 / 30 |
+| dense / 16 | 731.0 / 56.2 µs | -92.16%，-92.35%～-91.92% | 480 / 30 | 480 / 30 |
+| dense / 128 | 5.834 ms / 89.9 µs | -98.41%，-98.44%～-98.37% | 3,840 / 30 | 3,840 / 60 |
+| dense / 1,024 | 48.682 ms / 449.4 µs | -99.06%，-99.10%～-99.02% | 30,720 / 30 | 30,720 / 480 |
+| sparse / 16 | 769.5 / 156.8 µs | -79.63%，-79.79%～-79.47% | 480 / 60 | 480 / 480 |
+| sparse / 128 | 6.246 ms / 395.5 µs | -93.41%，-93.66%～-93.14% | 3,840 / 60 | 3,840 / 1,920 |
+| sparse / 1,024 | 49.791 ms / 828.4 µs | -98.40%，-98.47%～-98.33% | 30,720 / 60 | 30,720 / 1,920 |
+
+单 ID batch 有约 10% 固定开销，所以保留独立 `get_row`；16 个以上的本组数据满足预定区间门槛。稀疏 case 没有跨未请求 page gap 合并，page calls 保留实际离散页数量。所有 process physical read bytes 均为零，主机是非独占 x86-64 WSL2 Virtual Disk；结果只证明持久文件 warm-cache 下消除了重复 metadata/source/page decode，不能声称物理 HDD 寻道或 cold-cache SLA。真实 HDD cold/warm、并发 checkpoint/compaction P99、超内存和原生 ARM64 仍是硬门禁；完整语义、测试与复现见 [Storage 批量点查验证](STORAGE_POINT_BATCH_VERIFICATION.md)。

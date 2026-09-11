@@ -1,6 +1,6 @@
 # ADR 0075：有界批量点查与页合并物化
 
-- 状态：Accepted
+- 状态：Implemented
 - 日期：2026-09-11
 - 关联：ADR-0045、0048～0052、0068～0069；HDD 分级读取、全局内存预算、快照权威读
 
@@ -112,3 +112,11 @@ storage metrics 增加 batch requests、input IDs、unique IDs、deduplicated ID
 ## 非目标
 
 本 ADR 不实现网络批量 HTTP 协议、分级目录页新格式、跨请求持久 payload cache、异步 runtime、远程对象存储 range coalescing，也不改变 CRC、压缩或 SIMD 默认策略。
+
+## 实现与证据
+
+- 设计提交 `d8379ba`；生产实现与 benchmark 提交 `090ba02`。
+- `SnapshotReader` 提供兼容 fallback 和可选 deadline；local provider 以 `max_point_batch_rows`、`max_point_batch_materialized_bytes` 约束排序、路由、唯一 winner、最终 owned rows 与 slots 的保守峰值。
+- file-view 对唯一 ID 执行 Delta/Run/Base coverage 路由；Columnar batch primitive 对同 group 单读 metadata、共享 page reader，连续请求页在 `max_read_extent_bytes` 内合并，未请求 page gap 不预读。
+- API、v2/v3、filter、Raw/压缩、cache、跨 group MVCC、tombstone、重复/乱序输入、旧 snapshot/reopen、deadline、精确 bytes 边界及稀疏页 I/O 均有自动化 oracle；完整故障、兼容与六轮 HTTP E2E 未减少。
+- 持久 ext4 production A/B 及适用边界见 [Storage 批量点查验证](../STORAGE_POINT_BATCH_VERIFICATION.md)。

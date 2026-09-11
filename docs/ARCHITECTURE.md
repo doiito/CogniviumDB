@@ -34,6 +34,12 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 
 [ADR-0074](adr/0074-operation-scoped-storage-capacity-inventory.md)在 maintenance mutex 内建立短寿命 `OutputInventory`：一次 root+quarantine 流式 fold 同时得到受管 bytes/entries 和最大占用 generation，Base/Run 在 staged create 前按最坏文件+link+Manifest 峰值准入，编码后以实际 bytes 在 hard-link 前推进。freeze、每次 compaction、global/history/range checkpoint 各持有一份清单；错误或 crash 后丢弃，下一操作从 namespace 重建。它不是持久格式或第二权威，通用 `metadata_io` 仍不解析业务文件名。
 
+## 有界批量点查
+
+[ADR-0075](adr/0075-bounded-page-coalesced-point-batch.md)把批量点查分为三个可复用边界：`SnapshotReader` 定义兼容 fallback、调用 deadline 和稳定结果顺序；`FileReadView` 负责 Delta→Run→Base 的 MVCC 路由、覆盖水位和 tombstone 阻断；`SegmentReader` 负责 group 内有序 ID 查找、单遍权威 metadata 解码及共享 payload reader 的页物化。provider 可只实现单点接口，local provider 才启用优化路径，因而不把文件布局泄漏到通用 API。
+
+planner 只排序 borrowed ordinal 并以完整 `ResourceId` 去重，最终按输入顺序展开重复结果。`max_point_batch_rows` 约束 ordinal、route、winner、reader bucket 和 output slots；`max_point_batch_materialized_bytes` 对唯一中间 rows、重复展开后的最终 owned rows 与固定 slots 做 checked、保守峰值准入。页物化只合并相同或实际相邻的请求页，并受 `max_read_extent_bytes` 限制；不得跨未请求 gap 投机读取。deadline 在 source、group、range 和 extent 边界复核，任何拒绝或损坏使整个调用失败，不返回部分结果。现有 `get_row` 不经 batch planner，避免单 ID 固定开销。
+
 完整 workspace 边界、依赖方向和扩展约束以 [DESIGN.md](DESIGN.md) 为准；索引能力协商、生命周期和水位协议以 [INDEX_SPI.md](INDEX_SPI.md) 为准。
 
 - `model`：稳定 API 数据模型、ID、状态机、双时态和值类型。
