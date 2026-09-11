@@ -28,6 +28,7 @@ use cognivium_vector_graph::DeterministicLayeredGraph;
 use serde_json::{Value, json};
 
 const SAMPLES: usize = 30;
+const APPLY_SAMPLES: usize = 300;
 const INNER_ESTIMATES: usize = 32;
 const RESERVATION_ITERATIONS: usize = 4_096;
 const RUNTIME_LIMIT: usize = 1024 * 1024 * 1024;
@@ -83,6 +84,7 @@ fn persistent_provider_memory_governance_cost() {
             "source_dirty":!command("git", &["status", "--porcelain"]).unwrap().is_empty(),
             "environment":environment,
             "samples_per_case":SAMPLES,
+            "apply_samples_per_case":APPLY_SAMPLES,
             "estimator_iterations_per_sample":INNER_ESTIMATES,
             "reservation_iterations_per_sample":RESERVATION_ITERATIONS,
             "runtime_limit_bytes":RUNTIME_LIMIT,
@@ -478,9 +480,10 @@ fn apply_samples(case: &Case, runtime: &IndexMemoryRuntime) -> Value {
         .unwrap()
         .0;
     let build_admissions = runtime.snapshot().build_admissions;
-    let mut raw_samples = Vec::with_capacity(SAMPLES);
-    let mut governed_samples = Vec::with_capacity(SAMPLES);
-    for sample in 0..SAMPLES {
+    let apply_admissions = runtime.snapshot().apply_admissions;
+    let mut raw_samples = Vec::with_capacity(APPLY_SAMPLES);
+    let mut governed_samples = Vec::with_capacity(APPLY_SAMPLES);
+    for sample in 0..APPLY_SAMPLES {
         let delta = update_delta(case, sample);
         for mode in [sample % 2, (sample + 1) % 2] {
             let started = Instant::now();
@@ -502,7 +505,10 @@ fn apply_samples(case: &Case, runtime: &IndexMemoryRuntime) -> Value {
     drop(raw);
     drop(governed);
     assert_eq!(runtime.snapshot().build_admissions, build_admissions);
-    assert_eq!(runtime.snapshot().apply_admissions, SAMPLES as u64);
+    assert_eq!(
+        runtime.snapshot().apply_admissions - apply_admissions,
+        APPLY_SAMPLES as u64
+    );
     json!({
         "raw":distribution(&raw_samples),
         "governed":distribution(&governed_samples),
