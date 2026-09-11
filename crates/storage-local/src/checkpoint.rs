@@ -50,6 +50,7 @@ impl LocalStorage {
             old_manifest.generation,
             self.config.max_directory_entries,
             &self.device_io,
+            &self.metadata_memory,
         )?;
         let readers = old_bases
             .iter()
@@ -65,13 +66,16 @@ impl LocalStorage {
             .collect::<Vec<_>>();
         let mut cursor = PhysicalMergeCursor::through_delta(&readers, delta_rows, target)?;
         let published = checkpoint_writer::publish_sorted_bases(
-            &self.directory,
-            generation,
             std::iter::from_fn(move || cursor.next_row().transpose()),
-            &self.config,
-            &self.row_group_cache,
-            &self.column_codecs,
-            &self.device_io,
+            checkpoint_writer::BasePublishContext {
+                directory: &self.directory,
+                generation,
+                config: &self.config,
+                cache: &self.row_group_cache,
+                codecs: &self.column_codecs,
+                governor: &self.device_io,
+                metadata_memory: &self.metadata_memory,
+            },
         )?;
 
         let mut residual = crossing
@@ -88,6 +92,7 @@ impl LocalStorage {
                     2,
                     &self.config,
                     &self.device_io,
+                    &self.metadata_memory,
                 )?;
                 let ordinal = published.bindings.len();
                 let name = publisher::run_name(generation, ordinal);
@@ -115,6 +120,7 @@ impl LocalStorage {
                     1,
                     &self.config,
                     &self.device_io,
+                    &self.metadata_memory,
                 )?;
                 let run = run_writer::publish(
                     staged,
@@ -171,7 +177,14 @@ impl LocalStorage {
             lifecycle::retired_between(&old_manifest, &old_bases, &old_runs, &next_manifest)?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
         let next_view = self.next_file_view(next_manifest, published.readers, next_runs)?;
-        lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config, &self.device_io)?;
+        lifecycle::ensure_output_space(
+            &self.directory,
+            0,
+            0,
+            &self.config,
+            &self.device_io,
+            &self.metadata_memory,
+        )?;
         let manifest_digest = Digest::blake3(&manifest_bytes);
         let encoded_bytes = published
             .encoded_bytes

@@ -41,6 +41,7 @@ impl LocalStorage {
             old_manifest.generation,
             self.config.max_directory_entries,
             &self.device_io,
+            &self.metadata_memory,
         )?;
         let readers = bases
             .iter()
@@ -119,13 +120,16 @@ impl LocalStorage {
             })())
         });
         let published = checkpoint_writer::publish_sorted_bases(
-            &self.directory,
-            generation,
             merged,
-            &self.config,
-            &self.row_group_cache,
-            &self.column_codecs,
-            &self.device_io,
+            checkpoint_writer::BasePublishContext {
+                directory: &self.directory,
+                generation,
+                config: &self.config,
+                cache: &self.row_group_cache,
+                codecs: &self.column_codecs,
+                governor: &self.device_io,
+                metadata_memory: &self.metadata_memory,
+            },
         )?;
         let next_manifest = manifest::Manifest {
             format_version: old_manifest.format_version,
@@ -145,7 +149,14 @@ impl LocalStorage {
         let bytes = manifest::encode(&next_manifest, &self.config)?;
         let manifest_digest = Digest::blake3(&bytes);
         let next_view = self.next_file_view(next_manifest, published.readers, Vec::new())?;
-        lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config, &self.device_io)?;
+        lifecycle::ensure_output_space(
+            &self.directory,
+            0,
+            0,
+            &self.config,
+            &self.device_io,
+            &self.metadata_memory,
+        )?;
         // All fallible validation precedes publication. Keep the state guard
         // across the durable pointer switch, so no successful reader can observe
         // a published Manifest paired with an old in-process view.

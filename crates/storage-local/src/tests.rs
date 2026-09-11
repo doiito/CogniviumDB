@@ -67,9 +67,10 @@ fn open_with_device_io(
 ) -> (LocalStorage, cognivium_resource_governor::DeviceIoGovernor) {
     let isolated = StorageResources::isolated(&config).unwrap();
     let device_io = cognivium_resource_governor::DeviceIoGovernor::new(Default::default()).unwrap();
-    let resources = StorageResources::new_with_columnar_memory(
+    let resources = StorageResources::new_with_memory_domains(
         isolated.retained_memory().clone(),
         isolated.columnar_read_memory().clone(),
+        isolated.metadata_memory().clone(),
         isolated.column_codecs().clone(),
         device_io.clone(),
     );
@@ -96,9 +97,10 @@ fn storage_root_metadata_admission_rejects_before_directory_creation_and_retries
         ..IoGovernorConfig::default()
     })
     .unwrap();
-    let resources = StorageResources::new_with_columnar_memory(
+    let resources = StorageResources::new_with_memory_domains(
         isolated.retained_memory().clone(),
         isolated.columnar_read_memory().clone(),
+        isolated.metadata_memory().clone(),
         isolated.column_codecs().clone(),
         device_io.clone(),
     );
@@ -135,7 +137,14 @@ fn maintenance_snapshot_metadata_is_not_misclassified_as_interactive() {
         before.classes[&cognivium_resource_governor::IoClass::Interactive].admitted_total,
         0
     );
-    storage.maintenance_snapshot().unwrap();
+    let maintenance = storage.maintenance_snapshot().unwrap();
+    assert_eq!(maintenance.metadata_scan_memory.used, 0);
+    assert!(maintenance.metadata_scan_memory.peak > 0);
+    assert_eq!(
+        maintenance.metadata_scan_memory.limit,
+        LocalStorageConfig::default().metadata_scan_memory_hard_bytes
+    );
+    assert_eq!(maintenance.metadata_scan_memory_rejections, 0);
     let after = device_io.snapshot().unwrap();
     let before_maintenance = &before.classes[&cognivium_resource_governor::IoClass::Maintenance];
     let after_maintenance = &after.classes[&cognivium_resource_governor::IoClass::Maintenance];

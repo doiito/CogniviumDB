@@ -270,6 +270,8 @@ pub struct MetricsSnapshot {
     pub storage_memtable_retained_bytes: usize,
     pub storage_memtable_retained_peak_bytes: usize,
     pub storage_memtable_retained_limit_bytes: usize,
+    pub storage_metadata_scan_memory: cognivium_common::MemoryUsage,
+    pub storage_metadata_scan_memory_rejections: u64,
     pub storage_prepared_write_pending: bool,
     pub storage_base_segments: usize,
     pub storage_base_rows: u64,
@@ -450,6 +452,10 @@ impl Database {
             .resources
             .validate_child_memory_limit(config.storage.memtable_retained_hard_bytes)
             .map_err(resource_error)?;
+        config
+            .resources
+            .validate_child_memory_limit(config.storage.metadata_scan_memory_hard_bytes)
+            .map_err(resource_error)?;
         codec_resources::validate_columnar_read_memory_resource_config(&config)?;
         codec_resources::validate_page_codec_resource_config(&config)?;
         let bootstrap_io =
@@ -472,11 +478,14 @@ impl Database {
         let column_codecs = Arc::new(ColumnCodecRegistry::with_builtins_and_page_codecs(
             page_codecs.clone(),
         ));
-        let storage_resources = StorageResources::new_with_columnar_memory(
+        let storage_resources = StorageResources::new_with_memory_domains(
             resource_governor
                 .memory_pool(config.storage.memtable_retained_hard_bytes)
                 .map_err(resource_error)?,
             resource_governor.retained_memory().clone(),
+            resource_governor
+                .memory_pool(config.storage.metadata_scan_memory_hard_bytes)
+                .map_err(resource_error)?,
             column_codecs,
             resource_governor.device_io().clone(),
         );

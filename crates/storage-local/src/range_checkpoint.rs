@@ -103,6 +103,7 @@ impl LocalStorage {
             plan.previous.manifest.generation,
             self.config.max_directory_entries,
             &self.device_io,
+            &self.metadata_memory,
         )?;
         let next_view = writer::write_outputs(self, &mut plan, generation)?;
         let retired = lifecycle::retired_between(
@@ -113,7 +114,14 @@ impl LocalStorage {
         )?;
         let bytes = manifest::encode(&next_view.manifest, &self.config)?;
         let digest = Digest::blake3(&bytes);
-        lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config, &self.device_io)?;
+        lifecycle::ensure_output_space(
+            &self.directory,
+            0,
+            0,
+            &self.config,
+            &self.device_io,
+            &self.metadata_memory,
+        )?;
         let mut state = self
             .state
             .write()

@@ -72,6 +72,8 @@ pub struct StorageMaintenanceSnapshot {
     pub memtable_retained_bytes: usize,
     pub memtable_retained_peak_bytes: usize,
     pub memtable_retained_limit_bytes: usize,
+    pub metadata_scan_memory: cognivium_common::MemoryUsage,
+    pub metadata_scan_memory_rejections: u64,
     pub prepared_write_pending: bool,
     pub base_segments: usize,
     pub base_rows: u64,
@@ -257,6 +259,7 @@ pub struct LocalStorage {
     row_group_cache: RowGroupCachePool,
     column_codecs: Arc<cognivium_storage_columnar::ColumnCodecRegistry>,
     delta_budget: SharedMemoryBudget,
+    metadata_memory: metadata_io::MetadataMemoryPool,
     device_io: cognivium_resource_governor::DeviceIoGovernor,
     point: Arc<PointReadCounters>,
     source_policy: source_policy::SourcePolicyCounters,
@@ -320,6 +323,8 @@ impl LocalStorage {
     ) -> Result<Self> {
         config.validate()?;
         resources.validate(&config)?;
+        let metadata_memory =
+            metadata_io::MetadataMemoryPool::new(resources.metadata_memory().clone());
         let io_context = cognivium_resource_governor::IoContext::commit_recovery();
         let _io_context = io_context.enter()?;
         let directory = database_dir.join("base");
@@ -359,6 +364,7 @@ impl LocalStorage {
             &file_view.manifest,
             &config,
             resources.device_io(),
+            &metadata_memory,
         )?;
         let head = file_view.manifest.durable_delta_watermark;
         let delta_budget = resources.retained_memory().clone();
@@ -405,6 +411,7 @@ impl LocalStorage {
             row_group_cache,
             column_codecs,
             delta_budget,
+            metadata_memory,
             device_io: resources.device_io().clone(),
             point: Arc::new(PointReadCounters::default()),
             source_policy: source_policy::SourcePolicyCounters::default(),
@@ -440,8 +447,12 @@ impl LocalStorage {
     pub fn maintenance_snapshot(&self) -> Result<StorageMaintenanceSnapshot> {
         let _maintenance = self.lock_maintenance_raw()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
-        let managed_bytes =
-            lifecycle::managed_directory_bytes(&self.directory, &self.config, &self.device_io)?;
+        let managed_bytes = lifecycle::managed_directory_bytes(
+            &self.directory,
+            &self.config,
+            &self.device_io,
+            &self.metadata_memory,
+        )?;
         let state = self.read_state()?;
         let mut levels = BTreeMap::<u8, (usize, usize)>::new();
         for (binding, run) in state
@@ -613,6 +624,8 @@ impl LocalStorage {
             memtable_retained_bytes: retained.used,
             memtable_retained_peak_bytes: retained.peak,
             memtable_retained_limit_bytes: retained.limit,
+            metadata_scan_memory: self.metadata_memory.usage(),
+            metadata_scan_memory_rejections: self.metadata_memory.rejections(),
             prepared_write_pending: self.prepared_gate.is_held(),
             base_segments,
             base_rows,

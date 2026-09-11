@@ -69,6 +69,8 @@ mod cli_tests {
             "3221225472",
             "--page-codec-session-memory-bytes",
             "402653184",
+            "--storage-metadata-scan-memory-bytes",
+            "50331648",
             "--device-io-label",
             "hdd-0",
             "--device-io-inflight-operations",
@@ -94,7 +96,9 @@ mod cli_tests {
         let Command::Verify { data_dir, storage } = cli.command else {
             unreachable!()
         };
-        let resources = database_config(data_dir, &storage).resources;
+        let config = database_config(data_dir, &storage);
+        assert_eq!(config.storage.metadata_scan_memory_hard_bytes, 50_331_648);
+        let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
         assert_eq!(resources.page_codec_session_hard_bytes, 402_653_184);
         assert_eq!(resources.io.device_label, "hdd-0");
@@ -481,6 +485,12 @@ struct StorageTuning {
     row_group_cache_bytes: usize,
     #[arg(long, env = "COGNIVIUM_MEMTABLE_RETAINED_BYTES", default_value_t = 2 * 1024 * 1024 * 1024)]
     memtable_retained_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_STORAGE_METADATA_SCAN_MEMORY_BYTES",
+        default_value_t = 64 * 1024 * 1024
+    )]
+    storage_metadata_scan_memory_bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -628,6 +638,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 range_source_hard_limit = storage.range_source_hard_limit,
                 compaction_plan_candidates = storage.compaction_plan_candidates,
                 memtable_retained_bytes = storage.memtable_retained_bytes,
+                metadata_scan_memory_bytes = storage.storage_metadata_scan_memory_bytes,
                 process_retained_memory_bytes = storage.process_retained_memory_bytes,
                 page_codec_session_memory_bytes = storage.page_codec_session_memory_bytes,
                 device_io_label = storage.device_io_label,
@@ -742,6 +753,7 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.storage.columnar.max_read_extent_bytes = tuning.read_extent_bytes;
     config.storage.columnar.max_cached_row_group_bytes = tuning.row_group_cache_bytes;
     config.storage.memtable_retained_hard_bytes = tuning.memtable_retained_bytes;
+    config.storage.metadata_scan_memory_hard_bytes = tuning.storage_metadata_scan_memory_bytes;
     config
 }
 

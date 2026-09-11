@@ -10,6 +10,7 @@ pub struct LocalStorageConfig {
     pub memtable_hard_rows: usize,
     pub memtable_hard_bytes: usize,
     pub memtable_retained_hard_bytes: usize,
+    pub metadata_scan_memory_hard_bytes: usize,
     pub freeze_rows: usize,
     pub freeze_bytes: usize,
     pub max_active_runs: usize,
@@ -49,6 +50,7 @@ impl Default for LocalStorageConfig {
             memtable_hard_rows: 1_000_000,
             memtable_hard_bytes: 1024 * 1024 * 1024,
             memtable_retained_hard_bytes: 2 * 1024 * 1024 * 1024,
+            metadata_scan_memory_hard_bytes: 64 * 1024 * 1024,
             freeze_rows: 65_536,
             freeze_bytes: 64 * 1024 * 1024,
             max_active_runs: 64,
@@ -87,6 +89,7 @@ impl LocalStorageConfig {
         if self.max_batch_rows == 0
             || self.max_batch_bytes == 0
             || self.memtable_retained_hard_bytes == 0
+            || self.metadata_scan_memory_hard_bytes == 0
             || self.freeze_rows == 0
             || self.freeze_bytes == 0
             || self.memtable_hard_rows <= self.freeze_rows
@@ -161,6 +164,20 @@ impl LocalStorageConfig {
                 "storage directory entry limit is too small for the active view and checkpoint",
             ));
         }
+        let required_metadata_memory =
+            crate::metadata_io::required_collection_memory_bytes(self.max_directory_entries)
+                .ok_or_else(|| {
+                    StableError::new(
+                        "INVALID_STORAGE_CONFIG",
+                        "storage metadata scan memory estimate exceeds the address space",
+                    )
+                })?;
+        if self.metadata_scan_memory_hard_bytes < required_metadata_memory {
+            return Err(StableError::new(
+                "INVALID_STORAGE_CONFIG",
+                "storage metadata memory limit cannot hold the configured directory bound",
+            ));
+        }
         let maximum_segment = u64::try_from(
             self.columnar
                 .max_segment_bytes
@@ -197,5 +214,36 @@ impl LocalStorageConfig {
             max_retained_bytes: self.memtable_retained_hard_bytes,
             columnar: self.columnar.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_memory_limit_covers_collection_and_streaming_quantum() {
+        let mut config = LocalStorageConfig::default();
+        let required =
+            crate::metadata_io::required_collection_memory_bytes(config.max_directory_entries)
+                .unwrap();
+        config.metadata_scan_memory_hard_bytes = required;
+        config.validate().unwrap();
+        config.metadata_scan_memory_hard_bytes = required - 1;
+        let error = config.validate().unwrap_err();
+        assert_eq!(error.code, "INVALID_STORAGE_CONFIG");
+        assert!(error.message.contains("metadata memory"));
+    }
+
+    #[test]
+    fn metadata_memory_estimate_overflow_fails_configuration() {
+        let config = LocalStorageConfig {
+            max_directory_entries: usize::MAX,
+            metadata_scan_memory_hard_bytes: usize::MAX,
+            ..LocalStorageConfig::default()
+        };
+        let error = config.validate().unwrap_err();
+        assert_eq!(error.code, "INVALID_STORAGE_CONFIG");
+        assert!(error.message.contains("address space"));
     }
 }

@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::fs::FileType;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
@@ -90,20 +89,32 @@ pub(crate) fn reconcile_startup(
     manifest: &Manifest,
     config: &LocalStorageConfig,
     governor: &DeviceIoGovernor,
+    memory: &metadata_io::MetadataMemoryPool,
 ) -> Result<StorageReclaimReport> {
     let context = current_io_context();
     let quarantine = require_quarantine(directory, governor, context)?;
     let active = active_names(manifest);
     let mut report = StorageReclaimReport::default();
-    let mut entries =
-        read_entries_bounded(directory, config.max_directory_entries, governor, context)?;
+    let mut entries = read_entries_bounded(
+        directory,
+        config.max_directory_entries,
+        governor,
+        context,
+        memory,
+    )?;
     let remaining_entries = config
         .max_directory_entries
         .checked_sub(entries.len())
         .ok_or_else(|| limit("storage directory entry limit exceeded"))?;
-    read_entries_bounded(&quarantine, remaining_entries, governor, context)?;
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
-    for (name, path, file_type) in entries {
+    validate_entries_streaming(&quarantine, remaining_entries, governor, context, memory)?;
+    entries.sort_by_name();
+    for entry in entries {
+        let name = entry
+            .name
+            .into_string()
+            .map_err(|_| corrupt("storage directory contains a non-UTF-8 name"))?;
+        let path = directory.join(&name);
+        let file_type = entry.file_type;
         if name == MANIFEST_NAME || name == QUARANTINE_NAME || active.contains(name.as_str()) {
             continue;
         }
@@ -121,7 +132,7 @@ pub(crate) fn reconcile_startup(
         report.quarantined_bytes = checked_add_u64(report.quarantined_bytes, bytes)?;
         report.orphan_reconciled = checked_add_usize(report.orphan_reconciled, 1)?;
     }
-    let purge = purge_quarantine(&quarantine, config, governor, context);
+    let purge = purge_quarantine(&quarantine, config, governor, context, memory);
     report.purged_files = purge.report.purged_files;
     report.purged_bytes = purge.report.purged_bytes;
     if let Some(error) = purge.error {
@@ -156,8 +167,9 @@ pub(crate) fn managed_directory_bytes(
     directory: &Path,
     config: &LocalStorageConfig,
     governor: &DeviceIoGovernor,
+    memory: &metadata_io::MetadataMemoryPool,
 ) -> Result<u64> {
-    Ok(managed_directory_usage(directory, config, governor, current_io_context())?.0)
+    Ok(managed_directory_usage(directory, config, governor, current_io_context(), memory)?.0)
 }
 
 fn managed_directory_usage(
@@ -165,44 +177,60 @@ fn managed_directory_usage(
     config: &LocalStorageConfig,
     governor: &DeviceIoGovernor,
     context: IoContext,
+    memory: &metadata_io::MetadataMemoryPool,
 ) -> Result<(u64, usize)> {
     let mut count = 0usize;
     let mut bytes = 0u64;
-    for (name, path, file_type) in
-        read_entries_bounded(directory, config.max_directory_entries, governor, context)?
-    {
-        count = checked_add_usize(count, 1)?;
-        if name == QUARANTINE_NAME {
-            if !file_type.is_dir() {
-                return Err(corrupt("storage quarantine is not a directory"));
+    metadata_io::try_fold_directory_bounded(
+        directory,
+        config.max_directory_entries,
+        governor,
+        context,
+        memory,
+        |entry| {
+            let name = entry
+                .name
+                .into_string()
+                .map_err(|_| corrupt("storage directory contains a non-UTF-8 name"))?;
+            count = checked_add_usize(count, 1)?;
+            if name == QUARANTINE_NAME {
+                if !entry.file_type.is_dir() {
+                    return Err(corrupt("storage quarantine is not a directory"));
+                }
+                return Ok(());
             }
-            continue;
-        }
-        if !file_type.is_file() {
-            return Err(corrupt(
-                "storage directory contains an unexpected non-regular entry",
-            ));
-        }
-        bytes = checked_add_u64(bytes, metadata_len(&path, governor, context)?)?;
-    }
+            if !entry.file_type.is_file() {
+                return Err(corrupt(
+                    "storage directory contains an unexpected non-regular entry",
+                ));
+            }
+            let path = directory.join(&name);
+            bytes = checked_add_u64(bytes, metadata_len(&path, governor, context)?)?;
+            Ok(())
+        },
+    )?;
     let quarantine = directory.join(QUARANTINE_NAME);
     if metadata_io::optional_symlink_metadata(&quarantine, governor, context)?.is_some() {
-        for (_, path, file_type) in read_entries_bounded(
+        metadata_io::try_fold_directory_bounded(
             &quarantine,
             config.max_directory_entries.saturating_sub(count),
             governor,
             context,
-        )? {
-            count = checked_add_usize(count, 1)?;
-            if count > config.max_directory_entries || !file_type.is_file() {
-                return Err(if count > config.max_directory_entries {
-                    limit("storage directory entry limit exceeded")
-                } else {
-                    corrupt("storage quarantine contains a non-regular entry")
-                });
-            }
-            bytes = checked_add_u64(bytes, metadata_len(&path, governor, context)?)?;
-        }
+            memory,
+            |entry| {
+                count = checked_add_usize(count, 1)?;
+                if count > config.max_directory_entries || !entry.file_type.is_file() {
+                    return Err(if count > config.max_directory_entries {
+                        limit("storage directory entry limit exceeded")
+                    } else {
+                        corrupt("storage quarantine contains a non-regular entry")
+                    });
+                }
+                let path = quarantine.join(&entry.name);
+                bytes = checked_add_u64(bytes, metadata_len(&path, governor, context)?)?;
+                Ok(())
+            },
+        )?;
     }
     Ok((bytes, count))
 }
@@ -213,9 +241,10 @@ pub(crate) fn ensure_output_space(
     output_files: usize,
     config: &LocalStorageConfig,
     governor: &DeviceIoGovernor,
+    memory: &metadata_io::MetadataMemoryPool,
 ) -> Result<()> {
     let (managed_bytes, managed_entries) =
-        managed_directory_usage(directory, config, governor, current_io_context())?;
+        managed_directory_usage(directory, config, governor, current_io_context(), memory)?;
     let manifest_reserve = usize_to_u64(config.max_manifest_bytes)?;
     let peak_bytes = output_bytes
         .checked_add(manifest_reserve)
@@ -266,6 +295,7 @@ impl LocalStorage {
             &self.config,
             &self.device_io,
             current_io_context(),
+            &self.metadata_memory,
         );
         let mut state = self
             .state
@@ -315,6 +345,7 @@ fn reclaim_records(
     config: &LocalStorageConfig,
     governor: &DeviceIoGovernor,
     context: IoContext,
+    memory: &metadata_io::MetadataMemoryPool,
 ) -> ReclaimOutcome {
     let mut report = StorageReclaimReport::default();
     let mut pending = Vec::new();
@@ -401,7 +432,7 @@ fn reclaim_records(
             }
         };
     }
-    let purge = purge_quarantine(&quarantine, config, governor, context);
+    let purge = purge_quarantine(&quarantine, config, governor, context, memory);
     report.purged_files = purge.report.purged_files;
     report.purged_bytes = purge.report.purged_bytes;
     ReclaimOutcome {
@@ -416,29 +447,36 @@ fn purge_quarantine(
     config: &LocalStorageConfig,
     governor: &DeviceIoGovernor,
     context: IoContext,
+    memory: &metadata_io::MetadataMemoryPool,
 ) -> PurgeOutcome {
     let mut report = StorageReclaimReport::default();
-    let mut entries =
-        match read_entries_bounded(quarantine, config.max_directory_entries, governor, context) {
-            Ok(entries) => entries,
-            Err(error) => {
-                return PurgeOutcome {
-                    report,
-                    error: Some(error),
-                };
-            }
-        };
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut entries = match read_entries_bounded(
+        quarantine,
+        config.max_directory_entries,
+        governor,
+        context,
+        memory,
+    ) {
+        Ok(entries) => entries,
+        Err(error) => {
+            return PurgeOutcome {
+                report,
+                error: Some(error),
+            };
+        }
+    };
+    entries.sort_by_name();
     let grace = Duration::from_secs(config.quarantine_grace_seconds);
     let now = SystemTime::now();
     let purge_result = (|| {
-        for (_, path, file_type) in entries {
-            if !file_type.is_file() {
+        for entry in entries {
+            if !entry.file_type.is_file() {
                 return Err(corrupt("storage quarantine contains a non-regular entry"));
             }
             if report.purged_files >= config.max_purge_files {
                 break;
             }
+            let path = quarantine.join(&entry.name);
             let metadata = metadata_io::symlink_metadata(&path, governor, context)?;
             let age = metadata
                 .modified()
@@ -524,17 +562,36 @@ fn read_entries_bounded(
     maximum: usize,
     governor: &DeviceIoGovernor,
     context: IoContext,
-) -> Result<Vec<(String, PathBuf, FileType)>> {
-    let raw = metadata_io::read_directory_bounded(directory, maximum, governor, context)?;
-    raw.into_iter()
-        .map(|entry| {
-            let name = entry
-                .name
-                .into_string()
-                .map_err(|_| corrupt("storage directory contains a non-UTF-8 name"))?;
-            Ok((name, entry.path, entry.file_type))
-        })
-        .collect()
+    memory: &metadata_io::MetadataMemoryPool,
+) -> Result<metadata_io::MetadataEntries> {
+    let raw =
+        metadata_io::collect_directory_bounded(directory, maximum, governor, context, memory)?;
+    if raw.iter().any(|entry| entry.name.to_str().is_none()) {
+        return Err(corrupt("storage directory contains a non-UTF-8 name"));
+    }
+    Ok(raw)
+}
+
+fn validate_entries_streaming(
+    directory: &Path,
+    maximum: usize,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    memory: &metadata_io::MetadataMemoryPool,
+) -> Result<()> {
+    metadata_io::try_fold_directory_bounded(
+        directory,
+        maximum,
+        governor,
+        context,
+        memory,
+        |entry| {
+            if entry.name.to_str().is_none() {
+                return Err(corrupt("storage directory contains a non-UTF-8 name"));
+            }
+            Ok(())
+        },
+    )
 }
 
 fn active_names(manifest: &Manifest) -> BTreeSet<&str> {

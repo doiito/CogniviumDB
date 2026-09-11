@@ -54,6 +54,10 @@ impl SharedMemoryBudget {
         }
     }
 
+    pub fn shares_account(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn reserve(&self, bytes: usize) -> Result<MemoryReservation> {
         let parent = self
             .0
@@ -223,6 +227,14 @@ mod tests {
         drop(old);
         assert_eq!(budget.usage().used, 0);
         assert_eq!(budget.usage().peak, used);
+    }
+
+    #[test]
+    fn account_identity_distinguishes_clones_children_and_independent_roots() {
+        let root = SharedMemoryBudget::new(1024);
+        assert!(root.shares_account(&root.clone()));
+        assert!(!root.shares_account(&root.child(1024)));
+        assert!(!root.shares_account(&SharedMemoryBudget::new(1024)));
     }
 
     #[test]

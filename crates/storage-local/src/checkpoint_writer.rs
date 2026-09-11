@@ -18,7 +18,7 @@ use cognivium_types::ResourceId;
 
 use crate::config::LocalStorageConfig;
 use crate::manifest::{self, BaseBinding};
-use crate::{corrupt, lifecycle, limit, publisher};
+use crate::{corrupt, lifecycle, limit, metadata_io, publisher};
 
 const ROW_ENCODING_ESTIMATE: usize = 96;
 
@@ -47,13 +47,14 @@ struct BaseOutputs {
     maximum_buffered_bytes: usize,
 }
 
-struct BasePublishContext<'a> {
-    directory: &'a Path,
-    generation: u64,
-    config: &'a LocalStorageConfig,
-    cache: &'a RowGroupCachePool,
-    codecs: &'a Arc<ColumnCodecRegistry>,
-    governor: &'a DeviceIoGovernor,
+pub(crate) struct BasePublishContext<'a> {
+    pub(crate) directory: &'a Path,
+    pub(crate) generation: u64,
+    pub(crate) config: &'a LocalStorageConfig,
+    pub(crate) cache: &'a RowGroupCachePool,
+    pub(crate) codecs: &'a Arc<ColumnCodecRegistry>,
+    pub(crate) governor: &'a DeviceIoGovernor,
+    pub(crate) metadata_memory: &'a metadata_io::MetadataMemoryPool,
 }
 
 impl SegmentAccumulator {
@@ -166,22 +167,9 @@ fn base_limits(config: &LocalStorageConfig) -> cognivium_storage_columnar::Colum
 }
 
 pub(crate) fn publish_sorted_bases(
-    directory: &Path,
-    generation: u64,
     rows: impl Iterator<Item = Result<PhysicalRow>>,
-    config: &LocalStorageConfig,
-    cache: &RowGroupCachePool,
-    codecs: &Arc<ColumnCodecRegistry>,
-    governor: &DeviceIoGovernor,
+    context: BasePublishContext<'_>,
 ) -> Result<PublishedBases> {
-    let context = BasePublishContext {
-        directory,
-        generation,
-        config,
-        cache,
-        codecs,
-        governor,
-    };
     let mut accumulator = SegmentAccumulator::new();
     let mut outputs = BaseOutputs::default();
     let mut input_rows = 0usize;
@@ -190,7 +178,7 @@ pub(crate) fn publish_sorted_bases(
         input_rows = input_rows
             .checked_add(1)
             .ok_or_else(|| limit("checkpoint input row count overflow"))?;
-        if accumulator.should_flush_before(&row, config)? {
+        if accumulator.should_flush_before(&row, context.config)? {
             publish_accumulated(&context, &mut accumulator, &mut outputs)?;
         }
         accumulator.push(row, &context, outputs.bindings.len())?;
@@ -219,6 +207,7 @@ fn publish_accumulated(
     let cache = context.cache;
     let codecs = context.codecs;
     let governor = context.governor;
+    let metadata_memory = context.metadata_memory;
     if outputs.bindings.len() >= config.max_base_segments {
         return Err(limit("checkpoint exceeds the active base segment limit"));
     }
@@ -228,6 +217,7 @@ fn publish_accumulated(
         2,
         config,
         governor,
+        metadata_memory,
     )?;
     let (staged, stats) = accumulator.take()?.finish_into()?;
     outputs.maximum_buffered_rows = outputs
@@ -261,7 +251,7 @@ fn publish_accumulated(
     // The staged bytes are already part of managed_directory_usage. Reserve
     // one transient hard-link entry plus the Manifest entry counted by the
     // admission helper; hard links do not allocate a second copy of bytes.
-    lifecycle::ensure_output_space(directory, 0, 1, config, governor)?;
+    lifecycle::ensure_output_space(directory, 0, 1, config, governor, metadata_memory)?;
     let ordinal = outputs.bindings.len();
     let name = publisher::base_name(generation, ordinal);
     let path = staged.commit()?;
@@ -328,6 +318,12 @@ mod tests {
         }
     }
 
+    fn metadata_memory(config: &LocalStorageConfig) -> metadata_io::MetadataMemoryPool {
+        metadata_io::MetadataMemoryPool::new(SharedMemoryBudget::new(
+            config.metadata_scan_memory_hard_bytes,
+        ))
+    }
+
     #[test]
     fn accumulator_splits_only_between_resource_histories() {
         let directory = tempfile::tempdir().unwrap();
@@ -342,6 +338,7 @@ mod tests {
         let codecs = Arc::new(ColumnCodecRegistry::with_builtins());
         let cache = RowGroupCachePool::from_limits(&config.columnar).unwrap();
         let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let metadata_memory = metadata_memory(&config);
         let context = BasePublishContext {
             directory: directory.path(),
             generation: 1,
@@ -349,6 +346,7 @@ mod tests {
             cache: &cache,
             codecs: &codecs,
             governor: &governor,
+            metadata_memory: &metadata_memory,
         };
         accumulator.push(row("a", 1, 1), &context, 0).unwrap();
         accumulator.push(row("a", 2, 1), &context, 0).unwrap();
@@ -378,6 +376,7 @@ mod tests {
         let codecs = Arc::new(ColumnCodecRegistry::with_builtins());
         let cache = RowGroupCachePool::from_limits(&config.columnar).unwrap();
         let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let metadata_memory = metadata_memory(&config);
         let context = BasePublishContext {
             directory: directory.path(),
             generation: 1,
@@ -385,6 +384,7 @@ mod tests {
             cache: &cache,
             codecs: &codecs,
             governor: &governor,
+            metadata_memory: &metadata_memory,
         };
         accumulator.push(row("a", 1, 1), &context, 0).unwrap();
         accumulator.push(row("a", 2, 1), &context, 0).unwrap();
@@ -414,6 +414,7 @@ mod tests {
         let codecs = Arc::new(ColumnCodecRegistry::with_builtins());
         let cache = RowGroupCachePool::from_limits(&config.columnar).unwrap();
         let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let metadata_memory = metadata_memory(&config);
         let context = BasePublishContext {
             directory: directory.path(),
             generation: 7,
@@ -421,6 +422,7 @@ mod tests {
             cache: &cache,
             codecs: &codecs,
             governor: &governor,
+            metadata_memory: &metadata_memory,
         };
         let mut encoder = new_encoder(&context, 0).unwrap();
         for value in rows {
@@ -445,6 +447,7 @@ mod tests {
         .unwrap();
         let codecs = Arc::new(ColumnCodecRegistry::with_builtins());
         let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let metadata_memory = metadata_memory(&config);
         let context = BasePublishContext {
             directory: directory.path(),
             generation: 9,
@@ -452,6 +455,7 @@ mod tests {
             cache: &cache,
             codecs: &codecs,
             governor: &governor,
+            metadata_memory: &metadata_memory,
         };
 
         let error = new_encoder(&context, 0).unwrap_err();
@@ -489,17 +493,21 @@ mod tests {
         let cache = RowGroupCachePool::from_limits(&columnar).unwrap();
         let codecs = Arc::new(ColumnCodecRegistry::with_builtins());
         let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let metadata_memory = metadata_memory(&config);
         let mut cursor =
             PhysicalMergeCursor::through(&[], vec![row("large", 1, 800_000)], CommitSeq(1))
                 .unwrap();
         let published = publish_sorted_bases(
-            directory.path(),
-            1,
             std::iter::from_fn(move || cursor.next_row().transpose()),
-            &config,
-            &cache,
-            &codecs,
-            &governor,
+            BasePublishContext {
+                directory: directory.path(),
+                generation: 1,
+                config: &config,
+                cache: &cache,
+                codecs: &codecs,
+                governor: &governor,
+                metadata_memory: &metadata_memory,
+            },
         )
         .unwrap();
         assert_eq!(published.bindings.len(), 1);

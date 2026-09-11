@@ -83,20 +83,27 @@ pub(crate) fn next_generation(
     start_generation: u64,
     maximum_entries: usize,
     governor: &DeviceIoGovernor,
+    memory: &metadata_io::MetadataMemoryPool,
 ) -> Result<u64> {
     let context = current_io_context();
-    let entries =
-        metadata_io::read_directory_bounded(directory, maximum_entries, governor, context)?;
     let mut maximum = start_generation;
-    for entry in entries {
-        let name = entry
-            .name
-            .into_string()
-            .map_err(|_| StableError::new("STORAGE_CORRUPT", "non-UTF-8 storage file name"))?;
-        if let Some(generation) = occupied_generation(&name) {
-            maximum = maximum.max(generation);
-        }
-    }
+    metadata_io::try_fold_directory_bounded(
+        directory,
+        maximum_entries,
+        governor,
+        context,
+        memory,
+        |entry| {
+            let name = entry
+                .name
+                .into_string()
+                .map_err(|_| StableError::new("STORAGE_CORRUPT", "non-UTF-8 storage file name"))?;
+            if let Some(generation) = occupied_generation(&name) {
+                maximum = maximum.max(generation);
+            }
+            Ok(())
+        },
+    )?;
     maximum
         .checked_add(1)
         .ok_or_else(|| StableError::new("STORAGE_LIMIT", "manifest generation exhausted"))
@@ -367,11 +374,18 @@ mod tests {
             .unwrap();
         }
         let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let memory =
+            metadata_io::MetadataMemoryPool::new(cognivium_common::SharedMemoryBudget::new(
+                metadata_io::required_collection_memory_bytes(131).unwrap(),
+            ));
         let _context = IoContext::maintenance().enter().unwrap();
         assert_eq!(
-            next_generation(directory.path(), start, 131, &governor).unwrap(),
+            next_generation(directory.path(), start, 131, &governor, &memory).unwrap(),
             138
         );
+        assert_eq!(memory.usage().used, 0);
+        assert!(memory.usage().peak > 0);
+        assert!(memory.usage().peak < metadata_io::required_collection_memory_bytes(131).unwrap());
         let snapshot = governor.snapshot().unwrap();
         let maintenance = &snapshot.classes[&IoClass::Maintenance];
         assert_eq!(maintenance.metadata_admitted_total, 4);

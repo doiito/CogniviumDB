@@ -4,19 +4,123 @@ mod bench;
 
 use std::ffi::OsString;
 use std::fs::{self, File, FileType, Metadata, ReadDir};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{MemoryReservation, MemoryUsage, Result, SharedMemoryBudget, StableError};
 use cognivium_resource_governor::stream_io::{metadata_operation, metadata_result_operation};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
 pub(crate) const DIRECTORY_ENTRY_QUANTUM: usize = 64;
+pub(crate) const MAX_DIRECTORY_ENTRY_NAME_BYTES: usize = 255;
+const ALLOCATION_OVERHEAD_BYTES: usize = 4 * std::mem::size_of::<usize>();
 
 #[derive(Debug)]
 pub(crate) struct MetadataEntry {
     pub(crate) name: OsString,
-    pub(crate) path: PathBuf,
     pub(crate) file_type: FileType,
+}
+
+#[derive(Debug)]
+pub(crate) struct MetadataEntries {
+    entries: Vec<MetadataEntry>,
+    _reservation: MemoryReservation,
+}
+
+impl MetadataEntries {
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &MetadataEntry> {
+        self.entries.iter()
+    }
+
+    pub(crate) fn sort_by_name(&mut self) {
+        self.entries
+            .sort_by(|left, right| left.name.cmp(&right.name));
+    }
+}
+
+pub(crate) struct MetadataEntriesIntoIter {
+    entries: std::vec::IntoIter<MetadataEntry>,
+    _reservation: MemoryReservation,
+}
+
+impl Iterator for MetadataEntriesIntoIter {
+    type Item = MetadataEntry;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.entries.next()
+    }
+}
+
+impl IntoIterator for MetadataEntries {
+    type Item = MetadataEntry;
+    type IntoIter = MetadataEntriesIntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        MetadataEntriesIntoIter {
+            entries: self.entries.into_iter(),
+            _reservation: self._reservation,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MetadataMemoryPool {
+    budget: SharedMemoryBudget,
+    rejections: Arc<AtomicU64>,
+}
+
+impl MetadataMemoryPool {
+    pub(crate) fn new(budget: SharedMemoryBudget) -> Self {
+        Self {
+            budget,
+            rejections: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub(crate) fn usage(&self) -> MemoryUsage {
+        self.budget.usage()
+    }
+
+    pub(crate) fn rejections(&self) -> u64 {
+        self.rejections.load(Ordering::Relaxed)
+    }
+
+    fn reserve(&self, bytes: usize) -> Result<MemoryReservation> {
+        self.budget.reserve(bytes).map_err(|_| {
+            self.rejections.fetch_add(1, Ordering::Relaxed);
+            StableError {
+                code: "STORAGE_METADATA_MEMORY".into(),
+                message: "storage metadata scan memory budget exhausted".into(),
+                retryable: true,
+            }
+        })
+    }
+
+    fn allocation_error(&self) -> StableError {
+        self.rejections.fetch_add(1, Ordering::Relaxed);
+        StableError {
+            code: "STORAGE_METADATA_MEMORY".into(),
+            message: "storage metadata entry allocation failed".into(),
+            retryable: true,
+        }
+    }
+}
+
+pub(crate) fn required_collection_memory_bytes(maximum: usize) -> Option<usize> {
+    let collection = retained_collection_memory_bytes(maximum)?;
+    let quantum = chunk_memory_bytes(DIRECTORY_ENTRY_QUANTUM)?;
+    collection.checked_add(quantum)
+}
+
+fn retained_collection_memory_bytes(maximum: usize) -> Option<usize> {
+    maximum
+        .checked_mul(retained_per_entry_bytes()?)
+        .and_then(|bytes| bytes.checked_add(std::mem::size_of::<MetadataEntries>()))
 }
 
 pub(crate) fn symlink_metadata(
@@ -104,19 +208,30 @@ pub(crate) fn sync_directory(
     metadata_operation(governor, context, || File::open(path)?.sync_all())
 }
 
-pub(crate) fn read_directory_bounded(
+pub(crate) fn collect_directory_bounded(
     path: &Path,
     maximum: usize,
     governor: &DeviceIoGovernor,
     context: IoContext,
-) -> Result<Vec<MetadataEntry>> {
+    memory: &MetadataMemoryPool,
+) -> Result<MetadataEntries> {
+    let retained = retained_collection_memory_bytes(maximum)
+        .ok_or_else(|| limit("storage metadata memory estimate overflow"))?;
+    let reservation = memory.reserve(retained)?;
     let mut iterator = metadata_operation(governor, context, || fs::read_dir(path))?;
     let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(maximum)
+        .map_err(|_| memory.allocation_error())?;
     loop {
         let quantum = maximum
             .saturating_sub(entries.len())
             .saturating_add(1)
             .min(DIRECTORY_ENTRY_QUANTUM);
+        let chunk_reservation = memory.reserve(
+            chunk_memory_bytes(quantum)
+                .ok_or_else(|| limit("storage metadata chunk memory estimate overflow"))?,
+        )?;
         let (chunk, finished) = read_directory_quantum(&mut iterator, quantum, governor, context)?;
         if entries
             .len()
@@ -129,8 +244,49 @@ pub(crate) fn read_directory_bounded(
             ));
         }
         entries.extend(chunk);
+        drop(chunk_reservation);
         if finished {
-            return Ok(entries);
+            return Ok(MetadataEntries {
+                entries,
+                _reservation: reservation,
+            });
+        }
+    }
+}
+
+pub(crate) fn try_fold_directory_bounded(
+    path: &Path,
+    maximum: usize,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    memory: &MetadataMemoryPool,
+    mut visitor: impl FnMut(MetadataEntry) -> Result<()>,
+) -> Result<()> {
+    let mut iterator = metadata_operation(governor, context, || fs::read_dir(path))?;
+    let mut observed = 0usize;
+    loop {
+        let quantum = maximum
+            .saturating_sub(observed)
+            .saturating_add(1)
+            .min(DIRECTORY_ENTRY_QUANTUM);
+        let reservation = memory.reserve(
+            chunk_memory_bytes(quantum)
+                .ok_or_else(|| limit("storage metadata chunk memory estimate overflow"))?,
+        )?;
+        let (chunk, finished) = read_directory_quantum(&mut iterator, quantum, governor, context)?;
+        if observed
+            .checked_add(chunk.len())
+            .is_none_or(|total| total > maximum)
+        {
+            return Err(limit("storage directory entry limit exceeded"));
+        }
+        observed += chunk.len();
+        for entry in chunk {
+            visitor(entry)?;
+        }
+        drop(reservation);
+        if finished {
+            return Ok(());
         }
     }
 }
@@ -141,20 +297,47 @@ fn read_directory_quantum(
     governor: &DeviceIoGovernor,
     context: IoContext,
 ) -> Result<(Vec<MetadataEntry>, bool)> {
-    metadata_operation(governor, context, || {
+    let result = metadata_operation(governor, context, || {
         let mut entries = Vec::with_capacity(maximum);
         while entries.len() < maximum {
             let Some(entry) = iterator.next().transpose()? else {
                 return Ok((entries, true));
             };
+            let name = entry.file_name();
             entries.push(MetadataEntry {
-                name: entry.file_name(),
-                path: entry.path(),
+                name,
                 file_type: entry.file_type()?,
             });
         }
         Ok((entries, false))
-    })
+    })?;
+    for entry in &result.0 {
+        validate_entry_name(&entry.name)?;
+    }
+    Ok(result)
+}
+
+fn validate_entry_name(name: &std::ffi::OsStr) -> Result<()> {
+    if name.as_encoded_bytes().len() > MAX_DIRECTORY_ENTRY_NAME_BYTES {
+        return Err(limit(
+            "storage directory entry name exceeds the supported limit",
+        ));
+    }
+    Ok(())
+}
+
+fn chunk_memory_bytes(entries: usize) -> Option<usize> {
+    entries.checked_mul(retained_per_entry_bytes()?)
+}
+
+fn retained_per_entry_bytes() -> Option<usize> {
+    std::mem::size_of::<MetadataEntry>()
+        .checked_add(MAX_DIRECTORY_ENTRY_NAME_BYTES)
+        .and_then(|bytes| bytes.checked_add(ALLOCATION_OVERHEAD_BYTES))
+}
+
+fn limit(message: impl Into<String>) -> StableError {
+    StableError::new("STORAGE_LIMIT", message)
 }
 
 fn io_error(error: std::io::Error) -> StableError {
@@ -181,6 +364,12 @@ mod tests {
         .unwrap()
     }
 
+    fn memory(maximum: usize) -> MetadataMemoryPool {
+        MetadataMemoryPool::new(SharedMemoryBudget::new(
+            required_collection_memory_bytes(maximum).unwrap(),
+        ))
+    }
+
     #[test]
     fn directory_scan_is_bounded_and_yields_between_fixed_quanta() {
         for entries in [0usize, 1, 64, 65, 128, 129] {
@@ -190,10 +379,20 @@ mod tests {
             }
             let governor = governor();
             let context = IoContext::maintenance();
+            let memory = memory(entries);
             let observed =
-                read_directory_bounded(directory.path(), entries, &governor, context).unwrap();
+                collect_directory_bounded(directory.path(), entries, &governor, context, &memory)
+                    .unwrap();
             assert_eq!(observed.len(), entries);
             assert!(observed.iter().all(|entry| entry.file_type.is_file()));
+            assert_eq!(
+                memory.usage().used,
+                retained_collection_memory_bytes(entries).unwrap()
+            );
+            assert!(memory.usage().peak > retained_collection_memory_bytes(entries).unwrap());
+            assert!(memory.usage().peak <= required_collection_memory_bytes(entries).unwrap());
+            drop(observed);
+            assert_eq!(memory.usage().used, 0);
             let snapshot = governor.snapshot().unwrap();
             let expected_quanta = entries / DIRECTORY_ENTRY_QUANTUM + 1;
             let maintenance = &snapshot.classes[&IoClass::Maintenance];
@@ -212,8 +411,9 @@ mod tests {
         fs::write(directory.path().join("first"), b"authority").unwrap();
         let governor = governor();
         let context = IoContext::maintenance();
+        let memory = memory(0);
         assert_eq!(
-            read_directory_bounded(directory.path(), 0, &governor, context)
+            collect_directory_bounded(directory.path(), 0, &governor, context, &memory,)
                 .unwrap_err()
                 .code,
             "STORAGE_LIMIT"
@@ -238,5 +438,142 @@ mod tests {
         let snapshot = governor.snapshot().unwrap();
         assert_eq!(snapshot.inflight_operations, 0);
         assert_eq!(snapshot.inflight_bytes, 0);
+    }
+
+    #[test]
+    fn streaming_scan_memory_is_constant_and_released_on_success_and_error() {
+        let directory = tempfile::tempdir().unwrap();
+        for ordinal in 0..4_096 {
+            fs::write(directory.path().join(format!("{ordinal:04}")), b"x").unwrap();
+        }
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let context = IoContext::maintenance();
+        let stream_limit = chunk_memory_bytes(DIRECTORY_ENTRY_QUANTUM).unwrap();
+        let memory = MetadataMemoryPool::new(SharedMemoryBudget::new(stream_limit));
+        let mut observed = 0usize;
+        try_fold_directory_bounded(directory.path(), 4_096, &governor, context, &memory, |_| {
+            observed += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(observed, 4_096);
+        assert_eq!(memory.usage().used, 0);
+        assert_eq!(memory.usage().peak, stream_limit);
+        assert!(memory.usage().peak < required_collection_memory_bytes(4_096).unwrap());
+
+        let visitor_error = try_fold_directory_bounded(
+            directory.path(),
+            4_096,
+            &governor,
+            context,
+            &memory,
+            |_| Err(StableError::new("VISITOR_STOP", "stop")),
+        )
+        .unwrap_err();
+        assert_eq!(visitor_error.code, "VISITOR_STOP");
+        assert_eq!(memory.usage().used, 0);
+    }
+
+    #[test]
+    fn metadata_memory_rejection_is_retryable_and_does_not_leak() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("entry"), b"x").unwrap();
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let context = IoContext::maintenance();
+        let stream_limit = chunk_memory_bytes(DIRECTORY_ENTRY_QUANTUM).unwrap();
+        let memory = MetadataMemoryPool::new(SharedMemoryBudget::new(stream_limit));
+        let held = memory.budget.reserve(stream_limit).unwrap();
+        let error = try_fold_directory_bounded(
+            directory.path(),
+            1,
+            &governor,
+            context,
+            &memory,
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "STORAGE_METADATA_MEMORY");
+        assert!(error.retryable);
+        assert_eq!(memory.rejections(), 1);
+        drop(held);
+
+        let mut observed = 0;
+        try_fold_directory_bounded(directory.path(), 1, &governor, context, &memory, |_| {
+            observed += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(observed, 1);
+        assert_eq!(memory.usage().used, 0);
+    }
+
+    #[test]
+    fn directory_entry_name_limit_is_architecture_independent() {
+        let accepted = OsString::from("x".repeat(MAX_DIRECTORY_ENTRY_NAME_BYTES));
+        let rejected = OsString::from("x".repeat(MAX_DIRECTORY_ENTRY_NAME_BYTES + 1));
+        validate_entry_name(&accepted).unwrap();
+        assert_eq!(
+            validate_entry_name(&rejected).unwrap_err().code,
+            "STORAGE_LIMIT"
+        );
+    }
+
+    #[test]
+    fn streaming_and_collection_match_at_every_quantum_boundary() {
+        for entries in [0usize, 1, 64, 65, 128, 129] {
+            let directory = tempfile::tempdir().unwrap();
+            for ordinal in 0..entries {
+                fs::write(directory.path().join(format!("{ordinal:04}")), b"x").unwrap();
+            }
+            let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+            let context = IoContext::maintenance();
+            let memory = memory(entries);
+            let collected =
+                collect_directory_bounded(directory.path(), entries, &governor, context, &memory)
+                    .unwrap();
+            let mut expected = collected
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>();
+            expected.sort();
+            let mut streamed = Vec::new();
+            try_fold_directory_bounded(
+                directory.path(),
+                entries,
+                &governor,
+                context,
+                &memory,
+                |entry| {
+                    streamed.push(entry.name);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            streamed.sort();
+            assert_eq!(streamed, expected);
+            assert_eq!(memory.usage().used, 0);
+        }
+    }
+
+    #[test]
+    fn visitor_panic_releases_the_stream_quantum() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("entry"), b"x").unwrap();
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let context = IoContext::maintenance();
+        let stream_limit = chunk_memory_bytes(DIRECTORY_ENTRY_QUANTUM).unwrap();
+        let memory = MetadataMemoryPool::new(SharedMemoryBudget::new(stream_limit));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = try_fold_directory_bounded(
+                directory.path(),
+                1,
+                &governor,
+                context,
+                &memory,
+                |_| -> Result<()> { panic!("visitor panic") },
+            );
+        }));
+        assert!(result.is_err());
+        assert_eq!(memory.usage().used, 0);
     }
 }

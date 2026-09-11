@@ -30,13 +30,16 @@ pub(super) fn write_outputs(
         // target; keep them, rather than applying a global commit filter here.
         let mut cursor = PhysicalMergeCursor::with_inputs(&inputs)?;
         let published = checkpoint_writer::publish_sorted_bases(
-            &storage.directory,
-            generation,
             std::iter::from_fn(move || cursor.next_row().transpose()),
-            &storage.config,
-            &storage.row_group_cache,
-            &storage.column_codecs,
-            &storage.device_io,
+            checkpoint_writer::BasePublishContext {
+                directory: &storage.directory,
+                generation,
+                config: &storage.config,
+                cache: &storage.row_group_cache,
+                codecs: &storage.column_codecs,
+                governor: &storage.device_io,
+                metadata_memory: &storage.metadata_memory,
+            },
         )?;
         let expected = plan
             .bases
@@ -80,6 +83,7 @@ pub(super) fn write_outputs(
             2,
             &storage.config,
             &storage.device_io,
+            &storage.metadata_memory,
         )?;
         let name = publisher::run_name(generation, ordinal);
         let staged =
@@ -109,6 +113,7 @@ pub(super) fn write_outputs(
             1,
             &storage.config,
             &storage.device_io,
+            &storage.metadata_memory,
         )?;
         plan.stats.maximum_buffered_rows = plan
             .stats
