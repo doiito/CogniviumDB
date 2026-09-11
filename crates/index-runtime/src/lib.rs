@@ -82,6 +82,7 @@ impl IndexMemoryRuntime {
         let mut builder = provider.create(descriptor, normalized_config)?;
         builder.ingest(deltas)?;
         let output = builder.finish()?;
+        output.index.verify()?;
         governed::validate_build_output(plan, &output).inspect_err(|_| {
             self.contract_violation();
         })?;

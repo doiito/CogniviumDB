@@ -102,6 +102,7 @@ mod tests {
             retained_memory_hard_bytes: 256,
             page_codec_session_hard_bytes: 128,
             index_artifact_load_hard_bytes: 128,
+            index_provider_memory_hard_bytes: 128,
             ..ResourceGovernorConfig::default()
         };
         let governor = ResourceGovernor::new(config).unwrap();

@@ -16,15 +16,15 @@ use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_index_ann::AnnIndexProvider;
 use cognivium_index_api::{
     AnalyzerRegistry, ArtifactKey, ArtifactManifestSeed, ArtifactStore, DeltaOperation,
-    FormatVersion, GraphEdgeDelta, Index, IndexBuildOutput, IndexDelta, IndexDescriptor,
-    IndexProvider, IndexQuery, IndexRegistry, MutableIndex, QueryCapability,
-    VectorAlgorithmRegistry, descriptor_digest,
+    FormatVersion, GraphEdgeDelta, Index, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery,
+    IndexRegistry, MutableIndex, QueryCapability, VectorAlgorithmRegistry, descriptor_digest,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_bm25::Bm25IndexProvider;
 use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_graph::GraphIndexProvider;
 use cognivium_index_memory::MemoryIndexProvider;
+use cognivium_index_runtime::{GovernedBuildOutput, IndexMemoryRuntime};
 use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_page_codec::{PageCodecMemorySnapshot, PageCodecRuntime};
 use cognivium_query::{
@@ -69,6 +69,8 @@ mod codec_resources;
 mod graph_tests;
 #[cfg(test)]
 mod index_artifact_memory_tests;
+#[cfg(test)]
+mod index_provider_memory_tests;
 mod index_resources;
 mod indexes;
 mod initialization;
@@ -238,6 +240,12 @@ pub struct MetricsSnapshot {
     pub index_artifact_manifest_memory_admissions_total: u64,
     pub index_artifact_snapshot_memory_admissions_total: u64,
     pub index_artifact_load_memory_rejections: u64,
+    pub index_provider_memory: cognivium_common::MemoryUsage,
+    pub index_provider_build_memory_admissions_total: u64,
+    pub index_provider_open_memory_admissions_total: u64,
+    pub index_provider_apply_memory_admissions_total: u64,
+    pub index_provider_memory_rejections: u64,
+    pub index_provider_memory_contract_violations: u64,
     pub index_generations_reclaimed_total: u64,
     pub index_reclaim_lease_skips_total: u64,
     pub index_artifact_physical_pending_total: u64,
@@ -419,6 +427,7 @@ pub struct Database {
     resource_index: RwLock<Arc<dyn MutableIndex>>,
     index_registry: Arc<IndexRegistry>,
     artifact_store: LocalArtifactStore,
+    index_memory: IndexMemoryRuntime,
     retained_indexes: Mutex<RetainedIndexHandles>,
     rebuild_queue: Mutex<BTreeMap<IndexId, PendingRebuild>>,
     storage: LocalStorage,
@@ -463,7 +472,7 @@ impl Database {
         config.wal.validate().map_err(wal::map_error)?;
         config.storage.validate().map_err(storage_error)?;
         config.recovery.validate()?;
-        index_resources::validate_index_artifact_memory_resource_config(&config)?;
+        index_resources::validate_index_memory_resource_config(&config)?;
         config.resources.validate().map_err(resource_error)?;
         config
             .resources
@@ -486,6 +495,7 @@ impl Database {
                 .map_err(resource_error)?;
         let artifact_load_memory =
             index_resources::artifact_load_memory(&resource_governor, &config)?;
+        let index_memory = index_resources::provider_memory(&resource_governor, &config)?;
         let page_codecs = PageCodecRuntime::with_builtins(
             resource_governor
                 .memory_pool(config.resources.page_codec_session_hard_bytes)
@@ -600,7 +610,7 @@ impl Database {
         let (state, recovery_stats) = proof.restore(&config, &wal, &storage)?;
         let artifact_recovery =
             reconcile_reclaimed_artifacts(&state, &artifact_store, None).map_err(index_error)?;
-        let indexes = build_indexes(&state, &artifact_store)?;
+        let indexes = build_indexes(&state, &artifact_store, &index_memory)?;
         drop(artifact_io_scope);
         let mut retained_indexes = BTreeMap::new();
         for index in [
@@ -673,6 +683,7 @@ impl Database {
             resource_index: RwLock::new(indexes.resource),
             index_registry: indexes.registry,
             artifact_store,
+            index_memory,
             retained_indexes: Mutex::new(retained_indexes),
             rebuild_queue: Mutex::new(indexes.pending_rebuilds),
             storage,

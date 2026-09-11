@@ -123,6 +123,7 @@ impl Database {
                 })
         })?;
         let artifact_load_memory = self.artifact_store.load_memory_snapshot();
+        let index_provider_memory = self.index_memory.snapshot();
         Ok(MetricsSnapshot {
             commit_seq: state.commit_seq,
             observations: state.observations.len(),
@@ -182,6 +183,12 @@ impl Database {
             index_artifact_snapshot_memory_admissions_total: artifact_load_memory
                 .snapshot_admissions,
             index_artifact_load_memory_rejections: artifact_load_memory.rejections,
+            index_provider_memory: index_provider_memory.memory,
+            index_provider_build_memory_admissions_total: index_provider_memory.build_admissions,
+            index_provider_open_memory_admissions_total: index_provider_memory.open_admissions,
+            index_provider_apply_memory_admissions_total: index_provider_memory.apply_admissions,
+            index_provider_memory_rejections: index_provider_memory.rejections,
+            index_provider_memory_contract_violations: index_provider_memory.contract_violations,
             index_generations_reclaimed_total: self
                 .metrics
                 .index_generations_reclaimed

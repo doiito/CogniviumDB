@@ -72,6 +72,22 @@ impl GovernedBuildOutput {
         ))
     }
 
+    /// Retains the decoded build result while deliberately discarding any
+    /// persistence artifact. This is reserved for an exact runtime fallback;
+    /// cataloged generations must use [`Self::publish`] and reopen the bytes.
+    pub fn into_ephemeral(mut self) -> Result<(Arc<dyn MutableIndex>, IndexVerificationReport)> {
+        self.output.artifact_files.clear();
+        let actual = self.output.index.resident_memory_bytes()?;
+        validate_actual(self.plan, actual).inspect_err(|_| {
+            self.runtime.contract_violation();
+        })?;
+        shrink_to_actual(&mut self.reservation, actual)?;
+        Ok((
+            wrap(self.output.index, self.reservation, self.runtime),
+            self.output.verification,
+        ))
+    }
+
     pub fn publish(
         mut self,
         store: &dyn ArtifactStore,

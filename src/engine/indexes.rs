@@ -42,20 +42,27 @@ impl Database {
             generation: Generation(generation),
             config_digest,
         };
-        let output = build_shadow_index(&state, &self.index_registry, descriptor.clone(), &config)?;
-        let artifact_base_watermark = output.index.watermark();
-        let verification = output.verification;
+        let output = build_shadow_index(
+            &state,
+            &self.index_registry,
+            &self.index_memory,
+            descriptor.clone(),
+            &config,
+        )?;
+        let artifact_base_watermark = output.watermark();
+        let persistent = output.has_artifacts();
         let mut published_key = None;
-        let (index, artifact) = if output.artifact_files.is_empty() {
-            (output.index, None)
+        let (index, artifact) = if !persistent {
+            let (index, _) = output.into_non_persistent().map_err(index_error)?;
+            (index, None)
         } else {
             let key = ArtifactKey {
                 index_id: index_id.clone(),
                 generation: Generation(generation),
             };
-            let manifest = self
-                .artifact_store
+            let published = output
                 .publish(
+                    &self.artifact_store,
                     ArtifactManifestSeed {
                         format: descriptor.format,
                         key: key.clone(),
@@ -64,11 +71,13 @@ impl Database {
                         config_digest: descriptor.config_digest.clone(),
                         watermark: artifact_base_watermark,
                     },
-                    output.artifact_files,
                 )
                 .map_err(index_error)?;
             published_key = Some(key.clone());
-            let snapshot = match self.artifact_store.open(&key, &manifest.manifest_digest) {
+            let snapshot = match self
+                .artifact_store
+                .open(&key, &published.manifest.manifest_digest)
+            {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
                     let reason = if error.code == "ARTIFACT_MEMORY" {
@@ -80,10 +89,20 @@ impl Database {
                     return Err(index_error(error));
                 }
             };
-            let reopened = match provider.open(descriptor.clone(), &config, snapshot) {
+            let reopened = match self.index_memory.open(
+                provider.as_ref(),
+                descriptor.clone(),
+                &config,
+                snapshot,
+            ) {
                 Ok(index) => index,
                 Err(error) => {
-                    self.quarantine_artifact(&key, "post-publish provider verify failed");
+                    let reason = if error.code == "INDEX_MEMORY" {
+                        "post-publish provider memory admission failed"
+                    } else {
+                        "post-publish provider verify failed"
+                    };
+                    self.quarantine_artifact(&key, reason);
                     return Err(index_error(error));
                 }
             };
@@ -93,10 +112,10 @@ impl Database {
             (
                 reopened,
                 Some(GenerationArtifact {
-                    manifest_digest: manifest.manifest_digest,
-                    watermark: artifact_base_watermark,
-                    total_bytes: manifest.body.total_bytes,
-                    verification,
+                    manifest_digest: published.manifest.manifest_digest,
+                    watermark: published.watermark,
+                    total_bytes: published.manifest.body.total_bytes,
+                    verification: published.verification,
                 }),
             )
         };
@@ -122,7 +141,6 @@ impl Database {
             failure_code: None,
         };
         drop(state);
-        let index: Arc<dyn MutableIndex> = Arc::from(index);
         self.retained_indexes
             .lock()
             .map_err(lock_error)?
@@ -688,6 +706,7 @@ impl Database {
                 state,
                 &self.index_registry,
                 &self.artifact_store,
+                &self.index_memory,
                 generation,
             ) {
                 Ok(index) => {
@@ -696,6 +715,7 @@ impl Database {
                         .fetch_add(1, Ordering::Relaxed);
                     return Ok(index);
                 }
+                Err(error) if is_index_memory_pressure(&error) => return Err(error),
                 Err(error) => {
                     self.metrics
                         .index_artifact_fallbacks
@@ -712,10 +732,14 @@ impl Database {
         let output = build_shadow_index(
             state,
             &self.index_registry,
+            &self.index_memory,
             generation.descriptor.clone(),
             &generation.provider_config,
         )?;
-        Ok(Arc::from(output.index))
+        output
+            .into_ephemeral()
+            .map(|(index, _)| index)
+            .map_err(index_error)
     }
 
     pub(super) fn set_active_index(
@@ -803,7 +827,8 @@ impl Database {
                 });
         }
         for (index_id, _) in &fallback_indexes {
-            let fallback = build_exact_claim_fallback(state, &self.index_registry)?;
+            let fallback =
+                build_exact_claim_fallback(state, &self.index_registry, &self.index_memory)?;
             self.set_active_index(index_id, fallback)?;
         }
         self.metrics.index_exact_fallbacks.fetch_add(
@@ -853,6 +878,7 @@ pub(super) fn reconcile_reclaimed_artifacts(
 pub(super) fn build_exact_claim_fallback(
     state: &State,
     registry: &IndexRegistry,
+    index_memory: &IndexMemoryRuntime,
 ) -> Result<Arc<dyn MutableIndex>> {
     let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
     let provider = registry.provider(&provider_id).map_err(index_error)?;
@@ -866,13 +892,17 @@ pub(super) fn build_exact_claim_fallback(
         generation: Generation(1),
         config_digest: provider.validate(config).map_err(index_error)?,
     };
-    let output = build_shadow_index(state, registry, descriptor, config)?;
-    Ok(Arc::from(output.index))
+    let output = build_shadow_index(state, registry, index_memory, descriptor, config)?;
+    output
+        .into_non_persistent()
+        .map(|(index, _)| index)
+        .map_err(index_error)
 }
 
 pub(super) fn build_indexes(
     state: &State,
     artifact_store: &dyn ArtifactStore,
+    index_memory: &IndexMemoryRuntime,
 ) -> Result<BuiltIndexes> {
     let registry = Arc::new(IndexRegistry::default());
     let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
@@ -926,21 +956,11 @@ pub(super) fn build_indexes(
         descriptor = active.descriptor;
         provider_config = active.provider_config;
     }
-    let mut builder = provider
-        .create(descriptor, &provider_config)
-        .map_err(index_error)?;
-    let mut deltas: Vec<_> = state
-        .claims
-        .values()
-        .filter(|claim| matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested))
-        .map(|claim| claim_index_delta(claim, state.commit_seq, DeltaOperation::Upsert))
-        .collect::<Result<_>>()?;
-    if deltas.is_empty() {
-        deltas.push(noop_index_delta(state.commit_seq)?);
-    }
-    builder.ingest(&deltas).map_err(index_error)?;
-    let claim_index: Arc<dyn MutableIndex> =
-        Arc::from(builder.finish().map_err(index_error)?.index);
+    let claim_index =
+        build_shadow_index(state, &registry, index_memory, descriptor, &provider_config)?
+            .into_non_persistent()
+            .map_err(index_error)?
+            .0;
     let mut claim_text_index = claim_index.clone();
     let mut claim_vector_index = claim_index;
     let mut artifact_opens = 0_u64;
@@ -957,12 +977,12 @@ pub(super) fn build_indexes(
             continue;
         };
         validate_index_generation(&active)?;
-        match open_persistent_generation(state, &registry, artifact_store, &active) {
+        match open_persistent_generation(state, &registry, artifact_store, index_memory, &active) {
             Ok(index) => {
                 *target = index;
                 artifact_opens = artifact_opens.saturating_add(1);
             }
-            Err(error) if is_artifact_memory_pressure(&error) => return Err(error),
+            Err(error) if is_index_memory_pressure(&error) => return Err(error),
             Err(_) => {
                 artifact_fallbacks = artifact_fallbacks.saturating_add(1);
                 pending_rebuilds.insert(
@@ -1002,29 +1022,15 @@ pub(super) fn build_indexes(
             .validate(&graph_config)
             .map_err(index_error)?,
     };
-    let mut graph_builder = graph_provider
-        .create(graph_descriptor, &graph_config)
-        .map_err(index_error)?;
-    let mut graph_deltas = state
-        .claims
-        .values()
-        .filter(|claim| matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested))
-        .map(|claim| claim_index_delta(claim, state.commit_seq, DeltaOperation::Upsert))
-        .collect::<Result<Vec<_>>>()?;
-    if graph_deltas.is_empty() {
-        graph_deltas.push(noop_index_delta(state.commit_seq)?);
-    }
-    graph_builder.ingest(&graph_deltas).map_err(index_error)?;
-    let mut claim_graph_index: Arc<dyn MutableIndex> =
-        Arc::from(graph_builder.finish().map_err(index_error)?.index);
-    if let Some(active) = state.index_catalog.active(&graph_id).map_err(index_error)? {
+    let active_graph = state.index_catalog.active(&graph_id).map_err(index_error)?;
+    let claim_graph_index = if let Some(active) = active_graph {
         validate_index_generation(&active)?;
-        match open_persistent_generation(state, &registry, artifact_store, &active) {
+        match open_persistent_generation(state, &registry, artifact_store, index_memory, &active) {
             Ok(index) => {
-                claim_graph_index = index;
                 artifact_opens = artifact_opens.saturating_add(1);
+                index
             }
-            Err(error) if is_artifact_memory_pressure(&error) => return Err(error),
+            Err(error) if is_index_memory_pressure(&error) => return Err(error),
             Err(_) => {
                 artifact_fallbacks = artifact_fallbacks.saturating_add(1);
                 pending_rebuilds.insert(
@@ -1047,9 +1053,30 @@ pub(super) fn build_indexes(
                 {
                     artifact_quarantines = artifact_quarantines.saturating_add(1);
                 }
+                build_shadow_index(
+                    state,
+                    &registry,
+                    index_memory,
+                    graph_descriptor,
+                    &graph_config,
+                )?
+                .into_ephemeral()
+                .map_err(index_error)?
+                .0
             }
         }
-    }
+    } else {
+        build_shadow_index(
+            state,
+            &registry,
+            index_memory,
+            graph_descriptor,
+            &graph_config,
+        )?
+        .into_ephemeral()
+        .map_err(index_error)?
+        .0
+    };
 
     let scalar_provider_id = ProviderId::parse("builtin.scalar").map_err(index_error)?;
     let scalar_provider = Arc::new(ScalarIndexProvider::new(scalar_provider_id.clone()));
@@ -1076,20 +1103,11 @@ pub(super) fn build_indexes(
         descriptor = active.descriptor;
         provider_config = active.provider_config;
     }
-    let mut builder = scalar_provider
-        .create(descriptor, &provider_config)
-        .map_err(index_error)?;
-    let mut resource_deltas: Vec<_> = state
-        .resources
-        .values()
-        .filter(|object| !object.deleted)
-        .map(|object| resource_index_delta(object, state.commit_seq, DeltaOperation::Upsert))
-        .collect::<Result<_>>()?;
-    if resource_deltas.is_empty() {
-        resource_deltas.push(noop_index_delta(state.commit_seq)?);
-    }
-    builder.ingest(&resource_deltas).map_err(index_error)?;
-    let resource_index = Arc::from(builder.finish().map_err(index_error)?.index);
+    let resource_index =
+        build_shadow_index(state, &registry, index_memory, descriptor, &provider_config)?
+            .into_non_persistent()
+            .map_err(index_error)?
+            .0;
     Ok(BuiltIndexes {
         registry,
         claim: claim_text_index,
@@ -1107,6 +1125,7 @@ pub(super) fn open_persistent_generation(
     state: &State,
     registry: &IndexRegistry,
     artifact_store: &dyn ArtifactStore,
+    index_memory: &IndexMemoryRuntime,
     generation: &GenerationRecord,
 ) -> Result<Arc<dyn MutableIndex>> {
     let binding = generation
@@ -1135,8 +1154,9 @@ pub(super) fn open_persistent_generation(
     let provider = registry
         .provider(&generation.descriptor.provider)
         .map_err(index_error)?;
-    let index = provider
+    let index = index_memory
         .open(
+            provider.as_ref(),
             generation.descriptor.clone(),
             &generation.provider_config,
             artifact,
@@ -1149,7 +1169,7 @@ pub(super) fn open_persistent_generation(
             "recovered index watermark is behind durable catalog",
         ));
     }
-    Ok(Arc::from(index))
+    Ok(index)
 }
 
 pub(super) fn catch_up_index(
@@ -1213,9 +1233,10 @@ pub(super) fn catch_up_index(
 pub(super) fn build_shadow_index(
     state: &State,
     registry: &IndexRegistry,
+    index_memory: &IndexMemoryRuntime,
     descriptor: IndexDescriptor,
     provider_config: &[u8],
-) -> Result<IndexBuildOutput> {
+) -> Result<GovernedBuildOutput> {
     index_domain(&descriptor.id, &descriptor.provider)?;
     let provider = registry
         .provider(&descriptor.provider)
@@ -1226,9 +1247,6 @@ pub(super) fn build_shadow_index(
         ));
     }
     let index_id = descriptor.id.clone();
-    let mut builder = provider
-        .create(descriptor, provider_config)
-        .map_err(index_error)?;
     let mut deltas = match index_id.as_str() {
         "claim-current" | "claim-fulltext" | "claim-vector" | "claim-graph" => state
             .claims
@@ -1247,10 +1265,9 @@ pub(super) fn build_shadow_index(
     if deltas.is_empty() {
         deltas.push(noop_index_delta(state.commit_seq)?);
     }
-    builder.ingest(&deltas).map_err(index_error)?;
-    let output = builder.finish().map_err(index_error)?;
-    output.index.verify().map_err(index_error)?;
-    Ok(output)
+    index_memory
+        .build(provider.as_ref(), descriptor, provider_config, &deltas)
+        .map_err(index_error)
 }
 
 pub(super) fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Result<Domain> {
@@ -1635,7 +1652,7 @@ pub(super) fn noop_index_delta(seq: u64) -> Result<IndexDelta> {
 }
 
 pub(super) fn index_error(error: cognivium_common::StableError) -> Error {
-    if error.code == "ARTIFACT_MEMORY" {
+    if matches!(error.code.as_str(), "ARTIFACT_MEMORY" | "INDEX_MEMORY") {
         Error::Backpressure {
             code: error.code,
             message: error.message,
@@ -1645,8 +1662,8 @@ pub(super) fn index_error(error: cognivium_common::StableError) -> Error {
     }
 }
 
-fn is_artifact_memory_pressure(error: &Error) -> bool {
-    matches!(error, Error::Backpressure { code, .. } if code == "ARTIFACT_MEMORY")
+fn is_index_memory_pressure(error: &Error) -> bool {
+    matches!(error, Error::Backpressure { code, .. } if matches!(code.as_str(), "ARTIFACT_MEMORY" | "INDEX_MEMORY"))
 }
 
 pub(super) fn semantic_error(error: cognivium_common::StableError) -> Error {
