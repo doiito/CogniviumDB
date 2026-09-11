@@ -16,6 +16,7 @@ members = [
     "crates/storage-delta",
     "crates/storage-local",
     "crates/index-api",
+    "crates/index-runtime",
     "crates/analyzer-unicode",
     "crates/index-artifact-local",
     "crates/index-bm25",
@@ -131,6 +132,7 @@ cognivium-ordered-statistics = { path = "crates/ordered-statistics" }
 cognivium-scalar = { path = "crates/scalar" }
 cognivium-types = { path = "crates/types" }
 cognivium-index-api = { path = "crates/index-api" }
+cognivium-index-runtime = { path = "crates/index-runtime" }
 cognivium-analyzer-unicode = { path = "crates/analyzer-unicode" }
 cognivium-index-artifact-local = { path = "crates/index-artifact-local" }
 cognivium-index-bm25 = { path = "crates/index-bm25" }

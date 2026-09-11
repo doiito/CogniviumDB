@@ -1,0 +1,442 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use cognivium_common::{Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
+use cognivium_index_api::memory::IndexMemoryEstimate;
+use cognivium_index_api::{
+    ArtifactFile, ArtifactKey, ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed,
+    ArtifactQuarantineReceipt, ArtifactSnapshot, ArtifactStore, ArtifactSweepReport, CapabilitySet,
+    ConsistencyCapability, DeltaOperation, FormatVersion, Index, IndexBuildOutput, IndexBuilder,
+    IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
+    IndexVerificationReport, IndexWatermark, MutableIndex,
+};
+use cognivium_types::{
+    CandidateSet, CommitSeq, Domain, FilterProvenance, Generation, IdSet, IndexId, ProviderId,
+    ResourceId, TenantId,
+};
+
+use super::IndexMemoryRuntime;
+
+#[derive(Debug)]
+struct SpyIndex {
+    descriptor: IndexDescriptor,
+    resident: AtomicU64,
+    watermark: AtomicU64,
+    apply_calls: Arc<AtomicU64>,
+    apply_plan: IndexMemoryEstimate,
+    apply_result_bytes: u64,
+}
+
+impl Index for SpyIndex {
+    fn descriptor(&self) -> &IndexDescriptor {
+        &self.descriptor
+    }
+
+    fn watermark(&self) -> IndexWatermark {
+        watermark(self.watermark.load(Ordering::Relaxed))
+    }
+
+    fn search(&self, _query: &IndexQuery, _budget: &mut ResourceBudget) -> Result<CandidateSet> {
+        Ok(CandidateSet {
+            domain: Domain::Claim,
+            snapshot: CommitSeq(self.watermark.load(Ordering::Relaxed)),
+            ids: IdSet::default(),
+            scores: Vec::new(),
+            filter_provenance: FilterProvenance::default(),
+            authoritative_acl_checked: false,
+        })
+    }
+
+    fn statistics(&self) -> Result<IndexStatistics> {
+        Ok(IndexStatistics {
+            entries: 0,
+            bytes: self.resident.load(Ordering::Relaxed),
+            watermark: self.watermark(),
+        })
+    }
+
+    fn verify(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn resident_memory_bytes(&self) -> Result<u64> {
+        Ok(self.resident.load(Ordering::Relaxed))
+    }
+}
+
+impl MutableIndex for SpyIndex {
+    fn apply_memory(&self, _deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
+        Ok(self.apply_plan)
+    }
+
+    fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
+        self.apply_calls.fetch_add(1, Ordering::Relaxed);
+        self.resident
+            .store(self.apply_result_bytes, Ordering::Relaxed);
+        if let Some(last) = deltas.last() {
+            self.watermark.store(last.commit_seq.0, Ordering::Relaxed);
+        }
+        Ok(self.watermark())
+    }
+
+    fn flush(&self) -> Result<IndexWatermark> {
+        Ok(self.watermark())
+    }
+}
+
+#[derive(Debug)]
+struct SpyBuilder {
+    index: Option<SpyIndex>,
+    artifacts: bool,
+}
+
+impl IndexBuilder for SpyBuilder {
+    fn ingest(&mut self, _deltas: &[IndexDelta]) -> Result<()> {
+        Ok(())
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<IndexBuildOutput> {
+        Ok(IndexBuildOutput {
+            index: Box::new(self.index.take().unwrap()),
+            artifact_files: if self.artifacts {
+                BTreeMap::from([("index.bin".into(), vec![7; 64])])
+            } else {
+                BTreeMap::new()
+            },
+            verification: IndexVerificationReport::default(),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct SpyProvider {
+    id: ProviderId,
+    plan: IndexMemoryEstimate,
+    actual: u64,
+    apply_plan: IndexMemoryEstimate,
+    apply_result_bytes: u64,
+    artifacts: bool,
+    create_calls: Arc<AtomicU64>,
+    open_calls: Arc<AtomicU64>,
+    apply_calls: Arc<AtomicU64>,
+}
+
+impl SpyProvider {
+    fn index(&self, descriptor: IndexDescriptor) -> SpyIndex {
+        SpyIndex {
+            descriptor,
+            resident: AtomicU64::new(self.actual),
+            watermark: AtomicU64::new(0),
+            apply_calls: self.apply_calls.clone(),
+            apply_plan: self.apply_plan,
+            apply_result_bytes: self.apply_result_bytes,
+        }
+    }
+}
+
+impl IndexProvider for SpyProvider {
+    fn provider_id(&self) -> ProviderId {
+        self.id.clone()
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        capabilities()
+    }
+
+    fn validate(&self, config: &[u8]) -> Result<Digest> {
+        Ok(Digest::blake3(config))
+    }
+
+    fn build_memory(
+        &self,
+        _descriptor: &IndexDescriptor,
+        _normalized_config: &[u8],
+        _deltas: &[IndexDelta],
+    ) -> Result<IndexMemoryEstimate> {
+        Ok(self.plan)
+    }
+
+    fn create(
+        &self,
+        descriptor: IndexDescriptor,
+        _normalized_config: &[u8],
+    ) -> Result<Box<dyn IndexBuilder>> {
+        self.create_calls.fetch_add(1, Ordering::Relaxed);
+        Ok(Box::new(SpyBuilder {
+            index: Some(self.index(descriptor)),
+            artifacts: self.artifacts,
+        }))
+    }
+
+    fn open_memory(
+        &self,
+        _descriptor: &IndexDescriptor,
+        _normalized_config: &[u8],
+        _artifact: &ArtifactSnapshot,
+    ) -> Result<IndexMemoryEstimate> {
+        Ok(self.plan)
+    }
+
+    fn open(
+        &self,
+        descriptor: IndexDescriptor,
+        _normalized_config: &[u8],
+        _artifact: ArtifactSnapshot,
+    ) -> Result<Box<dyn MutableIndex>> {
+        self.open_calls.fetch_add(1, Ordering::Relaxed);
+        Ok(Box::new(self.index(descriptor)))
+    }
+}
+
+fn provider(plan: IndexMemoryEstimate, actual: u64) -> SpyProvider {
+    SpyProvider {
+        id: ProviderId::parse("test.memory").unwrap(),
+        plan,
+        actual,
+        apply_plan: IndexMemoryEstimate::new(400, 200).unwrap(),
+        apply_result_bytes: 200,
+        artifacts: false,
+        create_calls: Arc::new(AtomicU64::new(0)),
+        open_calls: Arc::new(AtomicU64::new(0)),
+        apply_calls: Arc::new(AtomicU64::new(0)),
+    }
+}
+
+fn capabilities() -> CapabilitySet {
+    CapabilitySet {
+        queries: BTreeSet::new(),
+        consistency: ConsistencyCapability::Synchronous,
+        supports_pre_filter: false,
+        supports_delete: true,
+    }
+}
+
+fn descriptor(provider: &SpyProvider) -> IndexDescriptor {
+    IndexDescriptor {
+        id: IndexId::parse("test-index").unwrap(),
+        provider: provider.id.clone(),
+        domain: Domain::Claim,
+        capabilities: capabilities(),
+        format: FormatVersion { major: 1, minor: 0 },
+        generation: Generation(1),
+        config_digest: Digest::blake3(b"{}"),
+    }
+}
+
+fn delta(sequence: u64) -> IndexDelta {
+    IndexDelta {
+        commit_seq: CommitSeq(sequence),
+        tenant: TenantId::parse("tenant").unwrap(),
+        resource_id: ResourceId::parse("resource").unwrap(),
+        operation: DeltaOperation::Noop,
+        fields: BTreeMap::new(),
+        ordered_fields: BTreeMap::new(),
+        text: None,
+        vector: None,
+        links: Vec::new(),
+        graph: None,
+    }
+}
+
+fn watermark(sequence: u64) -> IndexWatermark {
+    IndexWatermark {
+        base_seq: CommitSeq(0),
+        delta_seq: CommitSeq(sequence),
+        schema_generation: Generation(0),
+        policy_generation: Generation(0),
+    }
+}
+
+fn artifact(descriptor: &IndexDescriptor) -> ArtifactSnapshot {
+    let key = ArtifactKey {
+        index_id: descriptor.id.clone(),
+        generation: descriptor.generation,
+    };
+    let body = ArtifactManifestBody {
+        seed: ArtifactManifestSeed {
+            format: descriptor.format,
+            key,
+            provider: descriptor.provider.clone(),
+            descriptor_digest: Digest::blake3(b"descriptor"),
+            config_digest: descriptor.config_digest.clone(),
+            watermark: watermark(0),
+        },
+        files: BTreeMap::new(),
+        total_bytes: 0,
+    };
+    ArtifactSnapshot::new(
+        ArtifactManifest {
+            body,
+            manifest_digest: Digest::blake3(b"manifest"),
+        },
+        BTreeMap::new(),
+    )
+}
+
+#[test]
+fn build_admission_precedes_provider_allocation_and_parent_rolls_back() {
+    let parent = SharedMemoryBudget::new(1_012);
+    let runtime = IndexMemoryRuntime::new(parent.child(1_012));
+    let provider = provider(IndexMemoryEstimate::retained(500), 500);
+    let competitor = parent.reserve(1).unwrap();
+    let error = runtime
+        .build(&provider, descriptor(&provider), b"{}", &[delta(1)])
+        .unwrap_err();
+    assert_eq!(error.code, "INDEX_MEMORY");
+    assert!(error.retryable);
+    assert_eq!(provider.create_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(runtime.snapshot().memory.used, 0);
+    assert_eq!(parent.usage().used, 1);
+    assert_eq!(runtime.snapshot().rejections, 1);
+    drop(competitor);
+}
+
+#[test]
+fn open_admission_precedes_provider_decode() {
+    let runtime = IndexMemoryRuntime::isolated(1_011);
+    let provider = provider(IndexMemoryEstimate::retained(500), 500);
+    let descriptor = descriptor(&provider);
+    let error = runtime
+        .open(&provider, descriptor.clone(), b"{}", artifact(&descriptor))
+        .unwrap_err();
+    assert_eq!(error.code, "INDEX_MEMORY");
+    assert_eq!(provider.open_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(runtime.snapshot().memory.used, 0);
+}
+
+#[test]
+fn open_charge_is_shared_by_arc_clones_and_released_by_the_last_owner() {
+    let parent = SharedMemoryBudget::new(4_096);
+    let runtime = IndexMemoryRuntime::new(parent.child(4_096));
+    let provider = provider(IndexMemoryEstimate::new(600, 300).unwrap(), 250);
+    let handle = runtime
+        .open(
+            &provider,
+            descriptor(&provider),
+            b"{}",
+            artifact(&descriptor(&provider)),
+        )
+        .unwrap();
+    let used = runtime.snapshot().memory.used;
+    assert_eq!(used, 250 + 512);
+    assert_eq!(parent.usage().used, used);
+    assert_eq!(provider.open_calls.load(Ordering::Relaxed), 1);
+    let clone = handle.clone();
+    drop(handle);
+    assert_eq!(runtime.snapshot().memory.used, used);
+    drop(clone);
+    assert_eq!(runtime.snapshot().memory.used, 0);
+    assert_eq!(parent.usage().used, 0);
+}
+
+#[test]
+fn apply_rejection_happens_before_mutation_and_preserves_the_old_charge() {
+    let runtime = IndexMemoryRuntime::isolated(850);
+    let provider = provider(IndexMemoryEstimate::retained(100), 100);
+    let handle = runtime
+        .build(&provider, descriptor(&provider), b"{}", &[delta(0)])
+        .unwrap()
+        .into_non_persistent()
+        .unwrap()
+        .0;
+    assert_eq!(runtime.snapshot().memory.used, 612);
+    let error = handle.apply(&[delta(1)]).unwrap_err();
+    assert_eq!(error.code, "INDEX_MEMORY");
+    assert_eq!(provider.apply_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(handle.watermark().delta_seq, CommitSeq(0));
+    assert_eq!(runtime.snapshot().memory.used, 612);
+    assert_eq!(runtime.snapshot().rejections, 1);
+}
+
+#[test]
+fn provider_underreport_is_rejected_and_never_leaks_a_reservation() {
+    let runtime = IndexMemoryRuntime::isolated(4_096);
+    let provider = provider(IndexMemoryEstimate::retained(99), 100);
+    let error = runtime
+        .build(&provider, descriptor(&provider), b"{}", &[delta(0)])
+        .unwrap_err();
+    assert_eq!(error.code, "INDEX_MEMORY_CONTRACT");
+    assert_eq!(runtime.snapshot().contract_violations, 1);
+    assert_eq!(runtime.snapshot().memory.used, 0);
+}
+
+#[derive(Debug)]
+struct ObservingStore {
+    runtime: IndexMemoryRuntime,
+    observed_used: AtomicU64,
+}
+
+impl ArtifactStore for ObservingStore {
+    fn publish(
+        &self,
+        seed: ArtifactManifestSeed,
+        files: BTreeMap<String, Vec<u8>>,
+    ) -> Result<ArtifactManifest> {
+        self.observed_used.store(
+            u64::try_from(self.runtime.snapshot().memory.used).unwrap(),
+            Ordering::Relaxed,
+        );
+        let entries = files
+            .iter()
+            .map(|(name, bytes)| {
+                (
+                    name.clone(),
+                    ArtifactFile {
+                        bytes: bytes.len() as u64,
+                        digest: Digest::blake3(bytes),
+                    },
+                )
+            })
+            .collect();
+        Ok(ArtifactManifest {
+            body: ArtifactManifestBody {
+                seed,
+                files: entries,
+                total_bytes: files.values().map(|bytes| bytes.len() as u64).sum(),
+            },
+            manifest_digest: Digest::blake3(b"published"),
+        })
+    }
+
+    fn open(&self, _key: &ArtifactKey, _expected_manifest: &Digest) -> Result<ArtifactSnapshot> {
+        Err(StableError::new("UNUSED", "unused"))
+    }
+
+    fn contains(&self, _key: &ArtifactKey) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn quarantine(&self, _key: &ArtifactKey, _reason: &str) -> Result<ArtifactQuarantineReceipt> {
+        Err(StableError::new("UNUSED", "unused"))
+    }
+
+    fn sweep_quarantine(
+        &self,
+        _before_unix_millis: u64,
+        _limit: u32,
+    ) -> Result<ArtifactSweepReport> {
+        Err(StableError::new("UNUSED", "unused"))
+    }
+}
+
+#[test]
+fn artifact_buffers_remain_charged_until_publish_consumes_them() {
+    let runtime = IndexMemoryRuntime::isolated(4_096);
+    let mut provider = provider(IndexMemoryEstimate::new(1_024, 100).unwrap(), 100);
+    provider.artifacts = true;
+    let descriptor = descriptor(&provider);
+    let seed = artifact(&descriptor).manifest.body.seed;
+    let store = ObservingStore {
+        runtime: runtime.clone(),
+        observed_used: AtomicU64::new(0),
+    };
+    let published = runtime
+        .build(&provider, descriptor, b"{}", &[delta(0)])
+        .unwrap()
+        .publish(&store, seed)
+        .unwrap();
+    assert_eq!(published.manifest.body.total_bytes, 64);
+    assert!(store.observed_used.load(Ordering::Relaxed) >= 64);
+    assert_eq!(runtime.snapshot().memory.used, 0);
+}

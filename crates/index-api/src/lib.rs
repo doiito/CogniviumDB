@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod memory;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
@@ -271,6 +273,10 @@ pub trait Analyzer: Send + Sync + std::fmt::Debug {
     fn version(&self) -> FormatVersion;
     fn config_digest(&self) -> Digest;
     fn analyze(&self, text: &str) -> Result<Vec<AnalyzedToken>>;
+
+    fn analyze_memory(&self, _text: &str) -> Result<memory::IndexMemoryEstimate> {
+        Err(memory::contract_required("analyzer"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -307,13 +313,31 @@ pub trait VectorCandidateIndex: Send + Sync + std::fmt::Debug {
     fn point_count(&self) -> u64;
     fn vector_digest(&self, tenant: &TenantId, resource_id: &ResourceId) -> Result<Option<Digest>>;
     fn verify(&self) -> Result<()>;
+
+    fn resident_memory_bytes(&self) -> Result<u64> {
+        Err(memory::contract_required("vector candidate index"))
+    }
 }
 
 pub trait VectorAlgorithm: Send + Sync + std::fmt::Debug {
     fn algorithm_id(&self) -> ProviderId;
     fn version(&self) -> FormatVersion;
     fn validate(&self, spec: &VectorBuildSpec) -> Result<()>;
+    fn build_memory(
+        &self,
+        _spec: &VectorBuildSpec,
+        _points: &[VectorPoint],
+    ) -> Result<memory::IndexMemoryEstimate> {
+        Err(memory::contract_required("vector algorithm build"))
+    }
     fn build(&self, spec: &VectorBuildSpec, points: &[VectorPoint]) -> Result<Vec<u8>>;
+    fn open_memory(
+        &self,
+        _spec: &VectorBuildSpec,
+        _artifact: &[u8],
+    ) -> Result<memory::IndexMemoryEstimate> {
+        Err(memory::contract_required("vector algorithm open"))
+    }
     fn open(
         &self,
         spec: &VectorBuildSpec,
@@ -484,9 +508,16 @@ pub trait Index: Send + Sync + std::fmt::Debug {
     fn search(&self, query: &IndexQuery, budget: &mut ResourceBudget) -> Result<CandidateSet>;
     fn statistics(&self) -> Result<IndexStatistics>;
     fn verify(&self) -> Result<()>;
+
+    fn resident_memory_bytes(&self) -> Result<u64> {
+        Err(memory::contract_required("index"))
+    }
 }
 
 pub trait MutableIndex: Index {
+    fn apply_memory(&self, _deltas: &[IndexDelta]) -> Result<memory::IndexMemoryEstimate> {
+        Err(memory::contract_required("mutable index"))
+    }
     fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark>;
     fn flush(&self) -> Result<IndexWatermark>;
 }
@@ -516,6 +547,14 @@ pub trait IndexProvider: Send + Sync {
     fn provider_id(&self) -> ProviderId;
     fn capabilities(&self) -> CapabilitySet;
     fn validate(&self, config: &[u8]) -> Result<Digest>;
+    fn build_memory(
+        &self,
+        _descriptor: &IndexDescriptor,
+        _normalized_config: &[u8],
+        _deltas: &[IndexDelta],
+    ) -> Result<memory::IndexMemoryEstimate> {
+        Err(memory::contract_required("index provider build"))
+    }
     fn create(
         &self,
         descriptor: IndexDescriptor,
@@ -532,6 +571,15 @@ pub trait IndexProvider: Send + Sync {
             "UNSUPPORTED_PERSISTENCE",
             "provider does not support persistent artifacts",
         ))
+    }
+
+    fn open_memory(
+        &self,
+        _descriptor: &IndexDescriptor,
+        _normalized_config: &[u8],
+        _artifact: &ArtifactSnapshot,
+    ) -> Result<memory::IndexMemoryEstimate> {
+        Err(memory::contract_required("index provider open"))
     }
 }
 

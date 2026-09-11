@@ -427,6 +427,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-index-runtime"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+ "serde",
+]
+
+[[package]]
 name = "cognivium-index-scalar"
 version = "0.1.0"
 dependencies = [
@@ -644,6 +654,7 @@ dependencies = [
  "cognivium-index-catalog",
  "cognivium-index-graph",
  "cognivium-index-memory",
+ "cognivium-index-runtime",
  "cognivium-index-scalar",
  "cognivium-ordered-statistics",
  "cognivium-page-codec",

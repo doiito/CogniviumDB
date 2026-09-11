@@ -88,6 +88,12 @@ impl OrderedNumber {
         self.digits == "0"
     }
 
+    /// Heap payload owned by this canonical number. Runtime accounting adds
+    /// collection-node and allocator overhead at the owning layer.
+    pub fn allocation_bytes(&self) -> usize {
+        self.digits.capacity()
+    }
+
     fn canonical(&self) -> String {
         if self.is_zero() {
             return "0".into();
@@ -169,6 +175,14 @@ pub enum OrderedScalar {
 }
 
 impl OrderedScalar {
+    /// Heap payload owned by the scalar value, excluding its inline enum.
+    pub fn allocation_bytes(&self) -> usize {
+        match self {
+            Self::Number(value) => value.allocation_bytes(),
+            Self::String(value) => value.capacity(),
+        }
+    }
+
     pub fn from_json(value: &serde_json::Value) -> Result<Option<Self>> {
         match value {
             serde_json::Value::Number(number) => {
