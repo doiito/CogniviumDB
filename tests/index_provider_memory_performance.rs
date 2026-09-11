@@ -210,6 +210,8 @@ fn fixture_deltas() -> Vec<IndexDelta> {
                 fields: BTreeMap::from([
                     ("kind".into(), "benchmark".into()),
                     ("ordinal".into(), string_value.clone()),
+                    ("valid_from".into(), ordinal.to_string()),
+                    ("valid_to".into(), (ordinal + 100).to_string()),
                 ]),
                 ordered_fields: BTreeMap::from([
                     ("kind".into(), OrderedScalar::String("benchmark".into())),
