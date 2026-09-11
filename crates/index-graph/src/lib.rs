@@ -992,4 +992,47 @@ mod tests {
         assert_eq!(actual.ids, expected.ids);
         reopened.verify().unwrap();
     }
+
+    #[test]
+    fn open_memory_covers_multi_tenant_decoder_capacity_growth() {
+        let provider = provider();
+        let descriptor = descriptor(&provider);
+        let deltas = (0..64)
+            .map(|ordinal| {
+                delta(
+                    1,
+                    &format!("tenant-{}", ordinal % 4),
+                    &format!("edge-{ordinal:04}"),
+                    &format!("source-{ordinal:04}"),
+                    Some(&format!("destination-{ordinal:04}")),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut builder = provider.create(descriptor.clone(), b"{}").unwrap();
+        builder.ingest(&deltas).unwrap();
+        let output = builder.finish().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        let key = ArtifactKey {
+            index_id: descriptor.id.clone(),
+            generation: descriptor.generation,
+        };
+        let manifest = store
+            .publish(
+                ArtifactManifestSeed {
+                    format: descriptor.format,
+                    key: key.clone(),
+                    provider: descriptor.provider.clone(),
+                    descriptor_digest: descriptor_digest(&descriptor).unwrap(),
+                    config_digest: descriptor.config_digest.clone(),
+                    watermark: output.index.watermark(),
+                },
+                output.artifact_files,
+            )
+            .unwrap();
+        let artifact = store.open(&key, &manifest.manifest_digest).unwrap();
+        let plan = provider.open_memory(&descriptor, b"{}", &artifact).unwrap();
+        let reopened = provider.open(descriptor, b"{}", artifact).unwrap();
+        assert!(reopened.resident_memory_bytes().unwrap() <= plan.retained_bytes);
+    }
 }

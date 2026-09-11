@@ -409,7 +409,17 @@ fn open_samples(
                         &case.config,
                         input,
                     )
-                    .unwrap()
+                    .unwrap_or_else(|error| {
+                        let raw = case
+                            .provider
+                            .open(case.descriptor.clone(), &case.config, snapshot.clone())
+                            .unwrap();
+                        panic!(
+                            "{} governed open failed: {error:?}; plan={plan:?}; actual={}",
+                            case.name,
+                            raw.resident_memory_bytes().unwrap()
+                        )
+                    })
             };
             index.verify().unwrap();
             assert_eq!(index.watermark(), output.index.watermark());

@@ -148,10 +148,10 @@ fn shape_bytes(rows: RowsShape, topology: TopologyShape) -> Result<u64> {
     value.add_allocation(checked_mul(topology.edges, 48)?)?;
     add_string_group(&mut value, topology.edge_tenant_bytes, topology.edges)?;
     add_string_group(&mut value, topology.edge_id_bytes, topology.edges)?;
-    value.add_allocation(checked_mul(topology.csr_offsets, 8)?)?;
-    value.add_allocation(checked_mul(topology.csr_adjacency, 8)?)?;
-    value.add_allocation(checked_mul(topology.csc_offsets, 8)?)?;
-    value.add_allocation(checked_mul(topology.csc_adjacency, 8)?)?;
+    add_decoded_vec_bound(&mut value, topology.csr_offsets, 8)?;
+    add_decoded_vec_bound(&mut value, topology.csr_adjacency, 4)?;
+    add_decoded_vec_bound(&mut value, topology.csc_offsets, 8)?;
+    add_decoded_vec_bound(&mut value, topology.csc_adjacency, 4)?;
 
     value.add_product(topology.vertices, 192)?;
     add_string_group(&mut value, topology.vertex_tenant_bytes, topology.vertices)?;
@@ -165,6 +165,13 @@ fn shape_bytes(rows: RowsShape, topology: TopologyShape) -> Result<u64> {
 fn add_string_group(value: &mut MemoryEstimator, bytes: u64, count: u64) -> Result<()> {
     value.add_allocation(bytes)?;
     value.add_product(count, 32)?;
+    Ok(())
+}
+
+fn add_decoded_vec_bound(value: &mut MemoryEstimator, count: u64, element: u64) -> Result<()> {
+    // Result-collecting codec iterators do not promise exact Vec capacity.
+    // A two-times growth bound is stable across allocator and architecture.
+    value.add_allocation(checked_mul(checked_mul(count, 2)?, element)?)?;
     Ok(())
 }
 
