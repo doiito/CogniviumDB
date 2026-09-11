@@ -20,6 +20,8 @@ storage-local 集成测试覆盖无序输入与重复位置恢复、Delta tombst
 
 2026-09-11 对实现提交 `090ba02` 执行完整 `./scripts/verify.sh`：gate-tool 自测、fmt、workspace all-target/all-feature strict Clippy、全部默认测试、locked production build、3,000 行/safe-core/正式文档、Storage/WAL/recovery-pack/backup 的 Error/unwind 与独立进程退出矩阵、实际上一版 writer 兼容，以及六轮 HTTP E2E 全部通过。storage-columnar 为 60 passed/2 ignored，storage-local 为 113 passed/13 ignored；本地执行架构是 x86-64，不能替代原生 ARM64 门禁。
 
+最终文档与报告提交 `a088b4a` 的 GitHub Actions run `34554937620` 未进入仓库步骤：`audit`（job `103125472187`）、`quality-x86-64`（job `103125472426`）和 `quality-arm64`（job `103125472496`）均无 steps，并由平台注释明确报告近期账户付款失败或消费额度不足；跨架构制品 job 随之 skipped。该结果是外部 CI 资源阻塞，不是代码测试失败，但也不能计为原生 ARM64、审计或双向制品门禁通过；恢复 Billing 后必须在同一提交重跑。
+
 ## 持久 ext4 production A/B
 
 - 原始报告：[2026-09-11-storage-point-batch-ab.json](performance-reports/2026-09-11-storage-point-batch-ab.json)。
