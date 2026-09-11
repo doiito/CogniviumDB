@@ -6,7 +6,7 @@
 
 [ADR-0047](adr/0047-pre-wal-admission-and-owned-prepared-publication.md) 在 WAL 前构造并实际预留完整 delta 候选。不可复制的 prepared 凭证绑定数据库实例、下一提交序号及 Manifest generation；publish 消费同一候选，不再分配 delta 节点。`common::ExclusiveGate` 的 owned permit 协调 pending 与维护，不跨 WAL 持有存储 mutex；读者仍见已发布视图。取消归还预算，竞争写入/维护返回可重试 busy，指标保持可读。
 
-恢复仍全量重建 Engine 状态；Cypher、GraphRAG、其他对象域、索引构建/统计与写入验证尚未全部转为文件权威路径。初期迁移排序只保存键和借用引用，但仍随版本数增长。delta retained estimate 已包含 prepared 候选，但不包含上述内存、请求/WAL 编码及临时转换数组、文件目录、输出和操作系统缓存。统一全进程预算和移除这些 payload 副本，是超内存生产部署的前置要求。
+恢复仍全量重建 Engine 状态；Cypher、GraphRAG、其他对象域、索引构建/统计与写入验证尚未全部转为文件权威路径。初期迁移排序只保存键和借用引用，但仍随版本数增长。delta retained estimate 已包含 prepared 候选，storage 生命周期目录也已有独立父级子池，但上述 Engine/索引内存、请求/WAL 编码、临时转换数组、其他组件目录、输出和操作系统缓存仍未全部计入。继续收口这些 owner，是超内存生产部署的前置要求。
 
 ## 不变量
 
@@ -29,6 +29,8 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 [ADR-0071](adr/0071-governed-storage-publication-durability.md)要求 `storage-local` 的不可变 segment staging、Manifest 发布和启动恢复 seal 使用调用方拥有的同设备 governor。`publisher::io` 只封装 namespace/durability 系统调用，内容仍复用共通分块 stream adapter，publication fence 仍单独拥有旧/新 generation 的可见性状态机。history 与 range checkpoint 安装 maintenance context，启动 seal 使用 commit-recovery。
 
 [ADR-0072](adr/0072-governed-bounded-storage-metadata-lifecycle.md)以独立 `metadata_io` 收口 storage root、Manifest/source 校验、目录创建/枚举、capacity、generation 和 orphan/quarantine/reclaim 的 filesystem metadata。调用者拥有 governor 与 workload；directory open 单独准入，随后每 64 entries 重新调度并在总 entry limit 前 fail closed。generation 单遍扫描所有可能冲突前缀，避免 gap 导致的重复全目录访问。purge 用部分成功报告保存已经发生的删除计数，错误与 directory sync 仍保留；该层不解析业务状态，也不改变 publication fence、文件格式、CRC/codec 或 I/O backend。
+
+[ADR-0073](adr/0073-parent-governed-streaming-directory-memory.md)在同一 scanner 上分离流式 fold 与受治理 collection：capacity、metrics、generation 只持有一个 64-entry 量子；启动恢复和 purge 的完整 preflight/排序才保留不可复制 charged collection。条目只保存 name/type，metadata child 与 memtable、columnar 共用进程父预算；配置按 100,000-entry/255-byte-name 最坏集合加一个量子预检，拒绝为可重试资源压力。visitor 在 I/O permit 释放后运行，允许单 operation 设备额度下安全执行逐项 metadata。
 
 完整 workspace 边界、依赖方向和扩展约束以 [DESIGN.md](DESIGN.md) 为准；索引能力协商、生命周期和水位协议以 [INDEX_SPI.md](INDEX_SPI.md) 为准。
 

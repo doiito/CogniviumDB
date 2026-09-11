@@ -1,6 +1,6 @@
 # ADR 0073：父级治理的流式目录内存与派生统计
 
-- 状态：Accepted；实现待完成
+- 状态：Implemented；真实物理 HDD 与原生 ARM64 性能认证待外部环境
 - 日期：2026-09-11
 - 关联：ADR-0048、0059、0068～0072；HDD 分级目录、全进程预算、capacity/generation 扫描
 
@@ -63,3 +63,7 @@ metadata pool 公开 used/peak/limit/rejections 到 storage maintenance snapshot
 ## 非目标
 
 本 ADR 不实现 HDD 页级分级逻辑目录、持久 capacity ledger、全进程 State/index/query 内存治理，也不改变 Manifest/Base/Run、CRC、codec、page/extent 或 WAL 格式。
+
+## 实施证据
+
+设计提交为 `bb825a0`，实现提交为 `af0d8e986945fcf5d07b024ffa77fc82865c974b`。持久 ext4 production A/B、逐样本数据、内存峰值、SHA-256、功能/故障门禁与严格限定见 [Storage 目录内存治理验证记录](../STORAGE_DIRECTORY_MEMORY_VERIFICATION.md)。100,000-entry 配置下 collect/stream 的峰值 reservation 为 31,920,464/20,416 B；4,096 个实际条目的 stream 平均延迟变化为 +0.93%，95% 区间约 -0.005%～+1.71%。

@@ -537,3 +537,15 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 | 4,096 | 816.8 / 822.7 µs | 948.0 / 976.4 µs | +0.85%，-1.80%～+3.59% |
 
 空目录稳定回归是 directory-open 与 EOF 两次准入的约 0.3 µs 固定成本，调整 entry quantum 不能消除。64 与 4,096 条目区间跨零，因此保留 64-entry quantum，以长扫描量子间让出额度；没有把整个大目录放进单一 permit。两臂的进程调用总数相同，physical read/write bytes 都为零，说明该结果主要测热缓存用户态固定成本。主机是非独占 x86-64 WSL2 Virtual Disk，不是物理 HDD；真实 HDD cold/warm、并发维护 P99、长期 GC 债务和原生 ARM64 仍未认证。完整操作计数、正确性和复现约束见 [Storage 元数据验证](STORAGE_METADATA_VERIFICATION.md)。
+
+### Storage 流式目录内存 A/B（ADR-0073）
+
+日期：2026-09-11。原始报告：[storage-directory-stream-memory-ab.json](performance-reports/2026-09-11-storage-directory-stream-memory-ab.json)，SHA-256 `6028cbd0fe94e3182aabfa7b392938baa59e636922d8622cf2a0b73d2030f6ba`，绑定实现提交 `af0d8e9`。production profile，持久 `/dev/sdd1` ext4，0/64/4,096 个实际条目各 30 对交替 governed collect/stream warm scan；两臂都使用 100,000-entry limit、64-entry quantum 和相同顺序无关摘要。
+
+| 条目 | collect / stream P50 | collect / stream P95 | stream 配对均值变化与 95% 区间 | collect / stream peak reservation |
+|---:|---:|---:|---:|---:|
+| 0 | 1.9 / 1.8 µs | 8.0 / 1.9 µs | -9.72%，-17.68%～-4.03% | 31,920,464 / 20,416 B |
+| 64 | 20.3 / 19.8 µs | 38.6 / 24.3 µs | -6.71%，-12.12%～-1.91% | 31,920,464 / 20,416 B |
+| 4,096 | 685.6 / 695.1 µs | 714.4 / 713.2 µs | +0.93%，-0.005%～+1.71% | 31,920,464 / 20,416 B |
+
+流式峰值不随实际条目数增长，降低 1,563.5 倍；4,096-entry 区间上界小于预定 5% 回归线。0/64 collect 的首轮样本存在预热长尾，未删除。两臂的软件 metadata operation、进程 read/write call 完全一致，physical read/write bytes 都为 0；因此采用结果基于明确的内存数量级收益和受控 CPU 成本，不宣称物理 HDD 提速。真实 HDD cold/warm、并发维护 P99、长周期回收与原生 ARM64 仍未认证；完整资源/错误语义和复现见 [Storage 目录内存验证](STORAGE_DIRECTORY_MEMORY_VERIFICATION.md)。
