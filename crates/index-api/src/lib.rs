@@ -596,6 +596,9 @@ pub struct IndexVerificationReport {
 pub trait IndexProvider: Send + Sync {
     fn provider_id(&self) -> ProviderId;
     fn capabilities(&self) -> CapabilitySet;
+    fn artifact_open_mode(&self) -> ArtifactOpenMode {
+        ArtifactOpenMode::Eager
+    }
     fn validate(&self, config: &[u8]) -> Result<Digest>;
     fn build_memory(
         &self,
@@ -630,6 +633,27 @@ pub trait IndexProvider: Send + Sync {
         _artifact: &ArtifactSnapshot,
     ) -> Result<memory::IndexMemoryEstimate> {
         Err(memory::contract_required("index provider open"))
+    }
+
+    fn open_range(
+        &self,
+        _descriptor: IndexDescriptor,
+        _normalized_config: &[u8],
+        _artifact: ArtifactRangeSnapshot,
+    ) -> Result<Box<dyn MutableIndex>> {
+        Err(StableError::new(
+            "UNSUPPORTED_RANGE_PERSISTENCE",
+            "provider does not support verified range artifacts",
+        ))
+    }
+
+    fn open_range_memory(
+        &self,
+        _descriptor: &IndexDescriptor,
+        _normalized_config: &[u8],
+        _artifact: &ArtifactRangeSnapshot,
+    ) -> Result<memory::IndexMemoryEstimate> {
+        Err(memory::contract_required("index provider range open"))
     }
 }
 

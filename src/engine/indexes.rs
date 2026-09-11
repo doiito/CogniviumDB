@@ -74,34 +74,23 @@ impl Database {
                 )
                 .map_err(index_error)?;
             published_key = Some(key.clone());
-            let snapshot = match self
-                .artifact_store
-                .open(&key, &published.manifest.manifest_digest)
-            {
-                Ok(snapshot) => snapshot,
-                Err(error) => {
-                    let reason = if error.code == "ARTIFACT_MEMORY" {
-                        "post-publish artifact memory admission failed"
-                    } else {
-                        "post-publish open failed"
-                    };
-                    self.quarantine_artifact(&key, reason);
-                    return Err(index_error(error));
-                }
-            };
-            let reopened = match self.index_memory.open(
+            let reopened = match open_published_generation(
+                &self.artifact_store,
+                &self.index_memory,
                 provider.as_ref(),
                 descriptor.clone(),
                 &config,
-                snapshot,
+                &key,
+                &published.manifest.manifest_digest,
             ) {
                 Ok(index) => index,
                 Err(error) => {
-                    let reason = if error.code == "INDEX_MEMORY" {
-                        "post-publish provider memory admission failed"
-                    } else {
-                        "post-publish provider verify failed"
-                    };
+                    let reason =
+                        if matches!(error.code.as_str(), "INDEX_MEMORY" | "ARTIFACT_MEMORY") {
+                            "post-publish index memory admission failed"
+                        } else {
+                            "post-publish index open or verify failed"
+                        };
                     self.quarantine_artifact(&key, reason);
                     return Err(index_error(error));
                 }
@@ -839,6 +828,27 @@ impl Database {
     }
 }
 
+fn open_published_generation(
+    artifact_store: &dyn ArtifactStore,
+    index_memory: &IndexMemoryRuntime,
+    provider: &dyn IndexProvider,
+    descriptor: IndexDescriptor,
+    provider_config: &[u8],
+    key: &ArtifactKey,
+    manifest_digest: &Digest,
+) -> cognivium_common::Result<Arc<dyn MutableIndex>> {
+    match provider.artifact_open_mode() {
+        ArtifactOpenMode::Eager => {
+            let artifact = artifact_store.open(key, manifest_digest)?;
+            index_memory.open(provider, descriptor, provider_config, artifact)
+        }
+        ArtifactOpenMode::VerifiedRange => {
+            let artifact = artifact_store.open_range(key, manifest_digest)?;
+            index_memory.open_range(provider, descriptor, provider_config, artifact)
+        }
+    }
+}
+
 pub(super) fn reconcile_reclaimed_artifacts(
     state: &State,
     artifact_store: &dyn ArtifactStore,
@@ -1141,27 +1151,39 @@ pub(super) fn open_persistent_generation(
         index_id: generation.descriptor.id.clone(),
         generation: generation.descriptor.generation,
     };
-    let artifact = artifact_store
-        .open(&key, &binding.manifest_digest)
-        .map_err(index_error)?;
-    if artifact.manifest.body.seed.watermark != binding.watermark
-        || artifact.manifest.body.total_bytes != binding.total_bytes
-    {
-        return Err(corrupt_message(
-            "catalog and artifact manifest binding disagree",
-        ));
-    }
     let provider = registry
         .provider(&generation.descriptor.provider)
         .map_err(index_error)?;
-    let index = index_memory
-        .open(
-            provider.as_ref(),
-            generation.descriptor.clone(),
-            &generation.provider_config,
-            artifact,
-        )
-        .map_err(index_error)?;
+    let index = match provider.artifact_open_mode() {
+        ArtifactOpenMode::Eager => {
+            let artifact = artifact_store
+                .open(&key, &binding.manifest_digest)
+                .map_err(index_error)?;
+            validate_artifact_catalog_binding(&artifact.manifest, binding)?;
+            index_memory
+                .open(
+                    provider.as_ref(),
+                    generation.descriptor.clone(),
+                    &generation.provider_config,
+                    artifact,
+                )
+                .map_err(index_error)?
+        }
+        ArtifactOpenMode::VerifiedRange => {
+            let artifact = artifact_store
+                .open_range(&key, &binding.manifest_digest)
+                .map_err(index_error)?;
+            validate_artifact_catalog_binding(&artifact.manifest, binding)?;
+            index_memory
+                .open_range(
+                    provider.as_ref(),
+                    generation.descriptor.clone(),
+                    &generation.provider_config,
+                    artifact,
+                )
+                .map_err(index_error)?
+        }
+    };
     catch_up_index(state, generation.descriptor.id.as_str(), index.as_ref())?;
     index.verify().map_err(index_error)?;
     if index.watermark().delta_seq < generation.watermark.delta_seq {
@@ -1170,6 +1192,21 @@ pub(super) fn open_persistent_generation(
         ));
     }
     Ok(index)
+}
+
+fn validate_artifact_catalog_binding(
+    manifest: &ArtifactManifest,
+    binding: &GenerationArtifact,
+) -> Result<()> {
+    if manifest.body.seed.watermark != binding.watermark
+        || manifest.body.total_bytes != binding.total_bytes
+    {
+        Err(corrupt_message(
+            "catalog and artifact manifest binding disagree",
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 pub(super) fn catch_up_index(

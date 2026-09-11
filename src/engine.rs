@@ -15,9 +15,10 @@ use cognivium_analyzer_unicode::UnicodeAnalyzer;
 use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_index_ann::AnnIndexProvider;
 use cognivium_index_api::{
-    AnalyzerRegistry, ArtifactKey, ArtifactManifestSeed, ArtifactStore, DeltaOperation,
-    FormatVersion, GraphEdgeDelta, Index, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery,
-    IndexRegistry, MutableIndex, QueryCapability, VectorAlgorithmRegistry, descriptor_digest,
+    AnalyzerRegistry, ArtifactKey, ArtifactManifest, ArtifactManifestSeed, ArtifactOpenMode,
+    ArtifactStore, DeltaOperation, FormatVersion, GraphEdgeDelta, Index, IndexDelta,
+    IndexDescriptor, IndexProvider, IndexQuery, IndexRegistry, MutableIndex, QueryCapability,
+    VectorAlgorithmRegistry, descriptor_digest,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_bm25::Bm25IndexProvider;

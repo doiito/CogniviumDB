@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod governed;
+mod range_open;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cognivium_common::{MemoryReservation, MemoryUsage, Result, SharedMemoryBudget, StableError};
 use cognivium_index_api::memory::{IndexMemoryEstimate, to_usize};
 use cognivium_index_api::{
-    ArtifactSnapshot, IndexDelta, IndexDescriptor, IndexProvider, MutableIndex,
+    ArtifactOpenMode, ArtifactSnapshot, IndexDelta, IndexDescriptor, IndexProvider, MutableIndex,
 };
 use serde::Serialize;
 
@@ -104,6 +105,12 @@ impl IndexMemoryRuntime {
         normalized_config: &[u8],
         artifact: ArtifactSnapshot,
     ) -> Result<Arc<dyn MutableIndex>> {
+        if provider.artifact_open_mode() != ArtifactOpenMode::Eager {
+            return Err(StableError::new(
+                "INDEX_ARTIFACT_OPEN_MODE",
+                "range provider cannot be opened from an eager artifact snapshot",
+            ));
+        }
         let plan = provider
             .open_memory(&descriptor, normalized_config, &artifact)?
             .validate()?;

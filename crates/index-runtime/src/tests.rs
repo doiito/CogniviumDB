@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cognivium_common::{Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
-    ArtifactFile, ArtifactKey, ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed,
-    ArtifactQuarantineReceipt, ArtifactSnapshot, ArtifactStore, ArtifactSweepReport, CapabilitySet,
+    ArtifactByteSource, ArtifactFile, ArtifactKey, ArtifactManifest, ArtifactManifestBody,
+    ArtifactManifestSeed, ArtifactOpenMode, ArtifactQuarantineReceipt, ArtifactRangeFile,
+    ArtifactRangeSnapshot, ArtifactSnapshot, ArtifactStore, ArtifactSweepReport, CapabilitySet,
     ConsistencyCapability, DeltaOperation, FormatVersion, Index, IndexBuildOutput, IndexBuilder,
     IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
     IndexVerificationReport, IndexWatermark, MutableIndex,
@@ -274,6 +275,93 @@ fn artifact(descriptor: &IndexDescriptor) -> ArtifactSnapshot {
     )
 }
 
+#[derive(Debug)]
+struct EmptyArtifactSource;
+
+impl ArtifactByteSource for EmptyArtifactSource {
+    fn len(&self) -> u64 {
+        0
+    }
+
+    fn read_exact_at(&self, _: u64, output: &mut [u8]) -> std::io::Result<()> {
+        if output.is_empty() {
+            Ok(())
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "empty artifact source",
+            ))
+        }
+    }
+}
+
+fn range_artifact(descriptor: &IndexDescriptor) -> ArtifactRangeSnapshot {
+    let eager = artifact(descriptor);
+    ArtifactRangeSnapshot::new(
+        eager.manifest,
+        BTreeMap::from([(
+            "index.bin".into(),
+            ArtifactRangeFile::new(
+                ArtifactFile {
+                    bytes: 0,
+                    digest: Digest::blake3(&[]),
+                },
+                Arc::new(EmptyArtifactSource),
+            ),
+        )]),
+    )
+}
+
+#[derive(Debug)]
+struct RangeSpyProvider {
+    inner: SpyProvider,
+}
+
+impl IndexProvider for RangeSpyProvider {
+    fn provider_id(&self) -> ProviderId {
+        self.inner.provider_id()
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        self.inner.capabilities()
+    }
+
+    fn artifact_open_mode(&self) -> ArtifactOpenMode {
+        ArtifactOpenMode::VerifiedRange
+    }
+
+    fn validate(&self, config: &[u8]) -> Result<Digest> {
+        self.inner.validate(config)
+    }
+
+    fn create(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<Box<dyn IndexBuilder>> {
+        self.inner.create(descriptor, normalized_config)
+    }
+
+    fn open_range_memory(
+        &self,
+        _: &IndexDescriptor,
+        _: &[u8],
+        _: &ArtifactRangeSnapshot,
+    ) -> Result<IndexMemoryEstimate> {
+        Ok(self.inner.plan)
+    }
+
+    fn open_range(
+        &self,
+        descriptor: IndexDescriptor,
+        _: &[u8],
+        _: ArtifactRangeSnapshot,
+    ) -> Result<Box<dyn MutableIndex>> {
+        self.inner.open_calls.fetch_add(1, Ordering::Relaxed);
+        Ok(Box::new(self.inner.index(descriptor)))
+    }
+}
+
 #[test]
 fn build_admission_precedes_provider_allocation_and_parent_rolls_back() {
     let parent = SharedMemoryBudget::new(1_012);
@@ -328,6 +416,70 @@ fn open_charge_is_shared_by_arc_clones_and_released_by_the_last_owner() {
     drop(clone);
     assert_eq!(runtime.snapshot().memory.used, 0);
     assert_eq!(parent.usage().used, 0);
+}
+
+#[test]
+fn range_open_requires_explicit_modes_and_admits_before_provider_decode() {
+    let runtime = IndexMemoryRuntime::isolated(1_012);
+    let eager = provider(IndexMemoryEstimate::retained(500), 500);
+    let eager_descriptor = descriptor(&eager);
+    assert_eq!(
+        runtime
+            .open_range(
+                &eager,
+                eager_descriptor.clone(),
+                b"{}",
+                range_artifact(&eager_descriptor),
+            )
+            .unwrap_err()
+            .code,
+        "INDEX_ARTIFACT_OPEN_MODE"
+    );
+
+    let range = RangeSpyProvider {
+        inner: provider(IndexMemoryEstimate::retained(500), 500),
+    };
+    let range_descriptor = descriptor(&range.inner);
+    assert_eq!(
+        runtime
+            .open(
+                &range,
+                range_descriptor.clone(),
+                b"{}",
+                artifact(&range_descriptor),
+            )
+            .unwrap_err()
+            .code,
+        "INDEX_ARTIFACT_OPEN_MODE"
+    );
+    let constrained = IndexMemoryRuntime::isolated(1_011);
+    assert_eq!(
+        constrained
+            .open_range(
+                &range,
+                range_descriptor.clone(),
+                b"{}",
+                range_artifact(&range_descriptor),
+            )
+            .unwrap_err()
+            .code,
+        "INDEX_MEMORY"
+    );
+    assert_eq!(range.inner.open_calls.load(Ordering::Relaxed), 0);
+
+    let handle = runtime
+        .open_range(
+            &range,
+            range_descriptor.clone(),
+            b"{}",
+            range_artifact(&range_descriptor),
+        )
+        .unwrap();
+    assert_eq!(range.inner.open_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(runtime.snapshot().open_admissions, 1);
+    assert_eq!(runtime.snapshot().memory.used, 1_012);
+    drop(handle);
+    assert_eq!(runtime.snapshot().memory.used, 0);
 }
 
 #[test]
