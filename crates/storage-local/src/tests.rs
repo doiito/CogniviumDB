@@ -80,6 +80,75 @@ fn open_with_device_io(
 }
 
 #[test]
+fn storage_root_metadata_admission_rejects_before_directory_creation_and_retries() {
+    use cognivium_resource_governor::{IoContext, IoGovernorConfig, IoRequest, WorkloadId};
+
+    let parent = tempfile::tempdir().unwrap();
+    let database = parent.path().join("not-created");
+    let config = LocalStorageConfig::default();
+    let isolated = StorageResources::isolated(&config).unwrap();
+    let device_io = cognivium_resource_governor::DeviceIoGovernor::new(IoGovernorConfig {
+        max_inflight_operations: 1,
+        max_inflight_bytes: 1,
+        max_request_bytes: 1,
+        max_queued_operations: 1,
+        default_wait_millis: 1,
+        ..IoGovernorConfig::default()
+    })
+    .unwrap();
+    let resources = StorageResources::new_with_columnar_memory(
+        isolated.retained_memory().clone(),
+        isolated.columnar_read_memory().clone(),
+        isolated.column_codecs().clone(),
+        device_io.clone(),
+    );
+    let context = IoContext::commit_recovery();
+    let held = device_io
+        .acquire_default(IoRequest::metadata(context.class, WorkloadId(99)))
+        .unwrap();
+    let error = LocalStorage::open_with_resources(&database, config.clone(), resources.clone())
+        .unwrap_err();
+    assert_eq!(error.code, "IO_ADMISSION_TIMEOUT");
+    assert!(error.retryable);
+    assert!(!database.exists());
+    drop(held);
+
+    let storage = LocalStorage::open_with_resources(&database, config, resources).unwrap();
+    assert!(database.join("base/quarantine").is_dir());
+    drop(storage);
+    let snapshot = device_io.snapshot().unwrap();
+    assert_eq!(snapshot.inflight_operations, 0);
+    assert_eq!(snapshot.inflight_bytes, 0);
+}
+
+#[test]
+fn maintenance_snapshot_metadata_is_not_misclassified_as_interactive() {
+    let directory = tempfile::tempdir().unwrap();
+    let (storage, device_io) = open_with_device_io(directory.path(), LocalStorageConfig::default());
+    let before = device_io.snapshot().unwrap();
+    assert!(
+        before.classes[&cognivium_resource_governor::IoClass::CommitRecovery]
+            .metadata_admitted_total
+            > 0
+    );
+    assert_eq!(
+        before.classes[&cognivium_resource_governor::IoClass::Interactive].admitted_total,
+        0
+    );
+    storage.maintenance_snapshot().unwrap();
+    let after = device_io.snapshot().unwrap();
+    let before_maintenance = &before.classes[&cognivium_resource_governor::IoClass::Maintenance];
+    let after_maintenance = &after.classes[&cognivium_resource_governor::IoClass::Maintenance];
+    assert!(after_maintenance.metadata_admitted_total > before_maintenance.metadata_admitted_total);
+    assert_eq!(
+        after.classes[&cognivium_resource_governor::IoClass::Interactive].admitted_total,
+        before.classes[&cognivium_resource_governor::IoClass::Interactive].admitted_total
+    );
+    assert_eq!(after.inflight_operations, 0);
+    assert_eq!(after.inflight_bytes, 0);
+}
+
+#[test]
 fn contract_preserves_snapshots_delete_batch_scan_and_columnar_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let storage = LocalStorage::open(directory.path()).unwrap();
@@ -1089,10 +1158,22 @@ fn storage_space_admission_preserves_view_and_recovers_after_lease_release() {
 #[test]
 fn backup_view_holds_the_maintenance_lease() {
     let directory = tempfile::tempdir().unwrap();
-    let storage = LocalStorage::open(directory.path()).unwrap();
+    let (storage, device_io) = open_with_device_io(directory.path(), LocalStorageConfig::default());
+    let before = device_io.snapshot().unwrap();
     let backup = storage.backup_view().unwrap();
+    let after = device_io.snapshot().unwrap();
     assert!(storage.maintenance.try_lock().is_err());
     assert!(backup.files().is_empty());
+    assert!(
+        after.classes[&cognivium_resource_governor::IoClass::Bulk].metadata_admitted_total
+            > before.classes[&cognivium_resource_governor::IoClass::Bulk].metadata_admitted_total
+    );
+    assert_eq!(
+        after.classes[&cognivium_resource_governor::IoClass::Interactive].admitted_total,
+        before.classes[&cognivium_resource_governor::IoClass::Interactive].admitted_total
+    );
+    assert_eq!(after.inflight_operations, 0);
+    assert_eq!(after.inflight_bytes, 0);
     drop(backup);
     assert!(storage.maintenance.try_lock().is_ok());
 }

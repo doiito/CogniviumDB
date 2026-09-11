@@ -227,6 +227,7 @@ fn publish_accumulated(
         crate::usize_to_u64(config.max_base_segment_bytes)?,
         2,
         config,
+        governor,
     )?;
     let (staged, stats) = accumulator.take()?.finish_into()?;
     outputs.maximum_buffered_rows = outputs
@@ -260,7 +261,7 @@ fn publish_accumulated(
     // The staged bytes are already part of managed_directory_usage. Reserve
     // one transient hard-link entry plus the Manifest entry counted by the
     // admission helper; hard links do not allocate a second copy of bytes.
-    lifecycle::ensure_output_space(directory, 0, 1, config)?;
+    lifecycle::ensure_output_space(directory, 0, 1, config, governor)?;
     let ordinal = outputs.bindings.len();
     let name = publisher::base_name(generation, ordinal);
     let path = staged.commit()?;

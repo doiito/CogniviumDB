@@ -1,4 +1,4 @@
-use std::fs::{File, symlink_metadata};
+use std::fs::File;
 use std::io::{Error, ErrorKind};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_resource_governor::{DeviceIoGovernor, IoOutcome, IoRequest, current_io_context};
 use cognivium_storage_columnar::{ByteSource, ByteSourceUsage};
+
+use crate::metadata_io;
 
 const VERIFY_BUFFER_BYTES: usize = 128 * 1024;
 
@@ -23,12 +25,13 @@ pub(crate) struct FileByteSource {
 
 impl FileByteSource {
     pub(crate) fn open(path: &Path, device_io: DeviceIoGovernor) -> Result<Self> {
-        let path_metadata = symlink_metadata(path).map_err(io_error)?;
+        let context = current_io_context();
+        let path_metadata = metadata_io::symlink_metadata(path, &device_io, context)?;
         if !path_metadata.file_type().is_file() {
             return Err(corrupt("storage byte source is not a regular file"));
         }
-        let file = File::open(path).map_err(io_error)?;
-        let metadata = file.metadata().map_err(io_error)?;
+        let file = metadata_io::open_read(path, &device_io, context)?;
+        let metadata = metadata_io::file_metadata(&file, &device_io, context)?;
         if !metadata.file_type().is_file() {
             return Err(corrupt("opened storage byte source is not a regular file"));
         }

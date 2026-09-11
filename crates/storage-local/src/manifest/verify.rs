@@ -1,10 +1,9 @@
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
-use cognivium_resource_governor::DeviceIoGovernor;
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use cognivium_storage_columnar::{ByteSource, read_source_bytes};
 use cognivium_types::CommitSeq;
 
@@ -277,8 +276,12 @@ pub(crate) fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn require_regular_file(path: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(path).map_err(io_error)?;
+pub(crate) fn require_regular_file(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    let metadata = crate::metadata_io::symlink_metadata(path, governor, context)?;
     if !metadata.file_type().is_file() {
         return Err(corrupt("storage manifest references a non-regular file"));
     }
@@ -295,8 +298,4 @@ fn corrupt(message: impl Into<String>) -> StableError {
 
 fn limit(message: impl Into<String>) -> StableError {
     StableError::new("STORAGE_LIMIT", message)
-}
-
-pub(crate) fn io_error(error: std::io::Error) -> StableError {
-    StableError::new("IO_ERROR", error.to_string())
 }

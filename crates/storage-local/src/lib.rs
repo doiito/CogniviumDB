@@ -8,6 +8,7 @@ mod history;
 mod lifecycle;
 mod maintenance;
 mod manifest;
+mod metadata_io;
 mod publication;
 mod publication_faults;
 mod publisher;
@@ -26,7 +27,6 @@ mod transaction;
 mod point_bench;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
@@ -320,10 +320,12 @@ impl LocalStorage {
     ) -> Result<Self> {
         config.validate()?;
         resources.validate(&config)?;
-        let _io_context = cognivium_resource_governor::IoContext::commit_recovery().enter()?;
+        let io_context = cognivium_resource_governor::IoContext::commit_recovery();
+        let _io_context = io_context.enter()?;
         let directory = database_dir.join("base");
-        fs::create_dir_all(&directory).map_err(manifest::io_error)?;
-        let directory_metadata = fs::symlink_metadata(&directory).map_err(manifest::io_error)?;
+        metadata_io::create_dir_all(&directory, resources.device_io(), io_context)?;
+        let directory_metadata =
+            metadata_io::symlink_metadata(&directory, resources.device_io(), io_context)?;
         if !directory_metadata.file_type().is_dir() {
             return Err(corrupt("storage base path is not a directory"));
         }
@@ -352,7 +354,12 @@ impl LocalStorage {
         );
         let file_view = FileReadView::new(manifest, bases, runs, &config)?;
         publication::seal_recovery(&directory, has_manifest, &hooks, resources.device_io())?;
-        let startup = lifecycle::reconcile_startup(&directory, &file_view.manifest, &config)?;
+        let startup = lifecycle::reconcile_startup(
+            &directory,
+            &file_view.manifest,
+            &config,
+            resources.device_io(),
+        )?;
         let head = file_view.manifest.durable_delta_watermark;
         let delta_budget = resources.retained_memory().clone();
         let delta = DeltaMemTable::with_budget(config.delta_limits(), delta_budget.clone())?;
@@ -432,7 +439,9 @@ impl LocalStorage {
 
     pub fn maintenance_snapshot(&self) -> Result<StorageMaintenanceSnapshot> {
         let _maintenance = self.lock_maintenance_raw()?;
-        let managed_bytes = lifecycle::managed_directory_bytes(&self.directory, &self.config)?;
+        let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
+        let managed_bytes =
+            lifecycle::managed_directory_bytes(&self.directory, &self.config, &self.device_io)?;
         let state = self.read_state()?;
         let mut levels = BTreeMap::<u8, (usize, usize)>::new();
         for (binding, run) in state
@@ -452,7 +461,8 @@ impl LocalStorage {
                 .checked_add(run.encoded_len())
                 .ok_or_else(|| limit("run metric byte count overflow"))?;
         }
-        let active_bytes = lifecycle::active_bytes(&self.directory, &state.file_view.manifest)?;
+        let active_bytes =
+            lifecycle::active_bytes(&self.directory, &state.file_view.manifest, &self.device_io)?;
         let base_segments = state.file_view.manifest.bases.len();
         let base_rows = state
             .file_view
@@ -724,6 +734,7 @@ impl LocalStorage {
 
     pub fn flush_delta(&self) -> Result<bool> {
         let _maintenance = self.lock_maintenance()?;
+        let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         let flushed = self.freeze_locked()?;
         self.compact_until_stable_locked()?;
         Ok(flushed)
@@ -731,11 +742,13 @@ impl LocalStorage {
 
     pub fn compact_delta(&self) -> Result<usize> {
         let _maintenance = self.lock_maintenance()?;
+        let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         self.compact_until_stable_locked()
     }
 
     pub fn reclaim_storage(&self) -> Result<StorageReclaimReport> {
         let _maintenance = self.lock_maintenance()?;
+        let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         self.reclaim_locked()
     }
 
@@ -823,6 +836,7 @@ impl StorageEngine for LocalStorage {
 
     fn checkpoint(&self, target: CommitSeq) -> Result<Checkpoint> {
         let _maintenance = self.lock_maintenance()?;
+        let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         let checkpoint = self.checkpoint_locked(target)?;
         self.best_effort_reclaim_locked();
         Ok(checkpoint)

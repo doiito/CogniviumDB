@@ -79,6 +79,7 @@ pub(super) fn write_outputs(
             lifecycle::maximum_output_bytes(1, &storage.config)?,
             2,
             &storage.config,
+            &storage.device_io,
         )?;
         let name = publisher::run_name(generation, ordinal);
         let staged =
@@ -102,7 +103,13 @@ pub(super) fn write_outputs(
             .row_count()
             .checked_sub(moved)
             .ok_or_else(|| corrupt("range residual row count underflow"))?;
-        lifecycle::ensure_output_space(&storage.directory, 0, 1, &storage.config)?;
+        lifecycle::ensure_output_space(
+            &storage.directory,
+            0,
+            1,
+            &storage.config,
+            &storage.device_io,
+        )?;
         plan.stats.maximum_buffered_rows = plan
             .stats
             .maximum_buffered_rows

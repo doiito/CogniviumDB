@@ -1,16 +1,17 @@
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::FileType;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
 use cognivium_common::{Result, StableError};
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext, current_io_context};
 use cognivium_storage_columnar::SegmentReader;
 use cognivium_storage_delta::ImmutableRun;
 
 use crate::config::LocalStorageConfig;
 use crate::manifest::Manifest;
-use crate::{LocalStorage, StorageReclaimReport, limit, publisher, usize_to_u64};
+use crate::{LocalStorage, StorageReclaimReport, limit, metadata_io, usize_to_u64};
 
 const MANIFEST_NAME: &str = "MANIFEST.json";
 const QUARANTINE_NAME: &str = "quarantine";
@@ -41,6 +42,12 @@ pub(crate) struct RetiredFile {
 struct ReclaimOutcome {
     report: StorageReclaimReport,
     pending: Vec<RetiredFile>,
+    error: Option<StableError>,
+}
+
+#[derive(Debug)]
+struct PurgeOutcome {
+    report: StorageReclaimReport,
     error: Option<StableError>,
 }
 
@@ -82,16 +89,19 @@ pub(crate) fn reconcile_startup(
     directory: &Path,
     manifest: &Manifest,
     config: &LocalStorageConfig,
+    governor: &DeviceIoGovernor,
 ) -> Result<StorageReclaimReport> {
-    let quarantine = require_quarantine(directory)?;
+    let context = current_io_context();
+    let quarantine = require_quarantine(directory, governor, context)?;
     let active = active_names(manifest);
     let mut report = StorageReclaimReport::default();
-    let mut entries = read_entries_bounded(directory, config.max_directory_entries)?;
+    let mut entries =
+        read_entries_bounded(directory, config.max_directory_entries, governor, context)?;
     let remaining_entries = config
         .max_directory_entries
         .checked_sub(entries.len())
         .ok_or_else(|| limit("storage directory entry limit exceeded"))?;
-    read_entries_bounded(&quarantine, remaining_entries)?;
+    read_entries_bounded(&quarantine, remaining_entries, governor, context)?;
     entries.sort_by(|left, right| left.0.cmp(&right.0));
     for (name, path, file_type) in entries {
         if name == MANIFEST_NAME || name == QUARANTINE_NAME || active.contains(name.as_str()) {
@@ -105,25 +115,39 @@ pub(crate) fn reconcile_startup(
         if !is_managed_name(&name) && !is_temporary_name(&name) {
             return Err(corrupt("storage directory contains an unmanaged file"));
         }
-        let bytes = fs::symlink_metadata(&path).map_err(io_error)?.len();
-        move_to_quarantine(directory, &quarantine, &path, &name, 0)?;
+        let bytes = metadata_io::symlink_metadata(&path, governor, context)?.len();
+        move_to_quarantine(directory, &quarantine, &path, &name, 0, governor, context)?;
         report.quarantined_files = checked_add_usize(report.quarantined_files, 1)?;
         report.quarantined_bytes = checked_add_u64(report.quarantined_bytes, bytes)?;
         report.orphan_reconciled = checked_add_usize(report.orphan_reconciled, 1)?;
     }
-    let purge = purge_quarantine(&quarantine, config)?;
-    report.purged_files = purge.purged_files;
-    report.purged_bytes = purge.purged_bytes;
+    let purge = purge_quarantine(&quarantine, config, governor, context);
+    report.purged_files = purge.report.purged_files;
+    report.purged_bytes = purge.report.purged_bytes;
+    if let Some(error) = purge.error {
+        return Err(error);
+    }
     Ok(report)
 }
 
-pub(crate) fn active_bytes(directory: &Path, manifest: &Manifest) -> Result<u64> {
-    let mut bytes = metadata_len_if_file(&directory.join(MANIFEST_NAME))?;
+pub(crate) fn active_bytes(
+    directory: &Path,
+    manifest: &Manifest,
+    governor: &DeviceIoGovernor,
+) -> Result<u64> {
+    let context = current_io_context();
+    let mut bytes = metadata_len_if_file(&directory.join(MANIFEST_NAME), governor, context)?;
     for base in &manifest.bases {
-        bytes = checked_add_u64(bytes, metadata_len(&directory.join(&base.file.name))?)?;
+        bytes = checked_add_u64(
+            bytes,
+            metadata_len(&directory.join(&base.file.name), governor, context)?,
+        )?;
     }
     for run in &manifest.runs {
-        bytes = checked_add_u64(bytes, metadata_len(&directory.join(&run.file.name))?)?;
+        bytes = checked_add_u64(
+            bytes,
+            metadata_len(&directory.join(&run.file.name), governor, context)?,
+        )?;
     }
     Ok(bytes)
 }
@@ -131,14 +155,22 @@ pub(crate) fn active_bytes(directory: &Path, manifest: &Manifest) -> Result<u64>
 pub(crate) fn managed_directory_bytes(
     directory: &Path,
     config: &LocalStorageConfig,
+    governor: &DeviceIoGovernor,
 ) -> Result<u64> {
-    Ok(managed_directory_usage(directory, config)?.0)
+    Ok(managed_directory_usage(directory, config, governor, current_io_context())?.0)
 }
 
-fn managed_directory_usage(directory: &Path, config: &LocalStorageConfig) -> Result<(u64, usize)> {
+fn managed_directory_usage(
+    directory: &Path,
+    config: &LocalStorageConfig,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<(u64, usize)> {
     let mut count = 0usize;
     let mut bytes = 0u64;
-    for (name, path, file_type) in read_entries_bounded(directory, config.max_directory_entries)? {
+    for (name, path, file_type) in
+        read_entries_bounded(directory, config.max_directory_entries, governor, context)?
+    {
         count = checked_add_usize(count, 1)?;
         if name == QUARANTINE_NAME {
             if !file_type.is_dir() {
@@ -151,13 +183,15 @@ fn managed_directory_usage(directory: &Path, config: &LocalStorageConfig) -> Res
                 "storage directory contains an unexpected non-regular entry",
             ));
         }
-        bytes = checked_add_u64(bytes, metadata_len(&path)?)?;
+        bytes = checked_add_u64(bytes, metadata_len(&path, governor, context)?)?;
     }
     let quarantine = directory.join(QUARANTINE_NAME);
-    if quarantine.exists() {
+    if metadata_io::optional_symlink_metadata(&quarantine, governor, context)?.is_some() {
         for (_, path, file_type) in read_entries_bounded(
             &quarantine,
             config.max_directory_entries.saturating_sub(count),
+            governor,
+            context,
         )? {
             count = checked_add_usize(count, 1)?;
             if count > config.max_directory_entries || !file_type.is_file() {
@@ -167,7 +201,7 @@ fn managed_directory_usage(directory: &Path, config: &LocalStorageConfig) -> Res
                     corrupt("storage quarantine contains a non-regular entry")
                 });
             }
-            bytes = checked_add_u64(bytes, metadata_len(&path)?)?;
+            bytes = checked_add_u64(bytes, metadata_len(&path, governor, context)?)?;
         }
     }
     Ok((bytes, count))
@@ -178,8 +212,10 @@ pub(crate) fn ensure_output_space(
     output_bytes: u64,
     output_files: usize,
     config: &LocalStorageConfig,
+    governor: &DeviceIoGovernor,
 ) -> Result<()> {
-    let (managed_bytes, managed_entries) = managed_directory_usage(directory, config)?;
+    let (managed_bytes, managed_entries) =
+        managed_directory_usage(directory, config, governor, current_io_context())?;
     let manifest_reserve = usize_to_u64(config.max_manifest_bytes)?;
     let peak_bytes = output_bytes
         .checked_add(manifest_reserve)
@@ -224,7 +260,13 @@ impl LocalStorage {
                 .map_err(|_| StableError::new("LOCK_POISONED", "storage write lock poisoned"))?;
             std::mem::take(&mut state.retired)
         };
-        let outcome = reclaim_records(&self.directory, retired, &self.config);
+        let outcome = reclaim_records(
+            &self.directory,
+            retired,
+            &self.config,
+            &self.device_io,
+            current_io_context(),
+        );
         let mut state = self
             .state
             .write()
@@ -271,10 +313,12 @@ fn reclaim_records(
     directory: &Path,
     retired: Vec<RetiredFile>,
     config: &LocalStorageConfig,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
 ) -> ReclaimOutcome {
     let mut report = StorageReclaimReport::default();
     let mut pending = Vec::new();
-    let quarantine = match require_quarantine(directory) {
+    let quarantine = match require_quarantine(directory, governor, context) {
         Ok(path) => path,
         Err(error) => {
             return ReclaimOutcome {
@@ -303,16 +347,16 @@ fn reclaim_records(
             continue;
         }
         let source = directory.join(&record.name);
-        match fs::symlink_metadata(&source) {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+        match metadata_io::optional_symlink_metadata(&source, governor, context) {
+            Ok(Some(_)) => {}
+            Ok(None) => continue,
             Err(error) => {
                 pending.push(record);
                 pending.extend(iterator);
                 return ReclaimOutcome {
                     report,
                     pending,
-                    error: Some(io_error(error)),
+                    error: Some(error),
                 };
             }
         }
@@ -322,6 +366,8 @@ fn reclaim_records(
             &source,
             &record.name,
             record.retired_generation,
+            governor,
+            context,
         ) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -355,30 +401,33 @@ fn reclaim_records(
             }
         };
     }
-    match purge_quarantine(&quarantine, config) {
-        Ok(purge) => {
-            report.purged_files = purge.purged_files;
-            report.purged_bytes = purge.purged_bytes;
-            ReclaimOutcome {
-                report,
-                pending,
-                error: None,
-            }
-        }
-        Err(error) => ReclaimOutcome {
-            report,
-            pending,
-            error: Some(error),
-        },
+    let purge = purge_quarantine(&quarantine, config, governor, context);
+    report.purged_files = purge.report.purged_files;
+    report.purged_bytes = purge.report.purged_bytes;
+    ReclaimOutcome {
+        report,
+        pending,
+        error: purge.error,
     }
 }
 
 fn purge_quarantine(
     quarantine: &Path,
     config: &LocalStorageConfig,
-) -> Result<StorageReclaimReport> {
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> PurgeOutcome {
     let mut report = StorageReclaimReport::default();
-    let mut entries = read_entries_bounded(quarantine, config.max_directory_entries)?;
+    let mut entries =
+        match read_entries_bounded(quarantine, config.max_directory_entries, governor, context) {
+            Ok(entries) => entries,
+            Err(error) => {
+                return PurgeOutcome {
+                    report,
+                    error: Some(error),
+                };
+            }
+        };
     entries.sort_by(|left, right| left.0.cmp(&right.0));
     let grace = Duration::from_secs(config.quarantine_grace_seconds);
     let now = SystemTime::now();
@@ -390,7 +439,7 @@ fn purge_quarantine(
             if report.purged_files >= config.max_purge_files {
                 break;
             }
-            let metadata = fs::symlink_metadata(&path).map_err(io_error)?;
+            let metadata = metadata_io::symlink_metadata(&path, governor, context)?;
             let age = metadata
                 .modified()
                 .ok()
@@ -405,20 +454,20 @@ fn purge_quarantine(
             if next_bytes > config.max_purge_bytes {
                 continue;
             }
-            fs::remove_file(&path).map_err(io_error)?;
-            report.purged_files = checked_add_usize(report.purged_files, 1)?;
+            let next_files = checked_add_usize(report.purged_files, 1)?;
+            metadata_io::remove_file(&path, governor, context)?;
+            report.purged_files = next_files;
             report.purged_bytes = next_bytes;
         }
         Ok(())
     })();
     let sync_result = if report.purged_files > 0 {
-        publisher::sync_directory(quarantine)
+        metadata_io::sync_directory(quarantine, governor, context)
     } else {
         Ok(())
     };
-    sync_result?;
-    purge_result?;
-    Ok(report)
+    let error = sync_result.err().or_else(|| purge_result.err());
+    PurgeOutcome { report, error }
 }
 
 fn move_to_quarantine(
@@ -427,8 +476,10 @@ fn move_to_quarantine(
     source: &Path,
     original_name: &str,
     retired_generation: u64,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
 ) -> Result<u64> {
-    let metadata = fs::symlink_metadata(source).map_err(io_error)?;
+    let metadata = metadata_io::symlink_metadata(source, governor, context)?;
     if !metadata.file_type().is_file() {
         return Err(corrupt("retired storage entry is not a regular file"));
     }
@@ -436,33 +487,34 @@ fn move_to_quarantine(
     let target = loop {
         let name = format!("retired-{retired_generation:020}-{ordinal:020}-{original_name}");
         let candidate = quarantine.join(name);
-        match fs::symlink_metadata(&candidate) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break candidate,
-            Ok(_) => {}
-            Err(error) => return Err(io_error(error)),
+        if metadata_io::optional_symlink_metadata(&candidate, governor, context)?.is_none() {
+            break candidate;
         }
         ordinal = ordinal
             .checked_add(1)
             .ok_or_else(|| limit("quarantine name space exhausted"))?;
     };
-    fs::rename(source, target).map_err(io_error)?;
-    let directory_sync = publisher::sync_directory(directory);
-    let quarantine_sync = publisher::sync_directory(quarantine);
+    metadata_io::rename(source, &target, governor, context)?;
+    let directory_sync = metadata_io::sync_directory(directory, governor, context);
+    let quarantine_sync = metadata_io::sync_directory(quarantine, governor, context);
     directory_sync?;
     quarantine_sync?;
     Ok(metadata.len())
 }
 
-fn require_quarantine(directory: &Path) -> Result<PathBuf> {
+fn require_quarantine(
+    directory: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<PathBuf> {
     let path = directory.join(QUARANTINE_NAME);
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_dir() => {}
-        Ok(_) => return Err(corrupt("storage quarantine is not a directory")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(&path).map_err(io_error)?;
-            publisher::sync_directory(directory)?;
+    match metadata_io::optional_symlink_metadata(&path, governor, context)? {
+        Some(metadata) if metadata.file_type().is_dir() => {}
+        Some(_) => return Err(corrupt("storage quarantine is not a directory")),
+        None => {
+            metadata_io::create_dir(&path, governor, context)?;
+            metadata_io::sync_directory(directory, governor, context)?;
         }
-        Err(error) => return Err(io_error(error)),
     }
     Ok(path)
 }
@@ -470,20 +522,19 @@ fn require_quarantine(directory: &Path) -> Result<PathBuf> {
 fn read_entries_bounded(
     directory: &Path,
     maximum: usize,
-) -> Result<Vec<(String, PathBuf, fs::FileType)>> {
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(directory).map_err(io_error)? {
-        if entries.len() >= maximum {
-            return Err(limit("storage directory entry limit exceeded"));
-        }
-        let entry = entry.map_err(io_error)?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| corrupt("storage directory contains a non-UTF-8 name"))?;
-        entries.push((name, entry.path(), entry.file_type().map_err(io_error)?));
-    }
-    Ok(entries)
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<Vec<(String, PathBuf, FileType)>> {
+    let raw = metadata_io::read_directory_bounded(directory, maximum, governor, context)?;
+    raw.into_iter()
+        .map(|entry| {
+            let name = entry
+                .name
+                .into_string()
+                .map_err(|_| corrupt("storage directory contains a non-UTF-8 name"))?;
+            Ok((name, entry.path, entry.file_type))
+        })
+        .collect()
 }
 
 fn active_names(manifest: &Manifest) -> BTreeSet<&str> {
@@ -559,8 +610,8 @@ fn is_temporary_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || byte == b'-')
 }
 
-fn metadata_len(path: &Path) -> Result<u64> {
-    let metadata = fs::symlink_metadata(path).map_err(io_error)?;
+fn metadata_len(path: &Path, governor: &DeviceIoGovernor, context: IoContext) -> Result<u64> {
+    let metadata = metadata_io::symlink_metadata(path, governor, context)?;
     if !metadata.file_type().is_file() {
         return Err(corrupt(
             "storage byte accounting encountered a non-regular file",
@@ -569,12 +620,15 @@ fn metadata_len(path: &Path) -> Result<u64> {
     Ok(metadata.len())
 }
 
-fn metadata_len_if_file(path: &Path) -> Result<u64> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_file() => Ok(metadata.len()),
-        Ok(_) => Err(corrupt("storage manifest is not a regular file")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
-        Err(error) => Err(io_error(error)),
+fn metadata_len_if_file(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<u64> {
+    match metadata_io::optional_symlink_metadata(path, governor, context)? {
+        Some(metadata) if metadata.file_type().is_file() => Ok(metadata.len()),
+        Some(_) => Err(corrupt("storage manifest is not a regular file")),
+        None => Ok(0),
     }
 }
 
@@ -590,8 +644,4 @@ fn checked_add_u64(left: u64, right: u64) -> Result<u64> {
 
 fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("STORAGE_CORRUPT", message)
-}
-
-fn io_error(error: std::io::Error) -> StableError {
-    StableError::new("IO_ERROR", error.to_string())
 }

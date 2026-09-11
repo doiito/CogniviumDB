@@ -2,11 +2,14 @@
 mod bench;
 mod io;
 
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(test)]
+use std::fs::OpenOptions;
 use std::io::{IoSlice, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::metadata_io;
 use crate::publication_faults::{FaultPoint, PublicationHooks};
 use cognivium_common::publication::{PublicationAttempt, RecoveryFence};
 use cognivium_common::{Result, StableError};
@@ -75,32 +78,41 @@ impl Drop for StagedImmutable {
     }
 }
 
-pub(crate) fn next_generation(directory: &Path, start_generation: u64) -> Result<u64> {
-    let mut generation = start_generation;
-    loop {
-        generation = generation
-            .checked_add(1)
-            .ok_or_else(|| StableError::new("STORAGE_LIMIT", "manifest generation exhausted"))?;
-        let token = format!("{generation:020}");
-        let mut occupied = false;
-        for entry in fs::read_dir(directory).map_err(io_error)? {
-            let name = entry
-                .map_err(io_error)?
-                .file_name()
-                .into_string()
-                .map_err(|_| StableError::new("STORAGE_CORRUPT", "non-UTF-8 storage file name"))?;
-            if name == format!("BASE-{token}.cvseg")
-                || name.starts_with(&format!("BASE-{token}-"))
-                || name.starts_with(&format!("RUN-{token}-"))
-            {
-                occupied = true;
-                break;
-            }
-        }
-        if !occupied {
-            return Ok(generation);
+pub(crate) fn next_generation(
+    directory: &Path,
+    start_generation: u64,
+    maximum_entries: usize,
+    governor: &DeviceIoGovernor,
+) -> Result<u64> {
+    let context = current_io_context();
+    let entries =
+        metadata_io::read_directory_bounded(directory, maximum_entries, governor, context)?;
+    let mut maximum = start_generation;
+    for entry in entries {
+        let name = entry
+            .name
+            .into_string()
+            .map_err(|_| StableError::new("STORAGE_CORRUPT", "non-UTF-8 storage file name"))?;
+        if let Some(generation) = occupied_generation(&name) {
+            maximum = maximum.max(generation);
         }
     }
+    maximum
+        .checked_add(1)
+        .ok_or_else(|| StableError::new("STORAGE_LIMIT", "manifest generation exhausted"))
+}
+
+fn occupied_generation(name: &str) -> Option<u64> {
+    let body = name
+        .strip_prefix("BASE-")
+        .or_else(|| name.strip_prefix("RUN-"))?;
+    let (generation, suffix) = body.split_at_checked(20)?;
+    if !generation.bytes().all(|byte| byte.is_ascii_digit())
+        || !matches!(suffix.as_bytes().first(), Some(b'-' | b'.'))
+    {
+        return None;
+    }
+    generation.parse().ok()
 }
 
 pub(crate) fn base_name(generation: u64, ordinal: usize) -> String {
@@ -196,6 +208,7 @@ pub(crate) fn sync_directory_governed(
     io::sync_directory(directory, governor, context)
 }
 
+#[cfg(test)]
 pub(crate) fn sync_directory(directory: &Path) -> Result<()> {
     OpenOptions::new()
         .read(true)
@@ -205,6 +218,7 @@ pub(crate) fn sync_directory(directory: &Path) -> Result<()> {
         .map_err(io_error)
 }
 
+#[cfg(test)]
 fn io_error(error: std::io::Error) -> StableError {
     StableError::new("IO_ERROR", error.to_string())
 }
@@ -335,6 +349,33 @@ mod tests {
         assert_eq!(maintenance.metadata_admitted_total, 4);
         assert_eq!(maintenance.completed_bytes_total, bytes.len() as u64);
         assert_eq!(maintenance.failed_total, 0);
+        assert_eq!(snapshot.inflight_operations, 0);
+        assert_eq!(snapshot.inflight_bytes, 0);
+    }
+
+    #[test]
+    fn next_generation_scans_once_and_jumps_over_all_observed_orphans() {
+        let directory = tempfile::tempdir().unwrap();
+        let start = 7u64;
+        for offset in 1..=130u64 {
+            fs::write(
+                directory
+                    .path()
+                    .join(format!("BASE-{:020}-0000.cvseg", start + offset)),
+                b"orphan",
+            )
+            .unwrap();
+        }
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let _context = IoContext::maintenance().enter().unwrap();
+        assert_eq!(
+            next_generation(directory.path(), start, 131, &governor).unwrap(),
+            138
+        );
+        let snapshot = governor.snapshot().unwrap();
+        let maintenance = &snapshot.classes[&IoClass::Maintenance];
+        assert_eq!(maintenance.metadata_admitted_total, 4);
+        assert_eq!(maintenance.completed_total, 4);
         assert_eq!(snapshot.inflight_operations, 0);
         assert_eq!(snapshot.inflight_bytes, 0);
     }

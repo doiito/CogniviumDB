@@ -98,8 +98,12 @@ impl LocalStorage {
     ) -> Result<RangeCheckpoint> {
         let started = Instant::now();
         let mut plan = RangePlan::new(self, range, target)?;
-        let generation =
-            publisher::next_generation(&self.directory, plan.previous.manifest.generation)?;
+        let generation = publisher::next_generation(
+            &self.directory,
+            plan.previous.manifest.generation,
+            self.config.max_directory_entries,
+            &self.device_io,
+        )?;
         let next_view = writer::write_outputs(self, &mut plan, generation)?;
         let retired = lifecycle::retired_between(
             &plan.previous.manifest,
@@ -109,7 +113,7 @@ impl LocalStorage {
         )?;
         let bytes = manifest::encode(&next_view.manifest, &self.config)?;
         let digest = Digest::blake3(&bytes);
-        lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config)?;
+        lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config, &self.device_io)?;
         let mut state = self
             .state
             .write()

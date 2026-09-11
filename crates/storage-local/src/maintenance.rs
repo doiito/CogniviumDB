@@ -63,8 +63,14 @@ impl LocalStorage {
             lifecycle::maximum_output_bytes(1, &self.config)?,
             2,
             &self.config,
+            &self.device_io,
         )?;
-        let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
+        let generation = publisher::next_generation(
+            &self.directory,
+            old_manifest.generation,
+            self.config.max_directory_entries,
+            &self.device_io,
+        )?;
         let name = publisher::run_name(generation, 0);
         let staged = publisher::stage_immutable_governed(&self.directory, &name, &self.device_io)?;
         let mut encoder = SortedRunEncoder::with_sink_and_codecs_and_memory(
@@ -81,7 +87,7 @@ impl LocalStorage {
         }
         drop(rows);
         let (staged, encoded) = encoder.finish_into()?;
-        lifecycle::ensure_output_space(&self.directory, 0, 1, &self.config)?;
+        lifecycle::ensure_output_space(&self.directory, 0, 1, &self.config, &self.device_io)?;
         let output_bytes = encoded.encoded_bytes;
         let active_bytes = old_runs.iter().try_fold(output_bytes, |total, run| {
             total
@@ -176,6 +182,7 @@ impl LocalStorage {
             lifecycle::maximum_output_bytes(1, &self.config)?,
             2,
             &self.config,
+            &self.device_io,
         )?;
         let input_total = old_runs[start..end].iter().try_fold(0usize, |total, run| {
             total
@@ -186,7 +193,12 @@ impl LocalStorage {
             .iter()
             .map(Arc::as_ref)
             .collect::<Vec<_>>();
-        let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
+        let generation = publisher::next_generation(
+            &self.directory,
+            old_manifest.generation,
+            self.config.max_directory_entries,
+            &self.device_io,
+        )?;
         let name = publisher::run_name(generation, 0);
         let staged = publisher::stage_immutable_governed(&self.directory, &name, &self.device_io)?;
         let (staged, build, encoded) = match kind {
@@ -209,7 +221,7 @@ impl LocalStorage {
         if build.input_bytes != input_total || build.output_bytes != encoded.encoded_bytes {
             return Err(corrupt("compaction byte accounting is inconsistent"));
         }
-        lifecycle::ensure_output_space(&self.directory, 0, 1, &self.config)?;
+        lifecycle::ensure_output_space(&self.directory, 0, 1, &self.config, &self.device_io)?;
         let old_total = old_runs.iter().try_fold(0usize, |total, run| {
             total
                 .checked_add(run.encoded_len())

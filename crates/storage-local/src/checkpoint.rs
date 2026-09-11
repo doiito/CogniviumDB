@@ -45,7 +45,12 @@ impl LocalStorage {
             .runs
             .iter()
             .position(|run| run.coverage_start <= target && target < run.coverage_end);
-        let generation = publisher::next_generation(&self.directory, old_manifest.generation)?;
+        let generation = publisher::next_generation(
+            &self.directory,
+            old_manifest.generation,
+            self.config.max_directory_entries,
+            &self.device_io,
+        )?;
         let readers = old_bases
             .iter()
             .map(Arc::as_ref)
@@ -82,6 +87,7 @@ impl LocalStorage {
                     lifecycle::maximum_output_bytes(1, &self.config)?,
                     2,
                     &self.config,
+                    &self.device_io,
                 )?;
                 let ordinal = published.bindings.len();
                 let name = publisher::run_name(generation, ordinal);
@@ -103,7 +109,13 @@ impl LocalStorage {
                     }
                 }
                 let (staged, encoded) = encoder.finish_into()?;
-                lifecycle::ensure_output_space(&self.directory, 0, 1, &self.config)?;
+                lifecycle::ensure_output_space(
+                    &self.directory,
+                    0,
+                    1,
+                    &self.config,
+                    &self.device_io,
+                )?;
                 let run = run_writer::publish(
                     staged,
                     encoded,
@@ -159,7 +171,7 @@ impl LocalStorage {
             lifecycle::retired_between(&old_manifest, &old_bases, &old_runs, &next_manifest)?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
         let next_view = self.next_file_view(next_manifest, published.readers, next_runs)?;
-        lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config)?;
+        lifecycle::ensure_output_space(&self.directory, 0, 0, &self.config, &self.device_io)?;
         let manifest_digest = Digest::blake3(&manifest_bytes);
         let encoded_bytes = published
             .encoded_bytes

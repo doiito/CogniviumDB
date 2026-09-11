@@ -3,13 +3,12 @@ mod model;
 mod verify;
 pub(crate) use coverage::{CoverageMap, coverage_map, uniform_coverage};
 
-use std::fs::{self, File};
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, StableError};
-use cognivium_resource_governor::DeviceIoGovernor;
+use cognivium_resource_governor::{DeviceIoGovernor, current_io_context};
 use cognivium_storage_columnar::{
     ColumnCodecRegistry, PhysicalRow, RowGroupCachePool, RowOperation, SegmentReader,
     SortedSegmentEncoder,
@@ -18,10 +17,11 @@ use cognivium_storage_delta::ImmutableRun;
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::config::LocalStorageConfig;
+use crate::metadata_io;
 
 pub(crate) use model::{BaseBinding, FileBinding, FileFormat, FileRole, Manifest, RunBinding};
 use model::{LegacyManifest, LegacySegment, ManifestV3};
-pub(crate) use verify::{io_error, validate_structure};
+pub(crate) use verify::validate_structure;
 
 const LEGACY_MAGIC: &str = "COGNIVIUM-BASE-1";
 
@@ -40,11 +40,12 @@ pub(crate) fn open(
     governor: &DeviceIoGovernor,
 ) -> Result<Option<OpenedManifest>> {
     let manifest_path = directory.join("MANIFEST.json");
-    if !manifest_path.exists() {
+    let context = current_io_context();
+    if metadata_io::optional_symlink_metadata(&manifest_path, governor, context)?.is_none() {
         return Ok(None);
     }
-    verify::require_regular_file(&manifest_path)?;
-    let metadata = fs::metadata(&manifest_path).map_err(io_error)?;
+    verify::require_regular_file(&manifest_path, governor, context)?;
+    let metadata = metadata_io::metadata(&manifest_path, governor, context)?;
     if usize::try_from(metadata.len())
         .ok()
         .is_none_or(|bytes| bytes == 0 || bytes > config.max_manifest_bytes)
@@ -522,8 +523,9 @@ pub(crate) fn active_files(
         );
     }
     let path = directory.join("MANIFEST.json");
-    let file = File::open(&path).map_err(io_error)?;
-    let bytes = file.metadata().map_err(io_error)?.len();
+    let context = current_io_context();
+    let file = metadata_io::open_read(&path, governor, context)?;
+    let bytes = metadata_io::file_metadata(&file, governor, context)?.len();
     if bytes > config.max_manifest_bytes as u64 {
         return Err(limit("backup manifest byte limit"));
     }
@@ -538,15 +540,11 @@ pub(crate) fn active_files(
 
 fn read_manifest_bytes(path: &Path, bytes: u64, governor: &DeviceIoGovernor) -> Result<Vec<u8>> {
     let length = usize::try_from(bytes).map_err(|_| limit("storage manifest byte limit"))?;
-    let mut file = File::open(path).map_err(io_error)?;
+    let context = current_io_context();
+    let mut file = metadata_io::open_read(path, governor, context)?;
     let mut output = vec![0u8; length];
-    cognivium_resource_governor::stream_io::read_exact(
-        &mut file,
-        &mut output,
-        governor,
-        cognivium_resource_governor::current_io_context(),
-    )?;
-    if file.metadata().map_err(io_error)?.len() != bytes {
+    cognivium_resource_governor::stream_io::read_exact(&mut file, &mut output, governor, context)?;
+    if metadata_io::file_metadata(&file, governor, context)?.len() != bytes {
         return Err(corrupt("storage manifest length changed while reading"));
     }
     Ok(output)
