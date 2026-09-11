@@ -98,7 +98,7 @@ fn checked_page_ab() {
                 format_v3::encode_payload_page(&bytes, &limits, &mut compressor).unwrap();
             assert_eq!(
                 codec == PageCodecKey::zstd_level1(),
-                pattern == "repeated" && compression == PayloadCompression::AdaptiveZstdLevel1
+                pattern != "random" && compression == PayloadCompression::AdaptiveZstdLevel1
             );
             assert!(encoded.len() <= bytes.len());
             let descriptor = PageDescriptor {
