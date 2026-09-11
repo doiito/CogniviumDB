@@ -368,6 +368,7 @@ dependencies = [
 name = "cognivium-index-artifact-local"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "cognivium-common",
  "cognivium-index-api",
  "cognivium-resource-governor",

@@ -8,12 +8,15 @@ const MANIFEST_WORKING_MULTIPLIER: usize = 4;
 const MANIFEST_FIXED_OVERHEAD: usize = 512;
 const SNAPSHOT_ENTRY_OVERHEAD: usize = 128;
 const SNAPSHOT_FIXED_OVERHEAD: usize = 256;
+const RANGE_ENTRY_OVERHEAD: usize = 1_024;
+const RANGE_SNAPSHOT_FIXED_OVERHEAD: usize = 1_024;
 
 #[derive(Debug, Clone)]
 pub struct ArtifactLoadMemory {
     budget: SharedMemoryBudget,
     manifest_admissions: Arc<AtomicU64>,
     snapshot_admissions: Arc<AtomicU64>,
+    range_snapshot_admissions: Arc<AtomicU64>,
     rejections: Arc<AtomicU64>,
 }
 
@@ -22,6 +25,7 @@ pub struct ArtifactLoadMemorySnapshot {
     pub memory: MemoryUsage,
     pub manifest_admissions: u64,
     pub snapshot_admissions: u64,
+    pub range_snapshot_admissions: u64,
     pub rejections: u64,
 }
 
@@ -32,6 +36,13 @@ impl ArtifactLoadReservation {
     pub(crate) fn bytes(&self) -> usize {
         self.0.bytes()
     }
+
+    pub(crate) fn shrink_to(&mut self, bytes: usize) -> Result<()> {
+        if bytes > self.0.bytes() {
+            return Err(memory_size_overflow());
+        }
+        self.0.shrink(self.0.bytes() - bytes)
+    }
 }
 
 impl ArtifactLoadMemory {
@@ -40,6 +51,7 @@ impl ArtifactLoadMemory {
             budget,
             manifest_admissions: Arc::new(AtomicU64::new(0)),
             snapshot_admissions: Arc::new(AtomicU64::new(0)),
+            range_snapshot_admissions: Arc::new(AtomicU64::new(0)),
             rejections: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -53,6 +65,7 @@ impl ArtifactLoadMemory {
             memory: self.budget.usage(),
             manifest_admissions: self.manifest_admissions.load(Ordering::Relaxed),
             snapshot_admissions: self.snapshot_admissions.load(Ordering::Relaxed),
+            range_snapshot_admissions: self.range_snapshot_admissions.load(Ordering::Relaxed),
             rejections: self.rejections.load(Ordering::Relaxed),
         }
     }
@@ -63,6 +76,10 @@ impl ArtifactLoadMemory {
 
     pub(crate) fn reserve_snapshot(&self, bytes: usize) -> Result<ArtifactLoadReservation> {
         self.reserve(bytes, &self.snapshot_admissions)
+    }
+
+    pub(crate) fn reserve_range_snapshot(&self, bytes: usize) -> Result<ArtifactLoadReservation> {
+        self.reserve(bytes, &self.range_snapshot_admissions)
     }
 
     fn reserve(&self, bytes: usize, admissions: &AtomicU64) -> Result<ArtifactLoadReservation> {
@@ -111,6 +128,31 @@ pub(crate) fn snapshot_charge(
         .ok_or_else(memory_size_overflow)
 }
 
+pub(crate) fn range_snapshot_charge(
+    manifest_encoded_bytes: usize,
+    file_count: usize,
+) -> Result<usize> {
+    let manifest = manifest_working_charge(manifest_encoded_bytes)?;
+    let entries = file_count
+        .checked_mul(RANGE_ENTRY_OVERHEAD)
+        .ok_or_else(memory_size_overflow)?;
+    manifest
+        .checked_add(entries)
+        .and_then(|bytes| bytes.checked_add(RANGE_SNAPSHOT_FIXED_OVERHEAD))
+        .and_then(|bytes| bytes.checked_add(size_of::<ArtifactLoadReservation>()))
+        .ok_or_else(memory_size_overflow)
+}
+
+pub(crate) fn range_open_peak_charge(
+    manifest_encoded_bytes: usize,
+    file_count: usize,
+    verification_buffer_bytes: usize,
+) -> Result<usize> {
+    range_snapshot_charge(manifest_encoded_bytes, file_count)?
+        .checked_add(verification_buffer_bytes)
+        .ok_or_else(memory_size_overflow)
+}
+
 fn memory_size_overflow() -> StableError {
     StableError::new(
         "ARTIFACT_MEMORY_SIZE",
@@ -135,6 +177,18 @@ mod tests {
         assert!(more_files > more_manifest);
         assert_eq!(
             snapshot_charge(u64::MAX, usize::MAX, usize::MAX)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_MEMORY_SIZE"
+        );
+        let range = range_snapshot_charge(129, 2).unwrap();
+        assert!(range < snapshot_charge(1024 * 1024, 129, 2).unwrap());
+        assert_eq!(
+            range_open_peak_charge(129, 2, 128 * 1024).unwrap(),
+            range + 128 * 1024
+        );
+        assert_eq!(
+            range_open_peak_charge(usize::MAX, usize::MAX, usize::MAX)
                 .unwrap_err()
                 .code,
             "ARTIFACT_MEMORY_SIZE"

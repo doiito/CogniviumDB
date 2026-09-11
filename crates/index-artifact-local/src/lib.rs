@@ -10,7 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::{
     ArtifactFile, ArtifactKey, ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed,
-    ArtifactQuarantineReceipt, ArtifactSnapshot, ArtifactStore, ArtifactSweepReport,
+    ArtifactQuarantineReceipt, ArtifactRangeSnapshot, ArtifactSnapshot, ArtifactStore,
+    ArtifactSweepReport,
 };
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext, IoGovernorConfig, current_io_context_or,
@@ -18,10 +19,12 @@ use cognivium_resource_governor::{
 use uuid::Uuid;
 
 mod export;
+mod file_source;
 mod io;
 mod memory;
 #[cfg(test)]
 mod performance;
+mod range_open;
 pub use export::ArtifactExportView;
 pub use memory::{ArtifactLoadMemory, ArtifactLoadMemorySnapshot};
 
@@ -308,6 +311,14 @@ impl ArtifactStore for LocalArtifactStore {
             files,
             reservation,
         ))
+    }
+
+    fn open_range(
+        &self,
+        key: &ArtifactKey,
+        expected_manifest: &Digest,
+    ) -> Result<ArtifactRangeSnapshot> {
+        self.open_range_snapshot(key, expected_manifest)
     }
 
     fn contains(&self, key: &ArtifactKey) -> Result<bool> {
@@ -918,6 +929,155 @@ mod tests {
         assert_eq!(second.purged, 1);
         assert!(store.sweep_quarantine(boundary, 0).is_err());
         assert!(store.sweep_quarantine(u64::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn verified_range_snapshot_is_bounded_governed_and_pinned_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let writer = LocalArtifactStore::open(directory.path()).unwrap();
+        let payloads = BTreeMap::from([
+            ("directory.bin".to_owned(), vec![7_u8; 257]),
+            ("vectors.bin".to_owned(), vec![19_u8; 300_001]),
+        ]);
+        let manifest = writer.publish(seed(1), payloads.clone()).unwrap();
+        let manifest_bytes = usize::try_from(
+            fs::metadata(
+                writer
+                    .generation_path(&artifact_key(1))
+                    .unwrap()
+                    .join(MANIFEST_FILE),
+            )
+            .unwrap()
+            .len(),
+        )
+        .unwrap();
+        let retained = memory::range_snapshot_charge(manifest_bytes, payloads.len()).unwrap();
+        let peak = memory::range_open_peak_charge(
+            manifest_bytes,
+            payloads.len(),
+            file_source::VERIFY_WORKING_MEMORY_BYTES,
+        )
+        .unwrap();
+        let parent = SharedMemoryBudget::new(peak);
+        let load_memory = ArtifactLoadMemory::new(parent.child(peak));
+        let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let store = LocalArtifactStore::open_with_resources(
+            directory.path(),
+            governor,
+            load_memory.clone(),
+        )
+        .unwrap();
+
+        let snapshot = store
+            .open_range(&artifact_key(1), &manifest.manifest_digest)
+            .unwrap();
+        assert_eq!(snapshot.manifest, manifest);
+        assert_eq!(load_memory.snapshot().memory.used, retained);
+        assert_eq!(load_memory.snapshot().memory.peak, peak);
+        assert_eq!(parent.usage().used, retained);
+        assert_eq!(load_memory.snapshot().manifest_admissions, 1);
+        assert_eq!(load_memory.snapshot().snapshot_admissions, 0);
+        assert_eq!(load_memory.snapshot().range_snapshot_admissions, 1);
+        for (name, expected) in &payloads {
+            let file = &snapshot.files[name];
+            assert_eq!(file.metadata.bytes, expected.len() as u64);
+            assert_eq!(file.source.backend_name(), "governed_file_positioned");
+            let verified = file.source.usage();
+            assert_eq!(verified.read_bytes, expected.len() as u64);
+            let mut selected = vec![0; expected.len().min(31)];
+            file.source.read_exact_at(3, &mut selected).unwrap();
+            assert_eq!(selected, expected[3..3 + selected.len()]);
+            let before_error = file.source.usage();
+            assert!(
+                file.source
+                    .read_exact_at(file.source.len(), &mut [0_u8; 1])
+                    .is_err()
+            );
+            let after_error = file.source.usage();
+            assert_eq!(after_error.read_bytes, before_error.read_bytes);
+            assert_eq!(after_error.read_errors, before_error.read_errors + 1);
+        }
+        let clone = snapshot.clone();
+        drop(snapshot);
+        assert_eq!(load_memory.snapshot().memory.used, retained);
+        drop(clone);
+        assert_eq!(load_memory.snapshot().memory.used, 0);
+        assert_eq!(parent.usage().used, 0);
+    }
+
+    #[test]
+    fn range_memory_rejects_before_payload_io_and_digest_corruption_fails_closed() {
+        let directory = tempfile::tempdir().unwrap();
+        let writer = LocalArtifactStore::open(directory.path()).unwrap();
+        let manifest = writer.publish(seed(1), files()).unwrap();
+        let manifest_path = writer
+            .generation_path(&artifact_key(1))
+            .unwrap()
+            .join(MANIFEST_FILE);
+        let manifest_bytes = usize::try_from(fs::metadata(manifest_path).unwrap().len()).unwrap();
+        let peak = memory::range_open_peak_charge(
+            manifest_bytes,
+            manifest.body.files.len(),
+            file_source::VERIFY_WORKING_MEMORY_BYTES,
+        )
+        .unwrap();
+        let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let rejected_memory = ArtifactLoadMemory::isolated(peak - 1);
+        let rejected = LocalArtifactStore::open_with_resources(
+            directory.path(),
+            governor.clone(),
+            rejected_memory.clone(),
+        )
+        .unwrap();
+        let before = governor.snapshot().unwrap();
+        let error = rejected
+            .open_range(&artifact_key(1), &manifest.manifest_digest)
+            .unwrap_err();
+        assert_eq!(error.code, "ARTIFACT_MEMORY");
+        assert!(error.retryable);
+        let after = governor.snapshot().unwrap();
+        assert_eq!(
+            after.classes[&IoClass::Maintenance].completed_bytes_total
+                - before.classes[&IoClass::Maintenance].completed_bytes_total,
+            manifest_bytes as u64
+        );
+        assert_eq!(rejected_memory.snapshot().range_snapshot_admissions, 0);
+        assert_eq!(rejected_memory.snapshot().rejections, 1);
+
+        let path = writer
+            .generation_path(&artifact_key(1))
+            .unwrap()
+            .join("postings.bin");
+        fs::write(path, [8, 5, 3, 2, 1]).unwrap();
+        let admitted = LocalArtifactStore::open(directory.path()).unwrap();
+        assert_eq!(
+            admitted
+                .open_range(&artifact_key(1), &manifest.manifest_digest)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_CORRUPT"
+        );
+    }
+
+    #[test]
+    fn open_range_file_handle_survives_namespace_quarantine() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        let payloads = files();
+        let manifest = store.publish(seed(1), payloads.clone()).unwrap();
+        let snapshot = store
+            .open_range(&artifact_key(1), &manifest.manifest_digest)
+            .unwrap();
+        store.quarantine(&artifact_key(1), "retired").unwrap();
+        assert!(!store.contains(&artifact_key(1)).unwrap());
+        for (name, expected) in payloads {
+            let mut actual = vec![0; expected.len()];
+            snapshot.files[&name]
+                .source
+                .read_exact_at(0, &mut actual)
+                .unwrap();
+            assert_eq!(actual, expected);
+        }
     }
 
     #[cfg(unix)]

@@ -1,6 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod artifact_source;
 pub mod memory;
+
+pub use artifact_source::{
+    ArtifactByteSource, ArtifactOpenMode, ArtifactRangeFile, ArtifactRangeSnapshot,
+    ArtifactSourceUsage,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
@@ -527,6 +533,17 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
     ) -> Result<ArtifactManifest>;
 
     fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot>;
+
+    fn open_range(
+        &self,
+        _key: &ArtifactKey,
+        _expected_manifest: &Digest,
+    ) -> Result<ArtifactRangeSnapshot> {
+        Err(StableError::new(
+            "ARTIFACT_RANGE_UNSUPPORTED",
+            "artifact store does not support verified range snapshots",
+        ))
+    }
 
     fn contains(&self, key: &ArtifactKey) -> Result<bool>;
 
