@@ -6,7 +6,7 @@
 
 [ADR-0047](adr/0047-pre-wal-admission-and-owned-prepared-publication.md) 在 WAL 前构造并实际预留完整 delta 候选。不可复制的 prepared 凭证绑定数据库实例、下一提交序号及 Manifest generation；publish 消费同一候选，不再分配 delta 节点。`common::ExclusiveGate` 的 owned permit 协调 pending 与维护，不跨 WAL 持有存储 mutex；读者仍见已发布视图。取消归还预算，竞争写入/维护返回可重试 busy，指标保持可读。
 
-恢复仍全量重建 Engine 状态；Cypher、GraphRAG、其他对象域、索引构建/统计与写入验证尚未全部转为文件权威路径。初期迁移排序只保存键和借用引用，但仍随版本数增长。delta retained estimate 已包含 prepared 候选，storage 生命周期目录和索引原始 artifact snapshot 已有独立父级子池，但 Engine State、provider 解码后的索引常驻结构、请求/WAL 编码、临时转换数组、其他组件目录、输出和操作系统缓存仍未全部计入。继续收口这些 owner，是超内存生产部署的前置要求。
+恢复仍全量重建 Engine 状态；Cypher、GraphRAG、其他对象域、索引构建/统计与写入验证尚未全部转为文件权威路径。初期迁移排序只保存键和借用引用，但仍随版本数增长。delta retained estimate、storage 生命周期目录、索引原始 artifact snapshot 以及 provider 解码后的索引常驻/操作峰值已有独立父级子池，但 Engine State、请求/WAL 编码、调用方最终页/列/响应、其他临时转换数组与组件目录、操作系统缓存仍未全部计入。继续收口这些 owner，是超内存生产部署的前置要求。
 
 ## 不变量
 
@@ -27,6 +27,8 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 [ADR-0059](adr/0059-process-resource-governor-and-device-io-admission.md)规定全进程父子 retained-memory 账本和按物理设备共享的 I/O 准入：commit/recovery、交互读取、必要维护和 bulk 采用有界加权轮转，同类 workload 公平；operation、bytes、队列和 deadline 均为硬边界。该层只负责准入与计量，不改变持久格式，也不把软件 source 字节冒充设备 I/O；只有实际持有 RAII reservation 的组件才算接入全局内存治理。
 
 [ADR-0080](adr/0080-parent-governed-index-artifact-load-memory.md)在 `index-artifact-local::memory` 中隔离 Manifest 瞬时 charge、完整 snapshot charge 和父子 reservation。`ArtifactSnapshot` 的私有 opaque owner 随 clone 共享，避免返回或跨 provider 交接时提前释放；Manifest 按实际编码长度先准入，完整 snapshot 在首个 payload byte 前一次准入，accounted read primitive 必须借用 reservation capability。该边界只拥有强校验后的原始 artifact bytes，不拥有 provider 解码的 postings/vector/graph 常驻分配。
+
+[ADR-0081](adr/0081-parent-governed-provider-index-memory.md)以独立 `index-runtime` 承接 provider 解码、构建与增量变更的峰值/常驻合同，并从同一进程父池派生子池。`GovernedMutableIndex` 把不可拆分 reservation 与 handle 共享生命周期，Engine 的启动 fallback、持久 generation open、在线 build/reopen、activate/rollback、catch-up 和提交后 apply 都经过同一 runtime。五类内置 provider 缓存经校验的常驻 charge，热路径为 `O(1)`；图制品新写格式用受 decoder 约束的 fixed-size shape header 在分配前验证容量，保留旧格式完整读兼容。
 
 [ADR-0071](adr/0071-governed-storage-publication-durability.md)要求 `storage-local` 的不可变 segment staging、Manifest 发布和启动恢复 seal 使用调用方拥有的同设备 governor。`publisher::io` 只封装 namespace/durability 系统调用，内容仍复用共通分块 stream adapter，publication fence 仍单独拥有旧/新 generation 的可见性状态机。history 与 range checkpoint 安装 maintenance context，启动 seal 使用 commit-recovery。
 
@@ -66,6 +68,7 @@ planner 只排序 borrowed ordinal 并以完整 `ResourceId` 去重，最终按�
 - `index-graph`：通过 IndexProvider SPI 提供 Claim incidence 的持久 CSR/CSC generation、双向 base+delta 展开、半开有效时间/关系类型过滤、资源预算和 artifact 交叉校验。
 - `index-catalog`：独立验证 generation 的 building/ready/active/retired/failed 状态机、watermark 门禁、乐观激活与安全回滚。
 - `index-artifact-local`：实现与索引算法解耦的 byte-oriented ArtifactStore；统一生成 manifest，原子发布不可变 generation，打开前校验身份、摘要、长度、目录集合和资源上限；Manifest 与完整 snapshot 使用调用方注入的父级内存子池，clone 共享唯一 charge，资源背压与内容损坏分离，只有不可信或未引用制品进入隔离。
+- `index-runtime`：不依赖 Engine 和具体算法的 Provider 内存管理层；在 create/open/apply 前执行 checked 峰值准入，验证操作后常驻合同，以最后 `Arc` owner 释放计费，并分类统计 build/open/apply、拒绝与合同违规。
 - `analyzer-unicode`：Index API 下的可注册文本分析器实现，提供确定性中文 unigram/bigram 与 Latin 归一、position/offset 和三层资源限制。
 - `index-bm25`：仅依赖 Index/Analyzer contracts 的持久全文 provider；二进制文档表和 tenant 前缀 postings 保存 delta-coded positions，支持 Any/All/Phrase、稳定 BM25 排序、bounded delta overlay、artifact reopen 与结构复核。
 - `vector-graph`：VectorAlgorithm 子 SPI 的确定性分层邻接图；构建顺序、level、邻接和 tie-break 固定，tenant 间无入口或边，artifact decoder 使用 checked arithmetic 并在分配前验证最小尺寸。

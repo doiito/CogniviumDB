@@ -1,6 +1,6 @@
 # ADR-0081：父级治理的 Provider 索引内存合同
 
-- 状态：Accepted；设计冻结，等待按本 ADR 实现与验证
+- 状态：Implemented/Partial Verification；正确性、Engine 接入、x86-64 build/warm-open 已完成，单条 apply 尾部、原生 ARM64 与物理 HDD 门禁仍开放
 - 日期：2026-09-11
 - 关联：ADR-0010、0031、0048、0063、0067～0070、0080
 
@@ -69,7 +69,7 @@ apply 由 wrapper 的 accounting mutex 串行化：在调用 Provider 前读取�
 
 `index-api::memory` 提供无分配、无 unsafe、架构无关的 checked estimator primitive：fixed object、allocation、String/Vec capacity、BTree/Hash entry 和 `IndexDelta` 深度 charge。所有加法、乘法和 `u64 -> usize` 转换均检查 overflow/isize 边界；x86-64 与 ARM64 使用同一显式 v1 常数，不能用平台 `size_of` 改变准入语义。
 
-各内置 Provider 在自己的 `memory.rs` 组合公共 primitive，并用实际私有结构遍历实现 `resident_memory_bytes`。pre-allocation 估计只能读取输入 slice、已计费 artifact bytes、固定 metadata header 和已存在索引，不得为“估计”构造 postings、token、拓扑或候选图。二进制 codec 应提供只扫描 header/count/string length 的无分配 inspection；合法 input 的 estimate 必须不低于操作后实际 charge，损坏输入仍由正式 decode/verify 给出权威错误。
+各内置 Provider 在自己的 `memory.rs` 组合公共 primitive，并在 build/open 与成功结构变更时遍历实际私有结构计算并缓存 charge；`resident_memory_bytes` 的运行时查询必须为 O(1)，不能在每次准入前重扫整个索引。pre-allocation 估计只能读取输入 slice、已计费 artifact bytes、固定 metadata header 和已存在索引，不得为“估计”构造 postings、token、拓扑或候选图。二进制 codec 应提供只扫描 header/count/string length 的无分配 inspection；合法 input 的 estimate 必须不低于操作后实际 charge，损坏输入仍由正式 decode/verify 给出权威错误。格式内 shape 摘要只有在正式 decoder 逐项消费、并在对应分配前拒绝低报时才可作为 O(1) 准入依据；不能信任一个与 decoder 不绑定的计数字段。
 
 Analyzer 合同必须依据输入 byte/character 上界覆盖 token Vec、term strings 与规范化临时量；ANN 候选算法合同必须覆盖 points 排序副本、nodes、各层 neighbors、entries/lookup、编码 buffer 和 open decode。通用 fixture 会用不同 tenant/key 长度、Unicode、高维向量、稀疏/密集图、替换/删除/noop 交叉验证声明与实际。
 
@@ -129,3 +129,9 @@ SIMD、io_uring、Direct I/O 或 allocator 替换不属于本 ADR。只有 profi
 4. 接入 Engine 配置、启动/在线/rebuild/sync 全路径，消除裸调用并补拒绝、重试、lease/reclaim E2E。
 5. 运行完整本地门禁和持久盘 component benchmark，更新正式架构、SPI、运维、性能与需求追踪。
 6. 分别记录原生 x86-64、原生 ARM64、共享持久盘和物理 HDD 结果；证据不足的门禁保持开放。
+
+## 实施与验证状态
+
+公共合同、独立 runtime、五个内置 Provider、Analyzer/向量子合同、Engine 全索引生命周期配置/指标/错误语义与故障测试均已实现。运行时 handle 缓存已验证 charge，纯 Noop 只推进水位；BM25、ANN 和图索引把不可变 base 与 overlay charge 分离，避免重复全量扫描。图制品新写格式加入受 decoder 约束的固定 shape 前缀，旧格式继续走完整 inspection 并保持读取兼容。
+
+[索引 Provider 内存验证记录](../INDEX_PROVIDER_MEMORY_VERIFICATION.md)保存实现版本、合同/E2E 范围和持久 ext4 原始报告。x86-64 上五类 build 与三类持久 warm open 达到 5% 门槛；BM25/ANN 单条 apply 达到 3% 门槛，memory/scalar/graph 的尾部或区间仍未通过。该结果不关闭原生 ARM64、物理 HDD cold/warm、超内存、并发重建或长稳门禁，也不授权启用 SIMD、io_uring 或 Direct I/O。

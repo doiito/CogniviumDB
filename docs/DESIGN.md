@@ -43,6 +43,7 @@ crates/
 ├── ordered-statistics/     可验证带权 AVL、原子 delta、prefix/range aggregate
 ├── graph-topology/         泛型稠密 ordinal、CSR/CSC 构建/重开/结构证明
 ├── index-api/              Index SPI、能力、生命周期、候选和统计
+├── index-runtime/          Provider 内存峰值准入、常驻 owner 与合同验证
 ├── analyzer-unicode/       可替换 Analyzer SPI 的 Unicode/CJK+Latin 基线实现
 ├── index-artifact-local/   不可变 generation 制品、canonical manifest、强校验与 quarantine
 ├── index-bm25/             tenant 前缀倒排、positions、BM25、delta overlay 与 artifact reopen
@@ -73,6 +74,9 @@ flowchart TB
   ENGINE --> TX[transaction]
   ENGINE --> QUERY[query and optimizer]
   ENGINE --> KNOW[knowledge semantic policy]
+  ENGINE --> IXRT[index-runtime]
+  IXRT --> IX[index-api]
+  IXRT --> COMMON
   QUERY --> IX[index-api]
   QUERY --> ST[storage-api]
   TX --> WAL[wal]
@@ -92,6 +96,7 @@ flowchart TB
 
 - common 不依赖其他产品 crate；types 只依赖 common 和序列化基础库。
 - resource-governor 只依赖 common；组件通过组合根注入同一父预算和设备句柄，不创建隐式全局旁路。
+- index-runtime 只依赖 common 内存账本与 index-api 合同；它不依赖 Engine、本地 artifact store 或具体 Provider。
 - 顺序文件 I/O 通过 resource-governor 的格式无关 bounded adapter 统一处理短读写、请求切片、data/metadata permit 与实际完成计量；各持久组件仍拥有自己的格式、publication fence 和故障恢复语义。
 - index-api 不依赖具体索引；query 不直接依赖具体索引实现。
 - engine 是唯一组合根，通过 registry 注入实现。
@@ -154,6 +159,8 @@ common 只提供：
 业务规则、索引算法和网络 helper 不得进入 common。
 
 `scalar` 是独立 foundation crate，定义可序列化的 `OrderedScalar`、不经浮点近似的 `OrderedNumber` 全序和 Unicode lexical prefix exclusive upper bound；Index SPI、标量 provider、统计目录和权威查询 evaluator 共用该契约。`ordered-statistics` 以泛型 key 提供稳定逻辑序列化、原子 batch 和 `O(log NDV)` 带权 prefix/range aggregate；statistics 的独立 scalar/temporal 子模块分别组合它维护 typed field 与 valid-time endpoint 分布，并以覆盖标记对旧状态精确回退、字段级惰性补建。`interval` 以泛型 value 提供按 `(start, value)` 排序、缓存 subtree maximum end 的半开区间 AVL，point visitor 为 `O(log N + K)` 且可按预算提前终止。`graph-topology` 以泛型 vertex/edge 提供确定性稠密 ordinal、CSR/CSC 双向 slice、受校验 parts 重开和结构证明。四个 foundation crate 都不依赖 Engine 或具体 provider；新增数值、统计、区间或图算法不得复制比较规则和结构不变量，也不得让具体容器进入公共查询 envelope。标量 provider 内部以独立 prefix adapter 和稳定 ID collector 隔离访问算法与资源协议；图 provider 以 config/model/codec/traversal/verify 模块隔离 admission、存储、执行与校验，避免主分派文件增长及不同索引错误语义分叉。
+
+`index-api::memory` 只提供架构稳定的 checked charge primitive 和 Provider/Analyzer/向量算法峰值合同，不暴露 Engine governor。`index-runtime` 在 create/open/apply 前取得父级子池 reservation，并把成功 handle 与计费 owner 捆绑到最后 `Arc` lease；五类内置 Provider 在结构变更后缓存经验证 charge，使治理热路径保持 `O(1)`。二进制 shape header 只能在 decoder 逐项消费声明、并在对应分配前拒绝低报时用于准入；不可信统计字段不能单独决定分配容量。
 
 ## 扩展等级
 

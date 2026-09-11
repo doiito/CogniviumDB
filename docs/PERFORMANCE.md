@@ -8,6 +8,14 @@
 
 三组 snapshot charge 为 70,732/8,454,296/62,640,284 B，最后 owner 释放后子池与进程父池 used 均为零；每组恰好 30 次 Manifest 和 30 次 snapshot 准入、零拒绝。父+子两级 reservation-only 消融每样本 4,096 次，P50 为 55.3～56.4 ns/次，P95 为 57.2～61.9 ns/次，满足本机 100 ns P95 固定成本门禁。全部 `/proc/self/io` physical read bytes 为零且设备是共享 Virtual Disk，因此这里只关闭 warm-cache 软件计量和固定成本门禁，不证明物理 HDD 冷读、原生 ARM64、完整启动 RTO、query+rebuild 干扰或 provider 解码后内存上限。
 
+## Provider 索引内存治理（ADR-0081）
+
+[验证记录](INDEX_PROVIDER_MEMORY_VERIFICATION.md)与[原始 JSON](performance-reports/2026-09-11-index-provider-memory.json)保存 x86-64 production、`/dev/sdd1` ext4 持久路径的五类 Provider 对照。每类使用 256 个多租户文档，build/open 各 30 个交替样本，apply 为 300 个交替的单条已有文档 replacement；不用 batch 隐藏固定成本。
+
+五类 build 的配对均值 95% 区间上界为 1.42%～2.54%，且 P95 回退不超过 5%；BM25/ANN/graph warm open 区间上界为 1.39%/1.73%/1.80%，均通过。estimator 按 256 条输入的 P95 为 5.209～9.575 µs，父子 reservation-only P95 为 59.47～69.38 ns。图格式加入受 decoder 约束的 shape header 后，open estimator 从前一实现的约 18.2 µs 降到 0.6 µs，artifact 增加 144 B。
+
+单条 apply 中，BM25/ANN 的区间上界为 2.01%/2.09%，通过 3% 门禁；memory 的 P95 回退 6.25% 且区间上界 4.47%，scalar/graph 的区间上界为 5.52%/4.44%，因此三者保持未通过。所有 case 零拒绝、零合同违规，最后 owner 释放后 used 归零。该设备为 `ROTA=1 Virtual Disk`，warm page cache 且 physical read bytes 为零，所以不是物理 HDD 或 cold-start 证据；原生 ARM64、超内存、query+rebuild 干扰和长稳仍未关闭。现有 profile 把剩余 apply 差异定位为内存准入固定成本，不支持为本项启用 SIMD、io_uring 或 Direct I/O。
+
 ## Manifest-bound v3 延迟打开（ADR-0076）
 
 [完整验证记录](STORAGE_DEFERRED_OPEN_VERIFICATION.md)与[原始 JSON](performance-reports/2026-09-11-storage-deferred-open-ab.json)保存 x86-64 production、`/dev/sdd1` ext4 持久路径上的 Raw/adaptive × 1/16/128 groups × 30 对交替样本。每行 16 KiB、每组 8 行；两臂打开相同不可变 v3 文件并核对 row/range/identity/末行 payload。

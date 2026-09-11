@@ -21,7 +21,7 @@ pub struct CandidateSet {
     pub domain: Domain,
     pub snapshot: CommitSeq,
     pub ids: IdSet,
-    pub scores: Option<ScoreVector>,
+    pub scores: Vec<ScoredId>,
     pub filter_provenance: FilterProvenance,
     pub authoritative_acl_checked: bool,
 }
@@ -35,21 +35,51 @@ IdSet 可选择 small sorted vector、dense bitmap 或 compressed bitmap，语�
 pub trait IndexProvider: Send + Sync {
     fn provider_id(&self) -> ProviderId;
     fn capabilities(&self) -> CapabilitySet;
-    fn validate(&self, spec: &IndexSpec, schema: &SchemaSnapshot) -> Result<ValidatedSpec>;
-    fn create(&self, context: BuildContext, spec: ValidatedSpec) -> Result<Box<dyn IndexBuilder>>;
-    fn open(&self, context: OpenContext, descriptor: &IndexDescriptor) -> Result<Box<dyn Index>>;
+    fn validate(&self, config: &[u8]) -> Result<Digest>;
+    fn build_memory(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        deltas: &[IndexDelta],
+    ) -> Result<IndexMemoryEstimate>;
+    fn create(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<Box<dyn IndexBuilder>>;
+    fn open_memory(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        artifact: &ArtifactSnapshot,
+    ) -> Result<IndexMemoryEstimate>;
+    fn open(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+        artifact: ArtifactSnapshot,
+    ) -> Result<Box<dyn MutableIndex>>;
 }
 
 pub trait Index: Send + Sync {
     fn descriptor(&self) -> &IndexDescriptor;
     fn watermark(&self) -> IndexWatermark;
-    fn search(&self, request: &IndexQuery, budget: &ResourceBudget) -> Result<CandidateSet>;
+    fn search(&self, request: &IndexQuery, budget: &mut ResourceBudget) -> Result<CandidateSet>;
     fn statistics(&self) -> Result<IndexStatistics>;
-    fn verify(&self, level: VerifyLevel) -> Result<VerifyReport>;
+    fn verify(&self) -> Result<()>;
+    fn resident_memory_bytes(&self) -> Result<u64>;
+}
+
+pub trait MutableIndex: Index {
+    fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate>;
+    fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark>;
+    fn flush(&self) -> Result<IndexWatermark>;
 }
 ~~~
 
-MutableIndex 额外提供批量 apply 与 flush；IndexBuilder 提供 ingest 和 finish，finish 统一返回运行时 handle 与可选的算法无关 artifact bytes。`IndexProvider::create` 同时接收 immutable descriptor 与已经规范化的 provider config，并必须重算、比对 `config_digest`；支持持久化的 provider 还实现 `open`，从 ArtifactStore 已完成强校验的 bytes 重建 handle。`ArtifactSnapshot` 可携带私有资源 owner，本地实现的 clone 共享同一次原始 byte charge，最后 owner 释放；provider 不得假设该 charge 覆盖其解码后常驻结构，后者必须由独立 provider memory contract 在分配前声明和准入。查询与变更 envelope 带 type URL 与 schema version；未知类型返回 UNSUPPORTED_CAPABILITY。
+`IndexMemoryEstimate { peak_bytes, retained_bytes }` 是架构稳定、checked 的 allocation ownership 上界，不是 RSS。方法没有生产可用的零值默认实现；缺失合同返回 `INDEX_MEMORY_CONTRACT`。`index-runtime` 在 create/open/apply 之前向调用方父池准入，验证操作后实际 charge，再把不可复制 reservation 与 handle 的最后一个 `Arc` owner 绑定。Builder 的 artifact buffer 在 publish 消费前持续计费；持久 build 发布后重新执行受治理 open，避免把未验证 build handle 当成已打开 generation。
+
+IndexBuilder 提供 ingest 和 finish，finish 统一返回运行时 handle 与可选的算法无关 artifact bytes。`IndexProvider::create` 同时接收 immutable descriptor 与已经规范化的 provider config，并必须重算、比对 `config_digest`；支持持久化的 provider 还实现 `open`，从 ArtifactStore 已完成强校验的 bytes 重建 handle。`ArtifactSnapshot` 可携带私有资源 owner，本地实现的 clone 共享同一次原始 byte charge，最后 owner 释放；该 charge 与 Provider decoded charge 是同一父池中的两个独立 owner。查询与变更 envelope 带 type URL 与 schema version；未知类型返回 UNSUPPORTED_CAPABILITY。
 
 ## 能力协商
 
@@ -105,4 +135,4 @@ VectorAlgorithm 通过独立 registry 注入，只负责候选图的 build/open/
 
 ## 注册与发布门禁
 
-IndexRegistry 由 Engine 组合根构建，Provider ID 重复注册失败。新增 provider 必须包含 descriptor schema、contract test、fuzz、exact 对拍、crash/corruption/rebuild 测试、同 Recall 性能报告、资源模型、供应链审计以及降级路径。
+IndexRegistry 由 Engine 组合根构建，Provider ID 重复注册失败。新增 provider 必须包含 descriptor schema、build/open/apply 内存合同、实际常驻 charge、子算法合同组合、contract test、fuzz、exact 对拍、crash/corruption/rebuild 测试、同 Recall 性能报告、资源模型、供应链审计以及降级路径。完整实现与未关闭性能边界见 [ADR-0081](adr/0081-parent-governed-provider-index-memory.md) 和[验证记录](INDEX_PROVIDER_MEMORY_VERIFICATION.md)。
