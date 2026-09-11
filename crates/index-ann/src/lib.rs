@@ -72,7 +72,7 @@ pub struct AnnIndex {
     descriptor: IndexDescriptor,
     config: AnnConfig,
     graph: Box<dyn VectorCandidateIndex>,
-    graph_resident_bytes: u64,
+    base_resident_bytes: u64,
     base: Arc<BTreeMap<DocumentKey, VectorRecord>>,
     base_watermark: IndexWatermark,
     overlay: RwLock<OverlayData>,
@@ -293,10 +293,9 @@ impl Index for AnnIndex {
 
 impl MutableIndex for AnnIndex {
     fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
-        let overlay = self.overlay()?;
         memory::apply(
             self.resident_bytes.load(Ordering::Acquire),
-            &overlay,
+            self.base_resident_bytes,
             &self.config.spec(),
             deltas,
         )
@@ -370,7 +369,8 @@ impl MutableIndex for AnnIndex {
                 "ANN delta overlay exceeds configured limits",
             ));
         }
-        let resident_bytes = memory::resident(self.graph_resident_bytes, &self.base, &next)?;
+        let resident_bytes =
+            memory::resident_from_parts(self.base_resident_bytes, memory::overlay_bytes(&next)?)?;
         *overlay = next;
         self.resident_bytes.store(resident_bytes, Ordering::Release);
         drop(overlay);
@@ -486,12 +486,14 @@ impl IndexBuilder for Builder {
             changes: BTreeMap::new(),
             watermark: self.watermark,
         };
-        let resident_bytes = memory::resident(graph_resident_bytes, &self.vectors, &overlay)?;
+        let base_resident_bytes = memory::base_resident(graph_resident_bytes, &self.vectors)?;
+        let resident_bytes =
+            memory::resident_from_parts(base_resident_bytes, memory::overlay_bytes(&overlay)?)?;
         let index = AnnIndex {
             descriptor: self.descriptor,
             config: self.config,
             graph,
-            graph_resident_bytes,
+            base_resident_bytes,
             base: Arc::new(self.vectors),
             base_watermark,
             overlay: RwLock::new(overlay),
@@ -693,12 +695,14 @@ impl IndexProvider for AnnIndexProvider {
             changes: BTreeMap::new(),
             watermark: watermark.base_seq,
         };
-        let resident_bytes = memory::resident(graph_resident_bytes, &base, &overlay)?;
+        let base_resident_bytes = memory::base_resident(graph_resident_bytes, &base)?;
+        let resident_bytes =
+            memory::resident_from_parts(base_resident_bytes, memory::overlay_bytes(&overlay)?)?;
         let index = AnnIndex {
             descriptor,
             config,
             graph,
-            graph_resident_bytes,
+            base_resident_bytes,
             base,
             base_watermark: watermark,
             overlay: RwLock::new(overlay),

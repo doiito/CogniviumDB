@@ -51,6 +51,7 @@ pub struct Bm25Index {
     analyzer: Arc<dyn Analyzer>,
     config: Bm25Config,
     base: Arc<BaseData>,
+    base_resident_bytes: u64,
     base_watermark: IndexWatermark,
     overlay: RwLock<OverlayData>,
     artifact_bytes: u64,
@@ -366,10 +367,9 @@ impl Index for Bm25Index {
 
 impl MutableIndex for Bm25Index {
     fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
-        let overlay = self.overlay()?;
         memory::apply(
             self.resident_bytes.load(Ordering::Acquire),
-            &overlay,
+            self.base_resident_bytes,
             self.analyzer.as_ref(),
             deltas,
         )
@@ -438,7 +438,8 @@ impl MutableIndex for Bm25Index {
                 "BM25 delta overlay exceeds configured limits",
             ));
         }
-        let resident_bytes = memory::resident(&self.base, &next)?;
+        let resident_bytes =
+            memory::resident_from_parts(self.base_resident_bytes, memory::overlay_bytes(&next)?)?;
         *overlay = next;
         self.resident_bytes.store(resident_bytes, Ordering::Release);
         drop(overlay);
@@ -540,12 +541,15 @@ impl IndexBuilder for Builder {
             changes: BTreeMap::new(),
             watermark: self.watermark,
         };
-        let resident_bytes = memory::resident(&base, &overlay)?;
+        let base_resident_bytes = memory::base_resident(&base)?;
+        let resident_bytes =
+            memory::resident_from_parts(base_resident_bytes, memory::overlay_bytes(&overlay)?)?;
         let index = Bm25Index {
             descriptor: self.descriptor,
             analyzer: self.analyzer,
             config: self.config,
             base,
+            base_resident_bytes,
             base_watermark,
             overlay: RwLock::new(overlay),
             artifact_bytes,
@@ -739,12 +743,15 @@ impl IndexProvider for Bm25IndexProvider {
             changes: BTreeMap::new(),
             watermark: watermark.delta_seq,
         };
-        let resident_bytes = memory::resident(&base, &overlay)?;
+        let base_resident_bytes = memory::base_resident(&base)?;
+        let resident_bytes =
+            memory::resident_from_parts(base_resident_bytes, memory::overlay_bytes(&overlay)?)?;
         let index = Bm25Index {
             descriptor,
             analyzer,
             config,
             base,
+            base_resident_bytes,
             base_watermark: watermark,
             overlay: RwLock::new(overlay),
             artifact_bytes: artifact.manifest.body.total_bytes,

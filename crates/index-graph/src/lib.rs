@@ -46,6 +46,7 @@ pub struct GraphIndex {
     descriptor: IndexDescriptor,
     config: GraphConfig,
     base: Arc<BaseData>,
+    base_resident_bytes: u64,
     base_watermark: IndexWatermark,
     overlay: RwLock<OverlayData>,
     artifact_bytes: u64,
@@ -206,10 +207,9 @@ impl Index for GraphIndex {
 
 impl MutableIndex for GraphIndex {
     fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
-        let overlay = self.overlay()?;
         memory::apply(
             self.resident_bytes.load(Ordering::Acquire),
-            &overlay,
+            self.base_resident_bytes,
             deltas,
         )
     }
@@ -258,7 +258,10 @@ impl MutableIndex for GraphIndex {
             overlay.watermark = last.commit_seq;
         }
         overlay.live_edges = final_live_edges;
-        let resident_bytes = memory::resident(&self.base, &overlay)?;
+        let resident_bytes = memory::resident_from_parts(
+            self.base_resident_bytes,
+            memory::overlay_bytes(&overlay)?,
+        )?;
         self.resident_bytes.store(resident_bytes, Ordering::Release);
         drop(overlay);
         Ok(self.watermark())
@@ -481,11 +484,14 @@ impl IndexBuilder for Builder {
         let edge_count =
             u64::try_from(base.documents.len()).map_err(|_| limit("edge count overflow"))?;
         let overlay = OverlayData::empty(self.watermark, edge_count);
-        let resident_bytes = memory::resident(&base, &overlay)?;
+        let base_resident_bytes = memory::base_resident(&base)?;
+        let resident_bytes =
+            memory::resident_from_parts(base_resident_bytes, memory::overlay_bytes(&overlay)?)?;
         let index = GraphIndex {
             descriptor: self.descriptor,
             config: self.config,
             base: Arc::new(base),
+            base_resident_bytes,
             base_watermark,
             overlay: RwLock::new(overlay),
             artifact_bytes,
@@ -639,11 +645,14 @@ impl IndexProvider for GraphIndexProvider {
         let edge_count =
             u64::try_from(base.documents.len()).map_err(|_| corrupt("edge count overflow"))?;
         let overlay = OverlayData::empty(seed.watermark.delta_seq, edge_count);
-        let resident_bytes = memory::resident(&base, &overlay)?;
+        let base_resident_bytes = memory::base_resident(&base)?;
+        let resident_bytes =
+            memory::resident_from_parts(base_resident_bytes, memory::overlay_bytes(&overlay)?)?;
         let index = GraphIndex {
             descriptor,
             config,
             base: Arc::new(base),
+            base_resident_bytes,
             base_watermark: seed.watermark,
             overlay: RwLock::new(overlay),
             artifact_bytes: artifact.manifest.body.total_bytes,

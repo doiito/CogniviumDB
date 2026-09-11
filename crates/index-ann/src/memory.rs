@@ -15,19 +15,12 @@ use crate::{DocumentKey, OverlayData, VectorRecord};
 
 const INDEX_FIXED_V1: u64 = 2_048;
 
-pub(crate) fn resident(
+pub(crate) fn base_resident(
     graph_bytes: u64,
-    base: &BTreeMap<DocumentKey, VectorRecord>,
-    overlay: &OverlayData,
+    records: &BTreeMap<DocumentKey, VectorRecord>,
 ) -> Result<u64> {
-    checked_add(
-        checked_add(INDEX_FIXED_V1, graph_bytes)?,
-        checked_add(records_actual(base)?, overlay_bytes(overlay)?)?,
-    )
-}
-
-fn records_actual(records: &BTreeMap<DocumentKey, VectorRecord>) -> Result<u64> {
     let mut value = MemoryEstimator::new();
+    value.add(checked_add(INDEX_FIXED_V1, graph_bytes)?)?;
     value.add_btree_entries(records.len())?;
     for (key, record) in records {
         value.add_string_capacity(key.tenant.capacity())?;
@@ -38,7 +31,7 @@ fn records_actual(records: &BTreeMap<DocumentKey, VectorRecord>) -> Result<u64> 
     Ok(value.bytes())
 }
 
-fn overlay_bytes(overlay: &OverlayData) -> Result<u64> {
+pub(crate) fn overlay_bytes(overlay: &OverlayData) -> Result<u64> {
     let mut value = MemoryEstimator::new();
     value.add(256)?;
     value.add_btree_entries(overlay.changes.len())?;
@@ -51,6 +44,10 @@ fn overlay_bytes(overlay: &OverlayData) -> Result<u64> {
         }
     }
     Ok(value.bytes())
+}
+
+pub(crate) fn resident_from_parts(base: u64, overlay: u64) -> Result<u64> {
+    checked_add(base, overlay)
 }
 
 fn input_shape(spec: &VectorBuildSpec, deltas: &[IndexDelta]) -> Result<VectorMemoryInput> {
@@ -176,7 +173,7 @@ pub(crate) fn open(
 
 pub(crate) fn apply(
     current: u64,
-    overlay: &OverlayData,
+    base: u64,
     spec: &VectorBuildSpec,
     deltas: &[IndexDelta],
 ) -> Result<IndexMemoryEstimate> {
@@ -186,12 +183,15 @@ pub(crate) fn apply(
     {
         return Ok(IndexMemoryEstimate::retained(current));
     }
+    let transient_clone = current.checked_sub(base).ok_or_else(|| {
+        cognivium_index_api::memory::contract("ANN resident charge is below base")
+    })?;
     input_shape(spec, deltas)?;
     let growth = overlay_growth(deltas)?;
     let retained = checked_add(current, growth)?;
     let source = index_deltas_memory_bytes(deltas)?;
     IndexMemoryEstimate::new(
-        checked_add(retained, checked_add(overlay_bytes(overlay)?, source)?)?,
+        checked_add(retained, checked_add(transient_clone, source)?)?,
         retained,
     )
 }

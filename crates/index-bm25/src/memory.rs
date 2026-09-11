@@ -11,11 +11,12 @@ const INDEX_FIXED_V1: u64 = 2_048;
 const BUILD_EXPANSION_V1: u64 = 4;
 const OPEN_EXPANSION_V1: u64 = 16;
 
+#[cfg(test)]
 pub(crate) fn resident(base: &BaseData, overlay: &OverlayData) -> Result<u64> {
-    checked_add(base_bytes(base)?, overlay_bytes(overlay)?)
+    resident_from_parts(base_resident(base)?, overlay_bytes(overlay)?)
 }
 
-fn base_bytes(base: &BaseData) -> Result<u64> {
+pub(crate) fn base_resident(base: &BaseData) -> Result<u64> {
     let mut value = MemoryEstimator::new();
     value.add(INDEX_FIXED_V1)?;
     value.add_btree_entries(base.documents.len())?;
@@ -37,7 +38,7 @@ fn base_bytes(base: &BaseData) -> Result<u64> {
     Ok(value.bytes())
 }
 
-fn overlay_bytes(overlay: &OverlayData) -> Result<u64> {
+pub(crate) fn overlay_bytes(overlay: &OverlayData) -> Result<u64> {
     let mut value = MemoryEstimator::new();
     value.add(256)?;
     value.add_btree_entries(overlay.changes.len())?;
@@ -54,6 +55,10 @@ fn overlay_bytes(overlay: &OverlayData) -> Result<u64> {
         }
     }
     Ok(value.bytes())
+}
+
+pub(crate) fn resident_from_parts(base: u64, overlay: u64) -> Result<u64> {
+    checked_add(base, overlay)
 }
 
 fn delta_work(analyzer: &dyn Analyzer, deltas: &[IndexDelta]) -> Result<u64> {
@@ -86,7 +91,7 @@ pub(crate) fn open(artifact: &ArtifactSnapshot) -> Result<IndexMemoryEstimate> {
 
 pub(crate) fn apply(
     current: u64,
-    overlay: &OverlayData,
+    base: u64,
     analyzer: &dyn Analyzer,
     deltas: &[IndexDelta],
 ) -> Result<IndexMemoryEstimate> {
@@ -98,7 +103,9 @@ pub(crate) fn apply(
     }
     let work = delta_work(analyzer, deltas)?;
     let retained = checked_add(current, checked_mul(work, BUILD_EXPANSION_V1)?)?;
-    let transient_clone = overlay_bytes(overlay)?;
+    let transient_clone = current.checked_sub(base).ok_or_else(|| {
+        cognivium_index_api::memory::contract("BM25 resident charge is below base")
+    })?;
     IndexMemoryEstimate::new(
         checked_add(retained, checked_add(transient_clone, work)?)?,
         retained,
