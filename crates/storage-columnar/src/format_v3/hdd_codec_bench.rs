@@ -8,6 +8,7 @@ use cognivium_testkit::benchmark::{
 use cognivium_types::ResourceId;
 use serde_json::json;
 use std::fs::OpenOptions;
+use std::hint::black_box;
 use std::time::Instant;
 
 const ROWS: usize = 512;
@@ -293,7 +294,10 @@ fn persistent_probe_policy_ab() {
                     assert_eq!(codec_usage[0].codec_encode.calls, 0);
                     assert_eq!(codec_usage[1].codec_encode.calls, 0);
                 } else {
-                    assert!(encoded_bytes[1] < encoded_bytes[0]);
+                    assert!(
+                        encoded_bytes[1] < encoded_bytes[0],
+                        "page_bytes={page_bytes} pattern={pattern} strategy={strategy} bytes={encoded_bytes:?} usage={codec_usage:?}"
+                    );
                     assert_eq!(codec_usage[0].codec_encode.calls, 0);
                     assert!(codec_usage[1].compression_accepted_pages > 0);
                 }
@@ -343,6 +347,126 @@ fn persistent_probe_policy_ab() {
     .unwrap();
 }
 
+#[test]
+#[ignore = "requires new COGNIVIUM_COMPRESSION_PROBE_WRITER_CPU_REPORT on persistent storage"]
+fn writer_cpu_probe_policy_ab() {
+    let (report, environment) =
+        report_from_env("COGNIVIUM_COMPRESSION_PROBE_WRITER_CPU_REPORT").unwrap();
+    let mut codecs = ColumnCodecRegistry::with_builtins();
+    codecs
+        .register_compression_probe(std::sync::Arc::new(LegacyCompressionProbe))
+        .unwrap();
+    let policies = [
+        ("legacy", LEGACY_PROBE_KEY),
+        (
+            "sampled_correlation_v1",
+            CompressionProbeKey::sampled_correlation(),
+        ),
+    ];
+    let mut cases = Vec::new();
+    for page_bytes in [16 * 1024, 32 * 1024, 64 * 1024] {
+        for pattern in ["repeated", "periodic251", "mixed", "random"] {
+            let rows = rows(pattern);
+            for (strategy, compression) in [
+                ("adaptive_lz4_fast", PayloadCompression::AdaptiveLz4Fast),
+                (
+                    "adaptive_zstd_level1",
+                    PayloadCompression::AdaptiveZstdLevel1,
+                ),
+            ] {
+                let mut elapsed = [Vec::new(), Vec::new()];
+                let mut encoded_bytes = [0usize; 2];
+                let mut codec_usage = [PayloadCodecUsage::default(); 2];
+                for sample in 0..SAMPLES {
+                    for policy in [sample % 2, (sample + 1) % 2] {
+                        let limits = ColumnarLimits {
+                            row_group_rows: ROWS,
+                            payload_page_bytes: page_bytes,
+                            payload_compression: compression,
+                            payload_compression_probe: policies[policy].1,
+                            ..ColumnarLimits::default()
+                        };
+                        let started = Instant::now();
+                        let (parts, usage) =
+                            prepare_group(black_box(&rows), &limits, &codecs).unwrap();
+                        elapsed[policy].push(u64::try_from(started.elapsed().as_nanos()).unwrap());
+                        black_box(&parts);
+                        assert!(usage.payload_codec.invariants_hold());
+                        if encoded_bytes[policy] == 0 {
+                            encoded_bytes[policy] = parts.total_len;
+                            codec_usage[policy] = usage.payload_codec;
+                        } else {
+                            assert_eq!(parts.total_len, encoded_bytes[policy]);
+                            assert_eq!(usage.payload_codec, codec_usage[policy]);
+                        }
+                    }
+                }
+                match pattern {
+                    "periodic251" | "mixed" => {
+                        assert!(encoded_bytes[1] < encoded_bytes[0]);
+                        assert_eq!(codec_usage[0].codec_encode.calls, 0);
+                        assert!(codec_usage[1].compression_accepted_pages > 0);
+                    }
+                    "random" => {
+                        assert_eq!(encoded_bytes[0], encoded_bytes[1]);
+                        assert_eq!(codec_usage[0].codec_encode.calls, 0);
+                        assert_eq!(codec_usage[1].codec_encode.calls, 0);
+                    }
+                    "repeated" => {
+                        assert_eq!(encoded_bytes[0], encoded_bytes[1]);
+                        assert!(codec_usage.iter().all(|usage| usage.codec_encode.calls > 0));
+                    }
+                    _ => unreachable!(),
+                }
+                let change = paired_change_ci95(&elapsed[0], &elapsed[1]);
+                if pattern == "random" {
+                    let mean = change["mean_relative_change"].as_f64().unwrap();
+                    let upper = change["upper"].as_f64().unwrap();
+                    assert!(
+                        mean <= 0.05 && upper <= 0.10,
+                        "random writer CPU regression: page_bytes={page_bytes} strategy={strategy} mean={mean:.4} upper={upper:.4}"
+                    );
+                }
+                let measurements: Vec<_> = policies
+                    .iter()
+                    .enumerate()
+                    .map(|(policy, (name, _))| {
+                        json!({
+                            "policy":name,
+                            "encoded_bytes":encoded_bytes[policy],
+                            "codec_usage":codec_usage[policy],
+                            "writer_cpu":distribution(&elapsed[policy]),
+                            "writer_cpu_vs_legacy":(policy == 1).then_some(&change),
+                        })
+                    })
+                    .collect();
+                cases.push(json!({
+                    "page_bytes":page_bytes,
+                    "pattern":pattern,
+                    "strategy":strategy,
+                    "rows":ROWS,
+                    "payload_bytes_per_row":PAYLOAD_BYTES,
+                    "samples_per_policy":SAMPLES,
+                    "rotating_policy_order":true,
+                    "measurements":measurements,
+                }));
+            }
+        }
+    }
+    write_report(
+        report,
+        &json!({
+            "schema":"cognivium-columnar-compression-probe-writer-cpu-ab-v1",
+            "environment":environment,
+            "implementation_revision":command("git", &["rev-parse", "HEAD"]).unwrap(),
+            "scope":"resident rows through complete group preparation: probe, selected codec, authority/payload CRC and immutable output parts; excludes file serialization, I/O and fsync",
+            "random_gate":{"mean_relative_change_max":0.05,"ci95_upper_max":0.10},
+            "cases":cases,
+        }),
+    )
+    .unwrap();
+}
+
 fn legacy_should_attempt(page: &[u8]) -> bool {
     const SAMPLE_BYTES: usize = 256;
     const MAX_HIGH_ENTROPY_SYMBOLS: usize = 144;
@@ -381,14 +505,15 @@ fn rows(pattern: &str) -> Vec<PhysicalRow> {
         .map(|row| {
             let payload = (0..PAYLOAD_BYTES)
                 .map(|offset| {
+                    let global_offset = row * PAYLOAD_BYTES + offset;
                     seed ^= seed << 13;
                     seed ^= seed >> 7;
                     seed ^= seed << 17;
                     match pattern {
-                        "repeated" => (offset % 64) as u8,
-                        "periodic251" => (offset % 251) as u8,
-                        "mixed" if offset % 4 == 0 => seed as u8,
-                        "mixed" => (offset % 64) as u8,
+                        "repeated" => (global_offset % 64) as u8,
+                        "periodic251" => (global_offset % 251) as u8,
+                        "mixed" if global_offset % 4 == 0 => seed as u8,
+                        "mixed" => (global_offset % 64) as u8,
                         "random" => seed as u8,
                         _ => unreachable!(),
                     }
