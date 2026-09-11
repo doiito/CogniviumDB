@@ -12,12 +12,16 @@ const SNAPSHOT_FIXED_OVERHEAD: usize = 256;
 #[derive(Debug, Clone)]
 pub struct ArtifactLoadMemory {
     budget: SharedMemoryBudget,
+    manifest_admissions: Arc<AtomicU64>,
+    snapshot_admissions: Arc<AtomicU64>,
     rejections: Arc<AtomicU64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArtifactLoadMemorySnapshot {
     pub memory: MemoryUsage,
+    pub manifest_admissions: u64,
+    pub snapshot_admissions: u64,
     pub rejections: u64,
 }
 
@@ -34,6 +38,8 @@ impl ArtifactLoadMemory {
     pub fn new(budget: SharedMemoryBudget) -> Self {
         Self {
             budget,
+            manifest_admissions: Arc::new(AtomicU64::new(0)),
+            snapshot_admissions: Arc::new(AtomicU64::new(0)),
             rejections: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -45,14 +51,27 @@ impl ArtifactLoadMemory {
     pub fn snapshot(&self) -> ArtifactLoadMemorySnapshot {
         ArtifactLoadMemorySnapshot {
             memory: self.budget.usage(),
+            manifest_admissions: self.manifest_admissions.load(Ordering::Relaxed),
+            snapshot_admissions: self.snapshot_admissions.load(Ordering::Relaxed),
             rejections: self.rejections.load(Ordering::Relaxed),
         }
     }
 
-    pub(crate) fn reserve(&self, bytes: usize) -> Result<ArtifactLoadReservation> {
+    pub(crate) fn reserve_manifest(&self, bytes: usize) -> Result<ArtifactLoadReservation> {
+        self.reserve(bytes, &self.manifest_admissions)
+    }
+
+    pub(crate) fn reserve_snapshot(&self, bytes: usize) -> Result<ArtifactLoadReservation> {
+        self.reserve(bytes, &self.snapshot_admissions)
+    }
+
+    fn reserve(&self, bytes: usize, admissions: &AtomicU64) -> Result<ArtifactLoadReservation> {
         self.budget
             .reserve(bytes)
-            .map(ArtifactLoadReservation)
+            .map(|reservation| {
+                admissions.fetch_add(1, Ordering::Relaxed);
+                ArtifactLoadReservation(reservation)
+            })
             .map_err(|error| {
                 self.rejections.fetch_add(1, Ordering::Relaxed);
                 StableError {
@@ -126,7 +145,7 @@ mod tests {
     fn clones_share_parent_and_last_reservation_releases() {
         let parent = SharedMemoryBudget::new(1_024);
         let memory = ArtifactLoadMemory::new(parent.child(1_024));
-        let first = Arc::new(memory.reserve(512).unwrap());
+        let first = Arc::new(memory.reserve_snapshot(512).unwrap());
         let second = first.clone();
         assert_eq!(memory.snapshot().memory.used, 512);
         assert_eq!(parent.usage().used, 512);
@@ -140,13 +159,14 @@ mod tests {
     #[test]
     fn rejection_is_retryable_counted_and_retry_succeeds() {
         let memory = ArtifactLoadMemory::isolated(512);
-        let held = memory.reserve(400).unwrap();
-        let error = memory.reserve(200).unwrap_err();
+        let held = memory.reserve_snapshot(400).unwrap();
+        let error = memory.reserve_snapshot(200).unwrap_err();
         assert_eq!(error.code, "ARTIFACT_MEMORY");
         assert!(error.retryable);
         assert_eq!(memory.snapshot().rejections, 1);
         drop(held);
-        let retry = memory.reserve(512).unwrap();
+        let retry = memory.reserve_snapshot(512).unwrap();
+        assert_eq!(memory.snapshot().snapshot_admissions, 2);
         assert_eq!(memory.snapshot().memory.used, 512);
         drop(retry);
         assert_eq!(memory.snapshot().memory.used, 0);

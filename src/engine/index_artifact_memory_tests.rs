@@ -92,6 +92,8 @@ fn artifact_load_charge_is_visible_and_released_after_provider_open() {
     assert!(metrics.index_artifact_load_memory.peak > 0);
     assert_eq!(metrics.index_artifact_load_memory.limit, 4 * 1024 * 1024);
     assert_eq!(metrics.index_artifact_load_memory_rejections, 0);
+    assert_eq!(metrics.index_artifact_manifest_memory_admissions_total, 1);
+    assert_eq!(metrics.index_artifact_snapshot_memory_admissions_total, 1);
     assert!(
         metrics.resource_governor.retained_memory.peak >= metrics.index_artifact_load_memory.peak
     );
@@ -130,6 +132,8 @@ fn online_memory_rejection_returns_backpressure_without_catalog_commit() {
     let metrics = db.metrics().unwrap();
     assert_eq!(metrics.index_artifact_load_memory.used, 0);
     assert_eq!(metrics.index_artifact_load_memory_rejections, 1);
+    assert_eq!(metrics.index_artifact_manifest_memory_admissions_total, 0);
+    assert_eq!(metrics.index_artifact_snapshot_memory_admissions_total, 0);
     assert!(!entry_names(&directory.path().join("index-artifacts/quarantine")).is_empty());
     drop(db);
 

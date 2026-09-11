@@ -20,6 +20,8 @@ use uuid::Uuid;
 mod export;
 mod io;
 mod memory;
+#[cfg(test)]
+mod performance;
 pub use export::ArtifactExportView;
 pub use memory::{ArtifactLoadMemory, ArtifactLoadMemorySnapshot};
 
@@ -273,7 +275,7 @@ impl ArtifactStore for LocalArtifactStore {
         let context = self.io_context();
         let view = self.export_view(key, expected_manifest)?;
         let directory = self.generation_path(key)?;
-        let reservation = self.load_memory.reserve(memory::snapshot_charge(
+        let reservation = self.load_memory.reserve_snapshot(memory::snapshot_charge(
             view.manifest.body.total_bytes,
             view.manifest_encoded_bytes,
             view.manifest.body.files.len(),
@@ -711,6 +713,8 @@ mod tests {
             baseline
         );
         assert_eq!(manifest_rejected.snapshot().rejections, 1);
+        assert_eq!(manifest_rejected.snapshot().manifest_admissions, 0);
+        assert_eq!(manifest_rejected.snapshot().snapshot_admissions, 0);
         assert_eq!(manifest_rejected.snapshot().memory.used, 0);
 
         let manifest_charge = memory::manifest_working_charge(manifest_bytes).unwrap();
@@ -733,6 +737,8 @@ mod tests {
             manifest_bytes as u64
         );
         assert_eq!(snapshot_rejected.snapshot().rejections, 1);
+        assert_eq!(snapshot_rejected.snapshot().manifest_admissions, 1);
+        assert_eq!(snapshot_rejected.snapshot().snapshot_admissions, 0);
         assert_eq!(snapshot_rejected.snapshot().memory.used, 0);
 
         let charge = memory::snapshot_charge(
@@ -751,6 +757,8 @@ mod tests {
             .unwrap();
         assert_eq!(snapshot.files, files());
         assert_eq!(admitted.snapshot().memory.used, charge);
+        assert_eq!(admitted.snapshot().manifest_admissions, 1);
+        assert_eq!(admitted.snapshot().snapshot_admissions, 1);
         assert_eq!(parent.usage().used, charge);
         let clone = snapshot.clone();
         assert_eq!(admitted.snapshot().memory.used, charge);

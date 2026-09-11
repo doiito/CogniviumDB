@@ -41,7 +41,7 @@ impl LocalArtifactStore {
             usize::try_from(manifest_metadata.len())
                 .map_err(|_| error("ARTIFACT_LIMIT", "artifact manifest exceeds address space"))?,
         )?;
-        let manifest_reservation = self.load_memory.reserve(manifest_charge)?;
+        let manifest_reservation = self.load_memory.reserve_manifest(manifest_charge)?;
         let manifest_bytes = io::read_bounded_accounted(
             &manifest_path,
             MAX_MANIFEST_BYTES as u64,

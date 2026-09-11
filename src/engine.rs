@@ -235,6 +235,8 @@ pub struct MetricsSnapshot {
     pub index_artifact_fallbacks_total: u64,
     pub index_artifact_quarantines_total: u64,
     pub index_artifact_load_memory: cognivium_common::MemoryUsage,
+    pub index_artifact_manifest_memory_admissions_total: u64,
+    pub index_artifact_snapshot_memory_admissions_total: u64,
     pub index_artifact_load_memory_rejections: u64,
     pub index_generations_reclaimed_total: u64,
     pub index_reclaim_lease_skips_total: u64,

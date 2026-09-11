@@ -371,6 +371,7 @@ dependencies = [
  "cognivium-common",
  "cognivium-index-api",
  "cognivium-resource-governor",
+ "cognivium-testkit",
  "cognivium-types",
  "serde_json",
  "tempfile",

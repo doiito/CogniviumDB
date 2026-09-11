@@ -177,6 +177,10 @@ impl Database {
                 .index_artifact_quarantines
                 .load(Ordering::Relaxed),
             index_artifact_load_memory: artifact_load_memory.memory,
+            index_artifact_manifest_memory_admissions_total: artifact_load_memory
+                .manifest_admissions,
+            index_artifact_snapshot_memory_admissions_total: artifact_load_memory
+                .snapshot_admissions,
             index_artifact_load_memory_rejections: artifact_load_memory.rejections,
             index_generations_reclaimed_total: self
                 .metrics
