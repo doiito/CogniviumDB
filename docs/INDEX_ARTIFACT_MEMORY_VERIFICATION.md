@@ -19,6 +19,8 @@ Engine 测试覆盖不相容 child limit 在建目录前失败；正常 BM25 pub
 
 `TMPDIR=/dev-data/ai-test/project_report/td_agent/.cognivium-test-tmp ./scripts/verify.sh` 已在允许本地回环 socket 的执行边界以退出码 0 通过：format、workspace Clippy/tests、locked production build、Rust/Go/Java 8 SDK、C11/C++17 ABI、ASan/UBSan/LSan=0、发布/WAL/备份/恢复故障注入与独立进程退出矩阵、实际旧 writer，以及 Raw/Zstandard/LZ4 × auto/portable CRC 的八组服务 E2E。Engine 97 个非 ignored 测试全部通过，其中包含本批 4 个数据库级资源测试；`index-artifact-local` 16 个默认测试全部通过，人工持久性能项独立执行通过。单文件 3,000 行架构门禁通过；新增性能模块 326 行，`engine.rs` 为 698 行。
 
+提交 `840a5b8` 的远端 [CI run 34602135415](https://github.com/doiito/CogniviumDB/actions/runs/34602135415) 没有执行产品步骤：`quality-x86-64`、`quality-arm64`、`audit` 均为 `steps=[]`，check-run 注解明确指出账户近期付款失败或 spending limit 需要提高；跨架构 consumer 随之 skipped。这是外部 runner/计费阻断，不是产品测试失败，也不能记为通过。修复账户状态后必须重新运行该提交或后续候选的完整原生矩阵。
+
 ## 持久文件与固定成本
 
 原始报告：[2026-09-11-index-artifact-load-memory.json](performance-reports/2026-09-11-index-artifact-load-memory.json)，SHA-256 `ecd144adbfb39c279276445c7addedd3768486682aad52351fc28f8fae51b793`，实现 revision `c8ef29aabe3c1c92cd58e74af92d9b9a84709fe9`。production profile，x86-64、Linux/WSL2、`/dev/sdd1` ext4、`ROTA=1 Virtual Disk`、非独占宿主；数据和报告均在持久路径，不使用 `/tmp`、tmpfs 或 ramfs。每个 case 在 durable publish 后执行 30 次 warm open，计时包含生产 metadata 校验、受治理 Manifest/payload read、摘要校验、分配和 snapshot owner，不含准备、发布和独立 oracle。
