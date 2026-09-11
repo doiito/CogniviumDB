@@ -87,7 +87,7 @@ fn persistent_provider_memory_governance_cost() {
             "reservation_iterations_per_sample":RESERVATION_ITERATIONS,
             "runtime_limit_bytes":RUNTIME_LIMIT,
             "alternating_order":true,
-            "timed_scope":"provider estimator, parent-child reservation, provider build/verify, decoded open/verify, or no-op apply; artifact publication and snapshot load are setup outside provider-open timing",
+            "timed_scope":"provider estimator, parent-child reservation, provider build/verify, decoded open/verify, or existing-document replacement apply; artifact publication and snapshot load are setup outside provider-open timing",
             "invariants":"raw and governed watermarks agree; declared retained covers actual; every governed owner releases to zero; build/open/apply admission counts are exact",
             "limitations":[
                 "shared ROTA=1 virtual persistent disk is not a certified physical HDD",
@@ -192,11 +192,11 @@ fn descriptor(
 }
 
 fn fixture_deltas() -> Vec<IndexDelta> {
-    (0..64_u64)
+    (0..256_u64)
         .map(|ordinal| {
             let resource_id = ResourceId::parse(format!("entity:benchmark-{ordinal:04}")).unwrap();
             let destination =
-                ResourceId::parse(format!("entity:benchmark-{:04}", (ordinal + 1) % 64)).unwrap();
+                ResourceId::parse(format!("entity:benchmark-{:04}", (ordinal + 1) % 256)).unwrap();
             let text = format!(
                 "provider memory token-{ordinal:04} 中文索引 stable-term-{}",
                 ordinal % 7
@@ -481,7 +481,7 @@ fn apply_samples(case: &Case, runtime: &IndexMemoryRuntime) -> Value {
     let mut raw_samples = Vec::with_capacity(SAMPLES);
     let mut governed_samples = Vec::with_capacity(SAMPLES);
     for sample in 0..SAMPLES {
-        let delta = noop_delta(case.deltas.len() as u64 + sample as u64 + 1);
+        let delta = update_delta(case, sample);
         for mode in [sample % 2, (sample + 1) % 2] {
             let started = Instant::now();
             let watermark = if mode == 0 {
@@ -510,19 +510,24 @@ fn apply_samples(case: &Case, runtime: &IndexMemoryRuntime) -> Value {
     })
 }
 
-fn noop_delta(sequence: u64) -> IndexDelta {
-    IndexDelta {
-        commit_seq: CommitSeq(sequence),
-        tenant: TenantId::parse("benchmark").unwrap(),
-        resource_id: ResourceId::parse("benchmark:watermark").unwrap(),
-        operation: DeltaOperation::Noop,
-        fields: BTreeMap::new(),
-        ordered_fields: BTreeMap::new(),
-        text: None,
-        vector: None,
-        links: Vec::new(),
-        graph: None,
+fn update_delta(case: &Case, sample: usize) -> IndexDelta {
+    let mut delta = case.deltas[sample % case.deltas.len()].clone();
+    delta.commit_seq = CommitSeq(case.deltas.len() as u64 + sample as u64 + 1);
+    let revision = format!("revision-{sample:04}");
+    delta.fields.insert("revision".into(), revision.clone());
+    delta
+        .ordered_fields
+        .insert("revision".into(), OrderedScalar::String(revision));
+    if let Some(text) = &mut delta.text {
+        text.push_str(" replacement");
     }
+    if let Some(vector) = &mut delta.vector {
+        vector[2] = sample as f32 + 0.75;
+    }
+    if let Some(graph) = &mut delta.graph {
+        graph.relationship_type = format!("updated-relationship-{}", sample % 5);
+    }
+    delta
 }
 
 fn provider_id(value: &str) -> ProviderId {
