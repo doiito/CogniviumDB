@@ -56,6 +56,8 @@ mod deferred;
 #[cfg(test)]
 mod filter_tests;
 #[cfg(test)]
+mod hdd_codec_bench;
+#[cfg(test)]
 mod writer_bench;
 
 const AUTHORITY_CODECS: [u16; AUTHORITY_COLUMN_COUNT] = [
