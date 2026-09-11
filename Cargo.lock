@@ -460,8 +460,10 @@ name = "cognivium-page-codec"
 version = "0.1.0"
 dependencies = [
  "cognivium-common",
+ "cognivium-testkit",
  "lz4_flex",
  "serde",
+ "serde_json",
  "zstd",
 ]
 
