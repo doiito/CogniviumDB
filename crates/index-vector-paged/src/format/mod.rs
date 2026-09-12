@@ -4,7 +4,7 @@ mod directory;
 
 pub(crate) use bytes::read_source_vec;
 pub(crate) use data::{
-    DataBuildSummary, DataIndex, maximum_data_bytes, validate_vector, write_data,
+    DataBuildSummary, DataIndex, TenantScanContext, maximum_data_bytes, validate_vector, write_data,
 };
 pub(crate) use directory::{
     DirectoryIndex, inspect_root_memory, maximum_directory_bytes, write_directory,

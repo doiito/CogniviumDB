@@ -317,6 +317,23 @@ fn paged_reopen_is_bit_exact_for_all_codecs_and_tenant_isolated() {
             .unwrap();
         assert!(absent.ids.is_empty());
 
+        let metrics = opened.provider.metrics_snapshot();
+        assert!(metrics.directory_read_calls > 0);
+        assert!(metrics.directory_read_bytes > 0);
+        assert!(metrics.data_source_read_calls > 0);
+        assert!(metrics.data_source_read_bytes > 0);
+        assert!(metrics.pages_read > 1);
+        assert_eq!(metrics.pages_verified, metrics.pages_read);
+        assert!(metrics.encoded_bytes > 0);
+        assert!(metrics.decoded_bytes >= metrics.encoded_bytes);
+        assert!(metrics.checksum_bytes >= metrics.encoded_bytes);
+        assert_eq!(metrics.tenant_records_scanned, 700);
+        assert_eq!(metrics.checksum_failures, 0);
+        match compression {
+            PagedVectorCompression::Raw => assert_eq!(metrics.compressed_pages, 0),
+            _ => assert!(metrics.compressed_pages > 0),
+        }
+
         let eager = opened
             .store
             .open(
@@ -372,6 +389,7 @@ fn governed_overlay_delete_upsert_and_noop_preserve_accounting() {
             &mut budget(),
         )
         .unwrap();
+    assert!(opened.provider.metrics_snapshot().overlay_records_scanned > 0);
     assert!(
         !after
             .ids
@@ -457,6 +475,43 @@ fn query_memory_rejection_happens_before_any_directory_or_data_read() {
     assert_eq!(directory.usage(), directory_before);
     assert_eq!(data.usage(), data_before);
     assert_eq!(provider.query_memory_snapshot().rejections, 1);
+    assert_eq!(
+        provider.metrics_snapshot(),
+        PagedVectorMetricsSnapshot::default()
+    );
+}
+
+#[test]
+fn query_budget_and_deadline_aborts_are_observable_before_data_io() {
+    let opened = publish_and_open(
+        config(PagedVectorCompression::Raw),
+        &alpha_only(40),
+        8 * 1024 * 1024,
+    );
+    let snapshot = opened.index.watermark().delta_seq;
+    let mut no_io = ResourceBudget::new(1_000_000, 0, Deadline::after(Duration::from_secs(10)));
+    let error = opened
+        .index
+        .search(&query("tenant-alpha", vector(1), 10, snapshot), &mut no_io)
+        .unwrap_err();
+    assert_eq!(error.code, "BUDGET_EXCEEDED");
+    let after_budget = opened.provider.metrics_snapshot();
+    assert_eq!(after_budget.budget_aborts, 1);
+    assert_eq!(after_budget.directory_read_calls, 0);
+    assert_eq!(after_budget.data_source_read_calls, 0);
+
+    let mut expired = ResourceBudget::new(1_000_000, u64::MAX, Deadline::after(Duration::ZERO));
+    let error = opened
+        .index
+        .search(
+            &query("tenant-alpha", vector(1), 10, snapshot),
+            &mut expired,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "DEADLINE_EXCEEDED");
+    let after_deadline = opened.provider.metrics_snapshot();
+    assert_eq!(after_deadline.deadline_aborts, 1);
+    assert_eq!(after_deadline.data_source_read_calls, 0);
 }
 
 #[test]
@@ -501,6 +556,11 @@ fn page_crc_detects_damage_after_verified_range_open() {
         .unwrap_err();
     assert_eq!(error.code, "PAGED_VECTOR_CORRUPT");
     assert!(error.message.contains("encoded checksum"));
+    let metrics = opened.provider.metrics_snapshot();
+    assert_eq!(metrics.checksum_failures, 1);
+    assert!(metrics.checksum_bytes > 0);
+    assert_eq!(metrics.pages_read, 1);
+    assert_eq!(metrics.pages_verified, 0);
 }
 
 #[test]

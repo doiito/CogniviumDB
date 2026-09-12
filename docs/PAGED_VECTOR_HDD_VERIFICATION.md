@@ -14,6 +14,7 @@
 - query 在首次数据 I/O 前预留最大页、decoder、256 KiB～4 MiB extent、目录叶、top-k 和 merge scratch。顺序窗口只补读未缓存后缀，不跨 tenant range，不改变逐页损坏失败语义。
 - Raw、adaptive LZ4-fast、adaptive Zstandard level 1 对同一分布返回相同 canonical top-k digest。不可压缩输入的 LZ4 probe 回退 Raw，文件大小和读取字节与 Raw 一致。
 - Engine 从权威 Claim 版本区间生成 `prior_vector_presence`；分页 overlay 用它以 O(log overlay) 精确区分新增、替换、删除已有和删除不存在。缺失提示在水位/overlay修改前失败；重启 catch-up 以 base snapshot 计算，不扫描磁盘 tenant。
+- Provider 级 `paged_vector_io` 使用共享原子计数器跨 generation 汇总 directory leaf calls/bytes、合并后 data source calls/bytes、读取/成功验证页、encoded/decoded/checksum bytes、Raw/压缩页、tenant/overlay records、checksum failures及 budget/deadline abort。Engine metrics 直接读取非阻塞快照；query-memory 预准入失败测试证明目录和 data 指标保持为零，CRC 损坏测试证明失败被累计且不返回部分结果。
 
 ## 方法与环境
 
@@ -44,5 +45,5 @@ production profile；100,000 个单租户向量，64 维，decoded page 256 KiB�
 
 - 物理 CMR/SMR HDD 上的 cold/warm、超过 RAM 的数据、64/384/768/1536 维、单大租户/多租户/Zipf、1/4/16并发及 query+rebuild/backup；记录设备队列、物理读取和维护债务。
 - 原生 x86-64/ARM64 分架构30样本性能和双向 generation golden artifact；QEMU/cross compile 仅作诊断。
-- 超大 root 第三级目录、外部归并构建、完整 first/last key fence及页/CRC/tenant scan 的 Engine 累计指标。
+- 超大 root 第三级目录、外部归并构建及完整 first/last key fence。
 - ENOSPC、short write、延迟写回、断电、文件替换/截断并发、24h/7d/30d soak 和明确 SLO。上述完成前不得把本记录解释为全产品生产认证。

@@ -1,0 +1,166 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::Serialize;
+
+#[derive(Debug, Default)]
+struct PagedVectorMetricsInner {
+    directory_read_calls: AtomicU64,
+    directory_read_bytes: AtomicU64,
+    data_source_read_calls: AtomicU64,
+    data_source_read_bytes: AtomicU64,
+    pages_read: AtomicU64,
+    pages_verified: AtomicU64,
+    encoded_bytes: AtomicU64,
+    decoded_bytes: AtomicU64,
+    raw_pages: AtomicU64,
+    compressed_pages: AtomicU64,
+    checksum_bytes: AtomicU64,
+    checksum_failures: AtomicU64,
+    tenant_records_scanned: AtomicU64,
+    overlay_records_scanned: AtomicU64,
+    budget_aborts: AtomicU64,
+    deadline_aborts: AtomicU64,
+}
+
+/// Process-lifetime counters shared by every generation of a paged vector provider.
+#[derive(Debug, Clone, Default)]
+pub struct PagedVectorMetrics {
+    inner: Arc<PagedVectorMetricsInner>,
+}
+
+/// Monotonic paged-vector HDD I/O and verification counters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct PagedVectorMetricsSnapshot {
+    pub directory_read_calls: u64,
+    pub directory_read_bytes: u64,
+    pub data_source_read_calls: u64,
+    pub data_source_read_bytes: u64,
+    pub pages_read: u64,
+    pub pages_verified: u64,
+    pub encoded_bytes: u64,
+    pub decoded_bytes: u64,
+    pub raw_pages: u64,
+    pub compressed_pages: u64,
+    pub checksum_bytes: u64,
+    pub checksum_failures: u64,
+    pub tenant_records_scanned: u64,
+    pub overlay_records_scanned: u64,
+    pub budget_aborts: u64,
+    pub deadline_aborts: u64,
+}
+
+impl PagedVectorMetrics {
+    pub fn snapshot(&self) -> PagedVectorMetricsSnapshot {
+        let load = |value: &AtomicU64| value.load(Ordering::Relaxed);
+        PagedVectorMetricsSnapshot {
+            directory_read_calls: load(&self.inner.directory_read_calls),
+            directory_read_bytes: load(&self.inner.directory_read_bytes),
+            data_source_read_calls: load(&self.inner.data_source_read_calls),
+            data_source_read_bytes: load(&self.inner.data_source_read_bytes),
+            pages_read: load(&self.inner.pages_read),
+            pages_verified: load(&self.inner.pages_verified),
+            encoded_bytes: load(&self.inner.encoded_bytes),
+            decoded_bytes: load(&self.inner.decoded_bytes),
+            raw_pages: load(&self.inner.raw_pages),
+            compressed_pages: load(&self.inner.compressed_pages),
+            checksum_bytes: load(&self.inner.checksum_bytes),
+            checksum_failures: load(&self.inner.checksum_failures),
+            tenant_records_scanned: load(&self.inner.tenant_records_scanned),
+            overlay_records_scanned: load(&self.inner.overlay_records_scanned),
+            budget_aborts: load(&self.inner.budget_aborts),
+            deadline_aborts: load(&self.inner.deadline_aborts),
+        }
+    }
+
+    pub(crate) fn record_directory_read(&self, bytes: u64) {
+        increment(&self.inner.directory_read_calls, 1);
+        increment(&self.inner.directory_read_bytes, bytes);
+    }
+
+    pub(crate) fn record_data_source_read(&self, bytes: usize) {
+        increment(&self.inner.data_source_read_calls, 1);
+        increment(&self.inner.data_source_read_bytes, bytes as u64);
+    }
+
+    pub(crate) fn record_page_read(&self, encoded: usize, compressed: bool) {
+        increment(&self.inner.pages_read, 1);
+        increment(&self.inner.encoded_bytes, encoded as u64);
+        let pages = if compressed {
+            &self.inner.compressed_pages
+        } else {
+            &self.inner.raw_pages
+        };
+        increment(pages, 1);
+    }
+
+    pub(crate) fn record_page_decoded(&self, decoded: usize) {
+        increment(&self.inner.decoded_bytes, decoded as u64);
+    }
+
+    pub(crate) fn record_page_verified(&self) {
+        increment(&self.inner.pages_verified, 1);
+    }
+
+    pub(crate) fn record_checksum(&self, bytes: usize) {
+        increment(&self.inner.checksum_bytes, bytes as u64);
+    }
+
+    pub(crate) fn record_checksum_failure(&self) {
+        increment(&self.inner.checksum_failures, 1);
+    }
+
+    pub(crate) fn record_tenant_records(&self, records: u64) {
+        increment(&self.inner.tenant_records_scanned, records);
+    }
+
+    pub(crate) fn record_overlay_records(&self, records: usize) {
+        increment(&self.inner.overlay_records_scanned, records as u64);
+    }
+
+    pub(crate) fn record_error(&self, code: &str) {
+        match code {
+            "BUDGET_EXCEEDED" => increment(&self.inner.budget_aborts, 1),
+            "DEADLINE_EXCEEDED" => increment(&self.inner.deadline_aborts, 1),
+            _ => {}
+        }
+    }
+}
+
+fn increment(counter: &AtomicU64, amount: u64) {
+    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        Some(current.saturating_add(amount))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counters_are_shared() {
+        let metrics = PagedVectorMetrics::default();
+        let shared = metrics.clone();
+        metrics.record_directory_read(17);
+        shared.record_page_read(11, true);
+        shared.record_page_decoded(19);
+        shared.record_page_verified();
+        shared.record_checksum(30);
+        metrics.record_error("BUDGET_EXCEEDED");
+        assert_eq!(
+            metrics.snapshot(),
+            PagedVectorMetricsSnapshot {
+                directory_read_calls: 1,
+                directory_read_bytes: 17,
+                pages_read: 1,
+                pages_verified: 1,
+                encoded_bytes: 11,
+                decoded_bytes: 19,
+                compressed_pages: 1,
+                checksum_bytes: 30,
+                budget_aborts: 1,
+                ..PagedVectorMetricsSnapshot::default()
+            }
+        );
+    }
+}

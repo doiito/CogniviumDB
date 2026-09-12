@@ -5,6 +5,7 @@ mod config;
 mod distance;
 mod format;
 mod memory;
+mod metrics;
 mod model;
 mod query_memory;
 mod topk;
@@ -28,10 +29,11 @@ use cognivium_types::{
 use serde::{Deserialize, Serialize};
 
 pub use config::{PagedVectorCompression, PagedVectorConfig};
+pub use metrics::{PagedVectorMetrics, PagedVectorMetricsSnapshot};
 pub use query_memory::{PagedVectorQueryMemory, PagedVectorQueryMemorySnapshot};
 
 use crate::build::PagedArtifactProducer;
-use crate::format::{DataIndex, DirectoryIndex};
+use crate::format::{DataIndex, DirectoryIndex, TenantScanContext};
 use crate::model::{DocumentKey, OverlayData, VectorRecord};
 use crate::topk::StableTopK;
 
@@ -43,6 +45,7 @@ pub(crate) const DATA_FILE: &str = "vector.data.bin";
 pub struct PagedVectorResources {
     pub page_codecs: PageCodecRuntime,
     pub query_memory: PagedVectorQueryMemory,
+    pub metrics: PagedVectorMetrics,
 }
 
 impl PagedVectorResources {
@@ -50,6 +53,7 @@ impl PagedVectorResources {
         Self {
             page_codecs,
             query_memory: PagedVectorQueryMemory::new(query_memory),
+            metrics: PagedVectorMetrics::default(),
         }
     }
 
@@ -57,6 +61,7 @@ impl PagedVectorResources {
         Self {
             page_codecs: PageCodecRuntime::isolated_with_builtins(),
             query_memory: PagedVectorQueryMemory::isolated(query_memory_bytes),
+            metrics: PagedVectorMetrics::default(),
         }
     }
 }
@@ -139,6 +144,7 @@ impl PagedVectorIndex {
             .keys()
             .filter(|key| key.tenant == tenant.as_str())
             .count();
+        self.resources.metrics.record_overlay_records(overlay_work);
         budget.consume_candidates(overlay_work)?;
         let mut top = StableTopK::new(limit);
         match &self.base {
@@ -165,7 +171,9 @@ impl PagedVectorIndex {
             BaseStorage::Paged {
                 directory, data, ..
             } => {
-                if let Some(location) = directory.find_tenant_budgeted(tenant, budget)? {
+                if let Some(location) =
+                    directory.find_tenant_budgeted(tenant, budget, &self.resources.metrics)?
+                {
                     budget.consume_candidates(usize::try_from(location.record_count).map_err(
                         |_| {
                             StableError::new(
@@ -178,9 +186,12 @@ impl PagedVectorIndex {
                     data.scan_tenant(
                         tenant,
                         location,
-                        self.base_watermark.base_seq,
-                        &self.config,
-                        &self.resources.page_codecs,
+                        TenantScanContext {
+                            base_watermark: self.base_watermark.base_seq,
+                            config: &self.config,
+                            codecs: &self.resources.page_codecs,
+                            metrics: &self.resources.metrics,
+                        },
                         |resource, _, vector| {
                             let key = DocumentKey::new(tenant.as_str(), resource.as_str());
                             if !overlay.changes.contains_key(&key) {
@@ -231,7 +242,7 @@ impl Index for PagedVectorIndex {
     }
 
     fn search(&self, query: &IndexQuery, budget: &mut ResourceBudget) -> Result<CandidateSet> {
-        match query {
+        let result = match query {
             IndexQuery::VectorKnn {
                 tenant,
                 vector,
@@ -242,7 +253,11 @@ impl Index for PagedVectorIndex {
                 "UNSUPPORTED_CAPABILITY",
                 "paged vector provider only supports vector queries",
             )),
+        };
+        if let Err(error) = &result {
+            self.resources.metrics.record_error(&error.code);
         }
+        result
     }
 
     fn statistics(&self) -> Result<IndexStatistics> {
@@ -525,6 +540,10 @@ impl PagedVectorIndexProvider {
 
     pub fn query_memory_snapshot(&self) -> PagedVectorQueryMemorySnapshot {
         self.resources.query_memory.snapshot()
+    }
+
+    pub fn metrics_snapshot(&self) -> PagedVectorMetricsSnapshot {
+        self.resources.metrics.snapshot()
     }
 
     fn validated(

@@ -10,6 +10,7 @@ use cognivium_page_codec::{
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
 use crate::config::{MAX_STRING_BYTES, PagedVectorConfig};
+use crate::metrics::PagedVectorMetrics;
 use crate::model::{DocumentKey, TenantLocation, VectorRecord};
 
 use super::bytes::{
@@ -41,6 +42,13 @@ pub(crate) struct ScanStats {
     pub page_count: u64,
     pub record_count: u64,
     pub physical_bytes: u64,
+}
+
+pub(crate) struct TenantScanContext<'a> {
+    pub(crate) base_watermark: CommitSeq,
+    pub(crate) config: &'a PagedVectorConfig,
+    pub(crate) codecs: &'a PageCodecRuntime,
+    pub(crate) metrics: &'a PagedVectorMetrics,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -229,11 +237,15 @@ impl DataIndex {
         &self,
         tenant: &TenantId,
         location: TenantLocation,
-        base_watermark: CommitSeq,
-        config: &PagedVectorConfig,
-        codecs: &PageCodecRuntime,
+        context: TenantScanContext<'_>,
         mut visitor: impl FnMut(&ResourceId, CommitSeq, &[u8]) -> Result<()>,
     ) -> Result<ScanStats> {
+        let TenantScanContext {
+            base_watermark,
+            config,
+            codecs,
+            metrics,
+        } = context;
         validate_location(location, self.shape.file_bytes)?;
         let expected_tenant = tenant_digest(tenant.as_str());
         let vector_bytes = usize::try_from(self.shape.dimension)
@@ -246,6 +258,7 @@ impl DataIndex {
             location.data_start,
             location.data_end,
             config.scan_extent_bytes(),
+            metrics,
         )?;
         let mut offset = location.data_start;
         let mut page_count = 0_u64;
@@ -259,13 +272,18 @@ impl DataIndex {
                 location.data_end,
                 self.shape.maximum_page_bytes,
                 expected_tenant,
+                metrics,
             )?;
             let payload_offset = offset + PAGE_HEADER_BYTES as u64;
             let encoded = source.read(payload_offset, page.encoded_bytes)?;
+            metrics.record_page_read(page.encoded_bytes, page.flags != RAW_FLAGS);
+            metrics.record_checksum(encoded.len());
             if checksum::hash(encoded) != page.encoded_crc32 {
+                metrics.record_checksum_failure();
                 return Err(corrupt("vector data page encoded checksum is invalid"));
             }
-            let decoded = decode_page(encoded, page, config, &mut decoders)?;
+            let decoded = decode_page(encoded, page, config, &mut decoders, metrics)?;
+            metrics.record_page_decoded(decoded.len());
             parse_page_records(
                 &decoded,
                 page,
@@ -274,6 +292,7 @@ impl DataIndex {
                 &mut previous_id,
                 &mut visitor,
             )?;
+            metrics.record_page_verified();
             page_count += 1;
             record_count = record_count
                 .checked_add(u64::from(page.record_count))
@@ -288,6 +307,7 @@ impl DataIndex {
                 "tenant data range counts do not match its directory",
             ));
         }
+        metrics.record_tenant_records(record_count);
         Ok(ScanStats {
             page_count,
             record_count,
@@ -303,6 +323,7 @@ struct SequentialRangeReader<'a> {
     extent_bytes: usize,
     buffer_start: u64,
     buffer: Vec<u8>,
+    metrics: &'a PagedVectorMetrics,
 }
 
 impl<'a> SequentialRangeReader<'a> {
@@ -311,6 +332,7 @@ impl<'a> SequentialRangeReader<'a> {
         range_start: u64,
         range_end: u64,
         extent_bytes: usize,
+        metrics: &'a PagedVectorMetrics,
     ) -> Result<Self> {
         if range_start >= range_end || extent_bytes == 0 {
             return Err(corrupt("vector scan range or extent is invalid"));
@@ -322,6 +344,7 @@ impl<'a> SequentialRangeReader<'a> {
             extent_bytes,
             buffer_start: range_start,
             buffer: Vec::new(),
+            metrics,
         })
     }
 
@@ -366,6 +389,8 @@ impl<'a> SequentialRangeReader<'a> {
                 self.source
                     .read_exact_at(read_offset, &mut self.buffer[retained..])
                     .map_err(|value| StableError::new("ARTIFACT_RANGE_IO", value.to_string()))?;
+                self.metrics
+                    .record_data_source_read(self.buffer.len() - retained);
             }
             self.buffer_start = offset;
         }
@@ -660,6 +685,7 @@ fn parse_page_header(
     tenant_end: u64,
     maximum_page_bytes: usize,
     expected_tenant: [u8; 32],
+    metrics: &PagedVectorMetrics,
 ) -> Result<PageHeader> {
     if bytes[..8] != PAGE_MAGIC[..] {
         return Err(corrupt("vector data page magic is invalid"));
@@ -692,6 +718,11 @@ fn parse_page_header(
         .checked_add(PAGE_HEADER_BYTES as u64)
         .and_then(|value| value.checked_add(encoded_bytes as u64))
         .ok_or_else(|| corrupt("vector page range overflow"))?;
+    metrics.record_checksum(120);
+    if checksum::hash(&bytes[..120]) != header_crc32 {
+        metrics.record_checksum_failure();
+        return Err(corrupt("vector data page header checksum is invalid"));
+    }
     let raw = codec == PageCodecKey::raw();
     if major != MAJOR
         || minor > MINOR
@@ -709,7 +740,6 @@ fn parse_page_header(
         || tenant != expected_tenant
         || next_offset != expected_next
         || next_offset > tenant_end
-        || checksum::hash(&bytes[..120]) != header_crc32
         || trailer != 0
     {
         return Err(corrupt("vector data page header is invalid"));
@@ -733,6 +763,7 @@ fn decode_page(
     page: PageHeader,
     config: &PagedVectorConfig,
     decoders: &mut PageCodecDecoderPool,
+    metrics: &PagedVectorMetrics,
 ) -> Result<Vec<u8>> {
     if page.flags == RAW_FLAGS {
         if page.encoded_crc32 != page.decoded_crc32 {
@@ -749,7 +780,9 @@ fn decode_page(
             config.max_page_expansion_ratio,
         )
         .map_err(codec_error)?;
+    metrics.record_checksum(decoded.len());
     if checksum::hash(&decoded) != page.decoded_crc32 {
+        metrics.record_checksum_failure();
         return Err(corrupt("vector data page decoded checksum is invalid"));
     }
     Ok(decoded)
@@ -924,7 +957,8 @@ mod tests {
             calls: AtomicU64::new(0),
             read_bytes: AtomicU64::new(0),
         };
-        let mut reader = SequentialRangeReader::new(&source, 100, 1_100, 256).unwrap();
+        let metrics = PagedVectorMetrics::default();
+        let mut reader = SequentialRangeReader::new(&source, 100, 1_100, 256, &metrics).unwrap();
         assert_eq!(reader.read(100, 16).unwrap(), &source.bytes[100..116]);
         assert_eq!(reader.read(240, 32).unwrap(), &source.bytes[240..272]);
         assert_eq!(source.calls.load(Ordering::Relaxed), 1);
@@ -933,6 +967,8 @@ mod tests {
         assert_eq!(reader.read(1_090, 10).unwrap(), &source.bytes[1_090..1_100]);
         assert_eq!(source.calls.load(Ordering::Relaxed), 3);
         assert_eq!(source.read_bytes.load(Ordering::Relaxed), 516);
+        assert_eq!(metrics.snapshot().data_source_read_calls, 3);
+        assert_eq!(metrics.snapshot().data_source_read_bytes, 516);
         assert_eq!(
             reader.read(1_099, 2).unwrap_err().code,
             "PAGED_VECTOR_CORRUPT"

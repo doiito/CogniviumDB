@@ -105,6 +105,11 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     assert!(metrics.paged_vector_query_memory_admissions_total > 0);
     assert_eq!(metrics.paged_vector_query_memory.used, 0);
     assert_eq!(metrics.paged_vector_query_memory_rejections, 0);
+    assert!(metrics.paged_vector_io.directory_read_calls > 0);
+    assert!(metrics.paged_vector_io.data_source_read_calls > 0);
+    assert!(metrics.paged_vector_io.pages_read > 0);
+    assert!(metrics.paged_vector_io.tenant_records_scanned > 0);
+    assert_eq!(metrics.paged_vector_io.checksum_failures, 0);
     drop(db);
 
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
@@ -119,6 +124,14 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
             .facts
             .iter()
             .any(|fact| fact.claim.id == claim_id)
+    );
+    assert!(
+        reopened
+            .metrics()
+            .unwrap()
+            .paged_vector_io
+            .data_source_read_calls
+            > 0
     );
 }
 

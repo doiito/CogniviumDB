@@ -137,6 +137,11 @@ persistent_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/r
 echo "${persistent_bundle}" | grep -q 'entity:server-2'
 echo "${persistent_bundle}" | grep -q '"text_index_generation":2'
 echo "${persistent_bundle}" | grep -q '"vector_index_generation":2'
+paged_vector_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
+echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"directory_read_calls":[1-9][0-9]*'
+echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"data_source_read_calls":[1-9][0-9]*'
+echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"pages_read":[1-9][0-9]*'
+echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"checksum_failures":0'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"artifact":{"manifest_digest"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-vector/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"recall_at_k"'
 shape_set="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/shapes" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: shape-register-1' -d '{"shape_set_id":"e2e-entity-contract","actor":"e2e-schema-admin","document":{"shapes":[{"shape_id":"e2e-entity-shape","target":"entity","properties":[{"path":"state","min_count":1,"max_count":1,"datatype":"string","in":["ready"]}]}]}}')"

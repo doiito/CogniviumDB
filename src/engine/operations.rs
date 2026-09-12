@@ -125,6 +125,7 @@ impl Database {
         let artifact_load_memory = self.artifact_store.load_memory_snapshot();
         let index_provider_memory = self.index_memory.snapshot();
         let paged_vector_query_memory = self.paged_vector_query_memory.snapshot();
+        let paged_vector_io = self.paged_vector_metrics.snapshot();
         Ok(MetricsSnapshot {
             commit_seq: state.commit_seq,
             observations: state.observations.len(),
@@ -193,6 +194,7 @@ impl Database {
             paged_vector_query_memory: paged_vector_query_memory.memory,
             paged_vector_query_memory_admissions_total: paged_vector_query_memory.admissions,
             paged_vector_query_memory_rejections: paged_vector_query_memory.rejections,
+            paged_vector_io,
             index_generations_reclaimed_total: self
                 .metrics
                 .index_generations_reclaimed

@@ -7,6 +7,7 @@ use cognivium_index_api::ArtifactByteSource;
 use cognivium_types::TenantId;
 
 use crate::config::{MAX_COLLISION_LEAVES, MAX_ROOT_BYTES, MAX_STRING_BYTES, PagedVectorConfig};
+use crate::metrics::PagedVectorMetrics;
 use crate::model::TenantLocation;
 
 use super::bytes::{
@@ -296,16 +297,25 @@ impl DirectoryIndex {
             })
     }
 
-    pub(crate) fn find_tenant(&self, tenant: &TenantId) -> Result<Option<TenantLocation>> {
+    pub(crate) fn find_tenant_budgeted(
+        &self,
+        tenant: &TenantId,
+        budget: &mut ResourceBudget,
+        metrics: &PagedVectorMetrics,
+    ) -> Result<Option<TenantLocation>> {
+        budget.consume_io(self.lookup_read_bytes(tenant)?)?;
         let digest = tenant_digest(tenant.as_str());
         let mut found = None;
         for root in self.matching_roots(&digest)? {
+            metrics.record_directory_read(u64::from(root.leaf_bytes));
             let bytes = read_source_vec(
                 self.source.as_ref(),
                 root.leaf_offset,
                 root.leaf_bytes as usize,
             )?;
+            metrics.record_checksum(bytes.len());
             if checksum::hash(&bytes) != root.leaf_crc32 {
+                metrics.record_checksum_failure();
                 return Err(corrupt("tenant directory leaf checksum is invalid"));
             }
             let value = parse_leaf(&bytes, root, tenant)?;
@@ -314,15 +324,6 @@ impl DirectoryIndex {
             }
         }
         Ok(found)
-    }
-
-    pub(crate) fn find_tenant_budgeted(
-        &self,
-        tenant: &TenantId,
-        budget: &mut ResourceBudget,
-    ) -> Result<Option<TenantLocation>> {
-        budget.consume_io(self.lookup_read_bytes(tenant)?)?;
-        self.find_tenant(tenant)
     }
 
     fn matching_roots<'a>(

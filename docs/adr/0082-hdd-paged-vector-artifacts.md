@@ -6,11 +6,11 @@
 
 ## 实施状态
 
-Provider-neutral range source、受设备治理的本地 positioned source、打开时全文件 BLAKE3、页内双 CRC、分页 exact provider、两级 tenant 目录、Raw/LZ4/Zstandard、查询内存预准入、流式 producer/publisher、Engine generation 生命周期和 HTTP E2E 已实现。单租户扫描使用受查询内存计费的 256 KiB～4 MiB 顺序 extent 窗口；窗口不跨 tenant range，仍以单页为 CRC、解压和错误原子边界。Engine 还从权威 Claim 版本区间生成 `prior_vector_presence` 前置条件，使磁盘 base 的新增、替换和删除精确更新基数而不做全租户回表；缺失提示在修改水位或 overlay 前失败。
+Provider-neutral range source、受设备治理的本地 positioned source、打开时全文件 BLAKE3、页内双 CRC、分页 exact provider、两级 tenant 目录、Raw/LZ4/Zstandard、查询内存预准入、流式 producer/publisher、Engine generation 生命周期和 HTTP E2E 已实现。单租户扫描使用受查询内存计费的 256 KiB～4 MiB 顺序 extent 窗口；窗口不跨 tenant range，仍以单页为 CRC、解压和错误原子边界。Engine 还从权威 Claim 版本区间生成 `prior_vector_presence` 前置条件，使磁盘 base 的新增、替换和删除精确更新基数而不做全租户回表；缺失提示在修改水位或 overlay 前失败。Provider 共享的原子指标已覆盖目录叶、实际 data extent、读取/成功验证页、encoded/decoded/checksum 字节、codec 页型、tenant/overlay 扫描和预算/deadline 中止，并通过 Engine metrics 输出跨 generation 的单调快照。
 
 [分页向量 HDD 验证记录](../PAGED_VECTOR_HDD_VERIFICATION.md)保存 100k×64 的优化前、中间和最终三份 production 报告。最终虚拟持久盘回归将 Raw source calls 从每次 219 降到 29，且不重复读取逻辑字节。原生 CI 已覆盖 x86-64/ARM64 的 workspace、codec、portable/auto CRC 和包含分页向量 generation 的 HTTP E2E；当前本地性能报告只有 x86-64 warm cache，不能替代原生 ARM64 性能或物理 HDD 验收。
 
-尚未关闭：超大 root 的第三级目录、权威输入的外部归并构建、Provider 页级累计指标、超内存/偏斜维度矩阵、1/4/16 并发与 query+rebuild/backup、受审计 cold cache、物理 HDD、长稳和双架构性能报告。data page 当前以首资源摘要绑定页身份；完整 first/last key fence 与点查路由层仍须通过新 minor format 落地。未完成项保持硬门禁，不用扩大内存、隐式 eager fallback 或无证据启用异步/Direct I/O规避。
+尚未关闭：超大 root 的第三级目录、权威输入的外部归并构建、超内存/偏斜维度矩阵、1/4/16 并发与 query+rebuild/backup、受审计 cold cache、物理 HDD、长稳和双架构性能报告。data page 当前以首资源摘要绑定页身份；完整 first/last key fence 与点查路由层仍须通过新 minor format 落地。未完成项保持硬门禁，不用扩大内存、隐式 eager fallback 或无证据启用异步/Direct I/O规避。
 
 ## 背景与问题
 
@@ -102,6 +102,8 @@ data page 的固定 header 至少绑定：magic、major/minor、header bytes、c
 查询先依据 leaf 中的 record/data counts 原子消费候选与 I/O 预算；若总预算不足，在读取第一个 data page 前失败。随后以一个 data page 为最小校验单位顺序读取，页间检查 deadline。默认同一物理设备的 HDD interactive scan queue depth 为 1；全局 `DeviceIoGovernor` 仍在 commit/recovery、interactive、maintenance 和 bulk 间加权。并发 query+rebuild 不得超过 inflight bytes、operation count 或工作类债务边界。
 
 指标至少包含 range snapshot count/bytes、full-digest verification bytes/time、page reads/bytes、directory reads/bytes、CRC bytes/failures、raw/compressed pages、decoded bytes、query memory admissions/rejections、tenant records scanned、overlay records、deadline/budget abort、source backend 和所选 checksum/codec/kernel。查询 trace 记录逻辑候选、实际 base scan、物理 bytes 和 amplification，不能把 OS page cache hit 宣称为零 I/O。
+
+已实现的 `paged_vector_io` 快照采用以下稳定语义：directory 计数是 tenant lookup 实际发起的 leaf range；data source 计数是合并 extent 对 source 发起并成功完成的调用和字节，不是 OS physical sector；pages read/raw/compressed 在合法页头声明的完整 encoded payload 取回后递增，pages verified 仅在页头、encoded CRC、解压、decoded CRC 和记录解析全部通过后递增；checksum bytes 包含目录叶、页头、encoded payload及压缩页 decoded payload 的实际 CRC 工作量；tenant records 仅在整个 tenant range 验证完成后提交；checksum failure、budget abort 与 deadline abort 即使查询失败也保持。计数器跨同一 Engine 内的 generation handle 共享、饱和递增，读取快照不阻塞查询。range snapshot、全文件强摘要、source backend 和 checksum kernel 继续由 artifact store、resource governor 与 page-codec/common 指标承担，避免重复且含义冲突的计数。
 
 ### 7. 增量、checkpoint 与生命周期
 

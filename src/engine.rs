@@ -30,7 +30,8 @@ use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_runtime::{GovernedBuildOutput, IndexMemoryRuntime};
 use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_index_vector_paged::{
-    PagedVectorIndexProvider, PagedVectorQueryMemory, PagedVectorResources,
+    PagedVectorIndexProvider, PagedVectorMetrics, PagedVectorMetricsSnapshot,
+    PagedVectorQueryMemory, PagedVectorResources,
 };
 use cognivium_page_codec::{PageCodecMemorySnapshot, PageCodecRuntime};
 use cognivium_query::{
@@ -261,6 +262,7 @@ pub struct MetricsSnapshot {
     pub paged_vector_query_memory: cognivium_common::MemoryUsage,
     pub paged_vector_query_memory_admissions_total: u64,
     pub paged_vector_query_memory_rejections: u64,
+    pub paged_vector_io: PagedVectorMetricsSnapshot,
     pub index_generations_reclaimed_total: u64,
     pub index_reclaim_lease_skips_total: u64,
     pub index_artifact_physical_pending_total: u64,
@@ -444,6 +446,7 @@ pub struct Database {
     artifact_store: LocalArtifactStore,
     index_memory: IndexMemoryRuntime,
     paged_vector_query_memory: PagedVectorQueryMemory,
+    paged_vector_metrics: PagedVectorMetrics,
     retained_indexes: Mutex<RetainedIndexHandles>,
     rebuild_queue: Mutex<BTreeMap<IndexId, PendingRebuild>>,
     storage: LocalStorage,
@@ -637,7 +640,9 @@ impl Database {
         let paged_vector_resources = PagedVectorResources {
             page_codecs: page_codecs.clone(),
             query_memory: paged_vector_query_memory.clone(),
+            metrics: PagedVectorMetrics::default(),
         };
+        let paged_vector_metrics = paged_vector_resources.metrics.clone();
         let indexes = build_indexes(
             &state,
             &artifact_store,
@@ -718,6 +723,7 @@ impl Database {
             artifact_store,
             index_memory,
             paged_vector_query_memory,
+            paged_vector_metrics,
             retained_indexes: Mutex::new(retained_indexes),
             rebuild_queue: Mutex::new(indexes.pending_rebuilds),
             storage,
