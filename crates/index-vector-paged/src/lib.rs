@@ -770,4 +770,6 @@ fn corrupt_identity() -> StableError {
 }
 
 #[cfg(test)]
+mod performance_tests;
+#[cfg(test)]
 mod tests;
