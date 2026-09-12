@@ -1,0 +1,331 @@
+use std::io;
+use std::time::Duration;
+
+use cognivium_common::Deadline;
+
+use super::*;
+
+#[derive(Debug)]
+struct MemorySource(Vec<u8>);
+
+impl ArtifactByteSource for MemorySource {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+        let start = usize::try_from(offset)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset"))?;
+        let end = start
+            .checked_add(output.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "range"))?;
+        output.copy_from_slice(
+            self.0
+                .get(start..end)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?,
+        );
+        Ok(())
+    }
+}
+
+fn config() -> PagedVectorConfig {
+    PagedVectorConfig {
+        dimension: 4,
+        directory_leaf_bytes: 16 * 1024,
+        max_tenants: 10_000,
+        max_documents: 10_000,
+        ..PagedVectorConfig::default()
+    }
+}
+
+fn locations() -> Vec<(String, TenantLocation)> {
+    let mut locations = (0..700_u64)
+        .map(|index| {
+            (
+                format!("tenant-{index:04}"),
+                TenantLocation {
+                    data_start: 96 + index * 32,
+                    data_end: 128 + index * 32,
+                    page_count: 1,
+                    record_count: 1,
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    locations.sort_by(|left, right| {
+        tenant_digest(&left.0)
+            .cmp(&tenant_digest(&right.0))
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    locations
+}
+
+fn hierarchical_bytes() -> (PagedVectorConfig, Vec<(String, TenantLocation)>, Vec<u8>) {
+    let config = config();
+    let locations = locations();
+    let mut bytes = Vec::new();
+    write_directory_with_root_limit(
+        &locations,
+        &config,
+        locations.len() as u64,
+        0,
+        BRANCH_HEADER_BYTES + ROOT_ENTRY_BYTES * 2,
+        &mut bytes,
+    )
+    .unwrap();
+    (config, locations, bytes)
+}
+
+fn budget(io_bytes: u64) -> ResourceBudget {
+    ResourceBudget::new(
+        usize::MAX,
+        io_bytes,
+        Deadline::after(Duration::from_secs(10)),
+    )
+}
+
+fn first_branch_range(bytes: &[u8]) -> (usize, usize, usize) {
+    let root_count = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+    let route = HEADER_BYTES;
+    let start = u64::from_le_bytes(bytes[route + 64..route + 72].try_into().unwrap()) as usize;
+    let length = u32::from_le_bytes(bytes[route + 72..route + 76].try_into().unwrap()) as usize;
+    (root_count, start, start + length)
+}
+
+fn rebind_first_branch(bytes: &mut [u8], rebind_inner: bool) {
+    let (root_count, branch_start, branch_end) = first_branch_range(bytes);
+    if rebind_inner {
+        let payload_crc = checksum::hash(&bytes[branch_start + BRANCH_HEADER_BYTES..branch_end]);
+        overwrite_u32(bytes, branch_start + 88, payload_crc).unwrap();
+        let header_crc = checksum::hash(&bytes[branch_start..branch_start + 92]);
+        overwrite_u32(bytes, branch_start + 92, header_crc).unwrap();
+    }
+    let branch_crc = checksum::hash(&bytes[branch_start..branch_end]);
+    overwrite_u32(bytes, HEADER_BYTES + 80, branch_crc).unwrap();
+    let root_end = HEADER_BYTES + root_count * ROOT_ENTRY_BYTES;
+    let root_crc = checksum::hash(&bytes[HEADER_BYTES..root_end]);
+    overwrite_u32(bytes, 76, root_crc).unwrap();
+    let header_crc = checksum::hash(&bytes[..80]);
+    overwrite_u32(bytes, 80, header_crc).unwrap();
+}
+
+#[test]
+fn hierarchical_directory_matches_direct_lookup_and_bounds_resident_root() {
+    let (config, locations, hierarchical) = hierarchical_bytes();
+    assert_eq!(
+        u16::from_le_bytes(hierarchical[10..12].try_into().unwrap()),
+        1
+    );
+    let root_count = u32::from_le_bytes(hierarchical[16..20].try_into().unwrap());
+    let leaf_count = u32::from_le_bytes(hierarchical[20..24].try_into().unwrap());
+    assert!(root_count > 1);
+    assert!(root_count < leaf_count);
+    assert!(hierarchical.len() as u64 <= maximum_directory_bytes(&locations, &config).unwrap());
+
+    let direct_root_bytes = leaf_count as usize * ROOT_ENTRY_BYTES;
+    let mut threshold_direct = Vec::new();
+    write_directory_with_root_limit(
+        &locations,
+        &config,
+        locations.len() as u64,
+        direct_root_bytes,
+        config.directory_leaf_bytes,
+        &mut threshold_direct,
+    )
+    .unwrap();
+    assert_eq!(
+        u16::from_le_bytes(threshold_direct[10..12].try_into().unwrap()),
+        DIRECT_MINOR
+    );
+    let mut threshold_hierarchical = Vec::new();
+    write_directory_with_root_limit(
+        &locations,
+        &config,
+        locations.len() as u64,
+        direct_root_bytes - 1,
+        config.directory_leaf_bytes,
+        &mut threshold_hierarchical,
+    )
+    .unwrap();
+    assert_eq!(
+        u16::from_le_bytes(threshold_hierarchical[10..12].try_into().unwrap()),
+        HIERARCHICAL_MINOR
+    );
+
+    let mut direct = Vec::new();
+    write_directory_with_root_limit(
+        &locations,
+        &config,
+        locations.len() as u64,
+        usize::MAX,
+        config.directory_leaf_bytes,
+        &mut direct,
+    )
+    .unwrap();
+    let mut canonical_direct = Vec::new();
+    write_directory(
+        &locations,
+        &config,
+        locations.len() as u64,
+        &mut canonical_direct,
+    )
+    .unwrap();
+    assert_eq!(direct, canonical_direct);
+    assert_eq!(u16::from_le_bytes(direct[10..12].try_into().unwrap()), 0);
+
+    let hierarchical = DirectoryIndex::open(Arc::new(MemorySource(hierarchical)), &config).unwrap();
+    let direct = DirectoryIndex::open(Arc::new(MemorySource(direct)), &config).unwrap();
+    assert!(hierarchical.root_memory_bytes() < direct.root_memory_bytes());
+    for index in [0, locations.len() / 2, locations.len() - 1] {
+        let tenant = TenantId::parse(locations[index].0.clone()).unwrap();
+        let expected = locations[index].1;
+        let metrics = PagedVectorMetrics::default();
+        assert_eq!(
+            hierarchical
+                .find_tenant_budgeted(&tenant, &mut budget(u64::MAX), &metrics)
+                .unwrap(),
+            Some(expected)
+        );
+        assert_eq!(
+            direct
+                .find_tenant_budgeted(
+                    &tenant,
+                    &mut budget(u64::MAX),
+                    &PagedVectorMetrics::default(),
+                )
+                .unwrap(),
+            Some(expected)
+        );
+        assert_eq!(metrics.snapshot().directory_read_calls, 2);
+    }
+    assert!(
+        hierarchical
+            .find_tenant_budgeted(
+                &TenantId::parse("tenant-missing").unwrap(),
+                &mut budget(u64::MAX),
+                &PagedVectorMetrics::default(),
+            )
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn hierarchical_directory_crc_and_each_budget_phase_fail_closed() {
+    let (config, locations, bytes) = hierarchical_bytes();
+    let root_count = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+    let branch_start = HEADER_BYTES + root_count * ROOT_ENTRY_BYTES;
+    let first_branch_bytes = u32::from_le_bytes(
+        bytes[HEADER_BYTES + 72..HEADER_BYTES + 76]
+            .try_into()
+            .unwrap(),
+    ) as u64;
+    let index = DirectoryIndex::open(Arc::new(MemorySource(bytes.clone())), &config).unwrap();
+    let tenant = TenantId::parse(locations[0].0.clone()).unwrap();
+
+    let metrics = PagedVectorMetrics::default();
+    let error = index
+        .find_tenant_budgeted(&tenant, &mut budget(first_branch_bytes - 1), &metrics)
+        .unwrap_err();
+    assert_eq!(error.code, "BUDGET_EXCEEDED");
+    assert_eq!(metrics.snapshot().directory_read_calls, 0);
+
+    let metrics = PagedVectorMetrics::default();
+    let error = index
+        .find_tenant_budgeted(&tenant, &mut budget(first_branch_bytes), &metrics)
+        .unwrap_err();
+    assert_eq!(error.code, "BUDGET_EXCEEDED");
+    assert_eq!(metrics.snapshot().directory_read_calls, 1);
+
+    let mut damaged = bytes;
+    damaged[branch_start + BRANCH_HEADER_BYTES] ^= 0x40;
+    let error = DirectoryIndex::open(Arc::new(MemorySource(damaged)), &config).unwrap_err();
+    assert_eq!(error.code, "PAGED_VECTOR_CORRUPT");
+    assert!(error.message.contains("branch checksum"));
+}
+
+#[test]
+fn hierarchical_nested_checksums_coverage_and_leaf_damage_are_independent() {
+    let (config, locations, bytes) = hierarchical_bytes();
+    let (_, branch_start, branch_end) = first_branch_range(&bytes);
+
+    let mut bad_header_count = bytes.clone();
+    let leaf_count = u32::from_le_bytes(bad_header_count[20..24].try_into().unwrap());
+    bad_header_count[20..24].copy_from_slice(&(leaf_count + 1).to_le_bytes());
+    let header_crc = checksum::hash(&bad_header_count[..80]);
+    overwrite_u32(&mut bad_header_count, 80, header_crc).unwrap();
+    let error =
+        DirectoryIndex::open(Arc::new(MemorySource(bad_header_count)), &config).unwrap_err();
+    assert!(error.message.contains("header"));
+
+    let mut bad_payload_crc = bytes.clone();
+    bad_payload_crc[branch_end - 1] ^= 0x01;
+    rebind_first_branch(&mut bad_payload_crc, false);
+    let error = DirectoryIndex::open(Arc::new(MemorySource(bad_payload_crc)), &config).unwrap_err();
+    assert!(error.message.contains("branch payload checksum"));
+
+    let mut bad_header_crc = bytes.clone();
+    bad_header_crc[branch_start + 20] ^= 0x01;
+    rebind_first_branch(&mut bad_header_crc, false);
+    let error = DirectoryIndex::open(Arc::new(MemorySource(bad_header_crc)), &config).unwrap_err();
+    assert!(error.message.contains("branch header checksum"));
+
+    let mut bad_coverage = bytes.clone();
+    let route_offset = branch_start + BRANCH_HEADER_BYTES + 64;
+    let original = u64::from_le_bytes(
+        bad_coverage[route_offset..route_offset + 8]
+            .try_into()
+            .unwrap(),
+    );
+    bad_coverage[route_offset..route_offset + 8].copy_from_slice(&(original + 1).to_le_bytes());
+    rebind_first_branch(&mut bad_coverage, true);
+    let error = DirectoryIndex::open(Arc::new(MemorySource(bad_coverage)), &config).unwrap_err();
+    assert!(
+        error.message.contains("coverage") || error.message.contains("root entry"),
+        "{}",
+        error.message
+    );
+
+    let index = DirectoryIndex::open(Arc::new(MemorySource(bytes.clone())), &config).unwrap();
+    let first_leaf = {
+        let payload = branch_start + BRANCH_HEADER_BYTES;
+        u64::from_le_bytes(bytes[payload + 64..payload + 72].try_into().unwrap()) as usize
+    };
+    let mut bad_leaf = bytes;
+    bad_leaf[first_leaf + LEAF_HEADER_BYTES] ^= 0x80;
+    let index = DirectoryIndex {
+        source: Arc::new(MemorySource(bad_leaf)),
+        ..index
+    };
+    let tenant = TenantId::parse(locations[0].0.clone()).unwrap();
+    let metrics = PagedVectorMetrics::default();
+    let error = index
+        .find_tenant_budgeted(&tenant, &mut budget(u64::MAX), &metrics)
+        .unwrap_err();
+    assert!(error.message.contains("leaf checksum"));
+    assert_eq!(metrics.snapshot().checksum_failures, 1);
+}
+
+#[test]
+fn route_collision_bound_is_explicit_at_both_edges() {
+    let route = |first: u8, last: u8| RootEntry {
+        first_digest: [first; 32],
+        last_digest: [last; 32],
+        leaf_offset: 1,
+        leaf_bytes: 1,
+        entry_count: 1,
+        leaf_crc32: 0,
+    };
+    let entries = vec![route(7, 7); MAX_COLLISION_LEAVES];
+    assert_eq!(
+        matching_range(&entries, &[7; 32]).unwrap(),
+        0..MAX_COLLISION_LEAVES
+    );
+    assert!(matching_range(&entries, &[6; 32]).unwrap().is_empty());
+    assert!(matching_range(&entries, &[8; 32]).unwrap().is_empty());
+    let over_limit = vec![route(7, 7); MAX_COLLISION_LEAVES + 1];
+    assert_eq!(
+        matching_range(&over_limit, &[7; 32]).unwrap_err().code,
+        "PAGED_VECTOR_CORRUPT"
+    );
+}

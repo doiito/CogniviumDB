@@ -7,7 +7,8 @@ pub(crate) use data::{
     DataBuildSummary, DataIndex, TenantScanContext, maximum_data_bytes, validate_vector, write_data,
 };
 pub(crate) use directory::{
-    DirectoryIndex, inspect_root_memory, maximum_directory_bytes, write_directory,
+    DirectoryIndex, inspect_root_memory, maximum_directory_bytes, maximum_directory_shape,
+    write_directory,
 };
 
 #[cfg(test)]

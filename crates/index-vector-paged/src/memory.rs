@@ -88,7 +88,7 @@ pub(crate) fn build(
 }
 
 pub(crate) fn open_range(
-    _config: &PagedVectorConfig,
+    config: &PagedVectorConfig,
     artifact: &ArtifactRangeSnapshot,
     root_memory_bytes: u64,
 ) -> Result<IndexMemoryEstimate> {
@@ -106,7 +106,10 @@ pub(crate) fn open_range(
         retained,
         checked_add(
             checked_mul(metadata, 4)?,
-            checked_mul(root_memory_bytes, 2)?,
+            checked_add(
+                checked_mul(root_memory_bytes, 2)?,
+                checked_mul(to_u64(config.directory_leaf_bytes)?, 2)?,
+            )?,
         )?,
     )?;
     IndexMemoryEstimate::new(peak, retained)

@@ -6,11 +6,11 @@
 
 ## 实施状态
 
-Provider-neutral range source、受设备治理的本地 positioned source、打开时全文件 BLAKE3、页内双 CRC、分页 exact provider、两级 tenant 目录、Raw/LZ4/Zstandard、查询内存预准入、流式 producer/publisher、Engine generation 生命周期和 HTTP E2E 已实现。单租户扫描使用受查询内存计费的 256 KiB～4 MiB 顺序 extent 窗口；窗口不跨 tenant range，仍以单页为 CRC、解压和错误原子边界。Engine 还从权威 Claim 版本区间生成 `prior_vector_presence` 前置条件，使磁盘 base 的新增、替换和删除精确更新基数而不做全租户回表；缺失提示在修改水位或 overlay 前失败。Provider 共享的原子指标已覆盖目录叶、实际 data extent、读取/成功验证页、encoded/decoded/checksum 字节、codec 页型、tenant/overlay 扫描和预算/deadline 中止，并通过 Engine metrics 输出跨 generation 的单调快照。
+Provider-neutral range source、受设备治理的本地 positioned source、打开时全文件 BLAKE3、页内双 CRC、分页 exact provider、分级 tenant 目录、Raw/LZ4/Zstandard、查询内存预准入、流式 producer/publisher、Engine generation 生命周期和 HTTP E2E 已实现。目录 direct root 超过固定 4 MiB target 时，canonical writer 自动切换为兼容 reader 支持的 minor-1 top→branch→leaf；常驻 top 与 leaf 总数解耦，查询最多增加一个有界 branch 层。单租户扫描使用受查询内存计费的 256 KiB～4 MiB 顺序 extent 窗口；窗口不跨 tenant range，仍以单页为 CRC、解压和错误原子边界。Engine 还从权威 Claim 版本区间生成 `prior_vector_presence` 前置条件，使磁盘 base 的新增、替换和删除精确更新基数而不做全租户回表；缺失提示在修改水位或 overlay 前失败。Provider 共享的原子指标已覆盖目录层、实际 data extent、读取/成功验证页、encoded/decoded/checksum 字节、codec 页型、tenant/overlay 扫描和预算/deadline 中止，并通过 Engine metrics 输出跨 generation 的单调快照。
 
 [分页向量 HDD 验证记录](../PAGED_VECTOR_HDD_VERIFICATION.md)保存 100k×64 的优化前、中间和最终三份 production 报告。最终虚拟持久盘回归将 Raw source calls 从每次 219 降到 29，且不重复读取逻辑字节。原生 CI 已覆盖 x86-64/ARM64 的 workspace、codec、portable/auto CRC 和包含分页向量 generation 的 HTTP E2E；当前本地性能报告只有 x86-64 warm cache，不能替代原生 ARM64 性能或物理 HDD 验收。
 
-尚未关闭：超大 root 的第三级目录、权威输入的外部归并构建、超内存/偏斜维度矩阵、1/4/16 并发与 query+rebuild/backup、受审计 cold cache、物理 HDD、长稳和双架构性能报告。data page 当前以首资源摘要绑定页身份；完整 first/last key fence 与点查路由层仍须通过新 minor format 落地。未完成项保持硬门禁，不用扩大内存、隐式 eager fallback 或无证据启用异步/Direct I/O规避。
+尚未关闭：权威输入的外部归并构建、超内存/偏斜维度矩阵、1/4/16 并发与 query+rebuild/backup、受审计 cold cache、物理 HDD、长稳和双架构性能报告。data page 当前以首资源摘要绑定页身份；完整 first/last key fence 与点查路由层仍须通过新 minor format 落地。未完成项保持硬门禁，不用扩大内存、隐式 eager fallback 或无证据启用异步/Direct I/O规避。
 
 ## 背景与问题
 
@@ -95,7 +95,7 @@ data page 的固定 header 至少绑定：magic、major/minor、header bytes、c
 
 I/O budget 分两次预准入：读取任何 branch 前原子消费全部候选 branch bytes；branch 全部验证并得到 leaf route 后，在读取任何 leaf 前原子消费全部候选 leaf bytes。两次均发生在 data range I/O 之前，因此预算失败不会返回部分候选或触碰 vector data。query memory 继续一次性覆盖一个 branch、一个 leaf、collision route 集及已有 scan scratch；top retained estimate 在 Provider open 前按 header root count 准入。目录指标把 branch 与 leaf 都计入 directory calls/bytes/checksum work，data source 指标不混入目录层级。
 
-minor 1 验收必须包括：阈值前后 canonical 选择、minor 0 fixture 不变、多 branch 首/尾/缺失 tenant、digest 边界、branch/leaf CRC、offset/count/coverage/header CRC伪造、branch 预算差 1 byte、leaf 预算差 1 byte、打开常驻内存与 leaf count 解耦，以及 direct/hierarchical 对相同 tenant location 的差分 oracle。未通过这些测试前不得移除“超大 root 第三级目录”开放门禁。
+minor 1 已通过：阈值前后 canonical 选择、minor 0 writer 字节不变、多 branch 首/中/尾/缺失 tenant、digest 边界和16页碰撞上限、branch整页/header/payload与leaf CRC、offset/count/coverage伪造、branch/leaf 两阶段预算、打开常驻内存下降，以及 direct/hierarchical 对相同 tenant location 的差分 oracle。生产阈值4 MiB、默认64 KiB branch 下，top route 约为原 direct root 的1/743，非碰撞 lookup 从一个leaf read增加为一个branch加一个leaf read；两者均进入目录I/O指标。该软件功能门禁关闭，但其物理 HDD 大目录延迟仍属于介质性能矩阵，不能用内存 fixture 替代。
 
 ### 5. CRC、压缩与 CPU kernel
 

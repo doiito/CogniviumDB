@@ -6,7 +6,10 @@ use cognivium_common::{ResourceBudget, Result, checksum};
 use cognivium_index_api::ArtifactByteSource;
 use cognivium_types::TenantId;
 
-use crate::config::{MAX_COLLISION_LEAVES, MAX_ROOT_BYTES, MAX_STRING_BYTES, PagedVectorConfig};
+use crate::config::{
+    DIRECT_ROOT_TARGET_BYTES, MAX_COLLISION_LEAVES, MAX_ROOT_BYTES, MAX_STRING_BYTES,
+    PagedVectorConfig,
+};
 use crate::metrics::PagedVectorMetrics;
 use crate::model::TenantLocation;
 
@@ -18,11 +21,15 @@ use super::{corrupt, incompatible, limit};
 
 const MAGIC: &[u8; 8] = b"CGVPDIR1";
 const LEAF_MAGIC: &[u8; 8] = b"CGVPLEF1";
+const BRANCH_MAGIC: &[u8; 8] = b"CGVPBRN1";
 const MAJOR: u16 = 1;
-const MINOR: u16 = 0;
+const DIRECT_MINOR: u16 = 0;
+const HIERARCHICAL_MINOR: u16 = 1;
+const MAX_MINOR: u16 = HIERARCHICAL_MINOR;
 const HEADER_BYTES: usize = 96;
 const ROOT_ENTRY_BYTES: usize = 88;
 const LEAF_HEADER_BYTES: usize = 32;
+const BRANCH_HEADER_BYTES: usize = 96;
 
 #[derive(Debug, Clone, Copy)]
 struct RootEntry {
@@ -54,9 +61,26 @@ struct LeafPlan {
 }
 
 #[derive(Debug)]
+struct BranchBuild {
+    bytes: Vec<u8>,
+    first_digest: [u8; 32],
+    last_digest: [u8; 32],
+    entry_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirectoryLayout {
+    Direct,
+    Hierarchical,
+}
+
+#[derive(Debug)]
 pub(crate) struct DirectoryIndex {
     source: Arc<dyn ArtifactByteSource>,
     roots: Vec<RootEntry>,
+    layout: DirectoryLayout,
+    leaf_offset: u64,
+    maximum_leaf_bytes: usize,
     pub(crate) tenant_count: u64,
     pub(crate) record_count: u64,
 }
@@ -67,6 +91,24 @@ pub(crate) fn write_directory(
     record_count: u64,
     output: &mut dyn Write,
 ) -> Result<u64> {
+    write_directory_with_root_limit(
+        locations,
+        config,
+        record_count,
+        DIRECT_ROOT_TARGET_BYTES,
+        config.directory_leaf_bytes,
+        output,
+    )
+}
+
+fn write_directory_with_root_limit(
+    locations: &[(String, TenantLocation)],
+    config: &PagedVectorConfig,
+    record_count: u64,
+    direct_root_limit: usize,
+    branch_page_bytes: usize,
+    output: &mut dyn Write,
+) -> Result<u64> {
     if locations.len() > usize::try_from(config.max_tenants).unwrap_or(usize::MAX) {
         return Err(limit("tenant count exceeds configured limit"));
     }
@@ -75,6 +117,16 @@ pub(crate) fn write_directory(
         .len()
         .checked_mul(ROOT_ENTRY_BYTES)
         .ok_or_else(|| limit("directory root byte count overflow"))?;
+    if root_bytes > direct_root_limit {
+        return write_hierarchical_directory(
+            locations,
+            config,
+            record_count,
+            leaves,
+            branch_page_bytes,
+            output,
+        );
+    }
     if root_bytes > MAX_ROOT_BYTES {
         return Err(limit("directory root exceeds resident byte limit"));
     }
@@ -106,7 +158,7 @@ pub(crate) fn write_directory(
     let mut header = Vec::with_capacity(HEADER_BYTES);
     header.extend_from_slice(MAGIC);
     put_u16(&mut header, MAJOR);
-    put_u16(&mut header, MINOR);
+    put_u16(&mut header, DIRECT_MINOR);
     put_u32(&mut header, HEADER_BYTES as u32);
     put_u32(
         &mut header,
@@ -160,17 +212,238 @@ pub(crate) fn write_directory(
     Ok(file_bytes as u64)
 }
 
-pub(crate) fn maximum_directory_bytes(locations: &[(String, TenantLocation)]) -> Result<u64> {
+fn write_hierarchical_directory(
+    locations: &[(String, TenantLocation)],
+    config: &PagedVectorConfig,
+    record_count: u64,
+    leaves: Vec<LeafPlan>,
+    branch_page_bytes: usize,
+    output: &mut dyn Write,
+) -> Result<u64> {
+    let entries_per_branch = branch_page_bytes
+        .checked_sub(BRANCH_HEADER_BYTES)
+        .map(|bytes| bytes / ROOT_ENTRY_BYTES)
+        .filter(|count| *count != 0)
+        .ok_or_else(|| limit("directory branch cannot hold a route entry"))?;
+    let branch_count = leaves.len().div_ceil(entries_per_branch);
+    let top_bytes = branch_count
+        .checked_mul(ROOT_ENTRY_BYTES)
+        .ok_or_else(|| limit("directory top root bytes overflow"))?;
+    if top_bytes > MAX_ROOT_BYTES {
+        return Err(limit("directory top root exceeds resident byte limit"));
+    }
+    let branch_bytes = leaves
+        .len()
+        .checked_mul(ROOT_ENTRY_BYTES)
+        .and_then(|bytes| bytes.checked_add(branch_count.checked_mul(BRANCH_HEADER_BYTES)?))
+        .ok_or_else(|| limit("directory branch bytes overflow"))?;
+    let branch_start = HEADER_BYTES
+        .checked_add(top_bytes)
+        .ok_or_else(|| limit("directory branch offset overflow"))?;
+    let leaf_start = branch_start
+        .checked_add(branch_bytes)
+        .ok_or_else(|| limit("directory leaf offset overflow"))?;
+    let mut leaf_offsets = Vec::new();
+    leaf_offsets
+        .try_reserve_exact(leaves.len())
+        .map_err(|_| limit("directory leaf offsets exceed address space"))?;
+    let mut next_leaf = leaf_start as u64;
+    for leaf in &leaves {
+        leaf_offsets.push(next_leaf);
+        next_leaf = next_leaf
+            .checked_add(u64::from(leaf.bytes))
+            .ok_or_else(|| limit("directory leaf range overflow"))?;
+    }
+    let file_bytes = next_leaf;
+    let mut branches = Vec::new();
+    branches
+        .try_reserve_exact(branch_count)
+        .map_err(|_| limit("directory branches exceed address space"))?;
+    for start in (0..leaves.len()).step_by(entries_per_branch) {
+        let end = start.saturating_add(entries_per_branch).min(leaves.len());
+        branches.push(encode_branch(&leaves, &leaf_offsets, start, end)?);
+    }
+    let mut root = Vec::with_capacity(top_bytes);
+    let mut branch_offset = branch_start as u64;
+    for branch in &branches {
+        encode_route(
+            &mut root,
+            branch.first_digest,
+            branch.last_digest,
+            branch_offset,
+            branch.bytes.len(),
+            branch.entry_count,
+            checksum::hash(&branch.bytes),
+        )?;
+        branch_offset = branch_offset
+            .checked_add(branch.bytes.len() as u64)
+            .ok_or_else(|| limit("directory branch range overflow"))?;
+    }
+    if branch_offset != leaf_start as u64 || root.len() != top_bytes {
+        return Err(corrupt(
+            "directory hierarchical plan changed during emission",
+        ));
+    }
+    let mut header = Vec::with_capacity(HEADER_BYTES);
+    header.extend_from_slice(MAGIC);
+    put_u16(&mut header, MAJOR);
+    put_u16(&mut header, HIERARCHICAL_MINOR);
+    put_u32(&mut header, HEADER_BYTES as u32);
+    put_u32(
+        &mut header,
+        u32::try_from(branches.len()).map_err(|_| limit("top route count exceeds u32"))?,
+    );
+    put_u32(
+        &mut header,
+        u32::try_from(leaves.len()).map_err(|_| limit("leaf count exceeds u32"))?,
+    );
+    put_u64(
+        &mut header,
+        u64::try_from(locations.len()).map_err(|_| limit("tenant count exceeds u64"))?,
+    );
+    put_u64(&mut header, record_count);
+    put_u64(&mut header, HEADER_BYTES as u64);
+    put_u64(&mut header, top_bytes as u64);
+    put_u64(&mut header, leaf_start as u64);
+    put_u64(&mut header, file_bytes);
+    put_u32(
+        &mut header,
+        u32::try_from(config.directory_leaf_bytes)
+            .map_err(|_| limit("leaf byte limit exceeds u32"))?,
+    );
+    put_u32(&mut header, checksum::hash(&root));
+    put_u32(&mut header, 0);
+    header.resize(HEADER_BYTES, 0);
+    let header_crc = checksum::hash(&header[..80]);
+    overwrite_u32(&mut header, 80, header_crc)?;
+    write_all(output, &header)?;
+    write_all(output, &root)?;
+    for branch in &branches {
+        write_all(output, &branch.bytes)?;
+    }
+    for leaf in leaves {
+        let encoded = encode_leaf_range(&locations[leaf.start..leaf.end])?;
+        if encoded.bytes.len() != leaf.bytes as usize
+            || checksum::hash(&encoded.bytes) != leaf.crc32
+        {
+            return Err(corrupt(
+                "directory leaf changed between planning and emission",
+            ));
+        }
+        write_all(output, &encoded.bytes)?;
+    }
+    Ok(file_bytes)
+}
+
+fn encode_branch(
+    leaves: &[LeafPlan],
+    leaf_offsets: &[u64],
+    start: usize,
+    end: usize,
+) -> Result<BranchBuild> {
+    let selected = leaves
+        .get(start..end)
+        .filter(|entries| !entries.is_empty())
+        .ok_or_else(|| corrupt("cannot encode an empty directory branch"))?;
+    let mut payload = Vec::with_capacity(selected.len().saturating_mul(ROOT_ENTRY_BYTES));
+    for (relative, leaf) in selected.iter().enumerate() {
+        let offset = *leaf_offsets
+            .get(start + relative)
+            .ok_or_else(|| corrupt("directory branch leaf offset is missing"))?;
+        encode_route(
+            &mut payload,
+            leaf.first_digest,
+            leaf.last_digest,
+            offset,
+            leaf.bytes as usize,
+            leaf.entry_count,
+            leaf.crc32,
+        )?;
+    }
+    let first_digest = selected[0].first_digest;
+    let last_digest = selected[selected.len() - 1].last_digest;
+    let entry_count =
+        u32::try_from(selected.len()).map_err(|_| limit("directory branch entries exceed u32"))?;
+    let mut bytes = Vec::with_capacity(BRANCH_HEADER_BYTES + payload.len());
+    bytes.extend_from_slice(BRANCH_MAGIC);
+    put_u16(&mut bytes, MAJOR);
+    put_u16(&mut bytes, HIERARCHICAL_MINOR);
+    put_u32(&mut bytes, BRANCH_HEADER_BYTES as u32);
+    put_u32(&mut bytes, entry_count);
+    put_u32(&mut bytes, 0);
+    bytes.extend_from_slice(&first_digest);
+    bytes.extend_from_slice(&last_digest);
+    put_u32(&mut bytes, checksum::hash(&payload));
+    put_u32(&mut bytes, 0);
+    let header_crc = checksum::hash(&bytes[..92]);
+    overwrite_u32(&mut bytes, 92, header_crc)?;
+    bytes.extend_from_slice(&payload);
+    Ok(BranchBuild {
+        bytes,
+        first_digest,
+        last_digest,
+        entry_count,
+    })
+}
+
+fn encode_route(
+    output: &mut Vec<u8>,
+    first_digest: [u8; 32],
+    last_digest: [u8; 32],
+    offset: u64,
+    bytes: usize,
+    entry_count: u32,
+    crc32: u32,
+) -> Result<()> {
+    output.extend_from_slice(&first_digest);
+    output.extend_from_slice(&last_digest);
+    put_u64(output, offset);
+    put_u32(
+        output,
+        u32::try_from(bytes).map_err(|_| limit("directory route bytes exceed u32"))?,
+    );
+    put_u32(output, entry_count);
+    put_u32(output, crc32);
+    put_u32(output, 0);
+    Ok(())
+}
+
+pub(crate) fn maximum_directory_bytes(
+    locations: &[(String, TenantLocation)],
+    config: &PagedVectorConfig,
+) -> Result<u64> {
     let entries = locations.iter().try_fold(0_u64, |total, (tenant, _)| {
         total
             .checked_add(68_u64.saturating_add(tenant.len() as u64))
             .ok_or_else(|| limit("maximum directory entry bytes overflow"))
     })?;
-    let count = locations.len() as u64;
+    maximum_directory_shape(entries, locations.len() as u64, config)
+}
+
+pub(crate) fn maximum_directory_shape(
+    entry_bytes: u64,
+    tenant_count: u64,
+    config: &PagedVectorConfig,
+) -> Result<u64> {
+    let entries_per_branch = config
+        .directory_leaf_bytes
+        .checked_sub(BRANCH_HEADER_BYTES)
+        .map(|bytes| bytes / ROOT_ENTRY_BYTES)
+        .filter(|count| *count != 0)
+        .ok_or_else(|| limit("directory branch cannot hold a route entry"))?
+        as u64;
+    let maximum_branches = tenant_count.div_ceil(entries_per_branch);
     (HEADER_BYTES as u64)
-        .checked_add(entries)
+        .checked_add(entry_bytes)
         .and_then(|bytes| {
-            bytes.checked_add(count.checked_mul((ROOT_ENTRY_BYTES + LEAF_HEADER_BYTES) as u64)?)
+            bytes.checked_add(
+                tenant_count.checked_mul((ROOT_ENTRY_BYTES + LEAF_HEADER_BYTES) as u64)?,
+            )
+        })
+        .and_then(|bytes| {
+            bytes.checked_add(
+                maximum_branches.checked_mul((ROOT_ENTRY_BYTES + BRANCH_HEADER_BYTES) as u64)?,
+            )
         })
         .ok_or_else(|| limit("maximum directory file bytes overflow"))
 }
@@ -269,13 +542,48 @@ impl DirectoryIndex {
         if checksum::hash(&root) != shape.root_crc32 {
             return Err(corrupt("directory root checksum is invalid"));
         }
-        let roots = parse_roots(&root, shape.leaf_offset, source.len(), config)?;
-        if roots.len() != shape.root_count as usize || roots.len() != shape.leaf_count as usize {
-            return Err(corrupt("directory root and leaf counts disagree"));
+        let roots = match shape.layout {
+            DirectoryLayout::Direct => {
+                let roots = parse_leaf_routes(
+                    &root,
+                    Some((shape.leaf_offset, source.len())),
+                    source.len(),
+                    config.directory_leaf_bytes,
+                )?;
+                if roots.len() != shape.leaf_count as usize {
+                    return Err(corrupt("directory root and leaf counts disagree"));
+                }
+                roots
+            }
+            DirectoryLayout::Hierarchical => {
+                let branch_start = HEADER_BYTES as u64 + shape.root_bytes;
+                let roots = parse_branch_routes(
+                    &root,
+                    branch_start,
+                    shape.leaf_offset,
+                    shape.leaf_count,
+                    config.directory_leaf_bytes,
+                )?;
+                validate_branch_leaf_coverage(
+                    source.as_ref(),
+                    &roots,
+                    shape.leaf_offset,
+                    source.len(),
+                    shape.leaf_count,
+                    config.directory_leaf_bytes,
+                )?;
+                roots
+            }
+        };
+        if roots.len() != shape.root_count as usize {
+            return Err(corrupt("directory resident root count is invalid"));
         }
         Ok(Self {
             source,
             roots,
+            layout: shape.layout,
+            leaf_offset: shape.leaf_offset,
+            maximum_leaf_bytes: config.directory_leaf_bytes,
             tenant_count: shape.tenant_count,
             record_count: shape.record_count,
         })
@@ -288,73 +596,112 @@ impl DirectoryIndex {
             .saturating_add(512)
     }
 
-    pub(crate) fn lookup_read_bytes(&self, tenant: &TenantId) -> Result<u64> {
-        self.matching_roots(&tenant_digest(tenant.as_str()))?
-            .try_fold(0_u64, |total, entry| {
-                total
-                    .checked_add(u64::from(entry.leaf_bytes))
-                    .ok_or_else(|| limit("tenant directory read byte count overflow"))
-            })
-    }
-
     pub(crate) fn find_tenant_budgeted(
         &self,
         tenant: &TenantId,
         budget: &mut ResourceBudget,
         metrics: &PagedVectorMetrics,
     ) -> Result<Option<TenantLocation>> {
-        budget.consume_io(self.lookup_read_bytes(tenant)?)?;
         let digest = tenant_digest(tenant.as_str());
-        let mut found = None;
-        for root in self.matching_roots(&digest)? {
-            metrics.record_directory_read(u64::from(root.leaf_bytes));
+        let root_range = matching_range(&self.roots, &digest)?;
+        if self.layout == DirectoryLayout::Direct {
+            let leaves = &self.roots[root_range];
+            budget.consume_io(route_bytes(leaves)?)?;
+            return find_in_leaves(self.source.as_ref(), leaves, tenant, metrics);
+        }
+        let branches = &self.roots[root_range];
+        budget.consume_io(route_bytes(branches)?)?;
+        let mut matching_leaves = Vec::new();
+        for branch in branches {
+            metrics.record_directory_read(u64::from(branch.leaf_bytes));
             let bytes = read_source_vec(
                 self.source.as_ref(),
-                root.leaf_offset,
-                root.leaf_bytes as usize,
+                branch.leaf_offset,
+                branch.leaf_bytes as usize,
             )?;
             metrics.record_checksum(bytes.len());
-            if checksum::hash(&bytes) != root.leaf_crc32 {
+            if checksum::hash(&bytes) != branch.leaf_crc32 {
                 metrics.record_checksum_failure();
-                return Err(corrupt("tenant directory leaf checksum is invalid"));
+                return Err(corrupt("directory branch checksum is invalid"));
             }
-            let value = parse_leaf(&bytes, root, tenant)?;
-            if value.is_some() && found.replace(value.expect("checked some")).is_some() {
-                return Err(corrupt("tenant is duplicated across directory leaves"));
+            let leaves = parse_branch_page(
+                &bytes,
+                branch,
+                self.leaf_offset,
+                self.source.len(),
+                self.maximum_leaf_bytes,
+                Some(metrics),
+            )?;
+            let range = matching_range(&leaves, &digest)?;
+            matching_leaves.extend_from_slice(&leaves[range]);
+            if matching_leaves.len() > MAX_COLLISION_LEAVES {
+                return Err(corrupt("tenant digest spans too many directory leaves"));
             }
         }
-        Ok(found)
+        budget.consume_io(route_bytes(&matching_leaves)?)?;
+        find_in_leaves(self.source.as_ref(), &matching_leaves, tenant, metrics)
     }
+}
 
-    fn matching_roots<'a>(
-        &'a self,
-        digest: &'a [u8; 32],
-    ) -> Result<impl Iterator<Item = &'a RootEntry>> {
-        let upper = self
-            .roots
-            .partition_point(|entry| entry.first_digest <= *digest);
-        let mut start = upper.saturating_sub(1);
-        while start > 0 && self.roots[start - 1].last_digest >= *digest {
-            start -= 1;
+fn find_in_leaves(
+    source: &dyn ArtifactByteSource,
+    leaves: &[RootEntry],
+    tenant: &TenantId,
+    metrics: &PagedVectorMetrics,
+) -> Result<Option<TenantLocation>> {
+    let mut found = None;
+    for root in leaves {
+        metrics.record_directory_read(u64::from(root.leaf_bytes));
+        let bytes = read_source_vec(source, root.leaf_offset, root.leaf_bytes as usize)?;
+        metrics.record_checksum(bytes.len());
+        if checksum::hash(&bytes) != root.leaf_crc32 {
+            metrics.record_checksum_failure();
+            return Err(corrupt("tenant directory leaf checksum is invalid"));
         }
-        let mut end = upper;
-        while end < self.roots.len() && self.roots[end].first_digest <= *digest {
-            end += 1;
+        let value = parse_leaf(&bytes, root, tenant)?;
+        if value.is_some() && found.replace(value.expect("checked some")).is_some() {
+            return Err(corrupt("tenant is duplicated across directory leaves"));
         }
-        while end < self.roots.len() && self.roots[end].first_digest == *digest {
-            end += 1;
-        }
-        if end.saturating_sub(start) > MAX_COLLISION_LEAVES {
-            return Err(corrupt("tenant digest spans too many directory leaves"));
-        }
-        Ok(self.roots[start..end]
-            .iter()
-            .filter(move |entry| entry.first_digest <= *digest && entry.last_digest >= *digest))
     }
+    Ok(found)
+}
+
+fn matching_range(entries: &[RootEntry], digest: &[u8; 32]) -> Result<std::ops::Range<usize>> {
+    let upper = entries.partition_point(|entry| entry.first_digest <= *digest);
+    let mut start = upper.saturating_sub(1);
+    while start > 0 && entries[start - 1].last_digest >= *digest {
+        start -= 1;
+    }
+    let mut end = upper;
+    while end < entries.len() && entries[end].first_digest <= *digest {
+        end += 1;
+    }
+    while end < entries.len() && entries[end].first_digest == *digest {
+        end += 1;
+    }
+    if end.saturating_sub(start) > MAX_COLLISION_LEAVES {
+        return Err(corrupt("tenant digest spans too many directory leaves"));
+    }
+    while start < end && entries[start].last_digest < *digest {
+        start += 1;
+    }
+    while end > start && entries[end - 1].first_digest > *digest {
+        end -= 1;
+    }
+    Ok(start..end)
+}
+
+fn route_bytes(routes: &[RootEntry]) -> Result<u64> {
+    routes.iter().try_fold(0_u64, |total, route| {
+        total
+            .checked_add(u64::from(route.leaf_bytes))
+            .ok_or_else(|| limit("tenant directory read byte count overflow"))
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
 struct DirectoryShape {
+    layout: DirectoryLayout,
     root_count: u32,
     leaf_count: u32,
     tenant_count: u64,
@@ -387,7 +734,7 @@ fn parse_header(
     let maximum_leaf_bytes = reader.u32()?;
     let root_crc32 = reader.u32()?;
     let header_crc32 = reader.u32()?;
-    if major != MAJOR || minor > MINOR {
+    if major != MAJOR || minor > MAX_MINOR {
         return Err(incompatible(
             "paged vector directory version is unsupported",
         ));
@@ -395,15 +742,36 @@ fn parse_header(
     let expected_root_bytes = u64::from(root_count)
         .checked_mul(ROOT_ENTRY_BYTES as u64)
         .ok_or_else(|| corrupt("directory root bytes overflow"))?;
+    let layout = if minor == DIRECT_MINOR {
+        DirectoryLayout::Direct
+    } else {
+        DirectoryLayout::Hierarchical
+    };
+    let expected_leaf_offset = match layout {
+        DirectoryLayout::Direct => root_offset
+            .checked_add(root_bytes)
+            .ok_or_else(|| corrupt("directory direct leaf offset overflow"))?,
+        DirectoryLayout::Hierarchical => root_offset
+            .checked_add(root_bytes)
+            .and_then(|value| {
+                value.checked_add(u64::from(root_count).checked_mul(BRANCH_HEADER_BYTES as u64)?)
+            })
+            .and_then(|value| {
+                value.checked_add(u64::from(leaf_count).checked_mul(ROOT_ENTRY_BYTES as u64)?)
+            })
+            .ok_or_else(|| corrupt("directory hierarchical leaf offset overflow"))?,
+    };
     if header_bytes as usize != HEADER_BYTES
-        || root_count != leaf_count
+        || (layout == DirectoryLayout::Direct && root_count != leaf_count)
+        || (layout == DirectoryLayout::Hierarchical && (root_count == 0 || root_count > leaf_count))
         || tenant_count > config.max_tenants
         || record_count > config.max_documents
         || u64::from(root_count) > config.max_tenants
+        || u64::from(leaf_count) > tenant_count
         || root_offset != HEADER_BYTES as u64
         || root_bytes != expected_root_bytes
         || root_bytes > MAX_ROOT_BYTES as u64
-        || leaf_offset != root_offset + root_bytes
+        || leaf_offset != expected_leaf_offset
         || file_bytes != source_len
         || maximum_leaf_bytes as usize != config.directory_leaf_bytes
         || checksum::hash(&header[..80]) != header_crc32
@@ -413,6 +781,7 @@ fn parse_header(
         return Err(corrupt("paged vector directory header is invalid"));
     }
     Ok(DirectoryShape {
+        layout,
         root_count,
         leaf_count,
         tenant_count,
@@ -423,11 +792,11 @@ fn parse_header(
     })
 }
 
-fn parse_roots(
+fn parse_leaf_routes(
     bytes: &[u8],
-    mut expected_leaf_offset: u64,
+    expected_range: Option<(u64, u64)>,
     file_bytes: u64,
-    config: &PagedVectorConfig,
+    maximum_leaf_bytes: usize,
 ) -> Result<Vec<RootEntry>> {
     if bytes.len() % ROOT_ENTRY_BYTES != 0 {
         return Err(corrupt("directory root bytes are misaligned"));
@@ -438,6 +807,7 @@ fn parse_roots(
         .map_err(|_| limit("directory roots exceed address space"))?;
     let mut reader = SliceReader::new(bytes);
     let mut previous_last = None;
+    let mut expected_leaf_offset = expected_range.map(|range| range.0);
     while reader.remaining() != 0 {
         let first_digest: [u8; 32] = reader
             .take(32)?
@@ -457,8 +827,8 @@ fn parse_roots(
             .ok_or_else(|| corrupt("directory leaf range overflow"))?;
         if first_digest > last_digest
             || previous_last.is_some_and(|last| last > first_digest)
-            || leaf_offset != expected_leaf_offset
-            || leaf_bytes as usize > config.directory_leaf_bytes
+            || expected_leaf_offset.is_some_and(|expected| leaf_offset != expected)
+            || leaf_bytes as usize > maximum_leaf_bytes
             || leaf_bytes as usize <= LEAF_HEADER_BYTES
             || entry_count == 0
             || leaf_end > file_bytes
@@ -467,7 +837,7 @@ fn parse_roots(
             return Err(corrupt("directory root entry is invalid"));
         }
         previous_last = Some(last_digest);
-        expected_leaf_offset = leaf_end;
+        expected_leaf_offset = Some(leaf_end);
         roots.push(RootEntry {
             first_digest,
             last_digest,
@@ -477,10 +847,199 @@ fn parse_roots(
             leaf_crc32,
         });
     }
-    if expected_leaf_offset != file_bytes {
+    if expected_range.is_some_and(|range| expected_leaf_offset != Some(range.1)) {
         return Err(corrupt("directory leaves do not cover the file"));
     }
     Ok(roots)
+}
+
+fn parse_branch_routes(
+    bytes: &[u8],
+    mut expected_offset: u64,
+    branch_end: u64,
+    expected_leaf_count: u32,
+    maximum_leaf_bytes: usize,
+) -> Result<Vec<RootEntry>> {
+    if bytes.len() % ROOT_ENTRY_BYTES != 0 {
+        return Err(corrupt("directory top root bytes are misaligned"));
+    }
+    let mut roots = Vec::new();
+    roots
+        .try_reserve_exact(bytes.len() / ROOT_ENTRY_BYTES)
+        .map_err(|_| limit("directory top routes exceed address space"))?;
+    let mut reader = SliceReader::new(bytes);
+    let mut previous_last = None;
+    let mut leaf_count = 0_u32;
+    while reader.remaining() != 0 {
+        let route = read_route(&mut reader)?;
+        let route_end = route_end(&route)?;
+        if route.first_digest > route.last_digest
+            || previous_last.is_some_and(|last| last > route.first_digest)
+            || route.leaf_offset != expected_offset
+            || route.leaf_bytes as usize > maximum_leaf_bytes
+            || route.leaf_bytes as usize <= BRANCH_HEADER_BYTES
+            || route.entry_count == 0
+            || route_end > branch_end
+        {
+            return Err(corrupt("directory top route is invalid"));
+        }
+        leaf_count = leaf_count
+            .checked_add(route.entry_count)
+            .ok_or_else(|| corrupt("directory top leaf count overflow"))?;
+        previous_last = Some(route.last_digest);
+        expected_offset = route_end;
+        roots.push(route);
+    }
+    if expected_offset != branch_end || leaf_count != expected_leaf_count {
+        return Err(corrupt("directory branches do not match header coverage"));
+    }
+    Ok(roots)
+}
+
+fn validate_branch_leaf_coverage(
+    source: &dyn ArtifactByteSource,
+    branches: &[RootEntry],
+    leaf_start: u64,
+    file_bytes: u64,
+    expected_leaf_count: u32,
+    maximum_leaf_bytes: usize,
+) -> Result<()> {
+    let mut expected_offset = leaf_start;
+    let mut leaf_count = 0_u32;
+    for branch in branches {
+        let bytes = read_source_vec(source, branch.leaf_offset, branch.leaf_bytes as usize)?;
+        if checksum::hash(&bytes) != branch.leaf_crc32 {
+            return Err(corrupt("directory branch checksum is invalid"));
+        }
+        let leaves = parse_branch_page(
+            &bytes,
+            branch,
+            leaf_start,
+            file_bytes,
+            maximum_leaf_bytes,
+            None,
+        )?;
+        if leaves
+            .first()
+            .is_none_or(|leaf| leaf.leaf_offset != expected_offset)
+        {
+            return Err(corrupt("directory branch leaf coverage has a gap"));
+        }
+        expected_offset = route_end(
+            leaves
+                .last()
+                .ok_or_else(|| corrupt("directory branch has no leaf routes"))?,
+        )?;
+        leaf_count = leaf_count
+            .checked_add(branch.entry_count)
+            .ok_or_else(|| corrupt("directory validated leaf count overflow"))?;
+    }
+    if expected_offset != file_bytes || leaf_count != expected_leaf_count {
+        return Err(corrupt("directory leaf routes do not cover the file"));
+    }
+    Ok(())
+}
+
+fn parse_branch_page(
+    bytes: &[u8],
+    parent: &RootEntry,
+    leaf_start: u64,
+    file_bytes: u64,
+    maximum_leaf_bytes: usize,
+    metrics: Option<&PagedVectorMetrics>,
+) -> Result<Vec<RootEntry>> {
+    if bytes.len() < BRANCH_HEADER_BYTES || bytes[..8] != BRANCH_MAGIC[..] {
+        return Err(corrupt("directory branch is truncated"));
+    }
+    let mut header = SliceReader::new(&bytes[8..BRANCH_HEADER_BYTES]);
+    let major = header.u16()?;
+    let minor = header.u16()?;
+    let header_bytes = header.u32()? as usize;
+    let entry_count = header.u32()?;
+    let reserved = header.u32()?;
+    let first_digest: [u8; 32] = header
+        .take(32)?
+        .try_into()
+        .map_err(|_| corrupt("branch first digest is invalid"))?;
+    let last_digest: [u8; 32] = header
+        .take(32)?
+        .try_into()
+        .map_err(|_| corrupt("branch last digest is invalid"))?;
+    let payload_crc32 = header.u32()?;
+    let header_crc32 = header.u32()?;
+    header.finish()?;
+    if let Some(metrics) = metrics {
+        metrics.record_checksum(92);
+    }
+    if checksum::hash(&bytes[..92]) != header_crc32 {
+        if let Some(metrics) = metrics {
+            metrics.record_checksum_failure();
+        }
+        return Err(corrupt("directory branch header checksum is invalid"));
+    }
+    let payload = &bytes[BRANCH_HEADER_BYTES..];
+    if let Some(metrics) = metrics {
+        metrics.record_checksum(payload.len());
+    }
+    if checksum::hash(payload) != payload_crc32 {
+        if let Some(metrics) = metrics {
+            metrics.record_checksum_failure();
+        }
+        return Err(corrupt("directory branch payload checksum is invalid"));
+    }
+    if major != MAJOR
+        || minor != HIERARCHICAL_MINOR
+        || header_bytes != BRANCH_HEADER_BYTES
+        || entry_count != parent.entry_count
+        || reserved != 0
+        || first_digest != parent.first_digest
+        || last_digest != parent.last_digest
+        || payload.len() != entry_count as usize * ROOT_ENTRY_BYTES
+    {
+        return Err(corrupt("directory branch header is invalid"));
+    }
+    let leaves = parse_leaf_routes(payload, None, file_bytes, maximum_leaf_bytes)?;
+    if leaves.len() != entry_count as usize
+        || leaves.first().map(|leaf| leaf.first_digest) != Some(first_digest)
+        || leaves.last().map(|leaf| leaf.last_digest) != Some(last_digest)
+        || leaves.iter().any(|leaf| leaf.leaf_offset < leaf_start)
+    {
+        return Err(corrupt("directory branch bounds are invalid"));
+    }
+    Ok(leaves)
+}
+
+fn read_route(reader: &mut SliceReader<'_>) -> Result<RootEntry> {
+    let first_digest = reader
+        .take(32)?
+        .try_into()
+        .map_err(|_| corrupt("route first digest is invalid"))?;
+    let last_digest = reader
+        .take(32)?
+        .try_into()
+        .map_err(|_| corrupt("route last digest is invalid"))?;
+    let leaf_offset = reader.u64()?;
+    let leaf_bytes = reader.u32()?;
+    let entry_count = reader.u32()?;
+    let leaf_crc32 = reader.u32()?;
+    if reader.u32()? != 0 {
+        return Err(corrupt("directory route reserved field is non-zero"));
+    }
+    Ok(RootEntry {
+        first_digest,
+        last_digest,
+        leaf_offset,
+        leaf_bytes,
+        entry_count,
+        leaf_crc32,
+    })
+}
+
+fn route_end(route: &RootEntry) -> Result<u64> {
+    route
+        .leaf_offset
+        .checked_add(u64::from(route.leaf_bytes))
+        .ok_or_else(|| corrupt("directory route range overflow"))
 }
 
 fn encode_leaf_entry(digest: [u8; 32], tenant: &str, location: TenantLocation) -> Result<Vec<u8>> {
@@ -515,7 +1074,7 @@ fn finish_leaf(
     let mut bytes = Vec::with_capacity(LEAF_HEADER_BYTES + payload.len());
     bytes.extend_from_slice(LEAF_MAGIC);
     put_u16(&mut bytes, MAJOR);
-    put_u16(&mut bytes, MINOR);
+    put_u16(&mut bytes, DIRECT_MINOR);
     put_u32(&mut bytes, LEAF_HEADER_BYTES as u32);
     put_u32(&mut bytes, entry_count);
     put_u32(
@@ -538,7 +1097,7 @@ fn parse_leaf(bytes: &[u8], root: &RootEntry, target: &TenantId) -> Result<Optio
     }
     let mut header = SliceReader::new(&bytes[8..LEAF_HEADER_BYTES]);
     if header.u16()? != MAJOR
-        || header.u16()? > MINOR
+        || header.u16()? > DIRECT_MINOR
         || header.u32()? as usize != LEAF_HEADER_BYTES
         || header.u32()? != root.entry_count
         || header.u32()? as usize != bytes.len() - LEAF_HEADER_BYTES
@@ -608,3 +1167,7 @@ fn parse_leaf(bytes: &[u8], root: &RootEntry, target: &TenantId) -> Result<Optio
     }
     Ok(found)
 }
+
+#[cfg(test)]
+#[path = "directory_tests.rs"]
+mod tests;

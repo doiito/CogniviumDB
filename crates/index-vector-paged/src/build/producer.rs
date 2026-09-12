@@ -9,7 +9,8 @@ use cognivium_index_api::{
 
 use crate::config::MAX_METADATA_BYTES;
 use crate::format::{
-    DataBuildSummary, maximum_data_bytes, maximum_directory_bytes, write_data, write_directory,
+    DataBuildSummary, maximum_data_bytes, maximum_directory_bytes, maximum_directory_shape,
+    write_data, write_directory,
 };
 use crate::model::{DocumentKey, VectorRecord};
 use crate::{
@@ -33,7 +34,7 @@ impl PagedArtifactProducer {
         format: FormatVersion,
     ) -> Result<Self> {
         let data = maximum_data_bytes(&records, &config)?;
-        let directory = maximum_directory_for_records(&records)?;
+        let directory = maximum_directory_for_records(&records, &config)?;
         let maximum_total_bytes = data
             .checked_add(directory)
             .and_then(|bytes| bytes.checked_add(MAX_METADATA_BYTES as u64))
@@ -81,7 +82,7 @@ impl ArtifactSetProducer for PagedArtifactProducer {
             ));
         }
 
-        let directory_maximum = maximum_directory_bytes(&summary.locations)?;
+        let directory_maximum = maximum_directory_bytes(&summary.locations, &self.config)?;
         let mut directory_bytes = None;
         let mut directory = DirectoryEmitter {
             locations: &summary.locations,
@@ -189,19 +190,26 @@ impl ArtifactFileEmitter for BytesEmitter {
     }
 }
 
-fn maximum_directory_for_records(records: &BTreeMap<DocumentKey, VectorRecord>) -> Result<u64> {
-    let mut maximum = 96_u64;
+fn maximum_directory_for_records(
+    records: &BTreeMap<DocumentKey, VectorRecord>,
+    config: &PagedVectorConfig,
+) -> Result<u64> {
+    let mut entry_bytes = 0_u64;
+    let mut tenants = 0_u64;
     let mut previous = None::<&str>;
     for key in records.keys() {
         if previous == Some(key.tenant.as_str()) {
             continue;
         }
         previous = Some(key.tenant.as_str());
-        maximum = maximum
-            .checked_add(68 + key.tenant.len() as u64 + 88 + 32)
+        tenants = tenants
+            .checked_add(1)
+            .ok_or_else(|| limit("maximum directory tenant count overflow"))?;
+        entry_bytes = entry_bytes
+            .checked_add(68 + key.tenant.len() as u64)
             .ok_or_else(|| limit("maximum directory bytes overflow"))?;
     }
-    Ok(maximum)
+    maximum_directory_shape(entry_bytes, tenants, config)
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {

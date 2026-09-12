@@ -8,6 +8,7 @@ pub(crate) const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_STRING_BYTES: usize = 4_096;
 pub(crate) const MAX_METADATA_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_ROOT_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const DIRECT_ROOT_TARGET_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_COLLISION_LEAVES: usize = 16;
 pub(crate) const MIN_SCAN_EXTENT_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_SCAN_EXTENT_BYTES: usize = 4 * 1024 * 1024;
