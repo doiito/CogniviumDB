@@ -77,6 +77,8 @@ mod cli_tests {
             "1099511627776",
             "--index-artifact-max-generation-bytes",
             "2199023255552",
+            "--index-artifact-emergency-reserve-bytes",
+            "805306368",
             "--paged-vector-query-memory-bytes",
             "268435456",
             "--storage-metadata-scan-memory-bytes",
@@ -113,6 +115,7 @@ mod cli_tests {
             config.index_artifact_max_generation_bytes,
             2_199_023_255_552
         );
+        assert_eq!(config.index_artifact_emergency_reserve_bytes, 805_306_368);
         let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
         assert_eq!(resources.page_codec_session_hard_bytes, 402_653_184);
@@ -384,6 +387,12 @@ struct StorageTuning {
         default_value_t = 2_u64 * 1024 * 1024 * 1024 * 1024
     )]
     index_artifact_max_generation_bytes: u64,
+    #[arg(
+        long,
+        env = "COGNIVIUM_INDEX_ARTIFACT_EMERGENCY_RESERVE_BYTES",
+        default_value_t = 1024_u64 * 1024 * 1024
+    )]
+    index_artifact_emergency_reserve_bytes: u64,
     #[arg(
         long,
         env = "COGNIVIUM_PAGED_VECTOR_QUERY_MEMORY_BYTES",
@@ -724,6 +733,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 index_provider_memory_bytes = storage.index_provider_memory_bytes,
                 index_artifact_max_file_bytes = storage.index_artifact_max_file_bytes,
                 index_artifact_max_generation_bytes = storage.index_artifact_max_generation_bytes,
+                index_artifact_emergency_reserve_bytes = storage.index_artifact_emergency_reserve_bytes,
                 paged_vector_query_memory_bytes = storage.paged_vector_query_memory_bytes,
                 device_io_label = storage.device_io_label,
                 device_io_inflight_operations = storage.device_io_inflight_operations,
@@ -796,6 +806,7 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.resources.index_provider_memory_hard_bytes = tuning.index_provider_memory_bytes;
     config.index_artifact_max_file_bytes = tuning.index_artifact_max_file_bytes;
     config.index_artifact_max_generation_bytes = tuning.index_artifact_max_generation_bytes;
+    config.index_artifact_emergency_reserve_bytes = tuning.index_artifact_emergency_reserve_bytes;
     config.resources.paged_vector_query_memory_hard_bytes = tuning.paged_vector_query_memory_bytes;
     config.resources.io.device_label = tuning.device_io_label.clone();
     config.resources.io.max_inflight_operations = tuning.device_io_inflight_operations;

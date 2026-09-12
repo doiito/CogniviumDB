@@ -18,6 +18,7 @@ use cognivium_resource_governor::{
 };
 use uuid::Uuid;
 
+mod capacity;
 mod emitter_io;
 mod export;
 mod external_workspace;
@@ -38,12 +39,14 @@ const MAX_SWEEP_ENTRIES: u32 = 4_096;
 pub const DEFAULT_ARTIFACT_LOAD_MEMORY_BYTES: usize = 1024 * 1024 * 1024 + 8 * 1024 * 1024;
 pub const DEFAULT_MAX_ARTIFACT_FILE_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 pub const DEFAULT_MAX_ARTIFACT_GENERATION_BYTES: u64 = 2 * 1024 * 1024 * 1024 * 1024;
+pub const DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct LocalArtifactStore {
     root: PathBuf,
     max_file_bytes: u64,
     max_generation_bytes: u64,
+    capacity_emergency_reserve_bytes: u64,
     device_io: DeviceIoGovernor,
     load_memory: ArtifactLoadMemory,
     fallback_io_context: IoContext,
@@ -98,6 +101,7 @@ impl LocalArtifactStore {
             root,
             max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
             max_generation_bytes: DEFAULT_MAX_ARTIFACT_GENERATION_BYTES,
+            capacity_emergency_reserve_bytes: DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES,
             device_io,
             load_memory,
             fallback_io_context,
@@ -125,6 +129,11 @@ impl LocalArtifactStore {
         self.max_file_bytes = max_file_bytes;
         self.max_generation_bytes = max_generation_bytes;
         Ok(self)
+    }
+
+    pub fn with_capacity_emergency_reserve_bytes(mut self, bytes: u64) -> Self {
+        self.capacity_emergency_reserve_bytes = bytes;
+        self
     }
 
     fn generation_path(&self, key: &ArtifactKey) -> Result<PathBuf> {

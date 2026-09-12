@@ -198,6 +198,15 @@ mod tests {
             other.snapshot().unwrap().classes[&IoClass::Interactive].completed_bytes_total,
             0
         );
+        let reservation = first.reserve_capacity(1_000, 600, 100).unwrap();
+        assert_eq!(second.snapshot().unwrap().capacity.reserved_bytes, 600);
+        assert_eq!(
+            second.reserve_capacity(1_000, 301, 100).unwrap_err().code,
+            "DEVICE_CAPACITY"
+        );
+        assert_eq!(other.snapshot().unwrap().capacity.reserved_bytes, 0);
+        drop(reservation);
+        assert_eq!(second.snapshot().unwrap().capacity.reserved_bytes, 0);
         let snapshot = registry.snapshot().unwrap();
         assert_eq!(snapshot.registered_devices, 2);
         assert_eq!(snapshot.devices[0].identity.as_str(), "device-a");

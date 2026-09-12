@@ -6,6 +6,8 @@ use cognivium_common::{Deadline, Result, StableError};
 use serde::{Deserialize, Serialize};
 
 use crate::IoGovernorConfig;
+use crate::capacity::DeviceCapacityGovernor;
+use crate::{DeviceCapacityPermit, DeviceCapacitySnapshot};
 
 mod counters;
 use counters::AtomicIoCounters;
@@ -114,6 +116,7 @@ pub struct DeviceIoSnapshot {
     pub max_inflight_bytes: u64,
     pub max_request_bytes: u64,
     pub max_queued_operations: usize,
+    pub capacity: DeviceCapacitySnapshot,
     pub classes: BTreeMap<IoClass, IoClassSnapshot>,
 }
 
@@ -126,6 +129,7 @@ struct Inner {
     state: Mutex<State>,
     changed: Condvar,
     counters: AtomicIoCounters,
+    capacity: DeviceCapacityGovernor,
 }
 
 #[derive(Debug)]
@@ -172,6 +176,7 @@ impl DeviceIoGovernor {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
             counters: AtomicIoCounters::default(),
+            capacity: DeviceCapacityGovernor::default(),
         })))
     }
 
@@ -184,6 +189,17 @@ impl DeviceIoGovernor {
             request,
             Deadline::after(Duration::from_millis(self.0.config.default_wait_millis)),
         )
+    }
+
+    pub fn reserve_capacity(
+        &self,
+        available_bytes: u64,
+        requested_bytes: u64,
+        emergency_reserve_bytes: u64,
+    ) -> Result<DeviceCapacityPermit> {
+        self.0
+            .capacity
+            .reserve(available_bytes, requested_bytes, emergency_reserve_bytes)
     }
 
     pub fn acquire(&self, request: IoRequest, deadline: Deadline) -> Result<IoPermit> {
@@ -341,6 +357,7 @@ impl DeviceIoGovernor {
             max_inflight_bytes: self.0.config.max_inflight_bytes,
             max_request_bytes: self.0.config.max_request_bytes,
             max_queued_operations: self.0.config.max_queued_operations,
+            capacity: self.0.capacity.snapshot()?,
             classes,
         })
     }

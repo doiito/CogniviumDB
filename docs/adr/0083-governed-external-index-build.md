@@ -1,6 +1,6 @@
 # ADR-0083：受治理的索引外部归并构建与直接发布
 
-- 状态：Partially Implemented；通用SPI、分页向量完整三文件构建及Engine在线事务已完成，容量、指标与介质门禁未完成
+- 状态：Partially Implemented；通用SPI、分页向量完整三文件构建、Engine在线事务及外部任务设备容量准入已完成，阶段指标与介质门禁未完成
 - 日期：2026-09-12
 - 关联：ADR-0029、0031、0059～0065、0070～0074、0080～0082
 
@@ -22,7 +22,11 @@
 
 分页向量Provider现已声明External并实现完整consume-once producer。builder在任何workspace写入前重新计算并逐字段比对冻结plan/source/config绑定；非空路径依次产生最终run、layout、可选branch、data、directory和metadata，三份final receipt全部复核后才逆序删除scratch；空路径直接生成合法三文件且scratch峰值为零。metadata只由已验证的data/directory摘要生成。内存workspace差分锁定三文件canonical bytes，持久工作区E2E覆盖Raw/LZ4/Zstandard的build、同步发布、Manifest、VerifiedRange reopen和查询；计划篡改在source消费和I/O前失败。
 
-Engine的`indexes/external_source.rs`现以持有State读锁的独立两遍适配器实现权威投影：shape遍逐条构造并计入实际`IndexDelta` owner后立即释放，emit遍重新遍历同一不可变HashMap且每次只交出一条owned delta；空输入保持零shape，不注入noop。只有Provider显式声明External时，在线build才直接进入Runtime→Store事务；成功同步发布后执行VerifiedRange open/verify和head noop catch-up，随后才提交Ready Catalog记录。reopen、catch-up或Catalog提交失败继续隔离未引用generation，active generation不变；Engine E2E断言external admission、激活、查询和重启打开。真实可用空间的跨任务inventory以及external专用I/O/阶段指标仍未实现。当前Store只执行配置上限与本次计划的保守准入，不能据此宣称第14.5节`required_free`全设备容量公式或外部归并生产门禁已经关闭。
+Engine的`indexes/external_source.rs`现以持有State读锁的独立两遍适配器实现权威投影：shape遍逐条构造并计入实际`IndexDelta` owner后立即释放，emit遍重新遍历同一不可变HashMap且每次只交出一条owned delta；空输入保持零shape，不注入noop。只有Provider显式声明External时，在线build才直接进入Runtime→Store事务；成功同步发布后执行VerifiedRange open/verify和head noop catch-up，随后才提交Ready Catalog记录。reopen、catch-up或Catalog提交失败继续隔离未引用generation，active generation不变；Engine E2E断言external admission、激活、查询和重启打开。
+
+本地Store现在于创建staging之前只执行一次受设备governor调度的`statvfs`观测，并以同一设备identity上的共享RAII账本预留`maximum_scratch_bytes + maximum_final_bytes + manifest上界`；另加可配置的紧急余量，默认1 GiB。跨数据库共用`DatabaseRuntime`时，同一文件系统identity的未完成外部任务相加；失败、错误返回和unwind都释放预留，成功则持有到Manifest发布完成后释放。`resource_governor.device_io.capacity`与registry设备快照报告当前/峰值预留、准入、拒绝、观测和最近一次可用/任务/紧急字节。拒绝为可重试`DEVICE_CAPACITY`，发生在source消费、staging和generation可见性之前。
+
+该实现故意按计划峰值持有完整预留，不因中间scratch删除提前扣减；这在薄置备、快照和延迟回收文件系统上更安全，但可能保守拒绝并发任务。它当前只纳管外部索引构建，尚未统一维护、导入、同设备备份、未归档WAL/Outbox和pinned generation增长预算，因此不能据此宣称第14.5节完整`required_free`公式或外部归并生产门禁已经关闭。external专用阶段指标和真实介质证据也仍未完成。
 
 ## 决策
 
@@ -42,7 +46,7 @@ Engine的`indexes/external_source.rs`现以持有State读锁的独立两遍适�
 
 workspace 位于目标 ArtifactStore 的未发布临时 generation 目录。名字由 Store 生成并以 `create_new` 打开；Provider只持有不透明 `ScratchId`、`Write` 和 `ArtifactByteSource`。scratch run不需要逐文件耐久，因为进程崩溃后整个 staging 可重建；最终data/directory/metadata仍执行现有完整写入、BLAKE3、file sync、directory sync与no-replace发布协议。
 
-Store在创建目录前一次性准入声明的最大scratch bytes、最终bytes和entries，并按实际成功写入单调扣减。每个scratch write/read归入build或maintenance工作类且经过同一物理设备 governor；不能借助buffered stdio绕过。short write/read、提前EOF、长度超报、ENOSPC、deadline、取消、Provider错误或panic均使staging不可见，RAII只清理本次owned namespace；已有final generation与Catalog不变。启动orphan协调继续处理崩溃遗留，不递归删除不属于Store的路径。
+Store在创建目录前一次性准入声明的最大scratch bytes、最终bytes和entries；字节容量按计划峰值保守持有到发布或失败清理结束，workspace内部另按实际成功写入检查scratch/final上界。每个scratch write/read归入build或maintenance工作类且经过同一物理设备 governor；不能借助buffered stdio绕过。short write/read、提前EOF、长度超报、ENOSPC、deadline、取消、Provider错误或panic均使staging不可见，RAII只清理本次owned namespace；已有final generation与Catalog不变。启动orphan协调继续处理崩溃遗留，不递归删除不属于Store的路径。
 
 ### 3. Canonical spill run
 
@@ -99,6 +103,8 @@ External计划的峰值至少覆盖：source当前owned delta、一个排序chun
 
 scratch最大字节采用保守checked公式：初始runs encoded上界 + 每个中间归并层的encoded上界 + 一个最终合并run + 最终三文件上界 + Store发布临时/Manifest余量。默认实现允许逐层删除旧run，但容量准入按新旧一轮同时存在计算；不得假定删除立即释放薄置备、快照或回收站空间。entries覆盖所有run、下一轮run、三个final文件、Manifest及发布期间namespace共存。
 
+Store在任何namespace或source变更前读取一次目标根的文件系统可用字节，并从设备identity共享容量账本取得整个任务的RAII预留。当前外部任务的判定为`available >= 已有外部任务预留 + maximum_scratch + maximum_final + manifest上界 + emergency_reserve`；预留一直持有到发布或清理结束，避免暂停任务的staging从账本消失。该等式只说明当前已接入的外部任务，不替代全局`required_free`；后续必须让维护、导入、备份、WAL/Outbox和pin增长使用同一账本，才能关闭完整容量门禁。
+
 fan-in同时是打开source上限；Store和设备governor还可给出更小硬限，此时plan在任何文件创建前拒绝，不自动进入多开fd路径。所有count、offset、层数、字节和乘法使用checked arithmetic，配置必须限定run最小/最大、fan-in、最大runs、最大merge passes及scratch总量。
 
 ### 5. Engine 权威输入
@@ -145,7 +151,7 @@ verification receipt记录source snapshot/watermark、逻辑输入/输出数、r
 
 1. 单独提交本ADR，冻结API、所有权、格式复用、失败和门禁。
 2. 实现`index-api`外部构建SPI及纯内存fake workspace/source合同测试，不接Engine。
-3. 实现本地受治理workspace、容量/entry、短I/O、清理和崩溃orphan测试。（配置上限、所有权、发布与unwind已完成；全设备可用空间inventory待补）
+3. 实现本地受治理workspace、容量/entry、短I/O、清理和崩溃orphan测试。（配置上限、所有权、发布、unwind及外部任务同设备共享可用空间预留已完成；全局任务类型inventory待补）
 4. 实现分页向量run/chunk/多轮merge及Buffered差分oracle；再实现流式directory source。（run/chunk/merge、chunk/fan-in差分、最终data有序cursor/tenant sink、归并内联plan、layout/final双遍摘要复核、tenant layout/branch scratch、direct/hierarchical目录流式差分、metadata及完整workspace三文件差分已完成）
 5. 接入Runtime的一体化build/publish/open和Engine惰性source，移除分页持久构建的全量`Vec/BTreeMap`路径。（已完成；Engine两遍source、external admission、Ready提交前range open/verify、激活/查询/重启E2E通过）
 6. 执行workspace、集成、E2E、持久盘、并发/故障、x86-64/ARM64与长稳门禁，最后更新README和需求追踪；未取得证据前保持Partial。

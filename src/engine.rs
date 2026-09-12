@@ -21,7 +21,8 @@ use cognivium_index_api::{
     VectorAlgorithmRegistry, descriptor_digest,
 };
 use cognivium_index_artifact_local::{
-    DEFAULT_MAX_ARTIFACT_FILE_BYTES, DEFAULT_MAX_ARTIFACT_GENERATION_BYTES, LocalArtifactStore,
+    DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES, DEFAULT_MAX_ARTIFACT_FILE_BYTES,
+    DEFAULT_MAX_ARTIFACT_GENERATION_BYTES, LocalArtifactStore,
 };
 use cognivium_index_bm25::Bm25IndexProvider;
 use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
@@ -127,6 +128,7 @@ pub struct DatabaseConfig {
     pub resources: ResourceGovernorConfig,
     pub index_artifact_max_file_bytes: u64,
     pub index_artifact_max_generation_bytes: u64,
+    pub index_artifact_emergency_reserve_bytes: u64,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
     #[cfg(feature = "fault-injection")]
@@ -147,6 +149,7 @@ impl DatabaseConfig {
             resources: ResourceGovernorConfig::default(),
             index_artifact_max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
             index_artifact_max_generation_bytes: DEFAULT_MAX_ARTIFACT_GENERATION_BYTES,
+            index_artifact_emergency_reserve_bytes: DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES,
             #[cfg(feature = "fault-injection")]
             wal_faults: None,
             #[cfg(feature = "fault-injection")]
@@ -633,6 +636,11 @@ impl Database {
             store.with_limits(
                 config.index_artifact_max_file_bytes,
                 config.index_artifact_max_generation_bytes,
+            )
+        })
+        .map(|store| {
+            store.with_capacity_emergency_reserve_bytes(
+                config.index_artifact_emergency_reserve_bytes,
             )
         })
         .map_err(index_error)?;

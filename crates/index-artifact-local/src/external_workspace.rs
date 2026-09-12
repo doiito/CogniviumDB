@@ -403,6 +403,17 @@ impl LocalArtifactStore {
         let parent = final_path
             .parent()
             .ok_or_else(|| error("INVALID_ARTIFACT_PATH", "artifact parent is missing"))?;
+        let capacity_bytes = byte_limit
+            .checked_add(MAX_MANIFEST_BYTES as u64)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "external capacity bound overflow"))?;
+        let available_bytes = crate::io::metadata(&self.device_io, context, || {
+            crate::capacity::available_bytes(&self.root)
+        })?;
+        let _capacity = self.device_io.reserve_capacity(
+            available_bytes,
+            capacity_bytes,
+            self.capacity_emergency_reserve_bytes,
+        )?;
         let staging = OwnedStaging {
             store: self,
             path: parent.join(format!(".tmp-{}", Uuid::now_v7())),

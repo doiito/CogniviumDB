@@ -9,6 +9,7 @@ use cognivium_index_api::{
     ExternalIndexBuildOutput, ExternalIndexBuilder, FormatVersion, IndexDelta, IndexDeltaSource,
     IndexVerificationReport, IndexWatermark,
 };
+use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, ResourceId, TenantId};
 
 use super::*;
@@ -353,6 +354,44 @@ fn source_and_plan_limits_reject_before_publication() {
             .count(),
         0
     );
+}
+
+#[test]
+fn device_capacity_rejects_before_staging_or_source_consumption_and_releases() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+    let store = LocalArtifactStore::open_with_resources(
+        root.path(),
+        governor.clone(),
+        crate::ArtifactLoadMemory::isolated(1024 * 1024),
+    )
+    .unwrap()
+    .with_capacity_emergency_reserve_bytes(u64::MAX);
+    let seed = seed(30);
+    let mut source = source(vec![delta(7, "a")]);
+    let error = store
+        .publish_external(
+            seed.clone(),
+            &mut source,
+            plan(),
+            Box::new(TestBuilder(BuilderMode::Success)),
+        )
+        .unwrap_err();
+
+    assert_eq!(error.code, "DEVICE_CAPACITY");
+    assert!(error.retryable);
+    assert_eq!(source.values.len(), 1);
+    assert!(!store.contains(&seed.key).unwrap());
+    assert_eq!(
+        std::fs::read_dir(root.path().join("generations"))
+            .unwrap()
+            .count(),
+        0
+    );
+    let capacity = governor.snapshot().unwrap().capacity;
+    assert_eq!(capacity.admissions, 0);
+    assert_eq!(capacity.rejections, 1);
+    assert_eq!(capacity.reserved_bytes, 0);
 }
 
 #[test]

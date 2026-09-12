@@ -33,6 +33,38 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
         build_metrics.index_provider_external_build_rejections_total,
         0
     );
+    assert_eq!(
+        build_metrics
+            .resource_governor
+            .device_io
+            .capacity
+            .admissions,
+        1
+    );
+    assert_eq!(
+        build_metrics
+            .resource_governor
+            .device_io
+            .capacity
+            .observations,
+        1
+    );
+    assert_eq!(
+        build_metrics
+            .resource_governor
+            .device_io
+            .capacity
+            .reserved_bytes,
+        0
+    );
+    assert!(
+        build_metrics
+            .resource_governor
+            .device_io
+            .capacity
+            .peak_reserved_bytes
+            > 0
+    );
     db.activate_index_generation(
         "system",
         "claim-vector",
