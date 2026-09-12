@@ -185,6 +185,14 @@ Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善�
 
 warm Any/All/Phrase/missing单次样本为1.18/1.92/2.04/0.20 ms，四次查询共25次source read、1.41 MiB，零读取与CRC错误。OS storage read仅28 KiB，说明这些时延主要是cache路径；单样本没有P95/P99或95%区间，因此只关闭1m默认配额和资源守恒，不证明物理HDD延迟。Store按保守计划预留46.62 GiB容量，而process实际storage write约2.19 GiB，这个放大不会被当作性能成果，后续需用可信Analyzer输出shape收紧。
 
+### 分页全文100k×30 codec裁决
+
+[原始报告](performance-reports/2026-09-12-paged-fulltext-codec-100k.json)在clean-tree提交`5cd5242`、x86-64、`/dev/sdd1`持久ext4上执行重复/多样文本×Raw/LZ4-fast/Zstandard-level1共180次独立External构建、同步发布、VerifiedRange open/verify和四类查询。codec顺序按样本轮换，分布起点交替；同分布的候选ID、顺序及score bits摘要完全相同。进程使用auto CRC并选择`x86_pclmulqdq`，压缩查询真实验证5个压缩页且checksum failure为零。
+
+重复文本中LZ4/Zstandard制品为Raw的71.32%/67.70%，build均值变化为-4.39%/-0.63%，但四查询合计分别回退18.14%/11.81%，配对95%区间下界仍为+6.09%/+0.13%。多样文本中两者制品为Raw的83.23%/80.98%，未达到至少20%节省；Zstandard build回退11.15%，95%区间上界21.01%。因此两候选都未通过全分布默认门槛，Raw保持默认。
+
+所有case的process storage read合计只有0～28 KiB，不能把open/query变化归因于物理HDD。Raw计划workspace为4.72/5.03 GiB，而实际并发峰值均值为116.01/183.58 MiB，揭示28.0～41.7倍的容量计划放大；这推动Analyzer输出shape设计，但不允许用观测均值替换硬上界。本结果也没有显示必须新增自有SIMD或异步I/O后端。
+
 ## 持久 BM25/ANN 集成基线
 
 同一构建、机器、数据与查询口径。在摄取后构建并激活 BM25 和确定性分层向量图；构建时间同时包含两个 generation 的制品编码、原子发布、hash 重开、结构校验和激活提交。

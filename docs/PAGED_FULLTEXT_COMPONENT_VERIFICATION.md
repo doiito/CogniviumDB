@@ -28,6 +28,6 @@ cargo clippy -p cognivium-index-bm25-paged --all-targets --offline -- -D warning
 
 - buffered producer只负责小数据格式oracle；生产Runtime已走external run/merge/workspace receipt。1m Raw在默认2 GiB Provider Runtime内以65.03 MiB声明峰值完成，83 runs/3 passes及scratch/final守恒通过；偏斜数据、并发重建和故障注入扩展矩阵尚未完成。
 - Engine generation、直接应用层查询和真实HTTP管理/检索进程场景已闭环，但分页全文专项故障注入扩展矩阵尚未完成；默认Provider仍未切换。
-- 尚无指定物理HDD的cold/warm、干扰、队列深度与30组交替样本，也无当前格式的原生ARM64生产测试；Raw仍是默认，现有证据不授权默认启用压缩、`io_uring`或Direct I/O。
+- x86-64持久虚拟盘的两分布×三codec×30组交替样本已完成并拒绝切换Raw默认；尚无指定物理HDD的cold/warm、干扰、队列深度样本，也无当前格式的原生ARM64生产测试，现有证据不授权默认启用压缩、`io_uring`或Direct I/O。
 
 1m单样本原始证据见[规模报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)。路径为持久虚拟ext4，查询physical read接近零，故只关闭容量/资源合同，不关闭HDD延迟或codec裁决；容量计划46.62 GiB的保守预留也保留为优化项。

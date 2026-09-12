@@ -52,4 +52,4 @@ generation恢复校验要求分页与eager全文都必须有artifact。查询仍
 - 2026-09-12：完成独立分页全文查询内存子池、CLI配置和Engine指标，零值/超父池配置在创建数据目录前失败。
 - 同日注册`builtin.bm25.paged`并扩展Claim/Memory logical index与恢复校验矩阵；其他logical index组合在generation创建前拒绝。真实HTTP进程E2E把Claim generation 2设为分页Provider，验证管理API构建/激活、检索trace、generation清单和metrics，随后切回eager Provider验证兼容生命周期。
 - Claim E2E完成External三文件构建、Ready/activate、base range查询、commit overlay、backup、restart及restore；Memory E2E完成External构建、激活、base/overlay查询和restart。两条路径均断言generation水位与query-memory归零，Claim另断言目录/data读取、页校验和External receipt指标。
-- 本实现没有改变默认Provider。ADR-0092随后关闭1m Raw容量/资源单样本；偏斜/并发/故障注入扩展矩阵、30样本codec、物理HDD与原生ARM64仍未关闭。
+- 本实现没有改变默认Provider。ADR-0092随后关闭1m Raw容量/资源单样本，ADR-0094完成x86-64虚拟盘30样本codec并拒绝默认切换；偏斜/并发/故障注入扩展矩阵、物理HDD与原生ARM64仍未关闭。

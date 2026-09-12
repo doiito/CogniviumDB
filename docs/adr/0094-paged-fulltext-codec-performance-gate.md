@@ -1,6 +1,6 @@
 # ADR-0094：分页全文codec性能门禁细节设计
 
-- 状态：Accepted；实现前冻结
+- 状态：x86-64持久虚拟盘30样本完成；两候选默认启用均被拒绝，物理HDD/ARM64开放
 - 日期：2026-09-12
 - 关联：ADR-0048、ADR-0066、ADR-0067、ADR-0078、ADR-0079、ADR-0092
 
@@ -44,3 +44,6 @@
 
 - 2026-09-12：实现同一分页全文performance target内的独立codec门禁。六case按样本轮换codec顺序并交替分布起点；每次使用新Provider、Runtime、Store、device governor和持久namespace。报告包含原始样本、配对95%区间、artifact/workspace ratio、完整plan/receipt/workspace、Provider页/CRC指标和process I/O。
 - `/dev/sdd1`持久ext4上的10k×1 smoke通过：两种分布内三codec的Any/All/Phrase/missing候选与score bits摘要完全相同，压缩页被真实读取并校验，所有scratch删除且Runtime/query/capacity used归零。该运行源码非clean-tree、每case仅1样本且physical read为零，只验证harness，不归档为性能证据。
+- clean-tree提交`5cd5242`的[100k×30原始报告](../performance-reports/2026-09-12-paged-fulltext-codec-100k.json)完成180次独立构建。两种分布内三codec的结果摘要完全相同，CRC与资源账本均通过；process storage read合计仅0～28 KiB，因此open/query仍是cache路径，不是物理HDD证据。
+- 重复分布中LZ4/Zstandard制品分别为Raw的71.32%/67.70%，build配对均值变化为-4.39%/-0.63%；但query分别回退18.14%/11.81%，95%区间为`[+6.09%, +33.53%]`/`[+0.13%, +28.07%]`，超过5%门槛。
+- 多样分布中LZ4/Zstandard制品只减少16.77%/19.02%，均未达到20%；Zstandard build均值回退11.15%，95%区间`[+4.56%, +21.01%]`，也超过10%门槛。虽然两候选open均因文件更小而改善，且多样分布query约改善7%，仍不能抵消全分布硬门槛失败。Raw默认保持不变。

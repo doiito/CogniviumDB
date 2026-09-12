@@ -40,7 +40,7 @@ producer在每个source handle不再使用后尽早删除对应scratch；删除�
 
 设备容量快照继续报告本次最后请求和全局峰值；External receipt另报告scratch与final事实。后续增加workspace计划上界与实际并发峰值，区分容量计划精度和累计写放大。
 
-实现门禁包括：全工作区测试、strict Clippy、production build、正式文档中立性、每文件少于3,000行；x86-64与ARM64都执行相同checked整数和字节格式测试。第二步收紧后重跑clean-tree 1m与偏斜/长文本样本，要求结果、三文件字节、CRC、receipt和错误边界不变，且新的预留仍不低于观测并发峰值。物理HDD cold/warm、30样本codec及两种原生架构性能仍独立裁决；本ADR不授权默认压缩、`io_uring`、Direct I/O或新的SIMD实现。
+实现门禁包括：全工作区测试、strict Clippy、production build、正式文档中立性、每文件少于3,000行；x86-64与ARM64都执行相同checked整数和字节格式测试。第二步收紧后重跑clean-tree 1m与偏斜/长文本样本，要求结果、三文件字节、CRC、receipt和错误边界不变，且新的预留仍不低于观测并发峰值。物理HDD cold/warm 30样本及两种原生架构性能仍独立裁决；本ADR不授权默认压缩、`io_uring`、Direct I/O或新的SIMD实现。
 
 ## 不采用
 
@@ -53,3 +53,4 @@ producer在每个source handle不再使用后尽早删除对应scratch；删除�
 
 - 2026-09-12：完成第一步。通用计划新增独立workspace上界，Local Store改用该值做设备预留，并在scratch/final每次写入前按emitter声明上界检查同时占盘量；低于单项、超过checked和及算术溢出均在staging前拒绝。
 - 成功收据新增实际workspace并发峰值并进入Runtime最大值指标；定向测试覆盖scratch与final共存越界、无可见generation、staging清理、capacity permit归零，以及Store最后请求严格等于workspace计划加Manifest envelope。分页全文和分页向量本轮仍声明两个单项之和，容量行为尚未收紧；第二步保持开放。
+- ADR-0094的100k×30报告为第二步提供了180个实际峰值样本：重复分布Raw计划4.72 GiB、实际均值116.01 MiB，约41.7倍；多样分布Raw计划5.03 GiB、实际均值183.58 MiB，约28.0倍。该证据确认优化价值，但样本最大值不是任意Analyzer的数学上界，不能直接作为新准入值；输出shape合同仍是收紧前提。
