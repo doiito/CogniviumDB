@@ -474,6 +474,37 @@ fn external_build_publishes_reopens_and_matches_buffered_bits_for_all_codecs() {
 }
 
 #[test]
+fn external_projection_never_increases_the_selected_workspace_plan() {
+    let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    let records = (0..200_u64)
+        .map(|ordinal| {
+            delta(
+                ordinal + 1,
+                "tenant-a",
+                &format!("long-{ordinal:04}"),
+                &("知识数据库系统 证据链 Agent-Reasoning İSTANBUL_42 ".repeat(32)
+                    + &format!("文档{ordinal:08}")),
+            )
+        })
+        .collect::<Vec<_>>();
+    let source =
+        ExternalSource::new_profiled(records, CommitSeq(200), &provider, &descriptor, &normalized);
+    let conservative = provider
+        .external_build_plan(&descriptor, &normalized, source.shape())
+        .unwrap();
+    let selected = provider
+        .external_build_plan_with_projection(
+            &descriptor,
+            &normalized,
+            source.shape(),
+            source.projection(),
+        )
+        .unwrap();
+
+    assert_eq!(selected, conservative);
+}
+
+#[test]
 fn empty_external_build_has_zero_logical_runs_and_three_reopenable_files() {
     let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
