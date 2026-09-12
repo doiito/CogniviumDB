@@ -18,7 +18,7 @@
 
 分页向量独立模块已实现run v1、受内存阈值约束的chunk稳定排序/同键winner、多轮固定fan-in最小堆归并、最终tombstone消除和builder侧scratch精确账本。reader按文件头/尾各一次、每页固定prefix一次加剩余header/payload连续extent一次读取；测试锁定`2 + 2×pages`调用数、固定跨架构digest、最大ID、多页、全部完整性层损坏、不同chunk/fan-in相同最终字节和空输入零scratch。全工作区测试通过。
 
-尚无Provider声明External，Engine不会选择该路径；最终data/directory/metadata流式producer、Engine惰性source、真实可用空间的跨任务inventory以及external专用I/O/阶段指标仍未实现。当前Store只执行配置上限与本次计划的保守准入，不能据此宣称第14.5节`required_free`全设备容量公式或外部归并生产门禁已经关闭。
+外部计划器已从source记录/内存上界、dimension、page、fan-in推导初始run、归并轮数、run/layout/branch共存scratch、最终三文件和chunk/merge/final内存峰值；所有算术checked，retained固定为零，策略容量不足在workspace调用前失败。尚无Provider声明External，Engine不会选择该路径；最终data/directory/metadata流式producer、Engine惰性source、真实可用空间的跨任务inventory以及external专用I/O/阶段指标仍未实现。当前Store只执行配置上限与本次计划的保守准入，不能据此宣称第14.5节`required_free`全设备容量公式或外部归并生产门禁已经关闭。
 
 ## 决策
 
