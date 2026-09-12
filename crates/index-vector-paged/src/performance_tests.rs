@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -40,6 +40,7 @@ struct CaseResult {
     query_samples: Vec<u64>,
     open_source_usage: ArtifactSourceUsage,
     query_source_usage: ArtifactSourceUsage,
+    source_backends: BTreeSet<&'static str>,
     result_digest: Digest,
     process: ProcessDelta,
     runtime_peak_bytes: usize,
@@ -90,6 +91,7 @@ fn persistent_paged_vector_codec_and_scan_profile() {
     environment["cache_state"] = json!(
         "range-open samples rotate file handles but do not evict host page cache; query samples are warm"
     );
+    environment["crc32"] = json!(cognivium_common::checksum::process_kernel().info());
 
     let workspace = tempfile::Builder::new()
         .prefix("paged-vector-hdd-")
@@ -256,6 +258,11 @@ fn run_case(
         )
         .unwrap();
     let sources = snapshot.clone();
+    let source_backends = sources
+        .files
+        .values()
+        .map(|file| file.source.backend_name())
+        .collect();
     let open_source_usage = source_usage(&sources);
     let index = runtime
         .open_range(&provider, descriptor, &normalized, snapshot)
@@ -302,6 +309,7 @@ fn run_case(
         query_samples,
         open_source_usage,
         query_source_usage,
+        source_backends,
         result_digest: result_digest.unwrap(),
         process: process_delta(process_before, process_after, io_before, io_after),
         runtime_peak_bytes,
@@ -479,6 +487,7 @@ fn case_json(result: &CaseResult) -> Value {
         "exact_query":distribution(&result.query_samples),
         "range_snapshot_source_usage":result.open_source_usage,
         "query_source_usage":result.query_source_usage,
+        "source_backends":result.source_backends,
         "query_source_bytes_per_scan":result.query_source_usage.read_bytes as f64 / SAMPLES as f64,
         "query_read_amplification":result.query_source_usage.read_bytes as f64
             / SAMPLES as f64 / result.data_bytes as f64,
