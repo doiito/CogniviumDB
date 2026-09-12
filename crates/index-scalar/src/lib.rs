@@ -292,7 +292,13 @@ impl Index for ScalarIndex {
 
 impl MutableIndex for ScalarIndex {
     fn apply_memory(&self, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
-        memory::apply(self.resident_bytes.load(Ordering::Acquire), deltas)
+        let data = self.read()?;
+        memory::apply(
+            self.resident_bytes.load(Ordering::Acquire),
+            data.documents.len(),
+            data.documents.capacity(),
+            deltas,
+        )
     }
 
     fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
@@ -1194,6 +1200,16 @@ mod tests {
     fn build_and_apply_memory_contracts_cover_actual_secondary_structures() {
         let provider_id = ProviderId::parse("scalar").unwrap();
         let provider = ScalarIndexProvider::new(provider_id.clone());
+        let single = numeric_delta(1, "tenant-a", "resource-1", "123.45");
+        let single_descriptor = descriptor(provider_id.clone());
+        let single_plan = provider
+            .build_memory(&single_descriptor, b"{}", std::slice::from_ref(&single))
+            .unwrap();
+        let mut single_builder = provider.create(single_descriptor, b"{}").unwrap();
+        single_builder.ingest(&[single]).unwrap();
+        let single_index = single_builder.finish().unwrap().index;
+        assert!(single_index.resident_memory_bytes().unwrap() <= single_plan.retained_bytes);
+
         let descriptor = descriptor(provider_id);
         let values = vec![
             numeric_delta(1, "tenant-a", "resource-1", "123.45"),
@@ -1219,5 +1235,28 @@ mod tests {
         let apply_plan = index.apply_memory(std::slice::from_ref(&update)).unwrap();
         index.apply(&[update]).unwrap();
         assert!(index.resident_memory_bytes().unwrap() <= apply_plan.retained_bytes);
+    }
+
+    #[test]
+    fn apply_memory_covers_every_document_hash_growth_boundary() {
+        let provider_id = ProviderId::parse("scalar").unwrap();
+        let provider = ScalarIndexProvider::new(provider_id.clone());
+        let index = provider
+            .create(descriptor(provider_id), b"{}")
+            .unwrap()
+            .finish()
+            .unwrap()
+            .index;
+        for sequence in 1..=512 {
+            let value = numeric_delta(
+                sequence,
+                "tenant-a",
+                &format!("resource-{sequence:04}"),
+                &sequence.to_string(),
+            );
+            let plan = index.apply_memory(std::slice::from_ref(&value)).unwrap();
+            index.apply(&[value]).unwrap();
+            assert!(index.resident_memory_bytes().unwrap() <= plan.retained_bytes);
+        }
     }
 }

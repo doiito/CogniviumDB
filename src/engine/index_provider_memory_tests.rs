@@ -126,7 +126,11 @@ fn provider_charge_is_visible_and_last_database_owner_releases_it() {
 fn online_provider_memory_rejection_precedes_publish_and_catalog_commit() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
-    db.ingest("tenant-a", "provider-memory-rejection", input())
+    let mut observation = input();
+    observation.text = (0..5_000)
+        .map(|ordinal| format!("token{ordinal:04} "))
+        .collect();
+    db.ingest("tenant-a", "provider-memory-rejection", observation)
         .unwrap();
     let startup_peak = db.metrics().unwrap().index_provider_memory.peak;
     drop(db);

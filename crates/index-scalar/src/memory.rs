@@ -1,6 +1,7 @@
 use cognivium_common::Result;
 use cognivium_index_api::memory::{
-    IndexMemoryEstimate, MemoryEstimator, checked_add, contract, index_deltas_memory_bytes,
+    HASH_ENTRY_OVERHEAD_V1, IndexMemoryEstimate, MemoryEstimator, checked_add, checked_mul,
+    contract, index_deltas_memory_bytes, to_u64,
 };
 use cognivium_index_api::{DeltaOperation, IndexDelta, OrderedScalar};
 
@@ -71,12 +72,20 @@ fn as_u64(value: usize) -> Result<u64> {
 
 pub(crate) fn build(deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
     let input = index_deltas_memory_bytes(deltas)?;
-    let retained = checked_add(INDEX_FIXED_V1, retained_growth(deltas)?)?;
+    let retained = checked_add(
+        INDEX_FIXED_V1,
+        checked_add(retained_growth(deltas)?, document_hash_bytes(0, 0, deltas)?)?,
+    )?;
     let peak = checked_add(checked_add(retained, input)?, prepared_bytes(deltas.len())?)?;
     IndexMemoryEstimate::new(peak, retained)
 }
 
-pub(crate) fn apply(current: u64, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
+pub(crate) fn apply(
+    current: u64,
+    document_len: usize,
+    document_capacity: usize,
+    deltas: &[IndexDelta],
+) -> Result<IndexMemoryEstimate> {
     if deltas
         .iter()
         .all(|delta| delta.operation == DeltaOperation::Noop)
@@ -84,7 +93,13 @@ pub(crate) fn apply(current: u64, deltas: &[IndexDelta]) -> Result<IndexMemoryEs
         return Ok(IndexMemoryEstimate::retained(current));
     }
     let input = index_deltas_memory_bytes(deltas)?;
-    let retained = checked_add(current, retained_growth(deltas)?)?;
+    let retained = checked_add(
+        current,
+        checked_add(
+            retained_growth(deltas)?,
+            document_hash_bytes(document_len, document_capacity, deltas)?,
+        )?,
+    )?;
     let peak = checked_add(checked_add(retained, input)?, prepared_bytes(deltas.len())?)?;
     IndexMemoryEstimate::new(peak, retained)
 }
@@ -100,11 +115,6 @@ fn retained_growth(deltas: &[IndexDelta]) -> Result<u64> {
 
 fn upsert_growth(delta: &IndexDelta) -> Result<u64> {
     let mut value = MemoryEstimator::new();
-
-    // HashMap capacity is deliberately budgeted at two stable slots per new
-    // document. Rust's table keeps capacity below that bound at supported
-    // load factors, including small tables.
-    value.add_hash_entries(2)?;
     add_len_strings(
         &mut value,
         [delta.tenant.as_str(), delta.resource_id.as_str()],
@@ -155,6 +165,21 @@ fn upsert_growth(delta: &IndexDelta) -> Result<u64> {
     value.add(INTERVAL_NODE_V1)?;
     value.add_string_len(delta.resource_id.as_str().len())?;
     Ok(value.bytes())
+}
+
+fn document_hash_bytes(
+    document_len: usize,
+    document_capacity: usize,
+    deltas: &[IndexDelta],
+) -> Result<u64> {
+    let upserts = deltas
+        .iter()
+        .filter(|delta| delta.operation == DeltaOperation::Upsert)
+        .count();
+    let target_documents = checked_add(to_u64(document_len)?, to_u64(upserts)?)?;
+    let maximum_capacity = checked_mul(target_documents, 3)?;
+    let additional_slots = maximum_capacity.saturating_sub(to_u64(document_capacity)?);
+    checked_mul(additional_slots, HASH_ENTRY_OVERHEAD_V1)
 }
 
 fn add_scalar(value: &mut MemoryEstimator, scalar: &OrderedScalar) -> Result<()> {
