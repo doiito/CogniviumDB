@@ -98,6 +98,8 @@ HDD 存储与性能验收以 [ADR-0048](docs/adr/0048-hdd-profile-and-checksum-c
 
 [ADR-0093](docs/adr/0093-external-build-lifetime-capacity.md)进一步把External的scratch单项硬帽、final单项硬帽和生命周期同时占盘上界分离。Store在staging前按workspace上界做同设备预留，并在每次写入前用emitter声明值失败关闭；实际workspace并发峰值进入收据与Runtime指标。当前Provider仍使用保守和式，分页全文的阶段化上界与Analyzer输出shape收紧尚未完成，不能把新字段误称为已降低空间需求。
 
+[ADR-0094](docs/adr/0094-paged-fulltext-codec-performance-gate.md)定义分页全文Raw/LZ4-fast/Zstandard-level1在重复与多样文本上的100k×30交替门禁，统一记录构建、VerifiedRange open、四类查询、CRC/codec逻辑工作量、process I/O和结果摘要。10k×1持久ext4 smoke已验证六case工具与账本；clean-tree 30样本、物理HDD及原生ARM64尚未执行，Raw默认不变。
+
 [ADR-0084](docs/adr/0084-coalesced-deferred-group-metadata.md) 已实现 Columnar v3 minor-1 的校验绑定 metadata-prefix、minor-0 兼容读取和受父预算约束的连续 tail read。无 membership 的新文件每组 deferred source call 从6次降为3次，旧文件继续走显式兼容路径；full reader会独立复核声明长度，伪造长度、未知版本、CRC/shape、内存拒绝与重试均失败关闭。LocalStorage/Engine公开新旧group及metadata bytes指标；页格式、压缩算法、CRC-32/IEEE多项式、payload延迟校验和I/O backend均未改变。[持久虚拟 ext4 A/B](docs/STORAGE_METADATA_PREFIX_VERIFICATION.md)已证明精确调用/字节下降且 8/9 个配对时延区间改善；物理HDD、cold cache、完整数据库、原生ARM64和长稳证据仍保持开放，也不据此启用adaptive压缩、自定义SIMD、`io_uring`或Direct I/O。
 
 [ADR-0075](docs/adr/0075-bounded-page-coalesced-point-batch.md) 增加有界 `get_rows`：快照层保留输入顺序与重复 ID，文件视图按 Delta→Run→Base 和 tombstone 规则选择唯一 winner，列式层对同 group 权威 metadata 单读，并仅合并实际请求的相同/相邻 payload page；稀疏请求不跨未请求 gap。行数、保守物化峰值和 deadline 均在读取前或批次边界 fail closed，现有单点 `get_row` 保持独立路径。[批量点查验证记录](docs/STORAGE_POINT_BATCH_VERIFICATION.md)给出持久 ext4 的 30 对 A/B、调用计数与适用边界；结果证明热缓存下消除了重复工作，但不替代物理 HDD、并发维护或 ARM64 性能认证。
