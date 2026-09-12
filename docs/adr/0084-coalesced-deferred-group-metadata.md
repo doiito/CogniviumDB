@@ -1,6 +1,6 @@
 # ADR-0084：校验绑定的 Row-group Metadata 连续读取
 
-- 状态：Implemented；本地正确性/兼容门禁通过，持久介质性能记录待独立提交
+- 状态：Implemented；本地正确性/兼容门禁与持久虚拟 ext4 组件 A/B 通过，物理 HDD/原生 ARM64 门禁保持开放
 - 日期：2026-09-12
 - 关联：ADR-0031、0048、0066～0069、0075～0079；HDD 存储结构评审中的页/extent 分离与延迟物化要求
 
@@ -121,6 +121,8 @@ prefix buffer 只在一个 group 解析期间存在。reservation 大小为精�
 默认 writer 切换门槛：完整 Database reopen 的 paired mean 95%区间上界不高于+2%，且16/128/1,024-group至少一项证明均值改善；目标HDD P95/P99不得回归超过5%。若只在warm虚拟盘上成立，只能声明软件调用减少，不能声明机械盘寻道或cold-start达标。
 
 本 ADR 不据此启用adaptive压缩、`io_uring`、Direct I/O、自定义SIMD或更高queue depth。后续I/O backend必须在相同minor-1字节、CRC/codec、内存、取消、deadline和durability语义下单独A/B；blocking positioned backend始终保留为portable fallback。
+
+[验证记录](../STORAGE_METADATA_PREFIX_VERIFICATION.md)保存 revision `bb33f3d` 的原始持久 ext4 报告与 SHA-256。Raw/LZ4/Zstandard × 1/16/128 groups 的确定性门槛全部通过：总 source calls 精确从 `4 + 6g` 降为 `4 + 3g`，source bytes 每组减少 32 bytes，metadata/skipped payload 和查询 oracle 相同。30 对批处理样本中 8/9 项的配对均值 95% 区间上界低于零；Raw/1 group 均值为 -5.63%，区间为 -10.06%～+0.20%，不声明显著改善。该设备是 warm-cache Virtual Disk，physical read bytes 为零，故不关闭物理 HDD、cold cache、完整 Database、1,024 groups、维护干扰或原生 ARM64 门禁。
 
 ## 不采用的方案
 

@@ -6,7 +6,7 @@ Columnar 测试以可变 counting source 对拍 full/deferred 的 Raw/adaptive�
 
 持久 A/B 设置非 tmpfs 的 `COGNIVIUM_DEFERRED_OPEN_ROOT` 和尚不存在的 `COGNIVIUM_DEFERRED_OPEN_REPORT`，运行 `cargo test --locked --offline --profile production -p cognivium-storage-local deferred_open_bench::persistent_manifest_bound_open_ab -- --ignored --exact --nocapture`。用例执行 Raw/adaptive × 1/16/128 groups × 30 对交替样本，保留完整 P50/P95/P99、配对区间、source/process I/O、跳过的页/bytes 与环境；physical read 为零时不得解释为 HDD cold-start。详见 [STORAGE_DEFERRED_OPEN_VERIFICATION.md](STORAGE_DEFERRED_OPEN_VERIFICATION.md)。
 
-v3 minor-0/minor-1 metadata读取A/B设置持久的`COGNIVIUM_METADATA_PREFIX_ROOT`和不存在的`COGNIVIUM_METADATA_PREFIX_REPORT`，运行`cargo test --locked --offline --profile production -p cognivium-storage-columnar format_v3::metadata_bench::persistent_minor0_minor1_metadata_open_ab -- --ignored --exact --nocapture`。用例执行Raw/LZ4/Zstandard × 1/16/128 groups × 30对，锁定旧/新格式相同行语义、相同文件长度、跳过payload一致、每group调用6→3及重复32-byte page header消除；warm或虚拟盘结果不替代物理HDD和原生ARM64门禁。
+v3 minor-0/minor-1 metadata读取A/B设置持久的`COGNIVIUM_METADATA_PREFIX_ROOT`和不存在的`COGNIVIUM_METADATA_PREFIX_REPORT`，运行`cargo test --locked --offline --profile production -p cognivium-storage-columnar format_v3::metadata_bench::persistent_minor0_minor1_metadata_open_ab -- --ignored --exact --nocapture`。用例执行Raw/LZ4/Zstandard × 1/16/128 groups × 30对，锁定旧/新格式相同行语义、相同文件长度、跳过payload一致、每group调用6→3及重复32-byte page header消除，并覆盖声明长度/CRC/shape、父内存准入、短读重试、释放、跨CRC kernel和Engine restart指标。[持久组件A/B](STORAGE_METADATA_PREFIX_VERIFICATION.md)只记录非tmpfs的warm虚拟ext4结果，不替代物理HDD cold-cache或原生ARM64门禁。
 
 ## WAL v2 与旧格式切换（ADR-0055）
 
