@@ -73,6 +73,8 @@ mod cli_tests {
             "1073741824",
             "--index-provider-memory-bytes",
             "1610612736",
+            "--paged-vector-query-memory-bytes",
+            "268435456",
             "--storage-metadata-scan-memory-bytes",
             "50331648",
             "--device-io-label",
@@ -107,6 +109,7 @@ mod cli_tests {
         assert_eq!(resources.page_codec_session_hard_bytes, 402_653_184);
         assert_eq!(resources.index_artifact_load_hard_bytes, 1_073_741_824);
         assert_eq!(resources.index_provider_memory_hard_bytes, 1_610_612_736);
+        assert_eq!(resources.paged_vector_query_memory_hard_bytes, 268_435_456);
         assert_eq!(resources.io.device_label, "hdd-0");
         assert_eq!(resources.io.max_inflight_operations, 2);
         assert_eq!(resources.io.max_inflight_bytes, 2_097_152);
@@ -360,6 +363,12 @@ struct StorageTuning {
         default_value_t = 2_usize * 1024 * 1024 * 1024
     )]
     index_provider_memory_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_PAGED_VECTOR_QUERY_MEMORY_BYTES",
+        default_value_t = 256_usize * 1024 * 1024
+    )]
+    paged_vector_query_memory_bytes: usize,
     #[arg(
         long,
         env = "COGNIVIUM_DEVICE_IO_LABEL",
@@ -692,6 +701,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 page_codec_session_memory_bytes = storage.page_codec_session_memory_bytes,
                 index_artifact_load_memory_bytes = storage.index_artifact_load_memory_bytes,
                 index_provider_memory_bytes = storage.index_provider_memory_bytes,
+                paged_vector_query_memory_bytes = storage.paged_vector_query_memory_bytes,
                 device_io_label = storage.device_io_label,
                 device_io_inflight_operations = storage.device_io_inflight_operations,
                 device_io_inflight_bytes = storage.device_io_inflight_bytes,
@@ -761,6 +771,7 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.resources.page_codec_session_hard_bytes = tuning.page_codec_session_memory_bytes;
     config.resources.index_artifact_load_hard_bytes = tuning.index_artifact_load_memory_bytes;
     config.resources.index_provider_memory_hard_bytes = tuning.index_provider_memory_bytes;
+    config.resources.paged_vector_query_memory_hard_bytes = tuning.paged_vector_query_memory_bytes;
     config.resources.io.device_label = tuning.device_io_label.clone();
     config.resources.io.max_inflight_operations = tuning.device_io_inflight_operations;
     config.resources.io.max_inflight_bytes = tuning.device_io_inflight_bytes;

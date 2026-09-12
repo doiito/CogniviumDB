@@ -1,0 +1,93 @@
+use super::*;
+
+#[test]
+fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let base = db
+        .ingest("tenant-a", "paged-vector-base", super::tests::input())
+        .unwrap();
+    let claim_id = base.claim_ids[0].clone();
+
+    db.build_index_generation(
+        "system",
+        "build-paged-vector-2",
+        &IndexBuildRequest {
+            index_id: "claim-vector".into(),
+            provider: "builtin.vector.paged-exact".into(),
+            config: serde_json::json!({
+                "dimension": 2,
+                "data_page_bytes": 16 * 1024,
+                "directory_leaf_bytes": 16 * 1024,
+                "compression": "adaptive_lz4_fast"
+            }),
+        },
+    )
+    .unwrap();
+    db.activate_index_generation(
+        "system",
+        "claim-vector",
+        "activate-paged-vector-2",
+        &IndexActivationRequest {
+            generation: 2,
+            expected_active_generation: None,
+        },
+    )
+    .unwrap();
+
+    let request = RetrievalRequest {
+        query: "knowledge graph".into(),
+        query_vector: vec![1.0, 0.0],
+        max_hops: 1,
+        max_candidates: 10,
+        max_evidence: 10,
+        valid_time: Some(1),
+        snapshot_seq: None,
+    };
+    let result = db.retrieve("tenant-a", &request).unwrap();
+    assert!(result.facts.iter().any(|fact| fact.claim.id == claim_id));
+    assert_eq!(result.trace.vector_index_generation, 2);
+    let generation = db
+        .index_generations("system", "claim-vector")
+        .unwrap()
+        .into_iter()
+        .find(|record| record.state == LifecycleState::Active)
+        .unwrap();
+    assert_eq!(
+        generation.descriptor.provider.as_str(),
+        "builtin.vector.paged-exact"
+    );
+    assert!(generation.artifact.is_some());
+    let metrics = db.metrics().unwrap();
+    assert!(metrics.paged_vector_query_memory_admissions_total > 0);
+    assert_eq!(metrics.paged_vector_query_memory.used, 0);
+    assert_eq!(metrics.paged_vector_query_memory_rejections, 0);
+    drop(db);
+
+    let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let metrics = reopened.metrics().unwrap();
+    assert_eq!(metrics.index_artifact_opens_total, 1);
+    assert_eq!(metrics.index_artifact_fallbacks_total, 0);
+    assert_eq!(metrics.claim_vector_index_generation, 2);
+    assert!(
+        reopened
+            .retrieve("tenant-a", &request)
+            .unwrap()
+            .facts
+            .iter()
+            .any(|fact| fact.claim.id == claim_id)
+    );
+}
+
+#[test]
+fn paged_vector_query_memory_limit_is_validated_before_directory_creation() {
+    let root = std::env::current_dir().unwrap().join(format!(
+        ".invalid-paged-vector-memory-{}",
+        uuid::Uuid::now_v7()
+    ));
+    let mut config = DatabaseConfig::new(&root);
+    config.resources.paged_vector_query_memory_hard_bytes = 0;
+    let error = Database::open(config).unwrap_err();
+    assert!(matches!(error, Error::InvalidInput(_)));
+    assert!(!root.exists());
+}

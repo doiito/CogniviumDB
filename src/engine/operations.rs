@@ -124,6 +124,7 @@ impl Database {
         })?;
         let artifact_load_memory = self.artifact_store.load_memory_snapshot();
         let index_provider_memory = self.index_memory.snapshot();
+        let paged_vector_query_memory = self.paged_vector_query_memory.snapshot();
         Ok(MetricsSnapshot {
             commit_seq: state.commit_seq,
             observations: state.observations.len(),
@@ -189,6 +190,9 @@ impl Database {
             index_provider_apply_memory_admissions_total: index_provider_memory.apply_admissions,
             index_provider_memory_rejections: index_provider_memory.rejections,
             index_provider_memory_contract_violations: index_provider_memory.contract_violations,
+            paged_vector_query_memory: paged_vector_query_memory.memory,
+            paged_vector_query_memory_admissions_total: paged_vector_query_memory.admissions,
+            paged_vector_query_memory_rejections: paged_vector_query_memory.rejections,
             index_generations_reclaimed_total: self
                 .metrics
                 .index_generations_reclaimed

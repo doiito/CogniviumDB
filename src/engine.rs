@@ -27,6 +27,9 @@ use cognivium_index_graph::GraphIndexProvider;
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_runtime::{GovernedBuildOutput, IndexMemoryRuntime};
 use cognivium_index_scalar::ScalarIndexProvider;
+use cognivium_index_vector_paged::{
+    PagedVectorIndexProvider, PagedVectorQueryMemory, PagedVectorResources,
+};
 use cognivium_page_codec::{PageCodecMemorySnapshot, PageCodecRuntime};
 use cognivium_query::{
     AccessConstraint, AccessMethod, AccessPathCandidate, BoundPredicate, BoundProjection,
@@ -79,6 +82,8 @@ mod initialization;
 mod initialization_tests;
 mod knowledge;
 mod operations;
+#[cfg(test)]
+mod paged_vector_tests;
 mod persistence;
 #[cfg(all(test, feature = "fault-injection"))]
 mod publication_tests;
@@ -247,6 +252,9 @@ pub struct MetricsSnapshot {
     pub index_provider_apply_memory_admissions_total: u64,
     pub index_provider_memory_rejections: u64,
     pub index_provider_memory_contract_violations: u64,
+    pub paged_vector_query_memory: cognivium_common::MemoryUsage,
+    pub paged_vector_query_memory_admissions_total: u64,
+    pub paged_vector_query_memory_rejections: u64,
     pub index_generations_reclaimed_total: u64,
     pub index_reclaim_lease_skips_total: u64,
     pub index_artifact_physical_pending_total: u64,
@@ -429,6 +437,7 @@ pub struct Database {
     index_registry: Arc<IndexRegistry>,
     artifact_store: LocalArtifactStore,
     index_memory: IndexMemoryRuntime,
+    paged_vector_query_memory: PagedVectorQueryMemory,
     retained_indexes: Mutex<RetainedIndexHandles>,
     rebuild_queue: Mutex<BTreeMap<IndexId, PendingRebuild>>,
     storage: LocalStorage,
@@ -497,6 +506,8 @@ impl Database {
         let artifact_load_memory =
             index_resources::artifact_load_memory(&resource_governor, &config)?;
         let index_memory = index_resources::provider_memory(&resource_governor, &config)?;
+        let paged_vector_query_memory =
+            index_resources::paged_vector_query_memory(&resource_governor, &config)?;
         let page_codecs = PageCodecRuntime::with_builtins(
             resource_governor
                 .memory_pool(config.resources.page_codec_session_hard_bytes)
@@ -611,7 +622,16 @@ impl Database {
         let (state, recovery_stats) = proof.restore(&config, &wal, &storage)?;
         let artifact_recovery =
             reconcile_reclaimed_artifacts(&state, &artifact_store, None).map_err(index_error)?;
-        let indexes = build_indexes(&state, &artifact_store, &index_memory)?;
+        let paged_vector_resources = PagedVectorResources {
+            page_codecs: page_codecs.clone(),
+            query_memory: paged_vector_query_memory.clone(),
+        };
+        let indexes = build_indexes(
+            &state,
+            &artifact_store,
+            &index_memory,
+            &paged_vector_resources,
+        )?;
         drop(artifact_io_scope);
         let mut retained_indexes = BTreeMap::new();
         for index in [
@@ -685,6 +705,7 @@ impl Database {
             index_registry: indexes.registry,
             artifact_store,
             index_memory,
+            paged_vector_query_memory,
             retained_indexes: Mutex::new(retained_indexes),
             rebuild_queue: Mutex::new(indexes.pending_rebuilds),
             storage,

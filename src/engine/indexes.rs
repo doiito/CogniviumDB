@@ -913,6 +913,7 @@ pub(super) fn build_indexes(
     state: &State,
     artifact_store: &dyn ArtifactStore,
     index_memory: &IndexMemoryRuntime,
+    paged_vector_resources: &PagedVectorResources,
 ) -> Result<BuiltIndexes> {
     let registry = Arc::new(IndexRegistry::default());
     let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
@@ -948,6 +949,12 @@ pub(super) fn build_indexes(
         .register(Arc::new(AnnIndexProvider::new(
             ProviderId::parse("builtin.ann").map_err(index_error)?,
             vector_algorithms,
+        )))
+        .map_err(index_error)?;
+    registry
+        .register(Arc::new(PagedVectorIndexProvider::new(
+            ProviderId::parse("builtin.vector.paged-exact").map_err(index_error)?,
+            paged_vector_resources.clone(),
         )))
         .map_err(index_error)?;
     let claim_id = IndexId::parse("claim-current").map_err(index_error)?;
@@ -1311,7 +1318,7 @@ pub(super) fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Resu
     match (index_id.as_str(), provider_id.as_str()) {
         ("claim-current", "builtin.memory.hybrid") => Ok(Domain::Claim),
         ("claim-fulltext", "builtin.bm25") => Ok(Domain::Claim),
-        ("claim-vector", "builtin.ann") => Ok(Domain::Claim),
+        ("claim-vector", "builtin.ann" | "builtin.vector.paged-exact") => Ok(Domain::Claim),
         ("claim-graph", "builtin.graph.csr-csc") => Ok(Domain::Claim),
         ("resource-current", "builtin.scalar") => Ok(Domain::Resource),
         _ => Err(Error::InvalidInput(
@@ -1746,8 +1753,10 @@ pub(super) fn validate_index_generation(generation: &GenerationRecord) -> Result
                 && generation.artifact.is_some()
         }
         "claim-vector" => {
-            generation.descriptor.provider.as_str() == "builtin.ann"
-                && generation.descriptor.domain == Domain::Claim
+            matches!(
+                generation.descriptor.provider.as_str(),
+                "builtin.ann" | "builtin.vector.paged-exact"
+            ) && generation.descriptor.domain == Domain::Claim
                 && generation.artifact.is_some()
         }
         "claim-graph" => {
