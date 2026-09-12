@@ -8,6 +8,10 @@
 
 声明 purpose/workspace 约束的请求必须分别携带 `X-Cognivium-Purpose`/`X-Cognivium-Workspace`。业务端点在 body 提取前检查细粒度 action；401 带 `WWW-Authenticate: Bearer`，401/403 均带 `Cache-Control: no-store`。`/metrics` 需要 `metrics.read`，其 `authorization` 子对象提供 attempts/authenticated/authorized/unauthorized/forbidden/expired/constraint-denied 和配置 generation 的无高基数计数。`/health/live` 与 `/health/ready` 是仅有的匿名端点。当前静态 provider 不代替 TLS/mTLS、短期签名 token、行级 ABAC、KMS 或外部不可变审计；这些边界仍按 [ADR-0085](adr/0085-extensible-request-authorization-boundary.md) 保持开放。
 
+`POST /v1/memories/search` 在读取 body 前要求 `memory.read`。current durable head 上可组合 `memory-fulltext` 与 `memory-temporal` 的 text/agent/kind/event-time 候选；历史 snapshot 必须从 Memory system interval 权威扫描。无论访问路径如何，tenant、删除、TTL 与全部 predicate 都重新复核。`max_candidates` 同时约束 Provider 候选总量和 authority scan，`deadline_ms` 覆盖完整请求；超限或超时不返回部分结果。任一 stale watermark、domain/capability 不匹配、Provider 错误或可能截断都会丢弃整个索引计划并从 authority 起点重做，trace 的 `fallback_reason` 用于诊断，不能作为业务分支条件。
+
+监控 `memory_fulltext_index_generation/delta_seq`、`memory_temporal_index_generation/delta_seq` 以及 `memory_searches_total`、`memory_index_plans_total`、`memory_index_fallbacks_total`、`memory_index_candidates_total`、`memory_authority_examined_total`、`memory_authority_matched_total`、`memory_expired_filtered_total`、`memory_deadline_rejections_total`、`memory_budget_rejections_total`。两个 watermark 应与 durable head 同步；持续 fallback 先检查 index health/rebuild queue 与 generation，不得通过关闭 authority 复核恢复吞吐。current index 是 resident CPU 路径，不能把它的 warm latency称为 HDD 读取性能；重启、制品打开/构建、checkpoint 和备份必须按介质指标另测。
+
 `--crc32-kernel auto|portable|hardware` / `COGNIVIUM_CRC32_KERNEL` 是全局选项，适用于 serve、verify、checkpoint 和 backup。默认 auto 复用已审计依赖的运行时选择；portable 禁用可选 CRC 加速，供兼容和诊断；hardware 要求可用 capability，自检/能力失败直接拒绝启动。策略在首次存储使用前固定，运行中不可切换。服务启动输出 `crc32_policy/kernel/hardware_available/fallback_reason`；小块仍可能由所选依赖采用表算法，不能把 backend 名称解释成每条记录都执行 SIMD。库用户可在打开数据库前调用 `common::checksum::configure`，默认不配置即 auto。
 
 三种策略写入完全相同的 IEEE CRC，切换策略或 x64/ARM64 恢复不要求格式迁移；CRC32C 不是可替换选项。Raw 页去重校验不会取消 decoded CRC 验证；压缩页仍分别校验前后字节。自检不能替代文件完整性验证、备份和故障测试。

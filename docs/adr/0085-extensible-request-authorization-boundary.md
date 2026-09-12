@@ -185,6 +185,6 @@ Engine 不依赖 axum/header/token parser；authorization 模块不依赖 storag
 
 ## 当前完成判定
 
-第一阶段已在实现 `ff50d1666f3fb7aa8a3e7d65e8a9268992a5ba74` 接入静态 provider、全部 46 个业务 handler 的 action extractor、角色/allow/deny、时间与请求上下文约束、metrics、canonical context digest、结构门禁和 legacy E2E。x86-64 production benchmark 的 64-entry 最慢 batch-mean P99 为 490 ns；完整数据、环境、命令和诚实边界见[请求授权验证记录](../AUTHORIZATION_VERIFICATION.md)。
+第一阶段已接入静态 provider、当前全部47个业务handler的action extractor、角色/allow/deny、时间与请求上下文约束、metrics、canonical context digest、结构门禁和legacy E2E。x86-64 production benchmark 的64-entry最慢batch-mean P99为490 ns；完整数据、环境、命令和诚实边界见[请求授权验证记录](../AUTHORIZATION_VERIFICATION.md)。
 
 mTLS/OIDC、热更新与撤销、行级 ABAC/planner rewrite、KMS、外部不可变审计、break-glass、typed SDK context helper、渗透测试和原生 ARM64 证据未完成，组合安全需求继续为 `Partial`。

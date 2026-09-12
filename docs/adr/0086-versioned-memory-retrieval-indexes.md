@@ -155,4 +155,4 @@ Engine metrics 增加 current memory count、version count、fulltext/temporal g
 
 ## 当前完成判定
 
-本 ADR 只完成设计冻结。model、authority search、两个 index、故障/恢复/E2E、性能报告和双原生架构证据完成前，durable Agent memory 保持 `Partial`；TTL reaper、巩固/反馈、法规擦除和 backup 删除追踪不在本切片完成范围内。
+兼容 model、authority search、两个逻辑 index、provider-neutral generation 生命周期、联合 planner、完整回退、trace/metrics、HTTP/OpenAPI、Rust/Go/Java/C ABI、恢复与持久目录 E2E 已实现；证据见 [Memory 检索验证记录](../MEMORY_RETRIEVAL_VERIFICATION.md)。持久虚拟ext4上的100k resident选择性门禁达到46.86倍P95和0.1% authority复核，但默认2 GiB build admission、1m/低选择率/干扰、物理HDD cold/warm和本提交原生ARM64结果尚未完成，因此durable Agent memory仍保持`Partial`。TTL reaper、巩固/反馈、法规擦除和backup删除追踪不在本切片完成范围内。

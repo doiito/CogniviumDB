@@ -1,0 +1,144 @@
+{
+  "environment": {
+    "architecture": "x86_64",
+    "benchmark_root": "/dev-data/ai-test/project_report/td_agent/CogniviumDB/target/memory-search-bench-root",
+    "cache_state": "warm resident authority and indexes; persistent BM25 build/publish/open measured separately",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8",
+    "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Core(TM) i9-14900KF\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                6374.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves umip gfni vaes vpclmulqdq rdpid fsrm md_clear flush_l1d arch_capabilities\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                32 MiB (16 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+    "devices": "NAME   TYPE   SIZE ROTA MODEL\nsda    disk 356.9M    1 Virtual Disk\nsdb    disk 159.4M    1 Virtual Disk\nsdc    disk    24G    1 Virtual Disk\nsdd    disk   3.4T    1 Virtual Disk\n└─sdd1 part   3.4T    1 \nsde    disk     1T    1 Virtual Disk",
+    "hardware_counters": "not collected",
+    "host_exclusive": false,
+    "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+    "mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "source_revision": "3cc2261521d804a38ce799a5ef6ed5b873f90428",
+    "timestamp": "2026-09-12T11:53:25Z"
+  },
+  "fixture": {
+    "agents": 1000,
+    "fixture_install": "test-only in-memory authority load; deliberately excludes WAL/fsync ingestion cost",
+    "fixture_install_ns": 447158797,
+    "kinds": 4,
+    "needle_every": 1000,
+    "provider_memory_admission_bytes": 34359738368,
+    "records": 100000
+  },
+  "kind": "memory_search_resident_index_scan_ab",
+  "limitations": [
+    "query arms are warm resident CPU paths, not physical HDD query latency",
+    "persistent virtual storage is not certified physical HDD",
+    "fixture loading bypasses WAL to isolate query and artifact build/open costs",
+    "single process, tenant and query shape; no concurrent writes, rebuild, backup or checkpoint",
+    "native ARM64 and physical HDD cold/warm gates remain open"
+  ],
+  "persistent_artifact": {
+    "build_ns": 2403011085,
+    "bytes": 19603107,
+    "open_ns": 653723696,
+    "process_io": {
+      "physical_read_bytes": 0,
+      "physical_write_bytes": 19615744,
+      "read_calls": 29,
+      "write_calls": 21
+    },
+    "publish_ns": 749342895
+  },
+  "query": {
+    "batches": 30,
+    "indexed": {
+      "p50_ns": 14878799,
+      "p95_ns": 18831700,
+      "p99_ns": 24465699,
+      "samples_ns": [
+        15825299,
+        16573200,
+        18003099,
+        15000299,
+        12223900,
+        16396100,
+        14958899,
+        13066000,
+        13610999,
+        24465699,
+        14524799,
+        15650599,
+        14878799,
+        15695399,
+        14010599,
+        16497999,
+        15447099,
+        14226400,
+        13935400,
+        13340200,
+        12912700,
+        18691300,
+        14129600,
+        18831700,
+        14356400,
+        16199300,
+        14430400,
+        14137901,
+        13965900,
+        16041600
+      ]
+    },
+    "indexed_relative_to_scan": {
+      "lower": -0.9852435424027354,
+      "mean_relative_change": -0.9839691660747044,
+      "replicates": 2000,
+      "upper": -0.9826317932503665
+    },
+    "oracle": "every timed response and stable order equals authority-scan response",
+    "predicate": "text + agent + kind + half-open event-time range",
+    "process_io": {
+      "physical_read_bytes": 0,
+      "physical_write_bytes": 0,
+      "read_calls": 4,
+      "write_calls": 0
+    },
+    "queries_per_arm_per_batch": 16,
+    "result_count": 1,
+    "result_digest": {
+      "algorithm": "blake3",
+      "value": "822b38254add13f4ded26ec3219ae91744501ea3dbd3e54ba649f04f0a5d9b3b"
+    },
+    "scan": {
+      "p50_ns": 962757916,
+      "p95_ns": 1281590457,
+      "p99_ns": 1314565690,
+      "samples_ns": [
+        689552996,
+        909587778,
+        860659974,
+        822470676,
+        984781970,
+        799205076,
+        859967074,
+        878308474,
+        964200371,
+        1281590457,
+        868949657,
+        998229451,
+        863651657,
+        1056030048,
+        1279850637,
+        1212034240,
+        1174337742,
+        1176929082,
+        1314565690,
+        1215737890,
+        943333592,
+        826051293,
+        792044894,
+        788615393,
+        930600193,
+        965655713,
+        962757916,
+        1080849517,
+        1067812617,
+        1073057818
+      ]
+    }
+  },
+  "validation_tier": "100k-regression-candidate",
+  "version": 1
+}

@@ -1,6 +1,6 @@
 # C ABI v1 验证记录
 
-- 日期：2026-09-11
+- 日期：2026-09-12
 - 设计：[ADR-0077](adr/0077-versioned-client-sdk-and-c-abi.md)
 - 实现：`crates/ffi`、`crates/ffi/include/cogniviumdb.h`
 - 本地环境：Linux x86-64；仓库 `target/` 持久路径
@@ -18,7 +18,7 @@ ABI 只有 5 个导出 symbol。数据库对象由单调、不复用的非零 64
 `./scripts/check-client-abi.sh` 在本地通过：
 
 - 13 个 Rust 测试覆盖空/非法 pointer、未知 operation、invalid handle、1,000 个单调 handle、registry entry limit、buffer 篡改/复制释放、输入/结果/retained hard limit、真实 open/execute/close/reopen、并发 close/execute；
-- 13 个 ABI v1 operation ID 对真实 Engine 路径逐项执行：query、ingest、GraphRAG、answer verification、Resource CRUD/search、Memory 写读删、Outbox read/ack；
+- 14 个 ABI v1.1 operation ID 对真实 Engine 路径逐项执行：query、ingest、GraphRAG、answer verification、Resource CRUD/search、Memory 写读删与联合 search、Outbox read/ack；minor 从 0 升至 1，原 1～13 数值不变；
 - committed manifest 与 Rust 数值对拍；C11 与 C++17 header 在 `-Wall -Wextra -Wpedantic -Werror` 下通过；
 - production `cdylib` 导出 symbol 与 allowlist 完全一致；C consumer 对 shared/static library 均完成写入、buffer 释放、防重复释放、close、reopen 和持久读回；
 - AddressSanitizer/UndefinedBehaviorSanitizer consumer 通过。

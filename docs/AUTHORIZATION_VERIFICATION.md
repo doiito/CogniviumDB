@@ -12,7 +12,7 @@
 
 - `api::AuthorizationProvider` 是 object-safe、`Send + Sync` 的注入 SPI；`router_with_authorizer` 不依赖具体 token 格式。静态 `ApiKeys` provider 只在解析期间接触配置 key，常驻 entry 保存 BLAKE3 摘要、tenant、subject、effective capability 与有界约束；`Debug` 不输出 key、摘要或约束值。
 - 22 个 action 覆盖 metrics、knowledge、schema、semantic、resource、memory、provenance、receipt、event、query、retrieval、index 和 audit。reader/writer/schema-admin/index-admin/auditor/operator/owner 展开后与显式 allow 取交集，再应用 deny；空权限和未知/重复配置启动失败。
-- 每个 action extractor 使用 `FromRequestParts`，且在唯一 `Json` body extractor 之前。结构门禁从真实 router 枚举 handler，当前证明 46 个业务 handler 恰好声明一个 action；live/ready 是唯一匿名 allowlist。
+- 每个 action extractor 使用 `FromRequestParts`，且在唯一 `Json` body extractor 之前。结构门禁从真实 router 枚举 handler，当前证明 47 个业务 handler恰好声明一个 action；live/ready 是唯一匿名 allowlist。
 - token 时间使用半开区间；purpose/workspace 是规范化请求 header 精确匹配，resource-domain 由端点声明而非客户端提交。tenant 只来自 principal。索引 API 通过 `index.read/index.manage` 后，Engine 继续复核保留的 system 管理身份。
 - security-context digest 使用显式 version、length-prefix、little-endian generation/capability/time 和稳定排序约束，不依赖 native struct、Rust `Hash` 或 map 插入顺序。任一 purpose 或安全字段变化会改变 digest。
 - 401 带 `WWW-Authenticate: Bearer`，401/403 带 `Cache-Control: no-store`；错误 envelope 不暴露 provider reason。低基数 metrics 记录 attempts/authenticated/authorized/unauthorized/forbidden/expired/constraint-denied 和 generation。
@@ -21,7 +21,7 @@
 
 API 单元/E2E 覆盖：legacy ingest 不变、reader 写拒绝、deny/role/allow 交集、时间上下界、purpose/workspace/resource 约束、unknown/duplicate/malformed 配置、未知和错误 scheme、401/403 header、指标、canonical digest 敏感性，以及无权限请求携带非法且超过配置上限的 body 时先返回 403 而非 JSON/size 错误。未知凭证即使同时携带非法 context header 仍返回 401，有效凭证的相同 header 返回 403，避免 context parser 旁路凭证判定。
 
-`python3 scripts/check-api-authorization.py` 与 `scripts/check-architecture.sh` 均通过：46 个 router 业务 handler 各有一个 pre-body action，未残留 `state.keys.tenant` 旁路；`api.rs` 1,200 行、`authorization.rs` 444 行、`static_keys.rs` 691 行、结构门禁脚本 82 行，均低于 3,000 行。
+`python3 scripts/check-api-authorization.py` 与 `scripts/check-architecture.sh` 均通过：47 个 router 业务 handler各有一个pre-body action，未残留 `state.keys.tenant` 旁路；`api.rs`、`authorization.rs`、`static_keys.rs`与结构门禁脚本均低于3,000行。
 
 以下门禁在实现版本上通过：
 

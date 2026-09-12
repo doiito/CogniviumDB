@@ -89,4 +89,4 @@ ABI v1 首个纵向切片覆盖 open/close、query、ingest、GraphRAG、answer 
 
 本 ADR 被接受只表示设计已冻结。协议 header、Rust/Go/Java SDK、C ABI、Arrow C Stream、跨语言 E2E、双原生制品和兼容性报告必须分别提供实现与权威证据；未实现项继续保留为 `Missing` 或 `Partial`。
 
-截至 2026-09-11，HTTP protocol header、Rust/Go/Java 8 核心 SDK、共享 golden、真实服务 E2E 以及 C ABI v1 的 13 个核心 operation 已实现；证据分别见[客户端 SDK 验证](../CLIENT_SDK_VERIFICATION.md)和[C ABI 验证](../CLIENT_ABI_VERIFICATION.md)。Arrow C Stream、全部管理 API typed surface、可发布签名制品、长期兼容矩阵及本批远端双原生结果仍未完成，组合需求保持 `Partial`。
+截至2026-09-12，HTTP protocol header、Rust/Go/Java 8核心SDK、共享golden、真实服务E2E以及C ABI v1.1的14个核心operation已实现；operation 14以同一major兼容追加Memory联合search，原1～13数值不变。证据分别见[客户端SDK验证](../CLIENT_SDK_VERIFICATION.md)和[C ABI验证](../CLIENT_ABI_VERIFICATION.md)。Arrow C Stream、全部管理 API typed surface、可发布签名制品、长期兼容矩阵及本批远端双原生结果仍未完成，组合需求保持 `Partial`。
