@@ -43,6 +43,15 @@ pub struct PagedFullTextMetricsSnapshot {
 }
 
 impl PagedFullTextMetrics {
+    #[cfg(feature = "benchmark-internals")]
+    #[doc(hidden)]
+    pub fn without_external_build_timing() -> Self {
+        Self(Arc::new(Counters {
+            external_build: PagedFullTextBuildMetrics::disabled(),
+            ..Counters::default()
+        }))
+    }
+
     pub fn snapshot(&self) -> PagedFullTextMetricsSnapshot {
         let value = &self.0;
         PagedFullTextMetricsSnapshot {

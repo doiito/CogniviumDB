@@ -70,4 +70,4 @@ Rust unwind沿用现有传播合同：RAII资源仍释放，但不承诺执行�
 
 真实多run健康构建证明六阶段全部完成且阶段时间总和不超过Provider总时间加微秒向上取整余量。ADR-0099的13个可恢复错误逐例证明总失败增加且至少一个实际阶段失败增加；unwind继续传播，total/stage attempt可见但completion/failure不伪造，owned staging和资源仍由既有RAII清理。相关crate、全工作区、strict Clippy、production build、架构/正式文档和E2E门禁均须通过后提交。
 
-30对metrics开/关消融尚未执行，因此本ADR当前只授权用阶段分布选择下一项候选实验，不声明计量开销已低于1%，也不授权改变Raw默认、启用scratch压缩、自定义SIMD、Direct I/O或`io_uring`。
+30对metrics开/关消融基准已经实现：`benchmark-internals`仅允许测试构造no-op recorder，不改变默认生产路径；每对交替执行相同真实多run External构建和耐久发布，逐次比较watermark、verification、receipt、workspace I/O账本及三文件摘要。正式报告尚未执行，因此本ADR当前只授权用阶段分布选择下一项候选实验，不声明计量开销已低于1%，也不授权改变Raw默认、启用scratch压缩、自定义SIMD、Direct I/O或`io_uring`。

@@ -5,6 +5,9 @@ edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
 
+[features]
+benchmark-internals = []
+
 [dependencies]
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }

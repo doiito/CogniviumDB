@@ -23,8 +23,9 @@ struct StageCounters {
     elapsed_micros_max: AtomicU64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct PagedFullTextBuildMetrics {
+    enabled: bool,
     total: StageCounters,
     plan_revalidation: StageCounters,
     source_spill: StageCounters,
@@ -32,6 +33,21 @@ pub(crate) struct PagedFullTextBuildMetrics {
     directory_layout: StageCounters,
     directory_merge: StageCounters,
     final_emit_verify_retire: StageCounters,
+}
+
+impl Default for PagedFullTextBuildMetrics {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            total: StageCounters::default(),
+            plan_revalidation: StageCounters::default(),
+            source_spill: StageCounters::default(),
+            source_merge: StageCounters::default(),
+            directory_layout: StageCounters::default(),
+            directory_merge: StageCounters::default(),
+            final_emit_verify_retire: StageCounters::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -55,7 +71,18 @@ pub struct PagedFullTextBuildMetricsSnapshot {
 }
 
 impl PagedFullTextBuildMetrics {
+    #[cfg(feature = "benchmark-internals")]
+    pub(crate) fn disabled() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn measure_total<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.enabled {
+            return operation();
+        }
         self.total.measure(operation)
     }
 
@@ -64,6 +91,9 @@ impl PagedFullTextBuildMetrics {
         stage: ExternalBuildStage,
         operation: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
+        if !self.enabled {
+            return operation();
+        }
         self.stage(stage).measure(operation)
     }
 
