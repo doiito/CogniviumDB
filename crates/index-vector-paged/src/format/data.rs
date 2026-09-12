@@ -17,6 +17,7 @@ use super::bytes::{
     SliceReader, overwrite_u32, put_u16, put_u32, put_u64, read_source, resource_digest,
     tenant_digest,
 };
+use super::data_stream::{MapRecordCursor, OrderedRecordCursor};
 use super::{corrupt, incompatible, limit};
 
 const MAGIC: &[u8; 8] = b"CGVPDAT1";
@@ -92,9 +93,20 @@ struct PageHeader<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct DataPlan {
-    page_count: u64,
-    page_header_bytes: u64,
+pub(crate) struct DataPlan {
+    pub(crate) record_count: u64,
+    pub(crate) page_count: u64,
+    pub(crate) payload_bytes: u64,
+    pub(crate) page_header_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DataStreamSummary {
+    pub(crate) tenant_count: u64,
+    pub(crate) page_count: u64,
+    pub(crate) raw_pages: u64,
+    pub(crate) compressed_pages: u64,
+    pub(crate) file_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -109,128 +121,181 @@ pub(crate) fn write_data(
     codecs: &PageCodecRuntime,
     output: &mut dyn Write,
 ) -> Result<DataBuildSummary> {
-    let plan = plan_data_pages(records, config)?;
-    let mut header = vec![0_u8; HEADER_BYTES];
-    encode_data_header(
-        &mut header,
+    let mut planning = MapRecordCursor::new(records);
+    let plan = plan_data_cursor(&mut planning, config)?;
+    let mut cursor = MapRecordCursor::new(records);
+    let mut locations = Vec::new();
+    let summary = write_data_cursor(
+        &mut cursor,
+        plan,
         config,
-        records.len() as u64,
-        plan.page_count,
-        0,
+        codecs,
+        output,
+        &mut |tenant, location| {
+            locations.push((tenant.to_owned(), location));
+            Ok(())
+        },
     )?;
+    Ok(DataBuildSummary {
+        locations,
+        page_count: summary.page_count,
+        raw_pages: summary.raw_pages,
+        compressed_pages: summary.compressed_pages,
+        file_bytes: summary.file_bytes,
+    })
+}
+
+pub(crate) fn write_data_cursor(
+    cursor: &mut dyn OrderedRecordCursor,
+    plan: DataPlan,
+    config: &PagedVectorConfig,
+    codecs: &PageCodecRuntime,
+    output: &mut dyn Write,
+    tenant_sink: &mut dyn FnMut(&str, TenantLocation) -> Result<()>,
+) -> Result<DataStreamSummary> {
+    let mut header = vec![0_u8; HEADER_BYTES];
+    encode_data_header(&mut header, config, plan.record_count, plan.page_count, 0)?;
     write_all(output, &header)?;
     let mut output_offset = HEADER_BYTES as u64;
-    let mut locations = Vec::new();
+    let mut tenant_count = 0_u64;
+    let mut record_count = 0_u64;
     let mut page_count = 0_u64;
     let mut raw_pages = 0_u64;
     let mut compressed_pages = 0_u64;
     let mut encoders = PageCodecEncoderPool::with_runtime(codecs.clone());
-    let mut iterator = records.iter().peekable();
-    while let Some((first_key, _)) = iterator.peek() {
-        let tenant = first_key.tenant.clone();
-        let digest = tenant_digest(&tenant);
-        let data_start = output_offset;
-        let mut tenant_pages = 0_u32;
-        let mut tenant_records = 0_u64;
-        let mut page_payload = Vec::new();
-        let mut page_records = 0_u32;
-        let mut page_first_id = String::new();
-        let mut page_last_id = String::new();
-        while iterator.peek().is_some_and(|(key, _)| key.tenant == tenant) {
-            let (key, record) = iterator.next().expect("peeked record exists");
-            let record_bytes = encoded_record_bytes(config, key)?;
-            if !page_payload.is_empty()
-                && page_payload
-                    .len()
-                    .checked_add(record_bytes)
-                    .is_none_or(|bytes| bytes > config.data_page_bytes)
-            {
-                let compressed = DataPageWriter {
+    let mut current_tenant = None::<String>;
+    let mut current_digest = [0_u8; 32];
+    let mut tenant_data_start = output_offset;
+    let mut tenant_pages = 0_u32;
+    let mut tenant_records = 0_u64;
+    let mut page_payload = Vec::new();
+    let mut page_records = 0_u32;
+    let mut page_first_id = String::new();
+    let mut page_last_id = String::new();
+    let mut previous = None::<DocumentKey>;
+
+    while cursor.advance()? {
+        let (key, record) = cursor.current()?;
+        validate_cursor_order(key, previous.as_ref())?;
+        if current_tenant.as_deref() != Some(key.tenant.as_str()) {
+            if let Some(tenant) = current_tenant.as_deref() {
+                flush_data_page(
                     output,
-                    output_offset: &mut output_offset,
+                    &mut output_offset,
                     config,
-                    encoders: &mut encoders,
-                }
-                .write(
-                    &page_payload,
-                    page_records,
-                    digest,
+                    &mut encoders,
+                    &mut page_payload,
+                    &mut page_records,
+                    current_digest,
                     &page_first_id,
                     &page_last_id,
+                    &mut page_count,
+                    &mut tenant_pages,
+                    &mut raw_pages,
+                    &mut compressed_pages,
                 )?;
-                page_count = page_count
+                tenant_sink(
+                    tenant,
+                    TenantLocation {
+                        data_start: tenant_data_start,
+                        data_end: output_offset,
+                        page_count: tenant_pages,
+                        record_count: tenant_records,
+                    },
+                )?;
+                tenant_count = tenant_count
                     .checked_add(1)
-                    .ok_or_else(|| limit("data page count overflow"))?;
-                tenant_pages = tenant_pages
-                    .checked_add(1)
-                    .ok_or_else(|| limit("tenant page count overflow"))?;
-                if compressed {
-                    compressed_pages += 1;
-                } else {
-                    raw_pages += 1;
-                }
-                page_payload.clear();
-                page_records = 0;
+                    .ok_or_else(|| limit("tenant count overflow"))?;
             }
-            if page_payload.is_empty() {
-                page_first_id.clone_from(&key.id);
-            }
-            page_last_id.clone_from(&key.id);
-            encode_record(&mut page_payload, key, record, config)?;
-            if page_payload.len() > config.data_page_bytes {
-                return Err(limit("single vector record exceeds data page limit"));
-            }
-            page_records = page_records
-                .checked_add(1)
-                .ok_or_else(|| limit("page record count overflow"))?;
-            tenant_records = tenant_records
-                .checked_add(1)
-                .ok_or_else(|| limit("tenant record count overflow"))?;
+            current_tenant = Some(key.tenant.clone());
+            current_digest = tenant_digest(&key.tenant);
+            tenant_data_start = output_offset;
+            tenant_pages = 0;
+            tenant_records = 0;
         }
-        if !page_payload.is_empty() {
-            let compressed = DataPageWriter {
+
+        let record_bytes = encoded_record_bytes(config, key)?;
+        if !page_payload.is_empty()
+            && page_payload
+                .len()
+                .checked_add(record_bytes)
+                .is_none_or(|bytes| bytes > config.data_page_bytes)
+        {
+            flush_data_page(
                 output,
-                output_offset: &mut output_offset,
+                &mut output_offset,
                 config,
-                encoders: &mut encoders,
-            }
-            .write(
-                &page_payload,
-                page_records,
-                digest,
+                &mut encoders,
+                &mut page_payload,
+                &mut page_records,
+                current_digest,
                 &page_first_id,
                 &page_last_id,
+                &mut page_count,
+                &mut tenant_pages,
+                &mut raw_pages,
+                &mut compressed_pages,
             )?;
-            page_count = page_count
-                .checked_add(1)
-                .ok_or_else(|| limit("data page count overflow"))?;
-            tenant_pages = tenant_pages
-                .checked_add(1)
-                .ok_or_else(|| limit("tenant page count overflow"))?;
-            if compressed {
-                compressed_pages += 1;
-            } else {
-                raw_pages += 1;
-            }
         }
-        locations.push((
+        if page_payload.is_empty() {
+            page_first_id.clone_from(&key.id);
+        }
+        page_last_id.clone_from(&key.id);
+        encode_record(&mut page_payload, key, record, config)?;
+        if page_payload.len() > config.data_page_bytes {
+            return Err(limit("single vector record exceeds data page limit"));
+        }
+        page_records = page_records
+            .checked_add(1)
+            .ok_or_else(|| limit("page record count overflow"))?;
+        tenant_records = tenant_records
+            .checked_add(1)
+            .ok_or_else(|| limit("tenant record count overflow"))?;
+        record_count = record_count
+            .checked_add(1)
+            .ok_or_else(|| limit("data record count overflow"))?;
+        previous = Some(key.clone());
+    }
+
+    if let Some(tenant) = current_tenant.as_deref() {
+        flush_data_page(
+            output,
+            &mut output_offset,
+            config,
+            &mut encoders,
+            &mut page_payload,
+            &mut page_records,
+            current_digest,
+            &page_first_id,
+            &page_last_id,
+            &mut page_count,
+            &mut tenant_pages,
+            &mut raw_pages,
+            &mut compressed_pages,
+        )?;
+        tenant_sink(
             tenant,
             TenantLocation {
-                data_start,
+                data_start: tenant_data_start,
                 data_end: output_offset,
                 page_count: tenant_pages,
                 record_count: tenant_records,
             },
+        )?;
+        tenant_count = tenant_count
+            .checked_add(1)
+            .ok_or_else(|| limit("tenant count overflow"))?;
+    }
+    if record_count != plan.record_count || page_count != plan.page_count {
+        return Err(corrupt(
+            "planned and emitted data record or page counts disagree",
         ));
     }
-    if page_count > config.max_pages {
-        return Err(limit("data page count exceeds configured limit"));
+    if tenant_count > config.max_tenants {
+        return Err(limit("data tenant count exceeds configured limit"));
     }
-    if page_count != plan.page_count {
-        return Err(corrupt("planned and emitted data page counts disagree"));
-    }
-    Ok(DataBuildSummary {
-        locations,
+    Ok(DataStreamSummary {
+        tenant_count,
         page_count,
         raw_pages,
         compressed_pages,
@@ -242,14 +307,10 @@ pub(crate) fn maximum_data_bytes(
     records: &BTreeMap<DocumentKey, VectorRecord>,
     config: &PagedVectorConfig,
 ) -> Result<u64> {
-    let payload = records.iter().try_fold(0_u64, |total, (key, _)| {
-        total
-            .checked_add(encoded_record_bytes(config, key)? as u64)
-            .ok_or_else(|| limit("maximum data payload bytes overflow"))
-    })?;
-    let plan = plan_data_pages(records, config)?;
+    let mut cursor = MapRecordCursor::new(records);
+    let plan = plan_data_cursor(&mut cursor, config)?;
     (HEADER_BYTES as u64)
-        .checked_add(payload)
+        .checked_add(plan.payload_bytes)
         .and_then(|bytes| bytes.checked_add(plan.page_header_bytes))
         .ok_or_else(|| limit("maximum data file bytes overflow"))
 }
@@ -566,31 +627,91 @@ impl DataPageWriter<'_> {
     }
 }
 
-fn plan_data_pages(
-    records: &BTreeMap<DocumentKey, VectorRecord>,
+#[allow(clippy::too_many_arguments)]
+fn flush_data_page(
+    output: &mut dyn Write,
+    output_offset: &mut u64,
+    config: &PagedVectorConfig,
+    encoders: &mut PageCodecEncoderPool,
+    page_payload: &mut Vec<u8>,
+    page_records: &mut u32,
+    tenant_digest: [u8; 32],
+    first_resource: &str,
+    last_resource: &str,
+    page_count: &mut u64,
+    tenant_pages: &mut u32,
+    raw_pages: &mut u64,
+    compressed_pages: &mut u64,
+) -> Result<()> {
+    if page_payload.is_empty() {
+        return Ok(());
+    }
+    let compressed = DataPageWriter {
+        output,
+        output_offset,
+        config,
+        encoders,
+    }
+    .write(
+        page_payload,
+        *page_records,
+        tenant_digest,
+        first_resource,
+        last_resource,
+    )?;
+    *page_count = page_count
+        .checked_add(1)
+        .ok_or_else(|| limit("data page count overflow"))?;
+    *tenant_pages = tenant_pages
+        .checked_add(1)
+        .ok_or_else(|| limit("tenant page count overflow"))?;
+    if compressed {
+        *compressed_pages = compressed_pages
+            .checked_add(1)
+            .ok_or_else(|| limit("compressed page count overflow"))?;
+    } else {
+        *raw_pages = raw_pages
+            .checked_add(1)
+            .ok_or_else(|| limit("raw page count overflow"))?;
+    }
+    page_payload.clear();
+    *page_records = 0;
+    Ok(())
+}
+
+pub(crate) fn plan_data_cursor(
+    cursor: &mut dyn OrderedRecordCursor,
     config: &PagedVectorConfig,
 ) -> Result<DataPlan> {
+    let mut record_count = 0_u64;
     let mut pages = 0_u64;
+    let mut total_payload_bytes = 0_u64;
     let mut page_header_bytes = 0_u64;
-    let mut current_tenant = None::<&str>;
+    let mut current_tenant = None::<String>;
     let mut payload_bytes = 0_usize;
-    let mut first_resource = None::<&str>;
-    let mut last_resource = None::<&str>;
-    for key in records.keys() {
+    let mut first_resource = None::<String>;
+    let mut last_resource = None::<String>;
+    let mut previous = None::<DocumentKey>;
+    while cursor.advance()? {
+        let (key, _) = cursor.current()?;
+        validate_cursor_order(key, previous.as_ref())?;
         let record_bytes = encoded_record_bytes(config, key)?;
-        if current_tenant != Some(key.tenant.as_str()) {
+        total_payload_bytes = total_payload_bytes
+            .checked_add(record_bytes as u64)
+            .ok_or_else(|| limit("maximum data payload bytes overflow"))?;
+        record_count = record_count
+            .checked_add(1)
+            .ok_or_else(|| limit("planned record count overflow"))?;
+        if current_tenant.as_deref() != Some(key.tenant.as_str()) {
             if payload_bytes != 0 {
-                pages = pages
-                    .checked_add(1)
-                    .ok_or_else(|| limit("planned page count overflow"))?;
-                page_header_bytes = page_header_bytes
-                    .checked_add(fenced_page_header_bytes(
-                        first_resource.expect("non-empty planned page has a first ID"),
-                        last_resource.expect("non-empty planned page has a last ID"),
-                    )? as u64)
-                    .ok_or_else(|| limit("planned page header bytes overflow"))?;
+                finish_planned_page(
+                    &mut pages,
+                    &mut page_header_bytes,
+                    first_resource.as_deref(),
+                    last_resource.as_deref(),
+                )?;
             }
-            current_tenant = Some(key.tenant.as_str());
+            current_tenant = Some(key.tenant.clone());
             payload_bytes = 0;
             first_resource = None;
         }
@@ -599,42 +720,71 @@ fn plan_data_pages(
                 .checked_add(record_bytes)
                 .is_none_or(|bytes| bytes > config.data_page_bytes)
         {
-            pages = pages
-                .checked_add(1)
-                .ok_or_else(|| limit("planned page count overflow"))?;
-            page_header_bytes = page_header_bytes
-                .checked_add(fenced_page_header_bytes(
-                    first_resource.expect("non-empty planned page has a first ID"),
-                    last_resource.expect("non-empty planned page has a last ID"),
-                )? as u64)
-                .ok_or_else(|| limit("planned page header bytes overflow"))?;
+            finish_planned_page(
+                &mut pages,
+                &mut page_header_bytes,
+                first_resource.as_deref(),
+                last_resource.as_deref(),
+            )?;
             payload_bytes = 0;
             first_resource = None;
         }
-        first_resource.get_or_insert(key.id.as_str());
-        last_resource = Some(key.id.as_str());
+        first_resource.get_or_insert_with(|| key.id.clone());
+        last_resource = Some(key.id.clone());
         payload_bytes = payload_bytes
             .checked_add(record_bytes)
             .ok_or_else(|| limit("planned page payload overflow"))?;
+        previous = Some(key.clone());
     }
     if payload_bytes != 0 {
-        pages = pages
-            .checked_add(1)
-            .ok_or_else(|| limit("planned page count overflow"))?;
-        page_header_bytes = page_header_bytes
-            .checked_add(fenced_page_header_bytes(
-                first_resource.expect("non-empty planned page has a first ID"),
-                last_resource.expect("non-empty planned page has a last ID"),
-            )? as u64)
-            .ok_or_else(|| limit("planned page header bytes overflow"))?;
+        finish_planned_page(
+            &mut pages,
+            &mut page_header_bytes,
+            first_resource.as_deref(),
+            last_resource.as_deref(),
+        )?;
+    }
+    if record_count > config.max_documents {
+        return Err(limit("planned record count exceeds configured limit"));
     }
     if pages > config.max_pages {
         return Err(limit("planned page count exceeds configured limit"));
     }
     Ok(DataPlan {
+        record_count,
         page_count: pages,
+        payload_bytes: total_payload_bytes,
         page_header_bytes,
     })
+}
+
+fn finish_planned_page(
+    pages: &mut u64,
+    page_header_bytes: &mut u64,
+    first_resource: Option<&str>,
+    last_resource: Option<&str>,
+) -> Result<()> {
+    let first_resource =
+        first_resource.ok_or_else(|| corrupt("non-empty planned page has no first resource ID"))?;
+    let last_resource =
+        last_resource.ok_or_else(|| corrupt("non-empty planned page has no last resource ID"))?;
+    *pages = pages
+        .checked_add(1)
+        .ok_or_else(|| limit("planned page count overflow"))?;
+    *page_header_bytes = page_header_bytes
+        .checked_add(fenced_page_header_bytes(first_resource, last_resource)? as u64)
+        .ok_or_else(|| limit("planned page header bytes overflow"))?;
+    Ok(())
+}
+
+fn validate_cursor_order(key: &DocumentKey, previous: Option<&DocumentKey>) -> Result<()> {
+    if key.tenant_digest != tenant_digest(&key.tenant) {
+        return Err(corrupt("ordered record tenant digest is invalid"));
+    }
+    if previous.is_some_and(|previous| previous >= key) {
+        return Err(corrupt("ordered record cursor is not strictly ordered"));
+    }
+    Ok(())
 }
 
 fn fenced_page_header_bytes(first_resource: &str, last_resource: &str) -> Result<usize> {
@@ -1240,6 +1390,104 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[derive(Debug)]
+    struct OwnedCursor {
+        records: Vec<(DocumentKey, VectorRecord)>,
+        next: usize,
+        current: Option<usize>,
+    }
+
+    impl OwnedCursor {
+        fn new(records: &BTreeMap<DocumentKey, VectorRecord>) -> Self {
+            Self {
+                records: records
+                    .iter()
+                    .map(|(key, record)| (key.clone(), record.clone()))
+                    .collect(),
+                next: 0,
+                current: None,
+            }
+        }
+    }
+
+    impl OrderedRecordCursor for OwnedCursor {
+        fn advance(&mut self) -> Result<bool> {
+            if self.next == self.records.len() {
+                self.current = None;
+                return Ok(false);
+            }
+            self.current = Some(self.next);
+            self.next += 1;
+            Ok(true)
+        }
+
+        fn current(&self) -> Result<(&DocumentKey, &VectorRecord)> {
+            let (key, record) = self
+                .current
+                .and_then(|index| self.records.get(index))
+                .ok_or_else(|| corrupt("test cursor has no current record"))?;
+            Ok((key, record))
+        }
+    }
+
+    #[test]
+    fn ordered_cursor_and_map_wrapper_emit_identical_artifacts_for_every_codec() {
+        let mut input = BTreeMap::new();
+        for tenant in ["tenant-a", "tenant-b", "tenant-c"] {
+            for ordinal in 0..37_u64 {
+                input.insert(
+                    DocumentKey::new(tenant, format!("resource-{ordinal:04}")),
+                    VectorRecord {
+                        vector: vec![ordinal as f32 + 1.0, ordinal as f32 + 2.0],
+                        source_commit: CommitSeq(ordinal + 1),
+                    },
+                );
+            }
+        }
+
+        for compression in [
+            PagedVectorCompression::Raw,
+            PagedVectorCompression::AdaptiveLz4Fast,
+            PagedVectorCompression::AdaptiveZstdLevel1,
+        ] {
+            let mut config = test_config();
+            config.compression = compression;
+            config.max_documents = 1_000;
+            let codecs = PageCodecRuntime::isolated_with_builtins();
+            let mut expected = Vec::new();
+            let expected_summary = write_data(&input, &config, &codecs, &mut expected).unwrap();
+
+            let mut planning = OwnedCursor::new(&input);
+            let plan = plan_data_cursor(&mut planning, &config).unwrap();
+            let mut emitting = OwnedCursor::new(&input);
+            let mut actual = Vec::new();
+            let mut locations = Vec::new();
+            let actual_summary = write_data_cursor(
+                &mut emitting,
+                plan,
+                &config,
+                &codecs,
+                &mut actual,
+                &mut |tenant, location| {
+                    locations.push((tenant.to_owned(), location));
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+            assert_eq!(actual, expected, "codec {compression:?}");
+            assert_eq!(locations, expected_summary.locations);
+            assert_eq!(actual_summary.page_count, expected_summary.page_count);
+            assert_eq!(actual_summary.raw_pages, expected_summary.raw_pages);
+            assert_eq!(
+                actual_summary.compressed_pages,
+                expected_summary.compressed_pages
+            );
+            assert_eq!(actual_summary.file_bytes, expected_summary.file_bytes);
+            assert_eq!(actual_summary.tenant_count, locations.len() as u64);
+        }
     }
 
     fn scan(

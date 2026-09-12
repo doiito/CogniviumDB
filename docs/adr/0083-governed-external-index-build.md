@@ -16,9 +16,9 @@
 
 `index-api/external_build.rs` 已实现向后兼容的Buffered/External模式、source shape/cursor、checked plan/receipt、不透明scratch identity、workspace及consume-once builder SPI；`IndexProvider` 默认仍为Buffered且未实现扩展时稳定返回unsupported。本地ArtifactStore已实现同设备staging、受治理顺序读写、文件/entry/声明上界、scratch所有权、final同步、Manifest原子发布、逐I/O故障和unwind清理；`index-runtime` 已在任何Provider或Store变更前校验绑定、预留零retained的build峰值，并复核发布receipt。合同测试覆盖空源唯一shape、plan边界、receipt全部资源超报、object-safe source、scratch重开/删除、final重复名、提前停止、伪造receipt、写入越界、panic与每个发布边界。全工作区测试、Clippy、架构和正式文档检查已通过。
 
-分页向量独立模块已实现run v1、受内存阈值约束的chunk稳定排序/同键winner、多轮固定fan-in最小堆归并、最终tombstone消除和builder侧scratch精确账本。reader按文件头/尾各一次、每页固定prefix一次加剩余header/payload连续extent一次读取；测试锁定`2 + 2×pages`调用数、固定跨架构digest、最大ID、多页、全部完整性层损坏、不同chunk/fan-in相同最终字节和空输入零scratch。全工作区测试通过。
+分页向量独立模块已实现run v1、受内存阈值约束的chunk稳定排序/同键winner、多轮固定fan-in最小堆归并、最终tombstone消除和builder侧scratch精确账本。reader按文件头/尾各一次、每页固定prefix一次加剩余header/payload连续extent一次读取；测试锁定`2 + 2×pages`调用数、固定跨架构digest、最大ID、多页、全部完整性层损坏、不同chunk/fan-in相同最终字节和空输入零scratch。最终data格式层已把记录来源抽象为只保留当前记录的严格有序cursor，并把tenant location改为流式sink；原BTreeMap入口仅作为两遍cursor兼容包装，三种最终codec下与独立owned cursor逐字节一致。全工作区测试通过。
 
-外部计划器已从source记录/内存上界、dimension、page、fan-in推导初始run、归并轮数、run/layout/branch共存scratch、最终三文件和chunk/merge/final内存峰值；所有算术checked，retained固定为零，策略容量不足在workspace调用前失败。尚无Provider声明External，Engine不会选择该路径；最终data/directory/metadata流式producer、Engine惰性source、真实可用空间的跨任务inventory以及external专用I/O/阶段指标仍未实现。当前Store只执行配置上限与本次计划的保守准入，不能据此宣称第14.5节`required_free`全设备容量公式或外部归并生产门禁已经关闭。
+外部计划器已从source记录/内存上界、dimension、page、fan-in推导初始run、归并轮数、run/layout/branch共存scratch、最终三文件和chunk/merge/final内存峰值；所有算术checked，retained固定为零，策略容量不足在workspace调用前失败。尚无Provider声明External，Engine不会选择该路径；最终data cursor基础已完成，但layout/branch scratch、directory/metadata流式producer、Engine惰性source、真实可用空间的跨任务inventory以及external专用I/O/阶段指标仍未实现。当前Store只执行配置上限与本次计划的保守准入，不能据此宣称第14.5节`required_free`全设备容量公式或外部归并生产门禁已经关闭。
 
 ## 决策
 
@@ -142,7 +142,7 @@ verification receipt记录source snapshot/watermark、逻辑输入/输出数、r
 1. 单独提交本ADR，冻结API、所有权、格式复用、失败和门禁。
 2. 实现`index-api`外部构建SPI及纯内存fake workspace/source合同测试，不接Engine。
 3. 实现本地受治理workspace、容量/entry、短I/O、清理和崩溃orphan测试。（配置上限、所有权、发布与unwind已完成；全设备可用空间inventory待补）
-4. 实现分页向量run/chunk/多轮merge及Buffered差分oracle；再实现流式directory source。（run/chunk/merge与chunk/fan-in差分已完成；最终三文件差分及流式directory待补）
+4. 实现分页向量run/chunk/多轮merge及Buffered差分oracle；再实现流式directory source。（run/chunk/merge、chunk/fan-in差分及最终data有序cursor/tenant sink已完成；layout scratch、最终三文件差分及流式directory待补）
 5. 接入Runtime的一体化build/publish/open和Engine惰性source，移除分页持久构建的全量`Vec/BTreeMap`路径。
 6. 执行workspace、集成、E2E、持久盘、并发/故障、x86-64/ARM64与长稳门禁，最后更新README和需求追踪；未取得证据前保持Partial。
 
