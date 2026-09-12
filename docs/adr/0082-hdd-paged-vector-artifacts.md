@@ -6,11 +6,11 @@
 
 ## 实施状态
 
-Provider-neutral range source、受设备治理的本地 positioned source、打开时全文件 BLAKE3、页内双 CRC、分页 exact provider、分级 tenant 目录、Raw/LZ4/Zstandard、查询内存预准入、流式 producer/publisher、Engine generation 生命周期和 HTTP E2E 已实现。目录 direct root 超过固定 4 MiB target 时，canonical writer 自动切换为兼容 reader 支持的 minor-1 top→branch→leaf；常驻 top 与 leaf 总数解耦，查询最多增加一个有界 branch 层。单租户扫描使用受查询内存计费的 256 KiB～4 MiB 顺序 extent 窗口；窗口不跨 tenant range，仍以单页为 CRC、解压和错误原子边界。Engine 还从权威 Claim 版本区间生成 `prior_vector_presence` 前置条件，使磁盘 base 的新增、替换和删除精确更新基数而不做全租户回表；缺失提示在修改水位或 overlay 前失败。Provider 共享的原子指标已覆盖目录层、实际 data extent、读取/成功验证页、encoded/decoded/checksum 字节、codec 页型、tenant/overlay 扫描和预算/deadline 中止，并通过 Engine metrics 输出跨 generation 的单调快照。
+Provider-neutral range source、受设备治理的本地 positioned source、打开时全文件 BLAKE3、页内双 CRC、分页 exact provider、分级 tenant 目录、Raw/LZ4/Zstandard、查询内存预准入、流式 producer/publisher、Engine generation 生命周期和 HTTP E2E 已实现。目录 direct root 超过固定 4 MiB target 时，canonical writer 自动切换为兼容 reader 支持的 minor-1 top→branch→leaf；常驻 top 与 leaf 总数解耦，查询最多增加一个有界 branch 层。data writer使用minor-1可变页头，以原始UTF-8首末ResourceID、各自摘要和整页头CRC绑定完整page key fence，reader保持minor-0真实fixture兼容。单租户扫描使用受查询内存计费的 256 KiB～4 MiB 顺序 extent 窗口；窗口不跨 tenant range，仍以单页为 CRC、解压和错误原子边界。Engine 还从权威 Claim 版本区间生成 `prior_vector_presence` 前置条件，使磁盘 base 的新增、替换和删除精确更新基数而不做全租户回表；缺失提示在修改水位或 overlay 前失败。Provider 共享的原子指标已覆盖目录层、实际 data extent、读取/成功验证页、encoded/decoded/checksum 字节、codec 页型、tenant/overlay 扫描和预算/deadline 中止，并通过 Engine metrics 输出跨 generation 的单调快照。
 
-[分页向量 HDD 验证记录](../PAGED_VECTOR_HDD_VERIFICATION.md)保存 100k×64 的优化前、中间和最终三份 production 报告。最终虚拟持久盘回归将 Raw source calls 从每次 219 降到 29，且不重复读取逻辑字节。原生 CI 已覆盖 x86-64/ARM64 的 workspace、codec、portable/auto CRC 和包含分页向量 generation 的 HTTP E2E；当前本地性能报告只有 x86-64 warm cache，不能替代原生 ARM64 性能或物理 HDD 验收。
+[分页向量 HDD 验证记录](../PAGED_VECTOR_HDD_VERIFICATION.md)保存 100k×64 的优化前、中间、coalesced及完整fence production 报告。最终虚拟持久盘回归将 Raw source calls 从每次 219 降到 29，且可变页头不增加source call；新增逻辑字节等于实际fence bytes。旧格式曾由原生x86-64/ARM64 CI覆盖workspace、codec、portable/auto CRC和分页generation HTTP E2E；当前minor-1格式仍需新的原生ARM64结果，且GitHub账户计费限制使新提交的原生任务未启动。当前本地性能报告只有x86-64 warm cache，不能替代原生ARM64性能或物理HDD验收。
 
-尚未关闭：权威输入的外部归并构建、超内存/偏斜维度矩阵、1/4/16 并发与 query+rebuild/backup、受审计 cold cache、物理 HDD、长稳和双架构性能报告。data page 当前以首资源摘要绑定页身份；完整 first/last key fence 与点查路由层仍须通过新 minor format 落地。未完成项保持硬门禁，不用扩大内存、隐式 eager fallback 或无证据启用异步/Direct I/O规避。
+尚未关闭：权威输入的外部归并构建、tenant内点查页路由、超内存/偏斜维度矩阵、1/4/16 并发与 query+rebuild/backup、受审计 cold cache、物理 HDD、长稳和当前格式的双架构报告。未完成项保持硬门禁，不用扩大内存、隐式 eager fallback 或无证据启用异步/Direct I/O规避。
 
 ## 背景与问题
 
