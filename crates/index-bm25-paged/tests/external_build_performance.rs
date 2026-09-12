@@ -91,12 +91,12 @@ fn persistent_million_document_external_build() {
         "COGNIVIUM_PAGED_FULLTEXT_SCALE_DOCUMENTS",
         DEFAULT_DOCUMENTS,
     );
-    let (report, mut environment) =
-        report_from_env("COGNIVIUM_PAGED_FULLTEXT_SCALE_REPORT").unwrap();
     let source_status = command("git", &["status", "--porcelain"]).unwrap();
     let source_dirty = source_status
         .lines()
         .any(|line| !line.trim_end().ends_with(".gitignore"));
+    let (report, mut environment) =
+        report_from_env("COGNIVIUM_PAGED_FULLTEXT_SCALE_REPORT").unwrap();
     environment["benchmark_root"] = json!(root);
     environment["filesystem"] =
         json!(command("stat", &["-f", "--format=%T", root.to_str().unwrap()]).unwrap());
