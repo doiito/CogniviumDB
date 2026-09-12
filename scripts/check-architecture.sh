@@ -80,6 +80,7 @@ gate_reject_matches 'architecture violation: C ABI unsafe escaped the audited ad
 
 cargo metadata --offline --no-deps --format-version 1 \
   | python3 ./scripts/check-page-codec-dependency.py
+python3 ./scripts/check-api-authorization.py
 gate_reject_matches 'architecture violation: storage CRC must use the common checksum adapter' \
   -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local crates/recovery-pack-local Cargo.toml
 echo 'ARCHITECTURE PASS: cross-language source size, dependency direction and safe-core boundaries'

@@ -91,6 +91,10 @@ name = "cognivium-semantic-bench"
 path = "src/bin/cognivium-semantic-bench.rs"
 
 [[bin]]
+name = "cognivium-authorization-bench"
+path = "src/bin/cognivium-authorization-bench.rs"
+
+[[bin]]
 name = "cognivium-query-access-bench"
 path = "src/bin/cognivium-query-access-bench.rs"
 

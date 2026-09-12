@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: CogniviumDB API
   version: 0.1.0
-  description: All /v1 clients may send X-Cognivium-Protocol-Version 1 and every /v1 response returns the selected version. Unsupported non-empty versions fail before business handling with a structured error.
+  description: All /v1 clients may send X-Cognivium-Protocol-Version 1 and every /v1 response returns the selected version. Unsupported non-empty versions fail before authentication. Protected operations derive tenant and capabilities only from the bearer credential; constrained credentials must also send the declared purpose and workspace headers. Authorization runs before request-body extraction.
   x-cognivium-protocol-version: "1"
 servers:
   - url: http://127.0.0.1:8080
@@ -14,6 +14,18 @@ components:
       required: false
       description: Omit for legacy v1 compatibility or send the exact value 1.
       schema: { type: string, enum: ["1"] }
+    Purpose:
+      in: header
+      name: X-Cognivium-Purpose
+      required: false
+      description: Required when the bearer credential is constrained to one or more purposes.
+      schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' }
+    Workspace:
+      in: header
+      name: X-Cognivium-Workspace
+      required: false
+      description: Required when the bearer credential is constrained to one or more workspaces.
+      schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' }
   headers:
     ProtocolVersion:
       description: Selected wire protocol major version.
@@ -36,6 +48,7 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
+      description: Opaque credential bound server-side to one tenant, subject, capability set, constraints and policy generation.
 paths:
   /health/live:
     get:

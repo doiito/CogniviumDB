@@ -679,6 +679,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             index_maintenance_interval_ms,
             storage,
         } => {
+            let parsed_api_keys = ApiKeys::parse(&api_keys)?;
+            let legacy_owner_entries = parsed_api_keys.legacy_owner_entries();
+            let authorization_policy_generation = parsed_api_keys.policy_generation();
+            drop(api_keys);
+            if legacy_owner_entries > 0 {
+                warn!(
+                    legacy_owner_entries,
+                    "legacy API key entries grant owner compatibility capabilities"
+                );
+            }
             let config = database_config(data_dir, &storage);
             let database = Arc::new(Database::open(config)?);
             let listener = tokio::net::TcpListener::bind(listen).await?;
@@ -740,11 +750,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 device_io_inflight_bytes = storage.device_io_inflight_bytes,
                 device_io_max_request_bytes = storage.device_io_max_request_bytes,
                 device_io_queued_operations = storage.device_io_queued_operations,
+                authorization_policy_generation,
+                legacy_owner_entries,
                 "CogniviumDB is ready"
             );
             let result = axum::serve(
                 listener,
-                api::router(database, ApiKeys::parse(&api_keys)?, max_body_bytes),
+                api::router(database, parsed_api_keys, max_body_bytes),
             )
             .with_graceful_shutdown(shutdown_signal())
             .await;

@@ -4,6 +4,10 @@
 
 生产使用专用系统用户和仅该用户可读写的数据目录。服务收到 SIGTERM 后停止接收请求；每笔已确认事务此前已独立同步，无需依赖优雅退出保证耐久性。API key 通过进程环境或编排平台 secret 注入，不写入仓库。
 
+`COGNIVIUM_API_KEYS` 的 legacy `key=tenant` 记录为升级兼容 owner，启动日志会报告 `legacy_owner_entries`；最小权限部署使用 `key=tenant|subject=...|roles=...` 扩展记录。角色集合、`allow`、`deny`、`purposes`、`workspaces`、`resources` 用 `+` 分隔，记录仍用逗号分隔；保留分隔符不能出现在扩展值中。所有记录必须使用相同非零 `policy_generation`。未知/重复字段、重复凭证、空能力、无效时间窗和已过期配置都会在开库前拒绝。token 仅以 BLAKE3 摘要保留；配置原文、Authorization header 和摘要不进入日志。
+
+声明 purpose/workspace 约束的请求必须分别携带 `X-Cognivium-Purpose`/`X-Cognivium-Workspace`。业务端点在 body 提取前检查细粒度 action；401 带 `WWW-Authenticate: Bearer`，401/403 均带 `Cache-Control: no-store`。`/metrics` 需要 `metrics.read`，其 `authorization` 子对象提供 attempts/authenticated/authorized/unauthorized/forbidden/expired/constraint-denied 和配置 generation 的无高基数计数。`/health/live` 与 `/health/ready` 是仅有的匿名端点。当前静态 provider 不代替 TLS/mTLS、短期签名 token、行级 ABAC、KMS 或外部不可变审计；这些边界仍按 [ADR-0085](adr/0085-extensible-request-authorization-boundary.md) 保持开放。
+
 `--crc32-kernel auto|portable|hardware` / `COGNIVIUM_CRC32_KERNEL` 是全局选项，适用于 serve、verify、checkpoint 和 backup。默认 auto 复用已审计依赖的运行时选择；portable 禁用可选 CRC 加速，供兼容和诊断；hardware 要求可用 capability，自检/能力失败直接拒绝启动。策略在首次存储使用前固定，运行中不可切换。服务启动输出 `crc32_policy/kernel/hardware_available/fallback_reason`；小块仍可能由所选依赖采用表算法，不能把 backend 名称解释成每条记录都执行 SIMD。库用户可在打开数据库前调用 `common::checksum::configure`，默认不配置即 auto。
 
 三种策略写入完全相同的 IEEE CRC，切换策略或 x64/ARM64 恢复不要求格式迁移；CRC32C 不是可替换选项。Raw 页去重校验不会取消 decoded CRC 验证；压缩页仍分别校验前后字节。自检不能替代文件完整性验证、备份和故障测试。
@@ -152,6 +156,6 @@ Claim 图逻辑索引名为 `claim-graph`。生产环境应显式 build/activate
 
 持久全文/向量 delta 超限后，已确认写入仍保留在权威存储，失败 channel 会立即切到精确 oracle 并进入 rebuild queue。用 system 身份读取 `GET /v1/indexes/health` 检查实际 runtime/catalog generation、reason 和 retry 时间；`POST /v1/indexes/maintenance/run` 可执行一个有界任务。服务默认每 1,000ms 调度一次，可用 `COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0` 禁用自动 tick 以配合人工维护窗口。持续 `blocked` 表示 provider config 与当前数据不兼容，需要构建显式新配置；不要反复重启规避。
 
-Context 与 ShapeSet 都是 tenant-scoped、内容寻址的 durable schema。Context 注册时即编译并保存摘要；处理请求必须携带该 tenant 已注册且 active 的 hash。ShapeSet 注册后默认 inactive，必须带 `expected_active_generation` 执行 CAS 激活。激活后所有匹配 target 的 Resource 写入会在 WAL append 前验证，违规请求不会占用 commit sequence。升级前应先注册新 generation、在影子数据上验证，再激活；保留旧 generation 供审计，当前版本尚未提供 ShapeSet 回滚/回收 API。当前 bearer key 拥有其 tenant 内 schema 管理权；需要职责分离的部署必须等待 schema-admin capability/RBAC 门禁完成。
+Context 与 ShapeSet 都是 tenant-scoped、内容寻址的 durable schema。Context 注册时即编译并保存摘要；处理请求必须携带该 tenant 已注册且 active 的 hash。ShapeSet 注册后默认 inactive，必须带 `expected_active_generation` 执行 CAS 激活。激活后所有匹配 target 的 Resource 写入会在 WAL append 前验证，违规请求不会占用 commit sequence。升级前应先注册新 generation、在影子数据上验证，再激活；保留旧 generation 供审计，当前版本尚未提供 ShapeSet 回滚/回收 API。schema 读取要求 `schema.read`，注册、build 与 activate 要求 `schema.manage`；生产应使用 `schema_admin` 与显式 allow/deny 做职责分离，legacy owner 只用于兼容迁移。
 
 Ontology 与 ProjectionSet 同样按 tenant/generation 隔离。Ontology 激活和回滚使用 `expected_active_generation`；ProjectionSet 必须先在固定 semantic snapshot build，只有零失败的 `ready` generation 能激活。`failed` build 不包含部分 rows。Semantic document 更新关闭旧 canonical、derived 和 typed-row system interval；projection failure 会保留 canonical version 并显式记录失败码。恢复会重新执行 compiler/inference/projection 验证 WAL proof，不能通过手工修改 catalog 跳过状态机。

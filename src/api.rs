@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::header::{CACHE_CONTROL, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -16,69 +17,41 @@ use crate::engine::{Database, now_millis};
 use crate::error::Error;
 use crate::model::*;
 
+mod authorization;
+mod static_keys;
+
+pub use authorization::{
+    Action, AuthorizationDenial, AuthorizationMetrics, AuthorizationObservation,
+    AuthorizationProvider, AuthorizedPrincipal, DenialReason, PURPOSE_HEADER,
+    RequestSecurityContext, SharedAuthorizer, WORKSPACE_HEADER,
+};
+use authorization::{
+    AuditRead, EventAck, EventRead, IndexManage, IndexRead, KnowledgeRead, KnowledgeWrite,
+    MemoryRead, MemoryWrite, MetricsRead, ProvenanceRead, ProvenanceWrite, QueryExecute,
+    ReceiptRead, ReceiptWrite, ResourceRead, ResourceWrite, RetrievalExecute, SchemaManage,
+    SchemaRead, SemanticRead, SemanticWrite,
+};
+pub use static_keys::ApiKeys;
+
 pub const PROTOCOL_VERSION: &str = "1";
 pub const PROTOCOL_VERSION_HEADER: &str = "x-cognivium-protocol-version";
 
 #[derive(Debug, Clone)]
-pub struct ApiKeys {
-    entries: Vec<([u8; 32], String)>,
-}
-
-impl ApiKeys {
-    pub fn parse(specification: &str) -> Result<Self, Error> {
-        let mut entries = Vec::new();
-        for item in specification
-            .split(',')
-            .filter(|item| !item.trim().is_empty())
-        {
-            let (key, tenant) = item.split_once('=').ok_or_else(|| {
-                Error::InvalidInput("API key configuration must use key=tenant".into())
-            })?;
-            if key.len() < 8 || tenant.trim().is_empty() {
-                return Err(Error::InvalidInput(
-                    "API keys require at least 8 characters and a non-empty tenant".into(),
-                ));
-            }
-            entries.push((*blake3::hash(key.as_bytes()).as_bytes(), tenant.to_owned()));
-        }
-        if entries.is_empty() {
-            return Err(Error::InvalidInput(
-                "at least one API key is required".into(),
-            ));
-        }
-        Ok(Self { entries })
-    }
-
-    fn tenant(&self, headers: &HeaderMap) -> Result<String, ApiError> {
-        let value = headers
-            .get("authorization")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .ok_or_else(|| ApiError::new(Error::Unauthorized))?;
-        let digest = blake3::hash(value.as_bytes());
-        self.entries
-            .iter()
-            .find(|(expected, _)| constant_time_equal(expected, digest.as_bytes()))
-            .map(|(_, tenant)| tenant.clone())
-            .ok_or_else(|| ApiError::new(Error::Unauthorized))
-    }
-}
-
-fn constant_time_equal(left: &[u8; 32], right: &[u8; 32]) -> bool {
-    left.iter()
-        .zip(right)
-        .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
-        == 0
-}
-
-#[derive(Debug, Clone)]
-struct AppState {
-    db: Arc<Database>,
-    keys: ApiKeys,
+pub(crate) struct AppState {
+    pub(crate) db: Arc<Database>,
+    pub(crate) authorizer: SharedAuthorizer,
 }
 
 pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router {
-    let state = AppState { db, keys };
+    router_with_authorizer(db, keys.authorizer(), max_body_bytes)
+}
+
+pub fn router_with_authorizer(
+    db: Arc<Database>,
+    authorizer: SharedAuthorizer,
+    max_body_bytes: usize,
+) -> Router {
+    let state = AppState { db, authorizer };
     Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
@@ -226,18 +199,22 @@ async fn ready(State(state): State<AppState>) -> Response {
 
 async fn metrics(
     State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<crate::engine::MetricsSnapshot>, ApiError> {
-    let _tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.metrics()?))
+    auth: MetricsRead,
+) -> Result<Json<MetricsResponse>, ApiError> {
+    let _tenant = auth.tenant();
+    Ok(Json(MetricsResponse {
+        database: state.db.metrics()?,
+        authorization: state.authorizer.metrics(),
+    }))
 }
 
 async fn ingest(
     State(state): State<AppState>,
+    auth: KnowledgeWrite,
     headers: HeaderMap,
     Json(input): Json<ObservationInput>,
 ) -> Result<Response, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
@@ -246,7 +223,7 @@ async fn ingest(
                 "Idempotency-Key header is required".into(),
             ))
         })?;
-    let response = state.db.ingest(&tenant, key, input)?;
+    let response = state.db.ingest(tenant, key, input)?;
     let status = match response.status {
         ObservationStatus::Committed => StatusCode::CREATED,
         ObservationStatus::ReviewRequired => StatusCode::ACCEPTED,
@@ -257,20 +234,21 @@ async fn ingest(
 
 async fn graph_rag(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: RetrievalExecute,
     Json(request): Json<RetrievalRequest>,
 ) -> Result<Json<EvidenceBundle>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.retrieve(&tenant, &request)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.retrieve(tenant, &request)?))
 }
 
 async fn promote(
     State(state): State<AppState>,
     axum::extract::Path(observation_id): axum::extract::Path<String>,
+    auth: KnowledgeWrite,
     headers: HeaderMap,
     Json(request): Json<PromotionRequest>,
 ) -> Result<Response, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
@@ -281,7 +259,7 @@ async fn promote(
         })?;
     Ok((
         StatusCode::CREATED,
-        Json(state.db.promote(&tenant, &observation_id, key, &request)?),
+        Json(state.db.promote(tenant, &observation_id, key, &request)?),
     )
         .into_response())
 }
@@ -289,10 +267,11 @@ async fn promote(
 async fn transition_claim(
     State(state): State<AppState>,
     axum::extract::Path(claim_id): axum::extract::Path<String>,
+    auth: KnowledgeWrite,
     headers: HeaderMap,
     Json(request): Json<ClaimTransitionRequest>,
 ) -> Result<Json<ManagementResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
@@ -304,16 +283,17 @@ async fn transition_claim(
     Ok(Json(
         state
             .db
-            .transition_claim(&tenant, &claim_id, key, &request)?,
+            .transition_claim(tenant, &claim_id, key, &request)?,
     ))
 }
 
 async fn register_context(
     State(state): State<AppState>,
+    auth: SchemaManage,
     headers: HeaderMap,
     Json(request): Json<ContextRegistrationRequest>,
 ) -> Result<(StatusCode, Json<ManagementResponse>), ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
@@ -324,50 +304,52 @@ async fn register_context(
         })?;
     Ok((
         StatusCode::CREATED,
-        Json(state.db.register_context(&tenant, key, &request)?),
+        Json(state.db.register_context(tenant, key, &request)?),
     ))
 }
 
 async fn contexts(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: SchemaRead,
 ) -> Result<Json<Vec<ContextRecord>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.contexts(&tenant)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.contexts(tenant)?))
 }
 
 async fn process_semantic_document(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: SemanticWrite,
     Json(request): Json<SemanticProcessRequest>,
 ) -> Result<Json<ProcessedDocument>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.process_semantic_document(&tenant, &request)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.process_semantic_document(tenant, &request)?))
 }
 
 async fn register_shape_set(
     State(state): State<AppState>,
+    auth: SchemaManage,
     headers: HeaderMap,
     Json(request): Json<ShapeSetRegistrationRequest>,
 ) -> Result<(StatusCode, Json<ManagementResponse>), ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok((
         StatusCode::CREATED,
-        Json(state.db.register_shape_set(&tenant, key, &request)?),
+        Json(state.db.register_shape_set(tenant, key, &request)?),
     ))
 }
 
 async fn activate_shape_set(
     State(state): State<AppState>,
     Path(shape_set_id): Path<String>,
+    auth: SchemaManage,
     headers: HeaderMap,
     Json(request): Json<ShapeSetActivationRequest>,
 ) -> Result<Json<ManagementResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok(Json(state.db.activate_shape_set(
-        &tenant,
+        tenant,
         &shape_set_id,
         key,
         &request,
@@ -376,35 +358,37 @@ async fn activate_shape_set(
 
 async fn shape_sets(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: SchemaRead,
 ) -> Result<Json<Vec<ShapeSetRecord>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.shape_sets(&tenant)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.shape_sets(tenant)?))
 }
 
 async fn register_ontology(
     State(state): State<AppState>,
+    auth: SchemaManage,
     headers: HeaderMap,
     Json(request): Json<OntologyRegistrationRequest>,
 ) -> Result<(StatusCode, Json<ManagementResponse>), ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok((
         StatusCode::CREATED,
-        Json(state.db.register_ontology(&tenant, key, &request)?),
+        Json(state.db.register_ontology(tenant, key, &request)?),
     ))
 }
 
 async fn activate_ontology(
     State(state): State<AppState>,
     Path(ontology_id): Path<String>,
+    auth: SchemaManage,
     headers: HeaderMap,
     Json(request): Json<OntologyActivationRequest>,
 ) -> Result<Json<ManagementResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok(Json(state.db.activate_ontology(
-        &tenant,
+        tenant,
         &ontology_id,
         key,
         &request,
@@ -413,43 +397,45 @@ async fn activate_ontology(
 
 async fn ontologies(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: SchemaRead,
 ) -> Result<Json<Vec<OntologyRecord>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.ontologies(&tenant)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.ontologies(tenant)?))
 }
 
 async fn register_projection_set(
     State(state): State<AppState>,
+    auth: SchemaManage,
     headers: HeaderMap,
     Json(request): Json<ProjectionSetRegistrationRequest>,
 ) -> Result<(StatusCode, Json<ManagementResponse>), ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok((
         StatusCode::CREATED,
-        Json(state.db.register_projection_set(&tenant, key, &request)?),
+        Json(state.db.register_projection_set(tenant, key, &request)?),
     ))
 }
 
 async fn projection_sets(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: SchemaRead,
 ) -> Result<Json<Vec<ProjectionSetRecord>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.projection_sets(&tenant)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.projection_sets(tenant)?))
 }
 
 async fn build_projection_set(
     State(state): State<AppState>,
     Path(projection_set_id): Path<String>,
+    auth: SchemaManage,
     headers: HeaderMap,
     Json(request): Json<ProjectionSetBuildRequest>,
 ) -> Result<Json<ManagementResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok(Json(state.db.build_projection_set(
-        &tenant,
+        tenant,
         &projection_set_id,
         key,
         &request,
@@ -459,13 +445,14 @@ async fn build_projection_set(
 async fn activate_projection_set(
     State(state): State<AppState>,
     Path(projection_set_id): Path<String>,
+    auth: SchemaManage,
     headers: HeaderMap,
     Json(request): Json<ProjectionSetActivationRequest>,
 ) -> Result<Json<ManagementResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok(Json(state.db.activate_projection_set(
-        &tenant,
+        tenant,
         &projection_set_id,
         key,
         &request,
@@ -474,26 +461,27 @@ async fn activate_projection_set(
 
 async fn upsert_semantic_document(
     State(state): State<AppState>,
+    auth: SemanticWrite,
     headers: HeaderMap,
     Json(request): Json<SemanticDocumentWriteRequest>,
 ) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok((
         StatusCode::CREATED,
-        Json(state.db.upsert_semantic_document(&tenant, key, &request)?),
+        Json(state.db.upsert_semantic_document(tenant, key, &request)?),
     ))
 }
 
 async fn semantic_document(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
+    auth: SemanticRead,
     Query(query): Query<ResourceQuery>,
 ) -> Result<Json<SemanticDocumentRecord>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     Ok(Json(state.db.semantic_document(
-        &tenant,
+        tenant,
         &id,
         query.snapshot_seq,
     )?))
@@ -502,12 +490,12 @@ async fn semantic_document(
 async fn semantic_derived(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
+    auth: SemanticRead,
     Query(query): Query<ResourceQuery>,
 ) -> Result<Json<Vec<DerivedSemanticRecord>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     Ok(Json(state.db.semantic_derived(
-        &tenant,
+        tenant,
         &id,
         query.snapshot_seq,
     )?))
@@ -521,12 +509,12 @@ struct ProjectionRowsQuery {
 async fn projection_rows(
     State(state): State<AppState>,
     Path(projection_set_id): Path<String>,
-    headers: HeaderMap,
+    auth: SchemaRead,
     Query(query): Query<ProjectionRowsQuery>,
 ) -> Result<Json<Vec<TypedProjectionRecord>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     Ok(Json(state.db.projection_rows(
-        &tenant,
+        tenant,
         &projection_set_id,
         query.generation,
     )?))
@@ -540,12 +528,12 @@ struct ClaimsQuery {
 }
 async fn current_claims(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: KnowledgeRead,
     Query(query): Query<ClaimsQuery>,
 ) -> Result<Json<Vec<Claim>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     Ok(Json(state.db.current_claims(
-        &tenant,
+        tenant,
         query.valid_time.unwrap_or_else(now_millis),
         query.snapshot_seq,
         query.limit.unwrap_or(100),
@@ -554,11 +542,11 @@ async fn current_claims(
 
 async fn verify_answer(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: KnowledgeRead,
     Json(request): Json<VerifyAnswerRequest>,
 ) -> Result<Json<Vec<VerifyAnswerItem>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.verify_answer(&tenant, &request)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.verify_answer(tenant, &request)?))
 }
 
 fn idempotency_key(headers: &HeaderMap) -> Result<&str, ApiError> {
@@ -574,34 +562,35 @@ fn idempotency_key(headers: &HeaderMap) -> Result<&str, ApiError> {
 
 async fn upsert_resource(
     State(state): State<AppState>,
+    auth: ResourceWrite,
     headers: HeaderMap,
     Json(request): Json<ResourceWriteRequest>,
 ) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok((
         StatusCode::CREATED,
-        Json(state.db.upsert_resource(&tenant, key, &request)?),
+        Json(state.db.upsert_resource(tenant, key, &request)?),
     ))
 }
 
 async fn search_resources(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: ResourceRead,
     Json(request): Json<ResourceSearchRequest>,
 ) -> Result<Json<Vec<ResourceObject>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.search_resources(&tenant, &request)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.search_resources(tenant, &request)?))
 }
 
 async fn get_resource(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
+    auth: ResourceRead,
     Query(query): Query<ResourceQuery>,
 ) -> Result<Json<ResourceObject>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.resource(&tenant, &id, query.snapshot_seq)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.resource(tenant, &id, query.snapshot_seq)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -612,24 +601,26 @@ struct ResourceQuery {
 async fn delete_resource(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    auth: ResourceWrite,
     headers: HeaderMap,
     Json(request): Json<DeleteRequest>,
 ) -> Result<Json<ManagedWriteResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
-    Ok(Json(state.db.delete_resource(&tenant, &id, key, &request)?))
+    Ok(Json(state.db.delete_resource(tenant, &id, key, &request)?))
 }
 
 async fn upsert_memory(
     State(state): State<AppState>,
+    auth: MemoryWrite,
     headers: HeaderMap,
     Json(request): Json<MemoryWriteRequest>,
 ) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok((
         StatusCode::CREATED,
-        Json(state.db.upsert_memory(&tenant, key, &request)?),
+        Json(state.db.upsert_memory(tenant, key, &request)?),
     ))
 }
 
@@ -640,66 +631,69 @@ struct MemoryQuery {
 
 async fn memories(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: MemoryRead,
     Query(query): Query<MemoryQuery>,
 ) -> Result<Json<Vec<MemoryRecord>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.memories(&tenant, query.agent_id.as_deref())?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.memories(tenant, query.agent_id.as_deref())?))
 }
 
 async fn delete_memory(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    auth: MemoryWrite,
     headers: HeaderMap,
     Json(request): Json<DeleteRequest>,
 ) -> Result<Json<ManagedWriteResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
-    Ok(Json(state.db.delete_memory(&tenant, &id, key, &request)?))
+    Ok(Json(state.db.delete_memory(tenant, &id, key, &request)?))
 }
 
 async fn register_provenance(
     State(state): State<AppState>,
+    auth: ProvenanceWrite,
     headers: HeaderMap,
     Json(request): Json<ProvenanceWriteRequest>,
 ) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok((
         StatusCode::CREATED,
-        Json(state.db.register_provenance(&tenant, key, &request)?),
+        Json(state.db.register_provenance(tenant, key, &request)?),
     ))
 }
 
 async fn get_provenance(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
+    auth: ProvenanceRead,
 ) -> Result<Json<ExternalProvenanceRef>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.provenance_ref(&tenant, &id)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.provenance_ref(tenant, &id)?))
 }
 
 async fn record_execution(
     State(state): State<AppState>,
+    auth: ReceiptWrite,
     headers: HeaderMap,
     Json(request): Json<ExecutionReceiptWriteRequest>,
 ) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok((
         StatusCode::CREATED,
-        Json(state.db.record_execution(&tenant, key, &request)?),
+        Json(state.db.record_execution(tenant, key, &request)?),
     ))
 }
 
 async fn get_execution(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
+    auth: ReceiptRead,
 ) -> Result<Json<ExecutionReceipt>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.execution_receipt(&tenant, &id)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.execution_receipt(tenant, &id)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -710,20 +704,20 @@ struct CursorQuery {
 }
 async fn outbox(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: EventRead,
     Query(query): Query<CursorQuery>,
 ) -> Result<Json<Vec<OutboxEvent>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     Ok(Json(if let Some(consumer) = query.consumer {
         state.db.outbox_for_consumer(
-            &tenant,
+            tenant,
             &consumer,
             query.after_seq,
             query.limit.unwrap_or(100),
         )?
     } else {
         state.db.outbox(
-            &tenant,
+            tenant,
             query.after_seq.unwrap_or(0),
             query.limit.unwrap_or(100),
         )?
@@ -732,110 +726,122 @@ async fn outbox(
 
 async fn ack_outbox(
     State(state): State<AppState>,
+    auth: EventAck,
     headers: HeaderMap,
     Json(request): Json<OutboxAckRequest>,
 ) -> Result<Json<ManagedWriteResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
-    Ok(Json(state.db.ack_outbox(&tenant, key, &request)?))
+    Ok(Json(state.db.ack_outbox(tenant, key, &request)?))
 }
 
 async fn query_language(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: QueryExecute,
     Json(request): Json<QueryRequest>,
 ) -> Result<Json<QueryResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.query(&tenant, &request)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.query(tenant, &request)?))
 }
 
 async fn build_index_generation(
     State(state): State<AppState>,
+    auth: IndexManage,
     headers: HeaderMap,
     Json(request): Json<IndexBuildRequest>,
 ) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok((
         StatusCode::CREATED,
-        Json(state.db.build_index_generation(&tenant, key, &request)?),
+        Json(state.db.build_index_generation(tenant, key, &request)?),
     ))
 }
 
 async fn index_generations(
     State(state): State<AppState>,
     Path(index_id): Path<String>,
-    headers: HeaderMap,
+    auth: IndexRead,
 ) -> Result<Json<Vec<GenerationRecord>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.index_generations(&tenant, &index_id)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.index_generations(tenant, &index_id)?))
 }
 
 async fn index_health(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: IndexRead,
 ) -> Result<Json<Vec<IndexHealthRecord>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.index_health(&tenant)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.index_health(tenant)?))
 }
 
 async fn run_index_maintenance(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: IndexManage,
 ) -> Result<Json<IndexMaintenanceResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
-    Ok(Json(state.db.run_index_maintenance(&tenant)?))
+    let tenant = auth.tenant();
+    Ok(Json(state.db.run_index_maintenance(tenant)?))
 }
 
 async fn activate_index_generation(
     State(state): State<AppState>,
     Path(index_id): Path<String>,
+    auth: IndexManage,
     headers: HeaderMap,
     Json(request): Json<IndexActivationRequest>,
 ) -> Result<Json<ManagedWriteResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok(Json(state.db.activate_index_generation(
-        &tenant, &index_id, key, &request,
+        tenant, &index_id, key, &request,
     )?))
 }
 
 async fn rollback_index_generation(
     State(state): State<AppState>,
     Path(index_id): Path<String>,
+    auth: IndexManage,
     headers: HeaderMap,
     Json(request): Json<IndexRollbackRequest>,
 ) -> Result<Json<ManagedWriteResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok(Json(state.db.rollback_index_generation(
-        &tenant, &index_id, key, &request,
+        tenant, &index_id, key, &request,
     )?))
 }
 
 async fn reclaim_index_generations(
     State(state): State<AppState>,
     Path(index_id): Path<String>,
+    auth: IndexManage,
     headers: HeaderMap,
     Json(request): Json<IndexReclaimRequest>,
 ) -> Result<Json<IndexReclaimResponse>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok(Json(state.db.reclaim_index_generations(
-        &tenant, &index_id, key, &request,
+        tenant, &index_id, key, &request,
     )?))
 }
 async fn audit(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    auth: AuditRead,
     Query(query): Query<CursorQuery>,
 ) -> Result<Json<Vec<AuditEvent>>, ApiError> {
-    let tenant = state.keys.tenant(&headers)?;
+    let tenant = auth.tenant();
     Ok(Json(state.db.audit(
-        &tenant,
+        tenant,
         query.after_seq.unwrap_or(0),
         query.limit.unwrap_or(100),
     )?))
+}
+
+#[derive(Debug, Serialize)]
+struct MetricsResponse {
+    #[serde(flatten)]
+    database: crate::engine::MetricsSnapshot,
+    authorization: AuthorizationMetrics,
 }
 
 #[derive(Debug, Serialize)]
@@ -891,7 +897,7 @@ impl IntoResponse for ApiError {
                 (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
             }
         };
-        (
+        let mut response = (
             status,
             Json(ErrorEnvelope {
                 code: code.to_owned(),
@@ -901,7 +907,18 @@ impl IntoResponse for ApiError {
                 details: HashMap::new(),
             }),
         )
-            .into_response()
+            .into_response();
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        }
+        if status == StatusCode::UNAUTHORIZED {
+            response
+                .headers_mut()
+                .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        response
     }
 }
 
@@ -971,5 +988,213 @@ mod tests {
             response.headers().get(PROTOCOL_VERSION_HEADER).unwrap(),
             PROTOCOL_VERSION
         );
+    }
+
+    #[tokio::test]
+    async fn authorization_precedes_body_extraction_and_returns_safe_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let app = router(
+            db,
+            ApiKeys::parse("reader-key=tenant-a|subject=reader|roles=reader").unwrap(),
+            16,
+        );
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/knowledge/external-observations")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer reader-key")
+            .body(Body::from(
+                "this body is invalid and exceeds the configured limit",
+            ))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.headers().get(CACHE_CONTROL).unwrap(), "no-store");
+        assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
+        let body = to_bytes(response.into_body(), 1_024).await.unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(error["code"], "FORBIDDEN");
+    }
+
+    #[tokio::test]
+    async fn missing_or_malformed_credentials_are_uniform_unauthorized_responses() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let app = router(
+            db,
+            ApiKeys::parse("reader-key=tenant-a|roles=reader").unwrap(),
+            1_024,
+        );
+        for authorization in [None, Some("Basic reader-key"), Some("Bearer unknown-key")] {
+            let mut request = Request::builder().uri("/v1/knowledge/claims/current");
+            if let Some(authorization) = authorization {
+                request = request.header("authorization", authorization);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(response.headers().get(CACHE_CONTROL).unwrap(), "no-store");
+            assert_eq!(response.headers().get(WWW_AUTHENTICATE).unwrap(), "Bearer");
+            let body = to_bytes(response.into_body(), 1_024).await.unwrap();
+            let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(error["code"], "UNAUTHORIZED");
+            assert_eq!(error["details"], serde_json::json!({}));
+        }
+
+        let unknown_with_invalid_context = Request::builder()
+            .uri("/v1/knowledge/claims/current")
+            .header("authorization", "Bearer unknown-key")
+            .header(PURPOSE_HEADER, "not valid")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone()
+                .oneshot(unknown_with_invalid_context)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let valid_with_invalid_context = Request::builder()
+            .uri("/v1/knowledge/claims/current")
+            .header("authorization", "Bearer reader-key")
+            .header(PURPOSE_HEADER, "not valid")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(valid_with_invalid_context)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn request_context_constraints_and_authorization_metrics_are_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let app = router(
+            db,
+            ApiKeys::parse(
+                "query-key=tenant-a|subject=query-agent|roles=reader+operator|allow=query.execute+knowledge.read+metrics.read|purposes=rag|workspaces=prod|resources=query+knowledge+metrics",
+            )
+            .unwrap(),
+            1_024 * 1_024,
+        );
+
+        let denied = Request::builder()
+            .uri("/v1/knowledge/claims/current")
+            .header("authorization", "Bearer query-key")
+            .header(PURPOSE_HEADER, "rag")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let allowed = Request::builder()
+            .uri("/v1/knowledge/claims/current")
+            .header("authorization", "Bearer query-key")
+            .header(PURPOSE_HEADER, "rag")
+            .header(WORKSPACE_HEADER, "prod")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(allowed).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let metrics = Request::builder()
+            .uri("/metrics")
+            .header("authorization", "Bearer query-key")
+            .header(PURPOSE_HEADER, "rag")
+            .header(WORKSPACE_HEADER, "prod")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(metrics).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["authorization"]["attempts"], 3);
+        assert_eq!(value["authorization"]["authorized"], 2);
+        assert_eq!(value["authorization"]["forbidden"], 1);
+        assert_eq!(value["authorization"]["constraintDenied"], 1);
+        assert_eq!(value["authorization"]["configurationGeneration"], 1);
+    }
+
+    #[tokio::test]
+    async fn every_registered_business_route_is_fail_closed_without_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let app = router(db, ApiKeys::parse("owner-key=tenant-a").unwrap(), 1_024);
+        let routes = [
+            ("GET", "/metrics"),
+            ("POST", "/v1/knowledge/external-observations"),
+            ("POST", "/v1/knowledge/promotions/observation-1"),
+            ("POST", "/v1/knowledge/claims/claim-1/transitions"),
+            ("POST", "/v1/schema/contexts"),
+            ("GET", "/v1/schema/contexts"),
+            ("POST", "/v1/schema/shapes"),
+            ("GET", "/v1/schema/shapes"),
+            ("POST", "/v1/schema/shapes/shape-1/activate"),
+            ("POST", "/v1/schema/ontologies"),
+            ("GET", "/v1/schema/ontologies"),
+            ("POST", "/v1/schema/ontologies/ontology-1/activate"),
+            ("POST", "/v1/schema/projections"),
+            ("GET", "/v1/schema/projections"),
+            ("POST", "/v1/schema/projections/projection-1/build"),
+            ("POST", "/v1/schema/projections/projection-1/activate"),
+            ("POST", "/v1/semantic/process"),
+            ("POST", "/v1/semantic/documents"),
+            ("GET", "/v1/semantic/documents/document-1"),
+            ("GET", "/v1/semantic/documents/document-1/derived"),
+            ("GET", "/v1/projections/projection-1/rows"),
+            ("GET", "/v1/knowledge/claims/current"),
+            ("POST", "/v1/knowledge/verify-answer"),
+            ("POST", "/v1/resources"),
+            ("POST", "/v1/resources/search"),
+            ("GET", "/v1/resources/resource-1"),
+            ("DELETE", "/v1/resources/resource-1"),
+            ("POST", "/v1/memories"),
+            ("GET", "/v1/memories"),
+            ("DELETE", "/v1/memories/memory-1"),
+            ("POST", "/v1/provenance/refs"),
+            ("GET", "/v1/provenance/refs/ref-1"),
+            ("POST", "/v1/execution-receipts"),
+            ("GET", "/v1/execution-receipts/receipt-1"),
+            ("GET", "/v1/events/outbox"),
+            ("POST", "/v1/events/outbox/ack"),
+            ("POST", "/v1/query"),
+            ("POST", "/v1/indexes/generations"),
+            ("GET", "/v1/indexes/health"),
+            ("POST", "/v1/indexes/maintenance/run"),
+            ("GET", "/v1/indexes/claim-vector/generations"),
+            ("POST", "/v1/indexes/claim-vector/activate"),
+            ("POST", "/v1/indexes/claim-vector/rollback"),
+            ("POST", "/v1/indexes/claim-vector/reclaim"),
+            ("GET", "/v1/audit"),
+            ("POST", "/v1/retrieval/graph-rag"),
+        ];
+        for (method, path) in routes {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("content-type", "application/json")
+                .body(Body::from("not-json"))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {path} must authenticate before any business extractor"
+            );
+        }
     }
 }

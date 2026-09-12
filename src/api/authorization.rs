@@ -1,0 +1,444 @@
+use std::fmt;
+use std::sync::Arc;
+
+use axum::extract::FromRequestParts;
+use axum::http::{HeaderMap, request::Parts};
+use serde::Serialize;
+
+use super::{ApiError, AppState};
+use crate::engine::now_millis;
+use crate::error::Error;
+
+pub const PURPOSE_HEADER: &str = "x-cognivium-purpose";
+pub const WORKSPACE_HEADER: &str = "x-cognivium-workspace";
+const MAX_BEARER_BYTES: usize = 512;
+const MAX_CONTEXT_VALUE_BYTES: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Action {
+    MetricsRead,
+    KnowledgeRead,
+    KnowledgeWrite,
+    SchemaRead,
+    SchemaManage,
+    SemanticRead,
+    SemanticWrite,
+    ResourceRead,
+    ResourceWrite,
+    MemoryRead,
+    MemoryWrite,
+    ProvenanceRead,
+    ProvenanceWrite,
+    ReceiptRead,
+    ReceiptWrite,
+    EventRead,
+    EventAck,
+    QueryExecute,
+    RetrievalExecute,
+    IndexRead,
+    IndexManage,
+    AuditRead,
+}
+
+impl Action {
+    pub const ALL: [Self; 22] = [
+        Self::MetricsRead,
+        Self::KnowledgeRead,
+        Self::KnowledgeWrite,
+        Self::SchemaRead,
+        Self::SchemaManage,
+        Self::SemanticRead,
+        Self::SemanticWrite,
+        Self::ResourceRead,
+        Self::ResourceWrite,
+        Self::MemoryRead,
+        Self::MemoryWrite,
+        Self::ProvenanceRead,
+        Self::ProvenanceWrite,
+        Self::ReceiptRead,
+        Self::ReceiptWrite,
+        Self::EventRead,
+        Self::EventAck,
+        Self::QueryExecute,
+        Self::RetrievalExecute,
+        Self::IndexRead,
+        Self::IndexManage,
+        Self::AuditRead,
+    ];
+
+    pub const fn bit(self) -> u64 {
+        1_u64 << (self as u8)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MetricsRead => "metrics.read",
+            Self::KnowledgeRead => "knowledge.read",
+            Self::KnowledgeWrite => "knowledge.write",
+            Self::SchemaRead => "schema.read",
+            Self::SchemaManage => "schema.manage",
+            Self::SemanticRead => "semantic.read",
+            Self::SemanticWrite => "semantic.write",
+            Self::ResourceRead => "resource.read",
+            Self::ResourceWrite => "resource.write",
+            Self::MemoryRead => "memory.read",
+            Self::MemoryWrite => "memory.write",
+            Self::ProvenanceRead => "provenance.read",
+            Self::ProvenanceWrite => "provenance.write",
+            Self::ReceiptRead => "receipt.read",
+            Self::ReceiptWrite => "receipt.write",
+            Self::EventRead => "event.read",
+            Self::EventAck => "event.ack",
+            Self::QueryExecute => "query.execute",
+            Self::RetrievalExecute => "retrieval.execute",
+            Self::IndexRead => "index.read",
+            Self::IndexManage => "index.manage",
+            Self::AuditRead => "audit.read",
+        }
+    }
+
+    pub const fn resource_domain(self) -> &'static str {
+        match self {
+            Self::MetricsRead => "metrics",
+            Self::KnowledgeRead | Self::KnowledgeWrite => "knowledge",
+            Self::SchemaRead | Self::SchemaManage => "schema",
+            Self::SemanticRead | Self::SemanticWrite => "semantic",
+            Self::ResourceRead | Self::ResourceWrite => "resource",
+            Self::MemoryRead | Self::MemoryWrite => "memory",
+            Self::ProvenanceRead | Self::ProvenanceWrite => "provenance",
+            Self::ReceiptRead | Self::ReceiptWrite => "receipt",
+            Self::EventRead | Self::EventAck => "event",
+            Self::QueryExecute => "query",
+            Self::RetrievalExecute => "retrieval",
+            Self::IndexRead | Self::IndexManage => "index",
+            Self::AuditRead => "audit",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|action| action.as_str() == value)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestSecurityContext {
+    pub action: Action,
+    pub purpose: Option<String>,
+    pub workspace: Option<String>,
+    pub resource_domain: &'static str,
+}
+
+impl RequestSecurityContext {
+    fn from_headers(action: Action, headers: &HeaderMap) -> Result<Self, AuthorizationDenial> {
+        Ok(Self {
+            action,
+            purpose: single_context_header(headers, PURPOSE_HEADER)?,
+            workspace: single_context_header(headers, WORKSPACE_HEADER)?,
+            resource_domain: action.resource_domain(),
+        })
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuthorizedPrincipal {
+    tenant: String,
+    subject: String,
+    effective_capabilities: u64,
+    policy_generation: u64,
+    context_digest: [u8; 32],
+}
+
+impl AuthorizedPrincipal {
+    pub fn new(
+        tenant: String,
+        subject: String,
+        effective_capabilities: u64,
+        policy_generation: u64,
+        context_digest: [u8; 32],
+    ) -> Self {
+        Self {
+            tenant,
+            subject,
+            effective_capabilities,
+            policy_generation,
+            context_digest,
+        }
+    }
+
+    pub fn tenant(&self) -> &str {
+        &self.tenant
+    }
+
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    pub fn policy_generation(&self) -> u64 {
+        self.policy_generation
+    }
+
+    pub fn context_digest(&self) -> &[u8; 32] {
+        &self.context_digest
+    }
+
+    pub fn permits(&self, action: Action) -> bool {
+        self.effective_capabilities & action.bit() != 0
+    }
+}
+
+impl fmt::Debug for AuthorizedPrincipal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AuthorizedPrincipal")
+            .field("tenant", &self.tenant)
+            .field("subject", &self.subject)
+            .field("policy_generation", &self.policy_generation)
+            .field("security_context", &"redacted")
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenialReason {
+    MissingCredential,
+    InvalidCredential,
+    Expired,
+    NotYetValid,
+    CapabilityDenied,
+    ConstraintDenied,
+}
+
+impl DenialReason {
+    pub const fn is_unauthorized(self) -> bool {
+        matches!(self, Self::MissingCredential | Self::InvalidCredential)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingCredential => "missing_credential",
+            Self::InvalidCredential => "invalid_credential",
+            Self::Expired => "expired",
+            Self::NotYetValid => "not_yet_valid",
+            Self::CapabilityDenied => "capability_denied",
+            Self::ConstraintDenied => "constraint_denied",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthorizationDenial {
+    pub reason: DenialReason,
+}
+
+impl AuthorizationDenial {
+    pub const fn new(reason: DenialReason) -> Self {
+        Self { reason }
+    }
+
+    fn into_api_error(self) -> ApiError {
+        if self.reason.is_unauthorized() {
+            ApiError::new(Error::Unauthorized)
+        } else {
+            ApiError::new(Error::Forbidden)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthorizationMetrics {
+    pub attempts: u64,
+    pub authenticated: u64,
+    pub authorized: u64,
+    pub unauthorized: u64,
+    pub forbidden: u64,
+    pub expired: u64,
+    pub constraint_denied: u64,
+    pub configuration_generation: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthorizationObservation {
+    Attempt,
+    Authorized,
+    Denied(DenialReason),
+}
+
+pub trait AuthorizationProvider: fmt::Debug + Send + Sync + 'static {
+    fn authorize(
+        &self,
+        credential: &[u8],
+        context: &RequestSecurityContext,
+        now_ms: u64,
+    ) -> Result<AuthorizedPrincipal, AuthorizationDenial>;
+
+    fn policy_generation(&self) -> u64;
+
+    fn metrics(&self) -> AuthorizationMetrics {
+        AuthorizationMetrics {
+            configuration_generation: self.policy_generation(),
+            ..AuthorizationMetrics::default()
+        }
+    }
+
+    fn observe(&self, _observation: AuthorizationObservation) {}
+}
+
+pub type SharedAuthorizer = Arc<dyn AuthorizationProvider>;
+
+pub(crate) fn current_time_millis() -> u64 {
+    u64::try_from(now_millis()).unwrap_or(0)
+}
+
+fn bearer(headers: &HeaderMap) -> Result<&[u8], AuthorizationDenial> {
+    let mut values = headers.get_all("authorization").iter();
+    let value = values
+        .next()
+        .ok_or_else(|| AuthorizationDenial::new(DenialReason::MissingCredential))?;
+    if values.next().is_some() {
+        return Err(AuthorizationDenial::new(DenialReason::InvalidCredential));
+    }
+    let value = value
+        .to_str()
+        .map_err(|_| AuthorizationDenial::new(DenialReason::InvalidCredential))?;
+    let token = value
+        .strip_prefix("Bearer ")
+        .filter(|token| {
+            (8..=MAX_BEARER_BYTES).contains(&token.len())
+                && valid_credential_bytes(token.as_bytes())
+        })
+        .ok_or_else(|| AuthorizationDenial::new(DenialReason::InvalidCredential))?;
+    Ok(token.as_bytes())
+}
+
+pub(crate) fn valid_credential_bytes(value: &[u8]) -> bool {
+    value.iter().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
+    })
+}
+
+fn single_context_header(
+    headers: &HeaderMap,
+    name: &'static str,
+) -> Result<Option<String>, AuthorizationDenial> {
+    let mut values = headers.get_all(name).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(AuthorizationDenial::new(DenialReason::ConstraintDenied));
+    }
+    let value = value
+        .to_str()
+        .map_err(|_| AuthorizationDenial::new(DenialReason::ConstraintDenied))?;
+    if value.is_empty()
+        || value.len() > MAX_CONTEXT_VALUE_BYTES
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+    {
+        return Err(AuthorizationDenial::new(DenialReason::ConstraintDenied));
+    }
+    Ok(Some(value.to_owned()))
+}
+
+async fn extract_authorized(
+    parts: &mut Parts,
+    state: &AppState,
+    action: Action,
+) -> Result<AuthorizedPrincipal, ApiError> {
+    state.authorizer.observe(AuthorizationObservation::Attempt);
+    let result = (|| {
+        let credential = bearer(&parts.headers)?;
+        let now_ms = current_time_millis();
+        match RequestSecurityContext::from_headers(action, &parts.headers) {
+            Ok(context) => state.authorizer.authorize(credential, &context, now_ms),
+            Err(context_denial) => {
+                let neutral_context = RequestSecurityContext {
+                    action,
+                    purpose: None,
+                    workspace: None,
+                    resource_domain: action.resource_domain(),
+                };
+                match state
+                    .authorizer
+                    .authorize(credential, &neutral_context, now_ms)
+                {
+                    Err(denial) if denial.reason != DenialReason::ConstraintDenied => Err(denial),
+                    Ok(_) | Err(_) => Err(context_denial),
+                }
+            }
+        }
+    })();
+    match result {
+        Ok(principal) => {
+            state
+                .authorizer
+                .observe(AuthorizationObservation::Authorized);
+            Ok(principal)
+        }
+        Err(denial) => {
+            state
+                .authorizer
+                .observe(AuthorizationObservation::Denied(denial.reason));
+            tracing::warn!(
+                action = action.as_str(),
+                reason = denial.reason.as_str(),
+                "request authorization denied"
+            );
+            Err(denial.into_api_error())
+        }
+    }
+}
+
+macro_rules! action_extractor {
+    ($name:ident, $action:ident) => {
+        #[derive(Debug, Clone)]
+        pub(crate) struct $name(AuthorizedPrincipal);
+
+        impl $name {
+            pub(crate) fn tenant(&self) -> &str {
+                self.0.tenant()
+            }
+        }
+
+        impl FromRequestParts<AppState> for $name {
+            type Rejection = ApiError;
+
+            async fn from_request_parts(
+                parts: &mut Parts,
+                state: &AppState,
+            ) -> Result<Self, Self::Rejection> {
+                extract_authorized(parts, state, Action::$action)
+                    .await
+                    .map(Self)
+            }
+        }
+    };
+}
+
+action_extractor!(MetricsRead, MetricsRead);
+action_extractor!(KnowledgeRead, KnowledgeRead);
+action_extractor!(KnowledgeWrite, KnowledgeWrite);
+action_extractor!(SchemaRead, SchemaRead);
+action_extractor!(SchemaManage, SchemaManage);
+action_extractor!(SemanticRead, SemanticRead);
+action_extractor!(SemanticWrite, SemanticWrite);
+action_extractor!(ResourceRead, ResourceRead);
+action_extractor!(ResourceWrite, ResourceWrite);
+action_extractor!(MemoryRead, MemoryRead);
+action_extractor!(MemoryWrite, MemoryWrite);
+action_extractor!(ProvenanceRead, ProvenanceRead);
+action_extractor!(ProvenanceWrite, ProvenanceWrite);
+action_extractor!(ReceiptRead, ReceiptRead);
+action_extractor!(ReceiptWrite, ReceiptWrite);
+action_extractor!(EventRead, EventRead);
+action_extractor!(EventAck, EventAck);
+action_extractor!(QueryExecute, QueryExecute);
+action_extractor!(RetrievalExecute, RetrievalExecute);
+action_extractor!(IndexRead, IndexRead);
+action_extractor!(IndexManage, IndexManage);
+action_extractor!(AuditRead, AuditRead);

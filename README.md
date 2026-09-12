@@ -63,12 +63,20 @@ cargo run --release --bin cogniviumd -- verify-backup --directory ./backups/snap
 
 ## 安全默认值
 
-- 除健康检查外，所有 API 都要求 bearer token；token 只映射到单一租户。
+- 除健康检查外，所有 API 都要求 bearer token；token 固定到单一租户，并在读取请求体前检查端点 action、角色/显式 capability、deny、有效期、purpose、workspace 和资源域约束。
 - 请求体中的租户字段不被信任，租户只由鉴权上下文决定。
 - 未携带可定位证据、字段非法或置信度不足的观测不会进入 verified current view。
 - 检索始终二次检查租户、状态、有效时间和系统快照。
 - 服务仅监听显式地址；生产部署应在受管 TLS/mTLS 入口后运行并使用外部密钥管理。
 - 日志不记录 token、原文或向量。
+
+`key=tenant` 是无停机升级兼容格式，会授予该租户 owner 能力并在启动日志计数；生产最小权限配置应使用扩展记录，例如：
+
+```bash
+COGNIVIUM_API_KEYS='reader-key=tenant-a|subject=agent-reader|roles=reader|purposes=rag|workspaces=prod|resources=knowledge+query+retrieval|policy_generation=7'
+```
+
+集合以 `+` 分隔，记录以 `,` 分隔。可用角色为 `reader`、`writer`、`schema_admin`、`index_admin`、`auditor`、`operator`、`owner`；`allow` 与角色能力取交集，`deny` 始终优先。声明 `purposes` 或 `workspaces` 后，请求必须分别携带 `X-Cognivium-Purpose` 或 `X-Cognivium-Workspace`。索引管理还会由 Engine 复核保留的 `system` 管理身份。完整格式、拒绝顺序和未完成安全边界见 [ADR-0085](docs/adr/0085-extensible-request-authorization-boundary.md)。
 
 ## 工程质量
 
