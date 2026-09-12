@@ -251,3 +251,246 @@ fn memory_search_validation_and_candidate_budget_fail_closed() {
         assert!(db.search_memories("tenant-a", &request).is_err());
     }
 }
+
+#[test]
+fn memory_indexes_track_commits_and_persistent_fulltext_generation_reopens() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    db.upsert_memory(
+        "tenant-a",
+        "indexed-memory-a",
+        &memory(
+            "memory-a",
+            MemoryKind::Episodic,
+            "agent-a",
+            "database inspection completed",
+            Some(200),
+            None,
+        ),
+    )
+    .unwrap();
+    db.upsert_memory(
+        "tenant-a",
+        "indexed-memory-b",
+        &memory(
+            "memory-b",
+            MemoryKind::Reflective,
+            "agent-b",
+            "inspection lesson retained",
+            Some(100),
+            None,
+        ),
+    )
+    .unwrap();
+
+    let indexed = db
+        .search_memories(
+            "tenant-a",
+            &MemorySearchRequest {
+                agent_id: Some("agent-a".into()),
+                kinds: vec![MemoryKind::Episodic],
+                text: Some("DATABASE completed".into()),
+                event_from: Some(200),
+                event_to: Some(201),
+                trace: true,
+                ..MemorySearchRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(indexed.records.len(), 1);
+    let trace = indexed.trace.unwrap();
+    assert_eq!(trace.access_operator, "memory_index_intersection");
+    assert_eq!(trace.fulltext_candidates, Some(1));
+    assert_eq!(trace.attribute_candidates, Some(1));
+    assert_eq!(trace.temporal_candidates, Some(1));
+    assert_eq!(trace.intersection_candidates, Some(1));
+    assert_eq!(trace.authority_examined, 1);
+
+    let generation_two = db
+        .build_index_generation(
+            "system",
+            "memory-fulltext-build-2",
+            &IndexBuildRequest {
+                index_id: "memory-fulltext".into(),
+                provider: "builtin.bm25".into(),
+                config: serde_json::json!({}),
+            },
+        )
+        .unwrap();
+    assert_eq!(generation_two.version, 2);
+    db.activate_index_generation(
+        "system",
+        "memory-fulltext",
+        "memory-fulltext-activate-2",
+        &IndexActivationRequest {
+            generation: 2,
+            expected_active_generation: None,
+        },
+    )
+    .unwrap();
+
+    let generation_three = db
+        .build_index_generation(
+            "system",
+            "memory-fulltext-build-3",
+            &IndexBuildRequest {
+                index_id: "memory-fulltext".into(),
+                provider: "builtin.bm25".into(),
+                config: serde_json::json!({}),
+            },
+        )
+        .unwrap();
+    assert_eq!(generation_three.version, 3);
+    db.activate_index_generation(
+        "system",
+        "memory-fulltext",
+        "memory-fulltext-activate-3",
+        &IndexActivationRequest {
+            generation: 3,
+            expected_active_generation: Some(2),
+        },
+    )
+    .unwrap();
+    db.rollback_index_generation(
+        "system",
+        "memory-fulltext",
+        "memory-fulltext-rollback-2",
+        &IndexRollbackRequest {
+            target_generation: 2,
+            expected_active_generation: 3,
+        },
+    )
+    .unwrap();
+    let temporal_generation = db
+        .build_index_generation(
+            "system",
+            "memory-temporal-build-2",
+            &IndexBuildRequest {
+                index_id: "memory-temporal".into(),
+                provider: "builtin.scalar".into(),
+                config: serde_json::json!({}),
+            },
+        )
+        .unwrap();
+    assert_eq!(temporal_generation.version, 2);
+    db.activate_index_generation(
+        "system",
+        "memory-temporal",
+        "memory-temporal-activate-2",
+        &IndexActivationRequest {
+            generation: 2,
+            expected_active_generation: None,
+        },
+    )
+    .unwrap();
+
+    let head = db.state.read().unwrap().commit_seq;
+    assert_eq!(
+        db.memory_fulltext_index
+            .read()
+            .unwrap()
+            .watermark()
+            .delta_seq,
+        CommitSeq(head)
+    );
+    assert_eq!(
+        db.memory_temporal_index
+            .read()
+            .unwrap()
+            .watermark()
+            .delta_seq,
+        CommitSeq(head)
+    );
+    drop(db);
+
+    let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let result = reopened
+        .search_memories(
+            "tenant-a",
+            &MemorySearchRequest {
+                text: Some("inspection completed".into()),
+                trace: true,
+                ..MemorySearchRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(result.records.len(), 1);
+    assert_eq!(result.records[0].id, "memory-a");
+    let trace = result.trace.unwrap();
+    assert_eq!(trace.access_operator, "memory_index_intersection");
+    assert_eq!(trace.fulltext_generation, Some(2));
+    assert_eq!(trace.fulltext_watermark, Some(head));
+    assert_eq!(trace.temporal_generation, Some(2));
+    assert_eq!(trace.temporal_watermark, Some(head));
+    assert_eq!(trace.authority_examined, 1);
+    let health = reopened.index_health("system").unwrap();
+    assert!(health.iter().any(|record| {
+        record.index_id == "memory-fulltext"
+            && record.status == IndexHealthStatus::Healthy
+            && record.runtime_generation == 2
+    }));
+    assert!(health.iter().any(|record| {
+        record.index_id == "memory-temporal"
+            && record.status == IndexHealthStatus::Healthy
+            && record.runtime_generation == 2
+    }));
+}
+
+#[test]
+fn memory_index_contract_or_truncation_falls_back_from_authority_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    db.upsert_memory(
+        "tenant-a",
+        "fallback-memory",
+        &memory(
+            "memory-a",
+            MemoryKind::Procedural,
+            "agent-a",
+            "safe fallback token",
+            Some(10),
+            None,
+        ),
+    )
+    .unwrap();
+
+    let truncated = db
+        .search_memories(
+            "tenant-a",
+            &MemorySearchRequest {
+                text: Some("fallback".into()),
+                max_candidates: 1,
+                trace: true,
+                ..MemorySearchRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(truncated.records.len(), 1);
+    let trace = truncated.trace.unwrap();
+    assert_eq!(trace.access_operator, "authority_version_scan");
+    assert_eq!(
+        trace.fallback_reason.as_deref(),
+        Some("MEMORY_INDEX_POSSIBLY_TRUNCATED")
+    );
+    assert_eq!(trace.authority_examined, 1);
+
+    let wrong_domain = db.resource_index.read().unwrap().clone();
+    *db.memory_fulltext_index.write().unwrap() = wrong_domain;
+    let contracted = db
+        .search_memories(
+            "tenant-a",
+            &MemorySearchRequest {
+                text: Some("fallback".into()),
+                trace: true,
+                ..MemorySearchRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(contracted.records.len(), 1);
+    let trace = contracted.trace.unwrap();
+    assert_eq!(trace.access_operator, "authority_version_scan");
+    assert_eq!(
+        trace.fallback_reason.as_deref(),
+        Some("MEMORY_INDEX_CONTRACT_MISMATCH")
+    );
+}

@@ -55,6 +55,11 @@ async fn live_service_contract() {
     let memories: Value = client.list_memories(Some("sdk-rust-agent")).await.unwrap();
     assert_eq!(memories.as_array().unwrap().len(), 1);
     assert_eq!(memories[0]["id"], "sdk-rust-memory");
+    let searched: Value = client
+        .search_memories(&json!({"agent_id": "sdk-rust-agent"}))
+        .await
+        .unwrap();
+    assert_eq!(searched["records"][0]["id"], "sdk-rust-memory");
     let events: Value = client
         .outbox(Some("sdk-rust-consumer"), None, Some(100))
         .await

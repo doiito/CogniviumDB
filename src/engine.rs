@@ -16,7 +16,7 @@ use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_index_ann::AnnIndexProvider;
 use cognivium_index_api::{
     AnalyzerRegistry, ArtifactKey, ArtifactManifest, ArtifactManifestSeed, ArtifactOpenMode,
-    ArtifactStore, DeltaOperation, FormatVersion, GraphEdgeDelta, Index, IndexDelta,
+    ArtifactStore, DeltaOperation, FormatVersion, FullTextMode, GraphEdgeDelta, Index, IndexDelta,
     IndexDescriptor, IndexProvider, IndexQuery, IndexRegistry, MutableIndex, QueryCapability,
     VectorAlgorithmRegistry, descriptor_digest,
 };
@@ -86,6 +86,8 @@ mod initialization;
 mod initialization_tests;
 mod knowledge;
 mod memory;
+#[cfg(all(test, not(feature = "fault-injection")))]
+mod memory_bench;
 #[cfg(test)]
 mod memory_tests;
 mod operations;
@@ -223,6 +225,15 @@ pub struct Metrics {
     index_rebuild_attempts: AtomicU64,
     index_rebuild_successes: AtomicU64,
     index_rebuild_failures: AtomicU64,
+    memory_searches: AtomicU64,
+    memory_index_plans: AtomicU64,
+    memory_index_fallbacks: AtomicU64,
+    memory_index_candidates: AtomicU64,
+    memory_authority_examined: AtomicU64,
+    memory_authority_matched: AtomicU64,
+    memory_expired_filtered: AtomicU64,
+    memory_deadline_rejections: AtomicU64,
+    memory_budget_rejections: AtomicU64,
     wal_reclaimed_segments: AtomicU64,
     wal_reclaimed_bytes: AtomicU64,
     wal_reclaim_pending: AtomicU64,
@@ -240,6 +251,7 @@ pub struct MetricsSnapshot {
     pub evidence: usize,
     pub resources: usize,
     pub memories: usize,
+    pub memory_versions: usize,
     pub provenance_refs: usize,
     pub execution_receipts: usize,
     pub semantic_documents: usize,
@@ -282,6 +294,15 @@ pub struct MetricsSnapshot {
     pub index_rebuild_attempts_total: u64,
     pub index_rebuild_successes_total: u64,
     pub index_rebuild_failures_total: u64,
+    pub memory_searches_total: u64,
+    pub memory_index_plans_total: u64,
+    pub memory_index_fallbacks_total: u64,
+    pub memory_index_candidates_total: u64,
+    pub memory_authority_examined_total: u64,
+    pub memory_authority_matched_total: u64,
+    pub memory_expired_filtered_total: u64,
+    pub memory_deadline_rejections_total: u64,
+    pub memory_budget_rejections_total: u64,
     pub wal_reclaimed_segments_total: u64,
     pub wal_reclaimed_bytes_total: u64,
     pub wal_reclaim_pending: u64,
@@ -299,6 +320,10 @@ pub struct MetricsSnapshot {
     pub claim_graph_index_generation: u64,
     pub resource_index_delta_seq: u64,
     pub resource_index_generation: u64,
+    pub memory_fulltext_index_delta_seq: u64,
+    pub memory_fulltext_index_generation: u64,
+    pub memory_temporal_index_delta_seq: u64,
+    pub memory_temporal_index_generation: u64,
     pub storage_head: u64,
     pub storage_base_watermark: u64,
     pub storage_durable_delta_watermark: u64,
@@ -454,6 +479,8 @@ pub struct Database {
     claim_vector_index: RwLock<Arc<dyn MutableIndex>>,
     claim_graph_index: RwLock<Arc<dyn MutableIndex>>,
     resource_index: RwLock<Arc<dyn MutableIndex>>,
+    memory_fulltext_index: RwLock<Arc<dyn MutableIndex>>,
+    memory_temporal_index: RwLock<Arc<dyn MutableIndex>>,
     index_registry: Arc<IndexRegistry>,
     artifact_store: LocalArtifactStore,
     index_memory: IndexMemoryRuntime,
@@ -472,6 +499,8 @@ struct BuiltIndexes {
     claim_vector: Arc<dyn MutableIndex>,
     claim_graph: Arc<dyn MutableIndex>,
     resource: Arc<dyn MutableIndex>,
+    memory_fulltext: Arc<dyn MutableIndex>,
+    memory_temporal: Arc<dyn MutableIndex>,
     artifact_opens: u64,
     artifact_fallbacks: u64,
     artifact_quarantines: u64,
@@ -673,6 +702,8 @@ impl Database {
             &indexes.claim_vector,
             &indexes.claim_graph,
             &indexes.resource,
+            &indexes.memory_fulltext,
+            &indexes.memory_temporal,
         ] {
             retained_indexes.insert(
                 (index.descriptor().id.clone(), index.descriptor().generation),
@@ -736,6 +767,8 @@ impl Database {
             claim_vector_index: RwLock::new(indexes.claim_vector),
             claim_graph_index: RwLock::new(indexes.claim_graph),
             resource_index: RwLock::new(indexes.resource),
+            memory_fulltext_index: RwLock::new(indexes.memory_fulltext),
+            memory_temporal_index: RwLock::new(indexes.memory_temporal),
             index_registry: indexes.registry,
             artifact_store,
             index_memory,

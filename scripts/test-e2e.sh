@@ -105,10 +105,17 @@ provenance="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/provenan
 echo "${provenance}" | grep -q '"commit_seq":6'
 provenance_id="$(echo "${provenance}" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')"
 test -n "${provenance_id}"
-memory="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: memory-1' -d "{\"kind\":\"episodic\",\"agent_id\":\"agent-e2e\",\"content\":{\"result\":\"ok\"},\"provenance_ids\":[\"${provenance_id}\"]}")"
+memory="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: memory-1' -d "{\"kind\":\"episodic\",\"agent_id\":\"agent-e2e\",\"content\":{\"result\":\"ok\"},\"text\":\"durable memory inspection\",\"event_time\":7000,\"provenance_ids\":[\"${provenance_id}\"]}")"
 echo "${memory}" | grep -q '"commit_seq":7'
+memory_search="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"agent_id":"agent-e2e","kinds":["episodic"],"text":"MEMORY inspection","event_from":7000,"event_to":7001,"trace":true}')"
+echo "${memory_search}" | grep -q '"access_operator":"memory_index_intersection"'
+echo "${memory_search}" | grep -q '"authority_examined":1'
+echo "${memory_search}" | grep -q '"event_time":7000'
 receipt="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/execution-receipts" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: receipt-1' -d "{\"invocation_id\":\"inv-e2e\",\"producer_system\":\"e2e-runtime\",\"started_at\":1,\"finished_at\":2,\"input_digest\":\"sha256:12345678\",\"output_digest\":\"sha256:abcdefgh\",\"external_provenance_ids\":[\"${provenance_id}\"],\"knowledge_snapshot\":7,\"status\":\"succeeded\"}")"
 echo "${receipt}" | grep -q '"commit_seq":8'
+historical_memory_search="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"snapshot_seq":7,"effective_at":7000,"text":"inspection","trace":true}')"
+echo "${historical_memory_search}" | grep -q '"access_operator":"authority_version_scan"'
+echo "${historical_memory_search}" | grep -q '"fallback_reason":"HISTORICAL_SNAPSHOT"'
 receipt_id="$(echo "${receipt}" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')"
 test -n "${receipt_id}"
 ack="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/events/outbox/ack" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: ack-1' -d '{"consumer":"consumer-e2e","acknowledged_seq":8}')"
@@ -317,6 +324,9 @@ COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 wait_for_ready
+restarted_memory_search="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"agent_id":"agent-e2e","text":"durable inspection","event_from":7000,"event_to":7001,"trace":true}')"
+echo "${restarted_memory_search}" | grep -q '"access_operator":"memory_index_intersection"'
+echo "${restarted_memory_search}" | grep -q '"authority_examined":1'
 claims="$(curl --fail --silent "http://127.0.0.1:${port}/v1/knowledge/claims/current?valid_time=1&snapshot_seq=1" -H 'authorization: Bearer integration-key')"
 echo "${claims}" | grep -q 'entity:server-1'
 echo "${claims}" | grep -q '"system_to":3'

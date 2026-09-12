@@ -498,10 +498,10 @@ paths:
               properties:
                 index_id:
                   type: string
-                  enum: [claim-current, claim-fulltext, claim-vector, resource-current]
+                  enum: [claim-current, claim-fulltext, claim-vector, claim-graph, resource-current, memory-fulltext, memory-temporal]
                 provider:
                   type: string
-                  enum: [builtin.memory.hybrid, builtin.bm25, builtin.ann, builtin.scalar]
+                  enum: [builtin.memory.hybrid, builtin.bm25, builtin.ann, builtin.vector.paged-exact, builtin.graph.csr-csc, builtin.scalar]
                 config: { type: object, additionalProperties: true }
       responses:
         "201": { description: Generation built at a fixed snapshot, artifact-published when persistent, reopened, verified and published ready }

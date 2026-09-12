@@ -3,7 +3,7 @@ use std::ptr;
 pub type CogniviumHandle = u64;
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 0;
+pub const ABI_MINOR: u32 = 1;
 pub const ABI_VERSION: u32 = (ABI_MAJOR << 16) | ABI_MINOR;
 pub const MAX_OPEN_CONFIG_BYTES: usize = 64 * 1024;
 pub const MAX_EXECUTE_BYTES: usize = 16 * 1024 * 1024;
@@ -49,6 +49,7 @@ pub enum Operation {
     DeleteMemory = 11,
     Outbox = 12,
     AckOutbox = 13,
+    SearchMemories = 14,
 }
 
 impl TryFrom<u32> for Operation {
@@ -69,6 +70,7 @@ impl TryFrom<u32> for Operation {
             11 => Ok(Self::DeleteMemory),
             12 => Ok(Self::Outbox),
             13 => Ok(Self::AckOutbox),
+            14 => Ok(Self::SearchMemories),
             _ => Err(()),
         }
     }
@@ -141,5 +143,9 @@ mod tests {
         assert_eq!(operations["delete_memory"], Operation::DeleteMemory as u32);
         assert_eq!(operations["outbox"], Operation::Outbox as u32);
         assert_eq!(operations["ack_outbox"], Operation::AckOutbox as u32);
+        assert_eq!(
+            operations["search_memories"],
+            Operation::SearchMemories as u32
+        );
     }
 }

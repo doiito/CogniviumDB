@@ -74,6 +74,10 @@ func UpsertMemoryEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/memories", true, bodyRequired)
 }
 
+func SearchMemoriesEndpoint() Endpoint {
+	return fixed(http.MethodPost, "/v1/memories/search", false, bodyRequired)
+}
+
 func ListMemoriesEndpoint(agentID string) (Endpoint, error) {
 	if agentID == "" {
 		return fixed(http.MethodGet, "/v1/memories", false, bodyForbidden), nil

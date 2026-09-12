@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 pub use config::Bm25Config;
 
-use crate::codec::{build_base, decode, encode_documents, encode_postings};
+use crate::codec::{build_base, decode, document_statistics, encode_documents, encode_postings};
 use crate::config::{analyzer_id, parse_config};
 use crate::model::{BaseData, DocumentKey, IndexedDocument, OverlayData, Posting};
 
@@ -127,16 +127,13 @@ impl Bm25Index {
         }
         let query_terms = normalize_query_terms(terms, mode);
         let overlay = self.overlay()?;
-        let live_documents = live_documents(&self.base, &overlay, tenant);
-        if live_documents.is_empty() {
+        let (document_count, total_document_length) =
+            live_document_statistics(&self.base, &overlay, tenant)?;
+        if document_count == 0 {
             return self.candidate_set(snapshot, Vec::new());
         }
-        let document_count = live_documents.len() as f32;
-        let average_length = live_documents
-            .values()
-            .map(|length| *length as f32)
-            .sum::<f32>()
-            / document_count;
+        let document_count = document_count as f32;
+        let average_length = total_document_length as f32 / document_count;
 
         let mut postings_by_term = Vec::with_capacity(query_terms.len());
         let mut io_bytes = 0_u64;
@@ -161,8 +158,7 @@ impl Bm25Index {
             if mode == FullTextMode::Phrase && !matches_phrase(&key, &postings_by_term) {
                 continue;
             }
-            let document_length = *live_documents
-                .get(&key)
+            let document_length = live_document_length(&self.base, &overlay, tenant, &key.id)
                 .ok_or_else(|| StableError::new("INDEX_CORRUPT", "candidate document is missing"))?
                 as f32;
             let mut score = 0.0_f32;
@@ -332,6 +328,12 @@ impl Index for Bm25Index {
                 }
                 previous_id = Some(&posting.document_id);
             }
+        }
+        if self.base.tenant_statistics != document_statistics(&self.base.documents) {
+            return Err(StableError::new(
+                "INDEX_CORRUPT",
+                "BM25 tenant statistics do not match the document table",
+            ));
         }
         let overlay = self.overlay()?;
         if overlay.changes.len()
@@ -820,37 +822,70 @@ fn normalize_query_terms(terms: &[String], mode: FullTextMode) -> Vec<String> {
         .collect()
 }
 
-fn live_documents(
+fn live_document_statistics(
     base: &BaseData,
     overlay: &OverlayData,
     tenant: &str,
-) -> BTreeMap<DocumentKey, u32> {
-    let mut documents = BTreeMap::new();
-    for (key, document) in &base.documents {
-        if key.tenant == tenant && !overlay.changes.contains_key(key) {
-            documents.insert(key.clone(), document.length);
-        }
-    }
+) -> Result<(u64, u64)> {
+    let (mut count, mut total_length) = base
+        .tenant_statistics
+        .get(tenant)
+        .copied()
+        .unwrap_or_default();
     for (key, document) in &overlay.changes {
         if key.tenant == tenant {
+            if let Some(previous) = base.documents.get(key) {
+                count = count.checked_sub(1).ok_or_else(statistics_corrupt)?;
+                total_length = total_length
+                    .checked_sub(u64::from(previous.length))
+                    .ok_or_else(statistics_corrupt)?;
+            }
             if let Some(document) = document {
-                documents.insert(key.clone(), document.length);
+                count = count.checked_add(1).ok_or_else(statistics_corrupt)?;
+                total_length = total_length
+                    .checked_add(u64::from(document.length))
+                    .ok_or_else(statistics_corrupt)?;
             }
         }
     }
-    documents
+    Ok((count, total_length))
+}
+
+fn live_document_length(
+    base: &BaseData,
+    overlay: &OverlayData,
+    tenant: &str,
+    id: &str,
+) -> Option<u32> {
+    let key = DocumentKey {
+        tenant: tenant.to_owned(),
+        id: id.to_owned(),
+    };
+    match overlay.changes.get(&key) {
+        Some(Some(document)) => Some(document.length),
+        Some(None) => None,
+        None => base.documents.get(&key).map(|document| document.length),
+    }
+}
+
+fn statistics_corrupt() -> StableError {
+    StableError::new(
+        "INDEX_CORRUPT",
+        "BM25 tenant statistics overflow or underflow",
+    )
 }
 
 fn live_document_count(base: &BaseData, overlay: &OverlayData) -> usize {
-    base.documents
-        .keys()
-        .filter(|key| !overlay.changes.contains_key(*key))
-        .count()
-        + overlay
-            .changes
-            .values()
-            .filter(|document| document.is_some())
-            .count()
+    let mut count = base.documents.len();
+    for (key, document) in &overlay.changes {
+        if base.documents.contains_key(key) {
+            count = count.saturating_sub(1);
+        }
+        if document.is_some() {
+            count = count.saturating_add(1);
+        }
+    }
+    count
 }
 
 fn live_postings(

@@ -353,6 +353,14 @@ const fn default_memory_deadline_ms() -> u64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MemorySearchTrace {
     pub access_operator: String,
+    pub fulltext_generation: Option<u64>,
+    pub fulltext_watermark: Option<u64>,
+    pub temporal_generation: Option<u64>,
+    pub temporal_watermark: Option<u64>,
+    pub fulltext_candidates: Option<usize>,
+    pub attribute_candidates: Option<usize>,
+    pub temporal_candidates: Option<usize>,
+    pub intersection_candidates: Option<usize>,
     pub authority_examined: usize,
     pub authority_matched: usize,
     pub expired_filtered: usize,

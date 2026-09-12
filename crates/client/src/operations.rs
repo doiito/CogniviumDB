@@ -137,6 +137,22 @@ impl Client {
             .await
     }
 
+    pub async fn search_memories<Request, Response>(
+        &self,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::search_memories(),
+            request,
+            RequestOptions::default(),
+        )
+        .await
+    }
+
     pub async fn delete_memory<Request, Response>(
         &self,
         id: &str,

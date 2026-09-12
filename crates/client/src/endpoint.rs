@@ -101,6 +101,15 @@ impl Endpoint {
         Self::fixed(HttpMethod::Post, "/v1/memories", true, BodyPolicy::Required)
     }
 
+    pub fn search_memories() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/memories/search",
+            false,
+            BodyPolicy::Required,
+        )
+    }
+
     pub fn list_memories(agent_id: Option<&str>) -> Result<Self, ClientError> {
         let mut query = Vec::new();
         if let Some(value) = agent_id {
@@ -269,6 +278,10 @@ mod tests {
                 .unwrap()
                 .path_and_query(),
             "/v1/memories?agent_id=agent%2Fa"
+        );
+        assert_eq!(
+            Endpoint::search_memories().path_and_query(),
+            "/v1/memories/search"
         );
     }
 }

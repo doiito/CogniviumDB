@@ -25,6 +25,11 @@ pub(crate) fn base_resident(base: &BaseData) -> Result<u64> {
         value.add_string_capacity(key.id.capacity())?;
         value.add(32)?;
     }
+    value.add_btree_entries(base.tenant_statistics.len())?;
+    for tenant in base.tenant_statistics.keys() {
+        value.add_string_capacity(tenant.capacity())?;
+        value.add(16)?;
+    }
     value.add_btree_entries(base.postings.len())?;
     for ((tenant, term), postings) in &base.postings {
         value.add_string_capacity(tenant.capacity())?;

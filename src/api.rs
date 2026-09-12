@@ -1067,10 +1067,10 @@ mod tests {
         let response: MemorySearchResponse = serde_json::from_slice(&body).unwrap();
         assert_eq!(response.records.len(), 1);
         assert_eq!(response.records[0].id, "memory-http");
-        assert_eq!(
-            response.trace.unwrap().access_operator,
-            "authority_version_scan"
-        );
+        let trace = response.trace.unwrap();
+        assert_eq!(trace.access_operator, "memory_index_intersection");
+        assert_eq!(trace.intersection_candidates, Some(1));
+        assert_eq!(trace.authority_examined, 1);
     }
 
     #[tokio::test]

@@ -6,6 +6,7 @@
 
 _Static_assert(COGNIVIUM_STATUS_PANIC == 255, "status constants changed");
 _Static_assert(COGNIVIUM_OPERATION_ACK_OUTBOX == 13, "operation constants changed");
+_Static_assert(COGNIVIUM_OPERATION_SEARCH_MEMORIES == 14, "operation constants changed");
 _Static_assert(sizeof(CogniviumHandle) == sizeof(uint64_t), "handle width changed");
 _Static_assert(COGNIVIUM_V1_MAX_EXECUTE_INPUT_BYTES == 16777216u,
                "execute input limit changed");

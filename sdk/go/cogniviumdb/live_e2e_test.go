@@ -66,6 +66,15 @@ func TestLiveServiceContract(t *testing.T) {
 	if len(memories) != 1 || memories[0]["id"] != "sdk-go-memory" {
 		t.Fatalf("memory read-back mismatch: %#v", memories)
 	}
+	var searched struct {
+		Records []map[string]any `json:"records"`
+	}
+	if err := client.SearchMemories(ctx, map[string]any{"agent_id": "sdk-go-agent"}, &searched); err != nil {
+		t.Fatal(err)
+	}
+	if len(searched.Records) != 1 || searched.Records[0]["id"] != "sdk-go-memory" {
+		t.Fatalf("memory search mismatch: %#v", searched.Records)
+	}
 	var events []map[string]any
 	if err := client.Outbox(ctx, "sdk-go-consumer", nil, 100, &events); err != nil {
 		t.Fatal(err)

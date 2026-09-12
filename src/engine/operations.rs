@@ -113,6 +113,12 @@ impl Database {
         let resource_index = self.resource_index.read().map_err(lock_error)?;
         let resource_index_delta_seq = resource_index.watermark().delta_seq.0;
         let resource_index_generation = resource_index.descriptor().generation.0;
+        let memory_fulltext_index = self.memory_fulltext_index.read().map_err(lock_error)?;
+        let memory_fulltext_index_delta_seq = memory_fulltext_index.watermark().delta_seq.0;
+        let memory_fulltext_index_generation = memory_fulltext_index.descriptor().generation.0;
+        let memory_temporal_index = self.memory_temporal_index.read().map_err(lock_error)?;
+        let memory_temporal_index_delta_seq = memory_temporal_index.watermark().delta_seq.0;
+        let memory_temporal_index_generation = memory_temporal_index.descriptor().generation.0;
         let storage = self.storage.maintenance_snapshot().map_err(storage_error)?;
         let storage_active_runs = storage.levels.iter().try_fold(0usize, |total, level| {
             total
@@ -141,6 +147,7 @@ impl Database {
                 .values()
                 .filter(|item| !item.deleted && item.expires_at.is_none_or(|expiry| now < expiry))
                 .count(),
+            memory_versions: state.memory_versions.len(),
             provenance_refs: state.provenance.len(),
             execution_receipts: state.receipts.len(),
             semantic_documents: state
@@ -234,6 +241,36 @@ impl Database {
                 .metrics
                 .index_rebuild_failures
                 .load(Ordering::Relaxed),
+            memory_searches_total: self.metrics.memory_searches.load(Ordering::Relaxed),
+            memory_index_plans_total: self.metrics.memory_index_plans.load(Ordering::Relaxed),
+            memory_index_fallbacks_total: self
+                .metrics
+                .memory_index_fallbacks
+                .load(Ordering::Relaxed),
+            memory_index_candidates_total: self
+                .metrics
+                .memory_index_candidates
+                .load(Ordering::Relaxed),
+            memory_authority_examined_total: self
+                .metrics
+                .memory_authority_examined
+                .load(Ordering::Relaxed),
+            memory_authority_matched_total: self
+                .metrics
+                .memory_authority_matched
+                .load(Ordering::Relaxed),
+            memory_expired_filtered_total: self
+                .metrics
+                .memory_expired_filtered
+                .load(Ordering::Relaxed),
+            memory_deadline_rejections_total: self
+                .metrics
+                .memory_deadline_rejections
+                .load(Ordering::Relaxed),
+            memory_budget_rejections_total: self
+                .metrics
+                .memory_budget_rejections
+                .load(Ordering::Relaxed),
             wal_reclaimed_segments_total: self
                 .metrics
                 .wal_reclaimed_segments
@@ -263,6 +300,10 @@ impl Database {
             claim_graph_index_generation,
             resource_index_delta_seq,
             resource_index_generation,
+            memory_fulltext_index_delta_seq,
+            memory_fulltext_index_generation,
+            memory_temporal_index_delta_seq,
+            memory_temporal_index_generation,
             storage_head: storage.logical_head.0,
             storage_base_watermark: storage.base_watermark.0,
             storage_durable_delta_watermark: storage.durable_delta_watermark.0,

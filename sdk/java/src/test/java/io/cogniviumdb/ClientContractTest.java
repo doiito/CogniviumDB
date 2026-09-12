@@ -40,6 +40,12 @@ public final class ClientContractTest {
                 Long.valueOf((String) outbox.get("after_seq")),
                 Integer.valueOf((String) outbox.get("limit")));
         equal(outbox.get("path_and_query"), endpoint.pathAndQuery(), "outbox path");
+        endpoint = Endpoint.searchMemories();
+        equal("POST", endpoint.method(), "memory search method");
+        equal("/v1/memories/search", endpoint.pathAndQuery(), "memory search path");
+        if (endpoint.requiresIdempotency()) {
+            throw new AssertionError("memory search unexpectedly requires idempotency");
+        }
     }
 
     private static void configurationAndRedaction() throws Exception {

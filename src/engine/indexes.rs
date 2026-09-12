@@ -1,8 +1,12 @@
 use super::*;
 
 mod external_source;
+mod memory;
 
 use external_source::EngineExternalDeltaSource;
+pub(in crate::engine) use memory::MemoryIndexAttempt;
+pub(in crate::engine) use memory::build_memory_fallback;
+use memory::memory_index_delta;
 
 impl Database {
     pub fn build_index_generation(
@@ -287,6 +291,8 @@ impl Database {
                 | "claim-vector"
                 | "claim-graph"
                 | "resource-current"
+                | "memory-fulltext"
+                | "memory-temporal"
         ) {
             return Err(Error::InvalidInput("unknown logical index".into()));
         }
@@ -475,6 +481,20 @@ impl Database {
             (
                 "resource-current",
                 self.resource_index.read().map_err(lock_error)?.clone(),
+            ),
+            (
+                "memory-fulltext",
+                self.memory_fulltext_index
+                    .read()
+                    .map_err(lock_error)?
+                    .clone(),
+            ),
+            (
+                "memory-temporal",
+                self.memory_temporal_index
+                    .read()
+                    .map_err(lock_error)?
+                    .clone(),
             ),
         ];
         runtime
@@ -728,6 +748,8 @@ impl Database {
             "claim-vector" => *self.claim_vector_index.write().map_err(lock_error)? = index,
             "claim-graph" => *self.claim_graph_index.write().map_err(lock_error)? = index,
             "resource-current" => *self.resource_index.write().map_err(lock_error)? = index,
+            "memory-fulltext" => *self.memory_fulltext_index.write().map_err(lock_error)? = index,
+            "memory-temporal" => *self.memory_temporal_index.write().map_err(lock_error)? = index,
             _ => return Err(Error::InvalidInput("unknown logical index".into())),
         }
         Ok(())
@@ -756,7 +778,11 @@ impl Database {
             for failure in &failures {
                 if matches!(
                     failure.index_id.as_str(),
-                    "claim-fulltext" | "claim-vector" | "claim-graph"
+                    "claim-fulltext"
+                        | "claim-vector"
+                        | "claim-graph"
+                        | "memory-fulltext"
+                        | "memory-temporal"
                 ) {
                     handles.remove(&(failure.index_id.clone(), failure.generation));
                 }
@@ -773,7 +799,11 @@ impl Database {
             }
             if !matches!(
                 failure.index_id.as_str(),
-                "claim-fulltext" | "claim-vector" | "claim-graph"
+                "claim-fulltext"
+                    | "claim-vector"
+                    | "claim-graph"
+                    | "memory-fulltext"
+                    | "memory-temporal"
             ) {
                 return Err(Error::Conflict(format!(
                     "authoritative index {} failed to synchronize",
@@ -799,8 +829,16 @@ impl Database {
                 });
         }
         for (index_id, _) in &fallback_indexes {
-            let fallback =
-                build_exact_claim_fallback(state, &self.index_registry, &self.index_memory)?;
+            let fallback = if index_id.as_str().starts_with("memory-") {
+                build_memory_fallback(
+                    state,
+                    &self.index_registry,
+                    &self.index_memory,
+                    index_id.as_str(),
+                )?
+            } else {
+                build_exact_claim_fallback(state, &self.index_registry, &self.index_memory)?
+            };
             self.set_active_index(index_id, fallback)?;
         }
         self.metrics.index_exact_fallbacks.fetch_add(
@@ -811,7 +849,7 @@ impl Database {
     }
 }
 
-fn open_published_generation(
+pub(in crate::engine) fn open_published_generation(
     artifact_store: &dyn ArtifactStore,
     index_memory: &IndexMemoryRuntime,
     provider: &dyn IndexProvider,
@@ -1108,12 +1146,76 @@ pub(super) fn build_indexes(
             .into_non_persistent()
             .map_err(index_error)?
             .0;
+    let mut memory_fulltext =
+        build_memory_fallback(state, &registry, index_memory, "memory-fulltext")?;
+    let mut memory_temporal =
+        build_memory_fallback(state, &registry, index_memory, "memory-temporal")?;
+    for (logical_id, target) in [
+        ("memory-fulltext", &mut memory_fulltext),
+        ("memory-temporal", &mut memory_temporal),
+    ] {
+        let id = IndexId::parse(logical_id).map_err(index_error)?;
+        let Some(active) = state.index_catalog.active(&id).map_err(index_error)? else {
+            continue;
+        };
+        validate_index_generation(&active)?;
+        let loaded = if active.artifact.is_some() {
+            open_persistent_generation(state, &registry, artifact_store, index_memory, &active)
+        } else {
+            build_shadow_index(
+                state,
+                &registry,
+                index_memory,
+                active.descriptor.clone(),
+                &active.provider_config,
+            )?
+            .into_non_persistent()
+            .map(|(index, _)| index)
+            .map_err(index_error)
+        };
+        match loaded {
+            Ok(index) => {
+                *target = index;
+                if active.artifact.is_some() {
+                    artifact_opens = artifact_opens.saturating_add(1);
+                }
+            }
+            Err(error) if is_index_memory_pressure(&error) => return Err(error),
+            Err(_) => {
+                artifact_fallbacks = artifact_fallbacks.saturating_add(1);
+                pending_rebuilds.insert(
+                    id.clone(),
+                    PendingRebuild {
+                        trigger_seq: state.commit_seq,
+                        reason_code: "INDEX_OPEN_FAILED".into(),
+                        attempts: 0,
+                        status: IndexHealthStatus::RebuildPending,
+                        next_retry_at: 0,
+                    },
+                );
+                if active.artifact.is_some() {
+                    let key = ArtifactKey {
+                        index_id: active.descriptor.id,
+                        generation: active.descriptor.generation,
+                    };
+                    if artifact_store
+                        .quarantine(&key, "startup open or verify failed")
+                        .is_ok()
+                    {
+                        artifact_quarantines = artifact_quarantines.saturating_add(1);
+                    }
+                }
+            }
+        }
+    }
     Ok(BuiltIndexes {
         registry,
         claim: claim_text_index,
         claim_vector: claim_vector_index,
         claim_graph: claim_graph_index,
         resource: resource_index,
+        memory_fulltext,
+        memory_temporal,
         artifact_opens,
         artifact_fallbacks,
         artifact_quarantines,
@@ -1242,6 +1344,22 @@ pub(super) fn catch_up_index(
                 )
             })
             .collect::<Result<Vec<_>>>()?,
+        "memory-fulltext" | "memory-temporal" => state
+            .memories
+            .values()
+            .filter(|memory| memory.system_from > base_seq)
+            .map(|memory| {
+                memory_index_delta(
+                    memory,
+                    memory.system_from,
+                    if memory.deleted {
+                        DeltaOperation::Delete
+                    } else {
+                        DeltaOperation::Upsert
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>>>()?,
         _ => Vec::new(),
     };
     deltas.sort_by(|left, right| {
@@ -1289,6 +1407,12 @@ pub(super) fn build_shadow_index(
             .values()
             .filter(|object| !object.deleted)
             .map(|object| resource_index_delta(object, state.commit_seq, DeltaOperation::Upsert))
+            .collect::<Result<Vec<_>>>()?,
+        "memory-fulltext" | "memory-temporal" => state
+            .memories
+            .values()
+            .filter(|memory| !memory.deleted)
+            .map(|memory| memory_index_delta(memory, state.commit_seq, DeltaOperation::Upsert))
             .collect::<Result<Vec<_>>>()?,
         _ => return Err(Error::InvalidInput("unknown logical index".into())),
     };
@@ -1410,6 +1534,8 @@ pub(super) fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Resu
         ("claim-vector", "builtin.ann" | "builtin.vector.paged-exact") => Ok(Domain::Claim),
         ("claim-graph", "builtin.graph.csr-csc") => Ok(Domain::Claim),
         ("resource-current", "builtin.scalar") => Ok(Domain::Resource),
+        ("memory-fulltext", "builtin.memory.hybrid" | "builtin.bm25") => Ok(Domain::Memory),
+        ("memory-temporal", "builtin.scalar") => Ok(Domain::Memory),
         _ => Err(Error::InvalidInput(
             "provider is not compatible with the logical index".into(),
         )),
@@ -1469,12 +1595,32 @@ pub(super) fn sync_indexes(
                 )
             },
         )?;
+    let memory_delta = state
+        .memory_versions
+        .iter()
+        .rev()
+        .find(|memory| memory.system_from == seq)
+        .map_or_else(
+            || noop_index_delta(seq),
+            |memory| {
+                memory_index_delta(
+                    memory,
+                    seq,
+                    if memory.deleted {
+                        DeltaOperation::Delete
+                    } else {
+                        DeltaOperation::Upsert
+                    },
+                )
+            },
+        )?;
     let indexes = indexes.lock().map_err(lock_error)?;
     let mut failures = Vec::new();
     for ((index_id, generation), index) in indexes.iter() {
         let delta = match index_id.as_str() {
             "claim-current" | "claim-fulltext" | "claim-vector" | "claim-graph" => &claim_delta,
             "resource-current" => &resource_delta,
+            "memory-fulltext" | "memory-temporal" => &memory_delta,
             other => {
                 return Err(Error::Conflict(format!(
                     "index coordinator does not support logical index {other}"
@@ -1875,6 +2021,18 @@ pub(super) fn validate_index_generation(generation: &GenerationRecord) -> Result
         "resource-current" => {
             generation.descriptor.provider.as_str() == "builtin.scalar"
                 && generation.descriptor.domain == Domain::Resource
+        }
+        "memory-fulltext" => {
+            matches!(
+                generation.descriptor.provider.as_str(),
+                "builtin.memory.hybrid" | "builtin.bm25"
+            ) && generation.descriptor.domain == Domain::Memory
+                && (generation.descriptor.provider.as_str() != "builtin.bm25"
+                    || generation.artifact.is_some())
+        }
+        "memory-temporal" => {
+            generation.descriptor.provider.as_str() == "builtin.scalar"
+                && generation.descriptor.domain == Domain::Memory
         }
         _ => false,
     };

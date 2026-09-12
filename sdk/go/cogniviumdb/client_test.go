@@ -58,6 +58,9 @@ func TestGoldenPathsAndConfiguration(t *testing.T) {
 	if err != nil || outbox.pathAndQuery != golden.OutboxPath.PathAndQuery {
 		t.Fatalf("outbox endpoint: %#v %v", outbox, err)
 	}
+	if endpoint := SearchMemoriesEndpoint(); endpoint.method != http.MethodPost || endpoint.pathAndQuery != "/v1/memories/search" || endpoint.requiresIdempotency {
+		t.Fatalf("memory search endpoint: %#v", endpoint)
+	}
 	if _, err := NewClient(Config{BaseURL: "http://example.com", BearerToken: "secret-token", AllowInsecureLoopback: true}); err == nil {
 		t.Fatal("non-loopback HTTP accepted")
 	}

@@ -5,12 +5,16 @@ use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{DeltaOperation, ExternalBuildSourceShape, IndexDelta, IndexDeltaSource};
 use cognivium_types::{CommitSeq, IndexId};
 
-use super::{Claim, ClaimStatus, ResourceObject, State, claim_index_delta, resource_index_delta};
+use super::{
+    Claim, ClaimStatus, MemoryRecord, ResourceObject, State, claim_index_delta, memory_index_delta,
+    resource_index_delta,
+};
 
 #[derive(Debug)]
 enum SourceCursor<'a> {
     Claims(hash_map::Values<'a, String, Claim>),
     Resources(hash_map::Values<'a, String, ResourceObject>),
+    Memories(hash_map::Values<'a, String, MemoryRecord>),
 }
 
 /// A read-lock-bound, one-record-at-a-time projection of the authoritative
@@ -34,6 +38,10 @@ impl<'a> EngineExternalDeltaSource<'a> {
             "resource-current" => (
                 resource_shape(state, snapshot)?,
                 SourceCursor::Resources(state.resources.values()),
+            ),
+            "memory-fulltext" | "memory-temporal" => (
+                memory_shape(state, snapshot)?,
+                SourceCursor::Memories(state.memories.values()),
             ),
             _ => {
                 return Err(contract(
@@ -80,6 +88,16 @@ impl IndexDeltaSource for EngineExternalDeltaSource<'_> {
                 }
                 Ok(None)
             }
+            SourceCursor::Memories(memories) => {
+                for memory in memories {
+                    if !memory.deleted {
+                        return memory_index_delta(memory, self.snapshot.0, DeltaOperation::Upsert)
+                            .map(Some)
+                            .map_err(engine_error);
+                    }
+                }
+                Ok(None)
+            }
         }
     }
 }
@@ -107,6 +125,19 @@ fn resource_shape(state: &State, snapshot: CommitSeq) -> CommonResult<ExternalBu
             .map(|resource| {
                 resource_index_delta(resource, snapshot.0, DeltaOperation::Upsert)
                     .map_err(engine_error)
+            }),
+    )
+}
+
+fn memory_shape(state: &State, snapshot: CommitSeq) -> CommonResult<ExternalBuildSourceShape> {
+    shape(
+        snapshot,
+        state
+            .memories
+            .values()
+            .filter(|memory| !memory.deleted)
+            .map(|memory| {
+                memory_index_delta(memory, snapshot.0, DeltaOperation::Upsert).map_err(engine_error)
             }),
     )
 }

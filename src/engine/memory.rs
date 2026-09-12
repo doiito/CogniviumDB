@@ -108,6 +108,30 @@ impl Database {
         tenant: &str,
         request: &MemorySearchRequest,
     ) -> Result<MemorySearchResponse> {
+        saturating_atomic_add(&self.metrics.memory_searches, 1);
+        let result = self.search_memories_inner(tenant, request);
+        match &result {
+            Err(Error::DeadlineExceeded) => {
+                saturating_atomic_add(&self.metrics.memory_deadline_rejections, 1);
+            }
+            Err(Error::Backpressure { code, .. })
+                if matches!(
+                    code.as_str(),
+                    "MEMORY_CANDIDATE_BUDGET" | "MEMORY_INDEX_CANDIDATE_BUDGET"
+                ) =>
+            {
+                saturating_atomic_add(&self.metrics.memory_budget_rejections, 1);
+            }
+            _ => {}
+        }
+        result
+    }
+
+    fn search_memories_inner(
+        &self,
+        tenant: &str,
+        request: &MemorySearchRequest,
+    ) -> Result<MemorySearchResponse> {
         request.validate().map_err(resource_error)?;
         let started = Instant::now();
         let deadline = Duration::from_millis(request.deadline_ms);
@@ -137,33 +161,76 @@ impl Database {
                 "memory snapshot exceeds the durable head".into(),
             ));
         }
+        let (candidate_ids, index_plan, fallback_reason) = if snapshot == state.commit_seq {
+            match self.plan_memory_candidates(
+                tenant,
+                request,
+                query_terms.as_ref(),
+                snapshot,
+                started,
+                deadline,
+            )? {
+                MemoryIndexAttempt::NotApplicable => (None, None, None),
+                MemoryIndexAttempt::Planned(plan) => {
+                    saturating_atomic_add(&self.metrics.memory_index_plans, 1);
+                    saturating_atomic_add(&self.metrics.memory_index_candidates, plan.ids.len());
+                    let ids = plan.ids.clone();
+                    (Some(ids), Some(plan), None)
+                }
+                MemoryIndexAttempt::Fallback(reason) => {
+                    saturating_atomic_add(&self.metrics.memory_index_fallbacks, 1);
+                    (None, None, Some(reason))
+                }
+            }
+        } else {
+            (None, None, Some("HISTORICAL_SNAPSHOT".into()))
+        };
         let mut selected = BTreeMap::new();
         let mut examined = 0_usize;
-        for memory in &state.memory_versions {
-            if memory.tenant_id != tenant {
-                continue;
+        if let Some(candidate_ids) = candidate_ids {
+            for id in candidate_ids {
+                examined = examined.saturating_add(1);
+                if examined > request.max_candidates {
+                    return Err(memory_candidate_budget());
+                }
+                let Some(memory) = state.memories.get(&id) else {
+                    continue;
+                };
+                if memory.tenant_id != tenant {
+                    continue;
+                }
+                if memory.system_from > snapshot || memory.system_to.is_some() {
+                    return Err(Error::Corruption {
+                        offset: 0,
+                        reason: format!("memory {id} current projection is not an open version"),
+                    });
+                }
+                selected.insert(id, memory);
             }
-            examined = examined.saturating_add(1);
-            if examined > request.max_candidates {
-                return Err(Error::Backpressure {
-                    code: "MEMORY_CANDIDATE_BUDGET".into(),
-                    message: "memory authority scan exceeded max_candidates".into(),
-                });
-            }
-            if examined & 63 == 0 && started.elapsed() >= deadline {
-                return Err(Error::DeadlineExceeded);
-            }
-            if memory.system_from <= snapshot
-                && memory.system_to.is_none_or(|end| snapshot < end)
-                && selected.insert(memory.id.clone(), memory).is_some()
-            {
-                return Err(Error::Corruption {
-                    offset: 0,
-                    reason: format!(
-                        "memory {} has overlapping versions at snapshot {snapshot}",
-                        memory.id
-                    ),
-                });
+        } else {
+            for memory in &state.memory_versions {
+                if memory.tenant_id != tenant {
+                    continue;
+                }
+                examined = examined.saturating_add(1);
+                if examined > request.max_candidates {
+                    return Err(memory_candidate_budget());
+                }
+                if examined & 63 == 0 && started.elapsed() >= deadline {
+                    return Err(Error::DeadlineExceeded);
+                }
+                if memory.system_from <= snapshot
+                    && memory.system_to.is_none_or(|end| snapshot < end)
+                    && selected.insert(memory.id.clone(), memory).is_some()
+                {
+                    return Err(Error::Corruption {
+                        offset: 0,
+                        reason: format!(
+                            "memory {} has overlapping versions at snapshot {snapshot}",
+                            memory.id
+                        ),
+                    });
+                }
             }
         }
 
@@ -223,17 +290,39 @@ impl Database {
             .then_with(|| left.version.cmp(&right.version))
         });
         let authority_matched = records.len();
+        saturating_atomic_add(&self.metrics.memory_authority_examined, examined);
+        saturating_atomic_add(&self.metrics.memory_authority_matched, authority_matched);
+        saturating_atomic_add(&self.metrics.memory_expired_filtered, expired_filtered);
         records.truncate(request.limit);
+        let access_operator = if index_plan.is_some() {
+            "memory_index_intersection"
+        } else {
+            "authority_version_scan"
+        };
         Ok(MemorySearchResponse {
             snapshot_seq: snapshot,
             effective_at,
             records,
             trace: request.trace.then(|| MemorySearchTrace {
-                access_operator: "authority_version_scan".into(),
+                access_operator: access_operator.into(),
+                fulltext_generation: index_plan.as_ref().map(|plan| plan.fulltext_generation),
+                fulltext_watermark: index_plan.as_ref().map(|plan| plan.fulltext_watermark),
+                temporal_generation: index_plan.as_ref().map(|plan| plan.temporal_generation),
+                temporal_watermark: index_plan.as_ref().map(|plan| plan.temporal_watermark),
+                fulltext_candidates: index_plan
+                    .as_ref()
+                    .and_then(|plan| plan.fulltext_candidates),
+                attribute_candidates: index_plan
+                    .as_ref()
+                    .and_then(|plan| plan.attribute_candidates),
+                temporal_candidates: index_plan
+                    .as_ref()
+                    .and_then(|plan| plan.temporal_candidates),
+                intersection_candidates: index_plan.as_ref().map(|plan| plan.ids.len()),
                 authority_examined: examined,
                 authority_matched,
                 expired_filtered,
-                fallback_reason: None,
+                fallback_reason,
             }),
         })
     }
@@ -279,6 +368,20 @@ impl Database {
             request.expected_version + 1,
         )
     }
+}
+
+fn memory_candidate_budget() -> Error {
+    Error::Backpressure {
+        code: "MEMORY_CANDIDATE_BUDGET".into(),
+        message: "memory authority scan exceeded max_candidates".into(),
+    }
+}
+
+fn saturating_atomic_add(counter: &AtomicU64, value: usize) {
+    let value = u64::try_from(value).unwrap_or(u64::MAX);
+    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        Some(current.saturating_add(value))
+    });
 }
 
 fn analyze_terms(analyzer: &dyn Analyzer, text: &str) -> Result<BTreeSet<String>> {

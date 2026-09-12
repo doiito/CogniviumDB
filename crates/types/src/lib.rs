@@ -53,6 +53,7 @@ pub struct Generation(pub u64);
 #[serde(rename_all = "snake_case")]
 pub enum Domain {
     Resource,
+    Memory,
     Node,
     Edge,
     Claim,

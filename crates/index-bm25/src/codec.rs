@@ -19,6 +19,12 @@ pub(crate) fn build_base(documents: &BTreeMap<DocumentKey, IndexedDocument>) -> 
                 source_commit: document.source_commit,
             },
         );
+        let statistics = base
+            .tenant_statistics
+            .entry(key.tenant.clone())
+            .or_default();
+        statistics.0 = statistics.0.saturating_add(1);
+        statistics.1 = statistics.1.saturating_add(u64::from(document.length));
         for (term, positions) in &document.terms {
             base.postings
                 .entry((key.tenant.clone(), term.clone()))
@@ -89,6 +95,7 @@ pub(crate) fn decode(documents: &[u8], postings: &[u8]) -> Result<BaseData> {
             return Err(corrupt_error());
         }
     }
+    base.tenant_statistics = document_statistics(&base.documents);
     document_reader.finish()?;
 
     let mut posting_reader = Reader::new(postings, POSTING_MAGIC)?;
@@ -151,6 +158,18 @@ pub(crate) fn decode(documents: &[u8], postings: &[u8]) -> Result<BaseData> {
     }
     posting_reader.finish()?;
     Ok(base)
+}
+
+pub(crate) fn document_statistics(
+    documents: &BTreeMap<DocumentKey, BaseDocument>,
+) -> BTreeMap<String, (u64, u64)> {
+    let mut statistics = BTreeMap::<String, (u64, u64)>::new();
+    for (key, document) in documents {
+        let value = statistics.entry(key.tenant.clone()).or_default();
+        value.0 = value.0.saturating_add(1);
+        value.1 = value.1.saturating_add(u64::from(document.length));
+    }
+    statistics
 }
 
 fn put_string(output: &mut Vec<u8>, value: &str) -> Result<()> {

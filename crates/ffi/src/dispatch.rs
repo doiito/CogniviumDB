@@ -2,8 +2,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use cogniviumdb::model::{
-    DeleteRequest, MemoryWriteRequest, ObservationInput, OutboxAckRequest, ResourceSearchRequest,
-    ResourceWriteRequest, RetrievalRequest, VerifyAnswerRequest,
+    DeleteRequest, MemorySearchRequest, MemoryWriteRequest, ObservationInput, OutboxAckRequest,
+    ResourceSearchRequest, ResourceWriteRequest, RetrievalRequest, VerifyAnswerRequest,
 };
 use cogniviumdb::{Database, DatabaseConfig};
 use serde::de::DeserializeOwned;
@@ -158,6 +158,10 @@ pub(crate) fn execute(
         Operation::ListMemories => {
             let request = request::<MemoryList>(request_value)?;
             success(database.memories(&tenant, request.agent_id.as_deref())?)
+        }
+        Operation::SearchMemories => {
+            let request = request::<MemorySearchRequest>(request_value)?;
+            success(database.search_memories(&tenant, &request)?)
         }
         Operation::DeleteMemory => {
             let request = request::<MemoryDelete>(request_value)?;
@@ -498,6 +502,16 @@ mod tests {
             serde_json::json!({"agent_id": "ffi-agent"}),
         );
         assert_eq!(memories["result"][0]["id"], "ffi-all-memory");
+        let searched_memories = call(
+            &database,
+            Operation::SearchMemories,
+            None,
+            serde_json::json!({"agent_id": "ffi-agent"}),
+        );
+        assert_eq!(
+            searched_memories["result"]["records"][0]["id"],
+            "ffi-all-memory"
+        );
 
         let events = call(
             &database,

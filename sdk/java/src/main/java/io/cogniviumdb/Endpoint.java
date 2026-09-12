@@ -69,6 +69,10 @@ public final class Endpoint {
         return fixed("POST", "/v1/memories", true, BodyPolicy.REQUIRED);
     }
 
+    public static Endpoint searchMemories() {
+        return fixed("POST", "/v1/memories/search", false, BodyPolicy.REQUIRED);
+    }
+
     public static Endpoint listMemories(String agentId) throws ClientException {
         if (agentId == null || agentId.isEmpty()) {
             return fixed("GET", "/v1/memories", false, BodyPolicy.FORBIDDEN);

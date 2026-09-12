@@ -31,6 +31,8 @@ pub(crate) struct Posting {
 pub(crate) struct BaseData {
     pub documents: BTreeMap<DocumentKey, BaseDocument>,
     pub postings: BTreeMap<(String, String), Vec<Posting>>,
+    /// Derived at build/open time; it is not a separately encoded format field.
+    pub tenant_statistics: BTreeMap<String, (u64, u64)>,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -29,6 +29,8 @@ public final class ClientE2eTest {
             Map<String, Object> memoryWrite = object(client.upsertMemory("sdk-java-memory-1", memory));
             String memories = client.listMemories("sdk-java-agent").getBodyUtf8();
             contains(memories, "\"id\":\"sdk-java-memory\"", "memory read-back");
+            String searched = client.searchMemories("{\"agent_id\":\"sdk-java-agent\"}").getBodyUtf8();
+            contains(searched, "\"id\":\"sdk-java-memory\"", "memory search");
             String outbox = client.outbox("sdk-java-consumer", null, Integer.valueOf(100)).getBodyUtf8();
             contains(outbox, "sdk-java-resource", "resource outbox event");
             contains(outbox, "sdk-java-memory", "memory outbox event");
