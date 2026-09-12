@@ -159,8 +159,9 @@ pub(crate) fn apply(
 pub(crate) fn query_scratch_bytes(config: &PagedVectorConfig, limit: usize) -> Result<usize> {
     let page = config
         .data_page_bytes
-        .checked_mul(4)
+        .checked_mul(3)
         .ok_or_else(|| contract("paged vector query page memory overflow"))?;
+    let extent = config.scan_extent_bytes();
     let leaf = config
         .directory_leaf_bytes
         .checked_mul(2)
@@ -168,7 +169,8 @@ pub(crate) fn query_scratch_bytes(config: &PagedVectorConfig, limit: usize) -> R
     let heap = limit
         .checked_mul(MAX_STRING_BYTES + 128)
         .ok_or_else(|| contract("paged vector top-k memory overflow"))?;
-    page.checked_add(leaf)
+    page.checked_add(extent)
+        .and_then(|bytes| bytes.checked_add(leaf))
         .and_then(|bytes| bytes.checked_add(heap))
         .and_then(|bytes| bytes.checked_add(64 * 1024))
         .ok_or_else(|| contract("paged vector query memory overflow"))

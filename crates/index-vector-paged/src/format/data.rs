@@ -13,8 +13,8 @@ use crate::config::{MAX_STRING_BYTES, PagedVectorConfig};
 use crate::model::{DocumentKey, TenantLocation, VectorRecord};
 
 use super::bytes::{
-    SliceReader, overwrite_u32, put_u16, put_u32, put_u64, read_source, read_source_vec,
-    resource_digest, tenant_digest,
+    SliceReader, overwrite_u32, put_u16, put_u32, put_u64, read_source, resource_digest,
+    tenant_digest,
 };
 use super::{corrupt, incompatible, limit};
 
@@ -241,12 +241,18 @@ impl DataIndex {
             .checked_mul(4)
             .ok_or_else(|| limit("vector byte count overflow"))?;
         let mut decoders = PageCodecDecoderPool::with_runtime(codecs.clone());
+        let mut source = SequentialRangeReader::new(
+            self.source.as_ref(),
+            location.data_start,
+            location.data_end,
+            config.scan_extent_bytes(),
+        )?;
         let mut offset = location.data_start;
         let mut page_count = 0_u64;
         let mut record_count = 0_u64;
         let mut previous_id: Option<String> = None;
         while offset < location.data_end {
-            let header_bytes = read_source::<PAGE_HEADER_BYTES>(self.source.as_ref(), offset)?;
+            let header_bytes = source.read_array::<PAGE_HEADER_BYTES>(offset)?;
             let page = parse_page_header(
                 &header_bytes,
                 offset,
@@ -255,12 +261,11 @@ impl DataIndex {
                 expected_tenant,
             )?;
             let payload_offset = offset + PAGE_HEADER_BYTES as u64;
-            let encoded =
-                read_source_vec(self.source.as_ref(), payload_offset, page.encoded_bytes)?;
-            if checksum::hash(&encoded) != page.encoded_crc32 {
+            let encoded = source.read(payload_offset, page.encoded_bytes)?;
+            if checksum::hash(encoded) != page.encoded_crc32 {
                 return Err(corrupt("vector data page encoded checksum is invalid"));
             }
-            let decoded = decode_page(&encoded, page, config, &mut decoders)?;
+            let decoded = decode_page(encoded, page, config, &mut decoders)?;
             parse_page_records(
                 &decoded,
                 page,
@@ -288,6 +293,73 @@ impl DataIndex {
             record_count,
             physical_bytes: location.data_end - location.data_start,
         })
+    }
+}
+
+struct SequentialRangeReader<'a> {
+    source: &'a dyn ArtifactByteSource,
+    range_start: u64,
+    range_end: u64,
+    extent_bytes: usize,
+    buffer_start: u64,
+    buffer: Vec<u8>,
+}
+
+impl<'a> SequentialRangeReader<'a> {
+    fn new(
+        source: &'a dyn ArtifactByteSource,
+        range_start: u64,
+        range_end: u64,
+        extent_bytes: usize,
+    ) -> Result<Self> {
+        if range_start >= range_end || extent_bytes == 0 {
+            return Err(corrupt("vector scan range or extent is invalid"));
+        }
+        Ok(Self {
+            source,
+            range_start,
+            range_end,
+            extent_bytes,
+            buffer_start: range_start,
+            buffer: Vec::new(),
+        })
+    }
+
+    fn read_array<const N: usize>(&mut self, offset: u64) -> Result<[u8; N]> {
+        self.read(offset, N)?
+            .try_into()
+            .map_err(|_| corrupt("vector scan header length is invalid"))
+    }
+
+    fn read(&mut self, offset: u64, bytes: usize) -> Result<&[u8]> {
+        let end = offset
+            .checked_add(bytes as u64)
+            .ok_or_else(|| corrupt("vector scan range overflow"))?;
+        if offset < self.range_start || end > self.range_end {
+            return Err(corrupt("vector scan read exceeds tenant range"));
+        }
+        let buffered_end = self
+            .buffer_start
+            .checked_add(self.buffer.len() as u64)
+            .ok_or_else(|| corrupt("vector scan buffer range overflow"))?;
+        if self.buffer.is_empty() || offset < self.buffer_start || end > buffered_end {
+            let remaining = usize::try_from(self.range_end - offset)
+                .map_err(|_| limit("vector scan range exceeds address space"))?;
+            let read_bytes = self.extent_bytes.max(bytes).min(remaining);
+            self.buffer.resize(read_bytes, 0);
+            self.source
+                .read_exact_at(offset, &mut self.buffer)
+                .map_err(|value| StableError::new("ARTIFACT_RANGE_IO", value.to_string()))?;
+            self.buffer_start = offset;
+        }
+        let start = usize::try_from(offset - self.buffer_start)
+            .map_err(|_| corrupt("vector scan buffer offset exceeds address space"))?;
+        let end = start
+            .checked_add(bytes)
+            .ok_or_else(|| corrupt("vector scan buffer slice overflow"))?;
+        self.buffer
+            .get(start..end)
+            .ok_or_else(|| corrupt("vector scan buffer is truncated"))
     }
 }
 
@@ -788,5 +860,61 @@ fn codec_error(error: StableError) -> StableError {
             StableError::new("PAGED_VECTOR_CODEC_CONTRACT", error.message)
         }
         _ => corrupt(error.message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct CountingSource {
+        bytes: Vec<u8>,
+        calls: AtomicU64,
+    }
+
+    impl ArtifactByteSource for CountingSource {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let start = usize::try_from(offset)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset"))?;
+            let end = start
+                .checked_add(output.len())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "range"))?;
+            output.copy_from_slice(
+                self.bytes
+                    .get(start..end)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?,
+            );
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sequential_reader_coalesces_reads_without_crossing_tenant_range() {
+        let source = CountingSource {
+            bytes: (0..=255).cycle().take(2_048).collect(),
+            calls: AtomicU64::new(0),
+        };
+        let mut reader = SequentialRangeReader::new(&source, 100, 1_100, 256).unwrap();
+        assert_eq!(reader.read(100, 16).unwrap(), &source.bytes[100..116]);
+        assert_eq!(reader.read(240, 32).unwrap(), &source.bytes[240..272]);
+        assert_eq!(source.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(reader.read(350, 16).unwrap(), &source.bytes[350..366]);
+        assert_eq!(source.calls.load(Ordering::Relaxed), 2);
+        assert_eq!(reader.read(1_090, 10).unwrap(), &source.bytes[1_090..1_100]);
+        assert_eq!(source.calls.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            reader.read(1_099, 2).unwrap_err().code,
+            "PAGED_VECTOR_CORRUPT"
+        );
+        assert_eq!(source.calls.load(Ordering::Relaxed), 3);
     }
 }

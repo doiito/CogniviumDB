@@ -9,6 +9,8 @@ pub(crate) const MAX_STRING_BYTES: usize = 4_096;
 pub(crate) const MAX_METADATA_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_ROOT_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_COLLISION_LEAVES: usize = 16;
+pub(crate) const MIN_SCAN_EXTENT_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_SCAN_EXTENT_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +28,14 @@ impl PagedVectorCompression {
             Self::AdaptiveLz4Fast => Some(PageCodecKey::lz4_fast()),
             Self::AdaptiveZstdLevel1 => Some(PageCodecKey::zstd_level1()),
         }
+    }
+}
+
+impl PagedVectorConfig {
+    pub(crate) fn scan_extent_bytes(&self) -> usize {
+        self.data_page_bytes
+            .saturating_mul(4)
+            .clamp(MIN_SCAN_EXTENT_BYTES, MAX_SCAN_EXTENT_BYTES)
     }
 }
 
