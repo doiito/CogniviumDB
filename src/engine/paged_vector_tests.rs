@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn paged_vector_capacity_rejection_is_observable_and_never_creates_a_generation() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let mut config = DatabaseConfig::new(directory.path());
+    config.index_artifact_emergency_reserve_bytes = u64::MAX;
+    let db = Database::open(config).unwrap();
+    db.ingest(
+        "tenant-a",
+        "paged-vector-capacity-base",
+        super::tests::input(),
+    )
+    .unwrap();
+
+    let error = db
+        .build_index_generation(
+            "system",
+            "build-paged-vector-capacity",
+            &IndexBuildRequest {
+                index_id: "claim-vector".into(),
+                provider: "builtin.vector.paged-exact".into(),
+                config: serde_json::json!({
+                    "dimension": 2,
+                    "data_page_bytes": 16 * 1024,
+                    "directory_leaf_bytes": 16 * 1024,
+                    "compression": "raw"
+                }),
+            },
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("DEVICE_CAPACITY"));
+    assert!(
+        db.index_generations("system", "claim-vector")
+            .unwrap()
+            .iter()
+            .all(|record| record.descriptor.generation != Generation(2))
+    );
+    let metrics = db.metrics().unwrap();
+    assert_eq!(metrics.index_external_build.successful_builds, 0);
+    assert_eq!(metrics.index_external_build.rejected_builds, 1);
+    assert_eq!(metrics.resource_governor.device_io.capacity.rejections, 1);
+    assert_eq!(
+        metrics.resource_governor.device_io.capacity.reserved_bytes,
+        0
+    );
+}
+
+#[test]
 fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
@@ -65,6 +111,13 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
             .peak_reserved_bytes
             > 0
     );
+    assert_eq!(build_metrics.index_external_build.successful_builds, 1);
+    assert_eq!(build_metrics.index_external_build.rejected_builds, 0);
+    assert_eq!(build_metrics.index_external_build.source_records_total, 1);
+    assert_eq!(build_metrics.index_external_build.output_records_total, 1);
+    assert_eq!(build_metrics.index_external_build.final_files_total, 3);
+    assert!(build_metrics.index_external_build.final_bytes_total > 0);
+    assert!(build_metrics.index_external_build.scratch_peak_bytes_max > 0);
     db.activate_index_generation(
         "system",
         "claim-vector",

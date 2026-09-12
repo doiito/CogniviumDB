@@ -260,6 +260,7 @@ pub struct MetricsSnapshot {
     pub index_provider_build_memory_admissions_total: u64,
     pub index_provider_external_build_admissions_total: u64,
     pub index_provider_external_build_rejections_total: u64,
+    pub index_external_build: cognivium_index_runtime::ExternalBuildMetricsSnapshot,
     pub index_provider_open_memory_admissions_total: u64,
     pub index_provider_apply_memory_admissions_total: u64,
     pub index_provider_memory_rejections: u64,

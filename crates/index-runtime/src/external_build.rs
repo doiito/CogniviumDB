@@ -3,6 +3,7 @@ use cognivium_index_api::{
     ArtifactManifestSeed, ArtifactOpenMode, ArtifactStore, ExternalPublishedArtifacts,
     IndexBuildMode, IndexDeltaSource, IndexDescriptor, IndexProvider, descriptor_digest,
 };
+use std::time::Instant;
 
 use crate::IndexMemoryRuntime;
 
@@ -16,6 +17,7 @@ impl IndexMemoryRuntime {
         seed: ArtifactManifestSeed,
         source: &mut dyn IndexDeltaSource,
     ) -> Result<ExternalPublishedArtifacts> {
+        let started = Instant::now();
         let result = (|| {
             if provider.build_mode() != IndexBuildMode::External
                 || provider.artifact_open_mode() != ArtifactOpenMode::VerifiedRange
@@ -53,6 +55,9 @@ impl IndexMemoryRuntime {
         match result {
             Ok(published) => {
                 self.counters
+                    .external_build
+                    .record_success(&published.output.receipt, started.elapsed());
+                self.counters
                     .build_admissions
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.counters
@@ -61,6 +66,9 @@ impl IndexMemoryRuntime {
                 Ok(published)
             }
             Err(error) => {
+                self.counters
+                    .external_build
+                    .record_failure(started.elapsed());
                 self.counters
                     .external_build_rejections
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

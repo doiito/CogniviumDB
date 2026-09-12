@@ -26,7 +26,9 @@ Engine的`indexes/external_source.rs`现以持有State读锁的独立两遍适�
 
 本地Store现在于创建staging之前只执行一次受设备governor调度的`statvfs`观测，并以同一设备identity上的共享RAII账本预留`maximum_scratch_bytes + maximum_final_bytes + manifest上界`；另加可配置的紧急余量，默认1 GiB。跨数据库共用`DatabaseRuntime`时，同一文件系统identity的未完成外部任务相加；失败、错误返回和unwind都释放预留，成功则持有到Manifest发布完成后释放。`resource_governor.device_io.capacity`与registry设备快照报告当前/峰值预留、准入、拒绝、观测和最近一次可用/任务/紧急字节。拒绝为可重试`DEVICE_CAPACITY`，发生在source消费、staging和generation可见性之前。
 
-该实现故意按计划峰值持有完整预留，不因中间scratch删除提前扣减；这在薄置备、快照和延迟回收文件系统上更安全，但可能保守拒绝并发任务。它当前只纳管外部索引构建，尚未统一维护、导入、同设备备份、未归档WAL/Outbox和pinned generation增长预算，因此不能据此宣称第14.5节完整`required_free`公式或外部归并生产门禁已经关闭。external专用阶段指标和真实介质证据也仍未完成。
+该实现故意按计划峰值持有完整预留，不因中间scratch删除提前扣减；这在薄置备、快照和延迟回收文件系统上更安全，但可能保守拒绝并发任务。它当前只纳管外部索引构建，尚未统一维护、导入、同设备备份、未归档WAL/Outbox和pinned generation增长预算，因此不能据此宣称第14.5节完整`required_free`公式或外部归并生产门禁已经关闭。
+
+Runtime通用指标第一增量已实现：只在Store发布及receipt复核成功后累计source/output、spill/merge、scratch最大峰值、final文件/字节与成功墙钟；失败只累计拒绝和失败墙钟。Engine直接暴露该嵌套snapshot，容量拒绝E2E证明不产生generation且成功逻辑量保持零。Provider算法阶段、workspace累计scratch I/O、Engine open/catch-up耗时和真实介质证据仍未完成。
 
 ## 决策
 

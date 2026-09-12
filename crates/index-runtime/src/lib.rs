@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod external_build;
+mod external_metrics;
 mod governed;
 mod range_open;
 
@@ -14,6 +15,7 @@ use cognivium_index_api::{
 };
 use serde::Serialize;
 
+pub use external_metrics::ExternalBuildMetricsSnapshot;
 pub use governed::{GovernedBuildOutput, PublishedBuild};
 
 #[derive(Debug)]
@@ -22,6 +24,7 @@ struct Counters {
     build_admissions: AtomicU64,
     external_build_admissions: AtomicU64,
     external_build_rejections: AtomicU64,
+    external_build: external_metrics::ExternalBuildMetrics,
     open_admissions: AtomicU64,
     apply_admissions: AtomicU64,
     rejections: AtomicU64,
@@ -39,6 +42,7 @@ pub struct IndexMemoryRuntimeSnapshot {
     pub build_admissions: u64,
     pub external_build_admissions: u64,
     pub external_build_rejections: u64,
+    pub external_build: ExternalBuildMetricsSnapshot,
     pub open_admissions: u64,
     pub apply_admissions: u64,
     pub rejections: u64,
@@ -53,6 +57,7 @@ impl IndexMemoryRuntime {
                 build_admissions: AtomicU64::new(0),
                 external_build_admissions: AtomicU64::new(0),
                 external_build_rejections: AtomicU64::new(0),
+                external_build: external_metrics::ExternalBuildMetrics::default(),
                 open_admissions: AtomicU64::new(0),
                 apply_admissions: AtomicU64::new(0),
                 rejections: AtomicU64::new(0),
@@ -77,6 +82,7 @@ impl IndexMemoryRuntime {
                 .counters
                 .external_build_rejections
                 .load(Ordering::Relaxed),
+            external_build: self.counters.external_build.snapshot(),
             open_admissions: self.counters.open_admissions.load(Ordering::Relaxed),
             apply_admissions: self.counters.apply_admissions.load(Ordering::Relaxed),
             rejections: self.counters.rejections.load(Ordering::Relaxed),

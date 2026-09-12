@@ -191,6 +191,7 @@ impl Database {
                 .external_build_admissions,
             index_provider_external_build_rejections_total: index_provider_memory
                 .external_build_rejections,
+            index_external_build: index_provider_memory.external_build,
             index_provider_open_memory_admissions_total: index_provider_memory.open_admissions,
             index_provider_apply_memory_admissions_total: index_provider_memory.apply_admissions,
             index_provider_memory_rejections: index_provider_memory.rejections,

@@ -870,6 +870,18 @@ fn external_build_is_admitted_through_publication_and_releases_operation_memory(
     assert_eq!(runtime.snapshot().build_admissions, 1);
     assert_eq!(runtime.snapshot().external_build_admissions, 1);
     assert_eq!(runtime.snapshot().external_build_rejections, 0);
+    let metrics = runtime.snapshot().external_build;
+    assert_eq!(metrics.successful_builds, 1);
+    assert_eq!(metrics.rejected_builds, 0);
+    assert_eq!(metrics.source_records_total, 1);
+    assert!(metrics.source_bytes_total > 0);
+    assert_eq!(metrics.output_records_total, 1);
+    assert_eq!(metrics.spill_runs_total, 0);
+    assert_eq!(metrics.merge_passes_total, 0);
+    assert_eq!(metrics.final_files_total, 1);
+    assert_eq!(metrics.final_bytes_total, 1);
+    assert_eq!(metrics.scratch_peak_bytes_max, 0);
+    assert_eq!(metrics.scratch_peak_entries_max, 0);
 }
 
 #[test]
@@ -924,4 +936,8 @@ fn external_build_memory_and_binding_reject_before_provider_or_store_mutation() 
     assert_eq!(provider.external_creates.load(Ordering::Relaxed), 0);
     assert_eq!(store.calls.load(Ordering::Relaxed), 0);
     assert_eq!(runtime.snapshot().external_build_rejections, 1);
+    let metrics = runtime.snapshot().external_build;
+    assert_eq!(metrics.successful_builds, 0);
+    assert_eq!(metrics.rejected_builds, 1);
+    assert_eq!(metrics.source_records_total, 0);
 }
