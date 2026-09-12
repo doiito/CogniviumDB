@@ -689,3 +689,7 @@ Provider现公开总构建及plan复核、source spill、source merge、目录�
 首轮clean-tree报告在`/dev/sdd1`上的持久虚拟ext4执行1,000文档真实多run构建30对，绑定`d084131`。60次的watermark、verification、receipt、workspace读写调用/字节和三文件摘要完全相同。CPU ticks的enabled相对disabled均值为-0.026%、95%区间[-0.948%, 0.897%]，P95同为49 ticks；wall P50分别为615.97/622.54 ms，但enabled一次6.306 s非CPU长尾把P95推至777.56 ms，对disabled的698.06 ms回归11.39%，配对wall区间上界95.12%。因此1%组合门禁明确失败，不删除长尾、不把CPU通过冒充总体通过。
 
 原始证据见[阶段指标消融报告](performance-reports/2026-09-13-paged-fulltext-build-metrics-ablation.json)，SHA-256为`c058e66bbf1624c722d2916b9b1e40d72571e14770c3167a709fbd514517bd5d`。下一轮先让报告保留每个enabled样本的六阶段分布，再在独占runner/指定物理介质用相同门槛复测；当前结果不声明计量wall开销达标，也不据此启用压缩、自定义SIMD、Direct I/O或`io_uring`，原生x86-64/ARM64验证仍需分别完成。
+
+第二轮逐样本阶段报告绑定`786a03d`。CPU均值回归0.153%、95%区间[-0.553%, 0.850%]且P95同为49 ticks，再次通过CPU单项；wall P50 enabled/disabled为613.90/617.82 ms，但P95为721.60/651.57 ms（+10.75%），配对区间上界4.28%，组合门禁仍失败。最大806.30 ms样本中Provider total为765.26 ms，`final_emit_verify_retire`为366.54 ms；721.60 ms样本中Provider total仅602.18 ms，分别定位到final耐久写区间和Provider外Store/Manifest发布区间，CPU没有相应增长。原始证据见[逐阶段指标消融报告](performance-reports/2026-09-13-paged-fulltext-build-metrics-stage-ablation.json)，SHA-256为`2d085177b6e669781473baec9f4fd60fed50da29dff4203285e3c305f2ebc344`。
+
+两轮都不得删除I/O长尾或放宽1%阈值。当前裁决是保留阶段指标用于诊断，wall开销在该非独占虚拟盘上未获认证；下一次有效复测必须使用独占runner及指定物理介质，仍采用相同30对、相同durability和完整制品/I/O身份门禁。

@@ -100,7 +100,7 @@ HDD 存储与性能验收以 [ADR-0048](docs/adr/0048-hdd-profile-and-checksum-c
 
 [ADR-0099](docs/adr/0099-paged-fulltext-external-failure-matrix.md)已把真实分页全文builder与本地Store组合到专项故障矩阵：13个source/scratch/final可恢复错误和1个unwind分支均保持旧generation可查询、新generation不可见、staging无残留及内存/容量归零，随后健康generation可再次发布。该证据补齐组件故障原子性，不冒充真实断电或物理HDD认证。
 
-[ADR-0100](docs/adr/0100-paged-fulltext-build-stage-metrics.md)把分页全文External构建拆成plan复核、source spill、source merge、目录布局、目录merge和final发射/复核/回收六个低频阶段账本，并经既有`paged_fulltext_io`快照透传到Engine。真实多run健康、13个可恢复错误和unwind分别验证完成、失败归因与不伪造Result语义；计量不进入逐document/page热循环。clean-tree持久虚拟ext4的30对开关消融保持全部制品与I/O账本相同，CPU区间上界0.897%通过单项门槛，但一次非CPU长尾使wall P95回归11.39%，故组合门禁失败。当前指标只用于定位后续候选，须在增加逐样本阶段分布后以受控物理介质复测，不构成性能收益或物理HDD认证。
+[ADR-0100](docs/adr/0100-paged-fulltext-build-stage-metrics.md)把分页全文External构建拆成plan复核、source spill、source merge、目录布局、目录merge和final发射/复核/回收六个低频阶段账本，并经既有`paged_fulltext_io`快照透传到Engine。真实多run健康、13个可恢复错误和unwind分别验证完成、失败归因与不伪造Result语义；计量不进入逐document/page热循环。两轮clean-tree持久虚拟ext4的30对开关消融保持全部制品与I/O账本相同，CPU区间上界0.897%/0.850%通过单项门槛；逐样本阶段分布把wall长尾定位到final耐久写及Provider外Store/Manifest发布，但第二轮wall P95仍回归10.75%，组合门禁失败。当前指标只用于诊断，须在独占runner和指定物理介质复测，不构成性能收益或物理HDD认证。
 
 [ADR-0094](docs/adr/0094-paged-fulltext-codec-performance-gate.md)定义分页全文Raw/LZ4-fast/Zstandard-level1在重复与多样文本上的100k×30交替门禁，统一记录构建、VerifiedRange open、四类查询、CRC/codec逻辑工作量、process I/O和结果摘要。clean-tree x86-64持久ext4的180次矩阵已通过正确性与账本，但重复文本查询回退和多样文本节省/构建门槛分别拒绝两种候选成为默认；physical read接近零，物理HDD及原生ARM64仍未认证，Raw默认不变。
 

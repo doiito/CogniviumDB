@@ -74,4 +74,6 @@ Rust unwind沿用现有传播合同：RAII资源仍释放，但不承诺执行�
 
 首轮clean-tree持久虚拟ext4报告绑定`d084131`。全部60次构建的三文件摘要、receipt和workspace I/O账本相同；CPU相对变化均值为-0.026%，95%区间上界0.897%，经验P95无回归，单独CPU门槛通过。wall P50从622.54 ms降至615.97 ms，但enabled出现一次6.306 s的非CPU长尾，导致wall P95回归11.39%、配对区间上界95.12%，所以正式组合门禁失败。该结果不能证明计量造成长尾，也不能在未受控虚拟盘上删去样本或放宽1%阈值；当前仍不声明计量开销全面达标。
 
-下一轮测量设计冻结为：报告保存每个enabled样本的六阶段分布，使长尾能归属到CPU阶段或Store耐久I/O；组合门禁继续失败关闭，不以CPU通过替代wall通过。只有独占runner/指定物理介质上的同规则复测通过才能关闭wall门禁。当前证据也不授权改变Raw默认、启用scratch压缩、自定义SIMD、Direct I/O或`io_uring`。
+第二轮实现了逐enabled样本的总计时和六阶段分布，clean-tree报告绑定`786a03d`。CPU相对变化均值0.153%、95%区间上界0.850%，P95同为49 ticks；wall P50由617.82 ms降至613.90 ms，但P95回归10.75%、区间上界4.28%，组合门禁再次失败。最大806.30 ms样本对应Provider total 765.26 ms，`final_emit_verify_retire`为366.54 ms；另一个721.60 ms样本的Provider total仅602.18 ms，说明一次长尾在final耐久写区间，另一次在Provider返回后的Store/Manifest发布区间，二者CPU ticks均无对应增长。
+
+这证明诊断指标能区分CPU阶段与耐久I/O停顿，但不能证明虚拟盘wall门禁通过。组合门禁继续失败关闭，不以CPU通过替代wall通过；只有独占runner/指定物理介质上的同规则复测通过才能关闭wall门禁。当前证据也不授权改变Raw默认、启用scratch压缩、自定义SIMD、Direct I/O或`io_uring`。
