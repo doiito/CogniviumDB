@@ -25,6 +25,10 @@ use cognivium_index_artifact_local::{
     DEFAULT_MAX_ARTIFACT_GENERATION_BYTES, LocalArtifactStore,
 };
 use cognivium_index_bm25::Bm25IndexProvider;
+use cognivium_index_bm25_paged::{
+    PagedFullTextIndexProvider, PagedFullTextMetrics, PagedFullTextMetricsSnapshot,
+    PagedFullTextQueryMemory, PagedFullTextResources,
+};
 use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_graph::GraphIndexProvider;
 use cognivium_index_memory::MemoryIndexProvider;
@@ -91,6 +95,8 @@ mod memory_bench;
 #[cfg(test)]
 mod memory_tests;
 mod operations;
+#[cfg(test)]
+mod paged_fulltext_tests;
 #[cfg(test)]
 mod paged_vector_tests;
 mod persistence;
@@ -284,6 +290,10 @@ pub struct MetricsSnapshot {
     pub paged_vector_query_memory_admissions_total: u64,
     pub paged_vector_query_memory_rejections: u64,
     pub paged_vector_io: PagedVectorMetricsSnapshot,
+    pub paged_fulltext_query_memory: cognivium_common::MemoryUsage,
+    pub paged_fulltext_query_memory_admissions_total: u64,
+    pub paged_fulltext_query_memory_rejections: u64,
+    pub paged_fulltext_io: PagedFullTextMetricsSnapshot,
     pub index_generations_reclaimed_total: u64,
     pub index_reclaim_lease_skips_total: u64,
     pub index_artifact_physical_pending_total: u64,
@@ -486,6 +496,8 @@ pub struct Database {
     index_memory: IndexMemoryRuntime,
     paged_vector_query_memory: PagedVectorQueryMemory,
     paged_vector_metrics: PagedVectorMetrics,
+    paged_fulltext_query_memory: PagedFullTextQueryMemory,
+    paged_fulltext_metrics: PagedFullTextMetrics,
     retained_indexes: Mutex<RetainedIndexHandles>,
     rebuild_queue: Mutex<BTreeMap<IndexId, PendingRebuild>>,
     storage: LocalStorage,
@@ -558,6 +570,8 @@ impl Database {
         let index_memory = index_resources::provider_memory(&resource_governor, &config)?;
         let paged_vector_query_memory =
             index_resources::paged_vector_query_memory(&resource_governor, &config)?;
+        let paged_fulltext_query_memory =
+            index_resources::paged_fulltext_query_memory(&resource_governor, &config)?;
         let page_codecs = PageCodecRuntime::with_builtins(
             resource_governor
                 .memory_pool(config.resources.page_codec_session_hard_bytes)
@@ -689,11 +703,18 @@ impl Database {
             metrics: PagedVectorMetrics::default(),
         };
         let paged_vector_metrics = paged_vector_resources.metrics.clone();
+        let paged_fulltext_resources = PagedFullTextResources {
+            page_codecs: page_codecs.clone(),
+            query_memory: paged_fulltext_query_memory.clone(),
+            metrics: PagedFullTextMetrics::default(),
+        };
+        let paged_fulltext_metrics = paged_fulltext_resources.metrics.clone();
         let indexes = build_indexes(
             &state,
             &artifact_store,
             &index_memory,
             &paged_vector_resources,
+            &paged_fulltext_resources,
         )?;
         drop(artifact_io_scope);
         let mut retained_indexes = BTreeMap::new();
@@ -774,6 +795,8 @@ impl Database {
             index_memory,
             paged_vector_query_memory,
             paged_vector_metrics,
+            paged_fulltext_query_memory,
+            paged_fulltext_metrics,
             retained_indexes: Mutex::new(retained_indexes),
             rebuild_queue: Mutex::new(indexes.pending_rebuilds),
             storage,

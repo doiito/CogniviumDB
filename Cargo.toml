@@ -144,6 +144,7 @@ cognivium-analyzer-unicode = { path = "crates/analyzer-unicode" }
 cognivium-index-artifact-local = { path = "crates/index-artifact-local" }
 cognivium-index-bm25-core = { path = "crates/index-bm25-core" }
 cognivium-index-bm25 = { path = "crates/index-bm25" }
+cognivium-index-bm25-paged = { path = "crates/index-bm25-paged" }
 cognivium-vector-graph = { path = "crates/vector-graph" }
 cognivium-index-ann = { path = "crates/index-ann" }
 cognivium-index-vector-paged = { path = "crates/index-vector-paged" }

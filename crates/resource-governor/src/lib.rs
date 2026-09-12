@@ -106,6 +106,7 @@ mod tests {
             index_artifact_load_hard_bytes: 128,
             index_provider_memory_hard_bytes: 128,
             paged_vector_query_memory_hard_bytes: 128,
+            paged_fulltext_query_memory_hard_bytes: 128,
             ..ResourceGovernorConfig::default()
         };
         let governor = ResourceGovernor::new(config).unwrap();

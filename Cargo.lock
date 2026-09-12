@@ -703,6 +703,7 @@ dependencies = [
  "cognivium-index-artifact-local",
  "cognivium-index-bm25",
  "cognivium-index-bm25-core",
+ "cognivium-index-bm25-paged",
  "cognivium-index-catalog",
  "cognivium-index-graph",
  "cognivium-index-memory",

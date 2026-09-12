@@ -110,6 +110,7 @@ pub struct ResourceGovernorConfig {
     pub index_artifact_load_hard_bytes: usize,
     pub index_provider_memory_hard_bytes: usize,
     pub paged_vector_query_memory_hard_bytes: usize,
+    pub paged_fulltext_query_memory_hard_bytes: usize,
     pub io: IoGovernorConfig,
 }
 
@@ -121,6 +122,7 @@ impl Default for ResourceGovernorConfig {
             index_artifact_load_hard_bytes: 1024 * 1024 * 1024 + 8 * 1024 * 1024,
             index_provider_memory_hard_bytes: 2 * 1024 * 1024 * 1024,
             paged_vector_query_memory_hard_bytes: 256 * 1024 * 1024,
+            paged_fulltext_query_memory_hard_bytes: 256 * 1024 * 1024,
             io: IoGovernorConfig::default(),
         }
     }
@@ -138,6 +140,8 @@ impl ResourceGovernorConfig {
             || self.index_provider_memory_hard_bytes > self.retained_memory_hard_bytes
             || self.paged_vector_query_memory_hard_bytes == 0
             || self.paged_vector_query_memory_hard_bytes > self.retained_memory_hard_bytes
+            || self.paged_fulltext_query_memory_hard_bytes == 0
+            || self.paged_fulltext_query_memory_hard_bytes > self.retained_memory_hard_bytes
         {
             return Err(invalid());
         }
@@ -197,6 +201,12 @@ mod tests {
         cases.push(config);
         let mut config = valid.clone();
         config.paged_vector_query_memory_hard_bytes = config.retained_memory_hard_bytes + 1;
+        cases.push(config);
+        let mut config = valid.clone();
+        config.paged_fulltext_query_memory_hard_bytes = 0;
+        cases.push(config);
+        let mut config = valid.clone();
+        config.paged_fulltext_query_memory_hard_bytes = config.retained_memory_hard_bytes + 1;
         cases.push(config);
         let mut config = valid.clone();
         config.io.device_label.clear();

@@ -935,6 +935,7 @@ pub(super) fn build_indexes(
     artifact_store: &dyn ArtifactStore,
     index_memory: &IndexMemoryRuntime,
     paged_vector_resources: &PagedVectorResources,
+    paged_fulltext_resources: &PagedFullTextResources,
 ) -> Result<BuiltIndexes> {
     let registry = Arc::new(IndexRegistry::default());
     let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
@@ -957,7 +958,14 @@ pub(super) fn build_indexes(
     registry
         .register(Arc::new(Bm25IndexProvider::new(
             ProviderId::parse("builtin.bm25").map_err(index_error)?,
+            analyzers.clone(),
+        )))
+        .map_err(index_error)?;
+    registry
+        .register(Arc::new(PagedFullTextIndexProvider::new(
+            ProviderId::parse("builtin.bm25.paged").map_err(index_error)?,
             analyzers,
+            paged_fulltext_resources.clone(),
         )))
         .map_err(index_error)?;
     let vector_algorithms = Arc::new(VectorAlgorithmRegistry::default());
@@ -1530,11 +1538,13 @@ fn prepare_index_generation(
 pub(super) fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Result<Domain> {
     match (index_id.as_str(), provider_id.as_str()) {
         ("claim-current", "builtin.memory.hybrid") => Ok(Domain::Claim),
-        ("claim-fulltext", "builtin.bm25") => Ok(Domain::Claim),
+        ("claim-fulltext", "builtin.bm25" | "builtin.bm25.paged") => Ok(Domain::Claim),
         ("claim-vector", "builtin.ann" | "builtin.vector.paged-exact") => Ok(Domain::Claim),
         ("claim-graph", "builtin.graph.csr-csc") => Ok(Domain::Claim),
         ("resource-current", "builtin.scalar") => Ok(Domain::Resource),
-        ("memory-fulltext", "builtin.memory.hybrid" | "builtin.bm25") => Ok(Domain::Memory),
+        ("memory-fulltext", "builtin.memory.hybrid" | "builtin.bm25" | "builtin.bm25.paged") => {
+            Ok(Domain::Memory)
+        }
         ("memory-temporal", "builtin.scalar") => Ok(Domain::Memory),
         _ => Err(Error::InvalidInput(
             "provider is not compatible with the logical index".into(),
@@ -2002,8 +2012,10 @@ pub(super) fn validate_index_generation(generation: &GenerationRecord) -> Result
                 && generation.descriptor.domain == Domain::Claim
         }
         "claim-fulltext" => {
-            generation.descriptor.provider.as_str() == "builtin.bm25"
-                && generation.descriptor.domain == Domain::Claim
+            matches!(
+                generation.descriptor.provider.as_str(),
+                "builtin.bm25" | "builtin.bm25.paged"
+            ) && generation.descriptor.domain == Domain::Claim
                 && generation.artifact.is_some()
         }
         "claim-vector" => {
@@ -2025,9 +2037,9 @@ pub(super) fn validate_index_generation(generation: &GenerationRecord) -> Result
         "memory-fulltext" => {
             matches!(
                 generation.descriptor.provider.as_str(),
-                "builtin.memory.hybrid" | "builtin.bm25"
+                "builtin.memory.hybrid" | "builtin.bm25" | "builtin.bm25.paged"
             ) && generation.descriptor.domain == Domain::Memory
-                && (generation.descriptor.provider.as_str() != "builtin.bm25"
+                && (generation.descriptor.provider.as_str() == "builtin.memory.hybrid"
                     || generation.artifact.is_some())
         }
         "memory-temporal" => {

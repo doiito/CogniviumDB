@@ -81,6 +81,8 @@ mod cli_tests {
             "805306368",
             "--paged-vector-query-memory-bytes",
             "268435456",
+            "--paged-fulltext-query-memory-bytes",
+            "201326592",
             "--storage-metadata-scan-memory-bytes",
             "50331648",
             "--device-io-label",
@@ -122,6 +124,10 @@ mod cli_tests {
         assert_eq!(resources.index_artifact_load_hard_bytes, 1_073_741_824);
         assert_eq!(resources.index_provider_memory_hard_bytes, 1_610_612_736);
         assert_eq!(resources.paged_vector_query_memory_hard_bytes, 268_435_456);
+        assert_eq!(
+            resources.paged_fulltext_query_memory_hard_bytes,
+            201_326_592
+        );
         assert_eq!(resources.io.device_label, "hdd-0");
         assert_eq!(resources.io.max_inflight_operations, 2);
         assert_eq!(resources.io.max_inflight_bytes, 2_097_152);
@@ -399,6 +405,12 @@ struct StorageTuning {
         default_value_t = 256_usize * 1024 * 1024
     )]
     paged_vector_query_memory_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_PAGED_FULLTEXT_QUERY_MEMORY_BYTES",
+        default_value_t = 256_usize * 1024 * 1024
+    )]
+    paged_fulltext_query_memory_bytes: usize,
     #[arg(
         long,
         env = "COGNIVIUM_DEVICE_IO_LABEL",
@@ -745,6 +757,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 index_artifact_max_generation_bytes = storage.index_artifact_max_generation_bytes,
                 index_artifact_emergency_reserve_bytes = storage.index_artifact_emergency_reserve_bytes,
                 paged_vector_query_memory_bytes = storage.paged_vector_query_memory_bytes,
+                paged_fulltext_query_memory_bytes = storage.paged_fulltext_query_memory_bytes,
                 device_io_label = storage.device_io_label,
                 device_io_inflight_operations = storage.device_io_inflight_operations,
                 device_io_inflight_bytes = storage.device_io_inflight_bytes,
@@ -820,6 +833,8 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.index_artifact_max_generation_bytes = tuning.index_artifact_max_generation_bytes;
     config.index_artifact_emergency_reserve_bytes = tuning.index_artifact_emergency_reserve_bytes;
     config.resources.paged_vector_query_memory_hard_bytes = tuning.paged_vector_query_memory_bytes;
+    config.resources.paged_fulltext_query_memory_hard_bytes =
+        tuning.paged_fulltext_query_memory_bytes;
     config.resources.io.device_label = tuning.device_io_label.clone();
     config.resources.io.max_inflight_operations = tuning.device_io_inflight_operations;
     config.resources.io.max_inflight_bytes = tuning.device_io_inflight_bytes;

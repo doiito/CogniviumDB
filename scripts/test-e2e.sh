@@ -132,7 +132,7 @@ index_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/in
 echo "${index_activation}" | grep -q '"commit_seq":11'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/resource-current/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"active"'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"prefix","field":"uri","prefix":"urn:e2e"},"limit":10}' | grep -q "${artifact_id}"
-bm25_generation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-build-2' -d '{"index_id":"claim-fulltext","provider":"builtin.bm25","config":{}}')"
+bm25_generation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-build-2' -d '{"index_id":"claim-fulltext","provider":"builtin.bm25.paged","config":{"data_page_bytes":16384,"directory_leaf_bytes":16384,"max_document_metadata_bytes":1048576,"compression":"raw"}}')"
 echo "${bm25_generation}" | grep -q '"commit_seq":12'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-activate-2' -d '{"generation":2,"expected_active_generation":null}' | grep -q '"commit_seq":13'
 # Keep one current vector in the generation itself. The first claim was expired
@@ -153,7 +153,10 @@ echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"directory_r
 echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"data_source_read_calls":[1-9][0-9]*'
 echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"pages_read":[1-9][0-9]*'
 echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"checksum_failures":0'
-curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"artifact":{"manifest_digest"'
+claim_fulltext_generations="$(curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key')"
+echo "${claim_fulltext_generations}" | grep -q '"provider":"builtin.bm25.paged"'
+echo "${claim_fulltext_generations}" | grep -q '"artifact":{"manifest_digest"'
+curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"paged_fulltext_query_memory_admissions_total":'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-vector/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"recall_at_k"'
 shape_set="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/shapes" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: shape-register-1' -d '{"shape_set_id":"e2e-entity-contract","actor":"e2e-schema-admin","document":{"shapes":[{"shape_id":"e2e-entity-shape","target":"entity","properties":[{"path":"state","min_count":1,"max_count":1,"datatype":"string","in":["ready"]}]}]}}')"
 echo "${shape_set}" | grep -q '"commit_seq":18'
@@ -428,4 +431,4 @@ fi
 source ./scripts/test-admission-e2e.sh
 source ./scripts/test-source-pressure-e2e.sh
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/BM25/paged exact vector and CSR/CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery and pre-WAL admission/backpressure/cancellation/idempotent retry'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/eager and paged BM25/paged exact vector/CSR-CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery and pre-WAL admission/backpressure/cancellation/idempotent retry'
