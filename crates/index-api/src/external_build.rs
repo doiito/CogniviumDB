@@ -1,0 +1,537 @@
+use std::fmt::Debug;
+use std::sync::Arc;
+
+use cognivium_common::{Digest, Result, StableError};
+use cognivium_types::CommitSeq;
+use serde::{Deserialize, Serialize};
+
+use crate::memory::IndexMemoryEstimate;
+use crate::{
+    ArtifactByteSource, ArtifactFile, ArtifactFileEmitter, IndexDelta, IndexVerificationReport,
+    IndexWatermark,
+};
+
+const MIN_FAN_IN: u16 = 2;
+const MAX_FAN_IN: u16 = 256;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexBuildMode {
+    #[default]
+    Buffered,
+    External,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct ExternalBuildSourceShape {
+    pub snapshot: CommitSeq,
+    pub maximum_records: u64,
+    pub maximum_input_bytes: u64,
+}
+
+impl ExternalBuildSourceShape {
+    pub fn validate(self) -> Result<Self> {
+        if (self.maximum_records == 0) != (self.maximum_input_bytes == 0) {
+            return Err(contract(
+                "empty external source records and bytes must agree",
+            ));
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct ExternalBuildPlan {
+    pub memory: IndexMemoryEstimate,
+    pub run_memory_bytes: u64,
+    pub maximum_scratch_bytes: u64,
+    pub maximum_scratch_entries: u32,
+    pub maximum_final_bytes: u64,
+    pub final_file_count: u32,
+    pub fan_in: u16,
+    pub maximum_runs: u32,
+    pub maximum_merge_passes: u16,
+}
+
+impl ExternalBuildPlan {
+    pub fn validate(self, source: ExternalBuildSourceShape) -> Result<Self> {
+        source.validate()?;
+        self.memory.validate()?;
+        if self.run_memory_bytes == 0
+            || self.memory.peak_bytes < self.run_memory_bytes
+            || self.maximum_scratch_bytes < self.run_memory_bytes
+            || self.maximum_scratch_entries == 0
+            || self.maximum_final_bytes == 0
+            || self.final_file_count == 0
+            || !(MIN_FAN_IN..=MAX_FAN_IN).contains(&self.fan_in)
+            || self.maximum_runs == 0
+            || self.maximum_merge_passes == 0
+            || self.maximum_scratch_entries < self.maximum_runs
+        {
+            return Err(contract("external build plan shape is invalid"));
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ExternalBuildReceipt {
+    pub source_snapshot: CommitSeq,
+    pub source_records: u64,
+    pub source_bytes: u64,
+    pub output_records: u64,
+    pub spill_runs: u32,
+    pub merge_passes: u16,
+    pub scratch_peak_bytes: u64,
+    pub scratch_peak_entries: u32,
+    pub final_bytes: u64,
+    pub final_file_count: u32,
+    pub run_chain_digest: Digest,
+}
+
+impl ExternalBuildReceipt {
+    pub fn validate(
+        &self,
+        source: ExternalBuildSourceShape,
+        plan: ExternalBuildPlan,
+    ) -> Result<()> {
+        source.validate()?;
+        plan.validate(source)?;
+        if self.source_snapshot != source.snapshot
+            || self.source_records > source.maximum_records
+            || self.source_bytes > source.maximum_input_bytes
+            || self.output_records > self.source_records
+            || self.spill_runs > plan.maximum_runs
+            || self.merge_passes > plan.maximum_merge_passes
+            || self.scratch_peak_bytes > plan.maximum_scratch_bytes
+            || self.scratch_peak_entries > plan.maximum_scratch_entries
+            || self.final_bytes > plan.maximum_final_bytes
+            || self.final_file_count != plan.final_file_count
+        {
+            return Err(contract("external build receipt exceeds its frozen plan"));
+        }
+        if self.source_records == 0
+            && (self.source_bytes != 0
+                || self.output_records != 0
+                || self.spill_runs != 0
+                || self.merge_passes != 0)
+        {
+            return Err(contract("empty external build receipt is inconsistent"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ScratchId(u64);
+
+impl ScratchId {
+    pub fn from_workspace(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub fn value(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScratchArtifact {
+    pub id: ScratchId,
+    pub bytes: u64,
+    pub digest: Digest,
+    pub source: Arc<dyn ArtifactByteSource>,
+}
+
+pub trait IndexDeltaSource {
+    fn shape(&self) -> ExternalBuildSourceShape;
+    fn next(&mut self) -> Result<Option<IndexDelta>>;
+}
+
+pub trait ArtifactBuildWorkspace {
+    fn write_scratch(&mut self, emitter: &mut dyn ArtifactFileEmitter) -> Result<ScratchArtifact>;
+
+    fn open_scratch(&self, id: ScratchId) -> Result<ScratchArtifact>;
+
+    fn remove_scratch(&mut self, id: ScratchId) -> Result<()>;
+
+    fn write_final(
+        &mut self,
+        name: &str,
+        emitter: &mut dyn ArtifactFileEmitter,
+    ) -> Result<ArtifactFile>;
+}
+
+#[derive(Debug)]
+pub struct ExternalIndexBuildOutput {
+    pub watermark: IndexWatermark,
+    pub verification: IndexVerificationReport,
+    pub receipt: ExternalBuildReceipt,
+}
+
+pub trait ExternalIndexBuilder: Debug + Send {
+    fn build(
+        self: Box<Self>,
+        source: &mut dyn IndexDeltaSource,
+        workspace: &mut dyn ArtifactBuildWorkspace,
+    ) -> Result<ExternalIndexBuildOutput>;
+}
+
+fn contract(message: impl Into<String>) -> StableError {
+    StableError::new("INDEX_EXTERNAL_BUILD_CONTRACT", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::io::{self, Write};
+
+    use cognivium_types::{ResourceId, TenantId};
+
+    use super::*;
+    use crate::DeltaOperation;
+
+    #[derive(Debug)]
+    struct BytesSource(Vec<u8>);
+
+    impl ArtifactByteSource for BytesSource {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+            let start = usize::try_from(offset)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset"))?;
+            let end = start
+                .checked_add(output.len())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "range"))?;
+            output.copy_from_slice(
+                self.0
+                    .get(start..end)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?,
+            );
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct BytesEmitter(&'static [u8]);
+
+    impl ArtifactFileEmitter for BytesEmitter {
+        fn maximum_bytes(&self) -> u64 {
+            self.0.len() as u64
+        }
+
+        fn emit(&mut self, output: &mut dyn Write) -> Result<()> {
+            output
+                .write_all(self.0)
+                .map_err(|error| StableError::new("TEST_IO", error.to_string()))
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct MemoryWorkspace {
+        next: u64,
+        scratch: BTreeMap<ScratchId, ScratchArtifact>,
+        finals: BTreeMap<String, ArtifactFile>,
+    }
+
+    impl MemoryWorkspace {
+        fn emit(emitter: &mut dyn ArtifactFileEmitter) -> Result<Vec<u8>> {
+            let mut bytes = Vec::new();
+            emitter.emit(&mut bytes)?;
+            if bytes.len() as u64 > emitter.maximum_bytes() {
+                return Err(contract("emitter exceeded its declared maximum"));
+            }
+            Ok(bytes)
+        }
+    }
+
+    impl ArtifactBuildWorkspace for MemoryWorkspace {
+        fn write_scratch(
+            &mut self,
+            emitter: &mut dyn ArtifactFileEmitter,
+        ) -> Result<ScratchArtifact> {
+            let bytes = Self::emit(emitter)?;
+            self.next += 1;
+            let artifact = ScratchArtifact {
+                id: ScratchId::from_workspace(self.next),
+                bytes: bytes.len() as u64,
+                digest: Digest::blake3(&bytes),
+                source: Arc::new(BytesSource(bytes)),
+            };
+            self.scratch.insert(artifact.id, artifact.clone());
+            Ok(artifact)
+        }
+
+        fn open_scratch(&self, id: ScratchId) -> Result<ScratchArtifact> {
+            self.scratch
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| contract("scratch artifact is not owned"))
+        }
+
+        fn remove_scratch(&mut self, id: ScratchId) -> Result<()> {
+            self.scratch
+                .remove(&id)
+                .map(|_| ())
+                .ok_or_else(|| contract("scratch artifact is not owned"))
+        }
+
+        fn write_final(
+            &mut self,
+            name: &str,
+            emitter: &mut dyn ArtifactFileEmitter,
+        ) -> Result<ArtifactFile> {
+            if self.finals.contains_key(name) {
+                return Err(contract("final artifact name is duplicated"));
+            }
+            let bytes = Self::emit(emitter)?;
+            let file = ArtifactFile {
+                bytes: bytes.len() as u64,
+                digest: Digest::blake3(&bytes),
+            };
+            self.finals.insert(name.to_owned(), file.clone());
+            Ok(file)
+        }
+    }
+
+    #[derive(Debug)]
+    struct VecSource {
+        shape: ExternalBuildSourceShape,
+        values: std::vec::IntoIter<IndexDelta>,
+    }
+
+    impl IndexDeltaSource for VecSource {
+        fn shape(&self) -> ExternalBuildSourceShape {
+            self.shape
+        }
+
+        fn next(&mut self) -> Result<Option<IndexDelta>> {
+            Ok(self.values.next())
+        }
+    }
+
+    fn source(records: u64, bytes: u64) -> ExternalBuildSourceShape {
+        ExternalBuildSourceShape {
+            snapshot: CommitSeq(41),
+            maximum_records: records,
+            maximum_input_bytes: bytes,
+        }
+    }
+
+    fn plan() -> ExternalBuildPlan {
+        ExternalBuildPlan {
+            memory: IndexMemoryEstimate::new(2_000_000, 4_096).unwrap(),
+            run_memory_bytes: 1_000_000,
+            maximum_scratch_bytes: 8_000_000,
+            maximum_scratch_entries: 16,
+            maximum_final_bytes: 4_000_000,
+            final_file_count: 3,
+            fan_in: 4,
+            maximum_runs: 8,
+            maximum_merge_passes: 3,
+        }
+    }
+
+    fn receipt() -> ExternalBuildReceipt {
+        ExternalBuildReceipt {
+            source_snapshot: CommitSeq(41),
+            source_records: 100,
+            source_bytes: 100_000,
+            output_records: 90,
+            spill_runs: 4,
+            merge_passes: 1,
+            scratch_peak_bytes: 2_000_000,
+            scratch_peak_entries: 6,
+            final_bytes: 1_000_000,
+            final_file_count: 3,
+            run_chain_digest: Digest::blake3(b"runs"),
+        }
+    }
+
+    fn delta() -> IndexDelta {
+        IndexDelta {
+            commit_seq: CommitSeq(41),
+            tenant: TenantId::parse("tenant").unwrap(),
+            resource_id: ResourceId::parse("resource").unwrap(),
+            operation: DeltaOperation::Upsert,
+            fields: BTreeMap::new(),
+            ordered_fields: BTreeMap::new(),
+            text: None,
+            vector: Some(vec![1.0, 2.0]),
+            prior_vector_presence: None,
+            links: Vec::new(),
+            graph: None,
+        }
+    }
+
+    #[test]
+    fn source_plan_and_receipt_contracts_accept_only_bounded_shapes() {
+        let source = source(100, 100_000);
+        let plan = plan().validate(source).unwrap();
+        receipt().validate(source, plan).unwrap();
+
+        for invalid in [
+            ExternalBuildSourceShape {
+                maximum_records: 0,
+                ..source
+            },
+            ExternalBuildSourceShape {
+                maximum_input_bytes: 0,
+                ..source
+            },
+        ] {
+            assert_eq!(
+                invalid.validate().unwrap_err().code,
+                "INDEX_EXTERNAL_BUILD_CONTRACT"
+            );
+        }
+
+        for invalid in [
+            ExternalBuildPlan {
+                run_memory_bytes: 0,
+                ..plan
+            },
+            ExternalBuildPlan { fan_in: 1, ..plan },
+            ExternalBuildPlan {
+                fan_in: MAX_FAN_IN + 1,
+                ..plan
+            },
+            ExternalBuildPlan {
+                maximum_scratch_entries: plan.maximum_runs - 1,
+                ..plan
+            },
+        ] {
+            assert_eq!(
+                invalid.validate(source).unwrap_err().code,
+                "INDEX_EXTERNAL_BUILD_CONTRACT"
+            );
+        }
+    }
+
+    #[test]
+    fn every_receipt_resource_overrun_fails_closed() {
+        let source = source(100, 100_000);
+        let plan = plan();
+        let invalid = [
+            ExternalBuildReceipt {
+                source_snapshot: CommitSeq(42),
+                ..receipt()
+            },
+            ExternalBuildReceipt {
+                source_records: 101,
+                ..receipt()
+            },
+            ExternalBuildReceipt {
+                source_bytes: 100_001,
+                ..receipt()
+            },
+            ExternalBuildReceipt {
+                output_records: 101,
+                ..receipt()
+            },
+            ExternalBuildReceipt {
+                spill_runs: 9,
+                ..receipt()
+            },
+            ExternalBuildReceipt {
+                merge_passes: 4,
+                ..receipt()
+            },
+            ExternalBuildReceipt {
+                scratch_peak_bytes: 8_000_001,
+                ..receipt()
+            },
+            ExternalBuildReceipt {
+                scratch_peak_entries: 17,
+                ..receipt()
+            },
+            ExternalBuildReceipt {
+                final_bytes: 4_000_001,
+                ..receipt()
+            },
+            ExternalBuildReceipt {
+                final_file_count: 2,
+                ..receipt()
+            },
+        ];
+        for receipt in invalid {
+            assert_eq!(
+                receipt.validate(source, plan).unwrap_err().code,
+                "INDEX_EXTERNAL_BUILD_CONTRACT"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_source_and_receipt_have_one_canonical_shape() {
+        let source = source(0, 0);
+        let plan = plan();
+        let empty = ExternalBuildReceipt {
+            source_snapshot: source.snapshot,
+            source_records: 0,
+            source_bytes: 0,
+            output_records: 0,
+            spill_runs: 0,
+            merge_passes: 0,
+            scratch_peak_bytes: 0,
+            scratch_peak_entries: 0,
+            final_bytes: 96,
+            final_file_count: 3,
+            run_chain_digest: Digest::blake3(b"empty"),
+        };
+        empty.validate(source, plan).unwrap();
+        assert_eq!(
+            ExternalBuildReceipt {
+                spill_runs: 1,
+                ..empty
+            }
+            .validate(source, plan)
+            .unwrap_err()
+            .code,
+            "INDEX_EXTERNAL_BUILD_CONTRACT"
+        );
+    }
+
+    #[test]
+    fn object_safe_source_and_workspace_preserve_owned_lifecycles() {
+        let mut source: Box<dyn IndexDeltaSource> = Box::new(VecSource {
+            shape: source(1, 1_000),
+            values: vec![delta()].into_iter(),
+        });
+        assert_eq!(source.shape().snapshot, CommitSeq(41));
+        assert_eq!(
+            source.next().unwrap().unwrap().resource_id.as_str(),
+            "resource"
+        );
+        assert!(source.next().unwrap().is_none());
+
+        let mut workspace: Box<dyn ArtifactBuildWorkspace> = Box::new(MemoryWorkspace::default());
+        let scratch = workspace
+            .write_scratch(&mut BytesEmitter(b"sorted-run"))
+            .unwrap();
+        assert_eq!(scratch.id.value(), 1);
+        assert_eq!(scratch.bytes, 10);
+        let reopened = workspace.open_scratch(scratch.id).unwrap();
+        let mut bytes = vec![0; reopened.bytes as usize];
+        reopened.source.read_exact_at(0, &mut bytes).unwrap();
+        assert_eq!(bytes, b"sorted-run");
+        workspace.remove_scratch(scratch.id).unwrap();
+        assert_eq!(
+            workspace.open_scratch(scratch.id).unwrap_err().code,
+            "INDEX_EXTERNAL_BUILD_CONTRACT"
+        );
+        let final_file = workspace
+            .write_final("data.bin", &mut BytesEmitter(b"final"))
+            .unwrap();
+        assert_eq!(final_file.bytes, 5);
+        assert_eq!(
+            workspace
+                .write_final("data.bin", &mut BytesEmitter(b"duplicate"))
+                .unwrap_err()
+                .code,
+            "INDEX_EXTERNAL_BUILD_CONTRACT"
+        );
+    }
+}

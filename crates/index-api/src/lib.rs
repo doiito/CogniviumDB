@@ -2,12 +2,18 @@
 
 mod artifact_build;
 mod artifact_source;
+mod external_build;
 pub mod memory;
 
 pub use artifact_build::{ArtifactBuildSink, ArtifactFileEmitter, ArtifactSetProducer};
 pub use artifact_source::{
     ArtifactByteSource, ArtifactOpenMode, ArtifactRangeFile, ArtifactRangeSnapshot,
     ArtifactSourceUsage,
+};
+pub use external_build::{
+    ArtifactBuildWorkspace, ExternalBuildPlan, ExternalBuildReceipt, ExternalBuildSourceShape,
+    ExternalIndexBuildOutput, ExternalIndexBuilder, IndexBuildMode, IndexDeltaSource,
+    ScratchArtifact, ScratchId,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -614,6 +620,9 @@ pub struct IndexVerificationReport {
 pub trait IndexProvider: Send + Sync {
     fn provider_id(&self) -> ProviderId;
     fn capabilities(&self) -> CapabilitySet;
+    fn build_mode(&self) -> IndexBuildMode {
+        IndexBuildMode::Buffered
+    }
     fn artifact_open_mode(&self) -> ArtifactOpenMode {
         ArtifactOpenMode::Eager
     }
@@ -631,6 +640,30 @@ pub trait IndexProvider: Send + Sync {
         descriptor: IndexDescriptor,
         normalized_config: &[u8],
     ) -> Result<Box<dyn IndexBuilder>>;
+
+    fn external_build_plan(
+        &self,
+        _descriptor: &IndexDescriptor,
+        _normalized_config: &[u8],
+        _source: ExternalBuildSourceShape,
+    ) -> Result<ExternalBuildPlan> {
+        Err(StableError::new(
+            "UNSUPPORTED_EXTERNAL_BUILD",
+            "provider does not support external index builds",
+        ))
+    }
+
+    fn create_external(
+        &self,
+        _descriptor: IndexDescriptor,
+        _normalized_config: &[u8],
+        _plan: ExternalBuildPlan,
+    ) -> Result<Box<dyn ExternalIndexBuilder>> {
+        Err(StableError::new(
+            "UNSUPPORTED_EXTERNAL_BUILD",
+            "provider does not support external index builds",
+        ))
+    }
 
     fn open(
         &self,
