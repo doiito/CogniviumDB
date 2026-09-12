@@ -75,6 +75,20 @@ chunk ingest为每条source分配从零递增的`input_ordinal`，以`index_delt
 
 run chain digest从固定domain、source snapshot、config digest以及每一轮按逻辑顺序排列的`artifact digest / records / first-key digest / last-key digest`计算。它用于receipt和差分定位，不替代workspace的单文件完整性验证。空输入不创建scratch run，直接生成合法空三文件，receipt的spill runs/merge passes/peak均为零。
 
+#### 3.3 最终三文件的有界规划与发射
+
+不得把最终run重新收集成`BTreeMap`或把全部tenant location收集成`Vec`。为保持现有data/directory字节格式和Buffered差分oracle，External producer采用以下受治理流水线：
+
+1. `layout`顺扫最终run，使用与正式data writer相同的page边界和`PageCodecEncoderPool`实际编码每页，但暂不保留encoded payload；它计算精确data offset、codec identity、encoded/decoded CRC、页数及tenant location。codec探测与编码是确定性的，相同config/input必须产生相同决策。
+2. tenant location立即送入现有directory leaf encoder。达到leaf上限就把`leaf descriptor + exact encoded leaf`写入一个分页、CRC和BLAKE3绑定的layout scratch，不保留全量tenant列表；同时保存`data layout digest`，其输入包括每页tenant/首末key、codec、长度、CRC和offset。
+3. direct目录的root不超过4 MiB，可通过顺扫layout scratch一次构建；hierarchical目录按固定entries-per-branch顺扫leaf descriptor，流式生成branch scratch及最多64 MiB的top root。branch scratch保存已是最终字节的branch pages；leaf最终offset由已冻结header/root/branch总长checked计算。不能为所有leaf保留内存plan数组。
+4. data final emitter第二次打开最终run，以冻结layout重新编码并顺序写header/page；逐页比较layout字段，结束时比较完整layout digest和汇总。任何codec非确定性、source变化或字节偏移差异都在目录/Manifest发布前失败。
+5. directory final emitter依次写现有header、内存root、顺序复制branch scratch的最终page bytes、再顺序复制layout scratch中的exact leaf bytes；复制不重新解释tenant值，只复核frame长度/CRC/总数。metadata由两个final receipt生成。三个final文件各自sync后才删除layout/branch/final-run scratch。
+
+layout与branch是内部scratch格式，不改变已发布directory minor。其record/page/footer采用与run v1相同的little-endian、长度先验、页CRC、完整键fence和workspace BLAKE3原则，但分配独立magic/domain，防止类型混读。计划的scratch bytes/entries同时覆盖当前run、layout、branch和下一归并输出；最终文件另计`maximum_final_bytes`，Store仍按scratch+final峰值做保守准入。
+
+上述第一、第四步会让最终data执行两次codec编码，这是为了在仅有顺序`Write`的发布SPI下得到精确目录offset并保持现有字节。HDD报告必须把这部分CPU与final run/layout/branch的读写分别计账。只有实测证明“新增可回填/seekable final writer”在故障、摘要、同步和跨Store抽象下有净收益，才可另建SPI；不得把本地文件seek泄漏给Provider作为捷径。
+
 ### 4. 内存、磁盘与文件描述符合同
 
 External计划的峰值至少覆盖：source当前owned delta、一个排序chunk及其排序指针、fan-in个reader buffer/record、归并heap、一个run output page、最终data encoded/decoded/codec scratch、directory leaf/branch/top和metadata。互斥阶段取最大值，共存阶段相加；不能把同一buffer在实际共存时重复复用到账面。retained bytes为常数级builder/workspace owner，成功发布前全部reservation仍由Runtime持有，错误和unwind后used归零。
