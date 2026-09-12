@@ -1,6 +1,6 @@
 # ADR-0103：有界、持久且可审计的 Agent Memory TTL Reaper
 
-- 状态：Approved for implementation
+- 状态：Implemented；resident选择算法门禁通过，物理HDD/ARM64与扩大矩阵开放
 - 日期：2026-09-13
 - 关联：ADR-0012、0054、0058、0085、0086；持久记忆、WAL/恢复、授权、HDD 与跨架构门禁
 
@@ -151,4 +151,8 @@ src/engine/memory_ttl_tests.rs       状态机、恢复、并发、限额与 ind
 
 ## 当前完成判定
 
-本提交只批准设计，未实现 wire、expiry 目录、reaper、授权、指标、SDK/E2E 或性能证据。需求矩阵的 durable Agent memory、HDD、性能、安全治理、可观测和跨架构状态均不因本 ADR 转为完成。
+设计提交`b86b7d8`、功能提交`27f6817`和性能基准提交`e093b3a`完成了wire、expiry目录、逐项strict reaper、恢复验证、`memory.manage`、低基数指标、OpenAPI、Rust/Go/Java raw helper、C ABI v1.2及HTTP E2E。WAL不确定性测试证明恢复/重试收敛；checkpoint、backup/restore、并发续期和双worker保持一个tombstone/audit/outbox。
+
+绑定`e093b3a`的x86-64 release报告在100k current、10%到期和batch 1/16/128/1000上完成30对交替样本。expiry目录相对全扫描的P95 wall比例依次为0.0020%、0.0093%、0.1024%、1.0795%，线程CPU比例为0.0021%、0.0097%、0.1088%、1.0946%，四组均通过至少5倍门禁；逐样本结果与全扫描oracle相同。计时区间physical read/write为0，因此这是resident算法证据。
+
+报告位于`/dev/sdd1` ext4，但设备型号是Virtual Disk；它不是物理HDD认证。1m、0/1/90%到期、1000 tenant、cold/warm逐项fsync、前台search/ingest/checkpoint/backup干扰、法规擦除/hold，以及原生ARM64仍保持开放。该结果不授权新压缩、手写SIMD、Direct I/O或`io_uring`；现有共通CRC在本机选择`x86_pclmulqdq`且不改变磁盘字节。

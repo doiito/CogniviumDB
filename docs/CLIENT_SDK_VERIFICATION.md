@@ -15,6 +15,8 @@
 
 `./scripts/test-client-sdk-e2e.sh` 使用当前 production binary 和同一个新建数据目录顺序运行 Rust、Go、Java 客户端。三者均完成 Resource 写入及同 key 重放、read-back、Memory 写读与版本化联合 search、Outbox 读取/ack 和错误鉴权；服务优雅停止后 `cogniviumd verify` 通过。测试目录由 `mktemp` 创建在仓库 `target/client-sdk/` 下，不使用 `/tmp` 或 tmpfs。
 
+ADR-0103已把TTL维护路径加入共享golden，并为Rust/Go/Java追加保留JSON的raw helper；各语言contract门禁均通过。当前三语言live E2E仍以Memory联合search为主，TTL的真实进程创建/到期/回收/重启语义由`./scripts/test-e2e.sh`覆盖，不把contract helper误称为三语言live维护测试。
+
 架构门禁已扩展为扫描 Rust、Go、Java、C/header 和 shell 文件的 3,000 行上限。CI 的 x86-64 与原生 ARM64 quality job 安装固定 Go 1.22 与 JDK 21，并在各自原生架构上运行相同 SDK contract、race、Java 8 bytecode和真实服务 E2E。
 
 ## 已知边界

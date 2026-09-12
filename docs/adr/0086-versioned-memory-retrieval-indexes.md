@@ -155,4 +155,4 @@ Engine metrics 增加 current memory count、version count、fulltext/temporal g
 
 ## 当前完成判定
 
-兼容 model、authority search、两个逻辑 index、provider-neutral generation 生命周期、联合 planner、完整回退、trace/metrics、HTTP/OpenAPI、Rust/Go/Java/C ABI、恢复与持久目录 E2E 已实现；证据见 [Memory 检索验证记录](../MEMORY_RETRIEVAL_VERIFICATION.md)。ADR-0087/0088进一步让持久虚拟ext4上的100k resident选择性门禁在默认2 GiB Provider子池中完成BM25与Scalar构建，达到43.95倍P95和0.1% authority复核；1m/低选择率/干扰、物理HDD cold/warm和本提交原生ARM64结果尚未完成，因此durable Agent memory仍保持`Partial`。TTL reaper、巩固/反馈、法规擦除和backup删除追踪不在本切片完成范围内。
+兼容 model、authority search、两个逻辑 index、provider-neutral generation 生命周期、联合 planner、完整回退、trace/metrics、HTTP/OpenAPI、Rust/Go/Java/C ABI、恢复与持久目录 E2E 已实现；证据见 [Memory 检索验证记录](../MEMORY_RETRIEVAL_VERIFICATION.md)。ADR-0087/0088进一步让持久虚拟ext4上的100k resident选择性门禁在默认2 GiB Provider子池中完成BM25与Scalar构建，达到43.95倍P95和0.1% authority复核；1m/低选择率/干扰、物理HDD cold/warm和本提交原生ARM64结果尚未完成，因此durable Agent memory仍保持`Partial`。TTL reaper原不在本切片范围，现已由[ADR-0103](0103-bounded-durable-memory-ttl-reaper.md)续接；巩固/反馈、法规擦除和backup删除追踪仍开放。
