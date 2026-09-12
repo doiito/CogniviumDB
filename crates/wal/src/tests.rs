@@ -154,6 +154,7 @@ fn wal_capacity_competes_with_shared_device_owner_and_retry_releases_exactly() {
         capacity_emergency_reserve_bytes: 1,
         ..Default::default()
     };
+    let emergency_reserve_bytes = config.capacity_emergency_reserve_bytes;
     let (mut wal, _) = SegmentedWal::open_with_governor(
         directory.path(),
         config,
@@ -163,9 +164,12 @@ fn wal_capacity_competes_with_shared_device_owner_and_retry_releases_exactly() {
     .unwrap();
     let payload = b"candidate";
     let frame_bytes = frame::HEADER_LEN as u64 + payload.len() as u64 + frame::MARKER.len() as u64;
-    let available =
-        cognivium_resource_governor::filesystem_available_bytes(&wal.directory).unwrap();
-    let external_bytes = available.checked_sub(frame_bytes).unwrap();
+    // Keep the shared-owner boundary independent of concurrent activity on
+    // the process-wide temporary filesystem. WAL still performs its real
+    // filesystem observation; this synthetic owner makes every such result
+    // insufficient without assuming that free space remains unchanged.
+    let available = u64::MAX;
+    let external_bytes = available.checked_sub(emergency_reserve_bytes).unwrap();
     let external = governor
         .reserve_capacity(available, external_bytes, 0)
         .unwrap();

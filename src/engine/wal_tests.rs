@@ -194,12 +194,13 @@ fn wal_capacity_rejects_all_commit_routes_without_consuming_state_or_key() {
         let old_audits = db.audit("t", 0, 10_000).unwrap();
         let old_outbox = db.outbox("t", 0, 10_000).unwrap();
         let before = wal_bytes(directory.path());
-        let available =
-            cognivium_resource_governor::filesystem_available_bytes(directory.path()).unwrap();
+        // Use a synthetic governor observation so concurrent tests cannot make
+        // this boundary nondeterministic by freeing bytes on the shared /tmp
+        // filesystem between this reservation and WAL's real observation.
+        let available = u64::MAX;
         let held_bytes = available
             .checked_sub(emergency)
-            .filter(|bytes| *bytes > 0)
-            .expect("test filesystem must exceed the configured emergency reserve");
+            .expect("the nonzero emergency reserve fits the logical device");
         let held = db
             .resource_governor
             .device_io()
