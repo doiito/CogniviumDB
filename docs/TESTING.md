@@ -10,6 +10,8 @@ resident A/B需设置非tmpfs的`COGNIVIUM_MEMORY_SEARCH_ROOT`、尚不存在的
 
 分页全文1m规模门禁需设置非tmpfs的`COGNIVIUM_PAGED_FULLTEXT_SCALE_ROOT`、尚不存在的`COGNIVIUM_PAGED_FULLTEXT_SCALE_REPORT`，可选`COGNIVIUM_PAGED_FULLTEXT_SCALE_DOCUMENTS`（默认1,000,000），执行`cargo test --locked --offline --profile production -p cognivium-index-bm25-paged --test external_build_performance persistent_million_document_external_build -- --ignored --exact --nocapture`。它不预存输入，计时范围包括Runtime准入、spill/merge/final和Store耐久发布，另测open与Any/All/Phrase/missing；低于1m只标记smoke，单样本1m只关闭容量/资源合同，不作为延迟分布或物理HDD认证。
 
+分页全文Projection偏斜/并发门禁需设置非tmpfs的`COGNIVIUM_PAGED_FULLTEXT_PROJECTION_ROOT`、尚不存在的`COGNIVIUM_PAGED_FULLTEXT_PROJECTION_REPORT`，可选每类文档数`COGNIVIUM_PAGED_FULLTEXT_PROJECTION_DOCUMENTS`（默认20,000）和每个并发侧文档数`COGNIVIUM_PAGED_FULLTEXT_PROJECTION_CONCURRENT_DOCUMENTS`（默认10,000），执行`cargo test --locked --offline --profile production -p cognivium-index-bm25-paged --test external_projection_adversarial persistent_projection_adversarial_and_concurrent_capacity_gate -- --ignored --exact --nocapture`。低于默认规模只标记smoke；正式门禁要求四类计划覆盖实际workspace、查询和CRC通过、所有资源归零，并在两个source首次读取前证明同设备容量permit同时持有。
+
 ## Manifest-bound 延迟打开与完整 scrub（ADR-0076）
 
 Columnar 测试以可变 counting source 对拍 full/deferred 的 Raw/adaptive、多 group point/batch 与 `verify()`，并核对 metadata open 未读取 payload body、每组物理 offset 非递减。header/footer/directory/authority/page-directory/filter 损坏须在 open 阶段拒绝；未命中 payload body 损坏允许 deferred open，但命中页和 full verify 必须失败。LocalStorage 测试覆盖 Base+Run checkpoint/flush/reopen、integrity/bytes/pages metrics、正常点查、损坏页延迟发现和活动视图 scrub；Engine 集成测试在已打开数据库的 Base payload 上制造损坏，管理 `verify` 必须拒绝。

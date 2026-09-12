@@ -1,0 +1,697 @@
+{
+  "cases": [
+    {
+      "artifact_bytes": 123824091,
+      "build_ns": 13328497343,
+      "capacity": {
+        "admissions": 1,
+        "last_available_bytes": 375365779456,
+        "last_emergency_reserve_bytes": 1073741824,
+        "last_required_bytes": 5747547040,
+        "observations": 1,
+        "peak_reserved_bytes": 5747547040,
+        "rejections": 0,
+        "reserved_bytes": 0
+      },
+      "legacy_input_estimate_plan": {
+        "fan_in": 16,
+        "final_file_count": 3,
+        "maximum_final_bytes": 1273842688,
+        "maximum_merge_passes": 4,
+        "maximum_runs": 19,
+        "maximum_scratch_bytes": 1977774592,
+        "maximum_scratch_entries": 25,
+        "maximum_workspace_bytes": 3251617280,
+        "memory": {
+          "peak_bytes": 285623360,
+          "retained_bytes": 0
+        },
+        "run_memory_bytes": 33554432
+      },
+      "open_ns": 34753699,
+      "plan": {
+        "fan_in": 16,
+        "final_file_count": 3,
+        "maximum_final_bytes": 4553878016,
+        "maximum_merge_passes": 4,
+        "maximum_runs": 116,
+        "maximum_scratch_bytes": 3496884640,
+        "maximum_scratch_entries": 128,
+        "maximum_workspace_bytes": 5743352736,
+        "memory": {
+          "peak_bytes": 285623360,
+          "retained_bytes": 0
+        },
+        "run_memory_bytes": 33554432
+      },
+      "plan_to_actual_ratio": 13.25147059909304,
+      "profile_to_legacy_workspace_ratio": 1.7663064996382354,
+      "projection": {
+        "config_digest": {
+          "algorithm": "blake3",
+          "value": "a58f2af6feeca0148c729b7f71e8a14c40f0f43aafea824ec0edf72787b16613"
+        },
+        "maximum_auxiliary_payload_bytes": 529060000,
+        "maximum_auxiliary_record_bytes": 115,
+        "maximum_auxiliary_records": 5160000,
+        "maximum_primary_batch_memory_bytes": 95953,
+        "maximum_primary_payload_bytes": 426300000,
+        "maximum_primary_record_bytes": 1731,
+        "maximum_primary_records": 5140000,
+        "projection_digest": {
+          "algorithm": "blake3",
+          "value": "8d7e7abb07b38a9479350b0255a688aa58967e953bea876bed4ded046c73310a"
+        },
+        "provider": "builtin.bm25.paged",
+        "source_bytes": 38460000,
+        "source_records": 20000,
+        "source_snapshot": 20000
+      },
+      "provider_metrics": {
+        "budget_failures": 0,
+        "checksum_bytes": 3260000,
+        "checksum_failures": 0,
+        "compressed_pages": 0,
+        "data_bytes": 3261963,
+        "data_reads": 4,
+        "directory_bytes": 137847,
+        "directory_reads": 4,
+        "documents_examined": 20000,
+        "pages_verified": 13,
+        "positions_examined": 2560000
+      },
+      "query_digest": {
+        "algorithm": "blake3",
+        "value": "500cf1c4613f3471be109e14e0752bdcb54dd71b65c40b98b650eb2d93888117"
+      },
+      "query_memory": {
+        "admissions": 2,
+        "memory": {
+          "limit": 2147483648,
+          "peak": 342200833,
+          "used": 0
+        },
+        "rejections": 0
+      },
+      "query_ns": 29249200,
+      "query_result_count": 25,
+      "receipt": {
+        "final_bytes": 123824091,
+        "final_file_count": 3,
+        "merge_passes": 3,
+        "output_records": 20000,
+        "run_chain_digest": {
+          "algorithm": "blake3",
+          "value": "d1d78a655caefa17b21ef71a607167f193cf8cdb0e06c604952ea985f8fc8b7c"
+        },
+        "scratch_peak_bytes": 433412480,
+        "scratch_peak_entries": 31,
+        "source_bytes": 38460000,
+        "source_records": 20000,
+        "source_snapshot": 20000,
+        "spill_runs": 30
+      },
+      "runtime_memory": {
+        "limit": 2147483648,
+        "peak": 285623872,
+        "used": 0
+      },
+      "source_shape": {
+        "maximum_input_bytes": 38460000,
+        "maximum_record_bytes": 1923,
+        "maximum_records": 20000,
+        "maximum_text_bytes": 1408,
+        "snapshot": 20000
+      },
+      "workload": "hot_positions",
+      "workspace": {
+        "final_write_calls": 3,
+        "final_written_bytes": 123824091,
+        "scratch_open_calls": 36,
+        "scratch_read_bytes": 2185596600,
+        "scratch_read_calls": 16778,
+        "scratch_read_errors": 0,
+        "scratch_remove_calls": 35,
+        "scratch_write_calls": 35,
+        "scratch_written_bytes": 654756110,
+        "workspace_peak_bytes": 433412480
+      }
+    },
+    {
+      "artifact_bytes": 431458405,
+      "build_ns": 18018745886,
+      "capacity": {
+        "admissions": 1,
+        "last_available_bytes": 375365779456,
+        "last_emergency_reserve_bytes": 1073741824,
+        "last_required_bytes": 1570347040,
+        "observations": 1,
+        "peak_reserved_bytes": 1570347040,
+        "rejections": 0,
+        "reserved_bytes": 0
+      },
+      "legacy_input_estimate_plan": {
+        "fan_in": 16,
+        "final_file_count": 3,
+        "maximum_final_bytes": 950642688,
+        "maximum_merge_passes": 2,
+        "maximum_runs": 15,
+        "maximum_scratch_bytes": 1492974592,
+        "maximum_scratch_entries": 20,
+        "maximum_workspace_bytes": 2443617280,
+        "memory": {
+          "peak_bytes": 285623360,
+          "retained_bytes": 0
+        },
+        "run_memory_bytes": 33554432
+      },
+      "open_ns": 132416400,
+      "plan": {
+        "fan_in": 16,
+        "final_file_count": 3,
+        "maximum_final_bytes": 1246278016,
+        "maximum_merge_passes": 4,
+        "maximum_runs": 35,
+        "maximum_scratch_bytes": 973463392,
+        "maximum_scratch_entries": 42,
+        "maximum_workspace_bytes": 1566152736,
+        "memory": {
+          "peak_bytes": 285623360,
+          "retained_bytes": 0
+        },
+        "run_memory_bytes": 33554432
+      },
+      "plan_to_actual_ratio": 2.23152333855655,
+      "profile_to_legacy_workspace_ratio": 0.6409157231037423,
+      "projection": {
+        "config_digest": {
+          "algorithm": "blake3",
+          "value": "a58f2af6feeca0148c729b7f71e8a14c40f0f43aafea824ec0edf72787b16613"
+        },
+        "maximum_auxiliary_payload_bytes": 148420000,
+        "maximum_auxiliary_record_bytes": 115,
+        "maximum_auxiliary_records": 1340000,
+        "maximum_primary_batch_memory_bytes": 27724,
+        "maximum_primary_payload_bytes": 131060000,
+        "maximum_primary_record_bytes": 1035,
+        "maximum_primary_records": 1320000,
+        "projection_digest": {
+          "algorithm": "blake3",
+          "value": "161531447b3d5bb2fcd695c7f4ede6da067706cb58b5a5a1fb4db510ceb94120"
+        },
+        "provider": "builtin.bm25.paged",
+        "source_bytes": 28360000,
+        "source_records": 20000,
+        "source_snapshot": 20000
+      },
+      "provider_metrics": {
+        "budget_failures": 0,
+        "checksum_bytes": 36,
+        "checksum_failures": 0,
+        "compressed_pages": 0,
+        "data_bytes": 197,
+        "data_reads": 1,
+        "directory_bytes": 261857,
+        "directory_reads": 4,
+        "documents_examined": 1,
+        "pages_verified": 1,
+        "positions_examined": 1
+      },
+      "query_digest": {
+        "algorithm": "blake3",
+        "value": "27cb8e2abf7336dd683f78a5c83a43ea50e68eb1c4359378c8fd8342c5f178b0"
+      },
+      "query_memory": {
+        "admissions": 2,
+        "memory": {
+          "limit": 2147483648,
+          "peak": 35014669,
+          "used": 0
+        },
+        "rejections": 0
+      },
+      "query_ns": 261100,
+      "query_result_count": 1,
+      "receipt": {
+        "final_bytes": 431458405,
+        "final_file_count": 3,
+        "merge_passes": 3,
+        "output_records": 20000,
+        "run_chain_digest": {
+          "algorithm": "blake3",
+          "value": "f8eb6a027b6404fe7b7b57b418961720a0f9ec67849e8d5e479bbee7d13279d9"
+        },
+        "scratch_peak_bytes": 414828788,
+        "scratch_peak_entries": 18,
+        "source_bytes": 28360000,
+        "source_records": 20000,
+        "source_snapshot": 20000,
+        "spill_runs": 17
+      },
+      "runtime_memory": {
+        "limit": 2147483648,
+        "peak": 285623872,
+        "used": 0
+      },
+      "source_shape": {
+        "maximum_input_bytes": 28360000,
+        "maximum_record_bytes": 1418,
+        "maximum_records": 20000,
+        "maximum_text_bytes": 903,
+        "snapshot": 20000
+      },
+      "workload": "unique_terms",
+      "workspace": {
+        "final_write_calls": 3,
+        "final_written_bytes": 431458405,
+        "scratch_open_calls": 38,
+        "scratch_read_bytes": 2414846608,
+        "scratch_read_calls": 18570,
+        "scratch_read_errors": 0,
+        "scratch_remove_calls": 37,
+        "scratch_write_calls": 37,
+        "scratch_written_bytes": 666677556,
+        "workspace_peak_bytes": 701831215
+      }
+    },
+    {
+      "artifact_bytes": 44336595,
+      "build_ns": 3427356508,
+      "capacity": {
+        "admissions": 1,
+        "last_available_bytes": 375365779456,
+        "last_emergency_reserve_bytes": 1073741824,
+        "last_required_bytes": 14460267040,
+        "observations": 1,
+        "peak_reserved_bytes": 14460267040,
+        "rejections": 0,
+        "reserved_bytes": 0
+      },
+      "legacy_input_estimate_plan": {
+        "fan_in": 16,
+        "final_file_count": 3,
+        "maximum_final_bytes": 1630962688,
+        "maximum_merge_passes": 4,
+        "maximum_runs": 25,
+        "maximum_scratch_bytes": 2513454592,
+        "maximum_scratch_entries": 31,
+        "maximum_workspace_bytes": 4144417280,
+        "memory": {
+          "peak_bytes": 285623360,
+          "retained_bytes": 0
+        },
+        "run_memory_bytes": 33554432
+      },
+      "open_ns": 12637900,
+      "plan": {
+        "fan_in": 16,
+        "final_file_count": 3,
+        "maximum_final_bytes": 11467638016,
+        "maximum_merge_passes": 6,
+        "maximum_runs": 290,
+        "maximum_scratch_bytes": 8752769184,
+        "maximum_scratch_entries": 313,
+        "maximum_workspace_bytes": 14456072736,
+        "memory": {
+          "peak_bytes": 285623360,
+          "retained_bytes": 0
+        },
+        "run_memory_bytes": 33554432
+      },
+      "plan_to_actual_ratio": 141.7640960030728,
+      "profile_to_legacy_workspace_ratio": 3.488083308059173,
+      "projection": {
+        "config_digest": {
+          "algorithm": "blake3",
+          "value": "a58f2af6feeca0148c729b7f71e8a14c40f0f43aafea824ec0edf72787b16613"
+        },
+        "maximum_auxiliary_payload_bytes": 1334740000,
+        "maximum_auxiliary_record_bytes": 115,
+        "maximum_auxiliary_records": 12920000,
+        "maximum_primary_batch_memory_bytes": 240575,
+        "maximum_primary_payload_bytes": 1090940000,
+        "maximum_primary_record_bytes": 4767,
+        "maximum_primary_records": 12900000,
+        "projection_digest": {
+          "algorithm": "blake3",
+          "value": "7ab253d7a2d42005084dc0d92092851128428c77b17fa0de0e9d239185628816"
+        },
+        "provider": "builtin.bm25.paged",
+        "source_bytes": 49620000,
+        "source_records": 20000,
+        "source_snapshot": 20000
+      },
+      "provider_metrics": {
+        "budget_failures": 0,
+        "checksum_bytes": 1340000,
+        "checksum_failures": 0,
+        "compressed_pages": 0,
+        "data_bytes": 1340924,
+        "data_reads": 2,
+        "directory_bytes": 144025,
+        "directory_reads": 4,
+        "documents_examined": 20000,
+        "pages_verified": 6,
+        "positions_examined": 640000
+      },
+      "query_digest": {
+        "algorithm": "blake3",
+        "value": "2fe9941c5dca252a8e2a5c8f84e7f87c33633960eed4ca19ad172b944584277d"
+      },
+      "query_memory": {
+        "admissions": 2,
+        "memory": {
+          "limit": 2147483648,
+          "peak": 319160833,
+          "used": 0
+        },
+        "rejections": 0
+      },
+      "query_ns": 27450801,
+      "query_result_count": 25,
+      "receipt": {
+        "final_bytes": 44336595,
+        "final_file_count": 3,
+        "merge_passes": 2,
+        "output_records": 20000,
+        "run_chain_digest": {
+          "algorithm": "blake3",
+          "value": "bb965078565a7d6c663a36046b28f4dab9279d68ea4d3a44b76c40e8317ccf52"
+        },
+        "scratch_peak_bytes": 101972736,
+        "scratch_peak_entries": 9,
+        "source_bytes": 49620000,
+        "source_records": 20000,
+        "source_snapshot": 20000,
+        "spill_runs": 8
+      },
+      "runtime_memory": {
+        "limit": 2147483648,
+        "peak": 285623872,
+        "used": 0
+      },
+      "source_shape": {
+        "maximum_input_bytes": 49620000,
+        "maximum_record_bytes": 2481,
+        "maximum_records": 20000,
+        "maximum_text_bytes": 1966,
+        "snapshot": 20000
+      },
+      "workload": "multilingual_long",
+      "workspace": {
+        "final_write_calls": 3,
+        "final_written_bytes": 44336595,
+        "scratch_open_calls": 12,
+        "scratch_read_bytes": 392299528,
+        "scratch_read_calls": 3043,
+        "scratch_read_errors": 0,
+        "scratch_remove_calls": 11,
+        "scratch_write_calls": 11,
+        "scratch_written_bytes": 110822338,
+        "workspace_peak_bytes": 101972736
+      }
+    },
+    {
+      "artifact_bytes": 1236,
+      "build_ns": 84718300,
+      "capacity": {
+        "admissions": 1,
+        "last_available_bytes": 375365779456,
+        "last_emergency_reserve_bytes": 1073741824,
+        "last_required_bytes": 41649504,
+        "observations": 1,
+        "peak_reserved_bytes": 41649504,
+        "rejections": 0,
+        "reserved_bytes": 0
+      },
+      "legacy_input_estimate_plan": {
+        "fan_in": 16,
+        "final_file_count": 3,
+        "maximum_final_bytes": 352242688,
+        "maximum_merge_passes": 2,
+        "maximum_runs": 6,
+        "maximum_scratch_bytes": 595374592,
+        "maximum_scratch_entries": 11,
+        "maximum_workspace_bytes": 947617280,
+        "memory": {
+          "peak_bytes": 285623360,
+          "retained_bytes": 0
+        },
+        "run_memory_bytes": 33554432
+      },
+      "open_ns": 176400,
+      "plan": {
+        "fan_in": 16,
+        "final_file_count": 3,
+        "maximum_final_bytes": 10258016,
+        "maximum_merge_passes": 1,
+        "maximum_runs": 2,
+        "maximum_scratch_bytes": 37455200,
+        "maximum_scratch_entries": 7,
+        "maximum_workspace_bytes": 37455200,
+        "memory": {
+          "peak_bytes": 285623360,
+          "retained_bytes": 0
+        },
+        "run_memory_bytes": 33554432
+      },
+      "plan_to_actual_ratio": 27.924967195514732,
+      "profile_to_legacy_workspace_ratio": 0.03952566166796789,
+      "projection": {
+        "config_digest": {
+          "algorithm": "blake3",
+          "value": "a58f2af6feeca0148c729b7f71e8a14c40f0f43aafea824ec0edf72787b16613"
+        },
+        "maximum_auxiliary_payload_bytes": 0,
+        "maximum_auxiliary_record_bytes": 0,
+        "maximum_auxiliary_records": 0,
+        "maximum_primary_batch_memory_bytes": 817,
+        "maximum_primary_payload_bytes": 670000,
+        "maximum_primary_record_bytes": 67,
+        "maximum_primary_records": 10000,
+        "projection_digest": {
+          "algorithm": "blake3",
+          "value": "dc497b77435eb59eb2e129dc8a01c2571e2ddc1783d68da2fce4031fb6ffb7bb"
+        },
+        "provider": "builtin.bm25.paged",
+        "source_bytes": 9660000,
+        "source_records": 20000,
+        "source_snapshot": 20000
+      },
+      "provider_metrics": {
+        "budget_failures": 0,
+        "checksum_bytes": 0,
+        "checksum_failures": 0,
+        "compressed_pages": 0,
+        "data_bytes": 0,
+        "data_reads": 0,
+        "directory_bytes": 0,
+        "directory_reads": 0,
+        "documents_examined": 0,
+        "pages_verified": 0,
+        "positions_examined": 0
+      },
+      "query_digest": {
+        "algorithm": "blake3",
+        "value": "1941a3295cd4df9bd4a8c60ce77913b99d8edeaf77151bec92b91b0ee31f72b9"
+      },
+      "query_memory": {
+        "admissions": 1,
+        "memory": {
+          "limit": 2147483648,
+          "peak": 35000832,
+          "used": 0
+        },
+        "rejections": 0
+      },
+      "query_ns": 4200,
+      "query_result_count": 0,
+      "receipt": {
+        "final_bytes": 1236,
+        "final_file_count": 3,
+        "merge_passes": 1,
+        "output_records": 0,
+        "run_chain_digest": {
+          "algorithm": "blake3",
+          "value": "baf6dc594fe8424c59d0c493cd97fcc9e741a7a5df87f8a84afe2a59f1176d11"
+        },
+        "scratch_peak_bytes": 1341280,
+        "scratch_peak_entries": 2,
+        "source_bytes": 9660000,
+        "source_records": 20000,
+        "source_snapshot": 20000,
+        "spill_runs": 1
+      },
+      "runtime_memory": {
+        "limit": 2147483648,
+        "peak": 285623872,
+        "used": 0
+      },
+      "source_shape": {
+        "maximum_input_bytes": 9660000,
+        "maximum_record_bytes": 483,
+        "maximum_records": 20000,
+        "maximum_text_bytes": 0,
+        "snapshot": 20000
+      },
+      "workload": "delete_noop",
+      "workspace": {
+        "final_write_calls": 3,
+        "final_written_bytes": 1236,
+        "scratch_open_calls": 3,
+        "scratch_read_bytes": 4694480,
+        "scratch_read_calls": 50,
+        "scratch_read_errors": 0,
+        "scratch_remove_calls": 2,
+        "scratch_write_calls": 2,
+        "scratch_written_bytes": 1341280,
+        "workspace_peak_bytes": 1341280
+      }
+    }
+  ],
+  "concurrency": {
+    "artifacts": [
+      61930159,
+      61930159
+    ],
+    "capacity": {
+      "admissions": 2,
+      "last_available_bytes": 375365758976,
+      "last_emergency_reserve_bytes": 1073741824,
+      "last_required_bytes": 2879017040,
+      "observations": 2,
+      "peak_reserved_bytes": 5758034080,
+      "rejections": 0,
+      "reserved_bytes": 0
+    },
+    "plans": [
+      {
+        "fan_in": 16,
+        "final_file_count": 3,
+        "maximum_final_bytes": 2280118016,
+        "maximum_merge_passes": 4,
+        "maximum_runs": 59,
+        "maximum_scratch_bytes": 1765220048,
+        "maximum_scratch_entries": 67,
+        "maximum_workspace_bytes": 2874822736,
+        "memory": {
+          "peak_bytes": 285623360,
+          "retained_bytes": 0
+        },
+        "run_memory_bytes": 33554432
+      },
+      {
+        "fan_in": 16,
+        "final_file_count": 3,
+        "maximum_final_bytes": 2280118016,
+        "maximum_merge_passes": 4,
+        "maximum_runs": 59,
+        "maximum_scratch_bytes": 1765220048,
+        "maximum_scratch_entries": 67,
+        "maximum_workspace_bytes": 2874822736,
+        "memory": {
+          "peak_bytes": 285623360,
+          "retained_bytes": 0
+        },
+        "run_memory_bytes": 33554432
+      }
+    ],
+    "receipts": [
+      {
+        "final_bytes": 61930159,
+        "final_file_count": 3,
+        "merge_passes": 2,
+        "output_records": 10000,
+        "run_chain_digest": {
+          "algorithm": "blake3",
+          "value": "3622cdd9c18ee0c89022f5900e80fc5de9d0a2e9d54a4006010cd0355aa8d856"
+        },
+        "scratch_peak_bytes": 216710208,
+        "scratch_peak_entries": 16,
+        "source_bytes": 19230000,
+        "source_records": 10000,
+        "source_snapshot": 10000,
+        "spill_runs": 15
+      },
+      {
+        "final_bytes": 61930159,
+        "final_file_count": 3,
+        "merge_passes": 2,
+        "output_records": 10000,
+        "run_chain_digest": {
+          "algorithm": "blake3",
+          "value": "3622cdd9c18ee0c89022f5900e80fc5de9d0a2e9d54a4006010cd0355aa8d856"
+        },
+        "scratch_peak_bytes": 216710208,
+        "scratch_peak_entries": 16,
+        "source_bytes": 19230000,
+        "source_records": 10000,
+        "source_snapshot": 10000,
+        "spill_runs": 15
+      }
+    ],
+    "required_overlap_bytes": 5758034080,
+    "workspaces": [
+      {
+        "final_write_calls": 3,
+        "final_written_bytes": 61930159,
+        "scratch_open_calls": 19,
+        "scratch_read_bytes": 767795416,
+        "scratch_read_calls": 5923,
+        "scratch_read_errors": 0,
+        "scratch_remove_calls": 18,
+        "scratch_write_calls": 18,
+        "scratch_written_bytes": 219039022,
+        "workspace_peak_bytes": 216710208
+      },
+      {
+        "final_write_calls": 3,
+        "final_written_bytes": 61930159,
+        "scratch_open_calls": 19,
+        "scratch_read_bytes": 767795416,
+        "scratch_read_calls": 5923,
+        "scratch_read_errors": 0,
+        "scratch_remove_calls": 18,
+        "scratch_write_calls": 18,
+        "scratch_written_bytes": 219039022,
+        "workspace_peak_bytes": 216710208
+      }
+    ]
+  },
+  "documents_per_adversarial_case": 20000,
+  "documents_per_concurrent_side": 10000,
+  "environment": {
+    "architecture": "x86_64",
+    "benchmark_root": "/dev-data/ai-test/project_report/td_agent/CogniviumDB-bench/shape-smoke-root",
+    "cache_state": "CPU resident input; not a cold-I/O benchmark",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8",
+    "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Core(TM) i9-14900KF\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                6374.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves umip gfni vaes vpclmulqdq rdpid fsrm md_clear flush_l1d arch_capabilities\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                32 MiB (16 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+    "crc32": {
+      "backend": "x86_pclmulqdq",
+      "fallback_reason": null,
+      "hardware_available": true,
+      "policy": "auto"
+    },
+    "devices": "NAME   TYPE   SIZE ROTA MODEL\nsda    disk 356.9M    1 Virtual Disk\nsdb    disk 159.4M    1 Virtual Disk\nsdc    disk    24G    1 Virtual Disk\nsdd    disk   3.4T    1 Virtual Disk\n└─sdd1 part   3.4T    1 \nsde    disk     1T    1 Virtual Disk",
+    "filesystem": "ext2/ext3",
+    "hardware_counters": "not collected",
+    "host_exclusive": false,
+    "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+    "mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "timestamp": "2026-09-12T16:42:03Z"
+  },
+  "excluded_user_worktree_paths": [
+    ".gitignore"
+  ],
+  "implementation_revision": "b52be9a76d6b625e881fc7d318c6c72f944bf884",
+  "limitations": [
+    "single sample per deterministic shape proves bounds, not a latency distribution",
+    "persistent virtual ext4 is not a certified physical HDD",
+    "no privileged cache eviction; physical read completion is not measured",
+    "native ARM64 requires a separate native run"
+  ],
+  "schema": "cognivium-paged-fulltext-projection-adversarial-v1",
+  "source_dirty": false,
+  "timed_scope": "shape/projection pass excluded; build includes Runtime admission, Provider spill/merge/final and Store durable publication; open/query separate",
+  "validation_tier": "persistent-capacity"
+}

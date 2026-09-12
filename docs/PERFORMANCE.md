@@ -638,3 +638,18 @@ repeated 的 2.12 MB Raw group 使用 LZ4 后为 46,137/38,329/34,361 B；write+
 完整 512 × 4 KiB writer CPU 路径包含 probe、选择的 codec、所有 authority/payload/page/group CRC 和 immutable parts 构造。随机页的 LZ4/Zstandard 六项均保持 Raw 且 codec calls=0，均值变化为 -0.07%～+3.37%，95% 上界最高 +4.92%，通过均值≤5%、上界≤10%的硬门禁。首个 1 KiB anchor-table 原型曾产生约 +23.9% 均值回归，已被相同门禁拒绝并改为无表算法。
 
 持久 `/dev/sdd1` ext4 的 fresh-file/`sync_all`/立即重开对照显示：period=251 的 2.12 MB 旧 Raw group 使用新策略后为 32,409～70,073 B，减少 96.7%～98.5%；mixed 为 1,247,284～1,791,328 B，减少 15.7%～41.2%；random 文件、摘要和写入量逐 byte 相同。结构化页新增真实 codec 工作，且共享虚拟盘计时抖动明显，所以不声称 write latency 全面改善；physical read bytes 全为零，也不构成物理 HDD cold-read 或原生 ARM64 认证。Raw 继续为默认。
+
+### 分页全文Projection偏斜与并发容量门禁（ADR-0096）
+
+日期：2026-09-13。原始报告：[paged-fulltext-projection-adversarial.json](performance-reports/2026-09-13-paged-fulltext-projection-adversarial.json)，SHA-256 `e0450c08cfbd568eaa8a5c21e0a10b46a4396c885f3f8be81544af19d6f6869a`，绑定clean-tree实现提交`b52be9a76d6b625e881fc7d318c6c72f944bf884`。production profile在`/dev-data`持久ext4运行四类各20,000文档，另运行共享设备governor的双10,000文档并发构建。
+
+| 输入 | Projection计划workspace | 实际workspace峰值 | 计划/实际 | artifact | build |
+|---|---:|---:|---:|---:|---:|
+| hot positions | 5,743,352,736 B | 433,412,480 B | 13.25× | 123,824,091 B | 13.328 s |
+| unique terms | 1,566,152,736 B | 701,831,215 B | 2.23× | 431,458,405 B | 18.019 s |
+| multilingual long | 14,456,072,736 B | 101,972,736 B | 141.76× | 44,336,595 B | 3.427 s |
+| Delete/Noop | 37,455,200 B | 1,341,280 B | 27.92× | 1,236 B | 0.085 s |
+
+hot输入实际产生30个spill run，超过旧输入膨胀式估算的19-run硬帽；这证明即使旧估算的workspace数字更小，也不能在存在有效Projection时选用。四类构建均完成三文件verify、查询摘要、CRC与scratch写删守恒；Runtime、查询池和容量预留结束均为0，查询拒绝为0。双构建所需重叠容量为5,758,034,080 B，观测峰值精确相等，2次准入、0次拒绝、最终预留0；barrier位于Store取得permit之后、首次source读取之前，不依赖计时猜测。
+
+multilingual的141.76倍表明当前以token数代替distinct term数推导目录上界仍偏松；下一步应增加常量/有界空间的可证明目录基数shape，不能用本样本比例缩放硬帽。环境为x86-64 WSL2 Virtual Disk、非独占、未执行特权页缓存清理且每类单样本；本结果是持久文件容量与确定性并发合同证据，不是物理HDD延迟、原生ARM64、codec、SIMD、Direct I/O或`io_uring`启用证据。

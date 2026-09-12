@@ -1,6 +1,6 @@
 # 分页全文索引组件验证记录
 
-日期：2026-09-13。范围：ADR-0089步骤2～6功能闭环、ADR-0095输出形状证明及1m Raw基线容量/资源门禁；不包含物理HDD性能或原生ARM64认证。
+日期：2026-09-13。范围：ADR-0089步骤2～6功能闭环、ADR-0095输出形状证明、1m Raw基线及ADR-0096偏斜/并发容量门禁；不包含物理HDD性能或原生ARM64认证。
 
 ## 已验证合同
 
@@ -23,12 +23,13 @@ cargo test -p cognivium-index-bm25-paged --offline
 cargo clippy -p cognivium-index-bm25-paged --all-targets --offline -- -D warnings
 ```
 
-组件测试覆盖空generation、三种codec、Any/All/Phrase、多tenant、eager/paged候选顺序和score bits、stream publish/range reopen、30,000项分级目录、目录top CRC、有效Manifest下data页损坏、页fence、跨页排序、单次合并source read、Provider/调用方预算、query memory、Runtime build/open/apply所有权，以及overlay新增/替换/删除/Noop/回退。外部路径另覆盖run/目录spill与归并、三文件逐字节oracle、空receipt、重复投影、单记录shape、冻结计划篡改、Projection绑定前置拒绝和构建期source摘要变化失败关闭。Engine测试覆盖Claim build/activate/base+overlay/restart/backup/restore、Memory build/activate/base+overlay/restart、External与I/O指标、错误logical index组合和启动前内存配置拒绝。测试工作目录由仓库所在持久`/dev-data`目录创建；这些是功能证据，不作为HDD延迟数据。
+组件测试覆盖空generation、三种codec、Any/All/Phrase、多tenant、eager/paged候选顺序和score bits、stream publish/range reopen、30,000项分级目录、目录top CRC、有效Manifest下data页损坏、页fence、跨页排序、单次合并source read、Provider/调用方预算、query memory、Runtime build/open/apply所有权，以及overlay新增/替换/删除/Noop/回退。外部路径另覆盖run/目录spill与归并、三文件逐字节oracle、空receipt、重复投影、单记录shape、冻结计划篡改、Projection绑定前置拒绝、构建期source摘要变化失败关闭，以及Projection证明大于旧启发式时仍选择安全证明。Engine测试覆盖Claim build/activate/base+overlay/restart/backup/restore、Memory build/activate/base+overlay/restart、External与I/O指标、错误logical index组合和启动前内存配置拒绝。测试工作目录由仓库所在持久`/dev-data`目录创建；这些是功能证据，不作为HDD延迟数据。
 
 ## 尚未关闭
 
-- buffered producer只负责小数据格式oracle；生产Runtime已走external run/merge/workspace receipt。Projection版1m Raw在默认2 GiB Provider Runtime内以68,188,406 B声明峰值完成，83 runs/3 passes、三文件字节、run-chain、查询摘要及scratch/final守恒与旧基线相同；workspace计划由50,055,539,840降至7,497,471,360 B并覆盖1,216,409,737 B实际峰值。偏斜数据、并发重建和故障注入扩展矩阵尚未完成。
+- buffered producer只负责小数据格式oracle；生产Runtime已走external run/merge/workspace receipt。Projection版1m Raw在默认2 GiB Provider Runtime内以68,188,406 B声明峰值完成，83 runs/3 passes、三文件字节、run-chain、查询摘要及scratch/final守恒与旧基线相同；workspace计划由50,055,539,840降至7,497,471,360 B并覆盖1,216,409,737 B实际峰值。
+- clean-tree 20k偏斜门禁覆盖hot positions、唯一term、长多语言文本、Delete/Noop；四类计划均覆盖实际workspace，查询内存有准入且零拒绝，所有资源归零。hot实际30 runs超过旧输入估算19-run硬帽，验证有Projection时必须使用其证明。两个共享设备governor的10k构建在首次source读取处同步，实测5,758,034,080 B permit同时持有并精确释放。multilingual计划/实际仍为141.76倍，计划精度是后续优化项；分页全文专项故障注入扩展矩阵仍未完成。
 - Engine generation、直接应用层查询和真实HTTP管理/检索进程场景已闭环，但分页全文专项故障注入扩展矩阵尚未完成；默认Provider仍未切换。
 - x86-64持久虚拟盘的两分布×三codec×30组交替样本已完成并拒绝切换Raw默认；尚无指定物理HDD的cold/warm、干扰、队列深度样本，也无当前格式的原生ARM64生产测试，现有证据不授权默认启用压缩、`io_uring`或Direct I/O。
 
-1m基线与Projection复测原始证据分别见[旧规模报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)和[输出形状报告](performance-reports/2026-09-13-paged-fulltext-output-shape-1m.json)。后者源码clean、绑定`9596aba`，workspace计划减少85.02%且输出完全相同。路径仍为持久虚拟ext4，查询physical read为零，故只关闭容量/资源合同，不关闭HDD延迟或codec裁决。
+1m基线与Projection复测原始证据分别见[旧规模报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)和[输出形状报告](performance-reports/2026-09-13-paged-fulltext-output-shape-1m.json)；偏斜/并发证据见[对抗性容量报告](performance-reports/2026-09-13-paged-fulltext-projection-adversarial.json)。后两者源码clean，分别绑定`9596aba`与`b52be9a`。路径仍为持久虚拟ext4，未执行受控cold cache，故只关闭容量/资源合同，不关闭HDD延迟或codec裁决。
