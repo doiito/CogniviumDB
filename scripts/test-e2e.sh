@@ -128,11 +128,15 @@ curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H '
 bm25_generation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-build-2' -d '{"index_id":"claim-fulltext","provider":"builtin.bm25","config":{}}')"
 echo "${bm25_generation}" | grep -q '"commit_seq":12'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-activate-2' -d '{"generation":2,"expected_active_generation":null}' | grep -q '"commit_seq":13'
+# Keep one current vector in the generation itself. The first claim was expired
+# at commit 3 and the post-build claim below intentionally exercises overlay.
+base_vector_payload='{"subject":"entity:vector-base","predicate":"status","object":{"type":"string","value":"stable"},"valid_from":0,"confidence":0.97,"evidence":{"artifact_uri":"urn:vector:base","content_hash":"sha256:base","locator":"line:1","trust":0.94},"embedding":[0.9,0.1,0.1],"text":"persistent vector base"}'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/external-observations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: persistent-index-base-1' -d "${base_vector_payload}" | grep -q '"commitSeq":14'
 paged_vector_generation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-paged-vector-build-2' -d '{"index_id":"claim-vector","provider":"builtin.vector.paged-exact","config":{"dimension":3,"data_page_bytes":16384,"directory_leaf_bytes":16384}}')"
-echo "${paged_vector_generation}" | grep -q '"commit_seq":14'
-curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-vector/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-paged-vector-activate-2' -d '{"generation":2,"expected_active_generation":null}' | grep -q '"commit_seq":15'
+echo "${paged_vector_generation}" | grep -q '"commit_seq":15'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-vector/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-paged-vector-activate-2' -d '{"generation":2,"expected_active_generation":null}' | grep -q '"commit_seq":16'
 delta_payload='{"subject":"entity:server-2","predicate":"status","object":{"type":"string","value":"recovering"},"valid_from":0,"confidence":0.99,"evidence":{"artifact_uri":"urn:log:43","content_hash":"sha256:def","locator":"line:9","trust":0.96},"embedding":[0.1,0.9,0.1],"text":"持久索引增量 persistent delta"}'
-curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/external-observations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: persistent-index-delta-1' -d "${delta_payload}" | grep -q '"commitSeq":16'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/external-observations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: persistent-index-delta-1' -d "${delta_payload}" | grep -q '"commitSeq":17'
 persistent_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/graph-rag" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"query":"persistent delta","query_vector":[0.1,0.9,0.1],"max_hops":1,"max_candidates":50,"max_evidence":20,"valid_time":1}')"
 echo "${persistent_bundle}" | grep -q 'entity:server-2'
 echo "${persistent_bundle}" | grep -q '"text_index_generation":2'
@@ -145,35 +149,35 @@ echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"checksum_fa
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"artifact":{"manifest_digest"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-vector/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"recall_at_k"'
 shape_set="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/shapes" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: shape-register-1' -d '{"shape_set_id":"e2e-entity-contract","actor":"e2e-schema-admin","document":{"shapes":[{"shape_id":"e2e-entity-shape","target":"entity","properties":[{"path":"state","min_count":1,"max_count":1,"datatype":"string","in":["ready"]}]}]}}')"
-echo "${shape_set}" | grep -q '"commit_seq":17'
+echo "${shape_set}" | grep -q '"commit_seq":18'
 shape_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/shapes/e2e-entity-contract/activate" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: shape-activate-1' -d '{"generation":1,"expected_active_generation":null,"actor":"e2e-schema-admin"}')"
-echo "${shape_activation}" | grep -q '"commit_seq":18'
+echo "${shape_activation}" | grep -q '"commit_seq":19'
 invalid_shape_status="$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: shape-invalid-resource' -d '{"payload":{"kind":"entity","canonical_id":"e2e-invalid-state","entity_type":"service","state":"blocked"}}')"
 test "${invalid_shape_status}" = "400"
 ontology="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/ontologies" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: ontology-register-1' -d '{"ontology_id":"e2e-people","actor":"e2e-schema-admin","deadline_ms":1000,"document":{"axioms":[{"kind":"subclass","subject":"urn:type:Employee","object":"urn:type:Person"}]}}')"
-echo "${ontology}" | grep -q '"commit_seq":19'
+echo "${ontology}" | grep -q '"commit_seq":20'
 ontology_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/ontologies/e2e-people/activate" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: ontology-activate-1' -d '{"generation":1,"expected_active_generation":null,"actor":"e2e-schema-admin"}')"
-echo "${ontology_activation}" | grep -q '"commit_seq":20'
+echo "${ontology_activation}" | grep -q '"commit_seq":21'
 projection_set="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/projections" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: projection-register-1' -d '{"projection_set_id":"e2e-person-view","actor":"e2e-schema-admin","document":{"rules":[{"rule_id":"person-v1","target_type":"urn:type:Person","target_kind":"entity","fields":[{"source":"@id","target":"id","datatype":"iri","cardinality":"one","required":true},{"source":"https://schema.example/name","target":"name","datatype":"string","cardinality":"one","required":true}]}]}}')"
-echo "${projection_set}" | grep -q '"commit_seq":21'
+echo "${projection_set}" | grep -q '"commit_seq":22'
 projection_build="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/projections/e2e-person-view/build" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: projection-build-1' -d '{"generation":1,"actor":"e2e-schema-admin","deadline_ms":1000}')"
-echo "${projection_build}" | grep -q '"commit_seq":22'
+echo "${projection_build}" | grep -q '"commit_seq":23'
 projection_activation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/projections/e2e-person-view/activate" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: projection-activate-1' -d '{"generation":1,"expected_active_generation":null,"actor":"e2e-schema-admin"}')"
-echo "${projection_activation}" | grep -q '"commit_seq":23'
+echo "${projection_activation}" | grep -q '"commit_seq":24'
 semantic_document="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/semantic/documents" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: semantic-document-1' -d "{\"id\":\"semantic-e2e-1\",\"context_hash\":\"${context_hash}\",\"document\":{\"@id\":\"urn:employee:1\",\"@type\":\"urn:type:Employee\",\"name\":\"Ada\"},\"ontology_id\":\"e2e-people\",\"projection_set_id\":\"e2e-person-view\",\"deadline_ms\":1000}")"
-echo "${semantic_document}" | grep -q '"commit_seq":24'
+echo "${semantic_document}" | grep -q '"commit_seq":25'
 curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1" -H 'authorization: Bearer integration-key' | grep -q '"projection_status":"succeeded"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1/derived" -H 'authorization: Bearer integration-key' | grep -q 'urn:type:Person'
 curl --fail --silent "http://127.0.0.1:${port}/v1/projections/e2e-person-view/rows" -H 'authorization: Bearer integration-key' | grep -q '"name":"Ada"'
-curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-build-3' -d '{"index_id":"claim-fulltext","provider":"builtin.bm25","config":{"k1":1.4}}' | grep -q '"commit_seq":25'
-curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-activate-3' -d '{"generation":3,"expected_active_generation":2}' | grep -q '"commit_seq":26'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-build-3' -d '{"index_id":"claim-fulltext","provider":"builtin.bm25","config":{"k1":1.4}}' | grep -q '"commit_seq":26'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-activate-3' -d '{"generation":3,"expected_active_generation":2}' | grep -q '"commit_seq":27'
 reclamation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/reclaim" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-reclaim-2' -d '{"retain_retired_generations":0,"minimum_retired_commits":0,"max_reclaims":16,"quarantine_grace_seconds":3600}')"
-echo "${reclamation}" | grep -q '"commit_seq":27'
+echo "${reclamation}" | grep -q '"commit_seq":28'
 echo "${reclamation}" | grep -q '"reclaimed_generations":\[2\]'
 echo "${reclamation}" | grep -q '"physical_pending":0'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"state":"reclaimed"'
-curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-build-4-low-overlay' -d '{"index_id":"claim-fulltext","provider":"builtin.bm25","config":{"max_overlay_documents":1}}' | grep -q '"commit_seq":28'
-curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-activate-4-low-overlay' -d '{"generation":4,"expected_active_generation":3}' | grep -q '"commit_seq":29'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-build-4-low-overlay' -d '{"index_id":"claim-fulltext","provider":"builtin.bm25","config":{"max_overlay_documents":1}}' | grep -q '"commit_seq":29'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-activate-4-low-overlay' -d '{"generation":4,"expected_active_generation":3}' | grep -q '"commit_seq":30'
 for number in 1 2; do
   if [[ "${number}" = "1" ]]; then
     healing_subject="path:1"
@@ -183,7 +187,7 @@ for number in 1 2; do
     healing_object="path:1"
   fi
   healing_payload="{\"subject\":\"${healing_subject}\",\"predicate\":\"status\",\"object\":{\"type\":\"resource\",\"value\":\"${healing_object}\"},\"valid_from\":0,\"confidence\":0.99,\"evidence\":{\"artifact_uri\":\"urn:healing:${number}\",\"content_hash\":\"sha256:healing${number}\",\"locator\":\"line:${number}\",\"trust\":0.96},\"embedding\":[0.2,0.7,0.1],\"text\":\"self healing delta ${number}\"}"
-  curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/external-observations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H "idempotency-key: self-healing-delta-${number}" -d "${healing_payload}" | grep -q "\"commitSeq\":$((29 + number))"
+  curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/external-observations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H "idempotency-key: self-healing-delta-${number}" -d "${healing_payload}" | grep -q "\"commitSeq\":$((30 + number))"
 done
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/health" -H 'authorization: Bearer system-integration-key' | grep -q '"status":"rebuild_pending"'
 degraded_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/graph-rag" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"query":"self healing delta 2","query_vector":[],"max_hops":1,"max_candidates":50,"max_evidence":20,"valid_time":1}')"
@@ -197,7 +201,7 @@ echo "${maintenance}" | grep -q '"current_generation":5'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/health" -H 'authorization: Bearer system-integration-key' | grep -q '"status":"healthy"'
 
 relationship_resource="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: relationship-resource-1' -d '{"id":"resource-server-2","payload":{"kind":"entity","canonical_id":"entity:server-2","entity_type":"service","state":"ready"}}')"
-echo "${relationship_resource}" | grep -q '"commit_seq":34'
+echo "${relationship_resource}" | grep -q '"commit_seq":35'
 index_access_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"cypher":"EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.kind = '\''artifact'\'' RETURN r.id ORDER BY r.id LIMIT 10","valid_time":1,"max_rows":10,"max_scan_rows":1000,"max_sort_rows":100,"deadline_ms":1000,"consistency":"strict"}')"
 echo "${index_access_query}" | grep -q "${artifact_id}"
 echo "${index_access_query}" | grep -q '"physical_operators":\["exact_index_lookup"'
@@ -274,8 +278,8 @@ echo "${intersection_query}" | grep -q '"candidate_rows_by_path":\[8,8\]'
 echo "${intersection_query}" | grep -q '"candidate_rows":1'
 
 graph_generation="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-graph-build-2' -d '{"index_id":"claim-graph","provider":"builtin.graph.csr-csc","config":{}}')"
-echo "${graph_generation}" | grep -q '"commit_seq":55'
-curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-graph/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-graph-activate-2' -d '{"generation":2,"expected_active_generation":null}' | grep -q '"commit_seq":56'
+echo "${graph_generation}" | grep -q '"commit_seq":56'
+curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-graph/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-graph-activate-2' -d '{"generation":2,"expected_active_generation":null}' | grep -q '"commit_seq":57'
 graph_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/graph-rag" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"query":"persistent delta","query_vector":[],"max_hops":2,"max_candidates":50,"max_evidence":20,"valid_time":1}')"
 echo "${graph_bundle}" | grep -q 'path:1'
 echo "${graph_bundle}" | grep -q '"graph_index_generation":2'
@@ -291,22 +295,22 @@ assert_contains "${verify_output}" '"valid": true' 'verify'
 # Export a genuinely nonuniform v5 backup, not a v5 header normalized by a
 # global checkpoint. Object projections move; WAL-record coverage remains Run.
 range_wal_before="$(find "${data_dir}/wal" -type f -exec sha256sum {} + | sort)"
-range_output="$(target/production/cogniviumd checkpoint-range --data-dir "${data_dir}" --start 'system:object:1:' --end 'system:object:2:' --through 56)"
-assert_contains "${range_output}" '"range_watermark": 56' 'range checkpoint'
-assert_contains "${range_output}" '"durable_delta_watermark": 56' 'range durable coverage'
+range_output="$(target/production/cogniviumd checkpoint-range --data-dir "${data_dir}" --start 'system:object:1:' --end 'system:object:2:' --through 57)"
+assert_contains "${range_output}" '"range_watermark": 57' 'range checkpoint'
+assert_contains "${range_output}" '"durable_delta_watermark": 57' 'range durable coverage'
 echo "${range_output}" | grep -Eq '"moved_rows": [1-9][0-9]*'
 range_wal_after="$(find "${data_dir}/wal" -type f -exec sha256sum {} + | sort)"
 test "${range_wal_before}" = "${range_wal_after}"
 backup_output="$(target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup")"
-assert_contains "${backup_output}" '"commit_seq": 56' 'backup'
+assert_contains "${backup_output}" '"commit_seq": 57' 'backup'
 backup_integrity="$(target/production/cogniviumd verify-backup --directory "${test_root}/backup")"
 assert_contains "${backup_integrity}" '"scope": "file-integrity"' 'backup integrity'
-assert_contains "${backup_integrity}" '"commit_seq": 56' 'backup integrity snapshot'
+assert_contains "${backup_integrity}" '"commit_seq": 57' 'backup integrity snapshot'
 backup_verify_output="$(COGNIVIUM_POINT_FILTER=off target/production/cogniviumd verify --data-dir "${test_root}/backup")"
 assert_contains "${backup_verify_output}" '"valid": true' 'backup verify'
 grep -q '"format_version": 5' "${test_root}/backup/base/MANIFEST.json"
 checkpoint_output="$(target/production/cogniviumd checkpoint --data-dir "${data_dir}")"
-assert_contains "${checkpoint_output}" '"commit_seq": 56' 'checkpoint after range publication'
+assert_contains "${checkpoint_output}" '"commit_seq": 57' 'checkpoint after range publication'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \
@@ -380,9 +384,9 @@ done
 active_metrics_before="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
 active_current="$(curl --fail --silent "http://127.0.0.1:${port}/v1/resources/active-memtable" -H 'authorization: Bearer integration-key')"
 assert_contains "${active_current}" 'urn:active:2' 'active memtable current'
-active_history="$(curl --fail --silent "http://127.0.0.1:${port}/v1/resources/active-memtable?snapshot_seq=57" -H 'authorization: Bearer integration-key')"
+active_history="$(curl --fail --silent "http://127.0.0.1:${port}/v1/resources/active-memtable?snapshot_seq=58" -H 'authorization: Bearer integration-key')"
 assert_contains "${active_history}" 'urn:active:1' 'active memtable history'
-assert_contains "${active_history}" '"system_to":58' 'active memtable closure'
+assert_contains "${active_history}" '"system_to":59' 'active memtable closure'
 active_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
 echo "${active_metrics}" | grep -Eq '"storage_memtable_rows":[1-9][0-9]*'
 echo "${active_metrics}" | grep -Eq '"storage_memtable_retained_bytes":[1-9][0-9]*'
