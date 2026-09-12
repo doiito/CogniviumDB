@@ -508,6 +508,51 @@ fn external_distinct_projection_tightens_repeated_multilingual_shape() {
 }
 
 #[test]
+fn external_projection_shapes_low_output_run_memory_without_run_regression() {
+    let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    let records = (0..1_000_u64)
+        .map(|ordinal| {
+            let mut value = delta(
+                ordinal + 1,
+                "tenant-a",
+                &format!("low-output-{ordinal:04}"),
+                "",
+            );
+            value.text = None;
+            value.operation = if ordinal % 2 == 0 {
+                DeltaOperation::Delete
+            } else {
+                DeltaOperation::Noop
+            };
+            value
+        })
+        .collect::<Vec<_>>();
+    let source = ExternalSource::new_profiled(
+        records,
+        CommitSeq(1_000),
+        &provider,
+        &descriptor,
+        &normalized,
+    );
+    let conservative = provider
+        .external_build_plan(&descriptor, &normalized, source.shape())
+        .unwrap();
+    let selected = provider
+        .external_build_plan_with_projection(
+            &descriptor,
+            &normalized,
+            source.shape(),
+            source.projection(),
+        )
+        .unwrap();
+
+    assert!(selected.run_memory_bytes < conservative.run_memory_bytes);
+    assert!(selected.maximum_runs <= conservative.maximum_runs);
+    assert!(selected.maximum_merge_passes <= conservative.maximum_merge_passes);
+    assert!(selected.maximum_workspace_bytes < conservative.maximum_workspace_bytes);
+}
+
+#[test]
 fn empty_external_build_has_zero_logical_runs_and_three_reopenable_files() {
     let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();

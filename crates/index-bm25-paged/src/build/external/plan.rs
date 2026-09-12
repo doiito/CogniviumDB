@@ -165,34 +165,25 @@ pub(crate) fn build_profiled_plan(
     }
     if projection.maximum_primary_record_bytes > spec.maximum_record_bytes as u64
         || projection.maximum_auxiliary_record_bytes > spec.maximum_record_bytes as u64
-        || projection.maximum_primary_batch_memory_bytes > policy.run_memory_bytes
     {
         return Err(limit(
             "profiled external record exceeds the configured run shape",
         ));
     }
 
-    let primary_charge = projection
-        .maximum_primary_payload_bytes
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(source.maximum_input_bytes))
-        .and_then(|value| {
-            projection
-                .maximum_primary_records
-                .checked_mul(200)
-                .and_then(|records| value.checked_add(records))
-        })
-        .ok_or_else(|| limit("profiled primary memory charge overflow"))?;
-    let auxiliary_charge = projection
-        .maximum_auxiliary_payload_bytes
-        .checked_mul(2)
-        .and_then(|value| {
-            projection
-                .maximum_auxiliary_records
-                .checked_mul(168)
-                .and_then(|records| value.checked_add(records))
-        })
-        .ok_or_else(|| limit("profiled auxiliary memory charge overflow"))?;
+    let primary_charge = primary_memory_charge(source, projection)?;
+    let auxiliary_charge = auxiliary_memory_charge(projection)?;
+    let effective_run_memory = profiled_run_memory(
+        primary_charge,
+        auxiliary_charge,
+        projection.maximum_primary_batch_memory_bytes,
+        auxiliary_single_record_charge(projection)?,
+        policy.run_memory_bytes,
+    )?;
+    let policy = ExternalPlanPolicy {
+        run_memory_bytes: effective_run_memory,
+        ..policy
+    };
     let primary_runs = run_count_bound(primary_charge, projection.maximum_primary_records, policy)?;
     let auxiliary_runs = run_count_bound(
         auxiliary_charge,
@@ -306,6 +297,9 @@ fn run_count_bound(charge: u64, records: u64, policy: ExternalPlanPolicy) -> Res
     if records == 0 {
         return Ok(0);
     }
+    if charge <= policy.run_memory_bytes {
+        return Ok(1);
+    }
     let by_charge = charge
         .checked_mul(2)
         .and_then(|value| value.checked_add(policy.run_memory_bytes - 1))
@@ -316,6 +310,73 @@ fn run_count_bound(charge: u64, records: u64, policy: ExternalPlanPolicy) -> Res
         .ok()
         .filter(|runs| *runs <= policy.maximum_runs)
         .ok_or_else(|| limit("profiled source exceeds configured run count"))
+}
+
+fn primary_memory_charge(
+    source: ExternalBuildSourceShape,
+    projection: &ExternalBuildProjection,
+) -> Result<u64> {
+    if projection.maximum_primary_records == 0 {
+        return Ok(0);
+    }
+    projection
+        .maximum_primary_payload_bytes
+        .checked_mul(2)
+        .and_then(|value| value.checked_add(source.maximum_input_bytes))
+        .and_then(|value| {
+            projection
+                .maximum_primary_records
+                .checked_mul(200)
+                .and_then(|records| value.checked_add(records))
+        })
+        .ok_or_else(|| limit("profiled primary memory charge overflow"))
+}
+
+fn auxiliary_memory_charge(projection: &ExternalBuildProjection) -> Result<u64> {
+    if projection.maximum_auxiliary_records == 0 {
+        return Ok(0);
+    }
+    projection
+        .maximum_auxiliary_payload_bytes
+        .checked_mul(2)
+        .and_then(|value| {
+            projection
+                .maximum_auxiliary_records
+                .checked_mul(168)
+                .and_then(|records| value.checked_add(records))
+        })
+        .ok_or_else(|| limit("profiled auxiliary memory charge overflow"))
+}
+
+fn auxiliary_single_record_charge(projection: &ExternalBuildProjection) -> Result<u64> {
+    if projection.maximum_auxiliary_records == 0 {
+        return Ok(0);
+    }
+    projection
+        .maximum_auxiliary_record_bytes
+        .checked_mul(2)
+        .and_then(|value| value.checked_add(168))
+        .ok_or_else(|| limit("profiled auxiliary record memory charge overflow"))
+}
+
+fn profiled_run_memory(
+    primary_charge: u64,
+    auxiliary_charge: u64,
+    primary_batch: u64,
+    auxiliary_record: u64,
+    policy_run_memory: u64,
+) -> Result<u64> {
+    if primary_batch > policy_run_memory || auxiliary_record > policy_run_memory {
+        return Err(limit(
+            "profiled external record exceeds the configured run memory",
+        ));
+    }
+    Ok(primary_charge
+        .max(auxiliary_charge)
+        .max(primary_batch)
+        .max(auxiliary_record)
+        .max(1)
+        .min(policy_run_memory))
 }
 
 fn checked_merge_passes(runs: u32, fan_in: u16) -> Result<u16> {
@@ -365,7 +426,9 @@ fn limit(message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
+    use cognivium_common::Digest;
     use cognivium_types::CommitSeq;
+    use cognivium_types::ProviderId;
 
     use super::*;
 
@@ -409,5 +472,168 @@ mod tests {
             .code,
             "PAGED_FULLTEXT_LIMIT"
         );
+    }
+
+    #[test]
+    fn profiled_plan_shapes_empty_and_small_run_memory_without_more_runs() {
+        let config = PagedFullTextConfig::default();
+        let analyzer = IndexMemoryEstimate::new(2 * 1024 * 1024, 0).unwrap();
+        let empty_source = ExternalBuildSourceShape {
+            snapshot: CommitSeq(1),
+            maximum_records: 0,
+            maximum_input_bytes: 0,
+            maximum_record_bytes: 0,
+            maximum_text_bytes: 0,
+        };
+        let empty = projection(empty_source, 0, 0, 0, 0, 0, 0, 0);
+        let empty_plan = build_profiled_plan(
+            &config,
+            analyzer,
+            empty_source,
+            &empty,
+            run_spec(&config, b"config", empty_source.snapshot).unwrap(),
+            ExternalPlanPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(empty_plan.run_memory_bytes, 1);
+        assert_eq!(empty_plan.maximum_runs, 1);
+
+        let source = ExternalBuildSourceShape {
+            snapshot: CommitSeq(20_000),
+            maximum_records: 20_000,
+            maximum_input_bytes: 9_660_000,
+            maximum_record_bytes: 483,
+            maximum_text_bytes: 0,
+        };
+        let small = projection(source, 10_000, 670_000, 67, 817, 0, 0, 0);
+        let plan = build_profiled_plan(
+            &config,
+            analyzer,
+            source,
+            &small,
+            run_spec(&config, b"config", source.snapshot).unwrap(),
+            ExternalPlanPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(plan.run_memory_bytes, 13_000_000);
+        assert_eq!(plan.maximum_runs, 1);
+        assert_eq!(plan.maximum_merge_passes, 1);
+        assert!(plan.maximum_workspace_bytes < 37_455_200);
+    }
+
+    #[test]
+    fn profiled_plan_keeps_default_for_large_output_and_covers_auxiliary_only() {
+        let config = PagedFullTextConfig::default();
+        let analyzer = IndexMemoryEstimate::new(2 * 1024 * 1024, 0).unwrap();
+        let source = ExternalBuildSourceShape {
+            snapshot: CommitSeq(2),
+            maximum_records: 2,
+            maximum_input_bytes: 2_000,
+            maximum_record_bytes: 1_000,
+            maximum_text_bytes: 512,
+        };
+        let large = projection(source, 1_000_000, 40 * 1024 * 1024, 1_000, 1_024, 0, 0, 0);
+        let large_plan = build_profiled_plan(
+            &config,
+            analyzer,
+            source,
+            &large,
+            run_spec(&config, b"config", source.snapshot).unwrap(),
+            ExternalPlanPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(large_plan.run_memory_bytes, DEFAULT_RUN_MEMORY_BYTES);
+
+        let auxiliary = projection(source, 0, 0, 0, 0, 10, 1_000, 100);
+        let auxiliary_plan = build_profiled_plan(
+            &config,
+            analyzer,
+            source,
+            &auxiliary,
+            run_spec(&config, b"config", source.snapshot).unwrap(),
+            ExternalPlanPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(auxiliary_plan.run_memory_bytes, 3_680);
+        assert_eq!(auxiliary_plan.maximum_runs, 1);
+    }
+
+    #[test]
+    fn profiled_plan_rejects_single_batch_and_arithmetic_overflow() {
+        let config = PagedFullTextConfig::default();
+        let analyzer = IndexMemoryEstimate::new(2 * 1024 * 1024, 0).unwrap();
+        let source = ExternalBuildSourceShape {
+            snapshot: CommitSeq(1),
+            maximum_records: 1,
+            maximum_input_bytes: 1_000,
+            maximum_record_bytes: 1_000,
+            maximum_text_bytes: 512,
+        };
+        let oversized_batch = projection(
+            source,
+            1,
+            1_000,
+            1_000,
+            DEFAULT_RUN_MEMORY_BYTES + 1,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            build_profiled_plan(
+                &config,
+                analyzer,
+                source,
+                &oversized_batch,
+                run_spec(&config, b"config", source.snapshot).unwrap(),
+                ExternalPlanPolicy::default(),
+            )
+            .unwrap_err()
+            .code,
+            "PAGED_FULLTEXT_LIMIT"
+        );
+
+        let overflow = projection(source, 1, u64::MAX, 1_000, 1_000, 0, 0, 0);
+        assert_eq!(
+            build_profiled_plan(
+                &config,
+                analyzer,
+                source,
+                &overflow,
+                run_spec(&config, b"config", source.snapshot).unwrap(),
+                ExternalPlanPolicy::default(),
+            )
+            .unwrap_err()
+            .code,
+            "PAGED_FULLTEXT_LIMIT"
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn projection(
+        source: ExternalBuildSourceShape,
+        primary_records: u64,
+        primary_payload: u64,
+        primary_record: u64,
+        primary_batch: u64,
+        auxiliary_records: u64,
+        auxiliary_payload: u64,
+        auxiliary_record: u64,
+    ) -> ExternalBuildProjection {
+        ExternalBuildProjection {
+            provider: ProviderId::parse("builtin.bm25.paged").unwrap(),
+            config_digest: Digest::from_blake3_bytes([1; 32]),
+            source_snapshot: source.snapshot,
+            source_records: source.maximum_records,
+            source_bytes: source.maximum_input_bytes,
+            maximum_primary_records: primary_records,
+            maximum_primary_payload_bytes: primary_payload,
+            maximum_primary_record_bytes: primary_record,
+            maximum_primary_batch_memory_bytes: primary_batch,
+            maximum_auxiliary_records: auxiliary_records,
+            maximum_auxiliary_payload_bytes: auxiliary_payload,
+            maximum_auxiliary_record_bytes: auxiliary_record,
+            projection_digest: Digest::from_blake3_bytes([2; 32]),
+        }
     }
 }
