@@ -6,6 +6,8 @@ Columnar 测试以可变 counting source 对拍 full/deferred 的 Raw/adaptive�
 
 持久 A/B 设置非 tmpfs 的 `COGNIVIUM_DEFERRED_OPEN_ROOT` 和尚不存在的 `COGNIVIUM_DEFERRED_OPEN_REPORT`，运行 `cargo test --locked --offline --profile production -p cognivium-storage-local deferred_open_bench::persistent_manifest_bound_open_ab -- --ignored --exact --nocapture`。用例执行 Raw/adaptive × 1/16/128 groups × 30 对交替样本，保留完整 P50/P95/P99、配对区间、source/process I/O、跳过的页/bytes 与环境；physical read 为零时不得解释为 HDD cold-start。详见 [STORAGE_DEFERRED_OPEN_VERIFICATION.md](STORAGE_DEFERRED_OPEN_VERIFICATION.md)。
 
+v3 minor-0/minor-1 metadata读取A/B设置持久的`COGNIVIUM_METADATA_PREFIX_ROOT`和不存在的`COGNIVIUM_METADATA_PREFIX_REPORT`，运行`cargo test --locked --offline --profile production -p cognivium-storage-columnar format_v3::metadata_bench::persistent_minor0_minor1_metadata_open_ab -- --ignored --exact --nocapture`。用例执行Raw/LZ4/Zstandard × 1/16/128 groups × 30对，锁定旧/新格式相同行语义、相同文件长度、跳过payload一致、每group调用6→3及重复32-byte page header消除；warm或虚拟盘结果不替代物理HDD和原生ARM64门禁。
+
 ## WAL v2 与旧格式切换（ADR-0055）
 
 新增独立逐 bit IEEE/固定 v2 头 oracle，256 个 header 位翻转及每字节合法尾部、64 MiB 上限、错序/重复/错段、26 种 Manifest 损坏、旧尾部歧义保留。13 个升级边界 × Error/unwind × 三种空/非空布局，逐分支验证旧文件不变及孤儿跳号；首次 v2 业务帧另覆盖 10 点 × 两类故障 × 空/非空旧 current。进程门禁另增空/非空升级的 26 个 exit 点、26 个模拟旧 Manifest 分支和首次 v2 追加的 20 个 exit 点。旧 JSON payload 固定在 `tests/fixtures/wal-v1-resource.json`，v1 envelope/Manifest 由独立 testkit oracle 构造，Engine 验证历史、幂等、备份、两种 CRC 策略及 Raw/adaptive × Off/On。旧 368 项默认门禁不移除。

@@ -322,7 +322,7 @@ fn multi_base_checkpoint_routes_points_streams_scans_and_reclaims_each_segment()
     let manifest_bytes = fs::read(directory.path().join("base/MANIFEST.json")).unwrap();
     assert_eq!(
         cognivium_common::Digest::blake3(&manifest_bytes).value,
-        "9824d2eda347809f4a2981258c6d9f35087d6971c94b1edfb8aff965387cc53b"
+        "14ba5ac502101284985181daf92152d04aa12b29a0a6e2f139fa877045cb3f48"
     );
     let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).unwrap();
     assert_eq!(manifest["format_version"], 4);

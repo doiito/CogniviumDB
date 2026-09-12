@@ -27,6 +27,9 @@ fn assert_deferred_only(storage: &LocalStorage, expected_readers: u64) {
     assert_eq!(metrics.segment_full_verification_failures, 0);
     assert!(metrics.deferred_open_payload_pages >= expected_readers);
     assert!(metrics.deferred_open_payload_bytes > 0);
+    assert!(metrics.deferred_open_coalesced_groups >= expected_readers);
+    assert_eq!(metrics.deferred_open_legacy_groups, 0);
+    assert!(metrics.deferred_open_metadata_bytes > 0);
 }
 
 #[test]

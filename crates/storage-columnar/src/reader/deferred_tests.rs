@@ -107,6 +107,16 @@ fn open_deferred(
     expected: ExpectedSegmentIntegrity,
 ) -> Result<SegmentReader> {
     let cache = RowGroupCachePool::from_limits(&limits)?;
+    open_deferred_with_cache(source, length, limits, expected, cache)
+}
+
+fn open_deferred_with_cache(
+    source: Arc<CountingSource>,
+    length: usize,
+    limits: ColumnarLimits,
+    expected: ExpectedSegmentIntegrity,
+    cache: RowGroupCachePool,
+) -> Result<SegmentReader> {
     SegmentReader::open_source_region_with_cache_and_codecs_manifest_bound(
         source,
         0..length as u64,
@@ -115,6 +125,15 @@ fn open_deferred(
         Arc::new(ColumnCodecRegistry::with_builtins()),
         expected,
     )
+}
+
+fn rewrite_first_metadata_prefix(bytes: &mut [u8], declared: u32) {
+    let group = 64usize;
+    bytes[group + 60..group + 64].copy_from_slice(&declared.to_le_bytes());
+    let mut crc = cognivium_common::checksum::Hasher::new();
+    crc.update(&bytes[group..group + 56]);
+    crc.update(&bytes[group + 60..group + 64]);
+    bytes[group + 56..group + 60].copy_from_slice(&crc.finalize().to_le_bytes());
 }
 
 #[test]
@@ -167,6 +186,12 @@ fn deferred_open_skips_payload_and_preserves_point_batch_and_verify() {
             usage.deferred_open_payload_bytes > 500_000 || compression != PayloadCompression::Raw
         );
         let opening_reads = deferred_source.reads();
+        assert_eq!(
+            usage.deferred_open_coalesced_groups,
+            full.groups.len() as u64
+        );
+        assert_eq!(usage.deferred_open_legacy_groups, 0);
+        assert!(usage.deferred_open_metadata_bytes > 0);
         for group in full.groups.iter() {
             let start = group.offset as u64;
             let end = start + group.length as u64;
@@ -175,7 +200,10 @@ fn deferred_open_skips_payload_and_preserves_point_batch_and_verify() {
                 .filter(|(offset, _)| start <= *offset && *offset < end)
                 .map(|(offset, _)| *offset)
                 .collect::<Vec<_>>();
-            assert!(offsets.len() >= 5);
+            assert_eq!(offsets.len(), 3, "unexpected deferred reads: {offsets:?}");
+            assert_eq!(offsets[0], start);
+            assert_eq!(offsets[1], start + 64);
+            assert_eq!(offsets[2], end - 56);
             assert!(
                 offsets.windows(2).all(|pair| pair[0] <= pair[1]),
                 "deferred group reads must move monotonically for HDD: {offsets:?}"
@@ -298,4 +326,129 @@ fn deferred_open_rejects_bad_manifest_proof_and_metadata_corruption() {
         legacy.integrity_state(),
         SegmentIntegrityState::FullyVerified
     );
+}
+
+#[test]
+fn minor0_deferred_open_remains_compatible_and_is_accounted_separately() {
+    let configured = limits(PayloadCompression::Raw);
+    let values = rows(8, 4 * 1024);
+    let current = SegmentReader::build_sorted(values.clone(), configured.clone())
+        .unwrap()
+        .0;
+    let legacy = crate::format_v3::downgrade_to_minor0_fixture(current).unwrap();
+    let fully_opened = SegmentReader::open(legacy.clone(), configured.clone()).unwrap();
+    assert_eq!(fully_opened.all_rows().unwrap(), values);
+
+    let source = Arc::new(CountingSource::new(legacy.clone()));
+    let deferred = open_deferred(
+        Arc::clone(&source),
+        legacy.len(),
+        configured,
+        expected(&legacy, 8),
+    )
+    .unwrap();
+    let usage = deferred.integrity_usage();
+    assert_eq!(usage.deferred_open_coalesced_groups, 0);
+    assert_eq!(usage.deferred_open_legacy_groups, 2);
+    assert!(usage.deferred_open_metadata_bytes > 0);
+    for group in fully_opened.groups.iter() {
+        let start = group.offset as u64;
+        let end = start + group.length as u64;
+        let offsets = source
+            .reads()
+            .into_iter()
+            .filter(|(offset, _)| start <= *offset && *offset < end)
+            .map(|(offset, _)| offset)
+            .collect::<Vec<_>>();
+        assert_eq!(offsets.len(), 6, "unexpected legacy reads: {offsets:?}");
+        assert!(offsets.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+}
+
+#[test]
+fn minor1_metadata_prefix_length_is_crc_bound_and_shape_verified() {
+    let configured = limits(PayloadCompression::Raw);
+    let bytes = SegmentReader::build_sorted(rows(4, 8 * 1024), configured.clone())
+        .unwrap()
+        .0;
+    let declared = u32::from_le_bytes(bytes[124..128].try_into().unwrap());
+    assert!(declared > 1);
+    for forged in [0, declared - 1, declared + 1] {
+        let mut changed = bytes.clone();
+        rewrite_first_metadata_prefix(&mut changed, forged);
+        assert_eq!(
+            open_deferred(
+                Arc::new(CountingSource::new(changed.clone())),
+                changed.len(),
+                configured.clone(),
+                expected(&bytes, 4),
+            )
+            .unwrap_err()
+            .code,
+            "COLUMNAR_CORRUPT"
+        );
+        assert_eq!(
+            SegmentReader::open(changed, configured.clone())
+                .unwrap_err()
+                .code,
+            "COLUMNAR_CORRUPT"
+        );
+    }
+
+    let mut unsupported = bytes.clone();
+    unsupported[74..76].copy_from_slice(&2u16.to_le_bytes());
+    assert_eq!(
+        open_deferred(
+            Arc::new(CountingSource::new(unsupported.clone())),
+            unsupported.len(),
+            configured,
+            expected(&bytes, 4),
+        )
+        .unwrap_err()
+        .code,
+        "INCOMPATIBLE_FORMAT"
+    );
+}
+
+#[test]
+fn minor1_prefix_memory_rejection_precedes_tail_io_and_retry_releases() {
+    let configured = limits(PayloadCompression::Raw);
+    let bytes = SegmentReader::build_sorted(rows(4, 8 * 1024), configured.clone())
+        .unwrap()
+        .0;
+    let declared = u32::from_le_bytes(bytes[124..128].try_into().unwrap()) as usize;
+    let source = Arc::new(CountingSource::new(bytes.clone()));
+    let parent = cognivium_common::SharedMemoryBudget::new(declared - 1);
+    let cache = RowGroupCachePool::from_limits_with_memory(&configured, parent.clone()).unwrap();
+    let error = open_deferred_with_cache(
+        Arc::clone(&source),
+        bytes.len(),
+        configured.clone(),
+        expected(&bytes, 4),
+        cache.clone(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "COLUMNAR_READ_MEMORY");
+    assert!(error.retryable);
+    assert!(!source.reads().iter().any(|(offset, _)| *offset == 64 + 64));
+    assert_eq!(cache.usage().unwrap().source_buffer_memory.used, 0);
+    assert_eq!(parent.usage().used, 0);
+
+    let retry_source = Arc::new(CountingSource::new(bytes.clone()));
+    let complete_open_peak = declared + 64 + 60 + 16 + 32;
+    let retry_parent = cognivium_common::SharedMemoryBudget::new(complete_open_peak);
+    let retry_cache =
+        RowGroupCachePool::from_limits_with_memory(&configured, retry_parent.clone()).unwrap();
+    let reader = open_deferred_with_cache(
+        Arc::clone(&retry_source),
+        bytes.len(),
+        configured,
+        expected(&bytes, 4),
+        retry_cache.clone(),
+    )
+    .unwrap();
+    assert_eq!(reader.integrity_usage().deferred_open_coalesced_groups, 1);
+    drop(reader);
+    assert_eq!(retry_cache.usage().unwrap().source_buffer_memory.used, 0);
+    assert_eq!(retry_parent.usage().used, 0);
 }

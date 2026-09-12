@@ -270,7 +270,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "6b7778ed7ee4c3a4512d2b2926382146f8389fd3d19636b438a7674a8b750eb9"
+            "7f1bd6142c2f5a4098ae4fd056c82ed43db8b064b7d868f9f23f3ed907ea51da"
         );
         let reordered = ImmutableRun::build(
             rows.into_iter().rev().collect(),

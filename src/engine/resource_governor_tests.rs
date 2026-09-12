@@ -239,6 +239,10 @@ fn checkpoint_reopen_and_authority_reads_use_the_shared_device_governor() {
     assert_eq!(read.device_io.inflight_bytes, 0);
 
     let read_metrics = reopened.metrics().unwrap();
+    assert!(read_metrics.storage_segment_deferred_opens > 0);
+    assert!(read_metrics.storage_deferred_open_coalesced_groups > 0);
+    assert_eq!(read_metrics.storage_deferred_open_legacy_groups, 0);
+    assert!(read_metrics.storage_deferred_open_metadata_bytes > 0);
     assert!(read_metrics.storage_row_group_cache_resident_memory_peak_bytes > 0);
     assert_eq!(read_metrics.storage_source_buffer_memory.used, 0);
     assert!(read_metrics.storage_source_buffer_memory.peak > 0);

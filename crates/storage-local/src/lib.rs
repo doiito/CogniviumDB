@@ -158,6 +158,9 @@ pub struct StorageMaintenanceSnapshot {
     pub segment_full_verification_failures: u64,
     pub deferred_open_payload_pages: u64,
     pub deferred_open_payload_bytes: u64,
+    pub deferred_open_coalesced_groups: u64,
+    pub deferred_open_legacy_groups: u64,
+    pub deferred_open_metadata_bytes: u64,
     pub source_read_calls: u64,
     pub source_read_bytes: u64,
     pub source_read_errors: u64,
@@ -580,6 +583,9 @@ impl LocalStorage {
         let mut segment_full_verification_failures = 0u64;
         let mut deferred_open_payload_pages = 0u64;
         let mut deferred_open_payload_bytes = 0u64;
+        let mut deferred_open_coalesced_groups = 0u64;
+        let mut deferred_open_legacy_groups = 0u64;
+        let mut deferred_open_metadata_bytes = 0u64;
         let mut source_read_calls = 0u64;
         let mut source_read_bytes = 0u64;
         let mut source_read_errors = 0u64;
@@ -627,6 +633,12 @@ impl LocalStorage {
                 deferred_open_payload_pages.saturating_add(integrity.deferred_open_payload_pages);
             deferred_open_payload_bytes =
                 deferred_open_payload_bytes.saturating_add(integrity.deferred_open_payload_bytes);
+            deferred_open_coalesced_groups = deferred_open_coalesced_groups
+                .saturating_add(integrity.deferred_open_coalesced_groups);
+            deferred_open_legacy_groups =
+                deferred_open_legacy_groups.saturating_add(integrity.deferred_open_legacy_groups);
+            deferred_open_metadata_bytes =
+                deferred_open_metadata_bytes.saturating_add(integrity.deferred_open_metadata_bytes);
             let usage = reader.source_usage();
             filter.accumulate(reader.point_filter_usage());
             source_read_calls = source_read_calls.saturating_add(usage.read_calls);
@@ -785,6 +797,9 @@ impl LocalStorage {
             segment_full_verification_failures,
             deferred_open_payload_pages,
             deferred_open_payload_bytes,
+            deferred_open_coalesced_groups,
+            deferred_open_legacy_groups,
+            deferred_open_metadata_bytes,
             source_read_calls,
             source_read_bytes,
             source_read_errors,

@@ -218,7 +218,7 @@ mod tests {
         let (bytes, reader) = SegmentReader::build(rows.clone(), limits()).unwrap();
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "e74efe00acad875823c895d226729ba31fd4bcf1704a373fd7c31bd42e23a99a"
+            "e5846831dc69b948f60e438668fd1a2d79d1abf02073dc8076db0d3f4d5e9c12"
         );
         let (reordered, reopened) =
             SegmentReader::build(rows.into_iter().rev().collect(), limits()).unwrap();

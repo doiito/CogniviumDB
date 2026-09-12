@@ -20,6 +20,9 @@ const DECODED_ROW_ESTIMATE: usize = 96;
 pub(crate) struct DeferredParseUsage {
     pub payload_pages: u64,
     pub payload_bytes: u64,
+    pub coalesced_groups: u64,
+    pub legacy_groups: u64,
+    pub metadata_bytes: u64,
 }
 
 pub(crate) fn parse_source_deferred(
@@ -153,6 +156,14 @@ pub(crate) fn parse_source_deferred(
             .ok_or_else(|| limit("decoded row estimate overflow"))?;
         usage.payload_pages = usage.payload_pages.saturating_add(parsed.payload_pages);
         usage.payload_bytes = usage.payload_bytes.saturating_add(parsed.payload_bytes);
+        if parsed.coalesced_metadata {
+            usage.coalesced_groups = usage.coalesced_groups.saturating_add(1);
+        } else {
+            usage.legacy_groups = usage.legacy_groups.saturating_add(1);
+        }
+        usage.metadata_bytes = usage
+            .metadata_bytes
+            .saturating_add(parsed.metadata_prefix_bytes);
         expected_offset = end;
         expected_first_row = expected_first_row
             .checked_add(declared_rows)
@@ -198,6 +209,8 @@ struct DeferredGroup {
     payload_logical_bytes: usize,
     payload_pages: u64,
     payload_bytes: u64,
+    coalesced_metadata: bool,
+    metadata_prefix_bytes: u64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -213,17 +226,68 @@ fn parse_group_deferred(
     codecs: &ColumnCodecRegistry,
     memory: &ReadMemoryPool,
 ) -> Result<DeferredGroup> {
-    if block_len < BLOCK_HEADER_LEN + BLOCK_FOOTER_LEN {
-        return Err(corrupt("v3 row group is truncated"));
-    }
-    let header = read_region(source, region, absolute_offset, BLOCK_HEADER_LEN, memory)?;
-    validate_group_header(&header, block_len, limits)?;
+    let loaded_header = read_region(source, region, absolute_offset, BLOCK_HEADER_LEN, memory)?;
+    let header: [u8; BLOCK_HEADER_LEN] = loaded_header
+        .as_ref()
+        .try_into()
+        .map_err(|_| corrupt("v3 row group header is truncated"))?;
+    drop(loaded_header);
+    let metadata_prefix = validate_group_header(&header, block_len, limits)?;
     let row_count = to_usize(read_u32_at(&header, 20)?.into())?;
     if row_count != declared_rows {
         return Err(corrupt("row group does not match directory"));
     }
     let column_count = to_usize(read_u32_at(&header, 24)?.into())?;
     let descriptor_len = to_usize(read_u32_at(&header, 28)?.into())?;
+    match metadata_prefix {
+        Some(metadata_prefix_bytes) => parse_group_coalesced(
+            source,
+            region,
+            absolute_offset,
+            block_len,
+            first_row,
+            declared_crc,
+            limits,
+            codecs,
+            memory,
+            header,
+            column_count,
+            descriptor_len,
+            metadata_prefix_bytes,
+        ),
+        None => parse_group_legacy(
+            source,
+            region,
+            absolute_offset,
+            block_len,
+            first_row,
+            declared_crc,
+            limits,
+            codecs,
+            memory,
+            header,
+            column_count,
+            descriptor_len,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_group_legacy(
+    source: &dyn ByteSource,
+    region: &Range<u64>,
+    absolute_offset: usize,
+    block_len: usize,
+    first_row: usize,
+    declared_crc: u32,
+    limits: &ColumnarLimits,
+    codecs: &ColumnCodecRegistry,
+    memory: &ReadMemoryPool,
+    header: [u8; BLOCK_HEADER_LEN],
+    column_count: usize,
+    descriptor_len: usize,
+) -> Result<DeferredGroup> {
+    let row_count = to_usize(read_u32_at(&header, 20)?.into())?;
     let descriptor_offset = absolute_offset
         .checked_add(BLOCK_HEADER_LEN)
         .ok_or_else(|| corrupt("v3 descriptor offset overflow"))?;
@@ -293,10 +357,195 @@ fn parse_group_deferred(
     if cognivium_common::checksum::hash(&page_directory) != payload_location.crc32 {
         return Err(corrupt("v3 payload directory checksum is invalid"));
     }
+    let metadata_prefix_bytes = payload_location
+        .range
+        .start
+        .checked_sub(absolute_offset)
+        .and_then(|start| start.checked_add(page_directory_len))
+        .ok_or_else(|| corrupt("v3 metadata prefix length overflow"))?;
     let pages = parse_page_directory(&page_directory, payload_location, limits, codecs)?;
     let payload_logical_bytes = payload_location.logical_bytes;
     let (headers, ranges) =
         decode_authority_headers(columns, payload_logical_bytes, row_count, limits)?;
+    let descriptor_digest = *blake3::hash(&descriptors).as_bytes();
+    drop(page_directory);
+    drop(metadata);
+    drop(descriptors);
+    finish_deferred_group(
+        source,
+        region,
+        absolute_offset,
+        block_len,
+        first_row,
+        declared_crc,
+        limits,
+        codecs,
+        memory,
+        &header,
+        descriptor_digest,
+        locations,
+        pages,
+        headers,
+        ranges,
+        metadata_prefix_bytes,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_group_coalesced(
+    source: &dyn ByteSource,
+    region: &Range<u64>,
+    absolute_offset: usize,
+    block_len: usize,
+    first_row: usize,
+    declared_crc: u32,
+    limits: &ColumnarLimits,
+    codecs: &ColumnCodecRegistry,
+    memory: &ReadMemoryPool,
+    header: [u8; BLOCK_HEADER_LEN],
+    column_count: usize,
+    descriptor_len: usize,
+    metadata_prefix_bytes: usize,
+) -> Result<DeferredGroup> {
+    let physical = region
+        .start
+        .checked_add(to_u64(absolute_offset)?)
+        .ok_or_else(|| corrupt("v3 metadata prefix source offset overflow"))?;
+    let prefix = read_source_bytes_governed_with_prefix(
+        source,
+        physical,
+        metadata_prefix_bytes,
+        &header,
+        memory,
+    )
+    .map_err(columnar_source_error)?;
+    let descriptor_end = BLOCK_HEADER_LEN
+        .checked_add(descriptor_len)
+        .ok_or_else(|| corrupt("v3 descriptor range overflow"))?;
+    let descriptors = prefix
+        .get(BLOCK_HEADER_LEN..descriptor_end)
+        .ok_or_else(|| corrupt("v3 descriptors exceed metadata prefix"))?;
+    let locations = parse_column_locations(
+        descriptors,
+        column_count,
+        to_usize(read_u32_at(&header, 20)?.into())?,
+        block_len,
+        absolute_offset,
+        limits,
+        codecs,
+    )?;
+    let mut columns = [&[][..]; AUTHORITY_COLUMN_COUNT - 1];
+    for (index, location) in locations[..8].iter().enumerate() {
+        let start = location
+            .range
+            .start
+            .checked_sub(absolute_offset)
+            .ok_or_else(|| corrupt("v3 authority column precedes its group"))?;
+        let end = location
+            .range
+            .end
+            .checked_sub(absolute_offset)
+            .ok_or_else(|| corrupt("v3 authority column exceeds its group"))?;
+        let bytes = prefix
+            .get(start..end)
+            .ok_or_else(|| corrupt("v3 authority column exceeds metadata prefix"))?;
+        if cognivium_common::checksum::hash(bytes) != location.crc32 {
+            return Err(corrupt("v3 authority column checksum is invalid"));
+        }
+        columns[index] = bytes;
+    }
+    let payload_location = &locations[8];
+    let payload_start = payload_location
+        .range
+        .start
+        .checked_sub(absolute_offset)
+        .ok_or_else(|| corrupt("v3 payload column precedes its group"))?;
+    let page_header_end = payload_start
+        .checked_add(PAGE_HEADER_LEN)
+        .ok_or_else(|| corrupt("v3 payload page header overflow"))?;
+    let page_header = prefix
+        .get(payload_start..page_header_end)
+        .ok_or_else(|| corrupt("v3 payload page header exceeds metadata prefix"))?;
+    let page_count = to_usize(read_u32_at(page_header, 8)?.into())?;
+    let page_directory_len = to_usize(read_u64_at(page_header, 24)?)?;
+    let expected_directory_len = PAGE_HEADER_LEN
+        .checked_add(
+            page_count
+                .checked_mul(PAGE_ENTRY_LEN)
+                .ok_or_else(|| corrupt("v3 payload page directory overflow"))?,
+        )
+        .ok_or_else(|| corrupt("v3 payload page directory overflow"))?;
+    let expected_prefix = payload_start
+        .checked_add(page_directory_len)
+        .ok_or_else(|| corrupt("v3 metadata prefix length overflow"))?;
+    if page_directory_len != expected_directory_len
+        || page_directory_len > payload_location.range.len()
+        || page_count > limits.max_payload_pages_per_group
+        || expected_prefix != metadata_prefix_bytes
+    {
+        return Err(corrupt("v3 payload page header is invalid"));
+    }
+    let page_directory = prefix
+        .get(payload_start..expected_prefix)
+        .ok_or_else(|| corrupt("v3 payload page directory exceeds metadata prefix"))?;
+    if cognivium_common::checksum::hash(page_directory) != payload_location.crc32 {
+        return Err(corrupt("v3 payload directory checksum is invalid"));
+    }
+    let pages = parse_page_directory(page_directory, payload_location, limits, codecs)?;
+    let payload_logical_bytes = payload_location.logical_bytes;
+    let (headers, ranges) = decode_authority_headers(
+        columns,
+        payload_logical_bytes,
+        to_usize(read_u32_at(&header, 20)?.into())?,
+        limits,
+    )?;
+    let descriptor_digest = *blake3::hash(descriptors).as_bytes();
+    drop(prefix);
+    finish_deferred_group(
+        source,
+        region,
+        absolute_offset,
+        block_len,
+        first_row,
+        declared_crc,
+        limits,
+        codecs,
+        memory,
+        &header,
+        descriptor_digest,
+        locations,
+        pages,
+        headers,
+        ranges,
+        metadata_prefix_bytes,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_deferred_group(
+    source: &dyn ByteSource,
+    region: &Range<u64>,
+    absolute_offset: usize,
+    block_len: usize,
+    first_row: usize,
+    declared_crc: u32,
+    limits: &ColumnarLimits,
+    codecs: &ColumnCodecRegistry,
+    memory: &ReadMemoryPool,
+    header: &[u8],
+    descriptor_digest: [u8; 32],
+    locations: Vec<V3ColumnLocation>,
+    pages: Vec<V3PayloadPage>,
+    headers: Vec<RowHeader>,
+    ranges: Vec<Range<usize>>,
+    metadata_prefix_bytes: usize,
+    coalesced_metadata: bool,
+) -> Result<DeferredGroup> {
+    let row_count = headers.len();
+    let payload_location = &locations[8];
+    let payload_logical_bytes = payload_location.logical_bytes;
     let actual_min = headers
         .iter()
         .map(|row| row.commit_seq)
@@ -307,8 +556,8 @@ fn parse_group_deferred(
         .map(|row| row.commit_seq)
         .max()
         .unwrap_or_default();
-    let min_commit = CommitSeq(read_u64_at(&header, 32)?);
-    let max_commit = CommitSeq(read_u64_at(&header, 40)?);
+    let min_commit = CommitSeq(read_u64_at(header, 32)?);
+    let max_commit = CommitSeq(read_u64_at(header, 40)?);
     if actual_min != min_commit || actual_max != max_commit {
         return Err(corrupt("v3 row group commit range is inconsistent"));
     }
@@ -320,7 +569,7 @@ fn parse_group_deferred(
         .checked_add(block_len - BLOCK_FOOTER_LEN)
         .ok_or_else(|| corrupt("v3 footer offset overflow"))?;
     let footer = read_region(source, region, footer_offset, BLOCK_FOOTER_LEN, memory)?;
-    validate_group_footer(&footer, block_len, &descriptors, declared_crc)?;
+    validate_group_footer(&footer, block_len, &descriptor_digest, declared_crc)?;
     let decoded_estimated_bytes = decoded_headers_estimate(&headers, &ranges)?;
     if decoded_estimated_bytes > limits.max_decoded_row_group_bytes {
         return Err(limit(
@@ -374,6 +623,9 @@ fn parse_group_deferred(
         payload_logical_bytes,
         payload_pages,
         payload_bytes,
+        coalesced_metadata,
+        metadata_prefix_bytes: u64::try_from(metadata_prefix_bytes)
+            .map_err(|_| limit("v3 metadata prefix bytes exceed u64"))?,
     })
 }
 
@@ -403,44 +655,15 @@ fn validate_segment_header(header: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn validate_group_header(header: &[u8], block_len: usize, limits: &ColumnarLimits) -> Result<()> {
-    if header.get(..8) != Some(BLOCK_MAGIC.as_slice())
-        || read_u16_at(header, 8)? != MAJOR
-        || read_u16_at(header, 10)? > MINOR
-        || read_u64_at(header, 12)? != BLOCK_FEATURES
-        || read_u32_at(header, 56)? != cognivium_common::checksum::hash(&header[..56])
-        || read_u32_at(header, 60)? != 0
-    {
-        return Err(corrupt("v3 row group header is invalid"));
-    }
-    let row_count = to_usize(read_u32_at(header, 20)?.into())?;
-    let column_count = to_usize(read_u32_at(header, 24)?.into())?;
-    let descriptor_len = to_usize(read_u32_at(header, 28)?.into())?;
-    if row_count == 0
-        || row_count > limits.row_group_rows
-        || column_count < AUTHORITY_COLUMN_COUNT
-        || column_count > limits.max_columns_per_group
-        || descriptor_len
-            != column_count
-                .checked_mul(COLUMN_DESCRIPTOR_LEN)
-                .ok_or_else(|| corrupt("v3 descriptor length overflow"))?
-        || to_usize(read_u64_at(header, 48)?)? != block_len
-        || CommitSeq(read_u64_at(header, 32)?) > CommitSeq(read_u64_at(header, 40)?)
-    {
-        return Err(corrupt("v3 row group header declarations are invalid"));
-    }
-    Ok(())
-}
-
 fn validate_group_footer(
     footer: &[u8],
     block_len: usize,
-    descriptors: &[u8],
+    descriptor_digest: &[u8; 32],
     declared_crc: u32,
 ) -> Result<()> {
     if footer.get(..8) != Some(BLOCK_FOOTER_MAGIC.as_slice())
         || to_usize(read_u64_at(footer, 8)?)? != block_len
-        || footer.get(16..48) != Some(blake3::hash(descriptors).as_bytes())
+        || footer.get(16..48) != Some(descriptor_digest.as_slice())
         || read_u32_at(footer, 48)? != declared_crc
         || read_u32_at(footer, 52)? != cognivium_common::checksum::hash(&footer[..52])
     {

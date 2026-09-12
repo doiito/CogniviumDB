@@ -16,7 +16,7 @@ HDD 规格见 ADR-0048。32 KiB 页/1 MiB extent 是当前实现起点，不是�
 
 容量规划和告警至少采集 `point_batch_requests_total`、`point_batch_input_ids_total`、`point_batch_unique_ids_total`、`point_batch_deduplicated_ids_total`、`point_batch_rejections_total`、`point_batch_result_materialized_bytes_total`，以及列式 `lazy_point_batch_calls`、`lazy_point_batch_ids`、`lazy_point_batch_groups`。rejection 上升应先检查调用 fan-out、重复展开后的 payload 峰值与 deadline，不应直接提高硬限额；group 数接近 unique ID 数通常表示请求稀疏或布局失配。持久虚拟盘 warm-cache A/B 只能用于验证软件放大，物理 HDD 上线仍须独立执行 cold/warm、设备队列和维护干扰门禁。
 
-Manifest-bound v3 Base/Run inner 在普通重开时只验证路由 metadata 与 payload page 声明，状态为 `deferred_payload`；不读取的冷页损坏可能到命中或完整校验时才暴露。`/metrics` 的 `storage_segment_full_opens/deferred_opens/full_verifications/full_verification_failures` 与 `storage_deferred_open_payload_pages/bytes` 必须纳入启动和 scrub 观察。管理 `cogniviumd verify` 会在 WAL 同步后完整读取并校验当前活动 Base/Run，再验证恢复流；它可能产生顺序读负载，应在维护窗口或受设备 governor 控制执行。`verify-backup` 仍对备份文件逐字节重算 BLAKE3。不得把 deferred 启动成功当作全库 bit-rot scrub 成功，也不得手工修改 Manifest digest/CRC。
+Manifest-bound v3 Base/Run inner 在普通重开时只验证路由 metadata 与 payload page 声明，状态为 `deferred_payload`；不读取的冷页损坏可能到命中或完整校验时才暴露。`/metrics` 的 `storage_segment_full_opens/deferred_opens/full_verifications/full_verification_failures`、`storage_deferred_open_payload_pages/bytes`、`storage_deferred_open_coalesced_groups/legacy_groups/metadata_bytes` 必须纳入启动、旧格式迁移和scrub观察。minor-1新文件使用CRC绑定的连续metadata prefix；legacy group长期不下降说明仍有旧Base/Run等待正常checkpoint/compaction迁移，不应为清零指标强制全库重写。管理`cogniviumd verify`会在WAL同步后完整读取并校验当前活动Base/Run，再验证恢复流；它可能产生顺序读负载，应在维护窗口或受设备governor控制执行。`verify-backup`仍对备份文件逐字节重算BLAKE3。不得把deferred启动成功当作全库bit-rot scrub成功，也不得手工修改Manifest digest/CRC。
 
 ## 全局资源与设备 I/O 准入
 

@@ -48,6 +48,9 @@ pub struct SegmentIntegrityUsage {
     pub full_verification_failures: u64,
     pub deferred_open_payload_pages: u64,
     pub deferred_open_payload_bytes: u64,
+    pub deferred_open_coalesced_groups: u64,
+    pub deferred_open_legacy_groups: u64,
+    pub deferred_open_metadata_bytes: u64,
 }
 
 #[derive(Debug, Default)]
@@ -58,6 +61,9 @@ struct SegmentIntegrityCounters {
     full_verification_failures: AtomicU64,
     deferred_open_payload_pages: AtomicU64,
     deferred_open_payload_bytes: AtomicU64,
+    deferred_open_coalesced_groups: AtomicU64,
+    deferred_open_legacy_groups: AtomicU64,
+    deferred_open_metadata_bytes: AtomicU64,
 }
 
 #[derive(Debug, Clone)]
@@ -293,6 +299,15 @@ impl SegmentReader {
                 integrity_counters
                     .deferred_open_payload_bytes
                     .store(deferred.payload_bytes, Ordering::Relaxed);
+                integrity_counters
+                    .deferred_open_coalesced_groups
+                    .store(deferred.coalesced_groups, Ordering::Relaxed);
+                integrity_counters
+                    .deferred_open_legacy_groups
+                    .store(deferred.legacy_groups, Ordering::Relaxed);
+                integrity_counters
+                    .deferred_open_metadata_bytes
+                    .store(deferred.metadata_bytes, Ordering::Relaxed);
             }
         }
         Ok(Self {
@@ -381,6 +396,18 @@ impl SegmentReader {
             deferred_open_payload_bytes: self
                 .integrity_counters
                 .deferred_open_payload_bytes
+                .load(Ordering::Relaxed),
+            deferred_open_coalesced_groups: self
+                .integrity_counters
+                .deferred_open_coalesced_groups
+                .load(Ordering::Relaxed),
+            deferred_open_legacy_groups: self
+                .integrity_counters
+                .deferred_open_legacy_groups
+                .load(Ordering::Relaxed),
+            deferred_open_metadata_bytes: self
+                .integrity_counters
+                .deferred_open_metadata_bytes
                 .load(Ordering::Relaxed),
         }
     }

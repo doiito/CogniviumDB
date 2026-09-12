@@ -179,6 +179,51 @@ pub(crate) fn read_source_bytes_governed<'a>(
     })
 }
 
+/// Builds one governed contiguous buffer when a validated prefix was already read.
+///
+/// File-backed callers avoid reading the prefix twice. Resident sources still lend
+/// the complete immutable slice so their ownership and accounting remain unchanged.
+pub(crate) fn read_source_bytes_governed_with_prefix<'a>(
+    source: &'a dyn ByteSource,
+    offset: u64,
+    length: usize,
+    prefix: &[u8],
+    memory: &ReadMemoryPool,
+) -> Result<GovernedSourceBytes<'a>> {
+    validate_source_range(source, offset, length)?;
+    if prefix.len() > length {
+        return Err(corrupt("byte source prefix exceeds requested range"));
+    }
+    if let Some(bytes) = source.resident_slice(offset, length) {
+        if bytes.len() != length || !bytes.starts_with(prefix) {
+            return Err(corrupt(
+                "byte source returned an inconsistent resident prefix",
+            ));
+        }
+        return Ok(GovernedSourceBytes {
+            bytes: SourceBytes::Borrowed(bytes),
+            _reservation: None,
+        });
+    }
+    let reservation = memory.reserve_source(length)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| limit("byte source allocation exceeds the address space"))?;
+    bytes.resize(length, 0);
+    bytes[..prefix.len()].copy_from_slice(prefix);
+    let tail_offset = offset
+        .checked_add(u64::try_from(prefix.len()).map_err(|_| limit("byte source prefix overflow"))?)
+        .ok_or_else(|| corrupt("byte source prefix offset overflow"))?;
+    source
+        .read_exact_at(tail_offset, &mut bytes[prefix.len()..])
+        .map_err(source_io_error)?;
+    Ok(GovernedSourceBytes {
+        bytes: SourceBytes::Owned(bytes),
+        _reservation: Some(reservation),
+    })
+}
+
 pub(crate) fn columnar_source_error(error: StableError) -> StableError {
     match error.code.as_str() {
         "BYTE_SOURCE_LIMIT" => StableError::new("COLUMNAR_LIMIT", error.message),
@@ -298,6 +343,45 @@ mod tests {
         assert_eq!(&*bytes, &[2, 3]);
         assert_eq!(memory.usage().source.used, 0);
         assert_eq!(memory.usage().source.peak, 0);
+        assert_eq!(parent.usage().peak, 0);
+    }
+
+    #[test]
+    fn governed_prefixed_read_uses_one_tail_call_and_one_exact_charge() {
+        let parent = SharedMemoryBudget::new(16);
+        let memory = ReadMemoryPool::new(&parent);
+        let source = CountingSource {
+            bytes: (0..16).collect(),
+            calls: AtomicU64::new(0),
+        };
+        let bytes =
+            read_source_bytes_governed_with_prefix(&source, 0, 16, &[0, 1, 2, 3], &memory).unwrap();
+        assert_eq!(&*bytes, &(0..16).collect::<Vec<_>>());
+        assert_eq!(source.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(memory.usage().source.used, 16);
+        drop(bytes);
+        assert_eq!(memory.usage().source.used, 0);
+
+        let competing = parent.reserve(1).unwrap();
+        let error =
+            read_source_bytes_governed_with_prefix(&source, 0, 16, &[0], &memory).unwrap_err();
+        assert_eq!(error.code, "COLUMNAR_READ_MEMORY");
+        assert_eq!(source.calls.load(Ordering::Relaxed), 1);
+        drop(competing);
+        assert_eq!(parent.usage().used, 0);
+    }
+
+    #[test]
+    fn resident_prefixed_read_rejects_a_changed_prefix_without_charge() {
+        let parent = SharedMemoryBudget::new(1);
+        let memory = ReadMemoryPool::new(&parent);
+        let source = MemoryByteSource::from_vec(vec![1, 2, 3, 4]);
+        assert_eq!(
+            read_source_bytes_governed_with_prefix(&source, 0, 4, &[9], &memory)
+                .unwrap_err()
+                .code,
+            "BYTE_SOURCE_CORRUPT"
+        );
         assert_eq!(parent.usage().peak, 0);
     }
 }

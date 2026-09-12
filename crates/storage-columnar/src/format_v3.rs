@@ -25,7 +25,7 @@ use crate::payload_codec::{PAGE_CODEC_RAW, PageDescriptor, decode_checked_accoun
 use crate::read_memory::ReadMemoryPool;
 use crate::source::{
     ByteSource, GovernedSourceBytes, columnar_source_error, read_source_bytes_governed,
-    validate_source_region,
+    read_source_bytes_governed_with_prefix, validate_source_region,
 };
 
 const FILE_MAGIC: &[u8; 8] = b"CVCLSG03";
@@ -35,7 +35,8 @@ const DIRECTORY_MAGIC: &[u8; 8] = b"CVCLDR03";
 const FOOTER_MAGIC: &[u8; 8] = b"CVCLFT03";
 const PAGE_MAGIC: &[u8; 8] = b"CVPGDT03";
 const MAJOR: u16 = 3;
-const MINOR: u16 = 0;
+const LEGACY_MINOR: u16 = 0;
+const MINOR: u16 = 1;
 const FEATURES: u64 = 0;
 const BLOCK_FEATURES: u64 = 1;
 const HEADER_LEN: usize = 64;
@@ -57,6 +58,8 @@ mod deferred;
 mod filter_tests;
 #[cfg(test)]
 mod hdd_codec_bench;
+#[cfg(test)]
+mod metadata_bench;
 #[cfg(test)]
 mod writer_bench;
 
@@ -460,6 +463,19 @@ fn prepare_group_columns(
     if total_len > limits.max_row_group_bytes {
         return Err(limit("encoded row group exceeds configured byte maximum"));
     }
+    let payload = columns
+        .get(AUTHORITY_COLUMN_COUNT - 1)
+        .ok_or_else(|| limit("encoded payload column is missing"))?;
+    let metadata_prefix_bytes = columns[..AUTHORITY_COLUMN_COUNT - 1]
+        .iter()
+        .try_fold(data_start, |total, column| {
+            total
+                .checked_add(column.bytes.len())
+                .ok_or_else(|| limit("row group metadata prefix size overflow"))
+        })?
+        .checked_add(paged_directory_len(&payload.bytes, limits)?)
+        .filter(|bytes| *bytes <= total_len - BLOCK_FOOTER_LEN)
+        .ok_or_else(|| limit("row group metadata prefix exceeds the group"))?;
 
     let min_commit = rows
         .iter()
@@ -482,7 +498,8 @@ fn prepare_group_columns(
     put_u64(&mut header, 32, min_commit.0);
     put_u64(&mut header, 40, max_commit.0);
     put_u64(&mut header, 48, to_u64(total_len)?);
-    let crc = cognivium_common::checksum::hash(&header[..56]);
+    put_u32(&mut header, 60, to_u32(metadata_prefix_bytes)?);
+    let crc = group_header_crc(&header, MINOR)?;
     put_u32(&mut header, 56, crc);
 
     let mut descriptors = Vec::with_capacity(descriptor_bytes);
@@ -975,16 +992,7 @@ fn parse_block(
     absolute_offset: usize,
     first_row: usize,
 ) -> Result<ParsedBlock> {
-    if block.len() < BLOCK_HEADER_LEN + BLOCK_FOOTER_LEN
-        || block.get(..8) != Some(BLOCK_MAGIC.as_slice())
-        || read_u16_at(block, 8)? != MAJOR
-        || read_u16_at(block, 10)? > MINOR
-        || read_u64_at(block, 12)? != BLOCK_FEATURES
-        || read_u32_at(block, 56)? != cognivium_common::checksum::hash(&block[..56])
-        || read_u32_at(block, 60)? != 0
-    {
-        return Err(corrupt("v3 row group header is invalid"));
-    }
+    let metadata_prefix_bytes = validate_group_header(block, block.len(), limits)?;
     let row_count = to_usize(read_u32_at(block, 20)?.into())?;
     if row_count == 0 || row_count > limits.row_group_rows {
         return Err(corrupt("v3 row group row count is invalid"));
@@ -1143,6 +1151,15 @@ fn parse_block(
     {
         return Err(corrupt("v3 payload directory checksum is invalid"));
     }
+    validate_metadata_prefix(
+        metadata_prefix_bytes,
+        payload_location
+            .range
+            .start
+            .checked_sub(absolute_offset)
+            .and_then(|start| start.checked_add(directory_len))
+            .ok_or_else(|| corrupt("v3 metadata prefix length overflow"))?,
+    )?;
     let columns = [
         column_slices[0],
         column_slices[1],
@@ -1213,6 +1230,90 @@ fn parse_block(
         rows,
         payload_codec_usage,
     })
+}
+
+fn validate_group_header(
+    header: &[u8],
+    block_len: usize,
+    limits: &ColumnarLimits,
+) -> Result<Option<usize>> {
+    if header.len() < BLOCK_HEADER_LEN
+        || block_len < BLOCK_HEADER_LEN + BLOCK_FOOTER_LEN
+        || header.get(..8) != Some(BLOCK_MAGIC.as_slice())
+        || read_u16_at(header, 8)? != MAJOR
+        || read_u64_at(header, 12)? != BLOCK_FEATURES
+    {
+        return Err(corrupt("v3 row group header is invalid"));
+    }
+    let minor = read_u16_at(header, 10)?;
+    if minor > MINOR {
+        return Err(StableError::new(
+            "INCOMPATIBLE_FORMAT",
+            "columnar row group version is unsupported",
+        ));
+    }
+    if read_u32_at(header, 56)? != group_header_crc(header, minor)? {
+        return Err(corrupt("v3 row group header checksum is invalid"));
+    }
+    let metadata_prefix_bytes = to_usize(read_u32_at(header, 60)?.into())?;
+    if minor == LEGACY_MINOR && metadata_prefix_bytes != 0 {
+        return Err(corrupt("legacy v3 row group reserved bytes are invalid"));
+    }
+    let row_count = to_usize(read_u32_at(header, 20)?.into())?;
+    let column_count = to_usize(read_u32_at(header, 24)?.into())?;
+    if column_count > limits.max_columns_per_group {
+        return Err(limit("v3 row group column count exceeds configured limits"));
+    }
+    let descriptor_len = to_usize(read_u32_at(header, 28)?.into())?;
+    if row_count == 0
+        || row_count > limits.row_group_rows
+        || column_count < AUTHORITY_COLUMN_COUNT
+        || descriptor_len
+            != column_count
+                .checked_mul(COLUMN_DESCRIPTOR_LEN)
+                .ok_or_else(|| corrupt("v3 descriptor length overflow"))?
+        || to_usize(read_u64_at(header, 48)?)? != block_len
+        || CommitSeq(read_u64_at(header, 32)?) > CommitSeq(read_u64_at(header, 40)?)
+    {
+        return Err(corrupt("v3 row group header declarations are invalid"));
+    }
+    let minimum_prefix = BLOCK_HEADER_LEN
+        .checked_add(descriptor_len)
+        .and_then(|bytes| bytes.checked_add(PAGE_HEADER_LEN))
+        .ok_or_else(|| corrupt("v3 metadata prefix minimum overflows"))?;
+    if minor > LEGACY_MINOR
+        && (metadata_prefix_bytes < minimum_prefix
+            || metadata_prefix_bytes > block_len - BLOCK_FOOTER_LEN
+            || metadata_prefix_bytes > limits.max_row_group_bytes)
+    {
+        return Err(corrupt("v3 row group metadata prefix is invalid"));
+    }
+    Ok((minor > LEGACY_MINOR).then_some(metadata_prefix_bytes))
+}
+
+fn validate_metadata_prefix(declared: Option<usize>, actual: usize) -> Result<()> {
+    if declared.is_some_and(|declared| declared != actual) {
+        return Err(corrupt(
+            "v3 row group metadata prefix does not match its page directory",
+        ));
+    }
+    Ok(())
+}
+
+fn group_header_crc(header: &[u8], minor: u16) -> Result<u32> {
+    let first = header
+        .get(..56)
+        .ok_or_else(|| corrupt("v3 row group header is truncated"))?;
+    if minor == LEGACY_MINOR {
+        return Ok(cognivium_common::checksum::hash(first));
+    }
+    let metadata = header
+        .get(60..64)
+        .ok_or_else(|| corrupt("v3 row group metadata length is truncated"))?;
+    let mut crc = cognivium_common::checksum::Hasher::new();
+    crc.update(first);
+    crc.update(metadata);
+    Ok(crc.finalize())
 }
 
 fn parse_payload_pages(
@@ -1523,6 +1624,60 @@ fn codec_error(error: StableError) -> StableError {
         "PAGE_CODEC_MEMORY_CONTRACT" => StableError::new("COLUMNAR_CODEC_CONTRACT", error.message),
         _ => corrupt(error.message),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn downgrade_to_minor0_fixture(mut bytes: Vec<u8>) -> Result<Vec<u8>> {
+    if bytes.len() < HEADER_LEN + DIRECTORY_HEADER_LEN + FOOTER_LEN
+        || bytes.get(..8) != Some(FILE_MAGIC.as_slice())
+        || read_u16_at(&bytes, 10)? != MINOR
+    {
+        return Err(corrupt("minor-1 fixture is invalid"));
+    }
+    let directory_offset = to_usize(read_u64_at(&bytes, 48)?)?;
+    let group_count = to_usize(read_u32_at(&bytes, 20)?.into())?;
+    let directory_len = DIRECTORY_HEADER_LEN
+        .checked_add(
+            group_count
+                .checked_mul(DIRECTORY_ENTRY_LEN)
+                .ok_or_else(|| corrupt("fixture directory size overflow"))?,
+        )
+        .ok_or_else(|| corrupt("fixture directory size overflow"))?;
+    let footer_offset = directory_offset
+        .checked_add(directory_len)
+        .ok_or_else(|| corrupt("fixture footer offset overflow"))?;
+    if footer_offset.checked_add(FOOTER_LEN) != Some(bytes.len()) {
+        return Err(corrupt("fixture directory is invalid"));
+    }
+    for index in 0..group_count {
+        let entry = directory_offset + DIRECTORY_HEADER_LEN + index * DIRECTORY_ENTRY_LEN;
+        let offset = to_usize(read_u64_at(&bytes, entry)?)?;
+        let length = to_usize(read_u64_at(&bytes, entry + 8)?)?;
+        let group_end = offset
+            .checked_add(length)
+            .filter(|end| *end <= directory_offset)
+            .ok_or_else(|| corrupt("fixture group range is invalid"))?;
+        let group_footer = group_end
+            .checked_sub(BLOCK_FOOTER_LEN)
+            .ok_or_else(|| corrupt("fixture group footer is truncated"))?;
+        put_u16(&mut bytes, offset + 10, LEGACY_MINOR);
+        put_u32(&mut bytes, offset + 60, 0);
+        let header_crc = cognivium_common::checksum::hash(&bytes[offset..offset + 56]);
+        put_u32(&mut bytes, offset + 56, header_crc);
+        let block_crc = cognivium_common::checksum::hash(&bytes[offset..group_footer]);
+        put_u32(&mut bytes, group_footer + 48, block_crc);
+        let footer_crc = cognivium_common::checksum::hash(&bytes[group_footer..group_footer + 52]);
+        put_u32(&mut bytes, group_footer + 52, footer_crc);
+        put_u32(&mut bytes, entry + 28, block_crc);
+    }
+    put_u16(&mut bytes, 10, LEGACY_MINOR);
+    let header_crc = cognivium_common::checksum::hash(&bytes[..56]);
+    put_u32(&mut bytes, 56, header_crc);
+    let content_digest = blake3::hash(&bytes[..footer_offset]);
+    bytes[footer_offset + 24..footer_offset + 56].copy_from_slice(content_digest.as_bytes());
+    let footer_crc = cognivium_common::checksum::hash(&bytes[footer_offset..footer_offset + 56]);
+    put_u32(&mut bytes, footer_offset + 56, footer_crc);
+    Ok(bytes)
 }
 
 #[cfg(test)]
