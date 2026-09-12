@@ -1,5 +1,9 @@
 use super::*;
 
+mod external_source;
+
+use external_source::EngineExternalDeltaSource;
+
 impl Database {
     pub fn build_index_generation(
         &self,
@@ -42,71 +46,50 @@ impl Database {
             generation: Generation(generation),
             config_digest,
         };
-        let output = build_shadow_index(
+        let prepared = prepare_index_generation(
             &state,
             &self.index_registry,
             &self.index_memory,
+            &self.artifact_store,
+            provider.as_ref(),
             descriptor.clone(),
             &config,
         )?;
-        let artifact_base_watermark = output.watermark();
-        let persistent = output.has_artifacts();
         let mut published_key = None;
-        let (index, artifact) = if !persistent {
-            let (index, _) = output.into_non_persistent().map_err(index_error)?;
-            (index, None)
-        } else {
-            let key = ArtifactKey {
-                index_id: index_id.clone(),
-                generation: Generation(generation),
-            };
-            let published = output
-                .publish(
+        let (index, artifact) = match prepared {
+            PreparedIndexGeneration::NonPersistent(index) => (index, None),
+            PreparedIndexGeneration::Published {
+                key,
+                manifest_digest,
+                artifact,
+            } => {
+                published_key = Some(key.clone());
+                let reopened = match open_published_generation(
                     &self.artifact_store,
-                    ArtifactManifestSeed {
-                        format: descriptor.format,
-                        key: key.clone(),
-                        provider: descriptor.provider.clone(),
-                        descriptor_digest: descriptor_digest(&descriptor).map_err(index_error)?,
-                        config_digest: descriptor.config_digest.clone(),
-                        watermark: artifact_base_watermark,
-                    },
-                )
-                .map_err(index_error)?;
-            published_key = Some(key.clone());
-            let reopened = match open_published_generation(
-                &self.artifact_store,
-                &self.index_memory,
-                provider.as_ref(),
-                descriptor.clone(),
-                &config,
-                &key,
-                &published.manifest.manifest_digest,
-            ) {
-                Ok(index) => index,
-                Err(error) => {
-                    let reason =
-                        if matches!(error.code.as_str(), "INDEX_MEMORY" | "ARTIFACT_MEMORY") {
-                            "post-publish index memory admission failed"
-                        } else {
-                            "post-publish index open or verify failed"
-                        };
-                    self.quarantine_artifact(&key, reason);
-                    return Err(index_error(error));
-                }
-            };
-            self.metrics
-                .index_artifact_opens
-                .fetch_add(1, Ordering::Relaxed);
-            (
-                reopened,
-                Some(GenerationArtifact {
-                    manifest_digest: published.manifest.manifest_digest,
-                    watermark: published.watermark,
-                    total_bytes: published.manifest.body.total_bytes,
-                    verification: published.verification,
-                }),
-            )
+                    &self.index_memory,
+                    provider.as_ref(),
+                    descriptor.clone(),
+                    &config,
+                    &key,
+                    &manifest_digest,
+                ) {
+                    Ok(index) => index,
+                    Err(error) => {
+                        let reason =
+                            if matches!(error.code.as_str(), "INDEX_MEMORY" | "ARTIFACT_MEMORY") {
+                                "post-publish index memory admission failed"
+                            } else {
+                                "post-publish index open or verify failed"
+                            };
+                        self.quarantine_artifact(&key, reason);
+                        return Err(index_error(error));
+                    }
+                };
+                self.metrics
+                    .index_artifact_opens
+                    .fetch_add(1, Ordering::Relaxed);
+                (reopened, Some(artifact))
+            }
         };
         if let Err(error) = index
             .apply(&[noop_index_delta(commit_seq)?])
@@ -1315,6 +1298,109 @@ pub(super) fn build_shadow_index(
     index_memory
         .build(provider.as_ref(), descriptor, provider_config, &deltas)
         .map_err(index_error)
+}
+
+enum PreparedIndexGeneration {
+    NonPersistent(Arc<dyn MutableIndex>),
+    Published {
+        key: ArtifactKey,
+        manifest_digest: Digest,
+        artifact: GenerationArtifact,
+    },
+}
+
+fn prepare_index_generation(
+    state: &State,
+    registry: &IndexRegistry,
+    index_memory: &IndexMemoryRuntime,
+    artifact_store: &dyn ArtifactStore,
+    provider: &dyn IndexProvider,
+    descriptor: IndexDescriptor,
+    provider_config: &[u8],
+) -> Result<PreparedIndexGeneration> {
+    if provider.build_mode() == cognivium_index_api::IndexBuildMode::External {
+        let mut source =
+            EngineExternalDeltaSource::new(state, &descriptor.id).map_err(index_error)?;
+        let watermark = cognivium_index_api::IndexWatermark {
+            base_seq: CommitSeq(state.commit_seq),
+            delta_seq: CommitSeq(state.commit_seq),
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        };
+        let key = ArtifactKey {
+            index_id: descriptor.id.clone(),
+            generation: descriptor.generation,
+        };
+        let published = index_memory
+            .build_external_and_publish(
+                provider,
+                descriptor.clone(),
+                provider_config,
+                artifact_store,
+                ArtifactManifestSeed {
+                    format: descriptor.format,
+                    key: key.clone(),
+                    provider: descriptor.provider.clone(),
+                    descriptor_digest: descriptor_digest(&descriptor).map_err(index_error)?,
+                    config_digest: descriptor.config_digest.clone(),
+                    watermark,
+                },
+                &mut source,
+            )
+            .map_err(index_error)?;
+        return Ok(PreparedIndexGeneration::Published {
+            key,
+            manifest_digest: published.manifest.manifest_digest.clone(),
+            artifact: GenerationArtifact {
+                manifest_digest: published.manifest.manifest_digest,
+                watermark: published.output.watermark,
+                total_bytes: published.manifest.body.total_bytes,
+                verification: published.output.verification,
+            },
+        });
+    }
+
+    let output = build_shadow_index(
+        state,
+        registry,
+        index_memory,
+        descriptor.clone(),
+        provider_config,
+    )?;
+    if !output.has_artifacts() {
+        return output
+            .into_non_persistent()
+            .map(|(index, _)| PreparedIndexGeneration::NonPersistent(index))
+            .map_err(index_error);
+    }
+    let key = ArtifactKey {
+        index_id: descriptor.id.clone(),
+        generation: descriptor.generation,
+    };
+    let watermark = output.watermark();
+    let published = output
+        .publish(
+            artifact_store,
+            ArtifactManifestSeed {
+                format: descriptor.format,
+                key: key.clone(),
+                provider: descriptor.provider.clone(),
+                descriptor_digest: descriptor_digest(&descriptor).map_err(index_error)?,
+                config_digest: descriptor.config_digest.clone(),
+                watermark,
+            },
+        )
+        .map_err(index_error)?;
+    Ok(PreparedIndexGeneration::Published {
+        key,
+        manifest_digest: published.manifest.manifest_digest.clone(),
+        artifact: GenerationArtifact {
+            manifest_digest: published.manifest.manifest_digest,
+            watermark: published.watermark,
+            total_bytes: published.manifest.body.total_bytes,
+            verification: published.verification,
+        },
+    })
 }
 
 pub(super) fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Result<Domain> {

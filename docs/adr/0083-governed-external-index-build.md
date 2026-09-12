@@ -1,6 +1,6 @@
 # ADR-0083：受治理的索引外部归并构建与直接发布
 
-- 状态：Partially Implemented；通用SPI、本地受治理workspace、Runtime事务及分页向量Provider完整三文件构建已完成，Engine惰性source与介质门禁未完成
+- 状态：Partially Implemented；通用SPI、分页向量完整三文件构建及Engine在线事务已完成，容量、指标与介质门禁未完成
 - 日期：2026-09-12
 - 关联：ADR-0029、0031、0059～0065、0070～0074、0080～0082
 
@@ -20,7 +20,9 @@
 
 外部计划器已从source记录/内存上界、dimension、page、fan-in推导初始run、归并轮数、run/layout/branch共存scratch、最终三文件和chunk/merge/final内存峰值；所有算术checked，retained固定为零，策略容量不足在workspace调用前失败。tenant layout scratch v1已实现固定小端header、逐leaf frame CRC、exact leaf bytes、footer汇总与workspace BLAKE3外层绑定；reader在分配前检查长度，并重解析leaf内部tenant/digest/location/顺序。direct目录用两个layout cursor分别构造受4 MiB限制的root和顺序复制leaf，两遍leaf摘要必须一致。hierarchical路径增加共用有界branch encoder与独立branch scratch：逐branch frame CRC和外层BLAKE3绑定，reader重验branch header/payload CRC与内部leaf route；final emitter用两遍branch cursor构造top root/复制exact branch，再顺序复制layout leaf。direct和hierarchical多leaf结果均与Buffered逐字节相同。
 
-分页向量Provider现已声明External并实现完整consume-once producer。builder在任何workspace写入前重新计算并逐字段比对冻结plan/source/config绑定；非空路径依次产生最终run、layout、可选branch、data、directory和metadata，三份final receipt全部复核后才逆序删除scratch；空路径直接生成合法三文件且scratch峰值为零。metadata只由已验证的data/directory摘要生成。内存workspace差分锁定三文件canonical bytes，持久工作区E2E覆盖Raw/LZ4/Zstandard的build、同步发布、Manifest、VerifiedRange reopen和查询；计划篡改在source消费和I/O前失败。Engine尚未提供不收集`Vec`的权威惰性source，Catalog完整在线事务、真实可用空间的跨任务inventory以及external专用I/O/阶段指标仍未实现。当前Store只执行配置上限与本次计划的保守准入，不能据此宣称第14.5节`required_free`全设备容量公式或外部归并生产门禁已经关闭。
+分页向量Provider现已声明External并实现完整consume-once producer。builder在任何workspace写入前重新计算并逐字段比对冻结plan/source/config绑定；非空路径依次产生最终run、layout、可选branch、data、directory和metadata，三份final receipt全部复核后才逆序删除scratch；空路径直接生成合法三文件且scratch峰值为零。metadata只由已验证的data/directory摘要生成。内存workspace差分锁定三文件canonical bytes，持久工作区E2E覆盖Raw/LZ4/Zstandard的build、同步发布、Manifest、VerifiedRange reopen和查询；计划篡改在source消费和I/O前失败。
+
+Engine的`indexes/external_source.rs`现以持有State读锁的独立两遍适配器实现权威投影：shape遍逐条构造并计入实际`IndexDelta` owner后立即释放，emit遍重新遍历同一不可变HashMap且每次只交出一条owned delta；空输入保持零shape，不注入noop。只有Provider显式声明External时，在线build才直接进入Runtime→Store事务；成功同步发布后执行VerifiedRange open/verify和head noop catch-up，随后才提交Ready Catalog记录。reopen、catch-up或Catalog提交失败继续隔离未引用generation，active generation不变；Engine E2E断言external admission、激活、查询和重启打开。真实可用空间的跨任务inventory以及external专用I/O/阶段指标仍未实现。当前Store只执行配置上限与本次计划的保守准入，不能据此宣称第14.5节`required_free`全设备容量公式或外部归并生产门禁已经关闭。
 
 ## 决策
 
@@ -145,7 +147,7 @@ verification receipt记录source snapshot/watermark、逻辑输入/输出数、r
 2. 实现`index-api`外部构建SPI及纯内存fake workspace/source合同测试，不接Engine。
 3. 实现本地受治理workspace、容量/entry、短I/O、清理和崩溃orphan测试。（配置上限、所有权、发布与unwind已完成；全设备可用空间inventory待补）
 4. 实现分页向量run/chunk/多轮merge及Buffered差分oracle；再实现流式directory source。（run/chunk/merge、chunk/fan-in差分、最终data有序cursor/tenant sink、归并内联plan、layout/final双遍摘要复核、tenant layout/branch scratch、direct/hierarchical目录流式差分、metadata及完整workspace三文件差分已完成）
-5. 接入Runtime的一体化build/publish/open和Engine惰性source，移除分页持久构建的全量`Vec/BTreeMap`路径。（Provider/Runtime/Store持久发布与range reopen E2E已完成；Engine惰性source与Catalog在线事务待补）
+5. 接入Runtime的一体化build/publish/open和Engine惰性source，移除分页持久构建的全量`Vec/BTreeMap`路径。（已完成；Engine两遍source、external admission、Ready提交前range open/verify、激活/查询/重启E2E通过）
 6. 执行workspace、集成、E2E、持久盘、并发/故障、x86-64/ARM64与长稳门禁，最后更新README和需求追踪；未取得证据前保持Partial。
 
 ## 后果

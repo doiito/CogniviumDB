@@ -30,6 +30,8 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 
 [ADR-0081](adr/0081-parent-governed-provider-index-memory.md)以独立 `index-runtime` 承接 provider 解码、构建与增量变更的峰值/常驻合同，并从同一进程父池派生子池。`GovernedMutableIndex` 把不可拆分 reservation 与 handle 共享生命周期，Engine 的启动 fallback、持久 generation open、在线 build/reopen、activate/rollback、catch-up 和提交后 apply 都经过同一 runtime。五类内置 provider 缓存经校验的常驻 charge，热路径为 `O(1)`；图制品新写格式用受 decoder 约束的 fixed-size shape header 在分配前验证容量，保留旧格式完整读兼容。
 
+[ADR-0083](adr/0083-governed-external-index-build.md)将超内存持久构建拆为 Provider-neutral source/plan/workspace/receipt SPI、Store-owned同设备staging和算法私有run/merge/final流水线。`engine/indexes/external_source.rs`在同一State读锁下先逐条计算精确shape，再以独立cursor逐条投影，不保留全量delta；`indexes.rs`只负责模式选择以及“发布→VerifiedRange打开/校验→head catch-up→Ready Catalog提交”的事务编排。分页向量的run、layout、branch和三文件producer继续位于独立build子模块，Engine不依赖其临时格式。
+
 [ADR-0071](adr/0071-governed-storage-publication-durability.md)要求 `storage-local` 的不可变 segment staging、Manifest 发布和启动恢复 seal 使用调用方拥有的同设备 governor。`publisher::io` 只封装 namespace/durability 系统调用，内容仍复用共通分块 stream adapter，publication fence 仍单独拥有旧/新 generation 的可见性状态机。history 与 range checkpoint 安装 maintenance context，启动 seal 使用 commit-recovery。
 
 [ADR-0072](adr/0072-governed-bounded-storage-metadata-lifecycle.md)以独立 `metadata_io` 收口 storage root、Manifest/source 校验、目录创建/枚举、capacity、generation 和 orphan/quarantine/reclaim 的 filesystem metadata。调用者拥有 governor 与 workload；directory open 单独准入，随后每 64 entries 重新调度并在总 entry limit 前 fail closed。generation 单遍扫描所有可能冲突前缀，避免 gap 导致的重复全目录访问。purge 用部分成功报告保存已经发生的删除计数，错误与 directory sync 仍保留；该层不解析业务状态，也不改变 publication fence、文件格式、CRC/codec 或 I/O backend。

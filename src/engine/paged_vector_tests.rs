@@ -24,6 +24,15 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
         },
     )
     .unwrap();
+    let build_metrics = db.metrics().unwrap();
+    assert_eq!(
+        build_metrics.index_provider_external_build_admissions_total,
+        1
+    );
+    assert_eq!(
+        build_metrics.index_provider_external_build_rejections_total,
+        0
+    );
     db.activate_index_generation(
         "system",
         "claim-vector",
