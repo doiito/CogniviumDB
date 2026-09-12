@@ -17,6 +17,10 @@ use cognivium_index_api::{
     IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics, IndexVerificationReport,
     IndexWatermark, MutableIndex, QueryCapability, descriptor_digest,
 };
+use cognivium_index_bm25_core::{
+    bm25_term_score, candidate_keys, index_document, matches_phrase, normalize_query_terms,
+    sort_ranked,
+};
 use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
 };
@@ -168,13 +172,15 @@ impl Bm25Index {
                 };
                 let frequency = positions.len() as f32;
                 let document_frequency = postings.len() as f32;
-                let idf = (1.0
-                    + (document_count - document_frequency + 0.5) / (document_frequency + 0.5))
-                    .ln();
-                let denominator = frequency
-                    + self.config.k1
-                        * (1.0 - self.config.b + self.config.b * document_length / average_length);
-                score += idf * (frequency * (self.config.k1 + 1.0)) / denominator;
+                score += bm25_term_score(
+                    document_count,
+                    document_frequency,
+                    frequency,
+                    document_length,
+                    average_length,
+                    self.config.k1,
+                    self.config.b,
+                );
             }
             if !score.is_finite() {
                 return Err(StableError::new(
@@ -184,12 +190,7 @@ impl Bm25Index {
             }
             ranked.push((resource_id(&key.id)?, score));
         }
-        ranked.sort_by(|left, right| {
-            right
-                .1
-                .total_cmp(&left.1)
-                .then_with(|| left.0.cmp(&right.0))
-        });
+        sort_ranked(&mut ranked);
         ranked.truncate(limit);
         self.candidate_set(snapshot, ranked)
     }
@@ -782,53 +783,6 @@ impl IndexProvider for Bm25IndexProvider {
     }
 }
 
-fn index_document(
-    analyzer: &dyn Analyzer,
-    text: &str,
-    source_commit: CommitSeq,
-    max_positions: u32,
-) -> Result<IndexedDocument> {
-    let tokens = analyzer.analyze(text)?;
-    if tokens.len() > usize::try_from(max_positions).unwrap_or(usize::MAX) {
-        return Err(StableError::new(
-            "INDEX_BUILD_LIMIT",
-            "document positions exceed configured limit",
-        ));
-    }
-    let length = tokens
-        .iter()
-        .map(|token| token.position)
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or_else(|| StableError::new("INDEX_BUILD_LIMIT", "document length overflow"))?;
-    let mut terms = BTreeMap::<String, Vec<u32>>::new();
-    for token in tokens {
-        terms.entry(token.term).or_default().push(token.position);
-    }
-    for positions in terms.values_mut() {
-        positions.sort_unstable();
-        positions.dedup();
-    }
-    Ok(IndexedDocument {
-        length,
-        source_commit,
-        terms,
-    })
-}
-
-fn normalize_query_terms(terms: &[String], mode: FullTextMode) -> Vec<String> {
-    if mode == FullTextMode::Phrase {
-        return terms.to_vec();
-    }
-    terms
-        .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
-
 fn live_document_statistics(
     base: &BaseData,
     overlay: &OverlayData,
@@ -928,49 +882,6 @@ fn live_postings(
         }
     }
     values
-}
-
-fn candidate_keys(
-    postings_by_term: &[BTreeMap<DocumentKey, Vec<u32>>],
-    mode: FullTextMode,
-) -> BTreeSet<DocumentKey> {
-    let Some(first) = postings_by_term.first() else {
-        return BTreeSet::new();
-    };
-    let mut keys = first.keys().cloned().collect::<BTreeSet<_>>();
-    for postings in &postings_by_term[1..] {
-        if mode == FullTextMode::Any {
-            keys.extend(postings.keys().cloned());
-        } else {
-            keys.retain(|key| postings.contains_key(key));
-        }
-    }
-    keys
-}
-
-fn matches_phrase(key: &DocumentKey, postings_by_term: &[BTreeMap<DocumentKey, Vec<u32>>]) -> bool {
-    let Some(first) = postings_by_term
-        .first()
-        .and_then(|postings| postings.get(key))
-    else {
-        return false;
-    };
-    first.iter().any(|start| {
-        postings_by_term
-            .iter()
-            .enumerate()
-            .skip(1)
-            .all(|(offset, postings)| {
-                u32::try_from(offset)
-                    .ok()
-                    .and_then(|offset| start.checked_add(offset))
-                    .is_some_and(|position| {
-                        postings
-                            .get(key)
-                            .is_some_and(|positions| positions.binary_search(&position).is_ok())
-                    })
-            })
-    })
 }
 
 fn resource_id(value: &str) -> Result<ResourceId> {
@@ -1307,6 +1218,28 @@ mod tests {
             .build_memory(&descriptor, &config, &values)
             .unwrap();
         let output = build(&provider, descriptor.clone(), &config, &values);
+        let golden_files = [
+            (
+                DOCUMENT_FILE,
+                181,
+                "f7ae34583fcc5663e071006a6f6119007023d84ea114bffaa48cb1d8de23dadb",
+            ),
+            (
+                META_FILE,
+                298,
+                "4d35b484f414570aa783d20f123746ca4973fc090632da74789d8c4162775d0e",
+            ),
+            (
+                POSTING_FILE,
+                746,
+                "127986aed6ffee06226f40a36e8e30cdc219529b8366eb7f819f8db797d92345",
+            ),
+        ];
+        for (name, expected_length, expected_digest) in golden_files {
+            let bytes = output.artifact_files.get(name).unwrap();
+            assert_eq!(bytes.len(), expected_length);
+            assert_eq!(Digest::blake3(bytes).value, expected_digest);
+        }
         let output_ownership = cognivium_index_api::memory::checked_add(
             output.index.resident_memory_bytes().unwrap(),
             cognivium_index_api::memory::artifact_file_map_memory_bytes(

@@ -116,6 +116,12 @@ external build的`retained=0`，peak取chunk、merge和final emit三阶段最大
 5. 实现有界overlay首次document metadata读取、精确统计delta、超限fallback/rebuild。
 6. 接入Engine注册、generation生命周期、backup/restart/E2E；再执行持久ext4回归和目标物理HDD/双原生性能裁决。
 
+## 实施记录
+
+- 2026-09-12：完成步骤2。新增I/O无关的`index-bm25-core`，集中配置规范化、Analyzer文档建模、Any/All/Phrase集合语义、BM25公式和稳定排序；既有eager Provider改为复用该核心。
+- 兼容门禁锁定原fixture的三个artifact文件长度和BLAKE3：documents `181/f7ae3458…dadb`、metadata `298/4d35b484…5d0e`、postings `746/127986ae…2345`；抽取后的字节逐项相同。
+- 公共核心与eager Provider共10项单元测试通过，包含IEEE-754 score位模式、phrase、候选合并、canonical config、反序确定性、open/query等价和结构损坏拒绝；两crate的strict Clippy全target通过。
+
 ## 不采用的方案
 
 - 不压缩现有整文件后宣称分页或低内存完成；

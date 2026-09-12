@@ -388,10 +388,22 @@ dependencies = [
  "cognivium-common",
  "cognivium-index-api",
  "cognivium-index-artifact-local",
+ "cognivium-index-bm25-core",
  "cognivium-types",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "cognivium-index-bm25-core"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -671,6 +683,7 @@ dependencies = [
  "cognivium-index-api",
  "cognivium-index-artifact-local",
  "cognivium-index-bm25",
+ "cognivium-index-bm25-core",
  "cognivium-index-catalog",
  "cognivium-index-graph",
  "cognivium-index-memory",

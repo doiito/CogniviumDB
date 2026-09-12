@@ -1,19 +1,7 @@
 use std::collections::BTreeMap;
 
+pub(crate) use cognivium_index_bm25_core::{DocumentKey, IndexedDocument};
 use cognivium_types::CommitSeq;
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct DocumentKey {
-    pub tenant: String,
-    pub id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct IndexedDocument {
-    pub length: u32,
-    pub source_commit: CommitSeq,
-    pub terms: BTreeMap<String, Vec<u32>>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BaseDocument {
