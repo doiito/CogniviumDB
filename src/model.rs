@@ -9,8 +9,9 @@ pub use cognivium_index_catalog::{
 pub use cognivium_query::{ExplainMode, LogicalOperator, PhysicalOperator, StatisticsSource};
 pub use cognivium_resource_api::{
     ExecutionReceipt, ExecutionReceiptWriteRequest, ExternalProvenanceRef, ManagedWriteResponse,
-    MemoryKind, MemoryRecord, MemoryWriteRequest, ProvenanceWriteRequest, ResourceFilter,
-    ResourceObject, ResourcePayload, ResourceSearchRequest, ResourceWriteRequest,
+    MemoryKind, MemoryRecord, MemorySearchRequest, MemorySearchResponse, MemorySearchTrace,
+    MemoryTextMode, MemoryWriteRequest, ProvenanceWriteRequest, ResourceFilter, ResourceObject,
+    ResourcePayload, ResourceSearchRequest, ResourceWriteRequest,
 };
 pub use cognivium_semantic::ProcessedDocument;
 pub use cognivium_semantic::{

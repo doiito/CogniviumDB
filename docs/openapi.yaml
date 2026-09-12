@@ -373,6 +373,36 @@ paths:
       security: [{ bearerAuth: [] }]
       responses:
         "200": { description: Non-expired tenant memory records }
+  /v1/memories/search:
+    post:
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                agent_id: { type: string, maxLength: 4096 }
+                kinds:
+                  type: array
+                  maxItems: 4
+                  uniqueItems: true
+                  items: { type: string, enum: [working, episodic, procedural, reflective] }
+                text: { type: string, minLength: 1, maxLength: 1048576 }
+                text_mode: { type: string, enum: [any, all], default: all }
+                event_from: { type: integer, format: int64 }
+                event_to: { type: integer, format: int64 }
+                snapshot_seq: { type: integer, format: int64, minimum: 0 }
+                effective_at: { type: integer, format: int64 }
+                limit: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+                max_candidates: { type: integer, minimum: 1, maximum: 100000, default: 10000 }
+                deadline_ms: { type: integer, minimum: 1, maximum: 30000, default: 1000 }
+                trace: { type: boolean, default: false }
+      responses:
+        "200": { description: Versioned tenant memory after TTL, text and event-time authority filtering }
+        "408": { description: Deadline exceeded without partial results }
+        "503": { description: Candidate budget exceeded without partial results }
   /v1/memories/{id}:
     delete:
       security: [{ bearerAuth: [] }]

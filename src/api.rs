@@ -108,6 +108,7 @@ pub fn router_with_authorizer(
             get(get_resource).delete(delete_resource),
         )
         .route("/v1/memories", post(upsert_memory).get(memories))
+        .route("/v1/memories/search", post(search_memories))
         .route("/v1/memories/{id}", delete(delete_memory))
         .route("/v1/provenance/refs", post(register_provenance))
         .route("/v1/provenance/refs/{id}", get(get_provenance))
@@ -638,6 +639,14 @@ async fn memories(
     Ok(Json(state.db.memories(tenant, query.agent_id.as_deref())?))
 }
 
+async fn search_memories(
+    State(state): State<AppState>,
+    auth: MemoryRead,
+    Json(request): Json<MemorySearchRequest>,
+) -> Result<Json<MemorySearchResponse>, ApiError> {
+    Ok(Json(state.db.search_memories(auth.tenant(), &request)?))
+}
+
 async fn delete_memory(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1018,6 +1027,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory_search_is_versioned_and_reader_authorized_over_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        db.upsert_memory(
+            "tenant-a",
+            "memory-http",
+            &MemoryWriteRequest {
+                id: Some("memory-http".into()),
+                kind: MemoryKind::Episodic,
+                agent_id: "agent-http".into(),
+                content: serde_json::json!({"result": "ok"}),
+                text: "completed inspection".into(),
+                source_digest: Some("sha256:12345678".into()),
+                provenance_ids: Vec::new(),
+                event_time: Some(123),
+                expires_at: None,
+                expected_version: None,
+            },
+        )
+        .unwrap();
+        let app = router(
+            db,
+            ApiKeys::parse("reader-key=tenant-a|roles=reader").unwrap(),
+            4_096,
+        );
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/memories/search")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer reader-key")
+            .body(Body::from(
+                r#"{"agent_id":"agent-http","text":"inspection","event_from":123,"event_to":124,"trace":true}"#,
+            ))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 4_096).await.unwrap();
+        let response: MemorySearchResponse = serde_json::from_slice(&body).unwrap();
+        assert_eq!(response.records.len(), 1);
+        assert_eq!(response.records[0].id, "memory-http");
+        assert_eq!(
+            response.trace.unwrap().access_operator,
+            "authority_version_scan"
+        );
+    }
+
+    #[tokio::test]
     async fn missing_or_malformed_credentials_are_uniform_unauthorized_responses() {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
@@ -1164,6 +1220,7 @@ mod tests {
             ("DELETE", "/v1/resources/resource-1"),
             ("POST", "/v1/memories"),
             ("GET", "/v1/memories"),
+            ("POST", "/v1/memories/search"),
             ("DELETE", "/v1/memories/memory-1"),
             ("POST", "/v1/provenance/refs"),
             ("GET", "/v1/provenance/refs/ref-1"),

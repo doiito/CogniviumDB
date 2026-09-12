@@ -169,7 +169,7 @@ const fn default_limit() -> usize {
     100
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryKind {
     Working,
@@ -191,6 +191,8 @@ pub struct MemoryWriteRequest {
     pub source_digest: Option<String>,
     #[serde(default)]
     pub provenance_ids: Vec<String>,
+    #[serde(default)]
+    pub event_time: Option<TimestampMillis>,
     #[serde(default)]
     pub expires_at: Option<TimestampMillis>,
     #[serde(default)]
@@ -239,11 +241,131 @@ pub struct MemoryRecord {
     pub text: String,
     pub source_digest: Option<String>,
     pub provenance_ids: Vec<String>,
+    #[serde(default)]
+    pub event_time: Option<TimestampMillis>,
     pub expires_at: Option<TimestampMillis>,
     pub version: u64,
     pub system_from: u64,
     pub system_to: Option<u64>,
     pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryTextMode {
+    Any,
+    #[default]
+    All,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MemorySearchRequest {
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub kinds: Vec<MemoryKind>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub text_mode: MemoryTextMode,
+    #[serde(default)]
+    pub event_from: Option<TimestampMillis>,
+    #[serde(default)]
+    pub event_to: Option<TimestampMillis>,
+    #[serde(default)]
+    pub snapshot_seq: Option<u64>,
+    #[serde(default)]
+    pub effective_at: Option<TimestampMillis>,
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+    #[serde(default = "default_memory_max_candidates")]
+    pub max_candidates: usize,
+    #[serde(default = "default_memory_deadline_ms")]
+    pub deadline_ms: u64,
+    #[serde(default)]
+    pub trace: bool,
+}
+
+impl Default for MemorySearchRequest {
+    fn default() -> Self {
+        Self {
+            agent_id: None,
+            kinds: Vec::new(),
+            text: None,
+            text_mode: MemoryTextMode::All,
+            event_from: None,
+            event_to: None,
+            snapshot_seq: None,
+            effective_at: None,
+            limit: default_limit(),
+            max_candidates: default_memory_max_candidates(),
+            deadline_ms: default_memory_deadline_ms(),
+            trace: false,
+        }
+    }
+}
+
+impl MemorySearchRequest {
+    pub fn validate(&self) -> Result<()> {
+        if let Some(agent_id) = &self.agent_id {
+            non_empty(agent_id, "agent ID")?;
+        }
+        if self.kinds.len() > 4 {
+            return Err(invalid("memory kinds exceed the supported set"));
+        }
+        let mut kinds = self.kinds.clone();
+        kinds.sort_unstable();
+        kinds.dedup();
+        if kinds.len() != self.kinds.len() {
+            return Err(invalid("memory kinds cannot contain duplicates"));
+        }
+        if let Some(text) = &self.text
+            && (text.trim().is_empty() || text.len() > 1024 * 1024)
+        {
+            return Err(invalid("memory search text is empty or exceeds 1 MiB"));
+        }
+        if let (Some(start), Some(end)) = (self.event_from, self.event_to)
+            && start >= end
+        {
+            return Err(invalid("memory event range must be non-empty"));
+        }
+        if self.limit == 0 || self.limit > 1_000 {
+            return Err(invalid("memory search limit must be within 1..1000"));
+        }
+        if self.max_candidates == 0 || self.max_candidates > 100_000 {
+            return Err(invalid("memory max_candidates must be within 1..100000"));
+        }
+        if self.deadline_ms == 0 || self.deadline_ms > 30_000 {
+            return Err(invalid("memory deadline_ms must be within 1..30000"));
+        }
+        Ok(())
+    }
+}
+
+const fn default_memory_max_candidates() -> usize {
+    10_000
+}
+
+const fn default_memory_deadline_ms() -> u64 {
+    1_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemorySearchTrace {
+    pub access_operator: String,
+    pub authority_examined: usize,
+    pub authority_matched: usize,
+    pub expired_filtered: usize,
+    pub fallback_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MemorySearchResponse {
+    pub snapshot_seq: u64,
+    pub effective_at: TimestampMillis,
+    pub records: Vec<MemoryRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<MemorySearchTrace>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -382,6 +504,7 @@ mod tests {
             text: String::new(),
             source_digest: None,
             provenance_ids: Vec::new(),
+            event_time: None,
             expires_at: Some(99),
             expected_version: None,
         };

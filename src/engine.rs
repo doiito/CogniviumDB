@@ -85,6 +85,9 @@ mod initialization;
 #[cfg(test)]
 mod initialization_tests;
 mod knowledge;
+mod memory;
+#[cfg(test)]
+mod memory_tests;
 mod operations;
 #[cfg(test)]
 mod paged_vector_tests;
