@@ -1,0 +1,798 @@
+{
+  "cases": [
+    {
+      "artifact_bytes": 28514774,
+      "build_ns": 98992500,
+      "compression": "raw",
+      "data_bytes": 28514048,
+      "distribution": "compressible",
+      "exact_query": {
+        "p50_ns": 22310500,
+        "p95_ns": 23794400,
+        "p99_ns": 23895700,
+        "samples_ns": [
+          21773000,
+          22098500,
+          22747900,
+          23895700,
+          22667100,
+          21946400,
+          22243300,
+          22051900,
+          23282500,
+          23659900,
+          22300501,
+          22303400,
+          21850100,
+          22645400,
+          23794400,
+          22369000,
+          22128400,
+          22194500,
+          22250100,
+          23545600,
+          23297800,
+          22445300,
+          22279700,
+          22012100,
+          22656900,
+          23625401,
+          22764500,
+          22434600,
+          22310500,
+          22087100
+        ]
+      },
+      "name": "compressible-raw",
+      "process": {
+        "high_water_kib": 118200,
+        "major_faults": 0,
+        "minor_faults": 13409,
+        "read_calls": 13625,
+        "storage_read_bytes": 0,
+        "storage_write_bytes": 28528640,
+        "system_ticks": 17,
+        "user_ticks": 88,
+        "write_calls": 224
+      },
+      "query_read_amplification": 1.000000701408653,
+      "query_source_bytes_per_scan": 28514068.0,
+      "query_source_usage": {
+        "read_bytes": 855422040,
+        "read_calls": 6570,
+        "read_errors": 0
+      },
+      "range_snapshot_source_usage": {
+        "read_bytes": 28514774,
+        "read_calls": 220,
+        "read_errors": 0
+      },
+      "result_digest": {
+        "algorithm": "blake3",
+        "value": "173201b97cfaf4401cb6bf823ce86c0a362e68dc01ee6b3be721dcbd0db21020"
+      },
+      "runtime_peak_bytes": 421818720,
+      "source_backends": [
+        "governed_file_positioned"
+      ],
+      "streaming_publish_ns": 575694601,
+      "verified_range_plus_provider_open": {
+        "p50_ns": 7055600,
+        "p95_ns": 7829300,
+        "p99_ns": 8341600,
+        "samples_ns": [
+          8341600,
+          7829300,
+          7548000,
+          7515000,
+          7389100,
+          7621700,
+          7463400,
+          7632800,
+          7540500,
+          7602100,
+          7023400,
+          6785400,
+          6750900,
+          6749300,
+          6582700,
+          6690801,
+          6804700,
+          6938900,
+          6826400,
+          6704000,
+          7027400,
+          7055600,
+          7545500,
+          7575800,
+          7561900,
+          7596000,
+          7388000,
+          7049100,
+          6760500,
+          6658900
+        ]
+      }
+    },
+    {
+      "artifact_bytes": 746576,
+      "build_ns": 94433400,
+      "compression": "adaptive_lz4_fast",
+      "data_bytes": 745838,
+      "distribution": "compressible",
+      "exact_query": {
+        "p50_ns": 20718000,
+        "p95_ns": 22103301,
+        "p99_ns": 22303900,
+        "samples_ns": [
+          21617500,
+          20772500,
+          20588300,
+          20603400,
+          20692100,
+          21153600,
+          21628900,
+          21037700,
+          20496200,
+          20512000,
+          20573200,
+          20745900,
+          20841800,
+          20718000,
+          20856500,
+          22103301,
+          20563400,
+          22303900,
+          20775000,
+          20551600,
+          20769800,
+          20548100,
+          20545000,
+          21034900,
+          20819100,
+          20731800,
+          20574100,
+          20561500,
+          20493200,
+          20618900
+        ]
+      },
+      "name": "compressible-adaptivelz4fast",
+      "process": {
+        "high_water_kib": 118984,
+        "major_faults": 0,
+        "minor_faults": 6846,
+        "read_calls": 7053,
+        "storage_read_bytes": 0,
+        "storage_write_bytes": 761856,
+        "system_ticks": 2,
+        "user_ticks": 76,
+        "write_calls": 224
+      },
+      "query_read_amplification": 1.000026815474674,
+      "query_source_bytes_per_scan": 745858.0,
+      "query_source_usage": {
+        "read_bytes": 22375740,
+        "read_calls": 6570,
+        "read_errors": 0
+      },
+      "range_snapshot_source_usage": {
+        "read_bytes": 746576,
+        "read_calls": 8,
+        "read_errors": 0
+      },
+      "result_digest": {
+        "algorithm": "blake3",
+        "value": "173201b97cfaf4401cb6bf823ce86c0a362e68dc01ee6b3be721dcbd0db21020"
+      },
+      "runtime_peak_bytes": 421818720,
+      "source_backends": [
+        "governed_file_positioned"
+      ],
+      "streaming_publish_ns": 151128601,
+      "verified_range_plus_provider_open": {
+        "p50_ns": 214300,
+        "p95_ns": 346700,
+        "p99_ns": 462600,
+        "samples_ns": [
+          462600,
+          346700,
+          257000,
+          224300,
+          230900,
+          238100,
+          217200,
+          221900,
+          215300,
+          208000,
+          225600,
+          223000,
+          215800,
+          208800,
+          208800,
+          210100,
+          203200,
+          210900,
+          213500,
+          205200,
+          218300,
+          228600,
+          204200,
+          214300,
+          212900,
+          209000,
+          209200,
+          195400,
+          202200,
+          220800
+        ]
+      }
+    },
+    {
+      "artifact_bytes": 311756,
+      "build_ns": 77340201,
+      "compression": "adaptive_zstd_level1",
+      "data_bytes": 311015,
+      "distribution": "compressible",
+      "exact_query": {
+        "p50_ns": 21940000,
+        "p95_ns": 22971900,
+        "p99_ns": 25550900,
+        "samples_ns": [
+          25550900,
+          21530300,
+          22100300,
+          22233800,
+          22204300,
+          22243300,
+          22324800,
+          22805500,
+          22275599,
+          22971900,
+          22122500,
+          22041300,
+          21862300,
+          22247800,
+          22033500,
+          22132800,
+          21880900,
+          21877300,
+          21940000,
+          22011900,
+          21318200,
+          20224500,
+          20752800,
+          20838300,
+          20690300,
+          21731200,
+          20771700,
+          20532600,
+          20532400,
+          20662700
+        ]
+      },
+      "name": "compressible-adaptivezstdlevel1",
+      "process": {
+        "high_water_kib": 119312,
+        "major_faults": 0,
+        "minor_faults": 7,
+        "read_calls": 6960,
+        "storage_read_bytes": 0,
+        "storage_write_bytes": 323584,
+        "system_ticks": 0,
+        "user_ticks": 78,
+        "write_calls": 224
+      },
+      "query_read_amplification": 1.0000643055801166,
+      "query_source_bytes_per_scan": 311035.0,
+      "query_source_usage": {
+        "read_bytes": 9331050,
+        "read_calls": 6570,
+        "read_errors": 0
+      },
+      "range_snapshot_source_usage": {
+        "read_bytes": 311756,
+        "read_calls": 5,
+        "read_errors": 0
+      },
+      "result_digest": {
+        "algorithm": "blake3",
+        "value": "173201b97cfaf4401cb6bf823ce86c0a362e68dc01ee6b3be721dcbd0db21020"
+      },
+      "runtime_peak_bytes": 421818720,
+      "source_backends": [
+        "governed_file_positioned"
+      ],
+      "streaming_publish_ns": 66783200,
+      "verified_range_plus_provider_open": {
+        "p50_ns": 95500,
+        "p95_ns": 119800,
+        "p99_ns": 256500,
+        "samples_ns": [
+          256500,
+          112100,
+          100500,
+          108900,
+          96300,
+          93300,
+          92100,
+          91600,
+          96000,
+          95500,
+          95400,
+          119800,
+          98900,
+          104900,
+          99300,
+          103600,
+          99900,
+          96900,
+          95200,
+          95200,
+          95200,
+          94900,
+          95300,
+          103000,
+          98800,
+          95500,
+          94800,
+          95100,
+          95000,
+          94800
+        ]
+      }
+    },
+    {
+      "artifact_bytes": 28514774,
+      "build_ns": 78879199,
+      "compression": "raw",
+      "data_bytes": 28514048,
+      "distribution": "incompressible",
+      "exact_query": {
+        "p50_ns": 19864800,
+        "p95_ns": 20542800,
+        "p99_ns": 23982000,
+        "samples_ns": [
+          19689200,
+          19684200,
+          19755500,
+          19969900,
+          20119000,
+          19864800,
+          20057200,
+          19729700,
+          19818000,
+          19954200,
+          19890200,
+          19726700,
+          19907400,
+          19729500,
+          19754499,
+          20174000,
+          19790400,
+          19684400,
+          19591600,
+          20109500,
+          19919300,
+          20113300,
+          20542800,
+          19881700,
+          20376000,
+          20161700,
+          19837700,
+          23982000,
+          19809000,
+          19825900
+        ]
+      },
+      "name": "incompressible-raw",
+      "process": {
+        "high_water_kib": 119324,
+        "major_faults": 0,
+        "minor_faults": 3,
+        "read_calls": 13625,
+        "storage_read_bytes": 0,
+        "storage_write_bytes": 28528640,
+        "system_ticks": 14,
+        "user_ticks": 80,
+        "write_calls": 224
+      },
+      "query_read_amplification": 1.000000701408653,
+      "query_source_bytes_per_scan": 28514068.0,
+      "query_source_usage": {
+        "read_bytes": 855422040,
+        "read_calls": 6570,
+        "read_errors": 0
+      },
+      "range_snapshot_source_usage": {
+        "read_bytes": 28514774,
+        "read_calls": 220,
+        "read_errors": 0
+      },
+      "result_digest": {
+        "algorithm": "blake3",
+        "value": "1307948a6a4f6c1954a9c90bf98b14378ec5c0969f6d4016bf7850007d47fdad"
+      },
+      "runtime_peak_bytes": 421818720,
+      "source_backends": [
+        "governed_file_positioned"
+      ],
+      "streaming_publish_ns": 473790799,
+      "verified_range_plus_provider_open": {
+        "p50_ns": 7126600,
+        "p95_ns": 7670800,
+        "p99_ns": 8003200,
+        "samples_ns": [
+          7670800,
+          8003200,
+          7390900,
+          7025100,
+          7034000,
+          6962600,
+          6971700,
+          7243300,
+          7011900,
+          7226400,
+          7222300,
+          7268700,
+          7027800,
+          6973100,
+          7153500,
+          7051400,
+          6919000,
+          6823400,
+          7240100,
+          7371200,
+          7341300,
+          7126600,
+          6992600,
+          6947200,
+          6850900,
+          7029000,
+          7210100,
+          7362400,
+          7287500,
+          7212600
+        ]
+      }
+    },
+    {
+      "artifact_bytes": 28514788,
+      "build_ns": 76210200,
+      "compression": "adaptive_lz4_fast",
+      "data_bytes": 28514048,
+      "distribution": "incompressible",
+      "exact_query": {
+        "p50_ns": 19964400,
+        "p95_ns": 20648300,
+        "p99_ns": 20705300,
+        "samples_ns": [
+          19776800,
+          20040400,
+          20522100,
+          19961100,
+          19699900,
+          20081900,
+          20705300,
+          20648300,
+          19821200,
+          19942000,
+          20041000,
+          20012700,
+          19776600,
+          20080200,
+          20124400,
+          19916200,
+          19966400,
+          20177900,
+          19964400,
+          19959400,
+          20041400,
+          19912600,
+          19897999,
+          19901800,
+          20002000,
+          19792500,
+          19814900,
+          19536000,
+          20128100,
+          20316200
+        ]
+      },
+      "name": "incompressible-adaptivelz4fast",
+      "process": {
+        "high_water_kib": 119336,
+        "major_faults": 0,
+        "minor_faults": 3,
+        "read_calls": 13625,
+        "storage_read_bytes": 0,
+        "storage_write_bytes": 28528640,
+        "system_ticks": 13,
+        "user_ticks": 83,
+        "write_calls": 224
+      },
+      "query_read_amplification": 1.000000701408653,
+      "query_source_bytes_per_scan": 28514068.0,
+      "query_source_usage": {
+        "read_bytes": 855422040,
+        "read_calls": 6570,
+        "read_errors": 0
+      },
+      "range_snapshot_source_usage": {
+        "read_bytes": 28514788,
+        "read_calls": 220,
+        "read_errors": 0
+      },
+      "result_digest": {
+        "algorithm": "blake3",
+        "value": "1307948a6a4f6c1954a9c90bf98b14378ec5c0969f6d4016bf7850007d47fdad"
+      },
+      "runtime_peak_bytes": 421818720,
+      "source_backends": [
+        "governed_file_positioned"
+      ],
+      "streaming_publish_ns": 475022799,
+      "verified_range_plus_provider_open": {
+        "p50_ns": 6915100,
+        "p95_ns": 7915200,
+        "p99_ns": 9591200,
+        "samples_ns": [
+          7756900,
+          7915200,
+          9591200,
+          7311600,
+          7210900,
+          6994900,
+          6830600,
+          7084400,
+          7142300,
+          7293300,
+          7098600,
+          6896400,
+          6768300,
+          6801600,
+          6919400,
+          6849700,
+          6939400,
+          6929000,
+          6915100,
+          6906399,
+          6854800,
+          6904800,
+          6904100,
+          7030700,
+          6952700,
+          6866900,
+          6766100,
+          6706900,
+          6744100,
+          6775400
+        ]
+      }
+    },
+    {
+      "artifact_bytes": 21995683,
+      "build_ns": 77698800,
+      "compression": "adaptive_zstd_level1",
+      "data_bytes": 21994940,
+      "distribution": "incompressible",
+      "exact_query": {
+        "p50_ns": 32689400,
+        "p95_ns": 33469000,
+        "p99_ns": 33562000,
+        "samples_ns": [
+          32522500,
+          32700400,
+          32388900,
+          32536000,
+          32748900,
+          32827200,
+          33185200,
+          32485199,
+          32649400,
+          32313200,
+          32577900,
+          32329000,
+          32480800,
+          32736500,
+          32689400,
+          32917200,
+          32281800,
+          32486200,
+          32470000,
+          32855700,
+          32978300,
+          32799600,
+          32582699,
+          33038500,
+          33213800,
+          32835600,
+          33562000,
+          33469000,
+          32700500,
+          32652300
+        ]
+      },
+      "name": "incompressible-adaptivezstdlevel1",
+      "process": {
+        "high_water_kib": 119344,
+        "major_faults": 0,
+        "minor_faults": 2,
+        "read_calls": 12075,
+        "storage_read_bytes": 0,
+        "storage_write_bytes": 22007808,
+        "system_ticks": 9,
+        "user_ticks": 123,
+        "write_calls": 224
+      },
+      "query_read_amplification": 1.0000009093000481,
+      "query_source_bytes_per_scan": 21994960.0,
+      "query_source_usage": {
+        "read_bytes": 659848800,
+        "read_calls": 6570,
+        "read_errors": 0
+      },
+      "range_snapshot_source_usage": {
+        "read_bytes": 21995683,
+        "read_calls": 170,
+        "read_errors": 0
+      },
+      "result_digest": {
+        "algorithm": "blake3",
+        "value": "1307948a6a4f6c1954a9c90bf98b14378ec5c0969f6d4016bf7850007d47fdad"
+      },
+      "runtime_peak_bytes": 421818720,
+      "source_backends": [
+        "governed_file_positioned"
+      ],
+      "streaming_publish_ns": 372439199,
+      "verified_range_plus_provider_open": {
+        "p50_ns": 5042600,
+        "p95_ns": 6608000,
+        "p99_ns": 8653800,
+        "samples_ns": [
+          8653800,
+          5529500,
+          5275300,
+          4875500,
+          4926100,
+          4893900,
+          5376200,
+          6608000,
+          5879200,
+          5734400,
+          5735300,
+          5379700,
+          5051400,
+          4940900,
+          4980400,
+          5151700,
+          5110900,
+          5104600,
+          5034700,
+          4994300,
+          5171200,
+          5074700,
+          4922000,
+          4787600,
+          4952500,
+          4907600,
+          4789800,
+          5039300,
+          5042600,
+          4930500
+        ]
+      }
+    }
+  ],
+  "decoded_page_bytes": 262144,
+  "dimension": 64,
+  "documents": 100000,
+  "environment": {
+    "architecture": "x86_64",
+    "benchmark_root": "/dev-data/ai-test/project_report/td_agent/CogniviumDB/.e2e-tmp",
+    "cache_state": "range-open samples rotate file handles but do not evict host page cache; query samples are warm",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8",
+    "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Core(TM) i9-14900KF\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                6374.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves umip gfni vaes vpclmulqdq rdpid fsrm md_clear flush_l1d arch_capabilities\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                32 MiB (16 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+    "crc32": {
+      "backend": "x86_pclmulqdq",
+      "fallback_reason": null,
+      "hardware_available": true,
+      "policy": "auto"
+    },
+    "devices": "NAME   TYPE   SIZE ROTA MODEL\nsda    disk 356.9M    1 Virtual Disk\nsdb    disk 159.4M    1 Virtual Disk\nsdc    disk    24G    1 Virtual Disk\nsdd    disk   3.4T    1 Virtual Disk\n└─sdd1 part   3.4T    1 \nsde    disk     1T    1 Virtual Disk",
+    "filesystem": "ext2/ext3",
+    "hardware_counters": "not collected",
+    "host_exclusive": false,
+    "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+    "mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "timestamp": "2026-09-12T03:45:18Z"
+  },
+  "excluded_user_worktree_paths": [
+    ".gitignore"
+  ],
+  "implementation_revision": "bcbdf86cb595a8a4ef5f226620df2c4cfab0caea",
+  "invariants": "all codecs return the same canonical top-k digest for each data distribution; query memory is released; source byte accounting is monotonic",
+  "limitations": [
+    "a ROTA=1 virtual disk is not a certified physical HDD",
+    "no privileged host cache eviction; physical read counters may remain zero",
+    "single process and single query concurrency; rebuild/backup interference is not covered",
+    "native ARM64 CI covers correctness but this report only describes the executing architecture",
+    "one build/publication observation per case is setup evidence, not a latency distribution"
+  ],
+  "paired_codec_comparisons": [
+    {
+      "artifact_byte_ratio": 0.026182076701712593,
+      "candidate": "compressible-adaptivelz4fast",
+      "distribution": "compressible",
+      "open_relative_change_ci95": {
+        "lower": -0.9700435888484302,
+        "mean_relative_change": -0.9684351226656631,
+        "replicates": 2000,
+        "upper": -0.9662953126884308
+      },
+      "query_relative_change_ci95": {
+        "lower": -0.08884955469356953,
+        "mean_relative_change": -0.07563709729115738,
+        "replicates": 2000,
+        "upper": -0.06231794850210277
+      }
+    },
+    {
+      "artifact_byte_ratio": 0.010933139431510136,
+      "candidate": "compressible-adaptivezstdlevel1",
+      "distribution": "compressible",
+      "open_relative_change_ci95": {
+        "lower": -0.9865437631216853,
+        "mean_relative_change": -0.9856651100795888,
+        "replicates": 2000,
+        "upper": -0.9843196029130771
+      },
+      "query_relative_change_ci95": {
+        "lower": -0.051838231394603466,
+        "mean_relative_change": -0.033556472568889946,
+        "replicates": 2000,
+        "upper": -0.013956550788640476
+      }
+    },
+    {
+      "artifact_byte_ratio": 1.0000004909735565,
+      "candidate": "incompressible-adaptivelz4fast",
+      "distribution": "incompressible",
+      "open_relative_change_ci95": {
+        "lower": -0.030006317060023924,
+        "mean_relative_change": -0.010618730656700204,
+        "replicates": 2000,
+        "upper": 0.0161204310337766
+      },
+      "query_relative_change_ci95": {
+        "lower": -0.015513582599985708,
+        "mean_relative_change": -0.00008015637115071176,
+        "replicates": 2000,
+        "upper": 0.011445898065379108
+      }
+    },
+    {
+      "artifact_byte_ratio": 0.7713784790999921,
+      "candidate": "incompressible-adaptivezstdlevel1",
+      "distribution": "incompressible",
+      "open_relative_change_ci95": {
+        "lower": -0.2889867505216877,
+        "mean_relative_change": -0.2617170894859785,
+        "replicates": 2000,
+        "upper": -0.22711332971097192
+      },
+      "query_relative_change_ci95": {
+        "lower": 0.6152596447993818,
+        "mean_relative_change": 0.6344901159948546,
+        "replicates": 2000,
+        "upper": 0.6474543300059729
+      }
+    }
+  ],
+  "samples_per_open_and_query_case": 30,
+  "schema": "cognivium-paged-vector-hdd-v1",
+  "source_dirty": false,
+  "timed_scope": "build once; streaming publication once; 30 verified range-open plus provider-open rotations; 30 exact single-tenant warm scans",
+  "validation_tier": "hdd-regression"
+}
