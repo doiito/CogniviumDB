@@ -1,0 +1,477 @@
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use cognivium_common::stream_io::DigestingWriter;
+use cognivium_common::{Digest, Result};
+use cognivium_index_api::memory::index_delta_memory_bytes;
+use cognivium_index_api::{
+    ArtifactBuildWorkspace, ArtifactFile, ArtifactFileEmitter, ArtifactManifest,
+    ArtifactManifestBody, ArtifactManifestSeed, ExternalBuildPlan, ExternalBuildSourceShape,
+    ExternalIndexBuildOutput, ExternalIndexBuilder, ExternalPublishedArtifacts, IndexDelta,
+    IndexDeltaSource, ScratchArtifact, ScratchId,
+};
+use cognivium_resource_governor::IoContext;
+use cognivium_resource_governor::stream_io::GovernedWriter;
+use cognivium_types::CommitSeq;
+use uuid::Uuid;
+
+use crate::emitter_io::BoundedWriter;
+use crate::file_source::GovernedArtifactSource;
+use crate::{
+    LocalArtifactStore, MANIFEST_FILE, MAX_ARTIFACT_FILES, MAX_MANIFEST_BYTES, error, io_error,
+    json_error, validate_digest, validate_filename, validate_key,
+};
+
+#[derive(Debug, Clone)]
+struct ScratchEntry {
+    path: PathBuf,
+    metadata: ArtifactFile,
+}
+
+struct OwnedStaging<'a> {
+    store: &'a LocalArtifactStore,
+    path: PathBuf,
+    context: IoContext,
+}
+
+impl Drop for OwnedStaging<'_> {
+    fn drop(&mut self) {
+        if self.path.exists() {
+            let _ = crate::io::metadata(&self.store.device_io, self.context, || {
+                fs::remove_dir_all(&self.path)
+            });
+        }
+    }
+}
+
+#[derive(Debug)]
+struct LocalExternalWorkspace<'a> {
+    store: &'a LocalArtifactStore,
+    directory: &'a Path,
+    context: IoContext,
+    plan: ExternalBuildPlan,
+    next_scratch: u64,
+    scratch: BTreeMap<ScratchId, ScratchEntry>,
+    scratch_bytes: u64,
+    scratch_peak_bytes: u64,
+    scratch_peak_entries: u32,
+    final_declared_bytes: u64,
+    final_bytes: u64,
+    finals: BTreeMap<String, ArtifactFile>,
+}
+
+impl<'a> LocalExternalWorkspace<'a> {
+    fn new(
+        store: &'a LocalArtifactStore,
+        directory: &'a Path,
+        context: IoContext,
+        plan: ExternalBuildPlan,
+    ) -> Self {
+        Self {
+            store,
+            directory,
+            context,
+            plan,
+            next_scratch: 0,
+            scratch: BTreeMap::new(),
+            scratch_bytes: 0,
+            scratch_peak_bytes: 0,
+            scratch_peak_entries: 0,
+            final_declared_bytes: 0,
+            final_bytes: 0,
+            finals: BTreeMap::new(),
+        }
+    }
+
+    fn emit(
+        &self,
+        path: &Path,
+        maximum: u64,
+        emitter: &mut dyn ArtifactFileEmitter,
+        durable: bool,
+    ) -> Result<ArtifactFile> {
+        let result = (|| {
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(io_error)?;
+            let governed = GovernedWriter::new(file, self.store.device_io.clone(), self.context);
+            let digesting = DigestingWriter::new(governed);
+            let mut bounded = BoundedWriter::new(digesting, maximum);
+            emitter.emit(&mut bounded)?;
+            bounded.flush().map_err(io_error)?;
+            let (governed, digest, bytes) = bounded.finish().finish();
+            let file: File = governed.into_inner();
+            if durable {
+                #[cfg(test)]
+                self.store
+                    .maybe_fail(crate::PublishFailurePoint::FileSync)?;
+                crate::io::metadata(&self.store.device_io, self.context, || file.sync_all())?;
+            }
+            Ok(ArtifactFile {
+                bytes,
+                digest: Digest::from_blake3_bytes(digest),
+            })
+        })();
+        if result.is_err() {
+            let _ = crate::io::metadata(&self.store.device_io, self.context, || {
+                fs::remove_file(path)
+            });
+        }
+        result
+    }
+
+    fn finish(
+        self,
+        output: &ExternalIndexBuildOutput,
+    ) -> Result<(BTreeMap<String, ArtifactFile>, u64)> {
+        if !self.scratch.is_empty()
+            || self.scratch_bytes != 0
+            || self.finals.len() != self.plan.final_file_count as usize
+            || self.final_bytes != output.receipt.final_bytes
+            || self.finals.len() as u32 != output.receipt.final_file_count
+            || self.scratch_peak_bytes != output.receipt.scratch_peak_bytes
+            || self.scratch_peak_entries != output.receipt.scratch_peak_entries
+            || output.verification.checked_files != self.plan.final_file_count
+        {
+            return Err(error(
+                "ARTIFACT_EXTERNAL_BUILD_CONTRACT",
+                "external builder receipt does not match workspace ownership",
+            ));
+        }
+        Ok((self.finals, self.final_bytes))
+    }
+}
+
+impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
+    fn write_scratch(&mut self, emitter: &mut dyn ArtifactFileEmitter) -> Result<ScratchArtifact> {
+        let maximum = emitter.maximum_bytes();
+        let admitted_bytes = self
+            .scratch_bytes
+            .checked_add(maximum)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch byte admission overflow"))?;
+        let admitted_entries = u32::try_from(self.scratch.len())
+            .ok()
+            .and_then(|count| count.checked_add(1))
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch entry admission overflow"))?;
+        if maximum == 0
+            || maximum > self.store.max_file_bytes
+            || admitted_bytes > self.plan.maximum_scratch_bytes
+            || admitted_entries > self.plan.maximum_scratch_entries
+        {
+            return Err(error(
+                "ARTIFACT_LIMIT",
+                "scratch emitter exceeds its frozen external build plan",
+            ));
+        }
+        self.next_scratch = self
+            .next_scratch
+            .checked_add(1)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch identity exhausted"))?;
+        let id = ScratchId::from_workspace(self.next_scratch);
+        let path = self
+            .directory
+            .join(format!(".scratch-{:020}.run", id.value()));
+        #[cfg(test)]
+        self.store
+            .maybe_fail(crate::PublishFailurePoint::ScratchWrite)?;
+        let metadata = self.emit(&path, maximum, emitter, false)?;
+        self.scratch_bytes = self
+            .scratch_bytes
+            .checked_add(metadata.bytes)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch byte count overflow"))?;
+        self.scratch_peak_bytes = self.scratch_peak_bytes.max(self.scratch_bytes);
+        self.scratch_peak_entries = self.scratch_peak_entries.max(admitted_entries);
+        self.scratch.insert(
+            id,
+            ScratchEntry {
+                path,
+                metadata: metadata.clone(),
+            },
+        );
+        let source = self.open_scratch(id)?.source;
+        Ok(ScratchArtifact {
+            id,
+            bytes: metadata.bytes,
+            digest: metadata.digest,
+            source,
+        })
+    }
+
+    fn open_scratch(&self, id: ScratchId) -> Result<ScratchArtifact> {
+        let entry = self.scratch.get(&id).ok_or_else(|| {
+            error(
+                "ARTIFACT_SCRATCH_NOT_OWNED",
+                "scratch artifact is not owned by this workspace",
+            )
+        })?;
+        #[cfg(test)]
+        self.store
+            .maybe_fail(crate::PublishFailurePoint::ScratchOpen)?;
+        let source = GovernedArtifactSource::open(
+            &entry.path,
+            entry.metadata.bytes,
+            self.store.device_io.clone(),
+            self.context,
+        )?;
+        source.verify_digest(&entry.metadata.digest)?;
+        Ok(ScratchArtifact {
+            id,
+            bytes: entry.metadata.bytes,
+            digest: entry.metadata.digest.clone(),
+            source: Arc::new(source),
+        })
+    }
+
+    fn remove_scratch(&mut self, id: ScratchId) -> Result<()> {
+        let entry = self.scratch.get(&id).ok_or_else(|| {
+            error(
+                "ARTIFACT_SCRATCH_NOT_OWNED",
+                "scratch artifact is not owned by this workspace",
+            )
+        })?;
+        #[cfg(test)]
+        self.store
+            .maybe_fail(crate::PublishFailurePoint::ScratchRemove)?;
+        crate::io::metadata(&self.store.device_io, self.context, || {
+            fs::remove_file(&entry.path)
+        })?;
+        let entry = self
+            .scratch
+            .remove(&id)
+            .expect("scratch ownership was checked before removal");
+        self.scratch_bytes = self
+            .scratch_bytes
+            .checked_sub(entry.metadata.bytes)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch byte accounting underflow"))?;
+        Ok(())
+    }
+
+    fn write_final(
+        &mut self,
+        name: &str,
+        emitter: &mut dyn ArtifactFileEmitter,
+    ) -> Result<ArtifactFile> {
+        validate_filename(name)?;
+        if name == MANIFEST_FILE
+            || self.finals.contains_key(name)
+            || self.finals.len() >= self.plan.final_file_count as usize
+        {
+            return Err(error(
+                "INVALID_ARTIFACT",
+                "external final artifact count or identity is invalid",
+            ));
+        }
+        let maximum = emitter.maximum_bytes();
+        self.final_declared_bytes = self
+            .final_declared_bytes
+            .checked_add(maximum)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "final byte admission overflow"))?;
+        if maximum == 0
+            || maximum > self.store.max_file_bytes
+            || self.final_declared_bytes > self.plan.maximum_final_bytes
+        {
+            return Err(error(
+                "ARTIFACT_LIMIT",
+                "final emitter exceeds its frozen external build plan",
+            ));
+        }
+        let metadata = self.emit(&self.directory.join(name), maximum, emitter, true)?;
+        self.final_bytes = self
+            .final_bytes
+            .checked_add(metadata.bytes)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "final byte count overflow"))?;
+        if self.final_bytes > self.plan.maximum_final_bytes {
+            return Err(error(
+                "ARTIFACT_LIMIT",
+                "external final bytes exceed the frozen plan",
+            ));
+        }
+        self.finals.insert(name.to_owned(), metadata.clone());
+        Ok(metadata)
+    }
+}
+
+struct CheckedDeltaSource<'a> {
+    inner: &'a mut dyn IndexDeltaSource,
+    shape: ExternalBuildSourceShape,
+    records: u64,
+    bytes: u64,
+    previous_commit: Option<CommitSeq>,
+    exhausted: bool,
+}
+
+impl<'a> CheckedDeltaSource<'a> {
+    fn new(inner: &'a mut dyn IndexDeltaSource, shape: ExternalBuildSourceShape) -> Self {
+        Self {
+            inner,
+            shape,
+            records: 0,
+            bytes: 0,
+            previous_commit: None,
+            exhausted: false,
+        }
+    }
+}
+
+impl IndexDeltaSource for CheckedDeltaSource<'_> {
+    fn shape(&self) -> ExternalBuildSourceShape {
+        self.shape
+    }
+
+    fn next(&mut self) -> Result<Option<IndexDelta>> {
+        if self.exhausted {
+            return Ok(None);
+        }
+        let Some(delta) = self.inner.next()? else {
+            self.exhausted = true;
+            return Ok(None);
+        };
+        if delta.commit_seq > self.shape.snapshot
+            || self
+                .previous_commit
+                .is_some_and(|previous| delta.commit_seq < previous)
+        {
+            return Err(error(
+                "ARTIFACT_EXTERNAL_SOURCE",
+                "external build source watermark is invalid",
+            ));
+        }
+        self.records = self
+            .records
+            .checked_add(1)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "external source record count overflow"))?;
+        self.bytes = self
+            .bytes
+            .checked_add(index_delta_memory_bytes(&delta)?)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "external source byte count overflow"))?;
+        if self.records > self.shape.maximum_records || self.bytes > self.shape.maximum_input_bytes
+        {
+            return Err(error(
+                "ARTIFACT_EXTERNAL_SOURCE",
+                "external build source exceeds its declared shape",
+            ));
+        }
+        self.previous_commit = Some(delta.commit_seq);
+        Ok(Some(delta))
+    }
+}
+
+impl LocalArtifactStore {
+    pub(crate) fn publish_external_generation(
+        &self,
+        seed: ArtifactManifestSeed,
+        source: &mut dyn IndexDeltaSource,
+        plan: ExternalBuildPlan,
+        builder: Box<dyn ExternalIndexBuilder>,
+    ) -> Result<ExternalPublishedArtifacts> {
+        let context = self.io_context();
+        validate_key(&seed.key)?;
+        validate_digest(&seed.descriptor_digest)?;
+        validate_digest(&seed.config_digest)?;
+        let source_shape = source.shape().validate()?;
+        let plan = plan.validate(source_shape)?;
+        let entry_limit = u64::from(plan.maximum_scratch_entries)
+            .checked_add(u64::from(plan.final_file_count))
+            .and_then(|entries| entries.checked_add(1))
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "external build entry count overflow"))?;
+        let byte_limit = plan
+            .maximum_scratch_bytes
+            .checked_add(plan.maximum_final_bytes)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "external build byte count overflow"))?;
+        if plan.final_file_count as usize > MAX_ARTIFACT_FILES
+            || entry_limit > MAX_ARTIFACT_FILES as u64
+            || plan.maximum_final_bytes > self.max_generation_bytes
+            || byte_limit > self.max_generation_bytes
+        {
+            return Err(error(
+                "ARTIFACT_LIMIT",
+                "external build plan exceeds local store limits",
+            ));
+        }
+        let final_path = self.generation_path(&seed.key)?;
+        if final_path.exists() {
+            return Err(error(
+                "ARTIFACT_EXISTS",
+                "published artifact generation is immutable",
+            ));
+        }
+        let parent = final_path
+            .parent()
+            .ok_or_else(|| error("INVALID_ARTIFACT_PATH", "artifact parent is missing"))?;
+        let staging = OwnedStaging {
+            store: self,
+            path: parent.join(format!(".tmp-{}", Uuid::now_v7())),
+            context,
+        };
+        crate::io::metadata(&self.device_io, context, || fs::create_dir(&staging.path))?;
+        let result = (|| {
+            let mut checked_source = CheckedDeltaSource::new(source, source_shape);
+            let mut workspace = LocalExternalWorkspace::new(self, &staging.path, context, plan);
+            let output = builder.build(&mut checked_source, &mut workspace)?;
+            if !checked_source.exhausted
+                || output.receipt.source_records != checked_source.records
+                || output.receipt.source_bytes != checked_source.bytes
+                || output.watermark.base_seq != source_shape.snapshot
+                || output.watermark.delta_seq != source_shape.snapshot
+                || seed.watermark != output.watermark
+            {
+                return Err(error(
+                    "ARTIFACT_EXTERNAL_BUILD_CONTRACT",
+                    "external builder did not consume its frozen source exactly",
+                ));
+            }
+            output.receipt.validate(source_shape, plan)?;
+            validate_digest(&output.receipt.run_chain_digest)?;
+            let (files, total_bytes) = workspace.finish(&output)?;
+            let body = ArtifactManifestBody {
+                seed,
+                files,
+                total_bytes,
+            };
+            let body_bytes = serde_json::to_vec(&body).map_err(json_error)?;
+            let manifest = ArtifactManifest {
+                manifest_digest: Digest::blake3(&body_bytes),
+                body,
+            };
+            let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(json_error)?;
+            if manifest_bytes.len() > MAX_MANIFEST_BYTES {
+                return Err(error(
+                    "ARTIFACT_LIMIT",
+                    "external artifact manifest exceeds byte limit",
+                ));
+            }
+            crate::io::write_new_synced(
+                &staging.path.join(MANIFEST_FILE),
+                &manifest_bytes,
+                &self.device_io,
+                context,
+            )?;
+            #[cfg(test)]
+            self.maybe_fail(crate::PublishFailurePoint::TemporaryDirectorySync)?;
+            crate::io::sync_directory(&staging.path, &self.device_io, context)?;
+            #[cfg(test)]
+            self.maybe_fail(crate::PublishFailurePoint::Rename)?;
+            crate::io::metadata(&self.device_io, context, || {
+                fs::rename(&staging.path, &final_path)
+            })?;
+            #[cfg(test)]
+            self.maybe_fail(crate::PublishFailurePoint::ParentDirectorySync)
+                .inspect_err(|_| self.quarantine_uncertain_publish(&final_path, context))?;
+            if let Err(value) = crate::io::sync_directory(parent, &self.device_io, context) {
+                self.quarantine_uncertain_publish(&final_path, context);
+                return Err(value);
+            }
+            Ok(ExternalPublishedArtifacts { manifest, output })
+        })();
+        result
+    }
+}
+
+#[cfg(test)]
+#[path = "external_workspace_tests.rs"]
+mod tests;

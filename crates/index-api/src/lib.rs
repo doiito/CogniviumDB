@@ -12,8 +12,8 @@ pub use artifact_source::{
 };
 pub use external_build::{
     ArtifactBuildWorkspace, ExternalBuildPlan, ExternalBuildReceipt, ExternalBuildSourceShape,
-    ExternalIndexBuildOutput, ExternalIndexBuilder, IndexBuildMode, IndexDeltaSource,
-    ScratchArtifact, ScratchId,
+    ExternalIndexBuildOutput, ExternalIndexBuilder, ExternalPublishedArtifacts, IndexBuildMode,
+    IndexDeltaSource, ScratchArtifact, ScratchId,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -552,6 +552,19 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
         Err(StableError::new(
             "ARTIFACT_STREAMING_UNSUPPORTED",
             "artifact store does not support streaming publication",
+        ))
+    }
+
+    fn publish_external(
+        &self,
+        _seed: ArtifactManifestSeed,
+        _source: &mut dyn IndexDeltaSource,
+        _plan: ExternalBuildPlan,
+        _builder: Box<dyn ExternalIndexBuilder>,
+    ) -> Result<ExternalPublishedArtifacts> {
+        Err(StableError::new(
+            "ARTIFACT_EXTERNAL_BUILD_UNSUPPORTED",
+            "artifact store does not support external index builds",
         ))
     }
 

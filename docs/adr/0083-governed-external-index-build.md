@@ -1,6 +1,6 @@
 # ADR-0083：受治理的索引外部归并构建与直接发布
 
-- 状态：Partially Implemented；通用SPI与合同校验已完成，本地workspace及生产接入尚未开始
+- 状态：Partially Implemented；通用SPI、本地受治理workspace及Runtime事务已完成，Provider/Engine接入尚未开始
 - 日期：2026-09-12
 - 关联：ADR-0029、0031、0059～0065、0070～0074、0080～0082
 
@@ -14,7 +14,9 @@
 
 ## 实施状态
 
-`index-api/external_build.rs` 已实现向后兼容的Buffered/External模式、source shape/cursor、checked plan/receipt、不透明scratch identity、workspace及consume-once builder SPI；`IndexProvider` 默认仍为Buffered且未实现扩展时稳定返回unsupported。合同测试覆盖空源唯一shape、plan边界、receipt全部资源超报、object-safe source、scratch重开/删除及final重复名。全工作区测试和Clippy已通过。尚无Provider声明External，Engine不会选择该路径；本地受管workspace、Runtime一体化事务、分页run/merge和Engine惰性source仍保持未实现，不能据此宣称外部归并门禁关闭。
+`index-api/external_build.rs` 已实现向后兼容的Buffered/External模式、source shape/cursor、checked plan/receipt、不透明scratch identity、workspace及consume-once builder SPI；`IndexProvider` 默认仍为Buffered且未实现扩展时稳定返回unsupported。本地ArtifactStore已实现同设备staging、受治理顺序读写、文件/entry/声明上界、scratch所有权、final同步、Manifest原子发布、逐I/O故障和unwind清理；`index-runtime` 已在任何Provider或Store变更前校验绑定、预留零retained的build峰值，并复核发布receipt。合同测试覆盖空源唯一shape、plan边界、receipt全部资源超报、object-safe source、scratch重开/删除、final重复名、提前停止、伪造receipt、写入越界、panic与每个发布边界。全工作区测试、Clippy、架构和正式文档检查已通过。
+
+尚无Provider声明External，Engine不会选择该路径；分页run/chunk/merge、Engine惰性source、真实可用空间的跨任务inventory以及external专用I/O/阶段指标仍未实现。当前Store只执行配置上限与本次计划的保守准入，不能据此宣称第14.5节`required_free`全设备容量公式或外部归并生产门禁已经关闭。
 
 ## 决策
 
@@ -45,6 +47,10 @@ Store在创建目录前一次性准入声明的最大scratch bytes、最终bytes
 归并fan-in默认32且是配置硬上限，不根据可用fd或主机内存隐式增大。每个reader只拥有固定输入buffer和一条decoded record，最小堆只保存fan-in个键；输出buffer不超过run page。超过fan-in的run执行多轮归并，每轮写新run并在新run完整校验后删除其owned输入。相同键的跨run winner使用同一 `(commit_seq,input_ordinal)` 规则，保证不同chunk边界、fan-in、线程数、x86-64与ARM64产生相同最终逻辑序列。
 
 最终合并run是有序、去墓碑、唯一键的构建authority。先以一次有界顺扫计算实际document/tenant/page/header/directory shape和最终文件精确最大值，再重新打开同一run生成data、directory和metadata；这两遍是明确的HDD成本，不能隐藏为一次。data writer必须复用ADR-0082 minor-1完整首末key fence、codec registry、CRC adapter和页规划器，不复制另一套格式。directory writer增加流式tenant-location source，保留direct/hierarchical格式选择及相同canonical bytes。空结果通过零记录合法格式处理，不能伪造noop向量。
+
+scratch run v1默认使用Raw分页payload。理由是向量浮点和ResourceID通常压缩收益不稳定，而run会在短生命周期内至少写读一次；未经同条件持久盘消融就压缩会增加构建CPU、session内存及两阶段校验。每个run页仍使用共通CRC-32/IEEE接口：`auto`在x86-64可选择PCLMULQDQ、在little-endian ARM64可选择CRC backend，`portable`继续作为逐bit oracle的稳定对照；能力选择不改变run字节。文件级BLAKE3由workspace独立绑定。最终data继续复用版本化Raw/LZ4/Zstandard页codec和encoded/decoded CRC，压缩前验证最大输出与膨胀上限。
+
+若持久HDD报告证明scratch压缩能在相同结果、内存、并发和耐久条件下降低build/publish P95至少10%，且核心查询干扰P95/P99不超过ADR-0031回归线，才新增run格式版本和显式codec identity；不得在run v1内静默改变编码。自定义SIMD压缩或整数解码也必须保留portable authority、运行时能力派发、x86-64/ARM64固定fixture互读和未对齐/tail/损坏差分。io_uring/Direct I/O继续是独立后端裁决，不能由CRC或压缩收益推导启用。
 
 ### 4. 内存、磁盘与文件描述符合同
 
@@ -98,7 +104,7 @@ verification receipt记录source snapshot/watermark、逻辑输入/输出数、r
 
 1. 单独提交本ADR，冻结API、所有权、格式复用、失败和门禁。
 2. 实现`index-api`外部构建SPI及纯内存fake workspace/source合同测试，不接Engine。
-3. 实现本地受治理workspace、容量/entry、短I/O、清理和崩溃orphan测试。
+3. 实现本地受治理workspace、容量/entry、短I/O、清理和崩溃orphan测试。（配置上限、所有权、发布与unwind已完成；全设备可用空间inventory待补）
 4. 实现分页向量run/chunk/多轮merge及Buffered差分oracle；再实现流式directory source。
 5. 接入Runtime的一体化build/publish/open和Engine惰性source，移除分页持久构建的全量`Vec/BTreeMap`路径。
 6. 执行workspace、集成、E2E、持久盘、并发/故障、x86-64/ARM64与长稳门禁，最后更新README和需求追踪；未取得证据前保持Partial。

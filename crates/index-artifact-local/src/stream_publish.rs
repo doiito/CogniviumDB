@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
-use std::io::{self as std_io, Write};
+use std::io::Write;
 use std::path::Path;
 
 use cognivium_common::stream_io::DigestingWriter;
@@ -12,53 +12,8 @@ use cognivium_index_api::{
 use cognivium_resource_governor::IoContext;
 use cognivium_resource_governor::stream_io::GovernedWriter;
 
+use crate::emitter_io::BoundedWriter;
 use crate::*;
-
-#[derive(Debug)]
-struct BoundedWriter<W> {
-    inner: W,
-    maximum: u64,
-    written: u64,
-}
-
-impl<W> BoundedWriter<W> {
-    fn new(inner: W, maximum: u64) -> Self {
-        Self {
-            inner,
-            maximum,
-            written: 0,
-        }
-    }
-
-    fn finish(self) -> W {
-        self.inner
-    }
-}
-
-impl<W: Write> Write for BoundedWriter<W> {
-    fn write(&mut self, bytes: &[u8]) -> std_io::Result<usize> {
-        let requested = u64::try_from(bytes.len())
-            .ok()
-            .and_then(|bytes| self.written.checked_add(bytes))
-            .ok_or_else(|| std_io::Error::other("artifact stream byte count overflow"))?;
-        if requested > self.maximum {
-            return Err(std_io::Error::new(
-                std_io::ErrorKind::FileTooLarge,
-                "artifact emitter exceeded its declared maximum",
-            ));
-        }
-        let written = self.inner.write(bytes)?;
-        self.written = self
-            .written
-            .checked_add(written as u64)
-            .ok_or_else(|| std_io::Error::other("artifact stream byte count overflow"))?;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> std_io::Result<()> {
-        self.inner.flush()
-    }
-}
 
 #[derive(Debug)]
 struct LocalBuildSink<'a> {

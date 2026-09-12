@@ -5,12 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cognivium_common::{Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
-    ArtifactByteSource, ArtifactFile, ArtifactKey, ArtifactManifest, ArtifactManifestBody,
-    ArtifactManifestSeed, ArtifactOpenMode, ArtifactQuarantineReceipt, ArtifactRangeFile,
-    ArtifactRangeSnapshot, ArtifactSnapshot, ArtifactStore, ArtifactSweepReport, CapabilitySet,
-    ConsistencyCapability, DeltaOperation, FormatVersion, Index, IndexBuildOutput, IndexBuilder,
-    IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
-    IndexVerificationReport, IndexWatermark, MutableIndex,
+    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactKey, ArtifactManifest,
+    ArtifactManifestBody, ArtifactManifestSeed, ArtifactOpenMode, ArtifactQuarantineReceipt,
+    ArtifactRangeFile, ArtifactRangeSnapshot, ArtifactSnapshot, ArtifactStore, ArtifactSweepReport,
+    CapabilitySet, ConsistencyCapability, DeltaOperation, ExternalBuildPlan, ExternalBuildReceipt,
+    ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
+    ExternalPublishedArtifacts, FormatVersion, Index, IndexBuildMode, IndexBuildOutput,
+    IndexBuilder, IndexDelta, IndexDeltaSource, IndexDescriptor, IndexProvider, IndexQuery,
+    IndexStatistics, IndexVerificationReport, IndexWatermark, MutableIndex, descriptor_digest,
 };
 use cognivium_types::{
     CandidateSet, CommitSeq, Domain, FilterProvenance, Generation, IdSet, IndexId, ProviderId,
@@ -612,4 +614,314 @@ fn ephemeral_fallback_discards_artifacts_and_releases_on_last_owner() {
     assert_eq!(runtime.snapshot().memory.used, 100 + 512);
     drop(clone);
     assert_eq!(runtime.snapshot().memory.used, 0);
+}
+
+#[derive(Debug)]
+struct ExternalSpyProvider {
+    inner: SpyProvider,
+    plan: ExternalBuildPlan,
+    external_creates: Arc<AtomicU64>,
+}
+
+impl IndexProvider for ExternalSpyProvider {
+    fn provider_id(&self) -> ProviderId {
+        self.inner.provider_id()
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        self.inner.capabilities()
+    }
+
+    fn build_mode(&self) -> IndexBuildMode {
+        IndexBuildMode::External
+    }
+
+    fn artifact_open_mode(&self) -> ArtifactOpenMode {
+        ArtifactOpenMode::VerifiedRange
+    }
+
+    fn validate(&self, config: &[u8]) -> Result<Digest> {
+        self.inner.validate(config)
+    }
+
+    fn create(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<Box<dyn IndexBuilder>> {
+        self.inner.create(descriptor, normalized_config)
+    }
+
+    fn external_build_plan(
+        &self,
+        _: &IndexDescriptor,
+        _: &[u8],
+        _: ExternalBuildSourceShape,
+    ) -> Result<ExternalBuildPlan> {
+        Ok(self.plan)
+    }
+
+    fn create_external(
+        &self,
+        _: IndexDescriptor,
+        _: &[u8],
+        _: ExternalBuildPlan,
+    ) -> Result<Box<dyn ExternalIndexBuilder>> {
+        self.external_creates.fetch_add(1, Ordering::Relaxed);
+        Ok(Box::new(UnusedExternalBuilder))
+    }
+}
+
+#[derive(Debug)]
+struct UnusedExternalBuilder;
+
+impl ExternalIndexBuilder for UnusedExternalBuilder {
+    fn build(
+        self: Box<Self>,
+        _: &mut dyn IndexDeltaSource,
+        _: &mut dyn ArtifactBuildWorkspace,
+    ) -> Result<ExternalIndexBuildOutput> {
+        Err(StableError::new(
+            "UNUSED_EXTERNAL_BUILDER",
+            "the observing store owns this test boundary",
+        ))
+    }
+}
+
+#[derive(Debug)]
+struct VecDeltaSource {
+    shape: ExternalBuildSourceShape,
+    values: std::vec::IntoIter<IndexDelta>,
+}
+
+impl IndexDeltaSource for VecDeltaSource {
+    fn shape(&self) -> ExternalBuildSourceShape {
+        self.shape
+    }
+
+    fn next(&mut self) -> Result<Option<IndexDelta>> {
+        Ok(self.values.next())
+    }
+}
+
+#[derive(Debug)]
+struct ExternalObservingStore {
+    runtime: IndexMemoryRuntime,
+    observed_used: AtomicU64,
+    calls: AtomicU64,
+}
+
+impl ArtifactStore for ExternalObservingStore {
+    fn publish(
+        &self,
+        _: ArtifactManifestSeed,
+        _: BTreeMap<String, Vec<u8>>,
+    ) -> Result<ArtifactManifest> {
+        Err(StableError::new("UNUSED", "unused"))
+    }
+
+    fn publish_external(
+        &self,
+        seed: ArtifactManifestSeed,
+        source: &mut dyn IndexDeltaSource,
+        plan: ExternalBuildPlan,
+        _: Box<dyn ExternalIndexBuilder>,
+    ) -> Result<ExternalPublishedArtifacts> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.observed_used.store(
+            self.runtime.snapshot().memory.used as u64,
+            Ordering::Relaxed,
+        );
+        let shape = source.shape();
+        let mut records = 0_u64;
+        let mut bytes = 0_u64;
+        while let Some(delta) = source.next()? {
+            records += 1;
+            bytes += cognivium_index_api::memory::index_delta_memory_bytes(&delta)?;
+        }
+        let file = ArtifactFile {
+            bytes: 1,
+            digest: Digest::blake3(b"x"),
+        };
+        let manifest = ArtifactManifest {
+            body: ArtifactManifestBody {
+                seed: seed.clone(),
+                files: BTreeMap::from([("index.bin".into(), file)]),
+                total_bytes: 1,
+            },
+            manifest_digest: Digest::blake3(b"manifest"),
+        };
+        let output = ExternalIndexBuildOutput {
+            watermark: seed.watermark,
+            verification: IndexVerificationReport {
+                checked_files: 1,
+                checked_entries: records,
+                exact_samples: records as u32,
+                recall_at_k: Some(1.0),
+                recall_k: Some(1),
+            },
+            receipt: ExternalBuildReceipt {
+                source_snapshot: shape.snapshot,
+                source_records: records,
+                source_bytes: bytes,
+                output_records: records,
+                spill_runs: 0,
+                merge_passes: 0,
+                scratch_peak_bytes: 0,
+                scratch_peak_entries: 0,
+                final_bytes: 1,
+                final_file_count: plan.final_file_count,
+                run_chain_digest: Digest::blake3(b"runs"),
+            },
+        };
+        Ok(ExternalPublishedArtifacts { manifest, output })
+    }
+
+    fn open(&self, _: &ArtifactKey, _: &Digest) -> Result<ArtifactSnapshot> {
+        Err(StableError::new("UNUSED", "unused"))
+    }
+
+    fn contains(&self, _: &ArtifactKey) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn quarantine(&self, _: &ArtifactKey, _: &str) -> Result<ArtifactQuarantineReceipt> {
+        Err(StableError::new("UNUSED", "unused"))
+    }
+
+    fn sweep_quarantine(&self, _: u64, _: u32) -> Result<ArtifactSweepReport> {
+        Err(StableError::new("UNUSED", "unused"))
+    }
+}
+
+fn external_plan() -> ExternalBuildPlan {
+    ExternalBuildPlan {
+        memory: IndexMemoryEstimate::new(1_024, 0).unwrap(),
+        run_memory_bytes: 512,
+        maximum_scratch_bytes: 1_024,
+        maximum_scratch_entries: 1,
+        maximum_final_bytes: 1_024,
+        final_file_count: 1,
+        fan_in: 2,
+        maximum_runs: 1,
+        maximum_merge_passes: 1,
+    }
+}
+
+fn external_provider() -> ExternalSpyProvider {
+    ExternalSpyProvider {
+        inner: provider(IndexMemoryEstimate::retained(1), 1),
+        plan: external_plan(),
+        external_creates: Arc::new(AtomicU64::new(0)),
+    }
+}
+
+fn external_source() -> VecDeltaSource {
+    let value = delta(7);
+    let bytes = cognivium_index_api::memory::index_delta_memory_bytes(&value).unwrap();
+    VecDeltaSource {
+        shape: ExternalBuildSourceShape {
+            snapshot: CommitSeq(7),
+            maximum_records: 1,
+            maximum_input_bytes: bytes,
+        },
+        values: vec![value].into_iter(),
+    }
+}
+
+fn external_seed(descriptor: &IndexDescriptor) -> ArtifactManifestSeed {
+    ArtifactManifestSeed {
+        format: descriptor.format,
+        key: ArtifactKey {
+            index_id: descriptor.id.clone(),
+            generation: descriptor.generation,
+        },
+        provider: descriptor.provider.clone(),
+        descriptor_digest: descriptor_digest(descriptor).unwrap(),
+        config_digest: descriptor.config_digest.clone(),
+        watermark: IndexWatermark {
+            base_seq: CommitSeq(7),
+            delta_seq: CommitSeq(7),
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        },
+    }
+}
+
+#[test]
+fn external_build_is_admitted_through_publication_and_releases_operation_memory() {
+    let runtime = IndexMemoryRuntime::isolated(2_048);
+    let provider = external_provider();
+    let descriptor = descriptor(&provider.inner);
+    let seed = external_seed(&descriptor);
+    let store = ExternalObservingStore {
+        runtime: runtime.clone(),
+        observed_used: AtomicU64::new(0),
+        calls: AtomicU64::new(0),
+    };
+    let mut source = external_source();
+    let published = runtime
+        .build_external_and_publish(&provider, descriptor, b"{}", &store, seed, &mut source)
+        .unwrap();
+    assert_eq!(published.output.receipt.source_records, 1);
+    assert_eq!(store.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(store.observed_used.load(Ordering::Relaxed), 1_536);
+    assert_eq!(runtime.snapshot().memory.used, 0);
+    assert_eq!(runtime.snapshot().build_admissions, 1);
+    assert_eq!(runtime.snapshot().external_build_admissions, 1);
+    assert_eq!(runtime.snapshot().external_build_rejections, 0);
+}
+
+#[test]
+fn external_build_memory_and_binding_reject_before_provider_or_store_mutation() {
+    let provider = external_provider();
+    let descriptor = descriptor(&provider.inner);
+    let store_runtime = IndexMemoryRuntime::isolated(2_048);
+    let store = ExternalObservingStore {
+        runtime: store_runtime,
+        observed_used: AtomicU64::new(0),
+        calls: AtomicU64::new(0),
+    };
+
+    let runtime = IndexMemoryRuntime::isolated(1_535);
+    let mut source = external_source();
+    assert_eq!(
+        runtime
+            .build_external_and_publish(
+                &provider,
+                descriptor.clone(),
+                b"{}",
+                &store,
+                external_seed(&descriptor),
+                &mut source,
+            )
+            .unwrap_err()
+            .code,
+        "INDEX_MEMORY"
+    );
+    assert_eq!(provider.external_creates.load(Ordering::Relaxed), 0);
+    assert_eq!(store.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(runtime.snapshot().memory.used, 0);
+
+    let runtime = IndexMemoryRuntime::isolated(2_048);
+    let mut source = external_source();
+    let mut wrong_seed = external_seed(&descriptor);
+    wrong_seed.config_digest = Digest::blake3(b"wrong");
+    assert_eq!(
+        runtime
+            .build_external_and_publish(
+                &provider,
+                descriptor,
+                b"{}",
+                &store,
+                wrong_seed,
+                &mut source,
+            )
+            .unwrap_err()
+            .code,
+        "INDEX_EXTERNAL_BUILD_BINDING"
+    );
+    assert_eq!(provider.external_creates.load(Ordering::Relaxed), 0);
+    assert_eq!(store.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(runtime.snapshot().external_build_rejections, 1);
 }

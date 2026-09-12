@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::memory::IndexMemoryEstimate;
 use crate::{
-    ArtifactByteSource, ArtifactFile, ArtifactFileEmitter, IndexDelta, IndexVerificationReport,
-    IndexWatermark,
+    ArtifactByteSource, ArtifactFile, ArtifactFileEmitter, ArtifactManifest, IndexDelta,
+    IndexVerificationReport, IndexWatermark,
 };
 
 const MIN_FAN_IN: u16 = 2;
@@ -57,7 +57,8 @@ impl ExternalBuildPlan {
     pub fn validate(self, source: ExternalBuildSourceShape) -> Result<Self> {
         source.validate()?;
         self.memory.validate()?;
-        if self.run_memory_bytes == 0
+        if self.memory.retained_bytes != 0
+            || self.run_memory_bytes == 0
             || self.memory.peak_bytes < self.run_memory_bytes
             || self.maximum_scratch_bytes < self.run_memory_bytes
             || self.maximum_scratch_entries == 0
@@ -167,6 +168,12 @@ pub struct ExternalIndexBuildOutput {
     pub watermark: IndexWatermark,
     pub verification: IndexVerificationReport,
     pub receipt: ExternalBuildReceipt,
+}
+
+#[derive(Debug)]
+pub struct ExternalPublishedArtifacts {
+    pub manifest: ArtifactManifest,
+    pub output: ExternalIndexBuildOutput,
 }
 
 pub trait ExternalIndexBuilder: Debug + Send {
@@ -322,7 +329,7 @@ mod tests {
 
     fn plan() -> ExternalBuildPlan {
         ExternalBuildPlan {
-            memory: IndexMemoryEstimate::new(2_000_000, 4_096).unwrap(),
+            memory: IndexMemoryEstimate::new(2_000_000, 0).unwrap(),
             run_memory_bytes: 1_000_000,
             maximum_scratch_bytes: 8_000_000,
             maximum_scratch_entries: 16,
@@ -389,6 +396,10 @@ mod tests {
         }
 
         for invalid in [
+            ExternalBuildPlan {
+                memory: IndexMemoryEstimate::new(2_000_000, 1).unwrap(),
+                ..plan
+            },
             ExternalBuildPlan {
                 run_memory_bytes: 0,
                 ..plan

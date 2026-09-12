@@ -1,0 +1,397 @@
+use std::collections::BTreeMap;
+use std::io::Write;
+
+use cognivium_common::{Digest, Result, StableError};
+use cognivium_index_api::memory::{IndexMemoryEstimate, index_delta_memory_bytes};
+use cognivium_index_api::{
+    ArtifactBuildWorkspace, ArtifactFileEmitter, ArtifactKey, ArtifactManifestSeed, ArtifactStore,
+    DeltaOperation, ExternalBuildPlan, ExternalBuildReceipt, ExternalBuildSourceShape,
+    ExternalIndexBuildOutput, ExternalIndexBuilder, FormatVersion, IndexDelta, IndexDeltaSource,
+    IndexVerificationReport, IndexWatermark,
+};
+use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, ResourceId, TenantId};
+
+use super::*;
+
+#[derive(Debug)]
+struct BytesEmitter {
+    bytes: Vec<u8>,
+    maximum: u64,
+}
+
+impl ArtifactFileEmitter for BytesEmitter {
+    fn maximum_bytes(&self) -> u64 {
+        self.maximum
+    }
+
+    fn emit(&mut self, output: &mut dyn Write) -> Result<()> {
+        output
+            .write_all(&self.bytes)
+            .map_err(|error| StableError::new("TEST_EMIT", error.to_string()))
+    }
+}
+
+#[derive(Debug)]
+struct VecSource {
+    shape: ExternalBuildSourceShape,
+    values: std::vec::IntoIter<IndexDelta>,
+}
+
+impl IndexDeltaSource for VecSource {
+    fn shape(&self) -> ExternalBuildSourceShape {
+        self.shape
+    }
+
+    fn next(&mut self) -> Result<Option<IndexDelta>> {
+        Ok(self.values.next())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum BuilderMode {
+    Success,
+    LeaveScratch,
+    StopEarly,
+    BadReceipt,
+    EmitterOverrun,
+    Panic,
+}
+
+#[derive(Debug)]
+struct TestBuilder(BuilderMode);
+
+impl ExternalIndexBuilder for TestBuilder {
+    fn build(
+        self: Box<Self>,
+        source: &mut dyn IndexDeltaSource,
+        workspace: &mut dyn ArtifactBuildWorkspace,
+    ) -> Result<ExternalIndexBuildOutput> {
+        if matches!(self.0, BuilderMode::Panic) {
+            panic!("injected external builder panic");
+        }
+        let shape = source.shape();
+        let run = workspace.write_scratch(&mut BytesEmitter {
+            bytes: b"sorted-run".to_vec(),
+            maximum: 16,
+        })?;
+        let mut reopened = vec![0; run.bytes as usize];
+        run.source.read_exact_at(0, &mut reopened).unwrap();
+        assert_eq!(reopened, b"sorted-run");
+        if !matches!(self.0, BuilderMode::LeaveScratch) {
+            workspace.remove_scratch(run.id)?;
+            let mut still_open = vec![0; run.bytes as usize];
+            run.source.read_exact_at(0, &mut still_open).unwrap();
+            assert_eq!(still_open, b"sorted-run");
+        }
+
+        let mut records = 0_u64;
+        let mut bytes = 0_u64;
+        while let Some(delta) = source.next()? {
+            records += 1;
+            bytes += index_delta_memory_bytes(&delta)?;
+            if matches!(self.0, BuilderMode::StopEarly) {
+                break;
+            }
+        }
+        if matches!(self.0, BuilderMode::EmitterOverrun) {
+            workspace.write_final(
+                "data.bin",
+                &mut BytesEmitter {
+                    bytes: vec![7; 17],
+                    maximum: 16,
+                },
+            )?;
+            unreachable!("bounded writer must reject an emitter overrun");
+        }
+        let data = workspace.write_final(
+            "data.bin",
+            &mut BytesEmitter {
+                bytes: b"data".to_vec(),
+                maximum: 8,
+            },
+        )?;
+        let metadata = workspace.write_final(
+            "meta.json",
+            &mut BytesEmitter {
+                bytes: b"{}".to_vec(),
+                maximum: 8,
+            },
+        )?;
+        let mut receipt = ExternalBuildReceipt {
+            source_snapshot: shape.snapshot,
+            source_records: records,
+            source_bytes: bytes,
+            output_records: records,
+            spill_runs: 1,
+            merge_passes: 1,
+            scratch_peak_bytes: run.bytes,
+            scratch_peak_entries: 1,
+            final_bytes: data.bytes + metadata.bytes,
+            final_file_count: 2,
+            run_chain_digest: run.digest,
+        };
+        if matches!(self.0, BuilderMode::BadReceipt) {
+            receipt.scratch_peak_bytes += 1;
+        }
+        let watermark = IndexWatermark {
+            base_seq: shape.snapshot,
+            delta_seq: shape.snapshot,
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        };
+        Ok(ExternalIndexBuildOutput {
+            watermark,
+            verification: IndexVerificationReport {
+                checked_files: 2,
+                checked_entries: records,
+                exact_samples: records as u32,
+                recall_at_k: Some(1.0),
+                recall_k: Some(1),
+            },
+            receipt,
+        })
+    }
+}
+
+fn delta(sequence: u64, id: &str) -> IndexDelta {
+    IndexDelta {
+        commit_seq: CommitSeq(sequence),
+        tenant: TenantId::parse("tenant").unwrap(),
+        resource_id: ResourceId::parse(id).unwrap(),
+        operation: DeltaOperation::Upsert,
+        fields: BTreeMap::new(),
+        ordered_fields: BTreeMap::new(),
+        text: None,
+        vector: Some(vec![1.0, 2.0]),
+        prior_vector_presence: None,
+        links: Vec::new(),
+        graph: None,
+    }
+}
+
+fn source(values: Vec<IndexDelta>) -> VecSource {
+    let bytes = values
+        .iter()
+        .map(index_delta_memory_bytes)
+        .try_fold(0_u64, |total, bytes| {
+            total
+                .checked_add(bytes?)
+                .ok_or_else(|| StableError::new("TEST_OVERFLOW", "source byte count overflow"))
+        })
+        .unwrap();
+    VecSource {
+        shape: ExternalBuildSourceShape {
+            snapshot: CommitSeq(7),
+            maximum_records: values.len() as u64,
+            maximum_input_bytes: bytes,
+        },
+        values: values.into_iter(),
+    }
+}
+
+fn plan() -> ExternalBuildPlan {
+    ExternalBuildPlan {
+        memory: IndexMemoryEstimate::new(1_024, 0).unwrap(),
+        run_memory_bytes: 512,
+        maximum_scratch_bytes: 1_024,
+        maximum_scratch_entries: 2,
+        maximum_final_bytes: 1_024,
+        final_file_count: 2,
+        fan_in: 2,
+        maximum_runs: 2,
+        maximum_merge_passes: 2,
+    }
+}
+
+fn seed(generation: u64) -> ArtifactManifestSeed {
+    let watermark = IndexWatermark {
+        base_seq: CommitSeq(7),
+        delta_seq: CommitSeq(7),
+        schema_generation: Generation(0),
+        policy_generation: Generation(0),
+    };
+    ArtifactManifestSeed {
+        format: FormatVersion { major: 1, minor: 0 },
+        key: ArtifactKey {
+            index_id: IndexId::parse("external-index").unwrap(),
+            generation: Generation(generation),
+        },
+        provider: ProviderId::parse("test.external").unwrap(),
+        descriptor_digest: Digest::blake3(b"descriptor"),
+        config_digest: Digest::blake3(b"config"),
+        watermark,
+    }
+}
+
+#[test]
+fn external_workspace_publishes_exact_files_and_owned_scratch_is_unlinked() {
+    let root = tempfile::tempdir().unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let seed = seed(1);
+    let mut source = source(vec![delta(7, "a"), delta(7, "b")]);
+    let published = store
+        .publish_external(
+            seed.clone(),
+            &mut source,
+            plan(),
+            Box::new(TestBuilder(BuilderMode::Success)),
+        )
+        .unwrap();
+    assert_eq!(published.output.receipt.source_records, 2);
+    assert_eq!(published.manifest.body.total_bytes, 6);
+    let snapshot = store
+        .open(&seed.key, &published.manifest.manifest_digest)
+        .unwrap();
+    assert_eq!(snapshot.files.len(), 2);
+    assert_eq!(snapshot.files["data.bin"], b"data");
+    assert_eq!(snapshot.files["meta.json"], b"{}");
+    let directory = store.generation_path(&seed.key).unwrap();
+    assert!(fs::read_dir(directory).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".scratch-")
+    }));
+}
+
+#[test]
+fn builder_contract_failures_never_publish_or_leave_staging() {
+    for (generation, mode) in [
+        (10, BuilderMode::LeaveScratch),
+        (11, BuilderMode::StopEarly),
+        (12, BuilderMode::BadReceipt),
+        (13, BuilderMode::EmitterOverrun),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        let seed = seed(generation);
+        let mut source = source(vec![delta(7, "a"), delta(7, "b")]);
+        assert!(
+            store
+                .publish_external(
+                    seed.clone(),
+                    &mut source,
+                    plan(),
+                    Box::new(TestBuilder(mode))
+                )
+                .is_err()
+        );
+        assert!(!store.contains(&seed.key).unwrap());
+        assert_eq!(
+            fs::read_dir(root.path().join("generations"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+}
+
+#[test]
+fn builder_unwind_removes_owned_staging_without_publishing() {
+    let root = tempfile::tempdir().unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let seed = seed(14);
+    let mut source = source(vec![delta(7, "a")]);
+    let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = store.publish_external(
+            seed.clone(),
+            &mut source,
+            plan(),
+            Box::new(TestBuilder(BuilderMode::Panic)),
+        );
+    }));
+    assert!(unwind.is_err());
+    assert!(!store.contains(&seed.key).unwrap());
+    assert_eq!(
+        fs::read_dir(root.path().join("generations"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn source_and_plan_limits_reject_before_publication() {
+    let root = tempfile::tempdir().unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let mut descending = source(vec![delta(7, "a"), delta(6, "b")]);
+    let bad_source_seed = seed(20);
+    assert_eq!(
+        store
+            .publish_external(
+                bad_source_seed.clone(),
+                &mut descending,
+                plan(),
+                Box::new(TestBuilder(BuilderMode::Success)),
+            )
+            .unwrap_err()
+            .code,
+        "ARTIFACT_EXTERNAL_SOURCE"
+    );
+    assert!(!store.contains(&bad_source_seed.key).unwrap());
+
+    let mut valid = source(vec![delta(7, "a")]);
+    let mut invalid_plan = plan();
+    invalid_plan.maximum_scratch_entries = MAX_ARTIFACT_FILES as u32;
+    invalid_plan.maximum_runs = invalid_plan.maximum_scratch_entries;
+    assert_eq!(
+        store
+            .publish_external(
+                seed(21),
+                &mut valid,
+                invalid_plan,
+                Box::new(TestBuilder(BuilderMode::Success)),
+            )
+            .unwrap_err()
+            .code,
+        "ARTIFACT_LIMIT"
+    );
+    assert_eq!(
+        fs::read_dir(root.path().join("generations"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn every_external_workspace_io_phase_fails_without_visibility() {
+    for (offset, point) in [
+        crate::PublishFailurePoint::ScratchWrite,
+        crate::PublishFailurePoint::ScratchOpen,
+        crate::PublishFailurePoint::ScratchRemove,
+        crate::PublishFailurePoint::FileSync,
+        crate::PublishFailurePoint::TemporaryDirectorySync,
+        crate::PublishFailurePoint::Rename,
+        crate::PublishFailurePoint::ParentDirectorySync,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        store.inject_once(point);
+        let seed = seed(100 + offset as u64);
+        let mut source = source(vec![delta(7, "a"), delta(7, "b")]);
+        assert_eq!(
+            store
+                .publish_external(
+                    seed.clone(),
+                    &mut source,
+                    plan(),
+                    Box::new(TestBuilder(BuilderMode::Success)),
+                )
+                .unwrap_err()
+                .code,
+            "ARTIFACT_INJECTED_FAILURE"
+        );
+        assert!(!store.contains(&seed.key).unwrap());
+        assert_eq!(
+            fs::read_dir(root.path().join("generations"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+}

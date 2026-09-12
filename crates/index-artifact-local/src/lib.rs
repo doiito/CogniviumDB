@@ -18,7 +18,9 @@ use cognivium_resource_governor::{
 };
 use uuid::Uuid;
 
+mod emitter_io;
 mod export;
+mod external_workspace;
 mod file_source;
 mod io;
 mod memory;
@@ -52,6 +54,9 @@ pub struct LocalArtifactStore {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PublishFailurePoint {
+    ScratchWrite,
+    ScratchOpen,
+    ScratchRemove,
     FileSync,
     TemporaryDirectorySync,
     Rename,
@@ -283,6 +288,16 @@ impl ArtifactStore for LocalArtifactStore {
         producer: Box<dyn cognivium_index_api::ArtifactSetProducer>,
     ) -> Result<ArtifactManifest> {
         self.publish_streaming_generation(seed, producer)
+    }
+
+    fn publish_external(
+        &self,
+        seed: ArtifactManifestSeed,
+        source: &mut dyn cognivium_index_api::IndexDeltaSource,
+        plan: cognivium_index_api::ExternalBuildPlan,
+        builder: Box<dyn cognivium_index_api::ExternalIndexBuilder>,
+    ) -> Result<cognivium_index_api::ExternalPublishedArtifacts> {
+        self.publish_external_generation(seed, source, plan, builder)
     }
 
     fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot> {

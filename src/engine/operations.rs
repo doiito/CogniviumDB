@@ -187,6 +187,10 @@ impl Database {
             index_artifact_load_memory_rejections: artifact_load_memory.rejections,
             index_provider_memory: index_provider_memory.memory,
             index_provider_build_memory_admissions_total: index_provider_memory.build_admissions,
+            index_provider_external_build_admissions_total: index_provider_memory
+                .external_build_admissions,
+            index_provider_external_build_rejections_total: index_provider_memory
+                .external_build_rejections,
             index_provider_open_memory_admissions_total: index_provider_memory.open_admissions,
             index_provider_apply_memory_admissions_total: index_provider_memory.apply_admissions,
             index_provider_memory_rejections: index_provider_memory.rejections,

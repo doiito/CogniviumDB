@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod external_build;
 mod governed;
 mod range_open;
 
@@ -19,6 +20,8 @@ pub use governed::{GovernedBuildOutput, PublishedBuild};
 struct Counters {
     budget: SharedMemoryBudget,
     build_admissions: AtomicU64,
+    external_build_admissions: AtomicU64,
+    external_build_rejections: AtomicU64,
     open_admissions: AtomicU64,
     apply_admissions: AtomicU64,
     rejections: AtomicU64,
@@ -34,6 +37,8 @@ pub struct IndexMemoryRuntime {
 pub struct IndexMemoryRuntimeSnapshot {
     pub memory: MemoryUsage,
     pub build_admissions: u64,
+    pub external_build_admissions: u64,
+    pub external_build_rejections: u64,
     pub open_admissions: u64,
     pub apply_admissions: u64,
     pub rejections: u64,
@@ -46,6 +51,8 @@ impl IndexMemoryRuntime {
             counters: Arc::new(Counters {
                 budget,
                 build_admissions: AtomicU64::new(0),
+                external_build_admissions: AtomicU64::new(0),
+                external_build_rejections: AtomicU64::new(0),
                 open_admissions: AtomicU64::new(0),
                 apply_admissions: AtomicU64::new(0),
                 rejections: AtomicU64::new(0),
@@ -62,6 +69,14 @@ impl IndexMemoryRuntime {
         IndexMemoryRuntimeSnapshot {
             memory: self.counters.budget.usage(),
             build_admissions: self.counters.build_admissions.load(Ordering::Relaxed),
+            external_build_admissions: self
+                .counters
+                .external_build_admissions
+                .load(Ordering::Relaxed),
+            external_build_rejections: self
+                .counters
+                .external_build_rejections
+                .load(Ordering::Relaxed),
             open_admissions: self.counters.open_admissions.load(Ordering::Relaxed),
             apply_admissions: self.counters.apply_admissions.load(Ordering::Relaxed),
             rejections: self.counters.rejections.load(Ordering::Relaxed),
