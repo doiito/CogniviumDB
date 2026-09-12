@@ -1,9 +1,7 @@
 #![forbid(unsafe_code)]
 
 use cognivium_common::{Digest, Result, StableError};
-use cognivium_index_api::memory::{
-    IndexMemoryEstimate, MemoryEstimator, checked_add, checked_mul, to_u64,
-};
+use cognivium_index_api::memory::{IndexMemoryEstimate, MemoryEstimator, checked_add, checked_mul};
 use cognivium_index_api::{AnalyzedToken, Analyzer, AnalyzerLimits, FormatVersion};
 use cognivium_types::ProviderId;
 
@@ -68,13 +66,17 @@ impl Analyzer for UnicodeAnalyzer {
     }
 
     fn analyze_memory(&self, text: &str) -> Result<IndexMemoryEstimate> {
-        if u64::try_from(text.len()).unwrap_or(u64::MAX) > self.limits.max_input_bytes {
+        self.analyze_memory_bound(u64::try_from(text.len()).unwrap_or(u64::MAX))
+    }
+
+    fn analyze_memory_bound(&self, maximum_input_bytes: u64) -> Result<IndexMemoryEstimate> {
+        if maximum_input_bytes > self.limits.max_input_bytes {
             return Err(StableError::new(
                 "ANALYZER_INPUT_LIMIT",
                 "analyzer input exceeds byte limit",
             ));
         }
-        let input = to_u64(text.len())?;
+        let input = maximum_input_bytes;
         // Latin-like runs consume at least one byte per token. A CJK character
         // consumes at least three UTF-8 bytes and contributes at most one
         // unigram plus one adjacent bigram, so its token count is also bounded
@@ -307,6 +309,15 @@ mod tests {
         assert!(plan.retained_bytes >= actual.bytes());
         assert!(plan.peak_bytes >= plan.retained_bytes);
         assert!(plan.retained_bytes > small.retained_bytes);
+        assert_eq!(
+            analyzer.analyze_memory_bound(input.len() as u64).unwrap(),
+            plan
+        );
+        let larger = analyzer
+            .analyze_memory_bound(input.len() as u64 + 1)
+            .unwrap();
+        assert!(larger.peak_bytes >= plan.peak_bytes);
+        assert!(larger.retained_bytes >= plan.retained_bytes);
     }
 
     #[test]

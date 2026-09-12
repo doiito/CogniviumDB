@@ -356,11 +356,17 @@ impl IndexDeltaSource for CheckedDeltaSource<'_> {
             .records
             .checked_add(1)
             .ok_or_else(|| error("ARTIFACT_LIMIT", "external source record count overflow"))?;
+        let record_bytes = index_delta_memory_bytes(&delta)?;
         self.bytes = self
             .bytes
-            .checked_add(index_delta_memory_bytes(&delta)?)
+            .checked_add(record_bytes)
             .ok_or_else(|| error("ARTIFACT_LIMIT", "external source byte count overflow"))?;
-        if self.records > self.shape.maximum_records || self.bytes > self.shape.maximum_input_bytes
+        let text_bytes =
+            u64::try_from(delta.text.as_ref().map_or(0, String::len)).unwrap_or(u64::MAX);
+        if self.records > self.shape.maximum_records
+            || self.bytes > self.shape.maximum_input_bytes
+            || record_bytes > self.shape.maximum_record_bytes
+            || text_bytes > self.shape.maximum_text_bytes
         {
             return Err(error(
                 "ARTIFACT_EXTERNAL_SOURCE",

@@ -45,6 +45,7 @@ pub(crate) fn spill_chunks(
     let mut source_records = 0_u64;
     let mut source_bytes = 0_u64;
     let mut previous_commit = None;
+    let analyzer_bound = analyzer.analyze_memory_bound(shape.maximum_text_bytes)?;
 
     while let Some(delta) = source.next()? {
         if delta.commit_seq > spec.snapshot
@@ -53,6 +54,14 @@ pub(crate) fn spill_chunks(
             return Err(corrupt("external source watermark is invalid"));
         }
         let delta_bytes = index_delta_memory_bytes(&delta)?;
+        if delta_bytes > shape.maximum_record_bytes {
+            return Err(limit("external source exceeds its single-record shape"));
+        }
+        if u64::try_from(delta.text.as_ref().map_or(0, String::len)).unwrap_or(u64::MAX)
+            > shape.maximum_text_bytes
+        {
+            return Err(limit("external source exceeds its text shape"));
+        }
         source_records = source_records
             .checked_add(1)
             .filter(|value| *value <= shape.maximum_records)
@@ -62,6 +71,16 @@ pub(crate) fn spill_chunks(
             .filter(|value| *value <= shape.maximum_input_bytes)
             .ok_or_else(|| limit("external source exceeds its byte shape"))?;
         previous_commit = Some(delta.commit_seq);
+        if delta.operation == DeltaOperation::Upsert {
+            let observed = analyzer.analyze_memory(delta.text.as_deref().unwrap_or_default())?;
+            if observed.peak_bytes > analyzer_bound.peak_bytes
+                || observed.retained_bytes > analyzer_bound.retained_bytes
+            {
+                return Err(contract(
+                    "analyzer per-input memory estimate exceeds its frozen upper bound",
+                ));
+            }
+        }
         let records = expand(delta, analyzer, config)?;
         if records.is_empty() {
             continue;

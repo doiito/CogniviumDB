@@ -13,8 +13,10 @@ use cognivium_index_api::{
 use cognivium_types::{CommitSeq, ProviderId, ResourceId, TenantId};
 
 use super::chunk::spill_chunks;
+use super::layout::DirectorySpiller;
 use super::merge::merge_runs;
 use super::plan::run_spec;
+use super::record::RunValue;
 use super::run::RunReader;
 use super::workspace::TrackedWorkspace;
 use crate::PagedFullTextConfig;
@@ -150,11 +152,24 @@ fn source(records: Vec<IndexDelta>, snapshot: CommitSeq) -> VecSource {
                 .ok_or_else(|| StableError::new("TEST_LIMIT", "source bytes overflow"))
         })
         .unwrap();
+    let maximum_record_bytes = records
+        .iter()
+        .map(index_delta_memory_bytes)
+        .map(|value| value.unwrap())
+        .max()
+        .unwrap_or(0);
+    let maximum_text_bytes = records
+        .iter()
+        .map(|delta| delta.text.as_ref().map_or(0_u64, |text| text.len() as u64))
+        .max()
+        .unwrap_or(0);
     VecSource {
         shape: ExternalBuildSourceShape {
             snapshot,
             maximum_records: records.len() as u64,
             maximum_input_bytes: bytes,
+            maximum_record_bytes,
+            maximum_text_bytes,
         },
         records: records.into_iter(),
     }
@@ -227,6 +242,45 @@ fn chunks_and_multi_pass_merge_are_sorted_verified_and_scratch_bounded() {
     assert_eq!(workspace.usage().scratch_current_entries, 1);
     assert!(workspace.has_scratch());
     assert!(workspace.usage().scratch_peak_entries <= build_plan.maximum_scratch_entries);
+
+    let mut final_reader = RunReader::open(merged.run.artifact.source.clone(), spec).unwrap();
+    let mut directory_spiller = DirectorySpiller::new(&mut workspace, spec, build_plan);
+    let data = crate::format::plan_data(
+        &mut final_reader,
+        &config,
+        &cognivium_page_codec::PageCodecRuntime::isolated_with_builtins(),
+        |entry| directory_spiller.push(entry),
+    )
+    .unwrap();
+    let (directory_runs, directory_entries) = directory_spiller.finish().unwrap();
+    assert_eq!(directory_entries, data.directory_entry_count);
+    let directory = merge_runs(directory_runs, &mut workspace, spec, build_plan)
+        .unwrap()
+        .unwrap();
+    let directory_source = directory.run.artifact.source.clone();
+    let mut directory_reader = RunReader::open(directory_source.clone(), spec).unwrap();
+    let mut observed_entries = 0_u64;
+    let mut decoded_entries = Vec::new();
+    while let Some(record) = directory_reader.next_record().unwrap() {
+        let RunValue::Directory(entry) = record.value else {
+            panic!("directory run contains another record kind");
+        };
+        decoded_entries.push(entry);
+        observed_entries += 1;
+    }
+    assert_eq!(observed_entries, directory_entries);
+    let directory_plan =
+        crate::format::plan_directory(directory_source.clone(), spec, &config).unwrap();
+    let mut emitter = crate::format::DirectoryStreamEmitter::new(
+        Some(directory_source),
+        spec,
+        config.clone(),
+        directory_plan,
+    );
+    let mut streamed_directory = Vec::new();
+    emitter.emit(&mut streamed_directory).unwrap();
+    let buffered_directory = crate::format::build_directory(decoded_entries, &config).unwrap();
+    assert_eq!(streamed_directory, buffered_directory);
 }
 
 #[test]

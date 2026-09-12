@@ -195,11 +195,18 @@ impl ExternalSource {
             .iter()
             .map(|delta| index_delta_memory_bytes(delta).unwrap())
             .fold(0_u64, |total, bytes| total.checked_add(bytes).unwrap());
+        let maximum_record_bytes = records
+            .iter()
+            .map(|delta| index_delta_memory_bytes(delta).unwrap())
+            .max()
+            .unwrap_or(0);
         Self {
             shape: ExternalBuildSourceShape {
                 snapshot,
                 maximum_records: records.len() as u64,
                 maximum_input_bytes,
+                maximum_record_bytes,
+                maximum_text_bytes: 0,
             },
             records: records.into_iter(),
         }

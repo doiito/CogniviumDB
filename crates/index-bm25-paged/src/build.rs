@@ -14,7 +14,6 @@ use crate::format::{
 use crate::model::MemoryBase;
 use crate::{PagedFullTextConfig, PagedFullTextResources};
 
-#[cfg(test)]
 pub(crate) mod external;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

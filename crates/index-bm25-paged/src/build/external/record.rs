@@ -4,6 +4,7 @@ use cognivium_common::{Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
 use crate::config::MAX_STRING_BYTES;
+use crate::format::{DirectoryEntry, EntryKey, EntryKind, validate_entry};
 use crate::model::{IndexedDocument, Posting};
 
 const RECORD_PREFIX_BYTES: usize = 32;
@@ -21,6 +22,12 @@ pub(crate) enum RunKey {
         tenant: String,
         document_id: String,
     },
+    Directory {
+        digest: [u8; 32],
+        kind: EntryKind,
+        tenant: String,
+        value: String,
+    },
 }
 
 impl RunKey {
@@ -28,12 +35,15 @@ impl RunKey {
         match self {
             Self::Posting { .. } => 1,
             Self::Document { .. } => 2,
+            Self::Directory { .. } => 3,
         }
     }
 
     pub(crate) fn tenant(&self) -> &str {
         match self {
-            Self::Posting { tenant, .. } | Self::Document { tenant, .. } => tenant,
+            Self::Posting { tenant, .. }
+            | Self::Document { tenant, .. }
+            | Self::Directory { tenant, .. } => tenant,
         }
     }
 
@@ -41,18 +51,41 @@ impl RunKey {
         match self {
             Self::Posting { term, .. } => term,
             Self::Document { document_id, .. } => document_id,
+            Self::Directory { value, .. } => value,
         }
     }
 
     pub(crate) fn document_id(&self) -> &str {
         match self {
             Self::Posting { document_id, .. } | Self::Document { document_id, .. } => document_id,
+            Self::Directory { value, .. } => value,
         }
     }
 }
 
 impl Ord for RunKey {
     fn cmp(&self, other: &Self) -> Ordering {
+        if let (
+            Self::Directory {
+                digest: left_digest,
+                kind: left_kind,
+                tenant: left_tenant,
+                value: left_value,
+            },
+            Self::Directory {
+                digest: right_digest,
+                kind: right_kind,
+                tenant: right_tenant,
+                value: right_value,
+            },
+        ) = (self, other)
+        {
+            return left_digest
+                .cmp(right_digest)
+                .then_with(|| left_kind.cmp(right_kind))
+                .then_with(|| left_tenant.cmp(right_tenant))
+                .then_with(|| left_value.cmp(right_value));
+        }
         self.tag()
             .cmp(&other.tag())
             .then_with(|| self.tenant().cmp(other.tenant()))
@@ -74,6 +107,7 @@ pub(crate) enum RunValue {
         source_commit: CommitSeq,
         document: Option<IndexedDocument>,
     },
+    Directory(DirectoryEntry),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +146,18 @@ impl RunRecord {
         }
     }
 
+    pub(crate) fn directory(entry: DirectoryEntry) -> Self {
+        Self {
+            key: RunKey::Directory {
+                digest: entry.key.digest(),
+                kind: entry.key.kind,
+                tenant: entry.key.tenant.clone(),
+                value: entry.key.value.clone(),
+            },
+            value: RunValue::Directory(entry),
+        }
+    }
+
     pub(crate) fn encoded_bytes(&self) -> Result<usize> {
         validate(self)?;
         let mut bytes = RECORD_PREFIX_BYTES
@@ -146,6 +192,11 @@ impl RunRecord {
                 })?;
             }
             RunValue::Document { document: None, .. } => {}
+            RunValue::Directory(_) => {
+                bytes = bytes
+                    .checked_add(48)
+                    .ok_or_else(|| limit("external directory record byte count overflow"))?;
+            }
         }
         Ok(bytes)
     }
@@ -154,6 +205,7 @@ impl RunRecord {
         match &self.key {
             RunKey::Posting { document_id, .. } => document_id.len(),
             RunKey::Document { .. } => 0,
+            RunKey::Directory { .. } => 0,
         }
     }
 }
@@ -176,7 +228,7 @@ pub(crate) fn encode(record: &RunRecord, output: &mut Vec<u8>) -> Result<()> {
     );
     let document_suffix = match &record.key {
         RunKey::Posting { document_id, .. } => document_id.len(),
-        RunKey::Document { .. } => 0,
+        RunKey::Document { .. } | RunKey::Directory { .. } => 0,
     };
     put_u16(
         output,
@@ -187,6 +239,7 @@ pub(crate) fn encode(record: &RunRecord, output: &mut Vec<u8>) -> Result<()> {
             document: Some(document),
             ..
         } => document.terms.len(),
+        RunValue::Directory(entry) => entry.key.kind as usize,
         _ => 0,
     };
     put_u16(output, usize_u16(term_count, "external term count")?);
@@ -204,6 +257,7 @@ pub(crate) fn encode(record: &RunRecord, output: &mut Vec<u8>) -> Result<()> {
             source_commit,
             document: None,
         } => (*source_commit, 0, 0),
+        RunValue::Directory(_) => (CommitSeq(0), 0, 0),
     };
     put_u64(output, commit.0);
     put_u32(output, length);
@@ -238,6 +292,15 @@ pub(crate) fn encode(record: &RunRecord, output: &mut Vec<u8>) -> Result<()> {
             }
         }
         RunValue::Document { document: None, .. } => {}
+        RunValue::Directory(entry) => {
+            put_u64(output, entry.data_start);
+            put_u64(output, entry.data_end);
+            put_u32(output, entry.page_count);
+            put_u32(output, 0);
+            put_u64(output, entry.record_count);
+            put_u64(output, entry.auxiliary_one);
+            put_u64(output, entry.auxiliary_two);
+        }
     }
     if output.len().checked_sub(start) != Some(record_bytes) {
         return Err(corrupt("external record encoder length disagrees"));
@@ -270,7 +333,11 @@ pub(crate) fn decode(bytes: &[u8], offset: &mut usize, snapshot: CommitSeq) -> R
     }
     let mut cursor = start + RECORD_PREFIX_BYTES;
     let tenant = take_string(bytes, &mut cursor, end, tenant_bytes, "tenant")?;
-    let value = take_string(bytes, &mut cursor, end, value_bytes, "value")?;
+    let value = if tag == 3 && value_bytes == 0 {
+        String::new()
+    } else {
+        take_string(bytes, &mut cursor, end, value_bytes, "value")?
+    };
     let record = match tag {
         1 if flags == LIVE_FLAG && term_count == 0 && document_bytes != 0 => {
             let document_id = take_string(bytes, &mut cursor, end, document_bytes, "document ID")?;
@@ -333,6 +400,42 @@ pub(crate) fn decode(bytes: &[u8], offset: &mut usize, snapshot: CommitSeq) -> R
             };
             RunRecord::document(&tenant, &value, document, commit)
         }
+        3 if flags == LIVE_FLAG
+            && document_bytes == 0
+            && (1..=3).contains(&term_count)
+            && commit == CommitSeq(0)
+            && document_length == 0
+            && position_count == 0 =>
+        {
+            let data_start = take_u64(bytes, &mut cursor, end)?;
+            let data_end = take_u64(bytes, &mut cursor, end)?;
+            let page_count = take_u32(bytes, &mut cursor, end)?;
+            if take_u32(bytes, &mut cursor, end)? != 0 {
+                return Err(corrupt("external directory reserved field is non-zero"));
+            }
+            let record_count = take_u64(bytes, &mut cursor, end)?;
+            let auxiliary_one = take_u64(bytes, &mut cursor, end)?;
+            let auxiliary_two = take_u64(bytes, &mut cursor, end)?;
+            let kind = match term_count {
+                1 => EntryKind::Tenant,
+                2 => EntryKind::Term,
+                3 => EntryKind::Document,
+                _ => return Err(corrupt("external directory entry kind is invalid")),
+            };
+            RunRecord::directory(DirectoryEntry {
+                key: EntryKey {
+                    kind,
+                    tenant,
+                    value,
+                },
+                data_start,
+                data_end,
+                page_count,
+                record_count,
+                auxiliary_one,
+                auxiliary_two,
+            })
+        }
         _ => return Err(corrupt("external record tag or flags are invalid")),
     };
     if cursor != end {
@@ -356,7 +459,15 @@ pub(crate) fn key_digest(key: &RunKey) -> [u8; 32] {
 
 fn validate(record: &RunRecord) -> Result<()> {
     validate_identity(record.key.tenant(), "tenant")?;
-    validate_identity(record.key.value(), "value")?;
+    if !matches!(
+        record.key,
+        RunKey::Directory {
+            kind: EntryKind::Tenant,
+            ..
+        }
+    ) {
+        validate_identity(record.key.value(), "value")?;
+    }
     if TenantId::parse(record.key.tenant().to_owned()).is_err() {
         return Err(corrupt("external tenant is invalid"));
     }
@@ -412,9 +523,29 @@ fn validate(record: &RunRecord) -> Result<()> {
                 return Err(corrupt("external tombstone commit is zero"));
             }
         }
+        (
+            RunKey::Directory {
+                digest,
+                kind,
+                tenant,
+                value,
+            },
+            RunValue::Directory(entry),
+        ) => {
+            validate_entry(entry)?;
+            if *digest != entry.key.digest()
+                || *kind != entry.key.kind
+                || tenant != &entry.key.tenant
+                || value != &entry.key.value
+            {
+                return Err(corrupt("external directory key and value disagree"));
+            }
+        }
         _ => return Err(corrupt("external record key and value kinds disagree")),
     }
-    if ResourceId::parse(record.key.document_id().to_owned()).is_err() {
+    if !matches!(record.key, RunKey::Directory { .. })
+        && ResourceId::parse(record.key.document_id().to_owned()).is_err()
+    {
         return Err(corrupt("external document ID is invalid"));
     }
     Ok(())
@@ -522,6 +653,26 @@ fn get_u64(bytes: &[u8], offset: usize) -> Result<u64> {
         .ok_or_else(|| corrupt("external u64 field is truncated"))
 }
 
+fn take_u32(bytes: &[u8], cursor: &mut usize, end: usize) -> Result<u32> {
+    let next = cursor
+        .checked_add(4)
+        .filter(|next| *next <= end)
+        .ok_or_else(|| corrupt("external directory u32 is truncated"))?;
+    let value = get_u32(bytes, *cursor)?;
+    *cursor = next;
+    Ok(value)
+}
+
+fn take_u64(bytes: &[u8], cursor: &mut usize, end: usize) -> Result<u64> {
+    let next = cursor
+        .checked_add(8)
+        .filter(|next| *next <= end)
+        .ok_or_else(|| corrupt("external directory u64 is truncated"))?;
+    let value = get_u64(bytes, *cursor)?;
+    *cursor = next;
+    Ok(value)
+}
+
 fn put_u16(output: &mut Vec<u8>, value: u16) {
     output.extend_from_slice(&value.to_le_bytes());
 }
@@ -604,5 +755,41 @@ mod tests {
             decode(&encoded, &mut 0, CommitSeq(7)).unwrap_err().code,
             "PAGED_FULLTEXT_RUN_CORRUPT"
         );
+    }
+
+    #[test]
+    fn directory_records_use_digest_then_exact_key_order() {
+        let entries = [
+            DirectoryEntry {
+                key: EntryKey::tenant("tenant"),
+                data_start: 0,
+                data_end: 0,
+                page_count: 0,
+                record_count: 2,
+                auxiliary_one: 2,
+                auxiliary_two: 8,
+            },
+            DirectoryEntry {
+                key: EntryKey::term("tenant", "alpha"),
+                data_start: 96,
+                data_end: 200,
+                page_count: 1,
+                record_count: 2,
+                auxiliary_one: 2,
+                auxiliary_two: 3,
+            },
+        ];
+        let mut records: Vec<_> = entries.into_iter().map(RunRecord::directory).collect();
+        records.sort_by(|left, right| left.key.cmp(&right.key));
+        for expected in records {
+            let mut encoded = Vec::new();
+            encode(&expected, &mut encoded).unwrap();
+            let mut offset = 0;
+            assert_eq!(
+                decode(&encoded, &mut offset, CommitSeq(9)).unwrap(),
+                expected
+            );
+            assert_eq!(offset, encoded.len());
+        }
     }
 }

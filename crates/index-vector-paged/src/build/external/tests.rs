@@ -194,11 +194,19 @@ fn source(records: Vec<IndexDelta>) -> VecDeltaSource {
                 .ok_or_else(|| StableError::new("TEST_LIMIT", "source bytes overflow"))
         })
         .unwrap();
+    let maximum_record_bytes = records
+        .iter()
+        .map(index_delta_memory_bytes)
+        .map(|value| value.unwrap())
+        .max()
+        .unwrap_or(0);
     VecDeltaSource {
         shape: ExternalBuildSourceShape {
             snapshot: CommitSeq(9),
             maximum_records: records.len() as u64,
             maximum_input_bytes: bytes,
+            maximum_record_bytes,
+            maximum_text_bytes: 0,
         },
         records: records.into_iter(),
     }

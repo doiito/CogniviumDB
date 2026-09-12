@@ -10,9 +10,11 @@ const DEFAULT_RUN_MEMORY_BYTES: u64 = 32 * 1024 * 1024;
 const DEFAULT_FAN_IN: u16 = 16;
 const DEFAULT_MAX_RUNS: u32 = 4_096;
 const DEFAULT_MAX_MERGE_PASSES: u16 = 16;
-const DEFAULT_MAX_SCRATCH_BYTES: u64 = 2 * 1024 * 1024 * 1024 * 1024;
-const DEFAULT_MAX_FINAL_BYTES: u64 = 2 * 1024 * 1024 * 1024 * 1024;
-const RUN_RECORD_OWNER_BYTES: u64 = 192;
+const DEFAULT_MAX_SCRATCH_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
+const DEFAULT_MAX_FINAL_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
+const INPUT_EXPANSION_BUDGET: u64 = 16;
+const RECORD_EXPANSION_BUDGET: u64 = 1_024;
+const FILE_ENVELOPE_BUDGET: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExternalPlanPolicy {
@@ -58,41 +60,60 @@ pub(crate) fn run_spec(
 
 pub(crate) fn build_plan(
     config: &PagedFullTextConfig,
+    analyzer_memory: IndexMemoryEstimate,
     source: ExternalBuildSourceShape,
     spec: RunSpec,
     policy: ExternalPlanPolicy,
 ) -> Result<ExternalBuildPlan> {
     source.validate()?;
     spec.validate()?;
+    analyzer_memory.validate()?;
     validate_policy(policy)?;
     if spec.snapshot != source.snapshot || source.maximum_records > config.bm25.max_documents {
         return Err(limit(
             "external source shape exceeds the configured document bound",
         ));
     }
-    let minimum_input = source
+    let expanded_bytes = source
         .maximum_input_bytes
-        .checked_add(
+        .checked_mul(INPUT_EXPANSION_BUDGET)
+        .and_then(|value| {
             source
                 .maximum_records
-                .checked_mul(RUN_RECORD_OWNER_BYTES)
-                .ok_or_else(|| limit("external source accounting overflow"))?,
-        )
-        .ok_or_else(|| limit("external source accounting overflow"))?;
-    let estimated_runs = minimum_input.div_ceil(policy.run_memory_bytes).max(1);
-    if estimated_runs > u64::from(policy.maximum_runs) {
-        return Err(limit("external source exceeds the configured run count"));
-    }
-    let maximum_scratch_entries = policy
-        .maximum_runs
-        .checked_add(policy.maximum_runs.div_ceil(u32::from(policy.fan_in)))
+                .checked_mul(RECORD_EXPANSION_BUDGET)
+                .and_then(|records| value.checked_add(records))
+        })
+        .and_then(|value| value.checked_add(FILE_ENVELOPE_BUDGET))
+        .ok_or_else(|| limit("external expansion budget overflow"))?;
+    let maximum_runs_u64 = expanded_bytes.div_ceil(policy.run_memory_bytes).max(1);
+    let maximum_runs = u32::try_from(maximum_runs_u64)
+        .ok()
+        .filter(|runs| *runs <= policy.maximum_runs)
+        .ok_or_else(|| limit("external source exceeds the configured run count"))?;
+    let maximum_scratch_entries = maximum_runs
+        .checked_add(maximum_runs.div_ceil(u32::from(policy.fan_in)))
         .and_then(|value| value.checked_add(4))
         .ok_or_else(|| limit("external scratch entry bound overflow"))?;
+    let maximum_merge_passes = merge_passes(maximum_runs_u64, policy.fan_in)?
+        .checked_mul(2)
+        .filter(|passes| *passes <= policy.maximum_merge_passes)
+        .ok_or_else(|| limit("external build exceeds the configured merge passes"))?;
+    let maximum_scratch_bytes = expanded_bytes
+        .checked_mul(3)
+        .and_then(|value| value.checked_add(policy.run_memory_bytes.saturating_mul(2)))
+        .filter(|value| *value <= policy.maximum_scratch_bytes)
+        .ok_or_else(|| limit("external scratch byte budget exceeds its hard cap"))?;
+    let maximum_final_bytes = expanded_bytes
+        .checked_mul(2)
+        .and_then(|value| value.checked_add(MAX_METADATA_BYTES as u64))
+        .filter(|value| *value <= policy.maximum_final_bytes)
+        .ok_or_else(|| limit("external final byte budget exceeds its hard cap"))?;
     let page = spec.maximum_record_bytes as u64;
     let chunk_memory = policy
         .run_memory_bytes
         .checked_mul(2)
         .and_then(|value| value.checked_add(page))
+        .and_then(|value| value.checked_add(analyzer_memory.peak_bytes))
         .ok_or_else(|| limit("external chunk memory bound overflow"))?;
     let merge_memory = u64::from(policy.fan_in)
         .checked_mul(
@@ -109,15 +130,26 @@ pub(crate) fn build_plan(
     ExternalBuildPlan {
         memory,
         run_memory_bytes: policy.run_memory_bytes,
-        maximum_scratch_bytes: policy.maximum_scratch_bytes,
+        maximum_scratch_bytes,
         maximum_scratch_entries,
-        maximum_final_bytes: policy.maximum_final_bytes,
+        maximum_final_bytes,
         final_file_count: 3,
         fan_in: policy.fan_in,
-        maximum_runs: policy.maximum_runs,
-        maximum_merge_passes: policy.maximum_merge_passes,
+        maximum_runs,
+        maximum_merge_passes,
     }
     .validate(source)
+}
+
+fn merge_passes(mut runs: u64, fan_in: u16) -> Result<u16> {
+    let mut passes = 1_u16;
+    while runs > u64::from(fan_in) {
+        runs = runs.div_ceil(u64::from(fan_in));
+        passes = passes
+            .checked_add(1)
+            .ok_or_else(|| limit("external merge pass count overflow"))?;
+    }
+    Ok(passes)
 }
 
 fn validate_policy(policy: ExternalPlanPolicy) -> Result<()> {
@@ -154,9 +186,19 @@ mod tests {
             snapshot: CommitSeq(9),
             maximum_records: 1_000,
             maximum_input_bytes: 1_000_000,
+            maximum_record_bytes: 1_000,
+            maximum_text_bytes: 512,
         };
         let spec = run_spec(&config, b"config", source.snapshot).unwrap();
-        let plan = build_plan(&config, source, spec, ExternalPlanPolicy::default()).unwrap();
+        let analyzer = IndexMemoryEstimate::new(256_000, 128_000).unwrap();
+        let plan = build_plan(
+            &config,
+            analyzer,
+            source,
+            spec,
+            ExternalPlanPolicy::default(),
+        )
+        .unwrap();
         assert_eq!(plan.memory.retained_bytes, 0);
         assert_eq!(plan.final_file_count, 3);
         assert!(plan.memory.peak_bytes >= plan.run_memory_bytes);
@@ -166,9 +208,15 @@ mod tests {
             ..source
         };
         assert_eq!(
-            build_plan(&config, oversized, spec, ExternalPlanPolicy::default())
-                .unwrap_err()
-                .code,
+            build_plan(
+                &config,
+                analyzer,
+                oversized,
+                spec,
+                ExternalPlanPolicy::default(),
+            )
+            .unwrap_err()
+            .code,
             "PAGED_FULLTEXT_LIMIT"
         );
     }

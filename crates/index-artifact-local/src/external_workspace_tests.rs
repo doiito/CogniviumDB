@@ -180,11 +180,19 @@ fn source(values: Vec<IndexDelta>) -> VecSource {
                 .ok_or_else(|| StableError::new("TEST_OVERFLOW", "source byte count overflow"))
         })
         .unwrap();
+    let maximum_record_bytes = values
+        .iter()
+        .map(index_delta_memory_bytes)
+        .map(|value| value.unwrap())
+        .max()
+        .unwrap_or(0);
     VecSource {
         shape: ExternalBuildSourceShape {
             snapshot: CommitSeq(7),
             maximum_records: values.len() as u64,
             maximum_input_bytes: bytes,
+            maximum_record_bytes,
+            maximum_text_bytes: 0,
         },
         values: values.into_iter(),
     }
@@ -340,6 +348,23 @@ fn source_and_plan_limits_reject_before_publication() {
         "ARTIFACT_EXTERNAL_SOURCE"
     );
     assert!(!store.contains(&bad_source_seed.key).unwrap());
+
+    let mut understated_record = source(vec![delta(7, "record-bound")]);
+    understated_record.shape.maximum_record_bytes = 1;
+    let record_seed = seed(22);
+    assert_eq!(
+        store
+            .publish_external(
+                record_seed.clone(),
+                &mut understated_record,
+                plan(),
+                Box::new(TestBuilder(BuilderMode::Success)),
+            )
+            .unwrap_err()
+            .code,
+        "ARTIFACT_EXTERNAL_SOURCE"
+    );
+    assert!(!store.contains(&record_seed.key).unwrap());
 
     let mut valid = source(vec![delta(7, "a")]);
     let mut invalid_plan = plan();

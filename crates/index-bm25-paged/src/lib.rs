@@ -18,7 +18,8 @@ use cognivium_common::{Deadline, Digest, ResourceBudget, Result, SharedMemoryBud
 use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
     Analyzer, AnalyzerRegistry, ArtifactOpenMode, ArtifactRangeSnapshot, CapabilitySet,
-    ConsistencyCapability, DeltaOperation, FormatVersion, FullTextMode, Index, IndexBuildOutput,
+    ConsistencyCapability, DeltaOperation, ExternalBuildPlan, ExternalBuildSourceShape,
+    ExternalIndexBuilder, FormatVersion, FullTextMode, Index, IndexBuildMode, IndexBuildOutput,
     IndexBuilder, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
     IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability, descriptor_digest,
 };
@@ -35,6 +36,7 @@ pub use config::{PagedFullTextCompression, PagedFullTextConfig};
 pub use metrics::{PagedFullTextMetrics, PagedFullTextMetricsSnapshot};
 pub use query_memory::{PagedFullTextQueryMemory, PagedFullTextQueryMemorySnapshot};
 
+use crate::build::external::producer::{PagedExternalBuilder, plan_for};
 use crate::build::{ArtifactMetadata, PagedFullTextArtifactProducer};
 use crate::format::{
     DataIndex, DirectoryIndex, EntryKey, ReadBudget, inspect_root_memory, read_source_vec,
@@ -814,6 +816,10 @@ impl IndexProvider for PagedFullTextIndexProvider {
         }
     }
 
+    fn build_mode(&self) -> IndexBuildMode {
+        IndexBuildMode::External
+    }
+
     fn artifact_open_mode(&self) -> ArtifactOpenMode {
         ArtifactOpenMode::VerifiedRange
     }
@@ -849,6 +855,33 @@ impl IndexProvider for PagedFullTextIndexProvider {
             documents: BTreeMap::new(),
             watermark: CommitSeq(0),
         }))
+    }
+
+    fn external_build_plan(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        source: ExternalBuildSourceShape,
+    ) -> Result<ExternalBuildPlan> {
+        let (config, analyzer) = self.validated(descriptor, normalized_config)?;
+        plan_for(&config, analyzer.as_ref(), normalized_config, source)
+    }
+
+    fn create_external(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+        plan: ExternalBuildPlan,
+    ) -> Result<Box<dyn ExternalIndexBuilder>> {
+        let (config, analyzer) = self.validated(&descriptor, normalized_config)?;
+        Ok(Box::new(PagedExternalBuilder::new(
+            config,
+            analyzer,
+            self.resources.clone(),
+            descriptor.format,
+            plan,
+            normalized_config,
+        )))
     }
 
     fn open_range_memory(

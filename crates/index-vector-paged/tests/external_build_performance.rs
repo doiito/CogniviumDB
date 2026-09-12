@@ -43,11 +43,13 @@ struct GeneratedSource {
 impl GeneratedSource {
     fn new(documents: usize, dimension: usize, compressible: bool) -> Self {
         let mut bytes = 0_u64;
+        let mut maximum_record_bytes = 0_u64;
         for ordinal in 0..documents {
+            let record_bytes =
+                index_delta_memory_bytes(&delta(ordinal, dimension, compressible)).unwrap();
+            maximum_record_bytes = maximum_record_bytes.max(record_bytes);
             bytes = bytes
-                .checked_add(
-                    index_delta_memory_bytes(&delta(ordinal, dimension, compressible)).unwrap(),
-                )
+                .checked_add(record_bytes)
                 .expect("source shape byte count must fit u64");
         }
         Self {
@@ -55,6 +57,8 @@ impl GeneratedSource {
                 snapshot: CommitSeq(u64::try_from(documents).unwrap()),
                 maximum_records: u64::try_from(documents).unwrap(),
                 maximum_input_bytes: bytes,
+                maximum_record_bytes,
+                maximum_text_bytes: 0,
             },
             documents,
             dimension,

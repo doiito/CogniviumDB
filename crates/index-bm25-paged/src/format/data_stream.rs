@@ -152,6 +152,9 @@ fn stream_data(
                     )?;
                 }
             }
+            (RunKey::Directory { .. }, RunValue::Directory(_)) => {
+                return Err(corrupt("data stream cannot contain directory records"));
+            }
             _ => return Err(corrupt("stream run key and value kinds disagree")),
         }
     }

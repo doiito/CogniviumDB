@@ -148,19 +148,31 @@ fn shape(
 ) -> CommonResult<ExternalBuildSourceShape> {
     let mut maximum_records = 0_u64;
     let mut maximum_input_bytes = 0_u64;
+    let mut maximum_record_bytes = 0_u64;
+    let mut maximum_text_bytes = 0_u64;
     for delta in deltas {
         let delta = delta?;
         maximum_records = maximum_records
             .checked_add(1)
             .ok_or_else(|| limit("external source record count overflow"))?;
+        let record_bytes = index_delta_memory_bytes(&delta)?;
+        maximum_record_bytes = maximum_record_bytes.max(record_bytes);
+        maximum_text_bytes = maximum_text_bytes.max(
+            delta
+                .text
+                .as_ref()
+                .map_or(0, |text| u64::try_from(text.len()).unwrap_or(u64::MAX)),
+        );
         maximum_input_bytes = maximum_input_bytes
-            .checked_add(index_delta_memory_bytes(&delta)?)
+            .checked_add(record_bytes)
             .ok_or_else(|| limit("external source byte count overflow"))?;
     }
     ExternalBuildSourceShape {
         snapshot,
         maximum_records,
         maximum_input_bytes,
+        maximum_record_bytes,
+        maximum_text_bytes,
     }
     .validate()
 }

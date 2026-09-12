@@ -12,13 +12,13 @@ use super::bytes::{
 use super::{ReadBudget, corrupt, incompatible, limit};
 
 const MAGIC: &[u8; 8] = b"CGFTDIR1";
-const BRANCH_MAGIC: &[u8; 8] = b"CGFTBRN1";
+pub(super) const BRANCH_MAGIC: &[u8; 8] = b"CGFTBRN1";
 const LEAF_MAGIC: &[u8; 8] = b"CGFTLEF1";
 const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
-const HEADER_BYTES: usize = 128;
-const NODE_HEADER_BYTES: usize = 96;
-const ROUTE_BYTES: usize = 88;
+pub(super) const HEADER_BYTES: usize = 128;
+pub(super) const NODE_HEADER_BYTES: usize = 96;
+pub(super) const ROUTE_BYTES: usize = 88;
 const ENTRY_FIXED_BYTES: usize = 88;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,7 +71,7 @@ impl EntryKey {
         }
     }
 
-    fn digest(&self) -> [u8; 32] {
+    pub(crate) fn digest(&self) -> [u8; 32] {
         key_digest(self.kind as u8, &self.tenant, &self.value)
     }
 }
@@ -88,7 +88,7 @@ pub(crate) struct DirectoryEntry {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Route {
+pub(super) struct Route {
     first: [u8; 32],
     last: [u8; 32],
     offset: u64,
@@ -108,11 +108,11 @@ pub(crate) struct DirectoryIndex {
 }
 
 #[derive(Debug)]
-struct EncodedNode {
-    bytes: Vec<u8>,
-    first: [u8; 32],
-    last: [u8; 32],
-    count: u32,
+pub(super) struct EncodedNode {
+    pub(super) bytes: Vec<u8>,
+    pub(super) first: [u8; 32],
+    pub(super) last: [u8; 32],
+    pub(super) count: u32,
 }
 
 pub(crate) fn build_directory(
@@ -440,7 +440,7 @@ fn parse_header(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn encode_header(
+pub(super) fn encode_header(
     entry_count: u64,
     leaf_count: u64,
     branch_count: u64,
@@ -514,7 +514,7 @@ fn encode_leaves(entries: &[DirectoryEntry], target: usize) -> Result<Vec<Encode
     Ok(output)
 }
 
-fn encode_leaf(entries: &[DirectoryEntry]) -> Result<EncodedNode> {
+pub(super) fn encode_leaf(entries: &[DirectoryEntry]) -> Result<EncodedNode> {
     let mut payload = Vec::new();
     for entry in entries {
         encode_entry(&mut payload, entry)?;
@@ -524,7 +524,7 @@ fn encode_leaf(entries: &[DirectoryEntry]) -> Result<EncodedNode> {
     encode_node(LEAF_MAGIC, &payload, first, last, entries.len())
 }
 
-fn encode_route_node(magic: &[u8; 8], routes: &[Route]) -> Result<EncodedNode> {
+pub(super) fn encode_route_node(magic: &[u8; 8], routes: &[Route]) -> Result<EncodedNode> {
     let mut payload = Vec::with_capacity(routes.len() * ROUTE_BYTES);
     for route in routes {
         encode_route(&mut payload, *route)?;
@@ -611,7 +611,7 @@ fn node_header_crc(bytes: &[u8]) -> Result<u32> {
     Ok(hasher.finalize())
 }
 
-fn route_for(node: &EncodedNode, offset: u64) -> Result<Route> {
+pub(super) fn route_for(node: &EncodedNode, offset: u64) -> Result<Route> {
     Ok(Route {
         first: node.first,
         last: node.last,
@@ -623,7 +623,7 @@ fn route_for(node: &EncodedNode, offset: u64) -> Result<Route> {
     })
 }
 
-fn encode_route(output: &mut Vec<u8>, route: Route) -> Result<()> {
+pub(super) fn encode_route(output: &mut Vec<u8>, route: Route) -> Result<()> {
     output.extend_from_slice(&route.first);
     output.extend_from_slice(&route.last);
     put_u64(output, route.offset);
@@ -707,7 +707,7 @@ fn matching_routes<'a>(routes: &'a [Route], digest: &[u8; 32]) -> Vec<&'a Route>
         .collect()
 }
 
-fn entry_bytes(entry: &DirectoryEntry) -> Result<usize> {
+pub(super) fn entry_bytes(entry: &DirectoryEntry) -> Result<usize> {
     ENTRY_FIXED_BYTES
         .checked_add(entry.key.tenant.len())
         .and_then(|bytes| bytes.checked_add(entry.key.value.len()))
@@ -802,7 +802,7 @@ fn parse_leaf_entries(
     Ok(found)
 }
 
-fn validate_entry(entry: &DirectoryEntry) -> Result<()> {
+pub(crate) fn validate_entry(entry: &DirectoryEntry) -> Result<()> {
     if entry.key.tenant.is_empty()
         || entry.key.tenant.len() > MAX_STRING_BYTES
         || entry.key.value.len() > MAX_STRING_BYTES

@@ -1,6 +1,6 @@
 # ADR-0090：分页全文索引外部构建细节设计
 
-- 状态：Accepted；步骤4实现前冻结
+- 状态：Accepted；步骤4b实现完成，规模与介质门禁开放
 - 日期：2026-09-12
 - 关联：ADR-0083、ADR-0089
 
@@ -19,7 +19,7 @@
 - `run`：带header、分页CRC、footer、BLAKE3链摘要的顺序run writer/reader；
 - `chunk`：source校验、Analyzer展开、内存计费、排序和spill；
 - `merge`：固定fan-in的最小堆归并、重复检测、输入验证和消费后删除；
-- `final_data` / `final_directory` / `final_metadata`：从最终run顺序流式产生现有三个format文件；
+- `layout` / `data_stream` / `directory_stream`：目录项外排，并从最终run顺序流式产生现有三个format文件；
 - `workspace`：独立核算scratch current/peak、entries及final bytes/files，不信任底层隐式状态；
 - `producer`：只编排阶段和生成receipt，不包含格式细节。
 
@@ -29,7 +29,7 @@
 
 source必须是一个固定snapshot的当前权威投影，commit非递减且不超过snapshot。每个非Noop `DocumentKey`只能出现一次；重复Upsert、重复Delete或同key的Upsert/Delete组合全部失败关闭。Delete和Noop计入source receipt但不产生最终文档；Upsert即使text缺失也沿用现有空文本语义。
 
-读取时逐项累计`index_delta_memory_bytes`，实际records/bytes不得超过`ExternalBuildSourceShape`。source提前结束合法；shape为零时不得返回记录。配置的`max_documents`在读source前与shape记录上界比较，实际Analyzer positions、distinct terms和term bytes另在单文档展开完成、写scratch之前受checked硬限制。
+`ExternalBuildSourceShape`冻结records、总owned bytes、最大单record owned bytes和最大单text UTF-8 bytes。通用Store与Provider读取时分别逐项复核这四项；source提前结束合法，shape为零时不得返回记录。配置的`max_documents`在读source前与记录上界比较。`Analyzer::analyze_memory_bound(maximum_text_bytes)`必须给出任意受限输入的单调峰值/驻留上界，Runtime在读取source前把它纳入计划准入；逐条`analyze_memory`不得超过该冻结上界。positions、distinct terms和term bytes另在单文档展开完成、写scratch之前受checked硬限制。
 
 ## Tagged run格式与排序
 
@@ -73,7 +73,7 @@ final emitter不得重新读取已写final文件，也不得构建全量`MemoryB
 - final peak=`top_cap + layout_page + data decoded/encoded pages + directory pages + codec session`；
 - plan peak取三者最大，retained为零。所有乘加、offset和计数必须checked。
 
-由于通用Analyzer SPI当前没有声明全source的term/position膨胀率，计划不能假装从input bytes精确推导最终大小。计划冻结绝对scratch/final/run数硬帽；builder在消费每条Analyzer结果时累计实际expanded records、positions和term bytes并提前拒绝。后续若SPI增加可信shape contract，可收紧计划但不能放宽reader接受集合。
+Analyzer SPI已经声明单文档内存上界，但没有声明全source的term/position制品膨胀率。计划因此只把`16 × total input + 1,024 × records + 1 MiB envelope`作为本次操作可接受的显式制品容量预算，而不把它称为任意Analyzer的数学膨胀证明；它用于推导run、scratch和final硬帽，实际输出越界立即失败且不发布。未来若Analyzer增加term/position shape contract，可收紧准入但不能放宽reader接受集合。
 
 ## 验证门禁
 
@@ -100,3 +100,5 @@ final emitter不得重新读取已写final文件，也不得构建全量`MemoryB
 
 - 2026-09-12：完成步骤4a的测试域基础设施。tagged Posting/Document/tombstone记录、规范delta-varint、run header/page/footer、页CRC、payload BLAKE3、冻结config/snapshot、严格key顺序、chunk charge/spill、2路多轮归并、跨run重复拒绝和受计划约束的workspace账本共通过8项定向测试。
 - 同日完成data流式发射原型：最终run的layout pass不写final，emit pass顺序生成header与页面；Raw配置下与buffered canonical writer的data文件逐字节相同，term/document/tenant目录项逐项相同。上述模块暂受`cfg(test)`约束；digest-key目录外排、三文件final、receipt与Runtime持久E2E完成前不声明External build mode，也不暴露半完成生产入口。
+- 同日完成步骤4b：tagged run加入目录项，目录外排/固定fan-in归并和top→branch→leaf三遍流式发射进入生产模块；Provider声明`External`，完整producer顺序生成data/directory/metadata，三个final成功后清零scratch并返回受复核receipt。Raw/LZ4/Zstandard在仓库所在持久`/dev-data`工作区均与buffered oracle三文件逐字节相同，Any/All/Phrase score bits相同；空制品、重复投影、源shape越界和冻结计划篡改均在不可见staging中失败。
+- 同日补齐通用源形状与Analyzer内存合同：source声明总量、最大记录和最大文本，Store与Provider双层复核；Unicode Analyzer提供单调`analyze_memory_bound`，计划将其峰值纳入父级预准入。本记录尚未关闭1m默认配额、偏斜/并发、Engine generation接入、物理HDD或原生ARM64门禁。

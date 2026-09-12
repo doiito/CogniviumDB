@@ -27,13 +27,25 @@ pub struct ExternalBuildSourceShape {
     pub snapshot: CommitSeq,
     pub maximum_records: u64,
     pub maximum_input_bytes: u64,
+    /// Upper bound for one source record, including owned buffers.
+    pub maximum_record_bytes: u64,
+    /// Upper bound for the UTF-8 text payload of one source record.
+    pub maximum_text_bytes: u64,
 }
 
 impl ExternalBuildSourceShape {
     pub fn validate(self) -> Result<Self> {
-        if (self.maximum_records == 0) != (self.maximum_input_bytes == 0) {
+        let invalid_empty = self.maximum_records == 0
+            && (self.maximum_input_bytes != 0 || self.maximum_record_bytes != 0);
+        let invalid_non_empty = self.maximum_records != 0
+            && (self.maximum_input_bytes == 0 || self.maximum_record_bytes == 0);
+        if invalid_empty
+            || invalid_non_empty
+            || self.maximum_record_bytes > self.maximum_input_bytes
+            || self.maximum_text_bytes > self.maximum_record_bytes
+        {
             return Err(contract(
-                "empty external source records and bytes must agree",
+                "external source record, total-byte, and maximum-record bounds disagree",
             ));
         }
         Ok(self)
@@ -354,6 +366,8 @@ mod tests {
             snapshot: CommitSeq(41),
             maximum_records: records,
             maximum_input_bytes: bytes,
+            maximum_record_bytes: if records == 0 { 0 } else { bytes },
+            maximum_text_bytes: 0,
         }
     }
 
@@ -416,6 +430,10 @@ mod tests {
             },
             ExternalBuildSourceShape {
                 maximum_input_bytes: 0,
+                ..source
+            },
+            ExternalBuildSourceShape {
+                maximum_record_bytes: 0,
                 ..source
             },
         ] {

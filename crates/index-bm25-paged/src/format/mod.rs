@@ -1,14 +1,17 @@
 mod bytes;
 mod data;
-#[cfg(test)]
 mod data_stream;
 mod directory;
+mod directory_stream;
 
 pub(crate) use bytes::read_source_vec;
 pub(crate) use data::{DataIndex, build_data, maximum_data_bytes, verify_data_header};
+pub(crate) use data_stream::{DataStreamEmitter, DataStreamSummary, plan_data};
+pub(crate) use directory::{DirectoryEntry, EntryKind, validate_entry};
 pub(crate) use directory::{
     DirectoryIndex, EntryKey, build_directory, inspect_root_memory, maximum_directory_bytes,
 };
+pub(crate) use directory_stream::{DirectoryStreamEmitter, empty_directory_plan, plan_directory};
 
 use cognivium_common::{ResourceBudget, Result, StableError};
 

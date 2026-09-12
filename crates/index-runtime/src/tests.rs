@@ -832,6 +832,8 @@ fn external_source() -> VecDeltaSource {
             snapshot: CommitSeq(7),
             maximum_records: 1,
             maximum_input_bytes: bytes,
+            maximum_record_bytes: bytes,
+            maximum_text_bytes: 0,
         },
         values: vec![value].into_iter(),
     }

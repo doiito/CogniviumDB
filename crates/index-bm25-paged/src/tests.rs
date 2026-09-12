@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use cognivium_analyzer_unicode::UnicodeAnalyzer;
 use cognivium_common::{Deadline, Digest, ResourceBudget};
+use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     AnalyzerLimits, AnalyzerRegistry, ArtifactKey, ArtifactManifestSeed, ArtifactStore,
-    DeltaOperation, FormatVersion, FullTextMode, IndexDelta, IndexDescriptor, IndexProvider,
-    IndexQuery, descriptor_digest,
+    DeltaOperation, ExternalBuildSourceShape, FormatVersion, FullTextMode, IndexBuildMode,
+    IndexDelta, IndexDeltaSource, IndexDescriptor, IndexProvider, IndexQuery, descriptor_digest,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_bm25::Bm25IndexProvider;
@@ -159,6 +160,57 @@ fn observed(result: &CandidateSet) -> Vec<(String, u32)> {
         .collect()
 }
 
+#[derive(Debug)]
+struct ExternalSource {
+    shape: ExternalBuildSourceShape,
+    records: std::vec::IntoIter<IndexDelta>,
+}
+
+impl ExternalSource {
+    fn new(records: Vec<IndexDelta>, snapshot: CommitSeq) -> Self {
+        let maximum_input_bytes = records
+            .iter()
+            .map(index_delta_memory_bytes)
+            .try_fold(0_u64, |total, value| {
+                total
+                    .checked_add(value?)
+                    .ok_or_else(|| cognivium_common::StableError::new("TEST_LIMIT", "bytes"))
+            })
+            .unwrap();
+        let maximum_record_bytes = records
+            .iter()
+            .map(index_delta_memory_bytes)
+            .map(|value| value.unwrap())
+            .max()
+            .unwrap_or(0);
+        let maximum_text_bytes = records
+            .iter()
+            .map(|delta| delta.text.as_ref().map_or(0_u64, |text| text.len() as u64))
+            .max()
+            .unwrap_or(0);
+        Self {
+            shape: ExternalBuildSourceShape {
+                snapshot,
+                maximum_records: records.len() as u64,
+                maximum_input_bytes,
+                maximum_record_bytes,
+                maximum_text_bytes,
+            },
+            records: records.into_iter(),
+        }
+    }
+}
+
+impl IndexDeltaSource for ExternalSource {
+    fn shape(&self) -> ExternalBuildSourceShape {
+        self.shape
+    }
+
+    fn next(&mut self) -> cognivium_common::Result<Option<IndexDelta>> {
+        Ok(self.records.next())
+    }
+}
+
 struct Opened {
     _root: tempfile::TempDir,
     store: LocalArtifactStore,
@@ -273,6 +325,235 @@ fn range_round_trip_is_bit_exact_for_all_modes_codecs_and_tenants() {
         assert!(metrics.pages_verified > 0);
         assert_eq!(metrics.checksum_failures, 0);
     }
+}
+
+#[test]
+fn external_build_publishes_reopens_and_matches_buffered_bits_for_all_codecs() {
+    let deltas = fixture();
+    let snapshot = deltas.last().unwrap().commit_seq;
+    for compression in [
+        PagedFullTextCompression::Raw,
+        PagedFullTextCompression::AdaptiveLz4Fast,
+        PagedFullTextCompression::AdaptiveZstdLevel1,
+    ] {
+        let oracle = publish_and_open(compression);
+        let (provider, normalized, mut descriptor) = provider(compression);
+        descriptor.generation = Generation(20 + compression as u64);
+        assert_eq!(provider.build_mode(), IndexBuildMode::External);
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        let runtime = IndexMemoryRuntime::isolated(1024 * 1024 * 1024);
+        let watermark = IndexWatermark {
+            base_seq: snapshot,
+            delta_seq: snapshot,
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        };
+        let mut source = ExternalSource::new(deltas.clone(), snapshot);
+        let published = runtime
+            .build_external_and_publish(
+                &provider,
+                descriptor.clone(),
+                &normalized,
+                &store,
+                seed(&descriptor, watermark),
+                &mut source,
+            )
+            .unwrap();
+        assert_eq!(published.manifest.body.files.len(), 3);
+        assert_eq!(published.output.receipt.source_records, deltas.len() as u64);
+        assert_eq!(published.output.receipt.output_records, deltas.len() as u64);
+        assert!(published.output.receipt.spill_runs > 0);
+        assert!(published.output.receipt.merge_passes > 0);
+        assert_eq!(
+            published.workspace.scratch_remove_calls,
+            published.workspace.scratch_write_calls
+        );
+        let external_files = store
+            .open(
+                &published.manifest.body.seed.key,
+                &published.manifest.manifest_digest,
+            )
+            .unwrap()
+            .files;
+        let oracle_files = oracle
+            .store
+            .open(
+                &oracle.manifest.body.seed.key,
+                &oracle.manifest.manifest_digest,
+            )
+            .unwrap()
+            .files;
+        assert_eq!(
+            external_files, oracle_files,
+            "external artifact bytes changed"
+        );
+        let artifact = store
+            .open_range(
+                &published.manifest.body.seed.key,
+                &published.manifest.manifest_digest,
+            )
+            .unwrap();
+        let index = runtime
+            .open_range(&provider, descriptor, &normalized, artifact)
+            .unwrap();
+        let cases = [
+            query(
+                "tenant-a",
+                &["rust", "database"],
+                FullTextMode::Any,
+                snapshot,
+            ),
+            query(
+                "tenant-a",
+                &["rust", "database"],
+                FullTextMode::All,
+                snapshot,
+            ),
+            query(
+                "tenant-a",
+                &["rust", "database"],
+                FullTextMode::Phrase,
+                snapshot,
+            ),
+            query("tenant-b", &["agent"], FullTextMode::Any, snapshot),
+            query("tenant-a", &["absent"], FullTextMode::Any, snapshot),
+        ];
+        let actual = cases
+            .iter()
+            .map(|query| observed(&index.search(query, &mut budget()).unwrap()))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, oracle.before, "external codec {compression:?}");
+        assert_eq!(runtime.snapshot().external_build_admissions, 1);
+        assert_eq!(runtime.snapshot().contract_violations, 0);
+    }
+}
+
+#[test]
+fn empty_external_build_has_zero_logical_runs_and_three_reopenable_files() {
+    let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let runtime = IndexMemoryRuntime::isolated(512 * 1024 * 1024);
+    let watermark = IndexWatermark {
+        base_seq: CommitSeq(0),
+        delta_seq: CommitSeq(0),
+        schema_generation: Generation(0),
+        policy_generation: Generation(0),
+    };
+    let mut source = ExternalSource::new(Vec::new(), CommitSeq(0));
+    let published = runtime
+        .build_external_and_publish(
+            &provider,
+            descriptor.clone(),
+            &normalized,
+            &store,
+            seed(&descriptor, watermark),
+            &mut source,
+        )
+        .unwrap();
+    assert_eq!(published.output.receipt.source_records, 0);
+    assert_eq!(published.output.receipt.output_records, 0);
+    assert_eq!(published.output.receipt.spill_runs, 0);
+    assert_eq!(published.output.receipt.merge_passes, 0);
+    assert_eq!(published.manifest.body.files.len(), 3);
+    assert_eq!(
+        published.workspace.scratch_remove_calls,
+        published.workspace.scratch_write_calls
+    );
+    let artifact = store
+        .open_range(
+            &published.manifest.body.seed.key,
+            &published.manifest.manifest_digest,
+        )
+        .unwrap();
+    let index = runtime
+        .open_range(&provider, descriptor, &normalized, artifact)
+        .unwrap();
+    assert!(
+        index
+            .search(
+                &query("tenant-a", &["missing"], FullTextMode::Any, CommitSeq(0)),
+                &mut budget(),
+            )
+            .unwrap()
+            .ids
+            .is_empty()
+    );
+}
+
+#[test]
+fn external_build_rejects_duplicate_projection_without_publication() {
+    let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let runtime = IndexMemoryRuntime::isolated(512 * 1024 * 1024);
+    let records = vec![
+        delta(1, "tenant-a", "duplicate", "first"),
+        delta(2, "tenant-a", "duplicate", "second"),
+    ];
+    let mut source = ExternalSource::new(records, CommitSeq(2));
+    let watermark = IndexWatermark {
+        base_seq: CommitSeq(2),
+        delta_seq: CommitSeq(2),
+        schema_generation: Generation(0),
+        policy_generation: Generation(0),
+    };
+    let error = runtime
+        .build_external_and_publish(
+            &provider,
+            descriptor.clone(),
+            &normalized,
+            &store,
+            seed(&descriptor, watermark),
+            &mut source,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "PAGED_FULLTEXT_EXTERNAL_CORRUPT");
+    assert!(
+        !store
+            .contains(&ArtifactKey {
+                index_id: descriptor.id,
+                generation: descriptor.generation,
+            })
+            .unwrap()
+    );
+}
+
+#[test]
+fn external_builder_revalidates_frozen_plan_before_source_io() {
+    let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let records = vec![delta(1, "tenant-a", "doc", "bounded text")];
+    let mut source = ExternalSource::new(records, CommitSeq(1));
+    let shape = source.shape();
+    let mut plan = provider
+        .external_build_plan(&descriptor, &normalized, shape)
+        .unwrap();
+    plan.run_memory_bytes += 1;
+    let builder = provider
+        .create_external(descriptor.clone(), &normalized, plan)
+        .unwrap();
+    let watermark = IndexWatermark {
+        base_seq: CommitSeq(1),
+        delta_seq: CommitSeq(1),
+        schema_generation: Generation(0),
+        policy_generation: Generation(0),
+    };
+    let error = store
+        .publish_external(seed(&descriptor, watermark), &mut source, plan, builder)
+        .unwrap_err();
+    assert_eq!(error.code, "PAGED_FULLTEXT_EXTERNAL_CONTRACT");
+    assert_eq!(source.records.len(), 1);
+    assert!(
+        !store
+            .contains(&ArtifactKey {
+                index_id: descriptor.id,
+                generation: descriptor.generation,
+            })
+            .unwrap()
+    );
 }
 
 #[test]

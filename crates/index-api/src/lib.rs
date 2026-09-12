@@ -295,6 +295,15 @@ pub trait Analyzer: Send + Sync + std::fmt::Debug {
     fn analyze_memory(&self, _text: &str) -> Result<memory::IndexMemoryEstimate> {
         Err(memory::contract_required("analyzer"))
     }
+
+    /// Returns a monotonic memory upper bound for any accepted input whose
+    /// UTF-8 byte length does not exceed `maximum_input_bytes`.
+    fn analyze_memory_bound(
+        &self,
+        _maximum_input_bytes: u64,
+    ) -> Result<memory::IndexMemoryEstimate> {
+        Err(memory::contract_required("analyzer bound"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
