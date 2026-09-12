@@ -409,7 +409,7 @@ impl LocalArtifactStore {
             context,
         };
         crate::io::metadata(&self.device_io, context, || fs::create_dir(&staging.path))?;
-        let result = (|| {
+        (|| {
             let mut checked_source = CheckedDeltaSource::new(source, source_shape);
             let mut workspace = LocalExternalWorkspace::new(self, &staging.path, context, plan);
             let output = builder.build(&mut checked_source, &mut workspace)?;
@@ -467,8 +467,7 @@ impl LocalArtifactStore {
                 return Err(value);
             }
             Ok(ExternalPublishedArtifacts { manifest, output })
-        })();
-        result
+        })()
     }
 }
 
