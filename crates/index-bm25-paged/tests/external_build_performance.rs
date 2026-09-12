@@ -118,6 +118,9 @@ fn persistent_million_document_external_build() {
     if documents >= DEFAULT_DOCUMENTS {
         assert!(source.shape.maximum_input_bytes > RUN_MEMORY_BYTES);
     }
+    let build_plan = provider
+        .external_build_plan(&descriptor, &normalized, source.shape())
+        .unwrap();
     let runtime = IndexMemoryRuntime::isolated(RUNTIME_BYTES);
     let device_io = DeviceIoGovernor::new(Default::default()).unwrap();
     let store = LocalArtifactStore::open_with_governor(
@@ -153,6 +156,7 @@ fn persistent_million_document_external_build() {
         published.workspace.scratch_write_calls
     );
     assert_eq!(published.workspace.final_write_calls, 3);
+    assert!(published.workspace.workspace_peak_bytes <= build_plan.maximum_workspace_bytes);
     assert_no_staging(workspace.path());
 
     let started = Instant::now();
@@ -236,6 +240,7 @@ fn persistent_million_document_external_build() {
             "validation_tier":if documents >= DEFAULT_DOCUMENTS { "scale-single-sample" } else { "smoke-only" },
             "timed_scope":"external Runtime plan/admission, Provider spill/merge/final and Store durable publication; shape pass excluded; verified range open and queries separate",
             "source_shape":source.shape(),
+            "external_build_plan":build_plan,
             "build_and_publish_ns":build_ns,
             "verified_range_open_ns":open_ns,
             "query_ns":query_samples,

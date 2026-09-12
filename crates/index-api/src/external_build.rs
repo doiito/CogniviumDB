@@ -57,6 +57,8 @@ pub struct ExternalBuildPlan {
     pub memory: IndexMemoryEstimate,
     pub run_memory_bytes: u64,
     pub maximum_scratch_bytes: u64,
+    /// Maximum scratch plus declared final bytes that may coexist.
+    pub maximum_workspace_bytes: u64,
     pub maximum_scratch_entries: u32,
     pub maximum_final_bytes: u64,
     pub final_file_count: u32,
@@ -69,10 +71,17 @@ impl ExternalBuildPlan {
     pub fn validate(self, source: ExternalBuildSourceShape) -> Result<Self> {
         source.validate()?;
         self.memory.validate()?;
+        let maximum_combined_bytes = self
+            .maximum_scratch_bytes
+            .checked_add(self.maximum_final_bytes)
+            .ok_or_else(|| contract("external build workspace byte bound overflow"))?;
         if self.memory.retained_bytes != 0
             || self.run_memory_bytes == 0
             || self.memory.peak_bytes < self.run_memory_bytes
             || self.maximum_scratch_bytes < self.run_memory_bytes
+            || self.maximum_workspace_bytes < self.maximum_scratch_bytes
+            || self.maximum_workspace_bytes < self.maximum_final_bytes
+            || self.maximum_workspace_bytes > maximum_combined_bytes
             || self.maximum_scratch_entries == 0
             || self.maximum_final_bytes == 0
             || self.final_file_count == 0
@@ -184,6 +193,8 @@ pub struct ExternalIndexBuildOutput {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 pub struct ExternalWorkspaceUsage {
+    /// Maximum actual scratch plus final bytes owned at the same instant.
+    pub workspace_peak_bytes: u64,
     pub scratch_write_calls: u64,
     pub scratch_written_bytes: u64,
     pub scratch_open_calls: u64,
@@ -197,7 +208,9 @@ pub struct ExternalWorkspaceUsage {
 
 impl ExternalWorkspaceUsage {
     pub fn validate(self, receipt: &ExternalBuildReceipt) -> Result<Self> {
-        if self.scratch_written_bytes < receipt.scratch_peak_bytes
+        if self.workspace_peak_bytes < receipt.scratch_peak_bytes
+            || self.workspace_peak_bytes < receipt.final_bytes
+            || self.scratch_written_bytes < receipt.scratch_peak_bytes
             || self.scratch_remove_calls != self.scratch_write_calls
             || self.scratch_read_errors != 0
             || self.final_write_calls != u64::from(receipt.final_file_count)
@@ -205,6 +218,15 @@ impl ExternalWorkspaceUsage {
         {
             return Err(contract(
                 "external workspace usage disagrees with the successful build receipt",
+            ));
+        }
+        Ok(self)
+    }
+
+    pub fn validate_plan(self, plan: ExternalBuildPlan) -> Result<Self> {
+        if self.workspace_peak_bytes > plan.maximum_workspace_bytes {
+            return Err(contract(
+                "external workspace peak exceeds its frozen build plan",
             ));
         }
         Ok(self)
@@ -376,6 +398,7 @@ mod tests {
             memory: IndexMemoryEstimate::new(2_000_000, 0).unwrap(),
             run_memory_bytes: 1_000_000,
             maximum_scratch_bytes: 8_000_000,
+            maximum_workspace_bytes: 12_000_000,
             maximum_scratch_entries: 16,
             maximum_final_bytes: 4_000_000,
             final_file_count: 3,
@@ -459,6 +482,19 @@ mod tests {
             },
             ExternalBuildPlan {
                 maximum_scratch_entries: plan.maximum_runs - 1,
+                ..plan
+            },
+            ExternalBuildPlan {
+                maximum_workspace_bytes: plan.maximum_scratch_bytes - 1,
+                ..plan
+            },
+            ExternalBuildPlan {
+                maximum_workspace_bytes: plan.maximum_scratch_bytes + plan.maximum_final_bytes + 1,
+                ..plan
+            },
+            ExternalBuildPlan {
+                maximum_scratch_bytes: u64::MAX,
+                maximum_workspace_bytes: u64::MAX,
                 ..plan
             },
         ] {
@@ -557,6 +593,7 @@ mod tests {
     fn successful_workspace_usage_must_match_the_build_receipt() {
         let receipt = receipt();
         let usage = ExternalWorkspaceUsage {
+            workspace_peak_bytes: 3_000_000,
             scratch_write_calls: 4,
             scratch_written_bytes: 3_000_000,
             scratch_open_calls: 7,
@@ -569,6 +606,10 @@ mod tests {
         };
         assert_eq!(usage.validate(&receipt).unwrap(), usage);
         for invalid in [
+            ExternalWorkspaceUsage {
+                workspace_peak_bytes: 1_999_999,
+                ..usage
+            },
             ExternalWorkspaceUsage {
                 scratch_written_bytes: 1_999_999,
                 ..usage
@@ -595,6 +636,17 @@ mod tests {
                 "INDEX_EXTERNAL_BUILD_CONTRACT"
             );
         }
+        assert_eq!(usage.validate_plan(plan()).unwrap(), usage);
+        assert_eq!(
+            ExternalWorkspaceUsage {
+                workspace_peak_bytes: plan().maximum_workspace_bytes + 1,
+                ..usage
+            }
+            .validate_plan(plan())
+            .unwrap_err()
+            .code,
+            "INDEX_EXTERNAL_BUILD_CONTRACT"
+        );
     }
 
     #[test]

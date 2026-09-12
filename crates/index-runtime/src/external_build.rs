@@ -50,7 +50,10 @@ impl IndexMemoryRuntime {
             let builder = provider.create_external(descriptor, normalized_config, plan)?;
             let published = store.publish_external(seed, source, plan, builder)?;
             published.output.receipt.validate(source_shape, plan)?;
-            published.workspace.validate(&published.output.receipt)?;
+            published
+                .workspace
+                .validate(&published.output.receipt)?
+                .validate_plan(plan)?;
             Ok(published)
         })();
         match result {

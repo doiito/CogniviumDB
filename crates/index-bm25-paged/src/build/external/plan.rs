@@ -108,6 +108,9 @@ pub(crate) fn build_plan(
         .and_then(|value| value.checked_add(MAX_METADATA_BYTES as u64))
         .filter(|value| *value <= policy.maximum_final_bytes)
         .ok_or_else(|| limit("external final byte budget exceeds its hard cap"))?;
+    let maximum_workspace_bytes = maximum_scratch_bytes
+        .checked_add(maximum_final_bytes)
+        .ok_or_else(|| limit("external workspace byte budget overflow"))?;
     let page = spec.maximum_record_bytes as u64;
     let chunk_memory = policy
         .run_memory_bytes
@@ -131,6 +134,7 @@ pub(crate) fn build_plan(
         memory,
         run_memory_bytes: policy.run_memory_bytes,
         maximum_scratch_bytes,
+        maximum_workspace_bytes,
         maximum_scratch_entries,
         maximum_final_bytes,
         final_file_count: 3,

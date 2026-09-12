@@ -59,6 +59,7 @@ struct LocalExternalWorkspace<'a> {
     scratch_bytes: u64,
     scratch_peak_bytes: u64,
     scratch_peak_entries: u32,
+    workspace_peak_bytes: u64,
     final_declared_bytes: u64,
     final_bytes: u64,
     finals: BTreeMap<String, ArtifactFile>,
@@ -82,6 +83,7 @@ impl<'a> LocalExternalWorkspace<'a> {
             scratch_bytes: 0,
             scratch_peak_bytes: 0,
             scratch_peak_entries: 0,
+            workspace_peak_bytes: 0,
             final_declared_bytes: 0,
             final_bytes: 0,
             finals: BTreeMap::new(),
@@ -146,7 +148,9 @@ impl<'a> LocalExternalWorkspace<'a> {
                 "external builder receipt does not match workspace ownership",
             ));
         }
-        let usage = self.usage.snapshot().validate(&output.receipt)?;
+        let mut usage = self.usage.snapshot();
+        usage.workspace_peak_bytes = self.workspace_peak_bytes;
+        let usage = usage.validate(&output.receipt)?.validate_plan(self.plan)?;
         Ok((self.finals, self.final_bytes, usage))
     }
 }
@@ -158,6 +162,9 @@ impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
             .scratch_bytes
             .checked_add(maximum)
             .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch byte admission overflow"))?;
+        let admitted_workspace_bytes = admitted_bytes
+            .checked_add(self.final_declared_bytes)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace byte admission overflow"))?;
         let admitted_entries = u32::try_from(self.scratch.len())
             .ok()
             .and_then(|count| count.checked_add(1))
@@ -165,6 +172,7 @@ impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
         if maximum == 0
             || maximum > self.store.max_file_bytes
             || admitted_bytes > self.plan.maximum_scratch_bytes
+            || admitted_workspace_bytes > self.plan.maximum_workspace_bytes
             || admitted_entries > self.plan.maximum_scratch_entries
         {
             return Err(error(
@@ -189,6 +197,11 @@ impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
             .checked_add(metadata.bytes)
             .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch byte count overflow"))?;
         self.scratch_peak_bytes = self.scratch_peak_bytes.max(self.scratch_bytes);
+        self.workspace_peak_bytes = self.workspace_peak_bytes.max(
+            self.scratch_bytes
+                .checked_add(self.final_bytes)
+                .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace byte count overflow"))?,
+        );
         self.scratch_peak_entries = self.scratch_peak_entries.max(admitted_entries);
         self.scratch.insert(
             id,
@@ -281,9 +294,14 @@ impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
             .final_declared_bytes
             .checked_add(maximum)
             .ok_or_else(|| error("ARTIFACT_LIMIT", "final byte admission overflow"))?;
+        let admitted_workspace_bytes = self
+            .scratch_bytes
+            .checked_add(self.final_declared_bytes)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace byte admission overflow"))?;
         if maximum == 0
             || maximum > self.store.max_file_bytes
             || self.final_declared_bytes > self.plan.maximum_final_bytes
+            || admitted_workspace_bytes > self.plan.maximum_workspace_bytes
         {
             return Err(error(
                 "ARTIFACT_LIMIT",
@@ -301,6 +319,11 @@ impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
                 "external final bytes exceed the frozen plan",
             ));
         }
+        self.workspace_peak_bytes = self.workspace_peak_bytes.max(
+            self.scratch_bytes
+                .checked_add(self.final_bytes)
+                .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace byte count overflow"))?,
+        );
         self.finals.insert(name.to_owned(), metadata.clone());
         self.usage.record_final_write(metadata.bytes);
         Ok(metadata)
@@ -396,10 +419,7 @@ impl LocalArtifactStore {
             .checked_add(u64::from(plan.final_file_count))
             .and_then(|entries| entries.checked_add(1))
             .ok_or_else(|| error("ARTIFACT_LIMIT", "external build entry count overflow"))?;
-        let byte_limit = plan
-            .maximum_scratch_bytes
-            .checked_add(plan.maximum_final_bytes)
-            .ok_or_else(|| error("ARTIFACT_LIMIT", "external build byte count overflow"))?;
+        let byte_limit = plan.maximum_workspace_bytes;
         if plan.final_file_count as usize > MAX_ARTIFACT_FILES
             || entry_limit > MAX_ARTIFACT_FILES as u64
             || plan.maximum_final_bytes > self.max_generation_bytes

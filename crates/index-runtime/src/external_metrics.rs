@@ -17,6 +17,7 @@ pub(crate) struct ExternalBuildMetrics {
     final_bytes_total: AtomicU64,
     scratch_peak_bytes_max: AtomicU64,
     scratch_peak_entries_max: AtomicU64,
+    workspace_peak_bytes_max: AtomicU64,
     scratch_write_calls_total: AtomicU64,
     scratch_written_bytes_total: AtomicU64,
     scratch_open_calls_total: AtomicU64,
@@ -43,6 +44,7 @@ pub struct ExternalBuildMetricsSnapshot {
     pub final_bytes_total: u64,
     pub scratch_peak_bytes_max: u64,
     pub scratch_peak_entries_max: u64,
+    pub workspace_peak_bytes_max: u64,
     pub scratch_write_calls_total: u64,
     pub scratch_written_bytes_total: u64,
     pub scratch_open_calls_total: u64,
@@ -75,6 +77,10 @@ impl ExternalBuildMetrics {
         maximum(
             &self.scratch_peak_entries_max,
             u64::from(receipt.scratch_peak_entries),
+        );
+        maximum(
+            &self.workspace_peak_bytes_max,
+            workspace.workspace_peak_bytes,
         );
         increment(
             &self.scratch_write_calls_total,
@@ -118,6 +124,7 @@ impl ExternalBuildMetrics {
             final_bytes_total: load(&self.final_bytes_total),
             scratch_peak_bytes_max: load(&self.scratch_peak_bytes_max),
             scratch_peak_entries_max: load(&self.scratch_peak_entries_max),
+            workspace_peak_bytes_max: load(&self.workspace_peak_bytes_max),
             scratch_write_calls_total: load(&self.scratch_write_calls_total),
             scratch_written_bytes_total: load(&self.scratch_written_bytes_total),
             scratch_open_calls_total: load(&self.scratch_open_calls_total),
@@ -172,6 +179,7 @@ mod tests {
 
     fn workspace() -> ExternalWorkspaceUsage {
         ExternalWorkspaceUsage {
+            workspace_peak_bytes: 1_000,
             scratch_write_calls: 2,
             scratch_written_bytes: 1_200,
             scratch_open_calls: 3,
@@ -202,6 +210,7 @@ mod tests {
         assert_eq!(snapshot.final_bytes_total, 1_400);
         assert_eq!(snapshot.scratch_peak_bytes_max, 900);
         assert_eq!(snapshot.scratch_peak_entries_max, 4);
+        assert_eq!(snapshot.workspace_peak_bytes_max, 1_000);
         assert_eq!(snapshot.scratch_write_calls_total, 4);
         assert_eq!(snapshot.scratch_written_bytes_total, 2_400);
         assert_eq!(snapshot.scratch_open_calls_total, 6);

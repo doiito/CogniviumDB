@@ -777,6 +777,7 @@ impl ArtifactStore for ExternalObservingStore {
         Ok(ExternalPublishedArtifacts {
             manifest,
             workspace: cognivium_index_api::ExternalWorkspaceUsage {
+                workspace_peak_bytes: 1,
                 final_write_calls: 1,
                 final_written_bytes: 1,
                 ..Default::default()
@@ -807,6 +808,7 @@ fn external_plan() -> ExternalBuildPlan {
         memory: IndexMemoryEstimate::new(1_024, 0).unwrap(),
         run_memory_bytes: 512,
         maximum_scratch_bytes: 1_024,
+        maximum_workspace_bytes: 2_048,
         maximum_scratch_entries: 1,
         maximum_final_bytes: 1_024,
         final_file_count: 1,

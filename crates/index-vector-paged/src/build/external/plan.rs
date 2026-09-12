@@ -99,6 +99,9 @@ pub(crate) fn build_plan(
     if maximum_scratch_bytes > policy.maximum_scratch_bytes {
         return Err(limit("external scratch exceeds the configured byte cap"));
     }
+    let maximum_workspace_bytes = maximum_scratch_bytes
+        .checked_add(maximum_final_bytes)
+        .ok_or_else(|| limit("external workspace byte bound overflow"))?;
     let next_runs = initial_runs.div_ceil(u64::from(policy.fan_in));
     let maximum_scratch_entries = initial_runs
         .checked_add(next_runs)
@@ -134,6 +137,7 @@ pub(crate) fn build_plan(
         memory,
         run_memory_bytes: policy.run_memory_bytes,
         maximum_scratch_bytes,
+        maximum_workspace_bytes,
         maximum_scratch_entries,
         maximum_final_bytes,
         final_file_count: 3,

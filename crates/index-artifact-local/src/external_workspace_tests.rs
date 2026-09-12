@@ -203,6 +203,7 @@ fn plan() -> ExternalBuildPlan {
         memory: IndexMemoryEstimate::new(1_024, 0).unwrap(),
         run_memory_bytes: 512,
         maximum_scratch_bytes: 1_024,
+        maximum_workspace_bytes: 1_536,
         maximum_scratch_entries: 2,
         maximum_final_bytes: 1_024,
         final_file_count: 2,
@@ -257,6 +258,12 @@ fn external_workspace_publishes_exact_files_and_owned_scratch_is_unlinked() {
     assert_eq!(published.workspace.scratch_remove_calls, 1);
     assert_eq!(published.workspace.final_write_calls, 2);
     assert_eq!(published.workspace.final_written_bytes, 6);
+    let capacity = store.device_io.snapshot().unwrap().capacity;
+    assert_eq!(
+        capacity.last_required_bytes,
+        plan().maximum_workspace_bytes + MAX_MANIFEST_BYTES as u64
+    );
+    assert_eq!(capacity.reserved_bytes, 0);
     let snapshot = store
         .open(&seed.key, &published.manifest.manifest_digest)
         .unwrap();
@@ -271,6 +278,46 @@ fn external_workspace_publishes_exact_files_and_owned_scratch_is_unlinked() {
             .to_string_lossy()
             .starts_with(".scratch-")
     }));
+}
+
+#[test]
+fn lifetime_workspace_bound_rejects_coexisting_scratch_and_final() {
+    let root = tempfile::tempdir().unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let seed = seed(2);
+    let mut source = source(vec![delta(7, "a")]);
+    let constrained = ExternalBuildPlan {
+        memory: IndexMemoryEstimate::new(32, 0).unwrap(),
+        run_memory_bytes: 16,
+        maximum_scratch_bytes: 16,
+        maximum_workspace_bytes: 16,
+        maximum_scratch_entries: 2,
+        maximum_final_bytes: 16,
+        final_file_count: 2,
+        fan_in: 2,
+        maximum_runs: 2,
+        maximum_merge_passes: 2,
+    };
+    let error = store
+        .publish_external(
+            seed.clone(),
+            &mut source,
+            constrained,
+            Box::new(TestBuilder(BuilderMode::LeaveScratch)),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "ARTIFACT_LIMIT");
+    assert!(!store.contains(&seed.key).unwrap());
+    assert_eq!(
+        fs::read_dir(root.path().join("generations"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(
+        store.device_io.snapshot().unwrap().capacity.reserved_bytes,
+        0
+    );
 }
 
 #[test]

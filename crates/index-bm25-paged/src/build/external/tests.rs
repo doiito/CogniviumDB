@@ -180,6 +180,7 @@ fn plan(run_memory_bytes: u64, fan_in: u16) -> ExternalBuildPlan {
         memory: IndexMemoryEstimate::new(128 * 1024 * 1024, 0).unwrap(),
         run_memory_bytes,
         maximum_scratch_bytes: 1024 * 1024 * 1024,
+        maximum_workspace_bytes: 2 * 1024 * 1024 * 1024,
         maximum_scratch_entries: 256,
         maximum_final_bytes: 1024 * 1024 * 1024,
         final_file_count: 3,
