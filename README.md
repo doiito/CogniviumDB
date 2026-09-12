@@ -6,7 +6,7 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 上段路线图中的“跨语言 SDK”指完整管理面与可发布制品；当前版本化 Rust/Go/Java 8 SDK 已交付 ingest/query/GraphRAG/verification/Resource/Memory联合检索/Outbox 核心纵向切片、共享 golden contract 和同一 production 服务 E2E。C ABI v1.1 以兼容追加的 14 个稳定 operation ID、opaque handle、受治理 buffer、shared/static C consumer 和 sanitizer 门禁交付相同纵向切片。使用与验证入口见 [SDK 文档](sdk/README.md)、[SDK 验证记录](docs/CLIENT_SDK_VERIFICATION.md)及[C ABI 验证记录](docs/CLIENT_ABI_VERIFICATION.md)。跨语言源码纳入单文件 3,000 行门禁。Arrow streaming、全部管理 API typed helper、包仓制品和长期兼容矩阵仍不计为已完成。
 
-[ADR-0086](docs/adr/0086-versioned-memory-retrieval-indexes.md)冻结并实现了Memory独立domain、历史authority、`memory-fulltext`/`memory-temporal`可替换索引和text/agent/kind/event-time联合检索。持久虚拟ext4的100k production A/B中，选择性current查询P95相对authority scan加速46.86倍、复核0.1%行；原始不利原型和最终30对样本均保留在[验证记录](docs/MEMORY_RETRIEVAL_VERIFICATION.md)。该结果是warm resident路径，默认2 GiB build admission、1m/低选择率/干扰、物理HDD和原生ARM64性能仍保持开放。
+[ADR-0086](docs/adr/0086-versioned-memory-retrieval-indexes.md)冻结并实现了Memory独立domain、历史authority、`memory-fulltext`/`memory-temporal`可替换索引和text/agent/kind/event-time联合检索。持久虚拟ext4的100k production A/B在默认2 GiB Provider子池中完成构建、发布和重开；选择性current查询P95相对authority scan加速43.95倍、复核0.1%行，构建内存峰值从旧模型的27.51 GB降为1.67 GB。原始不利原型和最终30对样本均保留在[验证记录](docs/MEMORY_RETRIEVAL_VERIFICATION.md)。该结果是warm resident路径，1m/低选择率/干扰、物理HDD和原生ARM64性能仍保持开放。
 
 ## 快速开始
 

@@ -1,6 +1,6 @@
 # ADR-0088：Scalar二级索引结构化构建与内存上界
 
-- 状态：Accepted；设计冻结，先于实现提交
+- 状态：Implemented；默认配额100k门禁通过，1m/物理HDD/原生ARM64开放
 - 日期：2026-09-12
 - 关联：ADR-0031、0081、0086、0087；Memory temporal、Resource scalar、默认低内存档
 
@@ -22,7 +22,7 @@ Runtime仍在`create/ingest/finish`前按完整输入一次准入；Builder不�
 
 对每个Upsert，不在估算阶段去重，按最坏“新document与每个secondary key均唯一”累计：
 
-- document Hash槽按每项两个稳定槽预算，另计tenant/id、Document固定字段、fields和ordered-fields的BTree节点及字符串/scalar allocation；
+- build的document Hash槽按每项三个稳定槽预算（覆盖首项capacity 3，后续总capacity低于文档数三倍）；apply另按`3 × (current documents + batch upserts) - current capacity`计完整扩容headroom，覆盖单次插入跨越112→224等capacity台阶；另计tenant/id、Document固定字段、fields和ordered-fields的BTree节点及字符串/scalar allocation；
 - 每个exact field计外层key BTree节点、ID集合节点以及tenant/field/value/id四个字符串owner；
 - 每个ordered field计field map、scalar posting map、ID集合三个BTree节点，另计tenant/field/scalar/id owner；
 - temporal对每条记录计一个tenant map节点、tenant owner、`INTERVAL_NODE_V1`和ID owner；重复tenant仍按每条计，保持保守；
@@ -38,7 +38,7 @@ input_owned    = Σ deep(IndexDelta)
 build.retained = INDEX_FIXED + growth
 build.peak     = build.retained + input_owned + prepared
 
-apply.retained = current + growth
+apply.retained = current + hash_growth_headroom + growth
 apply.peak     = apply.retained + input_owned + prepared
 ```
 
@@ -70,3 +70,9 @@ Scalar是非持久fallback，本改动不改变artifact格式。Resource与Memor
 3. 运行Scalar、Runtime、Memory定向与全量门禁。
 4. 以全新报告路径运行默认配额100k；失败保留证据并继续设计，不提高默认限额。
 5. 更新ADR状态、验证记录与需求矩阵；1m external FTS、物理HDD和原生ARM64仍保持开放。
+
+## 实施验证
+
+Scalar Builder现直接持有未发布候选并复用事务性batch apply；内存准入逐项覆盖document、exact、ordered、temporal、caller input与prepared interval。单元测试验证构建和apply的实际驻留量不超过retained声明；100k联合生产门禁记录Scalar实际驻留331,967,856 bytes，Provider总peak 1,666,429,632 bytes，低于默认2 GiB限制，且零合同违反和零拒绝。
+
+报告中的BM25制品字节数与旧报告相同，结果摘要相同，选择性查询P95加速43.95倍。测试目录位于`/dev/sdd1` ext4，不位于`/tmp`或tmpfs；该设备在环境中属于持久虚拟存储，不能替代指定物理HDD cold/warm认证。

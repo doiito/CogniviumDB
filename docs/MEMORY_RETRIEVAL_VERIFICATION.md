@@ -34,15 +34,17 @@ CI 使用独立 `ubuntu-24.04` x86-64 与 `ubuntu-24.04-arm` 原生 ARM64 qualit
 
 首份10k smoke暴露BM25每次查询重建完整live-document map的问题：indexed相对scan平均慢872.61%，该结果保留在`2026-09-12-memory-search-10k-smoke.json`，没有选择性删除不利证据。将tenant文档数/总长度改为build/open时派生并在verify校验后，第二份10k报告平均改善43.60%；继续让大规模持久BM25在候选≤1%（最多1,024）时直接进入完整authority复核，最终10k平均改善97.50%。
 
-100k最终报告`2026-09-12-memory-search-100k-final.json`中，scan/indexed每16次查询的P95分别为374.573/7.994 ms，P95加速46.86倍；配对平均降低97.81%，95% bootstrap区间约-97.85%～-97.78%。索引authority examined为100/100,000（0.1%），通过ADR的≥5倍和≤20%门槛。19.60 MB artifact的build/publish/open约0.914/0.410/0.279秒，构建阶段记录约19.62 MB physical write；query physical I/O为零，仍只证明resident CPU路径。
+首份100k最终报告`2026-09-12-memory-search-100k-final.json`中，scan/indexed每16次查询的P95分别为374.573/7.994 ms，P95加速46.86倍；索引authority examined为100/100,000（0.1%）。它也暴露build admission过度保守：Provider实际used约470.94 MB，而声明peak约27.51 GB，因此必须显式配置32 GiB子池。该不利证据继续保留。
 
-100k还暴露build admission过度保守：provider实际used约470.94 MB，而估算peak约27.51 GB，因此报告显式配置32 GiB provider子池，不能外推为默认2 GiB配置通过。1m、低选择率P99、受控cold cache、并发干扰与目标物理机械盘报告仍未完成。
+ADR-0087把BM25构建拆成caller input、累积builder、单文档Analyzer scratch和artifact四类同时存活对象，消费builder树形成Base，并收紧有证明的Unicode token上界；ADR-0088再让Scalar Builder直接持有未发布候选，按document/exact/ordered/interval逐结构计量，不再克隆完整delta输入。默认配额报告`2026-09-12-memory-search-100k-default-memory-final.json`在默认4 GiB父池/2 GiB Provider子池中顺序完成BM25 build/publish/open与Scalar build。Provider peak为1,666,429,632 bytes、used为470,941,184 bytes，较旧声明peak下降93.94%，零拒绝、零合同违反；BM25/Scalar实际驻留分别为138,959,936和331,967,856 bytes。
+
+新报告scan/indexed P95分别为344.533/7.839 ms，P95加速43.95倍。artifact仍为19,603,107 bytes，build/publish/open约0.862/0.455/0.279秒；相对旧报告build无回退，查询结果BLAKE3摘要相同。构建阶段记录19,615,744 bytes physical write；query physical I/O为零，仍只证明warm resident CPU路径。报告新增Manifest摘要，便于未来跨架构逐字节消费门禁。1m、低选择率P99、受控cold cache、并发干扰与目标物理机械盘报告仍未完成。
 
 CRC/压缩继续复用版本化共通注册表、portable/hardware runtime 选择、Raw/LZ4/Zstandard 与跨架构稳定格式。没有为 Memory 路径新增手写 SIMD、`io_uring` 或 Direct I/O：current search 不读盘，尚无目标介质 A/B 证明增加后端复杂度能带来收益。只有相同字节/错误/内存/发布语义和 x86-64、ARM64 目标 HDD 数据同时达到 ADR 阈值，才允许改变默认内核或 I/O 后端。
 
 ## 保持开放的生产项
 
-- 1m选择性、低选择率、超预算、并发写入/rebuild/checkpoint/backup干扰与长期P99；100k默认2 GiB build admission估算收敛；
+- 1m选择性、低选择率、超预算、并发写入/rebuild/checkpoint/backup干扰与长期P99；1m external/分区全文构建；
 - 物理 HDD cold/warm startup、artifact build/open、backup、恢复与故障注入；
 - 当前 revision 的两种原生架构完整 CI 与双向持久制品消费；
 - query-local scratch 接入全进程父内存 reservation；

@@ -1,6 +1,6 @@
 # ADR-0087：有界 BM25 构建所有权与阶段化内存估算
 
-- 状态：Accepted；设计冻结，先于实现提交
+- 状态：Implemented；默认配额100k门禁通过，1m/物理HDD/原生ARM64开放
 - 日期：2026-09-12
 - 关联：ADR-0031、0048、0080、0081、0083、0086；HDD 低内存档、全文制品构建、父级内存治理
 
@@ -98,3 +98,9 @@ min(input_bytes, configured_max_tokens)
 - 不把每条文档scratch累加，也不把数据规模相关常驻量错误取最大值。
 - 不以`Vec::shrink_to_fit`、allocator偶然capacity或当前短文本实测替代数学上界。
 - 不在一次分配失败后切换无治理builder、跳过artifact或直接激活内存handle。
+
+## 实施验证
+
+Unicode Analyzer上界、BM25阶段shape和消费式Base已经按本ADR实现。随后ADR-0088消除了Scalar Builder的完整delta副本，使同一次100k联合门禁可在默认4 GiB父池/2 GiB Provider子池完成。新报告`2026-09-12-memory-search-100k-default-memory-final.json`记录Provider peak 1,666,429,632 bytes、used 470,941,184 bytes、零拒绝和零合同违反；旧32 GiB报告的peak为27,508,020,280 bytes，声明峰值下降93.94%。
+
+新旧报告的artifact bytes均为19,603,107，查询结果BLAKE3摘要相同；BM25 build为0.8622秒，相对旧报告0.9136秒无回退。新报告scan/indexed P95为344.533/7.839 ms，即43.95倍，通过5倍门禁。测试位于持久ext4，但cache为warm resident，因此物理HDD和原生ARM64结论仍开放。

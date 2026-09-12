@@ -1,0 +1,197 @@
+{
+  "environment": {
+    "architecture": "x86_64",
+    "benchmark_root": "/dev-data/ai-test/project_report/td_agent/CogniviumDB/.bench",
+    "cache_state": "warm resident authority and indexes; persistent BM25 build/publish/open measured separately",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8",
+    "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Core(TM) i9-14900KF\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                6374.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves umip gfni vaes vpclmulqdq rdpid fsrm md_clear flush_l1d arch_capabilities\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                32 MiB (16 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+    "devices": "NAME   TYPE   SIZE ROTA MODEL\nsda    disk 356.9M    1 Virtual Disk\nsdb    disk 159.4M    1 Virtual Disk\nsdc    disk    24G    1 Virtual Disk\nsdd    disk   3.4T    1 Virtual Disk\n└─sdd1 part   3.4T    1 \nsde    disk     1T    1 Virtual Disk",
+    "hardware_counters": "not collected",
+    "host_exclusive": false,
+    "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+    "mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "source_revision_base": "a1a86a6c4205b9700b16b8c878a72e1893a45823",
+    "source_tree_state": "uncommitted candidate; benchmark implementation and report are committed together",
+    "timestamp": "2026-09-12T12:37:04Z"
+  },
+  "fixture": {
+    "agents": 1000,
+    "fixture_install": "test-only in-memory authority load; deliberately excludes WAL/fsync ingestion cost",
+    "fixture_install_ns": 152243900,
+    "kinds": 4,
+    "needle_every": 1000,
+    "provider_memory_admission_bytes": 2147483648,
+    "records": 100000
+  },
+  "kind": "memory_search_resident_index_scan_ab",
+  "limitations": [
+    "query arms are warm resident CPU paths, not physical HDD query latency",
+    "persistent virtual storage is not certified physical HDD",
+    "fixture loading bypasses WAL to isolate query and artifact build/open costs",
+    "single process, tenant and query shape; no concurrent writes, rebuild, backup or checkpoint",
+    "native ARM64 and physical HDD cold/warm gates remain open"
+  ],
+  "persistent_artifact": {
+    "build_ns": 862161101,
+    "bytes": 19603107,
+    "fulltext_resident_bytes": 138959936,
+    "manifest_digest": {
+      "algorithm": "blake3",
+      "value": "3d48ecbdb44f40d23732691437966e57411b654d89705d3a18a863b98f96f652"
+    },
+    "open_ns": 278546101,
+    "process_io": {
+      "physical_read_bytes": 0,
+      "physical_write_bytes": 19615744,
+      "read_calls": 29,
+      "write_calls": 21
+    },
+    "provider_memory": {
+      "apply_admissions": 0,
+      "build_admissions": 7,
+      "contract_violations": 0,
+      "external_build": {
+        "failure_elapsed_micros_max": 0,
+        "failure_elapsed_micros_total": 0,
+        "final_bytes_total": 0,
+        "final_files_total": 0,
+        "final_write_calls_total": 0,
+        "merge_passes_total": 0,
+        "output_records_total": 0,
+        "rejected_builds": 0,
+        "scratch_open_calls_total": 0,
+        "scratch_peak_bytes_max": 0,
+        "scratch_peak_entries_max": 0,
+        "scratch_read_bytes_total": 0,
+        "scratch_read_calls_total": 0,
+        "scratch_remove_calls_total": 0,
+        "scratch_write_calls_total": 0,
+        "scratch_written_bytes_total": 0,
+        "source_bytes_total": 0,
+        "source_records_total": 0,
+        "spill_runs_total": 0,
+        "success_elapsed_micros_max": 0,
+        "success_elapsed_micros_total": 0,
+        "successful_builds": 0
+      },
+      "external_build_admissions": 0,
+      "external_build_rejections": 0,
+      "memory": {
+        "limit": 2147483648,
+        "peak": 1666429632,
+        "used": 470941184
+      },
+      "open_admissions": 1,
+      "rejections": 0
+    },
+    "publish_ns": 455072601,
+    "temporal_resident_bytes": 331967856
+  },
+  "query": {
+    "batches": 30,
+    "gate": {
+      "implemented_selective_cutoff_fraction": 0.01,
+      "implemented_selective_cutoff_maximum": 1024,
+      "p95_pass": true,
+      "required_100k_p95_speedup": 5.0,
+      "required_max_authority_fraction": 0.2
+    },
+    "indexed": {
+      "p50_ns": 7603300,
+      "p95_ns": 7838700,
+      "p99_ns": 8044700,
+      "samples_ns": [
+        7549800,
+        7693300,
+        7572500,
+        7603300,
+        7489700,
+        7838700,
+        7530500,
+        7690100,
+        7668800,
+        7801200,
+        7467200,
+        7761300,
+        7389600,
+        7738500,
+        7348600,
+        8044700,
+        7457100,
+        7544200,
+        7299200,
+        7749600,
+        7584700,
+        7698500,
+        7406200,
+        7634500,
+        7399000,
+        7639200,
+        7737600,
+        7760600,
+        7423200,
+        7759600
+      ]
+    },
+    "indexed_relative_to_scan": {
+      "lower": -0.9777176787146714,
+      "mean_relative_change": -0.9775084808708644,
+      "replicates": 2000,
+      "upper": -0.977312171047054
+    },
+    "oracle": "every timed response and stable order equals authority-scan response",
+    "p95_speedup": 43.95287483894013,
+    "predicate": "text + agent + kind + half-open event-time range",
+    "process_io": {
+      "physical_read_bytes": 0,
+      "physical_write_bytes": 0,
+      "read_calls": 4,
+      "write_calls": 0
+    },
+    "queries_per_arm_per_batch": 16,
+    "result_count": 1,
+    "result_digest": {
+      "algorithm": "blake3",
+      "value": "822b38254add13f4ded26ec3219ae91744501ea3dbd3e54ba649f04f0a5d9b3b"
+    },
+    "scan": {
+      "p50_ns": 337290401,
+      "p95_ns": 344533400,
+      "p99_ns": 348607201,
+      "samples_ns": [
+        337290401,
+        333069400,
+        343135901,
+        333363001,
+        348607201,
+        341419600,
+        344497501,
+        342760901,
+        342433400,
+        336453101,
+        342864301,
+        332984301,
+        334803600,
+        336205101,
+        342779001,
+        338006301,
+        338611300,
+        336165100,
+        335910300,
+        339439001,
+        333792700,
+        333574500,
+        338363700,
+        332009500,
+        336100201,
+        341457900,
+        344533400,
+        335425200,
+        335306201,
+        339993000
+      ]
+    }
+  },
+  "validation_tier": "100k-regression-candidate",
+  "version": 1
+}
