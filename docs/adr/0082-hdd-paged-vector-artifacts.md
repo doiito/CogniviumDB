@@ -87,6 +87,16 @@ data page 的固定 header 至少绑定：magic、major/minor、header bytes、c
 
 默认 decoded page target 为 256 KiB，合法范围 16 KiB～4 MiB；超大单向量可独占一页但仍受 4 MiB hard limit约束。连续页不为了 4 KiB 对齐填充无效空间；HDD 依靠大页和顺序 readahead，Direct I/O 未启用时不施加其 alignment 成本。目录页固定在 64 KiB 量级，root 与 data page 分开，避免一次 tenant seek 读取冷 vector payload。
 
+#### 4.1 超大 tenant 目录分级格式细化
+
+目录 `major=1, minor=0` 保持现有 direct root→leaf 格式和 byte-for-byte reader 兼容。writer 仅在 direct root 超过 4 MiB resident target 时选择 `minor=1` 的 top→branch→leaf 三级格式；格式选择只由 canonical leaf plans 和固定阈值决定，不依赖主机内存、CPU 或文件系统。header 的 `root_count/root_bytes` 在 minor 1 表示常驻 top route，`leaf_count` 仍表示权威 leaf 总数，`leaf_offset` 表示全部 branch pages 之后的首个 leaf。top 和 branch route entry 共用固定 88-byte little-endian shape。
+
+每个 branch page 不超过配置的 directory leaf bytes，包含固定 96-byte header、连续 leaf route entries、entry payload CRC 和 header CRC；top entry 绑定 branch 的 first/last digest、offset/length、entry count 和整页 CRC。branch pages 与 leaf pages 各自在文件中连续排列，top 的 child ranges 必须无缝覆盖 branch 区，branch entry count 总和必须等于 header leaf count；header 还用 `leaf_offset = header + top bytes + branch_count×96 + leaf_count×88` 的 checked identity 拒绝空洞、重叠和低报。单次 tenant lookup 先二分常驻 top，只读取 digest range 相交的有限 branch，再二分 branch route 并读取有限 leaf；digest collision 最多跨 16 个 branch 和 16 个 leaf，超限按 corruption 失败。
+
+I/O budget 分两次预准入：读取任何 branch 前原子消费全部候选 branch bytes；branch 全部验证并得到 leaf route 后，在读取任何 leaf 前原子消费全部候选 leaf bytes。两次均发生在 data range I/O 之前，因此预算失败不会返回部分候选或触碰 vector data。query memory 继续一次性覆盖一个 branch、一个 leaf、collision route 集及已有 scan scratch；top retained estimate 在 Provider open 前按 header root count 准入。目录指标把 branch 与 leaf 都计入 directory calls/bytes/checksum work，data source 指标不混入目录层级。
+
+minor 1 验收必须包括：阈值前后 canonical 选择、minor 0 fixture 不变、多 branch 首/尾/缺失 tenant、digest 边界、branch/leaf CRC、offset/count/coverage/header CRC伪造、branch 预算差 1 byte、leaf 预算差 1 byte、打开常驻内存与 leaf count 解耦，以及 direct/hierarchical 对相同 tenant location 的差分 oracle。未通过这些测试前不得移除“超大 root 第三级目录”开放门禁。
+
 ### 5. CRC、压缩与 CPU kernel
 
 页格式同时记录 encoded 与 decoded CRC-32/ISO-HDLC。Raw 页要求两个值相同，只计算一次；压缩页先校验 encoded CRC，再解压并校验 decoded CRC。实现必须调用 common checksum adapter，由其在 x86-64 和 ARM64 runtime dispatch 到已经自检的硬件 backend；portable kernel 是格式 authority。CRC 不替代 manifest 的 BLAKE3 强完整性绑定。
