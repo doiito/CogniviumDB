@@ -4,6 +4,8 @@
 - 日期：2026-09-12
 - 关联：ADR-0029、0031、0059～0065、0070～0074、0080～0082
 
+[External索引构建验证与性能门禁](../EXTERNAL_INDEX_BUILD_VERIFICATION.md)冻结持久目录、游标source、30样本codec矩阵、逻辑/进程/设备账本、查询oracle及双原生架构验收；在报告完成前不关闭性能门禁。
+
 ## 背景与问题
 
 当前索引重建先从权威状态收集完整 `Vec<IndexDelta>`，`IndexMemoryRuntime` 再把整个 slice 交给 Provider；分页向量 Builder 同时构造全量 `BTreeMap<DocumentKey, VectorRecord>`，并在 `finish` 后保留内存 base，直到流式 artifact 发布开始才释放。最终文件虽已顺序生产，输入收集、排序和发布前句柄仍要求与有效向量数近似线性增长的堆内存。这不能满足超内存知识空间，也会让大 rebuild 与在线查询争抢进程父预算。
