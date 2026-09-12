@@ -119,6 +119,15 @@ Engine增加独立 `engine/indexes/external_source.rs`，从已固定读快照�
 
 verification receipt记录source snapshot/watermark、逻辑输入/输出数、run digest链、最终artifact digest和使用的格式/codec/checksum key。日志与metrics不输出tenant、ResourceID、vector或路径；Debug实现必须脱敏。
 
+指标按以下所有权分层，禁止从设备全局计数做并发前后相减来伪造单任务I/O：
+
+- `index-runtime`只累计已经通过Store发布及receipt复核的Provider-neutral逻辑量：成功/拒绝、source/output records、source/final bytes、spill runs、merge passes、scratch峰值，以及成功/失败墙钟总量和单次最大值。计数使用饱和原子更新，snapshot允许并发近似，但静止后必须精确；失败不能增加成功逻辑量。
+- Provider负责算法阶段：chunk、run、merge、layout、branch、final plan，及去重/tombstone、页/tenant/codec工作量。这些值来自实际状态机，不从最终文件大小反推。Provider在builder成功返回前只形成本次局部样本；Runtime确认发布后才提交成功样本，避免Store同步/rename失败被记为已发布generation。
+- ArtifactStore负责workspace与namespace生命周期：scratch/final create/open/remove、逻辑read/write bytes、sync、发布和cleanup。单任务source必须显式包装或返回局部usage，不能用共享`DeviceIoGovernor`快照相减，因为并发查询和其他库会污染差值。
+- Device governor继续只表示同identity按class调度的软件I/O和容量；块设备工具另采集physical bytes、队列与延迟。`build_elapsed`包含Provider与Store同步发布，不把随后VerifiedRange open/catch-up混入；Engine分别计量open与事务总耗时。
+
+第一增量先贯通Runtime可由既有validated receipt可靠得到的成功逻辑量、失败数和墙钟；scratch累计读写、Provider各阶段与Engine open仍保持开放并在性能报告前补齐。新增字段只追加到序列化snapshot，不能改名或复用旧字段语义。
+
 ## 模块边界
 
 - `index-api/external_build.rs`：模式、source shape/cursor、plan/receipt、builder/workspace SPI；
