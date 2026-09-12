@@ -1,6 +1,8 @@
 # External 索引构建验证与性能门禁
 
-日期：2026-09-12。状态：Test Design；实现与报告尚未完成，产品状态保持 Partial。设计依据为 [ADR-0083](adr/0083-governed-external-index-build.md)，HDD 总体边界见 [ADR-0048](adr/0048-hdd-profile-and-checksum-codec-kernels.md)。
+日期：2026-09-12。状态：Harness Implemented；正式持久盘报告尚未完成，产品状态保持 Partial。设计依据为 [ADR-0083](adr/0083-governed-external-index-build.md)，HDD 总体边界见 [ADR-0048](adr/0048-hdd-profile-and-checksum-codec-kernels.md)。
+
+独立integration harness已实现并纳入`--all-targets`编译门禁。开发期在`/dev-data`持久文件系统以1样本、100条、16维运行六个case，完整build/publish/reopen/query/cleanup与跨codec结果digest均通过；该次源码未提交且输入不超过run pool，报告明确为`smoke-only`，不纳入正式性能证据。
 
 ## 目标与边界
 

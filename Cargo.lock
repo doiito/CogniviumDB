@@ -458,6 +458,7 @@ dependencies = [
  "cognivium-index-artifact-local",
  "cognivium-index-runtime",
  "cognivium-page-codec",
+ "cognivium-resource-governor",
  "cognivium-testkit",
  "cognivium-types",
  "serde",
