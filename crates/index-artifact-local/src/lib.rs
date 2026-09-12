@@ -21,6 +21,7 @@ use uuid::Uuid;
 mod capacity;
 mod emitter_io;
 mod export;
+mod external_usage;
 mod external_workspace;
 mod file_source;
 mod io;

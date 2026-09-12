@@ -170,10 +170,40 @@ pub struct ExternalIndexBuildOutput {
     pub receipt: ExternalBuildReceipt,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+pub struct ExternalWorkspaceUsage {
+    pub scratch_write_calls: u64,
+    pub scratch_written_bytes: u64,
+    pub scratch_open_calls: u64,
+    pub scratch_read_calls: u64,
+    pub scratch_read_bytes: u64,
+    pub scratch_read_errors: u64,
+    pub scratch_remove_calls: u64,
+    pub final_write_calls: u64,
+    pub final_written_bytes: u64,
+}
+
+impl ExternalWorkspaceUsage {
+    pub fn validate(self, receipt: &ExternalBuildReceipt) -> Result<Self> {
+        if self.scratch_written_bytes < receipt.scratch_peak_bytes
+            || self.scratch_remove_calls != self.scratch_write_calls
+            || self.scratch_read_errors != 0
+            || self.final_write_calls != u64::from(receipt.final_file_count)
+            || self.final_written_bytes != receipt.final_bytes
+        {
+            return Err(contract(
+                "external workspace usage disagrees with the successful build receipt",
+            ));
+        }
+        Ok(self)
+    }
+}
+
 #[derive(Debug)]
 pub struct ExternalPublishedArtifacts {
     pub manifest: ArtifactManifest,
     pub output: ExternalIndexBuildOutput,
+    pub workspace: ExternalWorkspaceUsage,
 }
 
 pub trait ExternalIndexBuilder: Debug + Send {
@@ -503,6 +533,50 @@ mod tests {
             .code,
             "INDEX_EXTERNAL_BUILD_CONTRACT"
         );
+    }
+
+    #[test]
+    fn successful_workspace_usage_must_match_the_build_receipt() {
+        let receipt = receipt();
+        let usage = ExternalWorkspaceUsage {
+            scratch_write_calls: 4,
+            scratch_written_bytes: 3_000_000,
+            scratch_open_calls: 7,
+            scratch_read_calls: 20,
+            scratch_read_bytes: 5_000_000,
+            scratch_read_errors: 0,
+            scratch_remove_calls: 4,
+            final_write_calls: 3,
+            final_written_bytes: 1_000_000,
+        };
+        assert_eq!(usage.validate(&receipt).unwrap(), usage);
+        for invalid in [
+            ExternalWorkspaceUsage {
+                scratch_written_bytes: 1_999_999,
+                ..usage
+            },
+            ExternalWorkspaceUsage {
+                scratch_remove_calls: 3,
+                ..usage
+            },
+            ExternalWorkspaceUsage {
+                scratch_read_errors: 1,
+                ..usage
+            },
+            ExternalWorkspaceUsage {
+                final_write_calls: 2,
+                ..usage
+            },
+            ExternalWorkspaceUsage {
+                final_written_bytes: 999_999,
+                ..usage
+            },
+        ] {
+            assert_eq!(
+                invalid.validate(&receipt).unwrap_err().code,
+                "INDEX_EXTERNAL_BUILD_CONTRACT"
+            );
+        }
     }
 
     #[test]

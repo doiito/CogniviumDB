@@ -12,8 +12,8 @@ pub use artifact_source::{
 };
 pub use external_build::{
     ArtifactBuildWorkspace, ExternalBuildPlan, ExternalBuildReceipt, ExternalBuildSourceShape,
-    ExternalIndexBuildOutput, ExternalIndexBuilder, ExternalPublishedArtifacts, IndexBuildMode,
-    IndexDeltaSource, ScratchArtifact, ScratchId,
+    ExternalIndexBuildOutput, ExternalIndexBuilder, ExternalPublishedArtifacts,
+    ExternalWorkspaceUsage, IndexBuildMode, IndexDeltaSource, ScratchArtifact, ScratchId,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -50,13 +50,16 @@ impl IndexMemoryRuntime {
             let builder = provider.create_external(descriptor, normalized_config, plan)?;
             let published = store.publish_external(seed, source, plan, builder)?;
             published.output.receipt.validate(source_shape, plan)?;
+            published.workspace.validate(&published.output.receipt)?;
             Ok(published)
         })();
         match result {
             Ok(published) => {
-                self.counters
-                    .external_build
-                    .record_success(&published.output.receipt, started.elapsed());
+                self.counters.external_build.record_success(
+                    &published.output.receipt,
+                    published.workspace,
+                    started.elapsed(),
+                );
                 self.counters
                     .build_admissions
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

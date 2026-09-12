@@ -240,6 +240,15 @@ fn external_workspace_publishes_exact_files_and_owned_scratch_is_unlinked() {
         .unwrap();
     assert_eq!(published.output.receipt.source_records, 2);
     assert_eq!(published.manifest.body.total_bytes, 6);
+    assert_eq!(published.workspace.scratch_write_calls, 1);
+    assert_eq!(published.workspace.scratch_written_bytes, 10);
+    assert_eq!(published.workspace.scratch_open_calls, 1);
+    assert_eq!(published.workspace.scratch_read_calls, 3);
+    assert_eq!(published.workspace.scratch_read_bytes, 30);
+    assert_eq!(published.workspace.scratch_read_errors, 0);
+    assert_eq!(published.workspace.scratch_remove_calls, 1);
+    assert_eq!(published.workspace.final_write_calls, 2);
+    assert_eq!(published.workspace.final_written_bytes, 6);
     let snapshot = store
         .open(&seed.key, &published.manifest.manifest_digest)
         .unwrap();

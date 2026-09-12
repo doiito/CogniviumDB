@@ -28,7 +28,7 @@ Engine的`indexes/external_source.rs`现以持有State读锁的独立两遍适�
 
 该实现故意按计划峰值持有完整预留，不因中间scratch删除提前扣减；这在薄置备、快照和延迟回收文件系统上更安全，但可能保守拒绝并发任务。它当前只纳管外部索引构建，尚未统一维护、导入、同设备备份、未归档WAL/Outbox和pinned generation增长预算，因此不能据此宣称第14.5节完整`required_free`公式或外部归并生产门禁已经关闭。
 
-Runtime通用指标第一增量已实现：只在Store发布及receipt复核成功后累计source/output、spill/merge、scratch最大峰值、final文件/字节与成功墙钟；失败只累计拒绝和失败墙钟。Engine直接暴露该嵌套snapshot，容量拒绝E2E证明不产生generation且成功逻辑量保持零。Provider算法阶段、workspace累计scratch I/O、Engine open/catch-up耗时和真实介质证据仍未完成。
+Runtime通用指标第一增量已实现：只在Store发布及receipt/workspace usage复核成功后累计source/output、spill/merge、scratch最大峰值、final文件/字节与成功墙钟；失败只累计拒绝和失败墙钟。本地Store以每workspace共享计数器记录scratch成功write/open/remove、写入字节和final write，并包装每个scratch source统计实际逻辑read calls/成功字节/errors；打开时的完整BLAKE3验证也计入该任务，且不依赖共享设备快照差分。成功usage要求remove数等于write数、scratch累计写入不小于峰值、final数/字节等于receipt且read errors为零，否则Runtime拒绝。Engine直接暴露该嵌套snapshot；成功与容量拒绝E2E分别证明指标贯通，以及失败不产生generation、不污染成功逻辑量。Provider算法阶段、Engine open/catch-up耗时和真实介质证据仍未完成。
 
 ## 决策
 
@@ -128,7 +128,7 @@ verification receipt记录source snapshot/watermark、逻辑输入/输出数、r
 - ArtifactStore负责workspace与namespace生命周期：scratch/final create/open/remove、逻辑read/write bytes、sync、发布和cleanup。单任务source必须显式包装或返回局部usage，不能用共享`DeviceIoGovernor`快照相减，因为并发查询和其他库会污染差值。
 - Device governor继续只表示同identity按class调度的软件I/O和容量；块设备工具另采集physical bytes、队列与延迟。`build_elapsed`包含Provider与Store同步发布，不把随后VerifiedRange open/catch-up混入；Engine分别计量open与事务总耗时。
 
-第一增量先贯通Runtime可由既有validated receipt可靠得到的成功逻辑量、失败数和墙钟；scratch累计读写、Provider各阶段与Engine open仍保持开放并在性能报告前补齐。新增字段只追加到序列化snapshot，不能改名或复用旧字段语义。
+第一增量已贯通Runtime可由validated receipt可靠得到的成功逻辑量、失败数和墙钟；第二增量再由Store返回validated workspace usage，贯通scratch累计读写及namespace操作。Provider各阶段与Engine open仍保持开放并在性能报告前补齐。新增字段只追加到序列化snapshot，不能改名或复用旧字段语义。
 
 ## 模块边界
 

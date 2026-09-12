@@ -774,7 +774,15 @@ impl ArtifactStore for ExternalObservingStore {
                 run_chain_digest: Digest::blake3(b"runs"),
             },
         };
-        Ok(ExternalPublishedArtifacts { manifest, output })
+        Ok(ExternalPublishedArtifacts {
+            manifest,
+            workspace: cognivium_index_api::ExternalWorkspaceUsage {
+                final_write_calls: 1,
+                final_written_bytes: 1,
+                ..Default::default()
+            },
+            output,
+        })
     }
 
     fn open(&self, _: &ArtifactKey, _: &Digest) -> Result<ArtifactSnapshot> {
@@ -882,6 +890,13 @@ fn external_build_is_admitted_through_publication_and_releases_operation_memory(
     assert_eq!(metrics.final_bytes_total, 1);
     assert_eq!(metrics.scratch_peak_bytes_max, 0);
     assert_eq!(metrics.scratch_peak_entries_max, 0);
+    assert_eq!(metrics.scratch_write_calls_total, 0);
+    assert_eq!(metrics.scratch_written_bytes_total, 0);
+    assert_eq!(metrics.scratch_open_calls_total, 0);
+    assert_eq!(metrics.scratch_read_calls_total, 0);
+    assert_eq!(metrics.scratch_read_bytes_total, 0);
+    assert_eq!(metrics.scratch_remove_calls_total, 0);
+    assert_eq!(metrics.final_write_calls_total, 1);
 }
 
 #[test]

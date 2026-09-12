@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use cognivium_index_api::ExternalBuildReceipt;
+use cognivium_index_api::{ExternalBuildReceipt, ExternalWorkspaceUsage};
 use serde::Serialize;
 
 #[derive(Debug, Default)]
@@ -17,6 +17,13 @@ pub(crate) struct ExternalBuildMetrics {
     final_bytes_total: AtomicU64,
     scratch_peak_bytes_max: AtomicU64,
     scratch_peak_entries_max: AtomicU64,
+    scratch_write_calls_total: AtomicU64,
+    scratch_written_bytes_total: AtomicU64,
+    scratch_open_calls_total: AtomicU64,
+    scratch_read_calls_total: AtomicU64,
+    scratch_read_bytes_total: AtomicU64,
+    scratch_remove_calls_total: AtomicU64,
+    final_write_calls_total: AtomicU64,
     success_elapsed_micros_total: AtomicU64,
     success_elapsed_micros_max: AtomicU64,
     failure_elapsed_micros_total: AtomicU64,
@@ -36,6 +43,13 @@ pub struct ExternalBuildMetricsSnapshot {
     pub final_bytes_total: u64,
     pub scratch_peak_bytes_max: u64,
     pub scratch_peak_entries_max: u64,
+    pub scratch_write_calls_total: u64,
+    pub scratch_written_bytes_total: u64,
+    pub scratch_open_calls_total: u64,
+    pub scratch_read_calls_total: u64,
+    pub scratch_read_bytes_total: u64,
+    pub scratch_remove_calls_total: u64,
+    pub final_write_calls_total: u64,
     pub success_elapsed_micros_total: u64,
     pub success_elapsed_micros_max: u64,
     pub failure_elapsed_micros_total: u64,
@@ -43,7 +57,12 @@ pub struct ExternalBuildMetricsSnapshot {
 }
 
 impl ExternalBuildMetrics {
-    pub(crate) fn record_success(&self, receipt: &ExternalBuildReceipt, elapsed: Duration) {
+    pub(crate) fn record_success(
+        &self,
+        receipt: &ExternalBuildReceipt,
+        workspace: ExternalWorkspaceUsage,
+        elapsed: Duration,
+    ) {
         increment(&self.successful_builds, 1);
         increment(&self.source_records_total, receipt.source_records);
         increment(&self.source_bytes_total, receipt.source_bytes);
@@ -57,6 +76,22 @@ impl ExternalBuildMetrics {
             &self.scratch_peak_entries_max,
             u64::from(receipt.scratch_peak_entries),
         );
+        increment(
+            &self.scratch_write_calls_total,
+            workspace.scratch_write_calls,
+        );
+        increment(
+            &self.scratch_written_bytes_total,
+            workspace.scratch_written_bytes,
+        );
+        increment(&self.scratch_open_calls_total, workspace.scratch_open_calls);
+        increment(&self.scratch_read_calls_total, workspace.scratch_read_calls);
+        increment(&self.scratch_read_bytes_total, workspace.scratch_read_bytes);
+        increment(
+            &self.scratch_remove_calls_total,
+            workspace.scratch_remove_calls,
+        );
+        increment(&self.final_write_calls_total, workspace.final_write_calls);
         let elapsed = elapsed_micros(elapsed);
         increment(&self.success_elapsed_micros_total, elapsed);
         maximum(&self.success_elapsed_micros_max, elapsed);
@@ -83,6 +118,13 @@ impl ExternalBuildMetrics {
             final_bytes_total: load(&self.final_bytes_total),
             scratch_peak_bytes_max: load(&self.scratch_peak_bytes_max),
             scratch_peak_entries_max: load(&self.scratch_peak_entries_max),
+            scratch_write_calls_total: load(&self.scratch_write_calls_total),
+            scratch_written_bytes_total: load(&self.scratch_written_bytes_total),
+            scratch_open_calls_total: load(&self.scratch_open_calls_total),
+            scratch_read_calls_total: load(&self.scratch_read_calls_total),
+            scratch_read_bytes_total: load(&self.scratch_read_bytes_total),
+            scratch_remove_calls_total: load(&self.scratch_remove_calls_total),
+            final_write_calls_total: load(&self.final_write_calls_total),
             success_elapsed_micros_total: load(&self.success_elapsed_micros_total),
             success_elapsed_micros_max: load(&self.success_elapsed_micros_max),
             failure_elapsed_micros_total: load(&self.failure_elapsed_micros_total),
@@ -128,11 +170,25 @@ mod tests {
         }
     }
 
+    fn workspace() -> ExternalWorkspaceUsage {
+        ExternalWorkspaceUsage {
+            scratch_write_calls: 2,
+            scratch_written_bytes: 1_200,
+            scratch_open_calls: 3,
+            scratch_read_calls: 7,
+            scratch_read_bytes: 2_400,
+            scratch_read_errors: 0,
+            scratch_remove_calls: 2,
+            final_write_calls: 3,
+            final_written_bytes: 700,
+        }
+    }
+
     #[test]
     fn success_failure_sums_and_maxima_are_monotonic() {
         let metrics = ExternalBuildMetrics::default();
-        metrics.record_success(&receipt(900), Duration::from_micros(11));
-        metrics.record_success(&receipt(800), Duration::from_micros(7));
+        metrics.record_success(&receipt(900), workspace(), Duration::from_micros(11));
+        metrics.record_success(&receipt(800), workspace(), Duration::from_micros(7));
         metrics.record_failure(Duration::from_micros(13));
         let snapshot = metrics.snapshot();
         assert_eq!(snapshot.successful_builds, 2);
@@ -146,6 +202,13 @@ mod tests {
         assert_eq!(snapshot.final_bytes_total, 1_400);
         assert_eq!(snapshot.scratch_peak_bytes_max, 900);
         assert_eq!(snapshot.scratch_peak_entries_max, 4);
+        assert_eq!(snapshot.scratch_write_calls_total, 4);
+        assert_eq!(snapshot.scratch_written_bytes_total, 2_400);
+        assert_eq!(snapshot.scratch_open_calls_total, 6);
+        assert_eq!(snapshot.scratch_read_calls_total, 14);
+        assert_eq!(snapshot.scratch_read_bytes_total, 4_800);
+        assert_eq!(snapshot.scratch_remove_calls_total, 4);
+        assert_eq!(snapshot.final_write_calls_total, 6);
         assert_eq!(snapshot.success_elapsed_micros_total, 18);
         assert_eq!(snapshot.success_elapsed_micros_max, 11);
         assert_eq!(snapshot.failure_elapsed_micros_total, 13);

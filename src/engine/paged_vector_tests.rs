@@ -118,6 +118,26 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     assert_eq!(build_metrics.index_external_build.final_files_total, 3);
     assert!(build_metrics.index_external_build.final_bytes_total > 0);
     assert!(build_metrics.index_external_build.scratch_peak_bytes_max > 0);
+    assert!(build_metrics.index_external_build.scratch_write_calls_total > 0);
+    assert!(
+        build_metrics
+            .index_external_build
+            .scratch_written_bytes_total
+            > 0
+    );
+    assert!(build_metrics.index_external_build.scratch_open_calls_total > 0);
+    assert!(build_metrics.index_external_build.scratch_read_calls_total > 0);
+    assert!(build_metrics.index_external_build.scratch_read_bytes_total > 0);
+    assert_eq!(
+        build_metrics
+            .index_external_build
+            .scratch_remove_calls_total,
+        build_metrics.index_external_build.scratch_write_calls_total
+    );
+    assert_eq!(
+        build_metrics.index_external_build.final_write_calls_total,
+        3
+    );
     db.activate_index_generation(
         "system",
         "claim-vector",

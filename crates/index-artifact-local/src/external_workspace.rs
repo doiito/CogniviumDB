@@ -8,10 +8,11 @@ use cognivium_common::stream_io::DigestingWriter;
 use cognivium_common::{Digest, Result};
 use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
-    ArtifactBuildWorkspace, ArtifactFile, ArtifactFileEmitter, ArtifactManifest,
-    ArtifactManifestBody, ArtifactManifestSeed, ExternalBuildPlan, ExternalBuildSourceShape,
-    ExternalIndexBuildOutput, ExternalIndexBuilder, ExternalPublishedArtifacts, IndexDelta,
-    IndexDeltaSource, ScratchArtifact, ScratchId,
+    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter,
+    ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed, ExternalBuildPlan,
+    ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
+    ExternalPublishedArtifacts, ExternalWorkspaceUsage, IndexDelta, IndexDeltaSource,
+    ScratchArtifact, ScratchId,
 };
 use cognivium_resource_governor::IoContext;
 use cognivium_resource_governor::stream_io::GovernedWriter;
@@ -61,6 +62,7 @@ struct LocalExternalWorkspace<'a> {
     final_declared_bytes: u64,
     final_bytes: u64,
     finals: BTreeMap<String, ArtifactFile>,
+    usage: crate::external_usage::WorkspaceUsageCounters,
 }
 
 impl<'a> LocalExternalWorkspace<'a> {
@@ -83,6 +85,7 @@ impl<'a> LocalExternalWorkspace<'a> {
             final_declared_bytes: 0,
             final_bytes: 0,
             finals: BTreeMap::new(),
+            usage: crate::external_usage::WorkspaceUsageCounters::default(),
         }
     }
 
@@ -128,7 +131,7 @@ impl<'a> LocalExternalWorkspace<'a> {
     fn finish(
         self,
         output: &ExternalIndexBuildOutput,
-    ) -> Result<(BTreeMap<String, ArtifactFile>, u64)> {
+    ) -> Result<(BTreeMap<String, ArtifactFile>, u64, ExternalWorkspaceUsage)> {
         if !self.scratch.is_empty()
             || self.scratch_bytes != 0
             || self.finals.len() != self.plan.final_file_count as usize
@@ -143,7 +146,8 @@ impl<'a> LocalExternalWorkspace<'a> {
                 "external builder receipt does not match workspace ownership",
             ));
         }
-        Ok((self.finals, self.final_bytes))
+        let usage = self.usage.snapshot().validate(&output.receipt)?;
+        Ok((self.finals, self.final_bytes, usage))
     }
 }
 
@@ -194,6 +198,7 @@ impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
             },
         );
         let source = self.open_scratch(id)?.source;
+        self.usage.record_scratch_write(metadata.bytes);
         Ok(ScratchArtifact {
             id,
             bytes: metadata.bytes,
@@ -218,12 +223,16 @@ impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
             self.store.device_io.clone(),
             self.context,
         )?;
-        source.verify_digest(&entry.metadata.digest)?;
+        let verified = source.verify_digest(&entry.metadata.digest);
+        self.usage.record_verified_source(source.usage());
+        verified?;
+        self.usage.record_scratch_open();
+        let source = self.usage.meter(Arc::new(source));
         Ok(ScratchArtifact {
             id,
             bytes: entry.metadata.bytes,
             digest: entry.metadata.digest.clone(),
-            source: Arc::new(source),
+            source,
         })
     }
 
@@ -248,6 +257,7 @@ impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
             .scratch_bytes
             .checked_sub(entry.metadata.bytes)
             .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch byte accounting underflow"))?;
+        self.usage.record_scratch_remove();
         Ok(())
     }
 
@@ -292,6 +302,7 @@ impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
             ));
         }
         self.finals.insert(name.to_owned(), metadata.clone());
+        self.usage.record_final_write(metadata.bytes);
         Ok(metadata)
     }
 }
@@ -438,7 +449,7 @@ impl LocalArtifactStore {
             }
             output.receipt.validate(source_shape, plan)?;
             validate_digest(&output.receipt.run_chain_digest)?;
-            let (files, total_bytes) = workspace.finish(&output)?;
+            let (files, total_bytes, workspace_usage) = workspace.finish(&output)?;
             let body = ArtifactManifestBody {
                 seed,
                 files,
@@ -477,7 +488,11 @@ impl LocalArtifactStore {
                 self.quarantine_uncertain_publish(&final_path, context);
                 return Err(value);
             }
-            Ok(ExternalPublishedArtifacts { manifest, output })
+            Ok(ExternalPublishedArtifacts {
+                manifest,
+                output,
+                workspace: workspace_usage,
+            })
         })()
     }
 }
