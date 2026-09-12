@@ -108,9 +108,24 @@ struct IoSampleObservation {
 struct Sample {
     elapsed_ns: u64,
     cpu_ticks: u64,
+    cpu: SchedstatDelta,
     identity: OutputIdentity,
     metrics: PagedFullTextBuildMetricsSnapshot,
     io: DeviceIoSnapshot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SchedstatSnapshot {
+    execution_ns: u64,
+    run_delay_ns: u64,
+    timeslices: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct SchedstatDelta {
+    execution_ns: u64,
+    run_delay_ns: u64,
+    timeslices: u64,
 }
 
 #[test]
@@ -138,6 +153,9 @@ fn persistent_external_build_metrics_overhead_ablation() {
         json!(command("stat", &["-f", "--format=%T", root.to_str().unwrap()]).unwrap());
     environment["crc32"] = json!(cognivium_common::checksum::process_kernel().info());
     environment["clock_ticks_per_second"] = json!(clock_ticks_per_second());
+    environment["cpu_clock"] = json!(
+        "Linux /proc/thread-self/schedstat execution nanoseconds; process ticks are coarse diagnostics"
+    );
     environment["cache_state"] = json!(
         "fresh namespace and handles per build; no privileged cache eviction; cache temperature uncontrolled"
     );
@@ -146,6 +164,8 @@ fn persistent_external_build_metrics_overhead_ablation() {
     let mut enabled_ns = Vec::with_capacity(samples);
     let mut disabled_cpu = Vec::with_capacity(samples);
     let mut enabled_cpu = Vec::with_capacity(samples);
+    let mut disabled_schedstat = Vec::with_capacity(samples);
+    let mut enabled_schedstat = Vec::with_capacity(samples);
     let mut authority: Option<OutputIdentity> = None;
     let mut enabled_metrics = Vec::with_capacity(samples);
     let mut disabled_io = Vec::with_capacity(samples);
@@ -168,6 +188,7 @@ fn persistent_external_build_metrics_overhead_ablation() {
                     assert_eq!(sample.metrics, PagedFullTextBuildMetricsSnapshot::default());
                     disabled_ns.push(sample.elapsed_ns);
                     disabled_cpu.push(sample.cpu_ticks);
+                    disabled_schedstat.push(sample.cpu);
                     disabled_io.push(sample.io);
                 }
                 MetricsMode::Enabled => {
@@ -175,6 +196,7 @@ fn persistent_external_build_metrics_overhead_ablation() {
                     enabled_metrics.push(sample.metrics);
                     enabled_ns.push(sample.elapsed_ns);
                     enabled_cpu.push(sample.cpu_ticks);
+                    enabled_schedstat.push(sample.cpu);
                     enabled_io.push(sample.io);
                 }
             }
@@ -182,12 +204,20 @@ fn persistent_external_build_metrics_overhead_ablation() {
     }
     assert!(disabled_cpu.iter().all(|value| *value > 0));
     assert!(enabled_cpu.iter().all(|value| *value > 0));
+    let disabled_cpu_ns: Vec<_> = disabled_schedstat
+        .iter()
+        .map(|value| value.execution_ns)
+        .collect();
+    let enabled_cpu_ns: Vec<_> = enabled_schedstat
+        .iter()
+        .map(|value| value.execution_ns)
+        .collect();
     let wall_ci = paired_change_ci95(&disabled_ns, &enabled_ns);
-    let cpu_ci = paired_change_ci95(&disabled_cpu, &enabled_cpu);
+    let cpu_ci = paired_change_ci95(&disabled_cpu_ns, &enabled_cpu_ns);
     let wall_p95_change =
         percentile(&enabled_ns, 95) as f64 / percentile(&disabled_ns, 95) as f64 - 1.0;
     let cpu_p95_change =
-        percentile(&enabled_cpu, 95) as f64 / percentile(&disabled_cpu, 95) as f64 - 1.0;
+        percentile(&enabled_cpu_ns, 95) as f64 / percentile(&disabled_cpu_ns, 95) as f64 - 1.0;
     let production_shape = documents >= DEFAULT_DOCUMENTS && samples >= DEFAULT_SAMPLES;
     let criteria_passed = wall_ci["upper"].as_f64().unwrap() <= 0.01
         && cpu_ci["upper"].as_f64().unwrap() <= 0.01
@@ -197,7 +227,7 @@ fn persistent_external_build_metrics_overhead_ablation() {
     write_report(
         report,
         &json!({
-            "schema":"cognivium-paged-fulltext-build-metrics-ablation-v1",
+            "schema":"cognivium-paged-fulltext-build-metrics-ablation-v2",
             "implementation_revision":command("git", &["rev-parse", "HEAD"]).unwrap(),
             "source_dirty":source_dirty,
             "excluded_user_worktree_paths":[".gitignore"],
@@ -207,8 +237,16 @@ fn persistent_external_build_metrics_overhead_ablation() {
             "validation_tier":if production_shape { "persistent-regression" } else { "smoke-only" },
             "execution_order":"pair order alternates disabled/enabled and enabled/disabled",
             "timed_scope":"Runtime external build through durable Store publication; source materialization and Projection profiling excluded",
-            "disabled":{"wall":distribution(&disabled_ns),"cpu":tick_distribution(&disabled_cpu)},
-            "enabled":{"wall":distribution(&enabled_ns),"cpu":tick_distribution(&enabled_cpu)},
+            "disabled":{
+                "wall":distribution(&disabled_ns),
+                "cpu":schedstat_report(&disabled_schedstat),
+                "coarse_cpu_ticks_diagnostic":tick_distribution(&disabled_cpu),
+            },
+            "enabled":{
+                "wall":distribution(&enabled_ns),
+                "cpu":schedstat_report(&enabled_schedstat),
+                "coarse_cpu_ticks_diagnostic":tick_distribution(&enabled_cpu),
+            },
             "wall_relative_change_ci95":wall_ci,
             "cpu_relative_change_ci95":cpu_ci,
             "wall_p95_relative_change":wall_p95_change,
@@ -224,7 +262,7 @@ fn persistent_external_build_metrics_overhead_ablation() {
             "limitations":[
                 "persistent virtual ext4 is not a certified physical HDD",
                 "no privileged cache eviction; physical device latency is uncontrolled",
-                "process CPU ticks are kernel-accounted but coarse-grained",
+                "thread CPU uses Linux schedstat and excludes work moved to other threads",
                 "single build concurrency; query/rebuild/backup interference is not covered",
                 "native ARM64 requires a separate native run"
             ]
@@ -256,6 +294,7 @@ fn run_sample(root: &Path, documents: usize, mode: MetricsMode) -> Sample {
         LocalArtifactStore::open_with_governor(workspace.path().join("artifacts"), device.clone())
             .unwrap();
     let cpu_before = process_cpu_ticks();
+    let schedstat_before = current_thread_schedstat();
     let started = Instant::now();
     let published = runtime
         .build_external_and_publish(
@@ -270,7 +309,10 @@ fn run_sample(root: &Path, documents: usize, mode: MetricsMode) -> Sample {
     let elapsed_ns = u64::try_from(started.elapsed().as_nanos())
         .unwrap_or(u64::MAX)
         .max(1);
+    let schedstat_after = current_thread_schedstat();
     let cpu_ticks = process_cpu_ticks().saturating_sub(cpu_before);
+    let cpu = schedstat_delta(schedstat_before, schedstat_after);
+    assert!(cpu.execution_ns > 0);
     assert!(published.output.receipt.spill_runs >= 2);
     assert_eq!(published.workspace.final_write_calls, 3);
     assert_eq!(
@@ -302,6 +344,7 @@ fn run_sample(root: &Path, documents: usize, mode: MetricsMode) -> Sample {
     Sample {
         elapsed_ns,
         cpu_ticks,
+        cpu,
         identity: OutputIdentity {
             watermark: published.output.watermark,
             verification_digest: Digest::blake3(
@@ -496,6 +539,47 @@ fn process_cpu_ticks() -> u64 {
     fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
 }
 
+fn current_thread_schedstat() -> SchedstatSnapshot {
+    parse_schedstat(&fs::read_to_string("/proc/thread-self/schedstat").unwrap()).unwrap()
+}
+
+fn parse_schedstat(text: &str) -> Result<SchedstatSnapshot, &'static str> {
+    let mut fields = text.split_whitespace();
+    let mut next = || {
+        fields
+            .next()
+            .ok_or("schedstat field is missing")?
+            .parse::<u64>()
+            .map_err(|_| "schedstat field is not u64")
+    };
+    let value = SchedstatSnapshot {
+        execution_ns: next()?,
+        run_delay_ns: next()?,
+        timeslices: next()?,
+    };
+    if fields.next().is_some() {
+        return Err("schedstat has trailing fields");
+    }
+    Ok(value)
+}
+
+fn schedstat_delta(before: SchedstatSnapshot, after: SchedstatSnapshot) -> SchedstatDelta {
+    SchedstatDelta {
+        execution_ns: after
+            .execution_ns
+            .checked_sub(before.execution_ns)
+            .expect("schedstat execution time regressed"),
+        run_delay_ns: after
+            .run_delay_ns
+            .checked_sub(before.run_delay_ns)
+            .expect("schedstat run delay regressed"),
+        timeslices: after
+            .timeslices
+            .checked_sub(before.timeslices)
+            .expect("schedstat timeslices regressed"),
+    }
+}
+
 fn clock_ticks_per_second() -> u64 {
     command("getconf", &["CLK_TCK"]).unwrap().parse().unwrap()
 }
@@ -512,6 +596,18 @@ fn tick_distribution(values: &[u64]) -> serde_json::Value {
         "p50":percentile(values, 50),
         "p95":percentile(values, 95),
         "p99":percentile(values, 99),
+    })
+}
+
+fn schedstat_report(values: &[SchedstatDelta]) -> serde_json::Value {
+    let execution: Vec<_> = values.iter().map(|value| value.execution_ns).collect();
+    let delay: Vec<_> = values.iter().map(|value| value.run_delay_ns).collect();
+    let timeslices: Vec<_> = values.iter().map(|value| value.timeslices).collect();
+    json!({
+        "execution":distribution(&execution),
+        "run_delay":distribution(&delay),
+        "timeslices":tick_distribution(&timeslices),
+        "samples":values,
     })
 }
 
@@ -656,4 +752,27 @@ fn assert_persistent(root: &Path) {
     assert!(!root.starts_with("/tmp") && !root.starts_with("/dev/shm"));
     let filesystem = command("stat", &["-f", "--format=%T", root.to_str().unwrap()]).unwrap();
     assert!(filesystem != "tmpfs" && filesystem != "ramfs");
+}
+
+#[test]
+fn schedstat_is_strict_and_current_thread_cpu_is_monotonic() {
+    assert_eq!(
+        parse_schedstat("11 22 3\n").unwrap(),
+        SchedstatSnapshot {
+            execution_ns: 11,
+            run_delay_ns: 22,
+            timeslices: 3,
+        }
+    );
+    for invalid in ["", "1", "1 2", "1 2 3 4", "x 2 3"] {
+        assert!(parse_schedstat(invalid).is_err());
+    }
+    let before = current_thread_schedstat();
+    let mut value = 0_u64;
+    for ordinal in 0..5_000_000_u64 {
+        value = std::hint::black_box(value.wrapping_add(ordinal.rotate_left(7)));
+    }
+    std::hint::black_box(value);
+    let delta = schedstat_delta(before, current_thread_schedstat());
+    assert!(delta.execution_ns > 0);
 }

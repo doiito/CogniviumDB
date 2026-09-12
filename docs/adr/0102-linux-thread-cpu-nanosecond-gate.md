@@ -1,6 +1,6 @@
 # ADR-0102：Linux构建线程CPU纳秒门禁
 
-- 状态：Accepted；设计冻结，待实现与复测
+- 状态：Accepted；实现与smoke完成，clean-tree复测待执行
 - 日期：2026-09-13
 - 关联：ADR-0100、ADR-0101
 
@@ -23,3 +23,9 @@ Linux专用持久性能测试使用`/proc/thread-self/schedstat`第一字段作�
 ## 非目标
 
 本ADR不改变生产计量器、线程模型、持久格式、codec、CRC实现或I/O后端，不授权SIMD、Direct I/O或`io_uring`。若schedstat与独立受控CPU基准不一致，则该证据失败，不回退到粗tick宣称达标。
+
+## 实现结果
+
+测试基准现严格解析恰好三个无符号字段，以checked减法生成execution/run-delay/timeslice差值，execution为零或任一字段倒退均失败。独立非忽略测试覆盖缺失、额外、非数字字段和当前线程CPU单调增长。报告schema升级为v2，CPU CI/P95门禁只使用schedstat execution纳秒，100 Hz ticks移入明确的coarse diagnostic字段。
+
+持久ext4的2对smoke中，粗ticks分别为disabled 47/48、enabled 48/49，显示分桶偏差；同一构建的schedstat execution为disabled 468.15/480.28 ms、enabled 472.30/477.69 ms，配对区间上界0.887%。该结果只验证精度和报告合同，不构成30对性能裁决。
