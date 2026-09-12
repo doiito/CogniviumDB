@@ -346,10 +346,27 @@ impl<'a> SequentialRangeReader<'a> {
             let remaining = usize::try_from(self.range_end - offset)
                 .map_err(|_| limit("vector scan range exceeds address space"))?;
             let read_bytes = self.extent_bytes.max(bytes).min(remaining);
+            let retained = if !self.buffer.is_empty()
+                && offset >= self.buffer_start
+                && offset < buffered_end
+            {
+                let start = usize::try_from(offset - self.buffer_start)
+                    .map_err(|_| corrupt("vector scan retained offset exceeds address space"))?;
+                let retained = self.buffer.len() - start;
+                self.buffer.copy_within(start.., 0);
+                retained
+            } else {
+                0
+            };
             self.buffer.resize(read_bytes, 0);
-            self.source
-                .read_exact_at(offset, &mut self.buffer)
-                .map_err(|value| StableError::new("ARTIFACT_RANGE_IO", value.to_string()))?;
+            let read_offset = offset
+                .checked_add(retained as u64)
+                .ok_or_else(|| corrupt("vector scan refill offset overflow"))?;
+            if retained < read_bytes {
+                self.source
+                    .read_exact_at(read_offset, &mut self.buffer[retained..])
+                    .map_err(|value| StableError::new("ARTIFACT_RANGE_IO", value.to_string()))?;
+            }
             self.buffer_start = offset;
         }
         let start = usize::try_from(offset - self.buffer_start)
@@ -874,6 +891,7 @@ mod tests {
     struct CountingSource {
         bytes: Vec<u8>,
         calls: AtomicU64,
+        read_bytes: AtomicU64,
     }
 
     impl ArtifactByteSource for CountingSource {
@@ -883,6 +901,8 @@ mod tests {
 
         fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
             self.calls.fetch_add(1, Ordering::Relaxed);
+            self.read_bytes
+                .fetch_add(output.len() as u64, Ordering::Relaxed);
             let start = usize::try_from(offset)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset"))?;
             let end = start
@@ -902,6 +922,7 @@ mod tests {
         let source = CountingSource {
             bytes: (0..=255).cycle().take(2_048).collect(),
             calls: AtomicU64::new(0),
+            read_bytes: AtomicU64::new(0),
         };
         let mut reader = SequentialRangeReader::new(&source, 100, 1_100, 256).unwrap();
         assert_eq!(reader.read(100, 16).unwrap(), &source.bytes[100..116]);
@@ -911,6 +932,7 @@ mod tests {
         assert_eq!(source.calls.load(Ordering::Relaxed), 2);
         assert_eq!(reader.read(1_090, 10).unwrap(), &source.bytes[1_090..1_100]);
         assert_eq!(source.calls.load(Ordering::Relaxed), 3);
+        assert_eq!(source.read_bytes.load(Ordering::Relaxed), 516);
         assert_eq!(
             reader.read(1_099, 2).unwrap_err().code,
             "PAGED_VECTOR_CORRUPT"
