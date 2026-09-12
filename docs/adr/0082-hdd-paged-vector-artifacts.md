@@ -107,6 +107,8 @@ scan先从已有顺序extent读取当前版本的最小fixed prefix，只检查`
 
 minor-1正确性门禁包括：minor-0真实fixture读取、单记录/多记录/多页、最大ID、first/last长度差、header/摘要/原始键/next-offset伪造、页内和跨页乱序、encoded/decoded CRC、Raw/LZ4/Zstandard canonical top-k差分，以及x86-64/ARM64 golden bytes。性能门禁比较相同tenant与codec的minor-0/1 source calls、bytes、CPU和P95/P99；header扩展不得增加source call，logical byte放大必须等于实际fence bytes。完整fence落地后，点查页路由仍需独立的tenant page-route层，不得谎称顺序exact scan已经具备点查性能。
 
+revision `3505749` 的持久盘回归记录在 `docs/performance-reports/2026-09-12-paged-vector-hdd-key-fence.json`：ext文件系统、100,000文档×64维、六组Raw/LZ4/Zstandard可压缩与不可压缩数据、每组30次open和warm exact scan，源码基线无实现脏改动，CRC runtime选择x86 PCLMULQDQ。相对紧邻的minor-0 coalesced基线，每组data artifact都精确增加7,630 bytes，30次查询的source call分别保持870/60/60/870/870/690不变；跨两次独立运行的query P95变化范围为-4.01%到+4.14%，不能作为因果置信区间，且不可压缩LZ4出现一次P99抖动。因此本轮关闭“无额外source call和字节增量可解释”的软件门禁，不关闭物理HDD、cold-cache、并发或原生ARM64门禁。
+
 ### 5. CRC、压缩与 CPU kernel
 
 页格式同时记录 encoded 与 decoded CRC-32/ISO-HDLC。Raw 页要求两个值相同，只计算一次；压缩页先校验 encoded CRC，再解压并校验 decoded CRC。实现必须调用 common checksum adapter，由其在 x86-64 和 ARM64 runtime dispatch 到已经自检的硬件 backend；portable kernel 是格式 authority。CRC 不替代 manifest 的 BLAKE3 强完整性绑定。
