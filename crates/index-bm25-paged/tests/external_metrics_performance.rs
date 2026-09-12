@@ -24,7 +24,7 @@ use cognivium_index_bm25_paged::{
 };
 use cognivium_index_runtime::IndexMemoryRuntime;
 use cognivium_page_codec::PageCodecRuntime;
-use cognivium_resource_governor::DeviceIoGovernor;
+use cognivium_resource_governor::{DeviceIoGovernor, DeviceIoSnapshot, IoClass, IoClassSnapshot};
 use cognivium_testkit::benchmark::{
     command, distribution, paired_change_ci95, report_from_env, write_report,
 };
@@ -72,6 +72,22 @@ struct OutputIdentity {
     workspace: ExternalWorkspaceUsage,
     artifact_bytes: u64,
     files: BTreeMap<String, (u64, Digest)>,
+    io: BTreeMap<IoClass, IoIdentity>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct IoIdentity {
+    admitted_total: u64,
+    data_admitted_total: u64,
+    metadata_admitted_total: u64,
+    completed_total: u64,
+    failed_total: u64,
+    cancelled_total: u64,
+    timed_out_total: u64,
+    queue_rejected_total: u64,
+    oversized_rejected_total: u64,
+    admitted_bytes_total: u64,
+    completed_bytes_total: u64,
 }
 
 #[derive(Debug)]
@@ -80,6 +96,7 @@ struct Sample {
     cpu_ticks: u64,
     identity: OutputIdentity,
     metrics: PagedFullTextBuildMetricsSnapshot,
+    io: DeviceIoSnapshot,
 }
 
 #[test]
@@ -117,6 +134,8 @@ fn persistent_external_build_metrics_overhead_ablation() {
     let mut enabled_cpu = Vec::with_capacity(samples);
     let mut authority: Option<OutputIdentity> = None;
     let mut enabled_metrics = Vec::with_capacity(samples);
+    let mut disabled_io = Vec::with_capacity(samples);
+    let mut enabled_io = Vec::with_capacity(samples);
     for ordinal in 0..samples {
         let order = if ordinal % 2 == 0 {
             [MetricsMode::Disabled, MetricsMode::Enabled]
@@ -135,12 +154,14 @@ fn persistent_external_build_metrics_overhead_ablation() {
                     assert_eq!(sample.metrics, PagedFullTextBuildMetricsSnapshot::default());
                     disabled_ns.push(sample.elapsed_ns);
                     disabled_cpu.push(sample.cpu_ticks);
+                    disabled_io.push(sample.io);
                 }
                 MetricsMode::Enabled => {
                     assert_complete_metrics(sample.metrics);
                     enabled_metrics.push(sample.metrics);
                     enabled_ns.push(sample.elapsed_ns);
                     enabled_cpu.push(sample.cpu_ticks);
+                    enabled_io.push(sample.io);
                 }
             }
         }
@@ -181,6 +202,11 @@ fn persistent_external_build_metrics_overhead_ablation() {
             "gate":{"maximum_regression":0.01,"production_shape":production_shape,"passed":production_shape && criteria_passed},
             "output_identity":authority,
             "enabled_stage_metrics":stage_metrics_report(&enabled_metrics),
+            "device_io":{
+                "disabled":device_io_report(&disabled_io),
+                "enabled":device_io_report(&enabled_io),
+                "enabled_correlation":enabled_correlation(&enabled_ns, &enabled_metrics, &enabled_io),
+            },
             "limitations":[
                 "persistent virtual ext4 is not a certified physical HDD",
                 "no privileged cache eviction; physical device latency is uncontrolled",
@@ -238,7 +264,20 @@ fn run_sample(root: &Path, documents: usize, mode: MetricsMode) -> Sample {
         published.workspace.scratch_remove_calls
     );
     assert_eq!(runtime.snapshot().memory.used, 0);
-    assert_eq!(device.snapshot().unwrap().capacity.reserved_bytes, 0);
+    let io = device.snapshot().unwrap();
+    assert_eq!(io.capacity.reserved_bytes, 0);
+    assert_eq!(io.inflight_operations, 0);
+    assert_eq!(io.inflight_bytes, 0);
+    assert!(io.classes.values().all(|class| {
+        class.queued == 0
+            && class.inflight_operations == 0
+            && class.inflight_bytes == 0
+            && class.failed_total == 0
+            && class.cancelled_total == 0
+            && class.timed_out_total == 0
+            && class.queue_rejected_total == 0
+            && class.oversized_rejected_total == 0
+    }));
     let files = published
         .manifest
         .body
@@ -258,8 +297,14 @@ fn run_sample(root: &Path, documents: usize, mode: MetricsMode) -> Sample {
             workspace: published.workspace,
             artifact_bytes: published.manifest.body.total_bytes,
             files,
+            io: io
+                .classes
+                .iter()
+                .map(|(class, snapshot)| (*class, io_identity(snapshot)))
+                .collect(),
         },
         metrics: provider.metrics_snapshot().external_build,
+        io,
     }
 }
 
@@ -476,6 +521,87 @@ fn stage_metrics_report(values: &[PagedFullTextBuildMetricsSnapshot]) -> serde_j
         "directory_merge":stage(|value| value.directory_merge.elapsed_micros_total),
         "final_emit_verify_retire":stage(|value| value.final_emit_verify_retire.elapsed_micros_total),
     })
+}
+
+fn device_io_report(values: &[DeviceIoSnapshot]) -> serde_json::Value {
+    let service: Vec<_> = values.iter().map(total_service_micros).collect();
+    let wait: Vec<_> = values.iter().map(total_wait_micros).collect();
+    json!({
+        "service":micro_distribution(&service),
+        "wait":micro_distribution(&wait),
+        "samples":values,
+    })
+}
+
+fn enabled_correlation(
+    wall_ns: &[u64],
+    metrics: &[PagedFullTextBuildMetricsSnapshot],
+    io: &[DeviceIoSnapshot],
+) -> Vec<serde_json::Value> {
+    assert_eq!(wall_ns.len(), metrics.len());
+    assert_eq!(wall_ns.len(), io.len());
+    wall_ns
+        .iter()
+        .zip(metrics)
+        .zip(io)
+        .enumerate()
+        .map(|(ordinal, ((wall_ns, metrics), io))| {
+            let wall_micros = wall_ns.div_ceil(1_000);
+            let provider_micros = metrics.total.elapsed_micros_total;
+            let service_micros = total_service_micros(io);
+            json!({
+                "ordinal":ordinal,
+                "wall_micros":wall_micros,
+                "provider_total_micros":provider_micros,
+                "final_emit_verify_retire_micros":metrics.final_emit_verify_retire.elapsed_micros_total,
+                "device_wait_micros":total_wait_micros(io),
+                "device_service_micros":service_micros,
+                "outside_provider_micros":wall_micros.saturating_sub(provider_micros),
+                "wall_minus_device_service_micros":wall_micros.saturating_sub(service_micros),
+            })
+        })
+        .collect()
+}
+
+fn micro_distribution(values: &[u64]) -> serde_json::Value {
+    json!({
+        "samples_micros":values,
+        "p50_micros":percentile(values, 50),
+        "p95_micros":percentile(values, 95),
+        "p99_micros":percentile(values, 99),
+    })
+}
+
+fn total_service_micros(snapshot: &DeviceIoSnapshot) -> u64 {
+    snapshot
+        .classes
+        .values()
+        .map(|class| class.service_micros_total)
+        .sum()
+}
+
+fn total_wait_micros(snapshot: &DeviceIoSnapshot) -> u64 {
+    snapshot
+        .classes
+        .values()
+        .map(|class| class.wait_micros_total)
+        .sum()
+}
+
+fn io_identity(snapshot: &IoClassSnapshot) -> IoIdentity {
+    IoIdentity {
+        admitted_total: snapshot.admitted_total,
+        data_admitted_total: snapshot.data_admitted_total,
+        metadata_admitted_total: snapshot.metadata_admitted_total,
+        completed_total: snapshot.completed_total,
+        failed_total: snapshot.failed_total,
+        cancelled_total: snapshot.cancelled_total,
+        timed_out_total: snapshot.timed_out_total,
+        queue_rejected_total: snapshot.queue_rejected_total,
+        oversized_rejected_total: snapshot.oversized_rejected_total,
+        admitted_bytes_total: snapshot.admitted_bytes_total,
+        completed_bytes_total: snapshot.completed_bytes_total,
+    }
 }
 
 fn positive_env(name: &str, default: usize) -> usize {

@@ -1,6 +1,6 @@
 # ADR-0101：External构建耐久I/O长尾归因
 
-- 状态：Accepted；设计冻结，待实现与复测
+- 状态：Accepted；实现与smoke完成，clean-tree复测待执行
 - 日期：2026-09-13
 - 关联：ADR-0048、ADR-0059、ADR-0083、ADR-0094、ADR-0100
 
@@ -40,3 +40,9 @@ ADR-0100两轮clean-tree虚拟ext4开关消融均通过CPU单项门槛，但wall
 - 只有物理HDD上data/metadata service分项、冷热状态、干扰和队列深度证据证明收益，才允许设计Direct I/O或`io_uring`候选；必须保留同步fallback和x86-64/ARM64同格式硬门禁。
 
 本ADR只增强测试证据，不改变持久格式、durability、默认codec、I/O调度、公开SPI或生产计量开销。
+
+## 实现结果
+
+消融报告现逐侧保存完整`DeviceIoSnapshot`及service/wait分布，enabled侧以相同ordinal关联External wall、Provider total、final阶段和governor service。输出身份增加按I/O class去除时间字段后的结构账本，保证enabled/disabled逐次data/metadata调用、admitted/completed字节及错误计数完全相同；capacity、queue和inflight结束状态另行失败关闭。
+
+持久ext4的2对smoke每次得到1,941个data请求、35个metadata请求和105,558,123 completed bytes，两侧身份相同且wait、失败、取消、拒绝、inflight与capacity残留均为零。该smoke只验证报告合同，不构成性能裁决；需从clean implementation revision执行默认30对并保留通过或失败报告。
