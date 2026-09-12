@@ -12,11 +12,13 @@ pub(crate) use data::{
 };
 pub(crate) use data_stream::OrderedRecordCursor;
 pub(crate) use directory::{
-    DirectoryIndex, EncodedDirectoryLeaf, inspect_root_memory, maximum_directory_bytes,
-    maximum_directory_shape, validate_encoded_directory_leaf, write_directory,
+    DirectoryIndex, EncodedDirectoryBranch, EncodedDirectoryLeaf, inspect_root_memory,
+    maximum_directory_bytes, maximum_directory_shape, validate_encoded_directory_branch,
+    validate_encoded_directory_leaf, write_directory,
 };
 pub(crate) use directory_stream::{
-    DirectoryLeafEncoder, DirectoryStreamSummary, EncodedLeafCursor, write_direct_directory_cursor,
+    DirectoryBranchEncoder, DirectoryLeafEncoder, DirectoryStreamSummary, EncodedBranchCursor,
+    EncodedLeafCursor, write_direct_directory_cursor, write_hierarchical_directory_cursor,
 };
 
 #[cfg(test)]

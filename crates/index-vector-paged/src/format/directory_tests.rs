@@ -5,7 +5,9 @@ use cognivium_common::Deadline;
 
 use super::*;
 use crate::format::{
-    DirectoryLeafEncoder, EncodedDirectoryLeaf, EncodedLeafCursor, write_direct_directory_cursor,
+    DirectoryBranchEncoder, DirectoryLeafEncoder, EncodedBranchCursor, EncodedDirectoryBranch,
+    EncodedDirectoryLeaf, EncodedLeafCursor, write_direct_directory_cursor,
+    write_hierarchical_directory_cursor,
 };
 
 #[derive(Debug)]
@@ -96,6 +98,15 @@ impl EncodedLeafCursor for LeafCursor {
     }
 }
 
+#[derive(Debug)]
+struct BranchCursor(std::vec::IntoIter<EncodedDirectoryBranch>);
+
+impl EncodedBranchCursor for BranchCursor {
+    fn next_branch(&mut self) -> Result<Option<EncodedDirectoryBranch>> {
+        Ok(self.0.next())
+    }
+}
+
 #[test]
 fn streamed_direct_directory_is_byte_identical_across_multiple_leaves() {
     let config = config();
@@ -131,6 +142,71 @@ fn streamed_direct_directory_is_byte_identical_across_multiple_leaves() {
     write_directory(&locations, &config, locations.len() as u64, &mut buffered).unwrap();
     assert_eq!(streamed, buffered);
     assert_eq!(summary.file_bytes, streamed.len() as u64);
+}
+
+#[test]
+fn streamed_hierarchical_directory_is_byte_identical_across_multiple_leaves() {
+    let config = config();
+    let locations = locations();
+    let mut leaf_encoder = DirectoryLeafEncoder::new(config.directory_leaf_bytes).unwrap();
+    let mut leaves = Vec::new();
+    for (tenant, location) in &locations {
+        if let Some(leaf) = leaf_encoder.push(tenant, *location).unwrap() {
+            leaves.push(leaf);
+        }
+    }
+    if let Some(leaf) = leaf_encoder.finish().unwrap() {
+        leaves.push(leaf);
+    }
+    let leaf_count = leaves.len();
+    let leaf_bytes = leaves.iter().map(|leaf| leaf.bytes.len() as u64).sum();
+    let entries_per_branch = (config.directory_leaf_bytes - BRANCH_HEADER_BYTES) / ROOT_ENTRY_BYTES;
+    let branch_count = leaf_count.div_ceil(entries_per_branch);
+    let branch_bytes = leaf_count * ROOT_ENTRY_BYTES + branch_count * BRANCH_HEADER_BYTES;
+    let leaf_start = HEADER_BYTES + branch_count * ROOT_ENTRY_BYTES + branch_bytes;
+    let mut branch_encoder =
+        DirectoryBranchEncoder::new(config.directory_leaf_bytes, leaf_start as u64).unwrap();
+    let mut branches = Vec::new();
+    for leaf in &leaves {
+        if let Some(branch) = branch_encoder.push(leaf).unwrap() {
+            branches.push(branch);
+        }
+    }
+    assert_eq!(branch_encoder.leaf_end(), leaf_start as u64 + leaf_bytes);
+    if let Some(branch) = branch_encoder.finish().unwrap() {
+        branches.push(branch);
+    }
+    assert_eq!(branches.len(), branch_count);
+
+    let mut root_source = BranchCursor(branches.clone().into_iter());
+    let mut branch_source = BranchCursor(branches.into_iter());
+    let mut leaf_source = LeafCursor(leaves.into_iter());
+    let mut streamed = Vec::new();
+    write_hierarchical_directory_cursor(
+        &mut root_source,
+        &mut branch_source,
+        &mut leaf_source,
+        branch_count as u64,
+        branch_bytes as u64,
+        leaf_count as u64,
+        leaf_bytes,
+        locations.len() as u64,
+        locations.len() as u64,
+        &config,
+        &mut streamed,
+    )
+    .unwrap();
+    let mut buffered = Vec::new();
+    write_directory_with_root_limit(
+        &locations,
+        &config,
+        locations.len() as u64,
+        0,
+        config.directory_leaf_bytes,
+        &mut buffered,
+    )
+    .unwrap();
+    assert_eq!(streamed, buffered);
 }
 
 fn first_branch_range(bytes: &[u8]) -> (usize, usize, usize) {

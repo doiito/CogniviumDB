@@ -29,7 +29,7 @@ const MAX_MINOR: u16 = HIERARCHICAL_MINOR;
 pub(super) const HEADER_BYTES: usize = 96;
 pub(super) const ROOT_ENTRY_BYTES: usize = 88;
 pub(super) const LEAF_HEADER_BYTES: usize = 32;
-const BRANCH_HEADER_BYTES: usize = 96;
+pub(super) const BRANCH_HEADER_BYTES: usize = 96;
 
 #[derive(Debug, Clone, Copy)]
 struct RootEntry {
@@ -60,12 +60,12 @@ struct LeafPlan {
     crc32: u32,
 }
 
-#[derive(Debug)]
-struct BranchBuild {
-    bytes: Vec<u8>,
-    first_digest: [u8; 32],
-    last_digest: [u8; 32],
-    entry_count: u32,
+#[derive(Debug, Clone)]
+pub(crate) struct EncodedDirectoryBranch {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) first_digest: [u8; 32],
+    pub(crate) last_digest: [u8; 32],
+    pub(crate) entry_count: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,38 +251,18 @@ fn write_hierarchical_directory(
             "directory hierarchical plan changed during emission",
         ));
     }
-    let mut header = Vec::with_capacity(HEADER_BYTES);
-    header.extend_from_slice(MAGIC);
-    put_u16(&mut header, MAJOR);
-    put_u16(&mut header, HIERARCHICAL_MINOR);
-    put_u32(&mut header, HEADER_BYTES as u32);
-    put_u32(
-        &mut header,
-        u32::try_from(branches.len()).map_err(|_| limit("top route count exceeds u32"))?,
-    );
-    put_u32(
-        &mut header,
-        u32::try_from(leaves.len()).map_err(|_| limit("leaf count exceeds u32"))?,
-    );
-    put_u64(
-        &mut header,
-        u64::try_from(locations.len()).map_err(|_| limit("tenant count exceeds u64"))?,
-    );
-    put_u64(&mut header, record_count);
-    put_u64(&mut header, HEADER_BYTES as u64);
-    put_u64(&mut header, top_bytes as u64);
-    put_u64(&mut header, leaf_start as u64);
-    put_u64(&mut header, file_bytes);
-    put_u32(
-        &mut header,
-        u32::try_from(config.directory_leaf_bytes)
-            .map_err(|_| limit("leaf byte limit exceeds u32"))?,
-    );
-    put_u32(&mut header, checksum::hash(&root));
-    put_u32(&mut header, 0);
-    header.resize(HEADER_BYTES, 0);
-    let header_crc = checksum::hash(&header[..80]);
-    overwrite_u32(&mut header, 80, header_crc)?;
+    let header = encode_hierarchical_header(
+        branches.len() as u64,
+        leaves.len() as u64,
+        locations.len() as u64,
+        record_count,
+        &root,
+        branch_bytes as u64,
+        next_leaf
+            .checked_sub(leaf_start as u64)
+            .ok_or_else(|| corrupt("directory leaf byte count underflow"))?,
+        config,
+    )?;
     write_all(output, &header)?;
     write_all(output, &root)?;
     for branch in &branches {
@@ -307,7 +287,7 @@ fn encode_branch(
     leaf_offsets: &[u64],
     start: usize,
     end: usize,
-) -> Result<BranchBuild> {
+) -> Result<EncodedDirectoryBranch> {
     let selected = leaves
         .get(start..end)
         .filter(|entries| !entries.is_empty())
@@ -331,6 +311,18 @@ fn encode_branch(
     let last_digest = selected[selected.len() - 1].last_digest;
     let entry_count =
         u32::try_from(selected.len()).map_err(|_| limit("directory branch entries exceed u32"))?;
+    finish_branch(payload, first_digest, last_digest, entry_count)
+}
+
+pub(super) fn finish_branch(
+    payload: Vec<u8>,
+    first_digest: [u8; 32],
+    last_digest: [u8; 32],
+    entry_count: u32,
+) -> Result<EncodedDirectoryBranch> {
+    if entry_count == 0 || payload.len() != entry_count as usize * ROOT_ENTRY_BYTES {
+        return Err(corrupt("directory branch payload shape is invalid"));
+    }
     let mut bytes = Vec::with_capacity(BRANCH_HEADER_BYTES + payload.len());
     bytes.extend_from_slice(BRANCH_MAGIC);
     put_u16(&mut bytes, MAJOR);
@@ -345,12 +337,63 @@ fn encode_branch(
     let header_crc = checksum::hash(&bytes[..92]);
     overwrite_u32(&mut bytes, 92, header_crc)?;
     bytes.extend_from_slice(&payload);
-    Ok(BranchBuild {
+    Ok(EncodedDirectoryBranch {
         bytes,
         first_digest,
         last_digest,
         entry_count,
     })
+}
+
+pub(crate) fn validate_encoded_directory_branch(
+    branch: &EncodedDirectoryBranch,
+    maximum_leaf_bytes: usize,
+) -> Result<()> {
+    let bytes = &branch.bytes;
+    if bytes.len() < BRANCH_HEADER_BYTES || bytes[..8] != BRANCH_MAGIC[..] {
+        return Err(corrupt("encoded directory branch is truncated"));
+    }
+    let mut header = SliceReader::new(&bytes[8..BRANCH_HEADER_BYTES]);
+    let major = header.u16()?;
+    let minor = header.u16()?;
+    let header_bytes = header.u32()? as usize;
+    let entry_count = header.u32()?;
+    let reserved = header.u32()?;
+    let first_digest = header
+        .take(32)?
+        .try_into()
+        .map_err(|_| corrupt("encoded branch first digest is invalid"))?;
+    let last_digest = header
+        .take(32)?
+        .try_into()
+        .map_err(|_| corrupt("encoded branch last digest is invalid"))?;
+    let payload_crc = header.u32()?;
+    let header_crc = header.u32()?;
+    header.finish()?;
+    let payload = &bytes[BRANCH_HEADER_BYTES..];
+    if major != MAJOR
+        || minor != HIERARCHICAL_MINOR
+        || header_bytes != BRANCH_HEADER_BYTES
+        || entry_count != branch.entry_count
+        || entry_count == 0
+        || reserved != 0
+        || first_digest != branch.first_digest
+        || last_digest != branch.last_digest
+        || first_digest > last_digest
+        || checksum::hash(&bytes[..92]) != header_crc
+        || checksum::hash(payload) != payload_crc
+        || payload.len() != entry_count as usize * ROOT_ENTRY_BYTES
+    {
+        return Err(corrupt("encoded directory branch header is invalid"));
+    }
+    let routes = parse_leaf_routes(payload, None, u64::MAX, maximum_leaf_bytes)?;
+    if routes.len() != entry_count as usize
+        || routes.first().map(|route| route.first_digest) != Some(first_digest)
+        || routes.last().map(|route| route.last_digest) != Some(last_digest)
+    {
+        return Err(corrupt("encoded directory branch routes are invalid"));
+    }
+    Ok(())
 }
 
 pub(super) fn encode_route(
@@ -516,6 +559,59 @@ pub(super) fn encode_direct_header(
     put_u64(&mut header, record_count);
     put_u64(&mut header, HEADER_BYTES as u64);
     put_u64(&mut header, root_bytes);
+    put_u64(&mut header, leaf_start);
+    put_u64(&mut header, file_bytes);
+    put_u32(
+        &mut header,
+        u32::try_from(config.directory_leaf_bytes)
+            .map_err(|_| limit("leaf byte limit exceeds u32"))?,
+    );
+    put_u32(&mut header, checksum::hash(root));
+    put_u32(&mut header, 0);
+    header.resize(HEADER_BYTES, 0);
+    let header_crc = checksum::hash(&header[..80]);
+    overwrite_u32(&mut header, 80, header_crc)?;
+    Ok(header)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn encode_hierarchical_header(
+    branch_count: u64,
+    leaf_count: u64,
+    tenant_count: u64,
+    record_count: u64,
+    root: &[u8],
+    branch_bytes: u64,
+    leaf_bytes: u64,
+    config: &PagedVectorConfig,
+) -> Result<Vec<u8>> {
+    let root_count =
+        u32::try_from(branch_count).map_err(|_| limit("top route count exceeds u32"))?;
+    let leaf_count = u32::try_from(leaf_count).map_err(|_| limit("leaf count exceeds u32"))?;
+    let top_bytes = branch_count
+        .checked_mul(ROOT_ENTRY_BYTES as u64)
+        .ok_or_else(|| limit("directory top root bytes overflow"))?;
+    if root.len() as u64 != top_bytes || top_bytes > MAX_ROOT_BYTES as u64 {
+        return Err(limit("directory top root exceeds resident byte limit"));
+    }
+    let leaf_start = (HEADER_BYTES as u64)
+        .checked_add(top_bytes)
+        .and_then(|bytes| bytes.checked_add(branch_bytes))
+        .ok_or_else(|| limit("directory leaf offset overflow"))?;
+    let file_bytes = leaf_start
+        .checked_add(leaf_bytes)
+        .ok_or_else(|| limit("directory file byte count overflow"))?;
+    let mut header = Vec::with_capacity(HEADER_BYTES);
+    header.extend_from_slice(MAGIC);
+    put_u16(&mut header, MAJOR);
+    put_u16(&mut header, HIERARCHICAL_MINOR);
+    put_u32(&mut header, HEADER_BYTES as u32);
+    put_u32(&mut header, root_count);
+    put_u32(&mut header, leaf_count);
+    put_u64(&mut header, tenant_count);
+    put_u64(&mut header, record_count);
+    put_u64(&mut header, HEADER_BYTES as u64);
+    put_u64(&mut header, top_bytes);
     put_u64(&mut header, leaf_start);
     put_u64(&mut header, file_bytes);
     put_u32(

@@ -12,9 +12,10 @@ use cognivium_index_api::{
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
+use super::branches::{BranchEmitter, BranchReader};
 use super::chunk::spill_chunks;
 use super::final_data::{VerifiedFinalDataEmitter, plan_final_data};
-use super::final_directory::DirectFinalDirectoryEmitter;
+use super::final_directory::{DirectFinalDirectoryEmitter, HierarchicalFinalDirectoryEmitter};
 use super::layout::{LayoutEmitter, LayoutReader};
 use super::merge::merge_runs;
 use super::run::{RunReader, RunSpec, maximum_record_bytes};
@@ -330,6 +331,50 @@ fn final_run_cursor_emits_the_buffered_data_artifact_byte_for_byte() {
             read_leaves += 1;
         }
         assert_eq!(read_leaves, layout_summary.leaf_count);
+
+        let branch_layout_source: Arc<dyn ArtifactByteSource> =
+            Arc::new(BytesSource(layout_bytes.clone()));
+        let mut branch_emitter =
+            BranchEmitter::new(branch_layout_source, layout_summary, spec(), plan, &config)
+                .unwrap();
+        let mut branch_bytes = Vec::new();
+        branch_emitter.emit(&mut branch_bytes).unwrap();
+        let branch_summary = branch_emitter.summary().unwrap();
+        assert_eq!(branch_summary.file_bytes, branch_bytes.len() as u64);
+        let branch_source: Arc<dyn ArtifactByteSource> =
+            Arc::new(BytesSource(branch_bytes.clone()));
+        let mut branch_reader =
+            BranchReader::open(branch_source, spec(), branch_summary, &config).unwrap();
+        let mut read_branches = 0_u64;
+        while branch_reader.next_branch().unwrap().is_some() {
+            read_branches += 1;
+        }
+        assert_eq!(read_branches, branch_summary.branch_count);
+
+        let hierarchical_layout: Arc<dyn ArtifactByteSource> =
+            Arc::new(BytesSource(layout_bytes.clone()));
+        let hierarchical_branches: Arc<dyn ArtifactByteSource> =
+            Arc::new(BytesSource(branch_bytes));
+        let mut hierarchical = HierarchicalFinalDirectoryEmitter::new(
+            hierarchical_layout,
+            hierarchical_branches,
+            spec(),
+            plan,
+            &config,
+            layout_summary,
+            branch_summary,
+        )
+        .unwrap();
+        let mut hierarchical_bytes = Vec::new();
+        hierarchical.emit(&mut hierarchical_bytes).unwrap();
+        assert_eq!(
+            u16::from_le_bytes(hierarchical_bytes[10..12].try_into().unwrap()),
+            1
+        );
+        assert_eq!(
+            hierarchical.summary().unwrap().file_bytes,
+            hierarchical_bytes.len() as u64
+        );
 
         let directory_source: Arc<dyn ArtifactByteSource> =
             Arc::new(BytesSource(layout_bytes.clone()));
