@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::Command;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 pub fn command(program: &str, args: &[&str]) -> io::Result<String> {
@@ -39,6 +40,82 @@ pub fn process_io_counters() -> Option<ProcessIoCounters> {
 pub struct ProcessIoCounters {
     pub storage_bytes: [u64; 2],
     pub read_write_calls: [u64; 2],
+}
+
+/// Linux current-thread CPU execution and scheduler delay counters.
+///
+/// This is deliberately test-only evidence. Callers must not silently replace
+/// an unavailable or malformed counter with a process-wide approximation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ThreadSchedstat {
+    pub execution_ns: u64,
+    pub run_delay_ns: u64,
+    pub timeslices: u64,
+}
+
+pub fn current_thread_schedstat() -> io::Result<ThreadSchedstat> {
+    parse_thread_schedstat(&std::fs::read_to_string("/proc/thread-self/schedstat")?)
+}
+
+pub fn parse_thread_schedstat(text: &str) -> io::Result<ThreadSchedstat> {
+    let mut fields = text.split_whitespace();
+    let mut next = || {
+        fields
+            .next()
+            .ok_or_else(|| io::Error::other("schedstat field is missing"))?
+            .parse::<u64>()
+            .map_err(|_| io::Error::other("schedstat field is not u64"))
+    };
+    let value = ThreadSchedstat {
+        execution_ns: next()?,
+        run_delay_ns: next()?,
+        timeslices: next()?,
+    };
+    if fields.next().is_some() {
+        return Err(io::Error::other("schedstat has trailing fields"));
+    }
+    Ok(value)
+}
+
+pub fn thread_schedstat_delta(
+    before: ThreadSchedstat,
+    after: ThreadSchedstat,
+) -> io::Result<ThreadSchedstat> {
+    Ok(ThreadSchedstat {
+        execution_ns: after
+            .execution_ns
+            .checked_sub(before.execution_ns)
+            .ok_or_else(|| io::Error::other("schedstat execution time regressed"))?,
+        run_delay_ns: after
+            .run_delay_ns
+            .checked_sub(before.run_delay_ns)
+            .ok_or_else(|| io::Error::other("schedstat run delay regressed"))?,
+        timeslices: after
+            .timeslices
+            .checked_sub(before.timeslices)
+            .ok_or_else(|| io::Error::other("schedstat timeslices regressed"))?,
+    })
+}
+
+pub fn thread_schedstat_report(samples: &[ThreadSchedstat]) -> Value {
+    let execution = samples
+        .iter()
+        .map(|sample| sample.execution_ns)
+        .collect::<Vec<_>>();
+    let delay = samples
+        .iter()
+        .map(|sample| sample.run_delay_ns)
+        .collect::<Vec<_>>();
+    let timeslices = samples
+        .iter()
+        .map(|sample| sample.timeslices)
+        .collect::<Vec<_>>();
+    json!({
+        "execution":distribution(&execution),
+        "run_delay":distribution(&delay),
+        "timeslices":distribution(&timeslices),
+        "samples":samples,
+    })
 }
 
 fn parse_io_counters(text: &str) -> Option<ProcessIoCounters> {
@@ -166,6 +243,49 @@ mod tests {
         assert!(parse_io_counters(&text.replace("syscw: 4", "syscw: unknown")).is_none());
         assert!(
             parse_io_counters(&text.replace("read_bytes: 4096", "unavailable: 4096")).is_none()
+        );
+    }
+
+    #[test]
+    fn schedstat_is_strict_and_checked_delta_is_exact() {
+        let before = parse_thread_schedstat("11 22 3\n").unwrap();
+        assert_eq!(
+            before,
+            ThreadSchedstat {
+                execution_ns: 11,
+                run_delay_ns: 22,
+                timeslices: 3,
+            }
+        );
+        for invalid in ["", "1", "1 2", "1 2 3 4", "x 2 3"] {
+            assert!(parse_thread_schedstat(invalid).is_err());
+        }
+        assert_eq!(
+            thread_schedstat_delta(
+                before,
+                ThreadSchedstat {
+                    execution_ns: 15,
+                    run_delay_ns: 29,
+                    timeslices: 5,
+                },
+            )
+            .unwrap(),
+            ThreadSchedstat {
+                execution_ns: 4,
+                run_delay_ns: 7,
+                timeslices: 2,
+            }
+        );
+        assert!(
+            thread_schedstat_delta(
+                before,
+                ThreadSchedstat {
+                    execution_ns: 10,
+                    run_delay_ns: 29,
+                    timeslices: 5,
+                }
+            )
+            .is_err()
         );
     }
 }

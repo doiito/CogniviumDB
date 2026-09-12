@@ -26,7 +26,10 @@ use cognivium_index_runtime::IndexMemoryRuntime;
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_resource_governor::{DeviceIoGovernor, DeviceIoSnapshot, IoClass, IoClassSnapshot};
 use cognivium_testkit::benchmark::{
-    command, distribution, paired_change_ci95, report_from_env, write_report,
+    ThreadSchedstat as SchedstatDelta, command, current_thread_schedstat, distribution,
+    paired_change_ci95, parse_thread_schedstat, report_from_env,
+    thread_schedstat_delta as schedstat_delta, thread_schedstat_report as schedstat_report,
+    write_report,
 };
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use serde::Serialize;
@@ -112,20 +115,6 @@ struct Sample {
     identity: OutputIdentity,
     metrics: PagedFullTextBuildMetricsSnapshot,
     io: DeviceIoSnapshot,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SchedstatSnapshot {
-    execution_ns: u64,
-    run_delay_ns: u64,
-    timeslices: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-struct SchedstatDelta {
-    execution_ns: u64,
-    run_delay_ns: u64,
-    timeslices: u64,
 }
 
 #[test]
@@ -294,7 +283,7 @@ fn run_sample(root: &Path, documents: usize, mode: MetricsMode) -> Sample {
         LocalArtifactStore::open_with_governor(workspace.path().join("artifacts"), device.clone())
             .unwrap();
     let cpu_before = process_cpu_ticks();
-    let schedstat_before = current_thread_schedstat();
+    let schedstat_before = current_thread_schedstat().unwrap();
     let started = Instant::now();
     let published = runtime
         .build_external_and_publish(
@@ -309,9 +298,9 @@ fn run_sample(root: &Path, documents: usize, mode: MetricsMode) -> Sample {
     let elapsed_ns = u64::try_from(started.elapsed().as_nanos())
         .unwrap_or(u64::MAX)
         .max(1);
-    let schedstat_after = current_thread_schedstat();
+    let schedstat_after = current_thread_schedstat().unwrap();
     let cpu_ticks = process_cpu_ticks().saturating_sub(cpu_before);
-    let cpu = schedstat_delta(schedstat_before, schedstat_after);
+    let cpu = schedstat_delta(schedstat_before, schedstat_after).unwrap();
     assert!(cpu.execution_ns > 0);
     assert!(published.output.receipt.spill_runs >= 2);
     assert_eq!(published.workspace.final_write_calls, 3);
@@ -539,47 +528,6 @@ fn process_cpu_ticks() -> u64 {
     fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
 }
 
-fn current_thread_schedstat() -> SchedstatSnapshot {
-    parse_schedstat(&fs::read_to_string("/proc/thread-self/schedstat").unwrap()).unwrap()
-}
-
-fn parse_schedstat(text: &str) -> Result<SchedstatSnapshot, &'static str> {
-    let mut fields = text.split_whitespace();
-    let mut next = || {
-        fields
-            .next()
-            .ok_or("schedstat field is missing")?
-            .parse::<u64>()
-            .map_err(|_| "schedstat field is not u64")
-    };
-    let value = SchedstatSnapshot {
-        execution_ns: next()?,
-        run_delay_ns: next()?,
-        timeslices: next()?,
-    };
-    if fields.next().is_some() {
-        return Err("schedstat has trailing fields");
-    }
-    Ok(value)
-}
-
-fn schedstat_delta(before: SchedstatSnapshot, after: SchedstatSnapshot) -> SchedstatDelta {
-    SchedstatDelta {
-        execution_ns: after
-            .execution_ns
-            .checked_sub(before.execution_ns)
-            .expect("schedstat execution time regressed"),
-        run_delay_ns: after
-            .run_delay_ns
-            .checked_sub(before.run_delay_ns)
-            .expect("schedstat run delay regressed"),
-        timeslices: after
-            .timeslices
-            .checked_sub(before.timeslices)
-            .expect("schedstat timeslices regressed"),
-    }
-}
-
 fn clock_ticks_per_second() -> u64 {
     command("getconf", &["CLK_TCK"]).unwrap().parse().unwrap()
 }
@@ -596,18 +544,6 @@ fn tick_distribution(values: &[u64]) -> serde_json::Value {
         "p50":percentile(values, 50),
         "p95":percentile(values, 95),
         "p99":percentile(values, 99),
-    })
-}
-
-fn schedstat_report(values: &[SchedstatDelta]) -> serde_json::Value {
-    let execution: Vec<_> = values.iter().map(|value| value.execution_ns).collect();
-    let delay: Vec<_> = values.iter().map(|value| value.run_delay_ns).collect();
-    let timeslices: Vec<_> = values.iter().map(|value| value.timeslices).collect();
-    json!({
-        "execution":distribution(&execution),
-        "run_delay":distribution(&delay),
-        "timeslices":tick_distribution(&timeslices),
-        "samples":values,
     })
 }
 
@@ -757,22 +693,22 @@ fn assert_persistent(root: &Path) {
 #[test]
 fn schedstat_is_strict_and_current_thread_cpu_is_monotonic() {
     assert_eq!(
-        parse_schedstat("11 22 3\n").unwrap(),
-        SchedstatSnapshot {
+        parse_thread_schedstat("11 22 3\n").unwrap(),
+        SchedstatDelta {
             execution_ns: 11,
             run_delay_ns: 22,
             timeslices: 3,
         }
     );
     for invalid in ["", "1", "1 2", "1 2 3 4", "x 2 3"] {
-        assert!(parse_schedstat(invalid).is_err());
+        assert!(parse_thread_schedstat(invalid).is_err());
     }
-    let before = current_thread_schedstat();
+    let before = current_thread_schedstat().unwrap();
     let mut value = 0_u64;
     for ordinal in 0..5_000_000_u64 {
         value = std::hint::black_box(value.wrapping_add(ordinal.rotate_left(7)));
     }
     std::hint::black_box(value);
-    let delta = schedstat_delta(before, current_thread_schedstat());
+    let delta = schedstat_delta(before, current_thread_schedstat().unwrap()).unwrap();
     assert!(delta.execution_ns > 0);
 }

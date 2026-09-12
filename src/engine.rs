@@ -96,6 +96,8 @@ mod memory_bench;
 mod memory_tests;
 mod memory_ttl;
 #[cfg(test)]
+mod memory_ttl_bench;
+#[cfg(test)]
 mod memory_ttl_tests;
 mod operations;
 #[cfg(test)]
