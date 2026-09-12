@@ -1,6 +1,6 @@
 # ADR-0098：Projection驱动的External Run内存整形
 
-- 状态：Accepted；设计冻结，待实现与持久容量复测
+- 状态：Accepted；实现与clean-tree默认规模容量复测完成
 - 日期：2026-09-13
 - 关联：ADR-0081、ADR-0083、ADR-0093、ADR-0095、ADR-0097
 
@@ -64,3 +64,10 @@ effective_run_memory = min(policy_run_memory, required)
 5. 报告明确当前介质仍是持久虚拟ext4，不将其表述为物理HDD、cold-cache或原生ARM64证据。
 
 若低输出计划没有达到目标，保留报告并分析固定final envelope、run格式或source shape中的下一项安全上界；不得通过删除资源合同或降低校验强度通过门禁。
+
+## 实施记录
+
+- planner把主、辅助阶段charge与单批/单记录硬帽拆为checked纯函数；只有有效Projection走整形，兼容计划和超过32 MiB的阶段保持原策略。整段charge不超过所选buffer时run上界精确为1，其他情况保留原保守公式。
+- 单元与Provider测试覆盖空输出1 B合同、低输出整段容纳、仅辅助阶段、大输出保持32 MiB、单批越界、算术溢出以及run/pass不增加。分页全文33项测试、全工作区测试与strict Clippy、production全目标构建、架构/正式文档和E2E通过。
+- clean-tree提交`259d712`在`/dev-data`以四类20k、双10k复测。hot、unique、multilingual的完整计划和实测run/pass均不变；Delete/Noop的run buffer由33,554,432降至13,000,000 B，workspace计划由37,455,200降至16,900,512 B（-54.88%），实际仍为1,341,280 B、1 run/1 pass，计划/实际由27.92倍降至12.60倍。
+- 四类artifact bytes、run-chain、查询摘要和双并发artifact/receipt与ADR-0097逐项相同；所有计划覆盖实际workspace，容量峰值等于所需重叠值，全部资源结束归零。原始报告为`docs/performance-reports/2026-09-13-paged-fulltext-run-memory-adversarial.json`，SHA-256 `aa9c7567c6d596e31745b8c4795662819532d12cdba4c669ff4ebb44d1641690`。介质仍为持久虚拟ext4，不关闭物理HDD、cold-cache或原生ARM64门禁。

@@ -668,3 +668,16 @@ multilingual的141.76倍表明当前以token数代替distinct term数推导目�
 新旧报告的四类artifact bytes、run-chain digest、查询digest以及双并发artifact/receipt逐项相同；所有计划继续覆盖实际workspace，资源和容量结束归零。共享设备的双10k容量重叠由5,758,034,080降至2,981,814,080 B（-48.22%），观测峰值与所需值精确相同。
 
 优化来自每文档最多4,096个term/256 KiB payload的完整字符串exact set；越界输入整组回退token上界，不使用概率基数或样本比例。shape扫描临时峰值在标准配置为2,105,344 B、retained为0，并由Engine共享Index父池在扫描source前准入。Delete/Noop的27.92倍主要来自通用32 MiB run-memory最小生命周期，后续可单独设计空/低输出计划；本轮不以此改动run格式。介质限制与ADR-0096相同，仍不构成物理HDD、ARM64或新I/O/硬件路径的启用证据。
+
+### 分页全文Projection Run内存整形复测（ADR-0098）
+
+日期：2026-09-13。原始报告：[paged-fulltext-run-memory-adversarial.json](performance-reports/2026-09-13-paged-fulltext-run-memory-adversarial.json)，SHA-256 `aa9c7567c6d596e31745b8c4795662819532d12cdba4c669ff4ebb44d1641690`，绑定clean-tree实现提交`259d712`。规模、输入、production profile和持久路径与ADR-0097相同。
+
+| 输入 | 原run内存 | 新run内存 | 原workspace计划 | 新workspace计划 | 变化 | 新计划/实际 |
+|---|---:|---:|---:|---:|---:|---:|
+| hot positions | 33,554,432 B | 33,554,432 B | 2,967,132,736 B | 2,967,132,736 B | 0% | 6.85× |
+| unique terms | 33,554,432 B | 33,554,432 B | 1,566,152,736 B | 1,566,152,736 B | 0% | 2.23× |
+| multilingual long | 33,554,432 B | 33,554,432 B | 681,372,736 B | 681,372,736 B | 0% | 6.68× |
+| Delete/Noop | 33,554,432 B | 13,000,000 B | 37,455,200 B | 16,900,512 B | -54.88% | 12.60× |
+
+前三类超过整段容纳阈值，保持HDD归并友好的32 MiB；Delete/Noop所选buffer等于已证明的主阶段总charge，实际仍为1 run/1 pass。四类artifact bytes、run-chain、查询摘要以及双并发artifact/receipt与ADR-0097逐项相同，容量峰值等于声明重叠且结束归零。build内存峰值仍由Analyzer等更大合同主导，因此本轮只声明workspace/容量改善，不声明进程峰值下降。当前仍是未清OS缓存的持久虚拟ext4单样本，不构成物理HDD延迟、原生ARM64、压缩、SIMD、Direct I/O或`io_uring`裁决。
