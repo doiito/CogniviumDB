@@ -49,8 +49,8 @@ ADR-0100两轮clean-tree虚拟ext4开关消融均通过CPU单项门槛，但wall
 
 ## 复测结果与裁决
 
-clean-tree 30对报告绑定`d24f890`。60次构建逐次保持1,941个data请求、35个metadata请求、105,558,123 admitted/completed bytes以及制品/receipt/workspace身份完全相同；两侧governor wait均为0，且无失败、取消、拒绝、inflight或capacity残留。
+clean-tree 30对报告绑定`69f0586`。60次构建逐次保持1,941个data请求、35个metadata请求、105,558,123 admitted/completed bytes以及制品/receipt/workspace身份完全相同；两侧governor wait均为0，且无失败、取消、拒绝、inflight或capacity残留。
 
-CPU相对变化95%区间上界0.597%、P95同为48 ticks，CPU单项通过。wall P95 enabled/disabled为677.85/658.74 ms（+2.90%），配对区间上界8.12%，组合门禁失败。最大990.08 ms enabled样本的device service为550.06 ms、Provider final为532.90 ms、CPU为正常47 ticks；这将长尾定位到已准入操作的耐久I/O service，而不是governor queue wait或CPU阶段。
+CPU相对变化95%区间上界0.654%通过，但100 Hz粗粒度经验P95为48/47 ticks（+2.13%），CPU组合项仍失败。wall P95 enabled/disabled为655.48/654.18 ms（+0.20%）通过，配对区间上界5.05%失败。enabled/disabled device-service P95为212.73/213.29 ms，最大enabled wall 658.84 ms样本的service为212.73 ms；本轮没有复现前次未入库运行的极端设备长尾，反证虚拟盘尾部方向不稳定，不能归因给计量器或某一固定Store操作。
 
-当前不修改生产实现：相同I/O身份下的虚拟设备service方差不能证明`Instant`/原子计量造成长尾，也不能证明任何新I/O后端会改善。阶段指标保留；1% wall认证转移到独占runner的指定物理HDD/NVMe分层矩阵，并继续要求同步fallback与原生x86-64/ARM64。Raw、scratch格式、Direct I/O和`io_uring`默认均不变。
+当前不修改生产实现：相同I/O身份下的虚拟设备service方差不能证明`Instant`/原子计量造成长尾，也不能证明任何新I/O后端会改善。CPU复测还应以安全的Linux schedstat纳秒替代100 Hz tick，避免一tick即超过1%的量化误判；1% wall认证转移到独占runner的指定物理HDD/NVMe分层矩阵。阶段指标保留，并继续要求同步fallback与原生x86-64/ARM64；Raw、scratch格式、Direct I/O和`io_uring`默认均不变。

@@ -696,8 +696,8 @@ Provider现公开总构建及plan复核、source spill、source merge、目录�
 
 ### External构建耐久I/O长尾归因（ADR-0101）
 
-第三轮clean-tree报告绑定`d24f890`，直接复用生产`DeviceIoGovernor`账本而未增加生产计时器。enabled/disabled的每次构建均为1,941个data请求、35个metadata请求和105,558,123 admitted/completed bytes，制品、receipt、workspace也逐项相同；全部governor wait、失败、取消、拒绝、inflight及capacity残留为零。
+第三轮clean-tree紧凑报告绑定`69f0586`，直接复用生产`DeviceIoGovernor`账本而未增加生产计时器。enabled/disabled的每次构建均为1,941个data请求、35个metadata请求和105,558,123 admitted/completed bytes，制品、receipt、workspace也逐项相同；全部governor wait、失败、取消、拒绝、inflight及capacity残留为零。
 
-CPU区间上界0.597%、P95同为48 ticks，单项通过。wall P50 enabled/disabled为606.26/595.75 ms，P95为677.85/658.74 ms（+2.90%），配对区间上界8.12%，组合门禁仍失败。最大990.08 ms样本的governor service为550.06 ms、Provider total为922.02 ms、final阶段为532.90 ms、CPU为正常47 ticks；enabled device-service P50/P95为169.16/230.02 ms，disabled为153.86/212.00 ms。长尾来自permit已获取后的耐久I/O service，不是queue wait或CPU热点。
+CPU区间上界0.654%通过，但100 Hz经验P95从47变为48 ticks（+2.13%），粗粒度CPU组合项失败。wall P50 enabled/disabled为606.74/577.73 ms，P95为655.48/654.18 ms（+0.20%）通过，但配对区间上界5.05%失败。enabled device-service P50/P95为158.40/212.73 ms，disabled为140.37/213.29 ms；最大enabled wall 658.84 ms样本的service为212.73 ms。本轮没有极端I/O长尾，说明共享虚拟盘多轮尾部分布不稳定，不能挑选某一轮替计量实现背书。
 
-原始证据见[耐久I/O归因报告](performance-reports/2026-09-13-paged-fulltext-build-io-attribution.json)，SHA-256为`48530bc4a897bb027f4b6c6bfec8c8e9b485bc033cdfb2857d0d0bc573bca3b5`。虚拟盘不能解释设备/宿主抖动，故不据此调整codec、添加SIMD、Direct I/O或`io_uring`；后续必须在独占runner的指定物理HDD/NVMe分别复测相同门禁，并保持同步fallback与双原生架构格式一致。
+原始证据见[耐久I/O归因报告](performance-reports/2026-09-13-paged-fulltext-build-io-attribution.json)，SHA-256为`0d99f6ca8b43fa41a02bbba8961a9891239c7254ecf192ed1898a5aca726ce8b`。虚拟盘不能解释设备/宿主抖动，故不据此调整codec、添加SIMD、Direct I/O或`io_uring`；CPU复测应改用安全schedstat纳秒，wall则必须在独占runner的指定物理HDD/NVMe分别执行相同门禁，并保持同步fallback与双原生架构格式一致。

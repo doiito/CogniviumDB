@@ -57,7 +57,7 @@ ADR-0099关闭分页BM25的Provider专项逻辑故障矩阵：真实多run build
 
 ADR-0100补充分页BM25 Provider内部构建阶段可观测性：既有Engine `paged_fulltext_io`快照兼容增加总账本及plan复核、source spill、source merge、目录布局、目录merge、final发射/复核/回收六阶段attempt/completion/failure/累计与最大微秒。真实多run健康、13个普通错误、1个unwind和Engine重启E2E已证明低频计量、错误归因与进程内语义；两轮clean-tree虚拟ext4 30对消融的CPU区间上界0.897%/0.850%通过单项门槛，逐样本阶段分布把非CPU长尾定位到final耐久写和Provider外Store/Manifest发布，但wall P95仍回归10.75%，组合门禁失败。独占物理HDD和原生双架构性能仍未完成，不能据此改变算法默认。
 
-ADR-0101复用生产`DeviceIoGovernor`完成External构建耐久I/O归因，没有增加Store热路径计时器。第三轮clean-tree 30对保持每次1,941个data、35个metadata请求、105,558,123 completed bytes及制品/receipt/workspace完全相同，wait和错误/残留为零；CPU区间上界0.597%通过，wall P95回归2.90%仍失败，最大长尾与550.06 ms device service及532.90 ms final同步而CPU正常。指定物理HDD/NVMe独占复测、原生双架构及干扰矩阵继续作为硬门禁。
+ADR-0101复用生产`DeviceIoGovernor`完成External构建耐久I/O归因，没有增加Store热路径计时器。第三轮clean-tree 30对保持每次1,941个data、35个metadata请求、105,558,123 completed bytes及制品/receipt/workspace完全相同，wait和错误/残留为零；CPU区间上界0.654%通过但100 Hz P95量化回归2.13%，wall P95仅回归0.20%但区间上界5.05%仍失败，device-service P95两侧接近且无固定长尾方向。schedstat CPU复测、指定物理HDD/NVMe独占wall复测、原生双架构及干扰矩阵继续作为硬门禁。
 
 ## 完成规则
 
