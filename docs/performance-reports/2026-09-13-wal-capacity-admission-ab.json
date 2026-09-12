@@ -1,0 +1,766 @@
+{
+  "environment": {
+    "architecture": "x86_64",
+    "benchmark_root": "/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/wal-capacity",
+    "cache_state": "CPU resident input; not a cold-I/O benchmark",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8",
+    "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Core(TM) i9-14900KF\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                6374.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves umip gfni vaes vpclmulqdq rdpid fsrm md_clear flush_l1d arch_capabilities\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                32 MiB (16 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+    "cpu_clock": "Linux /proc/thread-self/schedstat; synchronous calls run on measured thread",
+    "devices": "NAME   TYPE   SIZE ROTA MODEL\nsda    disk 356.9M    1 Virtual Disk\nsdb    disk 159.4M    1 Virtual Disk\nsdc    disk    24G    1 Virtual Disk\nsdd    disk   3.4T    1 Virtual Disk\n└─sdd1 part   3.4T    1 \nsde    disk     1T    1 Virtual Disk",
+    "excluded_user_worktree_paths": [
+      ".gitignore"
+    ],
+    "hardware_counters": "not collected",
+    "host_exclusive": false,
+    "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+    "mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "source_dirty_excluding_user_gitignore": false,
+    "source_revision": "46c99da6972f6d538e9e31fd336bdd71c8c020ae",
+    "timestamp": "2026-09-12T23:42:48Z"
+  },
+  "gate": {
+    "cpu_pass": true,
+    "maximum_governed_p95_ns": 50000,
+    "maximum_p95_ratio": 4.0,
+    "passed": true,
+    "production_shape": true,
+    "wall_pass": true
+  },
+  "governed_observation_and_raii_reservation": {
+    "device_snapshot": {
+      "capacity": {
+        "admissions": 61440,
+        "last_available_bytes": 323544338432,
+        "last_emergency_reserve_bytes": 1,
+        "last_required_bytes": 4096,
+        "observations": 61440,
+        "peak_reserved_bytes": 4096,
+        "rejections": 0,
+        "reserved_bytes": 0
+      },
+      "classes": {
+        "bulk": {
+          "admitted_bytes_total": 0,
+          "admitted_total": 0,
+          "cancelled_total": 0,
+          "completed_bytes_total": 0,
+          "completed_total": 0,
+          "data_admitted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 0,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 0,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "commit_recovery": {
+          "admitted_bytes_total": 0,
+          "admitted_total": 61440,
+          "cancelled_total": 0,
+          "completed_bytes_total": 0,
+          "completed_total": 61440,
+          "data_admitted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 61440,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 77030,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "interactive": {
+          "admitted_bytes_total": 0,
+          "admitted_total": 0,
+          "cancelled_total": 0,
+          "completed_bytes_total": 0,
+          "completed_total": 0,
+          "data_admitted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 0,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 0,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "maintenance": {
+          "admitted_bytes_total": 0,
+          "admitted_total": 0,
+          "cancelled_total": 0,
+          "completed_bytes_total": 0,
+          "completed_total": 0,
+          "data_admitted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 0,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 0,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        }
+      },
+      "device_label": "database-root",
+      "fenced": false,
+      "inflight_bytes": 0,
+      "inflight_operations": 0,
+      "max_inflight_bytes": 4194304,
+      "max_inflight_operations": 4,
+      "max_queued_operations": 4096,
+      "max_request_bytes": 1048576,
+      "peak_inflight_bytes": 0,
+      "peak_inflight_operations": 1
+    },
+    "thread_cpu": {
+      "execution": {
+        "p50_ns": 1473,
+        "p95_ns": 2228,
+        "p99_ns": 2355,
+        "samples_ns": [
+          1880,
+          1473,
+          1884,
+          1405,
+          1567,
+          1407,
+          1431,
+          1452,
+          1481,
+          1427,
+          1688,
+          1434,
+          2156,
+          1772,
+          1467,
+          1469,
+          1560,
+          1669,
+          1463,
+          1486,
+          1460,
+          2228,
+          1592,
+          1573,
+          2355,
+          1417,
+          1471,
+          1458,
+          1696,
+          1431
+        ]
+      },
+      "run_delay": {
+        "p50_ns": 0,
+        "p95_ns": 2162,
+        "p99_ns": 2436,
+        "samples_ns": [
+          36,
+          2436,
+          2162,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          10,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          106,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "samples": [
+        {
+          "execution_ns": 1880,
+          "run_delay_ns": 36,
+          "timeslices": 1
+        },
+        {
+          "execution_ns": 1473,
+          "run_delay_ns": 2436,
+          "timeslices": 1
+        },
+        {
+          "execution_ns": 1884,
+          "run_delay_ns": 2162,
+          "timeslices": 1
+        },
+        {
+          "execution_ns": 1405,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1567,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1407,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1431,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1452,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1481,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1427,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1688,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1434,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 2156,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1772,
+          "run_delay_ns": 10,
+          "timeslices": 1
+        },
+        {
+          "execution_ns": 1467,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1469,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1560,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1669,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1463,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1486,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1460,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 2228,
+          "run_delay_ns": 106,
+          "timeslices": 1
+        },
+        {
+          "execution_ns": 1592,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1573,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 2355,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1417,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1471,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1458,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1696,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1431,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        }
+      ],
+      "timeslices": {
+        "p50_ns": 0,
+        "p95_ns": 1,
+        "p99_ns": 1,
+        "samples_ns": [
+          1,
+          1,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "wall": {
+      "p50_ns": 1466,
+      "p95_ns": 2352,
+      "p99_ns": 3800,
+      "samples_ns": [
+        1903,
+        1428,
+        3800,
+        1401,
+        1564,
+        1405,
+        1428,
+        1444,
+        1478,
+        1422,
+        1684,
+        1420,
+        2142,
+        1777,
+        1463,
+        1465,
+        1556,
+        1664,
+        1459,
+        1482,
+        1456,
+        2330,
+        1588,
+        1567,
+        2352,
+        1414,
+        1466,
+        1452,
+        1693,
+        1426
+      ]
+    }
+  },
+  "iterations_per_sample": 2048,
+  "limitations": [
+    "The persistent virtual ext4 device is not a certified physical HDD",
+    "No cache eviction, near-full filesystem, concurrent ungoverned writer or front-end workload",
+    "Process I/O counters do not expose statvfs device service or filesystem journal traffic",
+    "Thirty adjacent pairs on one shared host are not independent host replication"
+  ],
+  "process_io": {
+    "physical_read_bytes": 0,
+    "physical_write_bytes": 0,
+    "read_calls": 244,
+    "write_calls": 0
+  },
+  "raw_statvfs_observation": {
+    "thread_cpu": {
+      "execution": {
+        "p50_ns": 1217,
+        "p95_ns": 1720,
+        "p99_ns": 1725,
+        "samples_ns": [
+          1274,
+          1179,
+          1181,
+          1158,
+          1259,
+          1251,
+          1250,
+          1506,
+          1217,
+          1236,
+          1486,
+          1175,
+          1368,
+          1199,
+          1179,
+          1399,
+          1214,
+          1218,
+          1223,
+          1720,
+          1186,
+          1725,
+          1307,
+          1210,
+          1181,
+          1208,
+          1167,
+          1228,
+          1196,
+          1211
+        ]
+      },
+      "run_delay": {
+        "p50_ns": 0,
+        "p95_ns": 2142,
+        "p99_ns": 4233,
+        "samples_ns": [
+          4233,
+          1491,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          2142,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "samples": [
+        {
+          "execution_ns": 1274,
+          "run_delay_ns": 4233,
+          "timeslices": 1
+        },
+        {
+          "execution_ns": 1179,
+          "run_delay_ns": 1491,
+          "timeslices": 1
+        },
+        {
+          "execution_ns": 1181,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1158,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1259,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1251,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1250,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1506,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1217,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1236,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1486,
+          "run_delay_ns": 2142,
+          "timeslices": 1
+        },
+        {
+          "execution_ns": 1175,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1368,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1199,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1179,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1399,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1214,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1218,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1223,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1720,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1186,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1725,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1307,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1210,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1181,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1208,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1167,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1228,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1196,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        },
+        {
+          "execution_ns": 1211,
+          "run_delay_ns": 0,
+          "timeslices": 0
+        }
+      ],
+      "timeslices": {
+        "p50_ns": 0,
+        "p95_ns": 1,
+        "p99_ns": 1,
+        "samples_ns": [
+          1,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "wall": {
+      "p50_ns": 1213,
+      "p95_ns": 2446,
+      "p99_ns": 3316,
+      "samples_ns": [
+        2446,
+        1173,
+        1175,
+        1155,
+        1255,
+        1247,
+        1246,
+        1503,
+        1213,
+        1233,
+        3316,
+        1172,
+        1364,
+        1193,
+        1175,
+        1395,
+        1210,
+        1214,
+        1218,
+        1716,
+        1182,
+        1721,
+        1302,
+        1206,
+        1177,
+        1204,
+        1163,
+        1225,
+        1192,
+        1208
+      ]
+    }
+  },
+  "relative_to_raw_observation": {
+    "cpu_ci95": {
+      "lower": 0.19975450725173177,
+      "mean_relative_change": 0.2686229316129813,
+      "replicates": 2000,
+      "upper": 0.3420046629710398
+    },
+    "cpu_p95_ratio": 1.2953488372093023,
+    "wall_ci95": {
+      "lower": 0.14502177752957354,
+      "mean_relative_change": 0.28035559292181944,
+      "replicates": 2000,
+      "upper": 0.45591469814219326
+    },
+    "wall_p95_ratio": 0.9615699100572364
+  },
+  "reported_unit": "normalized nanoseconds per observation/admission",
+  "samples": 30,
+  "schema": "cognivium.wal-capacity-admission-ab.v1",
+  "scope": "warm filesystem capacity metadata observation plus shared governor metadata accounting and immediately released 4096-byte RAII reservation; no WAL write or fsync"
+}

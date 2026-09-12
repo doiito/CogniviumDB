@@ -1,6 +1,6 @@
 # ADR-0104：WAL/Outbox 提交前共享设备容量门禁
 
-- 状态：Accepted；按顺序实施
+- 状态：Implemented；物理 HDD、native ARM64 与完整设备账本门禁开放
 - 日期：2026-09-13
 - 关联：ADR-0047、ADR-0055、ADR-0058、ADR-0059、ADR-0063、ADR-0074、ADR-0093
 
@@ -92,3 +92,11 @@ src/bin/cogniviumd.rs                        环境配置与启动可观测性
 - 不让每个组件各建一个互不可见的容量 governor。
 - 不用预分配成功替代 WAL data sync，也不因预留 permit 声称抵抗同设备非受管写入。
 - 不在没有物理 HDD、双原生架构和故障证据时启用新压缩、自有 SIMD、Direct I/O 或 `io_uring`。
+
+## 实施记录
+
+- 设计提交`e2a48ab`独立冻结公式、失败语义、指标与开放门禁；功能及基准源码提交`46c99da`完成共通`f_bavail × f_frsize`观测、WAL append私有计划、同device identity RAII、1 GiB默认紧急余量、CLI与Engine metrics。External Store删除私有观测并复用共通实现。
+- normal/rotation边界、共享owner拒绝与健康重试、全部WAL Error/unwind释放、六类Engine提交零副作用及External+WAL统一计数测试通过。全workspace、strict Clippy、architecture/formal-doc及production全target构建通过。
+- fault-injection并行门禁曾暴露测试在共享临时文件系统两次观测间受其他测试释放空间影响；`12949bb`改用governor内确定性逻辑满盘owner，保留WAL真实文件系统观测。修正后完整publication fault与真实服务E2E通过。
+- clean `46c99da`的x86-64持久ext4报告执行30对×2,048次；governed P95 wall/CPU为2,352/2,228 ns，相对raw P95为0.962×/1.295×，61,440次permit结束全部释放。报告物理read/write均为0，设备型号为Virtual Disk，因此只关闭warm metadata/锁开销门禁。
+- 物理HDD的near-full/cold/warm/干扰、native ARM64、真实ENOSPC/断电，以及checkpoint/backup/pinned generation容量仍开放。本结果不授权改变CRC、压缩或I/O backend。完整记录见[WAL设备容量验证](../WAL_DEVICE_CAPACITY_VERIFICATION.md)。

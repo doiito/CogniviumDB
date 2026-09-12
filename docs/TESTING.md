@@ -44,6 +44,12 @@ WAL 单元矩阵覆盖 10 个追加、13 个轮转、9 个初始化、7 个恢�
 
 默认 feature 的真实库性能入口：在持久介质设置新 `COGNIVIUM_WAL_BENCH_REPORT`，运行 `cargo test --locked --offline --profile production -p cognivium-wal --test performance wal_durable_io_cost -- --ignored --nocapture`。每组 30 样本，比较同 CRC/字节/strict sync 的三次写基线与新追加，另测轮转+新帧、open 与只读 verify；报告保存原始样本、配对区间、`/proc/self/io` 和缓存/虚拟介质边界。该测试仅 opt-in，普通门禁跳过不等于性能通过。细节见[WAL 验证记录](WAL_RECOVERY_VERIFICATION.md)。
 
+## WAL/Outbox共享设备容量（ADR-0104）
+
+WAL单元测试覆盖normal/rotation计划、Manifest与64 KiB元数据envelope、紧急余量配置、共享owner竞争、拒绝零字节变化、healthy retry以及全部append/rotation Error/unwind后permit归零。Engine故障feature再对六类提交入口验证WAL/Storage/业务head、幂等、audit、Outbox和索引水位不变；释放owner后原key只提交一次。分页向量External测试断言WAL与External admissions汇入同一capacity snapshot。
+
+性能入口设置持久的`COGNIVIUM_WAL_CAPACITY_ROOT`和不存在的`COGNIVIUM_WAL_CAPACITY_REPORT`，执行`cargo test --locked --offline --profile production -p cognivium-wal --test performance wal_capacity_admission_cost -- --ignored --nocapture`。默认30对×每臂2,048次，raw arm测共通`statvfs`，governed arm增加device metadata admission、4 KiB共享预留与RAII释放；分别保存wall、当前线程schedstat、配对区间、process I/O和capacity守恒。两个路径拒绝tmpfs；该warm元数据消融不替代WAL fsync、接近满盘、物理HDD或native ARM64。当前证据见[WAL设备容量验证](WAL_DEVICE_CAPACITY_VERIFICATION.md)。
+
 ## 发布不确定性与恢复屏障（ADR-0053）
 
 默认 workspace 测试覆盖共通 sticky fence、五种维护 × 九个注入点 × Raw/adaptive × 过滤 Off/On 共 180 个错误组合、20 个 unwind 组合、恢复屏障阻止孤儿回收，以及计数溢出在活动指针替换前拒绝。独立 `scripts/test-publication-faults.sh` 验证默认 feature 图没有故障能力，并在 `target/fault-injection` 隔离构建中运行 Engine WAL 前准入/提交后维护、HTTP 503/readiness、100 个进程 exit 组合的当前/模拟旧 namespace 恢复，以及四组真实 HTTP 进程与重开幂等测试。CI 的原生 x86-64、ARM64 均须通过；双向 v5 backup 门禁保留。
