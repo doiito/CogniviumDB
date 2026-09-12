@@ -17,9 +17,9 @@ fn persistent_memory_search_index_scan_ab() {
         report_from_env("COGNIVIUM_MEMORY_SEARCH_REPORT").expect("new persistent report required");
     let records = benchmark_records();
     let directory = tempfile::tempdir_in(&root).expect("create persistent benchmark database");
-    let mut config = DatabaseConfig::new(directory.path());
-    config.resources.retained_memory_hard_bytes = 48 * 1024 * 1024 * 1024;
-    config.resources.index_provider_memory_hard_bytes = 32 * 1024 * 1024 * 1024;
+    let config = DatabaseConfig::new(directory.path());
+    let provider_memory_admission_bytes =
+        u64::try_from(config.resources.index_provider_memory_hard_bytes).unwrap();
     let db = Database::open(config).expect("open benchmark database");
 
     let fixture_started = Instant::now();
@@ -89,6 +89,12 @@ fn persistent_memory_search_index_scan_ab() {
         )
         .expect("build Memory temporal index")
     };
+    let fulltext_resident_bytes = fulltext
+        .resident_memory_bytes()
+        .expect("measure BM25 resident memory");
+    let temporal_resident_bytes = temporal
+        .resident_memory_bytes()
+        .expect("measure temporal resident memory");
     let io_after_build = process_io_counters();
 
     *db.memory_temporal_index
@@ -161,13 +167,16 @@ fn persistent_memory_search_index_scan_ab() {
             "needle_every":1_000,
             "fixture_install_ns":fixture_ns,
             "fixture_install":"test-only in-memory authority load; deliberately excludes WAL/fsync ingestion cost",
-            "provider_memory_admission_bytes":32_u64*1024*1024*1024
+            "provider_memory_admission_bytes":provider_memory_admission_bytes
         },
         "persistent_artifact":{
             "build_ns":build_ns,
             "publish_ns":publish_ns,
             "open_ns":artifact_open_ns,
             "bytes":artifact_bytes,
+            "manifest_digest":published.manifest.manifest_digest,
+            "fulltext_resident_bytes":fulltext_resident_bytes,
+            "temporal_resident_bytes":temporal_resident_bytes,
             "process_io":io_delta(io_before_build,io_after_build),
             "provider_memory":db.index_memory.snapshot()
         },

@@ -1,14 +1,15 @@
 use cognivium_common::Result;
 use cognivium_index_api::memory::{
-    IndexMemoryEstimate, MemoryEstimator, checked_add, checked_mul, contract,
-    index_deltas_memory_bytes,
+    IndexMemoryEstimate, MemoryEstimator, checked_add, contract, index_deltas_memory_bytes,
 };
-use cognivium_index_api::{DeltaOperation, IndexDelta};
+use cognivium_index_api::{DeltaOperation, IndexDelta, OrderedScalar};
 
 use crate::Data;
 
 const INDEX_FIXED_V1: u64 = 2_048;
-const BUILD_MULTIPLIER_V1: u64 = 16;
+const DOCUMENT_FIXED_V1: u64 = 64;
+const ORDERED_SCALAR_FIXED_V1: u64 = 32;
+const PREPARED_INTERVAL_V1: u64 = 32;
 pub(crate) const INTERVAL_NODE_V1: u64 = 160;
 
 pub(crate) fn resident(data: &Data) -> Result<u64> {
@@ -27,7 +28,7 @@ pub(crate) fn resident(data: &Data) -> Result<u64> {
         for (field, scalar) in &document.ordered_fields {
             value.add_string_capacity(field.capacity())?;
             value.add_allocation(as_u64(scalar.allocation_bytes())?)?;
-            value.add(32)?;
+            value.add(ORDERED_SCALAR_FIXED_V1)?;
         }
     }
     value.add_btree_entries(data.exact.len())?;
@@ -70,8 +71,9 @@ fn as_u64(value: usize) -> Result<u64> {
 
 pub(crate) fn build(deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
     let input = index_deltas_memory_bytes(deltas)?;
-    let retained = checked_add(INDEX_FIXED_V1, checked_mul(input, BUILD_MULTIPLIER_V1)?)?;
-    IndexMemoryEstimate::new(checked_add(retained, checked_mul(input, 2)?)?, retained)
+    let retained = checked_add(INDEX_FIXED_V1, retained_growth(deltas)?)?;
+    let peak = checked_add(checked_add(retained, input)?, prepared_bytes(deltas.len())?)?;
+    IndexMemoryEstimate::new(peak, retained)
 }
 
 pub(crate) fn apply(current: u64, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
@@ -82,8 +84,99 @@ pub(crate) fn apply(current: u64, deltas: &[IndexDelta]) -> Result<IndexMemoryEs
         return Ok(IndexMemoryEstimate::retained(current));
     }
     let input = index_deltas_memory_bytes(deltas)?;
-    let retained = checked_add(current, checked_mul(input, BUILD_MULTIPLIER_V1)?)?;
-    IndexMemoryEstimate::new(checked_add(retained, checked_mul(input, 2)?)?, retained)
+    let retained = checked_add(current, retained_growth(deltas)?)?;
+    let peak = checked_add(checked_add(retained, input)?, prepared_bytes(deltas.len())?)?;
+    IndexMemoryEstimate::new(peak, retained)
+}
+
+fn retained_growth(deltas: &[IndexDelta]) -> Result<u64> {
+    deltas.iter().try_fold(0_u64, |total, delta| {
+        if delta.operation != DeltaOperation::Upsert {
+            return Ok(total);
+        }
+        checked_add(total, upsert_growth(delta)?)
+    })
+}
+
+fn upsert_growth(delta: &IndexDelta) -> Result<u64> {
+    let mut value = MemoryEstimator::new();
+
+    // HashMap capacity is deliberately budgeted at two stable slots per new
+    // document. Rust's table keeps capacity below that bound at supported
+    // load factors, including small tables.
+    value.add_hash_entries(2)?;
+    add_len_strings(
+        &mut value,
+        [delta.tenant.as_str(), delta.resource_id.as_str()],
+    )?;
+    value.add(DOCUMENT_FIXED_V1)?;
+
+    value.add_btree_entries(delta.fields.len())?;
+    for (field, field_value) in &delta.fields {
+        add_len_strings(&mut value, [field.as_str(), field_value.as_str()])?;
+
+        // exact outer key and its ID-set entry, with independent String
+        // owners in both collections.
+        value.add_btree_entries(2)?;
+        add_len_strings(
+            &mut value,
+            [
+                delta.tenant.as_str(),
+                field.as_str(),
+                field_value.as_str(),
+                delta.resource_id.as_str(),
+            ],
+        )?;
+    }
+
+    value.add_btree_entries(delta.ordered_fields.len())?;
+    for (field, scalar) in &delta.ordered_fields {
+        value.add_string_len(field.len())?;
+        add_scalar(&mut value, scalar)?;
+
+        // ordered field map, scalar posting map and ID-set entry. Repeated
+        // keys are still charged as unique, making replacements conservative.
+        value.add_btree_entries(3)?;
+        add_len_strings(
+            &mut value,
+            [
+                delta.tenant.as_str(),
+                field.as_str(),
+                delta.resource_id.as_str(),
+            ],
+        )?;
+        add_scalar(&mut value, scalar)?;
+    }
+
+    // TemporalPostings owns one tenant key in the worst case and one interval
+    // node plus ID for every live document.
+    value.add_btree_entries(1)?;
+    value.add_string_len(delta.tenant.as_str().len())?;
+    value.add(INTERVAL_NODE_V1)?;
+    value.add_string_len(delta.resource_id.as_str().len())?;
+    Ok(value.bytes())
+}
+
+fn add_scalar(value: &mut MemoryEstimator, scalar: &OrderedScalar) -> Result<()> {
+    value.add_allocation(as_u64(scalar.allocation_bytes())?)?;
+    value.add(ORDERED_SCALAR_FIXED_V1)?;
+    Ok(())
+}
+
+fn add_len_strings<'a>(
+    value: &mut MemoryEstimator,
+    strings: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    for string in strings {
+        value.add_string_len(string.len())?;
+    }
+    Ok(())
+}
+
+fn prepared_bytes(delta_count: usize) -> Result<u64> {
+    let mut value = MemoryEstimator::new();
+    value.add_vec_capacity(delta_count, PREPARED_INTERVAL_V1)?;
+    Ok(value.bytes())
 }
 
 #[cfg(test)]

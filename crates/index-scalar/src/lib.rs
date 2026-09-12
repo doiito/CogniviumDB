@@ -379,21 +379,17 @@ impl MutableIndex for ScalarIndex {
 
 #[derive(Debug)]
 struct Builder {
-    descriptor: IndexDescriptor,
-    deltas: Vec<IndexDelta>,
+    index: ScalarIndex,
 }
 
 impl IndexBuilder for Builder {
     fn ingest(&mut self, deltas: &[IndexDelta]) -> Result<()> {
-        self.deltas.extend_from_slice(deltas);
-        Ok(())
+        self.index.apply(deltas).map(|_| ())
     }
 
     fn finish(self: Box<Self>) -> Result<IndexBuildOutput> {
-        let index = ScalarIndex::empty(self.descriptor);
-        index.apply(&self.deltas)?;
         Ok(IndexBuildOutput {
-            index: Box::new(index),
+            index: Box::new(self.index),
             artifact_files: BTreeMap::new(),
             artifact_producer: None,
             verification: IndexVerificationReport::default(),
@@ -454,8 +450,7 @@ impl IndexProvider for ScalarIndexProvider {
     ) -> Result<Box<dyn IndexBuilder>> {
         self.validate_descriptor(&descriptor, normalized_config)?;
         Ok(Box::new(Builder {
-            descriptor,
-            deltas: Vec::new(),
+            index: ScalarIndex::empty(descriptor),
         }))
     }
 }

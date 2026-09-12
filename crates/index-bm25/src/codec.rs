@@ -9,29 +9,28 @@ const DOCUMENT_MAGIC: &[u8; 8] = b"CGBMDOC1";
 const POSTING_MAGIC: &[u8; 8] = b"CGBMPST1";
 const MAX_STRING_BYTES: usize = 4_096;
 
-pub(crate) fn build_base(documents: &BTreeMap<DocumentKey, IndexedDocument>) -> BaseData {
+pub(crate) fn build_base(documents: BTreeMap<DocumentKey, IndexedDocument>) -> BaseData {
     let mut base = BaseData::default();
     for (key, document) in documents {
+        let tenant = key.tenant.clone();
+        let document_id = key.id.clone();
         base.documents.insert(
-            key.clone(),
+            key,
             BaseDocument {
                 length: document.length,
                 source_commit: document.source_commit,
             },
         );
-        let statistics = base
-            .tenant_statistics
-            .entry(key.tenant.clone())
-            .or_default();
+        let statistics = base.tenant_statistics.entry(tenant.clone()).or_default();
         statistics.0 = statistics.0.saturating_add(1);
         statistics.1 = statistics.1.saturating_add(u64::from(document.length));
-        for (term, positions) in &document.terms {
+        for (term, positions) in document.terms {
             base.postings
-                .entry((key.tenant.clone(), term.clone()))
+                .entry((tenant.clone(), term))
                 .or_default()
                 .push(Posting {
-                    document_id: key.id.clone(),
-                    positions: positions.clone(),
+                    document_id: document_id.clone(),
+                    positions,
                 });
         }
     }

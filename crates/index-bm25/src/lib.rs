@@ -508,16 +508,23 @@ impl IndexBuilder for Builder {
     }
 
     fn finish(self: Box<Self>) -> Result<IndexBuildOutput> {
-        let base = Arc::new(build_base(&self.documents));
+        let Self {
+            descriptor,
+            analyzer,
+            config,
+            documents,
+            watermark,
+        } = *self;
+        let base = Arc::new(build_base(documents));
         let document_bytes = encode_documents(&base)?;
         let posting_bytes = encode_postings(&base)?;
         let metadata = ArtifactMetadata {
-            format: self.descriptor.format,
-            analyzer_id: self.analyzer.analyzer_id(),
-            analyzer_version: self.analyzer.version(),
-            analyzer_config_digest: self.analyzer.config_digest(),
-            k1: self.config.k1,
-            b: self.config.b,
+            format: descriptor.format,
+            analyzer_id: analyzer.analyzer_id(),
+            analyzer_version: analyzer.version(),
+            analyzer_config_digest: analyzer.config_digest(),
+            k1: config.k1,
+            b: config.b,
             document_count: base.documents.len() as u64,
             posting_term_count: base.postings.len() as u64,
         };
@@ -534,22 +541,22 @@ impl IndexBuilder for Builder {
             .sum();
         let checked_entries = base.documents.len() as u64;
         let base_watermark = IndexWatermark {
-            base_seq: self.watermark,
-            delta_seq: self.watermark,
+            base_seq: watermark,
+            delta_seq: watermark,
             schema_generation: Generation(0),
             policy_generation: Generation(0),
         };
         let overlay = OverlayData {
             changes: BTreeMap::new(),
-            watermark: self.watermark,
+            watermark,
         };
         let base_resident_bytes = memory::base_resident(&base)?;
         let resident_bytes =
             memory::resident_from_parts(base_resident_bytes, memory::overlay_bytes(&overlay)?)?;
         let index = Bm25Index {
-            descriptor: self.descriptor,
-            analyzer: self.analyzer,
-            config: self.config,
+            descriptor,
+            analyzer,
+            config,
             base,
             base_resident_bytes,
             base_watermark,

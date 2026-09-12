@@ -10,6 +10,7 @@ use crate::model::{BaseData, OverlayData};
 const INDEX_FIXED_V1: u64 = 2_048;
 const BUILD_EXPANSION_V1: u64 = 4;
 const OPEN_EXPANSION_V1: u64 = 16;
+const BUILD_ARTIFACT_FILE_MAP_V2: u64 = 2_048;
 
 #[cfg(test)]
 pub(crate) fn resident(base: &BaseData, overlay: &OverlayData) -> Result<u64> {
@@ -66,24 +67,51 @@ pub(crate) fn resident_from_parts(base: u64, overlay: u64) -> Result<u64> {
     checked_add(base, overlay)
 }
 
-fn delta_work(analyzer: &dyn Analyzer, deltas: &[IndexDelta]) -> Result<u64> {
-    deltas.iter().try_fold(0_u64, |total, delta| {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BuildMemoryShape {
+    input_owned: u64,
+    builder_retained: u64,
+    analyzer_scratch: u64,
+}
+
+fn build_shape(analyzer: &dyn Analyzer, deltas: &[IndexDelta]) -> Result<BuildMemoryShape> {
+    let mut shape = BuildMemoryShape {
+        input_owned: 0,
+        builder_retained: INDEX_FIXED_V1 + 256,
+        analyzer_scratch: 0,
+    };
+    for delta in deltas {
         let delta_bytes = index_delta_memory_bytes(delta)?;
-        let analyzed = if delta.operation == DeltaOperation::Upsert {
-            analyzer
-                .analyze_memory(delta.text.as_deref().unwrap_or_default())?
-                .peak_bytes
-        } else {
-            0
-        };
-        checked_add(total, checked_add(delta_bytes, analyzed)?)
-    })
+        shape.input_owned = checked_add(shape.input_owned, delta_bytes)?;
+        if delta.operation == DeltaOperation::Upsert {
+            let analyzed = analyzer.analyze_memory(delta.text.as_deref().unwrap_or_default())?;
+            shape.builder_retained = checked_add(
+                shape.builder_retained,
+                checked_add(delta_bytes, analyzed.retained_bytes)?,
+            )?;
+            shape.analyzer_scratch = shape.analyzer_scratch.max(
+                analyzed
+                    .peak_bytes
+                    .checked_sub(analyzed.retained_bytes)
+                    .ok_or_else(|| {
+                        cognivium_index_api::memory::contract(
+                            "analyzer peak is below retained memory",
+                        )
+                    })?,
+            );
+        }
+    }
+    Ok(shape)
 }
 
 pub(crate) fn build(analyzer: &dyn Analyzer, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
-    let work = delta_work(analyzer, deltas)?;
-    let retained = checked_add(INDEX_FIXED_V1 + 256, checked_mul(work, BUILD_EXPANSION_V1)?)?;
-    IndexMemoryEstimate::new(checked_add(checked_mul(retained, 4)?, work)?, retained)
+    let shape = build_shape(analyzer, deltas)?;
+    let artifact_bound = checked_add(shape.builder_retained, BUILD_ARTIFACT_FILE_MAP_V2)?;
+    let peak = checked_add(
+        checked_add(shape.input_owned, shape.builder_retained)?,
+        checked_add(artifact_bound, shape.analyzer_scratch)?,
+    )?;
+    IndexMemoryEstimate::new(peak, shape.builder_retained)
 }
 
 pub(crate) fn open(artifact: &ArtifactSnapshot) -> Result<IndexMemoryEstimate> {
@@ -106,7 +134,7 @@ pub(crate) fn apply(
     {
         return Ok(IndexMemoryEstimate::retained(current));
     }
-    let work = delta_work(analyzer, deltas)?;
+    let work = build_shape(analyzer, deltas)?.builder_retained;
     let retained = checked_add(current, checked_mul(work, BUILD_EXPANSION_V1)?)?;
     let transient_clone = current.checked_sub(base).ok_or_else(|| {
         cognivium_index_api::memory::contract("BM25 resident charge is below base")

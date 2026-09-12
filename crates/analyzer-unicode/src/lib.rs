@@ -75,7 +75,11 @@ impl Analyzer for UnicodeAnalyzer {
             ));
         }
         let input = to_u64(text.len())?;
-        let token_bound = checked_mul(input, 2)?.min(u64::from(self.limits.max_tokens));
+        // Latin-like runs consume at least one byte per token. A CJK character
+        // consumes at least three UTF-8 bytes and contributes at most one
+        // unigram plus one adjacent bigram, so its token count is also bounded
+        // by the input byte length.
+        let token_bound = input.min(u64::from(self.limits.max_tokens));
         let mut retained = MemoryEstimator::new();
         retained.add(512)?;
         retained.add_allocation(checked_mul(token_bound, 128)?)?;
@@ -303,6 +307,26 @@ mod tests {
         assert!(plan.retained_bytes >= actual.bytes());
         assert!(plan.peak_bytes >= plan.retained_bytes);
         assert!(plan.retained_bytes > small.retained_bytes);
+    }
+
+    #[test]
+    fn token_count_never_exceeds_the_utf8_input_byte_bound() {
+        let analyzer = analyzer();
+        for input in [
+            "",
+            "a",
+            "a b c d e",
+            "知",
+            "知识数据库证据链",
+            "知，识；数。据",
+            "知识 Database-AGENT_42，证据 chain",
+        ] {
+            assert!(analyzer.analyze(input).unwrap().len() <= input.len());
+        }
+        for length in 1..256 {
+            let input = "知".repeat(length);
+            assert!(analyzer.analyze(&input).unwrap().len() <= input.len());
+        }
     }
 
     #[test]
