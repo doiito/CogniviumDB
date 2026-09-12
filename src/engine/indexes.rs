@@ -1237,7 +1237,10 @@ pub(super) fn catch_up_index(
                     } else {
                         DeltaOperation::Delete
                     };
-                claim_index_delta(claim, claim.system_from, operation)
+                let mut delta = claim_index_delta(claim, claim.system_from, operation)?;
+                delta.prior_vector_presence =
+                    Some(claim_vector_presence_at(state, &claim.id, base_seq));
+                Ok(delta)
             })
             .collect::<Result<Vec<_>>>()?,
         "resource-current" => state
@@ -1352,7 +1355,13 @@ pub(super) fn sync_indexes(
                     } else {
                         DeltaOperation::Delete
                     };
-                claim_index_delta(claim, seq, operation)
+                let mut delta = claim_index_delta(claim, seq, operation)?;
+                delta.prior_vector_presence = Some(claim_vector_presence_at(
+                    state,
+                    &claim.id,
+                    seq.saturating_sub(1),
+                ));
+                Ok(delta)
             },
         )?;
     let resource_delta = state
@@ -1413,6 +1422,7 @@ pub(super) fn resource_index_delta(
         ordered_fields,
         text: None,
         vector: None,
+        prior_vector_presence: None,
         links: Vec::new(),
         graph: None,
     })
@@ -1664,6 +1674,7 @@ pub(super) fn claim_index_delta(
             claim.text
         )),
         vector: (!claim.embedding.is_empty()).then(|| claim.embedding.clone()),
+        prior_vector_presence: None,
         links,
         graph: Some(GraphEdgeDelta {
             source: ResourceId::parse(&claim.subject).map_err(index_error)?,
@@ -1680,6 +1691,16 @@ pub(super) fn claim_index_delta(
     })
 }
 
+fn claim_vector_presence_at(state: &State, claim_id: &str, snapshot: u64) -> bool {
+    state.claim_versions.iter().rev().any(|claim| {
+        claim.id == claim_id
+            && claim.system_from <= snapshot
+            && claim.system_to.is_none_or(|end| snapshot < end)
+            && matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested)
+            && !claim.embedding.is_empty()
+    })
+}
+
 pub(super) fn noop_index_delta(seq: u64) -> Result<IndexDelta> {
     Ok(IndexDelta {
         commit_seq: CommitSeq(seq),
@@ -1690,6 +1711,7 @@ pub(super) fn noop_index_delta(seq: u64) -> Result<IndexDelta> {
         ordered_fields: BTreeMap::new(),
         text: None,
         vector: None,
+        prior_vector_presence: None,
         links: Vec::new(),
         graph: None,
     })

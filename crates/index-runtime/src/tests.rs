@@ -236,6 +236,7 @@ fn delta(sequence: u64) -> IndexDelta {
         ordered_fields: BTreeMap::new(),
         text: None,
         vector: None,
+        prior_vector_presence: None,
         links: Vec::new(),
         graph: None,
     }

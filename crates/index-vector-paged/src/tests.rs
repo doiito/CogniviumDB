@@ -87,6 +87,7 @@ fn upsert(sequence: u64, tenant: &str, id: &str, vector: Vec<f32>) -> IndexDelta
         ordered_fields: BTreeMap::new(),
         text: None,
         vector: Some(vector),
+        prior_vector_presence: Some(false),
         links: Vec::new(),
         graph: None,
     }
@@ -96,6 +97,7 @@ fn delete(sequence: u64, tenant: &str, id: &str) -> IndexDelta {
     IndexDelta {
         operation: DeltaOperation::Delete,
         vector: None,
+        prior_vector_presence: Some(true),
         ..upsert(sequence, tenant, id, vector(0))
     }
 }
@@ -104,6 +106,7 @@ fn noop(sequence: u64) -> IndexDelta {
     IndexDelta {
         operation: DeltaOperation::Noop,
         vector: None,
+        prior_vector_presence: None,
         ..upsert(sequence, "tenant-alpha", "noop", vector(0))
     }
 }
@@ -340,6 +343,7 @@ fn governed_overlay_delete_upsert_and_noop_preserve_accounting() {
         8 * 1024 * 1024,
     );
     let base_snapshot = opened.index.watermark().delta_seq;
+    assert_eq!(opened.index.statistics().unwrap().entries, 80);
     let before = opened
         .index
         .search(
@@ -378,12 +382,41 @@ fn governed_overlay_delete_upsert_and_noop_preserve_accounting() {
             .ids
             .contains(&ResourceId::parse("vector-new").unwrap())
     );
+    assert_eq!(opened.index.statistics().unwrap().entries, 80);
+
+    let mut replacement = upsert(
+        updated_snapshot.0 + 1,
+        "tenant-alpha",
+        "vector-00001",
+        vector(2),
+    );
+    replacement.prior_vector_presence = Some(true);
+    let mut missing_delete = delete(updated_snapshot.0 + 2, "tenant-alpha", "vector-missing");
+    missing_delete.prior_vector_presence = Some(false);
+    opened.index.apply(&[replacement, missing_delete]).unwrap();
+    assert_eq!(opened.index.statistics().unwrap().entries, 80);
 
     let memory_before_noop = opened.runtime.snapshot().memory.used;
-    opened.index.apply(&[noop(updated_snapshot.0 + 1)]).unwrap();
+    opened.index.apply(&[noop(updated_snapshot.0 + 3)]).unwrap();
     assert_eq!(opened.runtime.snapshot().memory.used, memory_before_noop);
-    assert_eq!(opened.index.watermark().delta_seq.0, updated_snapshot.0 + 1);
+    assert_eq!(opened.index.watermark().delta_seq.0, updated_snapshot.0 + 3);
     assert_eq!(opened.provider.query_memory_snapshot().memory.used, 0);
+}
+
+#[test]
+fn paged_apply_requires_cardinality_precondition_before_mutation() {
+    let opened = publish_and_open(
+        config(PagedVectorCompression::Raw),
+        &alpha_only(2),
+        8 * 1024 * 1024,
+    );
+    let before = opened.index.watermark();
+    let mut delta = delete(before.delta_seq.0 + 1, "tenant-alpha", "vector-00000");
+    delta.prior_vector_presence = None;
+    let error = opened.index.apply(&[delta]).unwrap_err();
+    assert_eq!(error.code, "INDEX_DELTA_PRECONDITION");
+    assert_eq!(opened.index.watermark(), before);
+    assert_eq!(opened.index.statistics().unwrap().entries, 2);
 }
 
 #[test]

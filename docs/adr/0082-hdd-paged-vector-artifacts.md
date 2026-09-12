@@ -6,11 +6,11 @@
 
 ## 实施状态
 
-Provider-neutral range source、受设备治理的本地 positioned source、打开时全文件 BLAKE3、页内双 CRC、分页 exact provider、两级 tenant 目录、Raw/LZ4/Zstandard、查询内存预准入、流式 producer/publisher、Engine generation 生命周期和 HTTP E2E 已实现。单租户扫描使用受查询内存计费的 256 KiB～4 MiB 顺序 extent 窗口；窗口不跨 tenant range，仍以单页为 CRC、解压和错误原子边界。
+Provider-neutral range source、受设备治理的本地 positioned source、打开时全文件 BLAKE3、页内双 CRC、分页 exact provider、两级 tenant 目录、Raw/LZ4/Zstandard、查询内存预准入、流式 producer/publisher、Engine generation 生命周期和 HTTP E2E 已实现。单租户扫描使用受查询内存计费的 256 KiB～4 MiB 顺序 extent 窗口；窗口不跨 tenant range，仍以单页为 CRC、解压和错误原子边界。Engine 还从权威 Claim 版本区间生成 `prior_vector_presence` 前置条件，使磁盘 base 的新增、替换和删除精确更新基数而不做全租户回表；缺失提示在修改水位或 overlay 前失败。
 
 [分页向量 HDD 验证记录](../PAGED_VECTOR_HDD_VERIFICATION.md)保存 100k×64 的优化前、中间和最终三份 production 报告。最终虚拟持久盘回归将 Raw source calls 从每次 219 降到 29，且不重复读取逻辑字节。原生 CI 已覆盖 x86-64/ARM64 的 workspace、codec、portable/auto CRC 和包含分页向量 generation 的 HTTP E2E；当前本地性能报告只有 x86-64 warm cache，不能替代原生 ARM64 性能或物理 HDD 验收。
 
-尚未关闭：超大 root 的第三级目录、权威输入的外部归并构建、分页 base membership 的低成本精确增量统计、Provider 页级累计指标、超内存/偏斜维度矩阵、1/4/16 并发与 query+rebuild/backup、受审计 cold cache、物理 HDD、长稳和双架构性能报告。data page 当前以首资源摘要绑定页身份；完整 first/last key fence 与点查路由层仍须通过新 minor format 落地。未完成项保持硬门禁，不用扩大内存、隐式 eager fallback 或无证据启用异步/Direct I/O规避。
+尚未关闭：超大 root 的第三级目录、权威输入的外部归并构建、Provider 页级累计指标、超内存/偏斜维度矩阵、1/4/16 并发与 query+rebuild/backup、受审计 cold cache、物理 HDD、长稳和双架构性能报告。data page 当前以首资源摘要绑定页身份；完整 first/last key fence 与点查路由层仍须通过新 minor format 落地。未完成项保持硬门禁，不用扩大内存、隐式 eager fallback 或无证据启用异步/Direct I/O规避。
 
 ## 背景与问题
 

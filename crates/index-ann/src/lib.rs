@@ -942,6 +942,7 @@ mod tests {
             ordered_fields: BTreeMap::new(),
             text: None,
             vector,
+            prior_vector_presence: None,
             links: Vec::new(),
             graph: None,
         }

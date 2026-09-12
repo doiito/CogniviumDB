@@ -668,6 +668,7 @@ mod tests {
             fields,
             text: None,
             vector: None,
+            prior_vector_presence: None,
             links: Vec::new(),
             graph: None,
         }

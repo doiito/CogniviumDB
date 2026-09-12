@@ -247,21 +247,9 @@ impl Index for PagedVectorIndex {
 
     fn statistics(&self) -> Result<IndexStatistics> {
         let overlay = self.overlay()?;
-        let additions = overlay
-            .changes
-            .values()
-            .filter(|record| record.is_some())
-            .count() as u64;
-        let removals = overlay
-            .changes
-            .values()
-            .filter(|record| record.is_none())
-            .count() as u64;
+        let entries = apply_entry_delta(self.base_count, overlay.entry_delta)?;
         Ok(IndexStatistics {
-            entries: self
-                .base_count
-                .saturating_add(additions)
-                .saturating_sub(removals.min(self.base_count)),
+            entries,
             bytes: self
                 .artifact_bytes
                 .saturating_add(memory::overlay_bytes(&overlay)?),
@@ -299,6 +287,7 @@ impl Index for PagedVectorIndex {
         let delta_watermark = CommitSeq(self.delta_watermark.load(Ordering::Acquire));
         if delta_watermark < self.base_watermark.base_seq
             || overlay.changes.len() as u64 > self.config.max_overlay_documents
+            || apply_entry_delta(self.base_count, overlay.entry_delta).is_err()
         {
             return Err(corrupt("paged vector overlay shape is invalid"));
         }
@@ -356,6 +345,20 @@ impl MutableIndex for PagedVectorIndex {
                 return Err(watermark_regression());
             }
             let key = DocumentKey::new(delta.tenant.as_str(), delta.resource_id.as_str());
+            let prior_presence = next
+                .changes
+                .get(&key)
+                .map(Option::is_some)
+                .or_else(|| match &self.base {
+                    BaseStorage::Memory(records) => Some(records.contains_key(&key)),
+                    BaseStorage::Paged { .. } => delta.prior_vector_presence,
+                })
+                .ok_or_else(|| {
+                    StableError::new(
+                        "INDEX_DELTA_PRECONDITION",
+                        "paged vector delta requires prior vector presence for a base key",
+                    )
+                })?;
             match delta.operation {
                 DeltaOperation::Upsert => {
                     let record = delta
@@ -369,9 +372,12 @@ impl MutableIndex for PagedVectorIndex {
                             })
                         })
                         .transpose()?;
+                    next.entry_delta =
+                        update_entry_delta(next.entry_delta, prior_presence, record.is_some())?;
                     next.changes.insert(key, record);
                 }
                 DeltaOperation::Delete => {
+                    next.entry_delta = update_entry_delta(next.entry_delta, prior_presence, false)?;
                     next.changes.insert(key, None);
                 }
                 DeltaOperation::Noop => {}
@@ -467,6 +473,7 @@ impl IndexBuilder for Builder {
         let base_resident = memory::records_bytes(&records)?;
         let overlay = Arc::new(OverlayData {
             changes: BTreeMap::new(),
+            entry_delta: 0,
         });
         let resident = memory::paged_base_bytes(base_resident)?
             .checked_add(memory::overlay_bytes(&overlay)?)
@@ -663,6 +670,7 @@ impl IndexProvider for PagedVectorIndexProvider {
         let base_resident = memory::paged_base_bytes(root_memory)?;
         let overlay = Arc::new(OverlayData {
             changes: BTreeMap::new(),
+            entry_delta: 0,
         });
         let resident = base_resident
             .checked_add(memory::overlay_bytes(&overlay)?)
@@ -727,6 +735,27 @@ fn score_vector(metric: VectorMetric, query: &[f32], vector: &[f32]) -> Result<f
         VectorMetric::Cosine => 1.0 - distance,
         VectorMetric::L2 => -distance,
     })
+}
+
+fn update_entry_delta(current: i64, before: bool, after: bool) -> Result<i64> {
+    match (before, after) {
+        (false, true) => current
+            .checked_add(1)
+            .ok_or_else(|| corrupt("paged vector entry delta overflow")),
+        (true, false) => current
+            .checked_sub(1)
+            .ok_or_else(|| corrupt("paged vector entry delta underflow")),
+        _ => Ok(current),
+    }
+}
+
+fn apply_entry_delta(base: u64, delta: i64) -> Result<u64> {
+    if delta >= 0 {
+        base.checked_add(delta as u64)
+    } else {
+        base.checked_sub(delta.unsigned_abs())
+    }
+    .ok_or_else(|| corrupt("paged vector entry count overflow"))
 }
 
 fn candidate_set(

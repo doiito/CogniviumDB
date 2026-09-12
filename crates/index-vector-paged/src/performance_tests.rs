@@ -327,6 +327,7 @@ fn fixture(documents: usize, dimension: usize, compressible: bool) -> Vec<IndexD
             ordered_fields: BTreeMap::new(),
             text: None,
             vector: Some(vector_values(ordinal, dimension, compressible)),
+            prior_vector_presence: None,
             links: Vec::new(),
             graph: None,
         })

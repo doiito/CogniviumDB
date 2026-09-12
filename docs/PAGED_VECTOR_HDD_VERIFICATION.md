@@ -13,6 +13,7 @@
 - build 输出由单次 producer 逐文件流式写入受管 publisher；实际 byte count/BLAKE3、文件 sync、目录 sync 和不可变发布完成前不释放 build reservation。
 - query 在首次数据 I/O 前预留最大页、decoder、256 KiB～4 MiB extent、目录叶、top-k 和 merge scratch。顺序窗口只补读未缓存后缀，不跨 tenant range，不改变逐页损坏失败语义。
 - Raw、adaptive LZ4-fast、adaptive Zstandard level 1 对同一分布返回相同 canonical top-k digest。不可压缩输入的 LZ4 probe 回退 Raw，文件大小和读取字节与 Raw 一致。
+- Engine 从权威 Claim 版本区间生成 `prior_vector_presence`；分页 overlay 用它以 O(log overlay) 精确区分新增、替换、删除已有和删除不存在。缺失提示在水位/overlay修改前失败；重启 catch-up 以 base snapshot 计算，不扫描磁盘 tenant。
 
 ## 方法与环境
 
@@ -43,5 +44,5 @@ production profile；100,000 个单租户向量，64 维，decoded page 256 KiB�
 
 - 物理 CMR/SMR HDD 上的 cold/warm、超过 RAM 的数据、64/384/768/1536 维、单大租户/多租户/Zipf、1/4/16并发及 query+rebuild/backup；记录设备队列、物理读取和维护债务。
 - 原生 x86-64/ARM64 分架构30样本性能和双向 generation golden artifact；QEMU/cross compile 仅作诊断。
-- 超大 root 第三级目录、外部归并构建、完整 first/last key fence、低成本 base membership/精确增量统计及页/CRC/tenant scan 的 Engine 累计指标。
+- 超大 root 第三级目录、外部归并构建、完整 first/last key fence及页/CRC/tenant scan 的 Engine 累计指标。
 - ENOSPC、short write、延迟写回、断电、文件替换/截断并发、24h/7d/30d soak 和明确 SLO。上述完成前不得把本记录解释为全产品生产认证。

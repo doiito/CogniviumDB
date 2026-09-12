@@ -568,6 +568,7 @@ mod tests {
                 ordered_fields: BTreeMap::new(),
                 text: Some("可验证知识 database".into()),
                 vector: Some(vec![1.0, 0.0]),
+                prior_vector_presence: None,
                 links: Vec::new(),
                 graph: None,
             }])
@@ -624,6 +625,7 @@ mod tests {
                 ordered_fields: BTreeMap::new(),
                 text: Some("updated".into()),
                 vector: Some(vec![0.0, 1.0]),
+                prior_vector_presence: None,
                 links: Vec::new(),
                 graph: None,
             }])
@@ -652,6 +654,7 @@ mod tests {
                 ordered_fields: BTreeMap::new(),
                 text: None,
                 vector: None,
+                prior_vector_presence: None,
                 links: Vec::new(),
                 graph: None,
             }])
@@ -685,6 +688,7 @@ mod tests {
             ordered_fields: BTreeMap::new(),
             text: None,
             vector: None,
+            prior_vector_presence: None,
             links: Vec::new(),
             graph: None,
         };
@@ -751,6 +755,7 @@ mod tests {
             ordered_fields: BTreeMap::new(),
             text: Some("可验证 knowledge".into()),
             vector: Some(vec![1.0, 2.0, 3.0]),
+            prior_vector_presence: None,
             links: Vec::new(),
             graph: None,
         };

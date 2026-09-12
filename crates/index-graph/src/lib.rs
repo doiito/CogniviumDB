@@ -759,6 +759,7 @@ mod tests {
             ordered_fields: BTreeMap::new(),
             text: None,
             vector: None,
+            prior_vector_presence: None,
             links: Vec::new(),
             graph: Some(GraphEdgeDelta {
                 source: ResourceId::parse(source).unwrap(),

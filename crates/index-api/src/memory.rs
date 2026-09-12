@@ -227,6 +227,7 @@ mod tests {
             )]),
             text: Some("knowledge".into()),
             vector: Some(vec![1.0, 2.0]),
+            prior_vector_presence: None,
             links: vec![ResourceId::parse("linked").unwrap()],
             graph: Some(GraphEdgeDelta {
                 source: ResourceId::parse("source").unwrap(),

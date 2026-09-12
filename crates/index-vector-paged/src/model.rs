@@ -29,6 +29,7 @@ pub(crate) struct VectorRecord {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OverlayData {
     pub changes: BTreeMap<DocumentKey, Option<VectorRecord>>,
+    pub entry_delta: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

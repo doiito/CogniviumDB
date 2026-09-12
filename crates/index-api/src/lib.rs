@@ -164,6 +164,10 @@ pub struct IndexDelta {
     pub ordered_fields: BTreeMap<String, OrderedScalar>,
     pub text: Option<String>,
     pub vector: Option<Vec<f32>>,
+    /// Logical vector presence immediately before this delta. Persistent
+    /// vector providers use this precondition to update exact cardinality
+    /// without issuing an unbounded base lookup.
+    pub prior_vector_presence: Option<bool>,
     pub links: Vec<ResourceId>,
     pub graph: Option<GraphEdgeDelta>,
 }

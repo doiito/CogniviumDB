@@ -97,6 +97,8 @@ IndexBuilder 提供 ingest 和 finish，finish 统一返回运行时 handle 与�
 
 `Range` envelope 使用 `OrderedScalar` typed bound；string range 要求 `Range`，number range 同时要求 `Range + NumericRange`。`IndexDelta` 分离用于 exact/prefix 兼容的显示 `fields` 与用于有序访问的 `ordered_fields`。旧 generation 未声明 `NumericRange` 时只能使用权威路径，不能根据当前 provider 二进制能力越过 descriptor。
 
+`IndexDelta::prior_vector_presence` 是向量域的显式前置条件，表示该 resource 在本次 delta 之前是否具有可索引向量。Engine 从权威版本区间生成该值；build 可忽略，内存 base 可自行核对，分页 base 首次触及 key 时必须得到该提示，后续同 key 由 overlay 当前值决定。这样 replacement/delete 的精确基数更新不触发 HDD 全租户回表。缺失前置条件必须在水位、overlay 和内存 ownership 改变前以 `INDEX_DELTA_PRECONDITION` 失败，不能猜测为新增或删除。
+
 `GraphExpand` envelope 显式携带 tenant、Claim edge seeds、关系类型集合、有效时间、最大 hop、limit 和 snapshot。`GraphEdgeDelta` 显式携带 source、可选 destination、relationship type 与半开有效区间；不得从通用 links 或文本字段猜测方向和类型。首个 `index-graph` 实现使用可复用 CSR/CSC foundation，并在公共 envelope 后保持 provider 算法可替换。
 
 ## 生命周期

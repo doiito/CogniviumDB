@@ -58,6 +58,49 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
         "builtin.vector.paged-exact"
     );
     assert!(generation.artifact.is_some());
+    assert_eq!(
+        db.claim_vector_index
+            .read()
+            .unwrap()
+            .statistics()
+            .unwrap()
+            .entries,
+        1
+    );
+    let added = db
+        .ingest("tenant-a", "paged-vector-added", super::tests::input())
+        .unwrap();
+    assert_eq!(
+        db.claim_vector_index
+            .read()
+            .unwrap()
+            .statistics()
+            .unwrap()
+            .entries,
+        2
+    );
+    db.transition_claim(
+        "tenant-a",
+        &added.claim_ids[0],
+        "paged-vector-expire-added",
+        &ClaimTransitionRequest {
+            expected_system_from: added.commit_seq,
+            new_status: ClaimStatus::Expired,
+            superseded_by: None,
+            actor: "test".into(),
+            reason: "cardinality precondition".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        db.claim_vector_index
+            .read()
+            .unwrap()
+            .statistics()
+            .unwrap()
+            .entries,
+        1
+    );
     let metrics = db.metrics().unwrap();
     assert!(metrics.paged_vector_query_memory_admissions_total > 0);
     assert_eq!(metrics.paged_vector_query_memory.used, 0);

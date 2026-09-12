@@ -221,6 +221,7 @@ fn fixture_deltas() -> Vec<IndexDelta> {
                 ]),
                 text: Some(text),
                 vector: Some(vec![1.0, ordinal as f32 + 1.0, 0.5, 0.25]),
+                prior_vector_presence: None,
                 links: vec![destination.clone()],
                 graph: Some(GraphEdgeDelta {
                     source: resource_id,

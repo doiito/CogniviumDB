@@ -983,6 +983,7 @@ mod tests {
             ordered_fields: BTreeMap::new(),
             text: Some(text.into()),
             vector: None,
+            prior_vector_presence: None,
             links: Vec::new(),
             graph: None,
         }
