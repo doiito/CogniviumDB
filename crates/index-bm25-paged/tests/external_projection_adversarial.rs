@@ -199,7 +199,7 @@ fn run_case(root: &Path, documents: usize, workload: Workload, generation: u64) 
         .unwrap();
     let (provider, normalized, descriptor) = provider(documents, generation);
     let mut source = GeneratedSource::new(documents, workload, &provider, &descriptor, &normalized);
-    let conservative = provider
+    let legacy_input_estimate = provider
         .external_build_plan(&descriptor, &normalized, source.shape())
         .unwrap();
     let plan = provider
@@ -210,7 +210,6 @@ fn run_case(root: &Path, documents: usize, workload: Workload, generation: u64) 
             source.projection(),
         )
         .unwrap();
-    assert!(plan.maximum_workspace_bytes <= conservative.maximum_workspace_bytes);
     let runtime = IndexMemoryRuntime::isolated(RUNTIME_BYTES);
     let device = DeviceIoGovernor::new(Default::default()).unwrap();
     let store =
@@ -261,10 +260,10 @@ fn run_case(root: &Path, documents: usize, workload: Workload, generation: u64) 
         "workload":workload.name(),
         "source_shape":source.shape(),
         "projection":source.projection(),
-        "conservative_plan":conservative,
+        "legacy_input_estimate_plan":legacy_input_estimate,
         "plan":plan,
-        "plan_reduction_ratio":plan.maximum_workspace_bytes as f64
-            / conservative.maximum_workspace_bytes as f64,
+        "profile_to_legacy_workspace_ratio":plan.maximum_workspace_bytes as f64
+            / legacy_input_estimate.maximum_workspace_bytes as f64,
         "plan_to_actual_ratio":plan.maximum_workspace_bytes as f64
             / published.workspace.workspace_peak_bytes as f64,
         "build_ns":build_ns,

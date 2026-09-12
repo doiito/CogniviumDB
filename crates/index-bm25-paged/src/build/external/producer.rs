@@ -75,28 +75,14 @@ pub(crate) fn profiled_plan_for(
             "external projection does not bind provider and normalized config",
         ));
     }
-    let analyzer_memory = analyzer.analyze_memory_bound(source.maximum_text_bytes)?;
-    let spec = run_spec(config, canonical_config, source.snapshot)?;
-    let profiled = build_profiled_plan(
+    build_profiled_plan(
         config,
-        analyzer_memory,
+        analyzer.analyze_memory_bound(source.maximum_text_bytes)?,
         source,
         projection,
-        spec,
+        run_spec(config, canonical_config, source.snapshot)?,
         ExternalPlanPolicy::default(),
-    )?;
-    let conservative = build_plan(
-        config,
-        analyzer_memory,
-        source,
-        spec,
-        ExternalPlanPolicy::default(),
-    )?;
-    if profiled.maximum_workspace_bytes < conservative.maximum_workspace_bytes {
-        Ok(profiled)
-    } else {
-        Ok(conservative)
-    }
+    )
 }
 
 pub(crate) fn plan_for(

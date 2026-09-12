@@ -17,7 +17,7 @@ production-profile、持久`/dev-data`根目录下，每个case使用新namespac
 - `multilingual_long`：连续CJK unigram/bigram、Latin大小写/连字符和分隔符组合，覆盖UTF-8 term字节及lowercase扩展；
 - `delete_noop`：唯一ResourceID的Delete与Noop混合，证明无最终文档时Projection、空目录、receipt和三final仍一致。
 
-每个case断言Projection绑定、实际主展开不越界、plan scratch/final/workspace覆盖Store事实、三final可verify、scratch写删守恒、Runtime/query/capacity归零。可查询case执行命中、缺失和phrase oracle；Delete/Noop返回空结果。报告保存Projection、保守/收紧计划、receipt、workspace、artifact、构建/open/query、CRC/codec和process I/O。
+每个case断言Projection绑定、实际主展开不越界、plan scratch/final/workspace覆盖Store事实、三final可verify、scratch写删守恒、Runtime/query/capacity归零。可查询case执行命中、缺失和phrase oracle；Delete/Noop返回空结果。报告保存Projection、旧输入估算/最终证明计划、receipt、workspace、artifact、构建/open/query、CRC/codec和process I/O。
 
 ## 同设备并发门禁
 
@@ -39,5 +39,5 @@ x86-64和ARM64执行相同输入生成器、checked算术、Projection摘要、�
 
 - 新增独立集成门禁`external_projection_adversarial`，四类输入均使用Provider profiler生成绑定Projection，记录保守/最终计划、实际workspace、artifact、receipt、查询摘要、CRC内核、Runtime/query/capacity账本。正式源文件669行，未突破3,000行门禁。
 - 并发门禁不依赖sleep推测：两个构建共享同一`DeviceIoGovernor`，source首次读取前分别发出ready并等待释放；两个ready同时出现即证明Store已同时持有两份容量permit。200文档/100并发侧的`/dev-data` smoke观测到所需重叠与峰值均为110,132,520 B，2次准入、0次拒绝、最终预留为0。
-- smoke发现短规模`multilingual_long`的profile生命周期证明可能比保守计划更大。实现改为比较两份完整计划并选择workspace较小者，builder复用相同函数；新增非ignored回归测试固定该回退合同。该裁决只影响容量预留，不跳过Projection摘要和实际输出上界复核。
+- smoke发现短规模`multilingual_long`的profile生命周期证明可能比旧输入膨胀式估算更大。旧估算的workspace较小不代表其逐阶段硬帽安全；默认规模首次运行进一步证明按workspace择小会令`maximum_runs`低于真实展开量。裁决修正为存在有效Projection时始终采用profile证明，无Projection时才兼容旧估算；新增非ignored回归测试固定“安全证明优先于较小启发式数字”的合同。
 - 提交`96b156f`对应的最新远端x86-64、ARM64与audit任务均在执行step前被账户付款/额度阻断，不能作为任一架构的通过证据；本地x86-64 strict Clippy、单元/集成编译、架构与正式文档门禁已通过。

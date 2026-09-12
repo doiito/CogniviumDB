@@ -69,4 +69,4 @@ workspace_peak = max(
 - 2026-09-13：完成通用SPI、Unicode O(1)输出shape、Engine权威扫描接入、Runtime绑定校验、Local Store wrapper透传、分页全文profile/计划/构建复核和performance harness。测试覆盖错误Provider绑定在source读取前拒绝，以及同shape文本被替换后摘要不一致、零可见generation和staging清理。
 - `/dev-data`持久ext4的10k production smoke完成重复/多样文本×Raw/LZ4/Zstandard六case。Raw计划/实际workspace分别为81,205,320/12,172,317 B和94,805,320/19,257,776 B；所有codec的查询摘要、CRC、scratch/final账本和资源归零通过。源码为dirty tree且介质为Virtual Disk，此结果只验证上界与harness。
 - clean-tree提交`9596aba`的1m Raw复测保持旧基线589,731,098 B三文件、run-chain、查询摘要、83 runs/3 passes逐项相同。workspace计划由50,055,539,840降至7,497,471,360 B（-85.02%），覆盖1,216,409,737 B实际峰值6.16倍；容量预留和所有内存池结束归零。构建36.750 s、process physical read为0，故只关闭容量精度，不宣称物理HDD延迟收益。
-- 偏斜输入的profile生命周期上界可能高于旧输入膨胀式上界。Provider因此同时计算两份完整且可证明的计划，只选择`maximum_workspace_bytes`更小的一份；禁止逐字段拼接两种证明。builder在消费source之前调用同一选择函数复核，Projection摘要验证不因回退保守计划而跳过。
+- 偏斜输入的profile生命周期上界可能高于旧输入膨胀式估算。旧估算不是Analyzer任意输出的证明，不能仅因workspace更小而替代绑定Projection：否则其`maximum_runs`等逐阶段硬帽可能低于真实展开量。存在有效Projection时必须使用profile计划；无Projection时才兼容旧估算。builder在消费source之前调用同一profile函数复核，并在构建后校验Projection摘要与实际输出上界。

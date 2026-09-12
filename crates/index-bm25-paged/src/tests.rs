@@ -474,7 +474,7 @@ fn external_build_publishes_reopens_and_matches_buffered_bits_for_all_codecs() {
 }
 
 #[test]
-fn external_projection_never_increases_the_selected_workspace_plan() {
+fn external_projection_uses_shape_proof_when_input_heuristic_is_smaller() {
     let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
     let records = (0..200_u64)
         .map(|ordinal| {
@@ -501,7 +501,8 @@ fn external_projection_never_increases_the_selected_workspace_plan() {
         )
         .unwrap();
 
-    assert_eq!(selected, conservative);
+    assert!(selected.maximum_workspace_bytes > conservative.maximum_workspace_bytes);
+    assert!(selected.maximum_runs > conservative.maximum_runs);
 }
 
 #[test]
