@@ -14,12 +14,14 @@ use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
 use super::chunk::spill_chunks;
 use super::final_data::{VerifiedFinalDataEmitter, plan_final_data};
+use super::final_directory::DirectFinalDirectoryEmitter;
+use super::layout::{LayoutEmitter, LayoutReader};
 use super::merge::merge_runs;
 use super::run::{RunReader, RunSpec, maximum_record_bytes};
 use super::workspace::TrackedWorkspace;
 use crate::PagedVectorConfig;
 use crate::config::PagedVectorCompression;
-use crate::format::write_data;
+use crate::format::{write_data, write_directory};
 use crate::model::{DocumentKey, VectorRecord};
 
 #[derive(Debug)]
@@ -311,6 +313,56 @@ fn final_run_cursor_emits_the_buffered_data_artifact_byte_for_byte() {
             },
         )
         .unwrap();
+        let layout_run: Arc<dyn ArtifactByteSource> = Arc::new(BytesSource(run.clone()));
+        let mut layout_emitter =
+            LayoutEmitter::new(layout_run, spec(), plan, &config, &codecs).unwrap();
+        let mut layout_bytes = Vec::new();
+        layout_emitter.emit(&mut layout_bytes).unwrap();
+        let layout_summary = layout_emitter.summary().unwrap();
+        assert_eq!(layout_summary.data, layout);
+        assert_eq!(layout_summary.file_bytes, layout_bytes.len() as u64);
+        let layout_source: Arc<dyn ArtifactByteSource> =
+            Arc::new(BytesSource(layout_bytes.clone()));
+        let mut layout_reader = LayoutReader::open(layout_source, spec(), plan, &config).unwrap();
+        assert_eq!(layout_reader.summary(), layout_summary);
+        let mut read_leaves = 0_u64;
+        while layout_reader.next_leaf().unwrap().is_some() {
+            read_leaves += 1;
+        }
+        assert_eq!(read_leaves, layout_summary.leaf_count);
+
+        let directory_source: Arc<dyn ArtifactByteSource> =
+            Arc::new(BytesSource(layout_bytes.clone()));
+        let mut directory_emitter = DirectFinalDirectoryEmitter::new(
+            directory_source,
+            spec(),
+            plan,
+            &config,
+            layout_summary,
+        )
+        .unwrap();
+        let mut actual_directory = Vec::new();
+        directory_emitter.emit(&mut actual_directory).unwrap();
+        let mut expected_directory = Vec::new();
+        write_directory(
+            &expected_summary.locations,
+            &config,
+            plan.record_count,
+            &mut expected_directory,
+        )
+        .unwrap();
+        assert_eq!(actual_directory, expected_directory);
+        assert_eq!(
+            directory_emitter.summary().unwrap().file_bytes,
+            actual_directory.len() as u64
+        );
+
+        let mut damaged_layout = layout_bytes;
+        damaged_layout[96 + 96] ^= 1;
+        let damaged_source: Arc<dyn ArtifactByteSource> = Arc::new(BytesSource(damaged_layout));
+        let mut damaged = LayoutReader::open(damaged_source, spec(), plan, &config).unwrap();
+        assert!(damaged.next_leaf().is_err());
+
         let final_source: Arc<dyn ArtifactByteSource> = Arc::new(BytesSource(run.clone()));
         let mut emitter =
             VerifiedFinalDataEmitter::new(final_source, spec(), &config, &codecs, layout).unwrap();

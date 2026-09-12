@@ -4,6 +4,9 @@ use std::time::Duration;
 use cognivium_common::Deadline;
 
 use super::*;
+use crate::format::{
+    DirectoryLeafEncoder, EncodedDirectoryLeaf, EncodedLeafCursor, write_direct_directory_cursor,
+};
 
 #[derive(Debug)]
 struct MemorySource(Vec<u8>);
@@ -82,6 +85,52 @@ fn budget(io_bytes: u64) -> ResourceBudget {
         io_bytes,
         Deadline::after(Duration::from_secs(10)),
     )
+}
+
+#[derive(Debug)]
+struct LeafCursor(std::vec::IntoIter<EncodedDirectoryLeaf>);
+
+impl EncodedLeafCursor for LeafCursor {
+    fn next_leaf(&mut self) -> Result<Option<EncodedDirectoryLeaf>> {
+        Ok(self.0.next())
+    }
+}
+
+#[test]
+fn streamed_direct_directory_is_byte_identical_across_multiple_leaves() {
+    let config = config();
+    let locations = locations();
+    let mut encoder = DirectoryLeafEncoder::new(config.directory_leaf_bytes).unwrap();
+    let mut leaves = Vec::new();
+    for (tenant, location) in &locations {
+        if let Some(leaf) = encoder.push(tenant, *location).unwrap() {
+            leaves.push(leaf);
+        }
+    }
+    if let Some(leaf) = encoder.finish().unwrap() {
+        leaves.push(leaf);
+    }
+    assert!(leaves.len() > 1);
+    let leaf_bytes = leaves.iter().map(|leaf| leaf.bytes.len() as u64).sum();
+    let leaf_count = leaves.len() as u64;
+    let mut root_source = LeafCursor(leaves.clone().into_iter());
+    let mut leaf_source = LeafCursor(leaves.into_iter());
+    let mut streamed = Vec::new();
+    let summary = write_direct_directory_cursor(
+        &mut root_source,
+        &mut leaf_source,
+        leaf_count,
+        leaf_bytes,
+        locations.len() as u64,
+        locations.len() as u64,
+        &config,
+        &mut streamed,
+    )
+    .unwrap();
+    let mut buffered = Vec::new();
+    write_directory(&locations, &config, locations.len() as u64, &mut buffered).unwrap();
+    assert_eq!(streamed, buffered);
+    assert_eq!(summary.file_bytes, streamed.len() as u64);
 }
 
 fn first_branch_range(bytes: &[u8]) -> (usize, usize, usize) {

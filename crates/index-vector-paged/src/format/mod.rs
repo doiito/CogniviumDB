@@ -1,7 +1,8 @@
-mod bytes;
+pub(crate) mod bytes;
 mod data;
 mod data_stream;
 mod directory;
+mod directory_stream;
 
 pub(crate) use bytes::read_source_vec;
 pub(crate) use data::{
@@ -11,8 +12,11 @@ pub(crate) use data::{
 };
 pub(crate) use data_stream::OrderedRecordCursor;
 pub(crate) use directory::{
-    DirectoryIndex, inspect_root_memory, maximum_directory_bytes, maximum_directory_shape,
-    write_directory,
+    DirectoryIndex, EncodedDirectoryLeaf, inspect_root_memory, maximum_directory_bytes,
+    maximum_directory_shape, validate_encoded_directory_leaf, write_directory,
+};
+pub(crate) use directory_stream::{
+    DirectoryLeafEncoder, DirectoryStreamSummary, EncodedLeafCursor, write_direct_directory_cursor,
 };
 
 #[cfg(test)]

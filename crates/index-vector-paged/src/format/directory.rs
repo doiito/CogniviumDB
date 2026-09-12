@@ -26,9 +26,9 @@ const MAJOR: u16 = 1;
 const DIRECT_MINOR: u16 = 0;
 const HIERARCHICAL_MINOR: u16 = 1;
 const MAX_MINOR: u16 = HIERARCHICAL_MINOR;
-const HEADER_BYTES: usize = 96;
-const ROOT_ENTRY_BYTES: usize = 88;
-const LEAF_HEADER_BYTES: usize = 32;
+pub(super) const HEADER_BYTES: usize = 96;
+pub(super) const ROOT_ENTRY_BYTES: usize = 88;
+pub(super) const LEAF_HEADER_BYTES: usize = 32;
 const BRANCH_HEADER_BYTES: usize = 96;
 
 #[derive(Debug, Clone, Copy)]
@@ -41,12 +41,12 @@ struct RootEntry {
     leaf_crc32: u32,
 }
 
-#[derive(Debug)]
-struct LeafBuild {
-    bytes: Vec<u8>,
-    first_digest: [u8; 32],
-    last_digest: [u8; 32],
-    entry_count: u32,
+#[derive(Debug, Clone)]
+pub(crate) struct EncodedDirectoryLeaf {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) first_digest: [u8; 32],
+    pub(crate) last_digest: [u8; 32],
+    pub(crate) entry_count: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -155,47 +155,14 @@ fn write_directory_with_root_limit(
             .checked_add(u64::from(leaf.bytes))
             .ok_or_else(|| limit("directory leaf offset overflow"))?;
     }
-    let mut header = Vec::with_capacity(HEADER_BYTES);
-    header.extend_from_slice(MAGIC);
-    put_u16(&mut header, MAJOR);
-    put_u16(&mut header, DIRECT_MINOR);
-    put_u32(&mut header, HEADER_BYTES as u32);
-    put_u32(
-        &mut header,
-        u32::try_from(leaves.len()).map_err(|_| limit("root count exceeds u32"))?,
-    );
-    put_u32(
-        &mut header,
-        u32::try_from(leaves.len()).map_err(|_| limit("leaf count exceeds u32"))?,
-    );
-    put_u64(
-        &mut header,
-        u64::try_from(locations.len()).map_err(|_| limit("tenant count exceeds u64"))?,
-    );
-    put_u64(&mut header, record_count);
-    put_u64(&mut header, HEADER_BYTES as u64);
-    put_u64(
-        &mut header,
-        u64::try_from(root_bytes).map_err(|_| limit("root bytes exceed u64"))?,
-    );
-    put_u64(
-        &mut header,
-        u64::try_from(leaf_start).map_err(|_| limit("leaf offset exceeds u64"))?,
-    );
-    put_u64(
-        &mut header,
-        u64::try_from(file_bytes).map_err(|_| limit("directory bytes exceed u64"))?,
-    );
-    put_u32(
-        &mut header,
-        u32::try_from(config.directory_leaf_bytes)
-            .map_err(|_| limit("leaf byte limit exceeds u32"))?,
-    );
-    put_u32(&mut header, checksum::hash(&root));
-    put_u32(&mut header, 0);
-    header.resize(HEADER_BYTES, 0);
-    let header_crc = checksum::hash(&header[..80]);
-    overwrite_u32(&mut header, 80, header_crc)?;
+    let header = encode_direct_header(
+        leaves.len() as u64,
+        locations.len() as u64,
+        record_count,
+        &root,
+        leaf_bytes as u64,
+        config,
+    )?;
     write_all(output, &header)?;
     write_all(output, &root)?;
     for leaf in leaves {
@@ -386,7 +353,7 @@ fn encode_branch(
     })
 }
 
-fn encode_route(
+pub(super) fn encode_route(
     output: &mut Vec<u8>,
     first_digest: [u8; 32],
     last_digest: [u8; 32],
@@ -493,7 +460,7 @@ fn leaf_plan(locations: &[(String, TenantLocation)], start: usize, end: usize) -
     })
 }
 
-fn encode_leaf_range(locations: &[(String, TenantLocation)]) -> Result<LeafBuild> {
+fn encode_leaf_range(locations: &[(String, TenantLocation)]) -> Result<EncodedDirectoryLeaf> {
     let mut payload = Vec::new();
     let mut first = None;
     let mut last = [0_u8; 32];
@@ -511,10 +478,57 @@ fn encode_leaf_range(locations: &[(String, TenantLocation)]) -> Result<LeafBuild
     )
 }
 
-fn write_all(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_all(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
     output
         .write_all(bytes)
         .map_err(|value| super::corrupt(format!("artifact stream write failed: {value}")))
+}
+
+pub(super) fn encode_direct_header(
+    leaf_count: u64,
+    tenant_count: u64,
+    record_count: u64,
+    root: &[u8],
+    leaf_bytes: u64,
+    config: &PagedVectorConfig,
+) -> Result<Vec<u8>> {
+    let root_count = u32::try_from(leaf_count).map_err(|_| limit("root count exceeds u32"))?;
+    let root_bytes = leaf_count
+        .checked_mul(ROOT_ENTRY_BYTES as u64)
+        .ok_or_else(|| limit("directory root byte count overflow"))?;
+    if root.len() as u64 != root_bytes || root_bytes > MAX_ROOT_BYTES as u64 {
+        return Err(limit("directory direct root exceeds its byte limit"));
+    }
+    let leaf_start = (HEADER_BYTES as u64)
+        .checked_add(root_bytes)
+        .ok_or_else(|| limit("directory leaf offset overflow"))?;
+    let file_bytes = leaf_start
+        .checked_add(leaf_bytes)
+        .ok_or_else(|| limit("directory file byte count overflow"))?;
+    let mut header = Vec::with_capacity(HEADER_BYTES);
+    header.extend_from_slice(MAGIC);
+    put_u16(&mut header, MAJOR);
+    put_u16(&mut header, DIRECT_MINOR);
+    put_u32(&mut header, HEADER_BYTES as u32);
+    put_u32(&mut header, root_count);
+    put_u32(&mut header, root_count);
+    put_u64(&mut header, tenant_count);
+    put_u64(&mut header, record_count);
+    put_u64(&mut header, HEADER_BYTES as u64);
+    put_u64(&mut header, root_bytes);
+    put_u64(&mut header, leaf_start);
+    put_u64(&mut header, file_bytes);
+    put_u32(
+        &mut header,
+        u32::try_from(config.directory_leaf_bytes)
+            .map_err(|_| limit("leaf byte limit exceeds u32"))?,
+    );
+    put_u32(&mut header, checksum::hash(root));
+    put_u32(&mut header, 0);
+    header.resize(HEADER_BYTES, 0);
+    let header_crc = checksum::hash(&header[..80]);
+    overwrite_u32(&mut header, 80, header_crc)?;
+    Ok(header)
 }
 
 pub(crate) fn inspect_root_memory(
@@ -1042,7 +1056,11 @@ fn route_end(route: &RootEntry) -> Result<u64> {
         .ok_or_else(|| corrupt("directory route range overflow"))
 }
 
-fn encode_leaf_entry(digest: [u8; 32], tenant: &str, location: TenantLocation) -> Result<Vec<u8>> {
+pub(super) fn encode_leaf_entry(
+    digest: [u8; 32],
+    tenant: &str,
+    location: TenantLocation,
+) -> Result<Vec<u8>> {
     if tenant.is_empty()
         || tenant.len() > MAX_STRING_BYTES
         || location.data_start >= location.data_end
@@ -1065,12 +1083,12 @@ fn encode_leaf_entry(digest: [u8; 32], tenant: &str, location: TenantLocation) -
     Ok(output)
 }
 
-fn finish_leaf(
+pub(super) fn finish_leaf(
     payload: Vec<u8>,
     first_digest: [u8; 32],
     last_digest: [u8; 32],
     entry_count: u32,
-) -> Result<LeafBuild> {
+) -> Result<EncodedDirectoryLeaf> {
     let mut bytes = Vec::with_capacity(LEAF_HEADER_BYTES + payload.len());
     bytes.extend_from_slice(LEAF_MAGIC);
     put_u16(&mut bytes, MAJOR);
@@ -1083,12 +1101,88 @@ fn finish_leaf(
     );
     put_u64(&mut bytes, 0);
     bytes.extend_from_slice(&payload);
-    Ok(LeafBuild {
+    Ok(EncodedDirectoryLeaf {
         bytes,
         first_digest,
         last_digest,
         entry_count,
     })
+}
+
+pub(crate) fn validate_encoded_directory_leaf(leaf: &EncodedDirectoryLeaf) -> Result<()> {
+    let bytes = &leaf.bytes;
+    if bytes.len() < LEAF_HEADER_BYTES || bytes[..8] != LEAF_MAGIC[..] {
+        return Err(corrupt("encoded tenant directory leaf is truncated"));
+    }
+    let mut header = SliceReader::new(&bytes[8..LEAF_HEADER_BYTES]);
+    if header.u16()? != MAJOR
+        || header.u16()? > DIRECT_MINOR
+        || header.u32()? as usize != LEAF_HEADER_BYTES
+        || header.u32()? != leaf.entry_count
+        || header.u32()? as usize != bytes.len() - LEAF_HEADER_BYTES
+        || header.u64()? != 0
+        || leaf.entry_count == 0
+    {
+        return Err(corrupt("encoded tenant directory leaf header is invalid"));
+    }
+    let mut reader = SliceReader::new(&bytes[LEAF_HEADER_BYTES..]);
+    let mut previous = None::<([u8; 32], String)>;
+    let mut first = None;
+    let mut last = None;
+    for _ in 0..leaf.entry_count {
+        let digest: [u8; 32] = reader
+            .take(32)?
+            .try_into()
+            .map_err(|_| corrupt("encoded tenant digest is invalid"))?;
+        let tenant_bytes = usize::from(reader.u16()?);
+        if reader.u16()? != 0 || tenant_bytes == 0 || tenant_bytes > MAX_STRING_BYTES {
+            return Err(corrupt("encoded tenant string header is invalid"));
+        }
+        let tenant = std::str::from_utf8(reader.take(tenant_bytes)?)
+            .map_err(|_| corrupt("encoded tenant ID is not UTF-8"))?;
+        TenantId::parse(tenant).map_err(|_| corrupt("encoded tenant ID is invalid"))?;
+        if tenant_digest(tenant) != digest {
+            return Err(corrupt("encoded tenant digest does not bind its ID"));
+        }
+        let location = TenantLocation {
+            data_start: reader.u64()?,
+            data_end: reader.u64()?,
+            page_count: reader.u32()?,
+            record_count: {
+                if reader.u32()? != 0 {
+                    return Err(corrupt("encoded tenant reserved field is non-zero"));
+                }
+                reader.u64()?
+            },
+        };
+        if location.data_start >= location.data_end
+            || location.page_count == 0
+            || location.record_count == 0
+        {
+            return Err(corrupt("encoded tenant data location is invalid"));
+        }
+        if previous.as_ref().is_some_and(|value| {
+            value
+                .0
+                .cmp(&digest)
+                .then_with(|| value.1.as_str().cmp(tenant))
+                != Ordering::Less
+        }) {
+            return Err(corrupt(
+                "encoded tenant directory entries are not strictly ordered",
+            ));
+        }
+        previous = Some((digest, tenant.to_owned()));
+        first.get_or_insert(digest);
+        last = Some(digest);
+    }
+    reader.finish()?;
+    if first != Some(leaf.first_digest) || last != Some(leaf.last_digest) {
+        return Err(corrupt(
+            "encoded tenant leaf bounds do not match its descriptor",
+        ));
+    }
+    Ok(())
 }
 
 fn parse_leaf(bytes: &[u8], root: &RootEntry, target: &TenantId) -> Result<Option<TenantLocation>> {
