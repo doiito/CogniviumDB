@@ -79,6 +79,10 @@ fn persistent_paged_vector_codec_and_scan_profile() {
     let documents = positive_env("COGNIVIUM_PAGED_VECTOR_DOCUMENTS", DEFAULT_DOCUMENTS);
     let dimension = positive_env("COGNIVIUM_PAGED_VECTOR_DIMENSION", DEFAULT_DIMENSION);
     let page_bytes = positive_env("COGNIVIUM_PAGED_VECTOR_PAGE_BYTES", 256 * 1024);
+    let source_status = command("git", &["status", "--porcelain"]).unwrap();
+    let source_dirty = source_status
+        .lines()
+        .any(|line| !line.trim_end().ends_with(".gitignore"));
     let (report, mut environment) = report_from_env("COGNIVIUM_PAGED_VECTOR_HDD_REPORT").unwrap();
     environment["benchmark_root"] = json!(root);
     environment["filesystem"] =
@@ -136,7 +140,8 @@ fn persistent_paged_vector_codec_and_scan_profile() {
         &json!({
             "schema":"cognivium-paged-vector-hdd-v1",
             "implementation_revision":command("git", &["rev-parse", "HEAD"]).unwrap(),
-            "source_dirty":!command("git", &["status", "--porcelain"]).unwrap().is_empty(),
+            "source_dirty":source_dirty,
+            "excluded_user_worktree_paths":[".gitignore"],
             "environment":environment,
             "documents":documents,
             "dimension":dimension,
