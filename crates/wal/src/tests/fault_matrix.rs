@@ -13,6 +13,11 @@ pub(super) fn fails(action: FaultAction, operation: impl FnOnce() -> cognivium_c
 }
 
 pub(super) fn fenced(wal: &mut SegmentedWal, directory: &Path) {
+    assert_eq!(
+        wal.device_io().snapshot().unwrap().capacity.reserved_bytes,
+        0,
+        "failed or unwound WAL operation must release device capacity"
+    );
     assert!(!wal.health().is_healthy());
     let before = bytes(directory);
     let status = wal.health().status();

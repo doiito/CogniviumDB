@@ -6,6 +6,7 @@ pub struct WalConfig {
     pub max_manifest_bytes: usize,
     pub max_sealed_segments: usize,
     pub max_directory_entries: usize,
+    pub capacity_emergency_reserve_bytes: u64,
 }
 
 impl Default for WalConfig {
@@ -15,6 +16,7 @@ impl Default for WalConfig {
             max_manifest_bytes: 16 * 1024 * 1024,
             max_sealed_segments: 16_384,
             max_directory_entries: 65_536,
+            capacity_emergency_reserve_bytes: 1024 * 1024 * 1024,
         }
     }
 }
@@ -27,6 +29,7 @@ impl WalConfig {
             || self.max_sealed_segments == 0
             || self.max_directory_entries < 4
             || self.max_sealed_segments > self.max_directory_entries - 3
+            || self.capacity_emergency_reserve_bytes == 0
         {
             return Err(StableError::new(
                 "INVALID_CONFIG",
@@ -34,6 +37,24 @@ impl WalConfig {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emergency_reserve_is_nonzero_and_part_of_config_identity() {
+        let valid = WalConfig::default();
+        valid.validate().unwrap();
+        let mut disabled = valid.clone();
+        disabled.capacity_emergency_reserve_bytes = 0;
+        assert_eq!(disabled.validate().unwrap_err().code, "INVALID_CONFIG");
+        assert_ne!(
+            serde_json::to_vec(&valid).unwrap(),
+            serde_json::to_vec(&disabled).unwrap()
+        );
     }
 }
 

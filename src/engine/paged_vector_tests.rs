@@ -79,13 +79,15 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
         build_metrics.index_provider_external_build_rejections_total,
         0
     );
+    assert_eq!(build_metrics.wal.capacity.admissions_total, 2);
     assert_eq!(
         build_metrics
             .resource_governor
             .device_io
             .capacity
             .admissions,
-        1
+        build_metrics.wal.capacity.admissions_total
+            + build_metrics.index_provider_external_build_admissions_total
     );
     assert_eq!(
         build_metrics
@@ -93,7 +95,11 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
             .device_io
             .capacity
             .observations,
-        1
+        build_metrics
+            .resource_governor
+            .device_io
+            .capacity
+            .admissions
     );
     assert_eq!(
         build_metrics

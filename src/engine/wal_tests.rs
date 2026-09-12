@@ -169,3 +169,84 @@ fn wal_unwind_health_is_observable_without_acquiring_poisoned_commit_or_wal_lock
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     assert_eq!(mutate(&db, 5, "").unwrap(), (1, true));
 }
+
+#[test]
+fn wal_capacity_rejects_all_commit_routes_without_consuming_state_or_key() {
+    for operation in 0..6 {
+        let directory = tempfile::tempdir().unwrap();
+        let config = DatabaseConfig::new(directory.path());
+        let emergency = config.wal.capacity_emergency_reserve_bytes;
+        let db = Database::open(config).unwrap();
+        db.upsert_resource("t", "acknowledged", &resource())
+            .unwrap();
+        let target = match operation {
+            1 => {
+                let mut value = tests::input();
+                value.confidence = 0.7;
+                db.ingest("t", "setup", value)
+                    .unwrap()
+                    .external_observation_id
+            }
+            2 => db.ingest("t", "setup", tests::input()).unwrap().claim_ids[0].clone(),
+            _ => String::new(),
+        };
+        let old = db.metrics().unwrap();
+        let old_audits = db.audit("t", 0, 10_000).unwrap();
+        let old_outbox = db.outbox("t", 0, 10_000).unwrap();
+        let before = wal_bytes(directory.path());
+        let available =
+            cognivium_resource_governor::filesystem_available_bytes(directory.path()).unwrap();
+        let held_bytes = available
+            .checked_sub(emergency)
+            .filter(|bytes| *bytes > 0)
+            .expect("test filesystem must exceed the configured emergency reserve");
+        let held = db
+            .resource_governor
+            .device_io()
+            .reserve_capacity(available, held_bytes, 0)
+            .unwrap();
+
+        assert!(matches!(
+            mutate(&db, operation, &target),
+            Err(Error::Backpressure { code, .. }) if code == "DEVICE_CAPACITY"
+        ));
+        assert!(
+            db.is_ready(),
+            "capacity rejection must not fence operation {operation}"
+        );
+        let rejected = db.metrics().unwrap();
+        assert_eq!(rejected.commit_seq, old.commit_seq);
+        assert_eq!(db.storage.head(), Ok(CommitSeq(old.commit_seq)));
+        assert_eq!(
+            serde_json::to_value(db.audit("t", 0, 10_000).unwrap()).unwrap(),
+            serde_json::to_value(old_audits).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(db.outbox("t", 0, 10_000).unwrap()).unwrap(),
+            serde_json::to_value(old_outbox).unwrap()
+        );
+        assert_eq!(wal_bytes(directory.path()), before);
+        assert_eq!(rejected.wal.capacity.rejections_total, 1);
+        assert_eq!(
+            rejected.resource_governor.device_io.capacity.reserved_bytes,
+            held_bytes
+        );
+
+        drop(held);
+        let (seq, replay) = mutate(&db, operation, &target).unwrap();
+        assert_eq!(seq, old.commit_seq + 1);
+        assert!(!replay);
+        assert_eq!(mutate(&db, operation, &target).unwrap(), (seq, true));
+        let committed = db.metrics().unwrap();
+        assert_eq!(committed.wal.capacity.admissions_total, old.commit_seq + 1);
+        assert_eq!(committed.wal.capacity.rejections_total, 1);
+        assert_eq!(
+            committed
+                .resource_governor
+                .device_io
+                .capacity
+                .reserved_bytes,
+            0
+        );
+    }
+}

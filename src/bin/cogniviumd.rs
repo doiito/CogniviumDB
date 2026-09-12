@@ -79,6 +79,8 @@ mod cli_tests {
             "2199023255552",
             "--index-artifact-emergency-reserve-bytes",
             "805306368",
+            "--wal-capacity-emergency-reserve-bytes",
+            "536870912",
             "--paged-vector-query-memory-bytes",
             "268435456",
             "--paged-fulltext-query-memory-bytes",
@@ -118,6 +120,7 @@ mod cli_tests {
             2_199_023_255_552
         );
         assert_eq!(config.index_artifact_emergency_reserve_bytes, 805_306_368);
+        assert_eq!(config.wal.capacity_emergency_reserve_bytes, 536_870_912);
         let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
         assert_eq!(resources.page_codec_session_hard_bytes, 402_653_184);
@@ -279,14 +282,15 @@ mod cli_tests {
     }
 
     #[test]
-    fn wal_cli_metadata_caps_are_explicit_bounded_and_keep_defaults() {
-        for (manifest, sealed, entries, valid) in [
-            (32 * 1024 * 1024, 32_768, 131_072, true),
-            (1023, 1, 4, false),
-            (64 * 1024 * 1024 + 1, 1, 4, false),
-            (1024, 0, 4, false),
-            (1024, 2, 4, false),
-            (1024, 1, 3, false),
+    fn wal_cli_metadata_and_device_caps_are_explicit_bounded_and_keep_defaults() {
+        for (manifest, sealed, entries, emergency, valid) in [
+            (32 * 1024 * 1024, 32_768, 131_072, 768 * 1024 * 1024, true),
+            (1023, 1, 4, 1, false),
+            (64 * 1024 * 1024 + 1, 1, 4, 1, false),
+            (1024, 0, 4, 1, false),
+            (1024, 2, 4, 1, false),
+            (1024, 1, 3, 1, false),
+            (1024, 1, 4, 0, false),
         ] {
             let cli = Cli::try_parse_from([
                 "cogniviumd",
@@ -299,6 +303,8 @@ mod cli_tests {
                 &sealed.to_string(),
                 "--wal-max-directory-entries",
                 &entries.to_string(),
+                "--wal-capacity-emergency-reserve-bytes",
+                &emergency.to_string(),
             ])
             .unwrap();
             let Command::Verify { data_dir, storage } = cli.command else {
@@ -309,9 +315,10 @@ mod cli_tests {
                 (
                     wal.max_manifest_bytes,
                     wal.max_sealed_segments,
-                    wal.max_directory_entries
+                    wal.max_directory_entries,
+                    wal.capacity_emergency_reserve_bytes,
                 ),
-                (manifest, sealed, entries)
+                (manifest, sealed, entries, emergency)
             );
             assert_eq!(wal.validate().is_ok(), valid);
         }
@@ -518,6 +525,12 @@ struct StorageTuning {
         default_value_t = 65_536
     )]
     wal_max_directory_entries: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_WAL_CAPACITY_EMERGENCY_RESERVE_BYTES",
+        default_value_t = 1024 * 1024 * 1024
+    )]
+    wal_capacity_emergency_reserve_bytes: u64,
     #[arg(long, env = "COGNIVIUM_FREEZE_ROWS", default_value_t = 65_536)]
     freeze_rows: usize,
     #[arg(
@@ -756,6 +769,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 index_artifact_max_file_bytes = storage.index_artifact_max_file_bytes,
                 index_artifact_max_generation_bytes = storage.index_artifact_max_generation_bytes,
                 index_artifact_emergency_reserve_bytes = storage.index_artifact_emergency_reserve_bytes,
+                wal_capacity_emergency_reserve_bytes = storage.wal_capacity_emergency_reserve_bytes,
                 paged_vector_query_memory_bytes = storage.paged_vector_query_memory_bytes,
                 paged_fulltext_query_memory_bytes = storage.paged_fulltext_query_memory_bytes,
                 device_io_label = storage.device_io_label,
@@ -861,6 +875,7 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.wal.max_manifest_bytes = tuning.wal_max_manifest_bytes;
     config.wal.max_sealed_segments = tuning.wal_max_sealed_segments;
     config.wal.max_directory_entries = tuning.wal_max_directory_entries;
+    config.wal.capacity_emergency_reserve_bytes = tuning.wal_capacity_emergency_reserve_bytes;
     config.storage.range_source_soft_limit = tuning.range_source_soft_limit;
     config.storage.range_source_hard_limit = tuning.range_source_hard_limit;
     config.storage.max_compaction_plan_candidates = tuning.compaction_plan_candidates;

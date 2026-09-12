@@ -18,7 +18,6 @@ use cognivium_resource_governor::{
 };
 use uuid::Uuid;
 
-mod capacity;
 mod emitter_io;
 mod export;
 mod external_usage;

@@ -144,3 +144,87 @@ fn wal_streams_and_durability_barriers_share_bounded_device_admission() {
     assert_eq!(inspected.inflight_operations, 0);
     assert_eq!(inspected.inflight_bytes, 0);
 }
+
+#[test]
+fn wal_capacity_competes_with_shared_device_owner_and_retry_releases_exactly() {
+    let directory = tempfile::tempdir().unwrap();
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let config = WalConfig {
+        segment_bytes: 4096,
+        capacity_emergency_reserve_bytes: 1,
+        ..Default::default()
+    };
+    let (mut wal, _) = SegmentedWal::open_with_governor(
+        directory.path(),
+        config,
+        OpenMode::InitializeEmpty,
+        governor.clone(),
+    )
+    .unwrap();
+    let payload = b"candidate";
+    let frame_bytes = frame::HEADER_LEN as u64 + payload.len() as u64 + frame::MARKER.len() as u64;
+    let available =
+        cognivium_resource_governor::filesystem_available_bytes(&wal.directory).unwrap();
+    let external_bytes = available.checked_sub(frame_bytes).unwrap();
+    let external = governor
+        .reserve_capacity(available, external_bytes, 0)
+        .unwrap();
+    let before = bytes(directory.path());
+    let error = wal.append(1, payload).unwrap_err();
+    assert_eq!(error.code, "DEVICE_CAPACITY");
+    assert!(error.retryable);
+    assert!(wal.health().is_healthy());
+    assert_eq!(wal.head(), 0);
+    assert_eq!(bytes(directory.path()), before);
+    assert_eq!(wal.capacity_snapshot().rejections_total, 1);
+    assert_eq!(
+        governor.snapshot().unwrap().capacity.reserved_bytes,
+        external_bytes
+    );
+
+    drop(external);
+    wal.append(1, payload).unwrap();
+    let wal_capacity = wal.capacity_snapshot();
+    assert_eq!(wal_capacity.admissions_total, 1);
+    assert_eq!(wal_capacity.rejections_total, 1);
+    assert_eq!(wal_capacity.rotation_admissions_total, 0);
+    assert_eq!(wal_capacity.last_requested_bytes, frame_bytes);
+    let shared = governor.snapshot().unwrap().capacity;
+    assert_eq!(shared.reserved_bytes, 0);
+    assert_eq!(shared.rejections, 1);
+}
+
+#[test]
+fn wal_rotation_capacity_includes_manifest_and_metadata_envelope() {
+    let directory = tempfile::tempdir().unwrap();
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let config = WalConfig {
+        segment_bytes: 1024,
+        max_manifest_bytes: 2048,
+        capacity_emergency_reserve_bytes: 1,
+        ..Default::default()
+    };
+    let (mut wal, _) = SegmentedWal::open_with_governor(
+        directory.path(),
+        config.clone(),
+        OpenMode::InitializeEmpty,
+        governor.clone(),
+    )
+    .unwrap();
+    wal.append(1, &[7; 1024]).unwrap();
+    let tail = b"tail";
+    let frame_bytes = frame::HEADER_LEN as u64 + tail.len() as u64 + frame::MARKER.len() as u64;
+    wal.append(2, tail).unwrap();
+    let capacity = wal.capacity_snapshot();
+    assert_eq!(capacity.admissions_total, 2);
+    assert_eq!(capacity.rotation_admissions_total, 1);
+    assert_eq!(
+        capacity.last_requested_bytes,
+        frame_bytes + config.max_manifest_bytes as u64 + capacity::ROTATION_METADATA_ENVELOPE_BYTES
+    );
+    assert_eq!(capacity.max_requested_bytes, capacity.last_requested_bytes);
+    let shared = governor.snapshot().unwrap().capacity;
+    assert_eq!(shared.reserved_bytes, 0);
+    assert_eq!(shared.last_required_bytes, capacity.last_requested_bytes);
+    assert_eq!(shared.last_emergency_reserve_bytes, 1);
+}

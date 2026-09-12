@@ -32,6 +32,7 @@ pub struct WalSnapshot {
     pub current_frame_version: u16,
     pub legacy_sealed_segments: usize,
     pub retention_anchor: Option<WalRetentionAnchor>,
+    pub capacity: cognivium_wal::WalCapacitySnapshot,
     pub config: WalConfig,
 }
 
@@ -146,6 +147,7 @@ impl Wal {
                 .filter(|segment| segment.frame_version == 1)
                 .count(),
             retention_anchor: self.inner.retention_anchor().cloned(),
+            capacity: self.inner.capacity_snapshot(),
             config: self.inner.config().clone(),
         }
     }

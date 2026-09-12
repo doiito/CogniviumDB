@@ -3,6 +3,7 @@
 mod capacity;
 mod config;
 mod context;
+mod filesystem;
 mod io;
 mod registry;
 pub mod stream_io;
@@ -13,6 +14,7 @@ use serde::Serialize;
 pub use capacity::{DeviceCapacityPermit, DeviceCapacitySnapshot};
 pub use config::{IoGovernorConfig, IoWeights, ResourceGovernorConfig};
 pub use context::{IoContext, IoContextGuard, current_io_context, current_io_context_or};
+pub use filesystem::filesystem_available_bytes;
 pub use io::{
     DeviceIoGovernor, DeviceIoSnapshot, IoClass, IoClassSnapshot, IoOutcome, IoPermit, IoRequest,
     IoRequestKind, WorkloadId,

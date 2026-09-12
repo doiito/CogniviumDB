@@ -1,6 +1,11 @@
-use crate::{SegmentedWal, faults::FaultPoint, frame, model::limit, recovery};
+use crate::{
+    SegmentedWal, capacity::AppendCapacityPlan, faults::FaultPoint, frame, model::limit, recovery,
+};
 use cognivium_common::{Result, StableError, publication::PublicationPhase};
-use cognivium_resource_governor::{IoContext, stream_io::metadata_operation};
+use cognivium_resource_governor::{
+    IoContext, filesystem_available_bytes,
+    stream_io::{metadata_operation, metadata_result_operation},
+};
 
 impl SegmentedWal {
     pub fn append(&mut self, commit_seq: u64, payload: &[u8]) -> Result<()> {
@@ -13,20 +18,51 @@ impl SegmentedWal {
             ));
         }
         let header = frame::header(commit_seq, payload)?;
-        let frame_bytes = (header.len() + payload.len() + frame::MARKER.len()) as u64;
+        let frame_bytes = u64::try_from(header.len())
+            .ok()
+            .and_then(|bytes| bytes.checked_add(u64::try_from(payload.len()).ok()?))
+            .and_then(|bytes| bytes.checked_add(u64::try_from(frame::MARKER.len()).ok()?))
+            .ok_or_else(|| limit("WAL frame byte count overflow"))?;
         let mut next_len = self
             .valid_len
             .checked_add(frame_bytes)
             .ok_or_else(|| limit("WAL byte count overflow"))?;
+        let rotates =
+            self.manifest.format_version == 1 || self.valid_len >= self.config.segment_bytes;
+        let plan = AppendCapacityPlan::new(frame_bytes, rotates, self.config.max_manifest_bytes)?;
+        self.capacity.begin(plan);
+        let context = IoContext::commit_recovery();
+        let available_bytes = match metadata_result_operation(&self.device_io, context, || {
+            filesystem_available_bytes(&self.directory)
+        }) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.capacity.reject();
+                return Err(error);
+            }
+        };
+        let _capacity = match self.device_io.reserve_capacity(
+            available_bytes,
+            plan.requested_bytes,
+            self.config.capacity_emergency_reserve_bytes,
+        ) {
+            Ok(permit) => {
+                self.capacity.admit(plan.rotates);
+                permit
+            }
+            Err(error) => {
+                self.capacity.reject();
+                return Err(error);
+            }
+        };
         // A prior successful frame never becomes a failed transaction due to rotation.
-        if self.manifest.format_version == 1 || self.valid_len >= self.config.segment_bytes {
+        if rotates {
             self.rotate()?;
             next_len = frame_bytes;
         }
         let result = (|| {
             let mut attempt = self.health.fence.begin_io(PublicationPhase::DataWrite)?;
             self.hooks.hit(FaultPoint::AppendBegin)?;
-            let context = IoContext::commit_recovery();
             frame::write(
                 &mut self.file,
                 &header,

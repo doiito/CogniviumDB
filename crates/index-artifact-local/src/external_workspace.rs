@@ -447,9 +447,11 @@ impl LocalArtifactStore {
         let capacity_bytes = byte_limit
             .checked_add(MAX_MANIFEST_BYTES as u64)
             .ok_or_else(|| error("ARTIFACT_LIMIT", "external capacity bound overflow"))?;
-        let available_bytes = crate::io::metadata(&self.device_io, context, || {
-            crate::capacity::available_bytes(&self.root)
-        })?;
+        let available_bytes = cognivium_resource_governor::stream_io::metadata_result_operation(
+            &self.device_io,
+            context,
+            || cognivium_resource_governor::filesystem_available_bytes(&self.root),
+        )?;
         let _capacity = self.device_io.reserve_capacity(
             available_bytes,
             capacity_bytes,

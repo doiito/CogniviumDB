@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod capacity;
 mod config;
 mod faults;
 mod files;
@@ -21,6 +22,7 @@ mod recovery;
 mod retention;
 mod rotation;
 mod writer;
+pub use capacity::WalCapacitySnapshot;
 pub use config::{OpenMode, WalConfig};
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{FaultAction, FaultController, FaultPoint};
@@ -40,6 +42,7 @@ pub struct SegmentedWal {
     health: WalHealth,
     hooks: faults::Hooks,
     device_io: DeviceIoGovernor,
+    capacity: capacity::WalCapacityState,
 }
 
 impl SegmentedWal {
@@ -233,6 +236,7 @@ impl SegmentedWal {
             health,
             hooks,
             device_io,
+            capacity: capacity::WalCapacityState::default(),
         })
     }
     /// Payload-aware callers may cross-check, but never override, the frame ordinal.
@@ -265,6 +269,9 @@ impl SegmentedWal {
     }
     pub fn device_io(&self) -> &DeviceIoGovernor {
         &self.device_io
+    }
+    pub fn capacity_snapshot(&self) -> WalCapacitySnapshot {
+        self.capacity.snapshot()
     }
     pub fn retention_anchor(&self) -> Option<&WalRetentionAnchor> {
         self.manifest.retention_anchor.as_ref()
