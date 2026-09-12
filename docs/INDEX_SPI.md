@@ -81,6 +81,8 @@ pub trait MutableIndex: Index {
 
 IndexBuilder 提供 ingest 和 finish，finish 统一返回运行时 handle 与可选的算法无关 artifact bytes。`IndexProvider::create` 同时接收 immutable descriptor 与已经规范化的 provider config，并必须重算、比对 `config_digest`；支持持久化的 provider 还实现 `open`，从 ArtifactStore 已完成强校验的 bytes 重建 handle。`ArtifactSnapshot` 可携带私有资源 owner，本地实现的 clone 共享同一次原始 byte charge，最后 owner 释放；该 charge 与 Provider decoded charge 是同一父池中的两个独立 owner。查询与变更 envelope 带 type URL 与 schema version；未知类型返回 UNSUPPORTED_CAPABILITY。
 
+超内存Provider可实现External扩展。`ExternalBuildSourceShape`冻结权威输入，`ExternalBuildPlan`冻结内存、run、scratch、final和同时占盘workspace硬帽；Runtime在source消费前准入，Store逐I/O复核。若仅凭source内存形状会产生过大空间上界，Provider可返回常量空间`ExternalBuildProfiler`，由Engine既有shape pass生成`ExternalBuildProjection`。Projection是provider-neutral envelope，绑定Provider、规范化配置、snapshot/count/bytes和Provider私有摘要，并给出主/辅助run的记录、payload、单记录与单批上界。Runtime只调用Provider的profile-aware计划器，builder必须用同一纯函数重算计划并在实际构建中复核摘要与上界；缺少Projection时回退保守计划。该扩展允许新增倒排、向量或其他索引算法自行定义投影，Engine和Store不理解其内部格式。
+
 ## 能力协商
 
 能力是结构化集合：
@@ -127,7 +129,7 @@ IndexWatermark 包含 base sequence、delta sequence、schema/policy generation�
 
 ## 算法扩展
 
-Analyzer、标量结构、向量 ANN、量化器、图展开后端和 reranker 均为独立 provider 或子 SPI。Analyzer 通过独立 registry 注入，输出 term、position 与 byte offsets，并绑定版本和 config digest。参数通过版本化 schema 校验并计算 digest。算法参数不进入公共 AST；查询只表达全文 Any/All/Phrase、距离空间、召回目标、过滤和预算。
+Analyzer、标量结构、向量 ANN、量化器、图展开后端和 reranker 均为独立 provider 或子 SPI。Analyzer 通过独立 registry 注入，输出 term、position 与 byte offsets，并绑定版本和 config digest；支持精细External容量计划的Analyzer另提供O(1)额外空间的输出shape合同，不能通过构造完整token向量绕开Runtime准入。参数通过版本化 schema 校验并计算 digest。算法参数不进入公共 AST；查询只表达全文 Any/All/Phrase、距离空间、召回目标、过滤和预算。
 
 VectorAlgorithm 通过独立 registry 注入，只负责候选图的 build/open/search；ANN provider 拥有精确向量表、delta 合并、rerank 和 Recall gate。候选图必须报告 point count，并按 tenant/resource 返回内嵌向量摘要，provider 在打开和 verify 时与精确表逐项交叉验证，防止两个结构分别合法但集合或向量不一致。
 

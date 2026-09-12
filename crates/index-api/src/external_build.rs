@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::memory::IndexMemoryEstimate;
 use crate::{
     ArtifactByteSource, ArtifactFile, ArtifactFileEmitter, ArtifactManifest, IndexDelta,
-    IndexVerificationReport, IndexWatermark,
+    IndexVerificationReport, IndexWatermark, ProviderId,
 };
 
 const MIN_FAN_IN: u16 = 2;
@@ -31,6 +31,65 @@ pub struct ExternalBuildSourceShape {
     pub maximum_record_bytes: u64,
     /// Upper bound for the UTF-8 text payload of one source record.
     pub maximum_text_bytes: u64,
+}
+
+/// Provider-produced, source-bound proof used to tighten an external build
+/// plan without consuming the build source before capacity admission.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ExternalBuildProjection {
+    pub provider: ProviderId,
+    pub config_digest: Digest,
+    pub source_snapshot: CommitSeq,
+    pub source_records: u64,
+    pub source_bytes: u64,
+    pub maximum_primary_records: u64,
+    pub maximum_primary_payload_bytes: u64,
+    pub maximum_primary_record_bytes: u64,
+    /// Maximum transient memory charge for one source delta's primary output.
+    pub maximum_primary_batch_memory_bytes: u64,
+    pub maximum_auxiliary_records: u64,
+    pub maximum_auxiliary_payload_bytes: u64,
+    pub maximum_auxiliary_record_bytes: u64,
+    pub projection_digest: Digest,
+}
+
+impl ExternalBuildProjection {
+    pub fn validate(&self, source: ExternalBuildSourceShape) -> Result<&Self> {
+        source.validate()?;
+        let empty_primary = self.maximum_primary_records == 0;
+        let empty_auxiliary = self.maximum_auxiliary_records == 0;
+        if self.source_snapshot != source.snapshot
+            || self.source_records != source.maximum_records
+            || self.source_bytes != source.maximum_input_bytes
+            || empty_primary
+                != (self.maximum_primary_payload_bytes == 0
+                    && self.maximum_primary_record_bytes == 0
+                    && self.maximum_primary_batch_memory_bytes == 0)
+            || empty_auxiliary
+                != (self.maximum_auxiliary_payload_bytes == 0
+                    && self.maximum_auxiliary_record_bytes == 0)
+            || self.maximum_primary_record_bytes > self.maximum_primary_payload_bytes
+            || (self.maximum_primary_records != 0 && self.maximum_primary_batch_memory_bytes == 0)
+            || self.maximum_auxiliary_record_bytes > self.maximum_auxiliary_payload_bytes
+            || self.provider.as_str().is_empty()
+            || self.config_digest.algorithm.is_empty()
+            || self.config_digest.value.is_empty()
+            || self.projection_digest.algorithm.is_empty()
+            || self.projection_digest.value.is_empty()
+        {
+            return Err(contract("external build projection shape is invalid"));
+        }
+        Ok(self)
+    }
+}
+
+/// Constant-space observer created by an index provider for the authoritative
+/// source-shape pass.
+pub trait ExternalBuildProfiler: Debug + Send {
+    fn observe(&mut self, delta: &IndexDelta) -> Result<()>;
+
+    fn finish(self: Box<Self>, source: ExternalBuildSourceShape)
+    -> Result<ExternalBuildProjection>;
 }
 
 impl ExternalBuildSourceShape {
@@ -167,6 +226,11 @@ pub struct ScratchArtifact {
 
 pub trait IndexDeltaSource {
     fn shape(&self) -> ExternalBuildSourceShape;
+
+    fn projection(&self) -> Option<&ExternalBuildProjection> {
+        None
+    }
+
     fn next(&mut self) -> Result<Option<IndexDelta>>;
 }
 

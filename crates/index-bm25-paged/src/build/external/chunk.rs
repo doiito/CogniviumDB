@@ -5,6 +5,7 @@ use cognivium_index_api::{
     ScratchArtifact,
 };
 
+use super::profile::ProjectionDigest;
 use super::record::RunRecord;
 use super::run::{RunEmitter, RunSpec, RunSummary};
 use super::workspace::TrackedWorkspace;
@@ -25,6 +26,9 @@ pub(crate) struct SpillResult {
     pub(crate) runs: Vec<SpillRun>,
     pub(crate) source_records: u64,
     pub(crate) source_bytes: u64,
+    pub(crate) primary_records: u64,
+    pub(crate) primary_payload_bytes: u64,
+    pub(crate) projection_digest: Option<cognivium_common::Digest>,
 }
 
 pub(crate) fn spill_chunks(
@@ -46,6 +50,12 @@ pub(crate) fn spill_chunks(
     let mut source_bytes = 0_u64;
     let mut previous_commit = None;
     let analyzer_bound = analyzer.analyze_memory_bound(shape.maximum_text_bytes)?;
+    let projection = source.projection().cloned();
+    let mut projection_digest = projection
+        .as_ref()
+        .map(|value| ProjectionDigest::new(&value.provider, &value.config_digest));
+    let mut primary_records = 0_u64;
+    let mut primary_payload_bytes = 0_u64;
 
     while let Some(delta) = source.next()? {
         if delta.commit_seq > spec.snapshot
@@ -71,6 +81,9 @@ pub(crate) fn spill_chunks(
             .filter(|value| *value <= shape.maximum_input_bytes)
             .ok_or_else(|| limit("external source exceeds its byte shape"))?;
         previous_commit = Some(delta.commit_seq);
+        if let Some(digest) = &mut projection_digest {
+            digest.update(&delta);
+        }
         if delta.operation == DeltaOperation::Upsert {
             let observed = analyzer.analyze_memory(delta.text.as_deref().unwrap_or_default())?;
             if observed.peak_bytes > analyzer_bound.peak_bytes
@@ -90,6 +103,12 @@ pub(crate) fn spill_chunks(
                 .checked_add(record.encoded_bytes()? as u64)
                 .ok_or_else(|| limit("external expanded byte count overflow"))
         })?;
+        primary_records = primary_records
+            .checked_add(records.len() as u64)
+            .ok_or_else(|| limit("external expanded record count overflow"))?;
+        primary_payload_bytes = primary_payload_bytes
+            .checked_add(encoded)
+            .ok_or_else(|| limit("external expanded byte count overflow"))?;
         let charge = encoded
             .checked_mul(2)
             .and_then(|value| value.checked_add(delta_bytes))
@@ -123,6 +142,9 @@ pub(crate) fn spill_chunks(
         runs,
         source_records,
         source_bytes,
+        primary_records,
+        primary_payload_bytes,
+        projection_digest: projection_digest.map(ProjectionDigest::finish),
     })
 }
 

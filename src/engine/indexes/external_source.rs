@@ -2,7 +2,10 @@ use std::collections::hash_map;
 
 use cognivium_common::{Result as CommonResult, StableError};
 use cognivium_index_api::memory::index_delta_memory_bytes;
-use cognivium_index_api::{DeltaOperation, ExternalBuildSourceShape, IndexDelta, IndexDeltaSource};
+use cognivium_index_api::{
+    DeltaOperation, ExternalBuildProfiler, ExternalBuildProjection, ExternalBuildSourceShape,
+    IndexDelta, IndexDeltaSource,
+};
 use cognivium_types::{CommitSeq, IndexId};
 
 use super::{
@@ -24,23 +27,28 @@ enum SourceCursor<'a> {
 pub(super) struct EngineExternalDeltaSource<'a> {
     snapshot: CommitSeq,
     shape: ExternalBuildSourceShape,
+    projection: Option<ExternalBuildProjection>,
     cursor: SourceCursor<'a>,
 }
 
 impl<'a> EngineExternalDeltaSource<'a> {
-    pub(super) fn new(state: &'a State, index_id: &IndexId) -> CommonResult<Self> {
+    pub(super) fn new(
+        state: &'a State,
+        index_id: &IndexId,
+        mut profiler: Option<Box<dyn ExternalBuildProfiler>>,
+    ) -> CommonResult<Self> {
         let snapshot = CommitSeq(state.commit_seq);
         let (shape, cursor) = match index_id.as_str() {
             "claim-current" | "claim-fulltext" | "claim-vector" | "claim-graph" => (
-                claim_shape(state, snapshot)?,
+                claim_shape(state, snapshot, profiler.as_deref_mut())?,
                 SourceCursor::Claims(state.claims.values()),
             ),
             "resource-current" => (
-                resource_shape(state, snapshot)?,
+                resource_shape(state, snapshot, profiler.as_deref_mut())?,
                 SourceCursor::Resources(state.resources.values()),
             ),
             "memory-fulltext" | "memory-temporal" => (
-                memory_shape(state, snapshot)?,
+                memory_shape(state, snapshot, profiler.as_deref_mut())?,
                 SourceCursor::Memories(state.memories.values()),
             ),
             _ => {
@@ -49,9 +57,13 @@ impl<'a> EngineExternalDeltaSource<'a> {
                 ));
             }
         };
+        let projection = profiler
+            .map(|profiler| profiler.finish(shape))
+            .transpose()?;
         Ok(Self {
             snapshot,
             shape,
+            projection,
             cursor,
         })
     }
@@ -60,6 +72,10 @@ impl<'a> EngineExternalDeltaSource<'a> {
 impl IndexDeltaSource for EngineExternalDeltaSource<'_> {
     fn shape(&self) -> ExternalBuildSourceShape {
         self.shape
+    }
+
+    fn projection(&self) -> Option<&ExternalBuildProjection> {
+        self.projection.as_ref()
     }
 
     fn next(&mut self) -> CommonResult<Option<IndexDelta>> {
@@ -102,7 +118,11 @@ impl IndexDeltaSource for EngineExternalDeltaSource<'_> {
     }
 }
 
-fn claim_shape(state: &State, snapshot: CommitSeq) -> CommonResult<ExternalBuildSourceShape> {
+fn claim_shape(
+    state: &State,
+    snapshot: CommitSeq,
+    profiler: Option<&mut (dyn ExternalBuildProfiler + '_)>,
+) -> CommonResult<ExternalBuildSourceShape> {
     shape(
         snapshot,
         state
@@ -112,10 +132,15 @@ fn claim_shape(state: &State, snapshot: CommitSeq) -> CommonResult<ExternalBuild
             .map(|claim| {
                 claim_index_delta(claim, snapshot.0, DeltaOperation::Upsert).map_err(engine_error)
             }),
+        profiler,
     )
 }
 
-fn resource_shape(state: &State, snapshot: CommitSeq) -> CommonResult<ExternalBuildSourceShape> {
+fn resource_shape(
+    state: &State,
+    snapshot: CommitSeq,
+    profiler: Option<&mut (dyn ExternalBuildProfiler + '_)>,
+) -> CommonResult<ExternalBuildSourceShape> {
     shape(
         snapshot,
         state
@@ -126,10 +151,15 @@ fn resource_shape(state: &State, snapshot: CommitSeq) -> CommonResult<ExternalBu
                 resource_index_delta(resource, snapshot.0, DeltaOperation::Upsert)
                     .map_err(engine_error)
             }),
+        profiler,
     )
 }
 
-fn memory_shape(state: &State, snapshot: CommitSeq) -> CommonResult<ExternalBuildSourceShape> {
+fn memory_shape(
+    state: &State,
+    snapshot: CommitSeq,
+    profiler: Option<&mut (dyn ExternalBuildProfiler + '_)>,
+) -> CommonResult<ExternalBuildSourceShape> {
     shape(
         snapshot,
         state
@@ -139,12 +169,14 @@ fn memory_shape(state: &State, snapshot: CommitSeq) -> CommonResult<ExternalBuil
             .map(|memory| {
                 memory_index_delta(memory, snapshot.0, DeltaOperation::Upsert).map_err(engine_error)
             }),
+        profiler,
     )
 }
 
 fn shape(
     snapshot: CommitSeq,
     deltas: impl Iterator<Item = CommonResult<IndexDelta>>,
+    mut profiler: Option<&mut (dyn ExternalBuildProfiler + '_)>,
 ) -> CommonResult<ExternalBuildSourceShape> {
     let mut maximum_records = 0_u64;
     let mut maximum_input_bytes = 0_u64;
@@ -152,6 +184,9 @@ fn shape(
     let mut maximum_text_bytes = 0_u64;
     for delta in deltas {
         let delta = delta?;
+        if let Some(profiler) = profiler.as_deref_mut() {
+            profiler.observe(&delta)?;
+        }
         maximum_records = maximum_records
             .checked_add(1)
             .ok_or_else(|| limit("external source record count overflow"))?;
@@ -207,7 +242,7 @@ mod tests {
             ..State::default()
         };
         let mut source =
-            EngineExternalDeltaSource::new(&state, &IndexId::parse("claim-vector").unwrap())
+            EngineExternalDeltaSource::new(&state, &IndexId::parse("claim-vector").unwrap(), None)
                 .unwrap();
         assert_eq!(source.shape().snapshot, CommitSeq(17));
         assert_eq!(source.shape().maximum_records, 0);

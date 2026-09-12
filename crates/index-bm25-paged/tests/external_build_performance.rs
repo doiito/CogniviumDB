@@ -8,10 +8,10 @@ use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     AnalyzerLimits, AnalyzerRegistry, ArtifactKey, ArtifactManifestSeed, ArtifactRangeSnapshot,
-    ArtifactSourceUsage, ArtifactStore, DeltaOperation, ExternalBuildPlan, ExternalBuildReceipt,
-    ExternalBuildSourceShape, ExternalWorkspaceUsage, FormatVersion, FullTextMode, IndexDelta,
-    IndexDeltaSource, IndexDescriptor, IndexProvider, IndexQuery, IndexWatermark, MutableIndex,
-    descriptor_digest,
+    ArtifactSourceUsage, ArtifactStore, DeltaOperation, ExternalBuildPlan, ExternalBuildProjection,
+    ExternalBuildReceipt, ExternalBuildSourceShape, ExternalWorkspaceUsage, FormatVersion,
+    FullTextMode, IndexDelta, IndexDeltaSource, IndexDescriptor, IndexProvider, IndexQuery,
+    IndexWatermark, MutableIndex, descriptor_digest,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_bm25_core::Bm25Config;
@@ -53,6 +53,7 @@ impl TextDistribution {
 #[derive(Debug)]
 struct GeneratedSource {
     shape: ExternalBuildSourceShape,
+    projection: Option<ExternalBuildProjection>,
     documents: usize,
     next: usize,
     distribution: TextDistribution,
@@ -82,16 +83,40 @@ impl GeneratedSource {
                 maximum_record_bytes,
                 maximum_text_bytes,
             },
+            projection: None,
             documents,
             next: 0,
             distribution,
         }
+    }
+
+    fn with_profile(
+        mut self,
+        provider: &PagedFullTextIndexProvider,
+        descriptor: &IndexDescriptor,
+        normalized: &[u8],
+    ) -> Self {
+        let mut profiler = provider
+            .create_external_profiler(descriptor, normalized)
+            .unwrap()
+            .unwrap();
+        for ordinal in 0..self.documents {
+            profiler
+                .observe(&delta(ordinal, self.distribution))
+                .unwrap();
+        }
+        self.projection = Some(profiler.finish(self.shape).unwrap());
+        self
     }
 }
 
 impl IndexDeltaSource for GeneratedSource {
     fn shape(&self) -> ExternalBuildSourceShape {
         self.shape
+    }
+
+    fn projection(&self) -> Option<&ExternalBuildProjection> {
+        self.projection.as_ref()
     }
 
     fn next(&mut self) -> cognivium_common::Result<Option<IndexDelta>> {
@@ -140,12 +165,21 @@ fn persistent_million_document_external_build() {
         .normalize_config(&serde_json::to_vec(&config(documents)).unwrap())
         .unwrap();
     let descriptor = descriptor(&provider, &normalized);
-    let mut source = GeneratedSource::new(documents);
+    let mut source =
+        GeneratedSource::new(documents).with_profile(&provider, &descriptor, &normalized);
     if documents >= DEFAULT_DOCUMENTS {
         assert!(source.shape.maximum_input_bytes > RUN_MEMORY_BYTES);
     }
-    let build_plan = provider
+    let conservative_plan = provider
         .external_build_plan(&descriptor, &normalized, source.shape())
+        .unwrap();
+    let build_plan = provider
+        .external_build_plan_with_projection(
+            &descriptor,
+            &normalized,
+            source.shape(),
+            source.projection(),
+        )
         .unwrap();
     let runtime = IndexMemoryRuntime::isolated(RUNTIME_BYTES);
     let device_io = DeviceIoGovernor::new(Default::default()).unwrap();
@@ -183,6 +217,7 @@ fn persistent_million_document_external_build() {
     );
     assert_eq!(published.workspace.final_write_calls, 3);
     assert!(published.workspace.workspace_peak_bytes <= build_plan.maximum_workspace_bytes);
+    assert!(build_plan.maximum_workspace_bytes < conservative_plan.maximum_workspace_bytes);
     assert_no_staging(workspace.path());
 
     let started = Instant::now();
@@ -266,7 +301,13 @@ fn persistent_million_document_external_build() {
             "validation_tier":if documents >= DEFAULT_DOCUMENTS { "scale-single-sample" } else { "smoke-only" },
             "timed_scope":"external Runtime plan/admission, Provider spill/merge/final and Store durable publication; shape pass excluded; verified range open and queries separate",
             "source_shape":source.shape(),
+            "source_projection":source.projection(),
+            "conservative_external_build_plan":conservative_plan,
             "external_build_plan":build_plan,
+            "workspace_plan_reduction_ratio":build_plan.maximum_workspace_bytes as f64
+                / conservative_plan.maximum_workspace_bytes as f64,
+            "workspace_plan_to_actual_ratio":build_plan.maximum_workspace_bytes as f64
+                / published.workspace.workspace_peak_bytes as f64,
             "build_and_publish_ns":build_ns,
             "verified_range_open_ns":open_ns,
             "query_ns":query_samples,
@@ -512,9 +553,18 @@ fn run_codec_sample(
         .normalize_config(&serde_json::to_vec(&provider_config).unwrap())
         .unwrap();
     let descriptor = descriptor(&provider, &normalized);
-    let mut source = GeneratedSource::with_distribution(documents, distribution);
+    let mut source = GeneratedSource::with_distribution(documents, distribution).with_profile(
+        &provider,
+        &descriptor,
+        &normalized,
+    );
     let plan = provider
-        .external_build_plan(&descriptor, &normalized, source.shape())
+        .external_build_plan_with_projection(
+            &descriptor,
+            &normalized,
+            source.shape(),
+            source.projection(),
+        )
         .unwrap();
     let runtime = IndexMemoryRuntime::isolated(RUNTIME_BYTES);
     let device_io = DeviceIoGovernor::new(Default::default()).unwrap();

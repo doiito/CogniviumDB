@@ -54,3 +54,4 @@ producer在每个source handle不再使用后尽早删除对应scratch；删除�
 - 2026-09-12：完成第一步。通用计划新增独立workspace上界，Local Store改用该值做设备预留，并在scratch/final每次写入前按emitter声明上界检查同时占盘量；低于单项、超过checked和及算术溢出均在staging前拒绝。
 - 成功收据新增实际workspace并发峰值并进入Runtime最大值指标；定向测试覆盖scratch与final共存越界、无可见generation、staging清理、capacity permit归零，以及Store最后请求严格等于workspace计划加Manifest envelope。分页全文和分页向量本轮仍声明两个单项之和，容量行为尚未收紧；第二步保持开放。
 - ADR-0094的100k×30报告为第二步提供了180个实际峰值样本：重复分布Raw计划4.72 GiB、实际均值116.01 MiB，约41.7倍；多样分布Raw计划5.03 GiB、实际均值183.58 MiB，约28.0倍。该证据确认优化价值，但样本最大值不是任意Analyzer的数学上界，不能直接作为新准入值；输出shape合同仍是收紧前提。
+- 2026-09-13：ADR-0095完成第二步的通用profile/Projection SPI和分页全文生命周期计划。Engine权威shape pass生成Provider绑定证明，Runtime在容量准入前验证，builder在发布前重算摘要与展开上界；其他Provider未提供Projection时继续使用第一步保守计划。

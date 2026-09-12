@@ -2,7 +2,9 @@
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::memory::{IndexMemoryEstimate, MemoryEstimator, checked_add, checked_mul};
-use cognivium_index_api::{AnalyzedToken, Analyzer, AnalyzerLimits, FormatVersion};
+use cognivium_index_api::{
+    AnalyzedToken, Analyzer, AnalyzerLimits, AnalyzerOutputShape, FormatVersion,
+};
 use cognivium_types::ProviderId;
 
 pub const DEFAULT_LIMITS: AnalyzerLimits = AnalyzerLimits {
@@ -92,6 +94,60 @@ impl Analyzer for UnicodeAnalyzer {
             checked_add(checked_mul(input, 4)?, 4_096)?,
         )?;
         IndexMemoryEstimate::new(peak, retained.bytes())
+    }
+
+    fn analyze_output_shape(&self, text: &str) -> Result<AnalyzerOutputShape> {
+        if u64::try_from(text.len()).unwrap_or(u64::MAX) > self.limits.max_input_bytes {
+            return Err(StableError::new(
+                "ANALYZER_INPUT_LIMIT",
+                "analyzer input exceeds byte limit",
+            ));
+        }
+        let mut shape = AnalyzerOutputShape::default();
+        let mut latin_bytes = 0_u64;
+        let mut position = 0_u32;
+        let mut previous_cjk_bytes: Option<u64> = None;
+
+        for character in text.chars() {
+            if is_cjk(character) {
+                if latin_bytes != 0 {
+                    shape_token(&mut shape, latin_bytes, self.limits)?;
+                    latin_bytes = 0;
+                    position = position.checked_add(1).ok_or_else(position_overflow)?;
+                }
+                let bytes = character.len_utf8() as u64;
+                shape_token(&mut shape, bytes, self.limits)?;
+                if let Some(previous) = previous_cjk_bytes {
+                    shape_token(
+                        &mut shape,
+                        previous
+                            .checked_add(bytes)
+                            .ok_or_else(|| shape_overflow("CJK bigram byte count"))?,
+                        self.limits,
+                    )?;
+                }
+                previous_cjk_bytes = Some(bytes);
+                position = position.checked_add(1).ok_or_else(position_overflow)?;
+            } else if character.is_alphanumeric() || matches!(character, '_' | '-') {
+                previous_cjk_bytes = None;
+                for lowercase in character.to_lowercase() {
+                    latin_bytes = latin_bytes
+                        .checked_add(lowercase.len_utf8() as u64)
+                        .ok_or_else(|| shape_overflow("Latin term byte count"))?;
+                }
+            } else {
+                previous_cjk_bytes = None;
+                if latin_bytes != 0 {
+                    shape_token(&mut shape, latin_bytes, self.limits)?;
+                    latin_bytes = 0;
+                    position = position.checked_add(1).ok_or_else(position_overflow)?;
+                }
+            }
+        }
+        if latin_bytes != 0 {
+            shape_token(&mut shape, latin_bytes, self.limits)?;
+        }
+        shape.validate()
     }
 
     fn analyze(&self, text: &str) -> Result<Vec<AnalyzedToken>> {
@@ -225,6 +281,39 @@ fn position_overflow() -> StableError {
     StableError::new("ANALYZER_POSITION_LIMIT", "token position exceeds u32")
 }
 
+fn shape_token(
+    shape: &mut AnalyzerOutputShape,
+    term_bytes: u64,
+    limits: AnalyzerLimits,
+) -> Result<()> {
+    if term_bytes > u64::from(limits.max_term_bytes) {
+        return Err(StableError::new(
+            "ANALYZER_TERM_LIMIT",
+            "analyzed term exceeds byte limit",
+        ));
+    }
+    shape.token_count = shape
+        .token_count
+        .checked_add(1)
+        .filter(|count| *count <= u64::from(limits.max_tokens))
+        .ok_or_else(|| {
+            StableError::new("ANALYZER_TOKEN_LIMIT", "analyzed token count exceeds limit")
+        })?;
+    shape.token_term_bytes = shape
+        .token_term_bytes
+        .checked_add(term_bytes)
+        .ok_or_else(|| shape_overflow("token term byte count"))?;
+    shape.maximum_term_bytes = shape.maximum_term_bytes.max(term_bytes);
+    Ok(())
+}
+
+fn shape_overflow(field: &str) -> StableError {
+    StableError::new(
+        "ANALYZER_OUTPUT_SHAPE",
+        format!("analyzer {field} overflow"),
+    )
+}
+
 fn is_cjk(character: char) -> bool {
     matches!(
         character as u32,
@@ -291,6 +380,39 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0, 1, 2, 3]
         );
+    }
+
+    #[test]
+    fn output_shape_matches_materialized_tokens() {
+        let analyzer = analyzer();
+        for input in [
+            "",
+            "知识 DB-Agent",
+            "知，识 A B",
+            "İSTANBUL_42 café 数据库系统",
+            "a-a a_a 证据链",
+        ] {
+            let tokens = analyzer.analyze(input).unwrap();
+            let shape = analyzer.analyze_output_shape(input).unwrap();
+            assert_eq!(shape.token_count, tokens.len() as u64, "{input}");
+            assert_eq!(
+                shape.token_term_bytes,
+                tokens
+                    .iter()
+                    .map(|token| token.term.len() as u64)
+                    .sum::<u64>(),
+                "{input}"
+            );
+            assert_eq!(
+                shape.maximum_term_bytes,
+                tokens
+                    .iter()
+                    .map(|token| token.term.len() as u64)
+                    .max()
+                    .unwrap_or(0),
+                "{input}"
+            );
+        }
     }
 
     #[test]

@@ -3,16 +3,17 @@ use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::{
-    Analyzer, ArtifactBuildWorkspace, ArtifactFileEmitter, ExternalBuildPlan, ExternalBuildReceipt,
-    ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder, FormatVersion,
-    IndexDeltaSource, IndexVerificationReport, IndexWatermark,
+    Analyzer, ArtifactBuildWorkspace, ArtifactFileEmitter, ExternalBuildPlan,
+    ExternalBuildProjection, ExternalBuildReceipt, ExternalBuildSourceShape,
+    ExternalIndexBuildOutput, ExternalIndexBuilder, FormatVersion, IndexDeltaSource,
+    IndexDescriptor, IndexVerificationReport, IndexWatermark,
 };
-use cognivium_types::Generation;
+use cognivium_types::{Generation, ProviderId};
 
 use super::chunk::spill_chunks;
 use super::layout::DirectorySpiller;
 use super::merge::{MergeResult, merge_runs};
-use super::plan::{ExternalPlanPolicy, build_plan, run_spec};
+use super::plan::{ExternalPlanPolicy, build_plan, build_profiled_plan, run_spec};
 use super::run::{RunEmitter, RunSpec};
 use super::workspace::TrackedWorkspace;
 use crate::build::ArtifactMetadata;
@@ -33,6 +34,8 @@ pub(crate) struct PagedExternalBuilder {
     format: FormatVersion,
     plan: ExternalBuildPlan,
     canonical_config: Vec<u8>,
+    provider: ProviderId,
+    config_digest: Digest,
 }
 
 impl PagedExternalBuilder {
@@ -40,7 +43,7 @@ impl PagedExternalBuilder {
         config: PagedFullTextConfig,
         analyzer: Arc<dyn Analyzer>,
         resources: PagedFullTextResources,
-        format: FormatVersion,
+        descriptor: &IndexDescriptor,
         plan: ExternalBuildPlan,
         canonical_config: &[u8],
     ) -> Self {
@@ -48,11 +51,38 @@ impl PagedExternalBuilder {
             config,
             analyzer,
             resources,
-            format,
+            format: descriptor.format,
             plan,
             canonical_config: canonical_config.to_vec(),
+            provider: descriptor.provider.clone(),
+            config_digest: descriptor.config_digest.clone(),
         }
     }
+}
+
+pub(crate) fn profiled_plan_for(
+    config: &PagedFullTextConfig,
+    analyzer: &dyn Analyzer,
+    canonical_config: &[u8],
+    source: ExternalBuildSourceShape,
+    projection: &ExternalBuildProjection,
+    provider: &ProviderId,
+    config_digest: &Digest,
+) -> Result<ExternalBuildPlan> {
+    projection.validate(source)?;
+    if &projection.provider != provider || &projection.config_digest != config_digest {
+        return Err(contract(
+            "external projection does not bind provider and normalized config",
+        ));
+    }
+    build_profiled_plan(
+        config,
+        analyzer.analyze_memory_bound(source.maximum_text_bytes)?,
+        source,
+        projection,
+        run_spec(config, canonical_config, source.snapshot)?,
+        ExternalPlanPolicy::default(),
+    )
 }
 
 pub(crate) fn plan_for(
@@ -80,14 +110,26 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
         let source_shape = source.shape().validate()?;
         let plan = self.plan.validate(source_shape)?;
         let spec = run_spec(&self.config, &self.canonical_config, source_shape.snapshot)?;
-        let expected = build_plan(
-            &self.config,
-            self.analyzer
-                .analyze_memory_bound(source_shape.maximum_text_bytes)?,
-            source_shape,
-            spec,
-            ExternalPlanPolicy::default(),
-        )?;
+        let projection = source.projection().cloned();
+        let expected = match projection.as_ref() {
+            Some(projection) => profiled_plan_for(
+                &self.config,
+                self.analyzer.as_ref(),
+                &self.canonical_config,
+                source_shape,
+                projection,
+                &self.provider,
+                &self.config_digest,
+            )?,
+            None => build_plan(
+                &self.config,
+                self.analyzer
+                    .analyze_memory_bound(source_shape.maximum_text_bytes)?,
+                source_shape,
+                spec,
+                ExternalPlanPolicy::default(),
+            )?,
+        };
         if plan != expected {
             return Err(contract(
                 "external builder plan is not the provider's frozen source plan",
@@ -108,6 +150,16 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
             spec,
             plan,
         )?;
+        if let Some(projection) = &projection {
+            if spilled.projection_digest.as_ref() != Some(&projection.projection_digest)
+                || spilled.primary_records > projection.maximum_primary_records
+                || spilled.primary_payload_bytes > projection.maximum_primary_payload_bytes
+            {
+                return Err(contract(
+                    "external build output changed after its authority profile",
+                ));
+            }
+        }
         let spill_runs = u32::try_from(spilled.runs.len())
             .map_err(|_| limit("external spill run count exceeds u32"))?;
         let merged = merge_runs(spilled.runs, &mut workspace, spec, plan)?;

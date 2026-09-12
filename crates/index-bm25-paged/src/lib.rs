@@ -18,10 +18,11 @@ use cognivium_common::{Deadline, Digest, ResourceBudget, Result, SharedMemoryBud
 use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
     Analyzer, AnalyzerRegistry, ArtifactOpenMode, ArtifactRangeSnapshot, CapabilitySet,
-    ConsistencyCapability, DeltaOperation, ExternalBuildPlan, ExternalBuildSourceShape,
-    ExternalIndexBuilder, FormatVersion, FullTextMode, Index, IndexBuildMode, IndexBuildOutput,
-    IndexBuilder, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
-    IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability, descriptor_digest,
+    ConsistencyCapability, DeltaOperation, ExternalBuildPlan, ExternalBuildProfiler,
+    ExternalBuildProjection, ExternalBuildSourceShape, ExternalIndexBuilder, FormatVersion,
+    FullTextMode, Index, IndexBuildMode, IndexBuildOutput, IndexBuilder, IndexDelta,
+    IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics, IndexVerificationReport,
+    IndexWatermark, MutableIndex, QueryCapability, descriptor_digest,
 };
 use cognivium_index_bm25_core::{
     bm25_term_score, candidate_keys, index_document, matches_phrase, normalize_query_terms,
@@ -36,7 +37,8 @@ pub use config::{PagedFullTextCompression, PagedFullTextConfig};
 pub use metrics::{PagedFullTextMetrics, PagedFullTextMetricsSnapshot};
 pub use query_memory::{PagedFullTextQueryMemory, PagedFullTextQueryMemorySnapshot};
 
-use crate::build::external::producer::{PagedExternalBuilder, plan_for};
+use crate::build::external::producer::{PagedExternalBuilder, plan_for, profiled_plan_for};
+use crate::build::external::profile::PagedFullTextProfiler;
 use crate::build::{ArtifactMetadata, PagedFullTextArtifactProducer};
 use crate::format::{
     DataIndex, DirectoryIndex, EntryKey, ReadBudget, inspect_root_memory, read_source_vec,
@@ -867,6 +869,42 @@ impl IndexProvider for PagedFullTextIndexProvider {
         plan_for(&config, analyzer.as_ref(), normalized_config, source)
     }
 
+    fn create_external_profiler(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<Option<Box<dyn ExternalBuildProfiler>>> {
+        let (config, analyzer) = self.validated(descriptor, normalized_config)?;
+        Ok(Some(Box::new(PagedFullTextProfiler::new(
+            descriptor.provider.clone(),
+            descriptor.config_digest.clone(),
+            analyzer,
+            &config,
+        ))))
+    }
+
+    fn external_build_plan_with_projection(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        source: ExternalBuildSourceShape,
+        projection: Option<&ExternalBuildProjection>,
+    ) -> Result<ExternalBuildPlan> {
+        let (config, analyzer) = self.validated(descriptor, normalized_config)?;
+        match projection {
+            Some(projection) => profiled_plan_for(
+                &config,
+                analyzer.as_ref(),
+                normalized_config,
+                source,
+                projection,
+                &descriptor.provider,
+                &descriptor.config_digest,
+            ),
+            None => plan_for(&config, analyzer.as_ref(), normalized_config, source),
+        }
+    }
+
     fn create_external(
         &self,
         descriptor: IndexDescriptor,
@@ -878,7 +916,7 @@ impl IndexProvider for PagedFullTextIndexProvider {
             config,
             analyzer,
             self.resources.clone(),
-            descriptor.format,
+            &descriptor,
             plan,
             normalized_config,
         )))

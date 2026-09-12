@@ -665,6 +665,18 @@ pub(crate) fn maximum_run_bytes(records: u64, payload_bytes: u64) -> Result<u64>
         .ok_or_else(|| limit("external run maximum byte count overflow"))
 }
 
+pub(crate) fn maximum_run_set_bytes(records: u64, payload_bytes: u64, files: u64) -> Result<u64> {
+    records
+        .checked_mul(PAGE_HEADER_BYTES as u64)
+        .and_then(|headers| headers.checked_add(payload_bytes))
+        .and_then(|bytes| {
+            files
+                .checked_mul((FILE_HEADER_BYTES + FILE_FOOTER_BYTES) as u64)
+                .and_then(|envelopes| bytes.checked_add(envelopes))
+        })
+        .ok_or_else(|| limit("external run-set maximum byte count overflow"))
+}
+
 fn read_exact(source: &Arc<dyn ArtifactByteSource>, offset: u64, bytes: usize) -> Result<Vec<u8>> {
     let end = offset
         .checked_add(bytes as u64)

@@ -185,6 +185,8 @@ Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善�
 
 warm Any/All/Phrase/missing单次样本为1.18/1.92/2.04/0.20 ms，四次查询共25次source read、1.41 MiB，零读取与CRC错误。OS storage read仅28 KiB，说明这些时延主要是cache路径；单样本没有P95/P99或95%区间，因此只关闭1m默认配额和资源守恒，不证明物理HDD延迟。Store按保守计划预留46.62 GiB容量，而process实际storage write约2.19 GiB，这个放大不会被当作性能成果，后续需用可信Analyzer输出shape收紧。
 
+ADR-0095实现后的dirty-tree production smoke在相同`/dev-data`持久ext4分别执行10k重复/多样文档以及Raw/LZ4/Zstandard六case。常量空间shape证明使Raw workspace计划分别为81,205,320/94,805,320 B，实际峰值12,172,317/19,257,776 B；三codec查询摘要、三文件CRC、scratch删除、Runtime/query/capacity归零均通过。该smoke只验证数学上界和harness，不是可发布性能证据；1m clean-tree、偏斜长文本、物理HDD与原生ARM64仍按ADR-0095门禁执行。
+
 ### 分页全文100k×30 codec裁决
 
 [原始报告](performance-reports/2026-09-12-paged-fulltext-codec-100k.json)在clean-tree提交`5cd5242`、x86-64、`/dev/sdd1`持久ext4上执行重复/多样文本×Raw/LZ4-fast/Zstandard-level1共180次独立External构建、同步发布、VerifiedRange open/verify和四类查询。codec顺序按样本轮换，分布起点交替；同分布的候选ID、顺序及score bits摘要完全相同。进程使用auto CRC并选择`x86_pclmulqdq`，压缩查询真实验证5个压缩页且checksum failure为零。

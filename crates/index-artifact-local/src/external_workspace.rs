@@ -357,6 +357,10 @@ impl IndexDeltaSource for CheckedDeltaSource<'_> {
         self.shape
     }
 
+    fn projection(&self) -> Option<&cognivium_index_api::ExternalBuildProjection> {
+        self.inner.projection()
+    }
+
     fn next(&mut self) -> Result<Option<IndexDelta>> {
         if self.exhausted {
             return Ok(None);

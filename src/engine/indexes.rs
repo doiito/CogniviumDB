@@ -1451,8 +1451,11 @@ fn prepare_index_generation(
     provider_config: &[u8],
 ) -> Result<PreparedIndexGeneration> {
     if provider.build_mode() == cognivium_index_api::IndexBuildMode::External {
+        let profiler = provider
+            .create_external_profiler(&descriptor, provider_config)
+            .map_err(index_error)?;
         let mut source =
-            EngineExternalDeltaSource::new(state, &descriptor.id).map_err(index_error)?;
+            EngineExternalDeltaSource::new(state, &descriptor.id, profiler).map_err(index_error)?;
         let watermark = cognivium_index_api::IndexWatermark {
             base_seq: CommitSeq(state.commit_seq),
             delta_seq: CommitSeq(state.commit_seq),

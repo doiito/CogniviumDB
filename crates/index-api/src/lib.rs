@@ -11,9 +11,10 @@ pub use artifact_source::{
     ArtifactSourceUsage,
 };
 pub use external_build::{
-    ArtifactBuildWorkspace, ExternalBuildPlan, ExternalBuildReceipt, ExternalBuildSourceShape,
-    ExternalIndexBuildOutput, ExternalIndexBuilder, ExternalPublishedArtifacts,
-    ExternalWorkspaceUsage, IndexBuildMode, IndexDeltaSource, ScratchArtifact, ScratchId,
+    ArtifactBuildWorkspace, ExternalBuildPlan, ExternalBuildProfiler, ExternalBuildProjection,
+    ExternalBuildReceipt, ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
+    ExternalPublishedArtifacts, ExternalWorkspaceUsage, IndexBuildMode, IndexDeltaSource,
+    ScratchArtifact, ScratchId,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -286,11 +287,37 @@ pub struct AnalyzedToken {
     pub end_offset: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AnalyzerOutputShape {
+    pub token_count: u64,
+    /// Sum of UTF-8 term bytes across all emitted tokens, including duplicates.
+    pub token_term_bytes: u64,
+    pub maximum_term_bytes: u64,
+}
+
+impl AnalyzerOutputShape {
+    pub fn validate(self) -> Result<Self> {
+        if (self.token_count == 0) != (self.token_term_bytes == 0 && self.maximum_term_bytes == 0)
+            || self.maximum_term_bytes > self.token_term_bytes
+        {
+            return Err(StableError::new(
+                "ANALYZER_OUTPUT_SHAPE",
+                "analyzer output shape is inconsistent",
+            ));
+        }
+        Ok(self)
+    }
+}
+
 pub trait Analyzer: Send + Sync + std::fmt::Debug {
     fn analyzer_id(&self) -> ProviderId;
     fn version(&self) -> FormatVersion;
     fn config_digest(&self) -> Digest;
     fn analyze(&self, text: &str) -> Result<Vec<AnalyzedToken>>;
+
+    fn analyze_output_shape(&self, _text: &str) -> Result<AnalyzerOutputShape> {
+        Err(memory::contract_required("analyzer output shape"))
+    }
 
     fn analyze_memory(&self, _text: &str) -> Result<memory::IndexMemoryEstimate> {
         Err(memory::contract_required("analyzer"))
@@ -673,6 +700,30 @@ pub trait IndexProvider: Send + Sync {
             "UNSUPPORTED_EXTERNAL_BUILD",
             "provider does not support external index builds",
         ))
+    }
+
+    fn create_external_profiler(
+        &self,
+        _descriptor: &IndexDescriptor,
+        _normalized_config: &[u8],
+    ) -> Result<Option<Box<dyn ExternalBuildProfiler>>> {
+        Ok(None)
+    }
+
+    fn external_build_plan_with_projection(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        source: ExternalBuildSourceShape,
+        projection: Option<&ExternalBuildProjection>,
+    ) -> Result<ExternalBuildPlan> {
+        if projection.is_some() {
+            return Err(StableError::new(
+                "UNSUPPORTED_EXTERNAL_PROJECTION",
+                "provider does not support profiled external build plans",
+            ));
+        }
+        self.external_build_plan(descriptor, normalized_config, source)
     }
 
     fn create_external(

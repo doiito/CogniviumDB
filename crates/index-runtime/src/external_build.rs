@@ -43,8 +43,25 @@ impl IndexMemoryRuntime {
                     "external build seed does not bind its descriptor and source",
                 ));
             }
+            let projection = source.projection();
+            if let Some(projection) = projection {
+                projection.validate(source_shape)?;
+                if projection.provider != descriptor.provider
+                    || projection.config_digest != descriptor.config_digest
+                {
+                    return Err(StableError::new(
+                        "INDEX_EXTERNAL_BUILD_BINDING",
+                        "external build projection does not bind its descriptor",
+                    ));
+                }
+            }
             let plan = provider
-                .external_build_plan(&descriptor, normalized_config, source_shape)?
+                .external_build_plan_with_projection(
+                    &descriptor,
+                    normalized_config,
+                    source_shape,
+                    projection,
+                )?
                 .validate(source_shape)?;
             let _reservation = self.reserve(plan.memory)?;
             let builder = provider.create_external(descriptor, normalized_config, plan)?;

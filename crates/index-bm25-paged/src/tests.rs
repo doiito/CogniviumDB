@@ -7,8 +7,9 @@ use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     AnalyzerLimits, AnalyzerRegistry, ArtifactKey, ArtifactManifestSeed, ArtifactStore,
-    DeltaOperation, ExternalBuildSourceShape, FormatVersion, FullTextMode, IndexBuildMode,
-    IndexDelta, IndexDeltaSource, IndexDescriptor, IndexProvider, IndexQuery, descriptor_digest,
+    DeltaOperation, ExternalBuildProjection, ExternalBuildSourceShape, FormatVersion, FullTextMode,
+    IndexBuildMode, IndexDelta, IndexDeltaSource, IndexDescriptor, IndexProvider, IndexQuery,
+    descriptor_digest,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_bm25::Bm25IndexProvider;
@@ -163,6 +164,7 @@ fn observed(result: &CandidateSet) -> Vec<(String, u32)> {
 #[derive(Debug)]
 struct ExternalSource {
     shape: ExternalBuildSourceShape,
+    projection: Option<ExternalBuildProjection>,
     records: std::vec::IntoIter<IndexDelta>,
 }
 
@@ -196,14 +198,38 @@ impl ExternalSource {
                 maximum_record_bytes,
                 maximum_text_bytes,
             },
+            projection: None,
             records: records.into_iter(),
         }
+    }
+
+    fn new_profiled(
+        records: Vec<IndexDelta>,
+        snapshot: CommitSeq,
+        provider: &PagedFullTextIndexProvider,
+        descriptor: &IndexDescriptor,
+        normalized: &[u8],
+    ) -> Self {
+        let mut source = Self::new(records.clone(), snapshot);
+        let mut profiler = provider
+            .create_external_profiler(descriptor, normalized)
+            .unwrap()
+            .unwrap();
+        for delta in &records {
+            profiler.observe(delta).unwrap();
+        }
+        source.projection = Some(profiler.finish(source.shape).unwrap());
+        source
     }
 }
 
 impl IndexDeltaSource for ExternalSource {
     fn shape(&self) -> ExternalBuildSourceShape {
         self.shape
+    }
+
+    fn projection(&self) -> Option<&ExternalBuildProjection> {
+        self.projection.as_ref()
     }
 
     fn next(&mut self) -> cognivium_common::Result<Option<IndexDelta>> {
@@ -349,7 +375,25 @@ fn external_build_publishes_reopens_and_matches_buffered_bits_for_all_codecs() {
             schema_generation: Generation(0),
             policy_generation: Generation(0),
         };
-        let mut source = ExternalSource::new(deltas.clone(), snapshot);
+        let mut source = ExternalSource::new_profiled(
+            deltas.clone(),
+            snapshot,
+            &provider,
+            &descriptor,
+            &normalized,
+        );
+        let conservative = provider
+            .external_build_plan(&descriptor, &normalized, source.shape())
+            .unwrap();
+        let profiled = provider
+            .external_build_plan_with_projection(
+                &descriptor,
+                &normalized,
+                source.shape(),
+                source.projection(),
+            )
+            .unwrap();
+        assert!(profiled.maximum_workspace_bytes < conservative.maximum_workspace_bytes);
         let published = runtime
             .build_external_and_publish(
                 &provider,
@@ -545,6 +589,84 @@ fn external_builder_revalidates_frozen_plan_before_source_io() {
         .publish_external(seed(&descriptor, watermark), &mut source, plan, builder)
         .unwrap_err();
     assert_eq!(error.code, "PAGED_FULLTEXT_EXTERNAL_CONTRACT");
+    assert_eq!(source.records.len(), 1);
+    assert!(
+        !store
+            .contains(&ArtifactKey {
+                index_id: descriptor.id,
+                generation: descriptor.generation,
+            })
+            .unwrap()
+    );
+}
+
+#[test]
+fn profiled_external_build_rejects_source_digest_change_without_publication() {
+    let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let runtime = IndexMemoryRuntime::isolated(512 * 1024 * 1024);
+    let original = vec![delta(1, "tenant-a", "doc", "alpha token")];
+    let profiled =
+        ExternalSource::new_profiled(original, CommitSeq(1), &provider, &descriptor, &normalized);
+    let changed = vec![delta(1, "tenant-a", "doc", "bravo token")];
+    let mut source = ExternalSource::new(changed, CommitSeq(1));
+    assert_eq!(source.shape, profiled.shape);
+    source.projection = profiled.projection;
+    let watermark = IndexWatermark {
+        base_seq: CommitSeq(1),
+        delta_seq: CommitSeq(1),
+        schema_generation: Generation(0),
+        policy_generation: Generation(0),
+    };
+    let error = runtime
+        .build_external_and_publish(
+            &provider,
+            descriptor.clone(),
+            &normalized,
+            &store,
+            seed(&descriptor, watermark),
+            &mut source,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "PAGED_FULLTEXT_EXTERNAL_CONTRACT");
+    assert!(
+        !store
+            .contains(&ArtifactKey {
+                index_id: descriptor.id,
+                generation: descriptor.generation,
+            })
+            .unwrap()
+    );
+}
+
+#[test]
+fn profiled_external_binding_rejects_before_source_consumption() {
+    let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let runtime = IndexMemoryRuntime::isolated(512 * 1024 * 1024);
+    let records = vec![delta(1, "tenant-a", "doc", "alpha token")];
+    let mut source =
+        ExternalSource::new_profiled(records, CommitSeq(1), &provider, &descriptor, &normalized);
+    source.projection.as_mut().unwrap().provider = ProviderId::parse("wrong.provider").unwrap();
+    let watermark = IndexWatermark {
+        base_seq: CommitSeq(1),
+        delta_seq: CommitSeq(1),
+        schema_generation: Generation(0),
+        policy_generation: Generation(0),
+    };
+    let error = runtime
+        .build_external_and_publish(
+            &provider,
+            descriptor.clone(),
+            &normalized,
+            &store,
+            seed(&descriptor, watermark),
+            &mut source,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "INDEX_EXTERNAL_BUILD_BINDING");
     assert_eq!(source.records.len(), 1);
     assert!(
         !store
