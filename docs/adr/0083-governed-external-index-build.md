@@ -52,6 +52,27 @@ scratch run v1默认使用Raw分页payload。理由是向量浮点和ResourceID�
 
 若持久HDD报告证明scratch压缩能在相同结果、内存、并发和耐久条件下降低build/publish P95至少10%，且核心查询干扰P95/P99不超过ADR-0031回归线，才新增run格式版本和显式codec identity；不得在run v1内静默改变编码。自定义SIMD压缩或整数解码也必须保留portable authority、运行时能力派发、x86-64/ARM64固定fixture互读和未对齐/tail/损坏差分。io_uring/Direct I/O继续是独立后端裁决，不能由CRC或压缩收益推导启用。
 
+#### 3.1 Run v1 精确字节与读取合同
+
+run只存在于Store拥有的未发布namespace，但仍冻结本实现内部v1，防止同一次多轮归并因实现分支产生歧义。所有整数为little-endian，长度/offset均在分配和算术前checked；字符串是经过公开ID parser验证的UTF-8原字节，键序是`tenant_digest[32] / tenant_bytes / resource_bytes`的逐字节升序。
+
+- 96-byte file header：8-byte magic、`major/minor`、header bytes、flags、dimension、目标page payload、最大string bytes、source snapshot、32-byte config digest、header CRC及全零reserved。header CRC覆盖完整header并把自身字段按零计算。
+- 每页由160-byte固定前缀加原始`first tenant/resource/last tenant/resource` fence组成；固定前缀保存版本、完整header bytes、record/payload bytes、首末完整键digest与各字符串长度、payload CRC、全header CRC、page ordinal、next offset和commit min/max。digest只做快速交叉检查，排序边界最终由原始fence判定。页header及payload均独立fail closed。
+- payload是连续framed records。每条为`record_bytes:u32 / flags:u16 / reserved:u16 / tenant_len:u16 / resource_len:u16 / commit:u64 / input_ordinal:u64 / tenant / resource / optional dimension*f32 bits`。只允许`VECTOR`或`TOMBSTONE`二选一；NaN/Infinity、空/超长ID、错误维度、非零reserved、尾随字节和非严格键序全部拒绝。commit相同的同键winner取更大input ordinal；Noop不生成记录。
+- 128-byte footer：magic、版本、footer bytes、总records/pages/payload bytes、精确file bytes、首末完整键digest、footer CRC与全零reserved。空run的records/pages/payload为零且两个digest全零。workspace返回的文件BLAKE3是完整run identity，因此footer不复制第二个全文件摘要；每次`open_scratch`先验证该BLAKE3，再交给run reader。
+
+目标page payload至少容纳一条最大合法记录，计算为`max(config.data_page_bytes, framed_prefix + 2*MAX_STRING_BYTES + dimension*4)`，并受run plan峰值计费。writer只持有一页payload和首末键；reader只持有一页、一个decoded record和固定header/footer。读按header、footer、顺序page extent进行，不逐记录pread；合并器每个输入最多一个page buffer和当前record。page不得跨run，最终data页继续不得跨tenant。
+
+writer在顺序输出前已知run记录上界但不要求已知精确数量；精确总数写入footer。`maximum_bytes`按header/footer、每记录framing与最坏每页header计算，不能用压缩后估算。reader要求footer file bytes等于source固定长度，page ordinal连续、next offset精确、首末fence与实际记录相等、相邻页严格递增、汇总count/payload/digest与footer一致，并在EOF恰好落于footer起点。
+
+#### 3.2 Chunk与归并状态机
+
+chunk ingest为每条source分配从零递增的`input_ordinal`，以`index_delta_memory_bytes + RunRecord owner + sort pointer`做下一条预准入；单条超过run pool直接返回稳定资源错误。达到额度后排序并在chunk内压缩同键winner，写入run后立即释放chunk。source实际record/bytes仍由Store外层独立计数，Provider不得用过滤后的run数替代receipt输入数。
+
+归并使用`(key, run ordinal)`最小堆，每个run一次只暴露一条record。弹出同键的全部候选后按`(commit,input_ordinal)`选winner；中间轮保留winner tombstone，只有覆盖全部初始run的最终轮才删除tombstone。每个新run完成BLAKE3/page/full-order验证后才按确定顺序删除旧run；删除失败终止构建并保持generation不可见。轮次分组只按初始run顺序和冻结fan-in，不根据线程调度或文件名改变。
+
+run chain digest从固定domain、source snapshot、config digest以及每一轮按逻辑顺序排列的`artifact digest / records / first-key digest / last-key digest`计算。它用于receipt和差分定位，不替代workspace的单文件完整性验证。空输入不创建scratch run，直接生成合法空三文件，receipt的spill runs/merge passes/peak均为零。
+
 ### 4. 内存、磁盘与文件描述符合同
 
 External计划的峰值至少覆盖：source当前owned delta、一个排序chunk及其排序指针、fan-in个reader buffer/record、归并heap、一个run output page、最终data encoded/decoded/codec scratch、directory leaf/branch/top和metadata。互斥阶段取最大值，共存阶段相加；不能把同一buffer在实际共存时重复复用到账面。retained bytes为常数级builder/workspace owner，成功发布前全部reservation仍由Runtime持有，错误和unwind后used归零。
