@@ -22,6 +22,8 @@ pub use governed::{GovernedBuildOutput, PublishedBuild};
 struct Counters {
     budget: SharedMemoryBudget,
     build_admissions: AtomicU64,
+    external_profile_admissions: AtomicU64,
+    external_profile_rejections: AtomicU64,
     external_build_admissions: AtomicU64,
     external_build_rejections: AtomicU64,
     external_build: external_metrics::ExternalBuildMetrics,
@@ -40,6 +42,8 @@ pub struct IndexMemoryRuntime {
 pub struct IndexMemoryRuntimeSnapshot {
     pub memory: MemoryUsage,
     pub build_admissions: u64,
+    pub external_profile_admissions: u64,
+    pub external_profile_rejections: u64,
     pub external_build_admissions: u64,
     pub external_build_rejections: u64,
     pub external_build: ExternalBuildMetricsSnapshot,
@@ -55,6 +59,8 @@ impl IndexMemoryRuntime {
             counters: Arc::new(Counters {
                 budget,
                 build_admissions: AtomicU64::new(0),
+                external_profile_admissions: AtomicU64::new(0),
+                external_profile_rejections: AtomicU64::new(0),
                 external_build_admissions: AtomicU64::new(0),
                 external_build_rejections: AtomicU64::new(0),
                 external_build: external_metrics::ExternalBuildMetrics::default(),
@@ -74,6 +80,14 @@ impl IndexMemoryRuntime {
         IndexMemoryRuntimeSnapshot {
             memory: self.counters.budget.usage(),
             build_admissions: self.counters.build_admissions.load(Ordering::Relaxed),
+            external_profile_admissions: self
+                .counters
+                .external_profile_admissions
+                .load(Ordering::Relaxed),
+            external_profile_rejections: self
+                .counters
+                .external_profile_rejections
+                .load(Ordering::Relaxed),
             external_build_admissions: self
                 .counters
                 .external_build_admissions
@@ -117,6 +131,35 @@ impl IndexMemoryRuntime {
             reservation,
             self.clone(),
         ))
+    }
+
+    pub fn profile_external_source<T>(
+        &self,
+        plan: IndexMemoryEstimate,
+        operation: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let plan = plan.validate()?;
+        if plan.retained_bytes != 0 {
+            return Err(StableError::new(
+                "INDEX_MEMORY_CONTRACT",
+                "external source profiling cannot retain provider memory",
+            ));
+        }
+        let reservation = match self.reserve(plan) {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                self.counters
+                    .external_profile_rejections
+                    .fetch_add(1, Ordering::Relaxed);
+                return Err(error);
+            }
+        };
+        self.counters
+            .external_profile_admissions
+            .fetch_add(1, Ordering::Relaxed);
+        let result = operation();
+        drop(reservation);
+        result
     }
 
     pub fn open(

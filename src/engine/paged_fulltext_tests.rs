@@ -80,6 +80,8 @@ fn paged_fulltext_generation_external_build_overlay_restart_and_backup_restore()
     )
     .unwrap();
     let built = db.metrics().unwrap();
+    assert_eq!(built.index_provider_external_profile_admissions_total, 1);
+    assert_eq!(built.index_provider_external_profile_rejections_total, 0);
     assert_eq!(built.index_provider_external_build_admissions_total, 1);
     assert_eq!(built.index_external_build.successful_builds, 1);
     assert_eq!(built.index_external_build.final_files_total, 3);

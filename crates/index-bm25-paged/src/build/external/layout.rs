@@ -19,6 +19,7 @@ pub(crate) struct DirectorySpiller<'a, 'b> {
     chunk_bytes: u64,
     runs: Vec<SpillRun>,
     entries: u64,
+    payload_bytes: u64,
 }
 
 impl<'a, 'b> DirectorySpiller<'a, 'b> {
@@ -35,12 +36,14 @@ impl<'a, 'b> DirectorySpiller<'a, 'b> {
             chunk_bytes: 0,
             runs: Vec::new(),
             entries: 0,
+            payload_bytes: 0,
         }
     }
 
     pub(crate) fn push(&mut self, entry: DirectoryEntry) -> Result<()> {
         let record = RunRecord::directory(entry);
-        let charge = (record.encoded_bytes()? as u64)
+        let encoded_bytes = record.encoded_bytes()? as u64;
+        let charge = encoded_bytes
             .checked_mul(2)
             .and_then(|value| value.checked_add(DIRECTORY_RECORD_OWNER_BYTES))
             .and_then(|value| value.checked_add(SORT_POINTER_BYTES))
@@ -64,15 +67,19 @@ impl<'a, 'b> DirectorySpiller<'a, 'b> {
             .entries
             .checked_add(1)
             .ok_or_else(|| limit("directory layout entry count overflow"))?;
+        self.payload_bytes = self
+            .payload_bytes
+            .checked_add(encoded_bytes)
+            .ok_or_else(|| limit("directory layout payload byte count overflow"))?;
         self.chunk.push(record);
         Ok(())
     }
 
-    pub(crate) fn finish(mut self) -> Result<(Vec<SpillRun>, u64)> {
+    pub(crate) fn finish(mut self) -> Result<(Vec<SpillRun>, u64, u64)> {
         if !self.chunk.is_empty() {
             self.flush()?;
         }
-        Ok((self.runs, self.entries))
+        Ok((self.runs, self.entries, self.payload_bytes))
     }
 
     fn flush(&mut self) -> Result<()> {

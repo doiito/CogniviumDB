@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
+
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::memory::{IndexMemoryEstimate, MemoryEstimator, checked_add, checked_mul};
 use cognivium_index_api::{
@@ -12,6 +14,10 @@ pub const DEFAULT_LIMITS: AnalyzerLimits = AnalyzerLimits {
     max_tokens: 1_000_000,
     max_term_bytes: 4_096,
 };
+
+const DISTINCT_TRACKER_TERMS: usize = 4_096;
+const DISTINCT_TRACKER_TERM_BYTES: u64 = 256 * 1024;
+const OUTPUT_SHAPE_BASE_MEMORY_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct UnicodeAnalyzer {
@@ -51,6 +57,108 @@ impl UnicodeAnalyzer {
         }
         output.push(token);
         Ok(())
+    }
+
+    fn scan(
+        &self,
+        text: &str,
+        mut emit: impl FnMut(&str, u32, u32, u32) -> Result<()>,
+    ) -> Result<()> {
+        if u64::try_from(text.len()).unwrap_or(u64::MAX) > self.limits.max_input_bytes {
+            return Err(StableError::new(
+                "ANALYZER_INPUT_LIMIT",
+                "analyzer input exceeds byte limit",
+            ));
+        }
+        let mut latin = String::new();
+        let mut latin_start = 0_usize;
+        let mut latin_end = 0_usize;
+        let mut latin_position = 0_u32;
+        let mut position = 0_u32;
+        let mut previous_cjk: Option<(char, usize, u32)> = None;
+
+        let flush_latin = |emit: &mut dyn FnMut(&str, u32, u32, u32) -> Result<()>,
+                           latin: &mut String,
+                           start: usize,
+                           end: usize,
+                           token_position: u32|
+         -> Result<()> {
+            if !latin.is_empty() {
+                emit(latin, token_position, offset(start)?, offset(end)?)?;
+                latin.clear();
+            }
+            Ok(())
+        };
+
+        for (start, character) in text.char_indices() {
+            let end = start + character.len_utf8();
+            if is_cjk(character) {
+                if !latin.is_empty() {
+                    flush_latin(
+                        &mut emit,
+                        &mut latin,
+                        latin_start,
+                        latin_end,
+                        latin_position,
+                    )?;
+                    position = position.checked_add(1).ok_or_else(position_overflow)?;
+                }
+                let mut term = [0_u8; 4];
+                emit(
+                    character.encode_utf8(&mut term),
+                    position,
+                    offset(start)?,
+                    offset(end)?,
+                )?;
+                if let Some((previous, previous_start, previous_position)) = previous_cjk {
+                    let mut term =
+                        String::with_capacity(previous.len_utf8() + character.len_utf8());
+                    term.push(previous);
+                    term.push(character);
+                    emit(
+                        &term,
+                        previous_position,
+                        offset(previous_start)?,
+                        offset(end)?,
+                    )?;
+                }
+                previous_cjk = Some((character, start, position));
+                position = position.checked_add(1).ok_or_else(position_overflow)?;
+            } else if character.is_alphanumeric() || matches!(character, '_' | '-') {
+                previous_cjk = None;
+                if latin.is_empty() {
+                    latin_start = start;
+                    latin_position = position;
+                }
+                latin.extend(character.to_lowercase());
+                latin_end = end;
+                if latin.len() > usize::try_from(self.limits.max_term_bytes).unwrap_or(usize::MAX) {
+                    return Err(StableError::new(
+                        "ANALYZER_TERM_LIMIT",
+                        "analyzed term exceeds byte limit",
+                    ));
+                }
+            } else {
+                previous_cjk = None;
+                if !latin.is_empty() {
+                    flush_latin(
+                        &mut emit,
+                        &mut latin,
+                        latin_start,
+                        latin_end,
+                        latin_position,
+                    )?;
+                    position = position.checked_add(1).ok_or_else(position_overflow)?;
+                }
+            }
+        }
+        flush_latin(
+            &mut emit,
+            &mut latin,
+            latin_start,
+            latin_end,
+            latin_position,
+        )
     }
 }
 
@@ -97,166 +205,39 @@ impl Analyzer for UnicodeAnalyzer {
     }
 
     fn analyze_output_shape(&self, text: &str) -> Result<AnalyzerOutputShape> {
-        if u64::try_from(text.len()).unwrap_or(u64::MAX) > self.limits.max_input_bytes {
-            return Err(StableError::new(
-                "ANALYZER_INPUT_LIMIT",
-                "analyzer input exceeds byte limit",
-            ));
-        }
         let mut shape = AnalyzerOutputShape::default();
-        let mut latin_bytes = 0_u64;
-        let mut position = 0_u32;
-        let mut previous_cjk_bytes: Option<u64> = None;
-
-        for character in text.chars() {
-            if is_cjk(character) {
-                if latin_bytes != 0 {
-                    shape_token(&mut shape, latin_bytes, self.limits)?;
-                    latin_bytes = 0;
-                    position = position.checked_add(1).ok_or_else(position_overflow)?;
-                }
-                let bytes = character.len_utf8() as u64;
-                shape_token(&mut shape, bytes, self.limits)?;
-                if let Some(previous) = previous_cjk_bytes {
-                    shape_token(
-                        &mut shape,
-                        previous
-                            .checked_add(bytes)
-                            .ok_or_else(|| shape_overflow("CJK bigram byte count"))?,
-                        self.limits,
-                    )?;
-                }
-                previous_cjk_bytes = Some(bytes);
-                position = position.checked_add(1).ok_or_else(position_overflow)?;
-            } else if character.is_alphanumeric() || matches!(character, '_' | '-') {
-                previous_cjk_bytes = None;
-                for lowercase in character.to_lowercase() {
-                    latin_bytes = latin_bytes
-                        .checked_add(lowercase.len_utf8() as u64)
-                        .ok_or_else(|| shape_overflow("Latin term byte count"))?;
-                }
-            } else {
-                previous_cjk_bytes = None;
-                if latin_bytes != 0 {
-                    shape_token(&mut shape, latin_bytes, self.limits)?;
-                    latin_bytes = 0;
-                    position = position.checked_add(1).ok_or_else(position_overflow)?;
-                }
-            }
-        }
-        if latin_bytes != 0 {
-            shape_token(&mut shape, latin_bytes, self.limits)?;
-        }
+        let mut distinct = DistinctTracker::default();
+        self.scan(text, |term, _, _, _| {
+            shape_term(&mut shape, &mut distinct, term, self.limits)
+        })?;
+        distinct.finish(&mut shape);
         shape.validate()
     }
 
-    fn analyze(&self, text: &str) -> Result<Vec<AnalyzedToken>> {
-        if u64::try_from(text.len()).unwrap_or(u64::MAX) > self.limits.max_input_bytes {
-            return Err(StableError::new(
-                "ANALYZER_INPUT_LIMIT",
-                "analyzer input exceeds byte limit",
-            ));
-        }
-        let mut output = Vec::new();
-        let mut latin = String::new();
-        let mut latin_start = 0_usize;
-        let mut latin_end = 0_usize;
-        let mut latin_position = 0_u32;
-        let mut position = 0_u32;
-        let mut previous_cjk: Option<(char, usize, u32)> = None;
+    fn output_shape_memory_bound(&self) -> Result<IndexMemoryEstimate> {
+        let latin = self
+            .limits
+            .max_input_bytes
+            .min(u64::from(self.limits.max_term_bytes));
+        IndexMemoryEstimate::new(
+            checked_add(OUTPUT_SHAPE_BASE_MEMORY_BYTES, checked_mul(latin, 2)?)?,
+            0,
+        )
+    }
 
-        let flush_latin = |analyzer: &Self,
-                           output: &mut Vec<AnalyzedToken>,
-                           latin: &mut String,
-                           start: usize,
-                           end: usize,
-                           token_position: u32|
-         -> Result<()> {
-            if latin.is_empty() {
-                return Ok(());
-            }
-            analyzer.push(
-                output,
+    fn analyze(&self, text: &str) -> Result<Vec<AnalyzedToken>> {
+        let mut output = Vec::new();
+        self.scan(text, |term, position, start_offset, end_offset| {
+            self.push(
+                &mut output,
                 AnalyzedToken {
-                    term: std::mem::take(latin),
-                    position: token_position,
-                    start_offset: offset(start)?,
-                    end_offset: offset(end)?,
+                    term: term.to_owned(),
+                    position,
+                    start_offset,
+                    end_offset,
                 },
             )
-        };
-
-        for (start, character) in text.char_indices() {
-            let end = start + character.len_utf8();
-            if is_cjk(character) {
-                if !latin.is_empty() {
-                    flush_latin(
-                        self,
-                        &mut output,
-                        &mut latin,
-                        latin_start,
-                        latin_end,
-                        latin_position,
-                    )?;
-                    position = position.checked_add(1).ok_or_else(position_overflow)?;
-                }
-                self.push(
-                    &mut output,
-                    AnalyzedToken {
-                        term: character.to_string(),
-                        position,
-                        start_offset: offset(start)?,
-                        end_offset: offset(end)?,
-                    },
-                )?;
-                if let Some((previous, previous_start, previous_position)) = previous_cjk {
-                    let mut term =
-                        String::with_capacity(previous.len_utf8() + character.len_utf8());
-                    term.push(previous);
-                    term.push(character);
-                    self.push(
-                        &mut output,
-                        AnalyzedToken {
-                            term,
-                            position: previous_position,
-                            start_offset: offset(previous_start)?,
-                            end_offset: offset(end)?,
-                        },
-                    )?;
-                }
-                previous_cjk = Some((character, start, position));
-                position = position.checked_add(1).ok_or_else(position_overflow)?;
-            } else if character.is_alphanumeric() || matches!(character, '_' | '-') {
-                previous_cjk = None;
-                if latin.is_empty() {
-                    latin_start = start;
-                    latin_position = position;
-                }
-                latin.extend(character.to_lowercase());
-                latin_end = end;
-            } else {
-                previous_cjk = None;
-                if !latin.is_empty() {
-                    flush_latin(
-                        self,
-                        &mut output,
-                        &mut latin,
-                        latin_start,
-                        latin_end,
-                        latin_position,
-                    )?;
-                    position = position.checked_add(1).ok_or_else(position_overflow)?;
-                }
-            }
-        }
-        flush_latin(
-            self,
-            &mut output,
-            &mut latin,
-            latin_start,
-            latin_end,
-            latin_position,
-        )?;
+        })?;
         Ok(output)
     }
 }
@@ -281,11 +262,13 @@ fn position_overflow() -> StableError {
     StableError::new("ANALYZER_POSITION_LIMIT", "token position exceeds u32")
 }
 
-fn shape_token(
+fn shape_term(
     shape: &mut AnalyzerOutputShape,
-    term_bytes: u64,
+    distinct: &mut DistinctTracker,
+    term: &str,
     limits: AnalyzerLimits,
 ) -> Result<()> {
+    let term_bytes = term.len() as u64;
     if term_bytes > u64::from(limits.max_term_bytes) {
         return Err(StableError::new(
             "ANALYZER_TERM_LIMIT",
@@ -304,7 +287,47 @@ fn shape_token(
         .checked_add(term_bytes)
         .ok_or_else(|| shape_overflow("token term byte count"))?;
     shape.maximum_term_bytes = shape.maximum_term_bytes.max(term_bytes);
+    distinct.observe(term)?;
     Ok(())
+}
+
+#[derive(Debug, Default)]
+struct DistinctTracker {
+    terms: BTreeSet<String>,
+    term_bytes: u64,
+    fallback: bool,
+}
+
+impl DistinctTracker {
+    fn observe(&mut self, term: &str) -> Result<()> {
+        if self.fallback || self.terms.contains(term) {
+            return Ok(());
+        }
+        let term_bytes = term.len() as u64;
+        let next_bytes = self
+            .term_bytes
+            .checked_add(term_bytes)
+            .ok_or_else(|| shape_overflow("distinct term byte count"))?;
+        if self.terms.len() == DISTINCT_TRACKER_TERMS || next_bytes > DISTINCT_TRACKER_TERM_BYTES {
+            self.terms.clear();
+            self.term_bytes = 0;
+            self.fallback = true;
+            return Ok(());
+        }
+        self.terms.insert(term.to_owned());
+        self.term_bytes = next_bytes;
+        Ok(())
+    }
+
+    fn finish(self, shape: &mut AnalyzerOutputShape) {
+        if self.fallback {
+            shape.distinct_term_count_upper_bound = shape.token_count;
+            shape.distinct_term_bytes_upper_bound = shape.token_term_bytes;
+        } else {
+            shape.distinct_term_count_upper_bound = self.terms.len() as u64;
+            shape.distinct_term_bytes_upper_bound = self.term_bytes;
+        }
+    }
 }
 
 fn shape_overflow(field: &str) -> StableError {
@@ -412,7 +435,47 @@ mod tests {
                     .unwrap_or(0),
                 "{input}"
             );
+            let distinct = tokens
+                .iter()
+                .map(|token| token.term.as_str())
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                shape.distinct_term_count_upper_bound,
+                distinct.len() as u64,
+                "{input}"
+            );
+            assert_eq!(
+                shape.distinct_term_bytes_upper_bound,
+                distinct.iter().map(|term| term.len() as u64).sum::<u64>(),
+                "{input}"
+            );
         }
+    }
+
+    #[test]
+    fn distinct_shape_falls_back_to_token_bounds_after_the_fixed_cap() {
+        let analyzer = analyzer();
+        let mut input = String::new();
+        for ordinal in 0..=DISTINCT_TRACKER_TERMS {
+            input.push_str(&format!("t{ordinal:04} "));
+        }
+        input.push_str("t0000 t0000");
+        let tokens = analyzer.analyze(&input).unwrap();
+        let shape = analyzer.analyze_output_shape(&input).unwrap();
+        assert_eq!(shape.token_count, tokens.len() as u64);
+        assert_eq!(shape.distinct_term_count_upper_bound, shape.token_count);
+        assert_eq!(
+            shape.distinct_term_bytes_upper_bound,
+            shape.token_term_bytes
+        );
+        assert_eq!(
+            analyzer.output_shape_memory_bound().unwrap(),
+            IndexMemoryEstimate::new(
+                OUTPUT_SHAPE_BASE_MEMORY_BYTES + 2 * u64::from(DEFAULT_LIMITS.max_term_bytes),
+                0,
+            )
+            .unwrap()
+        );
     }
 
     #[test]

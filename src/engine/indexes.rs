@@ -1454,8 +1454,19 @@ fn prepare_index_generation(
         let profiler = provider
             .create_external_profiler(&descriptor, provider_config)
             .map_err(index_error)?;
-        let mut source =
-            EngineExternalDeltaSource::new(state, &descriptor.id, profiler).map_err(index_error)?;
+        let mut source = match profiler {
+            Some(profiler) => {
+                let memory = profiler.memory_bound().map_err(index_error)?;
+                index_memory
+                    .profile_external_source(memory, || {
+                        EngineExternalDeltaSource::new(state, &descriptor.id, Some(profiler))
+                    })
+                    .map_err(index_error)?
+            }
+            None => {
+                EngineExternalDeltaSource::new(state, &descriptor.id, None).map_err(index_error)?
+            }
+        };
         let watermark = cognivium_index_api::IndexWatermark {
             base_seq: CommitSeq(state.commit_seq),
             delta_seq: CommitSeq(state.commit_seq),

@@ -293,12 +293,27 @@ pub struct AnalyzerOutputShape {
     /// Sum of UTF-8 term bytes across all emitted tokens, including duplicates.
     pub token_term_bytes: u64,
     pub maximum_term_bytes: u64,
+    /// Safe upper bound for distinct normalized terms in this input.
+    pub distinct_term_count_upper_bound: u64,
+    /// Safe upper bound for UTF-8 bytes of those distinct normalized terms.
+    pub distinct_term_bytes_upper_bound: u64,
 }
 
 impl AnalyzerOutputShape {
     pub fn validate(self) -> Result<Self> {
-        if (self.token_count == 0) != (self.token_term_bytes == 0 && self.maximum_term_bytes == 0)
+        let empty = self.token_count == 0;
+        if empty
+            != (self.token_term_bytes == 0
+                && self.maximum_term_bytes == 0
+                && self.distinct_term_count_upper_bound == 0
+                && self.distinct_term_bytes_upper_bound == 0)
+            || (!empty
+                && (self.distinct_term_count_upper_bound == 0
+                    || self.distinct_term_bytes_upper_bound == 0))
             || self.maximum_term_bytes > self.token_term_bytes
+            || self.distinct_term_count_upper_bound > self.token_count
+            || self.distinct_term_bytes_upper_bound > self.token_term_bytes
+            || self.maximum_term_bytes > self.distinct_term_bytes_upper_bound
         {
             return Err(StableError::new(
                 "ANALYZER_OUTPUT_SHAPE",
@@ -317,6 +332,10 @@ pub trait Analyzer: Send + Sync + std::fmt::Debug {
 
     fn analyze_output_shape(&self, _text: &str) -> Result<AnalyzerOutputShape> {
         Err(memory::contract_required("analyzer output shape"))
+    }
+
+    fn output_shape_memory_bound(&self) -> Result<memory::IndexMemoryEstimate> {
+        Err(memory::contract_required("analyzer output shape memory"))
     }
 
     fn analyze_memory(&self, _text: &str) -> Result<memory::IndexMemoryEstimate> {
@@ -914,6 +933,47 @@ mod tests {
                 .code,
             "ANALYZER_UNAVAILABLE"
         );
+    }
+
+    #[test]
+    fn analyzer_output_shape_rejects_distinct_underreport_and_empty_mismatch() {
+        AnalyzerOutputShape {
+            token_count: 3,
+            token_term_bytes: 12,
+            maximum_term_bytes: 6,
+            distinct_term_count_upper_bound: 2,
+            distinct_term_bytes_upper_bound: 9,
+        }
+        .validate()
+        .unwrap();
+        for invalid in [
+            AnalyzerOutputShape {
+                token_count: 1,
+                token_term_bytes: 4,
+                maximum_term_bytes: 4,
+                distinct_term_count_upper_bound: 0,
+                distinct_term_bytes_upper_bound: 0,
+            },
+            AnalyzerOutputShape {
+                token_count: 2,
+                token_term_bytes: 4,
+                maximum_term_bytes: 3,
+                distinct_term_count_upper_bound: 1,
+                distinct_term_bytes_upper_bound: 2,
+            },
+            AnalyzerOutputShape {
+                token_count: 0,
+                token_term_bytes: 0,
+                maximum_term_bytes: 0,
+                distinct_term_count_upper_bound: 1,
+                distinct_term_bytes_upper_bound: 1,
+            },
+        ] {
+            assert_eq!(
+                invalid.validate().unwrap_err().code,
+                "ANALYZER_OUTPUT_SHAPE"
+            );
+        }
     }
 
     #[test]

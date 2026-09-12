@@ -86,6 +86,8 @@ impl ExternalBuildProjection {
 /// Constant-space observer created by an index provider for the authoritative
 /// source-shape pass.
 pub trait ExternalBuildProfiler: Debug + Send {
+    fn memory_bound(&self) -> Result<IndexMemoryEstimate>;
+
     fn observe(&mut self, delta: &IndexDelta) -> Result<()>;
 
     fn finish(self: Box<Self>, source: ExternalBuildSourceShape)

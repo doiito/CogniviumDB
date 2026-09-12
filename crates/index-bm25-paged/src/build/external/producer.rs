@@ -164,6 +164,14 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
             .map_err(|_| limit("external spill run count exceeds u32"))?;
         let merged = merge_runs(spilled.runs, &mut workspace, spec, plan)?;
         let outcome = self.emit_final(&mut workspace, spec, merged)?;
+        if let Some(projection) = &projection
+            && (outcome.directory_records > projection.maximum_auxiliary_records
+                || outcome.directory_payload_bytes > projection.maximum_auxiliary_payload_bytes)
+        {
+            return Err(contract(
+                "external directory output changed after its authority profile",
+            ));
+        }
         if workspace.has_scratch() {
             return Err(contract(
                 "external builder retained scratch after final emission",
@@ -235,7 +243,8 @@ impl PagedExternalBuilder {
             &self.resources.page_codecs,
             |entry| directory_spiller.push(entry),
         )?;
-        let (directory_runs, directory_entries) = directory_spiller.finish()?;
+        let (directory_runs, directory_entries, directory_payload_bytes) =
+            directory_spiller.finish()?;
         if directory_entries != data_plan.directory_entry_count {
             return Err(corrupt("directory spill count disagrees with data layout"));
         }
@@ -296,6 +305,8 @@ impl PagedExternalBuilder {
             data: data_plan,
             merge_passes,
             run_chain_digest: chain,
+            directory_records: directory_entries,
+            directory_payload_bytes,
         })
     }
 
@@ -337,6 +348,8 @@ struct BuildOutcome {
     data: DataStreamSummary,
     merge_passes: u16,
     run_chain_digest: Digest,
+    directory_records: u64,
+    directory_payload_bytes: u64,
 }
 
 #[derive(Debug)]

@@ -196,6 +196,10 @@ impl Database {
             index_artifact_load_memory_rejections: artifact_load_memory.rejections,
             index_provider_memory: index_provider_memory.memory,
             index_provider_build_memory_admissions_total: index_provider_memory.build_admissions,
+            index_provider_external_profile_admissions_total: index_provider_memory
+                .external_profile_admissions,
+            index_provider_external_profile_rejections_total: index_provider_memory
+                .external_profile_rejections,
             index_provider_external_build_admissions_total: index_provider_memory
                 .external_build_admissions,
             index_provider_external_build_rejections_total: index_provider_memory

@@ -75,19 +75,24 @@ impl PagedFullTextProfiler {
         let document = delta.resource_id.as_str().len() as u64;
         let posting_fixed = checked_add(RECORD_PREFIX_BYTES, checked_add(tenant, document)?)?;
         let posting_bytes = checked_add(
-            checked_mul(
-                shape.token_count,
-                checked_add(posting_fixed, MAX_POSITION_VARINT_BYTES)?,
+            checked_add(
+                checked_mul(shape.distinct_term_count_upper_bound, posting_fixed)?,
+                shape.distinct_term_bytes_upper_bound,
             )?,
-            shape.token_term_bytes,
+            checked_mul(shape.token_count, MAX_POSITION_VARINT_BYTES)?,
         )?;
         let document_fixed = checked_add(RECORD_PREFIX_BYTES, checked_add(tenant, document)?)?;
         let document_bytes = checked_add(
             document_fixed,
-            checked_add(checked_mul(shape.token_count, 2)?, shape.token_term_bytes)?,
+            checked_add(
+                checked_mul(shape.distinct_term_count_upper_bound, 2)?,
+                shape.distinct_term_bytes_upper_bound,
+            )?,
         )?;
-        self.primary_records =
-            checked_add(self.primary_records, checked_add(shape.token_count, 1)?)?;
+        self.primary_records = checked_add(
+            self.primary_records,
+            checked_add(shape.distinct_term_count_upper_bound, 1)?,
+        )?;
         self.primary_payload_bytes = checked_add(
             self.primary_payload_bytes,
             checked_add(posting_bytes, document_bytes)?,
@@ -100,7 +105,7 @@ impl PagedFullTextProfiler {
             .primary_record_bytes
             .max(maximum_posting.max(document_bytes));
         let delta_bytes = index_delta_memory_bytes(delta)?;
-        let batch_records = checked_add(shape.token_count, 1)?;
+        let batch_records = checked_add(shape.distinct_term_count_upper_bound, 1)?;
         let batch_payload = checked_add(posting_bytes, document_bytes)?;
         let batch_memory = checked_add(
             checked_add(checked_mul(batch_payload, 2)?, delta_bytes)?,
@@ -110,13 +115,18 @@ impl PagedFullTextProfiler {
 
         let directory_fixed = checked_add(RECORD_PREFIX_BYTES, DIRECTORY_VALUE_BYTES)?;
         let term_directory_bytes = checked_add(
-            checked_mul(shape.token_count, checked_add(directory_fixed, tenant)?)?,
-            shape.token_term_bytes,
+            checked_mul(
+                shape.distinct_term_count_upper_bound,
+                checked_add(directory_fixed, tenant)?,
+            )?,
+            shape.distinct_term_bytes_upper_bound,
         )?;
         let document_directory = checked_add(directory_fixed, checked_add(tenant, document)?)?;
         let tenant_directory = checked_add(directory_fixed, tenant)?;
-        self.auxiliary_records =
-            checked_add(self.auxiliary_records, checked_add(shape.token_count, 2)?)?;
+        self.auxiliary_records = checked_add(
+            self.auxiliary_records,
+            checked_add(shape.distinct_term_count_upper_bound, 2)?,
+        )?;
         self.auxiliary_payload_bytes = checked_add(
             self.auxiliary_payload_bytes,
             checked_add(
@@ -133,6 +143,10 @@ impl PagedFullTextProfiler {
 }
 
 impl ExternalBuildProfiler for PagedFullTextProfiler {
+    fn memory_bound(&self) -> Result<cognivium_index_api::memory::IndexMemoryEstimate> {
+        self.analyzer.output_shape_memory_bound()
+    }
+
     fn observe(&mut self, delta: &IndexDelta) -> Result<()> {
         self.source_records = checked_add(self.source_records, 1)?;
         self.source_bytes = checked_add(self.source_bytes, index_delta_memory_bytes(delta)?)?;

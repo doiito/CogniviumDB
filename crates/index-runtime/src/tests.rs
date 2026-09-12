@@ -861,6 +861,37 @@ fn external_seed(descriptor: &IndexDescriptor) -> ArtifactManifestSeed {
 }
 
 #[test]
+fn external_profile_memory_rejects_before_work_and_releases_on_unwind() {
+    let calls = AtomicU64::new(0);
+    let runtime = IndexMemoryRuntime::isolated(1_024);
+    let error = runtime
+        .profile_external_source(IndexMemoryEstimate::new(513, 0).unwrap(), || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.code, "INDEX_MEMORY");
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(runtime.snapshot().external_profile_rejections, 1);
+    assert_eq!(runtime.snapshot().memory.used, 0);
+
+    let runtime = IndexMemoryRuntime::isolated(2_048);
+    let observed = runtime.clone();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = runtime.profile_external_source(
+            IndexMemoryEstimate::new(1_024, 0).unwrap(),
+            || -> Result<()> {
+                assert_eq!(observed.snapshot().memory.used, 1_536);
+                panic!("profile panic")
+            },
+        );
+    }));
+    assert!(panic.is_err());
+    assert_eq!(runtime.snapshot().external_profile_admissions, 1);
+    assert_eq!(runtime.snapshot().memory.used, 0);
+}
+
+#[test]
 fn external_build_is_admitted_through_publication_and_releases_operation_memory() {
     let runtime = IndexMemoryRuntime::isolated(2_048);
     let provider = external_provider();

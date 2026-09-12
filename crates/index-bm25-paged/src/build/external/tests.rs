@@ -253,8 +253,10 @@ fn chunks_and_multi_pass_merge_are_sorted_verified_and_scratch_bounded() {
         |entry| directory_spiller.push(entry),
     )
     .unwrap();
-    let (directory_runs, directory_entries) = directory_spiller.finish().unwrap();
+    let (directory_runs, directory_entries, directory_payload_bytes) =
+        directory_spiller.finish().unwrap();
     assert_eq!(directory_entries, data.directory_entry_count);
+    assert!(directory_payload_bytes > 0);
     let directory = merge_runs(directory_runs, &mut workspace, spec, build_plan)
         .unwrap()
         .unwrap();

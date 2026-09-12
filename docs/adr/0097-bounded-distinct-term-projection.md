@@ -1,6 +1,6 @@
 # ADR-0097：有界Distinct-Term输出证明与目录容量收紧
 
-- 状态：Accepted；设计冻结，尚未实施
+- 状态：Accepted；实现与20k预检完成，clean-tree证据待生成
 - 日期：2026-09-13
 - 关联：ADR-0081、ADR-0093、ADR-0095、ADR-0096
 
@@ -29,9 +29,9 @@ Analyzer另声明`output_shape_memory_bound`。默认实现失败关闭，避免
 2. 未超过双上限时返回exact distinct计数与字节；
 3. 任一上限将被超过时立即清空set并进入fallback，最终返回token计数与字节；
 4. 每个文档结束即释放tracker，内存与数据库文档数、全局term数无关；
-5. profiler声明2 MiB零retained峰值，Engine在权威shape pass之前从共享Index父池准入，成功、错误和unwind都归还。
+5. profiler声明`2 MiB + 2 × min(max_input_bytes, max_term_bytes)`的零retained峰值，Engine在权威shape pass之前从共享Index父池准入，成功、错误和unwind都归还。
 
-2 MiB合同覆盖256 KiB term payload、4,096个String/树节点的保守owner开销、Latin规范化缓冲和scanner状态。实现不得依赖allocator实际容量小于该上界；超出跟踪上限走安全回退，不得返回部分set计数。
+2 MiB固定部分覆盖256 KiB term payload、4,096个String/树节点的保守owner开销和scanner状态；另按Latin规范化缓冲的最坏扩容单独计费。实现不得依赖allocator实际容量小于该上界；超出跟踪上限走安全回退，不得返回部分set计数。
 
 ## 分页全文推导
 
@@ -68,3 +68,10 @@ Projection仍绑定Provider、规范化配置、source snapshot/count/bytes和�
 先增加shape精确/回退边界、materialized token等价、内存拒绝零source读取和unwind归零测试；再覆盖分页全文公式、目录实际复核篡改与既有输出逐字节不变。通过全工作区测试、strict Clippy、production build、架构/正式文档和E2E后，在`/dev-data`重跑ADR-0096默认矩阵。
 
 必须保持四类artifact、run-chain和查询摘要与`b52be9a`报告一致；所有计划继续覆盖实际值。目标是将`multilingual_long`计划/实际workspace降到10倍以内；若安全上界仍超过10倍则记录原因并继续优化，不能删除证明字段或按观测比例放宽。该复测不是物理HDD延迟或SIMD/`io_uring`启用依据。
+
+## 实施记录
+
+- `AnalyzerOutputShape`已增加distinct计数/字节上界和完整一致性校验；Unicode materialized与shape路径改由同一scanner驱动。4,096-term/256 KiB exact set越界后整组回退token上界，并有精确值、回退边界和内存合同测试。
+- `ExternalBuildProfiler`新增临时内存合同。`index-runtime`在Engine权威source shape pass前从共享父池预留，暴露profile admission/rejection；容量拒绝不执行闭包，错误和unwind均归零。标准配置声明峰值为2,105,344 B、retained为0。
+- 分页全文主run和目录run公式已改用逐文档distinct上界；`DirectorySpiller`增加checked的实际record/payload计数，builder在发布前同时复核主与目录输出。测试覆盖目录Projection低报时零可见generation。
+- `/dev-data`的20k×四类、双10k dirty-tree预检通过。相对`b52be9a`报告，hot workspace计划由5,743,352,736降至2,967,132,736 B（-48.34%），multilingual由14,456,072,736降至681,372,736 B（-95.29%）且计划/实际降至6.68倍；unique与Delete/Noop不变。四类artifact、run-chain、查询摘要及并发receipt逐项相同，并发重叠容量由5,758,034,080降至2,981,814,080 B。

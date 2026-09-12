@@ -474,7 +474,7 @@ fn external_build_publishes_reopens_and_matches_buffered_bits_for_all_codecs() {
 }
 
 #[test]
-fn external_projection_uses_shape_proof_when_input_heuristic_is_smaller() {
+fn external_distinct_projection_tightens_repeated_multilingual_shape() {
     let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
     let records = (0..200_u64)
         .map(|ordinal| {
@@ -501,8 +501,10 @@ fn external_projection_uses_shape_proof_when_input_heuristic_is_smaller() {
         )
         .unwrap();
 
-    assert!(selected.maximum_workspace_bytes > conservative.maximum_workspace_bytes);
-    assert!(selected.maximum_runs > conservative.maximum_runs);
+    assert!(
+        source.projection().unwrap().maximum_primary_records < source.shape().maximum_records * 100
+    );
+    assert!(selected.maximum_workspace_bytes < conservative.maximum_workspace_bytes);
 }
 
 #[test]
@@ -645,6 +647,45 @@ fn profiled_external_build_rejects_source_digest_change_without_publication() {
     let mut source = ExternalSource::new(changed, CommitSeq(1));
     assert_eq!(source.shape, profiled.shape);
     source.projection = profiled.projection;
+    let watermark = IndexWatermark {
+        base_seq: CommitSeq(1),
+        delta_seq: CommitSeq(1),
+        schema_generation: Generation(0),
+        policy_generation: Generation(0),
+    };
+    let error = runtime
+        .build_external_and_publish(
+            &provider,
+            descriptor.clone(),
+            &normalized,
+            &store,
+            seed(&descriptor, watermark),
+            &mut source,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "PAGED_FULLTEXT_EXTERNAL_CONTRACT");
+    assert!(
+        !store
+            .contains(&ArtifactKey {
+                index_id: descriptor.id,
+                generation: descriptor.generation,
+            })
+            .unwrap()
+    );
+}
+
+#[test]
+fn profiled_external_build_rejects_directory_projection_underreport_without_publication() {
+    let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let runtime = IndexMemoryRuntime::isolated(512 * 1024 * 1024);
+    let records = vec![delta(1, "tenant-a", "doc", "alpha beta alpha")];
+    let mut source =
+        ExternalSource::new_profiled(records, CommitSeq(1), &provider, &descriptor, &normalized);
+    let projection = source.projection.as_mut().unwrap();
+    projection.maximum_auxiliary_records = 1;
+    projection.maximum_auxiliary_payload_bytes = projection.maximum_auxiliary_record_bytes;
     let watermark = IndexWatermark {
         base_seq: CommitSeq(1),
         delta_seq: CommitSeq(1),
