@@ -60,9 +60,9 @@ struct DataShape {
 }
 
 #[derive(Debug)]
-struct EncodedPage {
-    bytes: Vec<u8>,
-    compressed: bool,
+pub(super) struct EncodedPage {
+    pub(super) bytes: Vec<u8>,
+    pub(super) compressed: bool,
 }
 
 #[derive(Debug)]
@@ -606,7 +606,7 @@ fn record_page(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn encode_page(
+pub(super) fn encode_page(
     encoders: &mut PageCodecEncoderPool,
     config: &PagedFullTextConfig,
     kind: EntryKind,
@@ -720,7 +720,7 @@ fn encode_payload(
     }
 }
 
-fn encode_header(
+pub(super) fn encode_header(
     output: &mut [u8],
     page_count: u64,
     document_count: u64,
@@ -967,7 +967,7 @@ fn decode_page(
     Ok(decoded)
 }
 
-fn encode_posting(posting: &Posting) -> Result<Vec<u8>> {
+pub(super) fn encode_posting(posting: &Posting) -> Result<Vec<u8>> {
     if posting.document_id.is_empty()
         || posting.document_id.len() > MAX_STRING_BYTES
         || posting.positions.is_empty()
@@ -1043,7 +1043,7 @@ fn decode_posting(reader: &mut SliceReader<'_>, with_positions: bool) -> Result<
     })
 }
 
-fn encode_document(
+pub(super) fn encode_document(
     id: &str,
     document: &cognivium_index_bm25_core::IndexedDocument,
 ) -> Result<Vec<u8>> {

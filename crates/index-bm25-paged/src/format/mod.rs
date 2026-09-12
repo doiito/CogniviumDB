@@ -1,5 +1,7 @@
 mod bytes;
 mod data;
+#[cfg(test)]
+mod data_stream;
 mod directory;
 
 pub(crate) use bytes::read_source_vec;

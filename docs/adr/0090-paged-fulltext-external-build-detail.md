@@ -95,3 +95,8 @@ final emitter不得重新读取已写final文件，也不得构建全量`MemoryB
 - 不把source input bytes误当作Analyzer输出的严格膨胀上界；
 - 不在final写完后整文件回读来掩盖stream emitter缺少增量校验；
 - 不在Provider中绑定Linux专用I/O，后端优化只能通过现有source/workspace抽象替换。
+
+## 实施记录
+
+- 2026-09-12：完成步骤4a的测试域基础设施。tagged Posting/Document/tombstone记录、规范delta-varint、run header/page/footer、页CRC、payload BLAKE3、冻结config/snapshot、严格key顺序、chunk charge/spill、2路多轮归并、跨run重复拒绝和受计划约束的workspace账本共通过8项定向测试。
+- 同日完成data流式发射原型：最终run的layout pass不写final，emit pass顺序生成header与页面；Raw配置下与buffered canonical writer的data文件逐字节相同，term/document/tenant目录项逐项相同。上述模块暂受`cfg(test)`约束；digest-key目录外排、三文件final、receipt与Runtime持久E2E完成前不声明External build mode，也不暴露半完成生产入口。
