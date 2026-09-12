@@ -686,4 +686,6 @@ multilingual的141.76倍表明当前以token数代替distinct term数推导目�
 
 Provider现公开总构建及plan复核、source spill、source merge、目录布局、目录merge、final发射/复核/回收六个墙钟账本。计量只发生在阶段边界，明确排除Runtime准入、Store容量/Manifest/fsync/rename及Engine Catalog提交；因此不得把Provider总时间解释为端到端发布延迟。真实多run健康和故障矩阵已关闭计数、阶段归因、unwind语义与Engine透传功能门禁。
 
-尚未产生性能裁决报告。正式消融必须在`/dev-data`持久路径用相同输入、格式、durability、制品摘要和I/O账本交替执行metrics开/关至少30对，并要求P95墙钟与CPU时间回归95%区间上界均不超过1%。在该门禁完成前，不声明计量开销达标，也不依据当前阶段数据启用压缩、自定义SIMD、Direct I/O或`io_uring`；之后仍需指定物理HDD和原生x86-64/ARM64验证。
+首轮clean-tree报告在`/dev/sdd1`上的持久虚拟ext4执行1,000文档真实多run构建30对，绑定`d084131`。60次的watermark、verification、receipt、workspace读写调用/字节和三文件摘要完全相同。CPU ticks的enabled相对disabled均值为-0.026%、95%区间[-0.948%, 0.897%]，P95同为49 ticks；wall P50分别为615.97/622.54 ms，但enabled一次6.306 s非CPU长尾把P95推至777.56 ms，对disabled的698.06 ms回归11.39%，配对wall区间上界95.12%。因此1%组合门禁明确失败，不删除长尾、不把CPU通过冒充总体通过。
+
+原始证据见[阶段指标消融报告](performance-reports/2026-09-13-paged-fulltext-build-metrics-ablation.json)，SHA-256为`c058e66bbf1624c722d2916b9b1e40d72571e14770c3167a709fbd514517bd5d`。下一轮先让报告保留每个enabled样本的六阶段分布，再在独占runner/指定物理介质用相同门槛复测；当前结果不声明计量wall开销达标，也不据此启用压缩、自定义SIMD、Direct I/O或`io_uring`，原生x86-64/ARM64验证仍需分别完成。

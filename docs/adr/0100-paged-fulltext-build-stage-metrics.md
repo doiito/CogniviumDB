@@ -1,6 +1,6 @@
 # ADR-0100：分页全文构建阶段性能账本
 
-- 状态：Accepted；实现与功能门禁完成，性能消融待完成
+- 状态：Accepted；实现与功能门禁完成，首轮虚拟盘消融未通过wall门禁
 - 日期：2026-09-13
 - 关联：ADR-0048、ADR-0059、ADR-0067、ADR-0083、ADR-0092、ADR-0094、ADR-0099
 
@@ -70,4 +70,8 @@ Rust unwind沿用现有传播合同：RAII资源仍释放，但不承诺执行�
 
 真实多run健康构建证明六阶段全部完成且阶段时间总和不超过Provider总时间加微秒向上取整余量。ADR-0099的13个可恢复错误逐例证明总失败增加且至少一个实际阶段失败增加；unwind继续传播，total/stage attempt可见但completion/failure不伪造，owned staging和资源仍由既有RAII清理。相关crate、全工作区、strict Clippy、production build、架构/正式文档和E2E门禁均须通过后提交。
 
-30对metrics开/关消融基准已经实现：`benchmark-internals`仅允许测试构造no-op recorder，不改变默认生产路径；每对交替执行相同真实多run External构建和耐久发布，逐次比较watermark、verification、receipt、workspace I/O账本及三文件摘要。正式报告尚未执行，因此本ADR当前只授权用阶段分布选择下一项候选实验，不声明计量开销已低于1%，也不授权改变Raw默认、启用scratch压缩、自定义SIMD、Direct I/O或`io_uring`。
+30对metrics开/关消融基准已经实现：`benchmark-internals`仅允许测试构造no-op recorder，不改变默认生产路径；每对交替执行相同真实多run External构建和耐久发布，逐次比较watermark、verification、receipt、workspace I/O账本及三文件摘要。
+
+首轮clean-tree持久虚拟ext4报告绑定`d084131`。全部60次构建的三文件摘要、receipt和workspace I/O账本相同；CPU相对变化均值为-0.026%，95%区间上界0.897%，经验P95无回归，单独CPU门槛通过。wall P50从622.54 ms降至615.97 ms，但enabled出现一次6.306 s的非CPU长尾，导致wall P95回归11.39%、配对区间上界95.12%，所以正式组合门禁失败。该结果不能证明计量造成长尾，也不能在未受控虚拟盘上删去样本或放宽1%阈值；当前仍不声明计量开销全面达标。
+
+下一轮测量设计冻结为：报告保存每个enabled样本的六阶段分布，使长尾能归属到CPU阶段或Store耐久I/O；组合门禁继续失败关闭，不以CPU通过替代wall通过。只有独占runner/指定物理介质上的同规则复测通过才能关闭wall门禁。当前证据也不授权改变Raw默认、启用scratch压缩、自定义SIMD、Direct I/O或`io_uring`。

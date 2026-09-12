@@ -55,7 +55,7 @@ ADR-0098补充“索引外部构建”容量证据：Projection驱动的run内�
 
 ADR-0099关闭分页BM25的Provider专项逻辑故障矩阵：真实多run builder与Store组合覆盖13个source/scratch/final错误及1个unwind，旧generation始终可读、新generation不可见、owned staging清理且资源归零，随后健康重建成功。真实ENOSPC/设备写回故障、断电、物理HDD、原生ARM64及长期混合干扰仍保持未完成。
 
-ADR-0100补充分页BM25 Provider内部构建阶段可观测性：既有Engine `paged_fulltext_io`快照兼容增加总账本及plan复核、source spill、source merge、目录布局、目录merge、final发射/复核/回收六阶段attempt/completion/failure/累计与最大微秒。真实多run健康、13个普通错误、1个unwind和Engine重启E2E已证明低频计量、错误归因与进程内语义；30对开关消融、物理HDD和原生双架构性能仍未完成，不能据此改变算法默认。
+ADR-0100补充分页BM25 Provider内部构建阶段可观测性：既有Engine `paged_fulltext_io`快照兼容增加总账本及plan复核、source spill、source merge、目录布局、目录merge、final发射/复核/回收六阶段attempt/completion/failure/累计与最大微秒。真实多run健康、13个普通错误、1个unwind和Engine重启E2E已证明低频计量、错误归因与进程内语义；clean-tree虚拟ext4 30对消融的CPU区间上界0.897%通过单项门槛，但一次6.306 s非CPU长尾令wall组合门禁失败。逐样本阶段诊断、受控物理HDD和原生双架构性能仍未完成，不能据此改变算法默认。
 
 ## 完成规则
 
