@@ -92,12 +92,24 @@ struct PageHeader<'a> {
     decoded_crc32: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct DataPlan {
     pub(crate) record_count: u64,
+    pub(crate) tenant_count: u64,
     pub(crate) page_count: u64,
     pub(crate) payload_bytes: u64,
     pub(crate) page_header_bytes: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct DataPlanAccumulator {
+    config: PagedVectorConfig,
+    plan: DataPlan,
+    current_tenant: Option<String>,
+    page_payload_bytes: usize,
+    first_resource: Option<String>,
+    last_resource: Option<String>,
+    previous: Option<DocumentKey>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -286,9 +298,12 @@ pub(crate) fn write_data_cursor(
             .checked_add(1)
             .ok_or_else(|| limit("tenant count overflow"))?;
     }
-    if record_count != plan.record_count || page_count != plan.page_count {
+    if record_count != plan.record_count
+        || tenant_count != plan.tenant_count
+        || page_count != plan.page_count
+    {
         return Err(corrupt(
-            "planned and emitted data record or page counts disagree",
+            "planned and emitted data record, tenant, or page counts disagree",
         ));
     }
     if tenant_count > config.max_tenants {
@@ -683,98 +698,108 @@ pub(crate) fn plan_data_cursor(
     cursor: &mut dyn OrderedRecordCursor,
     config: &PagedVectorConfig,
 ) -> Result<DataPlan> {
-    let mut record_count = 0_u64;
-    let mut pages = 0_u64;
-    let mut total_payload_bytes = 0_u64;
-    let mut page_header_bytes = 0_u64;
-    let mut current_tenant = None::<String>;
-    let mut payload_bytes = 0_usize;
-    let mut first_resource = None::<String>;
-    let mut last_resource = None::<String>;
-    let mut previous = None::<DocumentKey>;
+    let mut accumulator = DataPlanAccumulator::new(config);
     while cursor.advance()? {
         let (key, _) = cursor.current()?;
-        validate_cursor_order(key, previous.as_ref())?;
-        let record_bytes = encoded_record_bytes(config, key)?;
-        total_payload_bytes = total_payload_bytes
-            .checked_add(record_bytes as u64)
-            .ok_or_else(|| limit("maximum data payload bytes overflow"))?;
-        record_count = record_count
-            .checked_add(1)
-            .ok_or_else(|| limit("planned record count overflow"))?;
-        if current_tenant.as_deref() != Some(key.tenant.as_str()) {
-            if payload_bytes != 0 {
-                finish_planned_page(
-                    &mut pages,
-                    &mut page_header_bytes,
-                    first_resource.as_deref(),
-                    last_resource.as_deref(),
-                )?;
-            }
-            current_tenant = Some(key.tenant.clone());
-            payload_bytes = 0;
-            first_resource = None;
-        }
-        if payload_bytes != 0
-            && payload_bytes
-                .checked_add(record_bytes)
-                .is_none_or(|bytes| bytes > config.data_page_bytes)
-        {
-            finish_planned_page(
-                &mut pages,
-                &mut page_header_bytes,
-                first_resource.as_deref(),
-                last_resource.as_deref(),
-            )?;
-            payload_bytes = 0;
-            first_resource = None;
-        }
-        first_resource.get_or_insert_with(|| key.id.clone());
-        last_resource = Some(key.id.clone());
-        payload_bytes = payload_bytes
-            .checked_add(record_bytes)
-            .ok_or_else(|| limit("planned page payload overflow"))?;
-        previous = Some(key.clone());
+        accumulator.push(key)?;
     }
-    if payload_bytes != 0 {
-        finish_planned_page(
-            &mut pages,
-            &mut page_header_bytes,
-            first_resource.as_deref(),
-            last_resource.as_deref(),
-        )?;
-    }
-    if record_count > config.max_documents {
-        return Err(limit("planned record count exceeds configured limit"));
-    }
-    if pages > config.max_pages {
-        return Err(limit("planned page count exceeds configured limit"));
-    }
-    Ok(DataPlan {
-        record_count,
-        page_count: pages,
-        payload_bytes: total_payload_bytes,
-        page_header_bytes,
-    })
+    accumulator.finish()
 }
 
-fn finish_planned_page(
-    pages: &mut u64,
-    page_header_bytes: &mut u64,
-    first_resource: Option<&str>,
-    last_resource: Option<&str>,
-) -> Result<()> {
-    let first_resource =
-        first_resource.ok_or_else(|| corrupt("non-empty planned page has no first resource ID"))?;
-    let last_resource =
-        last_resource.ok_or_else(|| corrupt("non-empty planned page has no last resource ID"))?;
-    *pages = pages
-        .checked_add(1)
-        .ok_or_else(|| limit("planned page count overflow"))?;
-    *page_header_bytes = page_header_bytes
-        .checked_add(fenced_page_header_bytes(first_resource, last_resource)? as u64)
-        .ok_or_else(|| limit("planned page header bytes overflow"))?;
-    Ok(())
+impl DataPlanAccumulator {
+    pub(crate) fn new(config: &PagedVectorConfig) -> Self {
+        Self {
+            config: config.clone(),
+            plan: DataPlan::default(),
+            current_tenant: None,
+            page_payload_bytes: 0,
+            first_resource: None,
+            last_resource: None,
+            previous: None,
+        }
+    }
+
+    pub(crate) fn push(&mut self, key: &DocumentKey) -> Result<()> {
+        validate_cursor_order(key, self.previous.as_ref())?;
+        let record_bytes = encoded_record_bytes(&self.config, key)?;
+        self.plan.payload_bytes = self
+            .plan
+            .payload_bytes
+            .checked_add(record_bytes as u64)
+            .ok_or_else(|| limit("maximum data payload bytes overflow"))?;
+        self.plan.record_count = self
+            .plan
+            .record_count
+            .checked_add(1)
+            .ok_or_else(|| limit("planned record count overflow"))?;
+        if self.current_tenant.as_deref() != Some(key.tenant.as_str()) {
+            self.finish_page()?;
+            self.plan.tenant_count = self
+                .plan
+                .tenant_count
+                .checked_add(1)
+                .ok_or_else(|| limit("planned tenant count overflow"))?;
+            self.current_tenant = Some(key.tenant.clone());
+        }
+        if self.page_payload_bytes != 0
+            && self
+                .page_payload_bytes
+                .checked_add(record_bytes)
+                .is_none_or(|bytes| bytes > self.config.data_page_bytes)
+        {
+            self.finish_page()?;
+        }
+        self.first_resource.get_or_insert_with(|| key.id.clone());
+        self.last_resource = Some(key.id.clone());
+        self.page_payload_bytes = self
+            .page_payload_bytes
+            .checked_add(record_bytes)
+            .ok_or_else(|| limit("planned page payload overflow"))?;
+        self.previous = Some(key.clone());
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self) -> Result<DataPlan> {
+        self.finish_page()?;
+        if self.plan.record_count > self.config.max_documents {
+            return Err(limit("planned record count exceeds configured limit"));
+        }
+        if self.plan.tenant_count > self.config.max_tenants {
+            return Err(limit("planned tenant count exceeds configured limit"));
+        }
+        if self.plan.page_count > self.config.max_pages {
+            return Err(limit("planned page count exceeds configured limit"));
+        }
+        Ok(self.plan)
+    }
+
+    fn finish_page(&mut self) -> Result<()> {
+        if self.page_payload_bytes == 0 {
+            return Ok(());
+        }
+        let first_resource = self
+            .first_resource
+            .as_deref()
+            .ok_or_else(|| corrupt("non-empty planned page has no first resource ID"))?;
+        let last_resource = self
+            .last_resource
+            .as_deref()
+            .ok_or_else(|| corrupt("non-empty planned page has no last resource ID"))?;
+        self.plan.page_count = self
+            .plan
+            .page_count
+            .checked_add(1)
+            .ok_or_else(|| limit("planned page count overflow"))?;
+        self.plan.page_header_bytes = self
+            .plan
+            .page_header_bytes
+            .checked_add(fenced_page_header_bytes(first_resource, last_resource)? as u64)
+            .ok_or_else(|| limit("planned page header bytes overflow"))?;
+        self.page_payload_bytes = 0;
+        self.first_resource = None;
+        self.last_resource = None;
+        Ok(())
+    }
 }
 
 fn validate_cursor_order(key: &DocumentKey, previous: Option<&DocumentKey>) -> Result<()> {

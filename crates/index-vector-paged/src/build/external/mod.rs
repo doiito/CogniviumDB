@@ -1,4 +1,5 @@
 pub(crate) mod chunk;
+pub(crate) mod final_data;
 pub(crate) mod merge;
 pub(crate) mod plan;
 pub(crate) mod run;

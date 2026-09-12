@@ -9,6 +9,7 @@ use cognivium_index_api::{ArtifactByteSource, ArtifactFileEmitter, VectorMetric}
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
 use crate::config::MAX_STRING_BYTES;
+use crate::format::{DataPlan, DataPlanAccumulator};
 use crate::model::DocumentKey;
 
 const FILE_MAGIC: &[u8; 8] = b"CVPVRUN1";
@@ -118,6 +119,8 @@ pub(crate) struct RunEmitter {
     maximum_bytes: u64,
     source: Option<Box<dyn RunRecordSource>>,
     summary: Option<RunSummary>,
+    data_planner: Option<DataPlanAccumulator>,
+    data_plan: Option<DataPlan>,
 }
 
 impl RunEmitter {
@@ -143,11 +146,28 @@ impl RunEmitter {
             maximum_bytes: maximum_run_bytes(spec, maximum_records)?,
             source: Some(source),
             summary: None,
+            data_planner: None,
+            data_plan: None,
         })
+    }
+
+    pub(crate) fn new_with_data_plan(
+        spec: RunSpec,
+        maximum_records: u64,
+        source: Box<dyn RunRecordSource>,
+        config: &crate::PagedVectorConfig,
+    ) -> Result<Self> {
+        let mut emitter = Self::new(spec, maximum_records, source)?;
+        emitter.data_planner = Some(DataPlanAccumulator::new(config));
+        Ok(emitter)
     }
 
     pub(crate) fn summary(&self) -> Option<&RunSummary> {
         self.summary.as_ref()
+    }
+
+    pub(crate) fn data_plan(&self) -> Option<DataPlan> {
+        self.data_plan
     }
 }
 
@@ -168,8 +188,12 @@ impl ArtifactFileEmitter for RunEmitter {
             self.spec,
             self.maximum_records,
             source.as_mut(),
+            self.data_planner.as_mut(),
             output,
         )?);
+        if let Some(planner) = self.data_planner.take() {
+            self.data_plan = Some(planner.finish()?);
+        }
         Ok(())
     }
 }
@@ -178,6 +202,7 @@ fn write_run(
     spec: RunSpec,
     maximum_records: u64,
     source: &mut dyn RunRecordSource,
+    mut data_planner: Option<&mut DataPlanAccumulator>,
     output: &mut dyn Write,
 ) -> Result<RunSummary> {
     let header = encode_file_header(spec)?;
@@ -201,6 +226,14 @@ fn write_run(
         page_max_commit: 0,
     };
     while let Some(record) = source.next_record()? {
+        if let Some(planner) = data_planner.as_deref_mut() {
+            if record.vector.is_none() {
+                return Err(corrupt(
+                    "final data planning cannot observe a tombstone record",
+                ));
+            }
+            planner.push(&record.key)?;
+        }
         writer.push(record)?;
     }
     writer.finish()

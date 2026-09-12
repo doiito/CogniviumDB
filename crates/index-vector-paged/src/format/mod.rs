@@ -5,9 +5,11 @@ mod directory;
 
 pub(crate) use bytes::read_source_vec;
 pub(crate) use data::{
-    DataBuildSummary, DataIndex, MAX_PAGE_HEADER_BYTES, TenantScanContext, maximum_data_bytes,
-    validate_vector, write_data,
+    DataBuildSummary, DataIndex, DataPlan, DataPlanAccumulator, DataStreamSummary,
+    MAX_PAGE_HEADER_BYTES, TenantScanContext, maximum_data_bytes, validate_vector, write_data,
+    write_data_cursor,
 };
+pub(crate) use data_stream::OrderedRecordCursor;
 pub(crate) use directory::{
     DirectoryIndex, inspect_root_memory, maximum_directory_bytes, maximum_directory_shape,
     write_directory,

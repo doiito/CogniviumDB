@@ -4,19 +4,23 @@ use std::collections::BinaryHeap;
 use cognivium_common::{Result, StableError};
 use cognivium_index_api::{ArtifactBuildWorkspace, ExternalBuildPlan};
 
+use crate::PagedVectorConfig;
 use crate::build::external::chunk::SpillRun;
 use crate::build::external::run::{RunEmitter, RunReader, RunRecord, RunRecordSource, RunSpec};
 use crate::build::external::workspace::TrackedWorkspace;
+use crate::format::DataPlan;
 
 #[derive(Debug)]
 pub(crate) struct MergeResult {
     pub(crate) run: SpillRun,
     pub(crate) passes: u16,
+    pub(crate) data_plan: DataPlan,
 }
 
 pub(crate) fn merge_runs(
     mut runs: Vec<SpillRun>,
     workspace: &mut TrackedWorkspace<'_>,
+    config: &PagedVectorConfig,
     spec: RunSpec,
     plan: ExternalBuildPlan,
 ) -> Result<Option<MergeResult>> {
@@ -27,16 +31,18 @@ pub(crate) fn merge_runs(
     let mut passes = 0_u16;
     while runs.len() > fan_in {
         passes = next_pass(passes, plan)?;
-        runs = merge_round(runs, workspace, spec, fan_in, false)?;
+        runs = merge_round(runs, workspace, config, spec, fan_in, false)?.0;
     }
     passes = next_pass(passes, plan)?;
-    let mut final_round = merge_round(runs, workspace, spec, fan_in, true)?;
+    let (mut final_round, data_plan) = merge_round(runs, workspace, config, spec, fan_in, true)?;
     if final_round.len() != 1 {
         return Err(corrupt("final external merge did not produce one run"));
     }
     Ok(Some(MergeResult {
         run: final_round.pop().expect("one final run was checked"),
         passes,
+        data_plan: data_plan
+            .ok_or_else(|| corrupt("final external merge returned no data plan"))?,
     }))
 }
 
@@ -53,12 +59,14 @@ fn next_pass(current: u16, plan: ExternalBuildPlan) -> Result<u16> {
 fn merge_round(
     runs: Vec<SpillRun>,
     workspace: &mut TrackedWorkspace<'_>,
+    config: &PagedVectorConfig,
     spec: RunSpec,
     fan_in: usize,
     drop_tombstones: bool,
-) -> Result<Vec<SpillRun>> {
+) -> Result<(Vec<SpillRun>, Option<DataPlan>)> {
     let mut remaining = runs.into_iter();
     let mut output = Vec::new();
+    let mut data_plan = None;
     loop {
         let group: Vec<_> = remaining.by_ref().take(fan_in).collect();
         if group.is_empty() {
@@ -70,7 +78,11 @@ fn merge_round(
                 .ok_or_else(|| limit("external merge record bound overflow"))
         })?;
         let source = MergeSource::new(&group, spec, drop_tombstones)?;
-        let mut emitter = RunEmitter::new(spec, maximum_records, Box::new(source))?;
+        let mut emitter = if drop_tombstones {
+            RunEmitter::new_with_data_plan(spec, maximum_records, Box::new(source), config)?
+        } else {
+            RunEmitter::new(spec, maximum_records, Box::new(source))?
+        };
         let artifact = workspace.write_scratch(&mut emitter)?;
         let summary = emitter
             .summary()
@@ -79,13 +91,20 @@ fn merge_round(
         if artifact.bytes != summary.file_bytes {
             return Err(corrupt("merged run bytes disagree with workspace receipt"));
         }
+        if let Some(final_plan) = emitter.data_plan() {
+            if data_plan.replace(final_plan).is_some() {
+                return Err(corrupt(
+                    "final external merge produced more than one data plan",
+                ));
+            }
+        }
         verify_run(&artifact, spec, &summary)?;
         for input in group {
             workspace.remove_scratch(input.artifact.id)?;
         }
         output.push(SpillRun { artifact, summary });
     }
-    Ok(output)
+    Ok((output, data_plan))
 }
 
 pub(crate) fn verify_run(

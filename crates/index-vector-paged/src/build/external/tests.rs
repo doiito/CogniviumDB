@@ -9,13 +9,18 @@ use cognivium_index_api::{
     ExternalBuildPlan, ExternalBuildSourceShape, IndexDelta, IndexDeltaSource, ScratchArtifact,
     ScratchId, VectorMetric,
 };
+use cognivium_page_codec::PageCodecRuntime;
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
 use super::chunk::spill_chunks;
+use super::final_data::{VerifiedFinalDataEmitter, plan_final_data};
 use super::merge::merge_runs;
 use super::run::{RunReader, RunSpec, maximum_record_bytes};
 use super::workspace::TrackedWorkspace;
 use crate::PagedVectorConfig;
+use crate::config::PagedVectorCompression;
+use crate::format::write_data;
+use crate::model::{DocumentKey, VectorRecord};
 
 #[derive(Debug)]
 struct BytesSource(Vec<u8>);
@@ -175,7 +180,11 @@ fn source(records: Vec<IndexDelta>) -> VecDeltaSource {
     }
 }
 
-fn build(records: Vec<IndexDelta>, run_memory_bytes: u64, fan_in: u16) -> (Vec<u8>, u16, u64) {
+fn build(
+    records: Vec<IndexDelta>,
+    run_memory_bytes: u64,
+    fan_in: u16,
+) -> (Vec<u8>, u16, u64, crate::format::DataPlan) {
     let mut inner = MemoryWorkspace::default();
     let mut workspace = TrackedWorkspace::new(&mut inner);
     let mut source = source(records);
@@ -183,7 +192,7 @@ fn build(records: Vec<IndexDelta>, run_memory_bytes: u64, fan_in: u16) -> (Vec<u
     let spilled = spill_chunks(&mut source, &mut workspace, &config(), spec(), plan).unwrap();
     let source_records = spilled.source_records;
     assert_eq!(spilled.source_bytes, source.shape.maximum_input_bytes);
-    let merged = merge_runs(spilled.runs, &mut workspace, spec(), plan)
+    let merged = merge_runs(spilled.runs, &mut workspace, &config(), spec(), plan)
         .unwrap()
         .unwrap();
     let mut bytes = vec![0; merged.run.artifact.bytes as usize];
@@ -196,7 +205,7 @@ fn build(records: Vec<IndexDelta>, run_memory_bytes: u64, fan_in: u16) -> (Vec<u
     assert!(workspace.has_scratch());
     let usage = workspace.usage();
     assert_eq!(usage.scratch_current_entries, 1);
-    (bytes, merged.passes, source_records)
+    (bytes, merged.passes, source_records, merged.data_plan)
 }
 
 #[test]
@@ -211,7 +220,7 @@ fn chunks_and_multiround_merge_choose_exact_winners_and_drop_tombstones() {
         delta(7, "noop", DeltaOperation::Noop, false),
     ];
     let one_record_memory = index_delta_memory_bytes(&records[0]).unwrap() + 168;
-    let (bytes, passes, source_records) = build(records, one_record_memory, 2);
+    let (bytes, passes, source_records, data_plan) = build(records, one_record_memory, 2);
     assert!(passes >= 2);
     assert_eq!(source_records, 7);
     let mut reader = RunReader::open(Arc::new(BytesSource(bytes)), spec()).unwrap();
@@ -224,6 +233,11 @@ fn chunks_and_multiround_merge_choose_exact_winners_and_drop_tombstones() {
     assert_eq!(output[0].commit, CommitSeq(3));
     assert_eq!(output[1].key.id, "b");
     assert_eq!(output[1].commit, CommitSeq(2));
+    assert_eq!(data_plan.record_count, 2);
+    assert_eq!(data_plan.tenant_count, 1);
+    assert_eq!(data_plan.page_count, 1);
+    assert_eq!(data_plan.payload_bytes, 54);
+    assert_eq!(data_plan.page_header_bytes, 162);
 }
 
 #[test]
@@ -237,10 +251,88 @@ fn final_run_is_identical_across_chunk_boundaries_and_fan_in() {
         delta(5, "d", DeltaOperation::Upsert, true),
     ];
     let one = index_delta_memory_bytes(&records[0]).unwrap() + 168;
-    let (small, _, _) = build(records.clone(), one, 2);
-    let (large, _, _) = build(records, one * 64, 16);
+    let (small, _, _, small_plan) = build(records.clone(), one, 2);
+    let (large, _, _, large_plan) = build(records, one * 64, 16);
     assert_eq!(small, large);
+    assert_eq!(small_plan, large_plan);
     assert_eq!(Digest::blake3(&small), Digest::blake3(&large));
+}
+
+#[test]
+fn final_run_cursor_emits_the_buffered_data_artifact_byte_for_byte() {
+    let records = vec![
+        delta(1, "a", DeltaOperation::Upsert, true),
+        delta(2, "b", DeltaOperation::Upsert, true),
+        delta(3, "a", DeltaOperation::Upsert, true),
+        delta(4, "deleted", DeltaOperation::Delete, false),
+    ];
+    let one = index_delta_memory_bytes(&records[0]).unwrap() + 168;
+    let (run, _, _, plan) = build(records, one, 2);
+    let expected_records = BTreeMap::from([
+        (
+            DocumentKey::new("tenant", "a"),
+            VectorRecord {
+                vector: vec![4.0, 2.0, 3.0, 4.0],
+                source_commit: CommitSeq(3),
+            },
+        ),
+        (
+            DocumentKey::new("tenant", "b"),
+            VectorRecord {
+                vector: vec![3.0, 2.0, 3.0, 4.0],
+                source_commit: CommitSeq(2),
+            },
+        ),
+    ]);
+
+    for compression in [
+        PagedVectorCompression::Raw,
+        PagedVectorCompression::AdaptiveLz4Fast,
+        PagedVectorCompression::AdaptiveZstdLevel1,
+    ] {
+        let mut config = config();
+        config.compression = compression;
+        let codecs = PageCodecRuntime::isolated_with_builtins();
+        let mut expected = Vec::new();
+        let expected_summary =
+            write_data(&expected_records, &config, &codecs, &mut expected).unwrap();
+
+        let layout_source: Arc<dyn ArtifactByteSource> = Arc::new(BytesSource(run.clone()));
+        let mut locations = Vec::new();
+        let layout = plan_final_data(
+            layout_source,
+            spec(),
+            plan,
+            &config,
+            &codecs,
+            &mut |tenant, location| {
+                locations.push((tenant.to_owned(), location));
+                Ok(())
+            },
+        )
+        .unwrap();
+        let final_source: Arc<dyn ArtifactByteSource> = Arc::new(BytesSource(run.clone()));
+        let mut emitter =
+            VerifiedFinalDataEmitter::new(final_source, spec(), &config, &codecs, layout).unwrap();
+        let mut actual = Vec::new();
+        emitter.emit(&mut actual).unwrap();
+        let summary = emitter.summary().unwrap();
+
+        assert_eq!(actual, expected, "codec {compression:?}");
+        assert_eq!(locations, expected_summary.locations);
+        assert_eq!(summary.file_bytes, expected_summary.file_bytes);
+        assert_eq!(summary.page_count, expected_summary.page_count);
+
+        let mut forged_layout = layout;
+        forged_layout.location_digest[0] ^= 1;
+        let forged_source: Arc<dyn ArtifactByteSource> = Arc::new(BytesSource(run.clone()));
+        let mut forged =
+            VerifiedFinalDataEmitter::new(forged_source, spec(), &config, &codecs, forged_layout)
+                .unwrap();
+        let error = forged.emit(&mut Vec::new()).unwrap_err();
+        assert_eq!(error.code, "PAGED_VECTOR_EXTERNAL_CORRUPT");
+        assert!(forged.summary().is_none());
+    }
 }
 
 #[test]
@@ -252,7 +344,7 @@ fn empty_source_creates_no_scratch_run() {
     let spilled = spill_chunks(&mut source, &mut workspace, &config(), spec(), plan).unwrap();
     assert!(spilled.runs.is_empty());
     assert!(
-        merge_runs(spilled.runs, &mut workspace, spec(), plan)
+        merge_runs(spilled.runs, &mut workspace, &config(), spec(), plan)
             .unwrap()
             .is_none()
     );
