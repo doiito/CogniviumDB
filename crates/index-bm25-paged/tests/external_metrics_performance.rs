@@ -116,7 +116,7 @@ fn persistent_external_build_metrics_overhead_ablation() {
     let mut disabled_cpu = Vec::with_capacity(samples);
     let mut enabled_cpu = Vec::with_capacity(samples);
     let mut authority: Option<OutputIdentity> = None;
-    let mut representative_metrics = None;
+    let mut enabled_metrics = Vec::with_capacity(samples);
     for ordinal in 0..samples {
         let order = if ordinal % 2 == 0 {
             [MetricsMode::Disabled, MetricsMode::Enabled]
@@ -138,7 +138,7 @@ fn persistent_external_build_metrics_overhead_ablation() {
                 }
                 MetricsMode::Enabled => {
                     assert_complete_metrics(sample.metrics);
-                    representative_metrics.get_or_insert(sample.metrics);
+                    enabled_metrics.push(sample.metrics);
                     enabled_ns.push(sample.elapsed_ns);
                     enabled_cpu.push(sample.cpu_ticks);
                 }
@@ -180,7 +180,7 @@ fn persistent_external_build_metrics_overhead_ablation() {
             "cpu_p95_relative_change":cpu_p95_change,
             "gate":{"maximum_regression":0.01,"production_shape":production_shape,"passed":production_shape && criteria_passed},
             "output_identity":authority,
-            "representative_enabled_metrics":representative_metrics,
+            "enabled_stage_metrics":stage_metrics_report(&enabled_metrics),
             "limitations":[
                 "persistent virtual ext4 is not a certified physical HDD",
                 "no privileged cache eviction; physical device latency is uncontrolled",
@@ -453,6 +453,28 @@ fn tick_distribution(values: &[u64]) -> serde_json::Value {
         "p50":percentile(values, 50),
         "p95":percentile(values, 95),
         "p99":percentile(values, 99),
+    })
+}
+
+fn stage_metrics_report(values: &[PagedFullTextBuildMetricsSnapshot]) -> serde_json::Value {
+    assert!(!values.is_empty());
+    let stage = |select: fn(PagedFullTextBuildMetricsSnapshot) -> u64| {
+        let micros: Vec<_> = values.iter().copied().map(select).collect();
+        json!({
+            "samples_micros":micros,
+            "p50_micros":percentile(&micros, 50),
+            "p95_micros":percentile(&micros, 95),
+            "p99_micros":percentile(&micros, 99),
+        })
+    };
+    json!({
+        "total":stage(|value| value.total.elapsed_micros_total),
+        "plan_revalidation":stage(|value| value.plan_revalidation.elapsed_micros_total),
+        "source_spill":stage(|value| value.source_spill.elapsed_micros_total),
+        "source_merge":stage(|value| value.source_merge.elapsed_micros_total),
+        "directory_layout":stage(|value| value.directory_layout.elapsed_micros_total),
+        "directory_merge":stage(|value| value.directory_merge.elapsed_micros_total),
+        "final_emit_verify_retire":stage(|value| value.final_emit_verify_retire.elapsed_micros_total),
     })
 }
 
