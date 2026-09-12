@@ -37,7 +37,8 @@ x86-64和ARM64执行相同输入生成器、checked算术、Projection摘要、�
 
 ## 实施记录
 
-- 新增独立集成门禁`external_projection_adversarial`，四类输入均使用Provider profiler生成绑定Projection，记录保守/最终计划、实际workspace、artifact、receipt、查询摘要、CRC内核、Runtime/query/capacity账本。正式源文件669行，未突破3,000行门禁。
+- 新增独立集成门禁`external_projection_adversarial`，四类输入均使用Provider profiler生成绑定Projection，记录旧输入估算/最终证明计划、实际workspace、artifact、receipt、查询摘要、CRC内核、Runtime/query/capacity账本。正式源文件670行，未突破3,000行门禁。
 - 并发门禁不依赖sleep推测：两个构建共享同一`DeviceIoGovernor`，source首次读取前分别发出ready并等待释放；两个ready同时出现即证明Store已同时持有两份容量permit。200文档/100并发侧的`/dev-data` smoke观测到所需重叠与峰值均为110,132,520 B，2次准入、0次拒绝、最终预留为0。
 - smoke发现短规模`multilingual_long`的profile生命周期证明可能比旧输入膨胀式估算更大。旧估算的workspace较小不代表其逐阶段硬帽安全；默认规模首次运行进一步证明按workspace择小会令`maximum_runs`低于真实展开量。裁决修正为存在有效Projection时始终采用profile证明，无Projection时才兼容旧估算；新增非ignored回归测试固定“安全证明优先于较小启发式数字”的合同。
+- 默认规模第二次运行越过构建后，被查询共享内存门禁拒绝：20,000个命中文档的posting上界不能由原256 MiB测试池接纳。测试资源池改为2 GiB，并显式要求查询有准入、零拒绝且结束归零；不放宽Provider的查询内存估算或运行时拒绝合同。
 - 提交`96b156f`对应的最新远端x86-64、ARM64与audit任务均在执行step前被账户付款/额度阻断，不能作为任一架构的通过证据；本地x86-64 strict Clippy、单元/集成编译、架构与正式文档门禁已通过。

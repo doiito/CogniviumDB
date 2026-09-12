@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 const DEFAULT_DOCUMENTS: usize = 20_000;
 const DEFAULT_CONCURRENT_DOCUMENTS: usize = 10_000;
 const RUNTIME_BYTES: usize = 2 * 1024 * 1024 * 1024;
-const QUERY_MEMORY_BYTES: usize = 256 * 1024 * 1024;
+const QUERY_MEMORY_BYTES: usize = 2 * 1024 * 1024 * 1024;
 const MANIFEST_ENVELOPE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
@@ -251,6 +251,8 @@ fn run_case(root: &Path, documents: usize, workload: Workload, generation: u64) 
     let device_snapshot = device.snapshot().unwrap();
     assert_eq!(runtime_snapshot.memory.used, 0);
     assert_eq!(query_memory.memory.used, 0);
+    assert!(query_memory.admissions > 0);
+    assert_eq!(query_memory.rejections, 0);
     assert_eq!(device_snapshot.capacity.reserved_bytes, 0);
     assert_eq!(
         published.output.receipt.output_records,
