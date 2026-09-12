@@ -1,6 +1,6 @@
 # ADR-0083：受治理的索引外部归并构建与直接发布
 
-- 状态：Accepted；实现尚未开始
+- 状态：Partially Implemented；通用SPI与合同校验已完成，本地workspace及生产接入尚未开始
 - 日期：2026-09-12
 - 关联：ADR-0029、0031、0059～0065、0070～0074、0080～0082
 
@@ -11,6 +11,10 @@
 外部归并不能由 Provider 任意在系统临时目录创建文件。scratch 必须由 ArtifactStore 创建在明确设备和不公开的 generation staging namespace 中，接受设备 I/O、容量、entry、路径和清理治理；Provider 只能使用顺序 writer 与已绑定长度的 positioned source。外部构建也不能先提交 Catalog 再补文件，或在失败时隐式退回全量内存构建。
 
 本 ADR 只定义通用索引外部构建路径及分页向量的首个实现。它不改变普通 `IndexBuilder`，不要求所有 Provider 使用外排，也不把 OS page cache、scratch 文件或权威 Engine State 算作已消失的内存。Engine State 的独立 owner 仍按需求追踪表治理。
+
+## 实施状态
+
+`index-api/external_build.rs` 已实现向后兼容的Buffered/External模式、source shape/cursor、checked plan/receipt、不透明scratch identity、workspace及consume-once builder SPI；`IndexProvider` 默认仍为Buffered且未实现扩展时稳定返回unsupported。合同测试覆盖空源唯一shape、plan边界、receipt全部资源超报、object-safe source、scratch重开/删除及final重复名。全工作区测试和Clippy已通过。尚无Provider声明External，Engine不会选择该路径；本地受管workspace、Runtime一体化事务、分页run/merge和Engine惰性source仍保持未实现，不能据此宣称外部归并门禁关闭。
 
 ## 决策
 
