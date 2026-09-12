@@ -539,7 +539,10 @@ fn page_crc_detects_damage_after_verified_range_open() {
         .write(true)
         .open(data_path)
         .unwrap();
-    let offset = format::FIRST_PAGE_PAYLOAD_OFFSET;
+    let mut header_bytes = [0_u8; 4];
+    file.read_exact_at(&mut header_bytes, format::FIRST_PAGE_HEADER_OFFSET + 12)
+        .unwrap();
+    let offset = format::FIRST_PAGE_HEADER_OFFSET + u64::from(u32::from_le_bytes(header_bytes));
     let mut byte = [0_u8; 1];
     file.read_exact_at(&mut byte, offset).unwrap();
     byte[0] ^= 0x80;

@@ -22,9 +22,14 @@ use super::{corrupt, incompatible, limit};
 const MAGIC: &[u8; 8] = b"CGVPDAT1";
 const PAGE_MAGIC: &[u8; 8] = b"CGVPPAG1";
 const MAJOR: u16 = 1;
-const MINOR: u16 = 0;
+const LEGACY_MINOR: u16 = 0;
+const FENCED_MINOR: u16 = 1;
+const CURRENT_MINOR: u16 = FENCED_MINOR;
 const HEADER_BYTES: usize = 96;
-const PAGE_HEADER_BYTES: usize = 128;
+const LEGACY_PAGE_HEADER_BYTES: usize = 128;
+const FENCED_PAGE_PREFIX_BYTES: usize = 160;
+pub(crate) const MAX_PAGE_HEADER_BYTES: usize = FENCED_PAGE_PREFIX_BYTES + 2 * MAX_STRING_BYTES;
+const FENCED_HEADER_CRC_OFFSET: usize = 156;
 const RAW_FLAGS: u32 = 0;
 const COMPRESSED_FLAGS: u32 = 1;
 
@@ -53,11 +58,14 @@ pub(crate) struct TenantScanContext<'a> {
 
 #[derive(Debug, Clone, Copy)]
 struct DataShape {
+    minor: u16,
     dimension: u32,
     record_count: u64,
     page_count: u64,
     file_bytes: u64,
     maximum_page_bytes: usize,
+    minimum_page_header_bytes: usize,
+    maximum_page_header_bytes: usize,
 }
 
 #[derive(Debug)]
@@ -66,8 +74,8 @@ pub(crate) struct DataIndex {
     shape: DataShape,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PageHeader {
+#[derive(Debug)]
+struct PageHeader<'a> {
     codec: PageCodecKey,
     flags: u32,
     decoded_bytes: usize,
@@ -75,9 +83,24 @@ struct PageHeader {
     record_count: u32,
     tenant_digest: [u8; 32],
     first_resource_digest: [u8; 32],
+    last_resource_digest: Option<[u8; 32]>,
+    first_resource: Option<&'a str>,
+    last_resource: Option<&'a str>,
     next_offset: u64,
     encoded_crc32: u32,
     decoded_crc32: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DataPlan {
+    page_count: u64,
+    page_header_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PageEnvelopeShape {
+    header_bytes: usize,
+    encoded_bytes: usize,
 }
 
 pub(crate) fn write_data(
@@ -86,9 +109,15 @@ pub(crate) fn write_data(
     codecs: &PageCodecRuntime,
     output: &mut dyn Write,
 ) -> Result<DataBuildSummary> {
-    let planned_pages = planned_page_count(records, config)?;
+    let plan = plan_data_pages(records, config)?;
     let mut header = vec![0_u8; HEADER_BYTES];
-    encode_data_header(&mut header, config, records.len() as u64, planned_pages, 0)?;
+    encode_data_header(
+        &mut header,
+        config,
+        records.len() as u64,
+        plan.page_count,
+        0,
+    )?;
     write_all(output, &header)?;
     let mut output_offset = HEADER_BYTES as u64;
     let mut locations = Vec::new();
@@ -106,6 +135,7 @@ pub(crate) fn write_data(
         let mut page_payload = Vec::new();
         let mut page_records = 0_u32;
         let mut page_first_id = String::new();
+        let mut page_last_id = String::new();
         while iterator.peek().is_some_and(|(key, _)| key.tenant == tenant) {
             let (key, record) = iterator.next().expect("peeked record exists");
             let record_bytes = encoded_record_bytes(config, key)?;
@@ -121,7 +151,13 @@ pub(crate) fn write_data(
                     config,
                     encoders: &mut encoders,
                 }
-                .write(&page_payload, page_records, digest, &page_first_id)?;
+                .write(
+                    &page_payload,
+                    page_records,
+                    digest,
+                    &page_first_id,
+                    &page_last_id,
+                )?;
                 page_count = page_count
                     .checked_add(1)
                     .ok_or_else(|| limit("data page count overflow"))?;
@@ -139,6 +175,7 @@ pub(crate) fn write_data(
             if page_payload.is_empty() {
                 page_first_id.clone_from(&key.id);
             }
+            page_last_id.clone_from(&key.id);
             encode_record(&mut page_payload, key, record, config)?;
             if page_payload.len() > config.data_page_bytes {
                 return Err(limit("single vector record exceeds data page limit"));
@@ -157,7 +194,13 @@ pub(crate) fn write_data(
                 config,
                 encoders: &mut encoders,
             }
-            .write(&page_payload, page_records, digest, &page_first_id)?;
+            .write(
+                &page_payload,
+                page_records,
+                digest,
+                &page_first_id,
+                &page_last_id,
+            )?;
             page_count = page_count
                 .checked_add(1)
                 .ok_or_else(|| limit("data page count overflow"))?;
@@ -183,7 +226,7 @@ pub(crate) fn write_data(
     if page_count > config.max_pages {
         return Err(limit("data page count exceeds configured limit"));
     }
-    if page_count != planned_pages {
+    if page_count != plan.page_count {
         return Err(corrupt("planned and emitted data page counts disagree"));
     }
     Ok(DataBuildSummary {
@@ -204,10 +247,10 @@ pub(crate) fn maximum_data_bytes(
             .checked_add(encoded_record_bytes(config, key)? as u64)
             .ok_or_else(|| limit("maximum data payload bytes overflow"))
     })?;
-    let pages = planned_page_count(records, config)?;
+    let plan = plan_data_pages(records, config)?;
     (HEADER_BYTES as u64)
         .checked_add(payload)
-        .and_then(|bytes| bytes.checked_add(pages.checked_mul(PAGE_HEADER_BYTES as u64)?))
+        .and_then(|bytes| bytes.checked_add(plan.page_header_bytes))
         .ok_or_else(|| limit("maximum data file bytes overflow"))
 }
 
@@ -265,28 +308,33 @@ impl DataIndex {
         let mut record_count = 0_u64;
         let mut previous_id: Option<String> = None;
         while offset < location.data_end {
-            let header_bytes = source.read_array::<PAGE_HEADER_BYTES>(offset)?;
+            let prefix = source.read(offset, self.shape.minimum_page_header_bytes)?;
+            let envelope = inspect_page_envelope(prefix, offset, location.data_end, self.shape)?;
+            let span_bytes = envelope
+                .header_bytes
+                .checked_add(envelope.encoded_bytes)
+                .ok_or_else(|| corrupt("vector page span overflow"))?;
+            let span = source.read(offset, span_bytes)?;
+            let (header, encoded) = span.split_at(envelope.header_bytes);
             let page = parse_page_header(
-                &header_bytes,
+                header,
                 offset,
                 location.data_end,
-                self.shape.maximum_page_bytes,
+                self.shape,
                 expected_tenant,
                 metrics,
             )?;
-            let payload_offset = offset + PAGE_HEADER_BYTES as u64;
-            let encoded = source.read(payload_offset, page.encoded_bytes)?;
             metrics.record_page_read(page.encoded_bytes, page.flags != RAW_FLAGS);
             metrics.record_checksum(encoded.len());
             if checksum::hash(encoded) != page.encoded_crc32 {
                 metrics.record_checksum_failure();
                 return Err(corrupt("vector data page encoded checksum is invalid"));
             }
-            let decoded = decode_page(encoded, page, config, &mut decoders, metrics)?;
+            let decoded = decode_page(encoded, &page, config, &mut decoders, metrics)?;
             metrics.record_page_decoded(decoded.len());
             parse_page_records(
                 &decoded,
-                page,
+                &page,
                 vector_bytes,
                 base_watermark,
                 &mut previous_id,
@@ -346,12 +394,6 @@ impl<'a> SequentialRangeReader<'a> {
             buffer: Vec::new(),
             metrics,
         })
-    }
-
-    fn read_array<const N: usize>(&mut self, offset: u64) -> Result<[u8; N]> {
-        self.read(offset, N)?
-            .try_into()
-            .map_err(|_| corrupt("vector scan header length is invalid"))
     }
 
     fn read(&mut self, offset: u64, bytes: usize) -> Result<&[u8]> {
@@ -449,19 +491,24 @@ impl DataPageWriter<'_> {
         record_count: u32,
         tenant: [u8; 32],
         first_resource: &str,
+        last_resource: &str,
     ) -> Result<bool> {
         let (encoded, codec, compressed) =
             encode_page_payload(decoded, self.config, self.encoders)?;
+        let header_bytes = fenced_page_header_bytes(first_resource, last_resource)?;
         let next_offset = self
             .output_offset
-            .checked_add(PAGE_HEADER_BYTES as u64)
+            .checked_add(header_bytes as u64)
             .and_then(|bytes| bytes.checked_add(encoded.len() as u64))
             .ok_or_else(|| limit("vector page offset overflow"))?;
-        let mut header = Vec::with_capacity(PAGE_HEADER_BYTES);
+        let mut header = Vec::with_capacity(header_bytes);
         header.extend_from_slice(PAGE_MAGIC);
         put_u16(&mut header, MAJOR);
-        put_u16(&mut header, MINOR);
-        put_u32(&mut header, PAGE_HEADER_BYTES as u32);
+        put_u16(&mut header, CURRENT_MINOR);
+        put_u32(
+            &mut header,
+            u32::try_from(header_bytes).map_err(|_| limit("page header exceeds u32"))?,
+        );
         put_u16(&mut header, codec.id);
         put_u16(&mut header, codec.version);
         put_u32(
@@ -484,6 +531,7 @@ impl DataPageWriter<'_> {
         put_u32(&mut header, 0);
         header.extend_from_slice(&tenant);
         header.extend_from_slice(&resource_digest(first_resource));
+        header.extend_from_slice(&resource_digest(last_resource));
         put_u64(&mut header, next_offset);
         let encoded_crc = checksum::hash(&encoded);
         let decoded_crc = if compressed {
@@ -493,13 +541,24 @@ impl DataPageWriter<'_> {
         };
         put_u32(&mut header, encoded_crc);
         put_u32(&mut header, decoded_crc);
+        put_u16(
+            &mut header,
+            u16::try_from(first_resource.len())
+                .map_err(|_| limit("first resource ID exceeds u16"))?,
+        );
+        put_u16(
+            &mut header,
+            u16::try_from(last_resource.len())
+                .map_err(|_| limit("last resource ID exceeds u16"))?,
+        );
         put_u32(&mut header, 0);
-        put_u32(&mut header, 0);
-        if header.len() != PAGE_HEADER_BYTES {
+        header.extend_from_slice(first_resource.as_bytes());
+        header.extend_from_slice(last_resource.as_bytes());
+        if header.len() != header_bytes {
             return Err(corrupt("vector page header encoder length is invalid"));
         }
-        let header_crc = checksum::hash(&header[..120]);
-        overwrite_u32(&mut header, 120, header_crc)?;
+        let header_crc = fenced_header_crc(&header)?;
+        overwrite_u32(&mut header, FENCED_HEADER_CRC_OFFSET, header_crc)?;
         write_all(self.output, &header)?;
         write_all(self.output, &encoded)?;
         *self.output_offset = next_offset;
@@ -507,13 +566,16 @@ impl DataPageWriter<'_> {
     }
 }
 
-fn planned_page_count(
+fn plan_data_pages(
     records: &BTreeMap<DocumentKey, VectorRecord>,
     config: &PagedVectorConfig,
-) -> Result<u64> {
+) -> Result<DataPlan> {
     let mut pages = 0_u64;
+    let mut page_header_bytes = 0_u64;
     let mut current_tenant = None::<&str>;
     let mut payload_bytes = 0_usize;
+    let mut first_resource = None::<&str>;
+    let mut last_resource = None::<&str>;
     for key in records.keys() {
         let record_bytes = encoded_record_bytes(config, key)?;
         if current_tenant != Some(key.tenant.as_str()) {
@@ -521,9 +583,16 @@ fn planned_page_count(
                 pages = pages
                     .checked_add(1)
                     .ok_or_else(|| limit("planned page count overflow"))?;
+                page_header_bytes = page_header_bytes
+                    .checked_add(fenced_page_header_bytes(
+                        first_resource.expect("non-empty planned page has a first ID"),
+                        last_resource.expect("non-empty planned page has a last ID"),
+                    )? as u64)
+                    .ok_or_else(|| limit("planned page header bytes overflow"))?;
             }
             current_tenant = Some(key.tenant.as_str());
             payload_bytes = 0;
+            first_resource = None;
         }
         if payload_bytes != 0
             && payload_bytes
@@ -533,8 +602,17 @@ fn planned_page_count(
             pages = pages
                 .checked_add(1)
                 .ok_or_else(|| limit("planned page count overflow"))?;
+            page_header_bytes = page_header_bytes
+                .checked_add(fenced_page_header_bytes(
+                    first_resource.expect("non-empty planned page has a first ID"),
+                    last_resource.expect("non-empty planned page has a last ID"),
+                )? as u64)
+                .ok_or_else(|| limit("planned page header bytes overflow"))?;
             payload_bytes = 0;
+            first_resource = None;
         }
+        first_resource.get_or_insert(key.id.as_str());
+        last_resource = Some(key.id.as_str());
         payload_bytes = payload_bytes
             .checked_add(record_bytes)
             .ok_or_else(|| limit("planned page payload overflow"))?;
@@ -543,11 +621,46 @@ fn planned_page_count(
         pages = pages
             .checked_add(1)
             .ok_or_else(|| limit("planned page count overflow"))?;
+        page_header_bytes = page_header_bytes
+            .checked_add(fenced_page_header_bytes(
+                first_resource.expect("non-empty planned page has a first ID"),
+                last_resource.expect("non-empty planned page has a last ID"),
+            )? as u64)
+            .ok_or_else(|| limit("planned page header bytes overflow"))?;
     }
     if pages > config.max_pages {
         return Err(limit("planned page count exceeds configured limit"));
     }
-    Ok(pages)
+    Ok(DataPlan {
+        page_count: pages,
+        page_header_bytes,
+    })
+}
+
+fn fenced_page_header_bytes(first_resource: &str, last_resource: &str) -> Result<usize> {
+    if first_resource.is_empty()
+        || last_resource.is_empty()
+        || first_resource.len() > MAX_STRING_BYTES
+        || last_resource.len() > MAX_STRING_BYTES
+    {
+        return Err(limit("resource ID exceeds vector page fence limit"));
+    }
+    FENCED_PAGE_PREFIX_BYTES
+        .checked_add(first_resource.len())
+        .and_then(|bytes| bytes.checked_add(last_resource.len()))
+        .filter(|bytes| *bytes <= MAX_PAGE_HEADER_BYTES)
+        .ok_or_else(|| limit("vector page header bytes overflow"))
+}
+
+fn fenced_header_crc(header: &[u8]) -> Result<u32> {
+    if header.len() < FENCED_PAGE_PREFIX_BYTES {
+        return Err(corrupt("vector fenced page header is truncated"));
+    }
+    let mut hasher = checksum::Hasher::new();
+    hasher.update(&header[..FENCED_HEADER_CRC_OFFSET]);
+    hasher.update(&[0; 4]);
+    hasher.update(&header[FENCED_HEADER_CRC_OFFSET + 4..]);
+    Ok(hasher.finalize())
 }
 
 fn write_all(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
@@ -604,7 +717,7 @@ fn encode_data_header(
     let mut bytes = Vec::with_capacity(HEADER_BYTES);
     bytes.extend_from_slice(MAGIC);
     put_u16(&mut bytes, MAJOR);
-    put_u16(&mut bytes, MINOR);
+    put_u16(&mut bytes, CURRENT_MINOR);
     put_u32(&mut bytes, HEADER_BYTES as u32);
     put_u32(&mut bytes, config.dimension);
     put_u16(&mut bytes, encode_metric(config.metric));
@@ -621,10 +734,15 @@ fn encode_data_header(
         &mut bytes,
         u32::try_from(config.data_page_bytes).map_err(|_| limit("page bytes exceed u32"))?,
     );
+    put_u32(
+        &mut bytes,
+        u32::try_from(MAX_PAGE_HEADER_BYTES)
+            .map_err(|_| limit("maximum page header bytes exceed u32"))?,
+    );
     put_u32(&mut bytes, 0);
     bytes.resize(HEADER_BYTES, 0);
-    let crc = checksum::hash(&bytes[..64]);
-    overwrite_u32(&mut bytes, 64, crc)?;
+    let crc = checksum::hash(&bytes[..68]);
+    overwrite_u32(&mut bytes, 68, crc)?;
     header.copy_from_slice(&bytes);
     Ok(())
 }
@@ -650,10 +768,27 @@ fn parse_data_header(
     let file_bytes = reader.u64()?;
     let maximum_page_bytes = reader.u32()? as usize;
     let maximum_encoded_bytes = reader.u32()? as usize;
-    let header_crc32 = reader.u32()?;
-    if major != MAJOR || minor > MINOR {
+    let value_at_64 = reader.u32()?;
+    let value_at_68 = reader.u32()?;
+    if major != MAJOR || minor > CURRENT_MINOR {
         return Err(incompatible("paged vector data version is unsupported"));
     }
+    let (minimum_page_header_bytes, maximum_page_header_bytes, checksum_valid, reserved_valid) =
+        match minor {
+            LEGACY_MINOR => (
+                LEGACY_PAGE_HEADER_BYTES,
+                LEGACY_PAGE_HEADER_BYTES,
+                checksum::hash(&header[..64]) == value_at_64,
+                value_at_68 == 0 && header[72..].iter().all(|byte| *byte == 0),
+            ),
+            FENCED_MINOR => (
+                FENCED_PAGE_PREFIX_BYTES,
+                value_at_64 as usize,
+                checksum::hash(&header[..68]) == value_at_68,
+                header[72..].iter().all(|byte| *byte == 0),
+            ),
+            _ => unreachable!("version was checked above"),
+        };
     if header_bytes as usize != HEADER_BYTES
         || dimension != config.dimension
         || metric != config.metric
@@ -665,28 +800,73 @@ fn parse_data_header(
         || (file_bytes != 0 && file_bytes != source_len)
         || maximum_page_bytes != config.data_page_bytes
         || maximum_encoded_bytes != config.data_page_bytes
-        || checksum::hash(&header[..64]) != header_crc32
-        || header[68..].iter().any(|byte| *byte != 0)
+        || maximum_page_header_bytes < minimum_page_header_bytes
+        || maximum_page_header_bytes > MAX_PAGE_HEADER_BYTES
+        || !checksum_valid
+        || !reserved_valid
     {
         return Err(corrupt("paged vector data header is invalid"));
     }
     Ok(DataShape {
+        minor,
         dimension,
         record_count,
         page_count,
         file_bytes: source_len,
         maximum_page_bytes,
+        minimum_page_header_bytes,
+        maximum_page_header_bytes,
     })
 }
 
-fn parse_page_header(
-    bytes: &[u8; PAGE_HEADER_BYTES],
+fn inspect_page_envelope(
+    bytes: &[u8],
     offset: u64,
     tenant_end: u64,
-    maximum_page_bytes: usize,
+    shape: DataShape,
+) -> Result<PageEnvelopeShape> {
+    if bytes.len() != shape.minimum_page_header_bytes || bytes[..8] != PAGE_MAGIC[..] {
+        return Err(corrupt("vector data page prefix is invalid"));
+    }
+    let mut reader = SliceReader::new(&bytes[8..]);
+    let major = reader.u16()?;
+    let minor = reader.u16()?;
+    let header_bytes = reader.u32()? as usize;
+    let _codec_id = reader.u16()?;
+    let _codec_version = reader.u16()?;
+    let _flags = reader.u32()?;
+    let _decoded_bytes = reader.u32()?;
+    let encoded_bytes = reader.u32()? as usize;
+    let span_bytes = header_bytes
+        .checked_add(encoded_bytes)
+        .ok_or_else(|| corrupt("vector page span overflow"))?;
+    let expected_next = offset
+        .checked_add(span_bytes as u64)
+        .ok_or_else(|| corrupt("vector page range overflow"))?;
+    if major != MAJOR
+        || minor != shape.minor
+        || header_bytes < shape.minimum_page_header_bytes
+        || header_bytes > shape.maximum_page_header_bytes
+        || encoded_bytes == 0
+        || encoded_bytes > shape.maximum_page_bytes
+        || expected_next > tenant_end
+    {
+        return Err(corrupt("vector data page envelope is invalid"));
+    }
+    Ok(PageEnvelopeShape {
+        header_bytes,
+        encoded_bytes,
+    })
+}
+
+fn parse_page_header<'a>(
+    bytes: &'a [u8],
+    offset: u64,
+    tenant_end: u64,
+    shape: DataShape,
     expected_tenant: [u8; 32],
     metrics: &PagedVectorMetrics,
-) -> Result<PageHeader> {
+) -> Result<PageHeader<'a>> {
     if bytes[..8] != PAGE_MAGIC[..] {
         return Err(corrupt("vector data page magic is invalid"));
     }
@@ -708,31 +888,97 @@ fn parse_page_header(
         .take(32)?
         .try_into()
         .map_err(|_| corrupt("page first resource digest is invalid"))?;
-    let next_offset = reader.u64()?;
-    let encoded_crc32 = reader.u32()?;
-    let decoded_crc32 = reader.u32()?;
-    let header_crc32 = reader.u32()?;
-    let trailer = reader.u32()?;
-    reader.finish()?;
+    let (
+        last_resource_digest,
+        next_offset,
+        encoded_crc32,
+        decoded_crc32,
+        first_resource,
+        last_resource,
+        header_checksum_valid,
+        version_fields_valid,
+    ) = match minor {
+        LEGACY_MINOR => {
+            let next_offset = reader.u64()?;
+            let encoded_crc32 = reader.u32()?;
+            let decoded_crc32 = reader.u32()?;
+            let header_crc32 = reader.u32()?;
+            let trailer = reader.u32()?;
+            reader.finish()?;
+            metrics.record_checksum(120);
+            (
+                None,
+                next_offset,
+                encoded_crc32,
+                decoded_crc32,
+                None,
+                None,
+                checksum::hash(&bytes[..120]) == header_crc32,
+                header_bytes as usize == LEGACY_PAGE_HEADER_BYTES && trailer == 0,
+            )
+        }
+        FENCED_MINOR => {
+            let last_digest = reader
+                .take(32)?
+                .try_into()
+                .map_err(|_| corrupt("page last resource digest is invalid"))?;
+            let next_offset = reader.u64()?;
+            let encoded_crc32 = reader.u32()?;
+            let decoded_crc32 = reader.u32()?;
+            let first_bytes = usize::from(reader.u16()?);
+            let last_bytes = usize::from(reader.u16()?);
+            let header_crc32 = reader.u32()?;
+            let first = std::str::from_utf8(reader.take(first_bytes)?)
+                .map_err(|_| corrupt("page first resource ID is not UTF-8"))?;
+            let last = std::str::from_utf8(reader.take(last_bytes)?)
+                .map_err(|_| corrupt("page last resource ID is not UTF-8"))?;
+            reader.finish()?;
+            let identity_valid = first_bytes != 0
+                && first_bytes <= MAX_STRING_BYTES
+                && last_bytes != 0
+                && last_bytes <= MAX_STRING_BYTES
+                && ResourceId::parse(first).is_ok()
+                && ResourceId::parse(last).is_ok()
+                && resource_digest(first) == first_resource_digest
+                && resource_digest(last) == last_digest
+                && first <= last
+                && (record_count != 1 || first == last);
+            metrics.record_checksum(bytes.len());
+            (
+                Some(last_digest),
+                next_offset,
+                encoded_crc32,
+                decoded_crc32,
+                Some(first),
+                Some(last),
+                fenced_header_crc(bytes)? == header_crc32,
+                header_bytes as usize == bytes.len()
+                    && bytes.len() == FENCED_PAGE_PREFIX_BYTES + first_bytes + last_bytes
+                    && identity_valid,
+            )
+        }
+        _ => return Err(incompatible("vector data page version is unsupported")),
+    };
     let expected_next = offset
-        .checked_add(PAGE_HEADER_BYTES as u64)
+        .checked_add(bytes.len() as u64)
         .and_then(|value| value.checked_add(encoded_bytes as u64))
         .ok_or_else(|| corrupt("vector page range overflow"))?;
-    metrics.record_checksum(120);
-    if checksum::hash(&bytes[..120]) != header_crc32 {
+    if !header_checksum_valid {
         metrics.record_checksum_failure();
         return Err(corrupt("vector data page header checksum is invalid"));
     }
     let raw = codec == PageCodecKey::raw();
     if major != MAJOR
-        || minor > MINOR
-        || header_bytes as usize != PAGE_HEADER_BYTES
+        || minor != shape.minor
+        || bytes.len() < shape.minimum_page_header_bytes
+        || bytes.len() > shape.maximum_page_header_bytes
+        || !version_fields_valid
         || !matches!(flags, RAW_FLAGS | COMPRESSED_FLAGS)
         || raw != (flags == RAW_FLAGS)
         || decoded_bytes == 0
-        || decoded_bytes > maximum_page_bytes
+        || decoded_bytes > shape.maximum_page_bytes
         || encoded_bytes == 0
-        || encoded_bytes > maximum_page_bytes
+        || encoded_bytes > shape.maximum_page_bytes
         || (raw && decoded_bytes != encoded_bytes)
         || (!raw && decoded_bytes > encoded_bytes.saturating_mul(4_096))
         || record_count == 0
@@ -740,7 +986,6 @@ fn parse_page_header(
         || tenant != expected_tenant
         || next_offset != expected_next
         || next_offset > tenant_end
-        || trailer != 0
     {
         return Err(corrupt("vector data page header is invalid"));
     }
@@ -752,6 +997,9 @@ fn parse_page_header(
         record_count,
         tenant_digest: tenant,
         first_resource_digest,
+        last_resource_digest,
+        first_resource,
+        last_resource,
         next_offset,
         encoded_crc32,
         decoded_crc32,
@@ -760,7 +1008,7 @@ fn parse_page_header(
 
 fn decode_page(
     encoded: &[u8],
-    page: PageHeader,
+    page: &PageHeader<'_>,
     config: &PagedVectorConfig,
     decoders: &mut PageCodecDecoderPool,
     metrics: &PagedVectorMetrics,
@@ -790,14 +1038,15 @@ fn decode_page(
 
 fn parse_page_records(
     bytes: &[u8],
-    page: PageHeader,
+    page: &PageHeader<'_>,
     vector_bytes: usize,
     base_watermark: CommitSeq,
     previous_id: &mut Option<String>,
     visitor: &mut impl FnMut(&ResourceId, CommitSeq, &[u8]) -> Result<()>,
 ) -> Result<()> {
     let mut reader = SliceReader::new(bytes);
-    let mut first = None;
+    let mut first = None::<&str>;
+    let mut last = None::<&str>;
     for _ in 0..page.record_count {
         let id_bytes = usize::from(reader.u16()?);
         if id_bytes == 0 || id_bytes > MAX_STRING_BYTES {
@@ -819,12 +1068,23 @@ fn parse_page_records(
         }
         let vector = reader.take(vector_bytes)?;
         validate_vector_bytes(vector)?;
-        first.get_or_insert_with(|| resource_digest(id));
+        first.get_or_insert(id);
+        last = Some(id);
         visitor(&resource, source_commit, vector)?;
         *previous_id = Some(id.to_owned());
     }
     reader.finish()?;
-    if first != Some(page.first_resource_digest) || page.tenant_digest == [0; 32] {
+    let legacy_identity_valid = first.map(resource_digest) == Some(page.first_resource_digest);
+    let fenced_identity_valid = match (page.first_resource, page.last_resource) {
+        (Some(expected_first), Some(expected_last)) => {
+            first == Some(expected_first)
+                && last == Some(expected_last)
+                && last.map(resource_digest) == page.last_resource_digest
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    if !legacy_identity_valid || !fenced_identity_valid || page.tenant_digest == [0; 32] {
         return Err(corrupt("vector page identity binding is invalid"));
     }
     Ok(())
@@ -919,6 +1179,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
+    use crate::config::PagedVectorCompression;
 
     #[derive(Debug)]
     struct CountingSource {
@@ -950,6 +1211,131 @@ mod tests {
         }
     }
 
+    fn test_config() -> PagedVectorConfig {
+        PagedVectorConfig {
+            dimension: 2,
+            metric: VectorMetric::L2,
+            data_page_bytes: 16 * 1024,
+            directory_leaf_bytes: 16 * 1024,
+            compression: PagedVectorCompression::Raw,
+            max_page_expansion_ratio: 128,
+            max_documents: 100,
+            max_tenants: 10,
+            max_pages: 100,
+            max_overlay_documents: 10,
+            max_query_k: 10,
+        }
+    }
+
+    fn records(ids: &[&str]) -> BTreeMap<DocumentKey, VectorRecord> {
+        ids.iter()
+            .enumerate()
+            .map(|(ordinal, id)| {
+                (
+                    DocumentKey::new("tenant-a", *id),
+                    VectorRecord {
+                        vector: vec![ordinal as f32 + 1.0, ordinal as f32 + 2.0],
+                        source_commit: CommitSeq(ordinal as u64 + 1),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn scan(
+        bytes: Vec<u8>,
+        location: TenantLocation,
+        config: &PagedVectorConfig,
+    ) -> Result<(Vec<String>, PagedVectorMetrics)> {
+        let source = Arc::new(CountingSource {
+            bytes,
+            calls: AtomicU64::new(0),
+            read_bytes: AtomicU64::new(0),
+        });
+        let index = DataIndex::open(source, config)?;
+        let codecs = PageCodecRuntime::isolated_with_builtins();
+        let metrics = PagedVectorMetrics::default();
+        let tenant = TenantId::parse("tenant-a").unwrap();
+        let mut visited = Vec::new();
+        index.scan_tenant(
+            &tenant,
+            location,
+            TenantScanContext {
+                base_watermark: CommitSeq(100),
+                config,
+                codecs: &codecs,
+                metrics: &metrics,
+            },
+            |resource, _, _| {
+                visited.push(resource.as_str().to_owned());
+                Ok(())
+            },
+        )?;
+        Ok((visited, metrics))
+    }
+
+    fn legacy_fixture(config: &PagedVectorConfig) -> (Vec<u8>, TenantLocation) {
+        let records = records(&["legacy-first", "legacy-last"]);
+        let mut payload = Vec::new();
+        for (key, record) in &records {
+            encode_record(&mut payload, key, record, config).unwrap();
+        }
+        let tenant = tenant_digest("tenant-a");
+        let next_offset = (HEADER_BYTES + LEGACY_PAGE_HEADER_BYTES + payload.len()) as u64;
+        let payload_crc = checksum::hash(&payload);
+        let mut page = Vec::with_capacity(LEGACY_PAGE_HEADER_BYTES);
+        page.extend_from_slice(PAGE_MAGIC);
+        put_u16(&mut page, MAJOR);
+        put_u16(&mut page, LEGACY_MINOR);
+        put_u32(&mut page, LEGACY_PAGE_HEADER_BYTES as u32);
+        put_u16(&mut page, PageCodecKey::raw().id);
+        put_u16(&mut page, PageCodecKey::raw().version);
+        put_u32(&mut page, RAW_FLAGS);
+        put_u32(&mut page, payload.len() as u32);
+        put_u32(&mut page, payload.len() as u32);
+        put_u32(&mut page, records.len() as u32);
+        put_u32(&mut page, 0);
+        page.extend_from_slice(&tenant);
+        page.extend_from_slice(&resource_digest("legacy-first"));
+        put_u64(&mut page, next_offset);
+        put_u32(&mut page, payload_crc);
+        put_u32(&mut page, payload_crc);
+        put_u32(&mut page, 0);
+        put_u32(&mut page, 0);
+        let page_crc = checksum::hash(&page[..120]);
+        overwrite_u32(&mut page, 120, page_crc).unwrap();
+
+        let mut header = Vec::with_capacity(HEADER_BYTES);
+        header.extend_from_slice(MAGIC);
+        put_u16(&mut header, MAJOR);
+        put_u16(&mut header, LEGACY_MINOR);
+        put_u32(&mut header, HEADER_BYTES as u32);
+        put_u32(&mut header, config.dimension);
+        put_u16(&mut header, encode_metric(config.metric));
+        put_u16(&mut header, 0);
+        put_u64(&mut header, records.len() as u64);
+        put_u64(&mut header, 1);
+        put_u64(&mut header, HEADER_BYTES as u64);
+        put_u64(&mut header, next_offset);
+        put_u32(&mut header, config.data_page_bytes as u32);
+        put_u32(&mut header, config.data_page_bytes as u32);
+        put_u32(&mut header, 0);
+        header.resize(HEADER_BYTES, 0);
+        let header_crc = checksum::hash(&header[..64]);
+        overwrite_u32(&mut header, 64, header_crc).unwrap();
+        header.extend_from_slice(&page);
+        header.extend_from_slice(&payload);
+        (
+            header,
+            TenantLocation {
+                data_start: HEADER_BYTES as u64,
+                data_end: next_offset,
+                page_count: 1,
+                record_count: records.len() as u64,
+            },
+        )
+    }
+
     #[test]
     fn sequential_reader_coalesces_reads_without_crossing_tenant_range() {
         let source = CountingSource {
@@ -974,5 +1360,148 @@ mod tests {
             "PAGED_VECTOR_CORRUPT"
         );
         assert_eq!(source.calls.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn legacy_minor_zero_fixture_remains_readable_with_one_scan_extent() {
+        let config = test_config();
+        let (bytes, location) = legacy_fixture(&config);
+        let (visited, metrics) = scan(bytes, location, &config).unwrap();
+        assert_eq!(visited, ["legacy-first", "legacy-last"]);
+        let metrics = metrics.snapshot();
+        assert_eq!(metrics.data_source_read_calls, 1);
+        assert_eq!(metrics.pages_read, 1);
+        assert_eq!(metrics.pages_verified, 1);
+    }
+
+    #[test]
+    fn fenced_minor_one_binds_exact_first_and_last_keys_without_extra_io() {
+        let config = test_config();
+        let input = records(&["alpha", "middle", "omega"]);
+        let codecs = PageCodecRuntime::isolated_with_builtins();
+        let mut bytes = Vec::new();
+        let summary = write_data(&input, &config, &codecs, &mut bytes).unwrap();
+        assert_eq!(
+            maximum_data_bytes(&input, &config).unwrap(),
+            bytes.len() as u64
+        );
+        assert_eq!(
+            u16::from_le_bytes(bytes[10..12].try_into().unwrap()),
+            FENCED_MINOR
+        );
+        let page = HEADER_BYTES;
+        let header_bytes =
+            u32::from_le_bytes(bytes[page + 12..page + 16].try_into().unwrap()) as usize;
+        assert_eq!(
+            header_bytes,
+            FENCED_PAGE_PREFIX_BYTES + "alpha".len() + "omega".len()
+        );
+        assert_eq!(
+            &bytes[page + FENCED_PAGE_PREFIX_BYTES..page + header_bytes],
+            b"alphaomega"
+        );
+        let location = summary.locations[0].1;
+        let (visited, metrics) = scan(bytes, location, &config).unwrap();
+        assert_eq!(visited, ["alpha", "middle", "omega"]);
+        assert_eq!(metrics.snapshot().data_source_read_calls, 1);
+    }
+
+    #[test]
+    fn fenced_last_key_and_next_offset_forgery_fail_closed() {
+        let config = test_config();
+        let input = records(&["alpha", "middle", "omega"]);
+        let codecs = PageCodecRuntime::isolated_with_builtins();
+        let mut canonical = Vec::new();
+        let summary = write_data(&input, &config, &codecs, &mut canonical).unwrap();
+        let location = summary.locations[0].1;
+        let page = HEADER_BYTES;
+        let header_bytes =
+            u32::from_le_bytes(canonical[page + 12..page + 16].try_into().unwrap()) as usize;
+
+        let mut rebound_last = canonical.clone();
+        let replacement = "zebra";
+        let last_offset = page + FENCED_PAGE_PREFIX_BYTES + "alpha".len();
+        rebound_last[last_offset..last_offset + replacement.len()]
+            .copy_from_slice(replacement.as_bytes());
+        rebound_last[page + 104..page + 136].copy_from_slice(&resource_digest(replacement));
+        overwrite_u32(
+            &mut rebound_last[page..page + header_bytes],
+            FENCED_HEADER_CRC_OFFSET,
+            0,
+        )
+        .unwrap();
+        let crc = fenced_header_crc(&rebound_last[page..page + header_bytes]).unwrap();
+        overwrite_u32(
+            &mut rebound_last[page..page + header_bytes],
+            FENCED_HEADER_CRC_OFFSET,
+            crc,
+        )
+        .unwrap();
+        let error = scan(rebound_last, location, &config).unwrap_err();
+        assert_eq!(error.code, "PAGED_VECTOR_CORRUPT");
+        assert!(error.message.contains("identity binding"));
+
+        let mut bad_next = canonical;
+        let next = u64::from_le_bytes(bad_next[page + 136..page + 144].try_into().unwrap());
+        bad_next[page + 136..page + 144].copy_from_slice(&(next - 1).to_le_bytes());
+        overwrite_u32(
+            &mut bad_next[page..page + header_bytes],
+            FENCED_HEADER_CRC_OFFSET,
+            0,
+        )
+        .unwrap();
+        let crc = fenced_header_crc(&bad_next[page..page + header_bytes]).unwrap();
+        overwrite_u32(
+            &mut bad_next[page..page + header_bytes],
+            FENCED_HEADER_CRC_OFFSET,
+            crc,
+        )
+        .unwrap();
+        let error = scan(bad_next, location, &config).unwrap_err();
+        assert_eq!(error.code, "PAGED_VECTOR_CORRUPT");
+        assert!(error.message.contains("header is invalid"));
+    }
+
+    #[test]
+    fn fenced_maximum_ids_cover_single_record_pages_and_exact_producer_bound() {
+        let mut config = test_config();
+        config.dimension = 3_000;
+        let mut input = BTreeMap::new();
+        let mut expected = Vec::new();
+        for (ordinal, prefix) in ["a", "b", "c"].into_iter().enumerate() {
+            let id = format!("{prefix}{}", "x".repeat(MAX_STRING_BYTES - prefix.len()));
+            expected.push(id.clone());
+            input.insert(
+                DocumentKey::new("tenant-a", id),
+                VectorRecord {
+                    vector: vec![ordinal as f32 + 1.0; config.dimension as usize],
+                    source_commit: CommitSeq(ordinal as u64 + 1),
+                },
+            );
+        }
+        let codecs = PageCodecRuntime::isolated_with_builtins();
+        let mut bytes = Vec::new();
+        let summary = write_data(&input, &config, &codecs, &mut bytes).unwrap();
+        assert_eq!(summary.page_count, 3);
+        assert_eq!(
+            maximum_data_bytes(&input, &config).unwrap(),
+            bytes.len() as u64
+        );
+        let mut offset = HEADER_BYTES;
+        for expected_id in &expected {
+            let header_bytes =
+                u32::from_le_bytes(bytes[offset + 12..offset + 16].try_into().unwrap()) as usize;
+            assert_eq!(header_bytes, MAX_PAGE_HEADER_BYTES);
+            assert_eq!(
+                &bytes[offset + FENCED_PAGE_PREFIX_BYTES..offset + header_bytes],
+                [expected_id.as_bytes(), expected_id.as_bytes()].concat()
+            );
+            offset =
+                u64::from_le_bytes(bytes[offset + 136..offset + 144].try_into().unwrap()) as usize;
+        }
+        assert_eq!(offset, bytes.len());
+        let (visited, metrics) = scan(bytes, summary.locations[0].1, &config).unwrap();
+        assert_eq!(visited, expected);
+        assert_eq!(metrics.snapshot().pages_verified, 3);
     }
 }

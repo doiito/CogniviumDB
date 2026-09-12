@@ -4,7 +4,8 @@ mod directory;
 
 pub(crate) use bytes::read_source_vec;
 pub(crate) use data::{
-    DataBuildSummary, DataIndex, TenantScanContext, maximum_data_bytes, validate_vector, write_data,
+    DataBuildSummary, DataIndex, MAX_PAGE_HEADER_BYTES, TenantScanContext, maximum_data_bytes,
+    validate_vector, write_data,
 };
 pub(crate) use directory::{
     DirectoryIndex, inspect_root_memory, maximum_directory_bytes, maximum_directory_shape,
@@ -12,7 +13,7 @@ pub(crate) use directory::{
 };
 
 #[cfg(test)]
-pub(crate) const FIRST_PAGE_PAYLOAD_OFFSET: u64 = 96 + 128;
+pub(crate) const FIRST_PAGE_HEADER_OFFSET: u64 = 96;
 
 use cognivium_common::StableError;
 

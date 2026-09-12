@@ -8,6 +8,7 @@ use cognivium_index_api::memory::{
 use cognivium_index_api::{ArtifactRangeSnapshot, DeltaOperation, IndexDelta};
 
 use crate::config::{MAX_METADATA_BYTES, MAX_STRING_BYTES, PagedVectorConfig};
+use crate::format::MAX_PAGE_HEADER_BYTES;
 use crate::model::{DocumentKey, OverlayData, VectorRecord};
 
 const INDEX_FIXED_V1: u64 = 4_096;
@@ -173,6 +174,7 @@ pub(crate) fn query_scratch_bytes(config: &PagedVectorConfig, limit: usize) -> R
         .checked_mul(MAX_STRING_BYTES + 128)
         .ok_or_else(|| contract("paged vector top-k memory overflow"))?;
     page.checked_add(extent)
+        .and_then(|bytes| bytes.checked_add(MAX_PAGE_HEADER_BYTES))
         .and_then(|bytes| bytes.checked_add(leaf))
         .and_then(|bytes| bytes.checked_add(heap))
         .and_then(|bytes| bytes.checked_add(64 * 1024))
