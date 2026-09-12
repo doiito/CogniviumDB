@@ -693,3 +693,11 @@ Provider现公开总构建及plan复核、source spill、source merge、目录�
 第二轮逐样本阶段报告绑定`786a03d`。CPU均值回归0.153%、95%区间[-0.553%, 0.850%]且P95同为49 ticks，再次通过CPU单项；wall P50 enabled/disabled为613.90/617.82 ms，但P95为721.60/651.57 ms（+10.75%），配对区间上界4.28%，组合门禁仍失败。最大806.30 ms样本中Provider total为765.26 ms，`final_emit_verify_retire`为366.54 ms；721.60 ms样本中Provider total仅602.18 ms，分别定位到final耐久写区间和Provider外Store/Manifest发布区间，CPU没有相应增长。原始证据见[逐阶段指标消融报告](performance-reports/2026-09-13-paged-fulltext-build-metrics-stage-ablation.json)，SHA-256为`2d085177b6e669781473baec9f4fd60fed50da29dff4203285e3c305f2ebc344`。
 
 两轮都不得删除I/O长尾或放宽1%阈值。当前裁决是保留阶段指标用于诊断，wall开销在该非独占虚拟盘上未获认证；下一次有效复测必须使用独占runner及指定物理介质，仍采用相同30对、相同durability和完整制品/I/O身份门禁。
+
+### External构建耐久I/O长尾归因（ADR-0101）
+
+第三轮clean-tree报告绑定`d24f890`，直接复用生产`DeviceIoGovernor`账本而未增加生产计时器。enabled/disabled的每次构建均为1,941个data请求、35个metadata请求和105,558,123 admitted/completed bytes，制品、receipt、workspace也逐项相同；全部governor wait、失败、取消、拒绝、inflight及capacity残留为零。
+
+CPU区间上界0.597%、P95同为48 ticks，单项通过。wall P50 enabled/disabled为606.26/595.75 ms，P95为677.85/658.74 ms（+2.90%），配对区间上界8.12%，组合门禁仍失败。最大990.08 ms样本的governor service为550.06 ms、Provider total为922.02 ms、final阶段为532.90 ms、CPU为正常47 ticks；enabled device-service P50/P95为169.16/230.02 ms，disabled为153.86/212.00 ms。长尾来自permit已获取后的耐久I/O service，不是queue wait或CPU热点。
+
+原始证据见[耐久I/O归因报告](performance-reports/2026-09-13-paged-fulltext-build-io-attribution.json)，SHA-256为`48530bc4a897bb027f4b6c6bfec8c8e9b485bc033cdfb2857d0d0bc573bca3b5`。虚拟盘不能解释设备/宿主抖动，故不据此调整codec、添加SIMD、Direct I/O或`io_uring`；后续必须在独占runner的指定物理HDD/NVMe分别复测相同门禁，并保持同步fallback与双原生架构格式一致。

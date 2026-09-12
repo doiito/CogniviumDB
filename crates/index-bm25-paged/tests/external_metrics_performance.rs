@@ -90,6 +90,20 @@ struct IoIdentity {
     completed_bytes_total: u64,
 }
 
+#[derive(Debug, Clone, Copy, Serialize)]
+struct IoTiming {
+    wait_micros: u64,
+    service_micros: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct IoSampleObservation {
+    peak_inflight_operations: usize,
+    peak_inflight_bytes: u64,
+    peak_capacity_reserved_bytes: u64,
+    classes: BTreeMap<IoClass, IoTiming>,
+}
+
 #[derive(Debug)]
 struct Sample {
     elapsed_ns: u64,
@@ -529,8 +543,30 @@ fn device_io_report(values: &[DeviceIoSnapshot]) -> serde_json::Value {
     json!({
         "service":micro_distribution(&service),
         "wait":micro_distribution(&wait),
-        "samples":values,
+        "samples":values.iter().map(io_observation).collect::<Vec<_>>(),
     })
+}
+
+fn io_observation(snapshot: &DeviceIoSnapshot) -> IoSampleObservation {
+    IoSampleObservation {
+        peak_inflight_operations: snapshot.peak_inflight_operations,
+        peak_inflight_bytes: snapshot.peak_inflight_bytes,
+        peak_capacity_reserved_bytes: snapshot.capacity.peak_reserved_bytes,
+        classes: snapshot
+            .classes
+            .iter()
+            .filter(|(_, class)| class.admitted_total > 0)
+            .map(|(name, class)| {
+                (
+                    *name,
+                    IoTiming {
+                        wait_micros: class.wait_micros_total,
+                        service_micros: class.service_micros_total,
+                    },
+                )
+            })
+            .collect(),
+    }
 }
 
 fn enabled_correlation(

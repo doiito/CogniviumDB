@@ -57,6 +57,8 @@ ADR-0099关闭分页BM25的Provider专项逻辑故障矩阵：真实多run build
 
 ADR-0100补充分页BM25 Provider内部构建阶段可观测性：既有Engine `paged_fulltext_io`快照兼容增加总账本及plan复核、source spill、source merge、目录布局、目录merge、final发射/复核/回收六阶段attempt/completion/failure/累计与最大微秒。真实多run健康、13个普通错误、1个unwind和Engine重启E2E已证明低频计量、错误归因与进程内语义；两轮clean-tree虚拟ext4 30对消融的CPU区间上界0.897%/0.850%通过单项门槛，逐样本阶段分布把非CPU长尾定位到final耐久写和Provider外Store/Manifest发布，但wall P95仍回归10.75%，组合门禁失败。独占物理HDD和原生双架构性能仍未完成，不能据此改变算法默认。
 
+ADR-0101复用生产`DeviceIoGovernor`完成External构建耐久I/O归因，没有增加Store热路径计时器。第三轮clean-tree 30对保持每次1,941个data、35个metadata请求、105,558,123 completed bytes及制品/receipt/workspace完全相同，wait和错误/残留为零；CPU区间上界0.597%通过，wall P95回归2.90%仍失败，最大长尾与550.06 ms device service及532.90 ms final同步而CPU正常。指定物理HDD/NVMe独占复测、原生双架构及干扰矩阵继续作为硬门禁。
+
 ## 完成规则
 
 ADR-0054 的[WAL 验证记录](WAL_RECOVERY_VERIFICATION.md)单独追踪日志自身的故障原子性、内核锁与顺序 I/O 成本；源码 `11e07f2` 的本地 368 默认测试、六组 E2E 和五项原生 CI 全部通过。128 B/4 KiB/64 KiB 各 30 对 strict 追加的均值区间均跨零，新路径样本 P95 更高，没有证明 HDD 提速；轮转、open/只读 verifier、实际进程 I/O 分项完整保留。ADR-0053 中原 WAL 待办由此续接，不代表所有 artifact、硬件耐久或全产品认证完成。

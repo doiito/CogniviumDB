@@ -1,6 +1,6 @@
 # ADR-0101：External构建耐久I/O长尾归因
 
-- 状态：Accepted；实现与smoke完成，clean-tree复测待执行
+- 状态：Accepted；实现与clean-tree虚拟盘复测完成，物理介质门禁待完成
 - 日期：2026-09-13
 - 关联：ADR-0048、ADR-0059、ADR-0083、ADR-0094、ADR-0100
 
@@ -25,7 +25,7 @@ ADR-0100两轮clean-tree虚拟ext4开关消融均通过CPU单项门槛，但wall
 
 扩展ADR-0100的测试专用消融报告，不修改生产Store或governor：
 
-1. 每个enabled/disabled构建使用独立governor，构建结束保存完整`DeviceIoSnapshot`；
+1. 每个enabled/disabled构建使用独立governor，构建结束从`DeviceIoSnapshot`派生非零class的时间与峰值样本；完整结构/字节/错误身份只保存一次，避免报告重复零字段膨胀；
 2. 报告按样本保存实际使用class的data/metadata调用、完成字节、wait/service微秒，并生成service P50/P95/P99；
 3. 每个enabled样本保留External wall、Provider total/六阶段和governor service，可按相同ordinal关联；
 4. 硬断言两侧I/O class、data/metadata调用和完成字节逐对相同，所有失败/取消/排队拒绝为零，capacity与inflight归零；service时间是性能观测值，不加入输出身份相等；
@@ -43,6 +43,14 @@ ADR-0100两轮clean-tree虚拟ext4开关消融均通过CPU单项门槛，但wall
 
 ## 实现结果
 
-消融报告现逐侧保存完整`DeviceIoSnapshot`及service/wait分布，enabled侧以相同ordinal关联External wall、Provider total、final阶段和governor service。输出身份增加按I/O class去除时间字段后的结构账本，保证enabled/disabled逐次data/metadata调用、admitted/completed字节及错误计数完全相同；capacity、queue和inflight结束状态另行失败关闭。
+消融报告现逐侧保存非零I/O class的service/wait与峰值样本，enabled侧以相同ordinal关联External wall、Provider total、final阶段和governor service。输出身份增加按I/O class去除时间字段后的结构账本，保证enabled/disabled逐次data/metadata调用、admitted/completed字节及错误计数完全相同；capacity、queue和inflight结束状态另行失败关闭。
 
 持久ext4的2对smoke每次得到1,941个data请求、35个metadata请求和105,558,123 completed bytes，两侧身份相同且wait、失败、取消、拒绝、inflight与capacity残留均为零。该smoke只验证报告合同，不构成性能裁决；需从clean implementation revision执行默认30对并保留通过或失败报告。
+
+## 复测结果与裁决
+
+clean-tree 30对报告绑定`d24f890`。60次构建逐次保持1,941个data请求、35个metadata请求、105,558,123 admitted/completed bytes以及制品/receipt/workspace身份完全相同；两侧governor wait均为0，且无失败、取消、拒绝、inflight或capacity残留。
+
+CPU相对变化95%区间上界0.597%、P95同为48 ticks，CPU单项通过。wall P95 enabled/disabled为677.85/658.74 ms（+2.90%），配对区间上界8.12%，组合门禁失败。最大990.08 ms enabled样本的device service为550.06 ms、Provider final为532.90 ms、CPU为正常47 ticks；这将长尾定位到已准入操作的耐久I/O service，而不是governor queue wait或CPU阶段。
+
+当前不修改生产实现：相同I/O身份下的虚拟设备service方差不能证明`Instant`/原子计量造成长尾，也不能证明任何新I/O后端会改善。阶段指标保留；1% wall认证转移到独占runner的指定物理HDD/NVMe分层矩阵，并继续要求同步fallback与原生x86-64/ARM64。Raw、scratch格式、Direct I/O和`io_uring`默认均不变。
