@@ -53,6 +53,8 @@ ADR-0057 的[有界恢复对照设计](adr/0057-bounded-recovery-proof-and-strea
 
 ADR-0098补充“索引外部构建”容量证据：Projection驱动的run内存只在整个阶段可装入时收缩，大输出仍保持32 MiB且不增加run/pass；clean-tree四类20k复测保持制品、查询和并发结果不变，将Delete/Noop workspace计划降低54.88%，全部容量与父资源归零。该证据不改变物理HDD、cold-cache、原生双架构和长稳门禁的Partial状态。
 
+ADR-0099关闭分页BM25的Provider专项逻辑故障矩阵：真实多run builder与Store组合覆盖13个source/scratch/final错误及1个unwind，旧generation始终可读、新generation不可见、owned staging清理且资源归零，随后健康重建成功。真实ENOSPC/设备写回故障、断电、物理HDD、原生ARM64及长期混合干扰仍保持未完成。
+
 ## 完成规则
 
 ADR-0054 的[WAL 验证记录](WAL_RECOVERY_VERIFICATION.md)单独追踪日志自身的故障原子性、内核锁与顺序 I/O 成本；源码 `11e07f2` 的本地 368 默认测试、六组 E2E 和五项原生 CI 全部通过。128 B/4 KiB/64 KiB 各 30 对 strict 追加的均值区间均跨零，新路径样本 P95 更高，没有证明 HDD 提速；轮转、open/只读 verifier、实际进程 I/O 分项完整保留。ADR-0053 中原 WAL 待办由此续接，不代表所有 artifact、硬件耐久或全产品认证完成。

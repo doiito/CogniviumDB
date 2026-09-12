@@ -28,9 +28,9 @@ cargo clippy -p cognivium-index-bm25-paged --all-targets --offline -- -D warning
 ## 尚未关闭
 
 - buffered producer只负责小数据格式oracle；生产Runtime已走external run/merge/workspace receipt。Projection版1m Raw在默认2 GiB Provider Runtime内以68,188,406 B声明峰值完成，83 runs/3 passes、三文件字节、run-chain、查询摘要及scratch/final守恒与旧基线相同；workspace计划由50,055,539,840降至7,497,471,360 B并覆盖1,216,409,737 B实际峰值。
-- clean-tree 20k偏斜门禁覆盖hot positions、唯一term、长多语言文本、Delete/Noop；四类计划均覆盖实际workspace，查询内存有准入且零拒绝，所有资源归零。hot实际30 runs超过旧输入估算19-run硬帽，验证有Projection时必须使用其证明。ADR-0097复测保持artifact、run-chain、查询摘要和并发receipt逐项相同，将hot计划降低48.34%、multilingual降低95.29%并使计划/实际降至6.68倍；两个共享设备governor的10k构建容量重叠由5,758,034,080降至2,981,814,080 B并精确释放。分页全文专项故障注入扩展矩阵仍未完成。
+- clean-tree 20k偏斜门禁覆盖hot positions、唯一term、长多语言文本、Delete/Noop；四类计划均覆盖实际workspace，查询内存有准入且零拒绝，所有资源归零。hot实际30 runs超过旧输入估算19-run硬帽，验证有Projection时必须使用其证明。ADR-0097复测保持artifact、run-chain、查询摘要和并发receipt逐项相同，将hot计划降低48.34%、multilingual降低95.29%并使计划/实际降至6.68倍；两个共享设备governor的10k构建容量重叠由5,758,034,080降至2,981,814,080 B并精确释放。
 - ADR-0098只在整个主/辅助阶段的Projection charge可装入较小buffer时整形run内存；大输出继续使用32 MiB。clean-tree复测保持前三类计划、四类制品/查询及并发receipt不变，Delete/Noop workspace由37,455,200降至16,900,512 B（-54.88%），实测仍为1 run/1 pass且所有资源归零。
-- Engine generation、直接应用层查询和真实HTTP管理/检索进程场景已闭环，但分页全文专项故障注入扩展矩阵尚未完成；默认Provider仍未切换。
+- ADR-0099以真实Provider/builder/Store覆盖13个source/scratch/final错误和1个unwind分支；每次都保持旧generation查询、新generation不可见、无staging残留并释放内存/容量，最终健康重建成功。真实设备写回失败、断电以及默认Provider切换仍未关闭。
 - x86-64持久虚拟盘的两分布×三codec×30组交替样本已完成并拒绝切换Raw默认；尚无指定物理HDD的cold/warm、干扰、队列深度样本，也无当前格式的原生ARM64生产测试，现有证据不授权默认启用压缩、`io_uring`或Direct I/O。
 
 1m基线与Projection复测原始证据分别见[旧规模报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)和[输出形状报告](performance-reports/2026-09-13-paged-fulltext-output-shape-1m.json)；偏斜/并发证据、distinct优化及run内存整形复测分别见[对抗性容量报告](performance-reports/2026-09-13-paged-fulltext-projection-adversarial.json)、[distinct容量报告](performance-reports/2026-09-13-paged-fulltext-distinct-projection-adversarial.json)与[run内存报告](performance-reports/2026-09-13-paged-fulltext-run-memory-adversarial.json)。clean报告分别绑定`9596aba`、`b52be9a`、`96fa778`与`259d712`。路径仍为持久虚拟ext4，未执行受控cold cache，故只关闭容量/资源合同，不关闭HDD延迟或codec裁决。

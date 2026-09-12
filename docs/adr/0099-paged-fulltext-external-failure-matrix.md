@@ -1,6 +1,6 @@
 # ADR-0099：分页全文External真实链路故障矩阵
 
-- 状态：Accepted；设计冻结，待实现
+- 状态：Accepted；真实链路矩阵实现并通过
 - 日期：2026-09-13
 - 关联：ADR-0053、ADR-0060、ADR-0083、ADR-0089、ADR-0090、ADR-0098
 
@@ -49,3 +49,10 @@ IndexMemoryRuntime
 故障装饰器、workspace/source代理和矩阵放在独立integration test文件，不扩大`engine.rs`或生产Provider文件。任何新增文件保持3,000行以内；生产依赖图、public API、持久格式和默认行为不变。测试只用安全Rust、固定宽度计数与平台无关字节翻转，可在x86-64和ARM64运行；CI仍要求双原生架构，当前本机结果不得代替原生ARM64。
 
 完成门禁为目标integration test、相关crate与全工作区测试、strict Clippy、production全目标构建、架构/正式文档和E2E。故障矩阵是正确性/资源证据，不是物理HDD性能报告；I/O落在测试目录时必须位于`/dev-data`，且介质身份如实记录。
+
+## 实施记录
+
+- 新增独立`external_failure_matrix` integration test，共853行。测试装饰真实分页全文Provider与builder，通过workspace/source代理注入故障；没有修改生产API、持久格式或依赖方向。
+- 1,000文档hot-position基线实际产生至少两个spill run。矩阵覆盖首条及产生scratch后的source错误、首次/第二次scratch写错误、scratch emitter中途错误、scratch短读、读后字节损坏、reopen、retire、data/directory/metadata写前错误、data中途写错误，共13个可恢复错误分支；另覆盖scratch阶段unwind。
+- 每个可恢复错误由Runtime记录拒绝，成功source/output/final逻辑量保持基线；unwind按既有Rust边界继续传播，不伪装为普通错误计数。两类路径均保证新generation不可见、无`.tmp-*`、共享build memory与同设备容量预留归零，且旧generation VerifiedRange查询摘要不变。
+- unwind之后再次验证旧generation并成功发布、打开和查询健康generation，证明Store、Runtime、Provider及锁可继续使用。目标测试、分页全文完整测试、全工作区测试与strict Clippy、production全目标构建、架构/正式文档及E2E均通过。测试目录位于仓库所在`/dev-data`持久文件系统；本矩阵不替代真实设备故障、断电或物理HDD性能认证。
