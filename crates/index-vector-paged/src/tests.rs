@@ -4,11 +4,13 @@ use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cognivium_common::{Deadline, Digest, ResourceBudget};
+use cognivium_common::{Deadline, Digest, ResourceBudget, Result};
+use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     ArtifactKey, ArtifactManifest, ArtifactManifestSeed, ArtifactOpenMode, ArtifactStore,
-    DeltaOperation, FormatVersion, IndexBuilder, IndexDelta, IndexDescriptor, IndexProvider,
-    IndexQuery, QueryCapability, VectorMetric, descriptor_digest, vector_distance,
+    DeltaOperation, ExternalBuildSourceShape, FormatVersion, IndexBuildMode, IndexBuilder,
+    IndexDelta, IndexDeltaSource, IndexDescriptor, IndexProvider, IndexQuery, QueryCapability,
+    VectorMetric, descriptor_digest, vector_distance,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_runtime::IndexMemoryRuntime;
@@ -181,6 +183,39 @@ fn query(tenant: &str, vector: Vec<f32>, limit: usize, snapshot: CommitSeq) -> I
     }
 }
 
+#[derive(Debug)]
+struct ExternalSource {
+    shape: ExternalBuildSourceShape,
+    records: std::vec::IntoIter<IndexDelta>,
+}
+
+impl ExternalSource {
+    fn new(records: Vec<IndexDelta>, snapshot: CommitSeq) -> Self {
+        let maximum_input_bytes = records
+            .iter()
+            .map(|delta| index_delta_memory_bytes(delta).unwrap())
+            .fold(0_u64, |total, bytes| total.checked_add(bytes).unwrap());
+        Self {
+            shape: ExternalBuildSourceShape {
+                snapshot,
+                maximum_records: records.len() as u64,
+                maximum_input_bytes,
+            },
+            records: records.into_iter(),
+        }
+    }
+}
+
+impl IndexDeltaSource for ExternalSource {
+    fn shape(&self) -> ExternalBuildSourceShape {
+        self.shape
+    }
+
+    fn next(&mut self) -> Result<Option<IndexDelta>> {
+        Ok(self.records.next())
+    }
+}
+
 fn expected(
     deltas: &[IndexDelta],
     tenant: &str,
@@ -348,6 +383,73 @@ fn paged_reopen_is_bit_exact_for_all_codecs_and_tenant_isolated() {
             PagedVectorCompression::Raw => assert_eq!(metadata.compressed_pages, 0),
             _ => assert!(metadata.compressed_pages > 0),
         }
+    }
+}
+
+#[test]
+fn external_build_publishes_reopens_and_queries_on_persistent_workspace() {
+    let deltas = fixture();
+    let snapshot = deltas.last().unwrap().commit_seq;
+    let needle = vector(37);
+    for (generation, compression) in [
+        PagedVectorCompression::Raw,
+        PagedVectorCompression::AdaptiveLz4Fast,
+        PagedVectorCompression::AdaptiveZstdLevel1,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let provider = provider(32 * 1024 * 1024);
+        let config = config(compression);
+        let (normalized, digest) = normalized(&provider, &config);
+        let descriptor = descriptor(&provider, digest, generation as u64 + 10);
+        let runtime = IndexMemoryRuntime::isolated(512 * 1024 * 1024);
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        let watermark = IndexWatermark {
+            base_seq: snapshot,
+            delta_seq: snapshot,
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        };
+        let mut source = ExternalSource::new(deltas.clone(), snapshot);
+        let published = runtime
+            .build_external_and_publish(
+                &provider,
+                descriptor.clone(),
+                &normalized,
+                &store,
+                seed(&descriptor, watermark),
+                &mut source,
+            )
+            .unwrap();
+
+        assert_eq!(published.manifest.body.files.len(), 3);
+        assert_eq!(published.output.receipt.source_records, deltas.len() as u64);
+        assert_eq!(published.output.receipt.output_records, deltas.len() as u64);
+        assert!(published.output.receipt.spill_runs > 0);
+        assert!(published.output.receipt.merge_passes > 0);
+        let artifact = store
+            .open_range(
+                &published.manifest.body.seed.key,
+                &published.manifest.manifest_digest,
+            )
+            .unwrap();
+        let index = runtime
+            .open_range(&provider, descriptor, &normalized, artifact)
+            .unwrap();
+        let actual = index
+            .search(
+                &query("tenant-alpha", needle.clone(), 25, snapshot),
+                &mut budget(),
+            )
+            .unwrap();
+        assert_eq!(
+            observed(&actual),
+            expected(&deltas, "tenant-alpha", &needle, 25),
+            "external codec {compression:?} changed exact search semantics"
+        );
+        assert_eq!(runtime.snapshot().external_build_admissions, 1);
     }
 }
 
@@ -609,6 +711,7 @@ fn artifact_bytes_are_canonical_across_generation_numbers() {
 #[test]
 fn capability_contract_is_exact_and_range_open_only() {
     let provider = provider(8 * 1024 * 1024);
+    assert_eq!(provider.build_mode(), IndexBuildMode::External);
     assert_eq!(
         provider.artifact_open_mode(),
         ArtifactOpenMode::VerifiedRange

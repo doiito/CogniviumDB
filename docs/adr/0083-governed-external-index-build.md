@@ -1,6 +1,6 @@
 # ADR-0083：受治理的索引外部归并构建与直接发布
 
-- 状态：Partially Implemented；通用SPI、本地受治理workspace及Runtime事务已完成，Provider/Engine接入尚未开始
+- 状态：Partially Implemented；通用SPI、本地受治理workspace、Runtime事务及分页向量Provider完整三文件构建已完成，Engine惰性source与介质门禁未完成
 - 日期：2026-09-12
 - 关联：ADR-0029、0031、0059～0065、0070～0074、0080～0082
 
@@ -18,7 +18,9 @@
 
 分页向量独立模块已实现run v1、受内存阈值约束的chunk稳定排序/同键winner、多轮固定fan-in最小堆归并、最终tombstone消除和builder侧scratch精确账本。reader按文件头/尾各一次、每页固定prefix一次加剩余header/payload连续extent一次读取；测试锁定`2 + 2×pages`调用数、固定跨架构digest、最大ID、多页、全部完整性层损坏、不同chunk/fan-in相同最终字节和空输入零scratch。最终data格式层已把记录来源抽象为只保留当前记录的严格有序cursor，并把tenant location改为流式sink；原BTreeMap入口仅作为两遍cursor兼容包装，三种最终codec下与独立owned cursor逐字节一致。最终归并写run时同步生成常数级data plan，避免事后增加第三遍HDD扫描；layout遍用hash-only writer真实执行codec，final emitter第二遍复核完整data与tenant-location摘要和全部统计，三种codec均与Buffered data逐字节一致，伪造layout摘要失败关闭。全工作区测试通过。
 
-外部计划器已从source记录/内存上界、dimension、page、fan-in推导初始run、归并轮数、run/layout/branch共存scratch、最终三文件和chunk/merge/final内存峰值；所有算术checked，retained固定为零，策略容量不足在workspace调用前失败。tenant layout scratch v1已实现固定小端header、逐leaf frame CRC、exact leaf bytes、footer汇总与workspace BLAKE3外层绑定；reader在分配前检查长度，并重解析leaf内部tenant/digest/location/顺序。direct目录用两个layout cursor分别构造受4 MiB限制的root和顺序复制leaf，两遍leaf摘要必须一致。hierarchical路径增加共用有界branch encoder与独立branch scratch：逐branch frame CRC和外层BLAKE3绑定，reader重验branch header/payload CRC与内部leaf route；final emitter用两遍branch cursor构造top root/复制exact branch，再顺序复制layout leaf。direct和hierarchical多leaf结果均与Buffered逐字节相同。尚无Provider声明External，Engine不会选择该路径；metadata及完整三文件workspace producer、Engine惰性source、真实可用空间的跨任务inventory以及external专用I/O/阶段指标仍未实现。当前Store只执行配置上限与本次计划的保守准入，不能据此宣称第14.5节`required_free`全设备容量公式或外部归并生产门禁已经关闭。
+外部计划器已从source记录/内存上界、dimension、page、fan-in推导初始run、归并轮数、run/layout/branch共存scratch、最终三文件和chunk/merge/final内存峰值；所有算术checked，retained固定为零，策略容量不足在workspace调用前失败。tenant layout scratch v1已实现固定小端header、逐leaf frame CRC、exact leaf bytes、footer汇总与workspace BLAKE3外层绑定；reader在分配前检查长度，并重解析leaf内部tenant/digest/location/顺序。direct目录用两个layout cursor分别构造受4 MiB限制的root和顺序复制leaf，两遍leaf摘要必须一致。hierarchical路径增加共用有界branch encoder与独立branch scratch：逐branch frame CRC和外层BLAKE3绑定，reader重验branch header/payload CRC与内部leaf route；final emitter用两遍branch cursor构造top root/复制exact branch，再顺序复制layout leaf。direct和hierarchical多leaf结果均与Buffered逐字节相同。
+
+分页向量Provider现已声明External并实现完整consume-once producer。builder在任何workspace写入前重新计算并逐字段比对冻结plan/source/config绑定；非空路径依次产生最终run、layout、可选branch、data、directory和metadata，三份final receipt全部复核后才逆序删除scratch；空路径直接生成合法三文件且scratch峰值为零。metadata只由已验证的data/directory摘要生成。内存workspace差分锁定三文件canonical bytes，持久工作区E2E覆盖Raw/LZ4/Zstandard的build、同步发布、Manifest、VerifiedRange reopen和查询；计划篡改在source消费和I/O前失败。Engine尚未提供不收集`Vec`的权威惰性source，Catalog完整在线事务、真实可用空间的跨任务inventory以及external专用I/O/阶段指标仍未实现。当前Store只执行配置上限与本次计划的保守准入，不能据此宣称第14.5节`required_free`全设备容量公式或外部归并生产门禁已经关闭。
 
 ## 决策
 
@@ -46,7 +48,7 @@ Store在创建目录前一次性准入声明的最大scratch bytes、最终bytes
 
 输入按配置的 `run_memory_bytes` 分块。每块只保留实际owned delta/key/vector，达到额度前停止摄取，按 `(tenant_digest, tenant, resource_id, commit_seq, input_ordinal)` 稳定排序；同一完整键只保留最高commit，commit相同按后输入覆盖，并把非向量upsert/delete化为tombstone。watermark回退、非法vector、ID上限和文档数上限在写run前失败。chunk排序完成后顺序编码并立即释放内存。
 
-归并fan-in默认32且是配置硬上限，不根据可用fd或主机内存隐式增大。每个reader只拥有固定输入buffer和一条decoded record，最小堆只保存fan-in个键；输出buffer不超过run page。超过fan-in的run执行多轮归并，每轮写新run并在新run完整校验后删除其owned输入。相同键的跨run winner使用同一 `(commit_seq,input_ordinal)` 规则，保证不同chunk边界、fan-in、线程数、x86-64与ARM64产生相同最终逻辑序列。
+归并fan-in默认16且是配置硬上限，不根据可用fd或主机内存隐式增大。每个reader只拥有固定输入buffer和一条decoded record，最小堆只保存fan-in个键；输出buffer不超过run page。超过fan-in的run执行多轮归并，每轮写新run并在新run完整校验后删除其owned输入。相同键的跨run winner使用同一 `(commit_seq,input_ordinal)` 规则，保证不同chunk边界、fan-in、线程数、x86-64与ARM64产生相同最终逻辑序列。
 
 最终合并run是有序、去墓碑、唯一键的构建authority。先以一次有界顺扫计算实际document/tenant/page/header/directory shape和最终文件精确最大值，再重新打开同一run生成data、directory和metadata；这两遍是明确的HDD成本，不能隐藏为一次。data writer必须复用ADR-0082 minor-1完整首末key fence、codec registry、CRC adapter和页规划器，不复制另一套格式。directory writer增加流式tenant-location source，保留direct/hierarchical格式选择及相同canonical bytes。空结果通过零记录合法格式处理，不能伪造noop向量。
 
@@ -142,8 +144,8 @@ verification receipt记录source snapshot/watermark、逻辑输入/输出数、r
 1. 单独提交本ADR，冻结API、所有权、格式复用、失败和门禁。
 2. 实现`index-api`外部构建SPI及纯内存fake workspace/source合同测试，不接Engine。
 3. 实现本地受治理workspace、容量/entry、短I/O、清理和崩溃orphan测试。（配置上限、所有权、发布与unwind已完成；全设备可用空间inventory待补）
-4. 实现分页向量run/chunk/多轮merge及Buffered差分oracle；再实现流式directory source。（run/chunk/merge、chunk/fan-in差分、最终data有序cursor/tenant sink、归并内联plan、layout/final双遍摘要复核、tenant layout/branch scratch及direct/hierarchical目录流式差分已完成；metadata与完整workspace三文件差分待补）
-5. 接入Runtime的一体化build/publish/open和Engine惰性source，移除分页持久构建的全量`Vec/BTreeMap`路径。
+4. 实现分页向量run/chunk/多轮merge及Buffered差分oracle；再实现流式directory source。（run/chunk/merge、chunk/fan-in差分、最终data有序cursor/tenant sink、归并内联plan、layout/final双遍摘要复核、tenant layout/branch scratch、direct/hierarchical目录流式差分、metadata及完整workspace三文件差分已完成）
+5. 接入Runtime的一体化build/publish/open和Engine惰性source，移除分页持久构建的全量`Vec/BTreeMap`路径。（Provider/Runtime/Store持久发布与range reopen E2E已完成；Engine惰性source与Catalog在线事务待补）
 6. 执行workspace、集成、E2E、持久盘、并发/故障、x86-64/ARM64与长稳门禁，最后更新README和需求追踪；未取得证据前保持Partial。
 
 ## 后果

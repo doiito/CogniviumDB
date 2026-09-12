@@ -6,8 +6,8 @@ use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::memory::{IndexMemoryEstimate, index_delta_memory_bytes};
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter, DeltaOperation,
-    ExternalBuildPlan, ExternalBuildSourceShape, IndexDelta, IndexDeltaSource, ScratchArtifact,
-    ScratchId, VectorMetric,
+    ExternalBuildPlan, ExternalBuildSourceShape, ExternalIndexBuilder, FormatVersion, IndexDelta,
+    IndexDeltaSource, ScratchArtifact, ScratchId, VectorMetric,
 };
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
@@ -18,12 +18,15 @@ use super::final_data::{VerifiedFinalDataEmitter, plan_final_data};
 use super::final_directory::{DirectFinalDirectoryEmitter, HierarchicalFinalDirectoryEmitter};
 use super::layout::{LayoutEmitter, LayoutReader};
 use super::merge::merge_runs;
+use super::producer::{PagedExternalBuilder, plan_for};
 use super::run::{RunReader, RunSpec, maximum_record_bytes};
 use super::workspace::TrackedWorkspace;
-use crate::PagedVectorConfig;
 use crate::config::PagedVectorCompression;
 use crate::format::{write_data, write_directory};
 use crate::model::{DocumentKey, VectorRecord};
+use crate::{
+    ArtifactMetadata, DATA_FILE, DIRECTORY_FILE, META_FILE, PagedVectorConfig, PagedVectorResources,
+};
 
 #[derive(Debug)]
 struct BytesSource(Vec<u8>);
@@ -52,6 +55,7 @@ impl ArtifactByteSource for BytesSource {
 struct MemoryWorkspace {
     next: u64,
     scratch: BTreeMap<ScratchId, Vec<u8>>,
+    finals: BTreeMap<String, Vec<u8>>,
 }
 
 impl ArtifactBuildWorkspace for MemoryWorkspace {
@@ -94,8 +98,25 @@ impl ArtifactBuildWorkspace for MemoryWorkspace {
             .ok_or_else(|| StableError::new("TEST_MISSING", "scratch is missing"))
     }
 
-    fn write_final(&mut self, _: &str, _: &mut dyn ArtifactFileEmitter) -> Result<ArtifactFile> {
-        unreachable!("merge tests do not write final artifacts")
+    fn write_final(
+        &mut self,
+        name: &str,
+        emitter: &mut dyn ArtifactFileEmitter,
+    ) -> Result<ArtifactFile> {
+        if self.finals.contains_key(name) {
+            return Err(StableError::new("TEST_DUPLICATE", "final already exists"));
+        }
+        let mut bytes = Vec::new();
+        emitter.emit(&mut bytes)?;
+        if bytes.len() as u64 > emitter.maximum_bytes() {
+            return Err(StableError::new("TEST_LIMIT", "emitter exceeded maximum"));
+        }
+        let file = ArtifactFile {
+            bytes: bytes.len() as u64,
+            digest: Digest::blake3(&bytes),
+        };
+        self.finals.insert(name.to_owned(), bytes);
+        Ok(file)
     }
 }
 
@@ -446,4 +467,123 @@ fn empty_source_creates_no_scratch_run() {
             .is_none()
     );
     assert_eq!(workspace.usage(), Default::default());
+}
+
+#[test]
+fn complete_external_builder_matches_canonical_artifacts_and_cleans_scratch() {
+    let records = vec![
+        delta(1, "a", DeltaOperation::Upsert, true),
+        delta(2, "b", DeltaOperation::Upsert, true),
+        delta(3, "a", DeltaOperation::Upsert, true),
+        delta(4, "deleted", DeltaOperation::Delete, false),
+    ];
+    let expected_records = BTreeMap::from([
+        (
+            DocumentKey::new("tenant", "a"),
+            VectorRecord {
+                vector: vec![4.0, 2.0, 3.0, 4.0],
+                source_commit: CommitSeq(3),
+            },
+        ),
+        (
+            DocumentKey::new("tenant", "b"),
+            VectorRecord {
+                vector: vec![3.0, 2.0, 3.0, 4.0],
+                source_commit: CommitSeq(2),
+            },
+        ),
+    ]);
+    let config = config();
+    let canonical = serde_json::to_vec(&config).unwrap();
+    let mut source = source(records);
+    let frozen_plan = plan_for(&config, &canonical, source.shape()).unwrap();
+    let builder = PagedExternalBuilder::new(
+        config.clone(),
+        PagedVectorResources::isolated(1024 * 1024),
+        FormatVersion { major: 1, minor: 0 },
+        frozen_plan,
+        &canonical,
+    );
+    let mut workspace = MemoryWorkspace::default();
+    let output = Box::new(builder)
+        .build(&mut source, &mut workspace)
+        .unwrap();
+
+    assert!(workspace.scratch.is_empty());
+    assert_eq!(workspace.finals.len(), 3);
+    assert_eq!(output.receipt.source_records, 4);
+    assert_eq!(output.receipt.output_records, 2);
+    assert_eq!(output.receipt.final_file_count, 3);
+    assert_eq!(output.verification.checked_entries, 2);
+
+    let codecs = PageCodecRuntime::isolated_with_builtins();
+    let mut expected_data = Vec::new();
+    let data_summary = write_data(&expected_records, &config, &codecs, &mut expected_data).unwrap();
+    let mut expected_directory = Vec::new();
+    write_directory(
+        &data_summary.locations,
+        &config,
+        expected_records.len() as u64,
+        &mut expected_directory,
+    )
+    .unwrap();
+    assert_eq!(&workspace.finals[DATA_FILE], &expected_data);
+    assert_eq!(&workspace.finals[DIRECTORY_FILE], &expected_directory);
+    let metadata: ArtifactMetadata = serde_json::from_slice(&workspace.finals[META_FILE]).unwrap();
+    assert_eq!(metadata.vector_count, 2);
+    assert_eq!(metadata.tenant_count, 1);
+    assert_eq!(metadata.data_bytes, expected_data.len() as u64);
+    assert_eq!(metadata.directory_bytes, expected_directory.len() as u64);
+}
+
+#[test]
+fn complete_external_builder_empty_path_writes_three_files_without_scratch() {
+    let config = config();
+    let canonical = serde_json::to_vec(&config).unwrap();
+    let mut source = source(Vec::new());
+    let frozen_plan = plan_for(&config, &canonical, source.shape()).unwrap();
+    let builder = PagedExternalBuilder::new(
+        config,
+        PagedVectorResources::isolated(1024 * 1024),
+        FormatVersion { major: 1, minor: 0 },
+        frozen_plan,
+        &canonical,
+    );
+    let mut workspace = MemoryWorkspace::default();
+    let output = Box::new(builder)
+        .build(&mut source, &mut workspace)
+        .unwrap();
+
+    assert!(workspace.scratch.is_empty());
+    assert_eq!(workspace.finals.len(), 3);
+    assert_eq!(output.receipt.scratch_peak_bytes, 0);
+    assert_eq!(output.receipt.scratch_peak_entries, 0);
+    assert_eq!(output.receipt.spill_runs, 0);
+    assert_eq!(output.receipt.merge_passes, 0);
+    assert_eq!(output.receipt.output_records, 0);
+}
+
+#[test]
+fn complete_external_builder_rejects_tampered_plan_before_io_or_source_consumption() {
+    let config = config();
+    let canonical = serde_json::to_vec(&config).unwrap();
+    let mut source = source(vec![delta(1, "a", DeltaOperation::Upsert, true)]);
+    let mut frozen_plan = plan_for(&config, &canonical, source.shape()).unwrap();
+    frozen_plan.fan_in = 8;
+    let builder = PagedExternalBuilder::new(
+        config,
+        PagedVectorResources::isolated(1024 * 1024),
+        FormatVersion { major: 1, minor: 0 },
+        frozen_plan,
+        &canonical,
+    );
+    let mut workspace = MemoryWorkspace::default();
+    let error = Box::new(builder)
+        .build(&mut source, &mut workspace)
+        .unwrap_err();
+
+    assert_eq!(error.code, "PAGED_VECTOR_EXTERNAL_CONTRACT");
+    assert_eq!(source.records.len(), 1);
+    assert!(workspace.scratch.is_empty());
+    assert!(workspace.finals.is_empty());
 }

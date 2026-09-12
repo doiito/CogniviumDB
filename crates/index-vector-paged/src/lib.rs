@@ -18,9 +18,10 @@ use cognivium_common::{Digest, ResourceBudget, Result, SharedMemoryBudget, Stabl
 use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
     ArtifactOpenMode, ArtifactRangeSnapshot, CapabilitySet, ConsistencyCapability, DeltaOperation,
-    FormatVersion, Index, IndexBuildOutput, IndexBuilder, IndexDelta, IndexDescriptor,
-    IndexProvider, IndexQuery, IndexStatistics, IndexVerificationReport, IndexWatermark,
-    MutableIndex, QueryCapability, VectorMetric, descriptor_digest, vector_distance,
+    ExternalBuildPlan, ExternalBuildSourceShape, ExternalIndexBuilder, FormatVersion, Index,
+    IndexBuildMode, IndexBuildOutput, IndexBuilder, IndexDelta, IndexDescriptor, IndexProvider,
+    IndexQuery, IndexStatistics, IndexVerificationReport, IndexWatermark, MutableIndex,
+    QueryCapability, VectorMetric, descriptor_digest, vector_distance,
 };
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_types::{
@@ -598,6 +599,10 @@ impl IndexProvider for PagedVectorIndexProvider {
         ArtifactOpenMode::VerifiedRange
     }
 
+    fn build_mode(&self) -> IndexBuildMode {
+        IndexBuildMode::External
+    }
+
     fn validate(&self, config: &[u8]) -> Result<Digest> {
         config::parse_config(config).map(|(_, _, digest)| digest)
     }
@@ -624,6 +629,36 @@ impl IndexProvider for PagedVectorIndexProvider {
             records: BTreeMap::new(),
             watermark: CommitSeq(0),
         }))
+    }
+
+    fn external_build_plan(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        source: ExternalBuildSourceShape,
+    ) -> Result<ExternalBuildPlan> {
+        let config = self.validated(descriptor, normalized_config)?;
+        let (_, canonical, _) = config::parse_config(normalized_config)?;
+        build::external::producer::plan_for(&config, &canonical, source)
+    }
+
+    fn create_external(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+        plan: ExternalBuildPlan,
+    ) -> Result<Box<dyn ExternalIndexBuilder>> {
+        let config = self.validated(&descriptor, normalized_config)?;
+        let (_, canonical, _) = config::parse_config(normalized_config)?;
+        Ok(Box::new(
+            build::external::producer::PagedExternalBuilder::new(
+                config,
+                self.resources.clone(),
+                descriptor.format,
+                plan,
+                &canonical,
+            ),
+        ))
     }
 
     fn open_range_memory(

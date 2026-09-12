@@ -17,6 +17,14 @@ use crate::format::{
 const DIRECTORY_HEADER_BYTES: u64 = 96;
 const ROOT_ENTRY_BYTES: u64 = 88;
 
+pub(crate) fn requires_hierarchical(layout: LayoutSummary) -> Result<bool> {
+    let root_bytes = layout
+        .leaf_count
+        .checked_mul(ROOT_ENTRY_BYTES)
+        .ok_or_else(|| limit("directory root byte count overflow"))?;
+    Ok(root_bytes > DIRECT_ROOT_TARGET_BYTES as u64)
+}
+
 #[derive(Debug)]
 pub(crate) struct DirectFinalDirectoryEmitter {
     layout_source: Arc<dyn ArtifactByteSource>,

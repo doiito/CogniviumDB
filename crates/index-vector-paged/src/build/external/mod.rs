@@ -5,6 +5,7 @@ pub(crate) mod final_directory;
 pub(crate) mod layout;
 pub(crate) mod merge;
 pub(crate) mod plan;
+pub(crate) mod producer;
 pub(crate) mod run;
 pub(crate) mod workspace;
 

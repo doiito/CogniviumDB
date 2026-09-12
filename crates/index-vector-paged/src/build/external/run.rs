@@ -59,6 +59,7 @@ pub(crate) struct RunRecord {
 }
 
 impl RunRecord {
+    #[cfg(test)]
     pub(crate) fn vector(
         tenant: &TenantId,
         resource: &ResourceId,
@@ -74,6 +75,7 @@ impl RunRecord {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn tombstone(
         tenant: &TenantId,
         resource: &ResourceId,
