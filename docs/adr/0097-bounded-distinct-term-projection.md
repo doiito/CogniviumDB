@@ -1,6 +1,6 @@
 # ADR-0097：有界Distinct-Term输出证明与目录容量收紧
 
-- 状态：Accepted；实现与20k预检完成，clean-tree证据待生成
+- 状态：Accepted；实现与clean-tree默认规模证据完成
 - 日期：2026-09-13
 - 关联：ADR-0081、ADR-0093、ADR-0095、ADR-0096
 
@@ -75,3 +75,4 @@ Projection仍绑定Provider、规范化配置、source snapshot/count/bytes和�
 - `ExternalBuildProfiler`新增临时内存合同。`index-runtime`在Engine权威source shape pass前从共享父池预留，暴露profile admission/rejection；容量拒绝不执行闭包，错误和unwind均归零。标准配置声明峰值为2,105,344 B、retained为0。
 - 分页全文主run和目录run公式已改用逐文档distinct上界；`DirectorySpiller`增加checked的实际record/payload计数，builder在发布前同时复核主与目录输出。测试覆盖目录Projection低报时零可见generation。
 - `/dev-data`的20k×四类、双10k dirty-tree预检通过。相对`b52be9a`报告，hot workspace计划由5,743,352,736降至2,967,132,736 B（-48.34%），multilingual由14,456,072,736降至681,372,736 B（-95.29%）且计划/实际降至6.68倍；unique与Delete/Noop不变。四类artifact、run-chain、查询摘要及并发receipt逐项相同，并发重叠容量由5,758,034,080降至2,981,814,080 B。
+- clean-tree提交`96fa778`复测保持上述计划值，并保持四类artifact、run-chain、查询摘要及并发receipt与`b52be9a`逐项相同；所有计划覆盖实际workspace、查询零拒绝、scratch写删和全部资源归零。原始报告为`docs/performance-reports/2026-09-13-paged-fulltext-distinct-projection-adversarial.json`，SHA-256 `0170a2c723973be3d40ed5fa5a1b18a4349281645d47de7cd8fcf8dc7f8cd623`。

@@ -11,7 +11,7 @@
 - overlay首次修改分页base文档时执行受限metadata point read，保留base length/distinct terms，随后事务式替换或tombstone；documents、terms、positions、bytes和apply I/O分别设硬限制，失败不推进watermark。
 - 生产构建入口声明`External + VerifiedRange`。source tagged run、固定fan-in归并、目录项外排及data/directory/metadata流式发射都通过受治理的同设备workspace；冻结计划绑定snapshot/config、run/pass/scratch/final和零retained内存上界，成功后三个final存在且scratch清零。
 - source shape分别冻结总records/bytes、最大单record和最大单text；Store与Provider双层复核。Analyzer必须提供单文档单调内存上界，Runtime在读取source前准入，逐文档估算超过冻结上界即失败关闭。
-- 可选External profiler在Engine既有权威shape pass内以O(1)额外空间累计Provider/config/source绑定的主run与目录run上界。Unicode Analyzer的输出shape与正式token数量、总term字节、最大term字节对拍；Runtime在准入前拒绝错误绑定，分页全文builder在构建时重算source摘要和实际展开量。无Projection调用方保持旧计划，摘要篡改或上界变化不发布。
+- 可选External profiler在Engine既有权威shape pass内以有界额外空间累计Provider/config/source绑定的主run与目录run上界。Unicode Analyzer以共享scanner生成正式token和shape；每文档最多跟踪4,096个distinct term/256 KiB term payload，超过即整组回退token上界。shape临时内存先从共享Index父池准入；Runtime拒绝错误绑定，分页全文builder重算source摘要并复核主/目录实际record与payload。无Projection调用方保持旧计划，摘要篡改或上界变化不发布。
 - Engine把组件注册为`builtin.bm25.paged`，允许Claim/Memory全文logical index显式选择；它复用通用External publication、generation和fallback协调器，并使用独立的分页全文查询内存子池与I/O指标。默认Provider保持不变。
 
 ## 本轮证据
@@ -28,8 +28,8 @@ cargo clippy -p cognivium-index-bm25-paged --all-targets --offline -- -D warning
 ## 尚未关闭
 
 - buffered producer只负责小数据格式oracle；生产Runtime已走external run/merge/workspace receipt。Projection版1m Raw在默认2 GiB Provider Runtime内以68,188,406 B声明峰值完成，83 runs/3 passes、三文件字节、run-chain、查询摘要及scratch/final守恒与旧基线相同；workspace计划由50,055,539,840降至7,497,471,360 B并覆盖1,216,409,737 B实际峰值。
-- clean-tree 20k偏斜门禁覆盖hot positions、唯一term、长多语言文本、Delete/Noop；四类计划均覆盖实际workspace，查询内存有准入且零拒绝，所有资源归零。hot实际30 runs超过旧输入估算19-run硬帽，验证有Projection时必须使用其证明。两个共享设备governor的10k构建在首次source读取处同步，实测5,758,034,080 B permit同时持有并精确释放。multilingual计划/实际仍为141.76倍，计划精度是后续优化项；分页全文专项故障注入扩展矩阵仍未完成。
+- clean-tree 20k偏斜门禁覆盖hot positions、唯一term、长多语言文本、Delete/Noop；四类计划均覆盖实际workspace，查询内存有准入且零拒绝，所有资源归零。hot实际30 runs超过旧输入估算19-run硬帽，验证有Projection时必须使用其证明。ADR-0097复测保持artifact、run-chain、查询摘要和并发receipt逐项相同，将hot计划降低48.34%、multilingual降低95.29%并使计划/实际降至6.68倍；两个共享设备governor的10k构建容量重叠由5,758,034,080降至2,981,814,080 B并精确释放。分页全文专项故障注入扩展矩阵仍未完成。
 - Engine generation、直接应用层查询和真实HTTP管理/检索进程场景已闭环，但分页全文专项故障注入扩展矩阵尚未完成；默认Provider仍未切换。
 - x86-64持久虚拟盘的两分布×三codec×30组交替样本已完成并拒绝切换Raw默认；尚无指定物理HDD的cold/warm、干扰、队列深度样本，也无当前格式的原生ARM64生产测试，现有证据不授权默认启用压缩、`io_uring`或Direct I/O。
 
-1m基线与Projection复测原始证据分别见[旧规模报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)和[输出形状报告](performance-reports/2026-09-13-paged-fulltext-output-shape-1m.json)；偏斜/并发证据见[对抗性容量报告](performance-reports/2026-09-13-paged-fulltext-projection-adversarial.json)。后两者源码clean，分别绑定`9596aba`与`b52be9a`。路径仍为持久虚拟ext4，未执行受控cold cache，故只关闭容量/资源合同，不关闭HDD延迟或codec裁决。
+1m基线与Projection复测原始证据分别见[旧规模报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)和[输出形状报告](performance-reports/2026-09-13-paged-fulltext-output-shape-1m.json)；偏斜/并发证据及distinct优化复测分别见[对抗性容量报告](performance-reports/2026-09-13-paged-fulltext-projection-adversarial.json)与[distinct容量报告](performance-reports/2026-09-13-paged-fulltext-distinct-projection-adversarial.json)。clean报告分别绑定`9596aba`、`b52be9a`与`96fa778`。路径仍为持久虚拟ext4，未执行受控cold cache，故只关闭容量/资源合同，不关闭HDD延迟或codec裁决。

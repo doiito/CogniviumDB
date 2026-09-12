@@ -1,6 +1,6 @@
 # ADR-0095：External输出形状证明与分页全文容量收紧
 
-- 状态：Accepted；合同、证明与1m容量复测已完成
+- 状态：Accepted；合同与1m证据有效，输出shape精度由ADR-0097扩展
 - 日期：2026-09-13
 - 关联：ADR-0074、ADR-0083、ADR-0090、ADR-0092、ADR-0093
 
@@ -21,7 +21,7 @@ Engine已经为每次External generation执行一次不保留delta的权威状�
 
 `IndexDeltaSource`可携带一个Projection；不携带时所有Provider保持原保守计划。Runtime只把绑定和基本算术均有效的Projection交给Provider计划器。调用方不能直接选择较小的计划：Provider根据Projection重算，builder在读source前再次用同一纯函数重算计划。
 
-分页全文profiler使用Analyzer新增的`analyze_output_shape`合同。Unicode实现只扫描UTF-8文本，不构造token或集合，额外空间为O(1)；返回精确token数、token UTF-8总字节数和最大term字节数，并执行与正式Analyzer相同的输入、term、token与position限制。预扫描用`distinct_terms <= tokens`、每个position varint最多5字节推导run编码上界，不依赖词项分布。
+分页全文profiler使用Analyzer新增的`analyze_output_shape`合同。ADR-0095初版只扫描UTF-8文本且不构造token或集合，返回精确token数、token UTF-8总字节数和最大term字节数，并用`distinct_terms <= tokens`推导上界。ADR-0097保留这些合同，同时以受父池治理的每文档有界exact set增加distinct term计数/字节上界；超过固定上限仍安全回退本段token上界。两版均执行与正式Analyzer相同的输入、term、token与position限制，每个position varint最多5字节。
 
 实际构建继续执行正式Analyzer；spill阶段累计真实展开记录和编码字节，并重算Provider投影摘要。完成source消费后必须同时满足摘要相等、source计数/字节相等、实际主run形状不超过Projection。任何差异均失败关闭，不产生可见generation。辅助目录形状来自主run上界的数学推导，并继续由workspace emitter硬帽二次约束。
 

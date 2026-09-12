@@ -653,3 +653,18 @@ repeated 的 2.12 MB Raw group 使用 LZ4 后为 46,137/38,329/34,361 B；write+
 hot输入实际产生30个spill run，超过旧输入膨胀式估算的19-run硬帽；这证明即使旧估算的workspace数字更小，也不能在存在有效Projection时选用。四类构建均完成三文件verify、查询摘要、CRC与scratch写删守恒；Runtime、查询池和容量预留结束均为0，查询拒绝为0。双构建所需重叠容量为5,758,034,080 B，观测峰值精确相等，2次准入、0次拒绝、最终预留0；barrier位于Store取得permit之后、首次source读取之前，不依赖计时猜测。
 
 multilingual的141.76倍表明当前以token数代替distinct term数推导目录上界仍偏松；下一步应增加常量/有界空间的可证明目录基数shape，不能用本样本比例缩放硬帽。环境为x86-64 WSL2 Virtual Disk、非独占、未执行特权页缓存清理且每类单样本；本结果是持久文件容量与确定性并发合同证据，不是物理HDD延迟、原生ARM64、codec、SIMD、Direct I/O或`io_uring`启用证据。
+
+### 分页全文有界Distinct-Term容量复测（ADR-0097）
+
+日期：2026-09-13。原始报告：[paged-fulltext-distinct-projection-adversarial.json](performance-reports/2026-09-13-paged-fulltext-distinct-projection-adversarial.json)，SHA-256 `0170a2c723973be3d40ed5fa5a1b18a4349281645d47de7cd8fcf8dc7f8cd623`，绑定clean-tree实现提交`96fa778`。规模、输入、production profile和持久路径与ADR-0096完全相同，shape/projection pass仍排除在build计时之外。
+
+| 输入 | 原计划 | Distinct计划 | 降幅 | 实际峰值 | 新计划/实际 |
+|---|---:|---:|---:|---:|---:|
+| hot positions | 5,743,352,736 B | 2,967,132,736 B | 48.34% | 433,412,480 B | 6.85× |
+| unique terms | 1,566,152,736 B | 1,566,152,736 B | 0% | 701,831,215 B | 2.23× |
+| multilingual long | 14,456,072,736 B | 681,372,736 B | 95.29% | 101,972,736 B | 6.68× |
+| Delete/Noop | 37,455,200 B | 37,455,200 B | 0% | 1,341,280 B | 27.92× |
+
+新旧报告的四类artifact bytes、run-chain digest、查询digest以及双并发artifact/receipt逐项相同；所有计划继续覆盖实际workspace，资源和容量结束归零。共享设备的双10k容量重叠由5,758,034,080降至2,981,814,080 B（-48.22%），观测峰值与所需值精确相同。
+
+优化来自每文档最多4,096个term/256 KiB payload的完整字符串exact set；越界输入整组回退token上界，不使用概率基数或样本比例。shape扫描临时峰值在标准配置为2,105,344 B、retained为0，并由Engine共享Index父池在扫描source前准入。Delete/Noop的27.92倍主要来自通用32 MiB run-memory最小生命周期，后续可单独设计空/低输出计划；本轮不以此改动run格式。介质限制与ADR-0096相同，仍不构成物理HDD、ARM64或新I/O/硬件路径的启用证据。
