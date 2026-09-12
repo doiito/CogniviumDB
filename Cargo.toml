@@ -21,6 +21,7 @@ members = [
     "crates/index-artifact-local",
     "crates/index-bm25-core",
     "crates/index-bm25",
+    "crates/index-bm25-paged",
     "crates/vector-graph",
     "crates/index-ann",
     "crates/index-vector-paged",

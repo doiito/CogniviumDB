@@ -75,6 +75,7 @@ planner 只排序 borrowed ordinal 并以完整 `ResourceId` 去重，最终按�
 - `index-runtime`：不依赖 Engine 和具体算法的 Provider 内存管理层；在 create/open/apply 前执行 checked 峰值准入，验证操作后常驻合同，以最后 `Arc` owner 释放计费，并分类统计 build/open/apply、拒绝与合同违规。
 - `analyzer-unicode`：Index API 下的可注册文本分析器实现，提供确定性中文 unigram/bigram 与 Latin 归一、position/offset 和三层资源限制。
 - `index-bm25`：仅依赖 Index/Analyzer contracts 的持久全文 provider；二进制文档表和 tenant 前缀 postings 保存 delta-coded positions，支持 Any/All/Phrase、稳定 BM25 排序、bounded delta overlay、artifact reopen 与结构复核。
+- `index-bm25-core` / `index-bm25-paged`：前者集中I/O无关且由浮点位模式与artifact golden锁定的配置、文档建模、候选集合、phrase和BM25排序；后者提供独立三文件分页格式、分层按需目录、term连续extent、document metadata点查、版本化页codec/双CRC、合并range读取、双I/O预算、查询内存子池和有界overlay。当前是独立组件闭环，external build和Engine generation注册按ADR-0089后续步骤推进。
 - `vector-graph`：VectorAlgorithm 子 SPI 的确定性分层邻接图；构建顺序、level、邻接和 tie-break 固定，tenant 间无入口或边，artifact decoder 使用 checked arithmetic 并在分配前验证最小尺寸。
 - `index-ann`：算法无关的持久向量 provider；固定 dimension/metric/seed，保存独立精确向量表，合并 base ANN 与 delta exact scan 后统一 exact rerank，并以 exact oracle 的 Recall@K 阈值阻止低质量 generation。打开时交叉验证图与向量表的 point count 和逐点向量摘要。
 - `engine`：对外 facade 和单提交器装配根；内部按 knowledge、semantic、resources、indexes、query、persistence、operations、statistics 模块隔离幂等状态、索引水位、门禁、时态读取、checkpoint、备份与校验；query 再按 access session、scalar constraint 规范化和 relationship seek 拆分，statistics 的 typed temporal 与 scalar ordered delta 位于独立子模块；Claim 图 handle 与全文/向量共享 generation、水位、隔离和自愈生命周期。

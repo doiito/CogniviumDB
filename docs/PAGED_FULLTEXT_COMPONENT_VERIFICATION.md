@@ -1,0 +1,28 @@
+# 分页全文索引组件验证记录
+
+日期：2026-09-12。范围：ADR-0089步骤2～3；不包含external run/merge、Engine注册、物理HDD性能或原生ARM64认证。
+
+## 已验证合同
+
+- `index-bm25-core`集中配置规范化、Analyzer文档建模、Any/All/Phrase、BM25公式和稳定tie-break。既有eager fixture的三个artifact长度与BLAKE3保持逐字节不变，score以IEEE-754 bits锁定。
+- `index-bm25-paged`使用`fulltext.meta.json`、`fulltext.directory.bin`和`fulltext.data.bin`。目录始终为top→branch→leaf，top上限4 MiB；叶以完整tenant/term或tenant/ResourceID作为authority，摘要只路由。30,000项测试强制跨多个branch并验证首、中、末key。
+- posting按term连续分页，文档metadata独立点查；页头绑定kind、tenant、term/ID和首末文档ID。Raw页单次CRC，压缩页依次验证encoded CRC、受限解压和decoded CRC；codec ID/version由共享registry解释。
+- range query按term边界执行256 KiB～1 MiB合并读取，不跨无关term；Provider私有I/O上限与调用方`ResourceBudget`同时扣减。页/目录、候选posting及positions分别进入共享query-memory子池，预算失败不返回部分结果。
+- overlay首次修改分页base文档时执行受限metadata point read，保留base length/distinct terms，随后事务式替换或tombstone；documents、terms、positions、bytes和apply I/O分别设硬限制，失败不推进watermark。
+
+## 本轮证据
+
+执行：
+
+```text
+cargo test -p cognivium-index-bm25-paged --offline
+cargo clippy -p cognivium-index-bm25-paged --all-targets --offline -- -D warnings
+```
+
+组件测试覆盖空generation、三种codec、Any/All/Phrase、多tenant、eager/paged候选顺序和score bits、stream publish/range reopen、30,000项分级目录、目录top CRC、有效Manifest下data页损坏、页fence、跨页排序、单次合并source read、Provider/调用方预算、query memory、Runtime build/open/apply所有权，以及overlay新增/替换/删除/Noop/回退。测试工作目录由仓库所在持久`/dev-data`目录创建；这些是功能证据，不作为HDD延迟数据。
+
+## 尚未关闭
+
+- buffered producer只负责小数据格式闭环，并以`max_buffered_build_bytes`拒绝超限制品；超内存external run、fan-in merge、workspace receipt和1m默认配额属于步骤4。
+- Provider尚未注册到Engine generation、backup/restart和HTTP E2E；当前不能宣称应用层已使用分页全文路径。
+- 尚无指定物理HDD的cold/warm、干扰、队列深度与30组交替样本，也无当前格式的原生ARM64生产测试；Raw仍是默认，现有证据不授权默认启用压缩、`io_uring`或Direct I/O。

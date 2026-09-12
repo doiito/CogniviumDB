@@ -407,6 +407,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-index-bm25-paged"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-analyzer-unicode",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-index-artifact-local",
+ "cognivium-index-bm25",
+ "cognivium-index-bm25-core",
+ "cognivium-index-runtime",
+ "cognivium-page-codec",
+ "cognivium-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cognivium-index-catalog"
 version = "0.1.0"
 dependencies = [

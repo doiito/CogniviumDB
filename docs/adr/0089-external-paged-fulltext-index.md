@@ -121,6 +121,8 @@ external build的`retained=0`，peak取chunk、merge和final emit三阶段最大
 - 2026-09-12：完成步骤2。新增I/O无关的`index-bm25-core`，集中配置规范化、Analyzer文档建模、Any/All/Phrase集合语义、BM25公式和稳定排序；既有eager Provider改为复用该核心。
 - 兼容门禁锁定原fixture的三个artifact文件长度和BLAKE3：documents `181/f7ae3458…dadb`、metadata `298/4d35b484…5d0e`、postings `746/127986ae…2345`；抽取后的字节逐项相同。
 - 公共核心与eager Provider共10项单元测试通过，包含IEEE-754 score位模式、phrase、候选合并、canonical config、反序确定性、open/query等价和结构损坏拒绝；两crate的strict Clippy全target通过。
+- 2026-09-12：完成步骤3的独立组件闭环。`index-bm25-paged`实现固定三文件、完整key的哈希路由top→branch→leaf、按term连续posting页、document metadata点查页、tenant统计、delta-varint positions、Raw/LZ4/Zstandard版本化codec、页头/encoded/decoded CRC、256 KiB～1 MiB且不跨term的顺序读取、range open、Provider/调用方双I/O预算、查询内存预准入、指标和事务式有界overlay。
+- 组件门禁覆盖空generation、30,000项多branch目录、三codec、Any/All/Phrase、多tenant、eager/paged score bits逐项相同、有效Manifest下页损坏、目录top损坏、build/open/apply内存Governor及合并读取调用数。buffered producer仅允许配置上限内的小数据构建；步骤4的external run/merge、步骤6的Engine注册，以及物理HDD/原生ARM64性能硬门禁仍保持开放。
 
 ## 不采用的方案
 

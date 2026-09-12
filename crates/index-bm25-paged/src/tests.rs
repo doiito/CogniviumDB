@@ -1,0 +1,528 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cognivium_analyzer_unicode::UnicodeAnalyzer;
+use cognivium_common::{Deadline, Digest, ResourceBudget};
+use cognivium_index_api::{
+    AnalyzerLimits, AnalyzerRegistry, ArtifactKey, ArtifactManifestSeed, ArtifactStore,
+    DeltaOperation, FormatVersion, FullTextMode, IndexDelta, IndexDescriptor, IndexProvider,
+    IndexQuery, descriptor_digest,
+};
+use cognivium_index_artifact_local::LocalArtifactStore;
+use cognivium_index_bm25::Bm25IndexProvider;
+use cognivium_index_bm25_core::Bm25Config;
+use cognivium_index_runtime::IndexMemoryRuntime;
+use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
+
+use super::*;
+
+fn analyzers() -> Arc<AnalyzerRegistry> {
+    let registry = Arc::new(AnalyzerRegistry::default());
+    registry
+        .register(Arc::new(
+            UnicodeAnalyzer::new(
+                ProviderId::parse("builtin.analyzer.unicode").unwrap(),
+                AnalyzerLimits {
+                    max_input_bytes: 1024 * 1024,
+                    max_tokens: 100_000,
+                    max_term_bytes: 4_096,
+                },
+            )
+            .unwrap(),
+        ))
+        .unwrap();
+    registry
+}
+
+fn provider(
+    compression: PagedFullTextCompression,
+) -> (PagedFullTextIndexProvider, Vec<u8>, IndexDescriptor) {
+    let provider = PagedFullTextIndexProvider::new(
+        ProviderId::parse("builtin.bm25.paged").unwrap(),
+        analyzers(),
+        PagedFullTextResources::isolated(128 * 1024 * 1024),
+    );
+    let config = PagedFullTextConfig {
+        bm25: Bm25Config {
+            max_documents: 10_000,
+            max_positions_per_document: 100_000,
+            max_overlay_documents: 1_000,
+            max_query_terms: 128,
+            ..Bm25Config::default()
+        },
+        data_page_bytes: 16 * 1024,
+        directory_leaf_bytes: 16 * 1024,
+        max_document_metadata_bytes: 1024 * 1024,
+        compression,
+        max_terms: 100_000,
+        max_tenants: 10_000,
+        max_pages: 100_000,
+        max_query_io_bytes: 64 * 1024 * 1024,
+        max_query_candidates: 100_000,
+        max_apply_io_bytes: 4 * 1024 * 1024,
+        max_buffered_build_bytes: 64 * 1024 * 1024,
+        ..PagedFullTextConfig::default()
+    };
+    let normalized = provider
+        .normalize_config(&serde_json::to_vec(&config).unwrap())
+        .unwrap();
+    let descriptor = IndexDescriptor {
+        id: IndexId::parse("claims-fulltext-paged").unwrap(),
+        provider: provider.provider_id(),
+        domain: Domain::Claim,
+        capabilities: provider.capabilities(),
+        format: FormatVersion { major: 1, minor: 0 },
+        generation: Generation(1),
+        config_digest: provider.validate(&normalized).unwrap(),
+    };
+    (provider, normalized, descriptor)
+}
+
+fn delta(sequence: u64, tenant: &str, id: &str, text: &str) -> IndexDelta {
+    IndexDelta {
+        commit_seq: CommitSeq(sequence),
+        tenant: TenantId::parse(tenant).unwrap(),
+        resource_id: ResourceId::parse(id).unwrap(),
+        operation: DeltaOperation::Upsert,
+        fields: BTreeMap::new(),
+        ordered_fields: BTreeMap::new(),
+        text: Some(text.to_owned()),
+        vector: None,
+        prior_vector_presence: None,
+        links: Vec::new(),
+        graph: None,
+    }
+}
+
+fn fixture() -> Vec<IndexDelta> {
+    let texts = [
+        "rust database database agent",
+        "rust agent memory",
+        "knowledge database",
+        "知识 数据库 agent",
+        "fast durable database",
+    ];
+    let mut output = Vec::new();
+    for index in 0..300 {
+        output.push(delta(
+            index as u64 + 1,
+            if index % 7 == 0 {
+                "tenant-b"
+            } else {
+                "tenant-a"
+            },
+            &format!("doc-{index:04}"),
+            texts[index % texts.len()],
+        ));
+    }
+    output
+}
+
+fn seed(descriptor: &IndexDescriptor, watermark: IndexWatermark) -> ArtifactManifestSeed {
+    ArtifactManifestSeed {
+        format: descriptor.format,
+        key: ArtifactKey {
+            index_id: descriptor.id.clone(),
+            generation: descriptor.generation,
+        },
+        provider: descriptor.provider.clone(),
+        descriptor_digest: descriptor_digest(descriptor).unwrap(),
+        config_digest: descriptor.config_digest.clone(),
+        watermark,
+    }
+}
+
+fn budget() -> ResourceBudget {
+    ResourceBudget::new(
+        1_000_000,
+        1024 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(10)),
+    )
+}
+
+fn query(tenant: &str, terms: &[&str], mode: FullTextMode, snapshot: CommitSeq) -> IndexQuery {
+    IndexQuery::FullText {
+        tenant: TenantId::parse(tenant).unwrap(),
+        terms: terms.iter().map(|value| (*value).to_owned()).collect(),
+        mode,
+        limit: 100,
+        snapshot,
+    }
+}
+
+fn observed(result: &CandidateSet) -> Vec<(String, u32)> {
+    result
+        .scores
+        .iter()
+        .map(|value| (value.id.as_str().to_owned(), value.score.to_bits()))
+        .collect()
+}
+
+struct Opened {
+    _root: tempfile::TempDir,
+    store: LocalArtifactStore,
+    provider: PagedFullTextIndexProvider,
+    normalized: Vec<u8>,
+    descriptor: IndexDescriptor,
+    manifest: cognivium_index_api::ArtifactManifest,
+    before: Vec<Vec<(String, u32)>>,
+    index: Box<dyn MutableIndex>,
+}
+
+fn publish_and_open(compression: PagedFullTextCompression) -> Opened {
+    let (provider, normalized, descriptor) = provider(compression);
+    let deltas = fixture();
+    let mut builder = provider.create(descriptor.clone(), &normalized).unwrap();
+    builder.ingest(&deltas).unwrap();
+    let mut output = builder.finish().unwrap();
+    let snapshot = output.index.watermark().delta_seq;
+    let cases = [
+        query(
+            "tenant-a",
+            &["rust", "database"],
+            FullTextMode::Any,
+            snapshot,
+        ),
+        query(
+            "tenant-a",
+            &["rust", "database"],
+            FullTextMode::All,
+            snapshot,
+        ),
+        query(
+            "tenant-a",
+            &["rust", "database"],
+            FullTextMode::Phrase,
+            snapshot,
+        ),
+        query("tenant-b", &["agent"], FullTextMode::Any, snapshot),
+        query("tenant-a", &["absent"], FullTextMode::Any, snapshot),
+    ];
+    let before = cases
+        .iter()
+        .map(|query| observed(&output.index.search(query, &mut budget()).unwrap()))
+        .collect::<Vec<_>>();
+    let producer = output.artifact_producer.take().unwrap();
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let manifest = store
+        .publish_streaming(seed(&descriptor, output.index.watermark()), producer)
+        .unwrap();
+    let range = store
+        .open_range(&manifest.body.seed.key, &manifest.manifest_digest)
+        .unwrap();
+    let index = provider
+        .open_range(descriptor.clone(), &normalized, range)
+        .unwrap();
+    Opened {
+        _root: root,
+        store,
+        provider,
+        normalized,
+        descriptor,
+        manifest,
+        before,
+        index,
+    }
+}
+
+#[test]
+fn range_round_trip_is_bit_exact_for_all_modes_codecs_and_tenants() {
+    for compression in [
+        PagedFullTextCompression::Raw,
+        PagedFullTextCompression::AdaptiveLz4Fast,
+        PagedFullTextCompression::AdaptiveZstdLevel1,
+    ] {
+        let opened = publish_and_open(compression);
+        let snapshot = opened.index.watermark().delta_seq;
+        let cases = [
+            query(
+                "tenant-a",
+                &["rust", "database"],
+                FullTextMode::Any,
+                snapshot,
+            ),
+            query(
+                "tenant-a",
+                &["rust", "database"],
+                FullTextMode::All,
+                snapshot,
+            ),
+            query(
+                "tenant-a",
+                &["rust", "database"],
+                FullTextMode::Phrase,
+                snapshot,
+            ),
+            query("tenant-b", &["agent"], FullTextMode::Any, snapshot),
+            query("tenant-a", &["absent"], FullTextMode::Any, snapshot),
+        ];
+        let after = cases
+            .iter()
+            .map(|query| observed(&opened.index.search(query, &mut budget()).unwrap()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            opened.before, after,
+            "codec {compression:?} changed results"
+        );
+        opened.index.verify().unwrap();
+        let metrics = opened.provider.metrics_snapshot();
+        assert!(metrics.directory_reads > 0);
+        assert!(metrics.data_reads > 0);
+        assert!(metrics.pages_verified > 0);
+        assert_eq!(metrics.checksum_failures, 0);
+    }
+}
+
+#[test]
+fn eager_and_paged_providers_return_identical_score_bits() {
+    let opened = publish_and_open(PagedFullTextCompression::Raw);
+    let registry = analyzers();
+    let eager = Bm25IndexProvider::new(ProviderId::parse("builtin.bm25").unwrap(), registry);
+    let normalized = eager.normalize_config(b"{}").unwrap();
+    let descriptor = IndexDescriptor {
+        id: IndexId::parse("claims-fulltext-eager-oracle").unwrap(),
+        provider: eager.provider_id(),
+        domain: Domain::Claim,
+        capabilities: eager.capabilities(),
+        format: FormatVersion { major: 1, minor: 0 },
+        generation: Generation(1),
+        config_digest: eager.validate(&normalized).unwrap(),
+    };
+    let mut builder = eager.create(descriptor, &normalized).unwrap();
+    builder.ingest(&fixture()).unwrap();
+    let eager = builder.finish().unwrap().index;
+    let snapshot = eager.watermark().delta_seq;
+    for (tenant, terms, mode) in [
+        ("tenant-a", &["rust", "database"][..], FullTextMode::Any),
+        ("tenant-a", &["rust", "database"][..], FullTextMode::All),
+        ("tenant-a", &["rust", "database"][..], FullTextMode::Phrase),
+        ("tenant-b", &["知识"][..], FullTextMode::Any),
+    ] {
+        let eager_result = eager
+            .search(&query(tenant, terms, mode, snapshot), &mut budget())
+            .unwrap();
+        let paged_result = opened
+            .index
+            .search(&query(tenant, terms, mode, snapshot), &mut budget())
+            .unwrap();
+        assert_eq!(observed(&eager_result), observed(&paged_result));
+    }
+}
+
+#[test]
+fn posting_header_and_payload_use_one_coalesced_range_read() {
+    let opened = publish_and_open(PagedFullTextCompression::Raw);
+    let before = opened.provider.metrics_snapshot();
+    opened
+        .index
+        .search(
+            &query(
+                "tenant-a",
+                &["database"],
+                FullTextMode::Any,
+                opened.index.watermark().delta_seq,
+            ),
+            &mut budget(),
+        )
+        .unwrap();
+    let after = opened.provider.metrics_snapshot();
+    assert_eq!(after.data_reads - before.data_reads, 1);
+    assert!(after.data_bytes > before.data_bytes);
+}
+
+#[test]
+fn overlay_replace_delete_insert_and_noop_are_exact_and_transactional() {
+    let opened = publish_and_open(PagedFullTextCompression::Raw);
+    let base = opened.index.watermark().delta_seq.0;
+    let mut delete = delta(base + 1, "tenant-a", "doc-0001", "");
+    delete.operation = DeltaOperation::Delete;
+    opened
+        .index
+        .apply(&[
+            delete,
+            delta(base + 2, "tenant-a", "doc-new", "rust database"),
+            delta(base + 3, "tenant-a", "doc-0002", "agent only"),
+        ])
+        .unwrap();
+    let snapshot = opened.index.watermark().delta_seq;
+    let result = opened
+        .index
+        .search(
+            &query(
+                "tenant-a",
+                &["rust", "database"],
+                FullTextMode::All,
+                snapshot,
+            ),
+            &mut budget(),
+        )
+        .unwrap();
+    assert!(result.ids.contains(&ResourceId::parse("doc-new").unwrap()));
+    assert!(!result.ids.contains(&ResourceId::parse("doc-0001").unwrap()));
+    assert!(!result.ids.contains(&ResourceId::parse("doc-0002").unwrap()));
+    let entries = opened.index.statistics().unwrap().entries;
+
+    let mut noop = delta(base + 4, "tenant-a", "noop", "");
+    noop.operation = DeltaOperation::Noop;
+    opened.index.apply(&[noop]).unwrap();
+    assert_eq!(opened.index.statistics().unwrap().entries, entries);
+    assert_eq!(opened.index.watermark().delta_seq, CommitSeq(base + 4));
+
+    let mut regression = delta(base + 3, "tenant-a", "late", "rust");
+    regression.operation = DeltaOperation::Delete;
+    assert_eq!(
+        opened.index.apply(&[regression]).unwrap_err().code,
+        "WATERMARK_REGRESSION"
+    );
+    assert_eq!(opened.index.watermark().delta_seq, CommitSeq(base + 4));
+}
+
+#[test]
+fn valid_manifest_with_damaged_page_is_rejected_on_access() {
+    let opened = publish_and_open(PagedFullTextCompression::Raw);
+    let eager = opened
+        .store
+        .open(
+            &opened.manifest.body.seed.key,
+            &opened.manifest.manifest_digest,
+        )
+        .unwrap();
+    let mut files = eager.files;
+    let data = files.get_mut(DATA_FILE).unwrap();
+    data[230] ^= 0x80;
+    let mut descriptor = opened.descriptor.clone();
+    descriptor.generation = Generation(2);
+    let manifest = opened
+        .store
+        .publish(seed(&descriptor, opened.index.watermark()), files)
+        .unwrap();
+    let range = opened
+        .store
+        .open_range(&manifest.body.seed.key, &manifest.manifest_digest)
+        .unwrap();
+    let damaged = opened
+        .provider
+        .open_range(descriptor, &opened.normalized, range)
+        .unwrap();
+    let error = damaged
+        .search(
+            &query(
+                "tenant-a",
+                &["agent"],
+                FullTextMode::Any,
+                damaged.watermark().delta_seq,
+            ),
+            &mut budget(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "PAGED_FULLTEXT_CORRUPT");
+}
+
+#[test]
+fn memory_runtime_contract_and_query_budget_fail_closed() {
+    let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    let deltas = fixture();
+    let runtime = IndexMemoryRuntime::isolated(1024 * 1024 * 1024);
+    let output = runtime
+        .build(&provider, descriptor.clone(), &normalized, &deltas)
+        .unwrap();
+    assert_eq!(runtime.snapshot().contract_violations, 0);
+    assert!(output.has_artifacts());
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let published = output
+        .publish(
+            &store,
+            seed(
+                &descriptor,
+                IndexWatermark {
+                    base_seq: deltas.last().unwrap().commit_seq,
+                    delta_seq: deltas.last().unwrap().commit_seq,
+                    schema_generation: Generation(0),
+                    policy_generation: Generation(0),
+                },
+            ),
+        )
+        .unwrap();
+    let artifact = store
+        .open_range(
+            &published.manifest.body.seed.key,
+            &published.manifest.manifest_digest,
+        )
+        .unwrap();
+    let governed = runtime
+        .open_range(&provider, descriptor, &normalized, artifact)
+        .unwrap();
+    governed
+        .apply(&[delta(301, "tenant-a", "governed-new", "rust database")])
+        .unwrap();
+    assert_eq!(runtime.snapshot().contract_violations, 0);
+    assert_eq!(runtime.snapshot().apply_admissions, 1);
+
+    let opened = publish_and_open(PagedFullTextCompression::Raw);
+    let mut tiny = ResourceBudget::new(1, 1, Deadline::after(Duration::from_secs(1)));
+    assert_eq!(
+        opened
+            .index
+            .search(
+                &query(
+                    "tenant-a",
+                    &["database"],
+                    FullTextMode::Any,
+                    opened.index.watermark().delta_seq,
+                ),
+                &mut tiny,
+            )
+            .unwrap_err()
+            .code,
+        "BUDGET_EXCEEDED"
+    );
+}
+
+#[test]
+fn config_is_canonical_strict_and_bound_to_analyzer() {
+    let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    assert_eq!(provider.normalize_config(&normalized).unwrap(), normalized);
+    assert_eq!(
+        provider.validate(&normalized).unwrap(),
+        descriptor.config_digest
+    );
+    assert!(provider.normalize_config(br#"{"unknown":1}"#).is_err());
+    assert!(
+        provider
+            .normalize_config(br#"{"data_page_bytes":1}"#)
+            .is_err()
+    );
+    let digest = Digest::blake3(&normalized);
+    assert_eq!(digest, descriptor.config_digest);
+}
+
+#[test]
+fn empty_generation_publishes_reopens_and_returns_no_candidates() {
+    let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    let builder = provider.create(descriptor.clone(), &normalized).unwrap();
+    let mut output = builder.finish().unwrap();
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let manifest = store
+        .publish_streaming(
+            seed(&descriptor, output.index.watermark()),
+            output.artifact_producer.take().unwrap(),
+        )
+        .unwrap();
+    let artifact = store
+        .open_range(&manifest.body.seed.key, &manifest.manifest_digest)
+        .unwrap();
+    let index = provider
+        .open_range(descriptor, &normalized, artifact)
+        .unwrap();
+    let result = index
+        .search(
+            &query("tenant-a", &["missing"], FullTextMode::Any, CommitSeq(0)),
+            &mut budget(),
+        )
+        .unwrap();
+    assert!(result.ids.is_empty());
+}
