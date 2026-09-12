@@ -97,6 +97,16 @@ I/O budget 分两次预准入：读取任何 branch 前原子消费全部候选 
 
 minor 1 已通过：阈值前后 canonical 选择、minor 0 writer 字节不变、多 branch 首/中/尾/缺失 tenant、digest 边界和16页碰撞上限、branch整页/header/payload与leaf CRC、offset/count/coverage伪造、branch/leaf 两阶段预算、打开常驻内存下降，以及 direct/hierarchical 对相同 tenant location 的差分 oracle。生产阈值4 MiB、默认64 KiB branch 下，top route 约为原 direct root 的1/743，非碰撞 lookup 从一个leaf read增加为一个branch加一个leaf read；两者均进入目录I/O指标。该软件功能门禁关闭，但其物理 HDD 大目录延迟仍属于介质性能矩阵，不能用内存 fixture 替代。
 
+#### 4.2 完整资源键页 fence 格式
+
+现有 data `major=1, minor=0` 及128-byte page header保持只读兼容；它只绑定首资源摘要，writer不再产生。新 writer使用data `minor=1`：96-byte data header在offset 64记录最大page-header bytes，在offset 68记录覆盖前68 bytes的CRC，其余保留字段必须为零；旧minor-0仍在offset 64读取原CRC并要求offset 68以后全零。reader由data minor选择解析合同，不能按页内容猜测或静默降级。
+
+minor-1 page header由160-byte fixed prefix和两个原始UTF-8资源ID组成，`header_bytes = 160 + first_id_bytes + last_id_bytes`，上限为`160 + 2×4096`。fixed prefix绑定codec、flags、encoded/decoded bytes、record count、tenant digest、first/last BLAKE3 digest、next offset、encoded/decoded CRC、两个ID长度和header CRC；CRC以自身四字节为零覆盖完整prefix及两个原始ID。first/last ID必须分别通过类型解析、摘要复算和`first <= last`验证；record count为1时两者必须相同。这样摘要用于固定宽度快速拒绝，原始ID才是无碰撞身份authority。
+
+scan先从已有顺序extent读取当前版本的最小fixed prefix，只检查`header_bytes/encoded_bytes`的checked shape；随后以一次逻辑slice取得完整header+encoded payload，再做header CRC、原始fence、页CRC、解压和记录解析。解析器必须把payload实际首末ID与header原始fence逐字节比较，同时保持跨页严格递增；任一不一致使整个查询失败，不返回部分top-k。extent reader不得因可变header增加source call或跨tenant读取，query scratch增加的最坏8 KiB fence容量必须在首个目录/data I/O前准入。
+
+minor-1正确性门禁包括：minor-0真实fixture读取、单记录/多记录/多页、最大ID、first/last长度差、header/摘要/原始键/next-offset伪造、页内和跨页乱序、encoded/decoded CRC、Raw/LZ4/Zstandard canonical top-k差分，以及x86-64/ARM64 golden bytes。性能门禁比较相同tenant与codec的minor-0/1 source calls、bytes、CPU和P95/P99；header扩展不得增加source call，logical byte放大必须等于实际fence bytes。完整fence落地后，点查页路由仍需独立的tenant page-route层，不得谎称顺序exact scan已经具备点查性能。
+
 ### 5. CRC、压缩与 CPU kernel
 
 页格式同时记录 encoded 与 decoded CRC-32/ISO-HDLC。Raw 页要求两个值相同，只计算一次；压缩页先校验 encoded CRC，再解压并校验 decoded CRC。实现必须调用 common checksum adapter，由其在 x86-64 和 ARM64 runtime dispatch 到已经自检的硬件 backend；portable kernel 是格式 authority。CRC 不替代 manifest 的 BLAKE3 强完整性绑定。
