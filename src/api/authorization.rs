@@ -28,6 +28,7 @@ pub enum Action {
     ResourceWrite,
     MemoryRead,
     MemoryWrite,
+    MemoryManage,
     ProvenanceRead,
     ProvenanceWrite,
     ReceiptRead,
@@ -42,7 +43,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::MetricsRead,
         Self::KnowledgeRead,
         Self::KnowledgeWrite,
@@ -54,6 +55,7 @@ impl Action {
         Self::ResourceWrite,
         Self::MemoryRead,
         Self::MemoryWrite,
+        Self::MemoryManage,
         Self::ProvenanceRead,
         Self::ProvenanceWrite,
         Self::ReceiptRead,
@@ -84,6 +86,7 @@ impl Action {
             Self::ResourceWrite => "resource.write",
             Self::MemoryRead => "memory.read",
             Self::MemoryWrite => "memory.write",
+            Self::MemoryManage => "memory.manage",
             Self::ProvenanceRead => "provenance.read",
             Self::ProvenanceWrite => "provenance.write",
             Self::ReceiptRead => "receipt.read",
@@ -105,7 +108,7 @@ impl Action {
             Self::SchemaRead | Self::SchemaManage => "schema",
             Self::SemanticRead | Self::SemanticWrite => "semantic",
             Self::ResourceRead | Self::ResourceWrite => "resource",
-            Self::MemoryRead | Self::MemoryWrite => "memory",
+            Self::MemoryRead | Self::MemoryWrite | Self::MemoryManage => "memory",
             Self::ProvenanceRead | Self::ProvenanceWrite => "provenance",
             Self::ReceiptRead | Self::ReceiptWrite => "receipt",
             Self::EventRead | Self::EventAck => "event",
@@ -431,6 +434,7 @@ action_extractor!(ResourceRead, ResourceRead);
 action_extractor!(ResourceWrite, ResourceWrite);
 action_extractor!(MemoryRead, MemoryRead);
 action_extractor!(MemoryWrite, MemoryWrite);
+action_extractor!(MemoryManage, MemoryManage);
 action_extractor!(ProvenanceRead, ProvenanceRead);
 action_extractor!(ProvenanceWrite, ProvenanceWrite);
 action_extractor!(ReceiptRead, ReceiptRead);

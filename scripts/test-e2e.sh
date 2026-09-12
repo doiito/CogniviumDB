@@ -415,6 +415,38 @@ test -n "${active_hits_before}"
 test -n "${active_hits_after}"
 (( active_hits_after >= active_hits_before + 3 )) # Current object, historical object, closure.
 
+# Exercise bounded durable Working Memory TTL maintenance after all fixed-sequence assertions.
+ttl_clock="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{}')"
+ttl_now="$(echo "${ttl_clock}" | sed -n 's/.*"effective_at":\(-\{0,1\}[0-9]*\).*/\1/p')"
+test -n "${ttl_now}"
+ttl_expiry=$((ttl_now + 200))
+ttl_created="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: ttl-e2e-create' -d "{\"id\":\"ttl-e2e-memory\",\"kind\":\"working\",\"agent_id\":\"agent-ttl-e2e\",\"content\":{\"temporary\":true},\"text\":\"temporary ttl e2e\",\"expires_at\":${ttl_expiry}}")"
+assert_contains "${ttl_created}" '"version":1' 'TTL create'
+sleep 0.25
+ttl_reaped="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories/maintenance/reap-expired" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d "{\"cutoff\":${ttl_expiry},\"max_items\":1,\"deadline_ms\":1000}")"
+assert_contains "${ttl_reaped}" '"scanned":1' 'TTL scan'
+assert_contains "${ttl_reaped}" '"reaped":1' 'TTL tombstone'
+assert_contains "${ttl_reaped}" '"concurrent_skips":0' 'TTL concurrency revalidation'
+ttl_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
+assert_contains "${ttl_metrics}" '"memory_expiration_entries":0' 'TTL expiry directory'
+assert_contains "${ttl_metrics}" '"memory_ttl_reaper_reaped_total":1' 'TTL metrics'
+
+kill -TERM "${server_pid}"
+wait "${server_pid}"
+server_pid=""
+verify_output="$(target/production/cogniviumd verify --data-dir "${data_dir}")"
+assert_contains "${verify_output}" '"valid": true' 'post-TTL verify'
+COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
+  COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \
+  target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
+server_pid=$!
+wait_for_ready
+if curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-ttl-e2e" -H 'authorization: Bearer integration-key' | grep -q 'ttl-e2e-memory'; then
+  echo 'E2E TTL tombstone became visible after restart' >&2
+  exit 1
+fi
+curl --fail --silent "http://127.0.0.1:${port}/v1/events/outbox?after_seq=59" -H 'authorization: Bearer integration-key' | grep -q '"event_type":"memory.expired"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/audit?after_seq=59" -H 'authorization: Bearer integration-key' | grep -q '"action":"memory.ttl_reap"'
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
@@ -431,4 +463,4 @@ fi
 source ./scripts/test-admission-e2e.sh
 source ./scripts/test-source-pressure-e2e.sh
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, memory, provenance, receipts, CDC cursor, scalar/eager and paged BM25/paged exact vector/CSR-CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery and pre-WAL admission/backpressure/cancellation/idempotent retry'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, bounded durable Memory TTL reaping, provenance, receipts, CDC cursor, scalar/eager and paged BM25/paged exact vector/CSR-CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery and pre-WAL admission/backpressure/cancellation/idempotent retry'

@@ -215,6 +215,10 @@ func (client *Client) SearchMemories(ctx context.Context, request, destination a
 	return client.DoJSON(ctx, SearchMemoriesEndpoint(), request, destination, RequestOptions{})
 }
 
+func (client *Client) ReapExpiredMemories(ctx context.Context, request, destination any) error {
+	return client.DoJSON(ctx, ReapExpiredMemoriesEndpoint(), request, destination, RequestOptions{})
+}
+
 func (client *Client) DeleteMemory(ctx context.Context, id, key string, request, destination any) error {
 	endpoint, err := DeleteMemoryEndpoint(id)
 	if err != nil {

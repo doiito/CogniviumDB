@@ -27,9 +27,9 @@ pub use authorization::{
 };
 use authorization::{
     AuditRead, EventAck, EventRead, IndexManage, IndexRead, KnowledgeRead, KnowledgeWrite,
-    MemoryRead, MemoryWrite, MetricsRead, ProvenanceRead, ProvenanceWrite, QueryExecute,
-    ReceiptRead, ReceiptWrite, ResourceRead, ResourceWrite, RetrievalExecute, SchemaManage,
-    SchemaRead, SemanticRead, SemanticWrite,
+    MemoryManage, MemoryRead, MemoryWrite, MetricsRead, ProvenanceRead, ProvenanceWrite,
+    QueryExecute, ReceiptRead, ReceiptWrite, ResourceRead, ResourceWrite, RetrievalExecute,
+    SchemaManage, SchemaRead, SemanticRead, SemanticWrite,
 };
 pub use static_keys::ApiKeys;
 
@@ -109,6 +109,10 @@ pub fn router_with_authorizer(
         )
         .route("/v1/memories", post(upsert_memory).get(memories))
         .route("/v1/memories/search", post(search_memories))
+        .route(
+            "/v1/memories/maintenance/reap-expired",
+            post(reap_expired_memories),
+        )
         .route("/v1/memories/{id}", delete(delete_memory))
         .route("/v1/provenance/refs", post(register_provenance))
         .route("/v1/provenance/refs/{id}", get(get_provenance))
@@ -647,6 +651,16 @@ async fn search_memories(
     Ok(Json(state.db.search_memories(auth.tenant(), &request)?))
 }
 
+async fn reap_expired_memories(
+    State(state): State<AppState>,
+    auth: MemoryManage,
+    Json(request): Json<MemoryTtlReapRequest>,
+) -> Result<Json<MemoryTtlReapResponse>, ApiError> {
+    Ok(Json(
+        state.db.reap_expired_memories(auth.tenant(), &request)?,
+    ))
+}
+
 async fn delete_memory(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1074,6 +1088,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory_ttl_reaper_requires_manage_before_body_and_commits_over_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let expiry = now_millis() + 10;
+        db.upsert_memory(
+            "tenant-a",
+            "ttl-http-create",
+            &MemoryWriteRequest {
+                id: Some("memory-ttl-http".into()),
+                kind: MemoryKind::Working,
+                agent_id: "agent-http".into(),
+                content: serde_json::json!({"temporary": true}),
+                text: "temporary context".into(),
+                source_digest: None,
+                provenance_ids: Vec::new(),
+                event_time: None,
+                expires_at: Some(expiry),
+                expected_version: None,
+            },
+        )
+        .unwrap();
+        while now_millis() < expiry {
+            tokio::task::yield_now().await;
+        }
+        let app = router(
+            db.clone(),
+            ApiKeys::parse(
+                "manager-key=tenant-a|allow=memory.manage,writer-key=tenant-a|allow=memory.write",
+            )
+            .unwrap(),
+            1_024,
+        );
+        let denied = Request::builder()
+            .method("POST")
+            .uri("/v1/memories/maintenance/reap-expired")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer writer-key")
+            .body(Body::from("invalid body that must not be parsed"))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let allowed = Request::builder()
+            .method("POST")
+            .uri("/v1/memories/maintenance/reap-expired")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer manager-key")
+            .body(Body::from(format!(
+                "{{\"cutoff\":{expiry},\"max_items\":1,\"deadline_ms\":1000}}"
+            )))
+            .unwrap();
+        let response = app.oneshot(allowed).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 4_096).await.unwrap();
+        let response: MemoryTtlReapResponse = serde_json::from_slice(&body).unwrap();
+        assert_eq!((response.scanned, response.reaped), (1, 1));
+        assert_eq!(db.metrics().unwrap().memory_expiration_entries, 0);
+        assert!(db.memories("tenant-a", None).unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn missing_or_malformed_credentials_are_uniform_unauthorized_responses() {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
@@ -1221,6 +1298,7 @@ mod tests {
             ("POST", "/v1/memories"),
             ("GET", "/v1/memories"),
             ("POST", "/v1/memories/search"),
+            ("POST", "/v1/memories/maintenance/reap-expired"),
             ("DELETE", "/v1/memories/memory-1"),
             ("POST", "/v1/provenance/refs"),
             ("GET", "/v1/provenance/refs/ref-1"),

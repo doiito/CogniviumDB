@@ -70,6 +70,16 @@ async fn shared_golden_contract_matches_paths_headers_and_server_errors() {
         outbox_endpoint.path_and_query(),
         outbox["path_and_query"].as_str().unwrap()
     );
+    let memory_ttl = &golden["memory_ttl_reap_path"];
+    let memory_ttl_endpoint = Endpoint::reap_expired_memories();
+    assert_eq!(
+        memory_ttl_endpoint.path_and_query(),
+        memory_ttl["path_and_query"].as_str().unwrap()
+    );
+    assert_eq!(
+        memory_ttl_endpoint.requires_idempotency(),
+        memory_ttl["requires_idempotency"].as_bool().unwrap()
+    );
 
     let server = &golden["server_error"];
     let body = serde_json::to_vec(&server["body"]).unwrap();

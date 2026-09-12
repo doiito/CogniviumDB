@@ -13,7 +13,7 @@ use crate::error::Error;
 const MAX_ENTRIES: usize = 4_096;
 const MAX_KEY_BYTES: usize = 512;
 const MAX_ID_BYTES: usize = 128;
-const ALL_CAPABILITIES: u64 = (1_u64 << 22) - 1;
+const ALL_CAPABILITIES: u64 = (1_u64 << 23) - 1;
 
 #[derive(Clone)]
 pub struct ApiKeys {
@@ -391,7 +391,10 @@ fn parse_roles(value: &str) -> Result<u64, Error> {
             "index_admin" => Action::IndexRead.bit() | Action::IndexManage.bit(),
             "auditor" => Action::AuditRead.bit(),
             "operator" => {
-                Action::MetricsRead.bit() | Action::IndexRead.bit() | Action::IndexManage.bit()
+                Action::MetricsRead.bit()
+                    | Action::MemoryManage.bit()
+                    | Action::IndexRead.bit()
+                    | Action::IndexManage.bit()
             }
             "owner" => ALL_CAPABILITIES,
             _ => return Err(invalid("unknown API key role")),
@@ -628,6 +631,32 @@ mod tests {
                 reason: DenialReason::CapabilityDenied
             })
         ));
+    }
+
+    #[test]
+    fn memory_maintenance_is_operator_or_explicit_but_not_writer_capability() {
+        let keys = ApiKeys::parse(
+            "operator-key=tenant-a|roles=operator,writer-key=tenant-a|roles=writer,explicit-key=tenant-a|allow=memory.manage",
+        )
+        .unwrap();
+        let request = context(Action::MemoryManage);
+        assert!(
+            keys.provider
+                .authorize(b"operator-key", &request, current_time_millis())
+                .is_ok()
+        );
+        assert!(
+            keys.provider
+                .authorize(b"explicit-key", &request, current_time_millis())
+                .is_ok()
+        );
+        assert_eq!(
+            keys.provider
+                .authorize(b"writer-key", &request, current_time_millis())
+                .unwrap_err()
+                .reason,
+            DenialReason::CapabilityDenied
+        );
     }
 
     #[test]

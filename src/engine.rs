@@ -4,7 +4,7 @@ use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -94,6 +94,9 @@ mod memory;
 mod memory_bench;
 #[cfg(test)]
 mod memory_tests;
+mod memory_ttl;
+#[cfg(test)]
+mod memory_ttl_tests;
 mod operations;
 #[cfg(test)]
 mod paged_fulltext_tests;
@@ -201,6 +204,7 @@ pub(crate) struct State {
     pub resource_versions: Vec<ResourceObject>,
     pub memories: HashMap<String, MemoryRecord>,
     pub memory_versions: Vec<MemoryRecord>,
+    pub memory_expirations: BTreeMap<(String, TimestampMillis, String), u64>,
     pub provenance: HashMap<String, ExternalProvenanceRef>,
     pub receipts: HashMap<String, ExecutionReceipt>,
     pub integration_idempotency: HashMap<(String, String), ManagedWriteResponse>,
@@ -240,6 +244,14 @@ pub struct Metrics {
     memory_expired_filtered: AtomicU64,
     memory_deadline_rejections: AtomicU64,
     memory_budget_rejections: AtomicU64,
+    memory_ttl_reaper_runs: AtomicU64,
+    memory_ttl_reaper_candidates: AtomicU64,
+    memory_ttl_reaper_reaped: AtomicU64,
+    memory_ttl_reaper_concurrent_skips: AtomicU64,
+    memory_ttl_reaper_deadline_exhausted: AtomicU64,
+    memory_ttl_reaper_failures: AtomicU64,
+    memory_ttl_reaper_last_cutoff: AtomicI64,
+    memory_ttl_reaper_last_commit_seq: AtomicU64,
     wal_reclaimed_segments: AtomicU64,
     wal_reclaimed_bytes: AtomicU64,
     wal_reclaim_pending: AtomicU64,
@@ -315,6 +327,15 @@ pub struct MetricsSnapshot {
     pub memory_expired_filtered_total: u64,
     pub memory_deadline_rejections_total: u64,
     pub memory_budget_rejections_total: u64,
+    pub memory_expiration_entries: usize,
+    pub memory_ttl_reaper_runs_total: u64,
+    pub memory_ttl_reaper_candidates_total: u64,
+    pub memory_ttl_reaper_reaped_total: u64,
+    pub memory_ttl_reaper_concurrent_skips_total: u64,
+    pub memory_ttl_reaper_deadline_exhausted_total: u64,
+    pub memory_ttl_reaper_failures_total: u64,
+    pub memory_ttl_reaper_last_cutoff: i64,
+    pub memory_ttl_reaper_last_commit_seq: u64,
     pub wal_reclaimed_segments_total: u64,
     pub wal_reclaimed_bytes_total: u64,
     pub wal_reclaim_pending: u64,

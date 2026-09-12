@@ -78,6 +78,10 @@ func SearchMemoriesEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/memories/search", false, bodyRequired)
 }
 
+func ReapExpiredMemoriesEndpoint() Endpoint {
+	return fixed(http.MethodPost, "/v1/memories/maintenance/reap-expired", false, bodyRequired)
+}
+
 func ListMemoriesEndpoint(agentID string) (Endpoint, error) {
 	if agentID == "" {
 		return fixed(http.MethodGet, "/v1/memories", false, bodyForbidden), nil

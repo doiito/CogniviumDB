@@ -46,6 +46,14 @@ public final class ClientContractTest {
         if (endpoint.requiresIdempotency()) {
             throw new AssertionError("memory search unexpectedly requires idempotency");
         }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> memoryTtl = (Map<String, Object>) root.get("memory_ttl_reap_path");
+        endpoint = Endpoint.reapExpiredMemories();
+        equal(memoryTtl.get("method"), endpoint.method(), "memory TTL reaper method");
+        equal(memoryTtl.get("path_and_query"), endpoint.pathAndQuery(), "memory TTL reaper path");
+        if (endpoint.requiresIdempotency() != ((Boolean) memoryTtl.get("requires_idempotency")).booleanValue()) {
+            throw new AssertionError("memory TTL reaper idempotency contract mismatch");
+        }
     }
 
     private static void configurationAndRedaction() throws Exception {

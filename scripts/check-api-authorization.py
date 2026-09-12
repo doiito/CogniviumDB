@@ -20,6 +20,7 @@ ACTION_EXTRACTORS = {
     "ResourceWrite",
     "MemoryRead",
     "MemoryWrite",
+    "MemoryManage",
     "ProvenanceRead",
     "ProvenanceWrite",
     "ReceiptRead",

@@ -11,6 +11,11 @@
     "limit": 10,
     "path_and_query": "/v1/events/outbox?consumer=worker%2Fa%20%26%20b&after_seq=3&limit=10"
   },
+  "memory_ttl_reap_path": {
+    "method": "POST",
+    "path_and_query": "/v1/memories/maintenance/reap-expired",
+    "requires_idempotency": false
+  },
   "server_error": {
     "status": 503,
     "body": {

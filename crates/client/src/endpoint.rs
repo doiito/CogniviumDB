@@ -110,6 +110,15 @@ impl Endpoint {
         )
     }
 
+    pub fn reap_expired_memories() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/memories/maintenance/reap-expired",
+            false,
+            BodyPolicy::Required,
+        )
+    }
+
     pub fn list_memories(agent_id: Option<&str>) -> Result<Self, ClientError> {
         let mut query = Vec::new();
         if let Some(value) = agent_id {
@@ -283,5 +292,10 @@ mod tests {
             Endpoint::search_memories().path_and_query(),
             "/v1/memories/search"
         );
+        assert_eq!(
+            Endpoint::reap_expired_memories().path_and_query(),
+            "/v1/memories/maintenance/reap-expired"
+        );
+        assert!(!Endpoint::reap_expired_memories().requires_idempotency());
     }
 }

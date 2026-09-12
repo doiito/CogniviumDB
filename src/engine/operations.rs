@@ -281,6 +281,39 @@ impl Database {
                 .metrics
                 .memory_budget_rejections
                 .load(Ordering::Relaxed),
+            memory_expiration_entries: state.memory_expirations.len(),
+            memory_ttl_reaper_runs_total: self
+                .metrics
+                .memory_ttl_reaper_runs
+                .load(Ordering::Relaxed),
+            memory_ttl_reaper_candidates_total: self
+                .metrics
+                .memory_ttl_reaper_candidates
+                .load(Ordering::Relaxed),
+            memory_ttl_reaper_reaped_total: self
+                .metrics
+                .memory_ttl_reaper_reaped
+                .load(Ordering::Relaxed),
+            memory_ttl_reaper_concurrent_skips_total: self
+                .metrics
+                .memory_ttl_reaper_concurrent_skips
+                .load(Ordering::Relaxed),
+            memory_ttl_reaper_deadline_exhausted_total: self
+                .metrics
+                .memory_ttl_reaper_deadline_exhausted
+                .load(Ordering::Relaxed),
+            memory_ttl_reaper_failures_total: self
+                .metrics
+                .memory_ttl_reaper_failures
+                .load(Ordering::Relaxed),
+            memory_ttl_reaper_last_cutoff: self
+                .metrics
+                .memory_ttl_reaper_last_cutoff
+                .load(Ordering::Relaxed),
+            memory_ttl_reaper_last_commit_seq: self
+                .metrics
+                .memory_ttl_reaper_last_commit_seq
+                .load(Ordering::Relaxed),
             wal_reclaimed_segments_total: self
                 .metrics
                 .wal_reclaimed_segments

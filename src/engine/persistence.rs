@@ -766,7 +766,9 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
                     )));
                 }
             }
+            memory_ttl::validate_expiration_transition(state, memory)?;
             close_memory_version(state, memory, record.commit_seq)?;
+            memory_ttl::apply_expiration_transition(state, memory);
             state.memory_versions.push(memory.clone());
             state.memories.insert(memory.id.clone(), memory.clone());
             (memory.id.clone(), memory.version)

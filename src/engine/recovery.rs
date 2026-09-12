@@ -388,6 +388,7 @@ impl RecoveryProof {
                 "replay did not reach the validated WAL head",
             ));
         }
+        memory_ttl::verify_expiration_projection(&state)?;
         if migrate {
             authority::migrate(storage, &state)?;
         }

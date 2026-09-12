@@ -73,6 +73,10 @@ public final class Endpoint {
         return fixed("POST", "/v1/memories/search", false, BodyPolicy.REQUIRED);
     }
 
+    public static Endpoint reapExpiredMemories() {
+        return fixed("POST", "/v1/memories/maintenance/reap-expired", false, BodyPolicy.REQUIRED);
+    }
+
     public static Endpoint listMemories(String agentId) throws ClientException {
         if (agentId == null || agentId.isEmpty()) {
             return fixed("GET", "/v1/memories", false, BodyPolicy.FORBIDDEN);

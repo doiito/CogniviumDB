@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 pub type TimestampMillis = i64;
 
+pub const MAX_IDENTIFIER_BYTES: usize = 4_096;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ResourcePayload {
@@ -201,6 +203,9 @@ pub struct MemoryWriteRequest {
 
 impl MemoryWriteRequest {
     pub fn validate(&self, now: TimestampMillis) -> Result<()> {
+        if let Some(id) = &self.id {
+            non_empty(id, "memory ID")?;
+        }
         non_empty(&self.agent_id, "agent ID")?;
         if self.content.is_null() {
             return Err(invalid("memory content is required"));
@@ -376,6 +381,75 @@ pub struct MemorySearchResponse {
     pub trace: Option<MemorySearchTrace>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryExpiryCursor {
+    pub expires_at: TimestampMillis,
+    pub memory_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryTtlReapRequest {
+    #[serde(default)]
+    pub cutoff: Option<TimestampMillis>,
+    #[serde(default)]
+    pub after: Option<MemoryExpiryCursor>,
+    #[serde(default = "default_memory_ttl_reap_items")]
+    pub max_items: usize,
+    #[serde(default = "default_memory_ttl_reap_deadline_ms")]
+    pub deadline_ms: u64,
+}
+
+impl Default for MemoryTtlReapRequest {
+    fn default() -> Self {
+        Self {
+            cutoff: None,
+            after: None,
+            max_items: default_memory_ttl_reap_items(),
+            deadline_ms: default_memory_ttl_reap_deadline_ms(),
+        }
+    }
+}
+
+impl MemoryTtlReapRequest {
+    pub fn validate(&self, now: TimestampMillis) -> Result<()> {
+        if self.cutoff.is_some_and(|cutoff| cutoff > now) {
+            return Err(invalid("memory TTL cutoff cannot be in the future"));
+        }
+        if let Some(after) = &self.after {
+            non_empty(&after.memory_id, "memory TTL cursor ID")?;
+        }
+        if !(1..=1_000).contains(&self.max_items) {
+            return Err(invalid("memory TTL max_items must be within 1..1000"));
+        }
+        if !(1..=60_000).contains(&self.deadline_ms) {
+            return Err(invalid("memory TTL deadline_ms must be within 1..60000"));
+        }
+        Ok(())
+    }
+}
+
+const fn default_memory_ttl_reap_items() -> usize {
+    100
+}
+
+const fn default_memory_ttl_reap_deadline_ms() -> u64 {
+    1_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryTtlReapResponse {
+    pub cutoff: TimestampMillis,
+    pub scanned: usize,
+    pub reaped: usize,
+    pub concurrent_skips: usize,
+    pub last_commit_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<MemoryExpiryCursor>,
+    pub deadline_exhausted: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProvenanceWriteRequest {
     pub kind: String,
@@ -468,8 +542,10 @@ pub struct ManagedWriteResponse {
 }
 
 fn non_empty(value: &str, field: &str) -> Result<()> {
-    if value.trim().is_empty() || value.len() > 4096 {
-        return Err(invalid(format!("{field} is empty or exceeds 4096 bytes")));
+    if value.trim().is_empty() || value.len() > MAX_IDENTIFIER_BYTES {
+        return Err(invalid(format!(
+            "{field} is empty or exceeds {MAX_IDENTIFIER_BYTES} bytes"
+        )));
     }
     Ok(())
 }
@@ -517,6 +593,27 @@ mod tests {
             expected_version: None,
         };
         assert!(request.validate(100).is_err());
+    }
+
+    #[test]
+    fn memory_ttl_reap_request_is_strict_bounded_and_compatible_by_default() {
+        let request: MemoryTtlReapRequest = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(request, MemoryTtlReapRequest::default());
+        assert!(request.validate(10).is_ok());
+        assert!(
+            serde_json::from_value::<MemoryTtlReapRequest>(serde_json::json!({
+                "unexpected": true
+            }))
+            .is_err()
+        );
+        assert!(
+            MemoryTtlReapRequest {
+                cutoff: Some(11),
+                ..MemoryTtlReapRequest::default()
+            }
+            .validate(10)
+            .is_err()
+        );
     }
 
     #[test]

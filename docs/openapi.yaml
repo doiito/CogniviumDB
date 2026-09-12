@@ -403,6 +403,62 @@ paths:
         "200": { description: Versioned tenant memory after TTL, text and event-time authority filtering }
         "408": { description: Deadline exceeded without partial results }
         "503": { description: Candidate budget exceeded without partial results }
+  /v1/memories/maintenance/reap-expired:
+    post:
+      security: [{ bearerAuth: [] }]
+      description: >-
+        Runs a tenant-scoped bounded TTL maintenance batch. Requires memory.manage.
+        Each tombstone is an independent durable transaction; retry from the returned
+        cursor or from the beginning to converge after interruption.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                cutoff:
+                  type: integer
+                  format: int64
+                  description: Fixed cutoff no later than server time; defaults to server time.
+                after:
+                  type: object
+                  additionalProperties: false
+                  required: [expires_at, memory_id]
+                  properties:
+                    expires_at: { type: integer, format: int64 }
+                    memory_id: { type: string, minLength: 1, maxLength: 4096 }
+                max_items: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+                deadline_ms: { type: integer, minimum: 1, maximum: 60000, default: 1000 }
+      responses:
+        "200":
+          description: Bounded durable TTL maintenance progress.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - cutoff
+                  - scanned
+                  - reaped
+                  - concurrent_skips
+                  - deadline_exhausted
+                properties:
+                  cutoff: { type: integer, format: int64 }
+                  scanned: { type: integer, minimum: 0 }
+                  reaped: { type: integer, minimum: 0 }
+                  concurrent_skips: { type: integer, minimum: 0 }
+                  last_commit_seq: { type: integer, format: int64, minimum: 0 }
+                  next_after:
+                    type: object
+                    required: [expires_at, memory_id]
+                    properties:
+                      expires_at: { type: integer, format: int64 }
+                      memory_id: { type: string }
+                  deadline_exhausted: { type: boolean }
+        "400": { description: Invalid cutoff, cursor, batch size or deadline }
+        "403": { description: memory.manage capability denied before body extraction }
   /v1/memories/{id}:
     delete:
       security: [{ bearerAuth: [] }]

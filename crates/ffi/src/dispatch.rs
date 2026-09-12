@@ -2,8 +2,9 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use cogniviumdb::model::{
-    DeleteRequest, MemorySearchRequest, MemoryWriteRequest, ObservationInput, OutboxAckRequest,
-    ResourceSearchRequest, ResourceWriteRequest, RetrievalRequest, VerifyAnswerRequest,
+    DeleteRequest, MemorySearchRequest, MemoryTtlReapRequest, MemoryWriteRequest, ObservationInput,
+    OutboxAckRequest, ResourceSearchRequest, ResourceWriteRequest, RetrievalRequest,
+    VerifyAnswerRequest,
 };
 use cogniviumdb::{Database, DatabaseConfig};
 use serde::de::DeserializeOwned;
@@ -162,6 +163,10 @@ pub(crate) fn execute(
         Operation::SearchMemories => {
             let request = request::<MemorySearchRequest>(request_value)?;
             success(database.search_memories(&tenant, &request)?)
+        }
+        Operation::ReapExpiredMemories => {
+            let request = request::<MemoryTtlReapRequest>(request_value)?;
+            success(database.reap_expired_memories(&tenant, &request)?)
         }
         Operation::DeleteMemory => {
             let request = request::<MemoryDelete>(request_value)?;
@@ -512,6 +517,13 @@ mod tests {
             searched_memories["result"]["records"][0]["id"],
             "ffi-all-memory"
         );
+        let ttl_maintenance = call(
+            &database,
+            Operation::ReapExpiredMemories,
+            None,
+            serde_json::json!({"cutoff": i64::MIN, "max_items": 1}),
+        );
+        assert_eq!(ttl_maintenance["result"]["reaped"], 0);
 
         let events = call(
             &database,
