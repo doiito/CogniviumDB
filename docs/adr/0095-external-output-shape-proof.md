@@ -1,6 +1,6 @@
 # ADR-0095：External输出形状证明与分页全文容量收紧
 
-- 状态：Accepted；合同与证明已实现，规模复测进行中
+- 状态：Accepted；合同、证明与1m容量复测已完成
 - 日期：2026-09-13
 - 关联：ADR-0074、ADR-0083、ADR-0090、ADR-0092、ADR-0093
 
@@ -68,3 +68,4 @@ workspace_peak = max(
 
 - 2026-09-13：完成通用SPI、Unicode O(1)输出shape、Engine权威扫描接入、Runtime绑定校验、Local Store wrapper透传、分页全文profile/计划/构建复核和performance harness。测试覆盖错误Provider绑定在source读取前拒绝，以及同shape文本被替换后摘要不一致、零可见generation和staging清理。
 - `/dev-data`持久ext4的10k production smoke完成重复/多样文本×Raw/LZ4/Zstandard六case。Raw计划/实际workspace分别为81,205,320/12,172,317 B和94,805,320/19,257,776 B；所有codec的查询摘要、CRC、scratch/final账本和资源归零通过。源码为dirty tree且介质为Virtual Disk，此结果只验证上界与harness。
+- clean-tree提交`9596aba`的1m Raw复测保持旧基线589,731,098 B三文件、run-chain、查询摘要、83 runs/3 passes逐项相同。workspace计划由50,055,539,840降至7,497,471,360 B（-85.02%），覆盖1,216,409,737 B实际峰值6.16倍；容量预留和所有内存池结束归零。构建36.750 s、process physical read为0，故只关闭容量精度，不宣称物理HDD延迟收益。

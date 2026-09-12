@@ -27,8 +27,8 @@ cargo clippy -p cognivium-index-bm25-paged --all-targets --offline -- -D warning
 
 ## 尚未关闭
 
-- buffered producer只负责小数据格式oracle；生产Runtime已走external run/merge/workspace receipt。1m Raw在默认2 GiB Provider Runtime内以65.03 MiB声明峰值完成，83 runs/3 passes及scratch/final守恒通过；偏斜数据、并发重建和故障注入扩展矩阵尚未完成。
+- buffered producer只负责小数据格式oracle；生产Runtime已走external run/merge/workspace receipt。Projection版1m Raw在默认2 GiB Provider Runtime内以68,188,406 B声明峰值完成，83 runs/3 passes、三文件字节、run-chain、查询摘要及scratch/final守恒与旧基线相同；workspace计划由50,055,539,840降至7,497,471,360 B并覆盖1,216,409,737 B实际峰值。偏斜数据、并发重建和故障注入扩展矩阵尚未完成。
 - Engine generation、直接应用层查询和真实HTTP管理/检索进程场景已闭环，但分页全文专项故障注入扩展矩阵尚未完成；默认Provider仍未切换。
 - x86-64持久虚拟盘的两分布×三codec×30组交替样本已完成并拒绝切换Raw默认；尚无指定物理HDD的cold/warm、干扰、队列深度样本，也无当前格式的原生ARM64生产测试，现有证据不授权默认启用压缩、`io_uring`或Direct I/O。
 
-1m基线原始证据见[规模报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)。路径为持久虚拟ext4，查询physical read接近零，故只关闭容量/资源合同，不关闭HDD延迟或codec裁决。ADR-0095的10k production smoke已把重复/多样Raw计划压至81.21/94.81 MB且覆盖实际12.17/19.26 MB峰值；1m clean-tree复测完成前不把该比例外推为最终结果。
+1m基线与Projection复测原始证据分别见[旧规模报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)和[输出形状报告](performance-reports/2026-09-13-paged-fulltext-output-shape-1m.json)。后者源码clean、绑定`9596aba`，workspace计划减少85.02%且输出完全相同。路径仍为持久虚拟ext4，查询physical read为零，故只关闭容量/资源合同，不关闭HDD延迟或codec裁决。

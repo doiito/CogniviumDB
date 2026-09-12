@@ -185,7 +185,9 @@ Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善�
 
 warm Any/All/Phrase/missing单次样本为1.18/1.92/2.04/0.20 ms，四次查询共25次source read、1.41 MiB，零读取与CRC错误。OS storage read仅28 KiB，说明这些时延主要是cache路径；单样本没有P95/P99或95%区间，因此只关闭1m默认配额和资源守恒，不证明物理HDD延迟。Store按保守计划预留46.62 GiB容量，而process实际storage write约2.19 GiB，这个放大不会被当作性能成果，后续需用可信Analyzer输出shape收紧。
 
-ADR-0095实现后的dirty-tree production smoke在相同`/dev-data`持久ext4分别执行10k重复/多样文档以及Raw/LZ4/Zstandard六case。常量空间shape证明使Raw workspace计划分别为81,205,320/94,805,320 B，实际峰值12,172,317/19,257,776 B；三codec查询摘要、三文件CRC、scratch删除、Runtime/query/capacity归零均通过。该smoke只验证数学上界和harness，不是可发布性能证据；1m clean-tree、偏斜长文本、物理HDD与原生ARM64仍按ADR-0095门禁执行。
+ADR-0095实现后的dirty-tree production smoke在相同`/dev-data`持久ext4分别执行10k重复/多样文档以及Raw/LZ4/Zstandard六case。常量空间shape证明使Raw workspace计划分别为81,205,320/94,805,320 B，实际峰值12,172,317/19,257,776 B；三codec查询摘要、三文件CRC、scratch删除、Runtime/query/capacity归零均通过。该smoke只验证数学上界和harness，不是可发布性能证据。
+
+[ADR-0095 clean-tree 1m报告](performance-reports/2026-09-13-paged-fulltext-output-shape-1m.json)绑定提交`9596aba`，SHA-256为`1f3da30e7ed995aef1a86e29973deaafbde01c6b7819d187677769f583ce840c`。新计划与旧基线的589,731,098 B三文件、run-chain digest、四类查询摘要、83个spill runs和3个merge passes逐项相同；workspace上界从50,055,539,840降至7,497,471,360 B，减少85.02%，并覆盖1,216,409,737 B实际峰值6.16倍。容量实际预留7,501,665,664 B且结束归零；构建36.750 s，Runtime峰值68,188,406 B/2 GiB、query峰值31,220,162 B/256 MiB且均归零。process storage write为2,352,832,512 B，read为0；因此本报告关闭1m容量精度、确定性与资源守恒，不用单样本约1.1%的构建差异宣称提速，也不关闭物理HDD、并发干扰、偏斜长文本或原生ARM64门禁。
 
 ### 分页全文100k×30 codec裁决
 
