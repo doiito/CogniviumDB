@@ -8,6 +8,8 @@
 
 resident A/B需设置非tmpfs的`COGNIVIUM_MEMORY_SEARCH_ROOT`、尚不存在的`COGNIVIUM_MEMORY_SEARCH_REPORT`以及`COGNIVIUM_MEMORY_SEARCH_RECORDS=10000|100000`，执行`cargo test --locked --offline --profile production --lib engine::memory_bench::persistent_memory_search_index_scan_ab -- --ignored --exact --nocapture`。它真实构建/发布/打开持久BM25制品，再做30对scan/index交替样本并保存环境、原始数组、P50/P95/P99、配对区间、正确性digest、process I/O和Provider内存。100k自动阻断P95不足5倍的结果；query physical read为零时只能解释为warm resident CPU路径。当前报告及不利原型见[验证记录](MEMORY_RETRIEVAL_VERIFICATION.md)。
 
+分页全文1m规模门禁需设置非tmpfs的`COGNIVIUM_PAGED_FULLTEXT_SCALE_ROOT`、尚不存在的`COGNIVIUM_PAGED_FULLTEXT_SCALE_REPORT`，可选`COGNIVIUM_PAGED_FULLTEXT_SCALE_DOCUMENTS`（默认1,000,000），执行`cargo test --locked --offline --profile production -p cognivium-index-bm25-paged --test external_build_performance persistent_million_document_external_build -- --ignored --exact --nocapture`。它不预存输入，计时范围包括Runtime准入、spill/merge/final和Store耐久发布，另测open与Any/All/Phrase/missing；低于1m只标记smoke，单样本1m只关闭容量/资源合同，不作为延迟分布或物理HDD认证。
+
 ## Manifest-bound 延迟打开与完整 scrub（ADR-0076）
 
 Columnar 测试以可变 counting source 对拍 full/deferred 的 Raw/adaptive、多 group point/batch 与 `verify()`，并核对 metadata open 未读取 payload body、每组物理 offset 非递减。header/footer/directory/authority/page-directory/filter 损坏须在 open 阶段拒绝；未命中 payload body 损坏允许 deferred open，但命中页和 full verify 必须失败。LocalStorage 测试覆盖 Base+Run checkpoint/flush/reopen、integrity/bytes/pages metrics、正常点查、损坏页延迟发现和活动视图 scrub；Engine 集成测试在已打开数据库的 Base payload 上制造损坏，管理 `verify` 必须拒绝。

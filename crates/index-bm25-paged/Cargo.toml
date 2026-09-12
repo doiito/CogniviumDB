@@ -20,6 +20,8 @@ cognivium-analyzer-unicode = { path = "../analyzer-unicode" }
 cognivium-index-artifact-local = { path = "../index-artifact-local" }
 cognivium-index-bm25 = { path = "../index-bm25" }
 cognivium-index-runtime = { path = "../index-runtime" }
+cognivium-resource-governor = { path = "../resource-governor" }
+cognivium-testkit = { path = "../testkit" }
 tempfile = "3.27.0"
 
 [lints]

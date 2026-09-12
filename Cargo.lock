@@ -419,6 +419,8 @@ dependencies = [
  "cognivium-index-bm25-core",
  "cognivium-index-runtime",
  "cognivium-page-codec",
+ "cognivium-resource-governor",
+ "cognivium-testkit",
  "cognivium-types",
  "serde",
  "serde_json",
