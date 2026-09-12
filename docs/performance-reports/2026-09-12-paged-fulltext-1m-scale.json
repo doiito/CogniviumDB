@@ -1,0 +1,152 @@
+{
+  "artifact_bytes": 589731098,
+  "build_and_publish_ns": 37160984282,
+  "capacity": {
+    "admissions": 1,
+    "last_available_bytes": 384872726528,
+    "last_emergency_reserve_bytes": 1073741824,
+    "last_required_bytes": 50059734144,
+    "observations": 1,
+    "peak_reserved_bytes": 50059734144,
+    "rejections": 0,
+    "reserved_bytes": 0
+  },
+  "documents": 1000000,
+  "environment": {
+    "architecture": "x86_64",
+    "benchmark_root": "/dev-data/ai-test/project_report/td_agent/CogniviumDB/target",
+    "cache_state": "fresh namespace and handles; no privileged host cache eviction; cache temperature uncontrolled",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8",
+    "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Core(TM) i9-14900KF\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                6374.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves umip gfni vaes vpclmulqdq rdpid fsrm md_clear flush_l1d arch_capabilities\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                32 MiB (16 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+    "crc32": {
+      "backend": "x86_pclmulqdq",
+      "fallback_reason": null,
+      "hardware_available": true,
+      "policy": "auto"
+    },
+    "devices": "NAME   TYPE   SIZE ROTA MODEL\nsda    disk 356.9M    1 Virtual Disk\nsdb    disk 159.4M    1 Virtual Disk\nsdc    disk    24G    1 Virtual Disk\nsdd    disk   3.4T    1 Virtual Disk\n└─sdd1 part   3.4T    1 \nsde    disk     1T    1 Virtual Disk",
+    "filesystem": "ext2/ext3",
+    "hardware_counters": "not collected",
+    "host_exclusive": false,
+    "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+    "mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "timestamp": "2026-09-12T15:01:59Z"
+  },
+  "excluded_user_worktree_paths": [
+    ".gitignore"
+  ],
+  "implementation_revision": "c11f36be2fd5d16475f6b24da2462736db4049a8",
+  "limitations": [
+    "single scale sample is a capacity/resource gate, not a latency distribution",
+    "persistent virtual ext4 is not a certified physical HDD",
+    "no privileged cache eviction; physical read counters may remain zero",
+    "single build concurrency; rebuild/query/backup interference is not covered",
+    "native ARM64 requires a separate native run"
+  ],
+  "process": {
+    "high_water_kib": 54364,
+    "major_faults": 0,
+    "minor_faults": 19861,
+    "read_calls": 46442,
+    "storage_read_bytes": 28672,
+    "storage_write_bytes": 2352832512,
+    "system_ticks": 139,
+    "user_ticks": 3101,
+    "write_calls": 1016474
+  },
+  "provider_metrics": {
+    "budget_failures": 0,
+    "checksum_bytes": 200000,
+    "checksum_failures": 0,
+    "compressed_pages": 0,
+    "data_bytes": 200802,
+    "data_reads": 5,
+    "directory_bytes": 1281545,
+    "directory_reads": 20,
+    "documents_examined": 5000,
+    "pages_verified": 5,
+    "positions_examined": 5000
+  },
+  "query_memory": {
+    "admissions": 10,
+    "memory": {
+      "limit": 268435456,
+      "peak": 31220162,
+      "used": 0
+    },
+    "rejections": 0
+  },
+  "query_ns": {
+    "all": 1920500,
+    "any": 1176900,
+    "missing": 200600,
+    "phrase": 2043300
+  },
+  "query_result_digests": {
+    "all": {
+      "algorithm": "blake3",
+      "value": "1820bb67342aa9fab6a7e7155a31996261b596dcea69f5346c663db71e319c28"
+    },
+    "any": {
+      "algorithm": "blake3",
+      "value": "8d7446b82bdef6d57bb11191ee752441d066c175b6a58474ec38dbb189c6a071"
+    },
+    "missing": {
+      "algorithm": "blake3",
+      "value": "ec5eddd813768f64c660590499e594f101166dc67b3a6dcdb6ffdcc80553f719"
+    },
+    "phrase": {
+      "algorithm": "blake3",
+      "value": "1820bb67342aa9fab6a7e7155a31996261b596dcea69f5346c663db71e319c28"
+    }
+  },
+  "query_source_usage": {
+    "read_bytes": 1482347,
+    "read_calls": 25,
+    "read_errors": 0
+  },
+  "receipt": {
+    "final_bytes": 589731098,
+    "final_file_count": 3,
+    "merge_passes": 3,
+    "output_records": 1000000,
+    "run_chain_digest": {
+      "algorithm": "blake3",
+      "value": "008c546381bbfcb6c1a7f7f49a3fbee29362a62f5cde3990729272b1dc8a8ec5"
+    },
+    "scratch_peak_bytes": 1019240576,
+    "scratch_peak_entries": 84,
+    "source_bytes": 560789032,
+    "source_records": 1000000,
+    "source_snapshot": 1000000,
+    "spill_runs": 83
+  },
+  "runtime_memory": {
+    "limit": 2147483648,
+    "peak": 68188406,
+    "used": 0
+  },
+  "schema": "cognivium-paged-fulltext-scale-v1",
+  "source_dirty": false,
+  "source_shape": {
+    "maximum_input_bytes": 560789032,
+    "maximum_record_bytes": 596,
+    "maximum_records": 1000000,
+    "maximum_text_bytes": 79,
+    "snapshot": 1000000
+  },
+  "timed_scope": "external Runtime plan/admission, Provider spill/merge/final and Store durable publication; shape pass excluded; verified range open and queries separate",
+  "validation_tier": "scale-single-sample",
+  "verified_range_open_ns": 168292799,
+  "workspace": {
+    "final_write_calls": 3,
+    "final_written_bytes": 589731098,
+    "scratch_open_calls": 104,
+    "scratch_read_bytes": 6032734968,
+    "scratch_read_calls": 46410,
+    "scratch_read_errors": 0,
+    "scratch_remove_calls": 103,
+    "scratch_write_calls": 103,
+    "scratch_written_bytes": 1763009246
+  }
+}

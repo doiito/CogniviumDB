@@ -1,6 +1,6 @@
 # 分页全文索引组件验证记录
 
-日期：2026-09-12。范围：ADR-0089步骤2～6功能闭环；不包含1m规模、物理HDD性能或原生ARM64认证。
+日期：2026-09-12。范围：ADR-0089步骤2～6功能闭环及1m Raw单样本容量/资源门禁；不包含物理HDD性能或原生ARM64认证。
 
 ## 已验证合同
 
@@ -26,6 +26,8 @@ cargo clippy -p cognivium-index-bm25-paged --all-targets --offline -- -D warning
 
 ## 尚未关闭
 
-- buffered producer只负责小数据格式oracle；生产Runtime已走external run/merge/workspace receipt，但1m默认配额、偏斜数据、并发重建和故障注入矩阵尚未完成。
+- buffered producer只负责小数据格式oracle；生产Runtime已走external run/merge/workspace receipt。1m Raw在默认2 GiB Provider Runtime内以65.03 MiB声明峰值完成，83 runs/3 passes及scratch/final守恒通过；偏斜数据、并发重建和故障注入扩展矩阵尚未完成。
 - Engine generation、直接应用层查询和真实HTTP管理/检索进程场景已闭环，但分页全文专项故障注入扩展矩阵尚未完成；默认Provider仍未切换。
 - 尚无指定物理HDD的cold/warm、干扰、队列深度与30组交替样本，也无当前格式的原生ARM64生产测试；Raw仍是默认，现有证据不授权默认启用压缩、`io_uring`或Direct I/O。
+
+1m单样本原始证据见[规模报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)。路径为持久虚拟ext4，查询physical read接近零，故只关闭容量/资源合同，不关闭HDD延迟或codec裁决；容量计划46.62 GiB的保守预留也保留为优化项。

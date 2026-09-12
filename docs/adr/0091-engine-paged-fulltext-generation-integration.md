@@ -38,7 +38,7 @@ generation恢复校验要求分页与eager全文都必须有artifact。查询仍
 - backup/verify/restore消费激活的分页全文三文件，重启后仍按相同generation水位查询；
 - 全工作区测试、strict Clippy、production build、3,000行门禁及正式文档中立性通过。
 
-原生x86-64/ARM64格式互换、1m默认配额、物理HDD cold/warm、query+rebuild/backup干扰和长稳仍是独立发布硬门禁。没有这些证据，不以持久虚拟盘E2E授权默认压缩、自定义SIMD、`io_uring`或Direct I/O。
+原生x86-64/ARM64格式互换、物理HDD cold/warm、query+rebuild/backup干扰和长稳仍是独立发布硬门禁。ADR-0092已关闭1m Raw单样本默认Provider配额与资源守恒，但没有关闭延迟分布。没有双架构物理介质证据，不以持久虚拟盘E2E授权默认压缩、自定义SIMD、`io_uring`或Direct I/O。
 
 ## 实施顺序
 
@@ -52,4 +52,4 @@ generation恢复校验要求分页与eager全文都必须有artifact。查询仍
 - 2026-09-12：完成独立分页全文查询内存子池、CLI配置和Engine指标，零值/超父池配置在创建数据目录前失败。
 - 同日注册`builtin.bm25.paged`并扩展Claim/Memory logical index与恢复校验矩阵；其他logical index组合在generation创建前拒绝。真实HTTP进程E2E把Claim generation 2设为分页Provider，验证管理API构建/激活、检索trace、generation清单和metrics，随后切回eager Provider验证兼容生命周期。
 - Claim E2E完成External三文件构建、Ready/activate、base range查询、commit overlay、backup、restart及restore；Memory E2E完成External构建、激活、base/overlay查询和restart。两条路径均断言generation水位与query-memory归零，Claim另断言目录/data读取、页校验和External receipt指标。
-- 本实现没有改变默认Provider。1m、偏斜/并发/故障注入扩展矩阵、物理HDD与原生ARM64仍未关闭。
+- 本实现没有改变默认Provider。ADR-0092随后关闭1m Raw容量/资源单样本；偏斜/并发/故障注入扩展矩阵、30样本codec、物理HDD与原生ARM64仍未关闭。

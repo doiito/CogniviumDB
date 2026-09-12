@@ -179,6 +179,12 @@ Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善�
 }
 ```
 
+## 分页全文1m External容量门禁
+
+[ADR-0092报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)在clean-tree提交`c11f36b`、x86-64、`/dev/sdd1`持久ext4上生成1,000,000条确定性短文档。Raw External构建与耐久发布耗时37.161 s，形成83个初始run、3个归并轮次及562.41 MiB三文件；Runtime声明峰值65.03 MiB/2 GiB，query峰值29.77 MiB/256 MiB，结束used均归零。scratch峰值972.02 MiB，累计写1.64 GiB、读5.62 GiB，103次scratch写与删除守恒。
+
+warm Any/All/Phrase/missing单次样本为1.18/1.92/2.04/0.20 ms，四次查询共25次source read、1.41 MiB，零读取与CRC错误。OS storage read仅28 KiB，说明这些时延主要是cache路径；单样本没有P95/P99或95%区间，因此只关闭1m默认配额和资源守恒，不证明物理HDD延迟。Store按保守计划预留46.62 GiB容量，而process实际storage write约2.19 GiB，这个放大不会被当作性能成果，后续需用可信Analyzer输出shape收紧。
+
 ## 持久 BM25/ANN 集成基线
 
 同一构建、机器、数据与查询口径。在摄取后构建并激活 BM25 和确定性分层向量图；构建时间同时包含两个 generation 的制品编码、原子发布、hash 重开、结构校验和激活提交。
