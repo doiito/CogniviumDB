@@ -15,7 +15,12 @@ cleanup() {
 trap cleanup EXIT
 
 wait_for_ready() {
-  for _ in $(seq 1 100); do
+  local attempts="${COGNIVIUM_E2E_READY_ATTEMPTS:-600}"
+  if [[ ! "${attempts}" =~ ^[1-9][0-9]*$ ]]; then
+    echo 'COGNIVIUM_E2E_READY_ATTEMPTS must be a positive integer' >&2
+    return 1
+  fi
+  for _ in $(seq 1 "${attempts}"); do
     if curl --fail --silent "http://127.0.0.1:${port}/health/ready" >/dev/null; then
       return 0
     fi
@@ -26,7 +31,7 @@ wait_for_ready() {
     fi
     sleep 0.05
   done
-  echo 'E2E server readiness timed out' >&2
+  echo "E2E server readiness timed out after ${attempts} attempts" >&2
   sed -n '1,240p' "${log_file}" >&2
   return 1
 }
