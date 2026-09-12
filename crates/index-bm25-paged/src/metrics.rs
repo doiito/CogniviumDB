@@ -3,8 +3,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
+use crate::build_metrics::{
+    ExternalBuildStage, PagedFullTextBuildMetrics, PagedFullTextBuildMetricsSnapshot,
+};
+
 #[derive(Debug, Default)]
 struct Counters {
+    external_build: PagedFullTextBuildMetrics,
     directory_reads: AtomicU64,
     directory_bytes: AtomicU64,
     data_reads: AtomicU64,
@@ -23,6 +28,7 @@ pub struct PagedFullTextMetrics(Arc<Counters>);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct PagedFullTextMetricsSnapshot {
+    pub external_build: PagedFullTextBuildMetricsSnapshot,
     pub directory_reads: u64,
     pub directory_bytes: u64,
     pub data_reads: u64,
@@ -40,6 +46,7 @@ impl PagedFullTextMetrics {
     pub fn snapshot(&self) -> PagedFullTextMetricsSnapshot {
         let value = &self.0;
         PagedFullTextMetricsSnapshot {
+            external_build: value.external_build.snapshot(),
             directory_reads: value.directory_reads.load(Ordering::Relaxed),
             directory_bytes: value.directory_bytes.load(Ordering::Relaxed),
             data_reads: value.data_reads.load(Ordering::Relaxed),
@@ -52,6 +59,21 @@ impl PagedFullTextMetrics {
             positions_examined: value.positions_examined.load(Ordering::Relaxed),
             budget_failures: value.budget_failures.load(Ordering::Relaxed),
         }
+    }
+
+    pub(crate) fn measure_external_build<T>(
+        &self,
+        operation: impl FnOnce() -> cognivium_common::Result<T>,
+    ) -> cognivium_common::Result<T> {
+        self.0.external_build.measure_total(operation)
+    }
+
+    pub(crate) fn measure_external_stage<T>(
+        &self,
+        stage: ExternalBuildStage,
+        operation: impl FnOnce() -> cognivium_common::Result<T>,
+    ) -> cognivium_common::Result<T> {
+        self.0.external_build.measure_stage(stage, operation)
     }
 
     pub(crate) fn directory_read(&self, bytes: usize) {

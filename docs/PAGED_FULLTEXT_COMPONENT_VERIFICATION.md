@@ -1,6 +1,6 @@
 # 分页全文索引组件验证记录
 
-日期：2026-09-13。范围：ADR-0089步骤2～6功能闭环、ADR-0095输出形状证明、1m Raw基线及ADR-0096偏斜/并发容量门禁；不包含物理HDD性能或原生ARM64认证。
+日期：2026-09-13。范围：ADR-0089步骤2～6功能闭环、ADR-0095输出形状证明、1m Raw基线、ADR-0096偏斜/并发容量门禁及ADR-0100阶段指标；不包含物理HDD性能或原生ARM64认证。
 
 ## 已验证合同
 
@@ -13,6 +13,7 @@
 - source shape分别冻结总records/bytes、最大单record和最大单text；Store与Provider双层复核。Analyzer必须提供单文档单调内存上界，Runtime在读取source前准入，逐文档估算超过冻结上界即失败关闭。
 - 可选External profiler在Engine既有权威shape pass内以有界额外空间累计Provider/config/source绑定的主run与目录run上界。Unicode Analyzer以共享scanner生成正式token和shape；每文档最多跟踪4,096个distinct term/256 KiB term payload，超过即整组回退token上界。shape临时内存先从共享Index父池准入；Runtime拒绝错误绑定，分页全文builder重算source摘要并复核主/目录实际record与payload。无Projection调用方保持旧计划，摘要篡改或上界变化不发布。
 - Engine把组件注册为`builtin.bm25.paged`，允许Claim/Memory全文logical index显式选择；它复用通用External publication、generation和fallback协调器，并使用独立的分页全文查询内存子池与I/O指标。默认Provider保持不变。
+- Provider构建账本以总计时和plan复核、source spill、source merge、目录布局、目录merge、final发射/复核/回收六个阶段快照组成；每阶段只执行一次单调时钟和固定原子更新，不进入逐document/term/page循环。普通错误归入实际阶段，unwind只保留attempt且不伪造completion/failure；Engine沿用`paged_fulltext_io`透传，新进程重启后从零开始。
 
 ## 本轮证据
 
@@ -31,6 +32,7 @@ cargo clippy -p cognivium-index-bm25-paged --all-targets --offline -- -D warning
 - clean-tree 20k偏斜门禁覆盖hot positions、唯一term、长多语言文本、Delete/Noop；四类计划均覆盖实际workspace，查询内存有准入且零拒绝，所有资源归零。hot实际30 runs超过旧输入估算19-run硬帽，验证有Projection时必须使用其证明。ADR-0097复测保持artifact、run-chain、查询摘要和并发receipt逐项相同，将hot计划降低48.34%、multilingual降低95.29%并使计划/实际降至6.68倍；两个共享设备governor的10k构建容量重叠由5,758,034,080降至2,981,814,080 B并精确释放。
 - ADR-0098只在整个主/辅助阶段的Projection charge可装入较小buffer时整形run内存；大输出继续使用32 MiB。clean-tree复测保持前三类计划、四类制品/查询及并发receipt不变，Delete/Noop workspace由37,455,200降至16,900,512 B（-54.88%），实测仍为1 run/1 pass且所有资源归零。
 - ADR-0099以真实Provider/builder/Store覆盖13个source/scratch/final错误和1个unwind分支；每次都保持旧generation查询、新generation不可见、无staging残留并释放内存/容量，最终健康重建成功。真实设备写回失败、断电以及默认Provider切换仍未关闭。
+- ADR-0100复用同一真实多run故障矩阵，健康路径断言总账本及六阶段全部完成，13个`Result`错误逐例断言总失败和至少一个阶段失败增加，unwind断言总attempt增加但completion/failure不变；Engine Claim分页全文E2E同时验证指标透传和重启清零语义。30对metrics开/关性能消融尚未执行。
 - x86-64持久虚拟盘的两分布×三codec×30组交替样本已完成并拒绝切换Raw默认；尚无指定物理HDD的cold/warm、干扰、队列深度样本，也无当前格式的原生ARM64生产测试，现有证据不授权默认启用压缩、`io_uring`或Direct I/O。
 
 1m基线与Projection复测原始证据分别见[旧规模报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)和[输出形状报告](performance-reports/2026-09-13-paged-fulltext-output-shape-1m.json)；偏斜/并发证据、distinct优化及run内存整形复测分别见[对抗性容量报告](performance-reports/2026-09-13-paged-fulltext-projection-adversarial.json)、[distinct容量报告](performance-reports/2026-09-13-paged-fulltext-distinct-projection-adversarial.json)与[run内存报告](performance-reports/2026-09-13-paged-fulltext-run-memory-adversarial.json)。clean报告分别绑定`9596aba`、`b52be9a`、`96fa778`与`259d712`。路径仍为持久虚拟ext4，未执行受控cold cache，故只关闭容量/资源合同，不关闭HDD延迟或codec裁决。

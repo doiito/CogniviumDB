@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod build_metrics;
 mod config;
 mod format;
 mod memory;
@@ -33,6 +34,7 @@ use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
 };
 
+pub use build_metrics::{BuildStageMetricsSnapshot, PagedFullTextBuildMetricsSnapshot};
 pub use config::{PagedFullTextCompression, PagedFullTextConfig};
 pub use metrics::{PagedFullTextMetrics, PagedFullTextMetricsSnapshot};
 pub use query_memory::{PagedFullTextQueryMemory, PagedFullTextQueryMemorySnapshot};

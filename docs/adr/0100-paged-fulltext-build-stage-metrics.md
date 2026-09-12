@@ -1,6 +1,6 @@
 # ADR-0100：分页全文构建阶段性能账本
 
-- 状态：Accepted；设计冻结，待实现与消融
+- 状态：Accepted；实现与功能门禁完成，性能消融待完成
 - 日期：2026-09-13
 - 关联：ADR-0048、ADR-0059、ADR-0067、ADR-0083、ADR-0092、ADR-0094、ADR-0099
 
@@ -8,7 +8,7 @@
 
 现有Runtime记录External构建总成功/失败墙钟，Store记录scratch/final调用与字节，分页全文Provider记录查询页、CRC和codec工作量。这些指标能证明总资源守恒，却无法回答构建时间消耗在Analyzer/source spill、主run归并、目录布局/外排、目录归并还是三文件final。缺少阶段证据时，不能可靠决定压缩、SIMD、fan-in、run buffer、Direct I/O或`io_uring`优化方向。
 
-阶段计量必须是Provider内部可复用能力，不把分页全文细节加入通用Store或Engine编排，也不能按document/page执行高频时钟和原子操作。
+阶段计量必须是Provider内部可复用能力，不把分页全文细节加入通用Store或Engine编排，也不能按document/page执行高频时钟和原子操作。实现将独立低频计量内核放在`build_metrics`模块，由通用`metrics`外观持有和暴露，避免producer同时承担计数器实现。
 
 ## 指标模型
 
@@ -63,3 +63,11 @@ Rust unwind沿用现有传播合同：RAII资源仍释放，但不承诺执行�
 5. 通过相关crate/全工作区测试、strict Clippy、production build、架构/正式文档及E2E。
 
 随后在`/dev-data`对同一数据、格式、durability和输出摘要做metrics开/关30对消融。若没有独立关闭路径，则用等价的no-op recorder测试专用构造，不能通过删除生产可观测性伪造收益。P95构建回归95%区间上界必须不超过1%，CPU时间上界不超过1%，且I/O字节/调用与制品摘要完全一致；未通过时保留总账本、减少阶段粒度或改用线程本地汇总。该消融仍不是物理HDD或原生ARM64性能认证。
+
+## 实现结果
+
+分页全文Provider现以一次总计时和六次阶段计时包围真实External builder；每次计量只在阶段边界读取单调时钟并更新固定原子计数，不进入document、term、page或I/O分块循环。公开快照作为既有`paged_fulltext_io`的兼容新增字段透传到Engine指标，数据库重启后新进程计数从零开始，持久制品与SPI均未改变。
+
+真实多run健康构建证明六阶段全部完成且阶段时间总和不超过Provider总时间加微秒向上取整余量。ADR-0099的13个可恢复错误逐例证明总失败增加且至少一个实际阶段失败增加；unwind继续传播，total/stage attempt可见但completion/failure不伪造，owned staging和资源仍由既有RAII清理。相关crate、全工作区、strict Clippy、production build、架构/正式文档和E2E门禁均须通过后提交。
+
+30对metrics开/关消融尚未执行，因此本ADR当前只授权用阶段分布选择下一项候选实验，不声明计量开销已低于1%，也不授权改变Raw默认、启用scratch压缩、自定义SIMD、Direct I/O或`io_uring`。

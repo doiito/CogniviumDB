@@ -681,3 +681,9 @@ multilingual的141.76倍表明当前以token数代替distinct term数推导目�
 | Delete/Noop | 33,554,432 B | 13,000,000 B | 37,455,200 B | 16,900,512 B | -54.88% | 12.60× |
 
 前三类超过整段容纳阈值，保持HDD归并友好的32 MiB；Delete/Noop所选buffer等于已证明的主阶段总charge，实际仍为1 run/1 pass。四类artifact bytes、run-chain、查询摘要以及双并发artifact/receipt与ADR-0097逐项相同，容量峰值等于声明重叠且结束归零。build内存峰值仍由Analyzer等更大合同主导，因此本轮只声明workspace/容量改善，不声明进程峰值下降。当前仍是未清OS缓存的持久虚拟ext4单样本，不构成物理HDD延迟、原生ARM64、压缩、SIMD、Direct I/O或`io_uring`裁决。
+
+### 分页全文External构建阶段账本（ADR-0100）
+
+Provider现公开总构建及plan复核、source spill、source merge、目录布局、目录merge、final发射/复核/回收六个墙钟账本。计量只发生在阶段边界，明确排除Runtime准入、Store容量/Manifest/fsync/rename及Engine Catalog提交；因此不得把Provider总时间解释为端到端发布延迟。真实多run健康和故障矩阵已关闭计数、阶段归因、unwind语义与Engine透传功能门禁。
+
+尚未产生性能裁决报告。正式消融必须在`/dev-data`持久路径用相同输入、格式、durability、制品摘要和I/O账本交替执行metrics开/关至少30对，并要求P95墙钟与CPU时间回归95%区间上界均不超过1%。在该门禁完成前，不声明计量开销达标，也不依据当前阶段数据启用压缩、自定义SIMD、Direct I/O或`io_uring`；之后仍需指定物理HDD和原生x86-64/ARM64验证。

@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::{
-    Analyzer, ArtifactBuildWorkspace, ArtifactFileEmitter, ExternalBuildPlan,
+    Analyzer, ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFileEmitter, ExternalBuildPlan,
     ExternalBuildProjection, ExternalBuildReceipt, ExternalBuildSourceShape,
     ExternalIndexBuildOutput, ExternalIndexBuilder, FormatVersion, IndexDeltaSource,
-    IndexDescriptor, IndexVerificationReport, IndexWatermark,
+    IndexDescriptor, IndexVerificationReport, IndexWatermark, ScratchArtifact,
 };
 use cognivium_types::{Generation, ProviderId};
 
+use super::chunk::SpillRun;
 use super::chunk::spill_chunks;
 use super::layout::DirectorySpiller;
 use super::merge::{MergeResult, merge_runs};
@@ -17,10 +18,11 @@ use super::plan::{ExternalPlanPolicy, build_plan, build_profiled_plan, run_spec}
 use super::run::{RunEmitter, RunSpec};
 use super::workspace::TrackedWorkspace;
 use crate::build::ArtifactMetadata;
+use crate::build_metrics::ExternalBuildStage;
 use crate::config::MAX_METADATA_BYTES;
 use crate::format::{
-    DataStreamEmitter, DataStreamSummary, DirectoryStreamEmitter, empty_directory_plan, plan_data,
-    plan_directory,
+    DataStreamEmitter, DataStreamSummary, DirectoryStreamEmitter, DirectoryStreamPlan,
+    empty_directory_plan, plan_data, plan_directory,
 };
 use crate::{DATA_FILE, DIRECTORY_FILE, META_FILE, PagedFullTextConfig, PagedFullTextResources};
 
@@ -107,34 +109,50 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
         source: &mut dyn IndexDeltaSource,
         workspace: &mut dyn cognivium_index_api::ArtifactBuildWorkspace,
     ) -> Result<ExternalIndexBuildOutput> {
-        let source_shape = source.shape().validate()?;
-        let plan = self.plan.validate(source_shape)?;
-        let spec = run_spec(&self.config, &self.canonical_config, source_shape.snapshot)?;
-        let projection = source.projection().cloned();
-        let expected = match projection.as_ref() {
-            Some(projection) => profiled_plan_for(
-                &self.config,
-                self.analyzer.as_ref(),
-                &self.canonical_config,
-                source_shape,
-                projection,
-                &self.provider,
-                &self.config_digest,
-            )?,
-            None => build_plan(
-                &self.config,
-                self.analyzer
-                    .analyze_memory_bound(source_shape.maximum_text_bytes)?,
-                source_shape,
-                spec,
-                ExternalPlanPolicy::default(),
-            )?,
-        };
-        if plan != expected {
-            return Err(contract(
-                "external builder plan is not the provider's frozen source plan",
-            ));
-        }
+        let metrics = self.resources.metrics.clone();
+        metrics.measure_external_build(|| self.build_measured(source, workspace))
+    }
+}
+
+impl PagedExternalBuilder {
+    fn build_measured(
+        self: Box<Self>,
+        source: &mut dyn IndexDeltaSource,
+        workspace: &mut dyn cognivium_index_api::ArtifactBuildWorkspace,
+    ) -> Result<ExternalIndexBuildOutput> {
+        let metrics = self.resources.metrics.clone();
+        let (source_shape, plan, spec, projection) =
+            metrics.measure_external_stage(ExternalBuildStage::PlanRevalidation, || {
+                let source_shape = source.shape().validate()?;
+                let plan = self.plan.validate(source_shape)?;
+                let spec = run_spec(&self.config, &self.canonical_config, source_shape.snapshot)?;
+                let projection = source.projection().cloned();
+                let expected = match projection.as_ref() {
+                    Some(projection) => profiled_plan_for(
+                        &self.config,
+                        self.analyzer.as_ref(),
+                        &self.canonical_config,
+                        source_shape,
+                        projection,
+                        &self.provider,
+                        &self.config_digest,
+                    )?,
+                    None => build_plan(
+                        &self.config,
+                        self.analyzer
+                            .analyze_memory_bound(source_shape.maximum_text_bytes)?,
+                        source_shape,
+                        spec,
+                        ExternalPlanPolicy::default(),
+                    )?,
+                };
+                if plan != expected {
+                    return Err(contract(
+                        "external builder plan is not the provider's frozen source plan",
+                    ));
+                }
+                Ok((source_shape, plan, spec, projection))
+            })?;
         let mut workspace = TrackedWorkspace::new(
             workspace,
             plan.maximum_scratch_bytes,
@@ -142,36 +160,32 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
             plan.maximum_final_bytes,
             plan.final_file_count,
         )?;
-        let spilled = spill_chunks(
-            source,
-            &mut workspace,
-            self.analyzer.as_ref(),
-            &self.config,
-            spec,
-            plan,
-        )?;
-        if let Some(projection) = &projection {
-            if spilled.projection_digest.as_ref() != Some(&projection.projection_digest)
-                || spilled.primary_records > projection.maximum_primary_records
-                || spilled.primary_payload_bytes > projection.maximum_primary_payload_bytes
+        let spilled = metrics.measure_external_stage(ExternalBuildStage::SourceSpill, || {
+            let spilled = spill_chunks(
+                source,
+                &mut workspace,
+                self.analyzer.as_ref(),
+                &self.config,
+                spec,
+                plan,
+            )?;
+            if let Some(projection) = &projection
+                && (spilled.projection_digest.as_ref() != Some(&projection.projection_digest)
+                    || spilled.primary_records > projection.maximum_primary_records
+                    || spilled.primary_payload_bytes > projection.maximum_primary_payload_bytes)
             {
                 return Err(contract(
                     "external build output changed after its authority profile",
                 ));
             }
-        }
+            Ok(spilled)
+        })?;
         let spill_runs = u32::try_from(spilled.runs.len())
             .map_err(|_| limit("external spill run count exceeds u32"))?;
-        let merged = merge_runs(spilled.runs, &mut workspace, spec, plan)?;
-        let outcome = self.emit_final(&mut workspace, spec, merged)?;
-        if let Some(projection) = &projection
-            && (outcome.directory_records > projection.maximum_auxiliary_records
-                || outcome.directory_payload_bytes > projection.maximum_auxiliary_payload_bytes)
-        {
-            return Err(contract(
-                "external directory output changed after its authority profile",
-            ));
-        }
+        let merged = metrics.measure_external_stage(ExternalBuildStage::SourceMerge, || {
+            merge_runs(spilled.runs, &mut workspace, spec, plan)
+        })?;
+        let outcome = self.emit_final(&mut workspace, spec, merged, projection.as_ref())?;
         if workspace.has_scratch() {
             return Err(contract(
                 "external builder retained scratch after final emission",
@@ -225,7 +239,27 @@ impl PagedExternalBuilder {
         workspace: &mut TrackedWorkspace<'_>,
         spec: RunSpec,
         merged: Option<MergeResult>,
+        projection: Option<&ExternalBuildProjection>,
     ) -> Result<BuildOutcome> {
+        let metrics = self.resources.metrics.clone();
+        let layout = metrics.measure_external_stage(ExternalBuildStage::DirectoryLayout, || {
+            self.prepare_directory_layout(workspace, spec, merged, projection)
+        })?;
+        let merged = metrics.measure_external_stage(ExternalBuildStage::DirectoryMerge, || {
+            self.prepare_directory_merge(workspace, spec, layout)
+        })?;
+        metrics.measure_external_stage(ExternalBuildStage::FinalEmitVerifyRetire, || {
+            self.emit_verify_retire(workspace, spec, merged)
+        })
+    }
+
+    fn prepare_directory_layout(
+        &self,
+        workspace: &mut TrackedWorkspace<'_>,
+        spec: RunSpec,
+        merged: Option<MergeResult>,
+        projection: Option<&ExternalBuildProjection>,
+    ) -> Result<DirectoryLayoutOutcome> {
         let source_passes = merged.as_ref().map_or(0, |value| value.passes);
         let (data_artifact, empty) = match merged {
             Some(value) => (value.run.artifact, false),
@@ -243,14 +277,39 @@ impl PagedExternalBuilder {
             &self.resources.page_codecs,
             |entry| directory_spiller.push(entry),
         )?;
-        let (directory_runs, directory_entries, directory_payload_bytes) =
+        let (directory_runs, directory_records, directory_payload_bytes) =
             directory_spiller.finish()?;
-        if directory_entries != data_plan.directory_entry_count {
+        if directory_records != data_plan.directory_entry_count {
             return Err(corrupt("directory spill count disagrees with data layout"));
         }
-        let directory_merged = merge_runs(directory_runs, workspace, spec, self.plan)?;
+        if let Some(projection) = projection
+            && (directory_records > projection.maximum_auxiliary_records
+                || directory_payload_bytes > projection.maximum_auxiliary_payload_bytes)
+        {
+            return Err(contract(
+                "external directory output changed after its authority profile",
+            ));
+        }
+        Ok(DirectoryLayoutOutcome {
+            source_passes,
+            data_artifact,
+            data_source,
+            data_plan,
+            directory_runs,
+            empty,
+        })
+    }
+
+    fn prepare_directory_merge(
+        &self,
+        workspace: &mut TrackedWorkspace<'_>,
+        spec: RunSpec,
+        layout: DirectoryLayoutOutcome,
+    ) -> Result<DirectoryMergeOutcome> {
+        let directory_merged = merge_runs(layout.directory_runs, workspace, spec, self.plan)?;
         let directory_passes = directory_merged.as_ref().map_or(0, |value| value.passes);
-        let merge_passes = source_passes
+        let merge_passes = layout
+            .source_passes
             .checked_add(directory_passes)
             .filter(|passes| *passes <= self.plan.maximum_merge_passes)
             .ok_or_else(|| limit("combined external merge passes exceed the frozen plan"))?;
@@ -261,52 +320,69 @@ impl PagedExternalBuilder {
             Some(source) => plan_directory(source.clone(), spec, &self.config)?,
             None => empty_directory_plan(),
         };
-        if directory_plan.entry_count != data_plan.directory_entry_count {
+        if directory_plan.entry_count != layout.data_plan.directory_entry_count {
             return Err(corrupt("directory layout count disagrees with data layout"));
         }
+        Ok(DirectoryMergeOutcome {
+            data_artifact: layout.data_artifact,
+            data_source: layout.data_source,
+            data_plan: layout.data_plan,
+            directory_merged,
+            directory_source,
+            directory_plan,
+            merge_passes,
+            empty: layout.empty,
+        })
+    }
 
+    fn emit_verify_retire(
+        &self,
+        workspace: &mut TrackedWorkspace<'_>,
+        spec: RunSpec,
+        merged: DirectoryMergeOutcome,
+    ) -> Result<BuildOutcome> {
         let mut data = DataStreamEmitter::new(
-            data_source,
+            merged.data_source,
             spec,
             self.config.clone(),
             self.resources.page_codecs.clone(),
-            data_plan,
+            merged.data_plan,
         );
         let data_file = workspace.write_final(DATA_FILE, &mut data)?;
-        if data.summary() != Some(data_plan) || data_file.bytes != data_plan.file_bytes {
+        if data.summary() != Some(merged.data_plan)
+            || data_file.bytes != merged.data_plan.file_bytes
+        {
             return Err(corrupt("final data bytes disagree with its layout"));
         }
         let mut directory = DirectoryStreamEmitter::new(
-            directory_source,
+            merged.directory_source,
             spec,
             self.config.clone(),
-            directory_plan,
+            merged.directory_plan,
         );
         let directory_file = workspace.write_final(DIRECTORY_FILE, &mut directory)?;
-        if directory_file.bytes != directory_plan.file_bytes {
+        if directory_file.bytes != merged.directory_plan.file_bytes {
             return Err(corrupt("final directory bytes disagree with its layout"));
         }
-        self.write_metadata(workspace, data_plan, directory_file.bytes)?;
-
+        self.write_metadata(workspace, merged.data_plan, directory_file.bytes)?;
         let chain = run_chain_digest(
             spec,
-            &data_artifact.digest,
-            directory_merged
+            &merged.data_artifact.digest,
+            merged
+                .directory_merged
                 .as_ref()
                 .map(|value| &value.run.artifact.digest),
-            merge_passes,
-            empty,
+            merged.merge_passes,
+            merged.empty,
         );
-        if let Some(value) = directory_merged {
+        if let Some(value) = merged.directory_merged {
             workspace.remove_scratch(value.run.artifact.id)?;
         }
-        workspace.remove_scratch(data_artifact.id)?;
+        workspace.remove_scratch(merged.data_artifact.id)?;
         Ok(BuildOutcome {
-            data: data_plan,
-            merge_passes,
+            data: merged.data_plan,
+            merge_passes: merged.merge_passes,
             run_chain_digest: chain,
-            directory_records: directory_entries,
-            directory_payload_bytes,
         })
     }
 
@@ -348,8 +424,28 @@ struct BuildOutcome {
     data: DataStreamSummary,
     merge_passes: u16,
     run_chain_digest: Digest,
-    directory_records: u64,
-    directory_payload_bytes: u64,
+}
+
+#[derive(Debug)]
+struct DirectoryLayoutOutcome {
+    source_passes: u16,
+    data_artifact: ScratchArtifact,
+    data_source: Arc<dyn ArtifactByteSource>,
+    data_plan: DataStreamSummary,
+    directory_runs: Vec<SpillRun>,
+    empty: bool,
+}
+
+#[derive(Debug)]
+struct DirectoryMergeOutcome {
+    data_artifact: ScratchArtifact,
+    data_source: Arc<dyn ArtifactByteSource>,
+    data_plan: DataStreamSummary,
+    directory_merged: Option<MergeResult>,
+    directory_source: Option<Arc<dyn ArtifactByteSource>>,
+    directory_plan: DirectoryStreamPlan,
+    merge_passes: u16,
+    empty: bool,
 }
 
 #[derive(Debug)]

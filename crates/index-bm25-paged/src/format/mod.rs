@@ -11,7 +11,9 @@ pub(crate) use directory::{DirectoryEntry, EntryKind, validate_entry};
 pub(crate) use directory::{
     DirectoryIndex, EntryKey, build_directory, inspect_root_memory, maximum_directory_bytes,
 };
-pub(crate) use directory_stream::{DirectoryStreamEmitter, empty_directory_plan, plan_directory};
+pub(crate) use directory_stream::{
+    DirectoryStreamEmitter, DirectoryStreamPlan, empty_directory_plan, plan_directory,
+};
 
 use cognivium_common::{ResourceBudget, Result, StableError};
 

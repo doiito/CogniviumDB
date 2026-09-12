@@ -19,8 +19,8 @@ use cognivium_index_api::{
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_bm25_core::Bm25Config;
 use cognivium_index_bm25_paged::{
-    PagedFullTextCompression, PagedFullTextConfig, PagedFullTextIndexProvider,
-    PagedFullTextResources,
+    BuildStageMetricsSnapshot, PagedFullTextBuildMetricsSnapshot, PagedFullTextCompression,
+    PagedFullTextConfig, PagedFullTextIndexProvider, PagedFullTextResources,
 };
 use cognivium_index_runtime::IndexMemoryRuntime;
 use cognivium_resource_governor::DeviceIoGovernor;
@@ -488,6 +488,8 @@ fn real_external_builder_failure_matrix_preserves_old_generation_and_resources()
     );
     let successful = runtime.snapshot().external_build;
     assert_eq!(successful.successful_builds, 1);
+    let healthy_metrics = provider.metrics_snapshot().external_build;
+    assert_healthy_build_metrics(healthy_metrics, 1, 0);
 
     let cases = [
         MatrixCase::Source {
@@ -533,6 +535,7 @@ fn real_external_builder_failure_matrix_preserves_old_generation_and_resources()
             MatrixCase::Workspace(_) => Box::new(generated),
         };
         let before = runtime.snapshot();
+        let build_metrics_before = provider.metrics_snapshot().external_build;
         let error = runtime
             .build_external_and_publish(
                 &decorated,
@@ -544,6 +547,10 @@ fn real_external_builder_failure_matrix_preserves_old_generation_and_resources()
             )
             .unwrap_err();
         assert!(!error.code.is_empty(), "case {case:?}");
+        assert_failed_build_metrics(
+            build_metrics_before,
+            provider.metrics_snapshot().external_build,
+        );
         if matches!(
             case,
             MatrixCase::Source {
@@ -583,6 +590,7 @@ fn real_external_builder_failure_matrix_preserves_old_generation_and_resources()
         state: panic_state,
     };
     let mut panic_source = source(&provider, &panic_descriptor, &normalized);
+    let panic_metrics_before = provider.metrics_snapshot().external_build;
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = runtime.build_external_and_publish(
             &panic_provider,
@@ -594,6 +602,19 @@ fn real_external_builder_failure_matrix_preserves_old_generation_and_resources()
         );
     }));
     assert!(panic.is_err());
+    let panic_metrics_after = provider.metrics_snapshot().external_build;
+    assert_eq!(
+        panic_metrics_after.total.attempts,
+        panic_metrics_before.total.attempts + 1
+    );
+    assert_eq!(
+        panic_metrics_after.total.completions,
+        panic_metrics_before.total.completions
+    );
+    assert_eq!(
+        panic_metrics_after.total.failures,
+        panic_metrics_before.total.failures
+    );
     assert_failed_generation(
         &runtime,
         &store,
@@ -640,8 +661,74 @@ fn real_external_builder_failure_matrix_preserves_old_generation_and_resources()
     );
     assert_eq!(runtime.snapshot().memory.used, 0);
     assert_eq!(runtime.snapshot().external_build.successful_builds, 2);
+    assert_healthy_build_metrics(provider.metrics_snapshot().external_build, 2, 1);
     assert_eq!(provider.query_memory_snapshot().memory.used, 0);
     assert_eq!(device.snapshot().unwrap().capacity.reserved_bytes, 0);
+}
+
+fn assert_healthy_build_metrics(
+    metrics: PagedFullTextBuildMetricsSnapshot,
+    completions: u64,
+    unwound_attempts: u64,
+) {
+    assert_eq!(metrics.total.completions, completions);
+    assert_eq!(
+        metrics.total.failures + completions + unwound_attempts,
+        metrics.total.attempts
+    );
+    let stages = build_stages(metrics);
+    for stage in stages {
+        assert!(stage.attempts >= completions);
+        assert!(stage.completions >= completions);
+        assert!(stage.elapsed_micros_total >= stage.completions + stage.failures);
+        assert!(stage.elapsed_micros_max >= 1);
+    }
+    let recorded_stage_micros = stages
+        .into_iter()
+        .map(|stage| stage.elapsed_micros_total)
+        .sum::<u64>();
+    let rounding_allowance = stages
+        .into_iter()
+        .map(|stage| stage.completions + stage.failures)
+        .sum::<u64>();
+    assert!(
+        recorded_stage_micros
+            <= metrics
+                .total
+                .elapsed_micros_total
+                .saturating_add(rounding_allowance)
+    );
+}
+
+fn assert_failed_build_metrics(
+    before: PagedFullTextBuildMetricsSnapshot,
+    after: PagedFullTextBuildMetricsSnapshot,
+) {
+    assert_eq!(after.total.attempts, before.total.attempts + 1);
+    assert_eq!(after.total.completions, before.total.completions);
+    assert_eq!(after.total.failures, before.total.failures + 1);
+    assert!(
+        stage_failures(after) > stage_failures(before),
+        "ordinary provider error was not attributed to a build stage"
+    );
+}
+
+fn stage_failures(metrics: PagedFullTextBuildMetricsSnapshot) -> u64 {
+    build_stages(metrics)
+        .into_iter()
+        .map(|stage| stage.failures)
+        .sum()
+}
+
+fn build_stages(metrics: PagedFullTextBuildMetricsSnapshot) -> [BuildStageMetricsSnapshot; 6] {
+    [
+        metrics.plan_revalidation,
+        metrics.source_spill,
+        metrics.source_merge,
+        metrics.directory_layout,
+        metrics.directory_merge,
+        metrics.final_emit_verify_retire,
+    ]
 }
 
 fn assert_failed_generation(

@@ -14,6 +14,8 @@ resident A/B需设置非tmpfs的`COGNIVIUM_MEMORY_SEARCH_ROOT`、尚不存在的
 
 分页全文External真实故障矩阵执行`cargo test --locked --offline -p cognivium-index-bm25-paged --test external_failure_matrix`。它在当前工作目录的持久`/dev-data`路径创建真实Store，先发布多run健康generation，再覆盖source、scratch写/短写/短读/损坏/reopen/retire、三个final及unwind；每次复核旧generation查询、新generation不可见、无staging残留与资源归零，最后执行健康重建。该测试不注入生产failpoint，也不替代真实断电测试。
 
+同一分页全文故障矩阵也是ADR-0100构建阶段指标的功能门禁：健康构建要求Provider总账本及plan复核、source spill、source merge、目录布局、目录merge、final发射/复核/回收六阶段全部完成；每个普通错误必须增加总失败且至少归入一个实际阶段；unwind只增加attempt，不伪造completion/failure。Engine内分页全文E2E另断言`paged_fulltext_io.external_build`透传及重启后新进程计数归零。30对开关消融是独立性能门禁，不能用该功能矩阵替代。
+
 ## Manifest-bound 延迟打开与完整 scrub（ADR-0076）
 
 Columnar 测试以可变 counting source 对拍 full/deferred 的 Raw/adaptive、多 group point/batch 与 `verify()`，并核对 metadata open 未读取 payload body、每组物理 offset 非递减。header/footer/directory/authority/page-directory/filter 损坏须在 open 阶段拒绝；未命中 payload body 损坏允许 deferred open，但命中页和 full verify 必须失败。LocalStorage 测试覆盖 Base+Run checkpoint/flush/reopen、integrity/bytes/pages metrics、正常点查、损坏页延迟发现和活动视图 scrub；Engine 集成测试在已打开数据库的 Base payload 上制造损坏，管理 `verify` 必须拒绝。

@@ -159,6 +159,21 @@ fn paged_fulltext_generation_external_build_overlay_restart_and_backup_restore()
     assert!(metrics.paged_fulltext_io.data_reads > 0);
     assert!(metrics.paged_fulltext_io.pages_verified > 0);
     assert_eq!(metrics.paged_fulltext_io.checksum_failures, 0);
+    let build = metrics.paged_fulltext_io.external_build;
+    assert!(build.total.completions > 0);
+    assert_eq!(build.total.failures, 0);
+    for stage in [
+        build.plan_revalidation,
+        build.source_spill,
+        build.source_merge,
+        build.directory_layout,
+        build.directory_merge,
+        build.final_emit_verify_retire,
+    ] {
+        assert!(stage.completions > 0);
+        assert_eq!(stage.failures, 0);
+        assert!(stage.elapsed_micros_total > 0);
+    }
 
     let manifest = db.backup(&backup).unwrap();
     assert!(
@@ -181,7 +196,16 @@ fn paged_fulltext_generation_external_build_overlay_restart_and_backup_restore()
             .iter()
             .any(|fact| fact.claim.id == base_claim)
     );
-    assert!(reopened.metrics().unwrap().paged_fulltext_io.data_reads > 0);
+    let reopened_metrics = reopened.metrics().unwrap();
+    assert!(reopened_metrics.paged_fulltext_io.data_reads > 0);
+    assert_eq!(
+        reopened_metrics
+            .paged_fulltext_io
+            .external_build
+            .total
+            .attempts,
+        0
+    );
     drop(reopened);
 
     let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
