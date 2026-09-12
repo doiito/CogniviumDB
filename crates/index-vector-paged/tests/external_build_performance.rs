@@ -7,8 +7,9 @@ use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     ArtifactKey, ArtifactManifestSeed, ArtifactRangeSnapshot, ArtifactSourceUsage, ArtifactStore,
-    DeltaOperation, ExternalBuildSourceShape, FormatVersion, IndexDelta, IndexDeltaSource,
-    IndexDescriptor, IndexProvider, IndexQuery, IndexWatermark, VectorMetric, descriptor_digest,
+    DeltaOperation, ExternalBuildReceipt, ExternalBuildSourceShape, ExternalWorkspaceUsage,
+    FormatVersion, IndexDelta, IndexDeltaSource, IndexDescriptor, IndexProvider, IndexQuery,
+    IndexWatermark, VectorMetric, descriptor_digest,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_runtime::IndexMemoryRuntime;
@@ -89,8 +90,20 @@ struct CaseResult {
     artifact_bytes: Vec<u64>,
     scratch_written_bytes: Vec<u64>,
     scratch_read_bytes: Vec<u64>,
+    runtime_peak_bytes: Vec<u64>,
+    capacity_peak_reserved_bytes: Vec<u64>,
+    process_minor_faults: Vec<u64>,
+    process_major_faults: Vec<u64>,
+    process_user_ticks: Vec<u64>,
+    process_system_ticks: Vec<u64>,
+    process_high_water_kib: Vec<u64>,
+    process_storage_read_bytes: Vec<Option<u64>>,
+    process_storage_write_bytes: Vec<Option<u64>>,
+    process_read_calls: Vec<Option<u64>>,
+    process_write_calls: Vec<Option<u64>>,
+    representative_receipt: ExternalBuildReceipt,
+    representative_workspace: ExternalWorkspaceUsage,
     result_digest: Digest,
-    samples: Vec<Value>,
 }
 
 #[test]
@@ -233,7 +246,19 @@ fn run_case(
     let mut artifact_bytes = Vec::with_capacity(samples);
     let mut scratch_written_bytes = Vec::with_capacity(samples);
     let mut scratch_read_bytes = Vec::with_capacity(samples);
-    let mut sample_details = Vec::with_capacity(samples);
+    let mut runtime_peak_bytes = Vec::with_capacity(samples);
+    let mut capacity_peak_reserved_bytes = Vec::with_capacity(samples);
+    let mut process_minor_faults = Vec::with_capacity(samples);
+    let mut process_major_faults = Vec::with_capacity(samples);
+    let mut process_user_ticks = Vec::with_capacity(samples);
+    let mut process_system_ticks = Vec::with_capacity(samples);
+    let mut process_high_water_kib = Vec::with_capacity(samples);
+    let mut process_storage_read_bytes = Vec::with_capacity(samples);
+    let mut process_storage_write_bytes = Vec::with_capacity(samples);
+    let mut process_read_calls = Vec::with_capacity(samples);
+    let mut process_write_calls = Vec::with_capacity(samples);
+    let mut representative_receipt = None;
+    let mut representative_workspace = None;
     let mut result_digest = None;
 
     for sample in 0..samples {
@@ -298,6 +323,14 @@ fn run_case(
         );
         assert_eq!(workspace_usage.final_write_calls, 3);
         assert!(workspace_usage.scratch_written_bytes >= receipt.scratch_peak_bytes);
+        assert_eq!(
+            representative_receipt.get_or_insert_with(|| receipt.clone()),
+            &receipt
+        );
+        assert_eq!(
+            representative_workspace.get_or_insert(workspace_usage),
+            &workspace_usage
+        );
 
         let started = Instant::now();
         let snapshot = store
@@ -337,6 +370,8 @@ fn run_case(
         let device = device_io.snapshot().unwrap();
         assert_eq!(device.capacity.reserved_bytes, 0);
         assert_no_staging(sample_root.path());
+        let runtime_snapshot = runtime.snapshot();
+        let process = process_delta(process_before, process_after, io_before, io_after);
 
         build_samples.push(build_ns);
         open_samples.push(open_ns);
@@ -344,21 +379,18 @@ fn run_case(
         artifact_bytes.push(published.manifest.body.total_bytes);
         scratch_written_bytes.push(workspace_usage.scratch_written_bytes);
         scratch_read_bytes.push(workspace_usage.scratch_read_bytes);
-        sample_details.push(json!({
-            "ordinal":sample,
-            "build_ns":build_ns,
-            "verified_range_open_ns":open_ns,
-            "exact_query_ns":query_ns,
-            "artifact_bytes":published.manifest.body.total_bytes,
-            "receipt":receipt,
-            "workspace":workspace_usage,
-            "runtime":runtime.snapshot(),
-            "device_io":device,
-            "paged_vector":provider.metrics_snapshot(),
-            "query_source_usage":query_usage,
-            "process":process_delta(process_before, process_after, io_before, io_after),
-            "result_digest":digest,
-        }));
+        runtime_peak_bytes.push(u64::try_from(runtime_snapshot.memory.peak).unwrap_or(u64::MAX));
+        capacity_peak_reserved_bytes.push(device.capacity.peak_reserved_bytes);
+        process_minor_faults.push(process.minor_faults);
+        process_major_faults.push(process.major_faults);
+        process_user_ticks.push(process.user_ticks);
+        process_system_ticks.push(process.system_ticks);
+        process_high_water_kib.push(process.high_water_kib);
+        process_storage_read_bytes.push(process.storage_read_bytes);
+        process_storage_write_bytes.push(process.storage_write_bytes);
+        process_read_calls.push(process.read_calls);
+        process_write_calls.push(process.write_calls);
+        assert_eq!(query_usage.read_errors, 0);
     }
     CaseResult {
         name,
@@ -370,8 +402,20 @@ fn run_case(
         artifact_bytes,
         scratch_written_bytes,
         scratch_read_bytes,
+        runtime_peak_bytes,
+        capacity_peak_reserved_bytes,
+        process_minor_faults,
+        process_major_faults,
+        process_user_ticks,
+        process_system_ticks,
+        process_high_water_kib,
+        process_storage_read_bytes,
+        process_storage_write_bytes,
+        process_read_calls,
+        process_write_calls,
+        representative_receipt: representative_receipt.unwrap(),
+        representative_workspace: representative_workspace.unwrap(),
         result_digest: result_digest.unwrap(),
-        samples: sample_details,
     }
 }
 
@@ -561,24 +605,43 @@ fn process_snapshot() -> ProcessSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct ProcessDelta {
+    minor_faults: u64,
+    major_faults: u64,
+    user_ticks: u64,
+    system_ticks: u64,
+    high_water_kib: u64,
+    storage_read_bytes: Option<u64>,
+    storage_write_bytes: Option<u64>,
+    read_calls: Option<u64>,
+    write_calls: Option<u64>,
+}
+
 fn process_delta(
     before: ProcessSnapshot,
     after: ProcessSnapshot,
     io_before: Option<cognivium_testkit::benchmark::ProcessIoCounters>,
     io_after: Option<cognivium_testkit::benchmark::ProcessIoCounters>,
-) -> Value {
+) -> ProcessDelta {
     let io = io_before.zip(io_after);
-    json!({
-        "minor_faults":after.minor_faults.saturating_sub(before.minor_faults),
-        "major_faults":after.major_faults.saturating_sub(before.major_faults),
-        "user_ticks":after.user_ticks.saturating_sub(before.user_ticks),
-        "system_ticks":after.system_ticks.saturating_sub(before.system_ticks),
-        "high_water_kib":after.high_water_kib,
-        "storage_read_bytes":io.map(|(before, after)| after.storage_bytes[0].saturating_sub(before.storage_bytes[0])),
-        "storage_write_bytes":io.map(|(before, after)| after.storage_bytes[1].saturating_sub(before.storage_bytes[1])),
-        "read_calls":io.map(|(before, after)| after.read_write_calls[0].saturating_sub(before.read_write_calls[0])),
-        "write_calls":io.map(|(before, after)| after.read_write_calls[1].saturating_sub(before.read_write_calls[1])),
-    })
+    ProcessDelta {
+        minor_faults: after.minor_faults.saturating_sub(before.minor_faults),
+        major_faults: after.major_faults.saturating_sub(before.major_faults),
+        user_ticks: after.user_ticks.saturating_sub(before.user_ticks),
+        system_ticks: after.system_ticks.saturating_sub(before.system_ticks),
+        high_water_kib: after.high_water_kib,
+        storage_read_bytes: io
+            .map(|(before, after)| after.storage_bytes[0].saturating_sub(before.storage_bytes[0])),
+        storage_write_bytes: io
+            .map(|(before, after)| after.storage_bytes[1].saturating_sub(before.storage_bytes[1])),
+        read_calls: io.map(|(before, after)| {
+            after.read_write_calls[0].saturating_sub(before.read_write_calls[0])
+        }),
+        write_calls: io.map(|(before, after)| {
+            after.read_write_calls[1].saturating_sub(before.read_write_calls[1])
+        }),
+    }
 }
 
 fn case_json(case: &CaseResult) -> Value {
@@ -595,7 +658,27 @@ fn case_json(case: &CaseResult) -> Value {
         "scratch_written_bytes_mean":mean(&case.scratch_written_bytes),
         "scratch_read_bytes":case.scratch_read_bytes,
         "scratch_read_bytes_mean":mean(&case.scratch_read_bytes),
+        "runtime_peak_bytes":distribution(&case.runtime_peak_bytes),
+        "capacity_peak_reserved_bytes":distribution(&case.capacity_peak_reserved_bytes),
+        "representative_receipt":case.representative_receipt,
+        "representative_workspace":case.representative_workspace,
+        "process":{
+            "minor_faults":distribution(&case.process_minor_faults),
+            "major_faults":distribution(&case.process_major_faults),
+            "user_ticks":distribution(&case.process_user_ticks),
+            "system_ticks":distribution(&case.process_system_ticks),
+            "high_water_kib_max":case.process_high_water_kib.iter().copied().max().unwrap_or(0),
+            "storage_read_bytes_total":sum_optional(&case.process_storage_read_bytes),
+            "storage_write_bytes_total":sum_optional(&case.process_storage_write_bytes),
+            "read_calls_total":sum_optional(&case.process_read_calls),
+            "write_calls_total":sum_optional(&case.process_write_calls),
+        },
         "result_digest":case.result_digest,
-        "samples":case.samples,
+    })
+}
+
+fn sum_optional(values: &[Option<u64>]) -> Option<u64> {
+    values.iter().try_fold(0_u64, |total, value| {
+        total.checked_add(value.as_ref().copied()?)
     })
 }

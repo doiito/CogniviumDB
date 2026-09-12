@@ -4,7 +4,7 @@
 - 日期：2026-09-12
 - 关联：ADR-0029、0031、0059～0065、0070～0074、0080～0082
 
-[External索引构建验证与性能门禁](../EXTERNAL_INDEX_BUILD_VERIFICATION.md)冻结持久目录、游标source、30样本codec矩阵、逻辑/进程/设备账本、查询oracle及双原生架构验收；在报告完成前不关闭性能门禁。
+[External索引构建验证与性能门禁](../EXTERNAL_INDEX_BUILD_VERIFICATION.md)冻结持久目录、游标source、30样本codec矩阵、逻辑/进程/设备账本、查询oracle及双原生架构验收。1,000×64的180次持久虚拟盘smoke已通过所有逻辑守恒与查询oracle，但输入低于run pool，不能关闭超内存、物理HDD或ARM64性能门禁。
 
 ## 背景与问题
 
