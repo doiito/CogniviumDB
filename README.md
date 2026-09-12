@@ -104,6 +104,8 @@ HDD 存储与性能验收以 [ADR-0048](docs/adr/0048-hdd-profile-and-checksum-c
 
 [ADR-0101](docs/adr/0101-external-build-durable-io-tail-attribution.md)继续复用生产governor的data/metadata、wait/service账本做第三轮30对归因：每次1,941个data、35个metadata请求与105,558,123字节在开关两侧完全相同，wait和错误/残留为零。CPU区间上界0.654%通过但100 Hz P95量化回归2.13%；wall P95仅回归0.20%，配对区间上界仍5.05%失败，device-service P95两侧接近且无固定长尾方向。因此CPU需以schedstat纳秒复测，wall需独占物理介质认证，不应凭虚拟盘结果引入额外SIMD、压缩、Direct I/O或`io_uring`。
 
+[ADR-0102](docs/adr/0102-linux-thread-cpu-nanosecond-gate.md)已用严格的Linux当前线程schedstat纳秒替代100 Hz ticks参与CPU裁决。clean-tree 30对的精确CPU区间上界1.347%、P95回归2.942%，仍未通过；wall一次3.564 s长尾对应3.125 s device service与3.132 s final，但CPU仅476.29 ms且wait为0。现阶段保留生产阶段指标，但开销认证必须转移到独占物理介质及固定电源/频率runner，不筛除长尾、不放宽阈值，也不据此启用额外SIMD、压缩、Direct I/O或`io_uring`。
+
 [ADR-0094](docs/adr/0094-paged-fulltext-codec-performance-gate.md)定义分页全文Raw/LZ4-fast/Zstandard-level1在重复与多样文本上的100k×30交替门禁，统一记录构建、VerifiedRange open、四类查询、CRC/codec逻辑工作量、process I/O和结果摘要。clean-tree x86-64持久ext4的180次矩阵已通过正确性与账本，但重复文本查询回退和多样文本节省/构建门槛分别拒绝两种候选成为默认；physical read接近零，物理HDD及原生ARM64仍未认证，Raw默认不变。
 
 [ADR-0084](docs/adr/0084-coalesced-deferred-group-metadata.md) 已实现 Columnar v3 minor-1 的校验绑定 metadata-prefix、minor-0 兼容读取和受父预算约束的连续 tail read。无 membership 的新文件每组 deferred source call 从6次降为3次，旧文件继续走显式兼容路径；full reader会独立复核声明长度，伪造长度、未知版本、CRC/shape、内存拒绝与重试均失败关闭。LocalStorage/Engine公开新旧group及metadata bytes指标；页格式、压缩算法、CRC-32/IEEE多项式、payload延迟校验和I/O backend均未改变。[持久虚拟 ext4 A/B](docs/STORAGE_METADATA_PREFIX_VERIFICATION.md)已证明精确调用/字节下降且 8/9 个配对时延区间改善；物理HDD、cold cache、完整数据库、原生ARM64和长稳证据仍保持开放，也不据此启用adaptive压缩、自定义SIMD、`io_uring`或Direct I/O。

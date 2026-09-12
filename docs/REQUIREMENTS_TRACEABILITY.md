@@ -59,6 +59,8 @@ ADR-0100补充分页BM25 Provider内部构建阶段可观测性：既有Engine `
 
 ADR-0101复用生产`DeviceIoGovernor`完成External构建耐久I/O归因，没有增加Store热路径计时器。第三轮clean-tree 30对保持每次1,941个data、35个metadata请求、105,558,123 completed bytes及制品/receipt/workspace完全相同，wait和错误/残留为零；CPU区间上界0.654%通过但100 Hz P95量化回归2.13%，wall P95仅回归0.20%但区间上界5.05%仍失败，device-service P95两侧接近且无固定长尾方向。schedstat CPU复测、指定物理HDD/NVMe独占wall复测、原生双架构及干扰矩阵继续作为硬门禁。
 
+ADR-0102把Linux性能门禁CPU权威改为当前线程schedstat execution纳秒，严格解析/单调测试与v2报告已落地。clean-tree 30对精确CPU区间上界1.347%、P95回归2.942%，wall区间上界45.49%；最大wall长尾与3.125 s permit内device service同步而CPU/run-delay/wait正常。当前共享虚拟盘未通过1%门禁，独占物理HDD/NVMe、固定电源频率与原生x86-64/ARM64复测不得降级。
+
 ## 完成规则
 
 ADR-0054 的[WAL 验证记录](WAL_RECOVERY_VERIFICATION.md)单独追踪日志自身的故障原子性、内核锁与顺序 I/O 成本；源码 `11e07f2` 的本地 368 默认测试、六组 E2E 和五项原生 CI 全部通过。128 B/4 KiB/64 KiB 各 30 对 strict 追加的均值区间均跨零，新路径样本 P95 更高，没有证明 HDD 提速；轮转、open/只读 verifier、实际进程 I/O 分项完整保留。ADR-0053 中原 WAL 待办由此续接，不代表所有 artifact、硬件耐久或全产品认证完成。

@@ -701,3 +701,11 @@ Provider现公开总构建及plan复核、source spill、source merge、目录�
 CPU区间上界0.654%通过，但100 Hz经验P95从47变为48 ticks（+2.13%），粗粒度CPU组合项失败。wall P50 enabled/disabled为606.74/577.73 ms，P95为655.48/654.18 ms（+0.20%）通过，但配对区间上界5.05%失败。enabled device-service P50/P95为158.40/212.73 ms，disabled为140.37/213.29 ms；最大enabled wall 658.84 ms样本的service为212.73 ms。本轮没有极端I/O长尾，说明共享虚拟盘多轮尾部分布不稳定，不能挑选某一轮替计量实现背书。
 
 原始证据见[耐久I/O归因报告](performance-reports/2026-09-13-paged-fulltext-build-io-attribution.json)，SHA-256为`0d99f6ca8b43fa41a02bbba8961a9891239c7254ecf192ed1898a5aca726ce8b`。虚拟盘不能解释设备/宿主抖动，故不据此调整codec、添加SIMD、Direct I/O或`io_uring`；CPU复测应改用安全schedstat纳秒，wall则必须在独占runner的指定物理HDD/NVMe分别执行相同门禁，并保持同步fallback与双原生架构格式一致。
+
+### Linux构建线程CPU纳秒复测（ADR-0102）
+
+v2基准用`/proc/thread-self/schedstat` execution纳秒替代100 Hz进程ticks参与CPU门禁，严格解析、单调差和当前线程CPU增长测试均通过；粗ticks仍保留为非裁决诊断。clean-tree 30对报告绑定`efb3e32`，CPU均值回归0.573%、95%区间[-0.082%, 1.347%]，P95由484.74 ms升至499.00 ms（+2.942%），因此精确CPU门禁仍失败。
+
+wall P50 enabled/disabled为619.09/605.71 ms，P95为841.13/702.42 ms（+19.75%），区间上界45.49%。最大3.564 s enabled样本的device service为3.125 s、final为3.132 s；同期schedstat execution为476.29 ms、run delay仅4.30 ms且governor wait为0。所有制品、receipt、workspace及1,941 data/35 metadata/105,558,123 bytes I/O身份仍逐次相同，故该长尾属于permit内耐久I/O service，不是CPU执行或排队等待。
+
+原始证据见[schedstat阶段指标消融报告](performance-reports/2026-09-13-paged-fulltext-build-metrics-schedstat-ablation.json)，SHA-256为`39fc0d77255a7f1f19a29a6f0f3e133acabeeb3e6ff3bcdcd3e364466fb082bc`。当前共享虚拟盘既未通过CPU也未通过wall 1%门禁；不筛除样本、不放宽阈值，后续只在独占指定物理介质和固定电源/频率策略下复测。
