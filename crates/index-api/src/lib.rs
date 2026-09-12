@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
+mod artifact_build;
 mod artifact_source;
 pub mod memory;
 
+pub use artifact_build::{ArtifactBuildSink, ArtifactFileEmitter, ArtifactSetProducer};
 pub use artifact_source::{
     ArtifactByteSource, ArtifactOpenMode, ArtifactRangeFile, ArtifactRangeSnapshot,
     ArtifactSourceUsage,
@@ -532,6 +534,17 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
         files: BTreeMap<String, Vec<u8>>,
     ) -> Result<ArtifactManifest>;
 
+    fn publish_streaming(
+        &self,
+        _seed: ArtifactManifestSeed,
+        _producer: Box<dyn ArtifactSetProducer>,
+    ) -> Result<ArtifactManifest> {
+        Err(StableError::new(
+            "ARTIFACT_STREAMING_UNSUPPORTED",
+            "artifact store does not support streaming publication",
+        ))
+    }
+
     fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot>;
 
     fn open_range(
@@ -581,6 +594,7 @@ pub trait IndexBuilder: Send {
 pub struct IndexBuildOutput {
     pub index: Box<dyn MutableIndex>,
     pub artifact_files: BTreeMap<String, Vec<u8>>,
+    pub artifact_producer: Option<Box<dyn ArtifactSetProducer>>,
     pub verification: IndexVerificationReport,
 }
 

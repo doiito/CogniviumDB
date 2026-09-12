@@ -393,6 +393,7 @@ impl IndexBuilder for Builder {
         Ok(IndexBuildOutput {
             index: Box::new(index),
             artifact_files: BTreeMap::new(),
+            artifact_producer: None,
             verification: IndexVerificationReport::default(),
         })
     }

@@ -501,6 +501,7 @@ impl IndexBuilder for Builder {
         Ok(IndexBuildOutput {
             index: Box::new(index),
             artifact_files,
+            artifact_producer: None,
             verification: IndexVerificationReport {
                 checked_files: 3,
                 checked_entries: edge_count,

@@ -81,13 +81,28 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
 
 #[test]
 fn paged_vector_query_memory_limit_is_validated_before_directory_creation() {
-    let root = std::env::current_dir().unwrap().join(format!(
-        ".invalid-paged-vector-memory-{}",
-        uuid::Uuid::now_v7()
-    ));
-    let mut config = DatabaseConfig::new(&root);
-    config.resources.paged_vector_query_memory_hard_bytes = 0;
-    let error = Database::open(config).unwrap_err();
-    assert!(matches!(error, Error::InvalidInput(_)));
-    assert!(!root.exists());
+    for (name, mutate) in [
+        (
+            "query-memory",
+            (|config: &mut DatabaseConfig| {
+                config.resources.paged_vector_query_memory_hard_bytes = 0;
+            }) as fn(&mut DatabaseConfig),
+        ),
+        (
+            "artifact-limits",
+            (|config: &mut DatabaseConfig| {
+                config.index_artifact_max_file_bytes = 2;
+                config.index_artifact_max_generation_bytes = 1;
+            }) as fn(&mut DatabaseConfig),
+        ),
+    ] {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join(format!(".invalid-{name}-{}", uuid::Uuid::now_v7()));
+        let mut config = DatabaseConfig::new(&root);
+        mutate(&mut config);
+        let error = Database::open(config).unwrap_err();
+        assert!(matches!(error, Error::InvalidInput(_)));
+        assert!(!root.exists());
+    }
 }

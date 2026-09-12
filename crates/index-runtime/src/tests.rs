@@ -105,6 +105,7 @@ impl IndexBuilder for SpyBuilder {
             } else {
                 BTreeMap::new()
             },
+            artifact_producer: None,
             verification: IndexVerificationReport::default(),
         })
     }

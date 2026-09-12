@@ -478,14 +478,34 @@ fn artifact_bytes_are_canonical_across_generation_numbers() {
     let deltas = alpha_only(100);
     let mut artifacts = Vec::new();
     for generation in [1, 99] {
-        let mut builder: Box<dyn IndexBuilder> = provider
-            .create(
-                descriptor(&provider, digest.clone(), generation),
-                &normalized,
-            )
-            .unwrap();
+        let descriptor = descriptor(&provider, digest.clone(), generation);
+        let mut builder: Box<dyn IndexBuilder> =
+            provider.create(descriptor.clone(), &normalized).unwrap();
         builder.ingest(&deltas).unwrap();
-        artifacts.push(builder.finish().unwrap().artifact_files);
+        let output = builder.finish().unwrap();
+        assert!(output.artifact_files.is_empty());
+        assert!(output.artifact_producer.is_some());
+        let watermark = output.index.watermark();
+        let runtime = IndexMemoryRuntime::isolated(64 * 1024 * 1024);
+        drop(output);
+
+        let governed = runtime
+            .build(&provider, descriptor.clone(), &normalized, &deltas)
+            .unwrap();
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        let published = governed
+            .publish(&store, seed(&descriptor, watermark))
+            .unwrap();
+        artifacts.push(
+            store
+                .open(
+                    &published.manifest.body.seed.key,
+                    &published.manifest.manifest_digest,
+                )
+                .unwrap()
+                .files,
+        );
     }
     assert_eq!(artifacts[0], artifacts[1]);
 }

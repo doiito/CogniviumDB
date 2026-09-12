@@ -25,6 +25,7 @@ mod memory;
 #[cfg(test)]
 mod performance;
 mod range_open;
+mod stream_publish;
 pub use export::ArtifactExportView;
 pub use memory::{ArtifactLoadMemory, ArtifactLoadMemorySnapshot};
 
@@ -33,6 +34,8 @@ const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ARTIFACT_FILES: usize = 4_096;
 const MAX_SWEEP_ENTRIES: u32 = 4_096;
 pub const DEFAULT_ARTIFACT_LOAD_MEMORY_BYTES: usize = 1024 * 1024 * 1024 + 8 * 1024 * 1024;
+pub const DEFAULT_MAX_ARTIFACT_FILE_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
+pub const DEFAULT_MAX_ARTIFACT_GENERATION_BYTES: u64 = 2 * 1024 * 1024 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct LocalArtifactStore {
@@ -88,8 +91,8 @@ impl LocalArtifactStore {
         io::sync_directory(&root, &device_io, context)?;
         Ok(Self {
             root,
-            max_file_bytes: 256 * 1024 * 1024,
-            max_generation_bytes: 1024 * 1024 * 1024,
+            max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
+            max_generation_bytes: DEFAULT_MAX_ARTIFACT_GENERATION_BYTES,
             device_io,
             load_memory,
             fallback_io_context,
@@ -272,6 +275,14 @@ impl ArtifactStore for LocalArtifactStore {
             let _ = io::metadata(&self.device_io, context, || fs::remove_dir_all(&temporary));
         }
         result
+    }
+
+    fn publish_streaming(
+        &self,
+        seed: ArtifactManifestSeed,
+        producer: Box<dyn cognivium_index_api::ArtifactSetProducer>,
+    ) -> Result<ArtifactManifest> {
+        self.publish_streaming_generation(seed, producer)
     }
 
     fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot> {

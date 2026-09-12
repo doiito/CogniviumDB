@@ -20,7 +20,9 @@ use cognivium_index_api::{
     IndexDescriptor, IndexProvider, IndexQuery, IndexRegistry, MutableIndex, QueryCapability,
     VectorAlgorithmRegistry, descriptor_digest,
 };
-use cognivium_index_artifact_local::LocalArtifactStore;
+use cognivium_index_artifact_local::{
+    DEFAULT_MAX_ARTIFACT_FILE_BYTES, DEFAULT_MAX_ARTIFACT_GENERATION_BYTES, LocalArtifactStore,
+};
 use cognivium_index_bm25::Bm25IndexProvider;
 use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_graph::GraphIndexProvider;
@@ -122,6 +124,8 @@ pub struct DatabaseConfig {
     pub wal: cognivium_wal::WalConfig,
     pub recovery: RecoveryConfig,
     pub resources: ResourceGovernorConfig,
+    pub index_artifact_max_file_bytes: u64,
+    pub index_artifact_max_generation_bytes: u64,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
     #[cfg(feature = "fault-injection")]
@@ -140,6 +144,8 @@ impl DatabaseConfig {
             wal: cognivium_wal::WalConfig::default(),
             recovery: RecoveryConfig::default(),
             resources: ResourceGovernorConfig::default(),
+            index_artifact_max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
+            index_artifact_max_generation_bytes: DEFAULT_MAX_ARTIFACT_GENERATION_BYTES,
             #[cfg(feature = "fault-injection")]
             wal_faults: None,
             #[cfg(feature = "fault-injection")]
@@ -618,6 +624,12 @@ impl Database {
             resource_governor.device_io().clone(),
             artifact_load_memory,
         )
+        .and_then(|store| {
+            store.with_limits(
+                config.index_artifact_max_file_bytes,
+                config.index_artifact_max_generation_bytes,
+            )
+        })
         .map_err(index_error)?;
         let (state, recovery_stats) = proof.restore(&config, &wal, &storage)?;
         let artifact_recovery =

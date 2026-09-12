@@ -73,6 +73,10 @@ mod cli_tests {
             "1073741824",
             "--index-provider-memory-bytes",
             "1610612736",
+            "--index-artifact-max-file-bytes",
+            "1099511627776",
+            "--index-artifact-max-generation-bytes",
+            "2199023255552",
             "--paged-vector-query-memory-bytes",
             "268435456",
             "--storage-metadata-scan-memory-bytes",
@@ -104,6 +108,11 @@ mod cli_tests {
         };
         let config = database_config(data_dir, &storage);
         assert_eq!(config.storage.metadata_scan_memory_hard_bytes, 50_331_648);
+        assert_eq!(config.index_artifact_max_file_bytes, 1_099_511_627_776);
+        assert_eq!(
+            config.index_artifact_max_generation_bytes,
+            2_199_023_255_552
+        );
         let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
         assert_eq!(resources.page_codec_session_hard_bytes, 402_653_184);
@@ -363,6 +372,18 @@ struct StorageTuning {
         default_value_t = 2_usize * 1024 * 1024 * 1024
     )]
     index_provider_memory_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_INDEX_ARTIFACT_MAX_FILE_BYTES",
+        default_value_t = 1024_u64 * 1024 * 1024 * 1024
+    )]
+    index_artifact_max_file_bytes: u64,
+    #[arg(
+        long,
+        env = "COGNIVIUM_INDEX_ARTIFACT_MAX_GENERATION_BYTES",
+        default_value_t = 2_u64 * 1024 * 1024 * 1024 * 1024
+    )]
+    index_artifact_max_generation_bytes: u64,
     #[arg(
         long,
         env = "COGNIVIUM_PAGED_VECTOR_QUERY_MEMORY_BYTES",
@@ -701,6 +722,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 page_codec_session_memory_bytes = storage.page_codec_session_memory_bytes,
                 index_artifact_load_memory_bytes = storage.index_artifact_load_memory_bytes,
                 index_provider_memory_bytes = storage.index_provider_memory_bytes,
+                index_artifact_max_file_bytes = storage.index_artifact_max_file_bytes,
+                index_artifact_max_generation_bytes = storage.index_artifact_max_generation_bytes,
                 paged_vector_query_memory_bytes = storage.paged_vector_query_memory_bytes,
                 device_io_label = storage.device_io_label,
                 device_io_inflight_operations = storage.device_io_inflight_operations,
@@ -771,6 +794,8 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.resources.page_codec_session_hard_bytes = tuning.page_codec_session_memory_bytes;
     config.resources.index_artifact_load_hard_bytes = tuning.index_artifact_load_memory_bytes;
     config.resources.index_provider_memory_hard_bytes = tuning.index_provider_memory_bytes;
+    config.index_artifact_max_file_bytes = tuning.index_artifact_max_file_bytes;
+    config.index_artifact_max_generation_bytes = tuning.index_artifact_max_generation_bytes;
     config.resources.paged_vector_query_memory_hard_bytes = tuning.paged_vector_query_memory_bytes;
     config.resources.io.device_label = tuning.device_io_label.clone();
     config.resources.io.max_inflight_operations = tuning.device_io_inflight_operations;

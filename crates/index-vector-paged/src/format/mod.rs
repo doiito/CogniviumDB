@@ -3,8 +3,12 @@ mod data;
 mod directory;
 
 pub(crate) use bytes::read_source_vec;
-pub(crate) use data::{DataIndex, encode_data, validate_vector};
-pub(crate) use directory::{DirectoryIndex, encode_directory, inspect_root_memory};
+pub(crate) use data::{
+    DataBuildSummary, DataIndex, maximum_data_bytes, validate_vector, write_data,
+};
+pub(crate) use directory::{
+    DirectoryIndex, inspect_root_memory, maximum_directory_bytes, write_directory,
+};
 
 #[cfg(test)]
 pub(crate) const FIRST_PAGE_PAYLOAD_OFFSET: u64 = 96 + 128;

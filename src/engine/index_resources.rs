@@ -5,6 +5,14 @@ use cognivium_index_vector_paged::PagedVectorQueryMemory;
 use super::*;
 
 pub(super) fn validate_index_memory_resource_config(config: &DatabaseConfig) -> Result<()> {
+    if config.index_artifact_max_file_bytes == 0
+        || config.index_artifact_max_generation_bytes == 0
+        || config.index_artifact_max_file_bytes > config.index_artifact_max_generation_bytes
+    {
+        return Err(Error::InvalidInput(
+            "index artifact file and generation byte limits are invalid".into(),
+        ));
+    }
     config
         .resources
         .validate_child_memory_limit(config.resources.index_artifact_load_hard_bytes)

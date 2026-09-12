@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod build;
 mod config;
 mod distance;
 mod format;
@@ -29,6 +30,7 @@ use serde::{Deserialize, Serialize};
 pub use config::{PagedVectorCompression, PagedVectorConfig};
 pub use query_memory::{PagedVectorQueryMemory, PagedVectorQueryMemorySnapshot};
 
+use crate::build::PagedArtifactProducer;
 use crate::format::{DataIndex, DirectoryIndex};
 use crate::model::{DocumentKey, OverlayData, VectorRecord};
 use crate::topk::StableTopK;
@@ -448,51 +450,33 @@ impl IndexBuilder for Builder {
     }
 
     fn finish(self: Box<Self>) -> Result<IndexBuildOutput> {
-        let encoded =
-            format::encode_data(&self.records, &self.config, &self.resources.page_codecs)?;
-        let directory =
-            format::encode_directory(&encoded.locations, &self.config, self.records.len() as u64)?;
-        let metadata = ArtifactMetadata {
-            format: self.descriptor.format,
-            config: self.config.clone(),
-            vector_count: self.records.len() as u64,
-            tenant_count: encoded.locations.len() as u64,
-            page_count: encoded.page_count,
-            directory_bytes: directory.len() as u64,
-            data_bytes: encoded.bytes.len() as u64,
-            raw_pages: encoded.raw_pages,
-            compressed_pages: encoded.compressed_pages,
-        };
-        let metadata = serde_json::to_vec(&metadata)
-            .map_err(|value| StableError::new("INDEX_FORMAT", value.to_string()))?;
-        let artifact_files = BTreeMap::from([
-            (META_FILE.to_owned(), metadata),
-            (DIRECTORY_FILE.to_owned(), directory),
-            (DATA_FILE.to_owned(), encoded.bytes),
-        ]);
-        let artifact_bytes = artifact_files
-            .values()
-            .map(|bytes| bytes.len() as u64)
-            .sum();
+        let records = Arc::new(self.records);
+        let producer = PagedArtifactProducer::new(
+            records.clone(),
+            self.config.clone(),
+            self.resources.clone(),
+            self.descriptor.format,
+        )?;
+        let artifact_bytes = producer.maximum_total();
         let base_watermark = IndexWatermark {
             base_seq: self.watermark,
             delta_seq: self.watermark,
             schema_generation: Generation(0),
             policy_generation: Generation(0),
         };
-        let base_resident = memory::records_bytes(&self.records)?;
+        let base_resident = memory::records_bytes(&records)?;
         let overlay = Arc::new(OverlayData {
             changes: BTreeMap::new(),
         });
         let resident = memory::paged_base_bytes(base_resident)?
             .checked_add(memory::overlay_bytes(&overlay)?)
             .ok_or_else(|| corrupt("paged vector resident memory overflow"))?;
-        let checked_entries = self.records.len() as u64;
+        let checked_entries = records.len() as u64;
         let index = PagedVectorIndex {
             descriptor: self.descriptor,
             config: self.config,
             resources: self.resources,
-            base: BaseStorage::Memory(Arc::new(self.records)),
+            base: BaseStorage::Memory(records),
             base_count: checked_entries,
             base_watermark,
             base_resident_bytes: base_resident,
@@ -504,7 +488,8 @@ impl IndexBuilder for Builder {
         index.verify()?;
         Ok(IndexBuildOutput {
             index: Box::new(index),
-            artifact_files,
+            artifact_files: BTreeMap::new(),
+            artifact_producer: Some(Box::new(producer)),
             verification: IndexVerificationReport {
                 checked_files: 3,
                 checked_entries,

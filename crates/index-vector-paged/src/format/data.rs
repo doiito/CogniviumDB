@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError, checksum};
@@ -27,12 +28,12 @@ const RAW_FLAGS: u32 = 0;
 const COMPRESSED_FLAGS: u32 = 1;
 
 #[derive(Debug)]
-pub(crate) struct EncodedData {
-    pub(crate) bytes: Vec<u8>,
+pub(crate) struct DataBuildSummary {
     pub(crate) locations: Vec<(String, TenantLocation)>,
     pub(crate) page_count: u64,
     pub(crate) raw_pages: u64,
     pub(crate) compressed_pages: u64,
+    pub(crate) file_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -71,12 +72,17 @@ struct PageHeader {
     decoded_crc32: u32,
 }
 
-pub(crate) fn encode_data(
+pub(crate) fn write_data(
     records: &BTreeMap<DocumentKey, VectorRecord>,
     config: &PagedVectorConfig,
     codecs: &PageCodecRuntime,
-) -> Result<EncodedData> {
-    let mut output = vec![0_u8; HEADER_BYTES];
+    output: &mut dyn Write,
+) -> Result<DataBuildSummary> {
+    let planned_pages = planned_page_count(records, config)?;
+    let mut header = vec![0_u8; HEADER_BYTES];
+    encode_data_header(&mut header, config, records.len() as u64, planned_pages, 0)?;
+    write_all(output, &header)?;
+    let mut output_offset = HEADER_BYTES as u64;
     let mut locations = Vec::new();
     let mut page_count = 0_u64;
     let mut raw_pages = 0_u64;
@@ -86,7 +92,7 @@ pub(crate) fn encode_data(
     while let Some((first_key, _)) = iterator.peek() {
         let tenant = first_key.tenant.clone();
         let digest = tenant_digest(&tenant);
-        let data_start = output.len() as u64;
+        let data_start = output_offset;
         let mut tenant_pages = 0_u32;
         let mut tenant_records = 0_u64;
         let mut page_payload = Vec::new();
@@ -101,15 +107,13 @@ pub(crate) fn encode_data(
                     .checked_add(record_bytes)
                     .is_none_or(|bytes| bytes > config.data_page_bytes)
             {
-                let compressed = append_page(
-                    &mut output,
-                    &page_payload,
-                    page_records,
-                    digest,
-                    &page_first_id,
+                let compressed = DataPageWriter {
+                    output,
+                    output_offset: &mut output_offset,
                     config,
-                    &mut encoders,
-                )?;
+                    encoders: &mut encoders,
+                }
+                .write(&page_payload, page_records, digest, &page_first_id)?;
                 page_count = page_count
                     .checked_add(1)
                     .ok_or_else(|| limit("data page count overflow"))?;
@@ -139,15 +143,13 @@ pub(crate) fn encode_data(
                 .ok_or_else(|| limit("tenant record count overflow"))?;
         }
         if !page_payload.is_empty() {
-            let compressed = append_page(
-                &mut output,
-                &page_payload,
-                page_records,
-                digest,
-                &page_first_id,
+            let compressed = DataPageWriter {
+                output,
+                output_offset: &mut output_offset,
                 config,
-                &mut encoders,
-            )?;
+                encoders: &mut encoders,
+            }
+            .write(&page_payload, page_records, digest, &page_first_id)?;
             page_count = page_count
                 .checked_add(1)
                 .ok_or_else(|| limit("data page count overflow"))?;
@@ -164,7 +166,7 @@ pub(crate) fn encode_data(
             tenant,
             TenantLocation {
                 data_start,
-                data_end: output.len() as u64,
+                data_end: output_offset,
                 page_count: tenant_pages,
                 record_count: tenant_records,
             },
@@ -173,21 +175,32 @@ pub(crate) fn encode_data(
     if page_count > config.max_pages {
         return Err(limit("data page count exceeds configured limit"));
     }
-    let file_bytes = output.len() as u64;
-    encode_data_header(
-        &mut output[..HEADER_BYTES],
-        config,
-        records.len() as u64,
-        page_count,
-        file_bytes,
-    )?;
-    Ok(EncodedData {
-        bytes: output,
+    if page_count != planned_pages {
+        return Err(corrupt("planned and emitted data page counts disagree"));
+    }
+    Ok(DataBuildSummary {
         locations,
         page_count,
         raw_pages,
         compressed_pages,
+        file_bytes: output_offset,
     })
+}
+
+pub(crate) fn maximum_data_bytes(
+    records: &BTreeMap<DocumentKey, VectorRecord>,
+    config: &PagedVectorConfig,
+) -> Result<u64> {
+    let payload = records.iter().try_fold(0_u64, |total, (key, _)| {
+        total
+            .checked_add(encoded_record_bytes(config, key)? as u64)
+            .ok_or_else(|| limit("maximum data payload bytes overflow"))
+    })?;
+    let pages = planned_page_count(records, config)?;
+    (HEADER_BYTES as u64)
+        .checked_add(payload)
+        .and_then(|bytes| bytes.checked_add(pages.checked_mul(PAGE_HEADER_BYTES as u64)?))
+        .ok_or_else(|| limit("maximum data file bytes overflow"))
 }
 
 impl DataIndex {
@@ -308,67 +321,125 @@ fn encode_record(
     Ok(())
 }
 
-fn append_page(
-    output: &mut Vec<u8>,
-    decoded: &[u8],
-    record_count: u32,
-    tenant: [u8; 32],
-    first_resource: &str,
-    config: &PagedVectorConfig,
-    encoders: &mut PageCodecEncoderPool,
-) -> Result<bool> {
-    let (encoded, codec, compressed) = encode_page_payload(decoded, config, encoders)?;
-    let next_offset = output
-        .len()
-        .checked_add(PAGE_HEADER_BYTES)
-        .and_then(|bytes| bytes.checked_add(encoded.len()))
-        .ok_or_else(|| limit("vector page offset overflow"))? as u64;
-    let mut header = Vec::with_capacity(PAGE_HEADER_BYTES);
-    header.extend_from_slice(PAGE_MAGIC);
-    put_u16(&mut header, MAJOR);
-    put_u16(&mut header, MINOR);
-    put_u32(&mut header, PAGE_HEADER_BYTES as u32);
-    put_u16(&mut header, codec.id);
-    put_u16(&mut header, codec.version);
-    put_u32(
-        &mut header,
-        if compressed {
-            COMPRESSED_FLAGS
+struct DataPageWriter<'a> {
+    output: &'a mut dyn Write,
+    output_offset: &'a mut u64,
+    config: &'a PagedVectorConfig,
+    encoders: &'a mut PageCodecEncoderPool,
+}
+
+impl DataPageWriter<'_> {
+    fn write(
+        &mut self,
+        decoded: &[u8],
+        record_count: u32,
+        tenant: [u8; 32],
+        first_resource: &str,
+    ) -> Result<bool> {
+        let (encoded, codec, compressed) =
+            encode_page_payload(decoded, self.config, self.encoders)?;
+        let next_offset = self
+            .output_offset
+            .checked_add(PAGE_HEADER_BYTES as u64)
+            .and_then(|bytes| bytes.checked_add(encoded.len() as u64))
+            .ok_or_else(|| limit("vector page offset overflow"))?;
+        let mut header = Vec::with_capacity(PAGE_HEADER_BYTES);
+        header.extend_from_slice(PAGE_MAGIC);
+        put_u16(&mut header, MAJOR);
+        put_u16(&mut header, MINOR);
+        put_u32(&mut header, PAGE_HEADER_BYTES as u32);
+        put_u16(&mut header, codec.id);
+        put_u16(&mut header, codec.version);
+        put_u32(
+            &mut header,
+            if compressed {
+                COMPRESSED_FLAGS
+            } else {
+                RAW_FLAGS
+            },
+        );
+        put_u32(
+            &mut header,
+            u32::try_from(decoded.len()).map_err(|_| limit("decoded page exceeds u32"))?,
+        );
+        put_u32(
+            &mut header,
+            u32::try_from(encoded.len()).map_err(|_| limit("encoded page exceeds u32"))?,
+        );
+        put_u32(&mut header, record_count);
+        put_u32(&mut header, 0);
+        header.extend_from_slice(&tenant);
+        header.extend_from_slice(&resource_digest(first_resource));
+        put_u64(&mut header, next_offset);
+        let encoded_crc = checksum::hash(&encoded);
+        let decoded_crc = if compressed {
+            checksum::hash(decoded)
         } else {
-            RAW_FLAGS
-        },
-    );
-    put_u32(
-        &mut header,
-        u32::try_from(decoded.len()).map_err(|_| limit("decoded page exceeds u32"))?,
-    );
-    put_u32(
-        &mut header,
-        u32::try_from(encoded.len()).map_err(|_| limit("encoded page exceeds u32"))?,
-    );
-    put_u32(&mut header, record_count);
-    put_u32(&mut header, 0);
-    header.extend_from_slice(&tenant);
-    header.extend_from_slice(&resource_digest(first_resource));
-    put_u64(&mut header, next_offset);
-    let encoded_crc = checksum::hash(&encoded);
-    let decoded_crc = if compressed {
-        checksum::hash(decoded)
-    } else {
-        encoded_crc
-    };
-    put_u32(&mut header, encoded_crc);
-    put_u32(&mut header, decoded_crc);
-    put_u32(&mut header, 0);
-    put_u32(&mut header, 0);
-    if header.len() != PAGE_HEADER_BYTES {
-        return Err(corrupt("vector page header encoder length is invalid"));
+            encoded_crc
+        };
+        put_u32(&mut header, encoded_crc);
+        put_u32(&mut header, decoded_crc);
+        put_u32(&mut header, 0);
+        put_u32(&mut header, 0);
+        if header.len() != PAGE_HEADER_BYTES {
+            return Err(corrupt("vector page header encoder length is invalid"));
+        }
+        let header_crc = checksum::hash(&header[..120]);
+        overwrite_u32(&mut header, 120, header_crc)?;
+        write_all(self.output, &header)?;
+        write_all(self.output, &encoded)?;
+        *self.output_offset = next_offset;
+        Ok(compressed)
     }
-    let header_crc = checksum::hash(&header[..120]);
-    overwrite_u32(&mut header, 120, header_crc)?;
-    output.extend_from_slice(&header);
-    output.extend_from_slice(&encoded);
-    Ok(compressed)
+}
+
+fn planned_page_count(
+    records: &BTreeMap<DocumentKey, VectorRecord>,
+    config: &PagedVectorConfig,
+) -> Result<u64> {
+    let mut pages = 0_u64;
+    let mut current_tenant = None::<&str>;
+    let mut payload_bytes = 0_usize;
+    for key in records.keys() {
+        let record_bytes = encoded_record_bytes(config, key)?;
+        if current_tenant != Some(key.tenant.as_str()) {
+            if payload_bytes != 0 {
+                pages = pages
+                    .checked_add(1)
+                    .ok_or_else(|| limit("planned page count overflow"))?;
+            }
+            current_tenant = Some(key.tenant.as_str());
+            payload_bytes = 0;
+        }
+        if payload_bytes != 0
+            && payload_bytes
+                .checked_add(record_bytes)
+                .is_none_or(|bytes| bytes > config.data_page_bytes)
+        {
+            pages = pages
+                .checked_add(1)
+                .ok_or_else(|| limit("planned page count overflow"))?;
+            payload_bytes = 0;
+        }
+        payload_bytes = payload_bytes
+            .checked_add(record_bytes)
+            .ok_or_else(|| limit("planned page payload overflow"))?;
+    }
+    if payload_bytes != 0 {
+        pages = pages
+            .checked_add(1)
+            .ok_or_else(|| limit("planned page count overflow"))?;
+    }
+    if pages > config.max_pages {
+        return Err(limit("planned page count exceeds configured limit"));
+    }
+    Ok(pages)
+}
+
+fn write_all(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
+    output
+        .write_all(bytes)
+        .map_err(|value| StableError::new("ARTIFACT_STREAM_IO", value.to_string()))
 }
 
 fn encode_page_payload(
@@ -477,7 +548,7 @@ fn parse_data_header(
         || page_count > config.max_pages
         || (record_count == 0) != (page_count == 0)
         || first_page != HEADER_BYTES as u64
-        || file_bytes != source_len
+        || (file_bytes != 0 && file_bytes != source_len)
         || maximum_page_bytes != config.data_page_bytes
         || maximum_encoded_bytes != config.data_page_bytes
         || checksum::hash(&header[..64]) != header_crc32
@@ -489,7 +560,7 @@ fn parse_data_header(
         dimension,
         record_count,
         page_count,
-        file_bytes,
+        file_bytes: source_len,
         maximum_page_bytes,
     })
 }

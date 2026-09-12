@@ -46,7 +46,7 @@ impl GovernedBuildOutput {
     }
 
     pub fn has_artifacts(&self) -> bool {
-        !self.output.artifact_files.is_empty()
+        !self.output.artifact_files.is_empty() || self.output.artifact_producer.is_some()
     }
 
     pub fn watermark(&self) -> IndexWatermark {
@@ -56,7 +56,7 @@ impl GovernedBuildOutput {
     pub fn into_non_persistent(
         mut self,
     ) -> Result<(Arc<dyn MutableIndex>, IndexVerificationReport)> {
-        if !self.output.artifact_files.is_empty() {
+        if !self.output.artifact_files.is_empty() || self.output.artifact_producer.is_some() {
             return Err(contract(
                 "persistent build cannot become an in-memory handle",
             ));
@@ -77,6 +77,7 @@ impl GovernedBuildOutput {
     /// cataloged generations must use [`Self::publish`] and reopen the bytes.
     pub fn into_ephemeral(mut self) -> Result<(Arc<dyn MutableIndex>, IndexVerificationReport)> {
         self.output.artifact_files.clear();
+        self.output.artifact_producer.take();
         let actual = self.output.index.resident_memory_bytes()?;
         validate_actual(self.plan, actual).inspect_err(|_| {
             self.runtime.contract_violation();
@@ -93,11 +94,25 @@ impl GovernedBuildOutput {
         store: &dyn ArtifactStore,
         seed: ArtifactManifestSeed,
     ) -> Result<PublishedBuild> {
-        if self.output.artifact_files.is_empty() {
+        if self.output.artifact_files.is_empty() && self.output.artifact_producer.is_none() {
             return Err(contract("in-memory build has no artifact to publish"));
         }
         let watermark = self.output.index.watermark();
         let verification = self.output.verification;
+        if let Some(producer) = self.output.artifact_producer.take() {
+            if !self.output.artifact_files.is_empty() {
+                return Err(contract(
+                    "build output cannot mix buffered and streaming artifacts",
+                ));
+            }
+            drop(self.output.index);
+            let manifest = store.publish_streaming(seed, producer)?;
+            return Ok(PublishedBuild {
+                manifest,
+                verification,
+                watermark,
+            });
+        }
         let files = std::mem::take(&mut self.output.artifact_files);
         drop(self.output.index);
         let artifact_charge = artifact_file_map_memory_bytes(
@@ -127,6 +142,20 @@ pub(crate) fn validate_build_output(
 ) -> Result<()> {
     let actual = output.index.resident_memory_bytes()?;
     validate_actual(plan, actual)?;
+    if let Some(producer) = &output.artifact_producer {
+        if !output.artifact_files.is_empty()
+            || producer.file_count() == 0
+            || producer.maximum_total_bytes() == 0
+        {
+            return Err(contract("streaming artifact producer shape is invalid"));
+        }
+        if checked_add(actual, producer.additional_owned_memory_bytes())? > plan.peak_bytes {
+            return Err(contract(
+                "streaming artifact ownership exceeds declared build peak",
+            ));
+        }
+        return Ok(());
+    }
     let artifacts = artifact_file_map_memory_bytes(
         output
             .artifact_files

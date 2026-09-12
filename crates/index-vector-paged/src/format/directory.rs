@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::io::Write;
 use std::sync::Arc;
 
 use cognivium_common::{ResourceBudget, Result, checksum};
@@ -40,6 +41,17 @@ struct LeafBuild {
     entry_count: u32,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct LeafPlan {
+    start: usize,
+    end: usize,
+    first_digest: [u8; 32],
+    last_digest: [u8; 32],
+    bytes: u32,
+    entry_count: u32,
+    crc32: u32,
+}
+
 #[derive(Debug)]
 pub(crate) struct DirectoryIndex {
     source: Arc<dyn ArtifactByteSource>,
@@ -48,56 +60,16 @@ pub(crate) struct DirectoryIndex {
     pub(crate) record_count: u64,
 }
 
-pub(crate) fn encode_directory(
+pub(crate) fn write_directory(
     locations: &[(String, TenantLocation)],
     config: &PagedVectorConfig,
     record_count: u64,
-) -> Result<Vec<u8>> {
+    output: &mut dyn Write,
+) -> Result<u64> {
     if locations.len() > usize::try_from(config.max_tenants).unwrap_or(usize::MAX) {
         return Err(limit("tenant count exceeds configured limit"));
     }
-    let mut leaves = Vec::new();
-    let mut payload = Vec::new();
-    let mut first_digest = None;
-    let mut last_digest = [0_u8; 32];
-    let mut entry_count = 0_u32;
-    for (tenant, location) in locations {
-        let digest = tenant_digest(tenant);
-        let entry = encode_leaf_entry(digest, tenant, *location)?;
-        if LEAF_HEADER_BYTES
-            .checked_add(payload.len())
-            .and_then(|bytes| bytes.checked_add(entry.len()))
-            .is_none_or(|bytes| bytes > config.directory_leaf_bytes)
-            && !payload.is_empty()
-        {
-            leaves.push(finish_leaf(
-                std::mem::take(&mut payload),
-                first_digest.take().expect("non-empty leaf has a first key"),
-                last_digest,
-                entry_count,
-            )?);
-            entry_count = 0;
-        }
-        if LEAF_HEADER_BYTES + entry.len() > config.directory_leaf_bytes {
-            return Err(limit("tenant directory entry exceeds leaf byte limit"));
-        }
-        if first_digest.is_none() {
-            first_digest = Some(digest);
-        }
-        last_digest = digest;
-        payload.extend_from_slice(&entry);
-        entry_count = entry_count
-            .checked_add(1)
-            .ok_or_else(|| limit("tenant leaf entry count overflow"))?;
-    }
-    if !payload.is_empty() {
-        leaves.push(finish_leaf(
-            payload,
-            first_digest.expect("non-empty leaf has a first key"),
-            last_digest,
-            entry_count,
-        )?);
-    }
+    let leaves = plan_leaves(locations, config)?;
     let root_bytes = leaves
         .len()
         .checked_mul(ROOT_ENTRY_BYTES)
@@ -110,7 +82,7 @@ pub(crate) fn encode_directory(
         .ok_or_else(|| limit("directory offset overflow"))?;
     let leaf_bytes = leaves.iter().try_fold(0_usize, |total, leaf| {
         total
-            .checked_add(leaf.bytes.len())
+            .checked_add(leaf.bytes as usize)
             .ok_or_else(|| limit("directory byte count overflow"))
     })?;
     let file_bytes = leaf_start
@@ -122,63 +94,153 @@ pub(crate) fn encode_directory(
         root.extend_from_slice(&leaf.first_digest);
         root.extend_from_slice(&leaf.last_digest);
         put_u64(&mut root, offset);
-        put_u32(
-            &mut root,
-            u32::try_from(leaf.bytes.len()).map_err(|_| limit("directory leaf exceeds u32"))?,
-        );
+        put_u32(&mut root, leaf.bytes);
         put_u32(&mut root, leaf.entry_count);
-        put_u32(&mut root, checksum::hash(&leaf.bytes));
+        put_u32(&mut root, leaf.crc32);
         put_u32(&mut root, 0);
         offset = offset
-            .checked_add(leaf.bytes.len() as u64)
+            .checked_add(u64::from(leaf.bytes))
             .ok_or_else(|| limit("directory leaf offset overflow"))?;
     }
-    let mut output = Vec::with_capacity(file_bytes);
-    output.extend_from_slice(MAGIC);
-    put_u16(&mut output, MAJOR);
-    put_u16(&mut output, MINOR);
-    put_u32(&mut output, HEADER_BYTES as u32);
+    let mut header = Vec::with_capacity(HEADER_BYTES);
+    header.extend_from_slice(MAGIC);
+    put_u16(&mut header, MAJOR);
+    put_u16(&mut header, MINOR);
+    put_u32(&mut header, HEADER_BYTES as u32);
     put_u32(
-        &mut output,
+        &mut header,
         u32::try_from(leaves.len()).map_err(|_| limit("root count exceeds u32"))?,
     );
     put_u32(
-        &mut output,
+        &mut header,
         u32::try_from(leaves.len()).map_err(|_| limit("leaf count exceeds u32"))?,
     );
     put_u64(
-        &mut output,
+        &mut header,
         u64::try_from(locations.len()).map_err(|_| limit("tenant count exceeds u64"))?,
     );
-    put_u64(&mut output, record_count);
-    put_u64(&mut output, HEADER_BYTES as u64);
+    put_u64(&mut header, record_count);
+    put_u64(&mut header, HEADER_BYTES as u64);
     put_u64(
-        &mut output,
+        &mut header,
         u64::try_from(root_bytes).map_err(|_| limit("root bytes exceed u64"))?,
     );
     put_u64(
-        &mut output,
+        &mut header,
         u64::try_from(leaf_start).map_err(|_| limit("leaf offset exceeds u64"))?,
     );
     put_u64(
-        &mut output,
+        &mut header,
         u64::try_from(file_bytes).map_err(|_| limit("directory bytes exceed u64"))?,
     );
     put_u32(
-        &mut output,
+        &mut header,
         u32::try_from(config.directory_leaf_bytes)
             .map_err(|_| limit("leaf byte limit exceeds u32"))?,
     );
-    put_u32(&mut output, checksum::hash(&root));
-    put_u32(&mut output, 0);
-    output.resize(HEADER_BYTES, 0);
-    let header_crc = checksum::hash(&output[..80]);
-    overwrite_u32(&mut output, 80, header_crc)?;
-    output.extend_from_slice(&root);
+    put_u32(&mut header, checksum::hash(&root));
+    put_u32(&mut header, 0);
+    header.resize(HEADER_BYTES, 0);
+    let header_crc = checksum::hash(&header[..80]);
+    overwrite_u32(&mut header, 80, header_crc)?;
+    write_all(output, &header)?;
+    write_all(output, &root)?;
     for leaf in leaves {
-        output.extend_from_slice(&leaf.bytes);
+        let encoded = encode_leaf_range(&locations[leaf.start..leaf.end])?;
+        if encoded.bytes.len() != leaf.bytes as usize
+            || checksum::hash(&encoded.bytes) != leaf.crc32
+        {
+            return Err(corrupt(
+                "directory leaf changed between planning and emission",
+            ));
+        }
+        write_all(output, &encoded.bytes)?;
     }
-    Ok(output)
+    Ok(file_bytes as u64)
+}
+
+pub(crate) fn maximum_directory_bytes(locations: &[(String, TenantLocation)]) -> Result<u64> {
+    let entries = locations.iter().try_fold(0_u64, |total, (tenant, _)| {
+        total
+            .checked_add(68_u64.saturating_add(tenant.len() as u64))
+            .ok_or_else(|| limit("maximum directory entry bytes overflow"))
+    })?;
+    let count = locations.len() as u64;
+    (HEADER_BYTES as u64)
+        .checked_add(entries)
+        .and_then(|bytes| {
+            bytes.checked_add(count.checked_mul((ROOT_ENTRY_BYTES + LEAF_HEADER_BYTES) as u64)?)
+        })
+        .ok_or_else(|| limit("maximum directory file bytes overflow"))
+}
+
+fn plan_leaves(
+    locations: &[(String, TenantLocation)],
+    config: &PagedVectorConfig,
+) -> Result<Vec<LeafPlan>> {
+    let mut plans = Vec::new();
+    let mut start = 0_usize;
+    let mut payload_bytes = 0_usize;
+    for (index, (tenant, location)) in locations.iter().enumerate() {
+        let entry = encode_leaf_entry(tenant_digest(tenant), tenant, *location)?;
+        if LEAF_HEADER_BYTES
+            .checked_add(payload_bytes)
+            .and_then(|bytes| bytes.checked_add(entry.len()))
+            .is_none_or(|bytes| bytes > config.directory_leaf_bytes)
+            && payload_bytes != 0
+        {
+            plans.push(leaf_plan(locations, start, index)?);
+            start = index;
+            payload_bytes = 0;
+        }
+        if LEAF_HEADER_BYTES + entry.len() > config.directory_leaf_bytes {
+            return Err(limit("tenant directory entry exceeds leaf byte limit"));
+        }
+        payload_bytes = payload_bytes
+            .checked_add(entry.len())
+            .ok_or_else(|| limit("tenant directory leaf bytes overflow"))?;
+    }
+    if start < locations.len() {
+        plans.push(leaf_plan(locations, start, locations.len())?);
+    }
+    Ok(plans)
+}
+
+fn leaf_plan(locations: &[(String, TenantLocation)], start: usize, end: usize) -> Result<LeafPlan> {
+    let leaf = encode_leaf_range(&locations[start..end])?;
+    Ok(LeafPlan {
+        start,
+        end,
+        first_digest: leaf.first_digest,
+        last_digest: leaf.last_digest,
+        bytes: u32::try_from(leaf.bytes.len()).map_err(|_| limit("directory leaf exceeds u32"))?,
+        entry_count: leaf.entry_count,
+        crc32: checksum::hash(&leaf.bytes),
+    })
+}
+
+fn encode_leaf_range(locations: &[(String, TenantLocation)]) -> Result<LeafBuild> {
+    let mut payload = Vec::new();
+    let mut first = None;
+    let mut last = [0_u8; 32];
+    for (tenant, location) in locations {
+        let digest = tenant_digest(tenant);
+        first.get_or_insert(digest);
+        last = digest;
+        payload.extend_from_slice(&encode_leaf_entry(digest, tenant, *location)?);
+    }
+    finish_leaf(
+        payload,
+        first.ok_or_else(|| corrupt("cannot encode an empty tenant leaf"))?,
+        last,
+        u32::try_from(locations.len()).map_err(|_| limit("tenant leaf entries exceed u32"))?,
+    )
+}
+
+fn write_all(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
+    output
+        .write_all(bytes)
+        .map_err(|value| super::corrupt(format!("artifact stream write failed: {value}")))
 }
 
 pub(crate) fn inspect_root_memory(

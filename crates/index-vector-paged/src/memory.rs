@@ -46,7 +46,7 @@ pub(crate) fn build(
 ) -> Result<IndexMemoryEstimate> {
     let source = index_deltas_memory_bytes(deltas)?;
     let mut records = MemoryEstimator::new();
-    let mut artifact = 96_u64;
+    let mut directory_work = MemoryEstimator::new();
     let mut count = 0_u64;
     for delta in deltas {
         if delta.operation != DeltaOperation::Upsert {
@@ -66,16 +66,8 @@ pub(crate) fn build(
         records.add_string_len(delta.tenant.as_str().len())?;
         records.add_string_len(delta.resource_id.as_str().len())?;
         records.add_vec_capacity(vector.len(), 4)?;
-        artifact = checked_add(
-            artifact,
-            checked_add(
-                128 + 96,
-                checked_add(
-                    to_u64(delta.resource_id.as_str().len() + 10)?,
-                    checked_mul(to_u64(vector.len())?, 4)?,
-                )?,
-            )?,
-        )?;
+        directory_work.add(320)?;
+        directory_work.add_string_len(delta.tenant.as_str().len())?;
     }
     if count > config.max_documents {
         return Err(contract("paged vector memory input exceeds document limit"));
@@ -86,7 +78,10 @@ pub(crate) fn build(
         checked_mul(records.bytes(), 3)?,
         checked_add(
             checked_mul(source, 2)?,
-            checked_add(checked_mul(artifact, 2)?, page_working)?,
+            checked_add(
+                checked_mul(directory_work.bytes(), 2)?,
+                checked_add(page_working, MAX_METADATA_BYTES as u64)?,
+            )?,
         )?,
     )?;
     IndexMemoryEstimate::new(checked_add(peak, INDEX_FIXED_V1)?, retained)
