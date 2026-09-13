@@ -1,6 +1,6 @@
 # Engine State 磁盘权威迁移验证记录
 
-状态：ADR-0113 的领域拆分和对象安全读取端口完成；ADR-0114 已批准 Knowledge 权威投影/迁移设计并完成 Observation、Evidence、Claim 在线原子投影。epoch-2 有界历史迁移、上层全量切读、完整资源治理与硬件认证仍开放。
+状态：ADR-0113 的领域拆分和对象安全读取端口完成；ADR-0114 已批准 Knowledge 权威投影/迁移设计并完成 Observation、Evidence、Claim 在线原子投影；ADR-0115 的共通受治 external-sort 进程内执行层完成。epoch-2 有界历史迁移、崩溃后 scratch 协调、上层全量切读与硬件认证仍开放。
 
 日期：2026-09-13
 
@@ -20,7 +20,9 @@ ADR-0114 先固定 Knowledge 对象键、版本/closure、coverage epoch、受�
 
 当前 coverage 仍是 epoch 1，只证明原 Resource/Claim 域。在受治的 validated-record external migration、domain/source digest 和原子 epoch-2 发布落地前，打开旧库仍不能宣称 Observation/Evidence 历史覆盖完整。
 
-ADR-0115 进一步冻结可复用受治 external sort 合同，其独立 `cognivium-external-sort` crate 已完成 checked source/policy plan 和 architecture-stable run codec 基础层。run 使用固定字节序、plan digest、count、首尾 key digest、每记录 IEEE CRC 和整 body BLAKE3；reader 先扫全部 body 核对长度、排序、CRC、digest 和 fence，通过后才允许返回第一条记录。固定 golden digest、截断/尾随/多层损坏、伪造 plan 和边界测试已通过。受治 staging/capacity owner、固定 fan-in heap merge、进程退出清理和 Knowledge projector 尚未接入，因此此基础切片不使 epoch-2 状态变为完成。
+ADR-0115 进一步冻结可复用受治 external sort 合同，其独立 `cognivium-external-sort` crate 已完成 checked source/policy plan、architecture-stable run codec 和进程内执行层。run 使用固定字节序、plan digest、count、首尾 key digest、每记录 IEEE CRC 和整 body BLAKE3；reader 先扫全部 body 核对长度、排序、CRC、digest 和 fence，通过后才允许返回第一条记录。执行层在 namespace/source 前一次准入保守操作峰值内存与同设备最坏 scratch capacity，记录使用私有精确 capacity；spill、固定 fan-in heap merge、输出 batch 和 workspace cleanup 全部有界，数据/metadata/seek/sync/remove 统一走 maintenance governor。每组输出 `fsync` 并重开完整验证后才删除输入；Reject/Identical/KeepFirst/KeepLast 跨 run 语义保持原始 ordinal。固定 golden、截断/尾随/多层损坏、伪造 plan、内存少一字节、source shape、跨 run 重复、多轮归并和资源释放测试已通过。
+
+本切片仍没有崩溃后 scratch owner marker、独占协调 capability、两遍先证后删 reconcile 和独立进程 exit 矩阵，也没有接入 Knowledge projector。当前 reader 为“验证全 run 后再返回记录”，因此 merge/visit 存在安全优先的双遍顺序读；在物理 HDD 的 30 对消融证明完成前不以虚拟盘结果降低验证或默认启用异步 I/O。以上缺口使 epoch-2 状态继续保持未完成。
 
 ## 软件验证
 
@@ -28,7 +30,7 @@ ADR-0115 进一步冻结可复用受治 external sort 合同，其独立 `cogniv
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`：通过。
 - `cargo test --workspace --all-features authority::tests`：通过；覆盖端口对象安全/替换实现、本地有限扫描、快照 pin、历史迁移、Knowledge 在线 object/closure、磁盘前任、覆盖/closure/object 损坏与存储落后 fail-closed。
 - `cargo test --workspace --all-features`：通过；覆盖所有 workspace 单元、集成、进程故障、WAL/恢复包/checkpoint/backup、HTTP/SDK 和文档测试，需显式持久报告或旧 writer 的测试按既有约定 ignored。
-- `cargo test -p cognivium-external-sort` 及 strict Clippy：通过；6 项 plan/format/golden/损坏基础测试已纳入上述全 workspace 回归。
+- `cargo test -p cognivium-external-sort` 及 strict Clippy：通过；10 项 plan/format/golden/损坏、精确容量、持久工作目录、多轮归并、跨 run 重复、资源拒绝/释放测试已纳入上述全 workspace 回归。
 - `scripts/check-architecture.sh`：通过；48 个受保护 handler 仍满足 pre-body 授权，依赖方向、安全核心和源码行数门禁通过。
 - `scripts/check-formal-docs.sh`：通过。
 - `git diff --check`：通过。
@@ -42,7 +44,7 @@ ADR-0115 进一步冻结可复用受治 external sort 合同，其独立 `cogniv
 
 - 在现有 Resource/Claim 对象安全读取端口之上补齐 batch/history/range/stream sink 与其余 durable domain，继续禁止无界结果集合。
 - 完成 Observation/Evidence/Claim 的 epoch-2 受治有界外排迁移和 domain/source coverage proof；继续投影 Memory、语义文档/派生行、Audit、Outbox 与控制 Catalog。
-- 在已验证 run codec 上完成 external-sort 的 memory/capacity/I/O workspace、固定 fan-in merge、重复策略、故障/退出清理和物理 HDD 性能门禁。
+- 为 external-sort 增加持久 owner marker、调用方独占协调 capability、两遍先证后删 startup reconcile、逐 I/O 故障/独立进程退出矩阵，并完成双遍验证 I/O 消融和物理 HDD 性能门禁。
 - 查询复核、TTL、Outbox、索引 build/rebuild 和 verify 不再读取全历史 Engine 集合。
 - record codec 在 decode 前提供 architecture-stable peak/retained plan；State 窗口和 compiled generation 由进程父预算治理，所有准入位于 WAL 前。
 - 恢复只协调 storage watermark 之后的 tail，再从磁盘 bootstrap 有界 control window；超内存数据库可 open/query/write/checkpoint。
