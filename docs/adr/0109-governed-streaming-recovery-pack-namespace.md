@@ -1,6 +1,6 @@
 # ADR-0109：恢复包namespace流式扫描与元数据治理
 
-- 状态：Accepted；按本设计顺序实施
+- 状态：Implemented；软件与持久虚拟盘门禁通过，物理HDD和原生ARM64门禁开放
 - 日期：2026-09-13
 - 关联：ADR-0058、0059、0064、0072、0073、0108；HDD最终设计第12.2、14.5、16.2节
 
@@ -100,3 +100,7 @@ x86-64与ARM64必须执行相同名称解析、排序无关fold、故障、格�
 3. 将reader verified open及reconcile两遍状态机接入同一scanner。
 4. 补齐Engine metrics、资源错误映射、全部故障/并发/恢复测试。
 5. 完整门禁后在clean revision和`/dev-data`生成报告并更新正式文档；物理HDD与native ARM64保持开放。
+
+## 实施记录
+
+实现提交`63392534b266450741dd77588b185595f0515a73`按本设计新增独立namespace模块、O(1) inventory、64-entry metadata量子、verified open、两遍reconcile、Engine指标与Backpressure映射。workspace全特性测试、strict Clippy、架构和正式文档门禁通过；详细故障证据、持久ext4的64/4,096/65,536项30对A/B、报告摘要和开放硬件门禁见[恢复包命名空间验证记录](../RECOVERY_PACK_NAMESPACE_VERIFICATION.md)。
