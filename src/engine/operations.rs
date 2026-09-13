@@ -130,6 +130,7 @@ impl Database {
         })?;
         let artifact_load_memory = self.artifact_store.load_memory_snapshot();
         let artifact_capacity = self.artifact_store.capacity_snapshot();
+        let recovery_pack_capacity = self.recovery_pack_capacity.snapshot();
         let index_provider_memory = self.index_memory.snapshot();
         let paged_vector_query_memory = self.paged_vector_query_memory.snapshot();
         let paged_vector_io = self.paged_vector_metrics.snapshot();
@@ -342,6 +343,15 @@ impl Database {
                 .metrics
                 .recovery_pack_reclaim_pending
                 .load(Ordering::Relaxed),
+            recovery_pack_namespace_capacity_admissions_total: recovery_pack_capacity
+                .namespace_admissions,
+            recovery_pack_growth_capacity_admissions_total: recovery_pack_capacity
+                .growth_admissions,
+            recovery_pack_capacity_rejections_total: recovery_pack_capacity.rejections,
+            recovery_pack_capacity_last_growth_required_bytes: recovery_pack_capacity
+                .last_growth_required_bytes,
+            recovery_pack_capacity_max_growth_required_bytes: recovery_pack_capacity
+                .max_growth_required_bytes,
             index_rebuild_pending,
             index_rebuild_oldest_lag,
             ready: self.is_ready(),
@@ -562,6 +572,7 @@ impl Database {
                 &self.storage,
                 self.resource_governor.device_io(),
                 &self.page_codecs,
+                &self.recovery_pack_capacity,
             )?;
             let anchor = recovery_pack::anchor_from_descriptor(&published.descriptor)?;
             let publication = wal.advance_retention(anchor)?;

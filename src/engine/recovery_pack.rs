@@ -147,9 +147,16 @@ pub(super) fn publish(
 }
 
 pub(super) fn provider_error(error: StableError) -> Error {
-    Error::RecoveryRequired {
-        code: error.code,
-        message: error.message,
+    if error.code == "DEVICE_CAPACITY" {
+        Error::Backpressure {
+            code: error.code,
+            message: error.message,
+        }
+    } else {
+        Error::RecoveryRequired {
+            code: error.code,
+            message: error.message,
+        }
     }
 }
 

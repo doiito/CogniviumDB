@@ -24,6 +24,8 @@ pub struct RecoveryPackConfig {
     pub compression: PackCompression,
     #[serde(default = "default_compression_probe")]
     pub compression_probe: CompressionProbeKey,
+    #[serde(default = "default_capacity_emergency_reserve_bytes")]
+    pub capacity_emergency_reserve_bytes: u64,
 }
 
 impl Default for RecoveryPackConfig {
@@ -38,6 +40,7 @@ impl Default for RecoveryPackConfig {
             min_compression_savings_bytes: 64,
             compression: PackCompression::Raw,
             compression_probe: default_compression_probe(),
+            capacity_emergency_reserve_bytes: default_capacity_emergency_reserve_bytes(),
         }
     }
 }
@@ -64,6 +67,7 @@ impl RecoveryPackConfig {
             || self.min_compression_savings_bytes > self.page_decoded_bytes
             || self.compression_probe.id == 0
             || self.compression_probe.version == 0
+            || self.capacity_emergency_reserve_bytes == 0
         {
             return Err(StableError::new(
                 "RECOVERY_PACK_INVALID_CONFIG",
@@ -77,4 +81,8 @@ impl RecoveryPackConfig {
 
 const fn default_compression_probe() -> CompressionProbeKey {
     CompressionProbeKey::sampled_correlation()
+}
+
+const fn default_capacity_emergency_reserve_bytes() -> u64 {
+    crate::DEFAULT_RECOVERY_PACK_CAPACITY_EMERGENCY_RESERVE_BYTES
 }

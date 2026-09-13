@@ -550,6 +550,71 @@ fn storage_checkpoint_capacity_rejection_is_retryable_and_keeps_database_ready()
 }
 
 #[test]
+fn recovery_pack_capacity_rejection_keeps_wal_anchor_and_retries() {
+    const STORAGE_HEADROOM: u64 = 24 * 1024 * 1024 * 1024;
+    const RECOVERY_EMERGENCY: u64 = 32 * 1024 * 1024 * 1024;
+
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let mut config = DatabaseConfig::new(root.path().join("database"));
+    config.storage.storage_capacity_emergency_reserve_bytes = 1;
+    config.recovery.pack.capacity_emergency_reserve_bytes = RECOVERY_EMERGENCY;
+    let db = Database::open(config).unwrap();
+    db.ingest("tenant-recovery-capacity", "capacity-write", input())
+        .unwrap();
+    let before = db.metrics().unwrap();
+    let filesystem = cognivium_resource_governor::filesystem_capacity(&db.config.data_dir).unwrap();
+    assert!(filesystem.available_bytes > STORAGE_HEADROOM);
+    let held_bytes = filesystem.available_bytes - STORAGE_HEADROOM;
+    let held = db
+        .resource_governor
+        .device_io()
+        .reserve_capacity(filesystem.available_bytes, held_bytes, 0)
+        .unwrap();
+
+    assert!(matches!(
+        db.checkpoint(),
+        Err(Error::Backpressure { code, .. }) if code == "DEVICE_CAPACITY"
+    ));
+    let rejected = db.metrics().unwrap();
+    assert!(db.is_ready());
+    assert_eq!(rejected.commit_seq, before.commit_seq);
+    assert_eq!(rejected.wal.head, before.wal.head);
+    assert_eq!(rejected.wal.retention_anchor, before.wal.retention_anchor);
+    assert_eq!(
+        rejected.recovery_pack_namespace_capacity_admissions_total,
+        0
+    );
+    assert_eq!(rejected.recovery_pack_growth_capacity_admissions_total, 0);
+    assert_eq!(rejected.recovery_pack_capacity_rejections_total, 1);
+    assert_eq!(
+        rejected.resource_governor.device_io.capacity.reserved_bytes,
+        held_bytes
+    );
+
+    drop(held);
+    let checkpoint = db.checkpoint().unwrap();
+    assert_eq!(checkpoint.commit_seq, before.commit_seq);
+    let completed = db.metrics().unwrap();
+    assert_eq!(
+        completed.wal.retention_anchor.unwrap().commit_seq,
+        before.commit_seq
+    );
+    assert_eq!(
+        completed.recovery_pack_namespace_capacity_admissions_total,
+        1
+    );
+    assert!(completed.recovery_pack_growth_capacity_admissions_total > 0);
+    assert_eq!(
+        completed
+            .resource_governor
+            .device_io
+            .capacity
+            .reserved_bytes,
+        0
+    );
+}
+
+#[test]
 fn pinned_index_generation_capacity_rejection_is_atomic_and_retryable() {
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let mut config = DatabaseConfig::new(root.path().join("database"));
@@ -684,6 +749,19 @@ fn zero_storage_capacity_reserve_rejects_before_database_directory_creation() {
     let directory = root.path().join("database");
     let mut config = DatabaseConfig::new(&directory);
     config.storage.storage_capacity_emergency_reserve_bytes = 0;
+    assert!(matches!(
+        Database::open(config),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(!directory.exists());
+}
+
+#[test]
+fn zero_recovery_pack_capacity_reserve_rejects_before_database_directory_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("database");
+    let mut config = DatabaseConfig::new(&directory);
+    config.recovery.pack.capacity_emergency_reserve_bytes = 0;
     assert!(matches!(
         Database::open(config),
         Err(Error::InvalidInput(_))

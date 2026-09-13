@@ -45,7 +45,7 @@ use cognivium_query::{
     PhysicalPlanner, PredicateOperator, QueryStatistics, RelationshipAccessStrategy,
     RelationshipKind, RelationshipSeekCandidate, StatisticsProvider, StatisticsSource,
 };
-use cognivium_recovery_pack_local::RecoveryPackConfig;
+use cognivium_recovery_pack_local::{RecoveryPackCapacityCounters, RecoveryPackConfig};
 use cognivium_resource_governor::{IoContext, ResourceGovernor, ResourceGovernorConfig};
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
@@ -353,6 +353,11 @@ pub struct MetricsSnapshot {
     pub recovery_pack_reclaimed_files_total: u64,
     pub recovery_pack_reclaimed_bytes_total: u64,
     pub recovery_pack_reclaim_pending: u64,
+    pub recovery_pack_namespace_capacity_admissions_total: u64,
+    pub recovery_pack_growth_capacity_admissions_total: u64,
+    pub recovery_pack_capacity_rejections_total: u64,
+    pub recovery_pack_capacity_last_growth_required_bytes: u64,
+    pub recovery_pack_capacity_max_growth_required_bytes: u64,
     pub index_rebuild_pending: usize,
     pub index_rebuild_oldest_lag: u64,
     pub ready: bool,
@@ -519,6 +524,7 @@ pub struct Database {
     wal: Mutex<Wal>,
     wal_health: cognivium_wal::WalHealth,
     recovery_stats: RecoveryStats,
+    recovery_pack_capacity: RecoveryPackCapacityCounters,
     resource_governor: ResourceGovernor,
     page_codecs: PageCodecRuntime,
     device_io_runtime: DatabaseRuntime,
@@ -822,6 +828,7 @@ impl Database {
             wal: Mutex::new(wal),
             wal_health,
             recovery_stats,
+            recovery_pack_capacity: RecoveryPackCapacityCounters::default(),
             resource_governor,
             page_codecs,
             device_io_runtime: runtime,

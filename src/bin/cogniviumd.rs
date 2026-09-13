@@ -81,6 +81,8 @@ mod cli_tests {
             "805306368",
             "--backup-capacity-emergency-reserve-bytes",
             "671088640",
+            "--recovery-pack-capacity-emergency-reserve-bytes",
+            "704643072",
             "--wal-capacity-emergency-reserve-bytes",
             "536870912",
             "--paged-vector-query-memory-bytes",
@@ -129,6 +131,10 @@ mod cli_tests {
         );
         assert_eq!(config.index_artifact_emergency_reserve_bytes, 805_306_368);
         assert_eq!(config.backup_capacity_emergency_reserve_bytes, 671_088_640);
+        assert_eq!(
+            config.recovery.pack.capacity_emergency_reserve_bytes,
+            704_643_072
+        );
         assert_eq!(config.wal.capacity_emergency_reserve_bytes, 536_870_912);
         let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
@@ -181,6 +187,8 @@ mod cli_tests {
             "32",
             "--recovery-pack-min-compression-savings-bytes",
             "128",
+            "--recovery-pack-capacity-emergency-reserve-bytes",
+            "805306368",
         ])
         .unwrap();
         let Command::Checkpoint { data_dir, storage } = cli.command else {
@@ -197,8 +205,18 @@ mod cli_tests {
                 pack.max_directory_entries,
                 pack.max_expansion_ratio,
                 pack.min_compression_savings_bytes,
+                pack.capacity_emergency_reserve_bytes,
             ),
-            (131_072, 1_048_576, 1_073_741_824, 1_000_000, 4096, 32, 128)
+            (
+                131_072,
+                1_048_576,
+                1_073_741_824,
+                1_000_000,
+                4096,
+                32,
+                128,
+                805_306_368
+            )
         );
         assert!(pack.validate().is_ok());
 
@@ -551,6 +569,12 @@ struct StorageTuning {
     recovery_pack_max_file_bytes: u64,
     #[arg(
         long,
+        env = "COGNIVIUM_RECOVERY_PACK_CAPACITY_EMERGENCY_RESERVE_BYTES",
+        default_value_t = 1024_u64 * 1024 * 1024
+    )]
+    recovery_pack_capacity_emergency_reserve_bytes: u64,
+    #[arg(
+        long,
         env = "COGNIVIUM_RECOVERY_PACK_MAX_RECORDS",
         default_value_t = 1_000_000_000
     )]
@@ -841,6 +865,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 index_artifact_max_generation_bytes = storage.index_artifact_max_generation_bytes,
                 index_artifact_emergency_reserve_bytes = storage.index_artifact_emergency_reserve_bytes,
                 backup_capacity_emergency_reserve_bytes = storage.backup_capacity_emergency_reserve_bytes,
+                recovery_pack_capacity_emergency_reserve_bytes = storage.recovery_pack_capacity_emergency_reserve_bytes,
                 wal_capacity_emergency_reserve_bytes = storage.wal_capacity_emergency_reserve_bytes,
                 paged_vector_query_memory_bytes = storage.paged_vector_query_memory_bytes,
                 paged_fulltext_query_memory_bytes = storage.paged_fulltext_query_memory_bytes,
@@ -939,6 +964,8 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.recovery.pack.page_decoded_bytes = tuning.recovery_pack_page_bytes;
     config.recovery.pack.max_record_bytes = tuning.recovery_pack_max_record_bytes;
     config.recovery.pack.max_file_bytes = tuning.recovery_pack_max_file_bytes;
+    config.recovery.pack.capacity_emergency_reserve_bytes =
+        tuning.recovery_pack_capacity_emergency_reserve_bytes;
     config.recovery.pack.max_records = tuning.recovery_pack_max_records;
     config.recovery.pack.max_directory_entries = tuning.recovery_pack_max_directory_entries;
     config.recovery.pack.max_expansion_ratio = tuning.recovery_pack_max_expansion_ratio;

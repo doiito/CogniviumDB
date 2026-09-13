@@ -1,6 +1,7 @@
 //! Bounded sequential recovery packs with immutable durable publication.
 #![forbid(unsafe_code)]
 
+mod capacity;
 mod config;
 mod files;
 mod format;
@@ -10,6 +11,11 @@ mod reclaim;
 mod resources;
 mod writer;
 
+pub use capacity::{
+    DEFAULT_RECOVERY_PACK_CAPACITY_EMERGENCY_RESERVE_BYTES, RecoveryPackCapacityCounters,
+    RecoveryPackCapacitySnapshot, RecoveryPackGrowthCapacityPlan,
+    RecoveryPackNamespaceCapacityPlan,
+};
 pub use config::{PackCompression, RecoveryPackConfig};
 #[cfg(any(test, feature = "fault-injection"))]
 pub use model::{FaultAction, FaultController, FaultPoint};

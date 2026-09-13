@@ -56,6 +56,119 @@ fn legacy_config_without_probe_uses_the_stable_builtin() {
     assert_eq!(decoded, expected);
 }
 
+#[test]
+fn legacy_config_without_capacity_reserve_uses_the_safe_default() {
+    let expected = RecoveryPackConfig::default();
+    let mut value = serde_json::to_value(&expected).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("capacity_emergency_reserve_bytes");
+    let decoded: RecoveryPackConfig = serde_json::from_value(value).unwrap();
+    assert_eq!(decoded, expected);
+}
+
+#[test]
+fn capacity_rejection_precedes_namespace_and_growth_retries_after_release() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let directory = root.path().join("recovery");
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let codecs = codec_runtime(16 * 1024 * 1024);
+    let counters = RecoveryPackCapacityCounters::default();
+    let held = governor
+        .reserve_capacity(u64::MAX, u64::MAX - 1, 0)
+        .unwrap();
+    let mut consumed = false;
+    let error = publish_with_resources(
+        &directory,
+        &RecoveryPackConfig::default(),
+        1,
+        RecoveryPackResources::new(&governor, IoContext::maintenance(), &codecs)
+            .with_capacity_counters(&counters),
+        |_| {
+            consumed = true;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "DEVICE_CAPACITY");
+    assert!(error.retryable);
+    assert!(!consumed);
+    assert!(!directory.exists());
+    assert_eq!(counters.snapshot().namespace_admissions, 0);
+    assert_eq!(counters.snapshot().rejections, 1);
+    drop(held);
+    assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+
+    let config = RecoveryPackConfig {
+        page_decoded_bytes: 128 * 1024,
+        max_record_bytes: 128 * 1024,
+        capacity_emergency_reserve_bytes: 1,
+        ..Default::default()
+    };
+    let mut growth_owner = None;
+    let payload = vec![b'x'; 128 * 1024];
+    let error = publish_with_resources(
+        &directory,
+        &config,
+        1,
+        RecoveryPackResources::new(&governor, IoContext::maintenance(), &codecs)
+            .with_capacity_counters(&counters),
+        |sink| {
+            growth_owner = Some(
+                governor
+                    .reserve_capacity(u64::MAX, u64::MAX - 2 * 1024 * 1024 * 1024, 0)
+                    .unwrap(),
+            );
+            sink(1, &payload)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "DEVICE_CAPACITY");
+    assert!(error.retryable);
+    assert!(directory.exists());
+    assert!(fs::read_dir(&directory).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with('.')
+    }));
+    let failed = counters.snapshot();
+    assert_eq!(failed.namespace_admissions, 1);
+    assert_eq!(failed.growth_admissions, 0);
+    assert!(failed.rejections >= 2);
+    drop(growth_owner.take());
+    assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+    reconcile_with_governor(
+        &directory,
+        None,
+        &config,
+        &governor,
+        IoContext::maintenance(),
+    )
+    .unwrap();
+
+    let published = publish_with_resources(
+        &directory,
+        &config,
+        1,
+        RecoveryPackResources::new(&governor, IoContext::maintenance(), &codecs)
+            .with_capacity_counters(&counters),
+        |sink| sink(1, &payload),
+    )
+    .unwrap();
+    assert_eq!(
+        verify(&directory, &published.descriptor, &config)
+            .unwrap()
+            .descriptor
+            .record_count,
+        1
+    );
+    assert!(counters.snapshot().growth_admissions > 0);
+    assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+}
+
 #[derive(Debug)]
 struct RejectingCompressionProbe;
 
@@ -410,17 +523,22 @@ fn visitor_failure_is_propagated_and_descriptor_path_is_strict() {
 fn all_publication_errors_and_unwinds_return_no_receipt_and_later_pack_is_valid() {
     for action in [FaultAction::Error, FaultAction::Panic] {
         for point in FaultPoint::ALL {
-            let root = tempfile::tempdir().unwrap();
+            let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
             let directory = root.path().join("recovery");
             let controller = FaultController::default();
+            let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+            let codecs = codec_runtime(16 * 1024 * 1024);
+            let counters = RecoveryPackCapacityCounters::default();
             controller.arm(point, 1, action).unwrap();
             let result = catch_unwind(AssertUnwindSafe(|| {
-                publish_with_faults(
+                publish_with_faults_and_resources(
                     &directory,
                     &RecoveryPackConfig::default(),
                     1,
                     |v| v(1, b"record"),
                     controller.clone(),
+                    RecoveryPackResources::new(&governor, IoContext::maintenance(), &codecs)
+                        .with_capacity_counters(&counters),
                 )
             }));
             match action {
@@ -429,10 +547,18 @@ fn all_publication_errors_and_unwinds_return_no_receipt_and_later_pack_is_valid(
                 FaultAction::Exit => unreachable!(),
             }
             assert!(controller.was_triggered(), "{point:?}");
-            let published = publish_values(
+            assert_eq!(
+                governor.snapshot().unwrap().capacity.reserved_bytes,
+                0,
+                "{point:?}"
+            );
+            let published = publish_with_resources(
                 &directory,
                 &RecoveryPackConfig::default(),
-                &[b"retry".to_vec()],
+                1,
+                RecoveryPackResources::new(&governor, IoContext::maintenance(), &codecs)
+                    .with_capacity_counters(&counters),
+                |sink| sink(1, b"retry"),
             )
             .unwrap();
             verify(
@@ -441,6 +567,7 @@ fn all_publication_errors_and_unwinds_return_no_receipt_and_later_pack_is_valid(
                 &RecoveryPackConfig::default(),
             )
             .unwrap();
+            assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
         }
     }
 }

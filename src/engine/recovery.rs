@@ -3,7 +3,7 @@ use super::*;
 use cognivium_common::{StableError, ordinal_proof::OrdinalProofTable, stream_io::DigestWriter};
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_recovery_pack_local::{
-    PackDescriptor, RecoveryPackCodecUsage, RecoveryPackResources,
+    PackDescriptor, RecoveryPackCapacityCounters, RecoveryPackCodecUsage, RecoveryPackResources,
 };
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use cognivium_storage_api::{SnapshotReader, SnapshotRow};
@@ -524,6 +524,7 @@ pub(super) fn publish_checkpoint_pack(
     storage: &LocalStorage,
     device_io: &DeviceIoGovernor,
     page_codecs: &PageCodecRuntime,
+    capacity_counters: &RecoveryPackCapacityCounters,
 ) -> Result<cognivium_recovery_pack_local::PublishedPack> {
     if expected.head == 0 {
         return Err(Error::InvalidInput(
@@ -534,7 +535,8 @@ pub(super) fn publish_checkpoint_pack(
         &config.data_dir,
         &config.recovery.pack,
         expected.head,
-        RecoveryPackResources::new(device_io, IoContext::maintenance(), page_codecs),
+        RecoveryPackResources::new(device_io, IoContext::maintenance(), page_codecs)
+            .with_capacity_counters(capacity_counters),
         #[cfg(feature = "fault-injection")]
         config.recovery_pack_faults.clone(),
         |sink| {

@@ -1,6 +1,8 @@
 use crate::{
     PackCompression, PackDescriptor, PublishedPack, RecoveryPackCodecUsage, RecoveryPackConfig,
-    RecoveryPackResources, files,
+    RecoveryPackResources,
+    capacity::{CapacityWriter, reserve_namespace},
+    files,
     format::{self, FileHeader, PageHeader},
     model::{FaultPoint, Hooks},
 };
@@ -149,6 +151,18 @@ fn publish_inner(
             .prepare(key, maximum_decoded(config))
             .map_err(codec_error)?;
     }
+    let parent = directory
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    files::ensure_directory(parent)?;
+    let namespace_capacity = reserve_namespace(
+        parent,
+        config.capacity_emergency_reserve_bytes,
+        resources.device_io,
+        resources.context,
+        resources.capacity_counters,
+    )?;
     let (inventory, created) =
         files::prepare(directory, config, resources.device_io, resources.context)?;
     if created {
@@ -165,7 +179,16 @@ fn publish_inner(
         .map_err(format::io_error)?;
     hooks.hit(FaultPoint::TemporaryCreated)?;
     let governed = GovernedWriter::new(&mut file, resources.device_io.clone(), resources.context);
-    let mut digesting = DigestingWriter::new(BufWriter::with_capacity(64 * 1024, governed));
+    let capacity = CapacityWriter::new(
+        governed,
+        directory,
+        resources.device_io,
+        resources.context,
+        config.capacity_emergency_reserve_bytes,
+        namespace_capacity.allocation_unit_bytes(),
+        resources.capacity_counters,
+    );
+    let mut digesting = DigestingWriter::new(BufWriter::with_capacity(64 * 1024, capacity));
     let file_header = format::file_header(FileHeader {
         page_target: config.page_decoded_bytes as u32,
         first_seq: u64::from(last_commit_seq > 0),
@@ -214,6 +237,7 @@ fn publish_inner(
     hooks.hit(FaultPoint::BeforeDirectorySync)?;
     files::sync_directory(directory, resources.device_io, resources.context)?;
     hooks.hit(FaultPoint::DirectorySynced)?;
+    drop(namespace_capacity);
     Ok(PublishedPack {
         path: final_path,
         descriptor: PackDescriptor {
