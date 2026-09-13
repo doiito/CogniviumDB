@@ -32,4 +32,6 @@
 - 记录 heap ownership、RSS、page cache 与 cgroup peak；完成真实 HDD cold/warm、混合干扰、30 对性能与长稳。
 - 当前提交在原生 Linux x86-64 与 ARM64 执行同一 correctness、故障、E2E、portable/auto CRC 和双向备份恢复门禁。远端原生 CI 仍受账户 Billing 限制，不能计为通过。
 
+推送后的 GitHub Actions run `34744936164` 绑定提交 `d33bc3d3673c11f53e1fabd73d204b33575087cc`。`audit`、`quality-x86-64`、`quality-arm64` 均为零 steps，平台注释明确说明近期账户付款失败或消费额度不足；跨架构 job 因依赖项失败而 skipped。这是外部执行资源阻塞，不是测试失败，也不能作为原生双架构通过证据；恢复 Billing 后必须在同一提交重跑。
+
 在上述门禁全部完成前，需求状态保持 Partial。尤其不能将“State 已模块化”解释为“State 已磁盘化”或“整库已达到超内存生产认证”。
