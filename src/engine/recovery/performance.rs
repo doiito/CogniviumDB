@@ -1,4 +1,5 @@
 //! Opt-in component A/B plus full Engine open; no cold-HDD or global RSS claim.
+use super::proof_memory::CANONICAL_BUFFER_BYTES;
 use super::*;
 use cognivium_recovery_pack_local::PackCompression;
 use cognivium_testkit::benchmark::{

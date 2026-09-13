@@ -1,5 +1,6 @@
+use super::proof_memory::CANONICAL_BUFFER_BYTES;
 use super::*;
-use cognivium_storage_api::SnapshotBatchVisitor;
+use cognivium_storage_api::{SnapshotBatchVisitor, SnapshotReader, SnapshotRow};
 use std::io::Write;
 
 fn request(seq: u64) -> ResourceWriteRequest {
