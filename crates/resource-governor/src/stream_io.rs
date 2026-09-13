@@ -1,5 +1,5 @@
 //! Format-neutral, bounded synchronous I/O helpers.
-use std::io::{self, IoSlice, Read, Write};
+use std::io::{self, IoSlice, Read, Seek, SeekFrom, Write};
 
 use cognivium_common::{Result, StableError};
 
@@ -91,6 +91,38 @@ impl<W: Write> Write for GovernedWriter<W> {
     }
 }
 
+impl<W: Seek> Seek for GovernedWriter<W> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        let permit = self
+            .governor
+            .acquire_default(IoRequest::metadata(
+                self.context.class,
+                self.context.workload,
+            ))
+            .map_err(stable_io_error)?;
+        let result = loop {
+            match self.inner.seek(position) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                result => break result,
+            }
+        };
+        match result {
+            Ok(offset) => {
+                permit
+                    .finish(0, IoOutcome::Success)
+                    .map_err(stable_io_error)?;
+                Ok(offset)
+            }
+            Err(error) => {
+                permit
+                    .finish(0, IoOutcome::Failed)
+                    .map_err(stable_io_error)?;
+                Err(error)
+            }
+        }
+    }
+}
+
 impl<R> GovernedReader<R> {
     pub fn new(inner: R, governor: DeviceIoGovernor, context: IoContext) -> Self {
         Self {
@@ -133,6 +165,38 @@ impl<R: Read> Read for GovernedReader<R> {
                     .finish(read as u64, IoOutcome::Success)
                     .map_err(stable_io_error)?;
                 Ok(read)
+            }
+            Err(error) => {
+                permit
+                    .finish(0, IoOutcome::Failed)
+                    .map_err(stable_io_error)?;
+                Err(error)
+            }
+        }
+    }
+}
+
+impl<R: Seek> Seek for GovernedReader<R> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        let permit = self
+            .governor
+            .acquire_default(IoRequest::metadata(
+                self.context.class,
+                self.context.workload,
+            ))
+            .map_err(stable_io_error)?;
+        let result = loop {
+            match self.inner.seek(position) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                result => break result,
+            }
+        };
+        match result {
+            Ok(offset) => {
+                permit
+                    .finish(0, IoOutcome::Success)
+                    .map_err(stable_io_error)?;
+                Ok(offset)
             }
             Err(error) => {
                 permit
@@ -692,6 +756,38 @@ mod tests {
         );
         assert_eq!(snapshot.classes[&IoClass::Bulk].failed_total, 1);
         assert_eq!(snapshot.classes[&IoClass::Interactive].failed_total, 1);
+        assert_eq!(snapshot.inflight_operations, 0);
+        assert_eq!(snapshot.inflight_bytes, 0);
+    }
+
+    #[test]
+    fn governed_seek_retries_and_accounts_as_metadata() {
+        let governor = governor();
+        let mut writer = GovernedWriter::new(
+            io::Cursor::new(vec![b'_'; 4]),
+            governor.clone(),
+            IoContext::maintenance(),
+        );
+        assert_eq!(writer.seek(SeekFrom::Start(2)).unwrap(), 2);
+        writer.write_all(b"Z").unwrap();
+        assert_eq!(writer.into_inner().into_inner(), b"__Z_");
+
+        let mut reader = GovernedReader::new(
+            io::Cursor::new(b"abcd"),
+            governor.clone(),
+            IoContext::bulk(),
+        );
+        assert_eq!(reader.seek(SeekFrom::End(-2)).unwrap(), 2);
+        let mut byte = [0; 1];
+        reader.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"c");
+
+        let snapshot = governor.snapshot().unwrap();
+        assert_eq!(
+            snapshot.classes[&IoClass::Maintenance].metadata_admitted_total,
+            1
+        );
+        assert_eq!(snapshot.classes[&IoClass::Bulk].metadata_admitted_total, 1);
         assert_eq!(snapshot.inflight_operations, 0);
         assert_eq!(snapshot.inflight_bytes, 0);
     }

@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 
 /// A buffered writer over caller-owned memory. Buffered bytes are only
 /// committed by `flush`/`finish`; drop deliberately performs no hidden I/O.
@@ -94,6 +94,13 @@ impl<W: Write> Write for BorrowedBufWriter<'_, W> {
     }
 }
 
+impl<W: Write + Seek> Seek for BorrowedBufWriter<'_, W> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.flush_buffer()?;
+        self.inner.seek(position)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +182,17 @@ mod tests {
             writer.write_all(b"abc").unwrap();
         }
         assert!(destination.is_empty());
+    }
+
+    #[test]
+    fn seek_flushes_buffered_bytes_before_repositioning() {
+        let mut buffer = [0; 8];
+        let destination = io::Cursor::new(vec![b'_'; 6]);
+        let mut writer = BorrowedBufWriter::new(destination, &mut buffer).unwrap();
+        writer.write_all(b"abcd").unwrap();
+        assert_eq!(writer.seek(SeekFrom::Start(1)).unwrap(), 1);
+        writer.write_all(b"Z").unwrap();
+        let destination = writer.finish().unwrap();
+        assert_eq!(destination.into_inner(), b"aZcd__");
     }
 }
