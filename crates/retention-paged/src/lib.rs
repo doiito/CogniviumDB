@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod build;
 pub mod format;
 pub mod query;
 mod source;
