@@ -107,7 +107,9 @@ commit_marker[8]
 
 整数使用 little-endian。格式版本不匹配会拒绝打开。恢复先校验 sealed segment 链和 checkpoint，再从 checkpoint watermark 之后重放 WAL。只容忍 current segment 末尾的不完整写；sealed segment 或中部的校验错误使打开失败。具体格式和发布顺序见 [STORAGE_FORMAT.md](STORAGE_FORMAT.md)。
 
-WAL 恢复内存由独立 `WalRecoveryMemory` capability 管理，但其 child 派生自 Database 的进程 retained-memory 父池。每段 reader buffer 和每个原始 frame 在分配前准入；reservation 随不可复制 frame 的所有权移动，因此 streaming 为 reader+单 frame 常数峰值，compatibility collection 则按实际保留 frame 增长并在硬上限失败。首遍 proof、二遍 pack+tail replay、verify、backup 目标校验与 checkpoint 使用同一 capability；standalone WAL API 按 `WalConfig` 建立独立有界账本。该边界不覆盖 JSON 解码后的完整 `DurableRecord` collection、Engine `State`、恢复证明表或 allocator RSS，详见 [WAL 恢复内存验证](WAL_RECOVERY_MEMORY_VERIFICATION.md)。
+WAL 恢复内存由独立 `WalRecoveryMemory` capability 管理，但其 child 派生自 Database 的进程 retained-memory 父池。每段 reader buffer 和每个原始 frame 在分配前准入；reservation 随不可复制 frame 的所有权移动，因此 streaming 为 reader+单 frame 常数峰值，compatibility collection 则按实际保留 frame 增长并在硬上限失败。首遍 proof、二遍 pack+tail replay、verify、backup 目标校验与 checkpoint 使用同一 capability；standalone WAL API 按 `WalConfig` 建立独立有界账本。详见 [WAL 恢复内存验证](WAL_RECOVERY_MEMORY_VERIFICATION.md)。
+
+恢复证明另由 `RecoveryProofMemory` capability 管理：prefix 与 WAL tail 的页目录/digest page 共享动态 child，单一 8 KiB 规范化缓冲在 proof 生命周期复用；Database open 与 checkpoint post-publication proof 共用一个累计 capability。页和缓冲都先 reservation 再 fallible allocation，逻辑 proof 上限与进程父级竞争错误保持不同语义。协调、proof 算法和 proof 内存分别位于 `recovery.rs`、`recovery/proof.rs` 与 `recovery/proof_memory.rs`。这两个 capability 仍不覆盖 JSON 解码后的完整 `DurableRecord` collection、Engine `State`、Manifest 工作集或 allocator RSS，详见[恢复证明内存验证](RECOVERY_PROOF_MEMORY_VERIFICATION.md)。
 
 ## 并发与一致性
 

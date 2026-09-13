@@ -1,6 +1,6 @@
 # ADR-0112：父级统辖的分页恢复证明内存
 
-- 状态：Accepted；按本设计顺序实施
+- 状态：Implemented；软件门禁与 x86-64 持久 ext4 CPU 消融通过，产品级 HDD/全进程/原生双架构门禁开放
 - 日期：2026-09-13
 - 关联：ADR-0046、0057、0058、0059、0080、0081、0111；HDD 最终设计第 13.1、13.3、16.1、18 节
 
@@ -97,3 +97,5 @@ x86-64 与 ARM64 必须运行相同 proof 边界、父子竞争、canonical dige
 3. 拆分 recovery 模块，实现 `RecoveryProofMemory`、父级注入、错误语义与指标。
 4. 补齐 Engine 竞争/重试、checkpoint/verify/backup/进程恢复和 E2E。
 5. 软件门禁通过后在 clean revision 运行消融和 `/dev-data` 完整恢复报告，再更新正式文档；Engine State、物理 HDD 和当前提交原生双架构证据保持开放。
+
+实现与证据见[恢复证明内存治理验证记录](../RECOVERY_PROOF_MEMORY_VERIFICATION.md)。本 ADR 的 capability、common primitive、模块拆分、故障语义、指标及 CPU 消融已经落地；验证记录列出的物理 HDD、完整 Engine/cgroup 和当前提交原生 ARM64 项仍是产品硬门禁，状态不得外推为整库生产认证。

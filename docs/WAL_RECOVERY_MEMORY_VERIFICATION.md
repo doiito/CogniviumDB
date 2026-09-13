@@ -22,7 +22,7 @@ Database 从进程 retained-memory 父池派生默认 128 MiB、最大 1 GiB 的
 
 `RecoveredFrame` 有意不实现 `Clone`，否则调用方可复制 payload 而 reservation 仍只有一个 owner。显式 collecting API 的 reservation 覆盖 payload 和几何增长 spare，并在 push 前 `try_reserve`；达到 hard limit 时整个局部 collection 展开释放。独立 WAL API 使用配置值建立 standalone budget，生产 Engine 必须走显式 resources 入口，能力 limit 与配置不一致会失败关闭。
 
-指标公开 reader/frame admissions、delivered frames、rejections、allocation failures、最大 frame request 以及 memory used/peak/limit。计量是保守 allocation ownership，不等同 allocator RSS/cgroup；JSON 解码后的 `Vec<DurableRecord>`、Engine `State`、恢复证明表与 Manifest 工作集不在本 ADR 的覆盖范围。
+指标公开 reader/frame admissions、delivered frames、rejections、allocation failures、最大 frame request 以及 memory used/peak/limit。计量是保守 allocation ownership，不等同 allocator RSS/cgroup；JSON 解码后的 `Vec<DurableRecord>`、Engine `State` 与 Manifest 工作集不在本 ADR 的覆盖范围。恢复证明表和 canonical scratch 已由 ADR-0112 的独立 child 接续治理，见[恢复证明内存验证](RECOVERY_PROOF_MEMORY_VERIFICATION.md)。
 
 ## 正确性、故障与集成证据
 
@@ -65,6 +65,6 @@ cargo test --release -p cognivium-wal \
 ## 保持开放的硬门禁
 
 - 指定物理 HDD 执行 cold/warm、1/64/上限 segment、尾修复、CRC portable/auto、queue depth 1/2/4，以及 query/ingest/index rebuild/backup 干扰；保存设备 read/write、await、队列、P95/P99、RTO 与 cgroup/RSS。
-- 在超内存 WAL 上完成 Engine `State`、`Vec<DurableRecord>`、恢复证明表和 Manifest owner 的父级治理；当前 frame O(1) 峰值不能代表完整恢复工作集。
+- 在超内存 WAL 上完成 Engine `State`、`Vec<DurableRecord>` 和 Manifest owner 的父级治理，并与已治理的 WAL frame/proof child 组合验证 cgroup/RSS；当前 frame O(1) 与 proof 分页峰值仍不能代表完整恢复工作集。
 - 当前提交在原生 x86-64 与 ARM64 执行相同字节、CRC、预算边界、旧格式、故障、backup interchange 和完整 E2E。
 - CRC 继续复用 runtime-dispatched 共通内核；本改动没有自写 SIMD。只有目标介质独立 A/B 同时证明吞吐/尾延迟收益并保持 admission、取消、错误和耐久语义，才评估 `io_uring`、Direct I/O 或 mmap。

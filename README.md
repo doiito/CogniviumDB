@@ -26,9 +26,11 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0111](docs/adr/0111-parent-governed-wal-recovery-memory.md)将 WAL reader buffer、原始 frame payload 和兼容 collecting API 接入进程 retained-memory 父池。header/sequence/长度先验证，payload 分配和读取前取得逐 frame reservation；不可复制 frame 携带额度到最后 owner，Engine 的首遍 proof、二遍 replay、verify、backup 与 checkpoint 复用同一 capability。128 B～1 MiB 的四组 clean x86-64 持久虚拟 ext4 30 对 warm A/B 全部通过内存守恒与 P95 门槛；[验证记录](docs/WAL_RECOVERY_MEMORY_VERIFICATION.md)明确 page cache、物理 HDD、上层 Engine State 和原生 ARM64 仍是开放门禁。
 
+[ADR-0112](docs/adr/0112-parent-governed-recovery-proof-memory.md)继续把恢复 proof 的页目录、digest page 和可复用 8 KiB 规范化缓冲接入同一进程父池。prefix/WAL tail 两表和 open/checkpoint 复核共享单一 capability，页 allocation 前动态准入，竞争失败可重试且 drop 后两级账本归零；配置不能容纳派生 child 时在建目录前失败。1～262,144 条目的持久 ext4 30 对消融通过校准后的 wall/当前线程 CPU 门禁；[验证记录](docs/RECOVERY_PROOF_MEMORY_VERIFICATION.md)保留首次不合理微比例门禁的失败证据，并继续开放物理 HDD、完整 Engine State/cgroup 与当前提交原生 ARM64 门禁。
+
 ## 快速开始
 
-活跃 memtable 使用共享不可变有序树，捕获快照不复制全表；点查、扫描和维护共享行生命周期。`--memtable-retained-bytes`（默认 2 GiB）限制同一数据库的新旧 memtable 节点/payload 保留估计，快照释放后归还额度。Delta 候选在 WAL 前完成实际预留，容量不足返回可重试 503，不新增事务。memtable、`--wal-recovery-memory-bytes`（默认 128 MiB）、`--page-codec-session-memory-bytes`（默认 512 MiB）、`--index-artifact-load-memory-bytes`（默认 1 GiB+8 MiB）、`--index-provider-memory-bytes`（默认 2 GiB）、row-group/filter cache 和 transient group decode 都派生自 `--process-retained-memory-bytes`（默认 4 GiB）的同一个父池；WAL 原始 frame、codec session、cache miss、索引制品原始 bytes 与 Provider 解码/构建/apply 峰值都在实际分配前取得额度，frame/snapshot/index pin 由最后 owner 释放。Engine State、解码后的完整 DurableRecord 集合、调用方最终页/列/响应缓冲和其他 scratch 尚未全部接入父池，因此仍不能称为完整进程内存上限；精确边界见[架构与边界](docs/ARCHITECTURE.md)及[运维限制](docs/OPERATIONS.md)。
+活跃 memtable 使用共享不可变有序树，捕获快照不复制全表；点查、扫描和维护共享行生命周期。`--memtable-retained-bytes`（默认 2 GiB）限制同一数据库的新旧 memtable 节点/payload 保留估计，快照释放后归还额度。Delta 候选在 WAL 前完成实际预留，容量不足返回可重试 503，不新增事务。memtable、WAL recovery、recovery proof、page codec、索引制品/Provider、row-group/filter cache 和 transient group decode 都派生自 `--process-retained-memory-bytes`（默认 4 GiB）的同一个父池；WAL 原始 frame、proof 页/规范化缓冲、codec session、cache miss、索引制品原始 bytes 与 Provider 解码/构建/apply 峰值都在实际分配前取得额度，frame/proof/snapshot/index pin 由最后 owner 释放。Engine State、解码后的完整 DurableRecord 集合、调用方最终页/列/响应缓冲和其他 scratch 尚未全部接入父池，因此仍不能称为完整进程内存上限；精确边界见[架构与边界](docs/ARCHITECTURE.md)及[运维限制](docs/OPERATIONS.md)。
 
 ```bash
 cargo build --release
