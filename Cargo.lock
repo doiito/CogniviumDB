@@ -328,6 +328,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "cognivium-common",
+ "cognivium-page-codec",
  "cognivium-resource-governor",
  "cognivium-testkit",
  "serde",

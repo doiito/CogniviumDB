@@ -16,6 +16,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 uuid = { version = "1.26.0", features = ["v7"] }
 cognivium-common = { path = "../common" }
+cognivium-page-codec = { path = "../page-codec" }
 cognivium-resource-governor = { path = "../resource-governor" }
 cognivium-testkit = { path = "../testkit", optional = true }
 

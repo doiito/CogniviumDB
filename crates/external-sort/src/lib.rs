@@ -11,6 +11,7 @@ mod merge;
 mod namespace;
 mod plan;
 mod record;
+mod run_codec;
 mod telemetry;
 mod workspace;
 
@@ -21,6 +22,10 @@ pub use format::{RunReader, RunWriter, StreamingRunWriter};
 pub use namespace::{ScratchLimits, ScratchReconcileReport, ScratchRoot};
 pub use plan::{DuplicatePolicy, SortPlan, SortPolicy, SourceShape};
 pub use record::SortRecord;
+pub use run_codec::{
+    EncodedRunBlock, ExternalSortCodecStats, RunCodecDecoder, RunCodecEncoder, RunCodecKey,
+    RunCompression,
+};
 pub use telemetry::{ExternalSortIoStats, ExternalSortIoTelemetry};
 pub use workspace::{
     ExternalSorter, SortedOutput, SortedOutputIterator, SortedRecordMapper, SortedRecordVisitor,
