@@ -619,6 +619,7 @@ dependencies = [
  "cognivium-index-api",
  "cognivium-index-artifact-local",
  "cognivium-page-codec",
+ "cognivium-persistent-map",
  "cognivium-resource-governor",
  "cognivium-retention-api",
  "cognivium-types",

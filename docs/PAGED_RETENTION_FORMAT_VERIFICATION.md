@@ -127,6 +127,15 @@
 - immutable base Provider使用exclusive `(deadline, artifact_id)` continuation查询due schedule，过滤legal hold并执行公共合同校验；
   dependency固定遍历Chunk→Evidence→Claim，先在硬帽内收集、排序、拒绝重复并完成公共合同验证，再调用外部sink。2条依赖请求给
   1条上限时sink保持空；正常请求准确返回1个Chunk和1个Claim。`verify`再次执行Manifest/八文件/四表关系完整校验并映射公共报告。
+- 共通受治理不可变AVL map新增`O(log N)` lower-bound cursor；0～257全部起点与标准有序map一致，cursor在当前root清空后仍
+  只pin其旧路径/子树，最后一个owner释放后父账户归零。Retention delta据此把四表拆成独立持久root，snapshot只做常数次
+  `Arc` clone，查询不持有阻塞apply的读锁。
+- delta批次要求`expected_previous + 1 == commit_seq`且与当前watermark连续，空批次显式代表无Retention变化的durable commit。
+  Put/Delete先规范round-trip、复核内嵌authority序号并拒绝批内重复key；最终entry预检后在四个影子root上执行路径复制，全部
+  成功才一次发布。多表批次在第二张表内存失败、batch/entry上限、gap/regression/u64耗尽及未来版本均保持原root/watermark，
+  apply/verify临时容器也在操作前按checked计划向同一父账户准入。
+- 400个严格连续的确定性随机Put/tombstone/replacement序列与标准`BTreeMap`逐项等价；跨过程保留的7个旧snapshot均维持各自
+  watermark和完整内容。delta full verify重新检查四表规范编码、严格次序、record/key绑定、entry总数以及candidate/deadline预算。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -135,8 +144,8 @@ deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需
 ## 已执行门禁
 
 ~~~text
-cargo test --locked -p cognivium-retention-api -p cognivium-retention-paged
-cargo clippy --locked -p cognivium-retention-api -p cognivium-retention-paged --all-targets --all-features -- -D warnings
+cargo test --locked -p cognivium-persistent-map -p cognivium-retention-api -p cognivium-retention-paged
+cargo clippy --locked -p cognivium-persistent-map -p cognivium-retention-api -p cognivium-retention-paged --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 ./scripts/check-formal-docs.sh
@@ -150,7 +159,7 @@ git diff --check
 - `.tree`批量target分组与同child去重读取；
 - Provider/backend/物理设备receipt到Engine运维面的贯通；
 - Engine authority对未调度父对象、旧Evidence和历史版本/URI/digest真实性的交叉证明；
-- base+delta overlay/catch-up、Engine Catalog/runtime/worker、API/SDK/C ABI、backup/restore/E2E；
+- base+delta查询组合/catch-up、Engine Catalog/runtime/worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。
 
 本记录没有运行性能基准，不能据此声称HDD性能改善。实现复用了现有CRC SIMD自检与codec runtime，

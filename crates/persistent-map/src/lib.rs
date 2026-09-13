@@ -135,6 +135,23 @@ impl<K: Ord, V> PersistentMap<K, V> {
         cursor.descend(self.root.clone());
         cursor
     }
+
+    /// Returns an owned cursor positioned at the first entry whose key is not
+    /// less than `start`. Construction visits one root-to-leaf path and pins
+    /// only the immutable nodes needed by the cursor.
+    pub fn lower_bound_cursor(&self, start: &K) -> Cursor<K, V> {
+        let mut stack = Vec::with_capacity(height(&self.root));
+        let mut current = self.root.clone();
+        while let Some(node) = current {
+            if node.entry.key < *start {
+                current = node.right.clone();
+            } else {
+                current = node.left.clone();
+                stack.push(node);
+            }
+        }
+        Cursor { stack }
+    }
 }
 
 fn node<K, V>(

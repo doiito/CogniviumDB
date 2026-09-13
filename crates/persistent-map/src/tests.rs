@@ -149,3 +149,39 @@ fn allocation_failure_is_atomic_for_insert_replace_delete() {
     drop(map);
     assert_eq!(budget.usage().used, 0);
 }
+
+#[test]
+fn lower_bound_cursor_matches_ordered_map_and_pins_old_root() {
+    let budget = SharedMemoryBudget::new(2 * 1024 * 1024);
+    let mut map = PersistentMap::new(budget.clone());
+    let mut oracle = BTreeMap::new();
+    for key in (1..=255).step_by(2) {
+        map.try_insert_with(key, 0, || key * 10).unwrap();
+        oracle.insert(key, key * 10);
+    }
+    for start in 0..=257 {
+        let actual = map
+            .lower_bound_cursor(&start)
+            .map(|entry| (entry.key, entry.value))
+            .collect::<Vec<_>>();
+        let expected = oracle
+            .range(start..)
+            .map(|(&key, &value)| (key, value))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected, "lower bound {start}");
+    }
+
+    let cursor = map.lower_bound_cursor(&128);
+    map.clear();
+    assert!(budget.usage().used > 0);
+    assert_eq!(
+        cursor
+            .map(|entry| (entry.key, entry.value))
+            .collect::<Vec<_>>(),
+        oracle
+            .range(128..)
+            .map(|(&key, &value)| (key, value))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(budget.usage().used, 0);
+}

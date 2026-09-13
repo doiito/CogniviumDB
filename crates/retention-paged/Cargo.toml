@@ -11,6 +11,7 @@ cognivium-common = { path = "../common" }
 cognivium-external-sort = { path = "../external-sort" }
 cognivium-index-api = { path = "../index-api" }
 cognivium-page-codec = { path = "../page-codec" }
+cognivium-persistent-map = { path = "../persistent-map" }
 cognivium-retention-api = { path = "../retention-api" }
 cognivium-types = { path = "../types" }
 

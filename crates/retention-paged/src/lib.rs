@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod build;
+pub mod delta;
 pub mod format;
 pub mod generation;
 pub mod provider;

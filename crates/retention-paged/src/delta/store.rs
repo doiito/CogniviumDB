@@ -1,0 +1,303 @@
+use std::collections::BTreeSet;
+use std::mem::size_of;
+use std::sync::RwLock;
+
+use cognivium_common::{MemoryUsage, ResourceBudget, Result, SharedMemoryBudget, StableError};
+use cognivium_types::CommitSeq;
+
+use crate::format::{RetentionKey, RetentionRecord, RetentionTable, ScheduleValue};
+
+use super::config::{RetentionDeltaConfig, contract, corrupt, limit, sequence};
+use super::model::{RetentionDeltaBatch, RetentionDeltaMutation};
+use super::state::{RetentionDeltaSnapshot, RetentionDeltaState};
+
+const ALLOCATION_OVERHEAD: usize = 4 * size_of::<usize>();
+
+#[derive(Debug)]
+pub struct RetentionDeltaStore {
+    config: RetentionDeltaConfig,
+    parent_memory: SharedMemoryBudget,
+    memory: SharedMemoryBudget,
+    state: RwLock<RetentionDeltaState>,
+}
+
+impl RetentionDeltaStore {
+    pub fn new(
+        base_seq: CommitSeq,
+        config: RetentionDeltaConfig,
+        parent_memory: &SharedMemoryBudget,
+    ) -> Result<Self> {
+        config.validate()?;
+        let memory = parent_memory.child(config.maximum_overlay_bytes);
+        Ok(Self {
+            config,
+            parent_memory: parent_memory.clone(),
+            state: RwLock::new(RetentionDeltaState::empty(base_seq, memory.clone())),
+            memory,
+        })
+    }
+
+    pub fn snapshot(&self) -> Result<RetentionDeltaSnapshot> {
+        Ok(RetentionDeltaSnapshot::new(self.read()?.clone()))
+    }
+
+    pub fn memory_usage(&self) -> MemoryUsage {
+        self.memory.usage()
+    }
+
+    pub fn apply(&self, batch: &RetentionDeltaBatch) -> Result<CommitSeq> {
+        if batch.mutations.len() > self.config.maximum_batch_mutations {
+            return Err(limit("retention delta batch exceeds its mutation limit"));
+        }
+        let mut current = self.write()?;
+        validate_sequence(current.watermark(), batch)?;
+        let _scratch = self
+            .parent_memory
+            .reserve(self.config.apply_scratch_bytes(batch.mutations.len())?)?;
+        let prepared = prepare_batch(batch)?;
+        let new_entries = prepared
+            .iter()
+            .filter(|mutation| {
+                current
+                    .table(mutation.table)
+                    .get(&mutation.encoded_key)
+                    .is_none()
+            })
+            .count();
+        let final_entries = current
+            .len()
+            .checked_add(new_entries)
+            .ok_or_else(|| limit("retention delta entry count overflow"))?;
+        if final_entries > self.config.maximum_entries {
+            return Err(limit("retention delta overlay exceeds its entry limit"));
+        }
+
+        let mut shadow = current.clone();
+        for mutation in prepared {
+            let table = shadow.table_mut(mutation.table);
+            let key = mutation.encoded_key;
+            let heap_bytes = mutation.heap_bytes;
+            let record = mutation.record;
+            table.try_insert_with(key, heap_bytes, || record)?;
+        }
+        shadow.set_watermark(batch.commit_seq);
+        *current = shadow;
+        Ok(batch.commit_seq)
+    }
+
+    pub fn verify(&self, budget: &mut ResourceBudget) -> Result<()> {
+        let _scratch = self
+            .parent_memory
+            .reserve(self.config.verify_scratch_bytes()?)?;
+        let snapshot = self.snapshot()?;
+        let mut checked = 0_usize;
+        for table in [
+            RetentionTable::Schedule,
+            RetentionTable::Chunk,
+            RetentionTable::Evidence,
+            RetentionTable::Claim,
+        ] {
+            let range = crate::query::RetentionRange::all(table);
+            let mut previous: Option<Vec<u8>> = None;
+            for entry in snapshot.range(&range) {
+                budget.check_deadline()?;
+                budget.consume_candidates(1)?;
+                let key = RetentionKey::decode(table, entry.encoded_key())?;
+                if key.encode()?.as_slice() != entry.encoded_key()
+                    || previous
+                        .as_ref()
+                        .is_some_and(|value| value.as_slice() >= entry.encoded_key())
+                {
+                    return Err(corrupt(
+                        "retention delta keys are not canonical and ordered",
+                    ));
+                }
+                if let Some(record) = entry.record() {
+                    validate_record(record, snapshot.watermark())?;
+                    if record.table() != table
+                        || record.key() != &key
+                        || record.encode_key()?.as_slice() != entry.encoded_key()
+                    {
+                        return Err(corrupt("retention delta record binding is invalid"));
+                    }
+                }
+                previous = Some(entry.encoded_key().to_vec());
+                checked = checked
+                    .checked_add(1)
+                    .ok_or_else(|| limit("retention delta verification count overflow"))?;
+            }
+        }
+        if checked != snapshot.len() {
+            return Err(corrupt("retention delta table counts disagree"));
+        }
+        Ok(())
+    }
+
+    fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, RetentionDeltaState>> {
+        self.state
+            .read()
+            .map_err(|_| StableError::new("LOCK_POISONED", "retention delta lock poisoned"))
+    }
+
+    fn write(&self) -> Result<std::sync::RwLockWriteGuard<'_, RetentionDeltaState>> {
+        self.state
+            .write()
+            .map_err(|_| StableError::new("LOCK_POISONED", "retention delta lock poisoned"))
+    }
+}
+
+#[derive(Debug)]
+struct PreparedMutation {
+    table: RetentionTable,
+    encoded_key: Vec<u8>,
+    record: Option<RetentionRecord>,
+    heap_bytes: usize,
+}
+
+fn validate_sequence(current: CommitSeq, batch: &RetentionDeltaBatch) -> Result<()> {
+    let next = current
+        .0
+        .checked_add(1)
+        .ok_or_else(|| sequence("retention delta sequence is exhausted"))?;
+    if batch.expected_previous != current || batch.commit_seq != CommitSeq(next) {
+        return Err(sequence(
+            "retention delta batch is not the exact next durable commit",
+        ));
+    }
+    Ok(())
+}
+
+fn prepare_batch(batch: &RetentionDeltaBatch) -> Result<Vec<PreparedMutation>> {
+    let mut prepared = Vec::new();
+    prepared
+        .try_reserve_exact(batch.mutations.len())
+        .map_err(|_| limit("retention delta preflight allocation failed"))?;
+    let mut keys = BTreeSet::new();
+    for mutation in &batch.mutations {
+        let item = prepare_mutation(mutation, batch.commit_seq)?;
+        if !keys.insert((item.table, item.encoded_key.clone())) {
+            return Err(contract("retention delta batch contains a duplicate key"));
+        }
+        prepared.push(item);
+    }
+    Ok(prepared)
+}
+
+fn prepare_mutation(
+    mutation: &RetentionDeltaMutation,
+    commit_seq: CommitSeq,
+) -> Result<PreparedMutation> {
+    let (table, encoded_key, record, owned_allocations) = match mutation {
+        RetentionDeltaMutation::Put(record) => {
+            validate_record(record, commit_seq)?;
+            let encoded_key = record.encode_key()?;
+            let encoded_value = record.encode_value()?;
+            let canonical = RetentionRecord::decode(record.table(), &encoded_key, &encoded_value)?;
+            if &canonical != record {
+                return Err(contract("retention delta record is not canonical"));
+            }
+            let allocations = record_owned_allocations(&canonical)?;
+            (canonical.table(), encoded_key, Some(canonical), allocations)
+        }
+        RetentionDeltaMutation::Delete(key) => {
+            let encoded_key = key.encode()?;
+            if RetentionKey::decode(key.table(), &encoded_key)? != *key {
+                return Err(contract("retention delta delete key is not canonical"));
+            }
+            (key.table(), encoded_key, None, (0, 0))
+        }
+    };
+    let heap_bytes = encoded_key
+        .capacity()
+        .checked_add(owned_allocations.0)
+        .and_then(|value| value.checked_add(owned_allocations.1.checked_mul(ALLOCATION_OVERHEAD)?))
+        .ok_or_else(|| limit("retention delta entry memory overflow"))?;
+    Ok(PreparedMutation {
+        table,
+        encoded_key,
+        record,
+        heap_bytes,
+    })
+}
+
+fn validate_record(record: &RetentionRecord, watermark: CommitSeq) -> Result<()> {
+    record.encode_key()?;
+    record.encode_value()?;
+    let latest = match record {
+        RetentionRecord::Schedule { value, .. } => value.artifact_system_from,
+        RetentionRecord::Chunk { value, .. } => value.chunk_system_from,
+        RetentionRecord::Evidence { value, .. } => {
+            value.artifact_system_from.max(value.evidence_system_from)
+        }
+        RetentionRecord::Claim { value, .. } => value.claim_system_from,
+    };
+    if latest > watermark.0 {
+        return Err(contract(
+            "retention delta record contains a future authority version",
+        ));
+    }
+    Ok(())
+}
+
+fn record_owned_allocations(record: &RetentionRecord) -> Result<(usize, usize)> {
+    let key = record.key();
+    let (key_bytes, key_allocations) = match key {
+        RetentionKey::Schedule {
+            tenant,
+            artifact_id,
+            ..
+        } => (add(tenant.capacity(), artifact_id.capacity())?, 2),
+        RetentionKey::Chunk {
+            tenant,
+            artifact_id,
+            chunk_id,
+        } => (
+            add(
+                add(tenant.capacity(), artifact_id.capacity())?,
+                chunk_id.capacity(),
+            )?,
+            3,
+        ),
+        RetentionKey::Evidence {
+            tenant,
+            artifact_id,
+            evidence_id,
+        } => (
+            add(
+                add(tenant.capacity(), artifact_id.capacity())?,
+                evidence_id.capacity(),
+            )?,
+            3,
+        ),
+        RetentionKey::Claim {
+            tenant,
+            evidence_id,
+            claim_id,
+        } => (
+            add(
+                add(tenant.capacity(), evidence_id.capacity())?,
+                claim_id.capacity(),
+            )?,
+            3,
+        ),
+    };
+    if let RetentionRecord::Schedule {
+        value: ScheduleValue {
+            retention_class, ..
+        },
+        ..
+    } = record
+    {
+        Ok((
+            add(key_bytes, retention_class.capacity())?,
+            key_allocations + 1,
+        ))
+    } else {
+        Ok((key_bytes, key_allocations))
+    }
+}
+
+fn add(left: usize, right: usize) -> Result<usize> {
+    left.checked_add(right)
+        .ok_or_else(|| limit("retention delta owned memory overflow"))
+}
