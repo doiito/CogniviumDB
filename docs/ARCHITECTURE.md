@@ -91,6 +91,8 @@ planner 只排序 borrowed ordinal 并以完整 `ResourceId` 去重，最终按�
 
 幂等键作用域为 `(tenant, key)`。重放返回原始结果，不创建新 commit。单提交锁保证验证、序列分配、WAL append 和发布顺序一致。
 
+Knowledge 写路径在 WAL durable 前从与 storage head 一致的 `AuthorityReadSnapshot` 校验前任，然后将 DurableRecord、Observation、可选 Evidence/Claim 及 promotion closure 作为一个 storage prepare batch。投影格式、读端口、写规划和迁移分属 `engine/authority/` 子模块；上层不观察文件、页、codec 或索引布局。旧库的 epoch-2 覆盖证明必须由已验证 DurableRecord 流经受治有界外排生成；当前 epoch 1 不为 Observation/Evidence 历史背书。
+
 ## 读路径
 
 查询固定当前 `snapshot_seq`。文本、向量和精确实体种子各自产生候选，RRF 进行确定性融合；随后按 Claim 主体/对象执行有限跳扩展。所有候选在打包前应用权威租户、状态、系统时间、有效时间和 Evidence 检查。预算触发时返回 `truncated` 与降级原因，不绕过权限或证据检查。

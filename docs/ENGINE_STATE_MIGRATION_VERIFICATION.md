@@ -1,6 +1,6 @@
 # Engine State 磁盘权威迁移验证记录
 
-状态：ADR-0113 的设计、行为保持型领域拆分及首个对象安全读取端口完成；其余领域磁盘权威、完整资源治理与硬件认证仍开放。
+状态：ADR-0113 的领域拆分和对象安全读取端口完成；ADR-0114 已批准 Knowledge 权威投影/迁移设计并完成 Observation、Evidence、Claim 在线原子投影。epoch-2 有界历史迁移、上层全量切读、完整资源治理与硬件认证仍开放。
 
 日期：2026-09-13
 
@@ -14,23 +14,31 @@
 
 端口不暴露文件、页、BTree/HashMap 或 codec 类型。结果方法只返回单对象或 caller 给定 `limit` 的集合；Resource 过滤器是对象安全、不可保留的 `FnMut` 调用方能力。合同测试以独立空 Provider 经 `&dyn AuthorityRepository` 和 `Box<dyn AuthorityReadSnapshot>` 动态分派，证明替换实现不必依赖本地布局；本地 adapter 测试同时证明状态型过滤器、逻辑排序和结果上限。该切片只覆盖已经投影的 Resource/Claim，不能外推为所有 durable domain 已完成。
 
+ADR-0114 先固定 Knowledge 对象键、版本/closure、coverage epoch、受治外排、查询切换和 HDD/CPU 加速边界，然后实现在线写路径。每条 knowledge ingest 现在与 DurableRecord 同一 `prepare` batch 投影 Observation，Committed 同时投影 Evidence/Claim；promotion 另原子关闭待审 Observation 前任并写入新 Observation/Evidence/Claim。Evidence 的 tenant、commit、source digest/locator 和 Claim 的 observation/evidence 引用在 WAL durable 前做强一致校验。
+
+投影规划器不再从 `State` 寻找 Observation、Claim 或 Resource 前任；它在提交锁内捕获与 storage head 一致的固定 authority snapshot，点查包含 tombstone 的版本，再生成同批 object/closure。恢复 tail 发布使用实际 storage head 的同一语义。专项测试在 promotion 前主动清空内存 Observation 当前表，仍能从磁盘前任生成可验证的 seq-1 closure 和 seq-2 对象。格式逻辑已从 `authority.rs` 拆到 `authority/format.rs`；`engine.rs` 保持 881 行，本次新增源文件均远低于 3,000 行。
+
+当前 coverage 仍是 epoch 1，只证明原 Resource/Claim 域。在受治的 validated-record external migration、domain/source digest 和原子 epoch-2 发布落地前，打开旧库仍不能宣称 Observation/Evidence 历史覆盖完整。
+
 ## 软件验证
 
 - `cargo check --workspace --all-features`：通过。
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`：通过。
-- `cargo test --workspace --all-features authority::tests`：通过；13 项覆盖端口对象安全/替换实现、本地有限扫描、快照 pin、历史迁移、覆盖/closure/object 损坏与存储落后 fail-closed。
+- `cargo test --workspace --all-features authority::tests`：通过；覆盖端口对象安全/替换实现、本地有限扫描、快照 pin、历史迁移、Knowledge 在线 object/closure、磁盘前任、覆盖/closure/object 损坏与存储落后 fail-closed。
 - `cargo test --workspace --all-features`：通过；覆盖所有 workspace 单元、集成、进程故障、WAL/恢复包/checkpoint/backup、HTTP/SDK 和文档测试，需显式持久报告或旧 writer 的测试按既有约定 ignored。
 - `scripts/check-architecture.sh`：通过；48 个受保护 handler 仍满足 pre-body 授权，依赖方向、安全核心和源码行数门禁通过。
 - `scripts/check-formal-docs.sh`：通过。
 - `git diff --check`：通过。
 - `scripts/verify.sh`：在允许本机回环 HTTP 的环境完整通过；包含默认/all-features 测试、production build、Rust/Go/Java 8 SDK、C/C++ ABI、ASan/UBSan、发布/WAL/恢复包/backup 独立进程故障矩阵、固定旧 WAL writer，以及 Raw/Zstandard/LZ4 × auto/portable CRC 的服务 E2E。
 
-因为此切片只改变 Rust 字段路径，没有新增算法、I/O、allocation 或持久格式，不执行性能 A/B；做无意义的 HDD 计时无法提供有效证据。后续每个磁盘 authority 领域迁移必须在 `/dev-data` 持久盘运行功能与 warm 对照，并在指定物理 HDD 上执行 cold/warm、并发干扰和恢复 RTO 门禁。
+行为保持型领域拆分本身没有性能 A/B 意义；在线 Knowledge 投影则确实增加物理行。Committed ingest 由 DurableRecord+Claim+coverage 的 3 行变为 DurableRecord+Observation+Evidence+Claim+coverage 的 5 行（+66.7%）；review/rejected 由 2 行变为 3 行（+50%）；promotion 由 3 行变为包含 Observation closure 的 6 行（+100%）。这是为获得可独立验证的完整权威语义所必需的结构写放大，不是性能改善；本切片没有伪造吞吐结论。
+
+后续必须在 `/dev-data` 持久虚拟 ext4 盘上先执行 30 对 Knowledge 摄取/promotion/checkpoint/reopen 报告，再在指定物理 HDD 执行 cold/warm、并发 compaction/backup 干扰、P50/P95/P99、physical bytes、queue wait/service、CPU、RSS/cgroup peak 和恢复 RTO。当前宿主的 `/dev/sdd1` 虽报告 rotational Virtual Disk，仍不得写为物理 HDD 认证。CRC/压缩继续使用已版本化 adapter；SIMD 只在 x86-64/ARM64 与 portable oracle 逐字节差分通过后使用，`io_uring` 不经上述端到端 HDD 收益证明不启用。
 
 ## 开放硬门禁
 
 - 在现有 Resource/Claim 对象安全读取端口之上补齐 batch/history/range/stream sink 与其余 durable domain，继续禁止无界结果集合。
-- 将 Observation、Evidence、Memory、语义文档/派生行、Audit、Outbox 与控制 Catalog 投影到现有 MVCC authority，并完成旧库幂等迁移。
+- 完成 Observation/Evidence/Claim 的 epoch-2 受治有界外排迁移和 domain/source coverage proof；继续投影 Memory、语义文档/派生行、Audit、Outbox 与控制 Catalog。
 - 查询复核、TTL、Outbox、索引 build/rebuild 和 verify 不再读取全历史 Engine 集合。
 - record codec 在 decode 前提供 architecture-stable peak/retained plan；State 窗口和 compiled generation 由进程父预算治理，所有准入位于 WAL 前。
 - 恢复只协调 storage watermark 之后的 tail，再从磁盘 bootstrap 有界 control window；超内存数据库可 open/query/write/checkpoint。

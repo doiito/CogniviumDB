@@ -30,6 +30,8 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0113](docs/adr/0113-disk-authoritative-engine-state.md)定义 Engine State 从全历史内存视图迁往磁盘 authority 的模块、端口、提交、恢复和资源合同。首个行为保持切片已把 State 按 Knowledge、Semantic、Resource、Delivery、Catalog 拆为独立模块并迁移全部调用点；随后增加对象安全、Provider-neutral 的 repository/snapshot capability，使 Resource 点查/搜索复核和 Claim 列表只依赖有界权威读取端口，本地文件快照成为可替换 adapter。[验证记录](docs/ENGINE_STATE_MIGRATION_VERIFICATION.md)明确这些重构尚不等于所有领域磁盘化或超内存认证，逐域投影、流式 sink、父预算、真实 HDD 与双原生门禁继续开放。
 
+[ADR-0114](docs/adr/0114-knowledge-authority-projection.md)在实现前固定 Knowledge 对象/closure、coverage epoch、受治外排迁移、权威读端口和 HDD/SIMD/I/O 加速边界。Observation、Evidence、Claim 的在线写入已与 DurableRecord 纳入同一原子 storage batch，promotion 会关闭磁盘上的 Observation 前任，Resource/Claim transition 也不再从 Engine State 规划 closure。epoch-2 旧库有界迁移、Evidence/Claim 流式切读、物理 HDD 30 对与当前提交原生 x86-64/ARM64 认证仍是硬门禁，因此本阶段仍为 Partial。
+
 ## 快速开始
 
 活跃 memtable 使用共享不可变有序树，捕获快照不复制全表；点查、扫描和维护共享行生命周期。`--memtable-retained-bytes`（默认 2 GiB）限制同一数据库的新旧 memtable 节点/payload 保留估计，快照释放后归还额度。Delta 候选在 WAL 前完成实际预留，容量不足返回可重试 503，不新增事务。memtable、WAL recovery、recovery proof、page codec、索引制品/Provider、row-group/filter cache 和 transient group decode 都派生自 `--process-retained-memory-bytes`（默认 4 GiB）的同一个父池；WAL 原始 frame、proof 页/规范化缓冲、codec session、cache miss、索引制品原始 bytes 与 Provider 解码/构建/apply 峰值都在实际分配前取得额度，frame/proof/snapshot/index pin 由最后 owner 释放。Engine State、解码后的完整 DurableRecord 集合、调用方最终页/列/响应缓冲和其他 scratch 尚未全部接入父池，因此仍不能称为完整进程内存上限；精确边界见[架构与边界](docs/ARCHITECTURE.md)及[运维限制](docs/OPERATIONS.md)。
