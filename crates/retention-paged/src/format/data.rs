@@ -67,6 +67,7 @@ pub struct DataPageLocator {
     pub bytes: u32,
     pub ordinal: u64,
     pub record_count: u32,
+    pub page_crc: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -370,6 +371,7 @@ fn flush_page(
         bytes,
         ordinal,
         record_count: count,
+        page_crc: checksum::hash(&page),
     })?;
     if let Some(writer) = output.as_deref_mut() {
         write_all(writer, &page)?;

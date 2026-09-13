@@ -2,7 +2,7 @@
 
 - 日期：2026-09-14
 - 设计：ADR-0135
-- 当前范围：四表key/value、独立data page codec与两遍顺序`.data`文件流
+- 当前范围：四表key/value、data page/文件流与精确B+tree node codec
 - 当前架构：x86-64；原生ARM64仍是开放硬门禁
 
 ## 已实现
@@ -24,6 +24,9 @@
 - 128-byte `.data` header绑定table、generation、base/delta watermark、页/记录数、页目标、codec、
   文件长度和全部页payload摘要。配置与codec session在source open前准入，source两遍间变化使发射失败，
   不会被ArtifactStore发布。
+- B+tree node保存level/ordinal、leaf successor以及每个child/page的完整首末键、offset/bytes、ordinal、
+  record count和CRC；96-byte node header与payload分别校验CRC。编码和解码均证明完整键严格无重叠、
+  child物理range连续、branch没有leaf successor、locator指向规范payload，并拒绝每个完整性区域损坏。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -44,7 +47,7 @@ git diff --check
 ## 尚未完成
 
 - `.data` range open、逐页I/O预算、跨页deep scrub与持久介质故障注入；
-- `.tree`精确B+tree、range reader、leaf链与full scrub；
+- `.tree`分层有界构建、文件header/root、range reader、全leaf链与full scrub；
 - 四表generation、external build、ArtifactStore发布、父内存/I/O/容量治理；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。

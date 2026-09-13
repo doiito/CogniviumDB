@@ -3,6 +3,7 @@ mod data;
 mod key;
 mod page;
 mod record;
+mod tree_node;
 
 pub use data::{
     DataConfig, DataHeader, DataPageLocator, DataPlan, DataStreamEmitter, inspect_data_header,
@@ -11,6 +12,7 @@ pub use data::{
 pub use key::{RetentionKey, RetentionTable};
 pub use page::{DecodedPage, PageLimits, decode_page, encode_page};
 pub use record::{ChunkValue, ClaimValue, EvidenceValue, RetentionRecord, ScheduleValue};
+pub use tree_node::{NodeLimits, RouteEntry, TreeNode, decode_tree_node, encode_tree_node};
 
 use cognivium_common::StableError;
 
@@ -30,3 +32,5 @@ fn limit(message: impl Into<String>) -> StableError {
 mod data_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tree_node_tests;
