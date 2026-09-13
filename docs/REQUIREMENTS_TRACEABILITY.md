@@ -18,6 +18,8 @@ ADR-0124 新增格式无关、无分配的共通 positioned-read 完整读取内
 
 ADR-0125 将 LocalArtifactStore 创建的 verified-range 与 External scratch 文件 source 接入独立进程级总账本；logical call/bytes/error、backend call/interrupt/short-progress/failure 在 source/generation/Provider 释放后仍可由 Engine 嵌套指标观测。越界与 governor 拒绝不会伪造 backend failure，digest verify 失败前的真实工作不会因 fallback 丢失，计数饱和且无业务高基数标签。buffered eager、metadata/publish、远端 source 和 leaf block I/O 仍分层；物理 HDD 与双原生后端裁决保持 Partial。
 
+ADR-0126 对 Range I/O 总账本增加零增量无 CAS 快路、八线程精确守恒与持久卷 30 对消融。32 KiB/1 MiB 的 mean wall 变化为 -0.240%/-1.329%，95% 上界 +1.727%/+0.755%，分别通过预设 +5%/+3% 门槛；两臂 checksum/backend 收据相同，candidate 31,680 calls 与 1.875 GiB 精确入账。schedstat 分辨率不足被明确记录，物理读取为零且介质是非独占 Virtual Disk，故只关闭 warm 软件开销，不改变物理 HDD、双原生或 I/O backend 的 Partial 状态。
+
 ## 功能验收
 
 | 需求域 | 状态 | 当前证据 | 下一硬门禁 |

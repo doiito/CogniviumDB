@@ -1,6 +1,6 @@
 # ADR-0126：Range I/O 总账本热路径开销门禁
 
-- 状态：Design accepted；implementation pending
+- 状态：Implemented；物理 HDD 与原生双架构性能仍开放
 - 日期：2026-09-13
 - 关联：ADR-0101、0102、0124、0125
 
@@ -64,3 +64,14 @@ schedstat 每个样本均非零，CPU 区间采用相同阈值；若内核分辨
 - 不以 thread-local 近似计数替换故障和资源守恒证据；
 - 不用 SIMD、unsafe 或架构专属 intrinsic 优化共享计数；
 - 不把本消融当成物理 HDD、`io_uring` 或 Direct I/O 认证。
+
+## 实现与裁决
+
+实现提交 `dde595f` 增加零增量快路、八线程精确守恒测试和默认 ignored 的持久 A/B。完整证据见
+[Index Artifact Range I/O 验证记录](../ARTIFACT_RANGE_IO_VERIFICATION.md)。
+
+32 KiB candidate 配对 mean wall 为 -0.240%，95% 上界 +1.727%，通过 +5% 门槛；1 MiB 为
+-1.329%、上界 +0.755%，通过 +3% 门槛。两组各 30 对、每臂每组 960 MiB，checksum、backend
+calls/bytes 完全相同；31,680 次候选账本更新无 error/interrupt/short-progress。schedstat 零分辨率
+按设计保留为 CPU 区间 unavailable。物理读取为零且设备为非独占 Virtual Disk，因此结果只关闭
+warm 软件增量开销门禁。

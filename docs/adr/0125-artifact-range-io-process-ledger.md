@@ -88,4 +88,5 @@ memtable 当前/历史/closure 读取不改变它。
 
 workspace all-feature 测试、production E2E、strict Clippy、正式文档和架构门禁通过。该结果只关闭
 进程内软件计量缺口；未新增 I/O backend，物理 HDD、leaf block、低频计量 CPU 消融和原生双架构
-性能仍开放。
+性能仍开放。总账本的成功热路径开销已由 ADR-0126 的持久 warm 30 对消融通过预设门禁，详见
+[验证记录](../ARTIFACT_RANGE_IO_VERIFICATION.md)。

@@ -75,6 +75,9 @@ backend 尝试、中断重试和非零短进展。一个逻辑 extent 可能被 
 device 另采。当前生产后端仍是 buffered positioned read；没有独占物理 HDD 冷热/混合负载和原生
 x86-64/ARM64 门禁前，不启用 Direct I/O 或 `io_uring`。
 
+ADR-0126 要求 calls/bytes 为零时饱和计数 helper 不进入原子 read-modify-write；非零值继续精确饱和，
+不是抽样或近似。持久 warm 消融通过预设开销门禁，但这不改变上述物理 HDD 后端选择条件。
+
 ADR-0125 的 `index_artifact_range_read` 是 LocalArtifactStore 生命周期内的 verified-range/scratch
 source 总账本，包含 logical calls/bytes/errors、backend calls/interrupts/short-progress/failures。
 source 或旧 generation 释放后累计不下降，进程重启从零开始。越界和 governor 拒绝只增加 logical
