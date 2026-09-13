@@ -6,6 +6,7 @@ license = "Apache-2.0"
 rust-version = "1.94.1"
 
 [dependencies]
+blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
 cognivium-resource-api = { path = "../resource-api" }
 cognivium-types = { path = "../types" }

@@ -602,6 +602,7 @@ dependencies = [
 name = "cognivium-retention-api"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "cognivium-common",
  "cognivium-resource-api",
  "cognivium-types",
@@ -619,6 +620,7 @@ dependencies = [
  "cognivium-index-artifact-local",
  "cognivium-page-codec",
  "cognivium-resource-governor",
+ "cognivium-retention-api",
  "cognivium-types",
  "serde_json",
  "tempfile",

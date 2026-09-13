@@ -30,6 +30,32 @@ impl RetentionRange {
         Self::new(RetentionTable::Schedule, start, end)
     }
 
+    pub fn schedule_page(
+        tenant: &str,
+        cutoff_inclusive: i64,
+        after: Option<(i64, &str)>,
+    ) -> Result<Self> {
+        let start = if let Some((retention_until, artifact_id)) = after {
+            if retention_until <= 0 || retention_until > cutoff_inclusive {
+                return Err(invalid(
+                    "retention schedule continuation is outside the requested cutoff",
+                ));
+            }
+            successor(
+                RetentionKey::Schedule {
+                    tenant: tenant.to_owned(),
+                    retention_until,
+                    artifact_id: artifact_id.to_owned(),
+                }
+                .encode()?,
+            )?
+        } else {
+            encode_tenant_prefix(tenant)?
+        };
+        let end = successor(encode_schedule_deadline_prefix(tenant, cutoff_inclusive)?)?;
+        Self::new(RetentionTable::Schedule, start, end)
+    }
+
     pub fn relationships(table: RetentionTable, tenant: &str, owner: &str) -> Result<Self> {
         if table == RetentionTable::Schedule {
             return Err(invalid("schedule is not a relationship retention table"));

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,7 +12,11 @@ use cognivium_index_api::{
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_page_codec::{PageCodecKey, PageCodecRuntime};
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
-use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId};
+use cognivium_retention_api::{
+    RetentionCapability, RetentionCapabilitySet, RetentionDependencyLimits, RetentionDescriptor,
+    RetentionFormatVersion, RetentionProvider,
+};
+use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, ResourceId, TenantId};
 
 use super::*;
 use crate::build::{
@@ -28,6 +33,10 @@ use crate::format::{
 use crate::generation::{
     RETENTION_GENERATION_FILE_COUNT, RetentionGenerationScrubConfig,
     RetentionRelationshipScrubConfig, RetentionScrubResources, scrub_retention_generation,
+};
+use crate::provider::{
+    PagedRetentionProvider, PagedRetentionProviderConfig, PagedRetentionQueryLimits,
+    PagedRetentionResources, plan_paged_retention_memory,
 };
 use crate::query::RetentionRangeLimits;
 
@@ -227,6 +236,7 @@ fn scrub_config(generation: RetentionGenerationBuildConfig) -> RetentionGenerati
 }
 
 fn seed() -> ArtifactManifestSeed {
+    let descriptor = provider_descriptor();
     ArtifactManifestSeed {
         format: FormatVersion { major: 1, minor: 0 },
         key: ArtifactKey {
@@ -234,14 +244,58 @@ fn seed() -> ArtifactManifestSeed {
             generation: Generation(101),
         },
         provider: ProviderId::parse("retention.paged").unwrap(),
-        descriptor_digest: Digest::blake3(b"retention-descriptor"),
-        config_digest: Digest::blake3(b"retention-config"),
+        descriptor_digest: descriptor.canonical_digest(),
+        config_digest: descriptor.config_digest,
         watermark: IndexWatermark {
             base_seq: CommitSeq(103),
             delta_seq: CommitSeq(103),
             schema_generation: Generation(7),
             policy_generation: Generation(9),
         },
+    }
+}
+
+fn provider_descriptor() -> RetentionDescriptor {
+    RetentionDescriptor {
+        provider: ProviderId::parse("retention.paged").unwrap(),
+        format: RetentionFormatVersion { major: 1, minor: 0 },
+        generation: Generation(101),
+        capabilities: RetentionCapabilitySet {
+            capabilities: BTreeSet::from([
+                RetentionCapability::DueSchedule,
+                RetentionCapability::ArtifactChunkReverseLookup,
+                RetentionCapability::ArtifactEvidenceReverseLookup,
+                RetentionCapability::EvidenceClaimReverseLookup,
+                RetentionCapability::PersistentGeneration,
+                RetentionCapability::FullArtifactScrub,
+            ]),
+        },
+        config_digest: Digest::blake3(b"retention-config"),
+    }
+}
+
+fn provider_config(generation: RetentionGenerationBuildConfig) -> PagedRetentionProviderConfig {
+    PagedRetentionProviderConfig {
+        generation,
+        queries: PagedRetentionQueryLimits {
+            maximum_due_results: 32,
+            maximum_dependencies: 32,
+            tree_reads: TreeReadLimits {
+                maximum_read_calls: 1_024,
+                maximum_read_bytes: 16 * 1024 * 1024,
+            },
+            data_reads: DataReadLimits {
+                maximum_read_calls: 1_024,
+                maximum_read_bytes: 16 * 1024 * 1024,
+            },
+            range: RetentionRangeLimits {
+                maximum_pages: 64,
+                maximum_records: 128,
+                maximum_coalesced_pages: 16,
+                maximum_coalesced_bytes: 1024 * 1024,
+            },
+        },
+        verification: scrub_config(generation),
     }
 }
 
@@ -354,4 +408,198 @@ fn typed_retention_generation_publishes_atomically_and_reopens_from_persistent_m
         published.manifest.body.total_bytes
     );
     assert!(reopened.full_artifact);
+
+    let provider_memory = SharedMemoryBudget::new(64 * 1024 * 1024);
+    let provider_codecs = PageCodecRuntime::with_builtins(provider_memory.clone()).unwrap();
+    let provider_resources =
+        PagedRetentionResources::new(provider_memory.clone(), provider_codecs.clone()).unwrap();
+    let provider_configuration = provider_config(config);
+    let memory_plan =
+        plan_paged_retention_memory(provider_configuration, &provider_codecs).unwrap();
+    assert!(memory_plan.open_peak_bytes <= provider_memory.usage().limit as u64);
+    let mut overflowing_configuration = provider_configuration;
+    overflowing_configuration.queries.maximum_dependencies = usize::MAX;
+    assert!(plan_paged_retention_memory(overflowing_configuration, &provider_codecs).is_err());
+    let before_open = store.range_read_snapshot();
+    let mut wrong_descriptor = provider_descriptor();
+    wrong_descriptor.generation = Generation(102);
+    let error = PagedRetentionProvider::open(
+        wrong_descriptor,
+        snapshot.clone(),
+        provider_configuration,
+        provider_resources.clone(),
+        &mut ResourceBudget::new(
+            100,
+            64 * 1024 * 1024,
+            Deadline::after(Duration::from_secs(5)),
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "PAGED_RETENTION_PROVIDER_CONTRACT");
+    assert_eq!(store.range_read_snapshot(), before_open);
+
+    let constrained = SharedMemoryBudget::new(memory_plan.open_peak_bytes as usize - 1);
+    let constrained_codecs = PageCodecRuntime::with_builtins(constrained.clone()).unwrap();
+    let constrained_resources =
+        PagedRetentionResources::new(constrained.clone(), constrained_codecs).unwrap();
+    let before_memory_rejection = store.range_read_snapshot();
+    assert!(
+        PagedRetentionProvider::open(
+            provider_descriptor(),
+            snapshot.clone(),
+            provider_configuration,
+            constrained_resources,
+            &mut ResourceBudget::new(
+                100,
+                64 * 1024 * 1024,
+                Deadline::after(Duration::from_secs(5)),
+            ),
+        )
+        .is_err()
+    );
+    assert_eq!(store.range_read_snapshot(), before_memory_rejection);
+    assert_eq!(constrained.usage().used, 0);
+
+    let operation_limit = memory_plan
+        .retained_bytes
+        .checked_add(memory_plan.due_operation_peak_bytes)
+        .unwrap() as usize
+        - 1;
+    let operation_memory = SharedMemoryBudget::new(operation_limit);
+    let operation_codecs = PageCodecRuntime::with_builtins(operation_memory.clone()).unwrap();
+    let operation_resources =
+        PagedRetentionResources::new(operation_memory.clone(), operation_codecs).unwrap();
+    let mut operation_open_budget = ResourceBudget::new(
+        100,
+        64 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(5)),
+    );
+    let operation_provider = PagedRetentionProvider::open(
+        provider_descriptor(),
+        snapshot.clone(),
+        provider_configuration,
+        operation_resources,
+        &mut operation_open_budget,
+    )
+    .unwrap();
+    let before_operation_rejection = store.range_read_snapshot();
+    let mut operation_budget =
+        ResourceBudget::new(8, 16 * 1024 * 1024, Deadline::after(Duration::from_secs(5)));
+    assert!(
+        operation_provider
+            .due_artifacts(
+                &TenantId::parse("tenant").unwrap(),
+                1_000,
+                None,
+                1,
+                &mut operation_budget,
+            )
+            .is_err()
+    );
+    assert_eq!(store.range_read_snapshot(), before_operation_rejection);
+    drop(operation_provider);
+    assert_eq!(operation_memory.usage().used, 0);
+
+    let mut open_budget = ResourceBudget::new(
+        100,
+        64 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(5)),
+    );
+    let provider = PagedRetentionProvider::open(
+        provider_descriptor(),
+        snapshot,
+        provider_configuration,
+        provider_resources,
+        &mut open_budget,
+    )
+    .unwrap();
+    assert_eq!(
+        provider_memory.usage().used as u64,
+        provider.memory_plan().retained_bytes
+    );
+    let tenant = TenantId::parse("tenant").unwrap();
+    let artifact_id = ResourceId::parse("artifact").unwrap();
+    let mut due_budget =
+        ResourceBudget::new(8, 16 * 1024 * 1024, Deadline::after(Duration::from_secs(5)));
+    let due = provider
+        .due_artifacts(&tenant, 1_000, None, 1, &mut due_budget)
+        .unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].artifact_id, artifact_id);
+    let mut continuation_budget =
+        ResourceBudget::new(8, 16 * 1024 * 1024, Deadline::after(Duration::from_secs(5)));
+    assert!(
+        provider
+            .due_artifacts(
+                &tenant,
+                1_000,
+                Some(&due[0].cursor()),
+                1,
+                &mut continuation_budget,
+            )
+            .unwrap()
+            .is_empty()
+    );
+
+    let mut rejected_sink = Vec::new();
+    let mut limited_budget = ResourceBudget::new(
+        16,
+        32 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(5)),
+    );
+    assert!(
+        provider
+            .dependencies(
+                &tenant,
+                &artifact_id,
+                CommitSeq(103),
+                RetentionDependencyLimits {
+                    max_dependencies: 1,
+                },
+                &mut limited_budget,
+                &mut |dependency| {
+                    rejected_sink.push(dependency);
+                    Ok(())
+                },
+            )
+            .is_err()
+    );
+    assert!(rejected_sink.is_empty());
+
+    let mut dependencies = Vec::new();
+    let mut dependency_budget = ResourceBudget::new(
+        16,
+        32 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(5)),
+    );
+    let summary = provider
+        .dependencies(
+            &tenant,
+            &artifact_id,
+            CommitSeq(103),
+            RetentionDependencyLimits {
+                max_dependencies: 2,
+            },
+            &mut dependency_budget,
+            &mut |dependency| {
+                dependencies.push(dependency);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(summary.chunks, 1);
+    assert_eq!(summary.claims, 1);
+    assert_eq!(dependencies.len(), 2);
+
+    let mut verify_budget = ResourceBudget::new(
+        100_000,
+        512 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(30)),
+    );
+    let verification = provider.verify(&mut verify_budget).unwrap();
+    assert!(verification.full_artifact);
+    assert_eq!(verification.checked_artifacts, 1);
+    assert_eq!(verification.checked_dependencies, 2);
+    drop(provider);
+    assert_eq!(provider_memory.usage().used, 0);
 }

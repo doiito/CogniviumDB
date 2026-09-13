@@ -428,6 +428,24 @@ fn schedule_cutoff_is_inclusive_and_stays_inside_tenant() {
         } => tenant == "a" && *retention_until <= 2,
         _ => false,
     }));
+    drop(cursor);
+
+    let mut continuation = RetentionRangeCursor::open(
+        RetentionRange::schedule_page("a", 2, Some((1, "one"))).unwrap(),
+        &tree,
+        &data,
+        &mut resource,
+        &mut tree_reads,
+        &mut data_reads,
+        range_limits(),
+    )
+    .unwrap();
+    let continued = collect(&mut continuation, &mut resource).unwrap();
+    assert_eq!(continued.len(), 1);
+    assert!(matches!(
+        continued[0].key(),
+        RetentionKey::Schedule { artifact_id, .. } if artifact_id == "two"
+    ));
 }
 
 #[test]

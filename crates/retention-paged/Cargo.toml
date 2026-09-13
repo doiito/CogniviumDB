@@ -11,11 +11,12 @@ cognivium-common = { path = "../common" }
 cognivium-external-sort = { path = "../external-sort" }
 cognivium-index-api = { path = "../index-api" }
 cognivium-page-codec = { path = "../page-codec" }
+cognivium-retention-api = { path = "../retention-api" }
+cognivium-types = { path = "../types" }
 
 [dev-dependencies]
 cognivium-index-artifact-local = { path = "../index-artifact-local" }
 cognivium-resource-governor = { path = "../resource-governor" }
-cognivium-types = { path = "../types" }
 serde_json = "1.0.149"
 tempfile = "3.27.0"
 

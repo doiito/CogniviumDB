@@ -3,6 +3,7 @@
 pub mod build;
 pub mod format;
 pub mod generation;
+pub mod provider;
 pub mod publication;
 pub mod query;
 mod source;

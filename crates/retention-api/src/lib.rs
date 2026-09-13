@@ -66,6 +66,31 @@ pub struct RetentionDescriptor {
     pub config_digest: Digest,
 }
 
+impl RetentionDescriptor {
+    pub fn canonical_digest(&self) -> Digest {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"cognivium-retention-descriptor-v1\0");
+        update_string(&mut hasher, self.provider.as_str());
+        hasher.update(&self.format.major.to_be_bytes());
+        hasher.update(&self.format.minor.to_be_bytes());
+        hasher.update(&self.generation.0.to_be_bytes());
+        for capability in &self.capabilities.capabilities {
+            hasher.update(&[match capability {
+                RetentionCapability::DueSchedule => 1,
+                RetentionCapability::ArtifactChunkReverseLookup => 2,
+                RetentionCapability::ArtifactEvidenceReverseLookup => 3,
+                RetentionCapability::EvidenceClaimReverseLookup => 4,
+                RetentionCapability::PersistentGeneration => 5,
+                RetentionCapability::FullArtifactScrub => 6,
+            }]);
+        }
+        hasher.update(&[0]);
+        update_string(&mut hasher, &self.config_digest.algorithm);
+        update_string(&mut hasher, &self.config_digest.value);
+        Digest::from_blake3_bytes(*hasher.finalize().as_bytes())
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RetentionWatermark {
     pub base_seq: CommitSeq,
@@ -281,6 +306,11 @@ pub fn validate_dependency_stream(
 
 fn contract_error(message: &'static str) -> StableError {
     StableError::new("RETENTION_PROVIDER_CONTRACT", message)
+}
+
+fn update_string(hasher: &mut blake3::Hasher, value: &str) {
+    hasher.update(&(value.len() as u64).to_be_bytes());
+    hasher.update(value.as_bytes());
 }
 
 #[cfg(test)]

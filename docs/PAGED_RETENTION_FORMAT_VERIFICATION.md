@@ -1,8 +1,8 @@
 # 分页保留索引格式基础验证记录
 
 - 日期：2026-09-14
-- 设计：ADR-0135～0145
-- 当前范围：四表key/value、data/tree文件流、文件对/代际scrub、有界跨leaf语义查询及相邻data页合并、generation workspace、external-sort构建、磁盘权威投影与类型化原子发布
+- 设计：ADR-0135～0146
+- 当前范围：四表key/value、data/tree文件流、文件对/代际scrub、有界跨leaf语义查询及相邻data页合并、generation workspace、external-sort构建、磁盘权威投影、类型化原子发布与不可变base Provider
 - 当前架构：x86-64；原生ARM64仍是开放硬门禁
 
 ## 已实现
@@ -116,6 +116,17 @@
   4个source各执行profile和build两次scan，8次final open无错误，scratch、内存和容量所有权归零。
 - `authority_cross_check_required`保持为true：current schedule八文件不能自证未调度Chunk父对象、旧Evidence或历史Artifact
   URI/digest真实性。类型化receipt已经绑定固定authority head/source digest；Engine仍必须在ready/CAS前完成真实性交叉证明。
+- `RetentionDescriptor::canonical_digest`以固定tag及大端字段绑定Provider、格式、generation、完整capability集合和config digest，
+  并有跨架构固定BLAKE3 golden vector。`PagedRetentionProvider::open`只接受与该摘要、Manifest及base-only watermark完全一致的
+  VerifiedRange snapshot；四个data decoder session及保守root/open峰值在首个Artifact I/O前一次性准入，成功后收缩到Provider
+  retained charge并由snapshot lease保持八文件存活。
+- Provider内存计划以checked arithmetic覆盖相邻encoded extent、decoded wire、record/locator目录、完整字符串、tree相邻节点、
+  due/dependency结果、验证root/level proof及排序空间；codec session与Manifest hash buffer由同一父账户的真实owner另行计费并纳入
+  对外aggregate peak。持久发布集成测试证明open或已打开后的due operation总内存少1字节都在新增range source调用前拒绝，
+  错误及drop后账户归零，成功期间只保留声明的root charge。
+- immutable base Provider使用exclusive `(deadline, artifact_id)` continuation查询due schedule，过滤legal hold并执行公共合同校验；
+  dependency固定遍历Chunk→Evidence→Claim，先在硬帽内收集、排序、拒绝重复并完成公共合同验证，再调用外部sink。2条依赖请求给
+  1条上限时sink保持空；正常请求准确返回1个Chunk和1个Claim。`verify`再次执行Manifest/八文件/四表关系完整校验并映射公共报告。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -124,8 +135,8 @@ deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需
 ## 已执行门禁
 
 ~~~text
-cargo test --locked -p cognivium-retention-paged
-cargo clippy --locked -p cognivium-retention-paged --all-targets -- -D warnings
+cargo test --locked -p cognivium-retention-api -p cognivium-retention-paged
+cargo clippy --locked -p cognivium-retention-api -p cognivium-retention-paged --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 ./scripts/check-formal-docs.sh
@@ -137,9 +148,9 @@ git diff --check
 
 - 持久介质查询/scrub故障注入与真实backend receipt；
 - `.tree`批量target分组与同child去重读取；
-- Retention query完整operation decoded峰值的父内存预留，以及Provider/backend/物理设备receipt贯通；
+- Provider/backend/物理设备receipt到Engine运维面的贯通；
 - Engine authority对未调度父对象、旧Evidence和历史版本/URI/digest真实性的交叉证明；
-- base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；
+- base+delta overlay/catch-up、Engine Catalog/runtime/worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。
 
 本记录没有运行性能基准，不能据此声称HDD性能改善。实现复用了现有CRC SIMD自检与codec runtime，

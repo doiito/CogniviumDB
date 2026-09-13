@@ -23,6 +23,28 @@ fn descriptor() -> RetentionDescriptor {
     }
 }
 
+#[test]
+fn descriptor_digest_is_stable_and_binds_every_capability() {
+    let original = descriptor();
+    assert_eq!(
+        original.canonical_digest(),
+        original.clone().canonical_digest()
+    );
+    assert_eq!(
+        original.canonical_digest().value,
+        "517138d8884dd5efcc4ea3391dd265fac26bdc4eec95c3b8b48f41b6c262bddd"
+    );
+    let mut changed = original.clone();
+    changed
+        .capabilities
+        .capabilities
+        .insert(RetentionCapability::PersistentGeneration);
+    assert_ne!(original.canonical_digest(), changed.canonical_digest());
+    changed = original.clone();
+    changed.generation = Generation(changed.generation.0 + 1);
+    assert_ne!(original.canonical_digest(), changed.canonical_digest());
+}
+
 fn candidate(id: &str, deadline: i64) -> ArtifactRetentionCandidate {
     ArtifactRetentionCandidate {
         tenant: tenant("tenant-a"),
