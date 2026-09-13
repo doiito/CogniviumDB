@@ -8,13 +8,13 @@ use cognivium_resource_governor::stream_io::{
 };
 use cognivium_resource_governor::{DeviceCapacityPermit, DeviceIoGovernor, IoContext};
 
+use crate::block_format::{BlockedRunReader, BlockedStreamingRunWriter};
 use crate::faults::FaultPoint;
 use crate::merge::merge_all;
 use crate::namespace::{ScratchPermit, sync_directory};
 use crate::telemetry::{ExternalSortIoTelemetry, MeteredReader, MeteredWriter};
 use crate::{
-    DuplicatePolicy, RunReader, ScratchRoot, SortPlan, SortRecord, StreamingRunWriter, corrupt,
-    invalid, io_error, limit,
+    DuplicatePolicy, ScratchRoot, SortPlan, SortRecord, corrupt, invalid, io_error, limit,
 };
 
 pub type SortedRecordVisitor<'a> = dyn FnMut(&[SortRecord]) -> Result<bool> + 'a;
@@ -134,7 +134,9 @@ impl OwnedWorkspace {
         first_source_ordinal: u64,
         last_source_ordinal: u64,
         produce: impl FnOnce(
-            &mut StreamingRunWriter<BorrowedBufWriter<'_, MeteredWriter<GovernedWriter<File>>>>,
+            &mut BlockedStreamingRunWriter<
+                BorrowedBufWriter<'_, MeteredWriter<GovernedWriter<File>>>,
+            >,
         ) -> Result<()>,
     ) -> Result<RunMeta> {
         if first_source_ordinal == 0 || first_source_ordinal > last_source_ordinal {
@@ -174,7 +176,7 @@ impl OwnedWorkspace {
             let governed = GovernedWriter::new(file, self.governor.clone(), self.context);
             let metered = MeteredWriter::new(governed, self.telemetry.clone());
             let borrowed = BorrowedBufWriter::new(metered, &mut buffer).map_err(io_error)?;
-            let mut writer = StreamingRunWriter::new(borrowed, self.plan)?;
+            let mut writer = BlockedStreamingRunWriter::new(borrowed, self.plan)?;
             produce(&mut writer)?;
             let (borrowed, _, _) = writer.finish()?;
             let metered = borrowed.finish().map_err(io_error)?;
@@ -222,11 +224,11 @@ impl OwnedWorkspace {
     pub(crate) fn open_run(
         &self,
         run: &RunMeta,
-    ) -> Result<RunReader<MeteredReader<GovernedReader<File>>>> {
+    ) -> Result<BlockedRunReader<MeteredReader<GovernedReader<File>>>> {
         let file = self.telemetry.metadata(|| {
             metadata_operation(&self.governor, self.context, || File::open(&run.path))
         })?;
-        RunReader::open(
+        BlockedRunReader::open(
             MeteredReader::new(
                 GovernedReader::new(file, self.governor.clone(), self.context),
                 self.telemetry.clone(),
@@ -526,7 +528,7 @@ pub struct SortedOutput {
 #[derive(Debug)]
 pub struct SortedOutputIterator {
     _workspace: OwnedWorkspace,
-    reader: Option<RunReader<MeteredReader<GovernedReader<File>>>>,
+    reader: Option<BlockedRunReader<MeteredReader<GovernedReader<File>>>>,
     deadline: Deadline,
     _memory: MemoryReservation,
     finished: bool,
@@ -557,7 +559,7 @@ impl SortedOutput {
                 File::open(&run.path)
             })
         })?;
-        let mut reader = RunReader::open_with_deadline(
+        let mut reader = BlockedRunReader::open_with_deadline(
             MeteredReader::new(
                 GovernedReader::new(
                     file,
@@ -609,7 +611,7 @@ impl SortedOutput {
                         File::open(&run.path)
                     })
                 })?;
-                RunReader::open_with_deadline(
+                BlockedRunReader::open_with_deadline(
                     MeteredReader::new(
                         GovernedReader::new(file, workspace.governor.clone(), workspace.context),
                         workspace.telemetry.clone(),

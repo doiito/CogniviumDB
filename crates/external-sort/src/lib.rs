@@ -5,6 +5,7 @@
 //! Business domains own key/value encoding and duplicate semantics. This
 //! crate owns checked planning, scratch integrity and bounded merge mechanics.
 
+mod block_format;
 mod faults;
 mod format;
 mod merge;

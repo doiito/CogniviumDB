@@ -1,12 +1,15 @@
 use cognivium_common::{Digest, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::run_block::RUN_BLOCK_HEADER_BYTES;
 use crate::{invalid, limit};
 
 const MIN_RUN_MEMORY_BYTES: usize = 64 * 1024;
 const MAX_RUN_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
 const MIN_IO_BUFFER_BYTES: usize = 4 * 1024;
 const MAX_IO_BUFFER_BYTES: usize = 8 * 1024 * 1024;
+const MIN_RUN_BLOCK_BYTES: u32 = 16 * 1024;
+const MAX_RUN_BLOCK_BYTES: u32 = 1024 * 1024;
 pub(crate) const RECORD_OWNER_ENVELOPE_BYTES: u64 = 256;
 const MERGE_SOURCE_ENVELOPE_BYTES: u64 = 256;
 const RUN_META_ENVELOPE_BYTES: u64 = 512;
@@ -64,6 +67,7 @@ pub struct SortPolicy {
     pub maximum_initial_runs: u32,
     pub maximum_merge_passes: u16,
     pub io_buffer_bytes: usize,
+    pub run_block_bytes: u32,
     pub output_batch_rows: u16,
     pub duplicate_policy: DuplicatePolicy,
 }
@@ -77,6 +81,7 @@ impl Default for SortPolicy {
             maximum_initial_runs: 16_384,
             maximum_merge_passes: 16,
             io_buffer_bytes: 256 * 1024,
+            run_block_bytes: 256 * 1024,
             output_batch_rows: 256,
             duplicate_policy: DuplicatePolicy::Identical,
         }
@@ -90,6 +95,9 @@ pub struct SortPlan {
     pub shape: SourceShape,
     pub policy: SortPolicy,
     pub record_encoded_bytes: u64,
+    pub maximum_decoded_block_bytes: u64,
+    pub maximum_run_blocks: u64,
+    pub maximum_run_body_bytes: u64,
     pub initial_runs: u32,
     pub merge_passes: u16,
     pub maximum_live_files: u32,
@@ -135,9 +143,32 @@ impl SortPlan {
                     .and_then(|overhead| bytes.checked_add(overhead))
             })
             .ok_or_else(|| limit("encoded record bytes overflow"))?;
-        let initial_file_bytes = run_bytes(record_encoded_bytes, initial_runs_u64)?;
+        let maximum_record_encoded_bytes = u64::from(shape.maximum_key_bytes)
+            .checked_add(u64::from(shape.maximum_value_bytes))
+            .and_then(|bytes| bytes.checked_add(RECORD_PREFIX_CRC_BYTES))
+            .ok_or_else(|| limit("maximum encoded record bytes overflow"))?;
+        let maximum_decoded_block_bytes = if shape.records == 0 {
+            0
+        } else {
+            maximum_record_encoded_bytes.max(u64::from(policy.run_block_bytes))
+        };
+        let maximum_run_blocks = shape.records;
+        let maximum_run_body_bytes = block_body_bytes(record_encoded_bytes, maximum_run_blocks)?;
+        let initial_blocks = block_count_upper(
+            record_encoded_bytes,
+            shape.records,
+            initial_runs_u64,
+            u64::from(policy.run_block_bytes),
+        )?;
+        let initial_file_bytes = run_bytes(record_encoded_bytes, initial_blocks, initial_runs_u64)?;
         let next_runs = ceil_div(initial_runs_u64, u64::from(policy.fan_in))?;
-        let next_file_bytes = run_bytes(record_encoded_bytes, next_runs)?;
+        let next_blocks = block_count_upper(
+            record_encoded_bytes,
+            shape.records,
+            next_runs,
+            u64::from(policy.run_block_bytes),
+        )?;
+        let next_file_bytes = run_bytes(record_encoded_bytes, next_blocks, next_runs)?;
         let maximum_scratch_bytes = initial_file_bytes
             .checked_add(next_file_bytes)
             .ok_or_else(|| limit("scratch byte plan overflows"))?;
@@ -152,6 +183,18 @@ impl SortPlan {
         let merge_record_slots = u64::from(policy.fan_in.max(policy.output_batch_rows))
             .checked_add(3)
             .ok_or_else(|| limit("merge record slot plan overflows"))?;
+        let block_frame_memory = maximum_decoded_block_bytes
+            .checked_mul(3)
+            .and_then(|bytes| bytes.checked_add(RUN_BLOCK_HEADER_BYTES as u64))
+            .ok_or_else(|| limit("run block frame memory plan overflows"))?;
+        let merge_block_memory = maximum_decoded_block_bytes
+            .checked_mul(
+                u64::from(policy.fan_in)
+                    .checked_add(4)
+                    .ok_or_else(|| limit("run block merge slot count overflows"))?,
+            )
+            .and_then(|bytes| bytes.checked_add(RUN_BLOCK_HEADER_BYTES as u64))
+            .ok_or_else(|| limit("run block merge memory plan overflows"))?;
         let merge_memory = maximum_record_memory
             .checked_mul(merge_record_slots)
             .and_then(|bytes| {
@@ -160,9 +203,11 @@ impl SortPlan {
                     .and_then(|sources| bytes.checked_add(sources))
             })
             .and_then(|bytes| bytes.checked_add(policy.io_buffer_bytes as u64))
+            .and_then(|bytes| bytes.checked_add(merge_block_memory))
             .ok_or_else(|| limit("merge memory plan overflows"))?;
         let spill_memory = (policy.run_memory_bytes as u64)
             .checked_add(policy.io_buffer_bytes as u64)
+            .and_then(|bytes| bytes.checked_add(block_frame_memory))
             .ok_or_else(|| limit("spill memory plan overflows"))?;
         let metadata_memory = u64::from(maximum_live_files)
             .checked_mul(RUN_META_ENVELOPE_BYTES)
@@ -177,16 +222,28 @@ impl SortPlan {
             .ok_or_else(|| limit("namespace object plan overflows"))?;
         Ok(Self {
             format_major: 1,
-            format_minor: 0,
+            format_minor: 1,
             shape,
             policy,
             record_encoded_bytes,
+            maximum_decoded_block_bytes,
+            maximum_run_blocks,
+            maximum_run_body_bytes,
             initial_runs,
             merge_passes,
             maximum_live_files,
             maximum_operation_memory_bytes,
             maximum_scratch_bytes,
-            maximum_final_bytes: run_bytes(record_encoded_bytes, u64::from(initial_runs != 0))?,
+            maximum_final_bytes: run_bytes(
+                record_encoded_bytes,
+                block_count_upper(
+                    record_encoded_bytes,
+                    shape.records,
+                    u64::from(initial_runs != 0),
+                    u64::from(policy.run_block_bytes),
+                )?,
+                u64::from(initial_runs != 0),
+            )?,
             namespace_objects,
         })
     }
@@ -220,6 +277,8 @@ fn validate_policy(policy: SortPolicy) -> Result<()> {
         || policy.maximum_merge_passes == 0
         || !(MIN_IO_BUFFER_BYTES..=MAX_IO_BUFFER_BYTES).contains(&policy.io_buffer_bytes)
         || !policy.io_buffer_bytes.is_power_of_two()
+        || !(MIN_RUN_BLOCK_BYTES..=MAX_RUN_BLOCK_BYTES).contains(&policy.run_block_bytes)
+        || !policy.run_block_bytes.is_power_of_two()
         || policy.output_batch_rows == 0
         || policy.output_batch_rows > 256
     {
@@ -228,11 +287,33 @@ fn validate_policy(policy: SortPolicy) -> Result<()> {
     Ok(())
 }
 
-fn run_bytes(records: u64, runs: u64) -> Result<u64> {
+fn block_count_upper(record_bytes: u64, records: u64, runs: u64, target_bytes: u64) -> Result<u64> {
+    if records == 0 {
+        return Ok(0);
+    }
+    let paired = ceil_div(record_bytes, target_bytes)?
+        .checked_mul(2)
+        .and_then(|blocks| blocks.checked_add(runs))
+        .ok_or_else(|| limit("run block count upper bound overflows"))?;
+    Ok(records.min(paired))
+}
+
+fn block_body_bytes(records: u64, blocks: u64) -> Result<u64> {
+    (RUN_BLOCK_HEADER_BYTES as u64)
+        .checked_mul(blocks)
+        .and_then(|overhead| records.checked_add(overhead))
+        .ok_or_else(|| limit("run block body byte plan overflows"))
+}
+
+fn run_bytes(records: u64, blocks: u64, runs: u64) -> Result<u64> {
     RUN_HEADER_BYTES
         .checked_add(RUN_FOOTER_BYTES)
         .and_then(|overhead| overhead.checked_mul(runs))
-        .and_then(|overhead| records.checked_add(overhead))
+        .and_then(|overhead| {
+            block_body_bytes(records, blocks)
+                .ok()?
+                .checked_add(overhead)
+        })
         .ok_or_else(|| limit("run byte plan overflows"))
 }
 
@@ -284,8 +365,13 @@ mod tests {
         let merge_slots = u64::from(plan.policy.fan_in.max(plan.policy.output_batch_rows)) + 3;
         let merge_memory = maximum_record_memory * merge_slots
             + u64::from(plan.policy.fan_in) * MERGE_SOURCE_ENVELOPE_BYTES
-            + plan.policy.io_buffer_bytes as u64;
-        let spill_memory = plan.policy.run_memory_bytes as u64 + plan.policy.io_buffer_bytes as u64;
+            + plan.policy.io_buffer_bytes as u64
+            + plan.maximum_decoded_block_bytes * (u64::from(plan.policy.fan_in) + 4)
+            + RUN_BLOCK_HEADER_BYTES as u64;
+        let spill_memory = plan.policy.run_memory_bytes as u64
+            + plan.policy.io_buffer_bytes as u64
+            + plan.maximum_decoded_block_bytes * 3
+            + RUN_BLOCK_HEADER_BYTES as u64;
         let metadata_memory = u64::from(plan.maximum_live_files) * RUN_META_ENVELOPE_BYTES
             + OPERATION_FIXED_ENVELOPE_BYTES;
         assert_eq!(
@@ -329,6 +415,13 @@ mod tests {
             };
             assert!(SortPlan::build(shape, policy).is_err());
         }
+        for run_block_bytes in [0, 8 * 1024, 24 * 1024, 2 * 1024 * 1024, u32::MAX] {
+            let policy = SortPolicy {
+                run_block_bytes,
+                ..SortPolicy::default()
+            };
+            assert!(SortPlan::build(shape, policy).is_err());
+        }
     }
 
     #[test]
@@ -357,5 +450,53 @@ mod tests {
         let mut plan = SortPlan::build(shape, SortPolicy::default()).unwrap();
         plan.maximum_scratch_bytes -= 1;
         assert!(plan.validate().is_err());
+    }
+
+    #[test]
+    fn block_count_formula_dominates_greedy_packing() {
+        const TARGET: u64 = 4;
+        const RECORDS: usize = 5;
+        // Exhaust every 5-record sequence with sizes 1..=2*target and every
+        // possible run boundary. This covers ordinary, exact-fit and dedicated
+        // records without relying on random property-test seeds.
+        let mut sizes = [1_u64; RECORDS];
+        loop {
+            for boundaries in 0_u32..(1 << (RECORDS - 1)) {
+                let runs = u64::from(boundaries.count_ones()) + 1;
+                let mut actual = 0_u64;
+                let mut current = 0_u64;
+                for (index, size) in sizes.iter().copied().enumerate() {
+                    if index != 0 && boundaries & (1 << (index - 1)) != 0 {
+                        actual += u64::from(current != 0);
+                        current = 0;
+                    }
+                    if size > TARGET {
+                        actual += u64::from(current != 0) + 1;
+                        current = 0;
+                    } else if current + size > TARGET {
+                        actual += 1;
+                        current = size;
+                    } else {
+                        current += size;
+                    }
+                }
+                actual += u64::from(current != 0);
+                let total = sizes.iter().sum();
+                let planned = block_count_upper(total, RECORDS as u64, runs, TARGET).unwrap();
+                assert!(
+                    actual <= planned,
+                    "sizes={sizes:?}, boundaries={boundaries:b}, actual={actual}, planned={planned}"
+                );
+            }
+            let mut digit = 0;
+            while digit < RECORDS && sizes[digit] == 2 * TARGET {
+                sizes[digit] = 1;
+                digit += 1;
+            }
+            if digit == RECORDS {
+                break;
+            }
+            sizes[digit] += 1;
+        }
     }
 }

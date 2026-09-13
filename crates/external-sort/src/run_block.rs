@@ -179,11 +179,32 @@ impl RunBlockDecoder {
         reader: &mut impl Read,
         remaining_body_bytes: u64,
     ) -> Result<DecodedRunFrame> {
+        self.read_inner(reader, remaining_body_bytes, None)
+    }
+
+    pub(crate) fn read_hashed(
+        &mut self,
+        reader: &mut impl Read,
+        remaining_body_bytes: u64,
+        digest: &mut blake3::Hasher,
+    ) -> Result<DecodedRunFrame> {
+        self.read_inner(reader, remaining_body_bytes, Some(digest))
+    }
+
+    fn read_inner(
+        &mut self,
+        reader: &mut impl Read,
+        remaining_body_bytes: u64,
+        mut digest: Option<&mut blake3::Hasher>,
+    ) -> Result<DecodedRunFrame> {
         if remaining_body_bytes < RUN_BLOCK_HEADER_BYTES as u64 {
             return Err(corrupt("run body ends before a complete block header"));
         }
         let mut header = [0_u8; RUN_BLOCK_HEADER_BYTES];
         reader.read_exact(&mut header).map_err(io_error)?;
+        if let Some(digest) = digest.as_mut() {
+            digest.update(&header);
+        }
         let (descriptor, encoded_crc, decoded_crc) = decode_header(
             &header,
             self.maximum_decoded_bytes,
@@ -198,6 +219,9 @@ impl RunBlockDecoder {
             .map_err(|_| limit("run block payload allocation failed"))?;
         encoded.resize(encoded_len, 0);
         reader.read_exact(&mut encoded).map_err(io_error)?;
+        if let Some(digest) = digest.as_mut() {
+            digest.update(&encoded);
+        }
         if checksum::hash(&encoded) != encoded_crc {
             return Err(corrupt("run block encoded CRC is invalid"));
         }

@@ -9,18 +9,18 @@ use crate::{SortPlan, SortRecord, corrupt, invalid, io_error, limit};
 
 const HEADER_MAGIC: &[u8; 8] = b"CGXSRUN1";
 const FOOTER_MAGIC: &[u8; 8] = b"CGXSEND1";
-const HEADER_BYTES: usize = RUN_HEADER_BYTES as usize;
-const FOOTER_BYTES: usize = RUN_FOOTER_BYTES as usize;
+pub(crate) const HEADER_BYTES: usize = RUN_HEADER_BYTES as usize;
+pub(crate) const FOOTER_BYTES: usize = RUN_FOOTER_BYTES as usize;
 const HEADER_CRC_OFFSET: usize = HEADER_BYTES - 4;
 const FOOTER_CRC_OFFSET: usize = FOOTER_BYTES - 4;
 
 #[derive(Debug, Clone, Copy)]
-struct RunIntegrity {
-    records: u64,
-    body_bytes: u64,
-    first_key_digest: [u8; 32],
-    last_key_digest: [u8; 32],
-    body_digest: [u8; 32],
+pub(crate) struct RunIntegrity {
+    pub(crate) records: u64,
+    pub(crate) body_bytes: u64,
+    pub(crate) first_key_digest: [u8; 32],
+    pub(crate) last_key_digest: [u8; 32],
+    pub(crate) body_digest: [u8; 32],
 }
 
 #[derive(Debug)]
@@ -62,6 +62,7 @@ impl<W: Write> RunWriter<W> {
         let last_key_digest = *blake3::hash(last_key).as_bytes();
         let header = encode_header(
             plan,
+            0,
             expected_records,
             expected_body_bytes,
             first_key_digest,
@@ -251,7 +252,7 @@ impl<W: Write + Seek> StreamingRunWriter<W> {
         self.inner.write_all(&footer).map_err(io_error)?;
         self.inner.flush().map_err(io_error)?;
         self.inner.seek(SeekFrom::Start(0)).map_err(io_error)?;
-        let header = encode_header(self.plan, self.records, self.body_bytes, first, last)?;
+        let header = encode_header(self.plan, 0, self.records, self.body_bytes, first, last)?;
         self.inner.write_all(&header).map_err(io_error)?;
         self.inner.flush().map_err(io_error)?;
         self.inner.seek(SeekFrom::End(0)).map_err(io_error)?;
@@ -290,7 +291,7 @@ impl<R: Read + Seek> RunReader<R> {
         inner.seek(SeekFrom::Start(0)).map_err(io_error)?;
         let mut header = [0_u8; HEADER_BYTES];
         inner.read_exact(&mut header).map_err(io_error)?;
-        let (records, body_bytes, first, last) = decode_header(&header, plan)?;
+        let (records, body_bytes, first, last) = decode_header(&header, plan, 0)?;
         let expected_length = RUN_HEADER_BYTES
             .checked_add(body_bytes)
             .and_then(|bytes| bytes.checked_add(RUN_FOOTER_BYTES))
@@ -358,8 +359,9 @@ impl<R: Read + Seek> RunReader<R> {
     }
 }
 
-fn encode_header(
+pub(crate) fn encode_header(
     plan: SortPlan,
+    flags: u32,
     records: u64,
     body_bytes: u64,
     first: [u8; 32],
@@ -369,7 +371,7 @@ fn encode_header(
     bytes[..8].copy_from_slice(HEADER_MAGIC);
     bytes[8..10].copy_from_slice(&plan.format_major.to_le_bytes());
     bytes[10..12].copy_from_slice(&plan.format_minor.to_le_bytes());
-    bytes[12..16].copy_from_slice(&0_u32.to_le_bytes());
+    bytes[12..16].copy_from_slice(&flags.to_le_bytes());
     bytes[16..48].copy_from_slice(&plan.digest_bytes()?);
     bytes[48..56].copy_from_slice(&records.to_le_bytes());
     bytes[56..64].copy_from_slice(&body_bytes.to_le_bytes());
@@ -381,14 +383,15 @@ fn encode_header(
     Ok(bytes)
 }
 
-fn decode_header(
+pub(crate) fn decode_header(
     bytes: &[u8; HEADER_BYTES],
     plan: SortPlan,
+    expected_flags: u32,
 ) -> Result<(u64, u64, [u8; 6], [u8; 6])> {
     if &bytes[..8] != HEADER_MAGIC
         || u16_at(bytes, 8)? != plan.format_major
         || u16_at(bytes, 10)? != plan.format_minor
-        || u32_at(bytes, 12)? != 0
+        || u32_at(bytes, 12)? != expected_flags
         || bytes[16..48] != plan.digest_bytes()?
         || checksum::hash(&bytes[..HEADER_CRC_OFFSET]) != u32_at(bytes, HEADER_CRC_OFFSET)?
     {
@@ -401,7 +404,7 @@ fn decode_header(
     if records == 0
         || records > plan.shape.records
         || body_bytes == 0
-        || body_bytes > plan.record_encoded_bytes
+        || body_bytes > plan.maximum_run_body_bytes
     {
         return Err(corrupt("run header counts exceed the sort plan"));
     }
@@ -412,7 +415,7 @@ fn decode_header(
     Ok((records, body_bytes, first, last))
 }
 
-fn encode_footer(
+pub(crate) fn encode_footer(
     records: u64,
     body_bytes: u64,
     first: [u8; 32],
@@ -431,7 +434,7 @@ fn encode_footer(
     bytes
 }
 
-fn decode_footer(
+pub(crate) fn decode_footer(
     bytes: &[u8; FOOTER_BYTES],
     records: u64,
     body_bytes: u64,
@@ -665,9 +668,13 @@ mod tests {
         assert_eq!(first, encode(&records, plan));
         assert_eq!(
             blake3::hash(&first).to_hex().to_string(),
-            "e1bc78793750571ec7d12cb6f98075cb5d5126fdab905d045a46bd749f40a71b"
+            "8adb065d549b9f656c4cbdec61927e277d58ece52c3c5cfef430d0d502f1ac97"
         );
-        assert_eq!(first.len() as u64, plan.maximum_final_bytes);
+        assert_eq!(
+            first.len() as u64,
+            RUN_HEADER_BYTES + plan.record_encoded_bytes + RUN_FOOTER_BYTES
+        );
+        assert!(first.len() as u64 <= plan.maximum_final_bytes);
         let mut reader = RunReader::open(Cursor::new(first), plan).unwrap();
         assert_eq!(reader.record_count(), 3);
         let mut actual = Vec::new();

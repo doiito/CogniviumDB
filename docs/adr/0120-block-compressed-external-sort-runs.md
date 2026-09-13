@@ -1,6 +1,6 @@
 # ADR-0120：块式可扩展外排序 Run Codec
 
-- 状态：Approved for implementation
+- 状态：Raw block production path implemented；Adaptive production composition pending
 - 日期：2026-09-13
 - 关联：ADR-0031、0048、0078、0114～0119；HDD 最终设计第 7、13～15、18 节
 
@@ -27,15 +27,14 @@ microbenchmark 启用 `io_uring`、Direct I/O 或更高压缩等级。
 ## 模块与依赖
 
 `external-sort` 继续只理解 opaque key/value，不理解 Knowledge、Storage 或索引。为避免
-`format.rs` 继续膨胀，实施时拆分为：
+`format.rs` 继续膨胀，当前实现拆分为：
 
 ```text
 crates/external-sort/src/
 ├── format.rs             public facade and v1 compatibility oracle
-├── run_block.rs          v2 block framing, record packing and corruption checks
+├── block_format.rs       production block writer/reader and run-level validation
+├── run_block.rs          v2 block framing and corruption checks
 ├── run_codec.rs          policy/runtime adapter and operation usage
-├── run_reader.rs         streaming header/footer/block validation
-├── run_writer.rs         streaming block encode and final integrity publication
 ├── plan.rs               raw upper bounds plus codec/session memory proof
 └── workspace.rs          governed files, capacity, lifecycle and merge
 ```
@@ -222,3 +221,18 @@ adaptive。自动默认选择需要另一个 ADR。
 - 不把 `crc32fast`/codec backend 名称当成每个输入都执行 SIMD 的证明；
 - 不用 tmpfs、warm cache、单样本或 CPU benchmark 宣称 HDD SLO；
 - 不在缺少物理 HDD 与双原生证据时打开自动压缩、`io_uring` 或 Direct I/O。
+
+## 当前实现边界
+
+format minor 1 的生产 spill、merge、完整重开验证、visitor、owned iterator 与二阶段
+transform 已全部切到 block-framed Raw 路径；兼容 writer/reader 保留为逐记录格式 oracle，
+不再被 workspace 使用。计划在任何 namespace/source I/O 前冻结 block target、最大 decoded
+block、最坏 frame/body/scratch/final bytes 与 spill/merge block buffer 峰值；穷举 packing
+性质测试覆盖普通、exact-fit、dedicated record 和任意 run boundary，证明容量公式不会低估。
+生产 reader 在返回第一条记录前验证全部 frame/record/run 层，迭代时继续逐 frame 复验，
+现有 Error/unwind/独立进程 exit 与 orphan reconcile 矩阵保持通过。
+
+当前尚未把 `RunCompression::Adaptive` 和 `PageCodecRuntime` 注入生产 workspace，也未把 codec
+工作量汇入最终迁移收据；因此 LZ4/Zstandard frame 只完成底层格式/codec 合同测试，不能称为
+生产排序功能。该组合、收据守恒、压缩损坏矩阵和物理 HDD 双架构 A/B 是下一实施项；在其
+完成并通过门禁前 Raw 仍是唯一生产模式。
