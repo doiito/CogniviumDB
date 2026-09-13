@@ -8,8 +8,13 @@ rust-version = "1.94.1"
 [dependencies]
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
+cognivium-external-sort = { path = "../external-sort" }
 cognivium-index-api = { path = "../index-api" }
 cognivium-page-codec = { path = "../page-codec" }
+
+[dev-dependencies]
+cognivium-resource-governor = { path = "../resource-governor" }
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

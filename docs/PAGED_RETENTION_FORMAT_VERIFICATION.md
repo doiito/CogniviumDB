@@ -1,8 +1,8 @@
 # 分页保留索引格式基础验证记录
 
 - 日期：2026-09-14
-- 设计：ADR-0135～0138
-- 当前范围：四表key/value、data/tree文件流、文件对scrub、有界跨leaf语义查询与单表workspace构建内核
+- 设计：ADR-0135～0141
+- 当前范围：四表key/value、data/tree文件流、文件对scrub、有界跨leaf语义查询、generation workspace与单表external-sort构建内核
 - 当前架构：x86-64；原生ARM64仍是开放硬门禁
 
 ## 已实现
@@ -71,6 +71,18 @@
   identity强制八文件唯一、任一时刻最多一个scratch，并以实际final加当前scratch复核冻结workspace峰值。成功receipt要求
   8次final write和4次scratch write/open/remove，按固定表序绑定各表run-chain与workspace计数。LZ4四表混合数据在内存
   workspace生成八文件并逐对完成full-file-pair scrub；末表tree写失败返回零generation receipt、删除scratch并释放父内存。
+- `RetentionExternalTableSource`以table、snapshot、精确key/value总量和单条最大值绑定强类型snapshot投影；独立profile pass
+  与execution pass都重新规范编码，表错配、少发、多发或字节漂移失败关闭。它不从通用字符串field反推Artifact/Evidence版本。
+- 单表external计划强制`DuplicatePolicy::Reject`，并把external-sort main reservation、codec session和仍共存的retention
+  table构建峰值相加；少1字节会在execution source打开前拒绝。设备上界同时包含run scratch、data/tree final和locator scratch。
+- 共通`SharedSortedOutput`为完成归并的final run提供独立、受deadline和device governor约束的可重开reader；最后一个lease/cursor
+  drop才清理run workspace并释放内存/容量。retention external内核因此直接三次顺扫排序run，不再复制第二份规范spool。
+  17条逆序输入以2条/run强制多run、多pass，在持久工作目录生成并完整scrub 17条Claim；重复键在任何final输出前拒绝，
+  共享output的两个并发reader产生相同顺序且生命周期归零。
+- external generation计划一次性复核四个source的固定表序、相同base snapshot、四份sort admission与八文件计划，冻结
+  `全部generation staging + 最大external run scratch`设备上界和四个`sort main + session + table build`峰值中的最大值。
+  执行严格串行schedule、chunk、evidence、claim，任一时刻最多一个sorter，且复用原八文件/单locator tracker。四表各7条
+  逆序输入均强制多run，最终receipt证明8次final、4次locator scratch和28条记录，所有sort workspace及父内存归零。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -95,7 +107,7 @@ git diff --check
 - 父内存准入后的相邻data range coalescing及Provider/backend细分receipt；
 - 四个文件对的跨表派生关系证明及Provider级`FullArtifact`聚合；
 - 八文件最终存储readback、Manifest摘要复核与四表跨关系证明；
-- external build、ArtifactStore发布及设备I/O/容量治理；
+- 权威Engine/Storage snapshot适配器、ArtifactStore发布、最终readback及统一Provider receipt；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。
 

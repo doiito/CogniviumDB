@@ -614,8 +614,11 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "cognivium-common",
+ "cognivium-external-sort",
  "cognivium-index-api",
  "cognivium-page-codec",
+ "cognivium-resource-governor",
+ "tempfile",
 ]
 
 [[package]]

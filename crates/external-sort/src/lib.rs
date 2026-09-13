@@ -37,8 +37,8 @@ pub use run_codec::{
 };
 pub use telemetry::{ExternalSortIoStats, ExternalSortIoTelemetry};
 pub use workspace::{
-    ExternalSorter, SortedOutput, SortedOutputIterator, SortedRecordMapper, SortedRecordVisitor,
-    TransformSink,
+    ExternalSorter, SharedSortedOutput, SharedSortedOutputIterator, SortedOutput,
+    SortedOutputIterator, SortedRecordMapper, SortedRecordVisitor, TransformSink,
 };
 
 use cognivium_common::StableError;

@@ -90,7 +90,14 @@ pub fn build_retention_generation(
         &mut tracked,
     )?;
     let workspace = tracked.finish()?;
-    let tables = [schedule, chunk, evidence, claim];
+    finish_retention_generation(expected, [schedule, chunk, evidence, claim], workspace)
+}
+
+pub(super) fn finish_retention_generation(
+    expected: RetentionGenerationBuildPlan,
+    tables: [RetentionTableBuildReceipt; 4],
+    workspace: RetentionWorkspaceUsage,
+) -> Result<RetentionGenerationBuildReceipt> {
     let records = sum(&tables, |table| table.records, "record count")?;
     let pages = sum(&tables, |table| table.pages, "page count")?;
     let nodes = sum(&tables, |table| table.nodes, "node count")?;

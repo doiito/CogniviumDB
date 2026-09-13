@@ -1,5 +1,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use cognivium_common::stream_io::BorrowedBufWriter;
 use cognivium_common::{Deadline, MemoryReservation, Result, SharedMemoryBudget};
@@ -601,6 +602,29 @@ pub struct SortedOutputIterator {
     finished: bool,
 }
 
+/// Cloneable read-only ownership of one completed external-sort output.
+///
+/// Every cursor opens an independent verified reader. The underlying scratch
+/// workspace and its resource reservations remain alive until the last lease
+/// or cursor is dropped.
+#[derive(Debug, Clone)]
+pub struct SharedSortedOutput(Arc<SharedSortedState>);
+
+#[derive(Debug)]
+struct SharedSortedState {
+    workspace: OwnedWorkspace,
+    final_run: Option<RunMeta>,
+    _memory: MemoryReservation,
+}
+
+#[derive(Debug)]
+pub struct SharedSortedOutputIterator {
+    _lease: SharedSortedOutput,
+    reader: Option<BlockedRunReader<MeteredReader<GovernedReader<File>>>>,
+    deadline: Deadline,
+    finished: bool,
+}
+
 #[derive(Debug)]
 pub struct TransformSink<'a> {
     sorter: &'a mut ExternalSorter,
@@ -697,6 +721,14 @@ impl SortedOutput {
             _memory,
             finished: false,
         })
+    }
+
+    pub fn into_shared(self) -> SharedSortedOutput {
+        SharedSortedOutput(Arc::new(SharedSortedState {
+            workspace: self.workspace,
+            final_run: self.final_run,
+            _memory: self._memory,
+        }))
     }
 
     /// Maps an already sorted stream into a second independently sorted stream
@@ -818,6 +850,32 @@ impl SortedOutput {
     }
 }
 
+impl SharedSortedOutput {
+    pub fn plan(&self) -> SortPlan {
+        self.0.workspace.plan
+    }
+
+    pub fn io_telemetry(&self) -> ExternalSortIoTelemetry {
+        self.0.workspace.telemetry.clone()
+    }
+
+    pub fn open(&self, deadline: Deadline) -> Result<SharedSortedOutputIterator> {
+        deadline.check()?;
+        let reader = self
+            .0
+            .final_run
+            .as_ref()
+            .map(|run| self.0.workspace.open_run(run))
+            .transpose()?;
+        Ok(SharedSortedOutputIterator {
+            _lease: self.clone(),
+            reader,
+            deadline,
+            finished: false,
+        })
+    }
+}
+
 impl Iterator for SortedOutputIterator {
     type Item = Result<SortRecord>;
 
@@ -844,6 +902,41 @@ impl Iterator for SortedOutputIterator {
                 Some(Err(error))
             }
         }
+    }
+}
+
+impl Iterator for SharedSortedOutputIterator {
+    type Item = Result<SortRecord>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.finished {
+            return None;
+        }
+        if let Err(error) = self.deadline.check() {
+            self.finished = true;
+            return Some(Err(error));
+        }
+        let Some(reader) = self.reader.as_mut() else {
+            self.finished = true;
+            return None;
+        };
+        match reader.next_record() {
+            Ok(Some(record)) => Some(Ok(record)),
+            Ok(None) => {
+                self.finished = true;
+                None
+            }
+            Err(error) => {
+                self.finished = true;
+                Some(Err(error))
+            }
+        }
+    }
+}
+
+impl SharedSortedOutputIterator {
+    pub fn io_telemetry(&self) -> ExternalSortIoTelemetry {
+        self._lease.0.workspace.telemetry.clone()
     }
 }
 
@@ -1007,6 +1100,52 @@ mod tests {
             [b"a", b"b", b"c", b"d", b"e", b"f", b"g"]
         );
         assert_eq!(usage.used, 0);
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn shared_output_reopens_independent_readers_and_last_cursor_owns_cleanup() {
+        let root = persistent_root();
+        let records = vec![record("c", "3"), record("a", "1"), record("b", "2")];
+        let plan = SortPlan::build(
+            shape(&records),
+            SortPolicy {
+                maximum_records_per_run: 1,
+                fan_in: 2,
+                duplicate_policy: DuplicatePolicy::Reject,
+                ..SortPolicy::default()
+            },
+        )
+        .unwrap();
+        let memory = SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize);
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let scratch = ScratchRoot::open(root.path(), governor, ScratchLimits::default()).unwrap();
+        let mut sorter = ExternalSorter::create(&scratch, plan, &memory, 0).unwrap();
+        for record in records {
+            sorter.push(record).unwrap();
+        }
+        let shared = sorter.finish().unwrap().into_shared();
+        assert_eq!(shared.plan(), plan);
+        let mut first = shared
+            .open(Deadline::after(Duration::from_secs(5)))
+            .unwrap();
+        let mut second = shared
+            .open(Deadline::after(Duration::from_secs(5)))
+            .unwrap();
+        drop(shared);
+        assert_eq!(
+            memory.usage().used,
+            plan.maximum_operation_memory_bytes as usize
+        );
+        assert!(fs::read_dir(root.path()).unwrap().next().is_some());
+        let first_keys: Vec<_> = first.by_ref().map(|record| record.unwrap().key).collect();
+        let second_keys: Vec<_> = second.by_ref().map(|record| record.unwrap().key).collect();
+        assert_eq!(first_keys, [b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]);
+        assert_eq!(second_keys, first_keys);
+        drop(first);
+        assert!(fs::read_dir(root.path()).unwrap().next().is_some());
+        drop(second);
+        assert_eq!(memory.usage().used, 0);
         assert!(fs::read_dir(root.path()).unwrap().next().is_none());
     }
 
