@@ -242,6 +242,7 @@ impl LayoutReader {
             first_digest: shape.first_digest,
             last_digest: shape.last_digest,
             entry_count: shape.entry_count,
+            minor: 0,
         };
         validate_encoded_directory_leaf(&leaf)?;
         Ok(Some(leaf))

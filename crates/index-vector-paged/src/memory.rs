@@ -44,10 +44,12 @@ pub(crate) fn overlay_bytes(overlay: &OverlayData) -> Result<u64> {
 pub(crate) fn build(
     config: &PagedVectorConfig,
     deltas: &[IndexDelta],
+    routed: bool,
 ) -> Result<IndexMemoryEstimate> {
     let source = index_deltas_memory_bytes(deltas)?;
     let mut records = MemoryEstimator::new();
     let mut directory_work = MemoryEstimator::new();
+    let mut route_work = MemoryEstimator::new();
     let mut count = 0_u64;
     for delta in deltas {
         if delta.operation != DeltaOperation::Upsert {
@@ -69,6 +71,11 @@ pub(crate) fn build(
         records.add_vec_capacity(vector.len(), 4)?;
         directory_work.add(320)?;
         directory_work.add_string_len(delta.tenant.as_str().len())?;
+        if routed {
+            route_work.add(512)?;
+            route_work.add_string_len(delta.tenant.as_str().len())?;
+            route_work.add_string_len(delta.resource_id.as_str().len().saturating_mul(4))?;
+        }
     }
     if count > config.max_documents {
         return Err(contract("paged vector memory input exceeds document limit"));
@@ -81,7 +88,10 @@ pub(crate) fn build(
             checked_mul(source, 2)?,
             checked_add(
                 checked_mul(directory_work.bytes(), 2)?,
-                checked_add(page_working, MAX_METADATA_BYTES as u64)?,
+                checked_add(
+                    checked_add(page_working, MAX_METADATA_BYTES as u64)?,
+                    checked_mul(route_work.bytes(), 8)?,
+                )?,
             )?,
         )?,
     )?;
@@ -93,7 +103,15 @@ pub(crate) fn open_range(
     artifact: &ArtifactRangeSnapshot,
     root_memory_bytes: u64,
 ) -> Result<IndexMemoryEstimate> {
-    let retained = checked_add(INDEX_FIXED_V1 + 256, root_memory_bytes)?;
+    let route_index = if artifact.files.contains_key(crate::PAGE_ROUTE_FILE) {
+        512
+    } else {
+        0
+    };
+    let retained = checked_add(
+        checked_add(INDEX_FIXED_V1 + 256, root_memory_bytes)?,
+        route_index,
+    )?;
     let metadata = artifact
         .files
         .get(crate::META_FILE)

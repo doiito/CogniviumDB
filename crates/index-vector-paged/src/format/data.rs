@@ -37,6 +37,7 @@ const COMPRESSED_FLAGS: u32 = 1;
 #[derive(Debug)]
 pub(crate) struct DataBuildSummary {
     pub(crate) locations: Vec<(String, TenantLocation)>,
+    pub(crate) page_fences: Vec<(String, PageFence)>,
     pub(crate) page_count: u64,
     pub(crate) raw_pages: u64,
     pub(crate) compressed_pages: u64,
@@ -151,7 +152,8 @@ pub(crate) fn write_data(
     let plan = plan_data_cursor(&mut planning, config)?;
     let mut cursor = MapRecordCursor::new(records);
     let mut locations = Vec::new();
-    let summary = write_data_cursor(
+    let mut page_fences = Vec::new();
+    let summary = write_data_cursor_observed(
         &mut cursor,
         plan,
         config,
@@ -161,9 +163,14 @@ pub(crate) fn write_data(
             locations.push((tenant.to_owned(), location));
             Ok(())
         },
+        &mut |tenant, fence| {
+            page_fences.push((tenant.to_owned(), fence));
+            Ok(())
+        },
     )?;
     Ok(DataBuildSummary {
         locations,
+        page_fences,
         page_count: summary.page_count,
         raw_pages: summary.raw_pages,
         compressed_pages: summary.compressed_pages,
@@ -249,6 +256,7 @@ pub(crate) fn write_data_cursor_observed(
                         data_end: output_offset,
                         page_count: tenant_pages,
                         record_count: tenant_records,
+                        route: None,
                     },
                 )?;
                 tenant_count = tenant_count
@@ -334,6 +342,7 @@ pub(crate) fn write_data_cursor_observed(
                 data_end: output_offset,
                 page_count: tenant_pages,
                 record_count: tenant_records,
+                route: None,
             },
         )?;
         tenant_count = tenant_count
@@ -370,6 +379,103 @@ pub(crate) fn maximum_data_bytes(
         .checked_add(plan.payload_bytes)
         .and_then(|bytes| bytes.checked_add(plan.page_header_bytes))
         .ok_or_else(|| limit("maximum data file bytes overflow"))
+}
+
+/// Plans only route-visible page fences. Synthetic one-byte contiguous spans
+/// preserve the exact route-node size because physical locators are fixed
+/// width, while avoiding vector encoding and codec work during capacity
+/// admission.
+pub(crate) fn plan_page_fences(
+    records: &BTreeMap<DocumentKey, VectorRecord>,
+    config: &PagedVectorConfig,
+) -> Result<Vec<(String, PageFence)>> {
+    let mut output = Vec::new();
+    let mut current_tenant = None::<&str>;
+    let mut page_bytes = 0_usize;
+    let mut page_records = 0_u32;
+    let mut first = "";
+    let mut last = "";
+    let mut offset = HEADER_BYTES as u64;
+    let mut previous = None::<&DocumentKey>;
+    for key in records.keys() {
+        validate_cursor_order(key, previous)?;
+        let record_bytes = encoded_record_bytes(config, key)?;
+        let tenant_changed = current_tenant != Some(key.tenant.as_str());
+        let page_full = !tenant_changed
+            && page_bytes != 0
+            && page_bytes
+                .checked_add(record_bytes)
+                .is_none_or(|bytes| bytes > config.data_page_bytes);
+        if (tenant_changed || page_full) && page_bytes != 0 {
+            push_planned_fence(
+                &mut output,
+                current_tenant.ok_or_else(|| corrupt("planned page has no tenant"))?,
+                first,
+                last,
+                offset,
+                page_records,
+            )?;
+            offset = offset
+                .checked_add(1)
+                .ok_or_else(|| limit("planned route offset overflow"))?;
+            page_bytes = 0;
+            page_records = 0;
+        }
+        if tenant_changed {
+            current_tenant = Some(&key.tenant);
+        }
+        if page_bytes == 0 {
+            first = &key.id;
+        }
+        last = &key.id;
+        page_bytes = page_bytes
+            .checked_add(record_bytes)
+            .ok_or_else(|| limit("planned page bytes overflow"))?;
+        page_records = page_records
+            .checked_add(1)
+            .ok_or_else(|| limit("planned page records overflow"))?;
+        previous = Some(key);
+    }
+    if page_bytes != 0 {
+        push_planned_fence(
+            &mut output,
+            current_tenant.ok_or_else(|| corrupt("planned page has no tenant"))?,
+            first,
+            last,
+            offset,
+            page_records,
+        )?;
+    }
+    if output.len() as u64 > config.max_pages {
+        return Err(limit("planned route page count exceeds configured limit"));
+    }
+    Ok(output)
+}
+
+fn push_planned_fence(
+    output: &mut Vec<(String, PageFence)>,
+    tenant: &str,
+    first: &str,
+    last: &str,
+    offset: u64,
+    record_count: u32,
+) -> Result<()> {
+    output
+        .try_reserve(1)
+        .map_err(|_| limit("planned page fences exceed address space"))?;
+    output.push((
+        tenant.to_owned(),
+        PageFence {
+            tenant_digest: tenant_digest(tenant),
+            first_resource: first.to_owned(),
+            last_resource: last.to_owned(),
+            data_offset: offset,
+            data_bytes: 1,
+            record_count,
+            data_header_crc32: 0,
+        },
+    ));
+    Ok(())
 }
 
 impl DataIndex {
@@ -1751,6 +1857,7 @@ mod tests {
                 data_end: next_offset,
                 page_count: 1,
                 record_count: records.len() as u64,
+                route: None,
             },
         )
     }

@@ -320,6 +320,7 @@ impl PagedExternalBuilder {
             data_bytes: data.file_bytes,
             raw_pages: data.raw_pages,
             compressed_pages: data.compressed_pages,
+            page_route: None,
         };
         let bytes = serde_json::to_vec(&metadata)
             .map_err(|error| StableError::new("INDEX_FORMAT", error.to_string()))?;

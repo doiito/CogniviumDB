@@ -17,11 +17,12 @@ use std::sync::{Arc, RwLock};
 use cognivium_common::{Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
-    ArtifactOpenMode, ArtifactRangeSnapshot, CapabilitySet, ConsistencyCapability, DeltaOperation,
-    ExternalBuildPlan, ExternalBuildSourceShape, ExternalIndexBuilder, FormatVersion, Index,
-    IndexBuildMode, IndexBuildOutput, IndexBuilder, IndexDelta, IndexDescriptor, IndexProvider,
-    IndexQuery, IndexStatistics, IndexVerificationReport, IndexWatermark, MutableIndex,
-    QueryCapability, VectorMetric, descriptor_digest, vector_distance,
+    ArtifactOpenMode, ArtifactRangeSnapshot, ArtifactSetProducer, CapabilitySet,
+    ConsistencyCapability, DeltaOperation, ExternalBuildPlan, ExternalBuildSourceShape,
+    ExternalIndexBuilder, FormatVersion, Index, IndexBuildMode, IndexBuildOutput, IndexBuilder,
+    IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
+    IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability, VectorMetric,
+    descriptor_digest, vector_distance,
 };
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_types::{
@@ -34,12 +35,13 @@ pub use metrics::{PagedVectorMetrics, PagedVectorMetricsSnapshot};
 pub use query_memory::{PagedVectorQueryMemory, PagedVectorQueryMemorySnapshot};
 
 use crate::build::PagedArtifactProducer;
-use crate::format::{DataIndex, DirectoryIndex, TenantScanContext};
+use crate::format::{DataIndex, DirectoryIndex, PageRouteIndex, TenantScanContext};
 use crate::model::{DocumentKey, OverlayData, VectorRecord};
 use crate::topk::StableTopK;
 
 pub(crate) const META_FILE: &str = "vector.meta.json";
 pub(crate) const DIRECTORY_FILE: &str = "vector.directory.bin";
+pub(crate) const PAGE_ROUTE_FILE: &str = "vector.page-route.bin";
 pub(crate) const DATA_FILE: &str = "vector.data.bin";
 
 #[derive(Debug, Clone)]
@@ -79,6 +81,18 @@ struct ArtifactMetadata {
     data_bytes: u64,
     raw_pages: u64,
     compressed_pages: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    page_route: Option<PageRouteMetadata>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct PageRouteMetadata {
+    bytes: u64,
+    nodes: u64,
+    leaves: u64,
+    entries: u64,
+    maximum_height: u16,
 }
 
 #[derive(Debug)]
@@ -87,6 +101,7 @@ enum BaseStorage {
     Paged {
         directory: DirectoryIndex,
         data: DataIndex,
+        routes: Option<Box<PageRouteIndex>>,
         _artifact: Box<ArtifactRangeSnapshot>,
     },
 }
@@ -289,11 +304,20 @@ impl Index for PagedVectorIndex {
                 }
             }
             BaseStorage::Paged {
-                directory, data, ..
+                directory,
+                data,
+                routes,
+                ..
             } => {
                 if directory.record_count != self.base_count
                     || data.record_count() != self.base_count
                     || data.page_count() > self.config.max_pages
+                    || (self.descriptor.format.minor == 1) != routes.is_some()
+                    || routes.as_ref().is_some_and(|routes| {
+                        let summary = routes.summary();
+                        summary.entry_count != data.page_count()
+                            || summary.tenant_count != directory.tenant_count
+                    })
                 {
                     return Err(corrupt("paged base shape is inconsistent"));
                 }
@@ -479,6 +503,8 @@ impl IndexBuilder for Builder {
             self.resources.clone(),
             self.descriptor.format,
         )?;
+        let checked_files = u32::try_from(producer.file_count())
+            .map_err(|_| corrupt("paged vector artifact file count exceeds u32"))?;
         let artifact_bytes = producer.maximum_total();
         let base_watermark = IndexWatermark {
             base_seq: self.watermark,
@@ -514,7 +540,7 @@ impl IndexBuilder for Builder {
             artifact_files: BTreeMap::new(),
             artifact_producer: Some(Box::new(producer)),
             verification: IndexVerificationReport {
-                checked_files: 3,
+                checked_files,
                 checked_entries,
                 exact_samples: u32::try_from(checked_entries).unwrap_or(u32::MAX),
                 recall_at_k: Some(1.0),
@@ -558,7 +584,7 @@ impl PagedVectorIndexProvider {
                 "descriptor provider does not match paged vector provider",
             ));
         }
-        if descriptor.format.major != 1 {
+        if descriptor.format.major != 1 || descriptor.format.minor > 1 {
             return Err(StableError::new(
                 "UNSUPPORTED_INDEX_FORMAT",
                 "paged vector index format major is unsupported",
@@ -613,7 +639,11 @@ impl IndexProvider for PagedVectorIndexProvider {
         normalized_config: &[u8],
         deltas: &[IndexDelta],
     ) -> Result<IndexMemoryEstimate> {
-        memory::build(&self.validated(descriptor, normalized_config)?, deltas)
+        memory::build(
+            &self.validated(descriptor, normalized_config)?,
+            deltas,
+            descriptor.format.minor == 1,
+        )
     }
 
     fn create(
@@ -684,11 +714,14 @@ impl IndexProvider for PagedVectorIndexProvider {
     ) -> Result<Box<dyn MutableIndex>> {
         let config = self.validated(&descriptor, normalized_config)?;
         validate_artifact_binding(&descriptor, &artifact)?;
-        let expected = BTreeSet::from([
+        let mut expected = BTreeSet::from([
             META_FILE.to_owned(),
             DIRECTORY_FILE.to_owned(),
             DATA_FILE.to_owned(),
         ]);
+        if descriptor.format.minor == 1 {
+            expected.insert(PAGE_ROUTE_FILE.to_owned());
+        }
         if artifact.files.keys().cloned().collect::<BTreeSet<_>>() != expected {
             return Err(corrupt("paged vector artifact file set is invalid"));
         }
@@ -707,6 +740,36 @@ impl IndexProvider for PagedVectorIndexProvider {
         let data_file = &artifact.files[DATA_FILE];
         let directory = DirectoryIndex::open(directory_file.source.clone(), &config)?;
         let data = DataIndex::open(data_file.source.clone(), &config)?;
+        let routes = if descriptor.format.minor == 1 {
+            let route_metadata = metadata
+                .page_route
+                .as_ref()
+                .ok_or_else(|| corrupt("paged vector route metadata is missing"))?;
+            let route_file = artifact
+                .files
+                .get(PAGE_ROUTE_FILE)
+                .ok_or_else(|| corrupt("paged vector route file is missing"))?;
+            let routes =
+                PageRouteIndex::open(route_file.source.clone(), config.directory_leaf_bytes)?;
+            let summary = routes.summary();
+            if route_metadata.bytes != route_file.metadata.bytes
+                || route_metadata.bytes != summary.file_bytes
+                || route_metadata.nodes != summary.node_count
+                || route_metadata.leaves != summary.leaf_count
+                || route_metadata.entries != summary.entry_count
+                || route_metadata.maximum_height != summary.maximum_height
+            {
+                return Err(corrupt("paged vector route metadata and file disagree"));
+            }
+            Some(Box::new(routes))
+        } else {
+            if metadata.page_route.is_some() {
+                return Err(corrupt(
+                    "legacy paged vector metadata contains a page route",
+                ));
+            }
+            None
+        };
         if metadata.format != descriptor.format
             || metadata.config != config
             || metadata.vector_count != directory.record_count
@@ -721,7 +784,10 @@ impl IndexProvider for PagedVectorIndexProvider {
         }
         let base_watermark = artifact.manifest.body.seed.watermark;
         let root_memory = directory.root_memory_bytes();
-        let base_resident = memory::paged_base_bytes(root_memory)?;
+        let base_structure_memory = root_memory
+            .checked_add(if routes.is_some() { 512 } else { 0 })
+            .ok_or_else(|| corrupt("paged vector base memory overflow"))?;
+        let base_resident = memory::paged_base_bytes(base_structure_memory)?;
         let overlay = Arc::new(OverlayData {
             changes: BTreeMap::new(),
             entry_delta: 0,
@@ -737,11 +803,12 @@ impl IndexProvider for PagedVectorIndexProvider {
             base: BaseStorage::Paged {
                 directory,
                 data,
+                routes,
                 _artifact: Box::new(artifact),
             },
             base_count: metadata.vector_count,
             base_watermark,
-            base_resident_bytes: root_memory,
+            base_resident_bytes: base_structure_memory,
             artifact_bytes,
             overlay: RwLock::new(overlay),
             delta_watermark: AtomicU64::new(base_watermark.base_seq.0),

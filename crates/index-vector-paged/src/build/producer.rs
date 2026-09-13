@@ -9,12 +9,14 @@ use cognivium_index_api::{
 
 use crate::config::MAX_METADATA_BYTES;
 use crate::format::{
-    DataBuildSummary, maximum_data_bytes, maximum_directory_bytes, maximum_directory_shape,
-    write_data, write_directory,
+    DataBuildSummary, build_page_routes, maximum_data_bytes, maximum_directory_bytes,
+    maximum_directory_shape, maximum_routed_directory_bytes, plan_page_fences, write_data,
+    write_directory, write_routed_directory,
 };
 use crate::model::{DocumentKey, VectorRecord};
 use crate::{
-    ArtifactMetadata, DATA_FILE, DIRECTORY_FILE, META_FILE, PagedVectorConfig, PagedVectorResources,
+    ArtifactMetadata, DATA_FILE, DIRECTORY_FILE, META_FILE, PAGE_ROUTE_FILE, PageRouteMetadata,
+    PagedVectorConfig, PagedVectorResources,
 };
 
 #[derive(Debug)]
@@ -34,9 +36,19 @@ impl PagedArtifactProducer {
         format: FormatVersion,
     ) -> Result<Self> {
         let data = maximum_data_bytes(&records, &config)?;
-        let directory = maximum_directory_for_records(&records, &config)?;
+        let routed = format.minor == 1;
+        let directory = maximum_directory_for_records(&records, &config, routed)?;
+        let route = if routed {
+            let fences = plan_page_fences(&records, &config)?;
+            build_page_routes(&fences, config.directory_leaf_bytes)?
+                .bytes
+                .len() as u64
+        } else {
+            0
+        };
         let maximum_total_bytes = data
             .checked_add(directory)
+            .and_then(|bytes| bytes.checked_add(route))
             .and_then(|bytes| bytes.checked_add(MAX_METADATA_BYTES as u64))
             .ok_or_else(|| limit("paged vector artifact maximum bytes overflow"))?;
         Ok(Self {
@@ -55,7 +67,7 @@ impl PagedArtifactProducer {
 
 impl ArtifactSetProducer for PagedArtifactProducer {
     fn file_count(&self) -> usize {
-        3
+        if self.format.minor == 1 { 4 } else { 3 }
     }
 
     fn maximum_total_bytes(&self) -> u64 {
@@ -82,14 +94,38 @@ impl ArtifactSetProducer for PagedArtifactProducer {
             ));
         }
 
-        let directory_maximum = maximum_directory_bytes(&summary.locations, &self.config)?;
+        let (locations, page_route) = if self.format.minor == 1 {
+            let route = build_page_routes(&summary.page_fences, self.config.directory_leaf_bytes)?;
+            let locations = bind_route_locations(&summary.locations, &route.locations)?;
+            let route_metadata = PageRouteMetadata {
+                bytes: route.summary.file_bytes,
+                nodes: route.summary.node_count,
+                leaves: route.summary.leaf_count,
+                entries: route.summary.entry_count,
+                maximum_height: route.summary.maximum_height,
+            };
+            let mut emitter = RouteBytesEmitter { bytes: route.bytes };
+            let file = sink.write_file(PAGE_ROUTE_FILE, &mut emitter)?;
+            if file.bytes != route_metadata.bytes {
+                return Err(corrupt("page route bytes disagree with artifact sink"));
+            }
+            (locations, Some(route_metadata))
+        } else {
+            (summary.locations.clone(), None)
+        };
+        let directory_maximum = if page_route.is_some() {
+            maximum_routed_directory_bytes(&locations, &self.config)?
+        } else {
+            maximum_directory_bytes(&locations, &self.config)?
+        };
         let mut directory_bytes = None;
         let mut directory = DirectoryEmitter {
-            locations: &summary.locations,
+            locations: &locations,
             config: &self.config,
             record_count: self.records.len() as u64,
             maximum_bytes: directory_maximum,
             emitted_bytes: &mut directory_bytes,
+            routed: page_route.is_some(),
         };
         let directory_file = sink.write_file(DIRECTORY_FILE, &mut directory)?;
         if directory_bytes != Some(directory_file.bytes) {
@@ -108,6 +144,7 @@ impl ArtifactSetProducer for PagedArtifactProducer {
             data_bytes: data_file.bytes,
             raw_pages: summary.raw_pages,
             compressed_pages: summary.compressed_pages,
+            page_route,
         };
         let bytes = serde_json::to_vec(&metadata)
             .map_err(|value| StableError::new("INDEX_FORMAT", value.to_string()))?;
@@ -152,6 +189,7 @@ struct DirectoryEmitter<'a> {
     record_count: u64,
     maximum_bytes: u64,
     emitted_bytes: &'a mut Option<u64>,
+    routed: bool,
 }
 
 impl ArtifactFileEmitter for DirectoryEmitter<'_> {
@@ -163,12 +201,11 @@ impl ArtifactFileEmitter for DirectoryEmitter<'_> {
         if self.emitted_bytes.is_some() {
             return Err(corrupt("directory emitter cannot be consumed twice"));
         }
-        *self.emitted_bytes = Some(write_directory(
-            self.locations,
-            self.config,
-            self.record_count,
-            output,
-        )?);
+        *self.emitted_bytes = Some(if self.routed {
+            write_routed_directory(self.locations, self.config, self.record_count, output)?
+        } else {
+            write_directory(self.locations, self.config, self.record_count, output)?
+        });
         Ok(())
     }
 }
@@ -176,6 +213,23 @@ impl ArtifactFileEmitter for DirectoryEmitter<'_> {
 #[derive(Debug)]
 struct BytesEmitter {
     bytes: Vec<u8>,
+}
+
+#[derive(Debug)]
+struct RouteBytesEmitter {
+    bytes: Vec<u8>,
+}
+
+impl ArtifactFileEmitter for RouteBytesEmitter {
+    fn maximum_bytes(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn emit(&mut self, output: &mut dyn Write) -> Result<()> {
+        output
+            .write_all(&self.bytes)
+            .map_err(|value| StableError::new("ARTIFACT_STREAM_IO", value.to_string()))
+    }
 }
 
 impl ArtifactFileEmitter for BytesEmitter {
@@ -193,6 +247,7 @@ impl ArtifactFileEmitter for BytesEmitter {
 fn maximum_directory_for_records(
     records: &BTreeMap<DocumentKey, VectorRecord>,
     config: &PagedVectorConfig,
+    routed: bool,
 ) -> Result<u64> {
     let mut entry_bytes = 0_u64;
     let mut tenants = 0_u64;
@@ -206,10 +261,30 @@ fn maximum_directory_for_records(
             .checked_add(1)
             .ok_or_else(|| limit("maximum directory tenant count overflow"))?;
         entry_bytes = entry_bytes
-            .checked_add(68 + key.tenant.len() as u64)
+            .checked_add(68 + key.tenant.len() as u64 + if routed { 40 } else { 0 })
             .ok_or_else(|| limit("maximum directory bytes overflow"))?;
     }
     maximum_directory_shape(entry_bytes, tenants, config)
+}
+
+fn bind_route_locations(
+    data: &[(String, crate::model::TenantLocation)],
+    routes: &[(String, crate::model::RouteLocation)],
+) -> Result<Vec<(String, crate::model::TenantLocation)>> {
+    if data.len() != routes.len() {
+        return Err(corrupt("data and page route tenant counts disagree"));
+    }
+    data.iter()
+        .zip(routes)
+        .map(|((tenant, location), (route_tenant, route))| {
+            if tenant != route_tenant || location.page_count != route.entry_count {
+                return Err(corrupt("data and page route tenant shapes disagree"));
+            }
+            let mut location = *location;
+            location.route = Some(*route);
+            Ok((tenant.clone(), location))
+        })
+        .collect()
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {

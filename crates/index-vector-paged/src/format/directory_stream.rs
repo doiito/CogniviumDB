@@ -22,10 +22,15 @@ pub(crate) struct DirectoryLeafEncoder {
     last_digest: [u8; 32],
     entry_count: u32,
     previous: Option<([u8; 32], String)>,
+    routed: bool,
 }
 
 impl DirectoryLeafEncoder {
     pub(crate) fn new(maximum_leaf_bytes: usize) -> Result<Self> {
+        Self::new_versioned(maximum_leaf_bytes, false)
+    }
+
+    fn new_versioned(maximum_leaf_bytes: usize, routed: bool) -> Result<Self> {
         if maximum_leaf_bytes <= LEAF_HEADER_BYTES {
             return Err(limit("directory leaf limit cannot hold a payload"));
         }
@@ -36,6 +41,7 @@ impl DirectoryLeafEncoder {
             last_digest: [0; 32],
             entry_count: 0,
             previous: None,
+            routed,
         })
     }
 
@@ -56,7 +62,7 @@ impl DirectoryLeafEncoder {
                 "streamed tenant locations are not strictly ordered",
             ));
         }
-        let entry = encode_leaf_entry(digest, tenant, location)?;
+        let entry = encode_leaf_entry(digest, tenant, location, self.routed)?;
         if LEAF_HEADER_BYTES
             .checked_add(entry.len())
             .is_none_or(|bytes| bytes > self.maximum_leaf_bytes)
@@ -98,7 +104,13 @@ impl DirectoryLeafEncoder {
             .take()
             .ok_or_else(|| corrupt("streamed directory leaf has no first digest"))?;
         let entry_count = std::mem::take(&mut self.entry_count);
-        let leaf = finish_leaf(payload, first_digest, self.last_digest, entry_count)?;
+        let leaf = finish_leaf(
+            payload,
+            first_digest,
+            self.last_digest,
+            entry_count,
+            u16::from(self.routed),
+        )?;
         if leaf.bytes.len() > self.maximum_leaf_bytes {
             return Err(corrupt("streamed directory leaf exceeded its limit"));
         }
@@ -221,6 +233,7 @@ pub(crate) fn write_direct_directory_cursor(
     tenant_count: u64,
     record_count: u64,
     config: &crate::PagedVectorConfig,
+    routed: bool,
     output: &mut dyn std::io::Write,
 ) -> Result<DirectoryStreamSummary> {
     let root_bytes = leaf_count
@@ -284,6 +297,7 @@ pub(crate) fn write_direct_directory_cursor(
         &root,
         leaf_bytes,
         config,
+        routed,
     )?;
     write_all(output, &header)?;
     write_all(output, &root)?;
@@ -336,6 +350,7 @@ pub(crate) fn write_hierarchical_directory_cursor(
     tenant_count: u64,
     record_count: u64,
     config: &crate::PagedVectorConfig,
+    routed: bool,
     output: &mut dyn std::io::Write,
 ) -> Result<DirectoryStreamSummary> {
     let root_bytes = branch_count
@@ -403,6 +418,7 @@ pub(crate) fn write_hierarchical_directory_cursor(
         branch_bytes,
         leaf_bytes,
         config,
+        routed,
     )?;
     write_all(output, &header)?;
     write_all(output, &root)?;

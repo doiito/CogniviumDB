@@ -59,12 +59,21 @@ fn descriptor(
     config_digest: Digest,
     generation: u64,
 ) -> IndexDescriptor {
+    descriptor_with_minor(provider, config_digest, generation, 0)
+}
+
+fn descriptor_with_minor(
+    provider: &PagedVectorIndexProvider,
+    config_digest: Digest,
+    generation: u64,
+    minor: u16,
+) -> IndexDescriptor {
     IndexDescriptor {
         id: IndexId::parse("claim-vector-paged").unwrap(),
         provider: provider.provider_id(),
         domain: Domain::Claim,
         capabilities: provider.capabilities(),
-        format: FormatVersion { major: 1, minor: 0 },
+        format: FormatVersion { major: 1, minor },
         generation: Generation(generation),
         config_digest,
     }
@@ -290,9 +299,18 @@ fn publish_and_open(
     deltas: &[IndexDelta],
     query_memory_bytes: usize,
 ) -> OpenFixture {
+    publish_and_open_minor(config, deltas, query_memory_bytes, 0)
+}
+
+fn publish_and_open_minor(
+    config: PagedVectorConfig,
+    deltas: &[IndexDelta],
+    query_memory_bytes: usize,
+    minor: u16,
+) -> OpenFixture {
     let provider = provider(query_memory_bytes);
     let (normalized, digest) = normalized(&provider, &config);
-    let descriptor = descriptor(&provider, digest, 1);
+    let descriptor = descriptor_with_minor(&provider, digest, 1, minor);
     let runtime = IndexMemoryRuntime::isolated(512 * 1024 * 1024);
     let output = runtime
         .build(&provider, descriptor.clone(), &normalized, deltas)
@@ -318,6 +336,47 @@ fn publish_and_open(
         manifest: published.manifest,
         index,
     }
+}
+
+#[test]
+fn format_one_candidate_route_artifact_reopens_without_changing_exact_scan() {
+    let deltas = fixture();
+    let needle = vector(37);
+    let opened = publish_and_open_minor(
+        config(PagedVectorCompression::AdaptiveLz4Fast),
+        &deltas,
+        32 * 1024 * 1024,
+        1,
+    );
+    assert_eq!(opened.manifest.body.seed.format.minor, 1);
+    assert_eq!(opened.manifest.body.files.len(), 4);
+    assert!(opened.manifest.body.files.contains_key(PAGE_ROUTE_FILE));
+    let eager = opened
+        .store
+        .open(
+            &opened.manifest.body.seed.key,
+            &opened.manifest.manifest_digest,
+        )
+        .unwrap();
+    let metadata: ArtifactMetadata = serde_json::from_slice(&eager.files[META_FILE]).unwrap();
+    let route = metadata.page_route.unwrap();
+    assert_eq!(route.entries, metadata.page_count);
+    assert_eq!(route.bytes, eager.files[PAGE_ROUTE_FILE].len() as u64);
+    assert!(route.nodes >= route.leaves);
+    assert!(route.maximum_height > 0);
+
+    let snapshot = opened.index.watermark().delta_seq;
+    let actual = opened
+        .index
+        .search(
+            &query("tenant-alpha", needle.clone(), 25, snapshot),
+            &mut budget(),
+        )
+        .unwrap();
+    assert_eq!(
+        observed(&actual),
+        expected(&deltas, "tenant-alpha", &needle, 25)
+    );
 }
 
 #[test]

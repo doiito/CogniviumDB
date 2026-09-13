@@ -53,6 +53,7 @@ fn locations() -> Vec<(String, TenantLocation)> {
                     data_end: 128 + index * 32,
                     page_count: 1,
                     record_count: 1,
+                    route: None,
                 },
             )
         })
@@ -75,6 +76,7 @@ fn hierarchical_bytes() -> (PagedVectorConfig, Vec<(String, TenantLocation)>, Ve
         locations.len() as u64,
         0,
         BRANCH_HEADER_BYTES + ROOT_ENTRY_BYTES * 2,
+        false,
         &mut bytes,
     )
     .unwrap();
@@ -87,6 +89,47 @@ fn budget(io_bytes: u64) -> ResourceBudget {
         io_bytes,
         Deadline::after(Duration::from_secs(10)),
     )
+}
+
+#[test]
+fn routed_directory_round_trips_complete_tenant_route_locators() {
+    let config = config();
+    let mut locations = locations();
+    for (index, (_, location)) in locations.iter_mut().enumerate() {
+        let route_start = 128 + index as u64 * 4_096;
+        location.route = Some(RouteLocation {
+            route_start,
+            route_end: route_start + 4_096,
+            root_offset: route_start + 3_000,
+            root_bytes: 512,
+            height: 2,
+            leaf_count: 3,
+            entry_count: location.page_count,
+        });
+    }
+    let mut bytes = Vec::new();
+    write_routed_directory(&locations, &config, locations.len() as u64, &mut bytes).unwrap();
+    assert_eq!(
+        u16::from_le_bytes(bytes[10..12].try_into().unwrap()),
+        ROUTED_DIRECT_MINOR
+    );
+    let index = DirectoryIndex::open(Arc::new(MemorySource(bytes)), &config).unwrap();
+    let selected = 417;
+    let tenant = TenantId::parse(locations[selected].0.clone()).unwrap();
+    let actual = index
+        .find_tenant_budgeted(
+            &tenant,
+            &mut budget(u64::MAX),
+            &PagedVectorMetrics::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, Some(locations[selected].1));
+
+    let mut invalid = locations;
+    invalid[0].1.route.as_mut().unwrap().entry_count += 1;
+    assert!(
+        write_routed_directory(&invalid, &config, invalid.len() as u64, &mut Vec::new(),).is_err()
+    );
 }
 
 #[derive(Debug)]
@@ -135,6 +178,7 @@ fn streamed_direct_directory_is_byte_identical_across_multiple_leaves() {
         locations.len() as u64,
         locations.len() as u64,
         &config,
+        false,
         &mut streamed,
     )
     .unwrap();
@@ -193,6 +237,7 @@ fn streamed_hierarchical_directory_is_byte_identical_across_multiple_leaves() {
         locations.len() as u64,
         locations.len() as u64,
         &config,
+        false,
         &mut streamed,
     )
     .unwrap();
@@ -203,6 +248,7 @@ fn streamed_hierarchical_directory_is_byte_identical_across_multiple_leaves() {
         locations.len() as u64,
         0,
         config.directory_leaf_bytes,
+        false,
         &mut buffered,
     )
     .unwrap();
@@ -255,6 +301,7 @@ fn hierarchical_directory_matches_direct_lookup_and_bounds_resident_root() {
         locations.len() as u64,
         direct_root_bytes,
         config.directory_leaf_bytes,
+        false,
         &mut threshold_direct,
     )
     .unwrap();
@@ -269,6 +316,7 @@ fn hierarchical_directory_matches_direct_lookup_and_bounds_resident_root() {
         locations.len() as u64,
         direct_root_bytes - 1,
         config.directory_leaf_bytes,
+        false,
         &mut threshold_hierarchical,
     )
     .unwrap();
@@ -284,6 +332,7 @@ fn hierarchical_directory_matches_direct_lookup_and_bounds_resident_root() {
         locations.len() as u64,
         usize::MAX,
         config.directory_leaf_bytes,
+        false,
         &mut direct,
     )
     .unwrap();

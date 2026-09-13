@@ -3,25 +3,27 @@ mod data;
 mod data_stream;
 mod directory;
 mod directory_stream;
-#[allow(dead_code)] // Staged format kernel; production wiring follows ADR-0128 ordering.
 mod page_route;
+mod page_route_file;
 
 pub(crate) use bytes::read_source_vec;
 pub(crate) use data::{
     DataBuildSummary, DataIndex, DataPlan, DataPlanAccumulator, DataStreamSummary,
-    MAX_PAGE_HEADER_BYTES, TenantScanContext, maximum_data_bytes, validate_vector, write_data,
-    write_data_cursor,
+    MAX_PAGE_HEADER_BYTES, TenantScanContext, maximum_data_bytes, plan_page_fences,
+    validate_vector, write_data, write_data_cursor,
 };
 pub(crate) use data_stream::OrderedRecordCursor;
 pub(crate) use directory::{
     DirectoryIndex, EncodedDirectoryBranch, EncodedDirectoryLeaf, inspect_root_memory,
-    maximum_directory_bytes, maximum_directory_shape, validate_encoded_directory_branch,
-    validate_encoded_directory_leaf, write_directory,
+    maximum_directory_bytes, maximum_directory_shape, maximum_routed_directory_bytes,
+    validate_encoded_directory_branch, validate_encoded_directory_leaf, write_directory,
+    write_routed_directory,
 };
 pub(crate) use directory_stream::{
     DirectoryBranchEncoder, DirectoryLeafEncoder, DirectoryStreamSummary, EncodedBranchCursor,
     EncodedLeafCursor, write_direct_directory_cursor, write_hierarchical_directory_cursor,
 };
+pub(crate) use page_route_file::{PageRouteIndex, build_page_routes};
 
 #[cfg(test)]
 pub(crate) const FIRST_PAGE_HEADER_OFFSET: u64 = 96;

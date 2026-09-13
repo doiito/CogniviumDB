@@ -216,18 +216,6 @@ pub(crate) fn decode_route_node(
     })
 }
 
-impl DecodedRouteNode {
-    pub(crate) fn route(&self, resource: &ResourceId) -> Option<&RouteNodeEntry> {
-        let key = resource.as_str();
-        let index = self
-            .entries
-            .partition_point(|entry| entry_first(entry) <= key)
-            .checked_sub(1)?;
-        let entry = &self.entries[index];
-        (key <= entry_last(entry)).then_some(entry)
-    }
-}
-
 enum RouteEntryRef<'a> {
     Leaf(&'a PageFence),
     Internal(&'a RouteChild),
@@ -701,6 +689,16 @@ mod tests {
 
     const TENANT: [u8; 32] = [7; 32];
 
+    fn route<'a>(node: &'a DecodedRouteNode, key: &ResourceId) -> Option<&'a RouteNodeEntry> {
+        let key = key.as_str();
+        let index = node
+            .entries
+            .partition_point(|entry| entry_first(entry) <= key)
+            .checked_sub(1)?;
+        let entry = &node.entries[index];
+        (key <= entry_last(entry)).then_some(entry)
+    }
+
     fn fence(index: u64, first: &str, last: &str) -> PageFence {
         PageFence {
             tenant_digest: TENANT,
@@ -726,12 +724,8 @@ mod tests {
         assert_eq!(decoded.next_leaf_offset, 9_999);
         assert_eq!(decoded.entries.len(), entries.len());
         let key = ResourceId::parse("resource-0006").unwrap();
-        assert_eq!(decoded.route(&key), Some(&decoded.entries[1]));
-        assert!(
-            decoded
-                .route(&ResourceId::parse("resource-9999").unwrap())
-                .is_none()
-        );
+        assert_eq!(route(&decoded, &key), Some(&decoded.entries[1]));
+        assert!(route(&decoded, &ResourceId::parse("resource-9999").unwrap()).is_none());
         assert_eq!(encoded.crc32, checksum::hash(&encoded.bytes));
     }
 
@@ -765,7 +759,7 @@ mod tests {
             RouteNodeEntry::Internal(children[0].clone())
         );
         assert_eq!(
-            decoded.route(&ResourceId::parse("resource-0020").unwrap()),
+            route(&decoded, &ResourceId::parse("resource-0020").unwrap()),
             Some(&decoded.entries[1])
         );
     }
