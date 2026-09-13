@@ -232,7 +232,8 @@ block、最坏 frame/body/scratch/final bytes 与 spill/merge block buffer 峰�
 生产 reader 在返回第一条记录前验证全部 frame/record/run 层，迭代时继续逐 frame 复验，
 现有 Error/unwind/独立进程 exit 与 orphan reconcile 矩阵保持通过。
 
-当前尚未把 `RunCompression::Adaptive` 和 `PageCodecRuntime` 注入生产 workspace，也未把 codec
-工作量汇入最终迁移收据；因此 LZ4/Zstandard frame 只完成底层格式/codec 合同测试，不能称为
-生产排序功能。该组合、收据守恒、压缩损坏矩阵和物理 HDD 双架构 A/B 是下一实施项；在其
-完成并通过门禁前 Raw 仍是唯一生产模式。
+显式 `create_with_runtime` 已把 `RunCompression::Adaptive` 和 `PageCodecRuntime` 注入生产
+workspace；LZ4/Zstandard 均完成 multi-run spill/merge、完整重开、结果 oracle、逻辑写入下降
+及 session 释放 E2E。每个操作在 workspace 前预创建一个 encoder 和一个共享串行 decoder，
+frame I/O 在 decoder 锁外完成。codec 工作量收据、Adaptive 二阶段 transform、扩展损坏矩阵
+和物理 HDD 双架构 A/B 仍是下一实施项；在其完成并通过门禁前默认生产模式保持 Raw。

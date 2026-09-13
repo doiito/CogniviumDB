@@ -2,16 +2,14 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 use cognivium_common::{Deadline, Result};
 
+use crate::codec_runtime::RunCodecCapability;
 use crate::format::{
     FOOTER_BYTES, HEADER_BYTES, RunIntegrity, decode_footer, decode_header, encode_footer,
     encode_header,
 };
 use crate::plan::{RUN_FOOTER_BYTES, RUN_HEADER_BYTES};
 use crate::record::{append_wire, decode_wire, validate_record};
-use crate::{
-    RunBlockDecoder, RunBlockDescriptor, RunBlockEncoder, RunCompression, SortPlan, SortRecord,
-    corrupt, invalid, io_error, limit,
-};
+use crate::{RunBlockDescriptor, SortPlan, SortRecord, corrupt, invalid, io_error, limit};
 
 const RUN_FLAG_BLOCK_FRAMED: u32 = 1;
 
@@ -21,7 +19,7 @@ const RUN_FLAG_BLOCK_FRAMED: u32 = 1;
 pub(crate) struct BlockedStreamingRunWriter<W> {
     inner: W,
     plan: SortPlan,
-    encoder: RunBlockEncoder,
+    codecs: RunCodecCapability,
     decoded: Vec<u8>,
     block_records: u32,
     block_first_key: Option<Vec<u8>>,
@@ -36,8 +34,22 @@ pub(crate) struct BlockedStreamingRunWriter<W> {
 }
 
 impl<W: Write + Seek> BlockedStreamingRunWriter<W> {
-    pub(crate) fn new(mut inner: W, plan: SortPlan) -> Result<Self> {
+    #[cfg(test)]
+    pub(crate) fn new(inner: W, plan: SortPlan) -> Result<Self> {
         let plan = plan.validate()?;
+        let codecs = RunCodecCapability::raw(plan)?;
+        Self::new_with_codecs(inner, plan, codecs)
+    }
+
+    pub(crate) fn new_with_codecs(
+        mut inner: W,
+        plan: SortPlan,
+        codecs: RunCodecCapability,
+    ) -> Result<Self> {
+        let plan = plan.validate()?;
+        if !codecs.belongs_to(plan) {
+            return Err(invalid("run writer codec capability has the wrong plan"));
+        }
         if plan.shape.records == 0 || plan.maximum_decoded_block_bytes == 0 {
             return Err(invalid("an empty sort plan cannot produce a run"));
         }
@@ -51,7 +63,7 @@ impl<W: Write + Seek> BlockedStreamingRunWriter<W> {
         Ok(Self {
             inner,
             plan,
-            encoder: RunBlockEncoder::new(RunCompression::Raw, maximum_decoded, None)?,
+            codecs,
             decoded,
             block_records: 0,
             block_first_key: None,
@@ -123,7 +135,7 @@ impl<W: Write + Seek> BlockedStreamingRunWriter<W> {
             .as_deref()
             .ok_or_else(|| corrupt("nonempty block is missing its last key"))?;
         let frame =
-            self.encoder
+            self.codecs
                 .encode(&self.decoded, self.block_records, first, last, dedicated)?;
         let frame_bytes = frame.descriptor().frame_bytes()?;
         let next_body = self
@@ -189,7 +201,7 @@ impl<W: Write + Seek> BlockedStreamingRunWriter<W> {
 pub(crate) struct BlockedRunReader<R> {
     inner: R,
     plan: SortPlan,
-    decoder: RunBlockDecoder,
+    codecs: RunCodecCapability,
     records: u64,
     body_bytes: u64,
     emitted_records: u64,
@@ -204,17 +216,32 @@ pub(crate) struct BlockedRunReader<R> {
 }
 
 impl<R: Read + Seek> BlockedRunReader<R> {
+    #[cfg(test)]
     pub(crate) fn open(inner: R, plan: SortPlan) -> Result<Self> {
         Self::open_with_deadline(inner, plan, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn open_with_deadline(
-        mut inner: R,
+        inner: R,
         plan: SortPlan,
         deadline: Option<Deadline>,
     ) -> Result<Self> {
+        let codecs = RunCodecCapability::raw(plan)?;
+        Self::open_with_codecs(inner, plan, deadline, codecs)
+    }
+
+    pub(crate) fn open_with_codecs(
+        mut inner: R,
+        plan: SortPlan,
+        deadline: Option<Deadline>,
+        codecs: RunCodecCapability,
+    ) -> Result<Self> {
         check_deadline(deadline)?;
         let plan = plan.validate()?;
+        if !codecs.belongs_to(plan) {
+            return Err(invalid("run reader codec capability has the wrong plan"));
+        }
         let length = inner.seek(SeekFrom::End(0)).map_err(io_error)?;
         if length < RUN_HEADER_BYTES + RUN_FOOTER_BYTES {
             return Err(corrupt("blocked run is shorter than fixed framing"));
@@ -245,14 +272,14 @@ impl<R: Read + Seek> BlockedRunReader<R> {
             last_key_digest: last_digest,
             body_digest,
         };
-        verify_body(&mut inner, plan, integrity, deadline)?;
+        verify_body(&mut inner, plan, integrity, deadline, &codecs)?;
         inner
             .seek(SeekFrom::Start(RUN_HEADER_BYTES))
             .map_err(io_error)?;
         Ok(Self {
             inner,
             plan,
-            decoder: raw_decoder(plan)?,
+            codecs,
             records,
             body_bytes,
             emitted_records: 0,
@@ -309,7 +336,7 @@ impl<R: Read + Seek> BlockedRunReader<R> {
             .body_bytes
             .checked_sub(self.consumed_body_bytes)
             .ok_or_else(|| corrupt("blocked run body accounting underflows"))?;
-        let decoded = self.decoder.read(&mut self.inner, remaining)?;
+        let decoded = self.codecs.read(&mut self.inner, remaining, None)?;
         validate_descriptor(self.plan, decoded.descriptor(), decoded.bytes().len())?;
         self.consumed_body_bytes = self
             .consumed_body_bytes
@@ -338,11 +365,11 @@ fn verify_body<R: Read + Seek>(
     plan: SortPlan,
     integrity: RunIntegrity,
     deadline: Option<Deadline>,
+    codecs: &RunCodecCapability,
 ) -> Result<()> {
     inner
         .seek(SeekFrom::Start(RUN_HEADER_BYTES))
         .map_err(io_error)?;
-    let mut decoder = raw_decoder(plan)?;
     let mut digest = blake3::Hasher::new();
     let mut consumed = 0_u64;
     let mut records = 0_u64;
@@ -353,7 +380,7 @@ fn verify_body<R: Read + Seek>(
     while consumed < integrity.body_bytes {
         check_deadline(deadline)?;
         let remaining = integrity.body_bytes - consumed;
-        let frame = decoder.read_hashed(inner, remaining, &mut digest)?;
+        let frame = codecs.read(inner, remaining, Some(&mut digest))?;
         let descriptor = frame.descriptor();
         validate_descriptor(plan, descriptor, frame.bytes().len())?;
         let (frame_first, frame_last, frame_last_key) = validate_records(
@@ -457,12 +484,6 @@ fn validate_descriptor(
         ));
     }
     Ok(())
-}
-
-fn raw_decoder(plan: SortPlan) -> Result<RunBlockDecoder> {
-    let maximum = usize::try_from(plan.maximum_decoded_block_bytes)
-        .map_err(|_| limit("run block decoded limit exceeds address space"))?;
-    RunBlockDecoder::new(RunCompression::Raw, maximum, maximum, 1, None)
 }
 
 fn check_deadline(deadline: Option<Deadline>) -> Result<()> {

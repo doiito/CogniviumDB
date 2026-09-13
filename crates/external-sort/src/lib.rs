@@ -7,6 +7,7 @@
 
 mod admission;
 mod block_format;
+mod codec_runtime;
 mod faults;
 mod format;
 mod merge;

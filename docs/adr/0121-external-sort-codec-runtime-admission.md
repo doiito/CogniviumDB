@@ -1,6 +1,6 @@
 # ADR-0121：外排序 Codec Runtime 准入与复用
 
-- 状态：Approved for implementation
+- 状态：Runtime admission and shared capability implemented；receipts/pipeline pending
 - 日期：2026-09-13
 - 关联：ADR-0066、0079、0115、0119、0120
 

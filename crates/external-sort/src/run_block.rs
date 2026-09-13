@@ -25,6 +25,14 @@ pub struct RunBlockDescriptor {
     pub dedicated: bool,
 }
 
+#[derive(Debug)]
+pub(crate) struct EncodedRunPayload {
+    descriptor: RunBlockDescriptor,
+    encoded: Vec<u8>,
+    encoded_crc: u32,
+    decoded_crc: u32,
+}
+
 impl RunBlockDescriptor {
     pub fn frame_bytes(self) -> Result<u64> {
         (RUN_BLOCK_HEADER_BYTES as u64)
@@ -182,21 +190,29 @@ impl RunBlockDecoder {
         self.read_inner(reader, remaining_body_bytes, None)
     }
 
-    pub(crate) fn read_hashed(
-        &mut self,
-        reader: &mut impl Read,
-        remaining_body_bytes: u64,
-        digest: &mut blake3::Hasher,
-    ) -> Result<DecodedRunFrame> {
-        self.read_inner(reader, remaining_body_bytes, Some(digest))
-    }
-
     fn read_inner(
         &mut self,
         reader: &mut impl Read,
         remaining_body_bytes: u64,
-        mut digest: Option<&mut blake3::Hasher>,
+        digest: Option<&mut blake3::Hasher>,
     ) -> Result<DecodedRunFrame> {
+        let payload = Self::read_encoded(
+            reader,
+            remaining_body_bytes,
+            self.maximum_decoded_bytes,
+            self.maximum_encoded_bytes,
+            digest,
+        )?;
+        self.decode_encoded(payload)
+    }
+
+    pub(crate) fn read_encoded(
+        reader: &mut impl Read,
+        remaining_body_bytes: u64,
+        maximum_decoded_bytes: usize,
+        maximum_encoded_bytes: usize,
+        mut digest: Option<&mut blake3::Hasher>,
+    ) -> Result<EncodedRunPayload> {
         if remaining_body_bytes < RUN_BLOCK_HEADER_BYTES as u64 {
             return Err(corrupt("run body ends before a complete block header"));
         }
@@ -207,8 +223,8 @@ impl RunBlockDecoder {
         }
         let (descriptor, encoded_crc, decoded_crc) = decode_header(
             &header,
-            self.maximum_decoded_bytes,
-            self.maximum_encoded_bytes,
+            maximum_decoded_bytes,
+            maximum_encoded_bytes,
             remaining_body_bytes,
         )?;
         let encoded_len = usize::try_from(descriptor.encoded_bytes)
@@ -225,6 +241,21 @@ impl RunBlockDecoder {
         if checksum::hash(&encoded) != encoded_crc {
             return Err(corrupt("run block encoded CRC is invalid"));
         }
+        Ok(EncodedRunPayload {
+            descriptor,
+            encoded,
+            encoded_crc,
+            decoded_crc,
+        })
+    }
+
+    pub(crate) fn decode_encoded(&mut self, payload: EncodedRunPayload) -> Result<DecodedRunFrame> {
+        let EncodedRunPayload {
+            descriptor,
+            encoded,
+            encoded_crc,
+            decoded_crc,
+        } = payload;
         let decoded_len = usize::try_from(descriptor.decoded_bytes)
             .map_err(|_| corrupt("run block decoded length exceeds address space"))?;
         let decoded = self.codec.decode(descriptor.codec, &encoded, decoded_len)?;
