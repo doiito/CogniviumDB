@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
-use cognivium_common::{Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
+use cognivium_common::{Deadline, Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactKey, ArtifactManifest,
@@ -11,8 +12,9 @@ use cognivium_index_api::{
     CapabilitySet, ConsistencyCapability, DeltaOperation, ExternalBuildPlan, ExternalBuildReceipt,
     ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
     ExternalPublishedArtifacts, FormatVersion, Index, IndexBuildMode, IndexBuildOutput,
-    IndexBuilder, IndexDelta, IndexDeltaSource, IndexDescriptor, IndexProvider, IndexQuery,
-    IndexStatistics, IndexVerificationReport, IndexWatermark, MutableIndex, descriptor_digest,
+    IndexBuilder, IndexDelta, IndexDeltaSource, IndexDescriptor, IndexIntegrityDepth,
+    IndexProvider, IndexQuery, IndexScrubReport, IndexStatistics, IndexVerificationReport,
+    IndexWatermark, MutableIndex, descriptor_digest,
 };
 use cognivium_types::{
     CandidateSet, CommitSeq, Domain, FilterProvenance, Generation, IdSet, IndexId, ProviderId,
@@ -27,6 +29,7 @@ struct SpyIndex {
     resident: AtomicU64,
     watermark: AtomicU64,
     apply_calls: Arc<AtomicU64>,
+    scrub_calls: Arc<AtomicU64>,
     apply_plan: IndexMemoryEstimate,
     apply_result_bytes: u64,
 }
@@ -61,6 +64,18 @@ impl Index for SpyIndex {
 
     fn verify(&self) -> Result<()> {
         Ok(())
+    }
+
+    fn scrub(&self, budget: &mut ResourceBudget) -> Result<IndexScrubReport> {
+        budget.consume_io(7)?;
+        self.scrub_calls.fetch_add(1, Ordering::Relaxed);
+        Ok(IndexScrubReport {
+            depth: IndexIntegrityDepth::FullArtifact,
+            checked_files: 2,
+            checked_entries: 3,
+            checked_pages: 5,
+            checked_bytes: 7,
+        })
     }
 
     fn resident_memory_bytes(&self) -> Result<u64> {
@@ -124,6 +139,7 @@ struct SpyProvider {
     create_calls: Arc<AtomicU64>,
     open_calls: Arc<AtomicU64>,
     apply_calls: Arc<AtomicU64>,
+    scrub_calls: Arc<AtomicU64>,
 }
 
 impl SpyProvider {
@@ -133,6 +149,7 @@ impl SpyProvider {
             resident: AtomicU64::new(self.actual),
             watermark: AtomicU64::new(0),
             apply_calls: self.apply_calls.clone(),
+            scrub_calls: self.scrub_calls.clone(),
             apply_plan: self.apply_plan,
             apply_result_bytes: self.apply_result_bytes,
         }
@@ -204,6 +221,7 @@ fn provider(plan: IndexMemoryEstimate, actual: u64) -> SpyProvider {
         create_calls: Arc::new(AtomicU64::new(0)),
         open_calls: Arc::new(AtomicU64::new(0)),
         apply_calls: Arc::new(AtomicU64::new(0)),
+        scrub_calls: Arc::new(AtomicU64::new(0)),
     }
 }
 
@@ -420,6 +438,25 @@ fn open_charge_is_shared_by_arc_clones_and_released_by_the_last_owner() {
     drop(clone);
     assert_eq!(runtime.snapshot().memory.used, 0);
     assert_eq!(parent.usage().used, 0);
+}
+
+#[test]
+fn governed_handle_preserves_provider_scrub_depth_report_and_budget() {
+    let runtime = IndexMemoryRuntime::isolated(4_096);
+    let provider = provider(IndexMemoryEstimate::retained(100), 100);
+    let handle = runtime
+        .build(&provider, descriptor(&provider), b"{}", &[delta(0)])
+        .unwrap()
+        .into_non_persistent()
+        .unwrap()
+        .0;
+    let mut budget = ResourceBudget::new(1, 7, Deadline::after(Duration::from_secs(1)));
+    let report = handle.scrub(&mut budget).unwrap();
+    assert_eq!(report.depth, IndexIntegrityDepth::FullArtifact);
+    assert_eq!(report.checked_files, 2);
+    assert_eq!(report.checked_pages, 5);
+    assert_eq!(budget.remaining_io_bytes(), 0);
+    assert_eq!(provider.scrub_calls.load(Ordering::Relaxed), 1);
 }
 
 #[test]

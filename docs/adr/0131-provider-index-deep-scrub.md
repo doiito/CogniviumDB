@@ -1,6 +1,6 @@
 # ADR-0131：Provider-neutral 索引深度 scrub 与分页向量全覆盖证明
 
-- 状态：Accepted；实现开放
+- 状态：Accepted；通用合同、分页向量与Engine接入已实现，其他延迟provider深扫开放
 - 日期：2026-09-14
 - 关联：ADR-0031、0076、0124～0130
 
@@ -80,10 +80,17 @@ hash或缓存payload。
 
 ### 4. route与data同步验证
 
-协调器按route leaf输出顺序接收fence，验证跨leaf完整ResourceID严格递增和data offset连续。相邻
-fence累积到配置scan extent后调用`DataIndex::read_routed_extent`：每页独立验证tenant、span、header
-CRC、encoded CRC、codec/膨胀上限、decoded CRC、record顺序、first/last及watermark。scrub visitor
-计数全部records而不计算向量distance。
+协调器按route leaf输出顺序接收fence，验证跨leaf完整ResourceID严格递增和data offset连续，并把
+tenant digest、完整key fence、offset、span、record count及header CRC输入规范化流式绑定摘要。route
+tenant段归约完成后，`DataIndex`使用既有顺序extent reader从`data_start`前向扫描到`data_end`，每页
+独立验证tenant、span、header CRC、encoded CRC、codec/膨胀上限、decoded CRC、record顺序、first/last
+及watermark，并从实际页header生成相同绑定摘要。两份摘要及页数、record数、物理范围必须相等。
+scrub visitor计数全部records而不计算向量distance，也不保留全量fence。
+
+该双流摘要不是抽样或弱校验：输入包含route声称且data页重新解码得到的全部定位字段，任一字段差异
+都会失败；route节点及data页各自另有CRC/结构校验。相较交替调用routed extent，它使单tenant内先
+顺序读完route再顺序读完data，将跨文件切换从每个route leaf/extent一次降为每tenant一次，并把额外
+内存从一个data extent的fence集合降为两个hash state和单页header。
 
 每tenant及全局page/record/data bytes必须同时等于directory、data header、route header和metadata。
 最后一个data fence必须落在data file end；空generation只允许四个合法空文件并返回FullArtifact零
@@ -95,17 +102,17 @@ scrub固定已打开generation的range file handles；并发activation/reclaim�
 删除。它只读，不更新catalog健康、不自动quarantine；上层可在收到完整失败后按现有策略显式隔离。
 visitor、budget、deadline、I/O、codec或corruption任一失败立即终止并不产生成功报告。
 
-读取按directory、route、data三个文件内分别前向；route与data交替可能产生跨文件seek，后续可选择
-先验证route生成bounded fence scratch再扫data，但只有物理HDD证据证明净收益才改变。当前复用extent、
-CRC runtime dispatch和codec session，不新增unsafe/SIMD。`io_uring`/Direct I/O仍须QD1/2/4及双原生
-认证，不能因scrub批量接口自动启用。
+读取在每个tenant内按route后data的顺序执行，两个文件内部都严格前向且复用data extent、CRC runtime
+dispatch和codec session；不生成全量fence scratch，也不新增unsafe/SIMD。若物理HDD证据显示大量
+小tenant的跨文件切换占主导，可增加目录双遍模式，但必须计入额外directory I/O后再决策。
+`io_uring`/Direct I/O仍须QD1/2/4及双原生认证，不能因scrub批量接口自动启用。
 
 ## 实施顺序
 
 1. 先增加index-api报告/默认合同、runtime转发及合同测试；
 2. 实现directory borrowed enumeration和跨leaf覆盖测试；
 3. 实现独立`page_route_scrub`的prefix reader、postorder proof栈及损坏矩阵；
-4. 实现`vector_scrub`协调route/data extent、format 1.0/1.1和空制品；
+4. 实现`vector_scrub`协调route/data双流绑定摘要、format 1.0/1.1和空制品；
 5. 接入Engine管理verify、配置/CLI/JSON报告和活动handle稳定去重；
 6. 增加publication、restart、backup/restore、打开后篡改、预算/deadline零额外I/O及E2E测试；
 7. 执行workspace、strict Clippy、架构/正式文档、production E2E、持久盘和原生双架构门禁。

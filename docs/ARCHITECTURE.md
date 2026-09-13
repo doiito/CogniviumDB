@@ -34,6 +34,8 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 
 [ADR-0128](adr/0128-paged-vector-candidate-page-routing.md)规定分页向量format 1.1以独立`vector.page-route.bin`保存tenant-local、完整ResourceID fence B+tree，并用显式`VectorRerank`区分小候选精确重排与全tenant精确KNN。候选先排序去重，route node按query复用，数据页按offset归组并只读一次；route/data完整性、codec、内存、I/O和external build均有冻结上界。CRC复用跨架构自检adapter，公开exact score仍以canonical scalar为authority；SIMD和异步/Direct I/O继续受物理HDD与原生x86-64/ARM64硬门禁约束。
 
+[ADR-0131](adr/0131-provider-index-deep-scrub.md)把索引管理校验定义为provider-neutral的`Structural`/`FullArtifact`合同。Engine在commit/WAL同步边界固定六个活动handle，以统一deadline和逻辑I/O预算按IndexID顺序scrub，再执行Storage与恢复流校验；普通open/readiness不承担全盘成本。分页向量的实现位于独立`format/page_route_scrub.rs`与`scrub.rs`：directory按物理叶顺序借用枚举，route以postorder proof栈证明无孤儿且完整可达，route与data分别前向扫描并用包含完整fence/offset/CRC的流式摘要绑定，三种codec均重新解码验证。Manifest强摘要与语义扫描均完成后才可报告`FullArtifact`；其余provider返回的`Structural`会在JSON中保留，不能冒充全制品覆盖。
+
 [ADR-0080](adr/0080-parent-governed-index-artifact-load-memory.md)在 `index-artifact-local::memory` 中隔离 Manifest 瞬时 charge、完整 snapshot charge 和父子 reservation。`ArtifactSnapshot` 的私有 opaque owner 随 clone 共享，避免返回或跨 provider 交接时提前释放；Manifest 按实际编码长度先准入，完整 snapshot 在首个 payload byte 前一次准入，accounted read primitive 必须借用 reservation capability。该边界只拥有强校验后的原始 artifact bytes，不拥有 provider 解码的 postings/vector/graph 常驻分配。
 
 [ADR-0081](adr/0081-parent-governed-provider-index-memory.md)以独立 `index-runtime` 承接 provider 解码、构建与增量变更的峰值/常驻合同，并从同一进程父池派生子池。`GovernedMutableIndex` 把不可拆分 reservation 与 handle 共享生命周期，Engine 的启动 fallback、持久 generation open、在线 build/reopen、activate/rollback、catch-up 和提交后 apply 都经过同一 runtime。五类内置 provider 缓存经校验的常驻 charge，热路径为 `O(1)`；图制品新写格式用受 decoder 约束的 fixed-size shape header 在分配前验证容量，保留旧格式完整读兼容。

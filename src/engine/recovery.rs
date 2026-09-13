@@ -228,6 +228,11 @@ pub(super) fn verify_stream(
         commit_seq: state.commit_seq,
         claims: state.knowledge.claims.len(),
         evidence: state.knowledge.evidence.len(),
+        index_scrubs: Vec::new(),
+        index_checked_files: 0,
+        index_checked_entries: 0,
+        index_checked_pages: 0,
+        index_checked_bytes: 0,
     })
 }
 

@@ -33,6 +33,31 @@ mod cli_tests {
     use cognivium_common::checksum::Crc32Mode;
 
     #[test]
+    fn verify_index_scrub_limits_reach_validated_database_config() {
+        let cli = Cli::try_parse_from([
+            "cogniviumd",
+            "verify",
+            "--data-dir",
+            "unused",
+            "--index-scrub-io-budget-bytes",
+            "123456789",
+            "--index-scrub-timeout-millis",
+            "654321",
+        ])
+        .unwrap();
+        let Command::Verify { data_dir, storage } = cli.command else {
+            panic!("wrong command")
+        };
+        let config = database_config(data_dir, &storage);
+        assert_eq!(config.index_scrub_io_budget_bytes, 123_456_789);
+        assert_eq!(config.index_scrub_timeout_millis, 654_321);
+        assert!(
+            config.index_scrub_timeout_millis
+                <= cogniviumdb::engine::MAX_INDEX_SCRUB_TIMEOUT_MILLIS
+        );
+    }
+
+    #[test]
     fn recovery_proof_cli_budget_is_explicit_and_validated() {
         for (budget, valid) in [
             (63, false),
@@ -485,6 +510,18 @@ struct StorageTuning {
         default_value_t = 1024_u64 * 1024 * 1024
     )]
     index_artifact_emergency_reserve_bytes: u64,
+    #[arg(
+        long,
+        env = "COGNIVIUM_INDEX_SCRUB_IO_BUDGET_BYTES",
+        default_value_t = cogniviumdb::engine::DEFAULT_INDEX_SCRUB_IO_BUDGET_BYTES
+    )]
+    index_scrub_io_budget_bytes: u64,
+    #[arg(
+        long,
+        env = "COGNIVIUM_INDEX_SCRUB_TIMEOUT_MILLIS",
+        default_value_t = cogniviumdb::engine::DEFAULT_INDEX_SCRUB_TIMEOUT_MILLIS
+    )]
+    index_scrub_timeout_millis: u64,
     #[arg(
         long,
         env = "COGNIVIUM_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES",
@@ -953,6 +990,8 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.index_artifact_max_file_bytes = tuning.index_artifact_max_file_bytes;
     config.index_artifact_max_generation_bytes = tuning.index_artifact_max_generation_bytes;
     config.index_artifact_emergency_reserve_bytes = tuning.index_artifact_emergency_reserve_bytes;
+    config.index_scrub_io_budget_bytes = tuning.index_scrub_io_budget_bytes;
+    config.index_scrub_timeout_millis = tuning.index_scrub_timeout_millis;
     config.backup_capacity_emergency_reserve_bytes = tuning.backup_capacity_emergency_reserve_bytes;
     config.resources.paged_vector_query_memory_hard_bytes = tuning.paged_vector_query_memory_bytes;
     config.resources.paged_fulltext_query_memory_hard_bytes =

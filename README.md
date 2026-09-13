@@ -85,6 +85,8 @@ cargo run --release --bin cogniviumd -- backup --data-dir ./data --output ./back
 cargo run --release --bin cogniviumd -- verify-backup --directory ./backups/snapshot-1
 ```
 
+`verify`先固定全部活动索引generation，再使用同一逻辑I/O预算和绝对deadline执行provider-neutral scrub，随后校验Storage与WAL恢复流。JSON按IndexID稳定报告`structural`或`full_artifact`及files/entries/pages/bytes；分页向量的延迟制品会全量重算Manifest绑定、directory、route后序可达性和全部data页。可用`--index-scrub-io-budget-bytes`与`--index-scrub-timeout-millis`收紧本次管理上限；`structural`不得解释为已读取全部artifact。
+
 `verify-backup` 只读核对备份清单与文件，不打开数据库或触发修复；恢复演练仍须在新恢复目录执行常规 `verify` 和业务核对。备份协议、私有权限、资源边界及实际成本见[备份验证记录](docs/BACKUP_VERIFICATION.md)。
 
 ## 安全默认值

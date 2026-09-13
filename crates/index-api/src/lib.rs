@@ -201,6 +201,27 @@ pub struct IndexStatistics {
     pub watermark: IndexWatermark,
 }
 
+/// Strength of the integrity evidence produced by an index scrub.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexIntegrityDepth {
+    /// Provider-owned in-memory structures and already-opened metadata were
+    /// checked, but persistent artifact bytes were not exhaustively read.
+    Structural,
+    /// Every provider artifact is covered by a bounded, budgeted deep scan.
+    FullArtifact,
+}
+
+/// Stable, provider-neutral evidence returned by an administrative scrub.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IndexScrubReport {
+    pub depth: IndexIntegrityDepth,
+    pub checked_files: u32,
+    pub checked_entries: u64,
+    pub checked_pages: u64,
+    pub checked_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ArtifactKey {
     pub index_id: IndexId,
@@ -657,6 +678,23 @@ pub trait Index: Send + Sync + std::fmt::Debug {
     fn search(&self, query: &IndexQuery, budget: &mut ResourceBudget) -> Result<CandidateSet>;
     fn statistics(&self) -> Result<IndexStatistics>;
     fn verify(&self) -> Result<()>;
+
+    /// Performs an administrative integrity scan under the caller's shared
+    /// deadline and I/O budget. Persistent providers should override this to
+    /// return [`IndexIntegrityDepth::FullArtifact`] after reading all artifact
+    /// bytes and validating their semantic links.
+    fn scrub(&self, budget: &mut ResourceBudget) -> Result<IndexScrubReport> {
+        budget.check_deadline()?;
+        self.verify()?;
+        let statistics = self.statistics()?;
+        Ok(IndexScrubReport {
+            depth: IndexIntegrityDepth::Structural,
+            checked_files: 0,
+            checked_entries: statistics.entries,
+            checked_pages: 0,
+            checked_bytes: 0,
+        })
+    }
 
     fn resident_memory_bytes(&self) -> Result<u64> {
         Err(memory::contract_required("index"))

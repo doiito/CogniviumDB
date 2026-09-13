@@ -12,6 +12,7 @@ const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
 const FIXED_HEADER_BYTES: usize = 160;
 const HEADER_CRC_OFFSET: usize = 144;
+pub(crate) const ROUTE_NODE_PREFIX_BYTES: usize = 40;
 pub(crate) const RESTART_INTERVAL: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +227,36 @@ pub(crate) fn decode_route_node(
         next_leaf_offset,
         entries,
     })
+}
+
+/// Reads only the fixed leading fields needed to size a bounded route-node
+/// read. The complete decoder remains the integrity authority.
+pub(crate) fn inspect_route_node_bytes(bytes: &[u8], maximum_node_bytes: usize) -> Result<usize> {
+    if bytes.len() != ROUTE_NODE_PREFIX_BYTES || bytes[..8] != MAGIC[..] {
+        return Err(corrupt("route node sizing prefix is invalid"));
+    }
+    let mut header = SliceReader::new(&bytes[8..]);
+    if header.u16()? != MAJOR || header.u16()? != MINOR {
+        return Err(incompatible("route node version is unsupported"));
+    }
+    let header_bytes = header.u32()? as usize;
+    let _kind = decode_kind(header.u16()?)?;
+    let _level = header.u16()?;
+    let entry_count = header.u32()?;
+    let _entries_bytes = header.u32()?;
+    let restart_count = header.u32()?;
+    let _restart_offset = header.u32()?;
+    let node_bytes = header.u32()? as usize;
+    header.finish()?;
+    if entry_count == 0
+        || restart_count == 0
+        || header_bytes < FIXED_HEADER_BYTES
+        || header_bytes > node_bytes
+        || node_bytes > maximum_node_bytes
+    {
+        return Err(corrupt("route node sizing fields are invalid"));
+    }
+    Ok(node_bytes)
 }
 
 enum RouteEntryRef<'a> {

@@ -8,7 +8,7 @@ use cognivium_index_api::memory::{
 use cognivium_index_api::{ArtifactRangeSnapshot, DeltaOperation, IndexDelta};
 
 use crate::config::{MAX_METADATA_BYTES, MAX_STRING_BYTES, PagedVectorConfig};
-use crate::format::MAX_PAGE_HEADER_BYTES;
+use crate::format::{MAX_PAGE_HEADER_BYTES, MAX_ROUTE_HEIGHT};
 use crate::model::{DocumentKey, OverlayData, VectorRecord};
 
 const INDEX_FIXED_V1: u64 = 4_096;
@@ -230,6 +230,25 @@ pub(crate) fn rerank_query_scratch_bytes(
         .and_then(|bytes| bytes.checked_add(MAX_PAGE_HEADER_BYTES))
         .and_then(|bytes| bytes.checked_add(64 * 1024))
         .ok_or_else(|| contract("paged vector rerank query memory overflow"))
+}
+
+pub(crate) fn scrub_scratch_bytes(config: &PagedVectorConfig) -> Result<usize> {
+    // One directory branch/leaf, one encoded+decoded route frontier per tree
+    // level, one coalesced data extent, codec page scratch, and the streaming
+    // artifact hash buffer. This is deliberately conservative and is reserved
+    // before scrub performs its first I/O.
+    let route_frontier = config
+        .directory_leaf_bytes
+        .checked_mul(MAX_ROUTE_HEIGHT as usize * 4 + 8)
+        .ok_or_else(|| contract("paged vector scrub route memory overflow"))?;
+    config
+        .scan_extent_bytes()
+        .checked_add(config.data_page_bytes.saturating_mul(3))
+        .and_then(|bytes| bytes.checked_add(route_frontier))
+        .and_then(|bytes| bytes.checked_add(config.directory_leaf_bytes.saturating_mul(3)))
+        .and_then(|bytes| bytes.checked_add(256 * 1024))
+        .and_then(|bytes| bytes.checked_add(MAX_PAGE_HEADER_BYTES))
+        .ok_or_else(|| contract("paged vector scrub memory overflow"))
 }
 
 pub(crate) fn paged_base_bytes(root_memory_bytes: u64) -> Result<u64> {

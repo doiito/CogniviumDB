@@ -125,12 +125,12 @@ mod semantic;
 mod state;
 #[cfg(test)]
 mod tests;
+mod verification;
 #[cfg(all(test, feature = "fault-injection"))]
 mod wal_tests;
 
 use self::indexes::*;
 use self::initialization::*;
-use self::operations::*;
 use self::persistence::*;
 use self::projection_migration::ProjectionMigrationRuntime;
 pub use self::projection_migration::{
@@ -140,8 +140,12 @@ use self::query::*;
 use self::resources::*;
 use self::semantic::*;
 pub(crate) use self::state::State;
+pub use self::verification::{IndexScrubVerification, VerificationReport};
 pub use cognivium_backup_local::{BackupFile, BackupManifest};
 const FORMAT_CONTENT: &str = "cogniviumdb\nformat=1\nwal=1\n";
+pub const DEFAULT_INDEX_SCRUB_IO_BUDGET_BYTES: u64 = DEFAULT_MAX_ARTIFACT_GENERATION_BYTES * 6 * 3;
+pub const DEFAULT_INDEX_SCRUB_TIMEOUT_MILLIS: u64 = 24 * 60 * 60 * 1_000;
+pub const MAX_INDEX_SCRUB_TIMEOUT_MILLIS: u64 = 7 * 24 * 60 * 60 * 1_000;
 
 type IndexGenerationKey = (IndexId, Generation);
 type RetainedIndexHandles = BTreeMap<IndexGenerationKey, Arc<dyn MutableIndex>>;
@@ -157,6 +161,10 @@ pub struct DatabaseConfig {
     pub index_artifact_max_file_bytes: u64,
     pub index_artifact_max_generation_bytes: u64,
     pub index_artifact_emergency_reserve_bytes: u64,
+    /// Logical read ceiling shared by all active index scrubs in one verify.
+    pub index_scrub_io_budget_bytes: u64,
+    /// Absolute wall-clock deadline for all active index scrubs in one verify.
+    pub index_scrub_timeout_millis: u64,
     pub backup_capacity_emergency_reserve_bytes: u64,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
@@ -180,6 +188,8 @@ impl DatabaseConfig {
             index_artifact_max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
             index_artifact_max_generation_bytes: DEFAULT_MAX_ARTIFACT_GENERATION_BYTES,
             index_artifact_emergency_reserve_bytes: DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES,
+            index_scrub_io_budget_bytes: DEFAULT_INDEX_SCRUB_IO_BUDGET_BYTES,
+            index_scrub_timeout_millis: DEFAULT_INDEX_SCRUB_TIMEOUT_MILLIS,
             backup_capacity_emergency_reserve_bytes:
                 cognivium_backup_local::DEFAULT_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES,
             #[cfg(feature = "fault-injection")]
@@ -584,6 +594,7 @@ impl Database {
     }
 
     pub fn open_with_runtime(config: DatabaseConfig, runtime: DatabaseRuntime) -> Result<Self> {
+        verification::validate_config(&config)?;
         config.wal.validate().map_err(wal::map_error)?;
         cognivium_backup_local::validate_backup_capacity_emergency_reserve_bytes(
             config.backup_capacity_emergency_reserve_bytes,

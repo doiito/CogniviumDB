@@ -26,7 +26,8 @@ const MAJOR: u16 = 1;
 const LEGACY_MINOR: u16 = 0;
 const FENCED_MINOR: u16 = 1;
 const CURRENT_MINOR: u16 = FENCED_MINOR;
-const HEADER_BYTES: usize = 96;
+pub(crate) const DATA_HEADER_BYTES: usize = 96;
+const HEADER_BYTES: usize = DATA_HEADER_BYTES;
 const LEGACY_PAGE_HEADER_BYTES: usize = 128;
 const FENCED_PAGE_PREFIX_BYTES: usize = 160;
 pub(crate) const MAX_PAGE_HEADER_BYTES: usize = FENCED_PAGE_PREFIX_BYTES + 2 * MAX_STRING_BYTES;
@@ -506,6 +507,17 @@ impl DataIndex {
         tenant: &TenantId,
         location: TenantLocation,
         context: TenantScanContext<'_>,
+        visitor: impl FnMut(&ResourceId, CommitSeq, &[u8]) -> Result<()>,
+    ) -> Result<ScanStats> {
+        self.scan_tenant_observed(tenant, location, context, |_| Ok(()), visitor)
+    }
+
+    pub(crate) fn scan_tenant_observed(
+        &self,
+        tenant: &TenantId,
+        location: TenantLocation,
+        context: TenantScanContext<'_>,
+        mut page_visitor: impl FnMut(&PageFence) -> Result<()>,
         mut visitor: impl FnMut(&ResourceId, CommitSeq, &[u8]) -> Result<()>,
     ) -> Result<ScanStats> {
         let TenantScanContext {
@@ -565,6 +577,20 @@ impl DataIndex {
                 &mut previous_id,
                 &mut visitor,
             )?;
+            if let (Some(first_resource), Some(last_resource)) =
+                (page.first_resource, page.last_resource)
+            {
+                page_visitor(&PageFence {
+                    tenant_digest: page.tenant_digest,
+                    first_resource: first_resource.to_owned(),
+                    last_resource: last_resource.to_owned(),
+                    data_offset: offset,
+                    data_bytes: u32::try_from(span_bytes)
+                        .map_err(|_| limit("observed data page bytes exceed u32"))?,
+                    record_count: page.record_count,
+                    data_header_crc32: fenced_header_crc(header)?,
+                })?;
+            }
             metrics.record_page_verified();
             page_count += 1;
             record_count = record_count

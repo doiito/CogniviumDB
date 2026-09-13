@@ -5,13 +5,14 @@ mod directory;
 mod directory_stream;
 mod page_route;
 mod page_route_file;
+mod page_route_scrub;
 mod page_route_stream;
 
 pub(crate) use bytes::read_source_vec;
 pub(crate) use data::{
-    DataBuildSummary, DataIndex, DataPlan, DataPlanAccumulator, DataStreamSummary,
-    MAX_PAGE_HEADER_BYTES, PageFence, TenantScanContext, maximum_data_bytes, plan_page_fences,
-    validate_vector, write_data, write_data_cursor, write_data_cursor_observed,
+    DATA_HEADER_BYTES, DataBuildSummary, DataIndex, DataPlan, DataPlanAccumulator,
+    DataStreamSummary, MAX_PAGE_HEADER_BYTES, PageFence, TenantScanContext, maximum_data_bytes,
+    plan_page_fences, validate_vector, write_data, write_data_cursor, write_data_cursor_observed,
 };
 pub(crate) use data_stream::OrderedRecordCursor;
 pub(crate) use directory::{
@@ -25,7 +26,8 @@ pub(crate) use directory_stream::{
     EncodedLeafCursor, write_direct_directory_cursor, write_hierarchical_directory_cursor,
 };
 pub(crate) use page_route_file::{
-    MAX_ROUTE_HEIGHT, PageRouteIndex, PageRouteSummary, build_page_routes, encode_page_route_header,
+    MAX_ROUTE_HEIGHT, PAGE_ROUTE_HEADER_BYTES, PageRouteIndex, PageRouteSummary, build_page_routes,
+    encode_page_route_header,
 };
 pub(crate) use page_route_stream::{
     RouteStreamWriter, route_location_digest, update_route_location_digest,

@@ -9,6 +9,7 @@ mod metrics;
 mod model;
 mod query_memory;
 mod rerank;
+mod scrub;
 mod topk;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +22,7 @@ use cognivium_index_api::{
     ArtifactOpenMode, ArtifactRangeSnapshot, ArtifactSetProducer, CapabilitySet,
     ConsistencyCapability, DeltaOperation, ExternalBuildPlan, ExternalBuildSourceShape,
     ExternalIndexBuilder, FormatVersion, Index, IndexBuildMode, IndexBuildOutput, IndexBuilder,
-    IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
+    IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexScrubReport, IndexStatistics,
     IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability, VectorMetric,
     descriptor_digest, vector_distance,
 };
@@ -103,7 +104,7 @@ enum BaseStorage {
         directory: DirectoryIndex,
         data: DataIndex,
         routes: Option<Box<PageRouteIndex>>,
-        _artifact: Box<ArtifactRangeSnapshot>,
+        artifact: Box<ArtifactRangeSnapshot>,
     },
 }
 
@@ -350,6 +351,10 @@ impl Index for PagedVectorIndex {
             }
         }
         Ok(())
+    }
+
+    fn scrub(&self, budget: &mut ResourceBudget) -> Result<IndexScrubReport> {
+        scrub::scrub(self, budget)
     }
 
     fn resident_memory_bytes(&self) -> Result<u64> {
@@ -831,7 +836,7 @@ impl IndexProvider for PagedVectorIndexProvider {
                 directory,
                 data,
                 routes,
-                _artifact: Box::new(artifact),
+                artifact: Box::new(artifact),
             },
             base_count: metadata.vector_count,
             base_watermark,

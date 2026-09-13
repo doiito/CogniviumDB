@@ -13,13 +13,15 @@ use super::bytes::{
 };
 use super::data::PageFence;
 use super::page_route::{DecodedRouteNode, RouteNodeEntry, RouteNodeKind, decode_route_node};
+use super::page_route_scrub::{PageRouteScrubSummary, scrub_tenant_route};
 use super::page_route_stream::RouteStreamWriter;
 use super::{corrupt, incompatible, limit};
 
 const MAGIC: &[u8; 8] = b"CGVPRTF1";
 const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
-const HEADER_BYTES: usize = 128;
+pub(crate) const PAGE_ROUTE_HEADER_BYTES: usize = 128;
+const HEADER_BYTES: usize = PAGE_ROUTE_HEADER_BYTES;
 const HEADER_CRC_OFFSET: usize = 64;
 pub(crate) const MAX_ROUTE_HEIGHT: u16 = 8;
 
@@ -124,6 +126,26 @@ impl PageRouteIndex {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn scrub_tenant(
+        &self,
+        tenant: &str,
+        location: RouteLocation,
+        budget: &mut ResourceBudget,
+        metrics: &PagedVectorMetrics,
+        visitor: impl FnMut(&PageFence, &mut ResourceBudget) -> Result<()>,
+    ) -> Result<PageRouteScrubSummary> {
+        validate_route_location(location, self.source.len())?;
+        scrub_tenant_route(
+            self.source.as_ref(),
+            self.maximum_node_bytes,
+            tenant,
+            location,
+            budget,
+            metrics,
+            visitor,
+        )
     }
 
     fn load_node(

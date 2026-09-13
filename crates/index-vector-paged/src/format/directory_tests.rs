@@ -385,6 +385,54 @@ fn hierarchical_directory_matches_direct_lookup_and_bounds_resident_root() {
 }
 
 #[test]
+fn hierarchical_scrub_visit_is_globally_ordered_and_bounded_by_io_budget() {
+    let (config, locations, bytes) = hierarchical_bytes();
+    let root_count = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as u64;
+    let leaf_count = u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as u64;
+    let root_bytes = root_count * ROOT_ENTRY_BYTES as u64;
+    let expected_checked_bytes = bytes.len() as u64 - HEADER_BYTES as u64 - root_bytes;
+    let index = DirectoryIndex::open(Arc::new(MemorySource(bytes)), &config).unwrap();
+    let metrics = PagedVectorMetrics::default();
+    let mut visited = Vec::new();
+    let summary = index
+        .visit_tenants(
+            &mut budget(expected_checked_bytes),
+            &metrics,
+            |digest, tenant, location, _budget| {
+                visited.push((digest, tenant.to_owned(), location));
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(summary.tenant_count, locations.len() as u64);
+    assert_eq!(summary.record_count, locations.len() as u64);
+    assert_eq!(summary.leaf_count, leaf_count);
+    assert_eq!(summary.checked_bytes, expected_checked_bytes);
+    assert_eq!(
+        metrics.snapshot().directory_read_calls,
+        root_count + leaf_count
+    );
+    assert_eq!(
+        visited
+            .iter()
+            .map(|(_, tenant, location)| (tenant.clone(), *location))
+            .collect::<Vec<_>>(),
+        locations
+    );
+
+    let metrics = PagedVectorMetrics::default();
+    let error = index
+        .visit_tenants(
+            &mut budget(1),
+            &metrics,
+            |_digest, _tenant, _location, _budget| Ok(()),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "BUDGET_EXCEEDED");
+    assert_eq!(metrics.snapshot().directory_read_calls, 0);
+}
+
+#[test]
 fn hierarchical_directory_crc_and_each_budget_phase_fail_closed() {
     let (config, locations, bytes) = hierarchical_bytes();
     let root_count = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;

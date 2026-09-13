@@ -9,8 +9,8 @@ use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     ArtifactKey, ArtifactManifest, ArtifactManifestSeed, ArtifactOpenMode, ArtifactStore,
     DeltaOperation, ExternalBuildSourceShape, FormatVersion, IndexBuildMode, IndexBuilder,
-    IndexDelta, IndexDeltaSource, IndexDescriptor, IndexProvider, IndexQuery, QueryCapability,
-    VectorMetric, descriptor_digest, vector_distance,
+    IndexDelta, IndexDeltaSource, IndexDescriptor, IndexIntegrityDepth, IndexProvider, IndexQuery,
+    QueryCapability, VectorMetric, descriptor_digest, vector_distance,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_runtime::IndexMemoryRuntime;
@@ -18,6 +18,7 @@ use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, Resour
 use tempfile::TempDir;
 
 use super::*;
+use crate::format::DATA_HEADER_BYTES;
 
 const DIMENSION: usize = 16;
 
@@ -414,6 +415,106 @@ fn format_one_candidate_route_artifact_reopens_without_changing_exact_scan() {
         observed(&actual),
         expected(&deltas, "tenant-alpha", &needle, 25)
     );
+}
+
+#[test]
+fn deep_scrub_covers_legacy_and_routed_artifacts_for_every_codec() {
+    let deltas = fixture();
+    for (minor, compression) in [
+        (0, PagedVectorCompression::Raw),
+        (0, PagedVectorCompression::AdaptiveLz4Fast),
+        (0, PagedVectorCompression::AdaptiveZstdLevel1),
+        (1, PagedVectorCompression::Raw),
+        (1, PagedVectorCompression::AdaptiveLz4Fast),
+        (1, PagedVectorCompression::AdaptiveZstdLevel1),
+    ] {
+        let opened = publish_and_open_minor(config(compression), &deltas, 64 * 1024 * 1024, minor);
+        let report = opened.index.scrub(&mut budget()).unwrap();
+        assert_eq!(report.depth, IndexIntegrityDepth::FullArtifact);
+        assert_eq!(report.checked_files, if minor == 1 { 4 } else { 3 });
+        assert_eq!(report.checked_entries, deltas.len() as u64);
+        assert!(report.checked_pages > 1);
+        assert!(report.checked_bytes > opened.manifest.body.total_bytes);
+        assert_eq!(opened.provider.query_memory_snapshot().memory.used, 0);
+        let metrics = opened.provider.metrics_snapshot();
+        assert_eq!(metrics.pages_verified, report.checked_pages);
+        if minor == 1 {
+            assert!(metrics.route_nodes_verified > 0);
+        } else {
+            assert_eq!(metrics.route_nodes_verified, 0);
+        }
+    }
+}
+
+#[test]
+fn deep_scrub_rejects_budget_before_artifact_payload_io() {
+    let opened = publish_and_open_minor(
+        config(PagedVectorCompression::Raw),
+        &alpha_only(40),
+        32 * 1024 * 1024,
+        1,
+    );
+    let before = opened.provider.metrics_snapshot();
+    let mut insufficient = ResourceBudget::new(1_000, 1, Deadline::after(Duration::from_secs(10)));
+    let error = opened.index.scrub(&mut insufficient).unwrap_err();
+    assert_eq!(error.code, "BUDGET_EXCEEDED");
+    assert_eq!(opened.provider.metrics_snapshot(), before);
+    assert_eq!(opened.provider.query_memory_snapshot().memory.used, 0);
+}
+
+#[test]
+fn deep_scrub_accepts_canonical_empty_routed_generation() {
+    let opened = publish_and_open_minor(
+        config(PagedVectorCompression::AdaptiveLz4Fast),
+        &[],
+        32 * 1024 * 1024,
+        1,
+    );
+    let report = opened.index.scrub(&mut budget()).unwrap();
+    assert_eq!(report.depth, IndexIntegrityDepth::FullArtifact);
+    assert_eq!(report.checked_files, 4);
+    assert_eq!(report.checked_entries, 0);
+    assert_eq!(report.checked_pages, 0);
+    assert_eq!(opened.provider.query_memory_snapshot().memory.used, 0);
+}
+
+#[test]
+fn deep_scrub_detects_cold_data_damage_after_open() {
+    let opened = publish_and_open_minor(
+        config(PagedVectorCompression::Raw),
+        &alpha_only(700),
+        32 * 1024 * 1024,
+        1,
+    );
+    let view = opened
+        .store
+        .export_view(
+            &opened.manifest.body.seed.key,
+            &opened.manifest.manifest_digest,
+        )
+        .unwrap();
+    let data_path = view
+        .files
+        .values()
+        .map(|(path, _)| path)
+        .find(|path| path.file_name().is_some_and(|name| name == DATA_FILE))
+        .unwrap();
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(data_path)
+        .unwrap();
+    let offset = DATA_HEADER_BYTES as u64 + 256;
+    let mut byte = [0_u8; 1];
+    file.read_exact_at(&mut byte, offset).unwrap();
+    byte[0] ^= 0x40;
+    assert_eq!(file.write_at(&byte, offset).unwrap(), 1);
+    drop(file);
+
+    let error = opened.index.scrub(&mut budget()).unwrap_err();
+    assert_eq!(error.code, "PAGED_VECTOR_CORRUPT");
+    assert!(error.message.contains("digest"));
+    assert_eq!(opened.provider.query_memory_snapshot().memory.used, 0);
 }
 
 #[test]

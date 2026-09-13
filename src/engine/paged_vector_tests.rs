@@ -1,4 +1,6 @@
 use super::*;
+use std::fs::OpenOptions;
+use std::os::unix::fs::FileExt;
 
 #[test]
 fn paged_vector_capacity_rejection_is_observable_and_never_creates_a_generation() {
@@ -198,6 +200,28 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
             .entries,
         1
     );
+    let verification = db.verify().unwrap();
+    assert!(verification.valid);
+    assert_eq!(verification.index_scrubs.len(), 6);
+    assert!(
+        verification
+            .index_scrubs
+            .windows(2)
+            .all(|pair| pair[0].index_id <= pair[1].index_id)
+    );
+    let vector_scrub = verification
+        .index_scrubs
+        .iter()
+        .find(|scrub| scrub.index_id.as_str() == "claim-vector")
+        .unwrap();
+    assert_eq!(
+        vector_scrub.integrity.depth,
+        cognivium_index_api::IndexIntegrityDepth::FullArtifact
+    );
+    assert_eq!(vector_scrub.integrity.checked_files, 4);
+    assert_eq!(vector_scrub.integrity.checked_entries, 1);
+    assert!(vector_scrub.integrity.checked_pages > 0);
+    assert!(verification.index_checked_bytes > 0);
     let added = db
         .ingest("tenant-a", "paged-vector-added", super::tests::input())
         .unwrap();
@@ -267,6 +291,76 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
 }
 
 #[test]
+fn database_verify_rejects_active_paged_vector_damage_after_activation() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    db.ingest("tenant-a", "paged-vector-scrub-base", super::tests::input())
+        .unwrap();
+    db.build_index_generation(
+        "system",
+        "build-paged-vector-scrub",
+        &IndexBuildRequest {
+            index_id: "claim-vector".into(),
+            provider: "builtin.vector.paged-exact".into(),
+            config: serde_json::json!({
+                "dimension": 2,
+                "data_page_bytes": 16 * 1024,
+                "directory_leaf_bytes": 16 * 1024,
+                "compression": "raw"
+            }),
+        },
+    )
+    .unwrap();
+    db.activate_index_generation(
+        "system",
+        "claim-vector",
+        "activate-paged-vector-scrub",
+        &IndexActivationRequest {
+            generation: 2,
+            expected_active_generation: None,
+        },
+    )
+    .unwrap();
+    let generation = db
+        .index_generations("system", "claim-vector")
+        .unwrap()
+        .into_iter()
+        .find(|generation| generation.state == LifecycleState::Active)
+        .unwrap();
+    let binding = generation.artifact.unwrap();
+    let key = ArtifactKey {
+        index_id: generation.descriptor.id,
+        generation: generation.descriptor.generation,
+    };
+    let view = db
+        .artifact_store
+        .export_view(&key, &binding.manifest_digest)
+        .unwrap();
+    let data_path = view
+        .files
+        .values()
+        .map(|(path, _)| path)
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name == "vector.data.bin")
+        })
+        .unwrap();
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(data_path)
+        .unwrap();
+    let mut byte = [0_u8; 1];
+    file.read_exact_at(&mut byte, 96 + 256).unwrap();
+    byte[0] ^= 0x20;
+    assert_eq!(file.write_at(&byte, 96 + 256).unwrap(), 1);
+    drop(file);
+
+    let error = db.verify().unwrap_err();
+    assert!(error.to_string().contains("PAGED_VECTOR_CORRUPT"));
+}
+
+#[test]
 fn paged_vector_query_memory_limit_is_validated_before_directory_creation() {
     for (name, mutate) in [
         (
@@ -280,6 +374,24 @@ fn paged_vector_query_memory_limit_is_validated_before_directory_creation() {
             (|config: &mut DatabaseConfig| {
                 config.index_artifact_max_file_bytes = 2;
                 config.index_artifact_max_generation_bytes = 1;
+            }) as fn(&mut DatabaseConfig),
+        ),
+        (
+            "scrub-io-budget",
+            (|config: &mut DatabaseConfig| {
+                config.index_scrub_io_budget_bytes = 0;
+            }) as fn(&mut DatabaseConfig),
+        ),
+        (
+            "scrub-timeout",
+            (|config: &mut DatabaseConfig| {
+                config.index_scrub_timeout_millis = 0;
+            }) as fn(&mut DatabaseConfig),
+        ),
+        (
+            "scrub-timeout-overflow",
+            (|config: &mut DatabaseConfig| {
+                config.index_scrub_timeout_millis = u64::MAX;
             }) as fn(&mut DatabaseConfig),
         ),
     ] {

@@ -583,15 +583,22 @@ impl Database {
             wal.sync()?;
             (wal.snapshot(), wal.recovery_memory().clone())
         };
+        let index_scrubs = verification::scrub_active_indexes(self)?;
         self.storage.verify_active_files().map_err(storage_error)?;
-        recovery::verify_stream(
+        let mut report = recovery::verify_stream(
             &self.config,
             &expected,
             self.resource_governor.device_io(),
             &recovery_memory,
             &self.page_codecs,
             Some(&self.recovery_pack_namespace),
-        )
+        )?;
+        report.index_checked_files = index_scrubs.checked_files;
+        report.index_checked_entries = index_scrubs.checked_entries;
+        report.index_checked_pages = index_scrubs.checked_pages;
+        report.index_checked_bytes = index_scrubs.checked_bytes;
+        report.index_scrubs = index_scrubs.indexes;
+        Ok(report)
     }
 
     pub fn checkpoint(&self) -> Result<StorageCheckpointReport> {
@@ -714,15 +721,6 @@ impl Database {
                 _ => storage_error(error),
             })
     }
-}
-
-#[derive(Debug, Serialize)]
-pub struct VerificationReport {
-    pub valid: bool,
-    pub transaction_count: usize,
-    pub commit_seq: u64,
-    pub claims: usize,
-    pub evidence: usize,
 }
 
 #[derive(Debug, Serialize)]

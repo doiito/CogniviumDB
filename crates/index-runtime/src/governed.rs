@@ -8,8 +8,8 @@ use cognivium_index_api::memory::{
 };
 use cognivium_index_api::{
     ArtifactManifest, ArtifactManifestSeed, ArtifactStore, Index, IndexBuildOutput, IndexDelta,
-    IndexDescriptor, IndexQuery, IndexStatistics, IndexVerificationReport, IndexWatermark,
-    MutableIndex,
+    IndexDescriptor, IndexQuery, IndexScrubReport, IndexStatistics, IndexVerificationReport,
+    IndexWatermark, MutableIndex,
 };
 use cognivium_types::CandidateSet;
 
@@ -249,6 +249,11 @@ impl Index for GovernedMutableIndex {
     fn verify(&self) -> Result<()> {
         self.ensure_healthy()?;
         self.inner.verify()
+    }
+
+    fn scrub(&self, budget: &mut ResourceBudget) -> Result<IndexScrubReport> {
+        self.ensure_healthy()?;
+        self.inner.scrub(budget)
     }
 
     fn resident_memory_bytes(&self) -> Result<u64> {

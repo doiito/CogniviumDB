@@ -92,6 +92,14 @@ pub(crate) struct DirectoryIndex {
     pub(crate) record_count: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DirectoryVisitSummary {
+    pub(crate) tenant_count: u64,
+    pub(crate) record_count: u64,
+    pub(crate) leaf_count: u64,
+    pub(crate) checked_bytes: u64,
+}
+
 pub(crate) fn write_directory(
     locations: &[(String, TenantLocation)],
     config: &PagedVectorConfig,
@@ -835,6 +843,142 @@ impl DirectoryIndex {
             metrics,
         )
     }
+
+    /// Visits every tenant in physical leaf order without retaining the full
+    /// directory. This is the bounded-memory foundation for an administrative
+    /// artifact scrub; normal point lookups continue to use the resident root.
+    pub(crate) fn visit_tenants(
+        &self,
+        budget: &mut ResourceBudget,
+        metrics: &PagedVectorMetrics,
+        mut visitor: impl FnMut([u8; 32], &str, TenantLocation, &mut ResourceBudget) -> Result<()>,
+    ) -> Result<DirectoryVisitSummary> {
+        let mut previous = None::<([u8; 32], String)>;
+        let mut summary = DirectoryVisitSummary::default();
+        let mut expected_leaf_offset = self.leaf_offset;
+
+        match self.layout {
+            DirectoryLayout::Direct => self.visit_leaf_routes(
+                &self.roots,
+                &mut expected_leaf_offset,
+                budget,
+                metrics,
+                &mut previous,
+                &mut summary,
+                &mut visitor,
+            )?,
+            DirectoryLayout::Hierarchical => {
+                for branch in &self.roots {
+                    let branch_bytes = u64::from(branch.leaf_bytes);
+                    budget.consume_io(branch_bytes)?;
+                    metrics.record_directory_read(branch_bytes);
+                    let bytes = read_source_vec(
+                        self.source.as_ref(),
+                        branch.leaf_offset,
+                        branch.leaf_bytes as usize,
+                    )?;
+                    summary.checked_bytes = summary
+                        .checked_bytes
+                        .checked_add(branch_bytes)
+                        .ok_or_else(|| limit("directory scrub byte count overflow"))?;
+                    metrics.record_checksum(bytes.len());
+                    if checksum::hash(&bytes) != branch.leaf_crc32 {
+                        metrics.record_checksum_failure();
+                        return Err(corrupt("directory branch checksum is invalid"));
+                    }
+                    let leaves = parse_branch_page(
+                        &bytes,
+                        branch,
+                        self.leaf_offset,
+                        self.source.len(),
+                        self.maximum_leaf_bytes,
+                        Some(metrics),
+                    )?;
+                    self.visit_leaf_routes(
+                        &leaves,
+                        &mut expected_leaf_offset,
+                        budget,
+                        metrics,
+                        &mut previous,
+                        &mut summary,
+                        &mut visitor,
+                    )?;
+                }
+            }
+        }
+
+        if expected_leaf_offset != self.source.len()
+            || summary.tenant_count != self.tenant_count
+            || summary.record_count != self.record_count
+        {
+            return Err(corrupt(
+                "directory scrub counts or physical coverage do not match the header",
+            ));
+        }
+        Ok(summary)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit_leaf_routes(
+        &self,
+        leaves: &[RootEntry],
+        expected_leaf_offset: &mut u64,
+        budget: &mut ResourceBudget,
+        metrics: &PagedVectorMetrics,
+        previous: &mut Option<([u8; 32], String)>,
+        summary: &mut DirectoryVisitSummary,
+        visitor: &mut impl FnMut([u8; 32], &str, TenantLocation, &mut ResourceBudget) -> Result<()>,
+    ) -> Result<()> {
+        for root in leaves {
+            if root.leaf_offset != *expected_leaf_offset {
+                return Err(corrupt("directory scrub found a leaf coverage gap"));
+            }
+            let leaf_bytes = u64::from(root.leaf_bytes);
+            budget.consume_io(leaf_bytes)?;
+            metrics.record_directory_read(leaf_bytes);
+            let bytes = read_source_vec(
+                self.source.as_ref(),
+                root.leaf_offset,
+                root.leaf_bytes as usize,
+            )?;
+            metrics.record_checksum(bytes.len());
+            if checksum::hash(&bytes) != root.leaf_crc32 {
+                metrics.record_checksum_failure();
+                return Err(corrupt("tenant directory leaf checksum is invalid"));
+            }
+            visit_leaf(&bytes, root, self.leaf_minor, |digest, tenant, location| {
+                if previous.as_ref().is_some_and(|value| {
+                    value
+                        .0
+                        .cmp(&digest)
+                        .then_with(|| value.1.as_str().cmp(tenant))
+                        != Ordering::Less
+                }) {
+                    return Err(corrupt("tenant directory entries are not globally ordered"));
+                }
+                *previous = Some((digest, tenant.to_owned()));
+                summary.tenant_count = summary
+                    .tenant_count
+                    .checked_add(1)
+                    .ok_or_else(|| limit("directory scrub tenant count overflow"))?;
+                summary.record_count = summary
+                    .record_count
+                    .checked_add(location.record_count)
+                    .ok_or_else(|| limit("directory scrub record count overflow"))?;
+                visitor(digest, tenant, location, budget)
+            })?;
+            summary.leaf_count = summary
+                .leaf_count
+                .checked_add(1)
+                .ok_or_else(|| limit("directory scrub leaf count overflow"))?;
+            summary.checked_bytes = summary
+                .checked_bytes
+                .checked_add(leaf_bytes)
+                .ok_or_else(|| limit("directory scrub byte count overflow"))?;
+            *expected_leaf_offset = route_end(root)?;
+        }
+        Ok(())
+    }
 }
 
 fn find_in_leaves(
@@ -1478,6 +1622,24 @@ fn parse_leaf(
     target: &TenantId,
     expected_minor: u16,
 ) -> Result<Option<TenantLocation>> {
+    let target_digest = tenant_digest(target.as_str());
+    let mut found = None;
+    visit_leaf(bytes, root, expected_minor, |digest, tenant, location| {
+        if digest == target_digest && tenant == target.as_str() && found.replace(location).is_some()
+        {
+            return Err(corrupt("tenant directory contains a duplicate ID"));
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+fn visit_leaf(
+    bytes: &[u8],
+    root: &RootEntry,
+    expected_minor: u16,
+    mut visitor: impl FnMut([u8; 32], &str, TenantLocation) -> Result<()>,
+) -> Result<()> {
     if bytes.len() < LEAF_HEADER_BYTES || bytes[..8] != LEAF_MAGIC[..] {
         return Err(corrupt("tenant directory leaf is truncated"));
     }
@@ -1491,12 +1653,10 @@ fn parse_leaf(
     {
         return Err(corrupt("tenant directory leaf header is invalid"));
     }
-    let target_digest = tenant_digest(target.as_str());
     let mut reader = SliceReader::new(&bytes[LEAF_HEADER_BYTES..]);
     let mut previous: Option<([u8; 32], String)> = None;
     let mut first = None;
     let mut last = None;
-    let mut found = None;
     for _ in 0..root.entry_count {
         let digest: [u8; 32] = reader
             .take(32)?
@@ -1532,16 +1692,13 @@ fn parse_leaf(
         previous = Some((digest, owned));
         first.get_or_insert(digest);
         last = Some(digest);
-        if digest == target_digest && tenant == target.as_str() && found.replace(location).is_some()
-        {
-            return Err(corrupt("tenant directory contains a duplicate ID"));
-        }
+        visitor(digest, tenant, location)?;
     }
     reader.finish()?;
     if first != Some(root.first_digest) || last != Some(root.last_digest) {
         return Err(corrupt("tenant leaf bounds do not match the root"));
     }
-    Ok(found)
+    Ok(())
 }
 
 #[cfg(test)]
