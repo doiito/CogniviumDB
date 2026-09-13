@@ -33,10 +33,13 @@ claim.data         claim.tree
   `system_from`；
 - claim按`tenant || evidence_id || claim_id`保存current Claim `system_from`与可失效状态。
 
-完整UTF-8键是排序、去重和碰撞处理authority。字符串均为`u32 length || bytes`，整数为固定宽度大端；
-时间只允许正`i64`并编码为符号位翻转后的`u64`，使字节序与数值序一致。禁止依赖宿主字节序、
-`usize`宽度、结构体padding、浮点比较或平台hash。相同逻辑输入在x86-64与ARM64必须生成逐字节相同
-文件与Manifest摘要。
+完整UTF-8键是排序、去重和碰撞处理authority。record value中的字符串使用`u32 length || bytes`；
+排序键中的每个字符串segment则使用保序终止编码：普通非零byte原样写入，`0x00`写为
+`0x00 0xff`，segment结束写`0x00 0x00`。这样短前缀、内嵌NUL与任意UTF-8均保持原始byte
+lexicographic顺序，不能用会先按长度排序的length prefix冒充order key。整数为固定宽度大端；时间只
+允许正`i64`并编码为符号位翻转后的`u64`，使字节序与数值序一致。禁止依赖宿主字节序、`usize`宽度、
+结构体padding、浮点比较或平台hash。相同逻辑输入在x86-64与ARM64必须生成逐字节相同文件与Manifest
+摘要。
 
 Artifact更新或删除产生一个替换记录；Chunk/Claim同理。Evidence不可变，evidence表按同一Artifact ID
 保留所有仍被current Claim引用的历史精确版本绑定，不能只保留等于current Artifact版本的记录；不再被
