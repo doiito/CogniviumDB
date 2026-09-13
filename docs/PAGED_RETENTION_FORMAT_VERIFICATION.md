@@ -2,7 +2,7 @@
 
 - 日期：2026-09-14
 - 设计：ADR-0135～0138
-- 当前范围：四表key/value、data/tree文件流、文件对scrub与有界跨leaf语义查询
+- 当前范围：四表key/value、data/tree文件流、文件对scrub、有界跨leaf语义查询与单表workspace构建内核
 - 当前架构：x86-64；原生ARM64仍是开放硬门禁
 
 ## 已实现
@@ -57,7 +57,16 @@
   并在data source两次观察不一致时失败。`LocatorScratchSource`固定读取header/footer后，每次cursor在首次block I/O前
   独立预留最大块加上一份跨块末键内存；逐块验证CRC、ordinal、data offset、完整键序、计数与全流BLAKE3，只有
   到footer才报告complete。并发cursor竞争同一父账户，drop后归零；scratch与内存locator source产生完全相同的
-  tree plan和最终tree bytes。
+  tree plan和最终tree bytes。source级聚合receipt另记录固定头尾及全部临时cursor的read calls/bytes、block、locator、
+  CRC bytes和完整cursor数，为后续物理HDD读放大证据提供稳定口径。
+- `RetentionGenerationBuildPlan`在任何record source open前验证四表唯一身份和base等于delta，以checked arithmetic冻结
+  8个final、最多1个scratch、全部final加最大scratch的workspace容量，以及data/tree/codec/scratch共享父账户的峰值内存。
+  `RetentionBuildResources`拒绝codec session使用独立账本，防止拆分计费绕过硬上限。
+- 单表workspace内核已按`plan_data`、scratch顺序写、workspace重开、`plan_tree`、规范`.data/.tree`顺序发射和scratch
+  立即删除执行。冻结计划或精确父内存不足均在record source open前拒绝；Raw/LZ4多页多层产物会重新作为最终文件对执行
+  full scrub。tree final写失败不会返回receipt，scratch仍被删除且父内存归零；已写final由上层staging owner统一回收。
+  receipt绑定DataPlan、TreePlan、三个workspace摘要、实际字节和scratch聚合读量，只声明`EmittedStructural`，不把尚未执行的
+  最终存储读回及四表关系证明冒充`FullArtifact`。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -81,8 +90,8 @@ git diff --check
 - `.tree`批量target分组与同child去重读取；
 - 父内存准入后的相邻data range coalescing及Provider/backend细分receipt；
 - 四个文件对的跨表派生关系证明及Provider级`FullArtifact`聚合；
-- locator scratch与共通workspace的容量、故障和删除生命周期编排；
-- 四表generation、external build、ArtifactStore发布、父内存/I/O/容量治理；
+- 四表generation协调、跨表实际workspace峰值复核与八文件最终存储readback；
+- external build、ArtifactStore发布及设备I/O/容量治理；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。
 

@@ -107,6 +107,15 @@ impl PageCodecRuntime {
         self.probes.probe(key)
     }
 
+    /// Returns whether codec-session reservations are charged to `budget`.
+    ///
+    /// Build and query kernels use this to reject split accounting, where the
+    /// caller appears to provide one hard memory cap but codec work is charged
+    /// to an unrelated budget.
+    pub fn shares_session_memory(&self, budget: &SharedMemoryBudget) -> bool {
+        self.memory.budget.shares_account(budget)
+    }
+
     pub fn register(&mut self, codec: Arc<dyn PageCodec>) -> Result<()> {
         Arc::get_mut(&mut self.registry)
             .ok_or_else(|| {

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cognivium_common::{MemoryReservation, Result, SharedMemoryBudget, StableError, checksum};
 use cognivium_index_api::ArtifactByteSource;
@@ -39,6 +40,45 @@ pub struct LocatorScratchReadReceipt {
     pub complete: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LocatorScratchSourceUsage {
+    pub read_calls: u64,
+    pub read_bytes: u64,
+    pub blocks: u64,
+    pub locators: u64,
+    pub crc_bytes: u64,
+    pub completed_cursors: u64,
+}
+
+#[derive(Debug, Default)]
+struct SourceCounters {
+    read_calls: AtomicU64,
+    read_bytes: AtomicU64,
+    blocks: AtomicU64,
+    locators: AtomicU64,
+    crc_bytes: AtomicU64,
+    completed_cursors: AtomicU64,
+}
+
+impl SourceCounters {
+    fn usage(&self) -> LocatorScratchSourceUsage {
+        LocatorScratchSourceUsage {
+            read_calls: self.read_calls.load(Ordering::Relaxed),
+            read_bytes: self.read_bytes.load(Ordering::Relaxed),
+            blocks: self.blocks.load(Ordering::Relaxed),
+            locators: self.locators.load(Ordering::Relaxed),
+            crc_bytes: self.crc_bytes.load(Ordering::Relaxed),
+            completed_cursors: self.completed_cursors.load(Ordering::Relaxed),
+        }
+    }
+
+    fn add(counter: &AtomicU64, value: u64) {
+        let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            Some(current.saturating_add(value))
+        });
+    }
+}
+
 #[derive(Debug)]
 pub struct LocatorScratchSource {
     source: Arc<dyn ArtifactByteSource>,
@@ -48,6 +88,7 @@ pub struct LocatorScratchSource {
     memory: SharedMemoryBudget,
     cursor_memory_bytes: usize,
     limits: LocatorScratchReadLimits,
+    counters: Arc<SourceCounters>,
 }
 
 impl LocatorScratchSource {
@@ -99,7 +140,16 @@ impl LocatorScratchSource {
             memory,
             cursor_memory_bytes: plan.cursor_memory_bytes,
             limits,
+            counters: Arc::new(SourceCounters {
+                read_calls: AtomicU64::new(2),
+                read_bytes: AtomicU64::new((FILE_HEADER_BYTES + FILE_FOOTER_BYTES) as u64),
+                ..SourceCounters::default()
+            }),
         })
+    }
+
+    pub fn usage(&self) -> LocatorScratchSourceUsage {
+        self.counters.usage()
     }
 
     pub fn open_cursor(&self) -> Result<LocatorScratchCursor> {
@@ -110,6 +160,7 @@ impl LocatorScratchSource {
             data: self.data.clone(),
             footer: self.footer,
             limits: self.limits,
+            counters: self.counters.clone(),
             receipt: LocatorScratchReadReceipt::default(),
             _memory: memory,
             file_offset: FILE_HEADER_BYTES as u64,
@@ -141,6 +192,7 @@ pub struct LocatorScratchCursor {
     footer: ScratchFooter,
     limits: LocatorScratchReadLimits,
     receipt: LocatorScratchReadReceipt,
+    counters: Arc<SourceCounters>,
     _memory: MemoryReservation,
     file_offset: u64,
     payload: Vec<u8>,
@@ -216,6 +268,7 @@ impl LocatorScratchCursor {
             .locators
             .checked_add(1)
             .ok_or_else(|| limit("retention locator scratch receipt overflow"))?;
+        SourceCounters::add(&self.counters.locators, 1);
         Ok(Some(locator))
     }
 
@@ -291,6 +344,8 @@ impl LocatorScratchCursor {
             .blocks
             .checked_add(1)
             .ok_or_else(|| limit("retention locator scratch block receipt overflow"))?;
+        SourceCounters::add(&self.counters.blocks, 1);
+        SourceCounters::add(&self.counters.crc_bytes, u64::from(header.block_bytes));
         self.expected_block = self
             .expected_block
             .checked_add(1)
@@ -322,6 +377,8 @@ impl LocatorScratchCursor {
         read_at(self.source.as_ref(), offset, output)?;
         self.receipt.read_calls = calls;
         self.receipt.read_bytes = total;
+        SourceCounters::add(&self.counters.read_calls, 1);
+        SourceCounters::add(&self.counters.read_bytes, bytes);
         Ok(())
     }
 
@@ -339,6 +396,7 @@ impl LocatorScratchCursor {
             ));
         }
         self.receipt.complete = true;
+        SourceCounters::add(&self.counters.completed_cursors, 1);
         Ok(())
     }
 
