@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use cognivium_common::stream_io::BorrowedBufWriter;
 use cognivium_common::{Deadline, MemoryReservation, Result, SharedMemoryBudget};
@@ -7,12 +7,12 @@ use cognivium_resource_governor::stream_io::{
     GovernedReader, GovernedWriter, metadata_operation, metadata_result_operation,
 };
 use cognivium_resource_governor::{DeviceCapacityPermit, DeviceIoGovernor, IoContext};
-use uuid::Uuid;
 
 use crate::merge::merge_all;
+use crate::namespace::{ScratchPermit, sync_directory};
 use crate::{
-    DuplicatePolicy, RunReader, SortPlan, SortRecord, StreamingRunWriter, corrupt, invalid,
-    io_error, limit,
+    DuplicatePolicy, RunReader, ScratchRoot, SortPlan, SortRecord, StreamingRunWriter, corrupt,
+    invalid, io_error, limit,
 };
 
 pub type SortedRecordVisitor<'a> = dyn FnMut(&[SortRecord]) -> Result<bool> + 'a;
@@ -36,22 +36,31 @@ pub(crate) struct OwnedWorkspace {
     live_files: u32,
     live_bytes: u64,
     _capacity: DeviceCapacityPermit,
+    _exclusive: ScratchPermit,
 }
 
 impl OwnedWorkspace {
     fn create(
-        root: &Path,
+        scratch: &ScratchRoot,
         plan: SortPlan,
-        governor: DeviceIoGovernor,
+        exclusive: ScratchPermit,
         emergency_reserve_bytes: u64,
     ) -> Result<Self> {
         let context = IoContext::maintenance();
-        let metadata = metadata_operation(&governor, context, || fs::symlink_metadata(root))?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(invalid(
-                "external sort root must be an existing real directory",
+        if !exclusive.belongs_to(scratch) {
+            return Err(invalid("external sort scratch permit has the wrong owner"));
+        }
+        if plan
+            .maximum_live_files
+            .checked_add(1)
+            .is_none_or(|entries| entries > scratch.limits().maximum_entries_per_workspace)
+        {
+            return Err(limit(
+                "external sort plan exceeds the scratch workspace entry limit",
             ));
         }
+        let root = scratch.root();
+        let governor = scratch.governor().clone();
         let filesystem = metadata_result_operation(&governor, context, || {
             cognivium_resource_governor::filesystem_capacity(root)
         })?;
@@ -61,10 +70,15 @@ impl OwnedWorkspace {
             requested,
             emergency_reserve_bytes,
         )?;
-        let directory = root.join(format!(".cognivium-sort-{}", Uuid::now_v7()));
-        metadata_operation(&governor, context, || fs::create_dir(&directory))?;
+        let id = uuid::Uuid::now_v7();
+        let directory = scratch.create_workspace_directory(id)?;
         if let Err(error) = sync_directory(root, &governor, context) {
             let _ = metadata_operation(&governor, context, || fs::remove_dir(&directory));
+            let _ = sync_directory(root, &governor, context);
+            return Err(error);
+        }
+        if let Err(error) = scratch.publish_owner(&directory, id, plan) {
+            let _ = metadata_operation(&governor, context, || fs::remove_dir_all(&directory));
             let _ = sync_directory(root, &governor, context);
             return Err(error);
         }
@@ -78,6 +92,7 @@ impl OwnedWorkspace {
             live_files: 0,
             live_bytes: 0,
             _capacity: capacity,
+            _exclusive: exclusive,
         })
     }
 
@@ -221,17 +236,17 @@ pub struct ExternalSorter {
 
 impl ExternalSorter {
     pub fn create(
-        root: &Path,
+        scratch: &ScratchRoot,
         plan: SortPlan,
         memory: &SharedMemoryBudget,
-        governor: DeviceIoGovernor,
         emergency_reserve_bytes: u64,
     ) -> Result<Self> {
         let plan = plan.validate()?;
         let memory_bytes = usize::try_from(plan.maximum_operation_memory_bytes)
             .map_err(|_| limit("external sort memory plan exceeds address space"))?;
         let reservation = memory.reserve(memory_bytes)?;
-        let workspace = OwnedWorkspace::create(root, plan, governor, emergency_reserve_bytes)?;
+        let exclusive = scratch.acquire()?;
+        let workspace = OwnedWorkspace::create(scratch, plan, exclusive, emergency_reserve_bytes)?;
         Ok(Self {
             plan,
             workspace,
@@ -470,19 +485,15 @@ fn capacity_upper(plan: SortPlan, unit: u64) -> Result<u64> {
         .ok_or_else(|| limit("external sort capacity plan overflows"))
 }
 
-fn sync_directory(path: &Path, governor: &DeviceIoGovernor, context: IoContext) -> Result<()> {
-    let directory = metadata_operation(governor, context, || File::open(path))?;
-    metadata_operation(governor, context, || directory.sync_all())
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::Duration;
 
     use cognivium_resource_governor::IoGovernorConfig;
 
     use super::*;
-    use crate::{SortPolicy, SourceShape};
+    use crate::{ScratchLimits, SortPolicy, SourceShape};
 
     fn persistent_root() -> tempfile::TempDir {
         tempfile::Builder::new()
@@ -536,7 +547,8 @@ mod tests {
         )?;
         let memory = SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize);
         let governor = DeviceIoGovernor::new(IoGovernorConfig::default())?;
-        let mut sorter = ExternalSorter::create(root, plan, &memory, governor, 0)?;
+        let scratch = ScratchRoot::open(root, governor, ScratchLimits::default())?;
+        let mut sorter = ExternalSorter::create(&scratch, plan, &memory, 0)?;
         for record in records {
             sorter.push(record)?;
         }
@@ -622,14 +634,13 @@ mod tests {
         let insufficient =
             SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize - 1);
         let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
-        assert!(
-            ExternalSorter::create(root.path(), plan, &insufficient, governor.clone(), 0).is_err()
-        );
+        let scratch = ScratchRoot::open(root.path(), governor, ScratchLimits::default()).unwrap();
+        assert!(ExternalSorter::create(&scratch, plan, &insufficient, 0).is_err());
         assert!(fs::read_dir(root.path()).unwrap().next().is_none());
         assert_eq!(insufficient.usage().used, 0);
 
         let memory = SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize);
-        let mut sorter = ExternalSorter::create(root.path(), plan, &memory, governor, 0).unwrap();
+        let mut sorter = ExternalSorter::create(&scratch, plan, &memory, 0).unwrap();
         assert!(sorter.push(record("a", "too-long")).is_err());
         drop(sorter);
         assert_eq!(memory.usage().used, 0);

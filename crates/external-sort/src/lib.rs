@@ -7,10 +7,12 @@
 
 mod format;
 mod merge;
+mod namespace;
 mod plan;
 mod workspace;
 
 pub use format::{RunReader, RunWriter, SortRecord, StreamingRunWriter};
+pub use namespace::{ScratchLimits, ScratchReconcileReport, ScratchRoot};
 pub use plan::{DuplicatePolicy, SortPlan, SortPolicy, SourceShape};
 pub use workspace::{ExternalSorter, SortedOutput, SortedRecordVisitor};
 
@@ -30,6 +32,12 @@ fn corrupt(message: impl Into<String>) -> StableError {
 
 fn io_error(error: std::io::Error) -> StableError {
     let mut error = StableError::new("EXTERNAL_SORT_IO", error.to_string());
+    error.retryable = true;
+    error
+}
+
+fn busy(message: impl Into<String>) -> StableError {
+    let mut error = StableError::new("EXTERNAL_SORT_BUSY", message);
     error.retryable = true;
     error
 }

@@ -173,7 +173,7 @@ impl SortPlan {
             .checked_add(metadata_memory)
             .ok_or_else(|| limit("external sort operation memory plan overflows"))?;
         let namespace_objects = maximum_live_files
-            .checked_add(1)
+            .checked_add(2)
             .ok_or_else(|| limit("namespace object plan overflows"))?;
         Ok(Self {
             format_major: 1,
@@ -276,6 +276,10 @@ mod tests {
         assert!(plan.merge_passes > 0);
         assert_eq!(plan.digest().unwrap(), plan.digest().unwrap());
         assert!(plan.maximum_scratch_bytes >= plan.maximum_final_bytes);
+        assert_eq!(
+            plan.namespace_objects,
+            plan.maximum_live_files.checked_add(2).unwrap()
+        );
         let maximum_record_memory = 32 + 128 + RECORD_OWNER_ENVELOPE_BYTES;
         let merge_slots = u64::from(plan.policy.fan_in.max(plan.policy.output_batch_rows)) + 3;
         let merge_memory = maximum_record_memory * merge_slots

@@ -725,7 +725,7 @@ mod tests {
         assert_eq!(first, encode(&records, plan));
         assert_eq!(
             blake3::hash(&first).to_hex().to_string(),
-            "82146c2c0c6361f9193b90f6b146d93ffb724817c9a69048900fdbd3458ea270"
+            "e1bc78793750571ec7d12cb6f98075cb5d5126fdab905d045a46bd749f40a71b"
         );
         assert_eq!(first.len() as u64, plan.maximum_final_bytes);
         let mut reader = RunReader::open(Cursor::new(first), plan).unwrap();
