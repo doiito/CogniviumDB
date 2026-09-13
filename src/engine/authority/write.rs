@@ -23,6 +23,11 @@ pub(in crate::engine) fn append_projection(
                     "observation projection status/object set mismatch",
                 ));
             }
+            artifact_evidence::validate_authority(
+                authority,
+                observation,
+                record.evidence.as_ref(),
+            )?;
             match authority.observation(&observation.tenant_id, &observation.id) {
                 Ok(previous) => {
                     if previous.commit_seq >= seq
@@ -50,6 +55,7 @@ pub(in crate::engine) fn append_projection(
                         "evidence projection identity/sequence mismatch",
                     ));
                 }
+                artifact_evidence::validate_transaction_binding(observation, evidence)?;
                 mutations.push(object_mutation(evidence)?);
             }
             if let Some(claim) = &record.claim {

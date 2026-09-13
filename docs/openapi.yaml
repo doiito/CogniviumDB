@@ -44,6 +44,38 @@ components:
           type: object
           additionalProperties: { type: string }
       additionalProperties: true
+    EvidenceInput:
+      type: object
+      required: [artifact_uri, content_hash, locator]
+      properties:
+        artifact_id:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Optional durable Artifact ID. When present, URI and digest must match its current tenant-local version.
+        artifact_uri: { type: string, minLength: 1, maxLength: 4096 }
+        content_hash: { type: string, minLength: 1, maxLength: 4096 }
+        locator: { type: string, minLength: 1, maxLength: 4096 }
+        trust: { type: number, minimum: 0, maximum: 1, default: 1 }
+      additionalProperties: false
+    ObservationInput:
+      type: object
+      required: [subject, predicate, object, evidence]
+      properties:
+        subject: { type: string, minLength: 1, maxLength: 4096 }
+        predicate: { type: string, minLength: 1, maxLength: 1024 }
+        object: { type: object }
+        valid_from: { type: integer, format: int64, default: 0 }
+        valid_to: { type: [integer, "null"], format: int64 }
+        confidence: { type: number, minimum: 0, maximum: 1, default: 1 }
+        evidence: { $ref: '#/components/schemas/EvidenceInput' }
+        text: { type: string }
+        embedding:
+          type: array
+          items: { type: number, format: float }
+        context_hash: { type: [string, "null"] }
+        attributes: { type: object }
+      additionalProperties: false
   securitySchemes:
     bearerAuth:
       type: http
@@ -71,9 +103,9 @@ paths:
         required: true
         content:
           application/json:
-            schema: { type: object }
+            schema: { $ref: '#/components/schemas/ObservationInput' }
           application/ld+json:
-            schema: { type: object }
+            schema: { $ref: '#/components/schemas/ObservationInput' }
       responses:
         "201": { description: Verified claim committed }
         "202": { description: Observation retained for review }

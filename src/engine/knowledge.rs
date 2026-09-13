@@ -43,6 +43,10 @@ impl Database {
                 message: "context hash is not registered for this tenant".into(),
             });
         }
+        let artifact_ref = artifact_evidence::append_ingest_violation(
+            artifact_evidence::resolve_current(self, tenant, &input.evidence),
+            &mut violations,
+        )?;
         let rejected = violations.iter().any(|item| {
             item.reason_code.starts_with("INVALID_") || item.reason_code.starts_with("LIMIT_")
         });
@@ -74,6 +78,7 @@ impl Database {
             locator: input.evidence.locator.clone(),
             trust: input.evidence.trust,
             commit_seq: seq,
+            artifact_ref: artifact_ref.clone(),
         });
         let claim = evidence.as_ref().map(|evidence| Claim {
             id: resource_id(tenant, "claim"),
@@ -103,6 +108,7 @@ impl Database {
             violations: violations.clone(),
             created_at: now,
             commit_seq: seq,
+            artifact_ref: artifact_ref.clone(),
         };
         let audit = AuditEvent {
             id: resource_id(tenant, "audit"),
@@ -222,6 +228,9 @@ impl Database {
         observation.status = ObservationStatus::Committed;
         observation.commit_seq = seq;
         observation.idempotency_key = idempotency_key.to_owned();
+        let artifact_ref =
+            artifact_evidence::resolve_current(self, tenant, &observation.input.evidence)?;
+        artifact_evidence::validate_promotion_binding(&observation, artifact_ref.as_ref())?;
         let evidence = Evidence {
             id: resource_id(tenant, "evidence"),
             tenant_id: tenant.to_owned(),
@@ -230,6 +239,7 @@ impl Database {
             locator: observation.input.evidence.locator.clone(),
             trust: observation.input.evidence.trust,
             commit_seq: seq,
+            artifact_ref,
         };
         let claim = Claim {
             id: resource_id(tenant, "claim"),

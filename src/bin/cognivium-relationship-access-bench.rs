@@ -102,6 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 valid_to: None,
                 confidence: 0.99,
                 evidence: EvidenceInput {
+                    artifact_id: None,
                     artifact_uri: format!("urn:relationship-benchmark:evidence:{number}"),
                     content_hash: format!("sha256:{number:064x}"),
                     locator: "record:0".into(),

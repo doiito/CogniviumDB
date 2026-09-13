@@ -1,6 +1,6 @@
 # ADR-0133：Evidence 对 Artifact 的版本绑定引用
 
-- 状态：Accepted；等待实现
+- 状态：Implemented（软件路径）；法规擦除与双原生发布认证开放
 - 日期：2026-09-14
 - 关联：ADR-0045、0059、0113～0116
 
@@ -43,7 +43,8 @@ pub struct ArtifactEvidenceRef {
 - Artifact 的 `content_digest` 与 EvidenceInput `content_hash` 完全相同；
 - `artifact_version > 0`，`artifact_system_from <= current durable head`，系统区间在当前快照可见。
 
-成功后把版本绑定复制到同一 `TransactionRecord` 的 Evidence 中，再执行 storage prepare 与 WAL append。
+成功后把版本绑定复制到同一 `TransactionRecord` 的 Observation；产生 Evidence 时再复制同一绑定，
+然后执行 storage prepare 与 WAL append。
 任何失败都发生在 WAL、storage、index、audit/outbox mutation 之前。自动提交 ingest 把不合法绑定表示为
 稳定 `INVALID_ARTIFACT_REFERENCE` gate violation并持久化 Rejected Observation；promotion 必须重新解析
 当前 Artifact，失败时直接拒绝且不提交任何记录。ReviewRequired Observation 不能把旧校验结果当作
@@ -90,7 +91,8 @@ ResourceObject，分配与 positioned read受现有父预算管理。文件继�
 ## 验收门禁
 
 1. 同 tenant正确 Artifact产生精确 `id/version/system_from`绑定并可查询、重启和备份恢复。
-2. 缺失、跨 tenant、非 Artifact、已删除、URI不符、digest不符都在 WAL 前失败且无部分副作用。
+2. 缺失、跨 tenant、非 Artifact、已删除、URI不符、digest不符不会产生 Evidence/Claim；ingest 只
+   持久化可审计的 Rejected Observation，promotion 在 WAL 前失败且无副作用。
 3. review期间 Artifact更新或删除后promotion失败；未变化时promotion绑定当时当前版本。
 4. Artifact后续更新或tombstone不改变旧 Evidence；历史版本深度verify仍成功。
 5. 篡改任何绑定字段、Evidence/Observation关系或历史Artifact内容时verify失败关闭。
@@ -105,3 +107,16 @@ ResourceObject，分配与 positioned read受现有父预算管理。文件继�
 - 不在恢复时要求当前Artifact仍为live；
 - 不让Artifact tombstone隐式级联删除历史Evidence；
 - 不为该点查维护第二份无界常驻反向关系图。
+
+## 实现与当前证据
+
+模型以可选 `artifact_id` 输入及不可分割的 `ArtifactEvidenceRef` 保持旧 JSON/WAL 兼容；独立
+`engine/artifact_evidence.rs`完成当前文件权威解析、ingest gate、promotion漂移检查、事务内部与恢复
+重放验证。Evidence关系binder、统计字段和projection支持三个绑定字段。定向测试覆盖正确绑定、篡改、
+缺失/跨tenant/非Artifact/删除/URI/digest负路径、Artifact后续update/tombstone、review竞态、旧JSON、
+checkpoint、restart和backup restore；生产HTTP E2E在完整恢复后再次提交绑定Evidence并查询精确版本。
+
+全workspace/all-targets、all-features strict Clippy、production build、Rust/Go/Java SDK、C ABI、架构、
+正式文档及进程E2E均通过。该点查没有新增CRC/codec、批量I/O或架构专用kernel，不以共享虚拟盘结果
+声称HDD收益。Artifact保留策略worker、法规物理擦除/legal hold/backup删除证明、独立进程级绑定损坏
+矩阵以及当前提交的原生x86-64/ARM64发布任务仍保持开放。

@@ -9,6 +9,7 @@ fn claim_input(subject: &str, predicate: &str, value: &str) -> ObservationInput 
         valid_to: None,
         confidence: 0.99,
         evidence: EvidenceInput {
+            artifact_id: None,
             artifact_uri: format!("urn:lifecycle:{subject}:{predicate}:{value}"),
             content_hash: format!("sha256:{subject}:{predicate}:{value}"),
             locator: "line:1".into(),

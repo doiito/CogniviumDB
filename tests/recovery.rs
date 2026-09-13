@@ -14,6 +14,7 @@ fn input() -> ObservationInput {
         valid_to: None,
         confidence: 1.0,
         evidence: EvidenceInput {
+            artifact_id: None,
             artifact_uri: "urn:test:recovery".into(),
             content_hash: "sha256:recovery".into(),
             locator: "byte:0".into(),

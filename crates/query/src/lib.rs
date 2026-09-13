@@ -1188,7 +1188,14 @@ fn validate_field(entity: EntityKind, field: &str) -> Result<()> {
         }
         EntityKind::Evidence => matches!(
             field,
-            "id" | "artifact_uri" | "content_hash" | "locator" | "trust" | "commit_seq"
+            "id" | "artifact_id"
+                | "artifact_version"
+                | "artifact_system_from"
+                | "artifact_uri"
+                | "content_hash"
+                | "locator"
+                | "trust"
+                | "commit_seq"
         ),
     };
     if valid {

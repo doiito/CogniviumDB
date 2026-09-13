@@ -73,6 +73,9 @@ use crate::wal::{self, Wal};
 mod admission;
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod admission_bench;
+mod artifact_evidence;
+#[cfg(test)]
+mod artifact_evidence_tests;
 mod authority;
 mod backup;
 #[cfg(all(test, feature = "fault-injection"))]

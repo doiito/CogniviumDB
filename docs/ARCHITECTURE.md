@@ -19,8 +19,11 @@
 7. 索引是 WAL 状态的派生物，可以丢弃并从头重建。
 8. Resource、Memory、外部来源、执行回执、CDC cursor 与审计/outbox 共享同一 durable commit sequence。
 9. tombstone、TTL 和 consumer cursor 都由权威状态复核，不依赖派生索引的即时回收。
+10. 带 Artifact ID 的 Evidence 在提交前绑定同租户 Artifact 的确切版本与系统起点；后续 Artifact 生命周期不能重写该历史引用。
 
 ## 组件
+
+[ADR-0133](adr/0133-version-bound-artifact-evidence-reference.md)把 Artifact-Evidence 关系隔离在 `engine/artifact_evidence.rs`。模块以单对象 authority point read解析当前 Artifact，验证tenant、kind、URI、digest后产生不可分割的`ArtifactEvidenceRef`；ingest把绑定同时写入Observation/Evidence，review promotion要求当前绑定与审核起点逐字相同。事务内部、文件投影和顺序恢复共享同一不变量，旧记录以`None`兼容；不建立全量反向map，也不把普通tombstone解释为物理擦除。
 
 HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and-checksum-codec-kernels.md)。共通 `checksum` 固定 IEEE 多项式，以 runtime capability 和自检选择现有加速依赖或 portable slicing-by-8；不向存储层泄漏 intrinsic，不改文件字节。[ADR-0066](adr/0066-versioned-page-codec-registry-and-work-accounting.md) 将页变换拆为独立、版本化且有界的 codec 注册表与复用 session，持久格式负责显式 ID 映射，部署时注入不能改变旧格式的接受集合。[ADR-0067](adr/0067-governed-page-codec-session-memory.md)以单一 `PageCodecRuntime` 组合不可变注册表和父级内存子池；Columnar writer/eager/lazy reader 与 recovery pack 共用其 session reservation，首次调用和增长前准入，pool 最后所有者释放时归还。[ADR-0068](adr/0068-parent-governed-columnar-read-cache.md)将 row-group/filter resident cache 与 transient full-group decode 派生到同一进程父池；validated per-group estimate 在 source read 前准入，decoded rows 与 token 由同一个不可拆分 owner 持有，LRU 驱逐、segment unregister 和 cache drop 后的 cursor pin 仍持续计费。[ADR-0069](adr/0069-parent-governed-source-and-lazy-extent-memory.md)用独立 `read_memory` 模块进一步治理文件 source buffer、lazy metadata 列、decoded extent 与 page output scratch；resident slice 零重复计费，owned bytes/decoded extent 与不可复制 reservation 同生命周期。[ADR-0070](adr/0070-governed-streaming-columnar-writer-memory.md)以独立 `encode_memory` buffered/scratch 域治理固定 slots、采用行、authority/filter/page 和摘要缓冲；decoded-byte/row 双边界切组，生产 writer 显式共享数据库 pool。v3 格式层移动列所有权、Raw 页不建中间集合，大 group 用 vectored emission，小 group 只允许最多 128 KiB 有界合并。`storage-columnar::payload_codec` 集中版本/长度/膨胀比与 encoded/decoded CRC 校验，供 eager/lazy 共用；Raw 以同一 CRC 验证两个声明，压缩页不合并校验。调用侧按批合并 codec/CRC 工作量普通计数，避免热路径原子竞争和逐页计时。`testkit::benchmark` 复用持久报告路径检查、环境清单、原始分位数及配对 bootstrap，避免不同基准悄悄改变统计口径。
 

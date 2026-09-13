@@ -947,6 +947,8 @@ impl IntoResponse for ApiError {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::engine::DatabaseConfig;
     use axum::body::{Body, to_bytes};
@@ -973,6 +975,67 @@ mod tests {
         );
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         assert!(std::str::from_utf8(&body).unwrap().contains("commitSeq"));
+    }
+
+    #[tokio::test]
+    async fn artifact_bound_evidence_is_validated_and_persisted_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let app = router(
+            db.clone(),
+            ApiKeys::parse("test-key=tenant-a").unwrap(),
+            1024 * 1024,
+        );
+        let create = Request::builder()
+            .method("POST")
+            .uri("/v1/resources")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-key")
+            .header("idempotency-key", "artifact-create")
+            .body(Body::from(
+                r#"{"id":"artifact-http","payload":{"kind":"artifact","uri":"urn:http:artifact","content_digest":"sha256:http-artifact","mime_type":"text/plain"},"attributes":{}}"#,
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(create).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+
+        let ingest = Request::builder()
+            .method("POST")
+            .uri("/v1/knowledge/external-observations")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-key")
+            .header("idempotency-key", "bound-ingest")
+            .body(Body::from(
+                r#"{"subject":"e:a","predicate":"p","object":{"type":"string","value":"v"},"confidence":0.9,"evidence":{"artifact_id":"artifact-http","artifact_uri":"urn:http:artifact","content_hash":"sha256:http-artifact","locator":"line:1","trust":0.9}}"#,
+            ))
+            .unwrap();
+        assert_eq!(
+            app.oneshot(ingest).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+        let result = db
+            .query(
+                "tenant-a",
+                &QueryRequest {
+                    cypher: "MATCH (c:Claim)-[:EVIDENCED_BY]->(e:Evidence) AS OF SYSTEM TIME 2 RETURN e.artifact_id, e.artifact_version, e.artifact_system_from LIMIT 1".into(),
+                    parameters: BTreeMap::new(),
+                    valid_time: Some(1),
+                    max_rows: 1,
+                    max_scan_rows: 10,
+                    max_join_build_rows: 10,
+                    max_path_frontier: 10,
+                    max_expanded_edges: 10,
+                    max_sort_rows: 10,
+                    deadline_ms: 1_000,
+                    consistency: "strict".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(result.rows[0]["e.artifact_id"], "artifact-http");
+        assert_eq!(result.rows[0]["e.artifact_version"], 1);
+        assert_eq!(result.rows[0]["e.artifact_system_from"], 1);
     }
 
     #[tokio::test]

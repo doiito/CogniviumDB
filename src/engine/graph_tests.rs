@@ -9,6 +9,7 @@ fn graph_input(subject: &str, destination: &str, text: &str) -> ObservationInput
         valid_to: None,
         confidence: 0.99,
         evidence: EvidenceInput {
+            artifact_id: None,
             artifact_uri: "urn:graph:test".into(),
             content_hash: "sha256:graph-test".into(),
             locator: "row:1".into(),

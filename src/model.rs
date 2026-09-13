@@ -54,11 +54,20 @@ impl TypedValue {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EvidenceInput {
+    #[serde(default)]
+    pub artifact_id: Option<String>,
     pub artifact_uri: String,
     pub content_hash: String,
     pub locator: String,
     #[serde(default = "default_trust")]
     pub trust: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactEvidenceRef {
+    pub artifact_id: String,
+    pub artifact_version: u64,
+    pub artifact_system_from: u64,
 }
 
 const fn default_trust() -> f32 {
@@ -128,6 +137,8 @@ pub struct Observation {
     pub violations: Vec<GateViolation>,
     pub created_at: TimestampMillis,
     pub commit_seq: u64,
+    #[serde(default)]
+    pub artifact_ref: Option<ArtifactEvidenceRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +150,8 @@ pub struct Evidence {
     pub locator: String,
     pub trust: f32,
     pub commit_seq: u64,
+    #[serde(default)]
+    pub artifact_ref: Option<ArtifactEvidenceRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

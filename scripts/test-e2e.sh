@@ -386,6 +386,14 @@ echo "${restarted_graph_bundle}" | grep -q 'path:1'
 echo "${restarted_graph_bundle}" | grep -q '"graph_access_operator":"CsrCscGraphExpand"'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"filter":{"operator":"exact","field":"kind","value":"artifact"},"limit":10}' | grep -q "${artifact_id}"
 
+bound_evidence_payload="{\"subject\":\"entity:artifact-bound\",\"predicate\":\"source\",\"object\":{\"type\":\"string\",\"value\":\"verified\"},\"valid_from\":0,\"confidence\":0.99,\"evidence\":{\"artifact_id\":\"${artifact_id}\",\"artifact_uri\":\"urn:e2e:artifact\",\"content_hash\":\"sha256:12345678\",\"locator\":\"line:1\",\"trust\":0.99},\"embedding\":[0.2,0.2,0.8],\"text\":\"version bound artifact evidence\"}"
+bound_evidence="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/external-observations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: artifact-bound-evidence-1' -d "${bound_evidence_payload}")"
+assert_contains "${bound_evidence}" '"commitSeq":58' 'artifact-bound evidence commit'
+bound_evidence_query="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d "{\"cypher\":\"MATCH (c:Claim)-[:EVIDENCED_BY]->(e:Evidence) AS OF SYSTEM TIME 58 WHERE e.artifact_id = '${artifact_id}' RETURN e.artifact_id, e.artifact_version, e.artifact_system_from LIMIT 1\",\"valid_time\":1,\"max_rows\":1,\"max_scan_rows\":1000,\"max_join_build_rows\":100}")"
+assert_contains "${bound_evidence_query}" "\"e.artifact_id\":\"${artifact_id}\"" 'artifact-bound evidence identity'
+assert_contains "${bound_evidence_query}" '"e.artifact_version":1' 'artifact-bound evidence version'
+assert_contains "${bound_evidence_query}" '"e.artifact_system_from":4' 'artifact-bound evidence system origin'
+
 # Exercise nonempty memtable after all checkpoint/reopen assertions above.
 for active_version in 1 2; do
   expected_active=null
@@ -397,9 +405,9 @@ done
 active_metrics_before="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
 active_current="$(curl --fail --silent "http://127.0.0.1:${port}/v1/resources/active-memtable" -H 'authorization: Bearer integration-key')"
 assert_contains "${active_current}" 'urn:active:2' 'active memtable current'
-active_history="$(curl --fail --silent "http://127.0.0.1:${port}/v1/resources/active-memtable?snapshot_seq=58" -H 'authorization: Bearer integration-key')"
+active_history="$(curl --fail --silent "http://127.0.0.1:${port}/v1/resources/active-memtable?snapshot_seq=59" -H 'authorization: Bearer integration-key')"
 assert_contains "${active_history}" 'urn:active:1' 'active memtable history'
-assert_contains "${active_history}" '"system_to":59' 'active memtable closure'
+assert_contains "${active_history}" '"system_to":60' 'active memtable closure'
 active_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
 echo "${active_metrics}" | grep -Eq '"storage_memtable_rows":[1-9][0-9]*'
 echo "${active_metrics}" | grep -Eq '"storage_memtable_retained_bytes":[1-9][0-9]*'
@@ -455,8 +463,8 @@ if curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-ttl
   echo 'E2E TTL tombstone became visible after restart' >&2
   exit 1
 fi
-curl --fail --silent "http://127.0.0.1:${port}/v1/events/outbox?after_seq=59" -H 'authorization: Bearer integration-key' | grep -q '"event_type":"memory.expired"'
-curl --fail --silent "http://127.0.0.1:${port}/v1/audit?after_seq=59" -H 'authorization: Bearer integration-key' | grep -q '"action":"memory.ttl_reap"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/events/outbox?after_seq=60" -H 'authorization: Bearer integration-key' | grep -q '"event_type":"memory.expired"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/audit?after_seq=60" -H 'authorization: Bearer integration-key' | grep -q '"action":"memory.ttl_reap"'
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
@@ -473,4 +481,4 @@ fi
 source ./scripts/test-admission-e2e.sh
 source ./scripts/test-source-pressure-e2e.sh
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, bounded durable Memory TTL reaping, provenance, receipts, CDC cursor, scalar/eager and paged BM25/paged exact vector/CSR-CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery and pre-WAL admission/backpressure/cancellation/idempotent retry'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, version-bound Artifact evidence, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, bounded durable Memory TTL reaping, provenance, receipts, CDC cursor, scalar/eager and paged BM25/paged exact vector/CSR-CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery and pre-WAL admission/backpressure/cancellation/idempotent retry'

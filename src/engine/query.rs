@@ -2453,6 +2453,18 @@ pub(super) fn resource_field(resource: &ResourceObject, field: &str) -> Option<s
 pub(super) fn evidence_field(evidence: &Evidence, field: &str) -> Option<serde_json::Value> {
     match field {
         "id" => Some(evidence.id.clone().into()),
+        "artifact_id" => evidence
+            .artifact_ref
+            .as_ref()
+            .map(|reference| reference.artifact_id.clone().into()),
+        "artifact_version" => evidence
+            .artifact_ref
+            .as_ref()
+            .map(|reference| reference.artifact_version.into()),
+        "artifact_system_from" => evidence
+            .artifact_ref
+            .as_ref()
+            .map(|reference| reference.artifact_system_from.into()),
         "artifact_uri" => Some(evidence.artifact_uri.clone().into()),
         "content_hash" => Some(evidence.content_hash.clone().into()),
         "locator" => Some(evidence.locator.clone().into()),

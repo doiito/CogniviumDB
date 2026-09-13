@@ -41,6 +41,7 @@ fn relationship_observation(number: usize) -> ObservationInput {
         valid_to: None,
         confidence: 0.99,
         evidence: EvidenceInput {
+            artifact_id: None,
             artifact_uri: format!("urn:query-access:evidence:{number}"),
             content_hash: format!("sha256:query-access-{number:03}"),
             locator: "record:1".into(),

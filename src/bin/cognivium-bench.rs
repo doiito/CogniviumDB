@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 valid_to: None,
                 confidence: 0.95,
                 evidence: EvidenceInput {
+                    artifact_id: None,
                     artifact_uri: format!("urn:benchmark:{index}"),
                     content_hash: format!("sha256:{index:064x}"),
                     locator: "record:0".into(),

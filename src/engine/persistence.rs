@@ -203,6 +203,9 @@ pub(super) fn resource_statistics_document(
 pub(super) fn evidence_statistics_document(evidence: &Evidence) -> StatisticsDocument {
     let fields = [
         "id",
+        "artifact_id",
+        "artifact_version",
+        "artifact_system_from",
         "artifact_uri",
         "content_hash",
         "locator",
@@ -259,6 +262,7 @@ pub(super) fn validate_next_sequence(
 
 pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Result<()> {
     validate_next_sequence(state, record.format_version, record.commit_seq)?;
+    artifact_evidence::validate_record(state, &record)?;
     let claim_ids = record.claim.iter().map(|item| item.id.clone()).collect();
     let response = IngestResponse {
         status: record.observation.status,
