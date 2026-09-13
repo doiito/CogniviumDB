@@ -134,8 +134,15 @@ fn recovery_proof_memory_governance_ab() {
             .collect::<Vec<_>>();
         let maximum_ratio = if entries < 4096 { 1.20 } else { 1.05 };
         let wall_ratio = percentile95(&wall[1]) as f64 / percentile95(&wall[0]) as f64;
-        let cpu_ratio = percentile95(&governed_cpu) as f64 / percentile95(&standalone_cpu) as f64;
-        let passed = wall_ratio <= maximum_ratio && cpu_ratio <= maximum_ratio;
+        let standalone_cpu_p95 = percentile95(&standalone_cpu);
+        let cpu_ratio = (standalone_cpu_p95 != 0)
+            .then(|| percentile95(&governed_cpu) as f64 / standalone_cpu_p95 as f64);
+        let cpu_ci95 = standalone_cpu
+            .iter()
+            .all(|value| *value != 0)
+            .then(|| paired_change_ci95(&standalone_cpu, &governed_cpu));
+        let passed =
+            wall_ratio <= maximum_ratio && cpu_ratio.is_some_and(|ratio| ratio <= maximum_ratio);
         all_passed &= passed;
         cases.push(json!({
             "entries":entries,
@@ -148,7 +155,7 @@ fn recovery_proof_memory_governance_ab() {
             "governed_wall_relative_ci95":paired_change_ci95(&wall[0], &wall[1]),
             "standalone_schedstat":thread_schedstat_report(&cpu[0]),
             "governed_schedstat":thread_schedstat_report(&cpu[1]),
-            "governed_cpu_relative_ci95":paired_change_ci95(&standalone_cpu, &governed_cpu),
+            "governed_cpu_relative_ci95":cpu_ci95,
             "p95_gate":{"maximum_ratio":maximum_ratio,"wall_ratio":wall_ratio,"cpu_ratio":cpu_ratio,"passed":passed},
             "parent_used_after_each_repeat":0,
         }));
