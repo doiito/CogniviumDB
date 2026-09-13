@@ -323,6 +323,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-external-sort"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-resource-governor",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-ffi"
 version = "0.1.0"
 dependencies = [
@@ -704,6 +715,7 @@ dependencies = [
  "cognivium-backup-local",
  "cognivium-client",
  "cognivium-common",
+ "cognivium-external-sort",
  "cognivium-index-ann",
  "cognivium-index-api",
  "cognivium-index-artifact-local",

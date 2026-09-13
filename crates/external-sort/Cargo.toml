@@ -1,0 +1,17 @@
+[package]
+name = "cognivium-external-sort"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.1"
+license = "Apache-2.0"
+description = "Governed architecture-stable external sorting primitives for CogniviumDB"
+
+[dependencies]
+blake3 = "1.8.5"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+cognivium-common = { path = "../common" }
+cognivium-resource-governor = { path = "../resource-governor" }
+
+[lints]
+workspace = true

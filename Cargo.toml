@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/common",
+    "crates/external-sort",
     "crates/page-codec",
     "crates/resource-governor",
     "crates/membership",
@@ -133,6 +134,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.26.0", features = ["v7", "serde"] }
 cognivium-common = { path = "crates/common" }
+cognivium-external-sort = { path = "crates/external-sort" }
 cognivium-resource-governor = { path = "crates/resource-governor" }
 cognivium-backup-local = { path = "crates/backup-local" }
 cognivium-ordered-statistics = { path = "crates/ordered-statistics" }
