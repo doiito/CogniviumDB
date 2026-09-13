@@ -22,6 +22,7 @@ impl Database {
             .state
             .read()
             .map_err(lock_error)?
+            .knowledge
             .management_idempotency
             .get(&(tenant.to_owned(), idempotency_key.to_owned()))
         {
@@ -96,6 +97,7 @@ impl Database {
     pub fn contexts(&self, tenant: &str) -> Result<Vec<ContextRecord>> {
         let state = self.state.read().map_err(lock_error)?;
         let mut contexts: Vec<_> = state
+            .semantic
             .contexts
             .values()
             .filter(|context| context.tenant_id == tenant)
@@ -120,6 +122,7 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let context = state
+            .semantic
             .contexts
             .get(&(tenant.to_owned(), request.context_hash.clone()))
             .filter(|context| context.active)
@@ -166,6 +169,7 @@ impl Database {
             .state
             .read()
             .map_err(lock_error)?
+            .knowledge
             .management_idempotency
             .get(&(tenant.to_owned(), idempotency_key.to_owned()))
         {
@@ -175,6 +179,7 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let generation = state
+            .semantic
             .shape_sets
             .keys()
             .filter(|(owner, id, _)| owner == tenant && id == &request.shape_set_id)
@@ -219,6 +224,7 @@ impl Database {
             .state
             .read()
             .map_err(lock_error)?
+            .knowledge
             .management_idempotency
             .get(&(tenant.to_owned(), idempotency_key.to_owned()))
         {
@@ -232,10 +238,11 @@ impl Database {
             shape_set_id.to_owned(),
             request.generation,
         );
-        if !state.shape_sets.contains_key(&key) {
+        if !state.semantic.shape_sets.contains_key(&key) {
             return Err(Error::NotFound);
         }
         let active = state
+            .semantic
             .active_shape_sets
             .get(&(tenant.to_owned(), shape_set_id.to_owned()))
             .copied();
@@ -261,6 +268,7 @@ impl Database {
     pub fn shape_sets(&self, tenant: &str) -> Result<Vec<ShapeSetRecord>> {
         let state = self.state.read().map_err(lock_error)?;
         Ok(state
+            .semantic
             .shape_sets
             .values()
             .filter(|shape_set| shape_set.tenant_id == tenant)
@@ -295,6 +303,7 @@ impl Database {
         let state = self.state.read().map_err(lock_error)?;
         let generation = next_schema_generation(
             state
+                .semantic
                 .ontologies
                 .keys()
                 .filter(|(owner, id, _)| owner == tenant && id == &request.ontology_id)
@@ -338,10 +347,11 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let key = (tenant.into(), ontology_id.into(), request.generation);
-        if !state.ontologies.contains_key(&key) {
+        if !state.semantic.ontologies.contains_key(&key) {
             return Err(Error::NotFound);
         }
         let active = state
+            .semantic
             .active_ontologies
             .get(&(tenant.into(), ontology_id.into()))
             .copied();
@@ -367,6 +377,7 @@ impl Database {
     pub fn ontologies(&self, tenant: &str) -> Result<Vec<OntologyRecord>> {
         let state = self.state.read().map_err(lock_error)?;
         Ok(state
+            .semantic
             .ontologies
             .values()
             .filter(|record| record.tenant_id == tenant)
@@ -396,6 +407,7 @@ impl Database {
         let state = self.state.read().map_err(lock_error)?;
         let generation = next_schema_generation(
             state
+                .semantic
                 .projection_sets
                 .keys()
                 .filter(|(owner, id, _)| owner == tenant && id == &request.projection_set_id)
@@ -432,6 +444,7 @@ impl Database {
     pub fn projection_sets(&self, tenant: &str) -> Result<Vec<ProjectionSetRecord>> {
         let state = self.state.read().map_err(lock_error)?;
         Ok(state
+            .semantic
             .projection_sets
             .values()
             .filter(|record| record.tenant_id == tenant)
@@ -455,13 +468,18 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let key = (tenant.into(), projection_set_id.into(), request.generation);
-        let metadata = state.projection_sets.get(&key).ok_or(Error::NotFound)?;
+        let metadata = state
+            .semantic
+            .projection_sets
+            .get(&key)
+            .ok_or(Error::NotFound)?;
         if metadata.status != ProjectionGenerationStatus::Registered {
             return Err(Error::Conflict(
                 "ProjectionSet generation is not registered".into(),
             ));
         }
         let compiled = state
+            .semantic
             .compiled_projection_sets
             .get(&key)
             .ok_or_else(|| corrupt_message("ProjectionSet compiled program is missing"))?;
@@ -510,7 +528,11 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let key = (tenant.into(), projection_set_id.into(), request.generation);
-        let target = state.projection_sets.get(&key).ok_or(Error::NotFound)?;
+        let target = state
+            .semantic
+            .projection_sets
+            .get(&key)
+            .ok_or(Error::NotFound)?;
         if !matches!(
             target.status,
             ProjectionGenerationStatus::Ready | ProjectionGenerationStatus::Retired
@@ -520,6 +542,7 @@ impl Database {
             ));
         }
         let active = state
+            .semantic
             .active_projection_sets
             .get(&(tenant.into(), projection_set_id.into()))
             .copied();
@@ -568,10 +591,12 @@ impl Database {
             ));
         }
         let existing = state
+            .semantic
             .semantic_documents
             .get(&id)
             .filter(|record| record.tenant_id == tenant);
         if state
+            .semantic
             .semantic_documents
             .get(&id)
             .is_some_and(|record| record.tenant_id != tenant)
@@ -583,6 +608,7 @@ impl Database {
             request.expected_version,
         )?;
         let context_record = state
+            .semantic
             .contexts
             .get(&(tenant.into(), request.context_hash.clone()))
             .filter(|record| record.active)
@@ -730,6 +756,7 @@ impl Database {
             ));
         }
         state
+            .semantic
             .semantic_document_versions
             .iter()
             .rev()
@@ -757,16 +784,22 @@ impl Database {
                 "snapshot is newer than durable head".into(),
             ));
         }
-        if !state.semantic_document_versions.iter().any(|record| {
-            record.tenant_id == tenant
-                && record.id == id
-                && record.system_from <= snapshot
-                && record.system_to.is_none_or(|end| snapshot < end)
-                && !record.deleted
-        }) {
+        if !state
+            .semantic
+            .semantic_document_versions
+            .iter()
+            .any(|record| {
+                record.tenant_id == tenant
+                    && record.id == id
+                    && record.system_from <= snapshot
+                    && record.system_to.is_none_or(|end| snapshot < end)
+                    && !record.deleted
+            })
+        {
             return Err(Error::NotFound);
         }
         Ok(state
+            .semantic
             .derived_semantics
             .iter()
             .filter(|record| {
@@ -788,12 +821,13 @@ impl Database {
         let state = self.state.read().map_err(lock_error)?;
         let generation = generation.or_else(|| {
             state
+                .semantic
                 .active_projection_sets
                 .get(&(tenant.into(), projection_set_id.into()))
                 .copied()
         });
         let generation = generation.ok_or(Error::NotFound)?;
-        if !state.projection_sets.contains_key(&(
+        if !state.semantic.projection_sets.contains_key(&(
             tenant.into(),
             projection_set_id.into(),
             generation,
@@ -801,6 +835,7 @@ impl Database {
             return Err(Error::NotFound);
         }
         Ok(state
+            .semantic
             .projection_rows
             .iter()
             .filter(|record| {
@@ -888,7 +923,7 @@ pub(super) fn apply_semantic_document(
             "semantic document version interval is inconsistent",
         ));
     }
-    let current = state.semantic_documents.get(&document.id);
+    let current = state.semantic.semantic_documents.get(&document.id);
     let actual_next = current
         .map_or(0, |value| value.version)
         .checked_add(1)
@@ -901,6 +936,7 @@ pub(super) fn apply_semantic_document(
         ));
     }
     let context_record = state
+        .semantic
         .contexts
         .get(&(tenant.into(), document.context_hash.clone()))
         .filter(|record| record.generation == document.context_generation)
@@ -920,6 +956,7 @@ pub(super) fn apply_semantic_document(
         ));
     }
     let active_shapes: BTreeMap<_, _> = state
+        .semantic
         .active_shape_sets
         .iter()
         .filter(|((owner, _), _)| owner == tenant)
@@ -945,6 +982,7 @@ pub(super) fn apply_semantic_document(
         (None, None, None) => None,
         (Some(id), Some(generation), Some(digest)) => {
             if state
+                .semantic
                 .active_ontologies
                 .get(&(tenant.into(), id.into()))
                 .copied()
@@ -955,6 +993,7 @@ pub(super) fn apply_semantic_document(
                 ));
             }
             let compiled = state
+                .semantic
                 .compiled_ontologies
                 .get(&(tenant.into(), id.into(), generation))
                 .ok_or_else(|| corrupt_message("semantic document Ontology is missing"))?;
@@ -1012,6 +1051,7 @@ pub(super) fn apply_semantic_document(
         (None, None, None, SemanticProjectionStatus::NotRequested) if rows.is_empty() => {}
         (Some(id), Some(generation), Some(digest), status) => {
             if state
+                .semantic
                 .active_projection_sets
                 .get(&(tenant.into(), id.into()))
                 .copied()
@@ -1022,6 +1062,7 @@ pub(super) fn apply_semantic_document(
                 ));
             }
             let compiled = state
+                .semantic
                 .compiled_projection_sets
                 .get(&(tenant.into(), id.into(), generation))
                 .ok_or_else(|| corrupt_message("semantic document ProjectionSet is missing"))?;
@@ -1078,33 +1119,41 @@ pub(super) fn apply_semantic_document(
     }
     if current.is_some() {
         state
+            .semantic
             .semantic_document_versions
             .iter_mut()
             .rev()
             .find(|value| value.id == document.id && value.system_to.is_none())
             .ok_or_else(|| corrupt_message("semantic document open history is missing"))?
             .system_to = Some(seq);
-        for value in state
-            .derived_semantics
-            .iter_mut()
-            .filter(|value| value.semantic_document_id == document.id && value.system_to.is_none())
+        for value in
+            state.semantic.derived_semantics.iter_mut().filter(|value| {
+                value.semantic_document_id == document.id && value.system_to.is_none()
+            })
         {
             value.system_to = Some(seq);
         }
-        for value in state
-            .projection_rows
-            .iter_mut()
-            .filter(|value| value.semantic_document_id == document.id && value.system_to.is_none())
+        for value in
+            state.semantic.projection_rows.iter_mut().filter(|value| {
+                value.semantic_document_id == document.id && value.system_to.is_none()
+            })
         {
             value.system_to = Some(seq);
         }
     }
-    state.semantic_document_versions.push(document.clone());
     state
+        .semantic
+        .semantic_document_versions
+        .push(document.clone());
+    state
+        .semantic
         .semantic_documents
         .insert(document.id.clone(), document.clone());
-    state.derived_semantics.extend(derived.iter().cloned());
-    state.projection_rows.extend(rows.iter().cloned());
+    state
+        .semantic
+        .derived_semantics
+        .extend(derived.iter().cloned());
+    state.semantic.projection_rows.extend(rows.iter().cloned());
     Ok(())
 }
 
@@ -1192,6 +1241,7 @@ pub(super) fn management_replay(
     Ok(state
         .read()
         .map_err(lock_error)?
+        .knowledge
         .management_idempotency
         .get(&(tenant.into(), idempotency_key.into()))
         .cloned()
@@ -1221,16 +1271,19 @@ pub(super) fn active_ontology<'a>(
         return Ok(None);
     };
     let generation = state
+        .semantic
         .active_ontologies
         .get(&(tenant.into(), ontology_id.into()))
         .copied()
         .ok_or(Error::NotFound)?;
     let key = (tenant.into(), ontology_id.into(), generation);
     let record = state
+        .semantic
         .ontologies
         .get(&key)
         .ok_or_else(|| corrupt_message("active Ontology generation record is missing"))?;
     let compiled = state
+        .semantic
         .compiled_ontologies
         .get(&key)
         .ok_or_else(|| corrupt_message("active Ontology compiled program is missing"))?;
@@ -1252,16 +1305,19 @@ pub(super) fn active_projection<'a>(
         return Ok(None);
     };
     let generation = state
+        .semantic
         .active_projection_sets
         .get(&(tenant.into(), projection_set_id.into()))
         .copied()
         .ok_or(Error::NotFound)?;
     let key = (tenant.into(), projection_set_id.into(), generation);
     let record = state
+        .semantic
         .projection_sets
         .get(&key)
         .ok_or_else(|| corrupt_message("active ProjectionSet generation record is missing"))?;
     let compiled = state
+        .semantic
         .compiled_projection_sets
         .get(&key)
         .ok_or_else(|| corrupt_message("active ProjectionSet compiled program is missing"))?;
@@ -1275,11 +1331,12 @@ pub(super) fn validate_semantic_shapes(
     deadline: Deadline,
 ) -> Result<BTreeMap<String, u64>> {
     let mut generations = BTreeMap::new();
-    for ((owner, shape_set_id), generation) in &state.active_shape_sets {
+    for ((owner, shape_set_id), generation) in &state.semantic.active_shape_sets {
         if owner != tenant {
             continue;
         }
         let compiled = state
+            .semantic
             .compiled_shapes
             .get(&(owner.clone(), shape_set_id.clone(), *generation))
             .ok_or_else(|| corrupt_message("active ShapeSet compiled program is missing"))?;
@@ -1317,17 +1374,18 @@ pub(super) fn project_snapshot(
     let mut rows = Vec::new();
     let mut failure_count = 0_usize;
     for document in state
+        .semantic
         .semantic_documents
         .values()
         .filter(|document| document.tenant_id == tenant && !document.deleted)
     {
         deadline.check().map_err(semantic_error)?;
         let ontology = match (&document.ontology_id, document.ontology_generation) {
-            (Some(ontology_id), Some(generation)) => {
-                state
-                    .compiled_ontologies
-                    .get(&(tenant.into(), ontology_id.clone(), generation))
-            }
+            (Some(ontology_id), Some(generation)) => state.semantic.compiled_ontologies.get(&(
+                tenant.into(),
+                ontology_id.clone(),
+                generation,
+            )),
             _ => None,
         };
         match execute_projection(
@@ -1379,6 +1437,7 @@ pub(super) fn validate_resource_shapes(
     request: &ResourceWriteRequest,
 ) -> Result<()> {
     if state
+        .semantic
         .active_shape_sets
         .keys()
         .all(|(owner, _)| owner != tenant)
@@ -1386,11 +1445,12 @@ pub(super) fn validate_resource_shapes(
         return Ok(());
     }
     let (node, specific_target) = resource_shape_node(resource_id, request);
-    for ((owner, shape_set_id), generation) in &state.active_shape_sets {
+    for ((owner, shape_set_id), generation) in &state.semantic.active_shape_sets {
         if owner != tenant {
             continue;
         }
         let compiled = state
+            .semantic
             .compiled_shapes
             .get(&(owner.clone(), shape_set_id.clone(), *generation))
             .ok_or_else(|| Error::Corruption {

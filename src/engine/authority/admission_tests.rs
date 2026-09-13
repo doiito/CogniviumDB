@@ -300,14 +300,14 @@ fn all_six_commit_paths_reject_admission_without_mutating_wal_or_idempotency() {
     assert_eq!(wal_bytes(directory.path()), before);
     let state = db.state.read().unwrap();
     assert_eq!(state.commit_seq, 2);
-    assert_eq!(state.observations.len(), 2);
+    assert_eq!(state.knowledge.observations.len(), 2);
     assert_eq!(
-        state.claims[&verified.claim_ids[0]].status,
+        state.knowledge.claims[&verified.claim_ids[0]].status,
         ClaimStatus::Verified
     );
-    assert!(state.resources.is_empty());
-    assert!(state.management_idempotency.is_empty());
-    assert_eq!(state.idempotency.len(), 2);
+    assert!(state.resource.resources.is_empty());
+    assert!(state.knowledge.management_idempotency.is_empty());
+    assert_eq!(state.knowledge.idempotency.len(), 2);
     assert!(db.is_ready());
     let metrics = db.storage.maintenance_snapshot().unwrap();
     assert_eq!(metrics.memtable_retained_bytes, 0);

@@ -31,6 +31,7 @@ impl Database {
         let config_digest = provider.validate(&config).map_err(index_error)?;
         let state = self.state.read().map_err(lock_error)?;
         let generation = state
+            .catalog
             .index_catalog
             .records(&index_id)
             .map_err(index_error)?
@@ -158,6 +159,7 @@ impl Database {
         let generation = Generation(request.generation);
         let state = self.state.read().map_err(lock_error)?;
         let active = state
+            .catalog
             .index_catalog
             .active(&index_id)
             .map_err(index_error)?
@@ -171,6 +173,7 @@ impl Database {
             return Err(Error::Conflict("active index generation changed".into()));
         }
         let target = state
+            .catalog
             .index_catalog
             .get(&index_id, generation)
             .map_err(index_error)?
@@ -223,6 +226,7 @@ impl Database {
         let expected_active = Generation(request.expected_active_generation);
         let state = self.state.read().map_err(lock_error)?;
         let active = state
+            .catalog
             .index_catalog
             .active(&index_id)
             .map_err(index_error)?
@@ -231,6 +235,7 @@ impl Database {
             return Err(Error::Conflict("active index generation changed".into()));
         }
         let target = state
+            .catalog
             .index_catalog
             .get(&index_id, target_generation)
             .map_err(index_error)?
@@ -302,6 +307,7 @@ impl Database {
                 .state
                 .read()
                 .map_err(lock_error)?
+                .catalog
                 .index_catalog
                 .records(&index_id)
                 .map_err(index_error)?
@@ -321,6 +327,7 @@ impl Database {
 
         let state = self.state.read().map_err(lock_error)?;
         let mut retired = state
+            .catalog
             .index_catalog
             .records(&index_id)
             .map_err(index_error)?
@@ -454,6 +461,7 @@ impl Database {
         self.state
             .read()
             .map_err(lock_error)?
+            .catalog
             .index_catalog
             .records(&index_id)
             .map_err(index_error)
@@ -501,7 +509,11 @@ impl Database {
             .into_iter()
             .map(|(name, runtime)| {
                 let index_id = IndexId::parse(name).map_err(index_error)?;
-                let catalog = state.index_catalog.active(&index_id).map_err(index_error)?;
+                let catalog = state
+                    .catalog
+                    .index_catalog
+                    .active(&index_id)
+                    .map_err(index_error)?;
                 let pending = queue.get(&index_id);
                 Ok(IndexHealthRecord {
                     index_id: name.into(),
@@ -561,12 +573,14 @@ impl Database {
         let prepared = (|| -> Result<(Generation, Generation)> {
             let state = self.state.read().map_err(lock_error)?;
             let active = state
+                .catalog
                 .index_catalog
                 .active(&index_id)
                 .map_err(index_error)?
                 .ok_or_else(|| Error::Conflict("rebuild target has no active generation".into()))?;
             let active_generation = active.descriptor.generation;
             let ready = state
+                .catalog
                 .index_catalog
                 .records(&index_id)
                 .map_err(index_error)?
@@ -790,6 +804,7 @@ impl Database {
         }
         for failure in failures {
             let is_active = state
+                .catalog
                 .index_catalog
                 .active(&failure.index_id)
                 .map_err(index_error)?
@@ -877,6 +892,7 @@ pub(super) fn reconcile_reclaimed_artifacts(
 ) -> cognivium_common::Result<ArtifactReconcileReport> {
     let mut report = ArtifactReconcileReport::default();
     for record in state
+        .catalog
         .index_catalog
         .all_records()?
         .into_iter()
@@ -997,7 +1013,12 @@ pub(super) fn build_indexes(
         config_digest: Digest::blake3(b"{}"),
     };
     let mut provider_config = b"{}".to_vec();
-    if let Some(active) = state.index_catalog.active(&claim_id).map_err(index_error)? {
+    if let Some(active) = state
+        .catalog
+        .index_catalog
+        .active(&claim_id)
+        .map_err(index_error)?
+    {
         validate_index_generation(&active)?;
         descriptor = active.descriptor;
         provider_config = active.provider_config;
@@ -1019,7 +1040,12 @@ pub(super) fn build_indexes(
         ("claim-vector", &mut claim_vector_index),
     ] {
         let id = IndexId::parse(logical_id).map_err(index_error)?;
-        let Some(active) = state.index_catalog.active(&id).map_err(index_error)? else {
+        let Some(active) = state
+            .catalog
+            .index_catalog
+            .active(&id)
+            .map_err(index_error)?
+        else {
             continue;
         };
         validate_index_generation(&active)?;
@@ -1068,7 +1094,11 @@ pub(super) fn build_indexes(
             .validate(&graph_config)
             .map_err(index_error)?,
     };
-    let active_graph = state.index_catalog.active(&graph_id).map_err(index_error)?;
+    let active_graph = state
+        .catalog
+        .index_catalog
+        .active(&graph_id)
+        .map_err(index_error)?;
     let claim_graph_index = if let Some(active) = active_graph {
         validate_index_generation(&active)?;
         match open_persistent_generation(state, &registry, artifact_store, index_memory, &active) {
@@ -1141,6 +1171,7 @@ pub(super) fn build_indexes(
     };
     let mut provider_config = b"{}".to_vec();
     if let Some(active) = state
+        .catalog
         .index_catalog
         .active(&resource_id)
         .map_err(index_error)?
@@ -1163,7 +1194,12 @@ pub(super) fn build_indexes(
         ("memory-temporal", &mut memory_temporal),
     ] {
         let id = IndexId::parse(logical_id).map_err(index_error)?;
-        let Some(active) = state.index_catalog.active(&id).map_err(index_error)? else {
+        let Some(active) = state
+            .catalog
+            .index_catalog
+            .active(&id)
+            .map_err(index_error)?
+        else {
             continue;
         };
         validate_index_generation(&active)?;
@@ -1320,6 +1356,7 @@ pub(super) fn catch_up_index(
     }
     let mut deltas = match index_id {
         "claim-fulltext" | "claim-vector" | "claim-graph" => state
+            .knowledge
             .claims
             .values()
             .filter(|claim| claim.system_from > base_seq)
@@ -1337,6 +1374,7 @@ pub(super) fn catch_up_index(
             })
             .collect::<Result<Vec<_>>>()?,
         "resource-current" => state
+            .resource
             .resources
             .values()
             .filter(|object| object.system_from > base_seq)
@@ -1353,6 +1391,7 @@ pub(super) fn catch_up_index(
             })
             .collect::<Result<Vec<_>>>()?,
         "memory-fulltext" | "memory-temporal" => state
+            .resource
             .memories
             .values()
             .filter(|memory| memory.system_from > base_seq)
@@ -1405,18 +1444,21 @@ pub(super) fn build_shadow_index(
     let index_id = descriptor.id.clone();
     let mut deltas = match index_id.as_str() {
         "claim-current" | "claim-fulltext" | "claim-vector" | "claim-graph" => state
+            .knowledge
             .claims
             .values()
             .filter(|claim| matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested))
             .map(|claim| claim_index_delta(claim, state.commit_seq, DeltaOperation::Upsert))
             .collect::<Result<Vec<_>>>()?,
         "resource-current" => state
+            .resource
             .resources
             .values()
             .filter(|object| !object.deleted)
             .map(|object| resource_index_delta(object, state.commit_seq, DeltaOperation::Upsert))
             .collect::<Result<Vec<_>>>()?,
         "memory-fulltext" | "memory-temporal" => state
+            .resource
             .memories
             .values()
             .filter(|memory| !memory.deleted)
@@ -1579,6 +1621,7 @@ pub(super) fn sync_indexes(
     seq: u64,
 ) -> Result<Vec<IndexSyncFailure>> {
     let claim_delta = state
+        .knowledge
         .claims
         .values()
         .find(|claim| claim.system_from == seq)
@@ -1601,6 +1644,7 @@ pub(super) fn sync_indexes(
             },
         )?;
     let resource_delta = state
+        .resource
         .resource_versions
         .iter()
         .rev()
@@ -1620,6 +1664,7 @@ pub(super) fn sync_indexes(
             },
         )?;
     let memory_delta = state
+        .resource
         .memory_versions
         .iter()
         .rev()
@@ -1948,7 +1993,7 @@ pub(super) fn claim_index_delta(
 }
 
 fn claim_vector_presence_at(state: &State, claim_id: &str, snapshot: u64) -> bool {
-    state.claim_versions.iter().rev().any(|claim| {
+    state.knowledge.claim_versions.iter().rev().any(|claim| {
         claim.id == claim_id
             && claim.system_from <= snapshot
             && claim.system_to.is_none_or(|end| snapshot < end)

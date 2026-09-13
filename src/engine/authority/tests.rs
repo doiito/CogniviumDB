@@ -111,10 +111,10 @@ fn file_authority_survives_cleared_memory_history_and_reopen() {
         db.storage.checkpoint(CommitSeq(5)).unwrap();
         {
             let mut state = db.state.write().unwrap();
-            state.resources.clear();
-            state.resource_versions.clear();
-            state.claims.clear();
-            state.claim_versions.clear();
+            state.resource.resources.clear();
+            state.resource.resource_versions.clear();
+            state.knowledge.claims.clear();
+            state.knowledge.claim_versions.clear();
         }
         let before = db.storage.maintenance_snapshot().unwrap();
         assert_history(&db, &claim);
@@ -364,7 +364,7 @@ fn lag_and_corrupt_object_headers_fail_closed_without_memory_fallback() {
             db.resource("t", "r", None),
             Err(Error::Conflict(_))
         ));
-        let object = db.state.read().unwrap().resources["r"].clone();
+        let object = db.state.read().unwrap().resource.resources["r"].clone();
         let mut mutation = object_mutation(&object).unwrap();
         match fault {
             0 => {} // physical commit 2 disagrees with object.system_from 1
@@ -421,8 +421,8 @@ fn bounded_logical_order_search_and_snapshot_pins_do_not_depend_on_state_payload
     assert_eq!(captured.resource("t", "r00").unwrap().system_to, None);
     {
         let mut state = db.state.write().unwrap();
-        state.resources.clear();
-        state.resource_versions.clear();
+        state.resource.resources.clear();
+        state.resource.resource_versions.clear();
     }
     for snapshot in [None, Some(20)] {
         let request: ResourceSearchRequest = serde_json::from_value(serde_json::json!({
@@ -519,7 +519,7 @@ fn coverage_and_closure_corruption_cannot_be_treated_as_missing_history() {
         let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
         db.upsert_resource("t", "key", &request("r", None, "urn:r"))
             .unwrap();
-        let object = db.state.read().unwrap().resources["r"].clone();
+        let object = db.state.read().unwrap().resource.resources["r"].clone();
         let mut closure = closure_mutation(&object, 2).unwrap();
         match fault {
             0 => closure.type_url = "wrong".into(),

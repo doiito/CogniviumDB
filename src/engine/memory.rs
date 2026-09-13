@@ -24,6 +24,7 @@ impl Database {
         let state = self.state.read().map_err(lock_error)?;
         for provenance_id in &request.provenance_ids {
             if state
+                .resource
                 .provenance
                 .get(provenance_id)
                 .is_none_or(|item| item.tenant_id != tenant)
@@ -38,6 +39,7 @@ impl Database {
             .clone()
             .unwrap_or_else(|| resource_id(tenant, "memory"));
         if state
+            .resource
             .memories
             .get(&id)
             .is_some_and(|item| item.tenant_id != tenant)
@@ -45,6 +47,7 @@ impl Database {
             return Err(Error::NotFound);
         }
         let existing = state
+            .resource
             .memories
             .get(&id)
             .filter(|item| item.tenant_id == tenant);
@@ -89,6 +92,7 @@ impl Database {
         let now = now_millis();
         let state = self.state.read().map_err(lock_error)?;
         let mut values: Vec<_> = state
+            .resource
             .memories
             .values()
             .filter(|item| {
@@ -193,7 +197,7 @@ impl Database {
                 if examined > request.max_candidates {
                     return Err(memory_candidate_budget());
                 }
-                let Some(memory) = state.memories.get(&id) else {
+                let Some(memory) = state.resource.memories.get(&id) else {
                     continue;
                 };
                 if memory.tenant_id != tenant {
@@ -208,7 +212,7 @@ impl Database {
                 selected.insert(id, memory);
             }
         } else {
-            for memory in &state.memory_versions {
+            for memory in &state.resource.memory_versions {
                 if memory.tenant_id != tenant {
                     continue;
                 }
@@ -341,6 +345,7 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let current = state
+            .resource
             .memories
             .get(id)
             .filter(|item| item.tenant_id == tenant && !item.deleted)

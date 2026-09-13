@@ -17,6 +17,7 @@ impl Database {
             .state
             .read()
             .map_err(lock_error)?
+            .knowledge
             .idempotency
             .get(&(tenant.to_owned(), idempotency_key.to_owned()))
         {
@@ -31,6 +32,7 @@ impl Database {
                 .state
                 .read()
                 .map_err(lock_error)?
+                .semantic
                 .contexts
                 .contains_key(&(tenant.to_owned(), context_hash.clone()))
         {
@@ -183,6 +185,7 @@ impl Database {
             .state
             .read()
             .map_err(lock_error)?
+            .knowledge
             .idempotency
             .get(&(tenant.to_owned(), idempotency_key.to_owned()))
         {
@@ -194,6 +197,7 @@ impl Database {
             .state
             .read()
             .map_err(lock_error)?
+            .knowledge
             .observations
             .get(observation_id)
             .filter(|item| item.tenant_id == tenant)
@@ -369,6 +373,7 @@ impl Database {
             .state
             .read()
             .map_err(lock_error)?
+            .knowledge
             .management_idempotency
             .get(&(tenant.to_owned(), idempotency_key.to_owned()))
         {
@@ -379,6 +384,7 @@ impl Database {
         {
             let state = self.state.read().map_err(lock_error)?;
             let claim = state
+                .knowledge
                 .claims
                 .get(claim_id)
                 .filter(|item| item.tenant_id == tenant)
@@ -403,6 +409,7 @@ impl Database {
                     .ok_or_else(|| Error::InvalidInput("superseded_by is required".into()))?;
                 if replacement == claim_id
                     || state
+                        .knowledge
                         .claims
                         .get(replacement)
                         .is_none_or(|item| item.tenant_id != tenant)

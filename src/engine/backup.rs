@@ -105,6 +105,7 @@ impl Database {
             let state = self.state.read().map_err(lock_error)?;
             for id in ["claim-fulltext", "claim-vector", "claim-graph"] {
                 for record in state
+                    .catalog
                     .index_catalog
                     .records(&IndexId::parse(id).map_err(index_error)?)
                     .map_err(index_error)?

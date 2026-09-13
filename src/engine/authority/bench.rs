@@ -111,6 +111,7 @@ fn persistent_engine_authority() {
                     ids.iter()
                         .map(|id| {
                             state
+                                .resource
                                 .resource_versions
                                 .iter()
                                 .rev()
@@ -146,6 +147,7 @@ fn persistent_engine_authority() {
                             } else {
                                 let state = db.state.read().unwrap();
                                 state
+                                    .resource
                                     .resource_versions
                                     .iter()
                                     .rev()

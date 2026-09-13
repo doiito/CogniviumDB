@@ -22,6 +22,7 @@ impl Database {
             .unwrap_or_else(|| resource_id(tenant, request.payload.type_name()));
         validate_resource_shapes(&state, tenant, &id, request)?;
         if state
+            .resource
             .resources
             .get(&id)
             .is_some_and(|item| item.tenant_id != tenant)
@@ -29,6 +30,7 @@ impl Database {
             return Err(Error::NotFound);
         }
         let existing = state
+            .resource
             .resources
             .get(&id)
             .filter(|item| item.tenant_id == tenant);
@@ -78,6 +80,7 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let current = state
+            .resource
             .resources
             .get(id)
             .filter(|item| item.tenant_id == tenant && !item.deleted)
@@ -201,7 +204,7 @@ impl Database {
             return Ok(response);
         }
         let state = self.state.read().map_err(lock_error)?;
-        if state.provenance.values().any(|item| {
+        if state.resource.provenance.values().any(|item| {
             item.tenant_id == tenant
                 && item.kind == request.kind
                 && item.external_id == request.external_id
@@ -251,6 +254,7 @@ impl Database {
         let state = self.state.read().map_err(lock_error)?;
         for id in &request.external_provenance_ids {
             if state
+                .resource
                 .provenance
                 .get(id)
                 .is_none_or(|item| item.tenant_id != tenant)
@@ -269,6 +273,7 @@ impl Database {
             ));
         }
         if state
+            .resource
             .receipts
             .values()
             .any(|item| item.tenant_id == tenant && item.invocation_id == request.invocation_id)
@@ -308,6 +313,7 @@ impl Database {
         self.state
             .read()
             .map_err(lock_error)?
+            .resource
             .provenance
             .get(id)
             .filter(|item| item.tenant_id == tenant)
@@ -319,6 +325,7 @@ impl Database {
         self.state
             .read()
             .map_err(lock_error)?
+            .resource
             .receipts
             .get(id)
             .filter(|item| item.tenant_id == tenant)
@@ -340,11 +347,13 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let cursor = state
+            .delivery
             .outbox_cursors
             .get(&(tenant.to_owned(), consumer.to_owned()))
             .map_or(0, |item| item.acknowledged_seq);
         let start = after_seq.map_or(cursor, |requested| requested.max(cursor));
         Ok(state
+            .delivery
             .outbox
             .iter()
             .filter(|item| item.tenant_id == tenant && item.commit_seq > start)
@@ -371,6 +380,7 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let current = state
+            .delivery
             .outbox_cursors
             .get(&(tenant.to_owned(), request.consumer.clone()))
             .map_or(0, |item| item.acknowledged_seq);
@@ -403,6 +413,7 @@ impl Database {
             .state
             .read()
             .map_err(lock_error)?
+            .resource
             .integration_idempotency
             .get(&(tenant.to_owned(), idempotency_key.to_owned()))
             .cloned()
@@ -516,11 +527,15 @@ pub(super) fn validate_resource_references(
     payload: &ResourcePayload,
 ) -> Result<()> {
     if let ResourcePayload::Chunk { artifact_id, .. } = payload {
-        let valid = state.resources.get(artifact_id).is_some_and(|item| {
-            item.tenant_id == tenant
-                && !item.deleted
-                && matches!(item.payload, ResourcePayload::Artifact { .. })
-        });
+        let valid = state
+            .resource
+            .resources
+            .get(artifact_id)
+            .is_some_and(|item| {
+                item.tenant_id == tenant
+                    && !item.deleted
+                    && matches!(item.payload, ResourcePayload::Artifact { .. })
+            });
         if !valid {
             return Err(Error::InvalidInput(
                 "chunk artifact does not exist in tenant".into(),
@@ -537,7 +552,7 @@ pub(super) fn validate_entity_identity(
     payload: &ResourcePayload,
 ) -> Result<()> {
     if let ResourcePayload::Entity { canonical_id, .. } = payload
-        && state.resources.values().any(|item| {
+        && state.resource.resources.values().any(|item| {
             item.id != id
                 && item.tenant_id == tenant
                 && !item.deleted

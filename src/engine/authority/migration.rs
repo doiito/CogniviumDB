@@ -54,7 +54,7 @@ pub(in crate::engine) fn migrate(storage: &LocalStorage, state: &State) -> Resul
     // row at a time inside the storage writer. Full State recovery remains a
     // separate, explicitly unfinished global-memory-governor requirement.
     let mut entries = BTreeMap::new();
-    for object in &state.resource_versions {
+    for object in &state.resource.resource_versions {
         insert(
             &mut entries,
             object_key::<ResourceObject>(&object.tenant_id, &object.id),
@@ -70,7 +70,7 @@ pub(in crate::engine) fn migrate(storage: &LocalStorage, state: &State) -> Resul
             )?;
         }
     }
-    for object in &state.claim_versions {
+    for object in &state.knowledge.claim_versions {
         insert(
             &mut entries,
             object_key::<Claim>(&object.tenant_id, &object.id),

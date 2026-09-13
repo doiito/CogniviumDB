@@ -118,6 +118,7 @@ mod resource_governor_tests;
 mod resources;
 pub use recovery::{RecoveryConfig, RecoveryStats};
 mod semantic;
+mod state;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "fault-injection"))]
@@ -130,6 +131,7 @@ use self::persistence::*;
 use self::query::*;
 use self::resources::*;
 use self::semantic::*;
+pub(crate) use self::state::State;
 pub use cognivium_backup_local::{BackupFile, BackupManifest};
 const FORMAT_CONTENT: &str = "cogniviumdb\nformat=1\nwal=1\n";
 
@@ -180,45 +182,6 @@ impl DatabaseConfig {
             min_source_trust: 0.60,
         }
     }
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct State {
-    pub commit_seq: u64,
-    pub observations: HashMap<String, Observation>,
-    pub claims: HashMap<String, Claim>,
-    pub claim_versions: Vec<Claim>,
-    pub evidence: HashMap<String, Evidence>,
-    pub idempotency: HashMap<(String, String), IngestResponse>,
-    pub management_idempotency: HashMap<(String, String), ManagementResponse>,
-    pub contexts: HashMap<(String, String), ContextRecord>,
-    pub active_contexts: HashMap<(String, String), String>,
-    pub shape_sets: BTreeMap<(String, String, u64), ShapeSetRecord>,
-    pub active_shape_sets: BTreeMap<(String, String), u64>,
-    pub compiled_shapes: BTreeMap<(String, String, u64), CompiledShapeSet>,
-    pub ontologies: BTreeMap<(String, String, u64), OntologyRecord>,
-    pub active_ontologies: BTreeMap<(String, String), u64>,
-    pub compiled_ontologies: BTreeMap<(String, String, u64), CompiledOntology>,
-    pub projection_sets: BTreeMap<(String, String, u64), ProjectionSetRecord>,
-    pub active_projection_sets: BTreeMap<(String, String), u64>,
-    pub compiled_projection_sets: BTreeMap<(String, String, u64), CompiledProjectionSet>,
-    pub semantic_documents: HashMap<String, SemanticDocumentRecord>,
-    pub semantic_document_versions: Vec<SemanticDocumentRecord>,
-    pub derived_semantics: Vec<DerivedSemanticRecord>,
-    pub projection_rows: Vec<TypedProjectionRecord>,
-    pub resources: HashMap<String, ResourceObject>,
-    pub resource_versions: Vec<ResourceObject>,
-    pub memories: HashMap<String, MemoryRecord>,
-    pub memory_versions: Vec<MemoryRecord>,
-    pub memory_expirations: BTreeMap<(String, TimestampMillis, String), u64>,
-    pub provenance: HashMap<String, ExternalProvenanceRef>,
-    pub receipts: HashMap<String, ExecutionReceipt>,
-    pub integration_idempotency: HashMap<(String, String), ManagedWriteResponse>,
-    pub outbox_cursors: HashMap<(String, String), OutboxCursor>,
-    pub index_catalog: IndexCatalog,
-    pub statistics: StatisticsCatalog,
-    pub audits: Vec<AuditEvent>,
-    pub outbox: Vec<OutboxEvent>,
 }
 
 #[derive(Debug, Default)]

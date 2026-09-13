@@ -150,8 +150,10 @@ impl Database {
             .try_reserve_exact(take)
             .map_err(|_| candidate_memory_rejection(candidate_upper_bytes))?;
         let mut materialized_bytes = 0_usize;
-        for ((candidate_tenant, expires_at, memory_id), version) in
-            state.memory_expirations.range((start, Bound::Unbounded))
+        for ((candidate_tenant, expires_at, memory_id), version) in state
+            .resource
+            .memory_expirations
+            .range((start, Bound::Unbounded))
         {
             if candidate_tenant != tenant || *expires_at > cutoff {
                 break;
@@ -196,14 +198,19 @@ impl Database {
     ) -> Result<Option<ManagedWriteResponse>> {
         let _commit_guard = self.lock_commit()?;
         let state = self.state.read().map_err(lock_error)?;
-        let Some(current) = state.memories.get(&candidate.memory_id).filter(|memory| {
-            memory.tenant_id == tenant
-                && memory.kind == MemoryKind::Working
-                && !memory.deleted
-                && memory.version == candidate.version
-                && memory.expires_at == Some(candidate.expires_at)
-                && candidate.expires_at <= cutoff
-        }) else {
+        let Some(current) = state
+            .resource
+            .memories
+            .get(&candidate.memory_id)
+            .filter(|memory| {
+                memory.tenant_id == tenant
+                    && memory.kind == MemoryKind::Working
+                    && !memory.deleted
+                    && memory.version == candidate.version
+                    && memory.expires_at == Some(candidate.expires_at)
+                    && candidate.expires_at <= cutoff
+            })
+        else {
             return Ok(None);
         };
         let seq = next_sequence(&state)?;
@@ -242,19 +249,23 @@ pub(super) fn validate_expiration_transition(state: &State, next: &MemoryRecord)
             next.id
         )));
     }
-    if let Some(current) = state.memories.get(&next.id)
+    if let Some(current) = state.resource.memories.get(&next.id)
         && let Some(key) = expiration_key(current)
-        && state.memory_expirations.get(&key) != Some(&current.version)
+        && state.resource.memory_expirations.get(&key) != Some(&current.version)
     {
         return Err(expiration_corruption(format!(
             "memory {} expiry directory does not match current version",
             current.id
         )));
     }
-    let old_key = state.memories.get(&next.id).and_then(expiration_key);
+    let old_key = state
+        .resource
+        .memories
+        .get(&next.id)
+        .and_then(expiration_key);
     if let Some(new_key) = expiration_key(next)
         && Some(&new_key) != old_key.as_ref()
-        && state.memory_expirations.contains_key(&new_key)
+        && state.resource.memory_expirations.contains_key(&new_key)
     {
         return Err(expiration_corruption(format!(
             "memory {} expiry directory key is duplicated",
@@ -265,21 +276,27 @@ pub(super) fn validate_expiration_transition(state: &State, next: &MemoryRecord)
 }
 
 pub(super) fn apply_expiration_transition(state: &mut State, next: &MemoryRecord) {
-    if let Some(key) = state.memories.get(&next.id).and_then(expiration_key) {
-        state.memory_expirations.remove(&key);
+    if let Some(key) = state
+        .resource
+        .memories
+        .get(&next.id)
+        .and_then(expiration_key)
+    {
+        state.resource.memory_expirations.remove(&key);
     }
     if let Some(key) = expiration_key(next) {
-        state.memory_expirations.insert(key, next.version);
+        state.resource.memory_expirations.insert(key, next.version);
     }
 }
 
 pub(super) fn verify_expiration_projection(state: &State) -> Result<()> {
     let expected = state
+        .resource
         .memories
         .values()
         .filter_map(|memory| expiration_key(memory).map(|key| (key, memory.version)))
         .collect::<BTreeMap<_, _>>();
-    if expected != state.memory_expirations {
+    if expected != state.resource.memory_expirations {
         return Err(expiration_corruption(
             "memory expiry directory does not equal current authority",
         ));

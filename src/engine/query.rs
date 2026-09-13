@@ -281,7 +281,9 @@ pub(super) fn query_statistics(
     index_watermark: u64,
     access_capabilities: QueryAccessCapabilities,
 ) -> QueryStatistics {
-    if query.snapshot == state.commit_seq && state.statistics.watermark() == state.commit_seq {
+    if query.snapshot == state.commit_seq
+        && state.catalog.statistics.watermark() == state.commit_seq
+    {
         return catalog_query_statistics(
             state,
             tenant,
@@ -301,6 +303,7 @@ pub(super) fn scan_query_statistics(
     access_capabilities: QueryAccessCapabilities,
 ) -> QueryStatistics {
     let claims: Vec<_> = state
+        .knowledge
         .claim_versions
         .iter()
         .filter(|claim| {
@@ -308,6 +311,7 @@ pub(super) fn scan_query_statistics(
         })
         .collect();
     let resources: Vec<_> = state
+        .resource
         .resource_versions
         .iter()
         .filter(|resource| {
@@ -319,6 +323,7 @@ pub(super) fn scan_query_statistics(
         })
         .collect();
     let evidence: Vec<_> = state
+        .knowledge
         .evidence
         .values()
         .filter(|evidence| evidence.tenant_id == tenant && evidence.commit_seq <= query.snapshot)
@@ -498,11 +503,13 @@ pub(super) fn catalog_query_statistics(
         let temporal_estimate =
             matches!(entity, EntityKind::Claim | EntityKind::Resource).then(|| {
                 state
+                    .catalog
                     .statistics
                     .temporal_frequency(tenant, domain, query.valid_time)
             });
         if predicates.is_empty() {
-            return temporal_estimate.unwrap_or_else(|| state.statistics.rows(tenant, domain));
+            return temporal_estimate
+                .unwrap_or_else(|| state.catalog.statistics.rows(tenant, domain));
         }
         let equality_values: Vec<_> = predicates
             .iter()
@@ -510,7 +517,7 @@ pub(super) fn catalog_query_statistics(
             .map(|predicate| (predicate.field.as_str(), statistics_value(&predicate.value)))
             .collect();
         let equality_estimate = (!equality_values.is_empty()).then(|| {
-            state.statistics.estimate_conjunction(
+            state.catalog.statistics.estimate_conjunction(
                 tenant,
                 domain,
                 equality_values
@@ -525,9 +532,11 @@ pub(super) fn catalog_query_statistics(
                 predicate.operator != PredicateOperator::Equal
                     && !is_ordered_range_predicate(predicate)
             })
-            .map(|predicate| catalog_predicate_rows(&state.statistics, tenant, domain, predicate))
+            .map(|predicate| {
+                catalog_predicate_rows(&state.catalog.statistics, tenant, domain, predicate)
+            })
             .chain(range_constraints.iter().map(|constraint| {
-                catalog_access_rows(&state.statistics, tenant, domain, query, constraint)
+                catalog_access_rows(&state.catalog.statistics, tenant, domain, query, constraint)
             }))
             .chain(equality_estimate)
             .chain(temporal_estimate)
@@ -545,7 +554,7 @@ pub(super) fn catalog_query_statistics(
                 continue;
             }
             let estimated_rows = catalog_access_rows(
-                &state.statistics,
+                &state.catalog.statistics,
                 tenant,
                 statistics_domain(spec.entity),
                 query,
@@ -566,7 +575,7 @@ pub(super) fn catalog_query_statistics(
                 .resource_temporal
                 .filter(|watermark| *watermark >= query.snapshot)
         {
-            let estimated_rows = state.statistics.temporal_frequency(
+            let estimated_rows = state.catalog.statistics.temporal_frequency(
                 tenant,
                 StatisticsDomain::Resource,
                 query.valid_time,
@@ -587,18 +596,27 @@ pub(super) fn catalog_query_statistics(
         access_capabilities,
         left_filtered_rows,
         right_filtered_rows,
-        state.statistics.average_claim_degree_milli(tenant),
+        state.catalog.statistics.average_claim_degree_milli(tenant),
     );
     QueryStatistics {
         snapshot: query.snapshot,
         fresh: true,
         source: StatisticsSource::IncrementalCatalog,
-        claim_rows: state.statistics.rows(tenant, StatisticsDomain::Claim),
-        resource_rows: state.statistics.rows(tenant, StatisticsDomain::Resource),
-        evidence_rows: state.statistics.rows(tenant, StatisticsDomain::Evidence),
+        claim_rows: state
+            .catalog
+            .statistics
+            .rows(tenant, StatisticsDomain::Claim),
+        resource_rows: state
+            .catalog
+            .statistics
+            .rows(tenant, StatisticsDomain::Resource),
+        evidence_rows: state
+            .catalog
+            .statistics
+            .rows(tenant, StatisticsDomain::Evidence),
         left_filtered_rows,
         right_filtered_rows,
-        average_degree_milli: state.statistics.average_claim_degree_milli(tenant),
+        average_degree_milli: state.catalog.statistics.average_claim_degree_milli(tenant),
         index_watermark,
         access_paths,
         relationship_seeks,
@@ -994,7 +1012,7 @@ pub(super) fn execute_bound_query(
     let mut count = 0_usize;
     match query.entity {
         EntityKind::Claim => {
-            for claim in &state.claim_versions {
+            for claim in &state.knowledge.claim_versions {
                 query_deadline(started, deadline)?;
                 if claim.tenant_id != tenant {
                     continue;
@@ -1019,7 +1037,7 @@ pub(super) fn execute_bound_query(
             }
         }
         EntityKind::Resource => {
-            for resource in &state.resource_versions {
+            for resource in &state.resource.resource_versions {
                 query_deadline(started, deadline)?;
                 if resource.tenant_id != tenant {
                     continue;
@@ -1163,7 +1181,7 @@ pub(super) fn try_execute_index_query(
         consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
         match query.entity {
             EntityKind::Claim => {
-                let Some(claim) = state.claims.get(id.as_str()) else {
+                let Some(claim) = state.knowledge.claims.get(id.as_str()) else {
                     continue;
                 };
                 if claim.tenant_id != tenant
@@ -1185,7 +1203,7 @@ pub(super) fn try_execute_index_query(
                 }
             }
             EntityKind::Resource => {
-                let Some(resource) = state.resources.get(id.as_str()) else {
+                let Some(resource) = state.resource.resources.get(id.as_str()) else {
                     continue;
                 };
                 if resource.tenant_id != tenant
@@ -1585,7 +1603,7 @@ pub(super) fn execute_relationship_query(
     let mut scanned_rows = 0_usize;
     let mut join_build_rows = 0_usize;
     let mut resources: BTreeMap<String, Vec<&ResourceObject>> = BTreeMap::new();
-    for resource in &state.resource_versions {
+    for resource in &state.resource.resource_versions {
         query_deadline(started, deadline)?;
         if resource.tenant_id != tenant {
             continue;
@@ -1625,7 +1643,7 @@ pub(super) fn execute_relationship_query(
     }
 
     let mut claims = Vec::new();
-    for claim in &state.claim_versions {
+    for claim in &state.knowledge.claim_versions {
         query_deadline(started, deadline)?;
         if claim.tenant_id != tenant {
             continue;
@@ -1733,7 +1751,7 @@ pub(super) fn execute_evidence_query(
     let mut scanned_rows = 0_usize;
     let mut join_build_rows = 0_usize;
     let mut evidence_by_id = BTreeMap::new();
-    for evidence in state.evidence.values() {
+    for evidence in state.knowledge.evidence.values() {
         query_deadline(started, deadline)?;
         if evidence.tenant_id != tenant {
             continue;
@@ -1756,7 +1774,7 @@ pub(super) fn execute_evidence_query(
     }
 
     let mut claims = Vec::new();
-    for claim in &state.claim_versions {
+    for claim in &state.knowledge.claim_versions {
         query_deadline(started, deadline)?;
         if claim.tenant_id != tenant {
             continue;
@@ -1854,7 +1872,7 @@ pub(super) fn execute_resource_then_claim_relationship(
     let mut scanned_rows = 0_usize;
     let mut join_build_rows = 0_usize;
     let mut claims_by_identity: BTreeMap<String, Vec<&Claim>> = BTreeMap::new();
-    for claim in &state.claim_versions {
+    for claim in &state.knowledge.claim_versions {
         query_deadline(started, deadline)?;
         if claim.tenant_id != tenant {
             continue;
@@ -1894,7 +1912,7 @@ pub(super) fn execute_resource_then_claim_relationship(
     let mut count = 0_usize;
     let mut join_probe_rows = 0_usize;
     let mut emitted = BTreeSet::new();
-    for resource in &state.resource_versions {
+    for resource in &state.resource.resource_versions {
         query_deadline(started, deadline)?;
         if resource.tenant_id != tenant {
             continue;
@@ -1997,7 +2015,7 @@ pub(super) fn execute_related_query(
         .collect();
     let mut scanned_rows = 0_usize;
     let mut claims = Vec::new();
-    for claim in &state.claim_versions {
+    for claim in &state.knowledge.claim_versions {
         query_deadline(started, deadline)?;
         if claim.tenant_id != tenant {
             continue;

@@ -67,7 +67,10 @@ fn persistent_memory_ttl_directory_scan_ab() {
     install_fixture(&db, records);
     let fixture_ns = elapsed_ns(fixture_started);
     let expected_expired = records.div_ceil(10);
-    assert_eq!(db.state.read().unwrap().memory_expirations.len(), records);
+    assert_eq!(
+        db.state.read().unwrap().resource.memory_expirations.len(),
+        records
+    );
 
     let io_before = process_io_counters();
     let mut cases = Vec::with_capacity(BATCH_SIZES.len());
@@ -256,7 +259,7 @@ fn install_fixture(db: &Database, records: usize) {
             deleted: false,
         };
         memory_ttl::apply_expiration_transition(&mut state, &record);
-        state.memories.insert(record.id.clone(), record);
+        state.resource.memories.insert(record.id.clone(), record);
     }
     state.commit_seq = u64::try_from(records).unwrap();
     memory_ttl::verify_expiration_projection(&state).expect("fixture projection equivalence");
@@ -320,6 +323,7 @@ fn select_directory(db: &Database, batch_size: usize) -> SelectionIdentity {
 fn select_scan(db: &Database, batch_size: usize) -> SelectionIdentity {
     let state = db.state.read().expect("scan benchmark authority");
     let mut candidates = state
+        .resource
         .memories
         .values()
         .filter(|memory| {

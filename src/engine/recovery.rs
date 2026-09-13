@@ -226,8 +226,8 @@ pub(super) fn verify_stream(
         transaction_count: usize::try_from(state.commit_seq)
             .map_err(|_| corrupt_message("transaction count exceeds address space"))?,
         commit_seq: state.commit_seq,
-        claims: state.claims.len(),
-        evidence: state.evidence.len(),
+        claims: state.knowledge.claims.len(),
+        evidence: state.knowledge.evidence.len(),
     })
 }
 

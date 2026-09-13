@@ -46,10 +46,11 @@ fn sample(config: &DatabaseConfig, storage: &LocalStorage) -> (State, u64, Value
 
 fn assert_state(state: &State, count: u64) {
     assert_eq!(state.commit_seq, count);
-    assert_eq!(state.resources.len(), count as usize);
-    assert_eq!(state.integration_idempotency.len(), count as usize);
+    assert_eq!(state.resource.resources.len(), count as usize);
+    assert_eq!(state.resource.integration_idempotency.len(), count as usize);
     for seq in 1..=count {
         let resource = state
+            .resource
             .resources
             .values()
             .find(|r| r.system_from == seq)

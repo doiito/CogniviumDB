@@ -26,6 +26,7 @@ pub(in crate::engine) fn append_projection(
             } = &record.operation
             {
                 let current = state
+                    .knowledge
                     .claims
                     .get(claim_id)
                     .filter(|claim| {
@@ -54,7 +55,7 @@ pub(in crate::engine) fn append_projection(
                         "resource projection identity/sequence mismatch",
                     ));
                 }
-                if let Some(previous) = state.resources.get(&object.id) {
+                if let Some(previous) = state.resource.resources.get(&object.id) {
                     if previous.tenant_id != object.tenant_id {
                         return Err(corrupt_message(
                             "resource projection predecessor tenant mismatch",

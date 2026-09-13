@@ -221,7 +221,7 @@ fn claim_drivers<'a>(
         for id in ids.iter() {
             query_deadline(started, deadline)?;
             consume_query_scan(scanned_rows, limits.max_scan_rows)?;
-            if let Some(claim) = state.claims.get(id.as_str())
+            if let Some(claim) = state.knowledge.claims.get(id.as_str())
                 && claim.tenant_id == tenant
                 && claim.visible_at(query.snapshot, query.valid_time)
                 && left_predicates
@@ -232,7 +232,7 @@ fn claim_drivers<'a>(
             }
         }
     } else {
-        for claim in state.claims.values() {
+        for claim in state.knowledge.claims.values() {
             query_deadline(started, deadline)?;
             if claim.tenant_id != tenant {
                 continue;
@@ -300,7 +300,7 @@ fn resource_drivers<'a>(
         for id in ids.iter() {
             query_deadline(started, deadline)?;
             consume_query_scan(scanned_rows, limits.max_scan_rows)?;
-            if let Some(resource) = state.resources.get(id.as_str())
+            if let Some(resource) = state.resource.resources.get(id.as_str())
                 && resource.tenant_id == tenant
                 && current_resource_matches(resource, query, &right_predicates)
             {
@@ -308,7 +308,7 @@ fn resource_drivers<'a>(
             }
         }
     } else {
-        for resource in state.resources.values() {
+        for resource in state.resource.resources.values() {
             query_deadline(started, deadline)?;
             if resource.tenant_id != tenant {
                 continue;
@@ -405,7 +405,7 @@ fn claim_driven_seek(
             join_probe_rows = join_probe_rows
                 .checked_add(1)
                 .ok_or_else(query_budget_exceeded)?;
-            let Some(resource) = state.resources.get(id.as_str()) else {
+            let Some(resource) = state.resource.resources.get(id.as_str()) else {
                 continue;
             };
             if resource.tenant_id != tenant
@@ -505,7 +505,7 @@ fn resource_driven_seek(
                 join_probe_rows = join_probe_rows
                     .checked_add(1)
                     .ok_or_else(query_budget_exceeded)?;
-                let Some(claim) = state.claims.get(id.as_str()) else {
+                let Some(claim) = state.knowledge.claims.get(id.as_str()) else {
                     continue;
                 };
                 let claim_identity = match relationship.kind {

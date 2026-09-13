@@ -41,15 +41,15 @@ impl<'a> EngineExternalDeltaSource<'a> {
         let (shape, cursor) = match index_id.as_str() {
             "claim-current" | "claim-fulltext" | "claim-vector" | "claim-graph" => (
                 claim_shape(state, snapshot, profiler.as_deref_mut())?,
-                SourceCursor::Claims(state.claims.values()),
+                SourceCursor::Claims(state.knowledge.claims.values()),
             ),
             "resource-current" => (
                 resource_shape(state, snapshot, profiler.as_deref_mut())?,
-                SourceCursor::Resources(state.resources.values()),
+                SourceCursor::Resources(state.resource.resources.values()),
             ),
             "memory-fulltext" | "memory-temporal" => (
                 memory_shape(state, snapshot, profiler.as_deref_mut())?,
-                SourceCursor::Memories(state.memories.values()),
+                SourceCursor::Memories(state.resource.memories.values()),
             ),
             _ => {
                 return Err(contract(
@@ -126,6 +126,7 @@ fn claim_shape(
     shape(
         snapshot,
         state
+            .knowledge
             .claims
             .values()
             .filter(|claim| live_claim(claim))
@@ -144,6 +145,7 @@ fn resource_shape(
     shape(
         snapshot,
         state
+            .resource
             .resources
             .values()
             .filter(|resource| !resource.deleted)
@@ -163,6 +165,7 @@ fn memory_shape(
     shape(
         snapshot,
         state
+            .resource
             .memories
             .values()
             .filter(|memory| !memory.deleted)

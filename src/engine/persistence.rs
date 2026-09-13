@@ -221,6 +221,7 @@ pub(super) fn apply_durable_record(state: &mut State, record: DurableRecord) -> 
         DurableRecord::Integration(record) => apply_integration_record(state, *record),
     }?;
     state
+        .catalog
         .index_catalog
         .advance_all(CommitSeq(seq))
         .map_err(integration_corruption)
@@ -260,7 +261,7 @@ pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Resu
         trace_id: record.audit.id.clone(),
         idempotent_replay: false,
     };
-    state.idempotency.insert(
+    state.knowledge.idempotency.insert(
         (
             record.observation.tenant_id.clone(),
             record.observation.idempotency_key.clone(),
@@ -268,11 +269,13 @@ pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Resu
         response,
     );
     state
+        .knowledge
         .observations
         .insert(record.observation.id.clone(), record.observation);
     if let Some(evidence) = &record.evidence {
         let document = evidence_statistics_document(evidence);
         state
+            .catalog
             .statistics
             .replace(
                 &evidence.tenant_id,
@@ -283,12 +286,16 @@ pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Resu
             .map_err(integration_corruption)?;
     }
     if let Some(evidence) = record.evidence {
-        state.evidence.insert(evidence.id.clone(), evidence);
+        state
+            .knowledge
+            .evidence
+            .insert(evidence.id.clone(), evidence);
     }
     if let Some(claim) = &record.claim
         && let Some(document) = claim_statistics_document(claim)
     {
         state
+            .catalog
             .statistics
             .replace(
                 &claim.tenant_id,
@@ -299,14 +306,15 @@ pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Resu
             .map_err(integration_corruption)?;
     }
     if let Some(claim) = record.claim {
-        state.claim_versions.push(claim.clone());
-        state.claims.insert(claim.id.clone(), claim);
+        state.knowledge.claim_versions.push(claim.clone());
+        state.knowledge.claims.insert(claim.id.clone(), claim);
     }
-    state.audits.push(record.audit);
+    state.delivery.audits.push(record.audit);
     if let Some(outbox) = record.outbox {
-        state.outbox.push(outbox);
+        state.delivery.outbox.push(outbox);
     }
     state
+        .catalog
         .statistics
         .advance(record.commit_seq)
         .map_err(integration_corruption)?;
@@ -325,6 +333,7 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             ..
         } => {
             let current = state
+                .knowledge
                 .claims
                 .get(claim_id)
                 .filter(|claim| claim.tenant_id == record.tenant_id)
@@ -341,6 +350,7 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             }
             let before_statistics = claim_statistics_document(&current);
             let previous = state
+                .knowledge
                 .claim_versions
                 .iter_mut()
                 .rev()
@@ -357,6 +367,7 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             next.superseded_by.clone_from(superseded_by);
             let after_statistics = claim_statistics_document(&next);
             state
+                .catalog
                 .statistics
                 .replace(
                     &record.tenant_id,
@@ -365,8 +376,8 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                     after_statistics.as_ref(),
                 )
                 .map_err(integration_corruption)?;
-            state.claim_versions.push(next.clone());
-            state.claims.insert(claim_id.clone(), next);
+            state.knowledge.claim_versions.push(next.clone());
+            state.knowledge.claims.insert(claim_id.clone(), next);
         }
         ManagementOperation::RegisterContext { context } => {
             if context.tenant_id != record.tenant_id {
@@ -376,11 +387,11 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                 });
             }
             validate_context_record(context)?;
-            state.active_contexts.insert(
+            state.semantic.active_contexts.insert(
                 (record.tenant_id.clone(), context.context_id.clone()),
                 context.content_hash.clone(),
             );
-            state.contexts.insert(
+            state.semantic.contexts.insert(
                 (record.tenant_id.clone(), context.content_hash.clone()),
                 context.clone(),
             );
@@ -411,8 +422,9 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                 shape_set.shape_set_id.clone(),
                 shape_set.generation,
             );
-            if state.shape_sets.contains_key(&key)
+            if state.semantic.shape_sets.contains_key(&key)
                 || state
+                    .semantic
                     .shape_sets
                     .keys()
                     .filter(|(owner, id, _)| {
@@ -424,8 +436,8 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                     "ShapeSet generation is duplicate or non-monotonic",
                 ));
             }
-            state.compiled_shapes.insert(key.clone(), compiled);
-            state.shape_sets.insert(key, shape_set.clone());
+            state.semantic.compiled_shapes.insert(key.clone(), compiled);
+            state.semantic.shape_sets.insert(key, shape_set.clone());
         }
         ManagementOperation::ActivateShapeSet {
             shape_set_id,
@@ -433,31 +445,36 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             expected_active_generation,
         } => {
             let active_key = (record.tenant_id.clone(), shape_set_id.clone());
-            let actual_active = state.active_shape_sets.get(&active_key).copied();
+            let actual_active = state.semantic.active_shape_sets.get(&active_key).copied();
             if actual_active != *expected_active_generation {
                 return Err(corrupt_message(
                     "ShapeSet activation expectation does not match durable state",
                 ));
             }
             let target_key = (record.tenant_id.clone(), shape_set_id.clone(), *generation);
-            if !state.compiled_shapes.contains_key(&target_key) {
+            if !state.semantic.compiled_shapes.contains_key(&target_key) {
                 return Err(corrupt_message(
                     "ShapeSet activation target has no compiled program",
                 ));
             }
             if let Some(previous) = actual_active {
                 state
+                    .semantic
                     .shape_sets
                     .get_mut(&(record.tenant_id.clone(), shape_set_id.clone(), previous))
                     .ok_or_else(|| corrupt_message("active ShapeSet generation record is missing"))?
                     .active = false;
             }
             state
+                .semantic
                 .shape_sets
                 .get_mut(&target_key)
                 .ok_or_else(|| corrupt_message("ShapeSet activation target is missing"))?
                 .active = true;
-            state.active_shape_sets.insert(active_key, *generation);
+            state
+                .semantic
+                .active_shape_sets
+                .insert(active_key, *generation);
         }
         ManagementOperation::RegisterOntology { ontology } => {
             if ontology.tenant_id != record.tenant_id
@@ -490,12 +507,15 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                 ontology.generation,
             );
             validate_new_schema_generation(
-                state.ontologies.keys(),
+                state.semantic.ontologies.keys(),
                 &key,
                 "Ontology generation is duplicate or non-monotonic",
             )?;
-            state.compiled_ontologies.insert(key.clone(), compiled);
-            state.ontologies.insert(key, ontology.clone());
+            state
+                .semantic
+                .compiled_ontologies
+                .insert(key.clone(), compiled);
+            state.semantic.ontologies.insert(key, ontology.clone());
         }
         ManagementOperation::ActivateOntology {
             ontology_id,
@@ -503,31 +523,36 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             expected_active_generation,
         } => {
             let active_key = (record.tenant_id.clone(), ontology_id.clone());
-            let actual_active = state.active_ontologies.get(&active_key).copied();
+            let actual_active = state.semantic.active_ontologies.get(&active_key).copied();
             if actual_active != *expected_active_generation {
                 return Err(corrupt_message(
                     "Ontology activation expectation does not match durable state",
                 ));
             }
             let target_key = (record.tenant_id.clone(), ontology_id.clone(), *generation);
-            if !state.compiled_ontologies.contains_key(&target_key) {
+            if !state.semantic.compiled_ontologies.contains_key(&target_key) {
                 return Err(corrupt_message(
                     "Ontology activation target has no compiled program",
                 ));
             }
             if let Some(previous) = actual_active {
                 state
+                    .semantic
                     .ontologies
                     .get_mut(&(record.tenant_id.clone(), ontology_id.clone(), previous))
                     .ok_or_else(|| corrupt_message("active Ontology generation is missing"))?
                     .active = false;
             }
             state
+                .semantic
                 .ontologies
                 .get_mut(&target_key)
                 .ok_or_else(|| corrupt_message("Ontology activation target is missing"))?
                 .active = true;
-            state.active_ontologies.insert(active_key, *generation);
+            state
+                .semantic
+                .active_ontologies
+                .insert(active_key, *generation);
         }
         ManagementOperation::RegisterProjectionSet { projection_set } => {
             if projection_set.tenant_id != record.tenant_id
@@ -560,12 +585,18 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                 projection_set.generation,
             );
             validate_new_schema_generation(
-                state.projection_sets.keys(),
+                state.semantic.projection_sets.keys(),
                 &key,
                 "ProjectionSet generation is duplicate or non-monotonic",
             )?;
-            state.compiled_projection_sets.insert(key.clone(), compiled);
-            state.projection_sets.insert(key, projection_set.clone());
+            state
+                .semantic
+                .compiled_projection_sets
+                .insert(key.clone(), compiled);
+            state
+                .semantic
+                .projection_sets
+                .insert(key, projection_set.clone());
         }
         ManagementOperation::BuildProjectionSet {
             projection_set_id,
@@ -586,10 +617,12 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                 *generation,
             );
             let compiled = state
+                .semantic
                 .compiled_projection_sets
                 .get(&key)
                 .ok_or_else(|| corrupt_message("ProjectionSet build target is missing"))?;
             if state
+                .semantic
                 .projection_sets
                 .get(&key)
                 .is_none_or(|value| value.status != ProjectionGenerationStatus::Registered)
@@ -616,6 +649,7 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                 ));
             }
             let target = state
+                .semantic
                 .projection_sets
                 .get_mut(&key)
                 .ok_or_else(|| corrupt_message("ProjectionSet build target is missing"))?;
@@ -629,7 +663,7 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                 ProjectionGenerationStatus::Failed
             };
             if *failure_count == 0 {
-                state.projection_rows.extend(rows.iter().cloned());
+                state.semantic.projection_rows.extend(rows.iter().cloned());
             } else if !rows.is_empty() {
                 return Err(corrupt_message(
                     "failed ProjectionSet build contains partial rows",
@@ -642,7 +676,11 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             expected_active_generation,
         } => {
             let active_key = (record.tenant_id.clone(), projection_set_id.clone());
-            let actual_active = state.active_projection_sets.get(&active_key).copied();
+            let actual_active = state
+                .semantic
+                .active_projection_sets
+                .get(&active_key)
+                .copied();
             if actual_active != *expected_active_generation {
                 return Err(corrupt_message(
                     "ProjectionSet activation expectation does not match durable state",
@@ -654,6 +692,7 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                 *generation,
             );
             let target_status = state
+                .semantic
                 .projection_sets
                 .get(&target_key)
                 .map(|value| value.status)
@@ -668,6 +707,7 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             }
             if let Some(previous) = actual_active {
                 state
+                    .semantic
                     .projection_sets
                     .get_mut(&(
                         record.tenant_id.clone(),
@@ -678,11 +718,15 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                     .status = ProjectionGenerationStatus::Retired;
             }
             state
+                .semantic
                 .projection_sets
                 .get_mut(&target_key)
                 .ok_or_else(|| corrupt_message("ProjectionSet activation target is missing"))?
                 .status = ProjectionGenerationStatus::Active;
-            state.active_projection_sets.insert(active_key, *generation);
+            state
+                .semantic
+                .active_projection_sets
+                .insert(active_key, *generation);
         }
     }
     let response = ManagementResponse {
@@ -692,11 +736,13 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
         idempotent_replay: false,
     };
     state
+        .knowledge
         .management_idempotency
         .insert((record.tenant_id.clone(), record.idempotency_key), response);
-    state.audits.push(record.audit);
-    state.outbox.push(record.outbox);
+    state.delivery.audits.push(record.audit);
+    state.delivery.outbox.push(record.outbox);
     state
+        .catalog
         .statistics
         .advance(record.commit_seq)
         .map_err(integration_corruption)?;
@@ -733,14 +779,19 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
             validate_entity_identity(state, &record.tenant_id, &object.id, &object.payload)
                 .map_err(as_corruption)?;
             let before_statistics = state
+                .resource
                 .resources
                 .get(&object.id)
                 .and_then(resource_statistics_document);
             let after_statistics = resource_statistics_document(object);
             close_resource_version(state, object, record.commit_seq)?;
-            state.resource_versions.push(object.clone());
-            state.resources.insert(object.id.clone(), object.clone());
+            state.resource.resource_versions.push(object.clone());
             state
+                .resource
+                .resources
+                .insert(object.id.clone(), object.clone());
+            state
+                .catalog
                 .statistics
                 .replace(
                     &record.tenant_id,
@@ -756,6 +807,7 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
             validate_owned(&record.tenant_id, &memory.tenant_id, &memory.id)?;
             for id in &memory.provenance_ids {
                 if state
+                    .resource
                     .provenance
                     .get(id)
                     .is_none_or(|item| item.tenant_id != record.tenant_id)
@@ -769,19 +821,22 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
             memory_ttl::validate_expiration_transition(state, memory)?;
             close_memory_version(state, memory, record.commit_seq)?;
             memory_ttl::apply_expiration_transition(state, memory);
-            state.memory_versions.push(memory.clone());
-            state.memories.insert(memory.id.clone(), memory.clone());
+            state.resource.memory_versions.push(memory.clone());
+            state
+                .resource
+                .memories
+                .insert(memory.id.clone(), memory.clone());
             (memory.id.clone(), memory.version)
         }
         IntegrationOperation::RegisterProvenance { reference } => {
             validate_owned(&record.tenant_id, &reference.tenant_id, &reference.id)?;
-            if state.provenance.contains_key(&reference.id) {
+            if state.resource.provenance.contains_key(&reference.id) {
                 return Err(Error::Corruption {
                     offset: 0,
                     reason: format!("duplicate provenance reference {}", reference.id),
                 });
             }
-            if state.provenance.values().any(|item| {
+            if state.resource.provenance.values().any(|item| {
                 item.tenant_id == reference.tenant_id
                     && item.kind == reference.kind
                     && item.external_id == reference.external_id
@@ -790,13 +845,14 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
                 return Err(corrupt_message("duplicate provenance identity"));
             }
             state
+                .resource
                 .provenance
                 .insert(reference.id.clone(), reference.clone());
             (reference.id.clone(), 1)
         }
         IntegrationOperation::RecordExecution { receipt } => {
             validate_owned(&record.tenant_id, &receipt.tenant_id, &receipt.id)?;
-            if state.receipts.contains_key(&receipt.id) {
+            if state.resource.receipts.contains_key(&receipt.id) {
                 return Err(Error::Corruption {
                     offset: 0,
                     reason: format!("duplicate execution receipt {}", receipt.id),
@@ -808,6 +864,7 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
                     .is_some_and(|snapshot| snapshot >= record.commit_seq)
                 || receipt.external_provenance_ids.iter().any(|id| {
                     state
+                        .resource
                         .provenance
                         .get(id)
                         .is_none_or(|item| item.tenant_id != record.tenant_id)
@@ -818,7 +875,10 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
                     receipt.id
                 )));
             }
-            state.receipts.insert(receipt.id.clone(), receipt.clone());
+            state
+                .resource
+                .receipts
+                .insert(receipt.id.clone(), receipt.clone());
             (receipt.id.clone(), 1)
         }
         IntegrationOperation::AckOutbox {
@@ -826,6 +886,7 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
             acknowledged_seq,
         } => {
             let previous = state
+                .delivery
                 .outbox_cursors
                 .get(&(record.tenant_id.clone(), consumer.clone()))
                 .map_or(0, |item| item.acknowledged_seq);
@@ -838,6 +899,7 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
                 commit_seq: record.commit_seq,
             };
             state
+                .delivery
                 .outbox_cursors
                 .insert((record.tenant_id.clone(), consumer.clone()), cursor);
             (format!("outbox-cursor:{consumer}"), *acknowledged_seq)
@@ -845,6 +907,7 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
         IntegrationOperation::PublishIndexGeneration { generation } => {
             validate_index_generation(generation)?;
             state
+                .catalog
                 .index_catalog
                 .publish_ready(generation.clone())
                 .map_err(integration_corruption)?;
@@ -855,10 +918,12 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
         }
         IntegrationOperation::ActivateIndexGeneration { activation } => {
             state
+                .catalog
                 .index_catalog
                 .advance_all(CommitSeq(record.commit_seq))
                 .map_err(integration_corruption)?;
             let actual = state
+                .catalog
                 .index_catalog
                 .activate(
                     &activation.index_id,
@@ -880,10 +945,12 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
                 corrupt_message("index rollback must declare the previous active generation")
             })?;
             state
+                .catalog
                 .index_catalog
                 .advance_all(CommitSeq(record.commit_seq))
                 .map_err(integration_corruption)?;
             let actual = state
+                .catalog
                 .index_catalog
                 .rollback(
                     &activation.index_id,
@@ -907,10 +974,12 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
                 ));
             }
             state
+                .catalog
                 .index_catalog
                 .advance_all(CommitSeq(record.commit_seq))
                 .map_err(integration_corruption)?;
             let actual = state
+                .catalog
                 .index_catalog
                 .reclaim(
                     &reclamation.index_id,
@@ -935,13 +1004,15 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
         idempotent_replay: false,
     };
     state
+        .resource
         .integration_idempotency
         .insert((record.tenant_id.clone(), record.idempotency_key), response);
-    state.audits.push(record.audit);
+    state.delivery.audits.push(record.audit);
     if let Some(outbox) = record.outbox {
-        state.outbox.push(outbox);
+        state.delivery.outbox.push(outbox);
     }
     state
+        .catalog
         .statistics
         .advance(record.commit_seq)
         .map_err(integration_corruption)?;
@@ -964,7 +1035,7 @@ pub(super) fn close_resource_version(
     next: &ResourceObject,
     seq: u64,
 ) -> Result<()> {
-    let current = state.resources.get(&next.id);
+    let current = state.resource.resources.get(&next.id);
     let expected_version = current.map_or(1, |item| item.version + 1);
     if next.version != expected_version || next.system_from != seq || next.system_to.is_some() {
         return Err(Error::Corruption {
@@ -974,6 +1045,7 @@ pub(super) fn close_resource_version(
     }
     if current.is_some() {
         let previous = state
+            .resource
             .resource_versions
             .iter_mut()
             .rev()
@@ -988,7 +1060,7 @@ pub(super) fn close_resource_version(
 }
 
 pub(super) fn close_memory_version(state: &mut State, next: &MemoryRecord, seq: u64) -> Result<()> {
-    let current = state.memories.get(&next.id);
+    let current = state.resource.memories.get(&next.id);
     let expected_version = current.map_or(1, |item| item.version + 1);
     if next.version != expected_version || next.system_from != seq || next.system_to.is_some() {
         return Err(Error::Corruption {
@@ -998,6 +1070,7 @@ pub(super) fn close_memory_version(state: &mut State, next: &MemoryRecord, seq: 
     }
     if current.is_some() {
         let previous = state
+            .resource
             .memory_versions
             .iter_mut()
             .rev()

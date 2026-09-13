@@ -34,6 +34,7 @@ impl Database {
             .cloned()
             .map(|input| {
                 let supporting: Vec<_> = state
+                    .knowledge
                     .claim_versions
                     .iter()
                     .filter(|claim| {
@@ -45,7 +46,7 @@ impl Database {
                     })
                     .map(|claim| claim.id.clone())
                     .collect();
-                let contradicted = state.claim_versions.iter().any(|claim| {
+                let contradicted = state.knowledge.claim_versions.iter().any(|claim| {
                     claim.tenant_id == tenant
                         && claim.visible_at(state.commit_seq, valid_time)
                         && claim.subject == input.subject
@@ -71,6 +72,7 @@ impl Database {
     pub fn outbox(&self, tenant: &str, after_seq: u64, limit: usize) -> Result<Vec<OutboxEvent>> {
         let state = self.state.read().map_err(lock_error)?;
         Ok(state
+            .delivery
             .outbox
             .iter()
             .filter(|item| item.tenant_id == tenant && item.commit_seq > after_seq)
@@ -82,6 +84,7 @@ impl Database {
     pub fn audit(&self, tenant: &str, after_seq: u64, limit: usize) -> Result<Vec<AuditEvent>> {
         let state = self.state.read().map_err(lock_error)?;
         Ok(state
+            .delivery
             .audits
             .iter()
             .filter(|item| item.tenant_id == tenant && item.commit_seq > after_seq)
@@ -139,39 +142,45 @@ impl Database {
         let paged_fulltext_io = self.paged_fulltext_metrics.snapshot();
         Ok(MetricsSnapshot {
             commit_seq: state.commit_seq,
-            observations: state.observations.len(),
-            claims: state.claims.len(),
-            evidence: state.evidence.len(),
+            observations: state.knowledge.observations.len(),
+            claims: state.knowledge.claims.len(),
+            evidence: state.knowledge.evidence.len(),
             resources: state
+                .resource
                 .resources
                 .values()
                 .filter(|item| !item.deleted)
                 .count(),
             memories: state
+                .resource
                 .memories
                 .values()
                 .filter(|item| !item.deleted && item.expires_at.is_none_or(|expiry| now < expiry))
                 .count(),
-            memory_versions: state.memory_versions.len(),
-            provenance_refs: state.provenance.len(),
-            execution_receipts: state.receipts.len(),
+            memory_versions: state.resource.memory_versions.len(),
+            provenance_refs: state.resource.provenance.len(),
+            execution_receipts: state.resource.receipts.len(),
             semantic_documents: state
+                .semantic
                 .semantic_documents
                 .values()
                 .filter(|item| !item.deleted)
                 .count(),
             derived_semantics: state
+                .semantic
                 .derived_semantics
                 .iter()
                 .filter(|item| item.system_to.is_none())
                 .count(),
             projection_rows: state
+                .semantic
                 .projection_rows
                 .iter()
                 .filter(|item| item.system_to.is_none())
                 .count(),
-            outbox_pending: state.outbox.len(),
+            outbox_pending: state.delivery.outbox.len(),
             outbox_consumer_lag_max: state
+                .delivery
                 .outbox_cursors
                 .values()
                 .map(|cursor| state.commit_seq.saturating_sub(cursor.acknowledged_seq))
@@ -294,7 +303,7 @@ impl Database {
                 .metrics
                 .memory_budget_rejections
                 .load(Ordering::Relaxed),
-            memory_expiration_entries: state.memory_expirations.len(),
+            memory_expiration_entries: state.resource.memory_expirations.len(),
             memory_ttl_reaper_runs_total: self
                 .metrics
                 .memory_ttl_reaper_runs

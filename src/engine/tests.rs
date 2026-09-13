@@ -624,12 +624,13 @@ fn ontology_and_projection_catalogs_are_durable_tenant_scoped_and_cas_guarded() 
     let state = reopened.state.read().unwrap();
     assert_eq!(
         state
+            .semantic
             .active_ontologies
             .get(&("tenant-a".into(), "people".into())),
         Some(&1)
     );
-    assert_eq!(state.compiled_ontologies.len(), 1);
-    assert_eq!(state.compiled_projection_sets.len(), 2);
+    assert_eq!(state.semantic.compiled_ontologies.len(), 1);
+    assert_eq!(state.semantic.compiled_projection_sets.len(), 2);
 }
 
 #[test]
@@ -900,6 +901,7 @@ fn working_memory_expires_on_authoritative_read_path() {
     db.state
         .write()
         .unwrap()
+        .resource
         .memories
         .get_mut(&created.id)
         .unwrap()
@@ -2700,12 +2702,26 @@ fn exact_resource_access_path_matches_authority_and_degrades_safely() {
             Some(PhysicalOperator::AuthorityResourceScan)
         );
     }
-    let statistics_digest = db.state.read().unwrap().statistics.digest().unwrap();
+    let statistics_digest = db
+        .state
+        .read()
+        .unwrap()
+        .catalog
+        .statistics
+        .digest()
+        .unwrap();
     drop(db);
 
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     assert_eq!(
-        reopened.state.read().unwrap().statistics.digest().unwrap(),
+        reopened
+            .state
+            .read()
+            .unwrap()
+            .catalog
+            .statistics
+            .digest()
+            .unwrap(),
         statistics_digest
     );
     let restarted = reopened.query("tenant-a", &request).unwrap();

@@ -67,6 +67,7 @@ fn exact_claim_build_limit(db: &Database) -> usize {
     let descriptor = index.descriptor().clone();
     let provider = db.index_registry.provider(&descriptor.provider).unwrap();
     let deltas = state
+        .knowledge
         .claims
         .values()
         .filter(|claim| matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested))

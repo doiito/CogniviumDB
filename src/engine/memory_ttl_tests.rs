@@ -83,9 +83,10 @@ fn ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers() {
     assert_eq!(db.memories("tenant-b", None).unwrap().len(), 0);
 
     let state = db.state.read().unwrap();
-    assert_eq!(state.memory_expirations.len(), 1);
+    assert_eq!(state.resource.memory_expirations.len(), 1);
     assert_eq!(
         state
+            .delivery
             .outbox
             .iter()
             .filter(|event| event.event_type == "memory.expired")
@@ -94,6 +95,7 @@ fn ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers() {
     );
     assert_eq!(
         state
+            .delivery
             .audits
             .iter()
             .filter(|event| event.action == "memory.ttl_reap")
@@ -159,11 +161,13 @@ fn expiry_projection_tracks_renew_kind_change_and_explicit_delete() {
     .unwrap();
     {
         let state = db.state.read().unwrap();
-        assert_eq!(state.memory_expirations.len(), 1);
+        assert_eq!(state.resource.memory_expirations.len(), 1);
         assert_eq!(
-            state
-                .memory_expirations
-                .get(&("tenant-a".into(), second_expiry, "memory-a".into())),
+            state.resource.memory_expirations.get(&(
+                "tenant-a".into(),
+                second_expiry,
+                "memory-a".into()
+            )),
             Some(&2)
         );
     }
@@ -184,7 +188,14 @@ fn expiry_projection_tracks_renew_kind_change_and_explicit_delete() {
         },
     )
     .unwrap();
-    assert!(db.state.read().unwrap().memory_expirations.is_empty());
+    assert!(
+        db.state
+            .read()
+            .unwrap()
+            .resource
+            .memory_expirations
+            .is_empty()
+    );
 
     let future = now_millis() + 60_000;
     db.upsert_memory(
@@ -203,7 +214,14 @@ fn expiry_projection_tracks_renew_kind_change_and_explicit_delete() {
         },
     )
     .unwrap();
-    assert!(db.state.read().unwrap().memory_expirations.is_empty());
+    assert!(
+        db.state
+            .read()
+            .unwrap()
+            .resource
+            .memory_expirations
+            .is_empty()
+    );
 }
 
 #[test]
@@ -348,6 +366,7 @@ fn concurrent_ttl_workers_commit_exactly_one_tombstone() {
     let state = db.state.read().unwrap();
     assert_eq!(
         state
+            .delivery
             .audits
             .iter()
             .filter(|event| event.action == "memory.ttl_reap")
@@ -356,6 +375,7 @@ fn concurrent_ttl_workers_commit_exactly_one_tombstone() {
     );
     assert_eq!(
         state
+            .delivery
             .outbox
             .iter()
             .filter(|event| event.event_type == "memory.expired")
@@ -383,13 +403,18 @@ fn expiry_projection_verifier_rejects_missing_and_wrong_entries() {
         deleted: false,
     };
     let mut state = State::default();
-    state.memories.insert(record.id.clone(), record.clone());
+    state
+        .resource
+        .memories
+        .insert(record.id.clone(), record.clone());
     assert!(memory_ttl::verify_expiration_projection(&state).is_err());
     state
+        .resource
         .memory_expirations
         .insert(("tenant-a".into(), 10, "memory-a".into()), 2);
     assert!(memory_ttl::verify_expiration_projection(&state).is_err());
     state
+        .resource
         .memory_expirations
         .insert(("tenant-a".into(), 10, "memory-a".into()), 1);
     assert!(memory_ttl::verify_expiration_projection(&state).is_ok());

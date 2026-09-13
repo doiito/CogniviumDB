@@ -33,6 +33,7 @@ pub(crate) fn retrieve(
     }
     let valid_time = request.valid_time.unwrap_or_else(now_millis);
     let visible: Vec<&Claim> = state
+        .knowledge
         .claim_versions
         .iter()
         .filter(|claim| claim.tenant_id == tenant && claim.visible_at(snapshot, valid_time))
@@ -166,6 +167,7 @@ pub(crate) fn retrieve(
         .into_iter()
         .filter_map(|(id, candidate)| {
             state
+                .knowledge
                 .claims
                 .get(&id)
                 .filter(|claim| claim.tenant_id == tenant && claim.visible_at(snapshot, valid_time))
@@ -194,7 +196,7 @@ pub(crate) fn retrieve(
         .collect();
     let mut evidence: Vec<_> = selected_ids
         .iter()
-        .filter_map(|id| state.evidence.get(id))
+        .filter_map(|id| state.knowledge.evidence.get(id))
         .filter(|item| item.tenant_id == tenant && item.commit_seq <= snapshot)
         .cloned()
         .collect();

@@ -269,8 +269,11 @@ fn install_fixture(db: &Database, records: usize) {
             system_to: None,
             deleted: false,
         };
-        state.memories.insert(record.id.clone(), record.clone());
-        state.memory_versions.push(record);
+        state
+            .resource
+            .memories
+            .insert(record.id.clone(), record.clone());
+        state.resource.memory_versions.push(record);
     }
     state.commit_seq = records as u64;
 }
