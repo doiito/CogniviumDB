@@ -1,6 +1,6 @@
 # ADR-0110：WAL命名空间流式治理与安全回收
 
-- 状态：Accepted；按本设计顺序实施
+- 状态：Implemented；软件与持久虚拟 ext4 warm-directory 门禁通过，物理 HDD 与原生 ARM64 门禁开放
 - 日期：2026-09-13
 - 关联：ADR-0054、0059、0060、0064、0104、0109；HDD最终设计第12.4、13.1、14.5、15、16.1节
 
@@ -96,3 +96,11 @@ x86-64与ARM64必须执行相同名称解析、排序无关fold、旧/新WAL格�
 3. 接入recovery/Manifest、rotation、retention和两遍reconcile，清理规范temporary。
 4. 透传Wal/Engine metrics并补齐故障、背压、恢复和兼容测试。
 5. 完整软件门禁后在clean revision和`/dev-data`生成报告并更新正式文档；物理HDD与原生ARM64保持开放。
+
+## 实施记录
+
+- 设计提交：`922bc7f`；实现提交：`8a986acf1e5eeaf4ec4d46e4a5d9e99df753921f`。
+- 原始报告：`docs/performance-reports/2026-09-13-wal-namespace-streaming-ab.json`，SHA-256 `a04d675925de17e50b4f48142a7545904f0fceb69ab23012203133f587cd4967`。
+- 64/4,096/65,536 项各 30 对 warm A/B 全部通过；大目录 governed/raw P95 wall 为 0.801/0.688，CPU 为 0.801/0.688，状态模型降低 98.438%/99.902%。
+- 96 次受治理 inventory 共处理 2,230,272 项和 34,944 个量子；35,136 次 Maintenance metadata admission 全部完成，静止 inflight operation/bytes 为零。
+- 报告期间 physical read/write bytes 为零，设备为 WSL2 Virtual Disk 上的 `/dev/sdd1` ext4；这不是物理 HDD、cold-cache 或原生 ARM64 认证。

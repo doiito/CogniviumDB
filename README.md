@@ -22,6 +22,8 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0109](docs/adr/0109-governed-streaming-recovery-pack-namespace.md)将恢复包publisher、reader和reconcile的目录元数据统一接入同device governor。publisher以O(1)最大id fold替代全目录树集合，并按64项释放metadata调度额度；reconcile先完整证明namespace再删除，未知或特殊项失败时零删除。clean x86-64持久虚拟ext4的64/4,096/65,536项30对warm A/B中，大目录P95 wall降至旧实现的83.45%/80.00%，算法状态模型降低98.44%/99.90%，35,040次metadata准入全部释放；[验证记录](docs/RECOVERY_PACK_NAMESPACE_VERIFICATION.md)继续保留物理HDD cold/reconcile、干扰和原生ARM64硬门禁。
 
+[ADR-0110](docs/adr/0110-governed-streaming-wal-namespace.md)将 WAL open、rotation、retention、verify 和 reconcile 的目录元数据统一接入同 device governor，以 O(1) 条目/最大 id fold 取代每次构建全 segment 树，并采用 64-entry 调度量子。reconcile 先完整验证再删除孤儿 segment 与规范 Manifest temporary，未知或特殊项失败时零删除。clean x86-64 持久虚拟 ext4 的 64/4,096/65,536 项 30 对 warm A/B 中，大目录 P95 wall 为旧路径的 80.06%/68.84%，状态模型降低 98.44%/99.90%，35,136 次 metadata admission 全部释放；[验证记录](docs/WAL_NAMESPACE_VERIFICATION.md)继续保留物理 HDD cold/reconcile、干扰和原生 ARM64 硬门禁。
+
 ## 快速开始
 
 活跃 memtable 使用共享不可变有序树，捕获快照不复制全表；点查、扫描和维护共享行生命周期。`--memtable-retained-bytes`（默认 2 GiB）限制同一数据库的新旧 memtable 节点/payload 保留估计，快照释放后归还额度。Delta 候选在 WAL 前完成实际预留，容量不足返回可重试 503，不新增事务。memtable、`--page-codec-session-memory-bytes`（默认 512 MiB）、`--index-artifact-load-memory-bytes`（默认 1 GiB+8 MiB）、`--index-provider-memory-bytes`（默认 2 GiB）、row-group/filter cache 和 transient group decode 都派生自 `--process-retained-memory-bytes`（默认 4 GiB）的同一个父池；codec session、cache miss、索引制品原始 bytes 与 Provider 解码/构建/apply 峰值都在实际分配前取得额度，snapshot/index pin 由最后 owner 释放。Engine State、调用方最终页/列/响应缓冲和其他 scratch 尚未全部接入父池，因此仍不能称为完整进程内存上限；精确边界见[架构与边界](docs/ARCHITECTURE.md)及[运维限制](docs/OPERATIONS.md)。
