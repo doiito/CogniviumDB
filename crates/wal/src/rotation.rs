@@ -12,10 +12,7 @@ use cognivium_resource_governor::{
     IoContext,
     stream_io::{GovernedReader, metadata_operation},
 };
-use std::{
-    fs::OpenOptions,
-    io::{Seek, SeekFrom},
-};
+use std::io::{Seek, SeekFrom};
 
 impl SegmentedWal {
     pub(crate) fn rotate(&mut self) -> Result<()> {
@@ -27,7 +24,14 @@ impl SegmentedWal {
         if seal_current && self.manifest.sealed.len() >= self.config.max_sealed_segments {
             return Err(limit("WAL sealed segment capacity exhausted"));
         }
-        let inventory = files::Inventory::read(&self.directory, &self.config)?;
+        let inventory = crate::namespace::inventory(
+            &self.directory,
+            &self.config,
+            crate::namespace::InventoryMode::Strict,
+            &self.device_io,
+            IoContext::commit_recovery(),
+            &self.namespace,
+        )?;
         inventory.admit_outputs(2, &self.config)?;
         let next_id = inventory.next_segment(self.manifest.current_segment_id)?;
         let next_generation = self
@@ -91,18 +95,25 @@ impl SegmentedWal {
                 return Err(limit("WAL digest changed admitted Manifest length"));
             }
             attempt.at(PublicationPhase::FileCreate);
-            let next_file = OpenOptions::new()
-                .create_new(true)
-                .read(true)
-                .write(true)
-                .open(files::segment_path(&self.directory, next_id))
-                .map_err(io_error)?;
+            let next_file = crate::namespace::create_new_file(
+                &files::segment_path(&self.directory, next_id),
+                true,
+                true,
+                &self.device_io,
+                context,
+                &self.namespace,
+            )?;
             self.hooks.hit(FaultPoint::NextFileCreated)?;
             attempt.at(PublicationPhase::FileSync);
             metadata_operation(&self.device_io, context, || next_file.sync_all())?;
             self.hooks.hit(FaultPoint::NextFileSynced)?;
             attempt.at(PublicationPhase::DirectorySync);
-            files::sync_directory(&self.directory, &self.device_io, context)?;
+            crate::namespace::sync_directory(
+                &self.directory,
+                &self.device_io,
+                context,
+                &self.namespace,
+            )?;
             self.hooks.hit(FaultPoint::NextDirectorySynced)?;
             manifest::publish(
                 &self.directory,
@@ -111,6 +122,7 @@ impl SegmentedWal {
                 &self.hooks,
                 &self.device_io,
                 context,
+                &self.namespace,
             )?;
             self.hooks.hit(FaultPoint::RotationBeforeInstall)?;
             self.file = next_file;

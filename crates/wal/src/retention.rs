@@ -2,12 +2,11 @@ use crate::{
     SegmentedWal, WalRetentionAnchor, WalRetentionPublication,
     faults::FaultPoint,
     files, manifest,
-    model::{corrupt, io_error, limit},
+    model::{corrupt, limit},
     recovery,
 };
 use cognivium_common::{Result, publication::PublicationPhase};
 use cognivium_resource_governor::{IoContext, stream_io::metadata_operation};
-use std::fs::OpenOptions;
 
 impl SegmentedWal {
     /// Atomically replace the retained WAL prefix with an already durable,
@@ -29,7 +28,14 @@ impl SegmentedWal {
         if anchor.commit_seq != self.last_seq {
             return Err(corrupt("retention anchor must equal the current WAL head"));
         }
-        let inventory = files::Inventory::read(&self.directory, &self.config)?;
+        let inventory = crate::namespace::inventory(
+            &self.directory,
+            &self.config,
+            crate::namespace::InventoryMode::Strict,
+            &self.device_io,
+            IoContext::commit_recovery(),
+            &self.namespace,
+        )?;
         inventory.admit_outputs(2, &self.config)?;
         let next_id = inventory.next_segment(self.manifest.current_segment_id)?;
         let generation = self
@@ -64,18 +70,25 @@ impl SegmentedWal {
             metadata_operation(&self.device_io, context, || self.file.sync_all())?;
             self.hooks.hit(FaultPoint::RetentionCurrentSynced)?;
             attempt.at(PublicationPhase::FileCreate);
-            let next_file = OpenOptions::new()
-                .create_new(true)
-                .read(true)
-                .write(true)
-                .open(files::segment_path(&self.directory, next_id))
-                .map_err(io_error)?;
+            let next_file = crate::namespace::create_new_file(
+                &files::segment_path(&self.directory, next_id),
+                true,
+                true,
+                &self.device_io,
+                context,
+                &self.namespace,
+            )?;
             self.hooks.hit(FaultPoint::RetentionNextFileCreated)?;
             attempt.at(PublicationPhase::FileSync);
             metadata_operation(&self.device_io, context, || next_file.sync_all())?;
             self.hooks.hit(FaultPoint::RetentionNextFileSynced)?;
             attempt.at(PublicationPhase::DirectorySync);
-            files::sync_directory(&self.directory, &self.device_io, context)?;
+            crate::namespace::sync_directory(
+                &self.directory,
+                &self.device_io,
+                context,
+                &self.namespace,
+            )?;
             self.hooks.hit(FaultPoint::RetentionDirectorySynced)?;
             manifest::publish(
                 &self.directory,
@@ -84,6 +97,7 @@ impl SegmentedWal {
                 &self.hooks,
                 &self.device_io,
                 context,
+                &self.namespace,
             )?;
             self.hooks.hit(FaultPoint::RetentionBeforeInstall)?;
             self.file = next_file;

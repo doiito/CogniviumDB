@@ -86,20 +86,29 @@ fn reclaim_removes_only_manifest_unreferenced_segments_and_syncs_namespace() {
             .all(|path| path.exists())
     );
     let active = wal.current_path();
+    let temporary = files::temporary_path(&wal.directory);
+    fs::write(&temporary, b"incomplete manifest").unwrap();
     let report = wal.reconcile_unreferenced_segments().unwrap();
     assert_eq!(
         report.deleted_segments as usize,
         publication.retired_segments.len()
     );
+    assert_eq!(report.deleted_temporaries, 1);
     assert_eq!(report.pending_segments, 0);
+    assert_eq!(report.pending_temporaries, 0);
     assert!(report.deleted_bytes > 0);
     assert!(active.exists());
+    assert!(!temporary.exists());
     assert!(
         publication
             .retired_segments
             .iter()
             .all(|path| !path.exists())
     );
+    let namespace = wal.namespace_snapshot();
+    assert_eq!(namespace.reconcile_validation_passes, 1);
+    assert_eq!(namespace.reconcile_mutation_passes, 1);
+    assert_eq!(namespace.deleted_temporaries, 1);
     wal.append(21, b"after-reclaim").unwrap();
     drop(wal);
     let (wal, frames) =

@@ -191,6 +191,13 @@ fn wal_capacity_rejects_all_commit_routes_without_consuming_state_or_key() {
             _ => String::new(),
         };
         let old = db.metrics().unwrap();
+        assert!(old.wal.namespace.inventory_scan_passes >= 2);
+        assert!(old.wal.namespace.inventory_entries >= 2);
+        assert!(old.wal.namespace.inventory_quanta >= 2);
+        assert!(old.wal.namespace.verified_opens >= 2);
+        assert_eq!(old.wal.namespace.reconcile_validation_passes, 1);
+        assert_eq!(old.wal.namespace.reconcile_mutation_passes, 1);
+        assert_eq!(old.wal.namespace.admission_failures, 0);
         let old_audits = db.audit("t", 0, 10_000).unwrap();
         let old_outbox = db.outbox("t", 0, 10_000).unwrap();
         let before = wal_bytes(directory.path());

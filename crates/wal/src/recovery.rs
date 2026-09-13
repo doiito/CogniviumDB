@@ -10,7 +10,7 @@ use cognivium_resource_governor::{
     stream_io::{GovernedReader, metadata_operation},
 };
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::File,
     io::{BufReader, Seek, SeekFrom},
     path::Path,
 };
@@ -21,12 +21,20 @@ pub(crate) struct Scanned {
     pub manifest_file: File,
 }
 
+pub(crate) struct OpenResources<'a> {
+    pub(crate) hooks: &'a Hooks,
+    pub(crate) health: &'a WalHealth,
+    pub(crate) governor: &'a DeviceIoGovernor,
+    pub(crate) namespace: &'a crate::namespace::WalNamespaceCounters,
+}
+
 pub(crate) fn scan(
     directory: &Path,
     config: &WalConfig,
     writable: bool,
     governor: &DeviceIoGovernor,
     context: IoContext,
+    namespace: &crate::namespace::WalNamespaceCounters,
 ) -> Result<Scanned> {
     let mut frames = Vec::new();
     let mut scanned = scan_with(
@@ -35,6 +43,7 @@ pub(crate) fn scan(
         writable,
         governor,
         context,
+        namespace,
         &mut |frame| {
             frames.push(frame);
             Ok(())
@@ -50,16 +59,31 @@ pub(crate) fn scan_with(
     writable: bool,
     governor: &DeviceIoGovernor,
     context: IoContext,
+    namespace: &crate::namespace::WalNamespaceCounters,
     visitor: &mut impl FnMut(crate::RecoveredFrame) -> Result<()>,
 ) -> Result<Scanned> {
-    files::Inventory::read(directory, config)?;
-    let (manifest, manifest_file) = manifest::read(directory, config, governor, context)?;
+    crate::namespace::inventory(
+        directory,
+        config,
+        crate::namespace::InventoryMode::Strict,
+        governor,
+        context,
+        namespace,
+    )?;
+    let (manifest, manifest_file) =
+        manifest::read(directory, config, governor, context, namespace)?;
     for segment in &manifest.sealed {
-        let file = files::open_regular(&files::segment_path(directory, segment.id), false)?;
-        if file.metadata().map_err(io_error)?.len() != segment.bytes {
+        let opened = crate::namespace::verified_open(
+            &files::segment_path(directory, segment.id),
+            false,
+            governor,
+            context,
+            namespace,
+        )?;
+        if opened.bytes != segment.bytes {
             return Err(corrupt("sealed WAL length mismatch"));
         }
-        let reader = GovernedReader::new(file, governor.clone(), context);
+        let reader = GovernedReader::new(opened.file, governor.clone(), context);
         let mut reader = DigestReader::new(BufReader::with_capacity(64 * 1024, reader));
         let (recovered, valid_len) = frame::visit(
             &mut reader,
@@ -83,11 +107,15 @@ pub(crate) fn scan_with(
             ));
         }
     }
-    let mut current = files::open_regular(
+    let opened = crate::namespace::verified_open(
         &files::segment_path(directory, manifest.current_segment_id),
         writable,
+        governor,
+        context,
+        namespace,
     )?;
-    let observed_current_bytes = current.metadata().map_err(io_error)?.len();
+    let mut current = opened.file;
+    let observed_current_bytes = opened.bytes;
     let (current_frames, valid_current_bytes) = {
         let reader = GovernedReader::new(&mut current, governor.clone(), context);
         frame::visit(
@@ -113,6 +141,7 @@ pub(crate) fn scan_with(
             recovered_head,
             valid_current_bytes,
             observed_current_bytes,
+            namespace: namespace.snapshot(),
         },
         current,
         manifest_file,
@@ -123,25 +152,41 @@ pub(crate) fn open(
     database_dir: &Path,
     config: &WalConfig,
     mode: OpenMode,
-    hooks: &Hooks,
-    health: &WalHealth,
-    governor: &DeviceIoGovernor,
+    resources: OpenResources<'_>,
     visitor: &mut impl FnMut(crate::RecoveredFrame) -> Result<()>,
 ) -> Result<Scanned> {
+    let OpenResources {
+        hooks,
+        health,
+        governor,
+        namespace,
+    } = resources;
     config.validate()?;
+    let context = IoContext::commit_recovery();
     if mode != OpenMode::Existing {
-        fs::create_dir_all(database_dir).map_err(io_error)?;
+        crate::namespace::create_directories(database_dir, governor, context, namespace)?;
     }
-    files::ensure_directory(database_dir)?;
+    crate::namespace::ensure_directory(database_dir, governor, context, namespace)?;
     let directory = database_dir.join("wal");
-    if mode != OpenMode::Existing && !directory.try_exists().map_err(io_error)? {
-        fs::create_dir(&directory).map_err(io_error)?;
+    if mode != OpenMode::Existing
+        && !crate::namespace::path_exists(&directory, governor, context, namespace)?
+    {
+        crate::namespace::create_directory(&directory, governor, context, namespace)?;
     }
-    let inventory = files::Inventory::read(&directory, config)?;
-    let has_manifest = directory
-        .join(files::MANIFEST_NAME)
-        .try_exists()
-        .map_err(io_error)?;
+    let inventory = crate::namespace::inventory(
+        &directory,
+        config,
+        crate::namespace::InventoryMode::Bootstrap,
+        governor,
+        context,
+        namespace,
+    )?;
+    let has_manifest = crate::namespace::path_exists(
+        &directory.join(files::MANIFEST_NAME),
+        governor,
+        context,
+        namespace,
+    )?;
     if !has_manifest {
         if mode == OpenMode::Existing {
             return Err(corrupt("active WAL Manifest is missing"));
@@ -151,8 +196,8 @@ pub(crate) fn open(
                 "missing WAL Manifest with nonempty or unrecognized files",
             ));
         }
-        inventory.admit_outputs(if inventory.segments.is_empty() { 2 } else { 1 }, config)?;
-        initialize(database_dir, config, hooks, health, governor)?;
+        inventory.admit_outputs(if inventory.segment_count == 0 { 2 } else { 1 }, config)?;
+        initialize(database_dir, config, hooks, health, governor, namespace)?;
     }
     let mut scanned = scan_with(
         &directory,
@@ -160,6 +205,7 @@ pub(crate) fn open(
         true,
         governor,
         IoContext::commit_recovery(),
+        namespace,
         visitor,
     )?;
     if mode == OpenMode::InitializeEmpty
@@ -182,9 +228,19 @@ pub(crate) fn open(
             scanned.manifest_file.sync_all()
         })?;
         hooks.hit(FaultPoint::OpenDirectorySync)?;
-        files::sync_directory(&directory, governor, IoContext::commit_recovery())?;
+        crate::namespace::sync_directory(
+            &directory,
+            governor,
+            IoContext::commit_recovery(),
+            namespace,
+        )?;
         hooks.hit(FaultPoint::OpenParentSync)?;
-        files::sync_directory(database_dir, governor, IoContext::commit_recovery())?;
+        crate::namespace::sync_directory(
+            database_dir,
+            governor,
+            IoContext::commit_recovery(),
+            namespace,
+        )?;
         if scanned.inspection.observed_current_bytes > scanned.inspection.valid_current_bytes {
             attempt.at(PublicationPhase::DataWrite);
             hooks.hit(FaultPoint::BeforeTruncate)?;
@@ -217,25 +273,39 @@ fn initialize(
     hooks: &Hooks,
     health: &WalHealth,
     governor: &DeviceIoGovernor,
+    namespace: &crate::namespace::WalNamespaceCounters,
 ) -> Result<()> {
     let directory = database_dir.join("wal");
     let bytes = manifest::encode(&WalManifest::empty(), config)?;
     let result = (|| {
         let mut attempt = health.fence.begin_io(PublicationPhase::FileCreate)?;
         let path = files::segment_path(&directory, 1);
-        let current = if path.try_exists().map_err(io_error)? {
-            let file = files::open_regular(&path, true)?;
-            if file.metadata().map_err(io_error)?.len() != 0 {
+        let current = if crate::namespace::path_exists(
+            &path,
+            governor,
+            IoContext::commit_recovery(),
+            namespace,
+        )? {
+            let opened = crate::namespace::verified_open(
+                &path,
+                true,
+                governor,
+                IoContext::commit_recovery(),
+                namespace,
+            )?;
+            if opened.bytes != 0 {
                 return Err(corrupt("nonempty initial WAL cannot be reused"));
             }
-            file
+            opened.file
         } else {
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(path)
-                .map_err(io_error)?
+            crate::namespace::create_new_file(
+                &path,
+                true,
+                true,
+                governor,
+                IoContext::commit_recovery(),
+                namespace,
+            )?
         };
         hooks.hit(FaultPoint::InitialFileCreated)?;
         attempt.at(PublicationPhase::FileSync);
@@ -243,8 +313,18 @@ fn initialize(
             current.sync_all()
         })?;
         hooks.hit(FaultPoint::InitialFileSynced)?;
-        files::sync_directory(&directory, governor, IoContext::commit_recovery())?;
-        files::sync_directory(database_dir, governor, IoContext::commit_recovery())?;
+        crate::namespace::sync_directory(
+            &directory,
+            governor,
+            IoContext::commit_recovery(),
+            namespace,
+        )?;
+        crate::namespace::sync_directory(
+            database_dir,
+            governor,
+            IoContext::commit_recovery(),
+            namespace,
+        )?;
         hooks.hit(FaultPoint::InitialDirectorySynced)?;
         manifest::publish(
             &directory,
@@ -253,6 +333,7 @@ fn initialize(
             hooks,
             governor,
             IoContext::commit_recovery(),
+            namespace,
         )?;
         attempt.complete();
         Ok(())

@@ -164,10 +164,17 @@ fn wal_legacy_upgrade_errors_unwinds_and_old_manifest_branches_preserve_prefix()
                 for path in [&directory, &rollback] {
                     let (mut reopened, frames) = SegmentedWal::open(path, 1024).unwrap();
                     assert_eq!(frames.len() as u64, head);
-                    let maximum_occupied = files::Inventory::read(&path.join("wal"), &config())
-                        .unwrap()
-                        .next_segment(reopened.manifest().current_segment_id)
-                        .unwrap();
+                    let maximum_occupied = crate::namespace::inventory(
+                        &path.join("wal"),
+                        &config(),
+                        crate::namespace::InventoryMode::Strict,
+                        reopened.device_io(),
+                        cognivium_resource_governor::IoContext::commit_recovery(),
+                        &reopened.namespace,
+                    )
+                    .unwrap()
+                    .next_segment(reopened.manifest().current_segment_id)
+                    .unwrap();
                     let legacy = reopened.manifest().format_version == 1;
                     reopened
                         .append(head + 1, b"retry after upgrade recovery")

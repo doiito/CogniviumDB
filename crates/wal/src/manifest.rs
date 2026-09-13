@@ -3,7 +3,7 @@ use crate::{
     faults::{FaultPoint, Hooks},
     files,
     frame::FrameVersion,
-    model::{corrupt, io_error, limit},
+    model::{corrupt, limit},
 };
 use cognivium_common::{
     Result, StableError,
@@ -13,10 +13,7 @@ use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext,
     stream_io::{metadata_operation, write_all},
 };
-use std::{
-    fs::{self, File, OpenOptions},
-    path::Path,
-};
+use std::{fs::File, path::Path};
 
 pub(crate) fn validate(manifest: &WalManifest, config: &WalConfig) -> Result<()> {
     if !matches!(manifest.format_version, 1..=3) {
@@ -150,9 +147,23 @@ pub(crate) fn read(
     config: &WalConfig,
     governor: &DeviceIoGovernor,
     context: IoContext,
+    namespace: &crate::namespace::WalNamespaceCounters,
 ) -> Result<(WalManifest, File)> {
-    let mut file = files::open_regular(&directory.join(files::MANIFEST_NAME), false)?;
-    let bytes = files::read_bounded(&mut file, config.max_manifest_bytes, governor, context)?;
+    let opened = crate::namespace::verified_open(
+        &directory.join(files::MANIFEST_NAME),
+        false,
+        governor,
+        context,
+        namespace,
+    )?;
+    let mut file = opened.file;
+    let bytes = files::read_bounded(
+        &mut file,
+        opened.bytes,
+        config.max_manifest_bytes,
+        governor,
+        context,
+    )?;
     let manifest: WalManifest = serde_json::from_slice(&bytes)
         .map_err(|error| StableError::new("MANIFEST_INVALID", error.to_string()))?;
     validate(&manifest, config)?;
@@ -166,14 +177,12 @@ pub(crate) fn publish(
     hooks: &Hooks,
     governor: &DeviceIoGovernor,
     context: IoContext,
+    namespace: &crate::namespace::WalNamespaceCounters,
 ) -> Result<()> {
     attempt.at(PublicationPhase::FileCreate);
     let temporary = files::temporary_path(directory);
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temporary)
-        .map_err(io_error)?;
+    let mut file =
+        crate::namespace::create_new_file(&temporary, false, true, governor, context, namespace)?;
     hooks.hit(FaultPoint::ManifestCreated)?;
     write_all(&mut file, bytes, governor, context)?;
     hooks.hit(FaultPoint::ManifestWritten)?;
@@ -182,12 +191,16 @@ pub(crate) fn publish(
     hooks.hit(FaultPoint::ManifestFileSynced)?;
     attempt.at(PublicationPhase::PointerReplace);
     hooks.hit(FaultPoint::BeforeReplace)?;
-    metadata_operation(governor, context, || {
-        fs::rename(temporary, directory.join(files::MANIFEST_NAME))
-    })?;
+    crate::namespace::replace(
+        &temporary,
+        &directory.join(files::MANIFEST_NAME),
+        governor,
+        context,
+        namespace,
+    )?;
     attempt.at(PublicationPhase::DirectorySync);
     hooks.hit(FaultPoint::ManifestReplaced)?;
-    files::sync_directory(directory, governor, context)?;
+    crate::namespace::sync_directory(directory, governor, context, namespace)?;
     attempt.at(PublicationPhase::MemoryInstall);
     hooks.hit(FaultPoint::ManifestDirectorySynced)?;
     Ok(())

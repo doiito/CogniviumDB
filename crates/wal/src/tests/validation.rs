@@ -243,6 +243,7 @@ fn wal_non_regular_and_noncanonical_names_are_rejected() {
         os::unix::{ffi::OsStringExt, fs::symlink},
     };
     for name in [
+        OsString::from("unknown"),
         OsString::from("WAL-1.log"),
         OsString::from("WAL-000000.log"),
         OsString::from_vec(vec![0xff]),

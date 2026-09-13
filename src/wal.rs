@@ -33,6 +33,7 @@ pub struct WalSnapshot {
     pub legacy_sealed_segments: usize,
     pub retention_anchor: Option<WalRetentionAnchor>,
     pub capacity: cognivium_wal::WalCapacitySnapshot,
+    pub namespace: cognivium_wal::WalNamespaceSnapshot,
     pub config: WalConfig,
 }
 
@@ -148,6 +149,7 @@ impl Wal {
                 .count(),
             retention_anchor: self.inner.retention_anchor().cloned(),
             capacity: self.inner.capacity_snapshot(),
+            namespace: self.inner.namespace_snapshot(),
             config: self.inner.config().clone(),
         }
     }

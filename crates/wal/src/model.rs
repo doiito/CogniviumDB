@@ -81,6 +81,7 @@ pub struct WalInspection {
     pub recovered_head: u64,
     pub valid_current_bytes: u64,
     pub observed_current_bytes: u64,
+    pub namespace: crate::WalNamespaceSnapshot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,8 +93,10 @@ pub struct WalRetentionPublication {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct WalReclaimReport {
     pub deleted_segments: u64,
+    pub deleted_temporaries: u64,
     pub deleted_bytes: u64,
     pub pending_segments: u64,
+    pub pending_temporaries: u64,
     pub directory_sync_pending: bool,
     pub last_error_code: Option<String>,
 }

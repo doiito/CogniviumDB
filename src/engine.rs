@@ -821,6 +821,7 @@ impl Database {
         metrics.wal_reclaim_pending.store(
             wal_reclaim
                 .pending_segments
+                .saturating_add(wal_reclaim.pending_temporaries)
                 .saturating_add(u64::from(wal_reclaim.directory_sync_pending)),
             Ordering::Relaxed,
         );

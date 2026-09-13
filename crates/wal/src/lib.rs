@@ -8,6 +8,7 @@ use cognivium_resource_governor::{DeviceIoGovernor, IoContext, IoGovernorConfig}
 use std::{
     fs::File,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 mod capacity;
@@ -17,6 +18,7 @@ mod files;
 mod frame;
 mod manifest;
 mod model;
+mod namespace;
 mod reclaim;
 mod recovery;
 mod retention;
@@ -30,6 +32,7 @@ pub use model::{
     RecoveredFrame, SegmentDescriptor, WalHealth, WalInspection, WalManifest, WalReclaimReport,
     WalRetentionAnchor, WalRetentionPublication,
 };
+pub use namespace::WalNamespaceSnapshot;
 
 #[derive(Debug)]
 pub struct SegmentedWal {
@@ -43,6 +46,7 @@ pub struct SegmentedWal {
     hooks: faults::Hooks,
     device_io: DeviceIoGovernor,
     capacity: capacity::WalCapacityState,
+    namespace: Arc<namespace::WalNamespaceCounters>,
 }
 
 impl SegmentedWal {
@@ -216,13 +220,17 @@ impl SegmentedWal {
         visitor: &mut impl FnMut(RecoveredFrame) -> Result<()>,
     ) -> Result<Self> {
         let health = WalHealth::default();
+        let namespace = Arc::new(namespace::WalNamespaceCounters::default());
         let scanned = recovery::open(
             database_dir,
             &config,
             mode,
-            &hooks,
-            &health,
-            &device_io,
+            recovery::OpenResources {
+                hooks: &hooks,
+                health: &health,
+                governor: &device_io,
+                namespace: &namespace,
+            },
             visitor,
         )?;
         let inspection = scanned.inspection;
@@ -237,6 +245,7 @@ impl SegmentedWal {
             hooks,
             device_io,
             capacity: capacity::WalCapacityState::default(),
+            namespace,
         })
     }
     /// Payload-aware callers may cross-check, but never override, the frame ordinal.
@@ -273,6 +282,9 @@ impl SegmentedWal {
     pub fn capacity_snapshot(&self) -> WalCapacitySnapshot {
         self.capacity.snapshot()
     }
+    pub fn namespace_snapshot(&self) -> WalNamespaceSnapshot {
+        self.namespace.snapshot()
+    }
     pub fn retention_anchor(&self) -> Option<&WalRetentionAnchor> {
         self.manifest.retention_anchor.as_ref()
     }
@@ -294,12 +306,14 @@ pub fn inspect_with_governor(
     device_io: &DeviceIoGovernor,
 ) -> Result<WalInspection> {
     config.validate()?;
+    let namespace = namespace::WalNamespaceCounters::default();
     Ok(recovery::scan(
         &database_dir.join("wal"),
         config,
         false,
         device_io,
         IoContext::maintenance(),
+        &namespace,
     )?
     .inspection)
 }
@@ -314,6 +328,7 @@ pub struct WalStreamInspection {
     pub recovered_head: u64,
     pub valid_current_bytes: u64,
     pub observed_current_bytes: u64,
+    pub namespace: WalNamespaceSnapshot,
 }
 
 /// Bounded, read-only frame traversal over a caller-pinned namespace. Callbacks
@@ -350,12 +365,14 @@ pub fn visit_with_governor_and_context(
     mut visitor: impl FnMut(RecoveredFrame) -> Result<()>,
 ) -> Result<WalStreamInspection> {
     config.validate()?;
+    let namespace = namespace::WalNamespaceCounters::default();
     let scanned = recovery::scan_with(
         &database_dir.join("wal"),
         config,
         false,
         device_io,
         context,
+        &namespace,
         &mut visitor,
     )?
     .inspection;
@@ -364,6 +381,7 @@ pub fn visit_with_governor_and_context(
         recovered_head: scanned.recovered_head,
         valid_current_bytes: scanned.valid_current_bytes,
         observed_current_bytes: scanned.observed_current_bytes,
+        namespace: namespace.snapshot(),
     })
 }
 
