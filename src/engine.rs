@@ -738,6 +738,7 @@ impl Database {
             &config.data_dir,
             &config.projection_migration,
             &resource_governor,
+            page_codecs.clone(),
         )?;
         if !has_format {
             initialize_directory(

@@ -1,6 +1,6 @@
 # Engine State 磁盘权威迁移验证记录
 
-状态：ADR-0113 的领域拆分和对象安全读取端口完成；ADR-0114 已批准 Knowledge 权威投影/迁移设计并完成 Observation、Evidence、Claim 在线原子投影；ADR-0115 的共通受治 external-sort 执行层和崩溃 orphan 协调 capability 完成；ADR-0116 的 epoch-2 两阶段有界历史迁移、Engine startup 接入和 source coverage proof 已实现；ADR-0117 的冻结计划/shape/耗时快照已公开；ADR-0118 的共通外排逐持久化边界 Error/unwind/exit 矩阵及上层 epoch-2 逐点进程退出恢复已实现；ADR-0119 的外排 operation-scoped logical-I/O 收据已接入。全量切读、完整迁移/physical-I/O 与硬件认证仍开放。
+状态：ADR-0113 的领域拆分和对象安全读取端口完成；ADR-0114 已批准 Knowledge 权威投影/迁移设计并完成 Observation、Evidence、Claim 在线原子投影；ADR-0115 的共通受治 external-sort 执行层和崩溃 orphan 协调 capability 完成；ADR-0116 的 epoch-2 两阶段有界历史迁移、Engine startup 接入和 source coverage proof 已实现；ADR-0117 的冻结计划/shape/耗时快照已公开；ADR-0118 的共通外排逐持久化边界 Error/unwind/exit 矩阵及上层 epoch-2 逐点进程退出恢复已实现；ADR-0119～0121 的 block-framed run、operation-scoped logical-I/O/codec 收据及显式 Adaptive runtime admission 已接入 Engine 迁移组合根。全量切读、完整迁移 physical-I/O、物理 HDD 与双原生硬件认证仍开放。
 
 日期：2026-09-13
 
@@ -36,6 +36,8 @@ ADR-0117 增加低频、一次安装的 `ProjectionMigrationStats`：区分未�
 
 ADR-0119 增加独立 `ExternalSortIoTelemetry` capability。run reader/writer 用局部 checked 计数，结束时一次合并，逐 record CRC/encode/decode 不增加共享 atomic 或锁；低频 metadata/sync 每边界计一次。完成收据报告 workspace 数据 logical read/write calls/bytes、seek/flush、metadata、file/directory sync、workspace/owner/run 生命周期及实际 live-run files/bytes peak。两阶段 transform 共享同一收据；迁移在最终 iterator 被 Storage 消费并触发 workspace cleanup 后才读取，强制 multi-pass 用例证明一个 workspace/owner、全部 run verified、除最终随 workspace 删除的一份 run 外逐项 remove、同步数和 pipeline peak 上界守恒。该证据不包含 DurableRecord source rescan、Storage publication、governor queue/service 或块设备 physical I/O，不能写成完整迁移 WA。
 
+ADR-0120/0121 把 format minor 1 block-framed Raw/LZ4/Zstandard run 接入同一生产 spill、merge、重开验证和二阶段 transform。计划按全部 Raw 冻结 scratch/final 容量，Adaptive 另在 namespace/source 前验证 codec/probe 并准入候选 buffer、一个 encoder 与共享 decoder session；文件 I/O 不持 decoder 锁。Engine 组合根为 event 和 physical plan 分别生成可复现 admission，将共享 `PageCodecRuntime` 显式传入 sorter/transform，并公开 block 大小、策略、decoded/persisted/candidate 上界、独立 main/session memory、两者 retained 总和及 writer/reader/probe/codec/fallback/双 CRC 收据。迁移成功前会复核上述计数及 encoded≤decoded；未知 codec 在创建 scratch 前拒绝。强制 multi-run/multi-pass Adaptive LZ4 的真实 epoch-2 review→promotion E2E 已通过四域历史、closure、coverage、workspace 和预算归零验证；默认配置仍为 Raw，不能把持久虚拟 ext4 功能测试写成物理 HDD 性能认证。
+
 ## 软件验证
 
 - `cargo check --workspace --all-features`：通过。
@@ -44,6 +46,8 @@ ADR-0119 增加独立 `ExternalSortIoTelemetry` capability。run reader/writer �
 - `cargo test --workspace --all-features`：通过；覆盖所有 workspace 单元、集成、进程故障、WAL/恢复包/checkpoint/backup、HTTP/SDK 和文档测试，需显式持久报告或旧 writer 的测试按既有约定 ignored。
 - `cargo test -p cognivium-external-sort --all-features` 及 strict Clippy：通过；17 项 unit、32-case Error/unwind 矩阵、16-case 独立 exit 矩阵和既有进程 orphan 测试覆盖 plan/format/golden/损坏、精确容量、持久工作目录、多轮归并、二阶段 transform、逻辑 I/O 精确 oracle、跨 run 重复、资源拒绝/释放、owner marker、先证后删和同根重做。
 - `cargo test --lib --features fault-injection engine::authority::tests::epoch2_process_exit_at_every_sort_and_reconcile_boundary_recovers -- --exact --test-threads=1`：通过；真实旧 coverage/checkpoint/WAL tail 在全部16个持久化边界退出后均恢复四域历史并发布一致 coverage。
+- `cargo test --all-features engine::authority::tests::epoch2_migration_rebuilds_review_promotion_closure_and_evidence_from_records -- --exact`：通过；实际 Engine 组合根以 16 KiB block、Adaptive LZ4、强制 multi-run/multi-pass 执行 event→physical transform，并复核 admission、codec/CRC 收据、coverage、scratch 与内存释放。
+- `cargo test --all-features engine::projection_migration::tests::database_open_rejects_unknown_migration_codec_before_scratch_io -- --exact`：通过；未注册 codec 在 `projection-scratch` 创建前失败关闭。
 - `scripts/check-architecture.sh`：通过；48 个受保护 handler 仍满足 pre-body 授权，依赖方向、安全核心和源码行数门禁通过。
 - `scripts/check-formal-docs.sh`：通过。
 - `git diff --check`：通过。

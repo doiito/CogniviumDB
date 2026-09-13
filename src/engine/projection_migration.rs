@@ -2,8 +2,10 @@
 
 use super::*;
 use cognivium_external_sort::{
-    ScratchLimits, ScratchReconcileReport, ScratchRoot, SortPlan, SortPolicy, SourceShape,
+    ExternalSortAdmissionPlan, RunCompression, ScratchLimits, ScratchReconcileReport, ScratchRoot,
+    SortPlan, SortPolicy, SourceShape,
 };
+use cognivium_page_codec::PageCodecRuntime;
 use cognivium_resource_governor::{IoContext, ResourceGovernor, ResourceGovernorConfig};
 use serde::Serialize;
 
@@ -15,19 +17,38 @@ pub struct ProjectionSortPlanStats {
     pub initial_runs: u32,
     pub merge_passes: u16,
     pub maximum_live_files: u32,
+    pub run_block_bytes: u32,
+    pub run_compression: RunCompression,
+    pub maximum_decoded_block_bytes: u64,
+    pub maximum_run_blocks: u64,
+    pub maximum_run_body_bytes: u64,
     pub maximum_operation_memory_bytes: u64,
+    pub admitted_main_memory_bytes: u64,
+    pub codec_session_bytes: u64,
+    pub maximum_encoded_candidate_bytes: u64,
+    pub maximum_persisted_encoded_block_bytes: u64,
     pub maximum_scratch_bytes: u64,
     pub maximum_final_bytes: u64,
 }
 
 impl ProjectionSortPlanStats {
-    pub(super) fn from_plan(plan: SortPlan) -> Result<Self> {
+    pub(super) fn from_admission(admission: ExternalSortAdmissionPlan) -> Result<Self> {
+        let plan = admission.sort;
         Ok(Self {
             digest: plan.digest().map_err(integration_corruption)?,
             initial_runs: plan.initial_runs,
             merge_passes: plan.merge_passes,
             maximum_live_files: plan.maximum_live_files,
+            run_block_bytes: plan.policy.run_block_bytes,
+            run_compression: plan.policy.run_compression,
+            maximum_decoded_block_bytes: plan.maximum_decoded_block_bytes,
+            maximum_run_blocks: plan.maximum_run_blocks,
+            maximum_run_body_bytes: plan.maximum_run_body_bytes,
             maximum_operation_memory_bytes: plan.maximum_operation_memory_bytes,
+            admitted_main_memory_bytes: admission.main_memory_bytes,
+            codec_session_bytes: admission.codec_session_bytes,
+            maximum_encoded_candidate_bytes: admission.maximum_encoded_candidate_bytes,
+            maximum_persisted_encoded_block_bytes: admission.maximum_persisted_encoded_block_bytes,
             maximum_scratch_bytes: plan.maximum_scratch_bytes,
             maximum_final_bytes: plan.maximum_final_bytes,
         })
@@ -45,7 +66,12 @@ pub struct ProjectionMigrationStats {
     pub event_plan: Option<ProjectionSortPlanStats>,
     pub physical_plan: Option<ProjectionSortPlanStats>,
     pub external_sort_io: Option<cognivium_external_sort::ExternalSortIoStats>,
+    /// Peak admission from the projection migration's dedicated main-memory pool.
     pub pipeline_memory_upper_bytes: u64,
+    /// Peak admission from the shared page-codec session pool.
+    pub pipeline_codec_session_upper_bytes: u64,
+    /// Checked sum of the main-memory and codec-session admission domains.
+    pub pipeline_retained_memory_upper_bytes: u64,
     pub pipeline_scratch_upper_bytes: u64,
     pub elapsed_micros: u64,
 }
@@ -111,6 +137,7 @@ pub(super) struct ProjectionMigrationRuntime {
     config: ProjectionMigrationConfig,
     scratch: ScratchRoot,
     memory: cognivium_common::SharedMemoryBudget,
+    page_codecs: PageCodecRuntime,
     reconciliation: ScratchReconcileReport,
     stats: Mutex<ProjectionMigrationStats>,
 }
@@ -120,7 +147,21 @@ impl ProjectionMigrationRuntime {
         data_dir: &Path,
         config: &ProjectionMigrationConfig,
         resources: &ResourceGovernor,
+        page_codecs: PageCodecRuntime,
     ) -> Result<Self> {
+        let empty_plan = SortPlan::build(
+            SourceShape {
+                records: 0,
+                key_bytes: 0,
+                value_bytes: 0,
+                maximum_key_bytes: 0,
+                maximum_value_bytes: 0,
+            },
+            config.sort_policy,
+        )
+        .map_err(integration_corruption)?;
+        ExternalSortAdmissionPlan::build(empty_plan, Some(&page_codecs))
+            .map_err(integration_corruption)?;
         let memory = resources
             .memory_pool(config.memory_hard_bytes)
             .map_err(resource_error)?;
@@ -146,6 +187,7 @@ impl ProjectionMigrationRuntime {
             config: config.clone(),
             scratch,
             memory,
+            page_codecs,
             reconciliation,
             stats: Mutex::new(ProjectionMigrationStats::default()),
         })
@@ -161,6 +203,10 @@ impl ProjectionMigrationRuntime {
 
     pub(super) fn memory(&self) -> &cognivium_common::SharedMemoryBudget {
         &self.memory
+    }
+
+    pub(super) fn page_codecs(&self) -> &PageCodecRuntime {
+        &self.page_codecs
     }
 
     pub(super) fn reconciliation(&self) -> ScratchReconcileReport {
@@ -252,6 +298,19 @@ mod tests {
         assert!(json.contains("projection_migration_execution"));
         assert!(json.contains("external_sort_io"));
         assert!(!json.contains(directory.path().to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn database_open_rejects_unknown_migration_codec_before_scratch_io() {
+        let directory = persistent_root();
+        let mut config = DatabaseConfig::new(directory.path());
+        config.projection_migration.sort_policy.run_compression = RunCompression::Adaptive {
+            codec: cognivium_external_sort::RunCodecKey::new(0x7777, 1),
+            probe: cognivium_page_codec::CompressionProbeKey::sampled_correlation(),
+            minimum_savings_bps: 1_250,
+        };
+        assert!(Database::open(config).is_err());
+        assert!(!directory.path().join(SCRATCH_DIRECTORY).exists());
     }
 
     #[test]

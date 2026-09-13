@@ -400,6 +400,13 @@ fn epoch2_migration_rebuilds_review_promotion_closure_and_evidence_from_records(
         .maximum_records_per_run = 1;
     config.projection_migration.sort_policy.fan_in = 2;
     config.projection_migration.sort_policy.io_buffer_bytes = 4 * 1024;
+    config.projection_migration.sort_policy.run_block_bytes = 16 * 1024;
+    config.projection_migration.sort_policy.run_compression =
+        cognivium_external_sort::RunCompression::Adaptive {
+            codec: cognivium_external_sort::RunCodecKey::lz4_fast(),
+            probe: cognivium_page_codec::CompressionProbeKey::sampled_correlation(),
+            minimum_savings_bps: 1_250,
+        };
     let db = Database::open(config.clone()).unwrap();
     let before = AuthorityRepository::capture_authority(&db.storage, 2, 1).unwrap();
     assert_eq!(
@@ -445,9 +452,31 @@ fn epoch2_migration_rebuilds_review_promotion_closure_and_evidence_from_records(
     assert!(event_plan.merge_passes >= 2);
     assert!(physical_plan.initial_runs >= 5);
     assert!(physical_plan.merge_passes >= 2);
+    assert_eq!(event_plan.run_block_bytes, 16 * 1024);
+    assert!(matches!(
+        event_plan.run_compression,
+        cognivium_external_sort::RunCompression::Adaptive { .. }
+    ));
+    assert!(event_plan.maximum_decoded_block_bytes >= event_plan.run_block_bytes as u64);
+    assert!(event_plan.maximum_run_blocks >= event_plan.initial_runs as u64);
+    assert!(event_plan.maximum_run_body_bytes > 0);
+    assert!(event_plan.admitted_main_memory_bytes >= event_plan.maximum_operation_memory_bytes);
+    assert!(event_plan.codec_session_bytes > 0);
+    assert!(
+        event_plan.maximum_encoded_candidate_bytes
+            >= event_plan.maximum_persisted_encoded_block_bytes
+    );
     assert_eq!(
         migration.pipeline_memory_upper_bytes,
-        event_plan.maximum_operation_memory_bytes + physical_plan.maximum_operation_memory_bytes
+        event_plan.admitted_main_memory_bytes + physical_plan.admitted_main_memory_bytes
+    );
+    assert_eq!(
+        migration.pipeline_codec_session_upper_bytes,
+        event_plan.codec_session_bytes + physical_plan.codec_session_bytes
+    );
+    assert_eq!(
+        migration.pipeline_retained_memory_upper_bytes,
+        migration.pipeline_memory_upper_bytes + migration.pipeline_codec_session_upper_bytes
     );
     assert_eq!(
         migration.pipeline_scratch_upper_bytes,
@@ -461,6 +490,10 @@ fn epoch2_migration_rebuilds_review_promotion_closure_and_evidence_from_records(
     assert_eq!(io.runs_removed + 1, io.runs_created);
     assert!(io.data_read_bytes > io.data_write_bytes);
     assert!(io.data_write_calls >= io.runs_created);
+    assert!(io.codec.probe_calls > 0);
+    assert!(io.codec.raw_blocks + io.codec.compressed_blocks > 0);
+    assert!(io.codec.raw_decode_blocks + io.codec.compressed_decode_blocks > 0);
+    assert!(io.codec.encoded_bytes <= io.codec.decoded_bytes);
     assert_eq!(io.file_sync_calls, io.runs_created + 1);
     assert!(
         io.peak_live_run_files <= event_plan.maximum_live_files + physical_plan.maximum_live_files

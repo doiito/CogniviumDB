@@ -1,6 +1,6 @@
 # ADR-0120：块式可扩展外排序 Run Codec
 
-- 状态：Raw block production path implemented；Adaptive production composition pending
+- 状态：Implemented；physical-HDD/cross-architecture certification pending
 - 日期：2026-09-13
 - 关联：ADR-0031、0048、0078、0114～0119；HDD 最终设计第 7、13～15、18 节
 
@@ -238,5 +238,12 @@ workspace；LZ4/Zstandard 均完成 multi-run spill/merge、完整重开、结�
 frame I/O 在 decoder 锁外完成。操作收据已分别累计 writer Raw/Compressed block、reader
 Raw/Compressed decode、logical encoded/decoded bytes、probe/codec/fallback、CRC 与最大 block，
 并通过生产 E2E 守恒。Adaptive 二阶段 transform 也已在 target memory/capacity/session 全部
-准入后才扫描 source，并证明两阶段 session 峰值、结果和释放守恒。扩展损坏矩阵和物理 HDD
-双架构 A/B 仍是下一实施项；在其完成并通过门禁前默认生产模式保持 Raw。
+准入后才扫描 source，并证明两阶段 session 峰值、结果和释放守恒。未知 codec 及重算 block
+header CRC、run BLAKE3/footer 后的 decoded CRC/record CRC 攻击均失败关闭。
+
+Engine epoch-2 投影迁移组合根现注入共享 `PageCodecRuntime`，分别为 event sort 和 physical-row
+transform 构建可复现 admission；迁移指标公开 block 策略、Raw 容量边界、候选编码上界、
+session 与 main-memory 准入，并在发布 coverage 前验证 writer/reader block、probe、codec、双 CRC
+及 encoded/decoded bytes 守恒。强制 multi-run/multi-pass 的 Adaptive LZ4 迁移 E2E 已覆盖
+review→promotion、四域历史、closure、coverage、scratch 清理及预算释放。默认仍为 Raw；物理
+HDD 30 对和原生 x86-64/ARM64 双向格式、正确性与性能 A/B 仍是发布硬门禁。

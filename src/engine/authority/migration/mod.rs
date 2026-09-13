@@ -1,6 +1,7 @@
 use super::*;
 use cognivium_external_sort::{
-    DuplicatePolicy, ExternalSorter, SortPlan, SortedOutput, SortedRecordMapper, TransformSink,
+    DuplicatePolicy, ExternalSortAdmissionPlan, ExternalSortRuntimeAdmission, ExternalSorter,
+    SortPlan, SortedOutput, SortedRecordMapper, TransformSink,
 };
 
 mod event;
@@ -78,7 +79,7 @@ pub(in crate::engine) fn migrate(
     }
     let started = std::time::Instant::now();
     let deadline = runtime.deadline();
-    let (events, event_plan, external_sort_io) = sorted_event_source(
+    let (events, event_admission, external_sort_io) = sorted_event_source(
         state.commit_seq,
         runtime,
         event_shape,
@@ -90,12 +91,23 @@ pub(in crate::engine) fn migrate(
     let mut policy = runtime.config().sort_policy;
     policy.duplicate_policy = DuplicatePolicy::Identical;
     let physical_plan = SortPlan::build(physical_shape, policy).map_err(integration_corruption)?;
-    let event_plan_stats = ProjectionSortPlanStats::from_plan(event_plan)?;
-    let physical_plan_stats = ProjectionSortPlanStats::from_plan(physical_plan)?;
-    let pipeline_memory_upper_bytes = event_plan
-        .maximum_operation_memory_bytes
-        .checked_add(physical_plan.maximum_operation_memory_bytes)
+    let physical_admission =
+        ExternalSortAdmissionPlan::build(physical_plan, Some(runtime.page_codecs()))
+            .map_err(integration_corruption)?;
+    let event_plan = event_admission.sort;
+    let event_plan_stats = ProjectionSortPlanStats::from_admission(event_admission)?;
+    let physical_plan_stats = ProjectionSortPlanStats::from_admission(physical_admission)?;
+    let pipeline_memory_upper_bytes = event_admission
+        .main_memory_bytes
+        .checked_add(physical_admission.main_memory_bytes)
         .ok_or_else(|| corrupt_message("projection pipeline memory plan overflows"))?;
+    let pipeline_codec_session_upper_bytes = event_admission
+        .codec_session_bytes
+        .checked_add(physical_admission.codec_session_bytes)
+        .ok_or_else(|| corrupt_message("projection pipeline codec session plan overflows"))?;
+    let pipeline_retained_memory_upper_bytes = pipeline_memory_upper_bytes
+        .checked_add(pipeline_codec_session_upper_bytes)
+        .ok_or_else(|| corrupt_message("projection pipeline retained-memory plan overflows"))?;
     let pipeline_scratch_upper_bytes = event_plan
         .maximum_scratch_bytes
         .checked_add(physical_plan.maximum_scratch_bytes)
@@ -104,9 +116,10 @@ pub(in crate::engine) fn migrate(
         projector: physical::PhysicalProjector::new(state.commit_seq, expected_source_digest)?,
     };
     let physical = events
-        .transform(
+        .transform_with_runtime(
             runtime.scratch(),
-            physical_plan,
+            ExternalSortRuntimeAdmission::new(physical_admission, runtime.page_codecs())
+                .map_err(integration_corruption)?,
             runtime.memory(),
             runtime.config().scratch_emergency_reserve_bytes,
             deadline,
@@ -142,6 +155,8 @@ pub(in crate::engine) fn migrate(
         physical_plan: Some(physical_plan_stats),
         external_sort_io: Some(external_sort_io),
         pipeline_memory_upper_bytes,
+        pipeline_codec_session_upper_bytes,
+        pipeline_retained_memory_upper_bytes,
         pipeline_scratch_upper_bytes,
         elapsed_micros,
     })?;
@@ -156,15 +171,18 @@ fn sorted_event_source(
     visit: &mut ValidatedHistoryVisitor<'_>,
 ) -> Result<(
     SortedOutput,
-    SortPlan,
+    ExternalSortAdmissionPlan,
     cognivium_external_sort::ExternalSortIoTelemetry,
 )> {
     let mut policy = runtime.config().sort_policy;
     policy.duplicate_policy = DuplicatePolicy::Identical;
     let plan = SortPlan::build(event_shape, policy).map_err(integration_corruption)?;
-    let mut sorter = ExternalSorter::create(
+    let admission = ExternalSortAdmissionPlan::build(plan, Some(runtime.page_codecs()))
+        .map_err(integration_corruption)?;
+    let mut sorter = ExternalSorter::create_with_runtime(
         runtime.scratch(),
-        plan,
+        admission,
+        runtime.page_codecs(),
         runtime.memory(),
         runtime.config().scratch_emergency_reserve_bytes,
     )
@@ -184,7 +202,7 @@ fn sorted_event_source(
     }
     Ok((
         sorter.finish().map_err(integration_corruption)?,
-        plan,
+        admission,
         telemetry,
     ))
 }
@@ -199,6 +217,58 @@ fn validate_external_sort_io(
         .maximum_live_files
         .checked_add(physical_plan.maximum_live_files)
         .ok_or_else(|| corrupt_message("projection pipeline live-file plan overflows"))?;
+    let codec = io.codec;
+    let writer_blocks = codec
+        .raw_blocks
+        .checked_add(codec.compressed_blocks)
+        .ok_or_else(|| corrupt_message("projection codec writer block count overflows"))?;
+    let reader_blocks = codec
+        .raw_decode_blocks
+        .checked_add(codec.compressed_decode_blocks)
+        .ok_or_else(|| corrupt_message("projection codec reader block count overflows"))?;
+    let crc_blocks = writer_blocks
+        .checked_add(reader_blocks)
+        .ok_or_else(|| corrupt_message("projection codec CRC block count overflows"))?;
+    let probe_work = codec
+        .probe_rejections
+        .checked_add(codec.codec_encode_calls)
+        .ok_or_else(|| corrupt_message("projection codec probe work count overflows"))?;
+    let encoded_work = codec
+        .compression_accepted
+        .checked_add(codec.compression_fallbacks)
+        .ok_or_else(|| corrupt_message("projection codec encode work count overflows"))?;
+    let adaptive_raw_blocks = codec
+        .probe_rejections
+        .checked_add(codec.compression_fallbacks)
+        .ok_or_else(|| corrupt_message("projection codec raw block count overflows"))?;
+    let compressed_crc_blocks = codec
+        .compressed_blocks
+        .checked_add(codec.compressed_decode_blocks)
+        .ok_or_else(|| corrupt_message("projection codec decoded CRC count overflows"))?;
+    let adaptive_work_valid = match event_plan.policy.run_compression {
+        cognivium_external_sort::RunCompression::Raw => {
+            physical_plan.policy.run_compression == event_plan.policy.run_compression
+                && codec.compressed_blocks == 0
+                && codec.compressed_decode_blocks == 0
+                && codec.probe_calls == 0
+                && codec.probe_rejections == 0
+                && codec.codec_encode_calls == 0
+                && codec.codec_encode_failures == 0
+                && codec.codec_decode_calls == 0
+                && codec.codec_decode_failures == 0
+                && codec.compression_accepted == 0
+                && codec.compression_fallbacks == 0
+        }
+        cognivium_external_sort::RunCompression::Adaptive { .. } => {
+            physical_plan.policy.run_compression == event_plan.policy.run_compression
+                && codec.probe_calls == probe_work
+                && codec.codec_encode_calls == encoded_work
+                && codec.raw_blocks == adaptive_raw_blocks
+                && codec.codec_decode_calls == codec.compressed_decode_blocks
+                && codec.codec_encode_failures == 0
+                && codec.codec_decode_failures == 0
+        }
+    };
     if io.workspaces_created != 1
         || io.workspaces_removed != 1
         || io.owner_markers_installed != 1
@@ -210,6 +280,13 @@ fn validate_external_sort_io(
         || io.data_write_bytes == 0
         || io.runs_created.checked_add(1) != Some(io.file_sync_calls)
         || io.directory_sync_calls < 3
+        || writer_blocks == 0
+        || reader_blocks <= writer_blocks
+        || codec.compressed_blocks != codec.compression_accepted
+        || codec.encoded_bytes > codec.decoded_bytes
+        || codec.encoded_crc_calls != crc_blocks
+        || codec.decoded_crc_calls != compressed_crc_blocks
+        || !adaptive_work_valid
     {
         return Err(corrupt_message(
             "projection external-sort I/O receipt violates its frozen plans",

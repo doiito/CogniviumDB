@@ -25,7 +25,8 @@ writer lock，迁移只有一个写者；迁移完成后该值只读，因此使
 - `attempted`、`completed`、`source_head` 与 source rescan 次数；
 - 阶段 A event 和阶段 B physical 的完整 `SourceShape`；
 - 两个可重复 `SortPlan` 的 digest、initial runs、merge passes、最大 live files；
-- 两个计划的 memory、scratch、final byte 上界，以及转换期间同时存活的合计上界；
+- 两个计划的 main-memory、codec-session、scratch、final byte 上界；转换期间分别公开主内存池、
+  共享 codec-session 池和两者 checked 总和，禁止跨资源域漏计或重复计费；
 - 从第二遍固定源读取开始，到 `augment_history` 返回成功为止的单调 wall time；
 - ADR-0119 定义的 operation-scoped external-sort logical-I/O 与实际 live-run 峰值；
 - coverage-only 的零业务 event 也必须产生明确的 B shape 和计划，不能记为未执行。
