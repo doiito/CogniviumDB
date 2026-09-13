@@ -15,7 +15,8 @@ pub use format::{RunReader, RunWriter, SortRecord, StreamingRunWriter};
 pub use namespace::{ScratchLimits, ScratchReconcileReport, ScratchRoot};
 pub use plan::{DuplicatePolicy, SortPlan, SortPolicy, SourceShape};
 pub use workspace::{
-    ExternalSorter, SortedOutput, SortedRecordMapper, SortedRecordVisitor, TransformSink,
+    ExternalSorter, SortedOutput, SortedOutputIterator, SortedRecordMapper, SortedRecordVisitor,
+    TransformSink,
 };
 
 use cognivium_common::StableError;

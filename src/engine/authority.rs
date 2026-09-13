@@ -1,7 +1,7 @@
 //! WAL-derived logical objects. Storage owns MVCC; this module owns domain
 //! identity, normalized payloads and the API's observed history boundaries.
 use super::*;
-use cognivium_storage_api::{HistoryMutation, PointBatchOptions, PreparedWrite, SnapshotReader};
+use cognivium_storage_api::{PointBatchOptions, PreparedWrite, SnapshotReader};
 
 #[cfg(test)]
 mod admission_tests;
@@ -17,7 +17,7 @@ mod write;
 
 pub(in crate::engine) use format::ProjectionSourceDigest as AuthorityProjectionSourceDigest;
 use format::*;
-pub(super) use migration::{migrate, needs_migration};
+pub(super) use migration::{MigrationEventShape, migrate, needs_migration, validate_coverage};
 use read::LocalAuthoritySnapshot;
 pub(super) use repository::{AuthorityReadSnapshot, AuthorityRepository};
 pub(super) use write::append_projection;

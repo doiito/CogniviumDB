@@ -16,7 +16,14 @@ pub(super) fn storage_record_batch(
             payload: serde_json::to_vec(record)?,
         }],
     };
-    authority::append_projection(record, authority, &mut batch.mutations, history_complete)?;
+    let coverage_source = if history_complete {
+        let mut source = authority.projection_source()?;
+        source.append_record(record)?;
+        Some(source.digest())
+    } else {
+        None
+    };
+    authority::append_projection(record, authority, &mut batch.mutations, coverage_source)?;
     Ok(batch)
 }
 

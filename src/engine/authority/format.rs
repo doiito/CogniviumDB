@@ -62,7 +62,6 @@ impl ProjectionSourceDigest {
         }
     }
 
-    #[allow(dead_code)] // Used by online coverage chaining at the epoch-2 cutover.
     pub(super) fn resume(head: u64, digest: [u8; 32]) -> Self {
         Self { head, digest }
     }
@@ -89,6 +88,13 @@ impl ProjectionSourceDigest {
         self.digest = *hasher.finalize().as_bytes();
         self.head = seq;
         Ok(())
+    }
+
+    pub(in crate::engine) fn append_record(&mut self, record: &DurableRecord) -> Result<()> {
+        let mut canonical = cognivium_common::stream_io::DigestWriter::default();
+        serde_json::to_writer(&mut canonical, record)?;
+        let (digest, _) = canonical.finish();
+        self.append_digest(record.commit_seq(), digest)
     }
 
     pub(in crate::engine) const fn head(self) -> u64 {
@@ -163,7 +169,24 @@ pub(super) fn decode_coverage_v2(bytes: &[u8]) -> Result<CoverageV2> {
     Ok(coverage)
 }
 
-#[allow(dead_code)] // Published only when the two-stage migration is wired atomically.
+pub(super) fn validate_coverage_row(
+    row: &cognivium_storage_api::SnapshotRow,
+    expected_head: u64,
+) -> Result<CoverageV2> {
+    let coverage = decode_coverage_v2(&row.payload)?;
+    if coverage.head != expected_head
+        || row.resource_id != coverage_v2_key(expected_head)
+        || row.commit_seq.0 != expected_head
+        || row.schema_version != 1
+        || row.type_url != "cognivium.object.coverage.v2"
+    {
+        return Err(corrupt_message(
+            "epoch-2 object projection coverage metadata is invalid",
+        ));
+    }
+    Ok(coverage)
+}
+
 pub(super) fn coverage_v2_mutation(head: u64, source_digest: [u8; 32]) -> Result<Mutation> {
     Ok(put(
         coverage_v2_key(head),
@@ -258,21 +281,21 @@ pub(super) struct Closure {
     pub(super) system_to: u64,
 }
 
-fn identity_digest(tenant: &str, id: &str) -> String {
+pub(super) fn identity_digest(tenant: &str, id: &str) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"cognivium.object.identity.v1\0");
     for field in [tenant, id] {
         hasher.update(&(field.len() as u64).to_le_bytes());
         hasher.update(field.as_bytes());
     }
-    hasher.finalize().to_hex().to_string()
+    *hasher.finalize().as_bytes()
 }
 
 pub(super) fn object_key<T: AuthorityObject>(tenant: &str, id: &str) -> ResourceId {
     ResourceId::parse(format!(
         "system:object:1:{}:{}",
         T::DOMAIN,
-        identity_digest(tenant, id)
+        blake3::Hash::from_bytes(identity_digest(tenant, id)).to_hex()
     ))
     .expect("fixed-size internal object key")
 }
@@ -281,7 +304,7 @@ pub(super) fn closure_key<T: AuthorityObject>(object: &T) -> ResourceId {
     ResourceId::parse(format!(
         "system:closed:1:{}:{}:{:020}",
         T::DOMAIN,
-        identity_digest(object.tenant(), object.id()),
+        blake3::Hash::from_bytes(identity_digest(object.tenant(), object.id())).to_hex(),
         object.system_from()
     ))
     .expect("fixed-size internal closure key")
@@ -328,6 +351,7 @@ pub(super) fn closure_mutation<T: AuthorityObject>(object: &T, end: u64) -> Resu
     ))
 }
 
+#[cfg(test)]
 pub(super) fn coverage_mutation(head: u64) -> Result<Mutation> {
     Ok(put(
         coverage_key(head),

@@ -29,7 +29,7 @@ fn sample(config: &DatabaseConfig, storage: &LocalStorage) -> (State, u64, Value
             cognivium_resource_governor::IoContext::commit_recovery(),
         )
         .unwrap();
-    let (state, stats) = proof.restore(config, &wal, storage).unwrap();
+    let (state, stats) = proof.restore(config, &wal, storage, None).unwrap();
     let ns = u64::try_from(start.elapsed().as_nanos()).unwrap();
     let io = before.zip(process_io_counters()).map(|(a,b)| json!({
         "storage_bytes":[b.storage_bytes[0].saturating_sub(a.storage_bytes[0]),b.storage_bytes[1].saturating_sub(a.storage_bytes[1])],

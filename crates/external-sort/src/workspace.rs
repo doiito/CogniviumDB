@@ -16,7 +16,23 @@ use crate::{
 };
 
 pub type SortedRecordVisitor<'a> = dyn FnMut(&[SortRecord]) -> Result<bool> + 'a;
-pub type SortedRecordMapper<'a> = dyn FnMut(&SortRecord, &mut TransformSink<'_>) -> Result<()> + 'a;
+
+pub trait SortedRecordMapper {
+    fn map(&mut self, source: &SortRecord, sink: &mut TransformSink<'_>) -> Result<()>;
+
+    fn finish(&mut self, _sink: &mut TransformSink<'_>) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl<F> SortedRecordMapper for F
+where
+    F: FnMut(&SortRecord, &mut TransformSink<'_>) -> Result<()>,
+{
+    fn map(&mut self, source: &SortRecord, sink: &mut TransformSink<'_>) -> Result<()> {
+        self(source, sink)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct RunMeta {
@@ -442,6 +458,15 @@ pub struct SortedOutput {
 }
 
 #[derive(Debug)]
+pub struct SortedOutputIterator {
+    _workspace: OwnedWorkspace,
+    reader: Option<RunReader<GovernedReader<File>>>,
+    deadline: Deadline,
+    _memory: MemoryReservation,
+    finished: bool,
+}
+
+#[derive(Debug)]
 pub struct TransformSink<'a> {
     sorter: &'a mut ExternalSorter,
 }
@@ -493,6 +518,36 @@ impl SortedOutput {
         Ok(())
     }
 
+    pub fn into_iter(self, deadline: Deadline) -> Result<SortedOutputIterator> {
+        deadline.check()?;
+        let SortedOutput {
+            plan,
+            workspace,
+            final_run,
+            _memory,
+        } = self;
+        let reader = final_run
+            .as_ref()
+            .map(|run| {
+                let file = metadata_operation(&workspace.governor, workspace.context, || {
+                    File::open(&run.path)
+                })?;
+                RunReader::open_with_deadline(
+                    GovernedReader::new(file, workspace.governor.clone(), workspace.context),
+                    plan,
+                    Some(deadline),
+                )
+            })
+            .transpose()?;
+        Ok(SortedOutputIterator {
+            _workspace: workspace,
+            reader,
+            deadline,
+            _memory,
+            finished: false,
+        })
+    }
+
     /// Maps an already sorted stream into a second independently sorted stream
     /// without releasing the crash-owned workspace between stages.
     pub fn transform(
@@ -502,7 +557,7 @@ impl SortedOutput {
         memory: &SharedMemoryBudget,
         emergency_reserve_bytes: u64,
         deadline: Deadline,
-        mapper: &mut SortedRecordMapper<'_>,
+        mapper: &mut dyn SortedRecordMapper,
     ) -> Result<SortedOutput> {
         let SortedOutput {
             plan: _source_plan,
@@ -538,7 +593,7 @@ impl SortedOutput {
                 let Some(record) = reader.next_record()? else {
                     break;
                 };
-                mapper(
+                mapper.map(
                     &record,
                     &mut TransformSink {
                         sorter: &mut sorter,
@@ -546,6 +601,9 @@ impl SortedOutput {
                 )?;
             }
         }
+        mapper.finish(&mut TransformSink {
+            sorter: &mut sorter,
+        })?;
         drop(source_reader);
         let mut output = sorter.finish()?;
         if let Some(source_run) = source_run {
@@ -553,6 +611,35 @@ impl SortedOutput {
         }
         drop(source_memory);
         Ok(output)
+    }
+}
+
+impl Iterator for SortedOutputIterator {
+    type Item = Result<SortRecord>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.finished {
+            return None;
+        }
+        if let Err(error) = self.deadline.check() {
+            self.finished = true;
+            return Some(Err(error));
+        }
+        let Some(reader) = self.reader.as_mut() else {
+            self.finished = true;
+            return None;
+        };
+        match reader.next_record() {
+            Ok(Some(record)) => Some(Ok(record)),
+            Ok(None) => {
+                self.finished = true;
+                None
+            }
+            Err(error) => {
+                self.finished = true;
+                Some(Err(error))
+            }
+        }
     }
 }
 
@@ -792,7 +879,7 @@ mod tests {
                 &memory,
                 0,
                 Deadline::after(Duration::from_secs(5)),
-                &mut |source, sink| {
+                &mut |source: &SortRecord, sink: &mut TransformSink<'_>| {
                     sink.push(SortRecord::new(
                         source.value().to_vec(),
                         source.key().to_vec(),
@@ -808,12 +895,12 @@ mod tests {
             second_plan.maximum_operation_memory_bytes as usize
         );
         let mut actual = Vec::new();
-        second
-            .visit(Deadline::after(Duration::from_secs(5)), &mut |batch| {
-                actual.extend(batch.iter().map(|item| item.key().to_vec()));
-                Ok(true)
-            })
+        let mut output = second
+            .into_iter(Deadline::after(Duration::from_secs(5)))
             .unwrap();
+        for item in output.by_ref() {
+            actual.push(item.unwrap().key().to_vec());
+        }
         assert_eq!(
             actual,
             [
@@ -825,7 +912,7 @@ mod tests {
                 b"x3".to_vec()
             ]
         );
-        drop(second);
+        drop(output);
         assert_eq!(memory.usage().used, 0);
         assert!(fs::read_dir(root.path()).unwrap().next().is_none());
     }

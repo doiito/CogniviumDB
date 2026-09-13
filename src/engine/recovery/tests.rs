@@ -448,7 +448,11 @@ fn replay_rejects_changed_records_before_storage_publication() {
     let storage = LocalStorage::open(target.path()).unwrap();
     assert_eq!(storage.head().unwrap().0, 0);
     let (wal, _) = Wal::open(target.path()).unwrap();
-    assert!(proof(&original).restore(&config, &wal, &storage).is_err());
+    assert!(
+        proof(&original)
+            .restore(&config, &wal, &storage, None)
+            .is_err()
+    );
     assert_eq!(
         storage.head().unwrap().0,
         0,

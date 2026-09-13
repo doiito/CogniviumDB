@@ -1,0 +1,341 @@
+//! Canonical identity-sorted events derived one durable record at a time.
+
+use super::super::*;
+use cognivium_external_sort::{SortRecord, SourceShape};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+const EVENT_MAGIC: &[u8; 8] = b"CGPMEV01";
+const EVENT_HEADER_BYTES: usize = 28;
+const EVENT_CRC_BYTES: usize = 4;
+const EVENT_KEY_BYTES: usize = 41;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ClaimTransitionEvent {
+    pub(super) tenant_id: String,
+    pub(super) claim_id: String,
+    pub(super) expected_system_from: u64,
+    pub(super) new_status: ClaimStatus,
+    pub(super) superseded_by: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum MigrationEvent {
+    Resource(ResourceObject),
+    Observation(Observation),
+    Evidence(Evidence),
+    Claim(Claim),
+    ClaimTransition(ClaimTransitionEvent),
+}
+
+impl MigrationEvent {
+    fn kind(&self) -> u8 {
+        match self {
+            Self::Resource(_) => 1,
+            Self::Observation(_) => 2,
+            Self::Evidence(_) => 3,
+            Self::Claim(_) | Self::ClaimTransition(_) => 4,
+        }
+    }
+
+    fn sequence(&self) -> u64 {
+        match self {
+            Self::Resource(value) => value.system_from,
+            Self::Observation(value) => value.commit_seq,
+            Self::Evidence(value) => value.commit_seq,
+            Self::Claim(value) => value.system_from,
+            Self::ClaimTransition(_) => 0,
+        }
+    }
+
+    fn identity(&self) -> (&str, &str) {
+        match self {
+            Self::Resource(value) => (&value.tenant_id, &value.id),
+            Self::Observation(value) => (&value.tenant_id, &value.id),
+            Self::Evidence(value) => (&value.tenant_id, &value.id),
+            Self::Claim(value) => (&value.tenant_id, &value.id),
+            Self::ClaimTransition(value) => (&value.tenant_id, &value.claim_id),
+        }
+    }
+
+    fn body(&self) -> Result<Vec<u8>> {
+        match self {
+            Self::Resource(value) => Ok(serde_json::to_vec(value)?),
+            Self::Observation(value) => Ok(serde_json::to_vec(value)?),
+            Self::Evidence(value) => Ok(serde_json::to_vec(value)?),
+            Self::Claim(value) => Ok(serde_json::to_vec(value)?),
+            Self::ClaimTransition(value) => Ok(serde_json::to_vec(value)?),
+        }
+    }
+
+    fn body_len(&self) -> Result<usize> {
+        let bytes = match self {
+            Self::Resource(value) => canonical_body_len(value)?,
+            Self::Observation(value) => canonical_body_len(value)?,
+            Self::Evidence(value) => canonical_body_len(value)?,
+            Self::Claim(value) => canonical_body_len(value)?,
+            Self::ClaimTransition(value) => canonical_body_len(value)?,
+        };
+        usize::try_from(bytes).map_err(|_| corrupt_message("migration event body exceeds usize"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::engine) struct MigrationEventShape {
+    records: u64,
+    key_bytes: u64,
+    value_bytes: u64,
+    maximum_value_bytes: u32,
+}
+
+impl MigrationEventShape {
+    pub(in crate::engine) fn observe(&mut self, record: &DurableRecord) -> Result<()> {
+        visit_record_events(record, &mut |event, seq| {
+            if seq == 0 {
+                return Err(corrupt_message("migration event commit sequence is zero"));
+            }
+            let value_bytes = EVENT_HEADER_BYTES
+                .checked_add(event.body_len()?)
+                .and_then(|bytes| bytes.checked_add(EVENT_CRC_BYTES))
+                .ok_or_else(|| corrupt_message("migration event envelope length overflows"))?;
+            self.records = self
+                .records
+                .checked_add(1)
+                .ok_or_else(|| corrupt_message("migration event count overflows"))?;
+            self.key_bytes = self
+                .key_bytes
+                .checked_add(EVENT_KEY_BYTES as u64)
+                .ok_or_else(|| corrupt_message("migration event key bytes overflow"))?;
+            self.value_bytes = self
+                .value_bytes
+                .checked_add(value_bytes as u64)
+                .ok_or_else(|| corrupt_message("migration event value bytes overflow"))?;
+            self.maximum_value_bytes = self.maximum_value_bytes.max(
+                u32::try_from(value_bytes)
+                    .map_err(|_| corrupt_message("migration event value exceeds u32"))?,
+            );
+            Ok(())
+        })
+    }
+
+    pub(in crate::engine) fn source_shape(self) -> SourceShape {
+        SourceShape {
+            records: self.records,
+            key_bytes: self.key_bytes,
+            value_bytes: self.value_bytes,
+            maximum_key_bytes: u32::from(self.records != 0) * EVENT_KEY_BYTES as u32,
+            maximum_value_bytes: self.maximum_value_bytes,
+        }
+    }
+}
+
+pub(super) fn encode_record_events(
+    record: &DurableRecord,
+    sink: &mut dyn FnMut(SortRecord) -> Result<()>,
+) -> Result<()> {
+    visit_record_events(record, &mut |event, seq| sink(encode(event, seq)?))
+}
+
+pub(super) fn decode(record: &SortRecord) -> Result<(u64, MigrationEvent)> {
+    let key = record.key();
+    let value = record.value();
+    if key.len() != EVENT_KEY_BYTES
+        || value.len() < EVENT_HEADER_BYTES + EVENT_CRC_BYTES
+        || &value[..8] != EVENT_MAGIC
+        || u16::from_le_bytes(value[8..10].try_into().expect("fixed event version")) != 1
+        || value[11..16] != [0; 5]
+    {
+        return Err(corrupt_message("migration event envelope is invalid"));
+    }
+    let kind = value[10];
+    if kind != key[0] {
+        return Err(corrupt_message(
+            "migration event kind disagrees with its key",
+        ));
+    }
+    let seq = u64::from_le_bytes(value[16..24].try_into().expect("fixed event sequence"));
+    let body_bytes = u32::from_le_bytes(value[24..28].try_into().expect("fixed body length"));
+    if seq == 0
+        || key[33..41] != seq.to_be_bytes()
+        || usize::try_from(body_bytes).ok()
+            != Some(value.len() - EVENT_HEADER_BYTES - EVENT_CRC_BYTES)
+        || cognivium_common::checksum::hash(&value[..value.len() - EVENT_CRC_BYTES])
+            != u32::from_le_bytes(
+                value[value.len() - EVENT_CRC_BYTES..]
+                    .try_into()
+                    .expect("fixed event CRC"),
+            )
+    {
+        return Err(corrupt_message(
+            "migration event sequence, length or CRC is invalid",
+        ));
+    }
+    let body = &value[EVENT_HEADER_BYTES..value.len() - EVENT_CRC_BYTES];
+    let event = match kind {
+        1 => MigrationEvent::Resource(decode_body(body)?),
+        2 => MigrationEvent::Observation(decode_body(body)?),
+        3 => MigrationEvent::Evidence(decode_body(body)?),
+        4 if body.first() == Some(&b'{') => decode_claim_event(body)?,
+        _ => return Err(corrupt_message("migration event kind is unknown")),
+    };
+    let (tenant, id) = event.identity();
+    if tenant.is_empty()
+        || id.is_empty()
+        || key[1..33] != identity_digest(tenant, id)
+        || event.sequence() != 0 && event.sequence() != seq
+    {
+        return Err(corrupt_message(
+            "migration event identity or logical sequence is invalid",
+        ));
+    }
+    Ok((seq, event))
+}
+
+fn decode_claim_event(body: &[u8]) -> Result<MigrationEvent> {
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(json_corruption)?;
+    if value.get("claim_id").is_some() {
+        Ok(MigrationEvent::ClaimTransition(
+            serde_json::from_value(value).map_err(json_corruption)?,
+        ))
+    } else {
+        Ok(MigrationEvent::Claim(
+            serde_json::from_value(value).map_err(json_corruption)?,
+        ))
+    }
+}
+
+fn decode_body<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
+    serde_json::from_slice(body).map_err(json_corruption)
+}
+
+fn canonical_body_len<T: Serialize>(value: &T) -> Result<u64> {
+    let mut writer = cognivium_common::stream_io::DigestWriter::default();
+    serde_json::to_writer(&mut writer, value)?;
+    let (_, bytes) = writer.finish();
+    Ok(bytes)
+}
+
+fn encode(event: MigrationEvent, seq: u64) -> Result<SortRecord> {
+    if seq == 0 {
+        return Err(corrupt_message("migration event commit sequence is zero"));
+    }
+    let kind = event.kind();
+    let (tenant, id) = event.identity();
+    if tenant.is_empty() || id.is_empty() || (event.sequence() != 0 && event.sequence() != seq) {
+        return Err(corrupt_message(
+            "migration event source identity or sequence is invalid",
+        ));
+    }
+    let body = event.body()?;
+    let total = EVENT_HEADER_BYTES
+        .checked_add(body.len())
+        .and_then(|bytes| bytes.checked_add(EVENT_CRC_BYTES))
+        .ok_or_else(|| corrupt_message("migration event envelope length overflows"))?;
+    u32::try_from(body.len()).map_err(|_| corrupt_message("migration event body exceeds u32"))?;
+    let mut value = Vec::new();
+    value
+        .try_reserve_exact(total)
+        .map_err(|_| corrupt_message("migration event allocation failed"))?;
+    value.extend_from_slice(EVENT_MAGIC);
+    value.extend_from_slice(&1_u16.to_le_bytes());
+    value.push(kind);
+    value.extend_from_slice(&[0; 5]);
+    value.extend_from_slice(&seq.to_le_bytes());
+    value.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    value.extend_from_slice(&body);
+    let crc = cognivium_common::checksum::hash(&value);
+    value.extend_from_slice(&crc.to_le_bytes());
+    let mut key = Vec::new();
+    key.try_reserve_exact(EVENT_KEY_BYTES)
+        .map_err(|_| corrupt_message("migration event key allocation failed"))?;
+    key.push(kind);
+    key.extend_from_slice(&identity_digest(tenant, id));
+    key.extend_from_slice(&seq.to_be_bytes());
+    SortRecord::new(key, value).map_err(integration_corruption)
+}
+
+fn visit_record_events(
+    record: &DurableRecord,
+    sink: &mut dyn FnMut(MigrationEvent, u64) -> Result<()>,
+) -> Result<()> {
+    let seq = record.commit_seq();
+    match record {
+        DurableRecord::Knowledge(record) => {
+            sink(MigrationEvent::Observation(record.observation.clone()), seq)?;
+            if let Some(evidence) = &record.evidence {
+                sink(MigrationEvent::Evidence(evidence.clone()), seq)?;
+            }
+            if let Some(claim) = &record.claim {
+                sink(MigrationEvent::Claim(claim.clone()), seq)?;
+            }
+        }
+        DurableRecord::Management(record) => {
+            if let ManagementOperation::ClaimTransition {
+                claim_id,
+                expected_system_from,
+                new_status,
+                superseded_by,
+                ..
+            } = &record.operation
+            {
+                sink(
+                    MigrationEvent::ClaimTransition(ClaimTransitionEvent {
+                        tenant_id: record.tenant_id.clone(),
+                        claim_id: claim_id.clone(),
+                        expected_system_from: *expected_system_from,
+                        new_status: *new_status,
+                        superseded_by: superseded_by.clone(),
+                    }),
+                    seq,
+                )?;
+            }
+        }
+        DurableRecord::Integration(record) => {
+            if let IntegrationOperation::UpsertResource { object }
+            | IntegrationOperation::DeleteResource { object } = &record.operation
+            {
+                sink(MigrationEvent::Resource(object.clone()), seq)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transition_event_has_an_architecture_stable_golden() {
+        let record = encode(
+            MigrationEvent::ClaimTransition(ClaimTransitionEvent {
+                tenant_id: "tenant-a".into(),
+                claim_id: "claim-1".into(),
+                expected_system_from: 7,
+                new_status: ClaimStatus::Expired,
+                superseded_by: Some("claim-2".into()),
+            }),
+            11,
+        )
+        .unwrap();
+        assert_eq!(record.key().len(), EVENT_KEY_BYTES);
+        assert_eq!(record.value().len(), 151);
+        assert_eq!(
+            *blake3::hash(record.key()).as_bytes(),
+            [
+                34, 234, 75, 250, 158, 16, 140, 106, 110, 44, 221, 234, 188, 60, 21, 249, 79, 126,
+                102, 20, 162, 120, 233, 71, 126, 114, 170, 227, 95, 34, 91, 178,
+            ]
+        );
+        assert_eq!(
+            *blake3::hash(record.value()).as_bytes(),
+            [
+                117, 200, 61, 127, 179, 51, 27, 120, 111, 84, 200, 139, 193, 95, 179, 109, 9, 57,
+                114, 52, 109, 60, 255, 81, 221, 5, 36, 226, 228, 44, 68, 150,
+            ]
+        );
+        let (sequence, decoded) = decode(&record).unwrap();
+        assert_eq!(sequence, 11);
+        assert!(matches!(decoded, MigrationEvent::ClaimTransition(_)));
+    }
+}

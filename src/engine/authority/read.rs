@@ -231,6 +231,27 @@ impl LocalAuthoritySnapshot {
 }
 
 impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
+    fn projection_source(&self) -> Result<ProjectionSourceDigest> {
+        if self.requested != self.observed_head {
+            return Err(Error::Conflict(
+                "projection source requires the current durable head".into(),
+            ));
+        }
+        if self.observed_head == 0 {
+            return Ok(ProjectionSourceDigest::empty());
+        }
+        let row = self
+            .objects
+            .get_row(&coverage_v2_key(self.observed_head))
+            .map_err(storage_error)?
+            .ok_or_else(|| corrupt_message("current authority snapshot has no epoch-2 coverage"))?;
+        let coverage = validate_coverage_row(&row, self.observed_head)?;
+        Ok(ProjectionSourceDigest::resume(
+            coverage.head,
+            coverage.source_digest,
+        ))
+    }
+
     fn observation(&self, tenant: &str, id: &str) -> Result<Observation> {
         self.get(tenant, id)?.ok_or(Error::NotFound)
     }

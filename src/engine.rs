@@ -770,7 +770,8 @@ impl Database {
             )
         })
         .map_err(index_error)?;
-        let (state, recovery_stats) = proof.restore(&config, &wal, &storage)?;
+        let (state, recovery_stats) =
+            proof.restore(&config, &wal, &storage, Some(&projection_migration))?;
         let artifact_recovery =
             reconcile_reclaimed_artifacts(&state, &artifact_store, None).map_err(index_error)?;
         let paged_vector_resources = PagedVectorResources {

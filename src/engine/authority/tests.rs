@@ -236,6 +236,145 @@ fn record_only_base_run_and_wal_tail_migrate_all_history_idempotently() {
 }
 
 #[test]
+fn epoch2_migration_rebuilds_review_promotion_closure_and_evidence_from_records() {
+    let source = tempfile::Builder::new()
+        .prefix(".cognivium-epoch2-source-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let mut input = observation();
+    input.confidence = 0.1;
+    let source_db = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    let staged = source_db.ingest("tenant", "stage", input).unwrap();
+    let promoted = source_db
+        .promote(
+            "tenant",
+            &staged.external_observation_id,
+            "promote",
+            &PromotionRequest {
+                expected_commit_seq: 1,
+                reviewer: "reviewer".into(),
+                reason: "verified".into(),
+            },
+        )
+        .unwrap();
+    drop(source_db);
+
+    let target = tempfile::Builder::new()
+        .prefix(".cognivium-epoch2-target-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    legacy_copy(source.path(), target.path(), 1, false);
+    let mut config = DatabaseConfig::new(target.path());
+    config.projection_migration.sort_policy.run_memory_bytes = 64 * 1024;
+    config
+        .projection_migration
+        .sort_policy
+        .maximum_records_per_run = 1;
+    config.projection_migration.sort_policy.fan_in = 2;
+    config.projection_migration.sort_policy.io_buffer_bytes = 4 * 1024;
+    let db = Database::open(config.clone()).unwrap();
+    let before = AuthorityRepository::capture_authority(&db.storage, 2, 1).unwrap();
+    assert_eq!(
+        before
+            .observation("tenant", &staged.external_observation_id)
+            .unwrap()
+            .status,
+        ObservationStatus::ReviewRequired
+    );
+    let after = AuthorityRepository::capture_authority(&db.storage, 2, 2).unwrap();
+    assert_eq!(
+        after
+            .observation("tenant", &staged.external_observation_id)
+            .unwrap()
+            .status,
+        ObservationStatus::Committed
+    );
+    let claim = after.claims("tenant", 1, 1).unwrap().pop().unwrap();
+    assert_eq!(claim.id, promoted.claim_ids[0]);
+    assert!(after.evidence("tenant", &claim.evidence_ids[0]).is_ok());
+    let coverage = db
+        .storage
+        .snapshot(CommitSeq(2))
+        .unwrap()
+        .get_row(&coverage_v2_key(2))
+        .unwrap()
+        .unwrap();
+    assert_eq!(decode_coverage_v2(&coverage.payload).unwrap().head, 2);
+    let metrics = db.metrics().unwrap();
+    let migration_memory = metrics.projection_migration_memory;
+    assert_eq!(migration_memory.used, 0);
+    assert!(migration_memory.peak >= 512 * 1024);
+    assert!(metrics.resource_governor.device_io.capacity.admissions >= 2);
+    assert!(
+        fs::read_dir(target.path().join("projection-scratch"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    drop(db);
+
+    let reopened = Database::open(config).unwrap();
+    assert!(!needs_migration(&reopened.storage, 2).unwrap());
+}
+
+#[test]
+fn valid_crc_coverage_with_the_wrong_source_digest_fails_recovery_closed() {
+    let source = tempfile::tempdir().unwrap();
+    let source_db = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    source_db
+        .upsert_resource("tenant", "write", &request("r", None, "urn:value"))
+        .unwrap();
+    drop(source_db);
+    let (_, mut records) = Wal::open(source.path()).unwrap();
+    let record = records.remove(0);
+
+    let target = tempfile::tempdir().unwrap();
+    drop(Database::open(DatabaseConfig::new(target.path())).unwrap());
+    let (mut wal, _) = Wal::open(target.path()).unwrap();
+    wal.append(&record).unwrap();
+    drop(wal);
+    let storage = LocalStorage::open(target.path()).unwrap();
+    let authority = AuthorityRepository::capture_authority(&storage, 0, 0).unwrap();
+    let mut batch = storage_record_batch(&record, true, authority.as_ref()).unwrap();
+    let marker = batch
+        .mutations
+        .iter_mut()
+        .find(|mutation| mutation.resource_id == coverage_v2_key(1))
+        .unwrap();
+    let mut coverage = decode_coverage_v2(&marker.payload).unwrap();
+    let mut independently_computed = ProjectionSourceDigest::empty();
+    independently_computed.append_record(&record).unwrap();
+    assert_eq!(coverage.source_digest, independently_computed.digest());
+    coverage.source_digest[0] ^= 0x80;
+    marker.payload = encode_coverage_v2(coverage).unwrap();
+    let prepared = storage.prepare(&batch).unwrap();
+    storage
+        .publish(
+            prepared,
+            CommitReceipt {
+                commit_seq: CommitSeq(1),
+                durable_lsn: 1,
+            },
+        )
+        .unwrap();
+    storage.flush_delta().unwrap();
+    let stored = storage
+        .snapshot(CommitSeq(1))
+        .unwrap()
+        .get_row(&coverage_v2_key(1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        decode_coverage_v2(&stored.payload).unwrap().source_digest,
+        coverage.source_digest
+    );
+    drop(storage);
+
+    let error = Database::open(DatabaseConfig::new(target.path())).unwrap_err();
+    assert!(matches!(error, Error::Corruption { .. }), "{error:?}");
+}
+
+#[test]
 fn migration_rejects_existing_conflicts_without_overwriting_manifest() {
     let source = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(source.path())).unwrap();
@@ -314,7 +453,7 @@ fn object_keys_bind_domain_tenant_and_length_delimited_identity() {
 }
 
 #[test]
-fn coverage_keys_do_not_accumulate_a_global_mvcc_history_and_legacy_marker_is_not_proof() {
+fn epoch2_coverage_is_per_head_and_legacy_global_marker_is_not_proof() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     populate(&db);
@@ -322,11 +461,11 @@ fn coverage_keys_do_not_accumulate_a_global_mvcc_history_and_legacy_marker_is_no
         .storage
         .snapshot(CommitSeq(5))
         .unwrap()
-        .scan_type("cognivium.object.coverage.v1")
+        .scan_type("cognivium.object.coverage.v2")
         .unwrap();
     assert_eq!(rows.len(), 5);
     for seq in 1..=5 {
-        assert!(rows.iter().any(|(key, _)| *key == coverage_key(seq)));
+        assert!(rows.iter().any(|(key, _)| *key == coverage_v2_key(seq)));
     }
     let legacy = tempfile::tempdir().unwrap();
     let storage = LocalStorage::open(legacy.path()).unwrap();
@@ -365,13 +504,10 @@ fn previous_global_coverage_layout_migrates_without_conflicting_with_existing_ob
         wal.append(&record).unwrap();
         let seq = record.commit_seq();
         let authority = AuthorityRepository::capture_authority(&storage, seq - 1, seq - 1).unwrap();
-        let mut batch = storage_record_batch(&record, true, authority.as_ref()).unwrap();
-        for mutation in &mut batch.mutations {
-            if mutation.resource_id == coverage_key(seq) {
-                mutation.resource_id =
-                    ResourceId::parse("system:object-projection:1:coverage").unwrap();
-            }
-        }
+        let mut batch = storage_record_batch(&record, false, authority.as_ref()).unwrap();
+        let mut marker = coverage_mutation(seq).unwrap();
+        marker.resource_id = ResourceId::parse("system:object-projection:1:coverage").unwrap();
+        batch.mutations.push(marker);
         let prepared = storage.prepare(&batch).unwrap();
         storage
             .publish(
@@ -496,6 +632,10 @@ impl AuthorityRepository for EmptyAuthorityRepository {
 }
 
 impl AuthorityReadSnapshot for EmptyAuthoritySnapshot {
+    fn projection_source(&self) -> Result<ProjectionSourceDigest> {
+        Ok(ProjectionSourceDigest::empty())
+    }
+
     fn observation(&self, _tenant: &str, _id: &str) -> Result<Observation> {
         Err(Error::NotFound)
     }

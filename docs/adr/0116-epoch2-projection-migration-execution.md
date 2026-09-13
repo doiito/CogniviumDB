@@ -1,6 +1,6 @@
 # ADR-0116：epoch-2 权威投影迁移执行细节
 
-- 状态：Approved for implementation
+- 状态：Implemented core；认证门禁开放
 - 日期：2026-09-13
 - 关联：ADR-0114、ADR-0115；HDD 最终设计第 7、9、13、15、16、18 节
 
@@ -92,9 +92,11 @@ head 为零时没有 coverage row，且迁移为空操作。
   -> LocalStorage::augment_history
 ```
 
-阶段 A 的 event 是版本化 canonical 二进制枚举：Resource full version、Observation full
-version、Evidence full version、Claim create、Claim transition。排序 key 使用域标签、稳定
-identity digest 和 big-endian commit，保证同 identity 时间相邻；value 保存事件及源 commit。
+阶段 A 的 event 使用固定字节序的版本化二进制 envelope，body 是由受控结构体生成且读取时
+拒绝未知字段的 canonical JSON；枚举包含 Resource full version、Observation full version、
+Evidence full version、Claim create、Claim transition。排序 key 使用域标签、稳定 identity
+digest 和 big-endian commit，保证同 identity 时间相邻；value 保存事件及源 commit、明确长度
+和独立 IEEE CRC。该 event 只是可丢弃的内部 scratch 格式，不构成长期数据库兼容接口。
 阶段 A 只在当前 group 保留一个已规范化对象：
 
 - Resource replacement 关闭完全匹配的前一版本；version、tenant、ID、commit 必须连续满足
@@ -113,8 +115,9 @@ identity digest 和 big-endian commit，保证同 identity 时间相邻；value 
 而 value 不同必须在 Manifest 发布前失败。
 
 通用 external-sort 增加“同一受管 workspace 内的有界二级转换”能力。容量计划是 A 最终 run
-存活期间 B 的 initial/merge 峰值之和，内存计划是两个计划的最大值加转换 group envelope，
-不是同时各自占满的简单乐观复用。B 成功后才删除 A；任何失败由 workspace drop 回收全部。
+存活期间 B 的 initial/merge 峰值之和；转换期间同时持有 A 与 B 各自冻结计划的完整内存
+reservation，不做未经证明的缓冲复用。B 成功且重开验证后才删除 A；任何失败由 workspace
+drop 回收全部。
 空事件源跳过 A，但仍通过 B 发布唯一 coverage。
 
 ## 精确准入与可重复来源

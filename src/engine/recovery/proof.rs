@@ -60,6 +60,7 @@ pub struct RecoveryStats {
     pub recovery_pack_scan_passes: u64,
     pub canonical_bytes_hashed: u64,
     pub projection_source_digest: Digest,
+    pub projection_event_shape: cognivium_external_sort::SourceShape,
     pub canonical_buffer_bytes: usize,
     pub proof_memory_charged_bytes: usize,
     pub proof_memory_peak_bytes: usize,
@@ -420,6 +421,7 @@ impl RecoveryProof {
         config: &DatabaseConfig,
         wal: &Wal,
         storage: &LocalStorage,
+        migration_runtime: Option<&ProjectionMigrationRuntime>,
     ) -> Result<(State, RecoveryStats)> {
         let head = storage.head().map_err(storage_error)?.0;
         self.checkpoint(
@@ -432,6 +434,7 @@ impl RecoveryProof {
         let migrate = authority::needs_migration(storage, head)?;
         let mut state = State::default();
         let mut projection_source = authority::AuthorityProjectionSourceDigest::empty();
+        let mut projection_events = authority::MigrationEventShape::default();
         if let Some(descriptor) = self.pack.clone() {
             let page_codecs = self.page_codecs.clone();
             let namespace_counters = self.namespace_counters.clone();
@@ -453,6 +456,9 @@ impl RecoveryProof {
                     let digest = self.fingerprint(&record)?;
                     self.matches(physical_seq, &digest)?;
                     projection_source.append_digest(physical_seq, digest)?;
+                    if migrate {
+                        projection_events.observe(&record)?;
+                    }
                     apply_durable_record(&mut state, record)
                 },
             )?;
@@ -470,6 +476,9 @@ impl RecoveryProof {
                 let digest = self.fingerprint(&record)?;
                 self.matches(seq, &digest)?;
                 projection_source.append_digest(seq, digest)?;
+                if migrate {
+                    projection_events.observe(&record)?;
+                }
                 if seq > head {
                     publish_storage_record(storage, &record, !migrate)?;
                 }
@@ -485,8 +494,36 @@ impl RecoveryProof {
         }
         memory_ttl::verify_expiration_projection(&state)?;
         if migrate {
-            authority::migrate(storage, &state)?;
+            let migration_runtime = migration_runtime.ok_or_else(|| {
+                corrupt_message("projection migration runtime is unavailable during recovery")
+            })?;
+            let expected = wal.snapshot();
+            let page_codecs = self.page_codecs.clone();
+            let namespace_counters = self.namespace_counters.clone();
+            let mut visit = |visitor: &mut dyn FnMut(DurableRecord) -> Result<()>| {
+                super::visit_validated_records(
+                    config,
+                    &expected,
+                    super::HistoryResources {
+                        device_io: wal.device_io(),
+                        recovery_memory: wal.recovery_memory(),
+                        context: IoContext::maintenance(),
+                        page_codecs: &page_codecs,
+                        namespace_counters: namespace_counters.as_deref(),
+                    },
+                    visitor,
+                )
+            };
+            authority::migrate(
+                storage,
+                &state,
+                migration_runtime,
+                projection_events.source_shape(),
+                projection_source.digest(),
+                &mut visit,
+            )?;
         }
+        authority::validate_coverage(storage, validated_head, projection_source.digest())?;
         self.complete_verification();
         let proof_memory = self.memory.snapshot();
         let stats = RecoveryStats {
@@ -509,6 +546,7 @@ impl RecoveryProof {
             recovery_pack_scan_passes: u64::from(self.pack.is_some()) * 2,
             canonical_bytes_hashed: self.canonical_bytes,
             projection_source_digest: Digest::from_blake3_bytes(projection_source.digest()),
+            projection_event_shape: projection_events.source_shape(),
             canonical_buffer_bytes: CANONICAL_BUFFER_BYTES,
             proof_memory_charged_bytes: proof_memory.memory.used,
             proof_memory_peak_bytes: proof_memory.memory.peak,

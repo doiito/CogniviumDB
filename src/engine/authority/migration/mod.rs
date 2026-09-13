@@ -1,0 +1,201 @@
+use super::*;
+use cognivium_external_sort::{
+    DuplicatePolicy, ExternalSorter, SortPlan, SortedOutput, SortedRecordMapper, TransformSink,
+};
+
+mod event;
+mod physical;
+pub(in crate::engine) use event::MigrationEventShape;
+
+pub(in crate::engine) fn needs_migration(storage: &LocalStorage, head: u64) -> Result<bool> {
+    if head == 0 {
+        return Ok(false);
+    }
+    let snapshot = storage.snapshot(CommitSeq(head)).map_err(storage_error)?;
+    if let Some(row) = snapshot
+        .get_row(&coverage_v2_key(head))
+        .map_err(storage_error)?
+    {
+        let _ = validate_coverage_row(&row, head)?;
+        return Ok(false);
+    }
+    let Some(row) = snapshot
+        .get_row(&coverage_key(head))
+        .map_err(storage_error)?
+    else {
+        return Ok(true);
+    };
+    let coverage: Coverage = serde_json::from_slice(&row.payload).map_err(json_corruption)?;
+    if coverage.version != 1
+        || coverage.head == 0
+        || coverage.head != head
+        || row.commit_seq.0 != coverage.head
+        || row.schema_version != 1
+        || row.type_url != "cognivium.object.coverage.v1"
+    {
+        return Err(corrupt_message(
+            "object projection coverage is incompatible or ahead of head",
+        ));
+    }
+    Ok(true)
+}
+
+pub(in crate::engine) fn validate_coverage(
+    storage: &LocalStorage,
+    head: u64,
+    expected_source_digest: [u8; 32],
+) -> Result<()> {
+    if head == 0 {
+        return Ok(());
+    }
+    let snapshot = storage.snapshot(CommitSeq(head)).map_err(storage_error)?;
+    let row = snapshot
+        .get_row(&coverage_v2_key(head))
+        .map_err(storage_error)?
+        .ok_or_else(|| corrupt_message("epoch-2 coverage is missing after migration"))?;
+    let coverage = validate_coverage_row(&row, head)?;
+    if coverage.source_digest != expected_source_digest {
+        return Err(corrupt_message(
+            "epoch-2 coverage source digest disagrees with recovery proof",
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::engine) type ValidatedHistoryVisitor<'a> =
+    dyn FnMut(&mut dyn FnMut(DurableRecord) -> Result<()>) -> Result<()> + 'a;
+
+pub(in crate::engine) fn migrate(
+    storage: &LocalStorage,
+    state: &State,
+    runtime: &ProjectionMigrationRuntime,
+    event_shape: cognivium_external_sort::SourceShape,
+    expected_source_digest: [u8; 32],
+    visit: &mut ValidatedHistoryVisitor<'_>,
+) -> Result<()> {
+    if state.commit_seq == 0 {
+        return Ok(());
+    }
+    let deadline = runtime.deadline();
+    let events = sorted_event_source(
+        state.commit_seq,
+        runtime,
+        event_shape,
+        expected_source_digest,
+        visit,
+    )?;
+    let physical_shape =
+        physical_shape(&events, state.commit_seq, expected_source_digest, deadline)?;
+    let mut policy = runtime.config().sort_policy;
+    policy.duplicate_policy = DuplicatePolicy::Identical;
+    let physical_plan = SortPlan::build(physical_shape, policy).map_err(integration_corruption)?;
+    let mut mapper = PhysicalMapper {
+        projector: physical::PhysicalProjector::new(state.commit_seq, expected_source_digest)?,
+    };
+    let physical = events
+        .transform(
+            runtime.scratch(),
+            physical_plan,
+            runtime.memory(),
+            runtime.config().scratch_emergency_reserve_bytes,
+            deadline,
+            &mut mapper,
+        )
+        .map_err(integration_corruption)?;
+    let history = physical
+        .into_iter(deadline)
+        .map_err(integration_corruption)?
+        .map(|record| record.and_then(physical::decode_physical));
+    storage
+        .augment_history(CommitSeq(state.commit_seq), history)
+        .map_err(storage_error)?;
+    Ok(())
+}
+
+fn sorted_event_source(
+    head: u64,
+    runtime: &ProjectionMigrationRuntime,
+    event_shape: cognivium_external_sort::SourceShape,
+    expected_source_digest: [u8; 32],
+    visit: &mut ValidatedHistoryVisitor<'_>,
+) -> Result<SortedOutput> {
+    let mut policy = runtime.config().sort_policy;
+    policy.duplicate_policy = DuplicatePolicy::Identical;
+    let plan = SortPlan::build(event_shape, policy).map_err(integration_corruption)?;
+    let mut sorter = ExternalSorter::create(
+        runtime.scratch(),
+        plan,
+        runtime.memory(),
+        runtime.config().scratch_emergency_reserve_bytes,
+    )
+    .map_err(integration_corruption)?;
+    let mut source = ProjectionSourceDigest::empty();
+    visit(&mut |record| {
+        source.append_record(&record)?;
+        event::encode_record_events(&record, &mut |event| {
+            sorter.push(event).map_err(integration_corruption)
+        })
+    })?;
+    if source.head() != head || source.digest() != expected_source_digest {
+        return Err(corrupt_message(
+            "projection migration source changed between validated passes",
+        ));
+    }
+    sorter.finish().map_err(integration_corruption)
+}
+
+fn physical_shape(
+    events: &SortedOutput,
+    head: u64,
+    source_digest: [u8; 32],
+    deadline: Deadline,
+) -> Result<cognivium_external_sort::SourceShape> {
+    let mut projector = physical::PhysicalProjector::new(head, source_digest)?;
+    let mut shape = physical::PhysicalShape::default();
+    let mut failure = None;
+    events
+        .visit(deadline, &mut |batch| {
+            for record in batch {
+                if let Err(error) = projector.map(record, &mut |physical| shape.observe(&physical))
+                {
+                    failure = Some(error);
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
+        .map_err(integration_corruption)?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    projector.finish(&mut |physical| shape.observe(&physical))?;
+    Ok(shape.source_shape())
+}
+
+struct PhysicalMapper {
+    projector: physical::PhysicalProjector,
+}
+
+impl SortedRecordMapper for PhysicalMapper {
+    fn map(
+        &mut self,
+        source: &cognivium_external_sort::SortRecord,
+        sink: &mut TransformSink<'_>,
+    ) -> cognivium_common::Result<()> {
+        self.projector
+            .map(source, &mut |physical| {
+                sink.push(physical).map_err(integration_corruption)
+            })
+            .map_err(stable_projection_error)
+    }
+
+    fn finish(&mut self, sink: &mut TransformSink<'_>) -> cognivium_common::Result<()> {
+        self.projector
+            .finish(&mut |physical| sink.push(physical).map_err(integration_corruption))
+            .map_err(stable_projection_error)
+    }
+}
+
+fn stable_projection_error(error: Error) -> cognivium_common::StableError {
+    cognivium_common::StableError::new("PROJECTION_MIGRATION", error.to_string())
+}

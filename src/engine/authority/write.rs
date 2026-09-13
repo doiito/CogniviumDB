@@ -4,7 +4,7 @@ pub(in crate::engine) fn append_projection(
     record: &DurableRecord,
     authority: &dyn AuthorityReadSnapshot,
     mutations: &mut Vec<Mutation>,
-    history_complete: bool,
+    coverage_source: Option<[u8; 32]>,
 ) -> Result<()> {
     let seq = record.commit_seq();
     match record {
@@ -116,8 +116,8 @@ pub(in crate::engine) fn append_projection(
     }
     // Recovery may flush a new tail while a legacy prefix still lacks logical
     // objects. Only the final atomic migration may certify that entire prefix.
-    if history_complete {
-        mutations.push(coverage_mutation(seq)?);
+    if let Some(source_digest) = coverage_source {
+        mutations.push(coverage_v2_mutation(seq, source_digest)?);
     }
     Ok(())
 }

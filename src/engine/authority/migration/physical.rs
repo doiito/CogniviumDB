@@ -1,0 +1,387 @@
+//! Constant-identity state machine from sorted logical events to physical rows.
+
+use super::super::*;
+use super::event::{self, MigrationEvent};
+use cognivium_external_sort::{SortRecord, SourceShape};
+use cognivium_storage_api::HistoryMutation;
+
+const PHYSICAL_KEY_SUFFIX_BYTES: usize = 9;
+
+#[derive(Debug, Clone)]
+enum Current {
+    Resource(ResourceObject),
+    Observation(Observation),
+    Evidence(Evidence),
+    Claim(Claim),
+}
+
+impl Current {
+    fn identity(&self) -> (&str, &str) {
+        match self {
+            Self::Resource(value) => (&value.tenant_id, &value.id),
+            Self::Observation(value) => (&value.tenant_id, &value.id),
+            Self::Evidence(value) => (&value.tenant_id, &value.id),
+            Self::Claim(value) => (&value.tenant_id, &value.id),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct PhysicalProjector {
+    head: u64,
+    source_digest: [u8; 32],
+    group_key: Option<[u8; 33]>,
+    current: Option<Current>,
+    finished: bool,
+}
+
+impl PhysicalProjector {
+    pub(super) fn new(head: u64, source_digest: [u8; 32]) -> Result<Self> {
+        if head == 0 {
+            return Err(corrupt_message(
+                "nonempty migration projector requires a durable head",
+            ));
+        }
+        Ok(Self {
+            head,
+            source_digest,
+            group_key: None,
+            current: None,
+            finished: false,
+        })
+    }
+
+    pub(super) fn map(
+        &mut self,
+        source: &SortRecord,
+        sink: &mut dyn FnMut(SortRecord) -> Result<()>,
+    ) -> Result<()> {
+        if self.finished {
+            return Err(corrupt_message("migration projector is already finished"));
+        }
+        let key: [u8; 33] = source
+            .key()
+            .get(..33)
+            .ok_or_else(|| corrupt_message("migration identity key is truncated"))?
+            .try_into()
+            .expect("checked identity key");
+        let (seq, event) = event::decode(source)?;
+        if seq > self.head {
+            return Err(corrupt_message(
+                "migration event is newer than the durable head",
+            ));
+        }
+        if self.group_key != Some(key) {
+            self.group_key = Some(key);
+            self.current = None;
+        }
+        self.apply(seq, event, sink)
+    }
+
+    pub(super) fn finish(&mut self, sink: &mut dyn FnMut(SortRecord) -> Result<()>) -> Result<()> {
+        if self.finished {
+            return Err(corrupt_message("migration projector finished twice"));
+        }
+        self.finished = true;
+        emit(
+            HistoryMutation {
+                commit_seq: CommitSeq(self.head),
+                mutation: coverage_v2_mutation(self.head, self.source_digest)?,
+            },
+            sink,
+        )
+    }
+
+    fn apply(
+        &mut self,
+        seq: u64,
+        event: MigrationEvent,
+        sink: &mut dyn FnMut(SortRecord) -> Result<()>,
+    ) -> Result<()> {
+        let next = match (&self.current, event) {
+            (None, MigrationEvent::Resource(value)) => {
+                if value.version != 1 || value.system_from != seq || value.system_to.is_some() {
+                    return Err(corrupt_message(
+                        "first resource migration version is invalid",
+                    ));
+                }
+                emit_object(&value, seq, sink)?;
+                Current::Resource(value)
+            }
+            (Some(Current::Resource(previous)), MigrationEvent::Resource(value)) => {
+                same_identity(previous, &value)?;
+                let expected_version = previous
+                    .version
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt_message("resource migration version exhausted"))?;
+                if value.version != expected_version
+                    || value.system_from != seq
+                    || value.system_to.is_some()
+                    || seq <= previous.system_from
+                {
+                    return Err(corrupt_message("resource migration predecessor is invalid"));
+                }
+                emit_closure(previous, seq, sink)?;
+                emit_object(&value, seq, sink)?;
+                Current::Resource(value)
+            }
+            (None, MigrationEvent::Observation(value)) => {
+                if value.commit_seq != seq {
+                    return Err(corrupt_message(
+                        "first observation migration version is invalid",
+                    ));
+                }
+                emit_object(&value, seq, sink)?;
+                Current::Observation(value)
+            }
+            (Some(Current::Observation(previous)), MigrationEvent::Observation(value)) => {
+                same_identity(previous, &value)?;
+                if previous.status != ObservationStatus::ReviewRequired
+                    || value.status != ObservationStatus::Committed
+                    || value.commit_seq != seq
+                    || seq <= previous.commit_seq
+                    || serde_json::to_vec(&previous.input)? != serde_json::to_vec(&value.input)?
+                    || serde_json::to_vec(&previous.violations)?
+                        != serde_json::to_vec(&value.violations)?
+                    || previous.created_at != value.created_at
+                {
+                    return Err(corrupt_message(
+                        "observation migration predecessor is invalid",
+                    ));
+                }
+                emit_closure(previous, seq, sink)?;
+                emit_object(&value, seq, sink)?;
+                Current::Observation(value)
+            }
+            (None, MigrationEvent::Evidence(value)) => {
+                if value.commit_seq != seq {
+                    return Err(corrupt_message("evidence migration sequence is invalid"));
+                }
+                emit_object(&value, seq, sink)?;
+                Current::Evidence(value)
+            }
+            (Some(Current::Evidence(_)), MigrationEvent::Evidence(_)) => {
+                return Err(corrupt_message(
+                    "evidence migration contains a second identity version",
+                ));
+            }
+            (None, MigrationEvent::Claim(value)) => {
+                if value.system_from != seq || value.system_to.is_some() {
+                    return Err(corrupt_message("first claim migration version is invalid"));
+                }
+                emit_object(&value, seq, sink)?;
+                Current::Claim(value)
+            }
+            (Some(Current::Claim(previous)), MigrationEvent::ClaimTransition(transition)) => {
+                if transition.tenant_id != previous.tenant_id
+                    || transition.claim_id != previous.id
+                    || transition.expected_system_from != previous.system_from
+                    || previous.system_to.is_some()
+                    || seq <= previous.system_from
+                {
+                    return Err(corrupt_message("claim migration predecessor is invalid"));
+                }
+                emit_closure(previous, seq, sink)?;
+                let mut value = previous.clone();
+                value.status = transition.new_status;
+                value.system_from = seq;
+                value.system_to = None;
+                value.superseded_by = transition.superseded_by;
+                emit_object(&value, seq, sink)?;
+                Current::Claim(value)
+            }
+            (None, MigrationEvent::ClaimTransition(_)) => {
+                return Err(corrupt_message(
+                    "claim migration transition has no predecessor",
+                ));
+            }
+            (Some(Current::Claim(_)), MigrationEvent::Claim(_)) => {
+                return Err(corrupt_message(
+                    "claim migration contains a second create event",
+                ));
+            }
+            (Some(current), event) => {
+                let (current_tenant, current_id) = current.identity();
+                let (event_tenant, event_id) = event_identity(&event);
+                return Err(corrupt_message(format!(
+                    "migration identity digest collision or domain mismatch: {current_tenant}/{current_id} versus {event_tenant}/{event_id}"
+                )));
+            }
+        };
+        self.current = Some(next);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct PhysicalShape {
+    records: u64,
+    key_bytes: u64,
+    value_bytes: u64,
+    maximum_key_bytes: u32,
+    maximum_value_bytes: u32,
+}
+
+impl PhysicalShape {
+    pub(super) fn observe(&mut self, record: &SortRecord) -> Result<()> {
+        self.records = self
+            .records
+            .checked_add(1)
+            .ok_or_else(|| corrupt_message("physical migration row count overflows"))?;
+        self.key_bytes = self
+            .key_bytes
+            .checked_add(record.key().len() as u64)
+            .ok_or_else(|| corrupt_message("physical migration key bytes overflow"))?;
+        self.value_bytes = self
+            .value_bytes
+            .checked_add(record.value().len() as u64)
+            .ok_or_else(|| corrupt_message("physical migration value bytes overflow"))?;
+        self.maximum_key_bytes = self.maximum_key_bytes.max(
+            u32::try_from(record.key().len())
+                .map_err(|_| corrupt_message("physical migration key exceeds u32"))?,
+        );
+        self.maximum_value_bytes = self.maximum_value_bytes.max(
+            u32::try_from(record.value().len())
+                .map_err(|_| corrupt_message("physical migration value exceeds u32"))?,
+        );
+        Ok(())
+    }
+
+    pub(super) fn source_shape(self) -> SourceShape {
+        SourceShape {
+            records: self.records,
+            key_bytes: self.key_bytes,
+            value_bytes: self.value_bytes,
+            maximum_key_bytes: self.maximum_key_bytes,
+            maximum_value_bytes: self.maximum_value_bytes,
+        }
+    }
+}
+
+pub(super) fn decode_physical(record: SortRecord) -> cognivium_common::Result<HistoryMutation> {
+    let (key, value) = record.into_parts();
+    if key.len() <= PHYSICAL_KEY_SUFFIX_BYTES || key[key.len() - PHYSICAL_KEY_SUFFIX_BYTES] != 0 {
+        return Err(stable("physical migration key is invalid"));
+    }
+    let sequence = u64::from_be_bytes(
+        key[key.len() - 8..]
+            .try_into()
+            .expect("fixed physical sequence"),
+    );
+    let resource = std::str::from_utf8(&key[..key.len() - PHYSICAL_KEY_SUFFIX_BYTES])
+        .map_err(|_| stable("physical migration key is not UTF-8"))?;
+    let row: HistoryMutation =
+        serde_json::from_slice(&value).map_err(|_| stable("physical migration row is invalid"))?;
+    if row.commit_seq.0 != sequence || row.mutation.resource_id.as_str() != resource {
+        return Err(stable("physical migration key and row identity disagree"));
+    }
+    Ok(row)
+}
+
+fn emit_object<T: AuthorityObject>(
+    value: &T,
+    seq: u64,
+    sink: &mut dyn FnMut(SortRecord) -> Result<()>,
+) -> Result<()> {
+    emit(
+        HistoryMutation {
+            commit_seq: CommitSeq(seq),
+            mutation: object_mutation(value)?,
+        },
+        sink,
+    )
+}
+
+fn emit_closure<T: AuthorityObject>(
+    value: &T,
+    seq: u64,
+    sink: &mut dyn FnMut(SortRecord) -> Result<()>,
+) -> Result<()> {
+    emit(
+        HistoryMutation {
+            commit_seq: CommitSeq(seq),
+            mutation: closure_mutation(value, seq)?,
+        },
+        sink,
+    )
+}
+
+fn emit(row: HistoryMutation, sink: &mut dyn FnMut(SortRecord) -> Result<()>) -> Result<()> {
+    let mut key = Vec::new();
+    key.try_reserve_exact(
+        row.mutation
+            .resource_id
+            .as_str()
+            .len()
+            .checked_add(PHYSICAL_KEY_SUFFIX_BYTES)
+            .ok_or_else(|| corrupt_message("physical migration key length overflows"))?,
+    )
+    .map_err(|_| corrupt_message("physical migration key allocation failed"))?;
+    key.extend_from_slice(row.mutation.resource_id.as_str().as_bytes());
+    key.push(0);
+    key.extend_from_slice(&row.commit_seq.0.to_be_bytes());
+    let value = serde_json::to_vec(&row)?;
+    sink(SortRecord::new(key, value).map_err(integration_corruption)?)
+}
+
+fn same_identity<T: AuthorityObject>(previous: &T, next: &T) -> Result<()> {
+    if previous.tenant() != next.tenant() || previous.id() != next.id() {
+        return Err(corrupt_message(
+            "migration identity digest collision changed the logical identity",
+        ));
+    }
+    Ok(())
+}
+
+fn event_identity(event: &MigrationEvent) -> (&str, &str) {
+    match event {
+        MigrationEvent::Resource(value) => (&value.tenant_id, &value.id),
+        MigrationEvent::Observation(value) => (&value.tenant_id, &value.id),
+        MigrationEvent::Evidence(value) => (&value.tenant_id, &value.id),
+        MigrationEvent::Claim(value) => (&value.tenant_id, &value.id),
+        MigrationEvent::ClaimTransition(value) => (&value.tenant_id, &value.claim_id),
+    }
+}
+
+fn stable(message: impl Into<String>) -> cognivium_common::StableError {
+    cognivium_common::StableError::new("PROJECTION_MIGRATION_PHYSICAL", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_physical_event_has_an_architecture_stable_golden() {
+        let mut projector = PhysicalProjector::new(19, [0x5a; 32]).unwrap();
+        let mut output = Vec::new();
+        projector
+            .finish(&mut |record| {
+                output.push(record);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(output.len(), 1);
+        let record = &output[0];
+        assert_eq!(
+            &record.key()[..record.key().len() - PHYSICAL_KEY_SUFFIX_BYTES],
+            coverage_v2_key(19).as_str().as_bytes()
+        );
+        assert_eq!(
+            *blake3::hash(record.key()).as_bytes(),
+            [
+                176, 177, 11, 223, 91, 56, 34, 234, 165, 160, 24, 219, 167, 45, 185, 170, 234, 72,
+                159, 103, 64, 139, 75, 5, 5, 191, 36, 238, 223, 20, 129, 14,
+            ]
+        );
+        assert_eq!(
+            *blake3::hash(record.value()).as_bytes(),
+            [
+                145, 132, 245, 97, 97, 190, 171, 82, 231, 230, 59, 198, 58, 242, 67, 60, 79, 152,
+                126, 39, 234, 112, 104, 50, 200, 244, 124, 194, 232, 239, 68, 230,
+            ]
+        );
+        let decoded = decode_physical(record.clone()).unwrap();
+        assert_eq!(decoded.commit_seq, CommitSeq(19));
+    }
+}

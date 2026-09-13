@@ -14,6 +14,7 @@ pub struct ProjectionMigrationConfig {
     pub scratch_emergency_reserve_bytes: u64,
     pub scratch_limits: ScratchLimits,
     pub sort_policy: SortPolicy,
+    pub startup_deadline_millis: u64,
 }
 
 impl Default for ProjectionMigrationConfig {
@@ -23,6 +24,7 @@ impl Default for ProjectionMigrationConfig {
             scratch_emergency_reserve_bytes: 1024 * 1024 * 1024,
             scratch_limits: ScratchLimits::default(),
             sort_policy: SortPolicy::default(),
+            startup_deadline_millis: 60 * 60 * 1_000,
         }
     }
 }
@@ -47,12 +49,20 @@ impl ProjectionMigrationConfig {
                 "projection migration memory cannot admit its empty sort plan",
             ));
         }
+        if self.startup_deadline_millis == 0 || self.startup_deadline_millis > 24 * 60 * 60 * 1_000
+        {
+            return Err(cognivium_common::StableError::new(
+                "PROJECTION_MIGRATION_CONFIG",
+                "projection migration deadline must be within 1 ms..24 h",
+            ));
+        }
         Ok(())
     }
 }
 
 #[derive(Debug)]
 pub(super) struct ProjectionMigrationRuntime {
+    config: ProjectionMigrationConfig,
     scratch: ScratchRoot,
     memory: cognivium_common::SharedMemoryBudget,
     reconciliation: ScratchReconcileReport,
@@ -74,6 +84,7 @@ impl ProjectionMigrationRuntime {
                 .map_err(integration_corruption)?;
         let reconciliation = scratch.reconcile(&memory).map_err(integration_corruption)?;
         Ok(Self {
+            config: config.clone(),
             scratch,
             memory,
             reconciliation,
@@ -84,12 +95,22 @@ impl ProjectionMigrationRuntime {
         &self.scratch
     }
 
+    pub(super) fn config(&self) -> &ProjectionMigrationConfig {
+        &self.config
+    }
+
     pub(super) fn memory(&self) -> &cognivium_common::SharedMemoryBudget {
         &self.memory
     }
 
     pub(super) fn reconciliation(&self) -> ScratchReconcileReport {
         self.reconciliation
+    }
+
+    pub(super) fn deadline(&self) -> cognivium_common::Deadline {
+        cognivium_common::Deadline::after(std::time::Duration::from_millis(
+            self.config.startup_deadline_millis,
+        ))
     }
 }
 
@@ -114,8 +135,10 @@ mod tests {
             .validate(&resources)
             .unwrap();
 
-        let mut invalid = ProjectionMigrationConfig::default();
-        invalid.memory_hard_bytes = 1;
+        let invalid = ProjectionMigrationConfig {
+            memory_hard_bytes: 1,
+            ..ProjectionMigrationConfig::default()
+        };
         assert!(invalid.validate(&resources).is_err());
 
         let mut invalid = ProjectionMigrationConfig::default();

@@ -5,6 +5,8 @@ use super::*;
 /// Methods either return one object or a caller-bounded result. Implementations
 /// must not retain the filter or expose provider layout details.
 pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
+    fn projection_source(&self) -> Result<ProjectionSourceDigest>;
+
     fn observation(&self, tenant: &str, id: &str) -> Result<Observation>;
 
     #[allow(dead_code)] // activated after epoch-2 legacy migration is authoritative
