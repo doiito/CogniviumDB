@@ -118,6 +118,16 @@ impl ExternalIndexBuilder for TestBuilder {
                 maximum: 8,
             },
         )?;
+        for (name, expected) in [
+            ("data.bin", b"data".as_slice()),
+            ("meta.json", b"{}".as_slice()),
+        ] {
+            let reopened = workspace.open_final(name)?;
+            assert_eq!(reopened.metadata.bytes, expected.len() as u64);
+            let mut bytes = vec![0_u8; expected.len()];
+            reopened.source.read_exact_at(0, &mut bytes).unwrap();
+            assert_eq!(bytes, expected);
+        }
         let mut receipt = ExternalBuildReceipt {
             source_snapshot: shape.snapshot,
             source_records: records,
@@ -258,6 +268,12 @@ fn external_workspace_publishes_exact_files_and_owned_scratch_is_unlinked() {
     assert_eq!(published.workspace.scratch_remove_calls, 1);
     assert_eq!(published.workspace.final_write_calls, 2);
     assert_eq!(published.workspace.final_written_bytes, 6);
+    assert_eq!(published.workspace.final_open_calls, 2);
+    assert_eq!(published.workspace.final_read_calls, 4);
+    assert_eq!(published.workspace.final_read_bytes, 12);
+    assert_eq!(published.workspace.final_read_errors, 0);
+    assert_eq!(store.load_memory_snapshot().verification_admissions, 2);
+    assert_eq!(store.load_memory_snapshot().memory.used, 0);
     let capacity = store.device_io.snapshot().unwrap().capacity;
     let filesystem = cognivium_resource_governor::filesystem_capacity(root.path()).unwrap();
     let live_file_count =
@@ -489,6 +505,37 @@ fn device_capacity_rejects_before_staging_or_source_consumption_and_releases() {
     let artifact_capacity = store.capacity_snapshot();
     assert_eq!(artifact_capacity.external_admissions, 0);
     assert_eq!(artifact_capacity.rejections, 1);
+}
+
+#[test]
+fn final_readback_memory_rejects_without_publishing_and_releases_staging() {
+    let root = tempfile::tempdir().unwrap();
+    let store = LocalArtifactStore::open_with_resources(
+        root.path(),
+        DeviceIoGovernor::new(Default::default()).unwrap(),
+        crate::ArtifactLoadMemory::isolated(crate::file_source::VERIFY_WORKING_MEMORY_BYTES - 1),
+    )
+    .unwrap();
+    let seed = seed(31);
+    let mut source = source(vec![delta(7, "a")]);
+    let error = store
+        .publish_external(
+            seed.clone(),
+            &mut source,
+            plan(),
+            Box::new(TestBuilder(BuilderMode::Success)),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "ARTIFACT_MEMORY");
+    assert!(!store.contains(&seed.key).unwrap());
+    assert_eq!(
+        fs::read_dir(root.path().join("generations"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(store.load_memory_snapshot().memory.used, 0);
+    assert_eq!(store.load_memory_snapshot().verification_admissions, 0);
 }
 
 #[test]

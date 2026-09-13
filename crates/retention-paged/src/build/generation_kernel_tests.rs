@@ -5,16 +5,23 @@ use std::time::Duration;
 
 use cognivium_common::{Deadline, Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
 use cognivium_index_api::{
-    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter, ScratchArtifact,
-    ScratchId,
+    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter, ArtifactKey,
+    ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed, ArtifactRangeFile,
+    ArtifactRangeSnapshot, FormatVersion, IndexWatermark, ScratchArtifact, ScratchId,
 };
 use cognivium_page_codec::{PageCodecKey, PageCodecRuntime};
+use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId};
 
 use crate::format::{
     ChunkValue, ClaimValue, DataConfig, DataReadLimits, EvidenceValue, NodeLimits, PageLimits,
     RetentionKey, RetentionRecord, RetentionScrubConfig, RetentionTable, ScheduleValue, TreeConfig,
     TreeReadLimits, scrub_retention_files,
 };
+use crate::generation::{
+    RetentionGenerationScrubConfig, RetentionRelationshipScrubConfig, RetentionScrubResources,
+    scrub_retention_generation, scrub_retention_workspace,
+};
+use crate::query::RetentionRangeLimits;
 use crate::{RetentionRecordCursor, RetentionRecordSource};
 
 use super::*;
@@ -91,6 +98,52 @@ impl MemoryWorkspace {
     fn source(&self, name: &str) -> Arc<dyn ArtifactByteSource> {
         Arc::new(BytesSource(self.finals[name].1.clone()))
     }
+
+    fn snapshot(&self, generation: RetentionGenerationBuildConfig) -> ArtifactRangeSnapshot {
+        let files = self
+            .finals
+            .iter()
+            .map(|(name, (metadata, bytes))| {
+                (
+                    name.clone(),
+                    ArtifactRangeFile::new(metadata.clone(), Arc::new(BytesSource(bytes.clone()))),
+                )
+            })
+            .collect();
+        let metadata = self
+            .finals
+            .iter()
+            .map(|(name, (metadata, _))| (name.clone(), metadata.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let total_bytes = metadata.values().map(|file| file.bytes).sum();
+        let body = ArtifactManifestBody {
+            seed: ArtifactManifestSeed {
+                format: FormatVersion { major: 1, minor: 0 },
+                key: ArtifactKey {
+                    index_id: IndexId::parse("retention").unwrap(),
+                    generation: Generation(generation.generation()),
+                },
+                provider: ProviderId::parse("retention.paged").unwrap(),
+                descriptor_digest: Digest::blake3(b"descriptor"),
+                config_digest: Digest::blake3(b"config"),
+                watermark: IndexWatermark {
+                    base_seq: CommitSeq(generation.base_seq()),
+                    delta_seq: CommitSeq(generation.base_seq()),
+                    schema_generation: Generation(1),
+                    policy_generation: Generation(1),
+                },
+            },
+            files: metadata,
+            total_bytes,
+        };
+        ArtifactRangeSnapshot::new(
+            ArtifactManifest {
+                manifest_digest: Digest::blake3(&serde_json::to_vec(&body).unwrap()),
+                body,
+            },
+            files,
+        )
+    }
 }
 
 impl ArtifactBuildWorkspace for MemoryWorkspace {
@@ -140,6 +193,17 @@ impl ArtifactBuildWorkspace for MemoryWorkspace {
         self.final_order.push(name.to_owned());
         self.finals.insert(name.to_owned(), (file.clone(), bytes));
         Ok(file)
+    }
+
+    fn open_final(&self, name: &str) -> Result<ArtifactRangeFile> {
+        let (metadata, bytes) = self
+            .finals
+            .get(name)
+            .ok_or_else(|| test_error("final is not owned"))?;
+        Ok(ArtifactRangeFile::new(
+            metadata.clone(),
+            Arc::new(BytesSource(bytes.clone())),
+        ))
     }
 }
 
@@ -268,6 +332,113 @@ fn sources(events: Arc<Mutex<Vec<&'static str>>>) -> RetentionSortedGenerationSo
     }
 }
 
+fn linked_sources(
+    events: Arc<Mutex<Vec<&'static str>>>,
+    claim_system_from: u64,
+) -> RetentionSortedGenerationSources {
+    let source = |label, records| {
+        Arc::new(RecordSource {
+            label,
+            records,
+            opens: events.clone(),
+        }) as Arc<dyn RetentionRecordSource>
+    };
+    RetentionSortedGenerationSources {
+        schedule: source(
+            "schedule",
+            vec![RetentionRecord::Schedule {
+                key: RetentionKey::Schedule {
+                    tenant: "tenant".into(),
+                    retention_until: 1_000,
+                    artifact_id: "artifact".into(),
+                },
+                value: ScheduleValue {
+                    artifact_version: 2,
+                    artifact_system_from: 20,
+                    retention_class: "standard".into(),
+                    legal_hold: false,
+                },
+            }],
+        ),
+        chunk: source(
+            "chunk",
+            vec![RetentionRecord::Chunk {
+                key: RetentionKey::Chunk {
+                    tenant: "tenant".into(),
+                    artifact_id: "artifact".into(),
+                    chunk_id: "chunk".into(),
+                },
+                value: ChunkValue {
+                    chunk_version: 1,
+                    chunk_system_from: 11,
+                },
+            }],
+        ),
+        evidence: source(
+            "evidence",
+            vec![RetentionRecord::Evidence {
+                key: RetentionKey::Evidence {
+                    tenant: "tenant".into(),
+                    artifact_id: "artifact".into(),
+                    evidence_id: "evidence".into(),
+                },
+                value: EvidenceValue {
+                    artifact_version: 1,
+                    artifact_system_from: 10,
+                    evidence_system_from: 30,
+                },
+            }],
+        ),
+        claim: source(
+            "claim",
+            vec![RetentionRecord::Claim {
+                key: RetentionKey::Claim {
+                    tenant: "tenant".into(),
+                    evidence_id: "evidence".into(),
+                    claim_id: "claim".into(),
+                },
+                value: ClaimValue {
+                    claim_system_from,
+                    eligible_for_expiry: true,
+                },
+            }],
+        ),
+    }
+}
+
+fn generation_scrub_config(
+    generation: RetentionGenerationBuildConfig,
+) -> RetentionGenerationScrubConfig {
+    let tree_reads = TreeReadLimits {
+        maximum_read_calls: 100_000,
+        maximum_read_bytes: 256 * 1024 * 1024,
+    };
+    let data_reads = DataReadLimits {
+        maximum_read_calls: 100_000,
+        maximum_read_bytes: 256 * 1024 * 1024,
+    };
+    RetentionGenerationScrubConfig {
+        generation,
+        tree_reads,
+        data_reads,
+        artifact_hash_buffer_bytes: 64 * 1024,
+        relationships: RetentionRelationshipScrubConfig {
+            tree_reads,
+            data_reads,
+            range: RetentionRangeLimits {
+                maximum_pages: 128,
+                maximum_records: 128,
+            },
+        },
+    }
+}
+
+fn scrub_resources() -> RetentionScrubResources {
+    let memory = SharedMemoryBudget::new(8 * 1024 * 1024);
+    let codecs = PageCodecRuntime::with_builtins(memory.clone()).unwrap();
+    RetentionScrubResources::new(memory, codecs).unwrap()
+}
+
 fn planned(
     config: RetentionGenerationBuildConfig,
     limit: Option<usize>,
@@ -387,6 +558,118 @@ fn four_tables_are_fixed_order_bounded_and_each_pair_scrubs() {
         assert!(report.full_file_pair);
         assert_eq!(report.checked_records, 5);
     }
+
+    let mut budget = ResourceBudget::new(
+        100_000,
+        512 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(10)),
+    );
+    let report = scrub_retention_workspace(
+        &workspace,
+        &scrub_resources(),
+        generation_scrub_config(config),
+        &mut budget,
+    )
+    .unwrap();
+    assert!(report.full_artifact);
+    assert!(report.authority_cross_check_required);
+    assert_eq!(report.checked_files, 8);
+    assert_eq!(report.checked_artifacts, 5);
+    assert_eq!(report.checked_dependencies, 0);
+    assert_eq!(report.checked_records, 20);
+    assert!(report.sequential_read_bytes > 0);
+    assert!(report.relationship_read_bytes > 0);
+}
+
+#[test]
+fn generation_scrub_proves_reachable_relationships_and_rejects_invalid_temporal_links() {
+    for (claim_system_from, succeeds) in [(40, true), (29, false)] {
+        let config = config(PageCodecKey::raw());
+        let (plan, resources, _) = planned(config, None);
+        let mut workspace = MemoryWorkspace::default();
+        build_retention_generation(
+            linked_sources(Arc::new(Mutex::new(Vec::new())), claim_system_from),
+            config,
+            plan,
+            &resources,
+            &mut workspace,
+        )
+        .unwrap();
+        let mut budget = ResourceBudget::new(
+            100_000,
+            512 * 1024 * 1024,
+            Deadline::after(Duration::from_secs(10)),
+        );
+        let result = scrub_retention_workspace(
+            &workspace,
+            &scrub_resources(),
+            generation_scrub_config(config),
+            &mut budget,
+        );
+        if succeeds {
+            let report = result.unwrap();
+            assert_eq!(report.checked_artifacts, 1);
+            assert_eq!(report.checked_dependencies, 2);
+            assert_eq!(report.checked_records, 4);
+        } else {
+            assert_eq!(
+                result.unwrap_err().code,
+                "PAGED_RETENTION_GENERATION_CORRUPT"
+            );
+        }
+    }
+}
+
+#[test]
+fn range_snapshot_scrub_binds_manifest_and_hashes_every_final_file() {
+    let config = config(PageCodecKey::lz4_fast());
+    let (plan, resources, _) = planned(config, None);
+    let mut workspace = MemoryWorkspace::default();
+    build_retention_generation(
+        linked_sources(Arc::new(Mutex::new(Vec::new())), 40),
+        config,
+        plan,
+        &resources,
+        &mut workspace,
+    )
+    .unwrap();
+    let snapshot = workspace.snapshot(config);
+    let mut budget = ResourceBudget::new(
+        100_000,
+        512 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(10)),
+    );
+    let report = scrub_retention_generation(
+        &snapshot,
+        &scrub_resources(),
+        generation_scrub_config(config),
+        &mut budget,
+    )
+    .unwrap();
+    assert_eq!(
+        report.manifest_digest_read_bytes,
+        snapshot.manifest.body.total_bytes
+    );
+    assert!(report.full_artifact);
+
+    let mut forged = snapshot;
+    forged.manifest.manifest_digest = Digest::blake3(b"forged");
+    let mut budget = ResourceBudget::new(
+        100_000,
+        512 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(10)),
+    );
+    assert_eq!(
+        scrub_retention_generation(
+            &forged,
+            &scrub_resources(),
+            generation_scrub_config(config),
+            &mut budget,
+        )
+        .unwrap_err()
+        .code,
+        "ARTIFACT_SCRUB_CORRUPT"
+    );
 }
 
 #[test]

@@ -2,6 +2,7 @@
 
 pub mod build;
 pub mod format;
+pub mod generation;
 pub mod query;
 mod source;
 

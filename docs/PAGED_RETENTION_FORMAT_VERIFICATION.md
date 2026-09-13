@@ -92,6 +92,18 @@
   HashMap且不会被新head污染。历史authority current-stream拒绝，sink稳定错误码原样传播。
 - 投影测试覆盖legacy class-only Artifact不可调度、Rejected Claim多Evidence展开且全部标记不可过期；规范编码继续
   统一拒绝非法版本、deadline、字符串和重复目标key，不在适配器内去重或逐Chunk随机点查父Artifact。
+- `ArtifactBuildWorkspace::open_final`提供Provider-neutral的final-staging回读；本地Store只允许重开已写final，先从
+  Artifact load父账户预留128 KiB验证缓冲及positioned-I/O working set，再以device governor顺序计算完整BLAKE3。
+  workspace与runtime指标分别记录final open/read calls、bytes和errors。定向测试验证两个final文件在发布前逐字节重开，
+  内存少1字节时返回`ARTIFACT_MEMORY`、不暴露generation且staging/内存所有权归零。
+- `generation/files.rs`统一八个规范名称并拒绝Manifest/range source未知、遗漏或metadata/length漂移；构建内核不再保留
+  私有重复名称表。`RetentionScrubResources`强制hash与codec共享父内存账户，Manifest hash buffer在payload I/O前准入。
+- 代际FullArtifact先完成Manifest body和八文件完整强摘要，再按固定表序完成四个全节点/全页/全record文件对scrub，最后
+  以独立read sessions遍历全部schedule根并验证Artifact→Chunk/Evidence→Claim可达关系。游标在`next_record`时短借同一
+  ResourceBudget，因此嵌套范围共享deadline、candidate和I/O总预算，不需要全库Map。报告分离Manifest、顺序scrub和关系
+  seek读取量；合法链准确统计1个Artifact和2个删除依赖，Claim早于Evidence、record晚于base及伪造Manifest均失败关闭。
+- `authority_cross_check_required`保持为true：current schedule八文件不能自证未调度Chunk父对象、旧Evidence或历史Artifact
+  URI/digest真实性。后续Provider必须把固定authority head/source digest绑定到发布receipt并在ready/CAS前交叉证明。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -114,9 +126,8 @@ git diff --check
 - 持久介质查询/scrub故障注入与真实backend receipt；
 - `.tree`批量target分组与同child去重读取；
 - 父内存准入后的相邻data range coalescing及Provider/backend细分receipt；
-- 四个文件对的跨表派生关系证明及Provider级`FullArtifact`聚合；
-- 八文件最终存储readback、Manifest摘要复核与四表跨关系证明；
-- ArtifactStore发布、最终readback、跨表父对象/历史版本证明及统一Provider receipt；
+- 强类型Retention workspace producer、ArtifactStore原子发布及authority head/source digest绑定的统一Provider receipt；
+- Engine authority对未调度父对象、旧Evidence和历史版本/URI/digest真实性的交叉证明；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。
 

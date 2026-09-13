@@ -9,8 +9,8 @@ use cognivium_common::{Digest, Result};
 use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter,
-    ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed, ExternalBuildPlan,
-    ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
+    ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed, ArtifactRangeFile,
+    ExternalBuildPlan, ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
     ExternalPublishedArtifacts, ExternalWorkspaceUsage, IndexDelta, IndexDeltaSource,
     ScratchArtifact, ScratchId,
 };
@@ -328,6 +328,33 @@ impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
         self.finals.insert(name.to_owned(), metadata.clone());
         self.usage.record_final_write(metadata.bytes);
         Ok(metadata)
+    }
+
+    fn open_final(&self, name: &str) -> Result<ArtifactRangeFile> {
+        validate_filename(name)?;
+        let metadata = self.finals.get(name).cloned().ok_or_else(|| {
+            error(
+                "ARTIFACT_FINAL_NOT_OWNED",
+                "final artifact is not owned by this workspace",
+            )
+        })?;
+        let source = GovernedArtifactSource::open(
+            &self.directory.join(name),
+            metadata.bytes,
+            self.store.device_io.clone(),
+            self.context,
+            self.store.range_read_metrics.clone(),
+        )?;
+        let _verification_memory = self
+            .store
+            .load_memory
+            .reserve_verification(crate::file_source::VERIFY_WORKING_MEMORY_BYTES)?;
+        let verified = source.verify_digest(&metadata.digest);
+        self.usage.record_verified_final_source(source.usage());
+        self.usage.record_final_open();
+        let source = self.usage.meter_final(Arc::new(source));
+        verified?;
+        Ok(ArtifactRangeFile::new(metadata, source))
     }
 }
 

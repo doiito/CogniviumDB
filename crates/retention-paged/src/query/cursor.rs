@@ -42,7 +42,6 @@ pub struct RetentionRangeCursor<'a> {
     range: RetentionRange,
     leaf: TreeLeafCursor<'a>,
     data: &'a DataIndex,
-    budget: &'a mut ResourceBudget,
     tree_reads: &'a mut TreeReadSession,
     data_reads: &'a mut DataReadSession,
     limits: RetentionRangeLimits,
@@ -57,7 +56,7 @@ impl<'a> RetentionRangeCursor<'a> {
         range: RetentionRange,
         tree: &'a TreeIndex,
         data: &'a DataIndex,
-        budget: &'a mut ResourceBudget,
+        budget: &mut ResourceBudget,
         tree_reads: &'a mut TreeReadSession,
         data_reads: &'a mut DataReadSession,
         limits: RetentionRangeLimits,
@@ -70,7 +69,6 @@ impl<'a> RetentionRangeCursor<'a> {
             range,
             leaf,
             data,
-            budget,
             tree_reads,
             data_reads,
             limits,
@@ -91,12 +89,12 @@ impl<'a> RetentionRangeCursor<'a> {
         receipt
     }
 
-    pub fn next_record(&mut self) -> Result<Option<RetentionRecord>> {
+    pub fn next_record(&mut self, budget: &mut ResourceBudget) -> Result<Option<RetentionRecord>> {
         if self.receipt.status != RetentionRangeStatus::Active {
             return Ok(None);
         }
         loop {
-            self.budget.check_deadline()?;
+            budget.check_deadline()?;
             if let Some(record) = self.records.next() {
                 let key = record.encode_key()?;
                 if key.as_slice() < self.range.start() {
@@ -111,7 +109,7 @@ impl<'a> RetentionRangeCursor<'a> {
                 if self.receipt.records >= self.limits.maximum_records {
                     return Err(limit("retention range record limit exceeded"));
                 }
-                self.budget.consume_candidates(1)?;
+                budget.consume_candidates(1)?;
                 self.receipt.records = self
                     .receipt
                     .records
@@ -120,7 +118,7 @@ impl<'a> RetentionRangeCursor<'a> {
                 return Ok(Some(record));
             }
 
-            let Some(locator) = self.leaf.next_locator(self.budget, self.tree_reads)? else {
+            let Some(locator) = self.leaf.next_locator(budget, self.tree_reads)? else {
                 self.receipt.status = RetentionRangeStatus::TreeExhausted;
                 return Ok(None);
             };
@@ -136,9 +134,7 @@ impl<'a> RetentionRangeCursor<'a> {
             if self.receipt.pages >= self.limits.maximum_pages {
                 return Err(limit("retention range page limit exceeded"));
             }
-            let page = self
-                .data
-                .read_page(&locator, self.budget, self.data_reads)?;
+            let page = self.data.read_page(&locator, budget, self.data_reads)?;
             let start = if self.first_page {
                 lower_bound(&page.records, self.range.start())?
             } else {

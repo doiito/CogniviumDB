@@ -13,6 +13,17 @@ pub struct RetentionRange {
 }
 
 impl RetentionRange {
+    /// Covers every canonical key of one table. Canonical keys always begin
+    /// with a non-empty ordered tenant segment, hence they sort strictly
+    /// between these sentinels.
+    pub fn all(table: RetentionTable) -> Self {
+        Self {
+            table,
+            start_inclusive: vec![0],
+            end_exclusive: vec![u8::MAX],
+        }
+    }
+
     pub fn schedule_through(tenant: &str, cutoff_inclusive: i64) -> Result<Self> {
         let start = encode_tenant_prefix(tenant)?;
         let end = successor(encode_schedule_deadline_prefix(tenant, cutoff_inclusive)?)?;

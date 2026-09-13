@@ -172,7 +172,10 @@ fn build_from_scratch(
             resources.codecs.clone(),
             data_plan.clone(),
         )?;
-        workspace.write_final(data_file_name(expected.table), &mut emitter)?
+        workspace.write_final(
+            crate::generation::retention_data_file_name(expected.table),
+            &mut emitter,
+        )?
     };
     if data_file.bytes != data_plan.file_bytes {
         return Err(corrupt(
@@ -188,7 +191,10 @@ fn build_from_scratch(
             config.tree,
             tree_plan.clone(),
         )?;
-        workspace.write_final(tree_file_name(expected.table), &mut emitter)?
+        workspace.write_final(
+            crate::generation::retention_tree_file_name(expected.table),
+            &mut emitter,
+        )?
     };
     if tree_file.bytes != tree_plan.file_bytes {
         return Err(corrupt(
@@ -286,24 +292,6 @@ fn combine_cleanup<T>(primary: Result<T>, cleanup: Result<()>) -> Result<T> {
                 primary.code, primary.message, cleanup.code, cleanup.message
             ),
         )),
-    }
-}
-
-const fn data_file_name(table: RetentionTable) -> &'static str {
-    match table {
-        RetentionTable::Schedule => "schedule.data",
-        RetentionTable::Chunk => "chunk.data",
-        RetentionTable::Evidence => "evidence.data",
-        RetentionTable::Claim => "claim.data",
-    }
-}
-
-const fn tree_file_name(table: RetentionTable) -> &'static str {
-    match table {
-        RetentionTable::Schedule => "schedule.tree",
-        RetentionTable::Chunk => "chunk.tree",
-        RetentionTable::Evidence => "evidence.tree",
-        RetentionTable::Claim => "claim.tree",
     }
 }
 

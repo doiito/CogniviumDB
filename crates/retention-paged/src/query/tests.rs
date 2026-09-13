@@ -260,9 +260,12 @@ fn relationship(
     }
 }
 
-fn collect(cursor: &mut RetentionRangeCursor<'_>) -> Result<Vec<RetentionRecord>> {
+fn collect(
+    cursor: &mut RetentionRangeCursor<'_>,
+    resource: &mut ResourceBudget,
+) -> Result<Vec<RetentionRecord>> {
     let mut output = Vec::new();
-    while let Some(record) = cursor.next_record()? {
+    while let Some(record) = cursor.next_record(resource)? {
         output.push(record);
     }
     Ok(output)
@@ -303,7 +306,7 @@ fn relationship_ranges_cross_pages_and_leaves_without_tenant_or_owner_escape() {
                 range_limits(),
             )
             .unwrap();
-            let result = collect(&mut cursor).unwrap();
+            let result = collect(&mut cursor, &mut resource).unwrap();
             assert_eq!(result.len(), 7);
             assert_eq!(cursor.receipt().status, RetentionRangeStatus::UpperBound);
             assert_eq!(cursor.receipt().pages, 7);
@@ -407,7 +410,7 @@ fn schedule_cutoff_is_inclusive_and_stays_inside_tenant() {
         range_limits(),
     )
     .unwrap();
-    let result = collect(&mut cursor).unwrap();
+    let result = collect(&mut cursor, &mut resource).unwrap();
     assert_eq!(result.len(), 2);
     assert!(result.iter().all(|record| match record.key() {
         RetentionKey::Schedule {
@@ -449,7 +452,7 @@ fn exact_gap_finishes_without_data_page_io_and_limits_fail_closed() {
             range_limits(),
         )
         .unwrap();
-        assert!(cursor.next_record().unwrap().is_none());
+        assert!(cursor.next_record(&mut resource).unwrap().is_none());
         assert_eq!(cursor.receipt().pages, 0);
     }
     assert_eq!(artifact.data.calls.load(Ordering::Relaxed), data_calls);
@@ -467,8 +470,8 @@ fn exact_gap_finishes_without_data_page_io_and_limits_fail_closed() {
         },
     )
     .unwrap();
-    assert!(cursor.next_record().unwrap().is_some());
-    assert!(cursor.next_record().is_err());
+    assert!(cursor.next_record(&mut resource).unwrap().is_some());
+    assert!(cursor.next_record(&mut resource).is_err());
     assert_eq!(cursor.receipt().pages, 1);
 }
 
@@ -533,8 +536,8 @@ fn record_and_candidate_limits_never_return_an_excess_record() {
         },
     )
     .unwrap();
-    assert!(cursor.next_record().unwrap().is_some());
-    assert!(cursor.next_record().is_err());
+    assert!(cursor.next_record(&mut resource).unwrap().is_some());
+    assert!(cursor.next_record(&mut resource).is_err());
     assert_eq!(cursor.receipt().records, 1);
     drop(cursor);
 
@@ -549,8 +552,8 @@ fn record_and_candidate_limits_never_return_an_excess_record() {
         range_limits(),
     )
     .unwrap();
-    assert!(cursor.next_record().unwrap().is_some());
-    assert!(cursor.next_record().is_err());
+    assert!(cursor.next_record(&mut resource).unwrap().is_some());
+    assert!(cursor.next_record(&mut resource).is_err());
     assert_eq!(cursor.receipt().records, 1);
 }
 
@@ -598,6 +601,6 @@ fn deterministic_closed_ranges_match_btree_oracle() {
             range_limits(),
         )
         .unwrap();
-        assert_eq!(collect(&mut cursor).unwrap(), expected);
+        assert_eq!(collect(&mut cursor, &mut resource).unwrap(), expected);
     }
 }

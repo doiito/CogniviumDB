@@ -25,6 +25,9 @@ pub(crate) struct ExternalBuildMetrics {
     scratch_read_bytes_total: AtomicU64,
     scratch_remove_calls_total: AtomicU64,
     final_write_calls_total: AtomicU64,
+    final_open_calls_total: AtomicU64,
+    final_read_calls_total: AtomicU64,
+    final_read_bytes_total: AtomicU64,
     success_elapsed_micros_total: AtomicU64,
     success_elapsed_micros_max: AtomicU64,
     failure_elapsed_micros_total: AtomicU64,
@@ -52,6 +55,9 @@ pub struct ExternalBuildMetricsSnapshot {
     pub scratch_read_bytes_total: u64,
     pub scratch_remove_calls_total: u64,
     pub final_write_calls_total: u64,
+    pub final_open_calls_total: u64,
+    pub final_read_calls_total: u64,
+    pub final_read_bytes_total: u64,
     pub success_elapsed_micros_total: u64,
     pub success_elapsed_micros_max: u64,
     pub failure_elapsed_micros_total: u64,
@@ -98,6 +104,9 @@ impl ExternalBuildMetrics {
             workspace.scratch_remove_calls,
         );
         increment(&self.final_write_calls_total, workspace.final_write_calls);
+        increment(&self.final_open_calls_total, workspace.final_open_calls);
+        increment(&self.final_read_calls_total, workspace.final_read_calls);
+        increment(&self.final_read_bytes_total, workspace.final_read_bytes);
         let elapsed = elapsed_micros(elapsed);
         increment(&self.success_elapsed_micros_total, elapsed);
         maximum(&self.success_elapsed_micros_max, elapsed);
@@ -132,6 +141,9 @@ impl ExternalBuildMetrics {
             scratch_read_bytes_total: load(&self.scratch_read_bytes_total),
             scratch_remove_calls_total: load(&self.scratch_remove_calls_total),
             final_write_calls_total: load(&self.final_write_calls_total),
+            final_open_calls_total: load(&self.final_open_calls_total),
+            final_read_calls_total: load(&self.final_read_calls_total),
+            final_read_bytes_total: load(&self.final_read_bytes_total),
             success_elapsed_micros_total: load(&self.success_elapsed_micros_total),
             success_elapsed_micros_max: load(&self.success_elapsed_micros_max),
             failure_elapsed_micros_total: load(&self.failure_elapsed_micros_total),
@@ -189,6 +201,10 @@ mod tests {
             scratch_remove_calls: 2,
             final_write_calls: 3,
             final_written_bytes: 700,
+            final_open_calls: 3,
+            final_read_calls: 9,
+            final_read_bytes: 1_400,
+            ..Default::default()
         }
     }
 
@@ -218,6 +234,9 @@ mod tests {
         assert_eq!(snapshot.scratch_read_bytes_total, 4_800);
         assert_eq!(snapshot.scratch_remove_calls_total, 4);
         assert_eq!(snapshot.final_write_calls_total, 6);
+        assert_eq!(snapshot.final_open_calls_total, 6);
+        assert_eq!(snapshot.final_read_calls_total, 18);
+        assert_eq!(snapshot.final_read_bytes_total, 2_800);
         assert_eq!(snapshot.success_elapsed_micros_total, 18);
         assert_eq!(snapshot.success_elapsed_micros_max, 11);
         assert_eq!(snapshot.failure_elapsed_micros_total, 13);

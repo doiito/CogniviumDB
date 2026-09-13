@@ -79,6 +79,24 @@ pub fn scrub_retention_files(
     config: RetentionScrubConfig,
     budget: &mut ResourceBudget,
 ) -> Result<RetentionFilePairScrubReport> {
+    scrub_retention_files_with_visitor(
+        tree_source,
+        data_source,
+        codecs,
+        config,
+        budget,
+        &mut |_| Ok(()),
+    )
+}
+
+pub fn scrub_retention_files_with_visitor(
+    tree_source: Arc<dyn ArtifactByteSource>,
+    data_source: Arc<dyn ArtifactByteSource>,
+    codecs: PageCodecRuntime,
+    config: RetentionScrubConfig,
+    budget: &mut ResourceBudget,
+    visitor: &mut dyn FnMut(&super::RetentionRecord) -> Result<()>,
+) -> Result<RetentionFilePairScrubReport> {
     config.validate()?;
     let mut tree_reads = TreeReadSession::new(config.tree_reads)?;
     let tree = TreeIndex::open(tree_source.clone(), config.tree, budget, &mut tree_reads)?;
@@ -99,6 +117,7 @@ pub fn scrub_retention_files(
         &mut tree_reads,
         &mut data_reads,
         &mut data_digest,
+        visitor,
     )?;
     validate_discovery(&discovery, tree.header(), data.header(), &data_digest)?;
     for pair in discovery.levels.windows(2) {
@@ -150,6 +169,7 @@ fn discover(
     tree_reads: &mut TreeReadSession,
     data_reads: &mut DataReadSession,
     data_digest: &mut blake3::Hasher,
+    visitor: &mut dyn FnMut(&super::RetentionRecord) -> Result<()>,
 ) -> Result<Discovery> {
     let mut levels = Vec::<LevelSummary>::new();
     let mut offset = TREE_HEADER_BYTES;
@@ -184,6 +204,9 @@ fn discover(
                 let page = data.read_page_for_scrub(&locator, budget, data_reads, |bytes| {
                     data_digest.update(bytes);
                 })?;
+                for record in &page.records {
+                    visitor(record)?;
+                }
                 let count = u64::try_from(page.records.len())
                     .map_err(|_| limit("retention scrub page record count exceeds u64"))?;
                 records = records

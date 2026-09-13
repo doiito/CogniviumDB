@@ -248,6 +248,19 @@ pub trait ArtifactBuildWorkspace {
         name: &str,
         emitter: &mut dyn ArtifactFileEmitter,
     ) -> Result<ArtifactFile>;
+
+    /// Reopens a final file from the store-owned staging namespace.
+    ///
+    /// Implementations must verify the complete file against the metadata
+    /// returned by `write_final` before returning the ranged source. This is
+    /// intentionally separate from the emitter pass: providers use it for
+    /// semantic readback of the bytes that will actually be published.
+    fn open_final(&self, _name: &str) -> Result<crate::ArtifactRangeFile> {
+        Err(StableError::new(
+            "ARTIFACT_FINAL_READBACK_UNSUPPORTED",
+            "artifact build workspace does not support verified final-file readback",
+        ))
+    }
 }
 
 #[derive(Debug)]
@@ -270,6 +283,14 @@ pub struct ExternalWorkspaceUsage {
     pub scratch_remove_calls: u64,
     pub final_write_calls: u64,
     pub final_written_bytes: u64,
+    #[serde(default)]
+    pub final_open_calls: u64,
+    #[serde(default)]
+    pub final_read_calls: u64,
+    #[serde(default)]
+    pub final_read_bytes: u64,
+    #[serde(default)]
+    pub final_read_errors: u64,
 }
 
 impl ExternalWorkspaceUsage {
@@ -281,6 +302,7 @@ impl ExternalWorkspaceUsage {
             || self.scratch_read_errors != 0
             || self.final_write_calls != u64::from(receipt.final_file_count)
             || self.final_written_bytes != receipt.final_bytes
+            || self.final_read_errors != 0
         {
             return Err(contract(
                 "external workspace usage disagrees with the successful build receipt",
@@ -669,6 +691,7 @@ mod tests {
             scratch_remove_calls: 4,
             final_write_calls: 3,
             final_written_bytes: 1_000_000,
+            ..Default::default()
         };
         assert_eq!(usage.validate(&receipt).unwrap(), usage);
         for invalid in [

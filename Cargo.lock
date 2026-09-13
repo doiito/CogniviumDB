@@ -618,6 +618,8 @@ dependencies = [
  "cognivium-index-api",
  "cognivium-page-codec",
  "cognivium-resource-governor",
+ "cognivium-types",
+ "serde_json",
  "tempfile",
 ]
 

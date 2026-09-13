@@ -28,7 +28,10 @@ pub use tree_node::{NodeLimits, RouteEntry, TreeNode, decode_tree_node, encode_t
 pub use tree_reader::{
     TreeIndex, TreeLeafCursor, TreeReadLimits, TreeReadReceipt, TreeReadSession,
 };
-pub use tree_scrub::{RetentionFilePairScrubReport, RetentionScrubConfig, scrub_retention_files};
+pub use tree_scrub::{
+    RetentionFilePairScrubReport, RetentionScrubConfig, scrub_retention_files,
+    scrub_retention_files_with_visitor,
+};
 
 use cognivium_common::StableError;
 
