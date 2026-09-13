@@ -2,6 +2,7 @@ pub(crate) mod branches;
 pub(crate) mod chunk;
 pub(crate) mod final_data;
 pub(crate) mod final_directory;
+pub(crate) mod final_route;
 pub(crate) mod layout;
 pub(crate) mod merge;
 pub(crate) mod plan;

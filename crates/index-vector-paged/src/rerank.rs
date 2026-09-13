@@ -85,6 +85,7 @@ pub(super) fn search(
         }
     }
     let mut distinct_pages = 0_usize;
+    let mut data_extents = 0_usize;
     if !base_candidates.is_empty() {
         match &index.base {
             BaseStorage::Memory(records) => {
@@ -139,19 +140,59 @@ pub(super) fn search(
                         entry.1.insert(resource);
                     }
                     distinct_pages = pages.len();
-                    for (_, (fence, targets)) in pages {
+                    let mut fences = Vec::with_capacity(pages.len());
+                    let mut targets_by_page = BTreeMap::new();
+                    for (locator, (fence, targets)) in pages {
+                        fences.push(fence);
+                        targets_by_page.insert(locator, targets);
+                    }
+                    let extent_limit = index
+                        .config
+                        .scan_extent_bytes()
+                        .checked_add(MAX_PAGE_HEADER_BYTES)
+                        .ok_or_else(|| {
+                            StableError::new(
+                                "BUDGET_EXCEEDED",
+                                "rerank data extent limit overflows",
+                            )
+                        })?;
+                    let mut extent_start = 0_usize;
+                    while extent_start < fences.len() {
+                        let mut extent_end = extent_start + 1;
+                        let mut extent_bytes = fences[extent_start].data_bytes as usize;
+                        while let Some(next) = fences.get(extent_end) {
+                            let previous = &fences[extent_end - 1];
+                            let previous_end = previous
+                                .data_offset
+                                .checked_add(u64::from(previous.data_bytes))
+                                .ok_or_else(|| corrupt("routed data page range overflows"))?;
+                            let Some(combined) = extent_bytes.checked_add(next.data_bytes as usize)
+                            else {
+                                break;
+                            };
+                            if previous_end != next.data_offset || combined > extent_limit {
+                                break;
+                            }
+                            extent_bytes = combined;
+                            extent_end += 1;
+                        }
                         budget.check_deadline()?;
-                        budget.consume_io(u64::from(fence.data_bytes))?;
-                        data.read_routed_page(
+                        budget.consume_io(extent_bytes as u64)?;
+                        data.read_routed_extent(
                             tenant,
-                            &fence,
+                            &fences[extent_start..extent_end],
                             TenantScanContext {
                                 base_watermark: index.base_watermark.base_seq,
                                 config: &index.config,
                                 codecs: &index.resources.page_codecs,
                                 metrics: &index.resources.metrics,
                             },
-                            |resource, _, vector| {
+                            |fence, resource, _, vector| {
+                                let targets = targets_by_page
+                                    .get(&(fence.data_offset, fence.data_bytes))
+                                    .ok_or_else(|| {
+                                        corrupt("routed data extent has no candidate target set")
+                                    })?;
                                 if targets.contains(resource) {
                                     top.insert(
                                         resource.clone(),
@@ -162,6 +203,8 @@ pub(super) fn search(
                                 Ok(())
                             },
                         )?;
+                        data_extents = data_extents.saturating_add(1);
+                        extent_start = extent_end;
                     }
                 }
             }
@@ -172,6 +215,7 @@ pub(super) fn search(
         unique_candidates,
         matched,
         distinct_pages,
+        data_extents,
     );
     candidate_set(
         index.descriptor.domain,

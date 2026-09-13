@@ -15,19 +15,22 @@ use super::final_data::VerifiedFinalDataEmitter;
 use super::final_directory::{
     DirectFinalDirectoryEmitter, HierarchicalFinalDirectoryEmitter, requires_hierarchical,
 };
+use super::final_route::VerifiedFinalRouteEmitter;
 use super::layout::LayoutEmitter;
 use super::merge::{MergeResult, merge_runs};
-use super::plan::{ExternalPlanPolicy, build_plan};
+use super::plan::{ExternalPlanPolicy, build_plan_versioned};
 use super::run::{RunSpec, maximum_record_bytes};
 use super::workspace::TrackedWorkspace;
 use crate::config::MAX_METADATA_BYTES;
 use crate::format::{
-    DataBuildSummary, DataStreamSummary, maximum_data_bytes, maximum_directory_bytes, write_data,
-    write_directory,
+    DataBuildSummary, DataStreamSummary, PageRouteSummary, encode_page_route_header,
+    maximum_data_bytes, maximum_directory_bytes, maximum_routed_directory_bytes, write_data,
+    write_directory, write_routed_directory,
 };
 use crate::model::{DocumentKey, VectorRecord};
 use crate::{
-    ArtifactMetadata, DATA_FILE, DIRECTORY_FILE, META_FILE, PagedVectorConfig, PagedVectorResources,
+    ArtifactMetadata, DATA_FILE, DIRECTORY_FILE, META_FILE, PAGE_ROUTE_FILE, PageRouteMetadata,
+    PagedVectorConfig, PagedVectorResources,
 };
 
 const RUN_CHAIN_DOMAIN: &[u8] = b"cognivium.vector.external-build.v1";
@@ -63,9 +66,16 @@ pub(crate) fn plan_for(
     config: &PagedVectorConfig,
     canonical_config: &[u8],
     source: ExternalBuildSourceShape,
+    format: FormatVersion,
 ) -> Result<ExternalBuildPlan> {
     let spec = run_spec(config, canonical_config, source.snapshot)?;
-    build_plan(config, source, spec, ExternalPlanPolicy::default())
+    build_plan_versioned(
+        config,
+        source,
+        spec,
+        ExternalPlanPolicy::default(),
+        format.minor == 1,
+    )
 }
 
 impl ExternalIndexBuilder for PagedExternalBuilder {
@@ -77,11 +87,12 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
         let source_shape = source.shape().validate()?;
         let plan = self.plan.validate(source_shape)?;
         let spec = run_spec_from_digest(&self.config, self.config_digest, source_shape.snapshot)?;
-        let expected_plan = build_plan(
+        let expected_plan = build_plan_versioned(
             &self.config,
             source_shape,
             spec,
             ExternalPlanPolicy::default(),
+            self.format.minor == 1,
         )?;
         if plan != expected_plan {
             return Err(contract(
@@ -158,6 +169,7 @@ impl PagedExternalBuilder {
             merged.data_plan,
             &self.config,
             &self.resources.page_codecs,
+            self.format.minor == 1,
         )?;
         let layout_artifact = workspace.write_scratch(&mut layout_emitter)?;
         let layout = layout_emitter
@@ -199,6 +211,29 @@ impl PagedExternalBuilder {
             return Err(corrupt("final data bytes disagree with workspace receipt"));
         }
 
+        let route_summary = if let Some(expected_route) = layout.route {
+            let run_source = workspace.open_scratch(merged.run.artifact.id)?.source;
+            let mut route = VerifiedFinalRouteEmitter::new(
+                run_source,
+                spec,
+                merged.data_plan,
+                &self.config,
+                &self.resources.page_codecs,
+                layout.data,
+                expected_route,
+            )?;
+            let file = workspace.write_final(PAGE_ROUTE_FILE, &mut route)?;
+            let summary = route
+                .summary()
+                .ok_or_else(|| corrupt("final route emitter returned no summary"))?;
+            if file.bytes != summary.summary.file_bytes {
+                return Err(corrupt("final route bytes disagree with workspace receipt"));
+            }
+            Some(summary)
+        } else {
+            None
+        };
+
         let directory_file = match &branch {
             Some((branch_artifact, branches)) => {
                 let layout_source = workspace.open_scratch(layout_artifact.id)?.source;
@@ -235,6 +270,7 @@ impl PagedExternalBuilder {
             merged.data_plan.record_count,
             data_summary,
             directory_file.bytes,
+            route_summary,
         )?;
 
         if let Some((artifact, _)) = branch {
@@ -276,10 +312,16 @@ impl PagedExternalBuilder {
         if data_file.bytes != summary.file_bytes {
             return Err(corrupt("empty data bytes disagree with workspace receipt"));
         }
+        let routed = self.format.minor == 1;
         let mut directory = EmptyDirectoryEmitter {
             locations: &summary.locations,
             config: &self.config,
-            maximum_bytes: maximum_directory_bytes(&summary.locations, &self.config)?,
+            maximum_bytes: if routed {
+                maximum_routed_directory_bytes(&summary.locations, &self.config)?
+            } else {
+                maximum_directory_bytes(&summary.locations, &self.config)?
+            },
+            routed,
             emitted_bytes: None,
         };
         let directory_file = workspace.write_final(DIRECTORY_FILE, &mut directory)?;
@@ -288,6 +330,25 @@ impl PagedExternalBuilder {
                 "empty directory bytes disagree with workspace receipt",
             ));
         }
+        let route_summary = if routed {
+            let summary = PageRouteSummary {
+                file_bytes: 128,
+                ..PageRouteSummary::default()
+            };
+            let bytes = encode_page_route_header(summary, self.config.directory_leaf_bytes)?;
+            let mut route = BytesEmitter { bytes };
+            let file = workspace.write_final(PAGE_ROUTE_FILE, &mut route)?;
+            if file.bytes != summary.file_bytes {
+                return Err(corrupt("empty route bytes disagree with workspace receipt"));
+            }
+            Some(super::final_data::FinalRouteLayout {
+                summary,
+                node_digest: *blake3::hash(&[]).as_bytes(),
+                location_digest: *crate::format::route_location_digest().finalize().as_bytes(),
+            })
+        } else {
+            None
+        };
         let stream = DataStreamSummary {
             tenant_count: 0,
             page_count: summary.page_count,
@@ -295,7 +356,7 @@ impl PagedExternalBuilder {
             compressed_pages: summary.compressed_pages,
             file_bytes: summary.file_bytes,
         };
-        self.write_metadata(workspace, 0, stream, directory_file.bytes)?;
+        self.write_metadata(workspace, 0, stream, directory_file.bytes, route_summary)?;
         Ok(BuildOutcome {
             records: 0,
             merge_passes: 0,
@@ -309,6 +370,7 @@ impl PagedExternalBuilder {
         records: u64,
         data: DataStreamSummary,
         directory_bytes: u64,
+        route: Option<super::final_data::FinalRouteLayout>,
     ) -> Result<()> {
         let metadata = ArtifactMetadata {
             format: self.format,
@@ -320,7 +382,13 @@ impl PagedExternalBuilder {
             data_bytes: data.file_bytes,
             raw_pages: data.raw_pages,
             compressed_pages: data.compressed_pages,
-            page_route: None,
+            page_route: route.map(|route| PageRouteMetadata {
+                bytes: route.summary.file_bytes,
+                nodes: route.summary.node_count,
+                leaves: route.summary.leaf_count,
+                entries: route.summary.entry_count,
+                maximum_height: route.summary.maximum_height,
+            }),
         };
         let bytes = serde_json::to_vec(&metadata)
             .map_err(|error| StableError::new("INDEX_FORMAT", error.to_string()))?;
@@ -373,6 +441,7 @@ struct EmptyDirectoryEmitter<'a> {
     locations: &'a [(String, crate::model::TenantLocation)],
     config: &'a PagedVectorConfig,
     maximum_bytes: u64,
+    routed: bool,
     emitted_bytes: Option<u64>,
 }
 
@@ -385,7 +454,11 @@ impl ArtifactFileEmitter for EmptyDirectoryEmitter<'_> {
         if self.emitted_bytes.is_some() {
             return Err(contract("empty directory emitter cannot be consumed twice"));
         }
-        self.emitted_bytes = Some(write_directory(self.locations, self.config, 0, output)?);
+        self.emitted_bytes = Some(if self.routed {
+            write_routed_directory(self.locations, self.config, 0, output)?
+        } else {
+            write_directory(self.locations, self.config, 0, output)?
+        });
         Ok(())
     }
 }

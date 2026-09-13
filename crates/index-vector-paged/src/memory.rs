@@ -204,9 +204,11 @@ pub(crate) fn rerank_query_scratch_bytes(
     limit: usize,
     candidates: usize,
 ) -> Result<usize> {
+    // One coalesced encoded extent remains live while one page is decoded and
+    // the codec keeps its bounded page-sized session scratch.
     let data_pages = config
-        .data_page_bytes
-        .checked_mul(3)
+        .scan_extent_bytes()
+        .checked_add(config.data_page_bytes.saturating_mul(2))
         .ok_or_else(|| contract("paged vector rerank data memory overflow"))?;
     let route_nodes = config
         .directory_leaf_bytes

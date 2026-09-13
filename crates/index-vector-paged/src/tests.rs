@@ -473,12 +473,46 @@ fn routed_candidate_rerank_is_exact_deduplicated_and_page_batched() {
     assert_eq!(metrics.rerank_unique_candidates, 7);
     assert_eq!(metrics.rerank_matched_candidates, 5);
     assert!(metrics.rerank_distinct_pages >= 2);
-    assert_eq!(
-        metrics.data_source_read_calls,
-        metrics.rerank_distinct_pages
-    );
+    assert_eq!(metrics.data_source_read_calls, metrics.rerank_data_extents);
+    assert!(metrics.rerank_data_extents <= metrics.rerank_distinct_pages);
     assert_eq!(metrics.route_read_calls, metrics.route_nodes_verified);
     assert!(metrics.tenant_records_scanned < 700);
+}
+
+#[test]
+fn rerank_coalesces_adjacent_candidate_pages_into_one_verified_extent() {
+    let deltas = alpha_only(700);
+    let opened = publish_and_open_minor(
+        config(PagedVectorCompression::Raw),
+        &deltas,
+        64 * 1024 * 1024,
+        1,
+    );
+    let candidate_storage = (0..700)
+        .map(|row| format!("vector-{row:05}"))
+        .collect::<Vec<_>>();
+    let candidates = candidate_storage
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let snapshot = opened.index.watermark().delta_seq;
+    let needle = vector(91);
+    let actual = opened
+        .index
+        .search(
+            &rerank_query("tenant-alpha", needle.clone(), &candidates, 25, snapshot),
+            &mut budget(),
+        )
+        .unwrap();
+    assert_eq!(
+        observed(&actual),
+        expected_rerank(&deltas, "tenant-alpha", &needle, &candidates, 25)
+    );
+    let metrics = opened.provider.metrics_snapshot();
+    assert!(metrics.rerank_distinct_pages > 1);
+    assert_eq!(metrics.rerank_data_extents, 1);
+    assert_eq!(metrics.data_source_read_calls, 1);
+    assert_eq!(metrics.pages_verified, metrics.rerank_distinct_pages);
 }
 
 #[test]
@@ -996,7 +1030,7 @@ fn capability_contract_is_exact_and_range_open_only() {
     );
     assert_eq!(
         provider.preferred_format(),
-        FormatVersion { major: 1, minor: 0 }
+        FormatVersion { major: 1, minor: 1 }
     );
     assert_eq!(
         provider

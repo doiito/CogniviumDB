@@ -106,7 +106,7 @@ impl ArtifactFileEmitter for DirectFinalDirectoryEmitter {
             self.plan.tenant_count,
             self.plan.record_count,
             &self.config,
-            false,
+            self.expected.route.is_some(),
             output,
         )?;
         if summary.file_bytes != self.maximum_bytes {
@@ -227,7 +227,7 @@ impl ArtifactFileEmitter for HierarchicalFinalDirectoryEmitter {
             self.plan.tenant_count,
             self.plan.record_count,
             &self.config,
-            false,
+            self.layout.route.is_some(),
             output,
         )?;
         if summary.file_bytes != self.maximum_bytes {

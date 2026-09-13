@@ -30,6 +30,10 @@ impl DirectoryLeafEncoder {
         Self::new_versioned(maximum_leaf_bytes, false)
     }
 
+    pub(crate) fn new_routed(maximum_leaf_bytes: usize) -> Result<Self> {
+        Self::new_versioned(maximum_leaf_bytes, true)
+    }
+
     fn new_versioned(maximum_leaf_bytes: usize, routed: bool) -> Result<Self> {
         if maximum_leaf_bytes <= LEAF_HEADER_BYTES {
             return Err(limit("directory leaf limit cannot hold a payload"));

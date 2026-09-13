@@ -5,7 +5,7 @@ use cognivium_index_api::{ExternalBuildPlan, ExternalBuildSourceShape};
 use crate::PagedVectorConfig;
 use crate::build::external::run::{RunSpec, maximum_record_bytes, maximum_run_bytes};
 use crate::config::{MAX_METADATA_BYTES, MAX_ROOT_BYTES, MAX_STRING_BYTES};
-use crate::format::maximum_directory_shape;
+use crate::format::{MAX_ROUTE_HEIGHT, maximum_directory_shape};
 
 const FILE_ENVELOPE_BYTES: u64 = 96 + 128;
 const FINAL_DATA_HEADER_BYTES: u64 = 96;
@@ -42,11 +42,22 @@ impl Default for ExternalPlanPolicy {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn build_plan(
     config: &PagedVectorConfig,
     source: ExternalBuildSourceShape,
     spec: RunSpec,
     policy: ExternalPlanPolicy,
+) -> Result<ExternalBuildPlan> {
+    build_plan_versioned(config, source, spec, policy, false)
+}
+
+pub(crate) fn build_plan_versioned(
+    config: &PagedVectorConfig,
+    source: ExternalBuildSourceShape,
+    spec: RunSpec,
+    policy: ExternalPlanPolicy,
+    routed: bool,
 ) -> Result<ExternalBuildPlan> {
     source.validate()?;
     spec.validate()?;
@@ -82,7 +93,7 @@ pub(crate) fn build_plan(
         .ok_or_else(|| limit("external merge scratch bound overflow"))?;
 
     let (_maximum_data_bytes, maximum_directory_bytes, maximum_final_bytes) =
-        final_bounds(config, source.maximum_records)?;
+        final_bounds(config, source.maximum_records, routed)?;
     if maximum_final_bytes > policy.maximum_final_bytes {
         return Err(limit(
             "external final artifacts exceed the configured byte cap",
@@ -131,6 +142,15 @@ pub(crate) fn build_plan(
                 .checked_mul(3)
                 .ok_or_else(|| limit("external final page memory overflow"))?,
         )
+        .and_then(|bytes| {
+            bytes.checked_add(if routed {
+                u64::from(MAX_ROUTE_HEIGHT)
+                    .checked_mul(config.directory_leaf_bytes as u64)?
+                    .checked_mul(3)?
+            } else {
+                0
+            })
+        })
         .ok_or_else(|| limit("external final memory bound overflow"))?;
     let memory = IndexMemoryEstimate::new(chunk_memory.max(merge_memory).max(final_memory), 0)?;
     let plan = ExternalBuildPlan {
@@ -140,7 +160,7 @@ pub(crate) fn build_plan(
         maximum_workspace_bytes,
         maximum_scratch_entries,
         maximum_final_bytes,
-        final_file_count: 3,
+        final_file_count: if routed { 4 } else { 3 },
         fan_in: policy.fan_in,
         maximum_runs,
         maximum_merge_passes,
@@ -148,7 +168,7 @@ pub(crate) fn build_plan(
     plan.validate(source)
 }
 
-fn final_bounds(config: &PagedVectorConfig, records: u64) -> Result<(u64, u64, u64)> {
+fn final_bounds(config: &PagedVectorConfig, records: u64, routed: bool) -> Result<(u64, u64, u64)> {
     let vector_bytes = u64::from(config.dimension)
         .checked_mul(4)
         .ok_or_else(|| limit("external final vector byte bound overflow"))?;
@@ -163,11 +183,24 @@ fn final_bounds(config: &PagedVectorConfig, records: u64) -> Result<(u64, u64, u
         .ok_or_else(|| limit("external final data byte bound overflow"))?;
     let tenants = records.min(config.max_tenants);
     let entry_bytes = tenants
-        .checked_mul(68 + MAX_STRING_BYTES as u64)
+        .checked_mul(68 + MAX_STRING_BYTES as u64 + if routed { 40 } else { 0 })
         .ok_or_else(|| limit("external directory entry byte bound overflow"))?;
     let directory = maximum_directory_shape(entry_bytes, tenants, config)?;
+    let route = if routed {
+        records
+            .checked_mul(
+                (MAX_STRING_BYTES as u64 * 8)
+                    .checked_add(1_024)
+                    .ok_or_else(|| limit("external route entry bound overflow"))?,
+            )
+            .and_then(|bytes| bytes.checked_add(128))
+            .ok_or_else(|| limit("external route byte bound overflow"))?
+    } else {
+        0
+    };
     let total = data
         .checked_add(directory)
+        .and_then(|bytes| bytes.checked_add(route))
         .and_then(|bytes| bytes.checked_add(MAX_METADATA_BYTES as u64))
         .ok_or_else(|| limit("external final artifact byte bound overflow"))?;
     Ok((data, directory, total))

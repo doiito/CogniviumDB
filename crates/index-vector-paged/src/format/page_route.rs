@@ -466,7 +466,7 @@ fn decode_entries(
             DecodedLocator::Internal(value) => {
                 if value.child_bytes == 0
                     || value.entry_count == 0
-                    || previous_child_end.is_some_and(|end| end != value.child_offset)
+                    || previous_child_end.is_some_and(|end| end > value.child_offset)
                 {
                     return Err(corrupt("route child range is invalid"));
                 }
@@ -591,7 +591,7 @@ fn validate_internal_entries(entries: &[RouteChild], level: u16) -> Result<()> {
             || entry.child_bytes == 0
             || entry.entry_count == 0
             || previous_last.is_some_and(|value| value >= entry.first_resource.as_str())
-            || previous_end.is_some_and(|value| value != entry.child_offset)
+            || previous_end.is_some_and(|value| value > entry.child_offset)
         {
             return Err(corrupt("route internal entries are inconsistent"));
         }

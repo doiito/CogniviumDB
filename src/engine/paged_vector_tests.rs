@@ -121,7 +121,7 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     assert_eq!(build_metrics.index_external_build.rejected_builds, 0);
     assert_eq!(build_metrics.index_external_build.source_records_total, 1);
     assert_eq!(build_metrics.index_external_build.output_records_total, 1);
-    assert_eq!(build_metrics.index_external_build.final_files_total, 3);
+    assert_eq!(build_metrics.index_external_build.final_files_total, 4);
     assert!(build_metrics.index_external_build.final_bytes_total > 0);
     assert!(build_metrics.index_external_build.scratch_peak_bytes_max > 0);
     assert!(build_metrics.index_external_build.scratch_write_calls_total > 0);
@@ -142,7 +142,7 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     );
     assert_eq!(
         build_metrics.index_external_build.final_write_calls_total,
-        3
+        4
     );
     db.activate_index_generation(
         "system",
@@ -176,6 +176,17 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     assert_eq!(
         generation.descriptor.provider.as_str(),
         "builtin.vector.paged-exact"
+    );
+    assert_eq!(
+        generation.descriptor.format,
+        FormatVersion { major: 1, minor: 1 }
+    );
+    assert!(
+        generation
+            .descriptor
+            .capabilities
+            .queries
+            .contains(&QueryCapability::VectorRerank)
     );
     assert!(generation.artifact.is_some());
     assert_eq!(

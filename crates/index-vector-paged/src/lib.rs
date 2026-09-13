@@ -629,6 +629,10 @@ impl IndexProvider for PagedVectorIndexProvider {
         }
     }
 
+    fn preferred_format(&self) -> FormatVersion {
+        FormatVersion { major: 1, minor: 1 }
+    }
+
     fn capabilities_for_format(&self, format: FormatVersion) -> Result<CapabilitySet> {
         let mut capabilities = self.capabilities();
         match (format.major, format.minor) {
@@ -692,7 +696,7 @@ impl IndexProvider for PagedVectorIndexProvider {
     ) -> Result<ExternalBuildPlan> {
         let config = self.validated(descriptor, normalized_config)?;
         let (_, canonical, _) = config::parse_config(normalized_config)?;
-        build::external::producer::plan_for(&config, &canonical, source)
+        build::external::producer::plan_for(&config, &canonical, source, descriptor.format)
     }
 
     fn create_external(

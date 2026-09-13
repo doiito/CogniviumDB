@@ -22,10 +22,11 @@ use super::producer::{PagedExternalBuilder, plan_for};
 use super::run::{RunReader, RunSpec, maximum_record_bytes};
 use super::workspace::TrackedWorkspace;
 use crate::config::PagedVectorCompression;
-use crate::format::{write_data, write_directory};
+use crate::format::{build_page_routes, write_data, write_directory, write_routed_directory};
 use crate::model::{DocumentKey, VectorRecord};
 use crate::{
-    ArtifactMetadata, DATA_FILE, DIRECTORY_FILE, META_FILE, PagedVectorConfig, PagedVectorResources,
+    ArtifactMetadata, DATA_FILE, DIRECTORY_FILE, META_FILE, PAGE_ROUTE_FILE, PagedVectorConfig,
+    PagedVectorResources,
 };
 
 #[derive(Debug)]
@@ -346,7 +347,7 @@ fn final_run_cursor_emits_the_buffered_data_artifact_byte_for_byte() {
         .unwrap();
         let layout_run: Arc<dyn ArtifactByteSource> = Arc::new(BytesSource(run.clone()));
         let mut layout_emitter =
-            LayoutEmitter::new(layout_run, spec(), plan, &config, &codecs).unwrap();
+            LayoutEmitter::new(layout_run, spec(), plan, &config, &codecs, false).unwrap();
         let mut layout_bytes = Vec::new();
         layout_emitter.emit(&mut layout_bytes).unwrap();
         let layout_summary = layout_emitter.summary().unwrap();
@@ -505,7 +506,13 @@ fn complete_external_builder_matches_canonical_artifacts_and_cleans_scratch() {
     let config = config();
     let canonical = serde_json::to_vec(&config).unwrap();
     let mut source = source(records);
-    let frozen_plan = plan_for(&config, &canonical, source.shape()).unwrap();
+    let frozen_plan = plan_for(
+        &config,
+        &canonical,
+        source.shape(),
+        FormatVersion { major: 1, minor: 0 },
+    )
+    .unwrap();
     let builder = PagedExternalBuilder::new(
         config.clone(),
         PagedVectorResources::isolated(1024 * 1024),
@@ -546,11 +553,118 @@ fn complete_external_builder_matches_canonical_artifacts_and_cleans_scratch() {
 }
 
 #[test]
+fn routed_external_builder_matches_buffered_canonical_four_files() {
+    let records = (0..700_u64)
+        .map(|row| {
+            delta(
+                1,
+                &format!("resource-{row:05}"),
+                DeltaOperation::Upsert,
+                true,
+            )
+        })
+        .collect::<Vec<_>>();
+    let expected_records = records
+        .iter()
+        .map(|record| {
+            (
+                DocumentKey::new("tenant", record.resource_id.as_str()),
+                VectorRecord {
+                    vector: record.vector.clone().unwrap(),
+                    source_commit: record.commit_seq,
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut config = config();
+    config.data_page_bytes = 16 * 1024;
+    config.directory_leaf_bytes = 16 * 1024;
+    let canonical = serde_json::to_vec(&config).unwrap();
+    let mut source = source(records);
+    let format = FormatVersion { major: 1, minor: 1 };
+    let frozen_plan = plan_for(&config, &canonical, source.shape(), format).unwrap();
+    assert_eq!(frozen_plan.final_file_count, 4);
+    let builder = PagedExternalBuilder::new(
+        config.clone(),
+        PagedVectorResources::isolated(8 * 1024 * 1024),
+        format,
+        frozen_plan,
+        &canonical,
+    );
+    let mut workspace = MemoryWorkspace::default();
+    let output = Box::new(builder)
+        .build(&mut source, &mut workspace)
+        .unwrap();
+
+    assert!(workspace.scratch.is_empty());
+    assert_eq!(workspace.finals.len(), 4);
+    assert_eq!(output.receipt.final_file_count, 4);
+    let codecs = PageCodecRuntime::isolated_with_builtins();
+    let mut expected_data = Vec::new();
+    let data = write_data(&expected_records, &config, &codecs, &mut expected_data).unwrap();
+    let route = build_page_routes(&data.page_fences, config.directory_leaf_bytes).unwrap();
+    let mut locations = data.locations.clone();
+    assert_eq!(locations.len(), route.locations.len());
+    for ((tenant, location), (route_tenant, route_location)) in
+        locations.iter_mut().zip(&route.locations)
+    {
+        assert_eq!(tenant, route_tenant);
+        location.route = Some(*route_location);
+    }
+    let mut expected_directory = Vec::new();
+    write_routed_directory(
+        &locations,
+        &config,
+        expected_records.len() as u64,
+        &mut expected_directory,
+    )
+    .unwrap();
+    assert_eq!(&workspace.finals[DATA_FILE], &expected_data);
+    assert_eq!(&workspace.finals[PAGE_ROUTE_FILE], &route.bytes);
+    assert_eq!(&workspace.finals[DIRECTORY_FILE], &expected_directory);
+    let metadata: ArtifactMetadata = serde_json::from_slice(&workspace.finals[META_FILE]).unwrap();
+    let route_metadata = metadata.page_route.unwrap();
+    assert_eq!(route_metadata.bytes, route.summary.file_bytes);
+    assert_eq!(route_metadata.entries, data.page_count);
+}
+
+#[test]
+fn routed_external_empty_path_writes_four_valid_files() {
+    let config = config();
+    let canonical = serde_json::to_vec(&config).unwrap();
+    let mut source = source(Vec::new());
+    let format = FormatVersion { major: 1, minor: 1 };
+    let frozen_plan = plan_for(&config, &canonical, source.shape(), format).unwrap();
+    let builder = PagedExternalBuilder::new(
+        config,
+        PagedVectorResources::isolated(1024 * 1024),
+        format,
+        frozen_plan,
+        &canonical,
+    );
+    let mut workspace = MemoryWorkspace::default();
+    let output = Box::new(builder)
+        .build(&mut source, &mut workspace)
+        .unwrap();
+    assert_eq!(workspace.finals.len(), 4);
+    assert_eq!(workspace.finals[PAGE_ROUTE_FILE].len(), 128);
+    assert_eq!(output.receipt.final_file_count, 4);
+    let metadata: ArtifactMetadata = serde_json::from_slice(&workspace.finals[META_FILE]).unwrap();
+    assert_eq!(metadata.page_route.unwrap().bytes, 128);
+}
+
+#[test]
 fn complete_external_builder_empty_path_writes_three_files_without_scratch() {
     let config = config();
     let canonical = serde_json::to_vec(&config).unwrap();
     let mut source = source(Vec::new());
-    let frozen_plan = plan_for(&config, &canonical, source.shape()).unwrap();
+    let frozen_plan = plan_for(
+        &config,
+        &canonical,
+        source.shape(),
+        FormatVersion { major: 1, minor: 0 },
+    )
+    .unwrap();
     let builder = PagedExternalBuilder::new(
         config,
         PagedVectorResources::isolated(1024 * 1024),
@@ -577,7 +691,13 @@ fn complete_external_builder_rejects_tampered_plan_before_io_or_source_consumpti
     let config = config();
     let canonical = serde_json::to_vec(&config).unwrap();
     let mut source = source(vec![delta(1, "a", DeltaOperation::Upsert, true)]);
-    let mut frozen_plan = plan_for(&config, &canonical, source.shape()).unwrap();
+    let mut frozen_plan = plan_for(
+        &config,
+        &canonical,
+        source.shape(),
+        FormatVersion { major: 1, minor: 0 },
+    )
+    .unwrap();
     frozen_plan.fan_in = 8;
     let builder = PagedExternalBuilder::new(
         config,

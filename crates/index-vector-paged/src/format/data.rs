@@ -65,6 +65,7 @@ pub(crate) struct ScanStats {
     pub physical_bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct TenantScanContext<'a> {
     pub(crate) base_watermark: CommitSeq,
     pub(crate) config: &'a PagedVectorConfig,
@@ -587,14 +588,84 @@ impl DataIndex {
         })
     }
 
-    pub(crate) fn read_routed_page(
+    /// Reads physically adjacent routed pages with one positioned source call,
+    /// while preserving each page as an independent integrity and codec unit.
+    pub(crate) fn read_routed_extent(
         &self,
         tenant: &TenantId,
-        fence: &PageFence,
+        fences: &[PageFence],
         context: TenantScanContext<'_>,
-        mut visitor: impl FnMut(&ResourceId, CommitSeq, &[u8]) -> Result<()>,
+        mut visitor: impl FnMut(&PageFence, &ResourceId, CommitSeq, &[u8]) -> Result<()>,
     ) -> Result<ScanStats> {
+        let first = fences
+            .first()
+            .ok_or_else(|| corrupt("routed data extent has no pages"))?;
         let expected_tenant = tenant_digest(tenant.as_str());
+        let extent_start = first.data_offset;
+        let mut extent_end = extent_start;
+        for fence in fences {
+            let page_end = self.validate_routed_fence(fence, expected_tenant)?;
+            if fence.data_offset != extent_end {
+                return Err(corrupt("routed data extent pages are not adjacent"));
+            }
+            extent_end = page_end;
+        }
+        let extent_bytes = extent_end
+            .checked_sub(extent_start)
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .ok_or_else(|| limit("routed data extent exceeds address space"))?;
+        let extent_limit = context
+            .config
+            .scan_extent_bytes()
+            .checked_add(MAX_PAGE_HEADER_BYTES)
+            .ok_or_else(|| limit("routed data extent limit overflows"))?;
+        if extent_bytes > extent_limit {
+            return Err(limit("routed data extent exceeds configured limit"));
+        }
+        let mut bytes = vec![0; extent_bytes];
+        self.source
+            .read_exact_at(extent_start, &mut bytes)
+            .map_err(|value| StableError::new("ARTIFACT_RANGE_IO", value.to_string()))?;
+        context.metrics.record_data_source_read(extent_bytes);
+
+        let mut stats = ScanStats {
+            physical_bytes: extent_bytes as u64,
+            ..ScanStats::default()
+        };
+        let mut decoders = PageCodecDecoderPool::with_runtime(context.codecs.clone());
+        for fence in fences {
+            let relative = fence
+                .data_offset
+                .checked_sub(extent_start)
+                .and_then(|offset| usize::try_from(offset).ok())
+                .ok_or_else(|| corrupt("routed data page relative offset is invalid"))?;
+            let end = relative
+                .checked_add(fence.data_bytes as usize)
+                .ok_or_else(|| corrupt("routed data page slice overflows"))?;
+            let page_bytes = bytes
+                .get(relative..end)
+                .ok_or_else(|| corrupt("routed data page exceeds its extent"))?;
+            self.parse_routed_page_bytes(
+                fence,
+                expected_tenant,
+                page_bytes,
+                context,
+                &mut decoders,
+                &mut visitor,
+            )?;
+            stats.page_count = stats
+                .page_count
+                .checked_add(1)
+                .ok_or_else(|| corrupt("routed data page count overflows"))?;
+            stats.record_count = stats
+                .record_count
+                .checked_add(u64::from(fence.record_count))
+                .ok_or_else(|| corrupt("routed data record count overflows"))?;
+        }
+        Ok(stats)
+    }
+
+    fn validate_routed_fence(&self, fence: &PageFence, expected_tenant: [u8; 32]) -> Result<u64> {
         let page_end = fence
             .data_offset
             .checked_add(u64::from(fence.data_bytes))
@@ -608,12 +679,23 @@ impl DataIndex {
         {
             return Err(corrupt("routed data page locator is invalid"));
         }
-        let bytes_len = fence.data_bytes as usize;
-        let mut bytes = vec![0; bytes_len];
-        self.source
-            .read_exact_at(fence.data_offset, &mut bytes)
-            .map_err(|value| StableError::new("ARTIFACT_RANGE_IO", value.to_string()))?;
-        context.metrics.record_data_source_read(bytes_len);
+        Ok(page_end)
+    }
+
+    fn parse_routed_page_bytes(
+        &self,
+        fence: &PageFence,
+        expected_tenant: [u8; 32],
+        bytes: &[u8],
+        context: TenantScanContext<'_>,
+        decoders: &mut PageCodecDecoderPool,
+        visitor: &mut impl FnMut(&PageFence, &ResourceId, CommitSeq, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let page_end = fence
+            .data_offset
+            .checked_add(u64::from(fence.data_bytes))
+            .ok_or_else(|| corrupt("routed data page range overflows"))?;
+        let bytes_len = bytes.len();
         let prefix = bytes
             .get(..self.shape.minimum_page_header_bytes)
             .ok_or_else(|| corrupt("routed data page prefix is truncated"))?;
@@ -646,37 +728,28 @@ impl DataIndex {
             context.metrics.record_checksum_failure();
             return Err(corrupt("vector data page encoded checksum is invalid"));
         }
-        let mut decoders = PageCodecDecoderPool::with_runtime(context.codecs.clone());
-        let decoded = decode_page(
-            encoded,
-            &page,
-            context.config,
-            &mut decoders,
-            context.metrics,
-        )?;
+        let decoded = decode_page(encoded, &page, context.config, decoders, context.metrics)?;
         context.metrics.record_page_decoded(decoded.len());
         let vector_bytes = usize::try_from(self.shape.dimension)
             .map_err(|_| limit("vector dimension exceeds address space"))?
             .checked_mul(4)
             .ok_or_else(|| limit("vector byte count overflow"))?;
         let mut previous = None;
+        let mut routed_visitor =
+            |resource: &ResourceId, commit, vector: &[u8]| visitor(fence, resource, commit, vector);
         parse_page_records(
             &decoded,
             &page,
             vector_bytes,
             context.base_watermark,
             &mut previous,
-            &mut visitor,
+            &mut routed_visitor,
         )?;
         context.metrics.record_page_verified();
         context
             .metrics
             .record_tenant_records(u64::from(page.record_count));
-        Ok(ScanStats {
-            page_count: 1,
-            record_count: u64::from(page.record_count),
-            physical_bytes: u64::from(fence.data_bytes),
-        })
+        Ok(())
     }
 }
 

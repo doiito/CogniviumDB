@@ -1,6 +1,6 @@
 # ADR-0128：分页向量候选页路由、去重回读与精确重排
 
-- 状态：Accepted；实现与介质认证开放
+- 状态：Implemented（软件路径）；物理 HDD 与双原生性能认证开放
 - 日期：2026-09-13
 - 关联：ADR-0031、0048、0066、0082、0083、0124～0127
 
@@ -88,7 +88,9 @@ route_entry_count: u32
 page limit（默认与 64 KiB tenant directory page 相同），包含固定 header、前缀压缩的完整 UTF-8
 ResourceID payload、restart table、payload CRC 和覆盖 header 的 CRC。节点不使用 native struct、
 `usize` 或平台 endian。每个节点绑定 tenant digest、level、entry count、first/last 完整键、next
-leaf offset和文件范围；原始键经类型解析并复算摘要，节点内及兄弟节点间严格递增。
+leaf offset和文件范围；原始键经类型解析并复算摘要，节点内及兄弟节点间严格递增。当前 canonical
+postorder writer 将 `next_leaf_offset` 固定为 0，查询不依赖兄弟链；该字段只为后续新 minor 的顺序
+叶遍历预留，不能被 reader 猜测补全。
 
 叶项一一对应数据页：
 
@@ -100,12 +102,15 @@ data_header_crc32: u32
 ~~~
 
 内部项保存 child 的 first/last 完整键、child offset/bytes、level、entry count和child CRC。搜索使用
-`first <= id <= last`，摘要不参与排序；相邻范围必须无空洞、无重叠。最大 ResourceID、共享长前缀
+`first <= id <= last`，摘要不参与排序；键范围必须无空洞、无重叠，child 物理 locator 必须单调且
+互不重叠。postorder 布局会在同层 child 之间穿插更低层节点，因此不要求 child locator 字节相邻。
+最大 ResourceID、共享长前缀
 与恶意摘要碰撞都由完整键保持正确。prefix compression 每固定 restart interval（起点 16）保存
 完整键，节点内二分先定位 restart，再有界顺序重建；配置和格式固定 restart 规则，避免依赖主机。
 
-树从叶向上逐层构建，直到每 tenant 只剩一个 root；高度有硬上限（起点 8），单节点放不下一个
-最大合法 entry 时在构建前拒绝。route 节点默认 Raw，因为它体积小且处于随机点查关键路径；键
+树按确定性 postorder 流式构建，直到每 tenant 只剩一个 root；writer 每层至多保留一个未完成节点，
+完成的 child 立即落盘并向父层进位。高度有硬上限（起点 8），单节点放不下一个最大合法 entry 时
+在构建前拒绝。route 节点默认 Raw，因为它体积小且处于随机点查关键路径；键
 prefix compression 是格式内编码，不调用通用 payload codec。以后若增加 route codec，必须用新的
 minor 与 `PageCodecKey`，并证明减少的 HDD bytes 足以抵偿解压 CPU 和额外 scratch。
 
@@ -115,14 +120,17 @@ minor 与 `PageCodecKey`，并证明减少的 HDD bytes 足以抵偿解压 CPU �
 record count及header CRC。该回调属于格式 writer 的复用接口，不依赖 buffered/external builder。
 
 buffered builder 可以在其已经受准入的 record map 上两遍编码，但 route builder 每层只保留一个
-未完成节点。external builder 的既有 layout pass 把 PageFence 以带 frame CRC 的顺序 scratch stream
-落盘；最终 data、route、directory 三个 emitter 分别从同一个冻结 layout proof 生成，并复核
-data digest、fence digest、tenant locator digest及计数。不得把全部 PageFence 收集为 `Vec`，不得在
-最终发布目录之外另开不受治理的临时文件。
+未完成节点。external builder 的 layout pass 对冻结 final run 做确定性 data/route dry-run，将 routed
+directory leaves、data/route summary、完整制品 digest 与 tenant locator digest 写入带 CRC 的 bounded
+layout proof；它不把全部 `PageFence` 收集为 `Vec`。最终 data 与 route emitter 各自重放同一冻结
+final run，逐项复核 bytes、计数、data digest、route node digest 与两类 locator digest；directory
+emitter只接受已经校验的 routed leaves。该方式多付出受控的顺序 CPU pass，换取无界 fence scratch
+和最终 emitter 间隐式共享状态的消除。不得在最终发布目录之外另开不受治理的临时文件。
 
-冻结 `ExternalBuildPlan` 将最终文件数改为 4，并分别计入：最坏 data bytes、route entry/node/header
-bytes、扩展 tenant directory bytes和metadata；scratch 计入 fence stream及逐层 route 构建的最坏
-同时存活层；memory 计入 data page、route node、restart、codec session和 emitter reader。所有最坏
+冻结 `ExternalBuildPlan` 对 format 1.1 将最终文件数精确设为 4，并分别计入：最坏 data bytes、route
+entry/node/header bytes、扩展 tenant directory bytes和metadata；scratch 计入 routed directory leaf、
+layout proof footer及逐层route构建的最坏同时存活层；memory计入data page、route node、restart、
+codec session和emitter reader。format 1.0 的兼容 external builder 仍精确计划三个文件。所有最坏
 界按 Raw、最大合法键和最小页装载估计，实际压缩不能用来缩小容量准入。
 
 空制品仍产生四个合法空文件；任一 emitter 超界、计数/digest 不一致、短写、sync/publish 故障都
@@ -136,8 +144,8 @@ bytes、扩展 tenant directory bytes和metadata；scratch 计入 fence stream�
 1. 校验 query 并对候选排序去重；消费候选预算，预留 query-local route/data/top-k scratch；
 2. 查询 tenant 目录，得到 data 与 route locator；在触碰 route/data 前消费最坏 route traversal
    bytes和deadline；
-3. 对候选进行 batched B+tree traversal。同一 query 以有界 node cache 复用共同路径，每个 route
-   node至多读取和校验一次；
+3. 对候选进行 batched B+tree traversal。同一 query 只让一个 node payload 存活，以已访问 locator
+   集合阻止重复读取及环路；每个 route node至多读取和校验一次；
 4. 将命中映射为 data page locator，按 `(offset, span)` 排序去重；只合并物理相邻且不超过交互
    extent上限的页，不能跨 tenant 或未验证页边界；
 5. 每个数据页先校验 header、tenant、完整 fence、encoded CRC，再按 codec/膨胀上限解压并校验
@@ -145,9 +153,10 @@ bytes、扩展 tenant directory bytes和metadata；scratch 计入 fence stream�
 6. 合并 overlay，形成稳定 exact Top-k。任一 corruption/budget/deadline错误使整个查询失败，不
    返回部分结果。
 
-预算中的 logical I/O 取 route 节点上界与去重后 data span 之和，在第一次 route I/O 前原子消费。
-若遍历发现声明上界不足即按 corruption 失败，不能追加透支。指标分开记录 route node calls/bytes/
-verified、candidate input/unique/found/missing、distinct/coalesced data pages、data bytes、CRC/codec work
+预算中的 logical I/O 先以候选数、最大树高、最大route node及最大data page计算保守上界，并在第一次
+route I/O 前完成无副作用预检；实际每次route/data读取再按真实bytes扣减。若真实读取将超过预算即
+在该次I/O前失败，不能追加透支。指标分开记录 route node calls/bytes/verified、candidate
+input/unique/found/missing、distinct pages、coalesced extents、data bytes、CRC/codec work
 和 amplification；source/backend/governor/leaf block 五层账本继续分离。
 
 ### 6. CRC、压缩、SIMD 与 I/O backend
@@ -178,6 +187,17 @@ depth 1/2/4、P95/P99、资源守恒和双原生门禁后才可注册，不能�
   尾随bytes、未知codec/minor均失败关闭。
 - 每次分配前校验encoded/decoded/node/string/count上限；候选与query-local cache受父内存池控制。
 - 恢复和scrub必须能遍历全route树并与data页一一对应；抽样验证不足以发布新generation。
+
+## 实施状态与尚未关闭的门禁
+
+- 已实现：provider-neutral capability/query、内存 oracle、format 1.0 只读兼容、format 1.1 四文件
+  buffered/external canonical 构建、bounded postorder route writer、冻结 layout proof、候选去重、
+  overlay 语义、批量树遍历、相邻页 extent 合并、逐页 CRC/codec/fence 校验、预算零 I/O 拒绝及指标。
+- 已实现的软件测试：buffered/external 四文件逐字节一致、空制品、长键、多层树、route/data 篡改、
+  exact 重排差分、相邻页单 extent、Engine build/open/query/reopen 与 strict Clippy。
+- 尚未关闭：恢复/scrub 的全树逐页一一对应验证、publication/backup/故障矩阵的专门 route 覆盖，
+  以及独占物理 HDD 和原生 x86-64/ARM64 性能认证。未关闭项保持发布硬门禁，不得由交叉编译、
+  tmpfs、共享虚拟盘或 warm cache 报告替代。
 
 ## 实施顺序
 
