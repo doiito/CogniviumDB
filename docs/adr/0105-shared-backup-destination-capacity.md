@@ -1,6 +1,6 @@
 # ADR-0105：备份目标设备共享容量准入
 
-- 状态：Accepted；按本设计顺序实施
+- 状态：Implemented；实现与证据见 `docs/BACKUP_DEVICE_CAPACITY_VERIFICATION.md`
 - 日期：2026-09-13
 - 关联：ADR-0048、0059、0062、0065、0093、0104；HDD最终设计第14.5、16.2节
 
@@ -113,3 +113,11 @@ x86-64和ARM64必须执行相同格式、公式、故障、E2E及原生性能门
 3. 将permit接入publisher第一项namespace mutation之前，补齐错误分类、fault/unwind与跨设备测试。
 4. 接入DatabaseConfig、CLI、metrics断言及真实服务E2E。
 5. 全门禁通过后在clean revision上生成`/dev-data`持久报告，记录不能关闭的物理HDD/ARM64项目，再更新正式文档。
+
+## 实施记录
+
+设计先以提交`291f21a`冻结，实现提交`67afee3cb188fbf94a0f065fc85b074624e66ece`完成共通文件系统观测、独立容量计划模块、目标device共享permit、Engine/CLI配置与错误映射、故障/跨设备/E2E测试。workspace all-target、strict Clippy、publication fault、E2E、production all-target、SDK、ABI、架构和正式文档门禁均通过。
+
+clean x86-64持久ext4报告覆盖三个shape各30对、每arm每样本256次。governed P95 wall/CPU分别为1,100/1,112 ns、1,132/1,141 ns和3,231/3,240 ns，相对raw最高1.224/1.226倍，均通过50 us与4倍门槛；23,040次permit结束后`reserved_bytes=0`。原始报告SHA-256为`ca7bf119390c8392f7e23703e374402256838cf79cd349c07082d0241e8f994c`。
+
+该设备为Virtual Disk，physical read/write bytes为0，且本轮没有原生ARM64结果。因此物理HDD的copy/fsync/readback、near-full与干扰矩阵、双原生架构和跨架构恢复仍是硬门禁，不能由本实施状态关闭。

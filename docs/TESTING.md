@@ -50,6 +50,12 @@ WAL单元测试覆盖normal/rotation计划、Manifest与64 KiB元数据envelope�
 
 性能入口设置持久的`COGNIVIUM_WAL_CAPACITY_ROOT`和不存在的`COGNIVIUM_WAL_CAPACITY_REPORT`，执行`cargo test --locked --offline --profile production -p cognivium-wal --test performance wal_capacity_admission_cost -- --ignored --nocapture`。默认30对×每臂2,048次，raw arm测共通`statvfs`，governed arm增加device metadata admission、4 KiB共享预留与RAII释放；分别保存wall、当前线程schedstat、配对区间、process I/O和capacity守恒。两个路径拒绝tmpfs；该warm元数据消融不替代WAL fsync、接近满盘、物理HDD或native ARM64。当前证据见[WAL设备容量验证](WAL_DEVICE_CAPACITY_VERIFICATION.md)。
 
+## 备份目标共享设备容量（ADR-0105）
+
+`backup-local`单元测试覆盖allocation unit 1/4,096/65,536、零字节、多小文件、嵌套目录、精确Manifest和溢出；确定性共享owner证明容量拒绝先于目标目录创建和source消费，释放后重试成功。fault-injection逐错误/unwind断言permit归零。Engine测试覆盖同设备拒绝的commit/Storage/WAL/index/ready零副作用、跨设备只计目标域、retryable错误映射，以及0值配置在数据根创建前失败。`scripts/test-publication-faults.sh`与`scripts/test-e2e.sh`必须继续通过。
+
+性能入口在持久介质设置不存在的`COGNIVIUM_BACKUP_CAPACITY_REPORT`及`COGNIVIUM_BACKUP_CAPACITY_ROOT`，执行`cargo test --locked --offline --profile production -p cognivium-backup-local --test performance backup_capacity_admission_cost -- --ignored --nocapture`。默认覆盖1×1 MiB、16×4 KiB、1,024×256 B，每个shape 30对、每臂每样本256次；raw arm测同shape计划和文件系统观测，governed arm再增加Bulk metadata admission、共享capacity permit和RAII释放。harness拒绝`/tmp`、`/dev/shm`、tmpfs、脏实现源码与已存在报告。该warm准入消融不替代完整copy/sync/readback、near-full、物理HDD或原生ARM64；当前证据见[备份目标容量验证](BACKUP_DEVICE_CAPACITY_VERIFICATION.md)。
+
 ## 发布不确定性与恢复屏障（ADR-0053）
 
 默认 workspace 测试覆盖共通 sticky fence、五种维护 × 九个注入点 × Raw/adaptive × 过滤 Off/On 共 180 个错误组合、20 个 unwind 组合、恢复屏障阻止孤儿回收，以及计数溢出在活动指针替换前拒绝。独立 `scripts/test-publication-faults.sh` 验证默认 feature 图没有故障能力，并在 `target/fault-injection` 隔离构建中运行 Engine WAL 前准入/提交后维护、HTTP 503/readiness、100 个进程 exit 组合的当前/模拟旧 namespace 恢复，以及四组真实 HTTP 进程与重开幂等测试。CI 的原生 x86-64、ARM64 均须通过；双向 v5 backup 门禁保留。

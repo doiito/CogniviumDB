@@ -10,7 +10,7 @@
 
 WAL 与 External 索引构建复用由设备 identity 注册的同一个 `DeviceIoGovernor`。可用空间观测统一为共通 `filesystem_available_bytes`，按普通服务身份使用 `f_bavail × f_frsize`；组件私有的重复实现已删除。permit 覆盖容量观测后的 rotation、append、sync 和安装，并在成功、错误或 unwind 时由 RAII 释放。
 
-这关闭的是“新 WAL/Outbox 提交没有与同设备任务竞争容量”的缺口，不是完整设备容量认证。checkpoint/compaction、同设备备份、未回收 generation/pin 和外部非受管写入的峰值仍需继续治理。
+这关闭的是“新 WAL/Outbox 提交没有与同设备任务竞争容量”的缺口，不是完整设备容量认证。checkpoint/compaction、未回收 generation/pin 和外部非受管写入的峰值仍需继续治理。
 
 ## 正确性和故障证据
 
@@ -56,7 +56,7 @@ cargo test --locked --offline --profile production -p cognivium-wal \
 
 - 在指定物理 HDD 上执行 normal/rotation、接近 emergency boundary、cold/warm 和前台提交与 External build/checkpoint/backup 干扰的 P95/P99、吞吐及设备队列测试。
 - native x86-64 与 native ARM64 的相同故障、性能和跨架构格式互换；当前本地结果只覆盖 x86-64。
-- checkpoint/compaction、导入、同设备备份和 pinned generation 峰值接入相同 `required_free` 账本；长期未 checkpoint WAL/Outbox 债务的显式限额与告警。
+- checkpoint/compaction、导入和 pinned generation 峰值接入相同 `required_free` 账本；长期未 checkpoint WAL/Outbox 债务的显式限额与告警。
 - 处理活动任务已物化部分字节时 `f_bavail` 与剩余 permit 的保守重复计量，必须先建立可验证的 consume/shrink 合同，不能用历史平均值放松安全上界。
 - 真实 ENOSPC、配额、保留块、RAID/LVM/网络卷 identity、非受管写入和断电证据。
 
