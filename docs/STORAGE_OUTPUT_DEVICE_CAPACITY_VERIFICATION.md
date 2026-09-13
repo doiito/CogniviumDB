@@ -61,4 +61,4 @@ round_up(maximum_file_bytes, allocation_unit) + 2 × 64 KiB
 - 在指定物理 HDD 上分别运行 freeze cascade、compaction、global/range checkpoint 的 cold/warm、队列深度1/2/4、near-emergency和前台 query+ingest干扰，保存实际块设备读写、await/队列、fsync、P95/P99、写放大和 retired 债务。
 - 在原生 x86-64 与 ARM64 上执行相同容量公式、故障、格式互换、完整 E2E 和性能矩阵；当前单机 x86-64 结果不能替代 ARM64 硬门禁。
 - 用真实 ENOSPC、设备写回错误和断电环境验证 admission 之后的 I/O 不确定性与恢复；逻辑满盘 owner只证明前置拒绝语义。
-- pinned generation增长仍须进入全局 `required_free` 规划。新压缩默认、自有 SIMD、Direct I/O或 `io_uring` 只有在目标介质消融证明收益且不破坏可移植格式、资源和恢复合同后才能启用。
+- 索引generation增长已由ADR-0107接入同一设备账本；其他未纳管输出仍须进入全局`required_free`规划。新压缩默认、自有SIMD、Direct I/O或`io_uring`只有在目标介质消融证明收益且不破坏可移植格式、资源和恢复合同后才能启用。
