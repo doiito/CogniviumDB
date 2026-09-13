@@ -1,11 +1,11 @@
 mod config;
 mod model;
-mod state;
+pub(crate) mod state;
 mod store;
 
 pub use config::RetentionDeltaConfig;
 pub use model::{RetentionDeltaBatch, RetentionDeltaMutation};
-pub use state::{RetentionDeltaCursor, RetentionDeltaEntry, RetentionDeltaSnapshot};
+pub use state::RetentionDeltaSnapshot;
 pub use store::RetentionDeltaStore;
 
 #[cfg(test)]

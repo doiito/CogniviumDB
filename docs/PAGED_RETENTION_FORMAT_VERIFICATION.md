@@ -136,6 +136,16 @@
   apply/verify临时容器也在操作前按checked计划向同一父账户准入。
 - 400个严格连续的确定性随机Put/tombstone/replacement序列与标准`BTreeMap`逐项等价；跨过程保留的7个旧snapshot均维持各自
   watermark和完整内容。delta full verify重新检查四表规范编码、严格次序、record/key绑定、entry总数以及candidate/deadline预算。
+- `PagedRetentionOverlayProvider`只接受base/delta base_seq一致且共享父内存账户的组合，开放时重新完成base FullArtifact及固定
+  delta snapshot校验。错误父账户在任何新range I/O前拒绝；对外watermark保留不可变base并由release/acquire原子值报告当前delta。
+- 组合游标同时推进HDD range和delta lower-bound，以规范编码key执行base、Put及tombstone三路决策；两侧读取共用candidate、
+  deadline和I/O预算，既不物化完整base/overlay，也不持有阻塞apply的store读锁。operation计划额外覆盖最多2个并存delta
+  cursor、规范key和record所有权，并从与codec/root相同的父账户在I/O前准入。
+- 仓库持久文件系统上的build→publish→VerifiedRange→base open→overlay open集成，把base schedule删除后新增legal hold及两个
+  可到期Artifact，再跨commit移动其中一个deadline；limit=1加exclusive continuation精确返回`artifact-two`、`artifact-new`。
+  同一固定snapshot删除base Chunk/Evidence，增加新Chunk、新Evidence及eligible/ineligible Claim，最终只返回`chunk-new`和
+  `claim-new`。stale snapshot在range I/O前拒绝，dependency上限时sink为空，sink自身在第二项失败时只留下明确调用的两项；
+  聚合operation内存少1字节由codec真实owner拒绝且payload I/O不增加，完整组合verify仍报告FullArtifact。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -159,7 +169,7 @@ git diff --check
 - `.tree`批量target分组与同child去重读取；
 - Provider/backend/物理设备receipt到Engine运维面的贯通；
 - Engine authority对未调度父对象、旧Evidence和历史版本/URI/digest真实性的交叉证明；
-- base+delta查询组合/catch-up、Engine Catalog/runtime/worker、API/SDK/C ABI、backup/restore/E2E；
+- Engine durable catch-up、Retention Catalog/runtime/worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。
 
 本记录没有运行性能基准，不能据此声称HDD性能改善。实现复用了现有CRC SIMD自检与codec runtime，

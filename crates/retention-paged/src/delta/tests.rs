@@ -294,7 +294,7 @@ fn range_cursor_starts_at_lower_bound_and_preserves_tombstones() {
     .unwrap();
     let entries = snapshot.range(&range).collect::<Vec<_>>();
     assert_eq!(entries.len(), 2);
-    assert!(entries[0].is_tombstone());
+    assert!(entries[0].record().is_none());
     assert!(entries[1].record().is_some());
     assert!(entries[0].encoded_key() < entries[1].encoded_key());
 }

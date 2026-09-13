@@ -1,8 +1,11 @@
 use std::collections::BTreeSet;
 use std::mem::size_of;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use cognivium_common::{MemoryUsage, ResourceBudget, Result, SharedMemoryBudget, StableError};
+use cognivium_common::{
+    MemoryReservation, MemoryUsage, ResourceBudget, Result, SharedMemoryBudget, StableError,
+};
 use cognivium_types::CommitSeq;
 
 use crate::format::{RetentionKey, RetentionRecord, RetentionTable, ScheduleValue};
@@ -15,9 +18,11 @@ const ALLOCATION_OVERHEAD: usize = 4 * size_of::<usize>();
 
 #[derive(Debug)]
 pub struct RetentionDeltaStore {
+    base_seq: CommitSeq,
     config: RetentionDeltaConfig,
     parent_memory: SharedMemoryBudget,
     memory: SharedMemoryBudget,
+    watermark: AtomicU64,
     state: RwLock<RetentionDeltaState>,
 }
 
@@ -30,8 +35,10 @@ impl RetentionDeltaStore {
         config.validate()?;
         let memory = parent_memory.child(config.maximum_overlay_bytes);
         Ok(Self {
+            base_seq,
             config,
             parent_memory: parent_memory.clone(),
+            watermark: AtomicU64::new(base_seq.0),
             state: RwLock::new(RetentionDeltaState::empty(base_seq, memory.clone())),
             memory,
         })
@@ -43,6 +50,22 @@ impl RetentionDeltaStore {
 
     pub fn memory_usage(&self) -> MemoryUsage {
         self.memory.usage()
+    }
+
+    pub const fn base_seq(&self) -> CommitSeq {
+        self.base_seq
+    }
+
+    pub fn watermark(&self) -> CommitSeq {
+        CommitSeq(self.watermark.load(Ordering::Acquire))
+    }
+
+    pub fn config(&self) -> RetentionDeltaConfig {
+        self.config
+    }
+
+    pub fn shares_parent_memory(&self, memory: &SharedMemoryBudget) -> bool {
+        self.parent_memory.shares_account(memory)
     }
 
     pub fn apply(&self, batch: &RetentionDeltaBatch) -> Result<CommitSeq> {
@@ -82,14 +105,23 @@ impl RetentionDeltaStore {
         }
         shadow.set_watermark(batch.commit_seq);
         *current = shadow;
+        self.watermark.store(batch.commit_seq.0, Ordering::Release);
         Ok(batch.commit_seq)
     }
 
     pub fn verify(&self, budget: &mut ResourceBudget) -> Result<()> {
+        let snapshot = self.snapshot()?;
+        self.verify_snapshot(&snapshot, budget)
+    }
+
+    pub(crate) fn verify_snapshot(
+        &self,
+        snapshot: &RetentionDeltaSnapshot,
+        budget: &mut ResourceBudget,
+    ) -> Result<()> {
         let _scratch = self
             .parent_memory
             .reserve(self.config.verify_scratch_bytes()?)?;
-        let snapshot = self.snapshot()?;
         let mut checked = 0_usize;
         for table in [
             RetentionTable::Schedule,
@@ -131,6 +163,11 @@ impl RetentionDeltaStore {
             return Err(corrupt("retention delta table counts disagree"));
         }
         Ok(())
+    }
+
+    pub(crate) fn reserve_read(&self, concurrent_cursors: usize) -> Result<MemoryReservation> {
+        self.parent_memory
+            .reserve(self.config.read_scratch_bytes(concurrent_cursors)?)
     }
 
     fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, RetentionDeltaState>> {

@@ -25,6 +25,7 @@ impl RetentionDeltaConfig {
         self.cursor_stack_bytes()?;
         self.apply_scratch_bytes(self.maximum_batch_mutations)?;
         self.verify_scratch_bytes()?;
+        self.read_scratch_bytes(2)?;
         Ok(())
     }
 
@@ -73,6 +74,28 @@ impl RetentionDeltaConfig {
                 .checked_add(value)
                 .ok_or_else(|| limit("retention delta verification scratch overflow"))
         })
+    }
+
+    pub fn read_scratch_bytes(self, concurrent_cursors: usize) -> Result<usize> {
+        if concurrent_cursors == 0 || concurrent_cursors > 2 {
+            return Err(limit(
+                "retention delta concurrent cursor count is outside its hard limit",
+            ));
+        }
+        let per_cursor = [
+            self.cursor_stack_bytes()?,
+            checked_mul(MAX_KEY_BYTES, 3, "read keys")?,
+            size_of::<RetentionRecord>(),
+            checked_mul(MAX_STRING_BYTES, 3, "read strings")?,
+            checked_mul(ALLOCATION_OVERHEAD, 8, "read allocations")?,
+        ]
+        .into_iter()
+        .try_fold(0_usize, |total, value| {
+            total
+                .checked_add(value)
+                .ok_or_else(|| limit("retention delta read scratch overflow"))
+        })?;
+        checked_mul(per_cursor, concurrent_cursors, "read cursors")
     }
 }
 

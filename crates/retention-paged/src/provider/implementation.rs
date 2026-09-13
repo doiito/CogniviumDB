@@ -1,5 +1,3 @@
-use std::cmp::Ordering;
-
 use cognivium_common::{
     MemoryReservation, ResourceBudget, Result, SharedMemoryBudget, StableError,
 };
@@ -10,7 +8,7 @@ use cognivium_retention_api::{
     ClaimRetentionDependency, RetentionCapability, RetentionDependency, RetentionDependencyLimits,
     RetentionDependencySink, RetentionDependencySummary, RetentionDescriptor,
     RetentionMemoryEstimate, RetentionProvider, RetentionVerificationReport, RetentionWatermark,
-    validate_dependency_stream, validate_due_page,
+    validate_due_page,
 };
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
@@ -22,6 +20,7 @@ use crate::query::RetentionRange;
 
 use super::config::{PagedRetentionProviderConfig, contract, limit};
 use super::memory::{PagedRetentionMemoryPlan, plan_paged_retention_memory};
+use super::semantics::{corrupt, finish_dependencies, push_dependency, validate_due_request};
 use super::table::ProviderTable;
 
 #[derive(Debug, Clone)]
@@ -160,19 +159,36 @@ impl PagedRetentionProvider {
         self.memory_plan
     }
 
-    fn reserve_due(&self) -> Result<MemoryReservation> {
+    pub(super) const fn config(&self) -> PagedRetentionProviderConfig {
+        self.config
+    }
+
+    pub(super) fn resources(&self) -> &PagedRetentionResources {
+        &self.resources
+    }
+
+    pub(super) fn table(&self, table: RetentionTable) -> &ProviderTable {
+        match table {
+            RetentionTable::Schedule => &self.schedule,
+            RetentionTable::Chunk => &self.chunk,
+            RetentionTable::Evidence => &self.evidence,
+            RetentionTable::Claim => &self.claim,
+        }
+    }
+
+    pub(super) fn reserve_due(&self) -> Result<MemoryReservation> {
         self.resources
             .memory()
             .reserve(self.memory_plan.due_owned_peak_bytes)
     }
 
-    fn reserve_dependencies(&self) -> Result<MemoryReservation> {
+    pub(super) fn reserve_dependencies(&self) -> Result<MemoryReservation> {
         self.resources
             .memory()
             .reserve(self.memory_plan.dependency_owned_peak_bytes)
     }
 
-    fn reserve_verify(&self) -> Result<MemoryReservation> {
+    pub(super) fn reserve_verify(&self) -> Result<MemoryReservation> {
         self.resources
             .memory()
             .reserve(self.memory_plan.verify_owned_peak_bytes)
@@ -386,8 +402,7 @@ impl RetentionProvider for PagedRetentionProvider {
                 )?;
             }
         }
-        output.sort();
-        let summary = validate_dependency_stream(limits, &output)?;
+        let (output, summary) = finish_dependencies(limits, output)?;
         for dependency in output {
             sink.emit(dependency)?;
         }
@@ -460,40 +475,4 @@ fn validate_binding(
         ));
     }
     Ok(())
-}
-
-fn validate_due_request(
-    cutoff: i64,
-    after: Option<&ArtifactRetentionCursor>,
-    requested: usize,
-    maximum: usize,
-) -> Result<()> {
-    if cutoff <= 0 || requested == 0 || requested > maximum {
-        return Err(limit("paged retention due request exceeds its hard limit"));
-    }
-    if let Some(cursor) = after
-        && (cursor.retention_until <= 0 || ResourceId::parse(cursor.artifact_id.clone()).is_err())
-    {
-        return Err(contract("paged retention due cursor is invalid"));
-    }
-    Ok(())
-}
-
-fn push_dependency(
-    output: &mut Vec<RetentionDependency>,
-    maximum: usize,
-    dependency: RetentionDependency,
-) -> Result<()> {
-    if output.len().cmp(&maximum) != Ordering::Less {
-        return Err(StableError::new(
-            "RETENTION_DEPENDENCY_LIMIT",
-            "artifact dependencies exceed the bounded request limit",
-        ));
-    }
-    output.push(dependency);
-    Ok(())
-}
-
-fn corrupt(message: impl Into<String>) -> StableError {
-    StableError::new("PAGED_RETENTION_PROVIDER_CORRUPT", message)
 }

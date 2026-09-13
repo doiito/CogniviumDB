@@ -89,7 +89,7 @@ impl RetentionDeltaSnapshot {
         self.len() == 0
     }
 
-    pub fn range(&self, range: &RetentionRange) -> RetentionDeltaCursor {
+    pub(crate) fn range(&self, range: &RetentionRange) -> RetentionDeltaCursor {
         RetentionDeltaCursor {
             entries: self
                 .state
@@ -102,26 +102,22 @@ impl RetentionDeltaSnapshot {
 }
 
 #[derive(Debug, Clone)]
-pub struct RetentionDeltaEntry {
+pub(crate) struct RetentionDeltaEntry {
     inner: SharedEntry<Vec<u8>, Option<RetentionRecord>>,
 }
 
 impl RetentionDeltaEntry {
-    pub fn encoded_key(&self) -> &[u8] {
+    pub(crate) fn encoded_key(&self) -> &[u8] {
         &self.inner.key
     }
 
-    pub fn record(&self) -> Option<&RetentionRecord> {
+    pub(crate) fn record(&self) -> Option<&RetentionRecord> {
         self.inner.value.as_ref()
-    }
-
-    pub fn is_tombstone(&self) -> bool {
-        self.inner.value.is_none()
     }
 }
 
 #[derive(Debug)]
-pub struct RetentionDeltaCursor {
+pub(crate) struct RetentionDeltaCursor {
     entries: Cursor<Vec<u8>, Option<RetentionRecord>>,
     end_exclusive: Vec<u8>,
     finished: bool,

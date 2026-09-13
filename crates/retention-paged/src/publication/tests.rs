@@ -26,6 +26,9 @@ use crate::build::{
     RetentionGenerationBuildConfig, RetentionTableBuildConfig, plan_external_retention_generation,
     profile_external_retention_source,
 };
+use crate::delta::{
+    RetentionDeltaBatch, RetentionDeltaConfig, RetentionDeltaMutation, RetentionDeltaStore,
+};
 use crate::format::{
     ChunkValue, ClaimValue, DataConfig, DataReadLimits, EvidenceValue, NodeLimits, PageLimits,
     RetentionKey, RetentionRecord, RetentionTable, ScheduleValue, TreeConfig, TreeReadLimits,
@@ -35,8 +38,8 @@ use crate::generation::{
     RetentionRelationshipScrubConfig, RetentionScrubResources, scrub_retention_generation,
 };
 use crate::provider::{
-    PagedRetentionProvider, PagedRetentionProviderConfig, PagedRetentionQueryLimits,
-    PagedRetentionResources, plan_paged_retention_memory,
+    PagedRetentionOverlayProvider, PagedRetentionProvider, PagedRetentionProviderConfig,
+    PagedRetentionQueryLimits, PagedRetentionResources, plan_paged_retention_memory,
 };
 use crate::query::RetentionRangeLimits;
 
@@ -600,6 +603,364 @@ fn typed_retention_generation_publishes_atomically_and_reopens_from_persistent_m
     assert!(verification.full_artifact);
     assert_eq!(verification.checked_artifacts, 1);
     assert_eq!(verification.checked_dependencies, 2);
+    let provider = Arc::new(provider);
+    let wrong_parent = SharedMemoryBudget::new(8 * 1024 * 1024);
+    let wrong_delta = Arc::new(
+        RetentionDeltaStore::new(
+            CommitSeq(103),
+            RetentionDeltaConfig {
+                maximum_entries: 64,
+                maximum_batch_mutations: 16,
+                maximum_overlay_bytes: 4 * 1024 * 1024,
+            },
+            &wrong_parent,
+        )
+        .unwrap(),
+    );
+    let before_wrong_overlay = store.range_read_snapshot();
+    assert_eq!(
+        PagedRetentionOverlayProvider::open(
+            provider.clone(),
+            wrong_delta,
+            &mut ResourceBudget::new(
+                100_000,
+                512 * 1024 * 1024,
+                Deadline::after(Duration::from_secs(5)),
+            ),
+        )
+        .unwrap_err()
+        .code,
+        "PAGED_RETENTION_OVERLAY_CONTRACT"
+    );
+    assert_eq!(store.range_read_snapshot(), before_wrong_overlay);
+    assert_eq!(wrong_parent.usage().used, 0);
+
+    let delta_config = RetentionDeltaConfig {
+        maximum_entries: 64,
+        maximum_batch_mutations: 16,
+        maximum_overlay_bytes: 8 * 1024 * 1024,
+    };
+    let delta =
+        Arc::new(RetentionDeltaStore::new(CommitSeq(103), delta_config, &provider_memory).unwrap());
+    let overlay = PagedRetentionOverlayProvider::open(
+        provider.clone(),
+        delta.clone(),
+        &mut ResourceBudget::new(
+            100_000,
+            512 * 1024 * 1024,
+            Deadline::after(Duration::from_secs(30)),
+        ),
+    )
+    .unwrap();
+    assert_eq!(overlay.watermark().delta_seq, CommitSeq(103));
+    overlay
+        .apply(&RetentionDeltaBatch {
+            expected_previous: CommitSeq(103),
+            commit_seq: CommitSeq(104),
+            mutations: vec![
+                RetentionDeltaMutation::Delete(RetentionKey::Schedule {
+                    tenant: "tenant".into(),
+                    retention_until: 1_000,
+                    artifact_id: "artifact".into(),
+                }),
+                RetentionDeltaMutation::Put(RetentionRecord::Schedule {
+                    key: RetentionKey::Schedule {
+                        tenant: "tenant".into(),
+                        retention_until: 900,
+                        artifact_id: "artifact-new".into(),
+                    },
+                    value: ScheduleValue {
+                        artifact_version: 1,
+                        artifact_system_from: 104,
+                        retention_class: "standard".into(),
+                        legal_hold: false,
+                    },
+                }),
+                RetentionDeltaMutation::Put(RetentionRecord::Schedule {
+                    key: RetentionKey::Schedule {
+                        tenant: "tenant".into(),
+                        retention_until: 800,
+                        artifact_id: "artifact-held".into(),
+                    },
+                    value: ScheduleValue {
+                        artifact_version: 1,
+                        artifact_system_from: 104,
+                        retention_class: "legal".into(),
+                        legal_hold: true,
+                    },
+                }),
+                RetentionDeltaMutation::Delete(RetentionKey::Chunk {
+                    tenant: "tenant".into(),
+                    artifact_id: "artifact".into(),
+                    chunk_id: "chunk".into(),
+                }),
+                RetentionDeltaMutation::Put(RetentionRecord::Chunk {
+                    key: RetentionKey::Chunk {
+                        tenant: "tenant".into(),
+                        artifact_id: "artifact".into(),
+                        chunk_id: "chunk-new".into(),
+                    },
+                    value: ChunkValue {
+                        chunk_version: 1,
+                        chunk_system_from: 104,
+                    },
+                }),
+                RetentionDeltaMutation::Delete(RetentionKey::Evidence {
+                    tenant: "tenant".into(),
+                    artifact_id: "artifact".into(),
+                    evidence_id: "evidence".into(),
+                }),
+                RetentionDeltaMutation::Put(RetentionRecord::Evidence {
+                    key: RetentionKey::Evidence {
+                        tenant: "tenant".into(),
+                        artifact_id: "artifact".into(),
+                        evidence_id: "evidence-new".into(),
+                    },
+                    value: EvidenceValue {
+                        artifact_version: 3,
+                        artifact_system_from: 104,
+                        evidence_system_from: 104,
+                    },
+                }),
+                RetentionDeltaMutation::Put(RetentionRecord::Claim {
+                    key: RetentionKey::Claim {
+                        tenant: "tenant".into(),
+                        evidence_id: "evidence-new".into(),
+                        claim_id: "claim-new".into(),
+                    },
+                    value: ClaimValue {
+                        claim_system_from: 104,
+                        eligible_for_expiry: true,
+                    },
+                }),
+                RetentionDeltaMutation::Put(RetentionRecord::Claim {
+                    key: RetentionKey::Claim {
+                        tenant: "tenant".into(),
+                        evidence_id: "evidence-new".into(),
+                        claim_id: "claim-held".into(),
+                    },
+                    value: ClaimValue {
+                        claim_system_from: 104,
+                        eligible_for_expiry: false,
+                    },
+                }),
+            ],
+        })
+        .unwrap();
+    overlay
+        .apply(&RetentionDeltaBatch {
+            expected_previous: CommitSeq(104),
+            commit_seq: CommitSeq(105),
+            mutations: vec![
+                RetentionDeltaMutation::Delete(RetentionKey::Schedule {
+                    tenant: "tenant".into(),
+                    retention_until: 900,
+                    artifact_id: "artifact-new".into(),
+                }),
+                RetentionDeltaMutation::Put(RetentionRecord::Schedule {
+                    key: RetentionKey::Schedule {
+                        tenant: "tenant".into(),
+                        retention_until: 950,
+                        artifact_id: "artifact-new".into(),
+                    },
+                    value: ScheduleValue {
+                        artifact_version: 2,
+                        artifact_system_from: 105,
+                        retention_class: "standard".into(),
+                        legal_hold: false,
+                    },
+                }),
+                RetentionDeltaMutation::Put(RetentionRecord::Schedule {
+                    key: RetentionKey::Schedule {
+                        tenant: "tenant".into(),
+                        retention_until: 925,
+                        artifact_id: "artifact-two".into(),
+                    },
+                    value: ScheduleValue {
+                        artifact_version: 1,
+                        artifact_system_from: 105,
+                        retention_class: "standard".into(),
+                        legal_hold: false,
+                    },
+                }),
+            ],
+        })
+        .unwrap();
+    assert_eq!(overlay.watermark().delta_seq, CommitSeq(105));
+    assert!(
+        overlay.memory_estimate().unwrap().retained_bytes > provider.memory_plan().retained_bytes
+    );
+
+    let first_page = overlay
+        .due_artifacts(
+            &tenant,
+            1_000,
+            None,
+            1,
+            &mut ResourceBudget::new(
+                32,
+                32 * 1024 * 1024,
+                Deadline::after(Duration::from_secs(5)),
+            ),
+        )
+        .unwrap();
+    assert_eq!(first_page.len(), 1);
+    assert_eq!(first_page[0].artifact_id.as_str(), "artifact-two");
+    let second_page = overlay
+        .due_artifacts(
+            &tenant,
+            1_000,
+            Some(&first_page[0].cursor()),
+            2,
+            &mut ResourceBudget::new(
+                32,
+                32 * 1024 * 1024,
+                Deadline::after(Duration::from_secs(5)),
+            ),
+        )
+        .unwrap();
+    assert_eq!(second_page.len(), 1);
+    assert_eq!(second_page[0].artifact_id.as_str(), "artifact-new");
+
+    let before_stale = store.range_read_snapshot();
+    assert_eq!(
+        overlay
+            .dependencies(
+                &tenant,
+                &artifact_id,
+                CommitSeq(104),
+                RetentionDependencyLimits {
+                    max_dependencies: 2,
+                },
+                &mut ResourceBudget::new(
+                    32,
+                    32 * 1024 * 1024,
+                    Deadline::after(Duration::from_secs(5)),
+                ),
+                &mut |_| Ok(()),
+            )
+            .unwrap_err()
+            .code,
+        "RETENTION_SNAPSHOT_MISMATCH"
+    );
+    assert_eq!(store.range_read_snapshot(), before_stale);
+
+    let mut rejected = Vec::new();
+    assert_eq!(
+        overlay
+            .dependencies(
+                &tenant,
+                &artifact_id,
+                CommitSeq(105),
+                RetentionDependencyLimits {
+                    max_dependencies: 1,
+                },
+                &mut ResourceBudget::new(
+                    32,
+                    32 * 1024 * 1024,
+                    Deadline::after(Duration::from_secs(5)),
+                ),
+                &mut |dependency| {
+                    rejected.push(dependency);
+                    Ok(())
+                },
+            )
+            .unwrap_err()
+            .code,
+        "RETENTION_DEPENDENCY_LIMIT"
+    );
+    assert!(rejected.is_empty());
+
+    let mut merged_dependencies = Vec::new();
+    let merged_summary = overlay
+        .dependencies(
+            &tenant,
+            &artifact_id,
+            CommitSeq(105),
+            RetentionDependencyLimits {
+                max_dependencies: 2,
+            },
+            &mut ResourceBudget::new(
+                32,
+                32 * 1024 * 1024,
+                Deadline::after(Duration::from_secs(5)),
+            ),
+            &mut |dependency| {
+                merged_dependencies.push(dependency);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(merged_summary.chunks, 1);
+    assert_eq!(merged_summary.claims, 1);
+    assert_eq!(merged_dependencies.len(), 2);
+    assert!(format!("{:?}", merged_dependencies).contains("chunk-new"));
+    assert!(format!("{:?}", merged_dependencies).contains("claim-new"));
+    assert!(!format!("{:?}", merged_dependencies).contains("claim-held"));
+
+    let mut sink_prefix = Vec::new();
+    let sink_error = overlay
+        .dependencies(
+            &tenant,
+            &artifact_id,
+            CommitSeq(105),
+            RetentionDependencyLimits {
+                max_dependencies: 2,
+            },
+            &mut ResourceBudget::new(
+                32,
+                32 * 1024 * 1024,
+                Deadline::after(Duration::from_secs(5)),
+            ),
+            &mut |dependency| {
+                sink_prefix.push(dependency);
+                if sink_prefix.len() == 2 {
+                    Err(cognivium_common::StableError::new("TEST_SINK", "stop"))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap_err();
+    assert_eq!(sink_error.code, "TEST_SINK");
+    assert_eq!(sink_prefix.len(), 2);
+
+    let before_short_memory = store.range_read_snapshot();
+    let required_operation = usize::try_from(memory_plan.due_operation_peak_bytes).unwrap()
+        + delta_config.read_scratch_bytes(1).unwrap();
+    let current = provider_memory.usage();
+    let leave = required_operation - 1;
+    let competing = provider_memory
+        .reserve(current.limit - current.used - leave)
+        .unwrap();
+    let memory_error = overlay
+        .due_artifacts(
+            &tenant,
+            1_000,
+            None,
+            1,
+            &mut ResourceBudget::new(
+                32,
+                32 * 1024 * 1024,
+                Deadline::after(Duration::from_secs(5)),
+            ),
+        )
+        .unwrap_err();
+    assert_eq!(memory_error.code, "PAGE_CODEC_MEMORY_LIMIT");
+    assert!(memory_error.retryable);
+    assert_eq!(store.range_read_snapshot(), before_short_memory);
+    drop(competing);
+
+    let overlay_verification = overlay
+        .verify(&mut ResourceBudget::new(
+            100_000,
+            512 * 1024 * 1024,
+            Deadline::after(Duration::from_secs(30)),
+        ))
+        .unwrap();
+    assert!(overlay_verification.full_artifact);
+    drop(overlay);
+    drop(delta);
     drop(provider);
     assert_eq!(provider_memory.usage().used, 0);
 }
