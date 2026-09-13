@@ -46,5 +46,5 @@ Database 从进程 retained-memory 父池派生一个 `RecoveryProofMemory` capa
 
 - 在目标物理 HDD 上执行 WAL-only、pack+tail、cold/warm、尾修复和 query/ingest/index/backup 干扰矩阵，记录设备 await、queue、physical bytes、P95/P99 与 RTO。
 - 将 JSON 解码对象、Engine `State`、Manifest 工作集和上层返回集合分别接入父级 owner，并用超内存/cgroup/RSS 证明全进程边界；当前 proof 完成不代表全局完成。
-- 当前提交在原生 x86-64/ARM64 上执行相同 proof 边界、portable/auto CRC、WAL/pack/backup interchange、完整 E2E 与性能样本。远端运行因账户 billing/spending limit 未启动任何 job，不能算通过。
+- 当前提交在原生 x86-64/ARM64 上执行相同 proof 边界、portable/auto CRC、WAL/pack/backup interchange、完整 E2E 与性能样本。推送提交 `3e6222f` 触发的 GitHub Actions run `34743500287` 中，x86-64、ARM64 与 audit 三个 job 均为零 steps；annotation 明确为近期账户付款失败或 spending limit 需要提高。该外部失败不能算代码失败，也绝不能算原生双架构通过。
 - 本路径瓶颈是 JSON 序列化、hash 与低频页增长，现有数据不支持新增自写 SIMD、`io_uring`、Direct I/O 或 mmap；只有独立 A/B 同时改善端到端吞吐和尾延迟且保持错误/取消/耐久语义，才允许进入默认路径。
