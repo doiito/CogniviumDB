@@ -1,6 +1,6 @@
 # ADR-0108：恢复包顺序输出共享设备容量准入
 
-- 状态：Accepted；按本设计顺序实施
+- 状态：Implemented；设计提交`82f8076`，实现提交`4da4e97`
 - 日期：2026-09-13
 - 关联：ADR-0048、0057、0058、0064、0079、0104～0107；HDD最终设计第12.2、14.5、16.2节
 
@@ -122,3 +122,11 @@ x86-64与ARM64必须执行相同公式、故障、格式互换、E2E和原生性
 3. 接入publisher，确保namespace准入先于mutation/producer，保持格式与故障点不变。
 4. 接入Config、CLI/env、Engine错误映射与metrics，补齐checkpoint竞争和重试测试。
 5. 完整功能门禁通过后，在clean revision和`/dev-data`持久路径生成A/B原始报告并更新正式文档；物理HDD与native ARM64证据继续开放。
+
+## 实施记录
+
+实现保持格式writer、namespace和容量算法三层分离；默认1 GiB紧急余量、CLI/env、Engine Backpressure映射及五项专项指标已接通。全publication Error/Panic故障点、namespace/growth确定性拒绝、orphan reconcile、Engine WAL anchor保持和释放后重试均通过，既有pack digest与格式未改变。
+
+clean实现提交上的x86-64持久虚拟ext4 A/B覆盖4 MiB/4 KiB、64 MiB/64 KiB和1 GiB/1 MiB三种逻辑增长形态，每种30对×128次×1,024 growth；11,808,000次共享admission全部释放。governed P95 wall/CPU最高1.029/1.029 µs，相对raw最高1.225/1.225倍，通过50 µs与4倍门槛。原始数据、SHA-256及限制见[恢复包输出设备容量验证记录](../RECOVERY_PACK_OUTPUT_CAPACITY_VERIFICATION.md)。
+
+该实施不改变本ADR的物理HDD、延迟分配可见性、真实ENOSPC/断电、完整payload I/O和native ARM64硬门禁，也没有据此启用新的SIMD、压缩默认、Direct I/O、mmap或`io_uring`。

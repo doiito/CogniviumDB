@@ -18,6 +18,8 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0107](docs/adr/0107-shared-index-artifact-generation-capacity.md)补齐buffered、streaming与External三条索引generation发布的allocation-unit、Manifest和namespace容量上界，并统一接入同device共享账本。旧generation的已物化extent由`f_bavail`计入，reader pin不重复计费或触发文件系统观测；新shadow generation在temporary namespace和producer/source消费前取得permit。旧代际被pin的Engine故障用例证明容量背压不改变Catalog、WAL、Storage head或旧lease，同一幂等键可在额度释放后重试。三路径×1/16/128/4,096文件的clean x86-64持久虚拟ext4消融中，governed P95 wall为1.061～2.633 µs、相对raw最高1.291倍，46,080次准入最终归零；[验证记录](docs/INDEX_GENERATION_CAPACITY_VERIFICATION.md)继续保留完整制品I/O、物理HDD、真实ENOSPC和原生ARM64硬门禁。
 
+[ADR-0108](docs/adr/0108-shared-recovery-pack-output-capacity.md)补齐checkpoint recovery pack的物理输出准入：固定namespace guard先于目录/temporary/producer，随后capacity-aware顺序writer按逻辑offset跨越的allocation unit逐次观察并短期预留，避免按默认1 TiB文件上限虚假拒绝或整包extent双重计费。容量背压不发布WAL retention anchor，释放竞争后checkpoint可重试；全部故障路径账本归零。clean x86-64持久虚拟ext4的三种增长形态中governed P95最高1.029 µs、相对raw最高1.225倍，11,808,000次准入全部释放；[验证记录](docs/RECOVERY_PACK_OUTPUT_CAPACITY_VERIFICATION.md)明确延迟分配、完整payload/fsync、物理HDD、真实ENOSPC和原生ARM64仍是硬门禁。
+
 ## 快速开始
 
 活跃 memtable 使用共享不可变有序树，捕获快照不复制全表；点查、扫描和维护共享行生命周期。`--memtable-retained-bytes`（默认 2 GiB）限制同一数据库的新旧 memtable 节点/payload 保留估计，快照释放后归还额度。Delta 候选在 WAL 前完成实际预留，容量不足返回可重试 503，不新增事务。memtable、`--page-codec-session-memory-bytes`（默认 512 MiB）、`--index-artifact-load-memory-bytes`（默认 1 GiB+8 MiB）、`--index-provider-memory-bytes`（默认 2 GiB）、row-group/filter cache 和 transient group decode 都派生自 `--process-retained-memory-bytes`（默认 4 GiB）的同一个父池；codec session、cache miss、索引制品原始 bytes 与 Provider 解码/构建/apply 峰值都在实际分配前取得额度，snapshot/index pin 由最后 owner 释放。Engine State、调用方最终页/列/响应缓冲和其他 scratch 尚未全部接入父池，因此仍不能称为完整进程内存上限；精确边界见[架构与边界](docs/ARCHITECTURE.md)及[运维限制](docs/OPERATIONS.md)。
