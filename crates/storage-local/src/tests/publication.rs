@@ -158,6 +158,16 @@ fn publication_error_matrix_preserves_history_and_sticks_until_reopen() {
                     let hooks = storage.fault_controller();
                     hooks.arm(point, 1, FaultAction::Error).unwrap();
                     let error = operate(&storage, operation).unwrap_err();
+                    assert_eq!(
+                        storage
+                            .device_io
+                            .snapshot()
+                            .unwrap()
+                            .capacity
+                            .reserved_bytes,
+                        0,
+                        "capacity permit leaked for {operation:?} {point:?}"
+                    );
                     assert!(hooks.was_triggered(), "{operation:?} {point:?}");
                     assert_eq!(
                         storage.publication_status().first_failed_phase,
@@ -240,6 +250,16 @@ fn publication_unwind_fences_despite_poisoned_locks_and_keeps_owned_readers() {
                     &storage, operation
                 )))
                 .is_err()
+            );
+            assert_eq!(
+                storage
+                    .device_io
+                    .snapshot()
+                    .unwrap()
+                    .capacity
+                    .reserved_bytes,
+                0,
+                "capacity permit leaked after unwind for {operation:?} {point:?}"
             );
             assert_eq!(
                 storage.publication_status().first_failed_phase,

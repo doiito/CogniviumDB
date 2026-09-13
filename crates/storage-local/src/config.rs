@@ -13,6 +13,7 @@ pub struct LocalStorageConfig {
     pub memtable_hard_bytes: usize,
     pub memtable_retained_hard_bytes: usize,
     pub metadata_scan_memory_hard_bytes: usize,
+    pub storage_capacity_emergency_reserve_bytes: u64,
     pub freeze_rows: usize,
     pub freeze_bytes: usize,
     pub max_active_runs: usize,
@@ -55,6 +56,8 @@ impl Default for LocalStorageConfig {
             memtable_hard_bytes: 1024 * 1024 * 1024,
             memtable_retained_hard_bytes: 2 * 1024 * 1024 * 1024,
             metadata_scan_memory_hard_bytes: 64 * 1024 * 1024,
+            storage_capacity_emergency_reserve_bytes:
+                crate::DEFAULT_STORAGE_CAPACITY_EMERGENCY_RESERVE_BYTES,
             freeze_rows: 65_536,
             freeze_bytes: 64 * 1024 * 1024,
             max_active_runs: 64,
@@ -97,6 +100,7 @@ impl LocalStorageConfig {
             || self.max_point_batch_materialized_bytes == 0
             || self.memtable_retained_hard_bytes == 0
             || self.metadata_scan_memory_hard_bytes == 0
+            || self.storage_capacity_emergency_reserve_bytes == 0
             || self.freeze_rows == 0
             || self.freeze_bytes == 0
             || self.memtable_hard_rows <= self.freeze_rows

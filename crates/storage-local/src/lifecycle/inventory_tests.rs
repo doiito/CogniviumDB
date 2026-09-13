@@ -12,11 +12,15 @@ struct Fixture {
     governor: DeviceIoGovernor,
     memory: metadata_io::MetadataMemoryPool,
     counters: Arc<OutputInventoryCounters>,
+    capacity_counters: Arc<crate::output_capacity::OutputCapacityCounters>,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let config = LocalStorageConfig::default();
+        let config = LocalStorageConfig {
+            storage_capacity_emergency_reserve_bytes: 1,
+            ..LocalStorageConfig::default()
+        };
         Self {
             directory: tempfile::tempdir().unwrap(),
             governor: DeviceIoGovernor::new(Default::default()).unwrap(),
@@ -24,6 +28,7 @@ impl Fixture {
                 config.metadata_scan_memory_hard_bytes,
             )),
             counters: Arc::new(OutputInventoryCounters::default()),
+            capacity_counters: Arc::new(crate::output_capacity::OutputCapacityCounters::default()),
             config,
         }
     }
@@ -37,8 +42,40 @@ impl Fixture {
             &self.governor,
             &self.memory,
             self.counters.clone(),
+            self.capacity_counters.clone(),
         )
     }
+}
+
+#[test]
+fn manifest_guard_and_file_capacity_share_one_ledger_and_release_for_retry() {
+    let fixture = Fixture::new();
+    let mut inventory = fixture.open(0).unwrap();
+    let manifest_reserved = fixture.governor.snapshot().unwrap().capacity.reserved_bytes;
+    assert!(manifest_reserved > 0);
+    let held_bytes = u64::MAX - manifest_reserved - 1;
+    let held = fixture
+        .governor
+        .reserve_capacity(u64::MAX, held_bytes, 0)
+        .unwrap();
+
+    let error = inventory.admit_file(1, &fixture.config).unwrap_err();
+    assert_eq!(error.code, "DEVICE_CAPACITY");
+    assert!(error.retryable);
+    assert_eq!(
+        fixture.capacity_counters.snapshot().rejections,
+        1,
+        "the storage-specific attribution must observe the shared rejection"
+    );
+
+    drop(held);
+    let file = inventory.admit_file(1, &fixture.config).unwrap();
+    assert!(file.maximum_bytes() >= 1);
+    drop(file);
+    drop(inventory);
+    let capacity = fixture.governor.snapshot().unwrap().capacity;
+    assert_eq!(capacity.reserved_bytes, 0);
+    assert_eq!(capacity.rejections, 1);
 }
 
 #[test]
@@ -106,11 +143,11 @@ fn file_and_manifest_admission_accept_exact_byte_and_entry_boundaries() {
     fixture.config.max_storage_directory_bytes = 110;
     fixture.config.max_directory_entries = 4;
     let mut inventory = fixture.open(0).unwrap();
-    let admission = inventory.admit_file(100, &fixture.config).unwrap();
+    let mut admission = inventory.admit_file(100, &fixture.config).unwrap();
     inventory
-        .record_staged_file(admission, 100, &fixture.config)
+        .record_staged_file(&mut admission, 100, &fixture.config)
         .unwrap();
-    inventory.admit_manifest(&fixture.config).unwrap();
+    inventory.admit_manifest(10, &fixture.config).unwrap();
     assert_eq!(inventory.managed_bytes, 100);
     assert_eq!(inventory.managed_entries, 1);
     assert_eq!(fixture.counters.snapshot().admissions, 2);
@@ -143,12 +180,12 @@ fn multiple_outputs_advance_by_actual_bytes_instead_of_maximums() {
     fixture.config.max_storage_directory_bytes = 32;
     let mut inventory = fixture.open(0).unwrap();
     for _ in 0..2 {
-        let admission = inventory.admit_file(20, &fixture.config).unwrap();
+        let mut admission = inventory.admit_file(20, &fixture.config).unwrap();
         inventory
-            .record_staged_file(admission, 1, &fixture.config)
+            .record_staged_file(&mut admission, 1, &fixture.config)
             .unwrap();
     }
-    inventory.admit_manifest(&fixture.config).unwrap();
+    inventory.admit_manifest(10, &fixture.config).unwrap();
     assert_eq!((inventory.managed_bytes, inventory.managed_entries), (2, 2));
     let metrics = fixture.counters.snapshot();
     assert_eq!(metrics.scans, 1);
@@ -160,13 +197,28 @@ fn multiple_outputs_advance_by_actual_bytes_instead_of_maximums() {
 fn encoded_output_over_admission_does_not_advance_inventory() {
     let fixture = Fixture::new();
     let mut inventory = fixture.open(0).unwrap();
-    let admission = inventory.admit_file(5, &fixture.config).unwrap();
+    let mut admission = inventory.admit_file(5, &fixture.config).unwrap();
     let error = inventory
-        .record_staged_file(admission, 6, &fixture.config)
+        .record_staged_file(&mut admission, 6, &fixture.config)
         .unwrap_err();
     assert_eq!(error.code, "STORAGE_LIMIT");
     assert!(!error.retryable);
     assert_eq!((inventory.managed_bytes, inventory.managed_entries), (0, 0));
+}
+
+#[test]
+fn one_capacity_admission_cannot_advance_inventory_twice() {
+    let fixture = Fixture::new();
+    let mut inventory = fixture.open(0).unwrap();
+    let mut admission = inventory.admit_file(5, &fixture.config).unwrap();
+    inventory
+        .record_staged_file(&mut admission, 4, &fixture.config)
+        .unwrap();
+    let error = inventory
+        .record_staged_file(&mut admission, 1, &fixture.config)
+        .unwrap_err();
+    assert_eq!(error.code, "STORAGE_LIMIT");
+    assert_eq!((inventory.managed_bytes, inventory.managed_entries), (4, 1));
 }
 
 #[test]

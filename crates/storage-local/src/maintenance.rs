@@ -60,7 +60,7 @@ impl LocalStorage {
         let (old_manifest, start, end, rows, next_delta, mut old_runs, old_bases) = capture;
         let mut inventory = self.output_inventory(old_manifest.generation)?;
         let generation = inventory.next_generation();
-        let admission = inventory.admit_file(
+        let mut admission = inventory.admit_file(
             lifecycle::maximum_output_bytes(1, &self.config)?,
             &self.config,
         )?;
@@ -81,7 +81,7 @@ impl LocalStorage {
         drop(rows);
         let (staged, encoded) = encoder.finish_into()?;
         inventory.record_staged_file(
-            admission,
+            &mut admission,
             crate::usize_to_u64(encoded.encoded_bytes)?,
             &self.config,
         )?;
@@ -112,12 +112,13 @@ impl LocalStorage {
             published.crc32,
             &published.run,
         )?;
+        drop(admission);
         let mut next_manifest = old_manifest.clone();
         next_manifest.generation = generation;
         next_manifest.durable_delta_watermark = end;
         next_manifest.runs.push(binding);
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
-        inventory.admit_manifest(&self.config)?;
+        inventory.admit_manifest(manifest_bytes.len(), &self.config)?;
         old_runs.push(Arc::new(published.run));
         let next_view = self.next_file_view(next_manifest, old_bases, old_runs)?;
         let mut state = self
@@ -177,7 +178,7 @@ impl LocalStorage {
         let MergePlan { start, end, kind } = plan;
         let mut inventory = self.output_inventory(old_manifest.generation)?;
         let generation = inventory.next_generation();
-        let admission = inventory.admit_file(
+        let mut admission = inventory.admit_file(
             lifecycle::maximum_output_bytes(1, &self.config)?,
             &self.config,
         )?;
@@ -213,7 +214,7 @@ impl LocalStorage {
             return Err(corrupt("compaction byte accounting is inconsistent"));
         }
         inventory.record_staged_file(
-            admission,
+            &mut admission,
             crate::usize_to_u64(encoded.encoded_bytes)?,
             &self.config,
         )?;
@@ -248,13 +249,14 @@ impl LocalStorage {
             published.crc32,
             &published.run,
         )?;
+        drop(admission);
         let mut next_manifest = old_manifest.clone();
         next_manifest.generation = generation;
         next_manifest.runs.splice(start..end, [binding]);
         let retired =
             lifecycle::retired_between(&old_manifest, &old_bases, &old_runs, &next_manifest)?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
-        inventory.admit_manifest(&self.config)?;
+        inventory.admit_manifest(manifest_bytes.len(), &self.config)?;
         let mut next_runs = old_runs;
         next_runs.splice(start..end, [Arc::new(published.run)]);
         let next_view = self.next_file_view(next_manifest, old_bases, next_runs)?;

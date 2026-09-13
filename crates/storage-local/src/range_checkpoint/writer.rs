@@ -78,7 +78,7 @@ pub(super) fn write_outputs(
             .output_base_segments
             .checked_add(offset)
             .ok_or_else(|| corrupt("range output ordinal overflow"))?;
-        let admission = inventory.admit_file(
+        let mut admission = inventory.admit_file(
             lifecycle::maximum_output_bytes(1, &storage.config)?,
             &storage.config,
         )?;
@@ -105,7 +105,7 @@ pub(super) fn write_outputs(
             .checked_sub(moved)
             .ok_or_else(|| corrupt("range residual row count underflow"))?;
         inventory.record_staged_file(
-            admission,
+            &mut admission,
             crate::usize_to_u64(encoded.encoded_bytes)?,
             &storage.config,
         )?;
@@ -141,6 +141,7 @@ pub(super) fn write_outputs(
             published.crc32,
             &published.run,
         )?;
+        drop(admission);
         next_runs[index] = Arc::new(published.run);
     }
     storage.next_file_view(next_manifest, next_bases, next_runs)

@@ -81,7 +81,7 @@ impl LocalStorage {
                     .checked_add(1)
                     .map(CommitSeq)
                     .ok_or_else(|| corrupt("checkpoint residual coverage exhausted"))?;
-                let admission = inventory.admit_file(
+                let mut admission = inventory.admit_file(
                     lifecycle::maximum_output_bytes(1, &self.config)?,
                     &self.config,
                 )?;
@@ -106,7 +106,7 @@ impl LocalStorage {
                 }
                 let (staged, encoded) = encoder.finish_into()?;
                 inventory.record_staged_file(
-                    admission,
+                    &mut admission,
                     crate::usize_to_u64(encoded.encoded_bytes)?,
                     &self.config,
                 )?;
@@ -118,6 +118,7 @@ impl LocalStorage {
                     self.column_codecs.clone(),
                     &self.device_io,
                 )?;
+                drop(admission);
                 Ok((index, name, run))
             })
             .transpose()?;
@@ -165,7 +166,7 @@ impl LocalStorage {
             lifecycle::retired_between(&old_manifest, &old_bases, &old_runs, &next_manifest)?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
         let next_view = self.next_file_view(next_manifest, published.readers, next_runs)?;
-        inventory.admit_manifest(&self.config)?;
+        inventory.admit_manifest(manifest_bytes.len(), &self.config)?;
         let manifest_digest = Digest::blake3(&manifest_bytes);
         let encoded_bytes = published
             .encoded_bytes

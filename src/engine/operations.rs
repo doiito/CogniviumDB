@@ -365,6 +365,15 @@ impl Database {
             storage_output_inventory_admissions_total: storage.output_inventory_admissions_total,
             storage_output_inventory_reused_admissions_total: storage
                 .output_inventory_reused_admissions_total,
+            storage_output_capacity_manifest_admissions_total: storage
+                .output_capacity_manifest_admissions_total,
+            storage_output_capacity_file_admissions_total: storage
+                .output_capacity_file_admissions_total,
+            storage_output_capacity_rejections_total: storage.output_capacity_rejections_total,
+            storage_output_capacity_last_file_required_bytes: storage
+                .output_capacity_last_file_required_bytes,
+            storage_output_capacity_max_file_required_bytes: storage
+                .output_capacity_max_file_required_bytes,
             storage_prepared_write_pending: storage.prepared_write_pending,
             storage_base_segments: storage.base_segments,
             storage_base_rows: storage.base_rows,

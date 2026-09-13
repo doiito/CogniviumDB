@@ -93,12 +93,13 @@ pub(crate) struct OutputInventory {
     next_generation: u64,
     admission_attempts: usize,
     counters: Arc<OutputInventoryCounters>,
+    directory: PathBuf,
+    governor: DeviceIoGovernor,
+    capacity_counters: Arc<crate::output_capacity::OutputCapacityCounters>,
+    manifest_capacity: crate::output_capacity::ManifestCapacityGuard,
 }
 
-#[derive(Debug)]
-pub(crate) struct OutputAdmission {
-    maximum_bytes: u64,
-}
+pub(crate) type OutputAdmission = crate::output_capacity::FileCapacityAdmission;
 
 impl OutputInventory {
     pub(crate) fn open(
@@ -108,6 +109,7 @@ impl OutputInventory {
         governor: &DeviceIoGovernor,
         memory: &metadata_io::MetadataMemoryPool,
         counters: Arc<OutputInventoryCounters>,
+        capacity_counters: Arc<crate::output_capacity::OutputCapacityCounters>,
     ) -> Result<Self> {
         counters.record_scan();
         let mut maximum_generation = start_generation;
@@ -127,12 +129,23 @@ impl OutputInventory {
         let next_generation = maximum_generation
             .checked_add(1)
             .ok_or_else(|| limit("manifest generation exhausted"))?;
+        let manifest_capacity = crate::output_capacity::reserve_manifest(
+            directory,
+            usize_to_u64(config.max_manifest_bytes)?,
+            config.storage_capacity_emergency_reserve_bytes,
+            governor,
+            &capacity_counters,
+        )?;
         Ok(Self {
             managed_bytes,
             managed_entries,
             next_generation,
             admission_attempts: 0,
             counters,
+            directory: directory.to_path_buf(),
+            governor: governor.clone(),
+            capacity_counters,
+            manifest_capacity,
         })
     }
 
@@ -147,18 +160,22 @@ impl OutputInventory {
     ) -> Result<OutputAdmission> {
         self.record_admission_attempt();
         self.ensure_capacity(maximum_bytes, 2, config)?;
-        Ok(OutputAdmission { maximum_bytes })
+        crate::output_capacity::reserve_file(
+            &self.directory,
+            maximum_bytes,
+            config.storage_capacity_emergency_reserve_bytes,
+            &self.governor,
+            &self.capacity_counters,
+        )
     }
 
     pub(crate) fn record_staged_file(
         &mut self,
-        admission: OutputAdmission,
+        admission: &mut OutputAdmission,
         actual_bytes: u64,
         config: &LocalStorageConfig,
     ) -> Result<()> {
-        if actual_bytes > admission.maximum_bytes {
-            return Err(limit("encoded storage output exceeds its admission limit"));
-        }
+        admission.record(actual_bytes)?;
         let next_bytes = self
             .managed_bytes
             .checked_add(actual_bytes)
@@ -177,9 +194,14 @@ impl OutputInventory {
         Ok(())
     }
 
-    pub(crate) fn admit_manifest(&mut self, config: &LocalStorageConfig) -> Result<()> {
+    pub(crate) fn admit_manifest(
+        &mut self,
+        actual_bytes: usize,
+        config: &LocalStorageConfig,
+    ) -> Result<()> {
         self.record_admission_attempt();
-        self.ensure_capacity(0, 0, config)
+        self.ensure_capacity(0, 0, config)?;
+        self.manifest_capacity.covers(actual_bytes)
     }
 
     fn ensure_capacity(
@@ -474,6 +496,7 @@ impl LocalStorage {
             &self.device_io,
             &self.metadata_memory,
             self.output_inventory_counters.clone(),
+            self.output_capacity_counters.clone(),
         )
     }
 

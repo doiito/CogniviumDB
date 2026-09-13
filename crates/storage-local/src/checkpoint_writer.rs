@@ -229,7 +229,7 @@ fn publish_accumulated(
     if outputs.bindings.len() >= config.max_base_segments {
         return Err(limit("checkpoint exceeds the active base segment limit"));
     }
-    let (encoder, admission) = accumulator.take()?;
+    let (encoder, mut admission) = accumulator.take()?;
     let (staged, stats) = encoder.finish_into()?;
     outputs.maximum_buffered_rows = outputs
         .maximum_buffered_rows
@@ -260,7 +260,7 @@ fn publish_accumulated(
         return Err(limit("checkpoint exceeds active base row or byte limit"));
     }
     context.inventory.record_staged_file(
-        admission,
+        &mut admission,
         crate::usize_to_u64(stats.encoded_bytes)?,
         config,
     )?;
@@ -296,6 +296,7 @@ fn publish_accumulated(
         stats.crc32,
         &reopened,
     )?;
+    drop(admission);
     outputs.encoded_bytes = next_total_bytes;
     outputs.bindings.push(binding);
     outputs.readers.push(Arc::new(reopened));
@@ -349,6 +350,7 @@ mod tests {
             governor,
             memory,
             Arc::new(lifecycle::OutputInventoryCounters::default()),
+            Arc::new(crate::output_capacity::OutputCapacityCounters::default()),
         )
         .unwrap()
     }

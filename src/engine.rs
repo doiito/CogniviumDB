@@ -379,6 +379,11 @@ pub struct MetricsSnapshot {
     pub storage_output_inventory_scans_total: u64,
     pub storage_output_inventory_admissions_total: u64,
     pub storage_output_inventory_reused_admissions_total: u64,
+    pub storage_output_capacity_manifest_admissions_total: u64,
+    pub storage_output_capacity_file_admissions_total: u64,
+    pub storage_output_capacity_rejections_total: u64,
+    pub storage_output_capacity_last_file_required_bytes: u64,
+    pub storage_output_capacity_max_file_required_bytes: u64,
     pub storage_prepared_write_pending: bool,
     pub storage_base_segments: usize,
     pub storage_base_rows: u64,
@@ -574,7 +579,7 @@ impl Database {
             config.backup_capacity_emergency_reserve_bytes,
         )
         .map_err(resource_error)?;
-        config.storage.validate().map_err(storage_error)?;
+        config.storage.validate().map_err(resource_error)?;
         config.recovery.validate()?;
         index_resources::validate_index_memory_resource_config(&config)?;
         config.resources.validate().map_err(resource_error)?;

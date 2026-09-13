@@ -504,11 +504,70 @@ fn backup_capacity_rejection_is_pre_namespace_retryable_and_keeps_database_ready
 }
 
 #[test]
+fn storage_checkpoint_capacity_rejection_is_retryable_and_keeps_database_ready() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = DatabaseConfig::new(root.path().join("database"));
+    config.storage.storage_capacity_emergency_reserve_bytes = 1;
+    let db = Database::open(config).unwrap();
+    db.ingest("tenant-storage-capacity", "capacity-write", input())
+        .unwrap();
+    let before = db.metrics().unwrap();
+    let held = db
+        .resource_governor
+        .device_io()
+        .reserve_capacity(u64::MAX, u64::MAX - 1, 0)
+        .unwrap();
+
+    assert!(matches!(
+        db.checkpoint(),
+        Err(Error::Backpressure { code, .. }) if code == "DEVICE_CAPACITY"
+    ));
+    assert!(db.is_ready());
+    let rejected = db.metrics().unwrap();
+    assert_eq!(rejected.commit_seq, before.commit_seq);
+    assert_eq!(rejected.storage_head, before.storage_head);
+    assert_eq!(
+        rejected.storage_base_watermark,
+        before.storage_base_watermark
+    );
+    assert_eq!(rejected.wal.head, before.wal.head);
+    assert_eq!(rejected.storage_output_capacity_rejections_total, 1);
+
+    drop(held);
+    let checkpoint = db.checkpoint().unwrap();
+    assert_eq!(checkpoint.commit_seq, before.commit_seq);
+    let completed = db.metrics().unwrap();
+    assert!(completed.storage_output_capacity_manifest_admissions_total >= 1);
+    assert!(completed.storage_output_capacity_file_admissions_total >= 1);
+    assert_eq!(
+        completed
+            .resource_governor
+            .device_io
+            .capacity
+            .reserved_bytes,
+        0
+    );
+}
+
+#[test]
 fn zero_backup_capacity_reserve_rejects_before_database_directory_creation() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("database");
     let mut config = DatabaseConfig::new(&directory);
     config.backup_capacity_emergency_reserve_bytes = 0;
+    assert!(matches!(
+        Database::open(config),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(!directory.exists());
+}
+
+#[test]
+fn zero_storage_capacity_reserve_rejects_before_database_directory_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("database");
+    let mut config = DatabaseConfig::new(&directory);
+    config.storage.storage_capacity_emergency_reserve_bytes = 0;
     assert!(matches!(
         Database::open(config),
         Err(Error::InvalidInput(_))

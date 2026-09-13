@@ -89,6 +89,8 @@ mod cli_tests {
             "201326592",
             "--storage-metadata-scan-memory-bytes",
             "50331648",
+            "--storage-capacity-emergency-reserve-bytes",
+            "603979776",
             "--device-io-label",
             "hdd-0",
             "--device-io-inflight-operations",
@@ -116,6 +118,10 @@ mod cli_tests {
         };
         let config = database_config(data_dir, &storage);
         assert_eq!(config.storage.metadata_scan_memory_hard_bytes, 50_331_648);
+        assert_eq!(
+            config.storage.storage_capacity_emergency_reserve_bytes,
+            603_979_776
+        );
         assert_eq!(config.index_artifact_max_file_bytes, 1_099_511_627_776);
         assert_eq!(
             config.index_artifact_max_generation_bytes,
@@ -357,6 +363,30 @@ mod cli_tests {
                     .is_ok(),
                 valid
             );
+        }
+    }
+
+    #[test]
+    fn storage_capacity_emergency_reserve_is_explicit_and_nonzero() {
+        for (reserve, valid) in [(805_306_368_u64, true), (1, true), (0, false)] {
+            let cli = Cli::try_parse_from([
+                "cogniviumd",
+                "verify",
+                "--data-dir",
+                "unused",
+                "--storage-capacity-emergency-reserve-bytes",
+                &reserve.to_string(),
+            ])
+            .unwrap();
+            let Command::Verify { data_dir, storage } = cli.command else {
+                unreachable!()
+            };
+            let config = database_config(data_dir, &storage);
+            assert_eq!(
+                config.storage.storage_capacity_emergency_reserve_bytes,
+                reserve
+            );
+            assert_eq!(config.storage.validate().is_ok(), valid);
         }
     }
 }
@@ -638,6 +668,12 @@ struct StorageTuning {
         default_value_t = 64 * 1024 * 1024
     )]
     storage_metadata_scan_memory_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_STORAGE_CAPACITY_EMERGENCY_RESERVE_BYTES",
+        default_value_t = 1024 * 1024 * 1024
+    )]
+    storage_capacity_emergency_reserve_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -796,6 +832,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 compaction_plan_candidates = storage.compaction_plan_candidates,
                 memtable_retained_bytes = storage.memtable_retained_bytes,
                 metadata_scan_memory_bytes = storage.storage_metadata_scan_memory_bytes,
+                storage_capacity_emergency_reserve_bytes = storage.storage_capacity_emergency_reserve_bytes,
                 process_retained_memory_bytes = storage.process_retained_memory_bytes,
                 page_codec_session_memory_bytes = storage.page_codec_session_memory_bytes,
                 index_artifact_load_memory_bytes = storage.index_artifact_load_memory_bytes,
@@ -932,6 +969,8 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.storage.columnar.max_cached_row_group_bytes = tuning.row_group_cache_bytes;
     config.storage.memtable_retained_hard_bytes = tuning.memtable_retained_bytes;
     config.storage.metadata_scan_memory_hard_bytes = tuning.storage_metadata_scan_memory_bytes;
+    config.storage.storage_capacity_emergency_reserve_bytes =
+        tuning.storage_capacity_emergency_reserve_bytes;
     config
 }
 

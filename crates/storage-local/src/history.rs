@@ -144,7 +144,7 @@ impl LocalStorage {
         let bytes = manifest::encode(&next_manifest, &self.config)?;
         let manifest_digest = Digest::blake3(&bytes);
         let next_view = self.next_file_view(next_manifest, published.readers, Vec::new())?;
-        inventory.admit_manifest(&self.config)?;
+        inventory.admit_manifest(bytes.len(), &self.config)?;
         // All fallible validation precedes publication. Keep the state guard
         // across the durable pointer switch, so no successful reader can observe
         // a published Manifest paired with an old in-process view.

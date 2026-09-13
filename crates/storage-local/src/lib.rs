@@ -9,6 +9,7 @@ mod lifecycle;
 mod maintenance;
 mod manifest;
 mod metadata_io;
+mod output_capacity;
 mod publication;
 mod publication_faults;
 mod publisher;
@@ -50,6 +51,9 @@ use serde::Serialize;
 
 pub use config::LocalStorageConfig;
 use manifest::Manifest;
+pub use output_capacity::{
+    DEFAULT_STORAGE_CAPACITY_EMERGENCY_RESERVE_BYTES, StorageOutputCapacityPlan,
+};
 use read_view::{FileReadView, PointReadCounters};
 pub use resources::StorageResources;
 use snapshot::LocalSnapshot;
@@ -81,6 +85,11 @@ pub struct StorageMaintenanceSnapshot {
     pub output_inventory_scans_total: u64,
     pub output_inventory_admissions_total: u64,
     pub output_inventory_reused_admissions_total: u64,
+    pub output_capacity_manifest_admissions_total: u64,
+    pub output_capacity_file_admissions_total: u64,
+    pub output_capacity_rejections_total: u64,
+    pub output_capacity_last_file_required_bytes: u64,
+    pub output_capacity_max_file_required_bytes: u64,
     pub prepared_write_pending: bool,
     pub base_segments: usize,
     pub base_rows: u64,
@@ -289,6 +298,7 @@ pub struct LocalStorage {
     point: Arc<PointReadCounters>,
     source_policy: source_policy::SourcePolicyCounters,
     output_inventory_counters: Arc<lifecycle::OutputInventoryCounters>,
+    output_capacity_counters: Arc<output_capacity::OutputCapacityCounters>,
     publication_fence: cognivium_common::publication::RecoveryFence,
     publication_hooks: publication_faults::PublicationHooks,
 }
@@ -442,6 +452,7 @@ impl LocalStorage {
             point: Arc::new(PointReadCounters::default()),
             source_policy: source_policy::SourcePolicyCounters::default(),
             output_inventory_counters: Arc::new(lifecycle::OutputInventoryCounters::default()),
+            output_capacity_counters: Arc::new(output_capacity::OutputCapacityCounters::default()),
             publication_fence: cognivium_common::publication::RecoveryFence::default(),
             publication_hooks: hooks,
         })
@@ -682,6 +693,7 @@ impl LocalStorage {
         };
         let retained = self.delta_budget.usage();
         let output_inventory = self.output_inventory_counters.snapshot();
+        let output_capacity = self.output_capacity_counters.snapshot();
         Ok(StorageMaintenanceSnapshot {
             publication: self.publication_status(),
             filter,
@@ -706,6 +718,11 @@ impl LocalStorage {
             output_inventory_scans_total: output_inventory.scans,
             output_inventory_admissions_total: output_inventory.admissions,
             output_inventory_reused_admissions_total: output_inventory.reused_admissions,
+            output_capacity_manifest_admissions_total: output_capacity.manifest_admissions,
+            output_capacity_file_admissions_total: output_capacity.file_admissions,
+            output_capacity_rejections_total: output_capacity.rejections,
+            output_capacity_last_file_required_bytes: output_capacity.last_file_required_bytes,
+            output_capacity_max_file_required_bytes: output_capacity.max_file_required_bytes,
             prepared_write_pending: self.prepared_gate.is_held(),
             base_segments,
             base_rows,

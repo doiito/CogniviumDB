@@ -178,11 +178,21 @@ fn inventory_outputs(
     memory: &metadata_io::MetadataMemoryPool,
     counters: Arc<OutputInventoryCounters>,
 ) {
-    let mut inventory =
-        OutputInventory::open(directory, 0, config, governor, memory, counters).unwrap();
+    let mut inventory = OutputInventory::open(
+        directory,
+        0,
+        config,
+        governor,
+        memory,
+        counters,
+        Arc::new(crate::output_capacity::OutputCapacityCounters::default()),
+    )
+    .unwrap();
     for ordinal in 0..count {
-        let admission = inventory.admit_file(0, config).unwrap();
-        inventory.record_staged_file(admission, 0, config).unwrap();
+        let mut admission = inventory.admit_file(0, config).unwrap();
+        inventory
+            .record_staged_file(&mut admission, 0, config)
+            .unwrap();
         File::create(output_path(directory, ordinal)).unwrap();
     }
 }

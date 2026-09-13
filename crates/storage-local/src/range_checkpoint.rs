@@ -109,7 +109,7 @@ impl LocalStorage {
         )?;
         let bytes = manifest::encode(&next_view.manifest, &self.config)?;
         let digest = Digest::blake3(&bytes);
-        inventory.admit_manifest(&self.config)?;
+        inventory.admit_manifest(bytes.len(), &self.config)?;
         let mut state = self
             .state
             .write()
