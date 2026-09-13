@@ -3,4 +3,6 @@
 pub mod format;
 mod source;
 
-pub use source::{RetentionRecordCursor, RetentionRecordSource};
+pub use source::{
+    DataPageLocatorCursor, DataPageLocatorSource, RetentionRecordCursor, RetentionRecordSource,
+};

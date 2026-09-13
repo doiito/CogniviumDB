@@ -6,8 +6,8 @@ use super::{MAX_KEY_BYTES, RetentionTable, corrupt, limit};
 const MAGIC: &[u8; 8] = b"CGRTND01";
 const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
-const HEADER_BYTES: usize = 96;
-const ENTRY_FIXED_BYTES: usize = 40;
+pub(super) const HEADER_BYTES: usize = 96;
+pub(super) const ENTRY_FIXED_BYTES: usize = 44;
 const HEADER_CRC_OFFSET: usize = 68;
 const RESERVED_BYTES: usize = 24;
 
@@ -27,7 +27,7 @@ impl Default for NodeLimits {
 }
 
 impl NodeLimits {
-    fn validate(self) -> Result<()> {
+    pub fn validate(self) -> Result<()> {
         if self.maximum_entries == 0
             || self.maximum_node_bytes < HEADER_BYTES + ENTRY_FIXED_BYTES + 2
             || self.maximum_node_bytes > u32::MAX as usize
@@ -45,7 +45,7 @@ pub struct RouteEntry {
     pub offset: u64,
     pub bytes: u32,
     pub ordinal: u64,
-    pub record_count: u32,
+    pub record_count: u64,
     pub child_crc: u32,
 }
 
@@ -66,7 +66,7 @@ impl RouteEntry {
         Ok(())
     }
 
-    fn encoded_bytes(&self) -> Result<usize> {
+    pub(super) fn encoded_bytes(&self) -> Result<usize> {
         ENTRY_FIXED_BYTES
             .checked_add(self.first_key.len())
             .and_then(|bytes| bytes.checked_add(self.last_key.len()))
@@ -141,7 +141,7 @@ pub fn encode_tree_node(node: &TreeNode, limits: NodeLimits) -> Result<Vec<u8>> 
         put_u64(&mut payload, entry.offset);
         put_u32(&mut payload, entry.bytes);
         put_u64(&mut payload, entry.ordinal);
-        put_u32(&mut payload, entry.record_count);
+        put_u64(&mut payload, entry.record_count);
         put_u32(&mut payload, entry.child_crc);
         put_u32(&mut payload, 0);
         let first_offset = to_u32(payload.len(), "first key offset")?;
@@ -258,7 +258,7 @@ pub fn decode_tree_node(
         let offset = payload_reader.u64()?;
         let child_bytes = payload_reader.u32()?;
         let child_ordinal = payload_reader.u64()?;
-        let record_count = payload_reader.u32()?;
+        let record_count = payload_reader.u64()?;
         let child_crc = payload_reader.u32()?;
         if payload_reader.u32()? != 0 {
             return Err(corrupt("retention tree route reserved bytes are non-zero"));

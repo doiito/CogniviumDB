@@ -2,7 +2,7 @@
 
 - 日期：2026-09-14
 - 设计：ADR-0135
-- 当前范围：四表key/value、data page/文件流与精确B+tree node codec
+- 当前范围：四表key/value、data page/文件流与有界精确B+tree文件流
 - 当前架构：x86-64；原生ARM64仍是开放硬门禁
 
 ## 已实现
@@ -25,8 +25,15 @@
   文件长度和全部页payload摘要。配置与codec session在source open前准入，source两遍间变化使发射失败，
   不会被ArtifactStore发布。
 - B+tree node保存level/ordinal、leaf successor以及每个child/page的完整首末键、offset/bytes、ordinal、
-  record count和CRC；96-byte node header与payload分别校验CRC。编码和解码均证明完整键严格无重叠、
+  `u64` subtree record count和CRC；96-byte node header与payload分别校验CRC。编码和解码均证明完整键严格无重叠、
   child物理range连续、branch没有leaf successor、locator指向规范payload，并拒绝每个完整性区域损坏。
+- 可重开`DataPageLocatorSource`驱动分层多遍构建；每遍都验证page ordinal、data物理连续区、完整键顺序和
+  DataPlan总数，并计算规范locator-stream digest，阻止不同level观察到等长但不同内容的source版本。leaf
+  使用单节点look-ahead写精确next指针，无seek回填；每层连续写入，节点使用全局连续ordinal，上层只保存
+  前一层的有界route流。
+- 128-byte `.tree` header绑定table、generation、watermark、node/leaf/data-page计数、root locator/level、
+  node byte limit、file length和全部节点BLAKE3。空树是唯一header-only形态；非空root必须结束于文件尾。
+  layout和emit逐层重放并复核几何、locator digest、root CRC及payload digest，source drift和writer故障失败关闭。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -47,7 +54,8 @@ git diff --check
 ## 尚未完成
 
 - `.data` range open、逐页I/O预算、跨页deep scrub与持久介质故障注入；
-- `.tree`分层有界构建、文件header/root、range reader、全leaf链与full scrub；
+- `.tree` root pin/range reader、查询期全leaf链验证与full scrub；
+- data locator的受治理scratch artifact、构建内存准入与source/backend/governor I/O receipt；
 - 四表generation、external build、ArtifactStore发布、父内存/I/O/容量治理；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。

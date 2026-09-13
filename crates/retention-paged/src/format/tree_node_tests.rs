@@ -41,7 +41,7 @@ fn leaf_and_branch_nodes_round_trip_with_complete_key_fences() {
     );
     assert_eq!(
         blake3::hash(&bytes).to_hex().to_string(),
-        "40a5a1ce145364916cde1d21d9b10e217dd67673f19c92533a2b67ffb2c6472f"
+        "381ae576a69dfb6e863e4ba2cba6cd30da1394c161342c128332662253ad7d21"
     );
 
     let branch = TreeNode {
