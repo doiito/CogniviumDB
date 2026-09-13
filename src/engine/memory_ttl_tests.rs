@@ -1,5 +1,7 @@
 use super::*;
 
+const EXPIRY_SETUP_MARGIN_MILLIS: i64 = 5_000;
+
 fn working(id: &str, expires_at: i64, expected_version: Option<u64>) -> MemoryWriteRequest {
     MemoryWriteRequest {
         id: Some(id.into()),
@@ -27,7 +29,7 @@ fn ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers() {
     let backup_parent = tempfile::tempdir().unwrap();
     let backup = backup_parent.path().join("ttl-backup");
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
-    let expiry = now_millis() + 20;
+    let expiry = now_millis() + EXPIRY_SETUP_MARGIN_MILLIS;
     let mut before_delete = 0;
     for (tenant, id) in [
         ("tenant-a", "memory-c"),
@@ -208,7 +210,7 @@ fn expiry_projection_tracks_renew_kind_change_and_explicit_delete() {
 fn stale_expiry_candidate_cannot_delete_a_renewed_version() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
-    let expiry = now_millis() + 10;
+    let expiry = now_millis() + EXPIRY_SETUP_MARGIN_MILLIS;
     db.upsert_memory(
         "tenant-a",
         "create-race",
@@ -304,7 +306,7 @@ fn ttl_request_bounds_future_cutoff_and_internal_idempotency_namespace() {
 fn concurrent_ttl_workers_commit_exactly_one_tombstone() {
     let directory = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(DatabaseConfig::new(directory.path())).unwrap());
-    let expiry = now_millis() + 10;
+    let expiry = now_millis() + EXPIRY_SETUP_MARGIN_MILLIS;
     db.upsert_memory(
         "tenant-a",
         "ttl-concurrent-create",
@@ -403,7 +405,7 @@ fn ttl_reaper_wal_uncertainty_recovers_and_retry_converges() {
     let mut config = DatabaseConfig::new(directory.path());
     config.wal_faults = Some(controller.clone());
     let db = Database::open(config.clone()).unwrap();
-    let expiry = now_millis() + 10;
+    let expiry = now_millis() + EXPIRY_SETUP_MARGIN_MILLIS;
     db.upsert_memory(
         "tenant-a",
         "ttl-fault-create",
