@@ -16,6 +16,7 @@ use crate::{
 };
 
 pub type SortedRecordVisitor<'a> = dyn FnMut(&[SortRecord]) -> Result<bool> + 'a;
+pub type SortedRecordMapper<'a> = dyn FnMut(&SortRecord, &mut TransformSink<'_>) -> Result<()> + 'a;
 
 #[derive(Debug, Clone)]
 pub(crate) struct RunMeta {
@@ -30,12 +31,14 @@ pub(crate) struct OwnedWorkspace {
     root: PathBuf,
     directory: PathBuf,
     plan: SortPlan,
+    maximum_live_files: u32,
+    maximum_live_bytes: u64,
     governor: DeviceIoGovernor,
     context: IoContext,
     next_run: u64,
     live_files: u32,
     live_bytes: u64,
-    _capacity: DeviceCapacityPermit,
+    capacity: Vec<DeviceCapacityPermit>,
     _exclusive: ScratchPermit,
 }
 
@@ -86,12 +89,14 @@ impl OwnedWorkspace {
             root: root.to_owned(),
             directory,
             plan,
+            maximum_live_files: plan.maximum_live_files,
+            maximum_live_bytes: plan.maximum_scratch_bytes,
             governor,
             context,
             next_run: 0,
             live_files: 0,
             live_bytes: 0,
-            _capacity: capacity,
+            capacity: vec![capacity],
             _exclusive: exclusive,
         })
     }
@@ -111,7 +116,7 @@ impl OwnedWorkspace {
             .live_files
             .checked_add(1)
             .ok_or_else(|| limit("external sort live file count overflows"))?;
-        if next_live > self.plan.maximum_live_files {
+        if next_live > self.maximum_live_files {
             return Err(limit("external sort exceeded its live file plan"));
         }
         self.next_run = self
@@ -149,7 +154,7 @@ impl OwnedWorkspace {
                 .live_bytes
                 .checked_add(bytes)
                 .ok_or_else(|| limit("external sort live bytes overflow"))?;
-            if next_bytes > self.plan.maximum_scratch_bytes {
+            if next_bytes > self.maximum_live_bytes {
                 return Err(limit("external sort exceeded its scratch byte plan"));
             }
             let run = RunMeta {
@@ -200,6 +205,51 @@ impl OwnedWorkspace {
             .live_bytes
             .checked_sub(run.bytes)
             .ok_or_else(|| corrupt("external sort live byte accounting underflow"))?;
+        Ok(())
+    }
+
+    fn extend_for_pipeline(
+        &mut self,
+        next: SortPlan,
+        scratch: &ScratchRoot,
+        emergency_reserve_bytes: u64,
+    ) -> Result<()> {
+        if self.root != scratch.root() {
+            return Err(invalid("pipeline scratch root has the wrong owner"));
+        }
+        let next = next.validate()?;
+        let maximum_live_files = self
+            .maximum_live_files
+            .checked_add(next.maximum_live_files)
+            .ok_or_else(|| limit("pipeline live file plan overflows"))?;
+        if maximum_live_files
+            .checked_add(1)
+            .is_none_or(|entries| entries > scratch.limits().maximum_entries_per_workspace)
+        {
+            return Err(limit(
+                "pipeline plan exceeds the scratch workspace entry limit",
+            ));
+        }
+        let maximum_live_bytes = self
+            .maximum_live_bytes
+            .checked_add(next.maximum_scratch_bytes)
+            .ok_or_else(|| limit("pipeline scratch byte plan overflows"))?;
+        let filesystem = metadata_result_operation(&self.governor, self.context, || {
+            cognivium_resource_governor::filesystem_capacity(&self.root)
+        })?;
+        let requested = capacity_upper(next, filesystem.allocation_unit_bytes)?;
+        let capacity = self.governor.reserve_capacity(
+            filesystem.available_bytes,
+            requested,
+            emergency_reserve_bytes,
+        )?;
+        self.capacity
+            .try_reserve_exact(1)
+            .map_err(|_| limit("pipeline capacity permit allocation failed"))?;
+        self.capacity.push(capacity);
+        self.maximum_live_files = maximum_live_files;
+        self.maximum_live_bytes = maximum_live_bytes;
+        self.plan = next;
         Ok(())
     }
 }
@@ -391,6 +441,17 @@ pub struct SortedOutput {
     _memory: MemoryReservation,
 }
 
+#[derive(Debug)]
+pub struct TransformSink<'a> {
+    sorter: &'a mut ExternalSorter,
+}
+
+impl TransformSink<'_> {
+    pub fn push(&mut self, record: SortRecord) -> Result<()> {
+        self.sorter.push(record)
+    }
+}
+
 impl SortedOutput {
     pub fn visit(&self, deadline: Deadline, visitor: &mut SortedRecordVisitor<'_>) -> Result<()> {
         let Some(run) = &self.final_run else {
@@ -430,6 +491,68 @@ impl SortedOutput {
             let _ = visitor(&batch)?;
         }
         Ok(())
+    }
+
+    /// Maps an already sorted stream into a second independently sorted stream
+    /// without releasing the crash-owned workspace between stages.
+    pub fn transform(
+        self,
+        scratch: &ScratchRoot,
+        next_plan: SortPlan,
+        memory: &SharedMemoryBudget,
+        emergency_reserve_bytes: u64,
+        deadline: Deadline,
+        mapper: &mut SortedRecordMapper<'_>,
+    ) -> Result<SortedOutput> {
+        let SortedOutput {
+            plan: _source_plan,
+            mut workspace,
+            final_run: source_run,
+            _memory: source_memory,
+        } = self;
+        let next_plan = next_plan.validate()?;
+        let next_memory_bytes = usize::try_from(next_plan.maximum_operation_memory_bytes)
+            .map_err(|_| limit("pipeline memory plan exceeds address space"))?;
+        let next_memory = memory.reserve(next_memory_bytes)?;
+        let mut source_reader = source_run
+            .as_ref()
+            .map(|run| workspace.open_run(run))
+            .transpose()?;
+        workspace.extend_for_pipeline(next_plan, scratch, emergency_reserve_bytes)?;
+        let mut sorter = ExternalSorter {
+            plan: next_plan,
+            workspace,
+            buffer: Vec::new(),
+            buffer_bytes: 0,
+            runs: Vec::new(),
+            seen_records: 0,
+            seen_key_bytes: 0,
+            seen_value_bytes: 0,
+            maximum_key_bytes: 0,
+            maximum_value_bytes: 0,
+            _memory: next_memory,
+        };
+        if let Some(reader) = source_reader.as_mut() {
+            loop {
+                deadline.check()?;
+                let Some(record) = reader.next_record()? else {
+                    break;
+                };
+                mapper(
+                    &record,
+                    &mut TransformSink {
+                        sorter: &mut sorter,
+                    },
+                )?;
+            }
+        }
+        drop(source_reader);
+        let mut output = sorter.finish()?;
+        if let Some(source_run) = source_run {
+            output.workspace.remove_run(&source_run)?;
+        }
+        drop(source_memory);
+        Ok(output)
     }
 }
 
@@ -623,6 +746,87 @@ mod tests {
         let root = persistent_root();
         let input = vec![record("k", "left"), record("k", "right")];
         assert!(sort(root.path(), input, DuplicatePolicy::Identical).is_err());
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn two_stage_transform_keeps_one_workspace_and_releases_both_memory_plans() {
+        let root = persistent_root();
+        let first_records = vec![record("c", "3"), record("a", "1"), record("b", "2")];
+        let policy = SortPolicy {
+            maximum_records_per_run: 1,
+            fan_in: 2,
+            ..SortPolicy::default()
+        };
+        let first_plan = SortPlan::build(shape(&first_records), policy).unwrap();
+        let second_shape = SourceShape {
+            records: 6,
+            key_bytes: 9,
+            value_bytes: 6,
+            maximum_key_bytes: 2,
+            maximum_value_bytes: 1,
+        };
+        let second_plan = SortPlan::build(second_shape, policy).unwrap();
+        let memory = SharedMemoryBudget::new(
+            usize::try_from(
+                first_plan.maximum_operation_memory_bytes
+                    + second_plan.maximum_operation_memory_bytes,
+            )
+            .unwrap(),
+        );
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let scratch = ScratchRoot::open(root.path(), governor, ScratchLimits::default()).unwrap();
+        let mut sorter = ExternalSorter::create(&scratch, first_plan, &memory, 0).unwrap();
+        for item in first_records {
+            sorter.push(item).unwrap();
+        }
+        let first = sorter.finish().unwrap();
+        assert_eq!(
+            memory.usage().used,
+            first_plan.maximum_operation_memory_bytes as usize
+        );
+        let second = first
+            .transform(
+                &scratch,
+                second_plan,
+                &memory,
+                0,
+                Deadline::after(Duration::from_secs(5)),
+                &mut |source, sink| {
+                    sink.push(SortRecord::new(
+                        source.value().to_vec(),
+                        source.key().to_vec(),
+                    )?)?;
+                    let mut key = vec![b'x'];
+                    key.extend_from_slice(source.value());
+                    sink.push(SortRecord::new(key, source.key().to_vec())?)
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            memory.usage().used,
+            second_plan.maximum_operation_memory_bytes as usize
+        );
+        let mut actual = Vec::new();
+        second
+            .visit(Deadline::after(Duration::from_secs(5)), &mut |batch| {
+                actual.extend(batch.iter().map(|item| item.key().to_vec()));
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(
+            actual,
+            [
+                b"1".to_vec(),
+                b"2".to_vec(),
+                b"3".to_vec(),
+                b"x1".to_vec(),
+                b"x2".to_vec(),
+                b"x3".to_vec()
+            ]
+        );
+        drop(second);
+        assert_eq!(memory.usage().used, 0);
         assert!(fs::read_dir(root.path()).unwrap().next().is_none());
     }
 
