@@ -42,6 +42,10 @@
 - `DataIndex`只读固定header并复核期望table/generation/watermark/codec/文件长度；`DataReadSession`在首次
   source I/O前准备受父runtime约束的decoder。单页读取先按双预算读取精确range，再验证tree保存的完整页
   CRC、页内header/encoded/decoded/footer完整性、ordinal、record count及完整首末键，Raw/LZ4重开结果一致。
+- `scrub_retention_files`对一个tree/data文件对执行有界完整校验：物理顺序发现level并重算tree/data payload
+  digest，证明全局node/page ordinal、leaf next、物理连续区和完整键序；随后对每对相邻level使用两个有界
+  游标复核parent route的level/offset/bytes/ordinal/CRC/fence/subtree count，拒绝孤儿、别名和遗漏。
+  `RetentionFilePairScrubReport`只声明`full_file_pair`，不会在尚未完成四表跨关系证明时冒充FullArtifact。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -64,6 +68,7 @@ git diff --check
 - `.data` range open、逐页I/O预算、跨页deep scrub与持久介质故障注入；
 - `.tree`批量target分组、leaf next查询游标、查询期全leaf链验证与full scrub；
 - `.data`跨页顺序游标、相邻range coalescing、Provider/backend细分receipt与full scrub；
+- 四个文件对的跨表派生关系证明及Provider级`FullArtifact`聚合；
 - data locator的受治理scratch artifact、构建内存准入与source/backend/governor I/O receipt；
 - 四表generation、external build、ArtifactStore发布、父内存/I/O/容量治理；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；

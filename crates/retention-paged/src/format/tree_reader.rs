@@ -52,7 +52,7 @@ impl TreeReadSession {
         self.receipt
     }
 
-    fn admit(&mut self, bytes: u64, budget: &mut ResourceBudget) -> Result<()> {
+    pub(super) fn admit(&mut self, bytes: u64, budget: &mut ResourceBudget) -> Result<()> {
         budget.ensure_io(bytes)?;
         let calls = self
             .receipt
@@ -246,7 +246,7 @@ fn route<'a>(node: &'a TreeNode, target: &[u8]) -> Option<&'a RouteEntry> {
     (entry.first_key.as_slice() <= target).then_some(entry)
 }
 
-fn read_range(
+pub(super) fn read_range(
     source: &dyn ArtifactByteSource,
     offset: u64,
     bytes: usize,

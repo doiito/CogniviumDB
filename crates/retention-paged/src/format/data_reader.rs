@@ -17,6 +17,15 @@ pub struct DataReadLimits {
     pub maximum_read_bytes: u64,
 }
 
+impl DataReadLimits {
+    pub fn validate(self) -> Result<()> {
+        if self.maximum_read_calls == 0 || self.maximum_read_bytes < HEADER_BYTES as u64 {
+            return Err(limit("retention data read limits are invalid"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DataReadReceipt {
     pub read_calls: u64,
@@ -38,9 +47,7 @@ impl DataReadSession {
         config: DataConfig,
     ) -> Result<Self> {
         config.validate()?;
-        if limits.maximum_read_calls == 0 || limits.maximum_read_bytes < HEADER_BYTES as u64 {
-            return Err(limit("retention data read limits are invalid"));
-        }
+        limits.validate()?;
         let mut decoders = PageCodecDecoderPool::with_runtime(codecs);
         decoders.prepare(config.codec, config.page_limits.maximum_decoded_bytes)?;
         Ok(Self {
@@ -128,6 +135,26 @@ impl DataIndex {
         budget: &mut ResourceBudget,
         reads: &mut DataReadSession,
     ) -> Result<DecodedPage> {
+        self.read_page_inner(locator, budget, reads, |_| {})
+    }
+
+    pub(super) fn read_page_for_scrub(
+        &self,
+        locator: &DataPageLocator,
+        budget: &mut ResourceBudget,
+        reads: &mut DataReadSession,
+        observer: impl FnOnce(&[u8]),
+    ) -> Result<DecodedPage> {
+        self.read_page_inner(locator, budget, reads, observer)
+    }
+
+    fn read_page_inner(
+        &self,
+        locator: &DataPageLocator,
+        budget: &mut ResourceBudget,
+        reads: &mut DataReadSession,
+        observer: impl FnOnce(&[u8]),
+    ) -> Result<DecodedPage> {
         let end = locator
             .offset
             .checked_add(u64::from(locator.bytes))
@@ -151,6 +178,7 @@ impl DataIndex {
         if checksum::hash(&bytes) != locator.page_crc {
             return Err(corrupt("retention data page locator CRC mismatch"));
         }
+        observer(&bytes);
         let page = decode_page(
             &bytes,
             self.header.table,
