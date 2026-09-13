@@ -10,6 +10,7 @@ use crate::model::{DocumentKey, MemoryBase};
 use crate::overlay::OverlayData;
 
 const INDEX_FIXED_BYTES: u64 = 8 * 1024;
+const SCRUB_HASH_BUFFER_BYTES: usize = 256 * 1024;
 
 pub(crate) fn base_bytes(base: &MemoryBase) -> Result<u64> {
     let mut memory = MemoryEstimator::new();
@@ -131,6 +132,28 @@ pub(crate) fn query_scratch(config: &PagedFullTextConfig, terms: usize) -> Resul
         .and_then(|bytes| bytes.checked_add(terms.saturating_mul(MAX_STRING_BYTES + 512)))
         .and_then(|bytes| bytes.checked_add(128 * 1024))
         .ok_or_else(|| contract("paged full-text query memory overflow"))
+}
+
+pub(crate) fn scrub_scratch(config: &PagedFullTextConfig) -> Result<usize> {
+    let directory = config
+        .directory_leaf_bytes
+        .checked_mul(3)
+        .ok_or_else(|| contract("paged full-text scrub directory memory overflow"))?;
+    let data_extent = config
+        .data_page_bytes
+        .saturating_mul(4)
+        .clamp(256 * 1024, 1024 * 1024);
+    let data = config
+        .max_document_metadata_bytes
+        .checked_mul(3)
+        .and_then(|bytes| bytes.checked_add(data_extent))
+        .ok_or_else(|| contract("paged full-text scrub data memory overflow"))?;
+    SCRUB_HASH_BUFFER_BYTES
+        .checked_add(directory)
+        .and_then(|bytes| bytes.checked_add(data))
+        .and_then(|bytes| bytes.checked_add(MAX_STRING_BYTES.saturating_mul(8)))
+        .and_then(|bytes| bytes.checked_add(64 * 1024))
+        .ok_or_else(|| contract("paged full-text scrub memory overflow"))
 }
 
 pub(crate) fn apply(

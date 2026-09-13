@@ -19,6 +19,8 @@ use super::bytes::{
 use super::directory::{DirectoryEntry, EntryKey, EntryKind};
 use super::{ReadBudget, corrupt, incompatible, limit};
 
+mod scrub;
+
 const MAGIC: &[u8; 8] = b"CGFTDAT1";
 const PAGE_MAGIC: &[u8; 8] = b"CGFTPAG1";
 const MAJOR: u16 = 1;
@@ -67,6 +69,7 @@ pub(super) struct EncodedPage {
 
 #[derive(Debug)]
 struct PageHeader {
+    key: EntryKey,
     codec: PageCodecKey,
     flags: u32,
     decoded_bytes: usize,
@@ -420,7 +423,8 @@ impl DataIndex {
                 .ok_or_else(|| corrupt("data page span overflow"))?;
             let span = source.read(offset, span_bytes, budget, metrics)?;
             let (header_raw, encoded) = span.split_at(header_bytes);
-            let header = parse_page_header(header_raw, offset, entry.data_end, self.shape, key)?;
+            let header =
+                parse_page_header(header_raw, offset, entry.data_end, self.shape, Some(key))?;
             if checksum::hash(encoded) != header.encoded_crc32 {
                 metrics.checksum_failure();
                 return Err(corrupt("data page encoded checksum is invalid"));
@@ -847,7 +851,7 @@ fn parse_page_header(
     offset: u64,
     extent_end: u64,
     shape: DataShape,
-    expected: &EntryKey,
+    expected: Option<&EntryKey>,
 ) -> Result<PageHeader> {
     if bytes.len() < PAGE_PREFIX_BYTES || bytes[..8] != PAGE_MAGIC[..] {
         return Err(corrupt("data page header is invalid"));
@@ -887,12 +891,15 @@ fn parse_page_header(
         .and_then(|value| value.checked_add(encoded_bytes as u64))
         .ok_or_else(|| corrupt("data page range overflow"))?;
     let raw = codec == PageCodecKey::raw();
+    let key = EntryKey {
+        kind,
+        tenant,
+        value,
+    };
     if major != MAJOR
         || minor != MINOR
         || header_bytes != bytes.len()
-        || kind != expected.kind
-        || tenant != expected.tenant
-        || value != expected.value
+        || expected.is_some_and(|expected| key != *expected)
         || padding.iter().any(|byte| *byte != 0)
         || !matches!(flags, RAW_FLAGS | COMPRESSED_FLAGS)
         || raw != (flags == RAW_FLAGS)
@@ -906,7 +913,7 @@ fn parse_page_header(
         || reserved != 0
         || first_id > last_id
         || (kind == EntryKind::Document
-            && (record_count != 1 || first_id != expected.value || last_id != expected.value))
+            && (record_count != 1 || first_id != key.value || last_id != key.value))
         || next_offset != calculated_next
         || next_offset > extent_end
         || header_crc != page_header_crc(bytes)?
@@ -914,6 +921,7 @@ fn parse_page_header(
         return Err(corrupt("data page header shape or checksum is invalid"));
     }
     Ok(PageHeader {
+        key,
         codec,
         flags,
         decoded_bytes,
@@ -1006,14 +1014,15 @@ fn decode_posting(reader: &mut SliceReader<'_>, with_positions: bool) -> Result<
     let source_commit = CommitSeq(reader.u64()?);
     let document_length = reader.u32()?;
     let position_count = reader.u32()? as usize;
-    if position_count == 0 {
-        return Err(corrupt("posting position count is zero"));
+    if position_count == 0 || position_count > reader.remaining() {
+        return Err(corrupt("posting position count is outside its record"));
     }
-    let mut positions = if with_positions {
-        Vec::with_capacity(position_count)
-    } else {
-        Vec::new()
-    };
+    let mut positions = Vec::new();
+    if with_positions {
+        positions
+            .try_reserve_exact(position_count)
+            .map_err(|_| limit("posting position allocation failed"))?;
+    }
     let mut previous = 0_u32;
     for index in 0..position_count {
         let delta = read_var_u32(reader)?;
@@ -1033,6 +1042,9 @@ fn decode_posting(reader: &mut SliceReader<'_>, with_positions: bool) -> Result<
         previous = position;
     }
     if !with_positions {
+        positions
+            .try_reserve_exact(position_count)
+            .map_err(|_| limit("posting frequency allocation failed"))?;
         positions.resize(position_count, 0);
     }
     Ok(Posting {
@@ -1116,5 +1128,25 @@ fn tenant_entry(tenant: &str, statistics: TenantStatistics) -> DirectoryEntry {
         record_count: statistics.document_count,
         auxiliary_one: statistics.document_count,
         auxiliary_two: statistics.total_document_length,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posting_position_count_is_bounded_by_the_record_before_allocation() {
+        let mut bytes = Vec::new();
+        put_u16(&mut bytes, 1);
+        bytes.push(b'a');
+        put_u64(&mut bytes, 1);
+        put_u32(&mut bytes, 1);
+        put_u32(&mut bytes, u32::MAX);
+        let mut reader = SliceReader::new(&bytes);
+        assert_eq!(
+            decode_posting(&mut reader, true).unwrap_err().code,
+            "PAGED_FULLTEXT_CORRUPT"
+        );
     }
 }

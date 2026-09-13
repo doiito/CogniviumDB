@@ -354,6 +354,104 @@ fn range_round_trip_is_bit_exact_for_all_modes_codecs_and_tenants() {
 }
 
 #[test]
+fn deep_scrub_covers_empty_and_all_codecs() {
+    for compression in [
+        PagedFullTextCompression::Raw,
+        PagedFullTextCompression::AdaptiveLz4Fast,
+        PagedFullTextCompression::AdaptiveZstdLevel1,
+    ] {
+        let opened = publish_and_open(compression);
+        let report = opened.index.scrub(&mut budget()).unwrap();
+        assert_eq!(
+            report.depth,
+            cognivium_index_api::IndexIntegrityDepth::FullArtifact
+        );
+        assert_eq!(report.checked_files, 3);
+        assert_eq!(report.checked_entries, fixture().len() as u64);
+        assert!(report.checked_pages > 0);
+        assert!(report.checked_bytes >= opened.manifest.body.total_bytes);
+    }
+
+    let (provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    let mut builder = provider.create(descriptor.clone(), &normalized).unwrap();
+    builder.ingest(&[]).unwrap();
+    let mut output = builder.finish().unwrap();
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let manifest = store
+        .publish_streaming(
+            seed(&descriptor, output.index.watermark()),
+            output.artifact_producer.take().unwrap(),
+        )
+        .unwrap();
+    let range = store
+        .open_range(&manifest.body.seed.key, &manifest.manifest_digest)
+        .unwrap();
+    let index = provider.open_range(descriptor, &normalized, range).unwrap();
+    let report = index.scrub(&mut budget()).unwrap();
+    assert_eq!(
+        report.depth,
+        cognivium_index_api::IndexIntegrityDepth::FullArtifact
+    );
+    assert_eq!(report.checked_files, 3);
+    assert_eq!(report.checked_entries, 0);
+    assert_eq!(report.checked_pages, 0);
+}
+
+#[test]
+fn deep_scrub_rejects_semantically_damaged_page() {
+    let opened = publish_and_open(PagedFullTextCompression::Raw);
+    let eager = opened
+        .store
+        .open(
+            &opened.manifest.body.seed.key,
+            &opened.manifest.manifest_digest,
+        )
+        .unwrap();
+    let mut files = eager.files;
+    files.get_mut(DATA_FILE).unwrap()[230] ^= 0x80;
+    let mut descriptor = opened.descriptor.clone();
+    descriptor.generation = Generation(77);
+    let manifest = opened
+        .store
+        .publish(seed(&descriptor, opened.index.watermark()), files)
+        .unwrap();
+    let range = opened
+        .store
+        .open_range(&manifest.body.seed.key, &manifest.manifest_digest)
+        .unwrap();
+    let damaged = opened
+        .provider
+        .open_range(descriptor, &opened.normalized, range)
+        .unwrap();
+    assert_eq!(
+        damaged.scrub(&mut budget()).unwrap_err().code,
+        "PAGED_FULLTEXT_CORRUPT"
+    );
+}
+
+#[test]
+fn deep_scrub_budget_failure_releases_memory() {
+    let opened = publish_and_open(PagedFullTextCompression::Raw);
+    let mut exhausted =
+        ResourceBudget::new(usize::MAX, 0, Deadline::after(Duration::from_secs(10)));
+    assert_eq!(
+        opened.index.scrub(&mut exhausted).unwrap_err().code,
+        "BUDGET_EXCEEDED"
+    );
+    assert_eq!(
+        opened
+            .provider
+            .resources
+            .query_memory
+            .snapshot()
+            .memory
+            .used,
+        0
+    );
+}
+
+#[test]
 fn external_build_publishes_reopens_and_matches_buffered_bits_for_all_codecs() {
     let deltas = fixture();
     let snapshot = deltas.last().unwrap().commit_seq;

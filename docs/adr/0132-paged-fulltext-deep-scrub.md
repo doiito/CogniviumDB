@@ -1,6 +1,6 @@
 # ADR-0132：分页全文制品的顺序深扫与可交换目录绑定证明
 
-- 状态：Accepted；实现开放
+- 状态：Implemented；物理HDD与ARM64性能认证仍开放
 - 日期：2026-09-14
 - 关联：ADR-0083、0121～0127、0131
 
@@ -26,10 +26,11 @@ BLAKE3与total bytes；每次read前消费预算，I/O错误保留稳定`ARTIFAC
 
 ### 2. directory前向枚举
 
-`DirectoryIndex::visit_entries`从resident top开始，按物理offset依次读取每个branch和leaf，逐层验证外层
-CRC、node header/payload CRC、route连续覆盖、完整key digest、entry结构、叶内及跨叶严格顺序。callback
-一次借用一个entry；只保留一个branch routes、一个leaf和前一个key。结束时branch/leaf恰好覆盖文件尾，
-entry数等于header。budget在每个node I/O前消费。
+`DirectoryIndex::scrub`从resident top开始，先顺序读取branch区并生成叶route流摘要，再顺序读取leaf区并
+重建同一route流；逐层验证外层CRC、node header/payload CRC、route连续覆盖、完整key digest、entry结构、
+叶内及跨叶严格顺序。callback一次借用一个entry；只保留一个branch、一个leaf和常量摘要。结束时branch/
+leaf恰好覆盖文件尾，entry数等于header。budget在每个node I/O前消费。这种两段前扫避免“读branch后跳到
+leaf、再回退读下一个branch”的主轴往返。
 
 ### 3. data单遍语义扫描
 
@@ -45,6 +46,10 @@ decoded CRC、codec与膨胀上限、record count和完整first/last fence：
 
 每个完成的term/document/tenant生成规范化`DirectoryEntry`并送入绑定累加器。全局pages、terms、documents
 及file end必须等于data header和metadata。
+
+同一扫描还生成两份posting关系证明：倒排侧按`tenant/term/document/source_commit/document_length`生成，
+document侧从完整term map生成；两者必须相等。因此重签名但语义不一致的posting/document制品也会失败，
+而不是只证明目录locator自洽。
 
 ### 4. 不同顺序的绑定
 
@@ -79,6 +84,15 @@ I/O保持不变。
    仍按硬门禁声明。
 
 所有新增模块保持3,000行以内。
+
+## 实现与验证记录
+
+- `index-api/artifact_scrub.rs`已成为共用range强校验器，分页向量已迁移，预算在每次读取前扣减；
+- 分页全文实现拆分为`binding.rs`、`format/data/scrub.rs`、provider `scrub.rs`，没有全量entry map；
+- 组件测试覆盖空制品、Raw、adaptive LZ4-fast、adaptive Zstd-level1、重签名页损坏、预算失败释放内存，
+  以及30,000 entry多branch目录的双区顺扫；
+- Engine测试覆盖generation构建、激活、`Database::verify`返回`FullArtifact`、overlay、进程重开、备份恢复；
+- 当前自动化结果不等于物理HDD或原生ARM64性能认证；这些仍受项目双架构与真实介质发布硬门禁约束。
 
 ## 不采用
 

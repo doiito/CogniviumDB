@@ -133,6 +133,10 @@ impl<'a> SliceReader<'a> {
             Err(corrupt("format has trailing bytes"))
         }
     }
+
+    pub(crate) fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.position)
+    }
 }
 
 pub(crate) fn key_digest(kind: u8, tenant: &str, value: &str) -> [u8; 32] {

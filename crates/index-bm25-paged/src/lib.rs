@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod binding;
 mod build;
 mod build_metrics;
 mod config;
@@ -9,6 +10,7 @@ mod metrics;
 mod model;
 mod overlay;
 mod query_memory;
+mod scrub;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -85,7 +87,7 @@ enum BaseStorage {
     Paged {
         directory: DirectoryIndex,
         data: DataIndex,
-        _artifact: Box<ArtifactRangeSnapshot>,
+        artifact: Box<ArtifactRangeSnapshot>,
     },
 }
 
@@ -519,6 +521,10 @@ impl Index for PagedFullTextIndex {
             return Err(corrupt("overlay shape or watermark is invalid"));
         }
         Ok(())
+    }
+
+    fn scrub(&self, budget: &mut ResourceBudget) -> Result<cognivium_index_api::IndexScrubReport> {
+        scrub::scrub(self, budget)
     }
 
     fn resident_memory_bytes(&self) -> Result<u64> {
@@ -1011,7 +1017,7 @@ impl IndexProvider for PagedFullTextIndexProvider {
             base: BaseStorage::Paged {
                 directory,
                 data,
-                _artifact: Box::new(artifact),
+                artifact: Box::new(artifact),
             },
             base_document_count: metadata.document_count,
             base_watermark,

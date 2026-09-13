@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use cognivium_common::{Result, checksum};
+use cognivium_common::{ResourceBudget, Result, checksum};
 use cognivium_index_api::ArtifactByteSource;
 
 use crate::config::{MAX_COLLISION_LEAVES, MAX_STRING_BYTES, MAX_TOP_BYTES, PagedFullTextConfig};
@@ -104,7 +104,14 @@ pub(crate) struct DirectoryIndex {
     leaf_start: u64,
     file_bytes: u64,
     entry_count: u64,
+    leaf_count: u64,
     leaf_bytes_limit: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DirectoryScrubReport {
+    pub(crate) checked_entries: u64,
+    pub(crate) checked_bytes: u64,
 }
 
 #[derive(Debug)]
@@ -292,6 +299,7 @@ impl DirectoryIndex {
             leaf_start: shape.leaf_start,
             file_bytes: shape.file_bytes,
             entry_count: shape.entry_count,
+            leaf_count: shape.leaf_count,
             leaf_bytes_limit: config.directory_leaf_bytes,
         })
     }
@@ -342,6 +350,127 @@ impl DirectoryIndex {
         self.file_bytes
     }
 
+    pub(crate) fn scrub(
+        &self,
+        caller: &mut ResourceBudget,
+        metrics: &PagedFullTextMetrics,
+        mut visitor: impl FnMut(&DirectoryEntry) -> Result<()>,
+    ) -> Result<DirectoryScrubReport> {
+        if self.top.is_empty() {
+            if self.entry_count != 0 || self.leaf_count != 0 || self.leaf_start != self.file_bytes {
+                return Err(corrupt("empty directory physical shape is invalid"));
+            }
+            return Ok(DirectoryScrubReport {
+                checked_entries: 0,
+                checked_bytes: 0,
+            });
+        }
+
+        let mut budget = ReadBudget::new(caller, u64::MAX);
+        let mut declared_leaves = blake3::Hasher::new();
+        let mut expected_leaf_offset = self.leaf_start;
+        let mut previous_leaf_last = None;
+        let mut leaf_count = 0_u64;
+        let mut checked_bytes = 0_u64;
+        for branch in &self.top {
+            budget.check_deadline()?;
+            let payload = self.read_node(branch, BRANCH_MAGIC, &mut budget, metrics)?;
+            checked_bytes = checked_bytes
+                .checked_add(u64::from(branch.bytes))
+                .ok_or_else(|| corrupt("directory scrub byte count overflows"))?;
+            let routes = parse_routes(
+                &payload,
+                u64::from(branch.count),
+                self.leaf_start,
+                self.file_bytes,
+                false,
+            )?;
+            for route in routes {
+                if route.offset != expected_leaf_offset
+                    || previous_leaf_last.is_some_and(|last| last >= route.first)
+                {
+                    return Err(corrupt("directory leaf routes are not globally canonical"));
+                }
+                hash_route(&mut declared_leaves, &route);
+                expected_leaf_offset = route
+                    .offset
+                    .checked_add(u64::from(route.bytes))
+                    .ok_or_else(|| corrupt("directory leaf route range overflows"))?;
+                previous_leaf_last = Some(route.last);
+                leaf_count = leaf_count
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt("directory leaf count overflows"))?;
+            }
+        }
+        if expected_leaf_offset != self.file_bytes || leaf_count != self.leaf_count {
+            return Err(corrupt(
+                "directory leaf routes do not cover the leaf region",
+            ));
+        }
+
+        let mut observed_leaves = blake3::Hasher::new();
+        let mut offset = self.leaf_start;
+        let mut observed_entries = 0_u64;
+        let mut observed_leaf_count = 0_u64;
+        let mut observed_last = None;
+        while offset < self.file_bytes {
+            budget.check_deadline()?;
+            budget.consume_io(NODE_HEADER_BYTES as u64)?;
+            let header = read_source_vec(self.source.as_ref(), offset, NODE_HEADER_BYTES)?;
+            metrics.directory_read(NODE_HEADER_BYTES);
+            let payload_bytes = node_payload_bytes(&header, LEAF_MAGIC)?;
+            let node_bytes = NODE_HEADER_BYTES
+                .checked_add(payload_bytes)
+                .ok_or_else(|| corrupt("directory leaf span overflows"))?;
+            if node_bytes > self.leaf_bytes_limit.saturating_add(NODE_HEADER_BYTES) {
+                return Err(corrupt("directory leaf exceeds configured byte limit"));
+            }
+            let payload_offset = offset
+                .checked_add(NODE_HEADER_BYTES as u64)
+                .ok_or_else(|| corrupt("directory leaf payload offset overflows"))?;
+            budget.consume_io(payload_bytes as u64)?;
+            let payload = read_source_vec(self.source.as_ref(), payload_offset, payload_bytes)?;
+            metrics.directory_read(payload_bytes);
+            let mut node = header;
+            node.extend_from_slice(&payload);
+            let route = physical_route(&node, LEAF_MAGIC, offset)?;
+            let range = visit_leaf_entries(&payload, route.count, |_, entry| visitor(entry))?;
+            if range.first != route.first
+                || range.last != route.last
+                || observed_last.is_some_and(|last| last >= range.first)
+            {
+                return Err(corrupt("directory leaf fences disagree with its entries"));
+            }
+            observed_last = Some(range.last);
+            hash_route(&mut observed_leaves, &route);
+            observed_entries = observed_entries
+                .checked_add(u64::from(route.count))
+                .ok_or_else(|| corrupt("directory entry count overflows"))?;
+            observed_leaf_count = observed_leaf_count
+                .checked_add(1)
+                .ok_or_else(|| corrupt("directory leaf count overflows"))?;
+            checked_bytes = checked_bytes
+                .checked_add(u64::from(route.bytes))
+                .ok_or_else(|| corrupt("directory scrub byte count overflows"))?;
+            offset = offset
+                .checked_add(u64::from(route.bytes))
+                .ok_or_else(|| corrupt("directory leaf offset overflows"))?;
+        }
+        if offset != self.file_bytes
+            || observed_entries != self.entry_count
+            || observed_leaf_count != self.leaf_count
+            || declared_leaves.finalize() != observed_leaves.finalize()
+        {
+            return Err(corrupt(
+                "directory physical leaves disagree with their routes",
+            ));
+        }
+        Ok(DirectoryScrubReport {
+            checked_entries: observed_entries,
+            checked_bytes,
+        })
+    }
+
     fn read_node(
         &self,
         route: &Route,
@@ -367,6 +496,7 @@ impl DirectoryIndex {
 #[derive(Debug, Clone, Copy)]
 struct HeaderShape {
     entry_count: u64,
+    leaf_count: u64,
     branch_count: u64,
     top_bytes: u64,
     branch_start: u64,
@@ -429,6 +559,7 @@ fn parse_header(
     }
     Ok(HeaderShape {
         entry_count,
+        leaf_count,
         branch_count,
         top_bytes,
         branch_start,
@@ -739,9 +870,34 @@ fn parse_leaf_entries(
     expected: &EntryKey,
 ) -> Result<Option<DirectoryEntry>> {
     let expected_digest = expected.digest();
+    let mut found = None;
+    visit_leaf_entries(bytes, count, |digest, entry| {
+        if digest == expected_digest && entry.key == *expected {
+            found = Some(entry.clone());
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LeafEntryRange {
+    first: [u8; 32],
+    last: [u8; 32],
+}
+
+fn visit_leaf_entries(
+    bytes: &[u8],
+    count: u32,
+    mut visitor: impl FnMut([u8; 32], &DirectoryEntry) -> Result<()>,
+) -> Result<LeafEntryRange> {
+    if count == 0 {
+        return Err(corrupt("directory leaf entry count is zero"));
+    }
     let mut reader = SliceReader::new(bytes);
     let mut previous: Option<([u8; 32], EntryKey)> = None;
-    let mut found = None;
+    let mut first = None;
+    let mut last = None;
     for _ in 0..count {
         let digest = reader
             .take(32)?
@@ -793,13 +949,78 @@ fn parse_leaf_entries(
         {
             return Err(corrupt("directory leaf entries are not canonical"));
         }
-        if digest == expected_digest && key == *expected {
-            found = Some(entry);
-        }
+        visitor(digest, &entry)?;
+        first.get_or_insert(digest);
+        last = Some(digest);
         previous = Some((digest, key));
     }
     reader.finish()?;
-    Ok(found)
+    Ok(LeafEntryRange {
+        first: first.ok_or_else(|| corrupt("directory leaf is empty"))?,
+        last: last.ok_or_else(|| corrupt("directory leaf is empty"))?,
+    })
+}
+
+fn node_payload_bytes(header: &[u8], magic: &[u8; 8]) -> Result<usize> {
+    if header.len() != NODE_HEADER_BYTES || header[..8] != magic[..] {
+        return Err(corrupt("directory node prefix is invalid"));
+    }
+    let bytes: [u8; 4] = header[20..24]
+        .try_into()
+        .map_err(|_| corrupt("directory node payload length is invalid"))?;
+    Ok(u32::from_le_bytes(bytes) as usize)
+}
+
+fn physical_route(bytes: &[u8], magic: &[u8; 8], offset: u64) -> Result<Route> {
+    if bytes.len() < NODE_HEADER_BYTES || bytes[..8] != magic[..] {
+        return Err(corrupt("directory physical node is invalid"));
+    }
+    let mut reader = SliceReader::new(&bytes[8..NODE_HEADER_BYTES]);
+    let major = reader.u16()?;
+    let minor = reader.u16()?;
+    let header_bytes = reader.u32()?;
+    let count = reader.u32()?;
+    let payload_bytes = reader.u32()? as usize;
+    let first = reader
+        .take(32)?
+        .try_into()
+        .map_err(|_| corrupt("directory physical first fence is invalid"))?;
+    let last = reader
+        .take(32)?
+        .try_into()
+        .map_err(|_| corrupt("directory physical last fence is invalid"))?;
+    let _payload_crc = reader.u32()?;
+    let _header_crc = reader.u32()?;
+    reader.finish()?;
+    if major != MAJOR
+        || minor != MINOR
+        || header_bytes as usize != NODE_HEADER_BYTES
+        || count == 0
+        || first > last
+        || payload_bytes != bytes.len().saturating_sub(NODE_HEADER_BYTES)
+    {
+        return Err(corrupt("directory physical node shape is invalid"));
+    }
+    let route = Route {
+        first,
+        last,
+        offset,
+        bytes: u32::try_from(bytes.len())
+            .map_err(|_| corrupt("directory physical node exceeds u32"))?,
+        count,
+        crc32: checksum::hash(bytes),
+    };
+    validate_node(bytes, magic, &route)?;
+    Ok(route)
+}
+
+fn hash_route(hasher: &mut blake3::Hasher, route: &Route) {
+    hasher.update(&route.first);
+    hasher.update(&route.last);
+    hasher.update(&route.offset.to_le_bytes());
+    hasher.update(&route.bytes.to_le_bytes());
+    hasher.update(&route.count.to_le_bytes());
+    hasher.update(&route.crc32.to_le_bytes());
 }
 
 pub(crate) fn validate_entry(entry: &DirectoryEntry) -> Result<()> {
@@ -918,6 +1139,21 @@ mod tests {
             let key = EntryKey::term("tenant", &format!("term-{value:05}"));
             assert_eq!(lookup(&index, &key).unwrap().key, key);
         }
+        let mut caller = ResourceBudget::new(
+            usize::MAX,
+            u64::MAX,
+            Deadline::after(std::time::Duration::from_secs(5)),
+        );
+        let mut observed = 0_u64;
+        let report = index
+            .scrub(&mut caller, &PagedFullTextMetrics::default(), |_| {
+                observed += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(observed, 30_000);
+        assert_eq!(report.checked_entries, 30_000);
+        assert!(report.checked_bytes > 0);
     }
 
     #[test]

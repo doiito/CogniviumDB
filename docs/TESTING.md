@@ -20,6 +20,8 @@ Memory TTL reaper的功能门禁覆盖目录/current双向等价、分页、续�
 
 ADR-0100/0101/0102阶段指标开销、耐久I/O归因与CPU纳秒消融需设置非tmpfs的`COGNIVIUM_PAGED_FULLTEXT_METRICS_ROOT`和尚不存在的`COGNIVIUM_PAGED_FULLTEXT_METRICS_REPORT`，可选`COGNIVIUM_PAGED_FULLTEXT_METRICS_DOCUMENTS`（默认1,000）与`COGNIVIUM_PAGED_FULLTEXT_METRICS_SAMPLES`（默认30），执行`cargo test --locked --offline --profile production -p cognivium-index-bm25-paged --features benchmark-internals --test external_metrics_performance persistent_external_build_metrics_overhead_ablation -- --ignored --exact --nocapture`。测试专用feature只把计量器替换为no-op，不删除任何构建工作；每对交替顺序并逐次核对制品、receipt、workspace及governor data/metadata调用/字节账本，同时保存每个enabled样本的总计时、六阶段微秒与governor service/wait并按ordinal关联。Linux CPU门禁使用当前测试线程`schedstat` execution纳秒，100 Hz进程ticks只作粗粒度诊断；非忽略的严格解析/单调测试随all-features执行。正式门禁要求wall/CPU相对回归95%区间上界及经验P95均不超过1%；即使失败也先同步报告再触发断言。
 
+分页全文`FullArtifact`门禁见[验证记录](PAGED_FULLTEXT_SCRUB_VERIFICATION.md)。组件测试必须覆盖空制品、三种codec、重签名损坏页、预算失败释放、posting/document关系和多branch目录物理覆盖；Engine必须覆盖build→activate→verify→restart→backup/restore。上面的持久codec入口schema v2还分别记录scrub P50/P95/P99、source calls/bytes和process physical reads；正式运行至少100,000文档×30样本。报告根与输出父目录必须在非tmpfs持久文件系统，物理读为零时只可作为warm逻辑路径证据，不能关闭真实HDD cold-cache门禁。
+
 ## Manifest-bound 延迟打开与完整 scrub（ADR-0076）
 
 Columnar 测试以可变 counting source 对拍 full/deferred 的 Raw/adaptive、多 group point/batch 与 `verify()`，并核对 metadata open 未读取 payload body、每组物理 offset 非递减。header/footer/directory/authority/page-directory/filter 损坏须在 open 阶段拒绝；未命中 payload body 损坏允许 deferred open，但命中页和 full verify 必须失败。LocalStorage 测试覆盖 Base+Run checkpoint/flush/reopen、integrity/bytes/pages metrics、正常点查、损坏页延迟发现和活动视图 scrub；Engine 集成测试在已打开数据库的 Base payload 上制造损坏，管理 `verify` 必须拒绝。

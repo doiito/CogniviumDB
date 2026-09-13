@@ -1,6 +1,6 @@
 # ADR-0131：Provider-neutral 索引深度 scrub 与分页向量全覆盖证明
 
-- 状态：Accepted；通用合同、分页向量与Engine接入已实现，其他延迟provider深扫开放
+- 状态：Accepted；通用合同、分页向量、分页全文与Engine接入已实现，其他延迟provider深扫开放
 - 日期：2026-09-14
 - 关联：ADR-0031、0076、0124～0130
 

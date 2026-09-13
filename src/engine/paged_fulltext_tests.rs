@@ -1,3 +1,5 @@
+use std::os::unix::fs::FileExt;
+
 use super::*;
 
 fn files_below(root: &Path) -> Vec<PathBuf> {
@@ -113,6 +115,20 @@ fn paged_fulltext_generation_external_build_overlay_restart_and_backup_restore()
             .any(|fact| fact.claim.id == base_claim)
     );
     assert_eq!(base_result.trace.text_index_generation, 2);
+    let verification = db.verify().unwrap();
+    let fulltext_scrub = verification
+        .index_scrubs
+        .iter()
+        .find(|scrub| scrub.index_id.as_str() == "claim-fulltext")
+        .unwrap();
+    assert_eq!(
+        fulltext_scrub.integrity.depth,
+        cognivium_index_api::IndexIntegrityDepth::FullArtifact
+    );
+    assert_eq!(fulltext_scrub.integrity.checked_files, 3);
+    assert_eq!(fulltext_scrub.integrity.checked_entries, 1);
+    assert!(fulltext_scrub.integrity.checked_pages > 0);
+    assert!(fulltext_scrub.integrity.checked_bytes > 0);
 
     let mut added = super::tests::input();
     added.subject = "entity:paged-delta".into();
@@ -186,6 +202,18 @@ fn paged_fulltext_generation_external_build_overlay_restart_and_backup_restore()
 
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     assert_eq!(reopened.metrics().unwrap().claim_index_generation, 2);
+    assert_eq!(
+        reopened
+            .verify()
+            .unwrap()
+            .index_scrubs
+            .iter()
+            .find(|scrub| scrub.index_id.as_str() == "claim-fulltext")
+            .unwrap()
+            .integrity
+            .depth,
+        cognivium_index_api::IndexIntegrityDepth::FullArtifact
+    );
     let result = reopened.retrieve("tenant-a", &delta_request).unwrap();
     assert!(result.facts.iter().any(|fact| fact.claim.id == delta_claim));
     assert!(
@@ -236,6 +264,75 @@ fn paged_fulltext_query_memory_limit_is_rejected_before_directory_creation() {
         assert!(matches!(error, Error::InvalidInput(_)));
         assert!(!root.exists());
     }
+}
+
+#[test]
+fn database_verify_rejects_active_paged_fulltext_damage() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    db.ingest(
+        "tenant-a",
+        "paged-fulltext-scrub-base",
+        super::tests::input(),
+    )
+    .unwrap();
+    db.build_index_generation(
+        "system",
+        "build-paged-fulltext-scrub",
+        &IndexBuildRequest {
+            index_id: "claim-fulltext".into(),
+            provider: "builtin.bm25.paged".into(),
+            config: paged_config(),
+        },
+    )
+    .unwrap();
+    db.activate_index_generation(
+        "system",
+        "claim-fulltext",
+        "activate-paged-fulltext-scrub",
+        &IndexActivationRequest {
+            generation: 2,
+            expected_active_generation: None,
+        },
+    )
+    .unwrap();
+    let generation = db
+        .index_generations("system", "claim-fulltext")
+        .unwrap()
+        .into_iter()
+        .find(|generation| generation.state == LifecycleState::Active)
+        .unwrap();
+    let binding = generation.artifact.unwrap();
+    let key = ArtifactKey {
+        index_id: generation.descriptor.id,
+        generation: generation.descriptor.generation,
+    };
+    let view = db
+        .artifact_store
+        .export_view(&key, &binding.manifest_digest)
+        .unwrap();
+    let data_path = view
+        .files
+        .values()
+        .map(|(path, _)| path)
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name == "fulltext.data.bin")
+        })
+        .unwrap();
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(data_path)
+        .unwrap();
+    let mut byte = [0_u8; 1];
+    file.read_exact_at(&mut byte, 96 + 128).unwrap();
+    byte[0] ^= 0x20;
+    assert_eq!(file.write_at(&byte, 96 + 128).unwrap(), 1);
+    drop(file);
+
+    let error = db.verify().unwrap_err();
+    assert!(error.to_string().contains("PAGED_FULLTEXT_CORRUPT"));
 }
 
 #[test]

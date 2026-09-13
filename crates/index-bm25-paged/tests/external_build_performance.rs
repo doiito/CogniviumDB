@@ -340,6 +340,10 @@ struct CodecCaseResult {
     build_ns: Vec<u64>,
     open_ns: Vec<u64>,
     query_ns: Vec<u64>,
+    scrub_ns: Vec<u64>,
+    scrub_source_read_calls: Vec<u64>,
+    scrub_source_read_bytes: Vec<u64>,
+    scrub_storage_read_bytes: Vec<Option<u64>>,
     artifact_bytes: Vec<u64>,
     workspace_peak_bytes: Vec<u64>,
     capacity_peak_reserved_bytes: Vec<u64>,
@@ -361,6 +365,10 @@ impl CodecCaseResult {
             build_ns: Vec::new(),
             open_ns: Vec::new(),
             query_ns: Vec::new(),
+            scrub_ns: Vec::new(),
+            scrub_source_read_calls: Vec::new(),
+            scrub_source_read_bytes: Vec::new(),
+            scrub_storage_read_bytes: Vec::new(),
             artifact_bytes: Vec::new(),
             workspace_peak_bytes: Vec::new(),
             capacity_peak_reserved_bytes: Vec::new(),
@@ -388,6 +396,13 @@ impl CodecCaseResult {
         self.build_ns.push(sample.build_ns);
         self.open_ns.push(sample.open_ns);
         self.query_ns.push(sample.query_ns);
+        self.scrub_ns.push(sample.scrub_ns);
+        self.scrub_source_read_calls
+            .push(sample.scrub_source_read_calls);
+        self.scrub_source_read_bytes
+            .push(sample.scrub_source_read_bytes);
+        self.scrub_storage_read_bytes
+            .push(sample.scrub_storage_read_bytes);
         self.artifact_bytes.push(sample.artifact_bytes);
         self.workspace_peak_bytes
             .push(sample.workspace.workspace_peak_bytes);
@@ -406,6 +421,10 @@ struct CodecSample {
     build_ns: u64,
     open_ns: u64,
     query_ns: u64,
+    scrub_ns: u64,
+    scrub_source_read_calls: u64,
+    scrub_source_read_bytes: u64,
+    scrub_storage_read_bytes: Option<u64>,
     artifact_bytes: u64,
     capacity_peak_reserved_bytes: u64,
     process_storage_read_bytes: Option<u64>,
@@ -503,6 +522,7 @@ fn persistent_codec_build_open_query_profile() {
                 "build_relative_change_ci95":paired_change_ci95(&cases[offset].build_ns, &cases[candidate].build_ns),
                 "open_relative_change_ci95":paired_change_ci95(&cases[offset].open_ns, &cases[candidate].open_ns),
                 "query_relative_change_ci95":paired_change_ci95(&cases[offset].query_ns, &cases[candidate].query_ns),
+                "scrub_relative_change_ci95":paired_change_ci95(&cases[offset].scrub_ns, &cases[candidate].scrub_ns),
                 "artifact_byte_ratio_mean":mean_u64(&cases[candidate].artifact_bytes) / mean_u64(&cases[offset].artifact_bytes),
                 "workspace_peak_ratio_mean":mean_u64(&cases[candidate].workspace_peak_bytes) / mean_u64(&cases[offset].workspace_peak_bytes),
             }));
@@ -512,7 +532,7 @@ fn persistent_codec_build_open_query_profile() {
     write_report(
         report,
         &json!({
-            "schema":"cognivium-paged-fulltext-codec-v1",
+            "schema":"cognivium-paged-fulltext-codec-v2",
             "implementation_revision":command("git", &["rev-parse", "HEAD"]).unwrap(),
             "source_dirty":source_dirty,
             "excluded_user_worktree_paths":[".gitignore"],
@@ -520,7 +540,7 @@ fn persistent_codec_build_open_query_profile() {
             "documents":documents,
             "samples_per_case":samples,
             "validation_tier":if production_shape { "persistent-regression" } else { "smoke-only" },
-            "timed_scope":"External build and durable publication; VerifiedRange open/verify and four exact queries timed separately; source shape pass excluded",
+            "timed_scope":"External build and durable publication; VerifiedRange open/verify, four exact queries, and governed full-artifact scrub timed separately; source shape pass excluded",
             "execution_order":"sample parity alternates distribution; codec order rotates Raw/LZ4/Zstandard by sample ordinal",
             "cases":cases.iter().map(codec_case_json).collect::<Vec<_>>(),
             "paired_codec_comparisons":comparisons,
@@ -625,6 +645,33 @@ fn run_codec_sample(
     let query_usage = usage_delta(before_query, source_usage(&source_handles));
     assert!(query_usage.read_calls > 0 && query_usage.read_bytes > 0);
     assert_eq!(query_usage.read_errors, 0);
+    let before_scrub = source_usage(&source_handles);
+    let scrub_io_before = process_io_counters();
+    let started = Instant::now();
+    let scrub = index
+        .scrub(&mut ResourceBudget::new(
+            usize::MAX,
+            u64::MAX,
+            Deadline::after(Duration::from_secs(300)),
+        ))
+        .unwrap();
+    let scrub_ns = elapsed_ns(started);
+    let scrub_io_after = process_io_counters();
+    let scrub_usage = usage_delta(before_scrub, source_usage(&source_handles));
+    let scrub_storage_read_bytes = scrub_io_before
+        .zip(scrub_io_after)
+        .map(|(before, after)| after.storage_bytes[0].saturating_sub(before.storage_bytes[0]));
+    assert_eq!(
+        scrub.depth,
+        cognivium_index_api::IndexIntegrityDepth::FullArtifact
+    );
+    assert_eq!(scrub.checked_files, 3);
+    assert_eq!(scrub.checked_entries, documents as u64);
+    assert!(scrub.checked_pages > 0);
+    assert!(scrub.checked_bytes >= published.manifest.body.total_bytes);
+    assert!(scrub_usage.read_calls > 0);
+    assert!(scrub_usage.read_bytes >= published.manifest.body.total_bytes);
+    assert_eq!(scrub_usage.read_errors, 0);
     let provider_metrics = provider.metrics_snapshot();
     assert!(provider_metrics.directory_reads > 0);
     assert!(provider_metrics.data_reads > 0);
@@ -644,6 +691,10 @@ fn run_codec_sample(
         build_ns,
         open_ns,
         query_ns,
+        scrub_ns,
+        scrub_source_read_calls: scrub_usage.read_calls,
+        scrub_source_read_bytes: scrub_usage.read_bytes,
+        scrub_storage_read_bytes,
         artifact_bytes: published.manifest.body.total_bytes,
         capacity_peak_reserved_bytes: device.capacity.peak_reserved_bytes,
         process_storage_read_bytes: process_storage.map(|value| value[0]),
@@ -709,6 +760,10 @@ fn codec_case_json(case: &CodecCaseResult) -> serde_json::Value {
         "build":distribution(&case.build_ns),
         "open":distribution(&case.open_ns),
         "query":distribution(&case.query_ns),
+        "scrub":distribution(&case.scrub_ns),
+        "scrub_source_read_calls":case.scrub_source_read_calls,
+        "scrub_source_read_bytes":case.scrub_source_read_bytes,
+        "scrub_storage_read_bytes":case.scrub_storage_read_bytes,
         "artifact_bytes":case.artifact_bytes,
         "workspace_peak_bytes":case.workspace_peak_bytes,
         "capacity_peak_reserved_bytes":case.capacity_peak_reserved_bytes,
