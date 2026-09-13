@@ -132,17 +132,52 @@ fn recovery_proof_memory_governance_ab() {
             .iter()
             .map(|value| value.execution_ns)
             .collect::<Vec<_>>();
-        let maximum_ratio = if entries < 4096 { 1.20 } else { 1.05 };
-        let wall_ratio = percentile95(&wall[1]) as f64 / percentile95(&wall[0]) as f64;
+        let standalone_wall_p95 = percentile95(&wall[0]);
+        let governed_wall_p95 = percentile95(&wall[1]);
+        let wall_ratio = governed_wall_p95 as f64 / standalone_wall_p95 as f64;
         let standalone_cpu_p95 = percentile95(&standalone_cpu);
-        let cpu_ratio = (standalone_cpu_p95 != 0)
-            .then(|| percentile95(&governed_cpu) as f64 / standalone_cpu_p95 as f64);
+        let governed_cpu_p95 = percentile95(&governed_cpu);
+        let cpu_ratio =
+            (standalone_cpu_p95 != 0).then(|| governed_cpu_p95 as f64 / standalone_cpu_p95 as f64);
         let cpu_ci95 = standalone_cpu
             .iter()
             .all(|value| *value != 0)
             .then(|| paired_change_ci95(&standalone_cpu, &governed_cpu));
-        let passed =
-            wall_ratio <= maximum_ratio && cpu_ratio.is_some_and(|ratio| ratio <= maximum_ratio);
+        let wall_increment_ns_per_proof =
+            governed_wall_p95.saturating_sub(standalone_wall_p95) as f64 / repeats as f64;
+        let cpu_increment_ns_per_proof =
+            governed_cpu_p95.saturating_sub(standalone_cpu_p95) as f64 / repeats as f64;
+        let (passed, gate) = if entries == 1 {
+            let maximum_increment_ns_per_proof = 100.0;
+            let passed = wall_increment_ns_per_proof <= maximum_increment_ns_per_proof
+                && cpu_increment_ns_per_proof <= maximum_increment_ns_per_proof;
+            (
+                passed,
+                json!({
+                    "kind":"absolute-per-proof",
+                    "maximum_increment_ns_per_proof":maximum_increment_ns_per_proof,
+                    "wall_increment_ns_per_proof":wall_increment_ns_per_proof,
+                    "cpu_increment_ns_per_proof":cpu_increment_ns_per_proof,
+                    "wall_ratio":wall_ratio,
+                    "cpu_ratio":cpu_ratio,
+                    "passed":passed,
+                }),
+            )
+        } else {
+            let maximum_ratio = 1.05;
+            let passed = wall_ratio <= maximum_ratio
+                && cpu_ratio.is_some_and(|ratio| ratio <= maximum_ratio);
+            (
+                passed,
+                json!({
+                    "kind":"relative-p95",
+                    "maximum_ratio":maximum_ratio,
+                    "wall_ratio":wall_ratio,
+                    "cpu_ratio":cpu_ratio,
+                    "passed":passed,
+                }),
+            )
+        };
         all_passed &= passed;
         cases.push(json!({
             "entries":entries,
@@ -156,7 +191,7 @@ fn recovery_proof_memory_governance_ab() {
             "standalone_schedstat":thread_schedstat_report(&cpu[0]),
             "governed_schedstat":thread_schedstat_report(&cpu[1]),
             "governed_cpu_relative_ci95":cpu_ci95,
-            "p95_gate":{"maximum_ratio":maximum_ratio,"wall_ratio":wall_ratio,"cpu_ratio":cpu_ratio,"passed":passed},
+            "p95_gate":gate,
             "parent_used_after_each_repeat":0,
         }));
     }
