@@ -12,7 +12,7 @@ Knowledge epoch-2 迁移必须把已经验证的 DurableRecord 流映射为按 `
 
 ## API 与所有权
 
-基础记录是拥有所有权的 `SortRecord { key, value }`。key/value 都有 plan 上限；key 使用调用方定义的 architecture-stable big-endian/长度定界编码。排序器按 key 字节全序，既不反序列化 value，也不依据 host endian、指针宽度或 locale。
+基础记录是拥有所有权的 `SortRecord`。调用方必须通过 `SortRecord::new(key, value)` 构造，构造器把两个 `Vec` 收缩为精确 capacity，字段保持私有并只暴露只读 slice/所有权拆分接口，避免调用方保留的多余 capacity 绕过计划账本。key/value 都有 plan 上限；key 使用调用方定义的 architecture-stable big-endian/长度定界编码。排序器按 key 字节全序，既不反序列化 value，也不依据 host endian、指针宽度或 locale。
 
 ```rust
 SortPlan::validate()
@@ -21,7 +21,7 @@ sorter.push(SortRecord)
 SortedOutput::visit(batch_rows, deadline, sink)
 ```
 
-`push` 在接管记录前按实际 capacity/record envelope 从共享 memory child 取得 reservation。达到 run memory/record 边界时排序并顺序 spill；reservation 直到写入完成才释放。最终输出只允许借用最多 `batch_rows` 条记录给对象安全 sink，sink 不得保留借用。取消、错误和 unwind 由唯一 workspace owner 清理 scratch；调用方未成功发布自己的 Manifest/coverage 前，排序结果没有权威可见性。
+v1 在创建 namespace 和接触 source 前，按 spill、merge、验证和输出批次的最大同时存活集合计算 `maximum_operation_memory_bytes`，并从调用方共享预算一次取得整个操作的保守 reservation；各阶段复用该 reservation，不把阶段切换期间的临时重叠漏算，也避免处理中途才因共享预算竞争失败。记录的精确 capacity、owner envelope、I/O buffer、fan-in heads、验证解码和输出 batch 全部计入上界。后续只有在逐 allocation charge 的故障/峰值证明完成后，才可把它优化成更细粒度 child reservation，不能先降低账面占用。达到 run memory/record 边界时排序并顺序 spill。最终输出只允许借用最多 `batch_rows` 条记录给对象安全 sink，sink 不得保留借用。取消、错误和 unwind 由唯一 workspace owner 清理 scratch；调用方未成功发布自己的 Manifest/coverage 前，排序结果没有权威可见性。
 
 ## 冻结计划
 
