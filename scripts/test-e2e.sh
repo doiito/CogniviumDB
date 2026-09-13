@@ -403,6 +403,16 @@ assert_contains "${active_history}" '"system_to":59' 'active memtable closure'
 active_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
 echo "${active_metrics}" | grep -Eq '"storage_memtable_rows":[1-9][0-9]*'
 echo "${active_metrics}" | grep -Eq '"storage_memtable_retained_bytes":[1-9][0-9]*'
+artifact_range_before="$(echo "${active_metrics_before}" | sed -n 's/.*"index_artifact_range_read":\({[^}]*}\).*/\1/p')"
+artifact_range_after="$(echo "${active_metrics}" | sed -n 's/.*"index_artifact_range_read":\({[^}]*}\).*/\1/p')"
+test -n "${artifact_range_before}"
+test "${artifact_range_before}" = "${artifact_range_after}"
+artifact_backend_calls="$(echo "${artifact_range_before}" | sed -n 's/.*"backend_calls":\([0-9]*\).*/\1/p')"
+artifact_logical_bytes="$(echo "${artifact_range_before}" | sed -n 's/.*"logical_bytes":\([0-9]*\).*/\1/p')"
+test -n "${artifact_backend_calls}"
+test -n "${artifact_logical_bytes}"
+(( artifact_backend_calls > 0 ))
+(( artifact_logical_bytes > 0 ))
 for metric in storage_source_read_calls storage_source_read_bytes storage_source_backend_calls storage_source_backend_interrupts storage_source_backend_short_progress storage_lazy_metadata_read_calls storage_lazy_payload_read_bytes; do
   before="$(echo "${active_metrics_before}" | sed -n "s/.*\"${metric}\":\([0-9]*\).*/\1/p")"
   after="$(echo "${active_metrics}" | sed -n "s/.*\"${metric}\":\([0-9]*\).*/\1/p")"

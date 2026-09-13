@@ -20,8 +20,8 @@ use cognivium_index_api::{
     VectorAlgorithmRegistry, descriptor_digest,
 };
 use cognivium_index_artifact_local::{
-    DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES, DEFAULT_MAX_ARTIFACT_FILE_BYTES,
-    DEFAULT_MAX_ARTIFACT_GENERATION_BYTES, LocalArtifactStore,
+    ArtifactRangeReadSnapshot, DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES,
+    DEFAULT_MAX_ARTIFACT_FILE_BYTES, DEFAULT_MAX_ARTIFACT_GENERATION_BYTES, LocalArtifactStore,
 };
 use cognivium_index_bm25::Bm25IndexProvider;
 use cognivium_index_bm25_paged::{
@@ -282,6 +282,7 @@ pub struct MetricsSnapshot {
     pub index_artifact_capacity_rejections_total: u64,
     pub index_artifact_capacity_last_required_bytes: u64,
     pub index_artifact_capacity_max_required_bytes: u64,
+    pub index_artifact_range_read: ArtifactRangeReadSnapshot,
     pub index_provider_memory: cognivium_common::MemoryUsage,
     pub index_provider_build_memory_admissions_total: u64,
     pub index_provider_external_profile_admissions_total: u64,

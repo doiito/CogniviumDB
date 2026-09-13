@@ -75,6 +75,13 @@ backend 尝试、中断重试和非零短进展。一个逻辑 extent 可能被 
 device 另采。当前生产后端仍是 buffered positioned read；没有独占物理 HDD 冷热/混合负载和原生
 x86-64/ARM64 门禁前，不启用 Direct I/O 或 `io_uring`。
 
+ADR-0125 的 `index_artifact_range_read` 是 LocalArtifactStore 生命周期内的 verified-range/scratch
+source 总账本，包含 logical calls/bytes/errors、backend calls/interrupts/short-progress/failures。
+source 或旧 generation 释放后累计不下降，进程重启从零开始。越界和 governor 拒绝只增加 logical
+error；已进入 positioned backend 后的 EOF/零进展/I/O error 才增加 backend failure。该账本不含
+buffered eager artifact、Manifest/目录/publish 或远端自定义 source，也不能代替 provider 页/CRC、
+device governor、进程 I/O 和 leaf block 指标。
+
 点查只校验本次答案依赖的文件页：新版本覆盖的旧文件若在打开后损坏，短路点查可能仍成功。读取该旧版本、完整 verify 和备份仍会校验并拒绝损坏；普通 Manifest-bound v3 重开只检查 metadata/page 声明，未命中 body 的 bit rot 可延迟发现。不能把点查或 deferred 重开成功当作全库健康或取消定期完整验证。FileReadView 在持久发布前绑定实际已验证文件和覆盖区间，不跳过胜出页的 CRC。
 
 ## 可选成员过滤

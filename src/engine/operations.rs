@@ -136,6 +136,7 @@ impl Database {
         })?;
         let artifact_load_memory = self.artifact_store.load_memory_snapshot();
         let artifact_capacity = self.artifact_store.capacity_snapshot();
+        let artifact_range_read = self.artifact_store.range_read_snapshot();
         let recovery_pack_capacity = self.recovery_pack_capacity.snapshot();
         let recovery_pack_namespace = self.recovery_pack_namespace.snapshot();
         let index_provider_memory = self.index_memory.snapshot();
@@ -231,6 +232,7 @@ impl Database {
             index_artifact_capacity_rejections_total: artifact_capacity.rejections,
             index_artifact_capacity_last_required_bytes: artifact_capacity.last_required_bytes,
             index_artifact_capacity_max_required_bytes: artifact_capacity.max_required_bytes,
+            index_artifact_range_read: artifact_range_read,
             index_provider_memory: index_provider_memory.memory,
             index_provider_build_memory_admissions_total: index_provider_memory.build_admissions,
             index_provider_external_profile_admissions_total: index_provider_memory

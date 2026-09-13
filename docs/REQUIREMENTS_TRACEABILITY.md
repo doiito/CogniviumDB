@@ -16,6 +16,8 @@ ADR-0113 的[Engine State 迁移验证](ENGINE_STATE_MIGRATION_VERIFICATION.md)�
 
 ADR-0124 新增格式无关、无分配的共通 positioned-read 完整读取内核，并由 Storage 与 Index artifact 生产文件 source 复用；可控 seam 覆盖短进展、中断、零进展、EOF 与溢出，外层 max-request 分块测试证明 source logical、backend attempt 与 governor 三层守恒。Engine 指标兼容增加 backend calls/interrupts/short-progress，不能把 page-cache 命中的 syscall 当作 HDD seek 或 leaf block I/O。该实现不改变格式、CRC 或 codec 默认；物理 HDD cold/warm/mixed 30 对和原生 x86-64/ARM64 仍是 `io_uring`、Direct I/O 或其他后端进入生产前的硬门禁。
 
+ADR-0125 将 LocalArtifactStore 创建的 verified-range 与 External scratch 文件 source 接入独立进程级总账本；logical call/bytes/error、backend call/interrupt/short-progress/failure 在 source/generation/Provider 释放后仍可由 Engine 嵌套指标观测。越界与 governor 拒绝不会伪造 backend failure，digest verify 失败前的真实工作不会因 fallback 丢失，计数饱和且无业务高基数标签。buffered eager、metadata/publish、远端 source 和 leaf block I/O 仍分层；物理 HDD 与双原生后端裁决保持 Partial。
+
 ## 功能验收
 
 | 需求域 | 状态 | 当前证据 | 下一硬门禁 |

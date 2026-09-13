@@ -235,6 +235,7 @@ impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
             entry.metadata.bytes,
             self.store.device_io.clone(),
             self.context,
+            self.store.range_read_metrics.clone(),
         )?;
         let verified = source.verify_digest(&entry.metadata.digest);
         self.usage.record_verified_source(source.usage());

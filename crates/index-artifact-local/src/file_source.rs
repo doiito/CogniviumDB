@@ -10,6 +10,7 @@ use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext, IoOutcome, IoRequest, current_io_context_or,
 };
 
+use crate::range_metrics::ArtifactRangeReadMetrics;
 use crate::{error, io, io_error};
 
 pub(crate) const VERIFY_BUFFER_BYTES: usize = 128 * 1024;
@@ -21,6 +22,7 @@ pub(crate) struct GovernedArtifactSource {
     length: u64,
     device_io: DeviceIoGovernor,
     fallback_context: IoContext,
+    range_metrics: ArtifactRangeReadMetrics,
     read_calls: AtomicU64,
     read_bytes: AtomicU64,
     read_errors: AtomicU64,
@@ -35,6 +37,7 @@ impl GovernedArtifactSource {
         expected_length: u64,
         device_io: DeviceIoGovernor,
         fallback_context: IoContext,
+        range_metrics: ArtifactRangeReadMetrics,
     ) -> Result<Self> {
         let path_metadata =
             io::metadata(&device_io, fallback_context, || fs::symlink_metadata(path))?;
@@ -60,6 +63,7 @@ impl GovernedArtifactSource {
             length: expected_length,
             device_io,
             fallback_context,
+            range_metrics,
             read_calls: AtomicU64::new(0),
             read_bytes: AtomicU64::new(0),
             read_errors: AtomicU64::new(0),
@@ -140,7 +144,7 @@ impl GovernedArtifactSource {
                     (receipt, Err(error.into_io_error()))
                 }
             };
-            self.record_receipt(receipt);
+            self.record_receipt(receipt, result.is_err());
             let outcome = if result.is_ok() {
                 IoOutcome::Success
             } else {
@@ -158,11 +162,12 @@ impl GovernedArtifactSource {
         Ok(())
     }
 
-    fn record_receipt(&self, receipt: PositionedReadReceipt) {
+    fn record_receipt(&self, receipt: PositionedReadReceipt, failed: bool) {
         increment(&self.read_bytes, receipt.bytes);
         increment(&self.backend_calls, receipt.backend_calls);
         increment(&self.backend_interrupts, receipt.interrupts);
         increment(&self.backend_short_progress, receipt.short_progress);
+        self.range_metrics.record_backend(receipt, failed);
     }
 }
 
@@ -173,8 +178,10 @@ impl ArtifactByteSource for GovernedArtifactSource {
 
     fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> std::io::Result<()> {
         increment(&self.read_calls, 1);
+        self.range_metrics.record_logical_call();
         self.read_inner(offset, output).inspect_err(|_| {
             increment(&self.read_errors, 1);
+            self.range_metrics.record_logical_error();
         })
     }
 
@@ -231,11 +238,13 @@ mod tests {
             ..IoGovernorConfig::default()
         })
         .unwrap();
+        let range_metrics = ArtifactRangeReadMetrics::default();
         let source = GovernedArtifactSource::open(
             &path,
             bytes.len() as u64,
             governor.clone(),
             IoContext::interactive(WorkloadId(7)),
+            range_metrics.clone(),
         )
         .unwrap();
         let before = governor.snapshot().unwrap();
@@ -268,6 +277,38 @@ mod tests {
         );
         assert_eq!(device.inflight_operations, 0);
         assert_eq!(device.inflight_bytes, 0);
+        assert_eq!(
+            range_metrics.snapshot(),
+            crate::ArtifactRangeReadSnapshot {
+                logical_calls: 1,
+                logical_bytes: 4_096,
+                logical_errors: 0,
+                backend_calls: 4,
+                backend_interrupts: 0,
+                backend_short_progress: 0,
+                backend_failures: 0,
+            }
+        );
+
+        assert_eq!(
+            source
+                .read_exact_at(bytes.len() as u64, &mut [0; 1])
+                .unwrap_err()
+                .kind(),
+            ErrorKind::UnexpectedEof
+        );
+        assert_eq!(
+            range_metrics.snapshot(),
+            crate::ArtifactRangeReadSnapshot {
+                logical_calls: 2,
+                logical_bytes: 4_096,
+                logical_errors: 1,
+                backend_calls: 4,
+                backend_interrupts: 0,
+                backend_short_progress: 0,
+                backend_failures: 0,
+            }
+        );
 
         File::options()
             .write(true)
@@ -281,14 +322,73 @@ mod tests {
             ErrorKind::UnexpectedEof
         );
         let usage = source.usage();
-        assert_eq!(usage.read_errors, 1);
+        assert_eq!(usage.read_errors, 2);
         assert_eq!(usage.backend_calls, 5);
         assert_eq!(usage.read_bytes, 4_096);
+        assert_eq!(
+            range_metrics.snapshot(),
+            crate::ArtifactRangeReadSnapshot {
+                logical_calls: 3,
+                logical_bytes: 4_096,
+                logical_errors: 2,
+                backend_calls: 5,
+                backend_interrupts: 0,
+                backend_short_progress: 0,
+                backend_failures: 1,
+            }
+        );
         assert_eq!(
             governor.snapshot().unwrap().classes[&IoClass::Interactive]
                 .failed_total
                 .saturating_sub(before_failure.classes[&IoClass::Interactive].failed_total),
             1
         );
+        drop(source);
+        assert_eq!(range_metrics.snapshot().backend_calls, 5);
+    }
+
+    #[test]
+    fn governor_rejection_is_not_reported_as_a_backend_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("artifact.bin");
+        fs::write(&path, [7_u8; 32]).unwrap();
+        let governor = DeviceIoGovernor::new(IoGovernorConfig {
+            max_inflight_operations: 1,
+            max_inflight_bytes: 1_024,
+            max_request_bytes: 1_024,
+            max_queued_operations: 1,
+            default_wait_millis: 1,
+            ..IoGovernorConfig::default()
+        })
+        .unwrap();
+        let range_metrics = ArtifactRangeReadMetrics::default();
+        let source = GovernedArtifactSource::open(
+            &path,
+            32,
+            governor.clone(),
+            IoContext::interactive(WorkloadId(9)),
+            range_metrics.clone(),
+        )
+        .unwrap();
+        let blocker = governor
+            .acquire_default(IoRequest::new(IoClass::Interactive, WorkloadId(8), 1_024))
+            .unwrap();
+        assert_eq!(
+            source.read_exact_at(0, &mut [0; 1]).unwrap_err().kind(),
+            ErrorKind::TimedOut
+        );
+        assert_eq!(
+            range_metrics.snapshot(),
+            crate::ArtifactRangeReadSnapshot {
+                logical_calls: 1,
+                logical_bytes: 0,
+                logical_errors: 1,
+                backend_calls: 0,
+                backend_interrupts: 0,
+                backend_short_progress: 0,
+                backend_failures: 0,
+            }
+        );
+        drop(blocker);
     }
 }

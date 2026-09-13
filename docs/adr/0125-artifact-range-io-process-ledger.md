@@ -1,6 +1,6 @@
 # ADR-0125：索引 Range Artifact 进程级 I/O 总账本
 
-- 状态：Design accepted；implementation pending
+- 状态：Implemented；物理 HDD 与后端选择认证仍开放
 - 日期：2026-09-13
 - 关联：ADR-0059、0080、0082、0084、0101、0124
 
@@ -77,3 +77,15 @@ CRC、强摘要和 codec 工作量不归入此总账本，也不得为减少 bac
 - 不把 format logical read、backend call、governor request 和 block I/O 合成一个计数；
 - 不按 tenant/path/generation 建高基数 metrics；
 - 不因为有了 syscall 总账本就声称通过物理 HDD 性能认证。
+
+## 实现结果
+
+`index-artifact-local::range_metrics` 已实现共享、饱和的七字段总账本；verified-range 与 External
+scratch 的所有 `GovernedArtifactSource` 均接入，Engine 以嵌套 `index_artifact_range_read` 导出。
+定向测试证明 1 KiB governor 分块、边界拒绝、准入超时、截断 EOF、backend failure 分类、source
+释放后累计和 `u64::MAX` 饱和；production HTTP E2E 证明分页索引产生非零 backend/byte 计数，纯
+memtable 当前/历史/closure 读取不改变它。
+
+workspace all-feature 测试、production E2E、strict Clippy、正式文档和架构门禁通过。该结果只关闭
+进程内软件计量缺口；未新增 I/O backend，物理 HDD、leaf block、低频计量 CPU 消融和原生双架构
+性能仍开放。

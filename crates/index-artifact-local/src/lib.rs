@@ -29,11 +29,13 @@ mod io;
 mod memory;
 #[cfg(test)]
 mod performance;
+mod range_metrics;
 mod range_open;
 mod stream_publish;
 pub use capacity::{ArtifactCapacityKind, ArtifactCapacityPlan, ArtifactCapacitySnapshot};
 pub use export::ArtifactExportView;
 pub use memory::{ArtifactLoadMemory, ArtifactLoadMemorySnapshot};
+pub use range_metrics::ArtifactRangeReadSnapshot;
 
 const MANIFEST_FILE: &str = "MANIFEST.json";
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
@@ -52,6 +54,7 @@ pub struct LocalArtifactStore {
     capacity_emergency_reserve_bytes: u64,
     device_io: DeviceIoGovernor,
     capacity_counters: Arc<capacity::ArtifactCapacityCounters>,
+    range_read_metrics: range_metrics::ArtifactRangeReadMetrics,
     load_memory: ArtifactLoadMemory,
     fallback_io_context: IoContext,
     #[cfg(test)]
@@ -108,6 +111,7 @@ impl LocalArtifactStore {
             capacity_emergency_reserve_bytes: DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES,
             device_io,
             capacity_counters: Arc::new(capacity::ArtifactCapacityCounters::default()),
+            range_read_metrics: range_metrics::ArtifactRangeReadMetrics::default(),
             load_memory,
             fallback_io_context,
             #[cfg(test)]
@@ -125,6 +129,10 @@ impl LocalArtifactStore {
 
     pub fn capacity_snapshot(&self) -> ArtifactCapacitySnapshot {
         self.capacity_counters.snapshot()
+    }
+
+    pub fn range_read_snapshot(&self) -> ArtifactRangeReadSnapshot {
+        self.range_read_metrics.snapshot()
     }
 
     pub fn with_limits(mut self, max_file_bytes: u64, max_generation_bytes: u64) -> Result<Self> {

@@ -35,6 +35,7 @@ impl LocalArtifactStore {
                 metadata.bytes,
                 self.device_io.clone(),
                 context,
+                self.range_read_metrics.clone(),
             )?);
             source.verify_digest(&metadata.digest)?;
             let source: Arc<dyn ArtifactByteSource> = source;
