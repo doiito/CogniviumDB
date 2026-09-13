@@ -142,6 +142,20 @@ impl ResourceBudget {
             .ok_or_else(|| StableError::new("BUDGET_EXCEEDED", "I/O budget exceeded"))?;
         Ok(())
     }
+
+    /// Checks that a complete I/O plan fits without consuming it. Callers use
+    /// this before the first operation, then charge actual reads individually.
+    pub fn ensure_io(&self, bytes: u64) -> Result<()> {
+        self.deadline.check()?;
+        if bytes > self.remaining_io_bytes {
+            return Err(StableError::new("BUDGET_EXCEEDED", "I/O budget exceeded"));
+        }
+        Ok(())
+    }
+
+    pub const fn remaining_io_bytes(&self) -> u64 {
+        self.remaining_io_bytes
+    }
 }
 
 pub struct Sensitive<T>(T);
@@ -184,5 +198,12 @@ mod tests {
         budget.consume_candidates(1).unwrap();
         assert_eq!(budget.remaining_candidates(), 0);
         assert!(budget.consume_candidates(1).is_err());
+        assert_eq!(budget.remaining_io_bytes(), 10);
+        budget.ensure_io(10).unwrap();
+        assert_eq!(budget.remaining_io_bytes(), 10);
+        assert_eq!(budget.ensure_io(11).unwrap_err().code, "BUDGET_EXCEEDED");
+        assert_eq!(budget.remaining_io_bytes(), 10);
+        budget.consume_io(7).unwrap();
+        assert_eq!(budget.remaining_io_bytes(), 3);
     }
 }

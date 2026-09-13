@@ -42,12 +42,15 @@ impl Database {
             .checked_add(1)
             .ok_or_else(|| Error::Conflict("index generation exhausted".into()))?;
         let commit_seq = next_sequence(&state)?;
+        let format = provider.preferred_format();
         let descriptor = IndexDescriptor {
             id: index_id.clone(),
             provider: provider_id,
             domain,
-            capabilities: provider.capabilities(),
-            format: FormatVersion { major: 1, minor: 0 },
+            capabilities: provider
+                .capabilities_for_format(format)
+                .map_err(index_error)?,
+            format,
             generation: Generation(generation),
             config_digest,
         };
@@ -1436,7 +1439,11 @@ pub(super) fn build_shadow_index(
     let provider = registry
         .provider(&descriptor.provider)
         .map_err(index_error)?;
-    if provider.capabilities() != descriptor.capabilities {
+    if provider
+        .capabilities_for_format(descriptor.format)
+        .map_err(index_error)?
+        != descriptor.capabilities
+    {
         return Err(Error::Conflict(
             "index descriptor capabilities do not match provider".into(),
         ));

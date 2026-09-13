@@ -41,6 +41,7 @@ fn config(compression: PagedVectorCompression) -> PagedVectorConfig {
         max_pages: 10_000,
         max_overlay_documents: 1_000,
         max_query_k: 100,
+        max_rerank_candidates: 10_000,
     }
 }
 
@@ -72,7 +73,9 @@ fn descriptor_with_minor(
         id: IndexId::parse("claim-vector-paged").unwrap(),
         provider: provider.provider_id(),
         domain: Domain::Claim,
-        capabilities: provider.capabilities(),
+        capabilities: provider
+            .capabilities_for_format(FormatVersion { major: 1, minor })
+            .unwrap(),
         format: FormatVersion { major: 1, minor },
         generation: Generation(generation),
         config_digest,
@@ -192,6 +195,25 @@ fn query(tenant: &str, vector: Vec<f32>, limit: usize, snapshot: CommitSeq) -> I
     }
 }
 
+fn rerank_query(
+    tenant: &str,
+    vector: Vec<f32>,
+    candidates: &[&str],
+    limit: usize,
+    snapshot: CommitSeq,
+) -> IndexQuery {
+    IndexQuery::VectorRerank {
+        tenant: TenantId::parse(tenant).unwrap(),
+        vector,
+        candidates: candidates
+            .iter()
+            .map(|value| ResourceId::parse(*value).unwrap())
+            .collect(),
+        limit,
+        snapshot,
+    }
+}
+
 #[derive(Debug)]
 struct ExternalSource {
     shape: ExternalBuildSourceShape,
@@ -274,6 +296,21 @@ fn expected(
     scores
         .into_iter()
         .map(|(id, score)| (id, score.to_bits()))
+        .collect()
+}
+
+fn expected_rerank(
+    deltas: &[IndexDelta],
+    tenant: &str,
+    query: &[f32],
+    candidates: &[&str],
+    limit: usize,
+) -> Vec<(String, u32)> {
+    let candidates = candidates.iter().copied().collect::<BTreeSet<_>>();
+    expected(deltas, tenant, query, usize::MAX)
+        .into_iter()
+        .filter(|(id, _)| candidates.contains(id.as_str()))
+        .take(limit)
         .collect()
 }
 
@@ -377,6 +414,177 @@ fn format_one_candidate_route_artifact_reopens_without_changing_exact_scan() {
         observed(&actual),
         expected(&deltas, "tenant-alpha", &needle, 25)
     );
+}
+
+#[test]
+fn routed_candidate_rerank_is_exact_deduplicated_and_page_batched() {
+    let mut deltas = alpha_only(700);
+    let opened = publish_and_open_minor(
+        config(PagedVectorCompression::AdaptiveLz4Fast),
+        &deltas,
+        64 * 1024 * 1024,
+        1,
+    );
+    let base_snapshot = opened.index.watermark().delta_seq;
+    let mut replacement = upsert(
+        base_snapshot.0 + 1,
+        "tenant-alpha",
+        "vector-00001",
+        vector(699),
+    );
+    replacement.prior_vector_presence = Some(true);
+    let deletion = delete(base_snapshot.0 + 2, "tenant-alpha", "vector-00200");
+    let addition = upsert(
+        base_snapshot.0 + 3,
+        "tenant-alpha",
+        "vector-new",
+        vector(37),
+    );
+    opened
+        .index
+        .apply(&[replacement.clone(), deletion.clone(), addition.clone()])
+        .unwrap();
+    deltas.extend([replacement, deletion, addition]);
+    let snapshot = opened.index.watermark().delta_seq;
+    let needle = vector(37);
+    let candidates = [
+        "vector-00000",
+        "vector-00001",
+        "vector-00200",
+        "vector-00400",
+        "vector-00699",
+        "vector-new",
+        "vector-missing",
+        "vector-00400",
+    ];
+    let actual = opened
+        .index
+        .search(
+            &rerank_query("tenant-alpha", needle.clone(), &candidates, 5, snapshot),
+            &mut budget(),
+        )
+        .unwrap();
+    assert_eq!(
+        observed(&actual),
+        expected_rerank(&deltas, "tenant-alpha", &needle, &candidates, 5)
+    );
+    let metrics = opened.provider.metrics_snapshot();
+    assert_eq!(metrics.rerank_candidates, candidates.len() as u64);
+    assert_eq!(metrics.rerank_unique_candidates, 7);
+    assert_eq!(metrics.rerank_matched_candidates, 5);
+    assert!(metrics.rerank_distinct_pages >= 2);
+    assert_eq!(
+        metrics.data_source_read_calls,
+        metrics.rerank_distinct_pages
+    );
+    assert_eq!(metrics.route_read_calls, metrics.route_nodes_verified);
+    assert!(metrics.tenant_records_scanned < 700);
+}
+
+#[test]
+fn rerank_budget_preflight_rejects_before_any_artifact_read() {
+    let opened = publish_and_open_minor(
+        config(PagedVectorCompression::Raw),
+        &alpha_only(700),
+        32 * 1024 * 1024,
+        1,
+    );
+    let snapshot = opened.index.watermark().delta_seq;
+    let before = opened.provider.metrics_snapshot();
+    let mut insufficient = ResourceBudget::new(10, 1, Deadline::after(Duration::from_secs(10)));
+    let error = opened
+        .index
+        .search(
+            &rerank_query(
+                "tenant-alpha",
+                vector(3),
+                &["vector-00000", "vector-00699"],
+                2,
+                snapshot,
+            ),
+            &mut insufficient,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "BUDGET_EXCEEDED");
+    let after = opened.provider.metrics_snapshot();
+    assert_eq!(after.directory_read_calls, before.directory_read_calls);
+    assert_eq!(after.route_read_calls, before.route_read_calls);
+    assert_eq!(after.data_source_read_calls, before.data_source_read_calls);
+    assert_eq!(after.budget_aborts, before.budget_aborts + 1);
+}
+
+#[test]
+fn rerank_detects_route_damage_after_verified_range_open() {
+    let opened = publish_and_open_minor(
+        config(PagedVectorCompression::Raw),
+        &alpha_only(700),
+        32 * 1024 * 1024,
+        1,
+    );
+    let view = opened
+        .store
+        .export_view(
+            &opened.manifest.body.seed.key,
+            &opened.manifest.manifest_digest,
+        )
+        .unwrap();
+    let route_path = view
+        .files
+        .values()
+        .map(|(path, _)| path)
+        .find(|path| path.file_name().is_some_and(|name| name == PAGE_ROUTE_FILE))
+        .unwrap();
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(route_path)
+        .unwrap();
+    let offset = 128_u64 + 20;
+    let mut byte = [0_u8; 1];
+    file.read_exact_at(&mut byte, offset).unwrap();
+    byte[0] ^= 0x80;
+    assert_eq!(file.write_at(&byte, offset).unwrap(), 1);
+    file.sync_data().unwrap();
+
+    let snapshot = opened.index.watermark().delta_seq;
+    let error = opened
+        .index
+        .search(
+            &rerank_query(
+                "tenant-alpha",
+                vector(3),
+                &["vector-00000", "vector-00699"],
+                2,
+                snapshot,
+            ),
+            &mut budget(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "PAGED_VECTOR_CORRUPT");
+    let metrics = opened.provider.metrics_snapshot();
+    assert!(metrics.route_read_calls > 0);
+    assert_eq!(metrics.data_source_read_calls, 0);
+}
+
+#[test]
+fn legacy_generation_rejects_rerank_by_declared_capability() {
+    let opened = publish_and_open(
+        config(PagedVectorCompression::Raw),
+        &alpha_only(10),
+        8 * 1024 * 1024,
+    );
+    let snapshot = opened.index.watermark().delta_seq;
+    let error = opened
+        .index
+        .search(
+            &rerank_query("tenant-alpha", vector(3), &["vector-00000"], 1, snapshot),
+            &mut budget(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "UNSUPPORTED_CAPABILITY");
+    let metrics = opened.provider.metrics_snapshot();
+    assert_eq!(metrics.directory_read_calls, 0);
+    assert_eq!(metrics.data_source_read_calls, 0);
 }
 
 #[test]
@@ -785,5 +993,16 @@ fn capability_contract_is_exact_and_range_open_only() {
     assert_eq!(
         provider.capabilities().queries,
         BTreeSet::from([QueryCapability::VectorKnn])
+    );
+    assert_eq!(
+        provider.preferred_format(),
+        FormatVersion { major: 1, minor: 0 }
+    );
+    assert_eq!(
+        provider
+            .capabilities_for_format(FormatVersion { major: 1, minor: 1 })
+            .unwrap()
+            .queries,
+        BTreeSet::from([QueryCapability::VectorKnn, QueryCapability::VectorRerank,])
     );
 }

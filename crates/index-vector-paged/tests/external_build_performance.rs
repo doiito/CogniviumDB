@@ -289,6 +289,7 @@ fn run_case(
             max_pages: u64::try_from(documents).unwrap(),
             max_overlay_documents: 100_000,
             max_query_k: 1_000,
+            max_rerank_candidates: 100_000,
         };
         let encoded = serde_json::to_vec(&config).unwrap();
         let normalized = provider.normalize_config(&encoded).unwrap();

@@ -199,6 +199,34 @@ pub(crate) fn query_scratch_bytes(config: &PagedVectorConfig, limit: usize) -> R
         .ok_or_else(|| contract("paged vector query memory overflow"))
 }
 
+pub(crate) fn rerank_query_scratch_bytes(
+    config: &PagedVectorConfig,
+    limit: usize,
+    candidates: usize,
+) -> Result<usize> {
+    let data_pages = config
+        .data_page_bytes
+        .checked_mul(3)
+        .ok_or_else(|| contract("paged vector rerank data memory overflow"))?;
+    let route_nodes = config
+        .directory_leaf_bytes
+        .checked_mul(2)
+        .ok_or_else(|| contract("paged vector rerank route memory overflow"))?;
+    let candidate_work = candidates
+        .checked_mul(MAX_STRING_BYTES.saturating_mul(3).saturating_add(512))
+        .ok_or_else(|| contract("paged vector rerank candidate memory overflow"))?;
+    let heap = limit
+        .checked_mul(MAX_STRING_BYTES + 128)
+        .ok_or_else(|| contract("paged vector rerank heap memory overflow"))?;
+    data_pages
+        .checked_add(route_nodes)
+        .and_then(|bytes| bytes.checked_add(candidate_work))
+        .and_then(|bytes| bytes.checked_add(heap))
+        .and_then(|bytes| bytes.checked_add(MAX_PAGE_HEADER_BYTES))
+        .and_then(|bytes| bytes.checked_add(64 * 1024))
+        .ok_or_else(|| contract("paged vector rerank query memory overflow"))
+}
+
 pub(crate) fn paged_base_bytes(root_memory_bytes: u64) -> Result<u64> {
     checked_add(INDEX_FIXED_V1, root_memory_bytes)
 }

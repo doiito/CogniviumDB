@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use cognivium_common::{Result, checksum};
+use cognivium_common::{ResourceBudget, Result, StableError, checksum};
 use cognivium_index_api::ArtifactByteSource;
+use cognivium_types::{ResourceId, TenantId};
 
+use crate::metrics::PagedVectorMetrics;
 use crate::model::RouteLocation;
 
 use super::bytes::{
@@ -10,7 +13,8 @@ use super::bytes::{
 };
 use super::data::PageFence;
 use super::page_route::{
-    EncodedRouteNode, RouteChild, decode_route_node, encode_internal_node, encode_leaf_node,
+    DecodedRouteNode, EncodedRouteNode, RouteChild, RouteNodeEntry, decode_route_node,
+    encode_internal_node, encode_leaf_node,
 };
 use super::{corrupt, incompatible, limit};
 
@@ -40,8 +44,9 @@ pub(crate) struct PageRouteBuild {
 
 #[derive(Debug)]
 pub(crate) struct PageRouteIndex {
-    _source: Arc<dyn ArtifactByteSource>,
+    source: Arc<dyn ArtifactByteSource>,
     summary: PageRouteSummary,
+    maximum_node_bytes: usize,
 }
 
 impl PageRouteIndex {
@@ -55,14 +60,110 @@ impl PageRouteIndex {
             return Err(corrupt("page route length disagrees with its header"));
         }
         Ok(Self {
-            _source: source,
+            source,
             summary,
+            maximum_node_bytes,
         })
     }
 
     pub(crate) fn summary(&self) -> PageRouteSummary {
         self.summary
     }
+
+    pub(crate) fn locate(
+        &self,
+        tenant: &TenantId,
+        location: RouteLocation,
+        candidates: &[ResourceId],
+        budget: &mut ResourceBudget,
+        metrics: &PagedVectorMetrics,
+    ) -> Result<Vec<(ResourceId, PageFence)>> {
+        validate_route_location(location, self.source.len())?;
+        if candidates
+            .windows(2)
+            .any(|pair| pair[0].as_str() >= pair[1].as_str())
+        {
+            return Err(corrupt("route candidates are not strictly ordered"));
+        }
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tenant_digest = tenant_digest(tenant.as_str());
+        let root = NodeLocator {
+            offset: location.root_offset,
+            bytes: location.root_bytes,
+            level: location.height - 1,
+            crc32: None,
+        };
+        let mut pending = vec![(root, candidates.to_vec())];
+        let mut visited = std::collections::BTreeSet::new();
+        let mut found = Vec::new();
+        while let Some((locator, keys)) = pending.pop() {
+            if !visited.insert(locator) {
+                return Err(corrupt("route tree aliases or cycles through one node"));
+            }
+            let node = self.load_node(tenant_digest, location, locator, budget, metrics)?;
+            let mut children = BTreeMap::<NodeLocator, Vec<ResourceId>>::new();
+            for key in keys {
+                match node.route(&key) {
+                    Some(RouteNodeEntry::Leaf(fence)) => found.push((key, fence.clone())),
+                    Some(RouteNodeEntry::Internal(child)) => {
+                        let child_locator = NodeLocator {
+                            offset: child.child_offset,
+                            bytes: child.child_bytes,
+                            level: child.child_level,
+                            crc32: Some(child.child_crc32),
+                        };
+                        children.entry(child_locator).or_default().push(key);
+                    }
+                    None => {}
+                }
+            }
+            pending.extend(children.into_iter());
+        }
+        found.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(found)
+    }
+
+    fn load_node(
+        &self,
+        tenant_digest: [u8; 32],
+        route: RouteLocation,
+        locator: NodeLocator,
+        budget: &mut ResourceBudget,
+        metrics: &PagedVectorMetrics,
+    ) -> Result<DecodedRouteNode> {
+        validate_node_locator(route, locator, self.maximum_node_bytes)?;
+        let bytes_len = locator.bytes as usize;
+        budget.consume_io(u64::from(locator.bytes))?;
+        let mut bytes = vec![0; bytes_len];
+        self.source
+            .read_exact_at(locator.offset, &mut bytes)
+            .map_err(|value| StableError::new("ARTIFACT_RANGE_IO", value.to_string()))?;
+        metrics.record_route_read(bytes_len);
+        metrics.record_checksum(bytes_len);
+        if locator
+            .crc32
+            .is_some_and(|expected| checksum::hash(&bytes) != expected)
+        {
+            metrics.record_checksum_failure();
+            return Err(corrupt("route child checksum is invalid"));
+        }
+        let node = decode_route_node(&bytes, tenant_digest, self.maximum_node_bytes)?;
+        if node.level != locator.level {
+            return Err(corrupt("route node level disagrees with its locator"));
+        }
+        metrics.record_route_node_verified();
+        Ok(node)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct NodeLocator {
+    offset: u64,
+    bytes: u32,
+    level: u16,
+    crc32: Option<u32>,
 }
 
 pub(crate) fn build_page_routes(
@@ -395,6 +496,46 @@ fn validate_global_fences(entries: &[PageFence]) -> Result<()> {
     Ok(())
 }
 
+fn validate_route_location(location: RouteLocation, file_bytes: u64) -> Result<()> {
+    let root_end = location
+        .root_offset
+        .checked_add(u64::from(location.root_bytes))
+        .ok_or_else(|| corrupt("route root range overflows"))?;
+    if location.route_start < HEADER_BYTES as u64
+        || location.route_start >= location.route_end
+        || location.route_end > file_bytes
+        || location.root_offset < location.route_start
+        || root_end > location.route_end
+        || location.root_bytes == 0
+        || !(1..=MAX_ROUTE_HEIGHT).contains(&location.height)
+        || location.leaf_count == 0
+        || location.entry_count == 0
+    {
+        return Err(corrupt("route location is outside its file"));
+    }
+    Ok(())
+}
+
+fn validate_node_locator(
+    route: RouteLocation,
+    locator: NodeLocator,
+    maximum_node_bytes: usize,
+) -> Result<()> {
+    let end = locator
+        .offset
+        .checked_add(u64::from(locator.bytes))
+        .ok_or_else(|| corrupt("route node locator overflows"))?;
+    if locator.offset < route.route_start
+        || end > route.route_end
+        || locator.bytes == 0
+        || locator.bytes as usize > maximum_node_bytes
+        || locator.level >= route.height
+    {
+        return Err(corrupt("route node locator is outside its tenant range"));
+    }
+    Ok(())
+}
+
 fn validate_node_limit(maximum_node_bytes: usize) -> Result<()> {
     if !(16 * 1024..=4 * 1024 * 1024).contains(&maximum_node_bytes) {
         return Err(limit(
@@ -430,8 +571,37 @@ fn encode_header(summary: PageRouteSummary, maximum_node_bytes: usize) -> Result
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
     use super::super::page_route::{RouteNodeEntry, decode_route_node};
     use super::*;
+    use cognivium_common::Deadline;
+
+    #[derive(Debug)]
+    struct CountingSource {
+        bytes: Vec<u8>,
+        calls: AtomicU64,
+    }
+
+    impl ArtifactByteSource for CountingSource {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let start = offset as usize;
+            let end = start.saturating_add(output.len());
+            output.copy_from_slice(
+                self.bytes
+                    .get(start..end)
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?,
+            );
+            Ok(())
+        }
+    }
 
     fn fence(tenant: &str, page: u64, first: u64, last: u64) -> (String, PageFence) {
         (
@@ -512,5 +682,43 @@ mod tests {
         reversed = vec![fence("tenant-a", 0, 0, 3), fence("tenant-a", 2, 4, 7)];
         assert!(build_page_routes(&reversed, 16 * 1024).is_err());
         assert!(build_page_routes(&[], 4 * 1024).is_err());
+    }
+
+    #[test]
+    fn batched_lookup_reads_each_shared_route_node_once() {
+        let tenant = "tenant-a";
+        let fences = (0..2_000_u64)
+            .map(|index| fence(tenant, index, index * 4, index * 4 + 3))
+            .collect::<Vec<_>>();
+        let build = build_page_routes(&fences, 16 * 1024).unwrap();
+        let location = build.locations[0].1;
+        let source = Arc::new(CountingSource {
+            bytes: build.bytes,
+            calls: AtomicU64::new(0),
+        });
+        let index = PageRouteIndex::open(source.clone(), 16 * 1024).unwrap();
+        let tenant = TenantId::parse(tenant).unwrap();
+        let candidates = [1_u64, 2, 3, 4, 5, 3_999, 7_999]
+            .into_iter()
+            .map(|value| ResourceId::parse(format!("resource-{value:06}")).unwrap())
+            .collect::<Vec<_>>();
+        let metrics = PagedVectorMetrics::default();
+        let mut budget = ResourceBudget::new(
+            candidates.len(),
+            u64::MAX,
+            Deadline::after(Duration::from_secs(10)),
+        );
+        let found = index
+            .locate(&tenant, location, &candidates, &mut budget, &metrics)
+            .unwrap();
+        assert_eq!(found.len(), candidates.len());
+        assert!(source.calls.load(Ordering::Relaxed) < candidates.len() as u64);
+        let metrics = metrics.snapshot();
+        assert_eq!(metrics.route_read_calls, metrics.route_nodes_verified);
+        assert_eq!(
+            metrics.route_read_calls + 1,
+            source.calls.load(Ordering::Relaxed)
+        );
+        assert!(metrics.route_read_bytes > 0);
     }
 }

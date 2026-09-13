@@ -8,6 +8,7 @@ mod memory;
 mod metrics;
 mod model;
 mod query_memory;
+mod rerank;
 mod topk;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -265,6 +266,13 @@ impl Index for PagedVectorIndex {
                 limit,
                 snapshot,
             } => self.search_vector(tenant, vector, *limit, *snapshot, budget),
+            IndexQuery::VectorRerank {
+                tenant,
+                vector,
+                candidates,
+                limit,
+                snapshot,
+            } => rerank::search(self, tenant, vector, candidates, *limit, *snapshot, budget),
             _ => Err(StableError::new(
                 "UNSUPPORTED_CAPABILITY",
                 "paged vector provider only supports vector queries",
@@ -590,7 +598,7 @@ impl PagedVectorIndexProvider {
                 "paged vector index format major is unsupported",
             ));
         }
-        if descriptor.capabilities != self.capabilities() {
+        if descriptor.capabilities != self.capabilities_for_format(descriptor.format)? {
             return Err(StableError::new(
                 "CAPABILITY_MISMATCH",
                 "descriptor capabilities do not match paged vector provider",
@@ -618,6 +626,21 @@ impl IndexProvider for PagedVectorIndexProvider {
             consistency: ConsistencyCapability::DeltaAware,
             supports_pre_filter: true,
             supports_delete: true,
+        }
+    }
+
+    fn capabilities_for_format(&self, format: FormatVersion) -> Result<CapabilitySet> {
+        let mut capabilities = self.capabilities();
+        match (format.major, format.minor) {
+            (1, 0) => Ok(capabilities),
+            (1, 1) => {
+                capabilities.queries.insert(QueryCapability::VectorRerank);
+                Ok(capabilities)
+            }
+            _ => Err(StableError::new(
+                "UNSUPPORTED_INDEX_FORMAT",
+                "paged vector index format is unsupported",
+            )),
         }
     }
 

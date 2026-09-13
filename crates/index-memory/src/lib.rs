@@ -156,6 +156,31 @@ impl Index for MemoryIndex {
                 rank_and_limit(&mut values, *limit);
                 values
             }
+            IndexQuery::VectorRerank {
+                vector,
+                candidates,
+                limit,
+                ..
+            } => {
+                let candidates = candidates
+                    .iter()
+                    .map(ResourceId::as_str)
+                    .collect::<BTreeSet<_>>();
+                let mut values: Vec<_> = data
+                    .documents
+                    .iter()
+                    .filter(|((owner, id), document)| {
+                        owner == tenant
+                            && document.vector.len() == vector.len()
+                            && candidates.contains(id.as_str())
+                    })
+                    .filter_map(|((_, id), document)| {
+                        cosine(vector, &document.vector).map(|score| (valid_id(id), score))
+                    })
+                    .collect();
+                rank_and_limit(&mut values, *limit);
+                values
+            }
             IndexQuery::GraphExpand { .. } => {
                 return Err(StableError::new(
                     "UNSUPPORTED_CAPABILITY",
@@ -422,6 +447,7 @@ impl IndexProvider for MemoryIndexProvider {
                 QueryCapability::RelationshipSeek,
                 QueryCapability::FullText,
                 QueryCapability::VectorKnn,
+                QueryCapability::VectorRerank,
             ]),
             consistency: ConsistencyCapability::Synchronous,
             supports_pre_filter: true,
@@ -487,6 +513,9 @@ fn query_context(query: &IndexQuery) -> (&str, CommitSeq) {
             tenant, snapshot, ..
         }
         | IndexQuery::VectorKnn {
+            tenant, snapshot, ..
+        }
+        | IndexQuery::VectorRerank {
             tenant, snapshot, ..
         }
         | IndexQuery::GraphExpand {

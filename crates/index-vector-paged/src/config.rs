@@ -54,6 +54,7 @@ pub struct PagedVectorConfig {
     pub max_pages: u64,
     pub max_overlay_documents: u64,
     pub max_query_k: u32,
+    pub max_rerank_candidates: u32,
 }
 
 impl Default for PagedVectorConfig {
@@ -70,6 +71,7 @@ impl Default for PagedVectorConfig {
             max_pages: 10_000_000,
             max_overlay_documents: 100_000,
             max_query_k: 10_000,
+            max_rerank_candidates: 100_000,
         }
     }
 }
@@ -101,6 +103,7 @@ pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
         || config.max_pages == 0
         || config.max_overlay_documents == 0
         || config.max_query_k == 0
+        || config.max_rerank_candidates == 0
     {
         return Err(StableError::new(
             "INVALID_INDEX_CONFIG",

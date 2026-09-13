@@ -586,6 +586,98 @@ impl DataIndex {
             physical_bytes: location.data_end - location.data_start,
         })
     }
+
+    pub(crate) fn read_routed_page(
+        &self,
+        tenant: &TenantId,
+        fence: &PageFence,
+        context: TenantScanContext<'_>,
+        mut visitor: impl FnMut(&ResourceId, CommitSeq, &[u8]) -> Result<()>,
+    ) -> Result<ScanStats> {
+        let expected_tenant = tenant_digest(tenant.as_str());
+        let page_end = fence
+            .data_offset
+            .checked_add(u64::from(fence.data_bytes))
+            .ok_or_else(|| corrupt("routed data page range overflows"))?;
+        if fence.tenant_digest != expected_tenant
+            || fence.data_bytes == 0
+            || fence.record_count == 0
+            || fence.data_offset < HEADER_BYTES as u64
+            || page_end > self.shape.file_bytes
+            || self.shape.minor != FENCED_MINOR
+        {
+            return Err(corrupt("routed data page locator is invalid"));
+        }
+        let bytes_len = fence.data_bytes as usize;
+        let mut bytes = vec![0; bytes_len];
+        self.source
+            .read_exact_at(fence.data_offset, &mut bytes)
+            .map_err(|value| StableError::new("ARTIFACT_RANGE_IO", value.to_string()))?;
+        context.metrics.record_data_source_read(bytes_len);
+        let prefix = bytes
+            .get(..self.shape.minimum_page_header_bytes)
+            .ok_or_else(|| corrupt("routed data page prefix is truncated"))?;
+        let envelope = inspect_page_envelope(prefix, fence.data_offset, page_end, self.shape)?;
+        if envelope.header_bytes.checked_add(envelope.encoded_bytes) != Some(bytes_len) {
+            return Err(corrupt("routed data page span disagrees with its locator"));
+        }
+        let (header, encoded) = bytes.split_at(envelope.header_bytes);
+        let page = parse_page_header(
+            header,
+            fence.data_offset,
+            page_end,
+            self.shape,
+            expected_tenant,
+            context.metrics,
+        )?;
+        if page.next_offset != page_end
+            || page.record_count != fence.record_count
+            || page.first_resource != Some(fence.first_resource.as_str())
+            || page.last_resource != Some(fence.last_resource.as_str())
+            || fenced_header_crc(header)? != fence.data_header_crc32
+        {
+            return Err(corrupt("routed data page does not bind its route fence"));
+        }
+        context
+            .metrics
+            .record_page_read(page.encoded_bytes, page.flags != RAW_FLAGS);
+        context.metrics.record_checksum(encoded.len());
+        if checksum::hash(encoded) != page.encoded_crc32 {
+            context.metrics.record_checksum_failure();
+            return Err(corrupt("vector data page encoded checksum is invalid"));
+        }
+        let mut decoders = PageCodecDecoderPool::with_runtime(context.codecs.clone());
+        let decoded = decode_page(
+            encoded,
+            &page,
+            context.config,
+            &mut decoders,
+            context.metrics,
+        )?;
+        context.metrics.record_page_decoded(decoded.len());
+        let vector_bytes = usize::try_from(self.shape.dimension)
+            .map_err(|_| limit("vector dimension exceeds address space"))?
+            .checked_mul(4)
+            .ok_or_else(|| limit("vector byte count overflow"))?;
+        let mut previous = None;
+        parse_page_records(
+            &decoded,
+            &page,
+            vector_bytes,
+            context.base_watermark,
+            &mut previous,
+            &mut visitor,
+        )?;
+        context.metrics.record_page_verified();
+        context
+            .metrics
+            .record_tenant_records(u64::from(page.record_count));
+        Ok(ScanStats {
+            page_count: 1,
+            record_count: u64::from(page.record_count),
+            physical_bytes: u64::from(fence.data_bytes),
+        })
+    }
 }
 
 struct SequentialRangeReader<'a> {
@@ -1570,6 +1662,7 @@ mod tests {
             max_pages: 100,
             max_overlay_documents: 10,
             max_query_k: 10,
+            max_rerank_candidates: 100,
         }
     }
 

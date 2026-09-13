@@ -7,6 +7,9 @@ use serde::Serialize;
 struct PagedVectorMetricsInner {
     directory_read_calls: AtomicU64,
     directory_read_bytes: AtomicU64,
+    route_read_calls: AtomicU64,
+    route_read_bytes: AtomicU64,
+    route_nodes_verified: AtomicU64,
     data_source_read_calls: AtomicU64,
     data_source_read_bytes: AtomicU64,
     pages_read: AtomicU64,
@@ -19,6 +22,10 @@ struct PagedVectorMetricsInner {
     checksum_failures: AtomicU64,
     tenant_records_scanned: AtomicU64,
     overlay_records_scanned: AtomicU64,
+    rerank_candidates: AtomicU64,
+    rerank_unique_candidates: AtomicU64,
+    rerank_matched_candidates: AtomicU64,
+    rerank_distinct_pages: AtomicU64,
     budget_aborts: AtomicU64,
     deadline_aborts: AtomicU64,
 }
@@ -34,6 +41,9 @@ pub struct PagedVectorMetrics {
 pub struct PagedVectorMetricsSnapshot {
     pub directory_read_calls: u64,
     pub directory_read_bytes: u64,
+    pub route_read_calls: u64,
+    pub route_read_bytes: u64,
+    pub route_nodes_verified: u64,
     pub data_source_read_calls: u64,
     pub data_source_read_bytes: u64,
     pub pages_read: u64,
@@ -46,6 +56,10 @@ pub struct PagedVectorMetricsSnapshot {
     pub checksum_failures: u64,
     pub tenant_records_scanned: u64,
     pub overlay_records_scanned: u64,
+    pub rerank_candidates: u64,
+    pub rerank_unique_candidates: u64,
+    pub rerank_matched_candidates: u64,
+    pub rerank_distinct_pages: u64,
     pub budget_aborts: u64,
     pub deadline_aborts: u64,
 }
@@ -56,6 +70,9 @@ impl PagedVectorMetrics {
         PagedVectorMetricsSnapshot {
             directory_read_calls: load(&self.inner.directory_read_calls),
             directory_read_bytes: load(&self.inner.directory_read_bytes),
+            route_read_calls: load(&self.inner.route_read_calls),
+            route_read_bytes: load(&self.inner.route_read_bytes),
+            route_nodes_verified: load(&self.inner.route_nodes_verified),
             data_source_read_calls: load(&self.inner.data_source_read_calls),
             data_source_read_bytes: load(&self.inner.data_source_read_bytes),
             pages_read: load(&self.inner.pages_read),
@@ -68,6 +85,10 @@ impl PagedVectorMetrics {
             checksum_failures: load(&self.inner.checksum_failures),
             tenant_records_scanned: load(&self.inner.tenant_records_scanned),
             overlay_records_scanned: load(&self.inner.overlay_records_scanned),
+            rerank_candidates: load(&self.inner.rerank_candidates),
+            rerank_unique_candidates: load(&self.inner.rerank_unique_candidates),
+            rerank_matched_candidates: load(&self.inner.rerank_matched_candidates),
+            rerank_distinct_pages: load(&self.inner.rerank_distinct_pages),
             budget_aborts: load(&self.inner.budget_aborts),
             deadline_aborts: load(&self.inner.deadline_aborts),
         }
@@ -81,6 +102,15 @@ impl PagedVectorMetrics {
     pub(crate) fn record_data_source_read(&self, bytes: usize) {
         increment(&self.inner.data_source_read_calls, 1);
         increment(&self.inner.data_source_read_bytes, bytes as u64);
+    }
+
+    pub(crate) fn record_route_read(&self, bytes: usize) {
+        increment(&self.inner.route_read_calls, 1);
+        increment(&self.inner.route_read_bytes, bytes as u64);
+    }
+
+    pub(crate) fn record_route_node_verified(&self) {
+        increment(&self.inner.route_nodes_verified, 1);
     }
 
     pub(crate) fn record_page_read(&self, encoded: usize, compressed: bool) {
@@ -116,6 +146,25 @@ impl PagedVectorMetrics {
 
     pub(crate) fn record_overlay_records(&self, records: usize) {
         increment(&self.inner.overlay_records_scanned, records as u64);
+    }
+
+    pub(crate) fn record_rerank(
+        &self,
+        candidates: usize,
+        unique_candidates: usize,
+        matched_candidates: usize,
+        distinct_pages: usize,
+    ) {
+        increment(&self.inner.rerank_candidates, candidates as u64);
+        increment(
+            &self.inner.rerank_unique_candidates,
+            unique_candidates as u64,
+        );
+        increment(
+            &self.inner.rerank_matched_candidates,
+            matched_candidates as u64,
+        );
+        increment(&self.inner.rerank_distinct_pages, distinct_pages as u64);
     }
 
     pub(crate) fn record_error(&self, code: &str) {

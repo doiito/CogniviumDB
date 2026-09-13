@@ -36,6 +36,7 @@ pub enum QueryCapability {
     FullText,
     Phrase,
     VectorKnn,
+    VectorRerank,
     GraphExpand,
     Temporal,
     RelationshipSeek,
@@ -138,6 +139,13 @@ pub enum IndexQuery {
     VectorKnn {
         tenant: TenantId,
         vector: Vec<f32>,
+        limit: usize,
+        snapshot: CommitSeq,
+    },
+    VectorRerank {
+        tenant: TenantId,
+        vector: Vec<f32>,
+        candidates: Vec<ResourceId>,
         limit: usize,
         snapshot: CommitSeq,
     },
@@ -688,6 +696,21 @@ pub struct IndexVerificationReport {
 pub trait IndexProvider: Send + Sync {
     fn provider_id(&self) -> ProviderId;
     fn capabilities(&self) -> CapabilitySet;
+    /// Format selected for newly built generations. Existing generations may
+    /// remain readable through `capabilities_for_format`.
+    fn preferred_format(&self) -> FormatVersion {
+        FormatVersion { major: 1, minor: 0 }
+    }
+    /// Capabilities durably encoded in a descriptor for one artifact format.
+    fn capabilities_for_format(&self, format: FormatVersion) -> Result<CapabilitySet> {
+        if format != self.preferred_format() {
+            return Err(StableError::new(
+                "UNSUPPORTED_INDEX_FORMAT",
+                "index provider does not support the requested artifact format",
+            ));
+        }
+        Ok(self.capabilities())
+    }
     fn build_mode(&self) -> IndexBuildMode {
         IndexBuildMode::Buffered
     }
