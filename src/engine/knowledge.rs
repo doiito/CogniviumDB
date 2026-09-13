@@ -193,16 +193,14 @@ impl Database {
             replay.idempotent_replay = true;
             return Ok(replay);
         }
-        let mut observation = self
-            .state
-            .read()
-            .map_err(lock_error)?
-            .knowledge
-            .observations
-            .get(observation_id)
-            .filter(|item| item.tenant_id == tenant)
-            .cloned()
-            .ok_or(Error::NotFound)?;
+        let state = self.state.read().map_err(lock_error)?;
+        let authority = authority::AuthorityRepository::capture_authority(
+            &self.storage,
+            state.commit_seq,
+            state.commit_seq,
+        )?;
+        drop(state);
+        let mut observation = authority.observation(tenant, observation_id)?;
         if observation.commit_seq != request.expected_commit_seq {
             return Err(Error::Conflict(
                 "observation changed after review began".into(),

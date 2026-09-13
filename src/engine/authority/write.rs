@@ -9,8 +9,55 @@ pub(in crate::engine) fn append_projection(
     let seq = record.commit_seq();
     match record {
         DurableRecord::Knowledge(record) => {
+            let observation = &record.observation;
+            if observation.commit_seq != seq || observation.tenant_id.is_empty() {
+                return Err(corrupt_message(
+                    "observation projection identity/sequence mismatch",
+                ));
+            }
+            let has_promoted_objects = record.evidence.is_some() && record.claim.is_some();
+            if matches!(observation.status, ObservationStatus::Committed) != has_promoted_objects
+                || record.evidence.is_some() != record.claim.is_some()
+            {
+                return Err(corrupt_message(
+                    "observation projection status/object set mismatch",
+                ));
+            }
+            if let Some(previous) = state.knowledge.observations.get(&observation.id) {
+                if previous.tenant_id != observation.tenant_id
+                    || previous.commit_seq >= seq
+                    || previous.status != ObservationStatus::ReviewRequired
+                    || observation.status != ObservationStatus::Committed
+                {
+                    return Err(corrupt_message(
+                        "observation projection predecessor mismatch",
+                    ));
+                }
+                mutations.push(closure_mutation(previous, seq)?);
+            }
+            mutations.push(object_mutation(observation)?);
+            if let Some(evidence) = &record.evidence {
+                if evidence.commit_seq != seq
+                    || evidence.tenant_id != observation.tenant_id
+                    || evidence.artifact_uri != observation.input.evidence.artifact_uri
+                    || evidence.content_hash != observation.input.evidence.content_hash
+                    || evidence.locator != observation.input.evidence.locator
+                {
+                    return Err(corrupt_message(
+                        "evidence projection identity/sequence mismatch",
+                    ));
+                }
+                mutations.push(object_mutation(evidence)?);
+            }
             if let Some(claim) = &record.claim {
-                if claim.system_from != seq || claim.system_to.is_some() {
+                if claim.system_from != seq
+                    || claim.system_to.is_some()
+                    || claim.tenant_id != observation.tenant_id
+                    || claim.observation_id != observation.id
+                    || record.evidence.as_ref().is_none_or(|evidence| {
+                        claim.evidence_ids.len() != 1 || claim.evidence_ids[0] != evidence.id
+                    })
+                {
                     return Err(corrupt_message("claim projection sequence mismatch"));
                 }
                 mutations.push(object_mutation(claim)?);

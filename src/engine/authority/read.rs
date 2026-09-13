@@ -182,6 +182,10 @@ impl LocalAuthoritySnapshot {
 }
 
 impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
+    fn observation(&self, tenant: &str, id: &str) -> Result<Observation> {
+        self.get(tenant, id)?.ok_or(Error::NotFound)
+    }
+
     fn resource(&self, tenant: &str, id: &str) -> Result<ResourceObject> {
         self.read_resource(tenant, id)
     }

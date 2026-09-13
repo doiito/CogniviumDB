@@ -5,6 +5,8 @@ use super::*;
 /// Methods either return one object or a caller-bounded result. Implementations
 /// must not retain the filter or expose provider layout details.
 pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
+    fn observation(&self, tenant: &str, id: &str) -> Result<Observation>;
+
     fn resource(&self, tenant: &str, id: &str) -> Result<ResourceObject>;
 
     fn resources(

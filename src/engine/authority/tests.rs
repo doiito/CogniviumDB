@@ -456,6 +456,10 @@ impl AuthorityRepository for EmptyAuthorityRepository {
 }
 
 impl AuthorityReadSnapshot for EmptyAuthoritySnapshot {
+    fn observation(&self, _tenant: &str, _id: &str) -> Result<Observation> {
+        Err(Error::NotFound)
+    }
+
     fn resource(&self, _tenant: &str, _id: &str) -> Result<ResourceObject> {
         Err(Error::NotFound)
     }
@@ -485,6 +489,10 @@ fn authority_repository_and_snapshot_are_object_safe_provider_ports() {
     let repository: &dyn AuthorityRepository = &implementation;
     let snapshot = repository.capture_authority(17, 11).unwrap();
     assert_eq!(*implementation.capture.lock().unwrap(), Some((17, 11)));
+    assert!(matches!(
+        snapshot.observation("tenant", "missing"),
+        Err(Error::NotFound)
+    ));
     assert!(matches!(
         snapshot.resource("tenant", "missing"),
         Err(Error::NotFound)
@@ -526,6 +534,65 @@ fn local_authority_adapter_accepts_stateful_filters_and_enforces_result_limit() 
             .collect::<Vec<_>>(),
         vec!["r1", "r2"]
     );
+}
+
+#[test]
+fn online_knowledge_projection_preserves_observation_history_and_evidence_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let mut input = observation();
+    input.confidence = 0.1;
+    let staged = db.ingest("t", "stage", input).unwrap();
+    assert_eq!(staged.status, ObservationStatus::ReviewRequired);
+    let promoted = db
+        .promote(
+            "t",
+            &staged.external_observation_id,
+            "promote",
+            &PromotionRequest {
+                expected_commit_seq: staged.commit_seq,
+                reviewer: "reviewer".into(),
+                reason: "manual review".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(promoted.status, ObservationStatus::Committed);
+
+    let before = AuthorityRepository::capture_authority(&db.storage, 2, 1).unwrap();
+    let staged_object = before
+        .observation("t", &staged.external_observation_id)
+        .unwrap();
+    assert_eq!(staged_object.status, ObservationStatus::ReviewRequired);
+    assert_eq!(staged_object.commit_seq, 1);
+    let current = AuthorityRepository::capture_authority(&db.storage, 2, 2).unwrap();
+    let promoted_object = current
+        .observation("t", &staged.external_observation_id)
+        .unwrap();
+    assert_eq!(promoted_object.status, ObservationStatus::Committed);
+    assert_eq!(promoted_object.commit_seq, 2);
+    let claim = current.claims("t", 1, 1).unwrap().pop().unwrap();
+    let evidence_key = object_key::<Evidence>("t", &claim.evidence_ids[0]);
+    assert!(
+        db.storage
+            .snapshot(CommitSeq(1))
+            .unwrap()
+            .get_row(&evidence_key)
+            .unwrap()
+            .is_none()
+    );
+    let stored = db
+        .storage
+        .snapshot(CommitSeq(2))
+        .unwrap()
+        .get_row(&evidence_key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.type_url, Evidence::TYPE_URL);
+    let stored: StoredObject<Evidence> = serde_json::from_slice(&stored.payload).unwrap();
+    assert_eq!(stored.object.id, claim.evidence_ids[0]);
+    assert_eq!(stored.object.tenant_id, "t");
+    assert_eq!(stored.object.commit_seq, 2);
+    assert_eq!(stored.object.artifact_uri, "urn:test");
 }
 
 #[test]
