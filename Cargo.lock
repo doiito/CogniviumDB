@@ -373,6 +373,7 @@ dependencies = [
 name = "cognivium-index-api"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "cognivium-common",
  "cognivium-scalar",
  "cognivium-types",

@@ -1,9 +1,5 @@
-use std::io;
-
-use cognivium_common::{Digest, ResourceBudget, Result, StableError};
-use cognivium_index_api::{
-    ArtifactByteSource, ArtifactRangeSnapshot, Index, IndexIntegrityDepth, IndexScrubReport,
-};
+use cognivium_common::{ResourceBudget, Result};
+use cognivium_index_api::{Index, IndexIntegrityDepth, IndexScrubReport, scrub_range_artifact};
 use cognivium_types::TenantId;
 
 use crate::format::{DATA_HEADER_BYTES, PAGE_ROUTE_HEADER_BYTES, PageFence, TenantScanContext};
@@ -38,7 +34,9 @@ pub(crate) fn scrub(
         .resources
         .query_memory
         .reserve(memory::scrub_scratch_bytes(&index.config)?)?;
-    let mut checked_bytes = hash_artifacts(artifact, budget)?;
+    let artifact_report =
+        scrub_range_artifact(artifact, budget, HASH_BUFFER_BYTES).map_err(map_artifact_error)?;
+    let mut checked_bytes = artifact_report.checked_bytes;
     let mut expected_data_offset = DATA_HEADER_BYTES as u64;
     let mut expected_route_offset = PAGE_ROUTE_HEADER_BYTES as u64;
     let mut checked_entries = 0_u64;
@@ -155,8 +153,7 @@ pub(crate) fn scrub(
 
     Ok(IndexScrubReport {
         depth: IndexIntegrityDepth::FullArtifact,
-        checked_files: u32::try_from(artifact.files.len())
-            .map_err(|_| corrupt("vector artifact file count exceeds u32"))?,
+        checked_files: artifact_report.checked_files,
         checked_entries,
         checked_pages,
         checked_bytes,
@@ -170,74 +167,6 @@ fn scan_context(index: &PagedVectorIndex) -> TenantScanContext<'_> {
         codecs: &index.resources.page_codecs,
         metrics: &index.resources.metrics,
     }
-}
-
-fn hash_artifacts(artifact: &ArtifactRangeSnapshot, budget: &mut ResourceBudget) -> Result<u64> {
-    if artifact.files.len() != artifact.manifest.body.files.len() {
-        return Err(corrupt("vector artifact and manifest file sets disagree"));
-    }
-    let body = serde_json::to_vec(&artifact.manifest.body)
-        .map_err(|error| corrupt(format!("vector manifest body is invalid: {error}")))?;
-    if Digest::blake3(&body) != artifact.manifest.manifest_digest {
-        return Err(corrupt("vector manifest digest is invalid"));
-    }
-    let mut total = 0_u64;
-    for (name, file) in &artifact.files {
-        let manifest_file = artifact
-            .manifest
-            .body
-            .files
-            .get(name)
-            .ok_or_else(|| corrupt("vector artifact file is absent from its manifest"))?;
-        if manifest_file != &file.metadata || file.source.len() != file.metadata.bytes {
-            return Err(corrupt("vector artifact file metadata is inconsistent"));
-        }
-        let (digest, bytes) = hash_source(file.source.as_ref(), budget)?;
-        if digest != file.metadata.digest {
-            return Err(corrupt("vector artifact file digest is invalid"));
-        }
-        total = checked_add(total, bytes, "checked bytes")?;
-    }
-    if artifact.manifest.body.total_bytes
-        != artifact
-            .manifest
-            .body
-            .files
-            .values()
-            .try_fold(0_u64, |total, file| {
-                total
-                    .checked_add(file.bytes)
-                    .ok_or_else(|| corrupt("vector manifest total bytes overflow"))
-            })?
-    {
-        return Err(corrupt("vector manifest total byte count is invalid"));
-    }
-    Ok(total)
-}
-
-fn hash_source(
-    source: &dyn ArtifactByteSource,
-    budget: &mut ResourceBudget,
-) -> Result<(Digest, u64)> {
-    let mut offset = 0_u64;
-    let mut buffer = vec![0_u8; HASH_BUFFER_BYTES.min(source.len() as usize)];
-    let mut hasher = blake3::Hasher::new();
-    while offset < source.len() {
-        let bytes = usize::try_from((source.len() - offset).min(HASH_BUFFER_BYTES as u64))
-            .map_err(|_| corrupt("vector artifact hash span exceeds address space"))?;
-        budget.consume_io(bytes as u64)?;
-        source
-            .read_exact_at(offset, &mut buffer[..bytes])
-            .map_err(map_io)?;
-        hasher.update(&buffer[..bytes]);
-        offset = offset
-            .checked_add(bytes as u64)
-            .ok_or_else(|| corrupt("vector artifact hash offset overflows"))?;
-    }
-    Ok((
-        Digest::from_blake3_bytes(*hasher.finalize().as_bytes()),
-        offset,
-    ))
 }
 
 fn update_fence_digest(hasher: &mut blake3::Hasher, fence: &PageFence) -> Result<()> {
@@ -262,6 +191,10 @@ fn checked_add(left: u64, right: u64, field: &str) -> Result<u64> {
         .ok_or_else(|| corrupt(format!("vector scrub {field} overflow")))
 }
 
-fn map_io(error: io::Error) -> StableError {
-    StableError::new("ARTIFACT_RANGE_IO", error.to_string())
+fn map_artifact_error(error: cognivium_common::StableError) -> cognivium_common::StableError {
+    if error.code == "ARTIFACT_SCRUB_CORRUPT" {
+        corrupt(error.message)
+    } else {
+        error
+    }
 }

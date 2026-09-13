@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
 mod artifact_build;
+mod artifact_scrub;
 mod artifact_source;
 mod external_build;
 pub mod memory;
 
 pub use artifact_build::{ArtifactBuildSink, ArtifactFileEmitter, ArtifactSetProducer};
+pub use artifact_scrub::{ArtifactScrubReport, scrub_range_artifact};
 pub use artifact_source::{
     ArtifactByteSource, ArtifactOpenMode, ArtifactRangeFile, ArtifactRangeSnapshot,
     ArtifactSourceUsage,
