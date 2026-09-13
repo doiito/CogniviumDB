@@ -120,25 +120,27 @@ pub(super) fn search(
                     let route = location.route.ok_or_else(|| {
                         corrupt("routed vector generation has no tenant route locator")
                     })?;
-                    let located = routes.locate(
+                    let mut pages = BTreeMap::<(u64, u32), (PageFence, BTreeSet<&str>)>::new();
+                    routes.locate(
                         tenant,
                         route,
                         &base_candidates,
                         budget,
                         &index.resources.metrics,
+                        |resource, fence| {
+                            let key = (fence.data_offset, fence.data_bytes);
+                            let entry = pages
+                                .entry(key)
+                                .or_insert_with(|| (fence.clone(), BTreeSet::new()));
+                            if entry.0 != *fence {
+                                return Err(corrupt(
+                                    "page route aliases one locator to two fences",
+                                ));
+                            }
+                            entry.1.insert(resource.as_str());
+                            Ok(())
+                        },
                     )?;
-                    let mut pages =
-                        BTreeMap::<(u64, u32), (PageFence, BTreeSet<ResourceId>)>::new();
-                    for (resource, fence) in located {
-                        let key = (fence.data_offset, fence.data_bytes);
-                        let entry = pages
-                            .entry(key)
-                            .or_insert_with(|| (fence.clone(), BTreeSet::new()));
-                        if entry.0 != fence {
-                            return Err(corrupt("page route aliases one locator to two fences"));
-                        }
-                        entry.1.insert(resource);
-                    }
                     distinct_pages = pages.len();
                     let mut fences = Vec::with_capacity(pages.len());
                     let mut targets_by_page = BTreeMap::new();
@@ -193,7 +195,7 @@ pub(super) fn search(
                                     .ok_or_else(|| {
                                         corrupt("routed data extent has no candidate target set")
                                     })?;
-                                if targets.contains(resource) {
+                                if targets.contains(resource.as_str()) {
                                     top.insert(
                                         resource.clone(),
                                         distance::score_bytes(index.config.metric, query, vector)?,

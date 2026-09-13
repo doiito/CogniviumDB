@@ -1,6 +1,6 @@
 # ADR-0130：向量页路由的零复制候选范围遍历
 
-- 状态：Accepted；实现开放
+- 状态：Implemented；物理 HDD 与双原生性能认证开放
 - 日期：2026-09-14
 - 关联：ADR-0031、0048、0128～0129
 
@@ -25,8 +25,9 @@ format 1.1 的候选页路由已保证同一query每个route node至多读取一
 (NodeLocator, Range<usize>)
 ~~~
 
-range引用原始slice的半开区间，不持有或复制ResourceID。root为`0..candidates.len()`。只有叶节点确认
-命中时才clone一次ID进入结果；最终结果仍按完整ID排序。route/data fence、CRC、预算和错误码不变。
+range引用原始slice的半开区间，不持有或复制ResourceID。root为`0..candidates.len()`。叶节点确认
+命中时通过借用回调把候选直接交给下游页归组；route层不clone ID，也只在每个首次出现的data
+locator clone一份fence。最终结果仍按完整ID排序。route/data fence、CRC、预算和错误码不变。
 
 ### 2. 内部节点的单遍分组
 
@@ -92,3 +93,16 @@ intrinsic。CRC与codec仍由已自检的x86-64/ARM64 runtime kernel处理；exa
 - 不缓存全部route node，也不为全局seek重排同时保留多个node payload；
 - 不跨`None`候选空洞合并child range；
 - 不因前向读取接口存在而默认启用异步、Direct I/O、SIMD字符串比较或更高queue depth。
+
+## 实现与当前证据
+
+`PageRouteIndex`现以原始候选slice加`Range<usize>`维护pending任务，内部节点用单遍状态机形成连续
+child ranges并逆序压栈；叶命中通过生命周期绑定的borrowed callback返回。rerank页target集合保存
+借用的`&str`，同一locator仅首次clone fence；query内存公式据此明确覆盖一个base ID及最坏每候选页
+的first/last fence ID、range/visited节点、extent、decoded page、codec session与Top-k。
+
+多层fixture使用8,000个全范围命中候选并加入root前后两个缺失键，验证结果严格有序、全部route
+node恰好读取一次、root后首个source读取等于最低命中child offset。format 1.1 exact rerank、预算零
+I/O拒绝、相邻页extent、route损坏、buffered/external canonical及format 1.0兼容测试均保持通过。
+workspace all-features strict Clippy、架构与正式文档门禁通过；物理HDD和原生x86-64/ARM64性能门禁
+仍由ADR-0129管理，未由软件测试关闭。

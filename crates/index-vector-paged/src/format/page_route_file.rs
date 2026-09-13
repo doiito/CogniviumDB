@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use cognivium_common::{ResourceBudget, Result, StableError, checksum};
@@ -12,7 +12,7 @@ use super::bytes::{
     SliceReader, overwrite_u32, put_u16, put_u32, put_u64, read_source, tenant_digest,
 };
 use super::data::PageFence;
-use super::page_route::{DecodedRouteNode, RouteNodeEntry, decode_route_node};
+use super::page_route::{DecodedRouteNode, RouteNodeEntry, RouteNodeKind, decode_route_node};
 use super::page_route_stream::RouteStreamWriter;
 use super::{corrupt, incompatible, limit};
 
@@ -68,14 +68,15 @@ impl PageRouteIndex {
         self.summary
     }
 
-    pub(crate) fn locate(
+    pub(crate) fn locate<'a>(
         &self,
         tenant: &TenantId,
         location: RouteLocation,
-        candidates: &[ResourceId],
+        candidates: &'a [ResourceId],
         budget: &mut ResourceBudget,
         metrics: &PagedVectorMetrics,
-    ) -> Result<Vec<(ResourceId, PageFence)>> {
+        mut visitor: impl FnMut(&'a ResourceId, &PageFence) -> Result<()>,
+    ) -> Result<()> {
         validate_route_location(location, self.source.len())?;
         if candidates
             .windows(2)
@@ -84,7 +85,7 @@ impl PageRouteIndex {
             return Err(corrupt("route candidates are not strictly ordered"));
         }
         if candidates.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let tenant_digest = tenant_digest(tenant.as_str());
         let root = NodeLocator {
@@ -93,34 +94,36 @@ impl PageRouteIndex {
             level: location.height - 1,
             crc32: None,
         };
-        let mut pending = vec![(root, candidates.to_vec())];
+        let mut pending = vec![(root, 0..candidates.len())];
         let mut visited = std::collections::BTreeSet::new();
-        let mut found = Vec::new();
-        while let Some((locator, keys)) = pending.pop() {
+        while let Some((locator, candidate_range)) = pending.pop() {
             if !visited.insert(locator) {
                 return Err(corrupt("route tree aliases or cycles through one node"));
             }
             let node = self.load_node(tenant_digest, location, locator, budget, metrics)?;
-            let mut children = BTreeMap::<NodeLocator, Vec<ResourceId>>::new();
-            for key in keys {
-                match node.route(&key) {
-                    Some(RouteNodeEntry::Leaf(fence)) => found.push((key, fence.clone())),
-                    Some(RouteNodeEntry::Internal(child)) => {
-                        let child_locator = NodeLocator {
-                            offset: child.child_offset,
-                            bytes: child.child_bytes,
-                            level: child.child_level,
-                            crc32: Some(child.child_crc32),
-                        };
-                        children.entry(child_locator).or_default().push(key);
+            match node.kind {
+                RouteNodeKind::Leaf => {
+                    for index in candidate_range {
+                        match node.route(&candidates[index]) {
+                            Some(RouteNodeEntry::Leaf(fence)) => {
+                                visitor(&candidates[index], fence)?;
+                            }
+                            Some(RouteNodeEntry::Internal(_)) => {
+                                return Err(corrupt("route leaf contains an internal child"));
+                            }
+                            None => {}
+                        }
                     }
-                    None => {}
+                }
+                RouteNodeKind::Internal => {
+                    let children = internal_child_ranges(&node, candidates, candidate_range)?;
+                    // The task stack is LIFO. Reverse insertion makes the next
+                    // pop the lowest child offset and preserves forward HDD I/O.
+                    pending.extend(children.into_iter().rev());
                 }
             }
-            pending.extend(children.into_iter());
         }
-        found.sort_by(|left, right| left.0.cmp(&right.0));
-        Ok(found)
+        Ok(())
     }
 
     fn load_node(
@@ -154,6 +157,49 @@ impl PageRouteIndex {
         metrics.record_route_node_verified();
         Ok(node)
     }
+}
+
+fn internal_child_ranges(
+    node: &DecodedRouteNode,
+    candidates: &[ResourceId],
+    candidate_range: Range<usize>,
+) -> Result<Vec<(NodeLocator, Range<usize>)>> {
+    let mut children = Vec::new();
+    let mut active = None::<(NodeLocator, Range<usize>)>;
+    for index in candidate_range {
+        let locator = match node.route(&candidates[index]) {
+            Some(RouteNodeEntry::Internal(child)) => Some(NodeLocator {
+                offset: child.child_offset,
+                bytes: child.child_bytes,
+                level: child.child_level,
+                crc32: Some(child.child_crc32),
+            }),
+            Some(RouteNodeEntry::Leaf(_)) => {
+                return Err(corrupt("route internal node contains a leaf fence"));
+            }
+            None => None,
+        };
+        match (active.take(), locator) {
+            (Some((current, mut range)), Some(next)) if current == next => {
+                range.end = index + 1;
+                active = Some((current, range));
+            }
+            (Some(current), Some(next)) => {
+                if current.0 >= next {
+                    return Err(corrupt("route child tasks are not physically ordered"));
+                }
+                children.push(current);
+                active = Some((next, index..index + 1));
+            }
+            (None, Some(next)) => active = Some((next, index..index + 1)),
+            (Some(current), None) => children.push(current),
+            (None, None) => {}
+        }
+    }
+    if let Some(active) = active {
+        children.push(active);
+    }
+    Ok(children)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -336,6 +382,7 @@ pub(crate) fn encode_page_route_header(
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
@@ -347,6 +394,7 @@ mod tests {
     struct CountingSource {
         bytes: Vec<u8>,
         calls: AtomicU64,
+        offsets: Mutex<Vec<u64>>,
     }
 
     impl ArtifactByteSource for CountingSource {
@@ -356,6 +404,7 @@ mod tests {
 
         fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
             self.calls.fetch_add(1, Ordering::Relaxed);
+            self.offsets.lock().unwrap().push(offset);
             let start = offset as usize;
             let end = start.saturating_add(output.len());
             output.copy_from_slice(
@@ -456,33 +505,65 @@ mod tests {
             .collect::<Vec<_>>();
         let build = build_page_routes(&fences, 16 * 1024).unwrap();
         let location = build.locations[0].1;
+        let expected_nodes = build.summary.node_count;
         let source = Arc::new(CountingSource {
             bytes: build.bytes,
             calls: AtomicU64::new(0),
+            offsets: Mutex::new(Vec::new()),
         });
         let index = PageRouteIndex::open(source.clone(), 16 * 1024).unwrap();
         let tenant = TenantId::parse(tenant).unwrap();
-        let candidates = [1_u64, 2, 3, 4, 5, 3_999, 7_999]
-            .into_iter()
-            .map(|value| ResourceId::parse(format!("resource-{value:06}")).unwrap())
-            .collect::<Vec<_>>();
+        let mut candidates = vec![ResourceId::parse("aaa").unwrap()];
+        candidates.extend(
+            (0..8_000_u64).map(|value| ResourceId::parse(format!("resource-{value:06}")).unwrap()),
+        );
+        candidates.push(ResourceId::parse("zzz").unwrap());
+        let root_start = location.root_offset as usize;
+        let root_end = root_start + location.root_bytes as usize;
+        let root = decode_route_node(
+            &source.bytes[root_start..root_end],
+            tenant_digest(tenant.as_str()),
+            16 * 1024,
+        )
+        .unwrap();
+        let expected_first_child = match root.route(&candidates[1]).unwrap() {
+            RouteNodeEntry::Internal(child) => child.child_offset,
+            RouteNodeEntry::Leaf(_) => panic!("multi-layer fixture root must be internal"),
+        };
         let metrics = PagedVectorMetrics::default();
         let mut budget = ResourceBudget::new(
             candidates.len(),
             u64::MAX,
             Deadline::after(Duration::from_secs(10)),
         );
-        let found = index
-            .locate(&tenant, location, &candidates, &mut budget, &metrics)
+        let mut found = Vec::new();
+        index
+            .locate(
+                &tenant,
+                location,
+                &candidates,
+                &mut budget,
+                &metrics,
+                |resource, fence| {
+                    found.push((resource.as_str().to_owned(), fence.data_offset));
+                    Ok(())
+                },
+            )
             .unwrap();
-        assert_eq!(found.len(), candidates.len());
+        assert_eq!(found.len(), candidates.len() - 2);
+        assert!(found.windows(2).all(|pair| pair[0].0 < pair[1].0));
         assert!(source.calls.load(Ordering::Relaxed) < candidates.len() as u64);
         let metrics = metrics.snapshot();
         assert_eq!(metrics.route_read_calls, metrics.route_nodes_verified);
+        assert_eq!(metrics.route_nodes_verified, expected_nodes);
         assert_eq!(
             metrics.route_read_calls + 1,
             source.calls.load(Ordering::Relaxed)
         );
         assert!(metrics.route_read_bytes > 0);
+        let offsets = source.offsets.lock().unwrap();
+        assert_eq!(offsets[0], 0, "open must read the file header first");
+        assert_eq!(offsets[1], location.root_offset);
+        assert_eq!(offsets[2], expected_first_child);
     }
 }

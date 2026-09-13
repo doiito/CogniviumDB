@@ -214,6 +214,9 @@ pub(crate) fn rerank_query_scratch_bytes(
         .directory_leaf_bytes
         .checked_mul(2)
         .ok_or_else(|| contract("paged vector rerank route memory overflow"))?;
+    // Per candidate: one owned base ID; in the worst one-page-per-candidate
+    // shape, one first and one last fence ID. Page target sets borrow the base
+    // IDs and route tasks store only index ranges plus fixed-size locators.
     let candidate_work = candidates
         .checked_mul(MAX_STRING_BYTES.saturating_mul(3).saturating_add(512))
         .ok_or_else(|| contract("paged vector rerank candidate memory overflow"))?;
