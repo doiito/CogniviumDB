@@ -85,9 +85,13 @@ pub fn plan_locator_scratch(
             "retention locator scratch exceeds its configured file limit",
         ));
     }
+    let cursor_memory_bytes = config
+        .maximum_block_bytes
+        .checked_add(MAX_KEY_BYTES)
+        .ok_or_else(|| limit("retention locator scratch cursor memory overflow"))?;
     Ok(LocatorScratchPlan {
         maximum_file_bytes,
-        cursor_memory_bytes: config.maximum_block_bytes,
+        cursor_memory_bytes,
     })
 }
 
@@ -335,6 +339,45 @@ pub(super) fn encode_locator(locator: &DataPageLocator) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+pub(super) fn decode_locator(bytes: &[u8], offset: usize) -> Result<(DataPageLocator, usize)> {
+    let tail = bytes
+        .get(offset..)
+        .ok_or_else(|| corrupt("retention locator scratch entry offset is invalid"))?;
+    let mut read = Reader::new(tail);
+    let first_bytes = read.usize_u32()?;
+    let last_bytes = read.usize_u32()?;
+    let data_offset = read.u64()?;
+    let page_bytes = read.u32()?;
+    let ordinal = read.u64()?;
+    let record_count = read.u32()?;
+    let page_crc = read.u32()?;
+    if read.u32()? != 0
+        || first_bytes == 0
+        || first_bytes > MAX_KEY_BYTES
+        || last_bytes == 0
+        || last_bytes > MAX_KEY_BYTES
+    {
+        return Err(corrupt("retention locator scratch entry header is invalid"));
+    }
+    let first_key = read.take(first_bytes)?.to_vec();
+    let last_key = read.take(last_bytes)?.to_vec();
+    let consumed = read.position();
+    let locator = DataPageLocator {
+        first_key,
+        last_key,
+        offset: data_offset,
+        bytes: page_bytes,
+        ordinal,
+        record_count,
+        page_crc,
+    };
+    encode_locator(&locator)?;
+    let next = offset
+        .checked_add(consumed)
+        .ok_or_else(|| corrupt("retention locator scratch entry end overflow"))?;
+    Ok((locator, next))
+}
+
 fn verify_crc(bytes: &[u8], expected: usize) -> Result<()> {
     if bytes.len() != expected {
         return Err(corrupt(
@@ -432,6 +475,9 @@ impl<'a> Reader<'a> {
     }
     fn remaining_nonzero(&self) -> bool {
         self.bytes[self.at..].iter().any(|byte| *byte != 0)
+    }
+    fn position(&self) -> usize {
+        self.at
     }
 }
 

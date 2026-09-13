@@ -61,7 +61,10 @@ fn plan_is_checked_and_covers_one_worst_case_block_per_page() {
     };
     let plan = plan_locator_scratch(&data, config()).unwrap();
     assert!(plan.maximum_file_bytes > 10 * 64 * 1024);
-    assert_eq!(plan.cursor_memory_bytes, config().maximum_block_bytes);
+    assert_eq!(
+        plan.cursor_memory_bytes,
+        config().maximum_block_bytes + crate::format::MAX_KEY_BYTES
+    );
     let mut insufficient = config();
     insufficient.maximum_file_bytes = plan.maximum_file_bytes - 1;
     assert!(plan_locator_scratch(&data, insufficient).is_err());

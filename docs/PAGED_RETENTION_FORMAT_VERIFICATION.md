@@ -54,7 +54,10 @@
 - locator scratch已完成固定128-byte header、64-byte block header、40-byte locator entry和128-byte footer格式，
   各结构独立CRC，footer绑定DataPlan及locator流BLAKE3。checked计划以最坏一页一块计算workspace容量上界；
   `LocatorScratchEmitter`在source消费前持有父内存block reservation，只做顺序写，支持多块/空流/single-use，
-  并在data source两次观察不一致时失败。可重开source/cursor尚未实现，因此尚未替代生产tree输入。
+  并在data source两次观察不一致时失败。`LocatorScratchSource`固定读取header/footer后，每次cursor在首次block I/O前
+  独立预留最大块加上一份跨块末键内存；逐块验证CRC、ordinal、data offset、完整键序、计数与全流BLAKE3，只有
+  到footer才报告complete。并发cursor竞争同一父账户，drop后归零；scratch与内存locator source产生完全相同的
+  tree plan和最终tree bytes。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -78,7 +81,7 @@ git diff --check
 - `.tree`批量target分组与同child去重读取；
 - 父内存准入后的相邻data range coalescing及Provider/backend细分receipt；
 - 四个文件对的跨表派生关系证明及Provider级`FullArtifact`聚合；
-- locator scratch可重开source/cursor、tree字节差分及共通workspace生命周期编排；
+- locator scratch与共通workspace的容量、故障和删除生命周期编排；
 - 四表generation、external build、ArtifactStore发布、父内存/I/O/容量治理；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。
