@@ -108,6 +108,8 @@ flowchart TB
 
 DurableLog 负责 append、scan、seal 和 sync，只理解版本化 commit envelope。StorageEngine 负责 snapshot、prepare、publish 和 checkpoint；prepare 不可见，只有 durable receipt 产生后才能 publish。PolicyEvaluator 负责编译安全上下文、权威授权和输出复核。Clock、Digest、ObjectStore 通过接口注入，测试使用确定性实现。
 
+Engine 的长期业务状态按 [ADR-0113](adr/0113-disk-authoritative-engine-state.md) 迁入磁盘 authority port。组合根内存只允许保留受父预算治理的活动 control/window；point、batch、history 和 scan 通过带 tenant、snapshot、范围、row/byte budget 与 deadline 的窄接口访问，禁止重新引入全历史 HashMap 或无界 `Vec`。迁移完成前，现有内存 State 仅是兼容实现，不是容量架构。
+
 ~~~rust
 pub trait StorageEngine: Send + Sync {
     fn snapshot(&self, seq: CommitSeq) -> Result<Box<dyn SnapshotReader>>;
