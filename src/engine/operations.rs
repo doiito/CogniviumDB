@@ -131,6 +131,7 @@ impl Database {
         let artifact_load_memory = self.artifact_store.load_memory_snapshot();
         let artifact_capacity = self.artifact_store.capacity_snapshot();
         let recovery_pack_capacity = self.recovery_pack_capacity.snapshot();
+        let recovery_pack_namespace = self.recovery_pack_namespace.snapshot();
         let index_provider_memory = self.index_memory.snapshot();
         let paged_vector_query_memory = self.paged_vector_query_memory.snapshot();
         let paged_vector_io = self.paged_vector_metrics.snapshot();
@@ -352,6 +353,19 @@ impl Database {
                 .last_growth_required_bytes,
             recovery_pack_capacity_max_growth_required_bytes: recovery_pack_capacity
                 .max_growth_required_bytes,
+            recovery_pack_inventory_scan_passes_total: recovery_pack_namespace
+                .inventory_scan_passes,
+            recovery_pack_inventory_entries_total: recovery_pack_namespace.inventory_entries,
+            recovery_pack_inventory_quanta_total: recovery_pack_namespace.inventory_quanta,
+            recovery_pack_reconcile_validation_passes_total: recovery_pack_namespace
+                .reconcile_validation_passes,
+            recovery_pack_reconcile_mutation_passes_total: recovery_pack_namespace
+                .reconcile_mutation_passes,
+            recovery_pack_reconcile_entries_total: recovery_pack_namespace.reconcile_entries,
+            recovery_pack_reconcile_quanta_total: recovery_pack_namespace.reconcile_quanta,
+            recovery_pack_verified_opens_total: recovery_pack_namespace.verified_opens,
+            recovery_pack_namespace_admission_failures_total: recovery_pack_namespace
+                .admission_failures,
             index_rebuild_pending,
             index_rebuild_oldest_lag,
             ready: self.is_ready(),
@@ -545,6 +559,7 @@ impl Database {
             &expected,
             self.resource_governor.device_io(),
             &self.page_codecs,
+            Some(&self.recovery_pack_namespace),
         )
     }
 
@@ -573,6 +588,7 @@ impl Database {
                 self.resource_governor.device_io(),
                 &self.page_codecs,
                 &self.recovery_pack_capacity,
+                &self.recovery_pack_namespace,
             )?;
             let anchor = recovery_pack::anchor_from_descriptor(&published.descriptor)?;
             let publication = wal.advance_retention(anchor)?;
@@ -582,6 +598,7 @@ impl Database {
                 Some(&published.descriptor),
                 self.resource_governor.device_io(),
                 cognivium_resource_governor::IoContext::maintenance(),
+                &self.recovery_pack_namespace,
             )
             .unwrap_or_else(|_| cognivium_recovery_pack_local::ReclaimReport {
                 pending_files: 1,

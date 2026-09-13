@@ -45,7 +45,9 @@ use cognivium_query::{
     PhysicalPlanner, PredicateOperator, QueryStatistics, RelationshipAccessStrategy,
     RelationshipKind, RelationshipSeekCandidate, StatisticsProvider, StatisticsSource,
 };
-use cognivium_recovery_pack_local::{RecoveryPackCapacityCounters, RecoveryPackConfig};
+use cognivium_recovery_pack_local::{
+    RecoveryPackCapacityCounters, RecoveryPackConfig, RecoveryPackNamespaceCounters,
+};
 use cognivium_resource_governor::{IoContext, ResourceGovernor, ResourceGovernorConfig};
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
@@ -358,6 +360,15 @@ pub struct MetricsSnapshot {
     pub recovery_pack_capacity_rejections_total: u64,
     pub recovery_pack_capacity_last_growth_required_bytes: u64,
     pub recovery_pack_capacity_max_growth_required_bytes: u64,
+    pub recovery_pack_inventory_scan_passes_total: u64,
+    pub recovery_pack_inventory_entries_total: u64,
+    pub recovery_pack_inventory_quanta_total: u64,
+    pub recovery_pack_reconcile_validation_passes_total: u64,
+    pub recovery_pack_reconcile_mutation_passes_total: u64,
+    pub recovery_pack_reconcile_entries_total: u64,
+    pub recovery_pack_reconcile_quanta_total: u64,
+    pub recovery_pack_verified_opens_total: u64,
+    pub recovery_pack_namespace_admission_failures_total: u64,
     pub index_rebuild_pending: usize,
     pub index_rebuild_oldest_lag: u64,
     pub ready: bool,
@@ -525,6 +536,7 @@ pub struct Database {
     wal_health: cognivium_wal::WalHealth,
     recovery_stats: RecoveryStats,
     recovery_pack_capacity: RecoveryPackCapacityCounters,
+    recovery_pack_namespace: Arc<RecoveryPackNamespaceCounters>,
     resource_governor: ResourceGovernor,
     page_codecs: PageCodecRuntime,
     device_io_runtime: DatabaseRuntime,
@@ -627,8 +639,10 @@ impl Database {
                 .map_err(resource_error)?,
         )
         .map_err(resource_error)?;
+        let recovery_pack_namespace = Arc::new(RecoveryPackNamespaceCounters::default());
         let mut proof =
-            recovery::RecoveryProof::new_with_codecs(&config.recovery, page_codecs.clone())?;
+            recovery::RecoveryProof::new_with_codecs(&config.recovery, page_codecs.clone())?
+                .with_namespace_counters(recovery_pack_namespace.clone());
         let column_codecs = Arc::new(ColumnCodecRegistry::with_builtins_and_page_codecs(
             page_codecs.clone(),
         ));
@@ -707,6 +721,7 @@ impl Database {
             active_pack.as_ref(),
             resource_governor.device_io(),
             cognivium_resource_governor::IoContext::maintenance(),
+            &recovery_pack_namespace,
         )?;
         let wal_reclaim = wal.reconcile_unreferenced_segments()?;
         if !has_format {
@@ -829,6 +844,7 @@ impl Database {
             wal_health,
             recovery_stats,
             recovery_pack_capacity: RecoveryPackCapacityCounters::default(),
+            recovery_pack_namespace,
             resource_governor,
             page_codecs,
             device_io_runtime: runtime,

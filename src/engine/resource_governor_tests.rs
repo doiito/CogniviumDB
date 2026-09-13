@@ -604,6 +604,11 @@ fn recovery_pack_capacity_rejection_keeps_wal_anchor_and_retries() {
         1
     );
     assert!(completed.recovery_pack_growth_capacity_admissions_total > 0);
+    assert_eq!(completed.recovery_pack_inventory_scan_passes_total, 1);
+    assert!(completed.recovery_pack_inventory_quanta_total >= 1);
+    assert!(completed.recovery_pack_verified_opens_total >= 1);
+    assert_eq!(completed.recovery_pack_reconcile_validation_passes_total, 1);
+    assert_eq!(completed.recovery_pack_reconcile_mutation_passes_total, 1);
     assert_eq!(
         completed
             .resource_governor

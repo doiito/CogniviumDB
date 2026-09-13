@@ -75,6 +75,7 @@ fn capacity_rejection_precedes_namespace_and_growth_retries_after_release() {
     let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
     let codecs = codec_runtime(16 * 1024 * 1024);
     let counters = RecoveryPackCapacityCounters::default();
+    let namespace_counters = RecoveryPackNamespaceCounters::default();
     let held = governor
         .reserve_capacity(u64::MAX, u64::MAX - 1, 0)
         .unwrap();
@@ -84,7 +85,8 @@ fn capacity_rejection_precedes_namespace_and_growth_retries_after_release() {
         &RecoveryPackConfig::default(),
         1,
         RecoveryPackResources::new(&governor, IoContext::maintenance(), &codecs)
-            .with_capacity_counters(&counters),
+            .with_capacity_counters(&counters)
+            .with_namespace_counters(&namespace_counters),
         |_| {
             consumed = true;
             Ok(())
@@ -113,7 +115,8 @@ fn capacity_rejection_precedes_namespace_and_growth_retries_after_release() {
         &config,
         1,
         RecoveryPackResources::new(&governor, IoContext::maintenance(), &codecs)
-            .with_capacity_counters(&counters),
+            .with_capacity_counters(&counters)
+            .with_namespace_counters(&namespace_counters),
         |sink| {
             growth_owner = Some(
                 governor
@@ -154,7 +157,8 @@ fn capacity_rejection_precedes_namespace_and_growth_retries_after_release() {
         &config,
         1,
         RecoveryPackResources::new(&governor, IoContext::maintenance(), &codecs)
-            .with_capacity_counters(&counters),
+            .with_capacity_counters(&counters)
+            .with_namespace_counters(&namespace_counters),
         |sink| sink(1, &payload),
     )
     .unwrap();
@@ -166,6 +170,7 @@ fn capacity_rejection_precedes_namespace_and_growth_retries_after_release() {
         1
     );
     assert!(counters.snapshot().growth_admissions > 0);
+    assert_eq!(namespace_counters.snapshot().inventory_scan_passes, 2);
     assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
 }
 

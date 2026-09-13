@@ -2,7 +2,8 @@
 use super::*;
 use cognivium_common::StableError;
 use cognivium_recovery_pack_local::{
-    PackDescriptor, PublishedPack, RecoveryPackConfig, RecoveryPackResources,
+    PackDescriptor, PublishedPack, RecoveryPackConfig, RecoveryPackNamespaceCounters,
+    RecoveryPackResources,
 };
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use cognivium_wal::WalRetentionAnchor;
@@ -147,7 +148,7 @@ pub(super) fn publish(
 }
 
 pub(super) fn provider_error(error: StableError) -> Error {
-    if error.code == "DEVICE_CAPACITY" {
+    if error.code == "DEVICE_CAPACITY" || (error.retryable && error.code.starts_with("IO_")) {
         Error::Backpressure {
             code: error.code,
             message: error.message,
@@ -166,13 +167,15 @@ pub(super) fn reconcile(
     descriptor: Option<&PackDescriptor>,
     device_io: &DeviceIoGovernor,
     context: IoContext,
+    counters: &RecoveryPackNamespaceCounters,
 ) -> Result<cognivium_recovery_pack_local::ReclaimReport> {
-    cognivium_recovery_pack_local::reconcile_with_governor(
+    cognivium_recovery_pack_local::reconcile_with_governor_and_counters(
         &directory(database_dir),
         descriptor.map(|value| value.file_name.as_str()),
         config,
         device_io,
         context,
+        counters,
     )
     .map_err(provider_error)
 }

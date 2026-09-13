@@ -1,71 +1,31 @@
-use crate::{
-    RecoveryPackConfig,
-    format::{corrupt, io_error, limit},
-};
+use crate::{RecoveryPackConfig, format::corrupt};
 use cognivium_common::Result;
-use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::metadata_operation};
-use std::{
-    collections::BTreeSet,
-    fs::{self, File, OpenOptions},
-    path::{Path, PathBuf},
-};
-
-pub struct Inventory {
-    pub next_id: u64,
-}
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
+use std::path::{Path, PathBuf};
 
 pub fn prepare(
     directory: &Path,
     config: &RecoveryPackConfig,
     governor: &DeviceIoGovernor,
     context: IoContext,
-) -> Result<(Inventory, bool)> {
-    let created = if directory.try_exists().map_err(io_error)? {
+    counters: Option<&crate::RecoveryPackNamespaceCounters>,
+) -> Result<(crate::namespace::Inventory, bool)> {
+    let created = if crate::namespace::path_exists(directory, governor, context, counters)? {
         false
     } else {
         let parent = directory
             .parent()
             .ok_or_else(|| corrupt("recovery directory has no parent"))?;
-        ensure_directory(parent)?;
-        metadata_operation(governor, context, || fs::create_dir(directory))
-            .map_err(crate::format::governed_io_error)?;
-        sync_directory(parent, governor, context)?;
+        crate::namespace::ensure_directory(parent, governor, context, counters)?;
+        crate::namespace::create_directory(directory, governor, context, counters)?;
+        sync_directory(parent, governor, context, counters)?;
         true
     };
-    ensure_directory(directory)?;
-    let mut entries = 0usize;
-    let mut ids = BTreeSet::new();
-    for entry in fs::read_dir(directory).map_err(io_error)? {
-        let entry = entry.map_err(io_error)?;
-        entries = entries
-            .checked_add(1)
-            .ok_or_else(|| limit("directory entry overflow"))?;
-        if entries
-            .checked_add(2)
-            .is_none_or(|needed| needed > config.max_directory_entries)
-        {
-            return Err(limit("recovery directory lacks two publication entries"));
-        }
-        if !entry.file_type().map_err(io_error)?.is_file() {
-            return Err(corrupt("recovery directory entries must be regular files"));
-        }
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| corrupt("non-UTF-8 recovery filename"))?;
-        if let Some(id) = parse_pack_name(&name) {
-            ids.insert(id);
-        } else if !is_temporary(&name) {
-            return Err(corrupt("unrecognized recovery directory entry"));
-        }
-    }
-    let next_id = ids
-        .last()
-        .copied()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or_else(|| limit("recovery pack id exhausted"))?;
-    Ok((Inventory { next_id }, created))
+    crate::namespace::ensure_directory(directory, governor, context, counters)?;
+    Ok((
+        crate::namespace::inventory(directory, config, governor, context, counters)?,
+        created,
+    ))
 }
 
 pub fn pack_name(id: u64) -> String {
@@ -96,41 +56,11 @@ pub fn descriptor_path(directory: &Path, name: &str) -> Result<PathBuf> {
     parse_pack_name(name).ok_or_else(|| corrupt("noncanonical recovery pack name"))?;
     Ok(directory.join(name))
 }
-pub fn open_regular(path: &Path, writable: bool) -> Result<File> {
-    let before = fs::symlink_metadata(path).map_err(io_error)?;
-    if !before.file_type().is_file() {
-        return Err(corrupt("recovery pack is not a regular file"));
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .write(writable)
-        .open(path)
-        .map_err(io_error)?;
-    let after = file.metadata().map_err(io_error)?;
-    if !after.file_type().is_file() {
-        return Err(corrupt("opened recovery pack is not regular"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
-            return Err(corrupt("recovery pack identity changed while opening"));
-        }
-    }
-    Ok(file)
-}
-pub fn ensure_directory(path: &Path) -> Result<()> {
-    if !fs::symlink_metadata(path)
-        .map_err(io_error)?
-        .file_type()
-        .is_dir()
-    {
-        return Err(corrupt("recovery path is not a real directory"));
-    }
-    Ok(())
-}
-pub fn sync_directory(path: &Path, governor: &DeviceIoGovernor, context: IoContext) -> Result<()> {
-    ensure_directory(path)?;
-    metadata_operation(governor, context, || File::open(path)?.sync_all())
-        .map_err(crate::format::governed_io_error)
+pub fn sync_directory(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    counters: Option<&crate::RecoveryPackNamespaceCounters>,
+) -> Result<()> {
+    crate::namespace::sync_directory(path, governor, context, counters)
 }

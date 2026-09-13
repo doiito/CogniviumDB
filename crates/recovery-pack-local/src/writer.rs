@@ -155,7 +155,12 @@ fn publish_inner(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    files::ensure_directory(parent)?;
+    crate::namespace::ensure_directory(
+        parent,
+        resources.device_io,
+        resources.context,
+        resources.namespace_counters,
+    )?;
     let namespace_capacity = reserve_namespace(
         parent,
         config.capacity_emergency_reserve_bytes,
@@ -163,8 +168,13 @@ fn publish_inner(
         resources.context,
         resources.capacity_counters,
     )?;
-    let (inventory, created) =
-        files::prepare(directory, config, resources.device_io, resources.context)?;
+    let (inventory, created) = files::prepare(
+        directory,
+        config,
+        resources.device_io,
+        resources.context,
+        resources.namespace_counters,
+    )?;
     if created {
         hooks.hit(FaultPoint::DirectoryCreated)?;
     }
@@ -235,7 +245,12 @@ fn publish_inner(
     .map_err(format::governed_io_error)?;
     hooks.hit(FaultPoint::TemporaryRemoved)?;
     hooks.hit(FaultPoint::BeforeDirectorySync)?;
-    files::sync_directory(directory, resources.device_io, resources.context)?;
+    files::sync_directory(
+        directory,
+        resources.device_io,
+        resources.context,
+        resources.namespace_counters,
+    )?;
     hooks.hit(FaultPoint::DirectorySynced)?;
     drop(namespace_capacity);
     Ok(PublishedPack {

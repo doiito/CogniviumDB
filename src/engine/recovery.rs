@@ -3,7 +3,8 @@ use super::*;
 use cognivium_common::{StableError, ordinal_proof::OrdinalProofTable, stream_io::DigestWriter};
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_recovery_pack_local::{
-    PackDescriptor, RecoveryPackCapacityCounters, RecoveryPackCodecUsage, RecoveryPackResources,
+    PackDescriptor, RecoveryPackCapacityCounters, RecoveryPackCodecUsage,
+    RecoveryPackNamespaceCounters, RecoveryPackResources,
 };
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use cognivium_storage_api::{SnapshotReader, SnapshotRow};
@@ -75,6 +76,7 @@ pub(super) struct RecoveryProof {
     canonical_bytes: u64,
     budget: usize,
     page_codecs: PageCodecRuntime,
+    namespace_counters: Option<Arc<RecoveryPackNamespaceCounters>>,
 }
 
 impl RecoveryProof {
@@ -93,7 +95,13 @@ impl RecoveryProof {
             canonical_bytes: 0,
             budget: config.proof_budget_bytes,
             page_codecs,
+            namespace_counters: None,
         })
+    }
+
+    pub fn with_namespace_counters(mut self, counters: Arc<RecoveryPackNamespaceCounters>) -> Self {
+        self.namespace_counters = Some(counters);
+        self
     }
 
     fn fingerprint(&mut self, record: &DurableRecord) -> Result<[u8; 32]> {
@@ -176,11 +184,16 @@ impl RecoveryProof {
         })?;
         let mut prefix = OrdinalProofTable::new(remaining).map_err(proof_error)?;
         let page_codecs = self.page_codecs.clone();
+        let namespace_counters = self.namespace_counters.clone();
+        let mut resources = RecoveryPackResources::new(device_io, context, &page_codecs);
+        if let Some(counters) = namespace_counters.as_deref() {
+            resources = resources.with_namespace_counters(counters);
+        }
         let inspection = recovery_pack::visit(
             database_dir,
             &config.pack,
             &descriptor,
-            RecoveryPackResources::new(device_io, context, &page_codecs),
+            resources,
             |physical_seq, payload| {
                 let record = decode_pack_record(physical_seq, payload)?;
                 let digest = self.fingerprint(&record)?;
@@ -347,15 +360,20 @@ impl RecoveryProof {
         let mut state = State::default();
         if let Some(descriptor) = self.pack.clone() {
             let page_codecs = self.page_codecs.clone();
+            let namespace_counters = self.namespace_counters.clone();
+            let mut resources = RecoveryPackResources::new(
+                wal.device_io(),
+                IoContext::commit_recovery(),
+                &page_codecs,
+            );
+            if let Some(counters) = namespace_counters.as_deref() {
+                resources = resources.with_namespace_counters(counters);
+            }
             let inspection = recovery_pack::visit(
                 &config.data_dir,
                 &config.recovery.pack,
                 &descriptor,
-                RecoveryPackResources::new(
-                    wal.device_io(),
-                    IoContext::commit_recovery(),
-                    &page_codecs,
-                ),
+                resources,
                 |physical_seq, payload| {
                     let record = decode_pack_record(physical_seq, payload)?;
                     let digest = self.fingerprint(&record)?;
@@ -470,16 +488,21 @@ pub(super) fn visit_validated_records(
     device_io: &DeviceIoGovernor,
     context: IoContext,
     page_codecs: &PageCodecRuntime,
+    namespace_counters: Option<&RecoveryPackNamespaceCounters>,
     mut visitor: impl FnMut(DurableRecord) -> Result<()>,
 ) -> Result<()> {
     let mut next_seq = 1_u64;
     if let Some(anchor) = &expected.retention_anchor {
         let descriptor = recovery_pack::descriptor_from_anchor(anchor)?;
+        let mut resources = RecoveryPackResources::new(device_io, context, page_codecs);
+        if let Some(counters) = namespace_counters {
+            resources = resources.with_namespace_counters(counters);
+        }
         recovery_pack::visit(
             &config.data_dir,
             &config.recovery.pack,
             &descriptor,
-            RecoveryPackResources::new(device_io, context, page_codecs),
+            resources,
             |physical_seq, payload| {
                 if physical_seq != next_seq {
                     return Err(corrupt_message("recovery history contains a sequence gap"));
@@ -525,6 +548,7 @@ pub(super) fn publish_checkpoint_pack(
     device_io: &DeviceIoGovernor,
     page_codecs: &PageCodecRuntime,
     capacity_counters: &RecoveryPackCapacityCounters,
+    namespace_counters: &Arc<RecoveryPackNamespaceCounters>,
 ) -> Result<cognivium_recovery_pack_local::PublishedPack> {
     if expected.head == 0 {
         return Err(Error::InvalidInput(
@@ -536,7 +560,8 @@ pub(super) fn publish_checkpoint_pack(
         &config.recovery.pack,
         expected.head,
         RecoveryPackResources::new(device_io, IoContext::maintenance(), page_codecs)
-            .with_capacity_counters(capacity_counters),
+            .with_capacity_counters(capacity_counters)
+            .with_namespace_counters(namespace_counters.as_ref()),
         #[cfg(feature = "fault-injection")]
         config.recovery_pack_faults.clone(),
         |sink| {
@@ -546,6 +571,7 @@ pub(super) fn publish_checkpoint_pack(
                 device_io,
                 IoContext::maintenance(),
                 page_codecs,
+                Some(namespace_counters.as_ref()),
                 |record| {
                     let seq = record.commit_seq();
                     let payload = serde_json::to_vec(&record)?;
@@ -555,7 +581,8 @@ pub(super) fn publish_checkpoint_pack(
         },
     )?;
     let anchor = recovery_pack::anchor_from_descriptor(&published.descriptor)?;
-    let mut proof = RecoveryProof::new_with_codecs(&config.recovery, page_codecs.clone())?;
+    let mut proof = RecoveryProof::new_with_codecs(&config.recovery, page_codecs.clone())?
+        .with_namespace_counters(namespace_counters.clone());
     proof.attach_anchor(
         &config.data_dir,
         &config.recovery,
@@ -578,6 +605,7 @@ pub(super) fn verify_stream(
     expected: &wal::WalSnapshot,
     device_io: &DeviceIoGovernor,
     page_codecs: &PageCodecRuntime,
+    namespace_counters: Option<&RecoveryPackNamespaceCounters>,
 ) -> Result<VerificationReport> {
     let mut state = State::default();
     visit_validated_records(
@@ -586,6 +614,7 @@ pub(super) fn verify_stream(
         device_io,
         IoContext::maintenance(),
         page_codecs,
+        namespace_counters,
         |record| {
             validate_semantic_record(&record)?;
             apply_durable_record(&mut state, record)

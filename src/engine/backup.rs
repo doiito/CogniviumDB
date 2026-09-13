@@ -145,6 +145,7 @@ impl Database {
                 &validation_io,
                 cognivium_resource_governor::IoContext::bulk(),
                 &self.page_codecs,
+                Some(&self.recovery_pack_namespace),
                 |_| Ok(()),
             )
             .map_err(|error| StableError::new("BACKUP_CORRUPT", error.to_string()))

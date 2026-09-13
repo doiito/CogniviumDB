@@ -105,15 +105,30 @@ pub fn visit_with_resources(
             .prepare(key, maximum_decoded)
             .map_err(codec_error)?;
     }
-    files::ensure_directory(directory)?;
+    crate::namespace::ensure_directory(
+        directory,
+        resources.device_io,
+        resources.context,
+        resources.namespace_counters,
+    )?;
     let path = files::descriptor_path(directory, &descriptor.file_name)?;
-    let file = files::open_regular(&path, false)?;
-    if file.metadata().map_err(format::io_error)?.len() != descriptor.bytes {
+    let verified = crate::namespace::verified_open(
+        &path,
+        false,
+        resources.device_io,
+        resources.context,
+        resources.namespace_counters,
+    )?;
+    if verified.bytes != descriptor.bytes {
         return Err(format::corrupt(
             "recovery pack length differs from descriptor",
         ));
     }
-    let governed = GovernedReader::new(file, resources.device_io.clone(), resources.context);
+    let governed = GovernedReader::new(
+        verified.file,
+        resources.device_io.clone(),
+        resources.context,
+    );
     let mut reader = DigestReader::new(BufReader::with_capacity(64 * 1024, governed));
     let mut header_bytes = [0; format::FILE_HEADER_BYTES];
     reader
