@@ -355,17 +355,6 @@ impl Database {
                 "idempotency key, actor and reason are required".into(),
             ));
         }
-        if !matches!(
-            request.new_status,
-            ClaimStatus::Contested
-                | ClaimStatus::Rejected
-                | ClaimStatus::Superseded
-                | ClaimStatus::Expired
-        ) {
-            return Err(Error::InvalidInput(
-                "transition target must be contested, rejected, superseded or expired".into(),
-            ));
-        }
         let _commit_guard = self.lock_commit()?;
         if let Some(response) = self
             .state
@@ -400,22 +389,29 @@ impl Database {
             {
                 return Err(Error::Conflict("claim is already terminal".into()));
             }
+            claim_lifecycle::validate_transition(
+                claim.status,
+                request.new_status,
+                request.superseded_by.as_deref(),
+            )
+            .map_err(|violation| {
+                let message = violation.message(claim.status, request.new_status);
+                if violation == claim_lifecycle::TransitionViolation::IllegalEdge {
+                    Error::Conflict(message)
+                } else {
+                    Error::InvalidInput(message)
+                }
+            })?;
             if request.new_status == ClaimStatus::Superseded {
                 let replacement = request
                     .superseded_by
                     .as_ref()
-                    .ok_or_else(|| Error::InvalidInput("superseded_by is required".into()))?;
-                if replacement == claim_id
-                    || state
-                        .knowledge
-                        .claims
-                        .get(replacement)
-                        .is_none_or(|item| item.tenant_id != tenant)
-                {
-                    return Err(Error::InvalidInput(
-                        "replacement claim must exist in the same tenant".into(),
-                    ));
-                }
+                    .expect("validated superseded transition has replacement");
+                let replacement = state.knowledge.claims.get(replacement).ok_or_else(|| {
+                    Error::InvalidInput("replacement claim must exist in the same tenant".into())
+                })?;
+                claim_lifecycle::validate_replacement(claim, replacement)
+                    .map_err(|violation| Error::InvalidInput(violation.message().into()))?;
             }
         }
         let now = now_millis();

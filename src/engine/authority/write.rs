@@ -85,6 +85,14 @@ pub(in crate::engine) fn append_projection(
                 if current.system_from != *expected_system_from || current.system_to.is_some() {
                     return Err(corrupt_message("claim projection predecessor mismatch"));
                 }
+                claim_lifecycle::validate_transition(
+                    current.status,
+                    *new_status,
+                    superseded_by.as_deref(),
+                )
+                .map_err(|violation| {
+                    corrupt_message(violation.message(current.status, *new_status))
+                })?;
                 mutations.push(closure_mutation(&current, seq)?);
                 let mut next = current;
                 next.status = *new_status;

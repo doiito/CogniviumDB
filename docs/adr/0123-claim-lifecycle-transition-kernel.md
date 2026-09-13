@@ -1,6 +1,6 @@
 # ADR-0123：Claim 生命周期转换内核与冲突解析边界
 
-- 状态：Design accepted；implementation in progress
+- 状态：Implemented；durable conflict relation/batch transition pending
 - 日期：2026-09-13
 - 关联：ADR-0015、0045、0114
 
@@ -87,3 +87,15 @@ batch operation，在单一 WAL/authority/storage commit 中原子关闭全部 C
 - 不把检索时发现的 `(subject, predicate)` 字符串直接宣称为持久冲突图；
 - 不以循环单项提交冒充原子批量撤销；
 - 不为转换状态机引入虚调用、后台线程或全局锁。
+
+## 实现与验证结果
+
+转换内核已作为独立模块接入在线写入、durable replay、authority projection 和 epoch migration
+projector。`Contested -> Verified` 的三代 system-time 版本可从固定磁盘快照查询并在 WAL 重开后
+保持；八类非法 replacement 请求均在 WAL 与 storage head 改变前拒绝。非法 durable self-edge 在
+内存 replay 和磁盘 prepare 中 fail closed，迁移 projector 在产生 closure/replacement row 前拒绝。
+
+2026-09-13 的 all-features 回归通过 175 个库测试（2 个显式介质基准 ignored）、全部 binary、
+integration 和 process/crash 测试；后续完整门禁提交前还会执行 strict Clippy、架构与正式文档
+检查。本结果只关闭生命周期状态机，不把检索期冲突字符串标记为 durable conflict relation，也不
+把单项转换标记为批量原子撤销。

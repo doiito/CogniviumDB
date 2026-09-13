@@ -181,6 +181,14 @@ impl PhysicalProjector {
                 {
                     return Err(corrupt_message("claim migration predecessor is invalid"));
                 }
+                claim_lifecycle::validate_transition(
+                    previous.status,
+                    transition.new_status,
+                    transition.superseded_by.as_deref(),
+                )
+                .map_err(|violation| {
+                    corrupt_message(violation.message(previous.status, transition.new_status))
+                })?;
                 emit_closure(previous, seq, sink)?;
                 let mut value = previous.clone();
                 value.status = transition.new_status;
@@ -350,6 +358,61 @@ fn stable(message: impl Into<String>) -> cognivium_common::StableError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn claim() -> Claim {
+        Claim {
+            id: "claim-1".into(),
+            tenant_id: "tenant-a".into(),
+            subject: "entity:a".into(),
+            predicate: "state".into(),
+            object: TypedValue::String("online".into()),
+            status: ClaimStatus::Verified,
+            valid_from: 0,
+            valid_to: None,
+            system_from: 1,
+            system_to: None,
+            evidence_ids: vec!["evidence-1".into()],
+            confidence: 0.99,
+            text: "entity a is online".into(),
+            embedding: vec![1.0, 0.0],
+            observation_id: "observation-1".into(),
+            attributes: BTreeMap::new(),
+            superseded_by: None,
+        }
+    }
+
+    #[test]
+    fn illegal_transition_emits_neither_closure_nor_replacement_object() {
+        let create = event::encode(MigrationEvent::Claim(claim()), 1).unwrap();
+        let invalid = event::encode(
+            MigrationEvent::ClaimTransition(super::super::event::ClaimTransitionEvent {
+                tenant_id: "tenant-a".into(),
+                claim_id: "claim-1".into(),
+                expected_system_from: 1,
+                new_status: ClaimStatus::Verified,
+                superseded_by: None,
+            }),
+            2,
+        )
+        .unwrap();
+        let mut projector = PhysicalProjector::new(2, [0x5a; 32]).unwrap();
+        let mut output = Vec::new();
+        projector
+            .map(&create, &mut |record| {
+                output.push(record);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(output.len(), 1);
+        assert!(matches!(
+            projector.map(&invalid, &mut |record| {
+                output.push(record);
+                Ok(())
+            }),
+            Err(Error::Corruption { .. })
+        ));
+        assert_eq!(output.len(), 1);
+    }
 
     #[test]
     fn coverage_physical_event_has_an_architecture_stable_golden() {

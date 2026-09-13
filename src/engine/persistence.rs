@@ -356,6 +356,12 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                     reason: format!("transition target {claim_id} version mismatch"),
                 });
             }
+            claim_lifecycle::validate_transition(
+                current.status,
+                *new_status,
+                superseded_by.as_deref(),
+            )
+            .map_err(|violation| corrupt_message(violation.message(current.status, *new_status)))?;
             let before_statistics = claim_statistics_document(&current);
             let previous = state
                 .knowledge

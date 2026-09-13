@@ -215,7 +215,7 @@ fn canonical_body_len<T: Serialize>(value: &T) -> Result<u64> {
     Ok(bytes)
 }
 
-fn encode(event: MigrationEvent, seq: u64) -> Result<SortRecord> {
+pub(super) fn encode(event: MigrationEvent, seq: u64) -> Result<SortRecord> {
     if seq == 0 {
         return Err(corrupt_message("migration event commit sequence is zero"));
     }
