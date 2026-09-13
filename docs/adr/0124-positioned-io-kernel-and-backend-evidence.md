@@ -95,3 +95,14 @@ SIMD 只用于不改变结果字节的计算 kernel。CRC 继续在进程启动�
 - 不在共通内核打开路径、分配业务 payload、做 codec/CRC 或决定 workload priority；
 - 不以 `/tmp`/tmpfs、Virtual Disk、warm page cache 或单样本决定 I/O backend；
 - 不因某架构支持某条 SIMD 指令而跳过 portable self-check 或另一原生架构门禁。
+
+## 实现与本机证据
+
+实现提交 `6cd088f` 已由 Storage 与 Index artifact 生产文件 source 共享内核，Engine 指标公开
+backend calls/interrupts/short-progress，旧 artifact usage JSON 缺失字段时兼容为零。完整结果见
+[Positioned I/O 共通内核验证记录](../POSITIONED_IO_VERIFICATION.md)。
+
+持久 ext4 warm A/B 的 32 KiB、1 MiB 两组各 30 对中，候选相对 wall 配对均值分别为 -0.940% 和
++0.055%，95% 区间上界为 +1.033% 和 +1.661%；结果字节和回执守恒。进程物理读取为零且设备为
+Virtual Disk，因此只保留为共通软件内核回归证据，不关闭任何物理 HDD、`io_uring`、Direct I/O
+或原生双架构门禁。

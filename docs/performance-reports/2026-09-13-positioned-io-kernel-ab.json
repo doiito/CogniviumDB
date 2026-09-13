@@ -1,0 +1,1840 @@
+{
+  "arms": [
+    "previous_inline_loop",
+    "common_positioned_kernel"
+  ],
+  "cases": [
+    {
+      "baseline_run_delay": {
+        "p50_ns": 0,
+        "p95_ns": 0,
+        "p99_ns": 10200,
+        "samples_ns": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          10200,
+          0,
+          0,
+          0
+        ]
+      },
+      "baseline_schedstat": {
+        "execution": {
+          "p50_ns": 0,
+          "p95_ns": 4005200,
+          "p99_ns": 4008700,
+          "samples_ns": [
+            0,
+            3998900,
+            0,
+            0,
+            4000000,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            3999800,
+            0,
+            4005200,
+            0,
+            0,
+            3994700,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            4008700,
+            0,
+            0,
+            4000700,
+            0,
+            0,
+            0
+          ]
+        },
+        "run_delay": {
+          "p50_ns": 0,
+          "p95_ns": 0,
+          "p99_ns": 10200,
+          "samples_ns": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            10200,
+            0,
+            0,
+            0
+          ]
+        },
+        "samples": [
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 3998900,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 4000000,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 3999800,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 4005200,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 3994700,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 4008700,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 4000700,
+            "run_delay_ns": 10200,
+            "timeslices": 1
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          }
+        ],
+        "timeslices": {
+          "p50_ns": 0,
+          "p95_ns": 0,
+          "p99_ns": 1,
+          "samples_ns": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "baseline_wall": {
+        "p50_ns": 803700,
+        "p95_ns": 865500,
+        "p99_ns": 1270600,
+        "samples_ns": [
+          1270600,
+          818900,
+          778900,
+          800400,
+          813200,
+          836000,
+          865500,
+          845900,
+          847800,
+          790300,
+          793000,
+          797000,
+          796800,
+          839300,
+          796900,
+          856300,
+          853300,
+          785200,
+          803700,
+          813500,
+          838100,
+          781900,
+          784600,
+          786200,
+          780100,
+          818500,
+          850500,
+          800300,
+          780000,
+          817700
+        ]
+      },
+      "bytes_per_sample": 33554432,
+      "candidate_receipts": [
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 1024,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        }
+      ],
+      "candidate_relative_cpu_ci95": null,
+      "candidate_relative_wall_ci95": {
+        "lower": -0.03412043400028366,
+        "mean_relative_change": -0.009404991775893363,
+        "replicates": 2000,
+        "upper": 0.010331724009864563
+      },
+      "candidate_run_delay": {
+        "p50_ns": 0,
+        "p95_ns": 0,
+        "p99_ns": 0,
+        "samples_ns": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "candidate_schedstat": {
+        "execution": {
+          "p50_ns": 0,
+          "p95_ns": 4001000,
+          "p99_ns": 4007200,
+          "samples_ns": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            4001000,
+            0,
+            0,
+            3998800,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            4007200,
+            0,
+            0,
+            3992700,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            3980300,
+            0
+          ]
+        },
+        "run_delay": {
+          "p50_ns": 0,
+          "p95_ns": 0,
+          "p99_ns": 0,
+          "samples_ns": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "samples": [
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 4001000,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 3998800,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 4007200,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 3992700,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 3980300,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          }
+        ],
+        "timeslices": {
+          "p50_ns": 0,
+          "p95_ns": 0,
+          "p99_ns": 0,
+          "samples_ns": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "candidate_wall": {
+        "p50_ns": 804600,
+        "p95_ns": 907500,
+        "p99_ns": 913900,
+        "samples_ns": [
+          907500,
+          782100,
+          849801,
+          828200,
+          797400,
+          873300,
+          882300,
+          835300,
+          806700,
+          805700,
+          801400,
+          798600,
+          825300,
+          806400,
+          793200,
+          781100,
+          913900,
+          804600,
+          802700,
+          778200,
+          791500,
+          791000,
+          798700,
+          777200,
+          774000,
+          833400,
+          829800,
+          781900,
+          811400,
+          806300
+        ]
+      },
+      "cpu_ci_unavailable_reason": "current-thread schedstat resolution produced at least one zero execution delta",
+      "iterations_per_sample": 1024,
+      "read_bytes": 32768,
+      "result_checksums": [
+        2489618201699916726,
+        9529811188786842883,
+        709915055722075631,
+        16831564165356980924,
+        219718901570580748,
+        14488309582647092347,
+        14088352823612852938,
+        519230164954752013,
+        14113417096744766691,
+        1292555756518901567,
+        15209226514562006126,
+        15725144723900993641,
+        7764531143773056758,
+        4392285026997069178,
+        7544531258839028547,
+        16116546314451077066,
+        15047663533150985386,
+        6164155440780155532,
+        6107574677775328174,
+        7977856826065662665,
+        15704625783954604718,
+        2660934666166821487,
+        3713581196501150864,
+        3842784051532065486,
+        4473978573439397062,
+        8841500403846457402,
+        4095795190239225727,
+        9723391427058097811,
+        14589533857708744601,
+        5726698854305764737
+      ]
+    },
+    {
+      "baseline_run_delay": {
+        "p50_ns": 0,
+        "p95_ns": 0,
+        "p99_ns": 0,
+        "samples_ns": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "baseline_schedstat": {
+        "execution": {
+          "p50_ns": 0,
+          "p95_ns": 4000300,
+          "p99_ns": 4000300,
+          "samples_ns": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            3999600,
+            0,
+            0,
+            0,
+            0,
+            3999700,
+            0,
+            0,
+            4000300,
+            0,
+            0,
+            0,
+            0,
+            4000300,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            3999400,
+            0
+          ]
+        },
+        "run_delay": {
+          "p50_ns": 0,
+          "p95_ns": 0,
+          "p99_ns": 0,
+          "samples_ns": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "samples": [
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 3999600,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 3999700,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 4000300,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 4000300,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 3999400,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          }
+        ],
+        "timeslices": {
+          "p50_ns": 0,
+          "p95_ns": 0,
+          "p99_ns": 0,
+          "samples_ns": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "baseline_wall": {
+        "p50_ns": 710500,
+        "p95_ns": 777000,
+        "p99_ns": 1115200,
+        "samples_ns": [
+          1115200,
+          699400,
+          729500,
+          710300,
+          706600,
+          715800,
+          777000,
+          739400,
+          764300,
+          695900,
+          692700,
+          695700,
+          701500,
+          736400,
+          754900,
+          699300,
+          738500,
+          741500,
+          750600,
+          726800,
+          707600,
+          711200,
+          685100,
+          724900,
+          710500,
+          698900,
+          659300,
+          706900,
+          702700,
+          776400
+        ]
+      },
+      "bytes_per_sample": 33554432,
+      "candidate_receipts": [
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        },
+        {
+          "backend_calls": 32,
+          "bytes": 33554432,
+          "interrupts": 0,
+          "short_progress": 0
+        }
+      ],
+      "candidate_relative_cpu_ci95": null,
+      "candidate_relative_wall_ci95": {
+        "lower": -0.017410334915557067,
+        "mean_relative_change": 0.0005476809023945835,
+        "replicates": 2000,
+        "upper": 0.016611677102022285
+      },
+      "candidate_run_delay": {
+        "p50_ns": 0,
+        "p95_ns": 0,
+        "p99_ns": 0,
+        "samples_ns": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "candidate_schedstat": {
+        "execution": {
+          "p50_ns": 0,
+          "p95_ns": 4000400,
+          "p99_ns": 4000400,
+          "samples_ns": [
+            4000000,
+            0,
+            0,
+            4000400,
+            0,
+            0,
+            0,
+            0,
+            4000400,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            3999300,
+            0,
+            0,
+            0,
+            0,
+            3999900,
+            0,
+            0,
+            4000400,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "run_delay": {
+          "p50_ns": 0,
+          "p95_ns": 0,
+          "p99_ns": 0,
+          "samples_ns": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "samples": [
+          {
+            "execution_ns": 4000000,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 4000400,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 4000400,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 3999300,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 3999900,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 4000400,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          },
+          {
+            "execution_ns": 0,
+            "run_delay_ns": 0,
+            "timeslices": 0
+          }
+        ],
+        "timeslices": {
+          "p50_ns": 0,
+          "p95_ns": 0,
+          "p99_ns": 0,
+          "samples_ns": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "candidate_wall": {
+        "p50_ns": 718200,
+        "p95_ns": 794800,
+        "p99_ns": 922800,
+        "samples_ns": [
+          922800,
+          707700,
+          741700,
+          734100,
+          721700,
+          718000,
+          794800,
+          755500,
+          752500,
+          715300,
+          698300,
+          756900,
+          737900,
+          718200,
+          704400,
+          699800,
+          719900,
+          723700,
+          743000,
+          708500,
+          723700,
+          724500,
+          742600,
+          714300,
+          714000,
+          712200,
+          686400,
+          713200,
+          694600,
+          698400
+        ]
+      },
+      "cpu_ci_unavailable_reason": "current-thread schedstat resolution produced at least one zero execution delta",
+      "iterations_per_sample": 32,
+      "read_bytes": 1048576,
+      "result_checksums": [
+        13876495409215963560,
+        3401000848846371490,
+        15901671450032835039,
+        9400413978975863755,
+        6873241027900275498,
+        8805498637572060676,
+        6701890862919352248,
+        14961604220335458696,
+        571265503624257466,
+        6435164381263425058,
+        5956127547481575957,
+        1877840427250352720,
+        1972485638205771833,
+        15475189312704704748,
+        15393622572180404559,
+        5943849534382681470,
+        4893041481545861746,
+        10798846900226731833,
+        1784382039724786630,
+        13450640453519344077,
+        7370355811546820829,
+        7906884230597624798,
+        5978319410535474868,
+        9383333222397084276,
+        4767450712335464394,
+        562595594623663912,
+        18051731597449901594,
+        14600065157671196754,
+        15165700753224077316,
+        13038130635335727927
+      ]
+    }
+  ],
+  "environment": {
+    "architecture": "x86_64",
+    "cache_state": "warm buffered positioned reads after explicit full warmup; not physical-HDD certification",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8",
+    "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Core(TM) i9-14900KF\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                6374.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves umip gfni vaes vpclmulqdq rdpid fsrm md_clear flush_l1d arch_capabilities\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                32 MiB (16 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+    "devices": "NAME   TYPE   SIZE ROTA MODEL\nsda    disk 356.9M    1 Virtual Disk\nsdb    disk 159.4M    1 Virtual Disk\nsdc    disk    24G    1 Virtual Disk\nsdd    disk   3.4T    1 Virtual Disk\n└─sdd1 part   3.4T    1 \nsde    disk     1T    1 Virtual Disk",
+    "hardware_counters": "not collected",
+    "host_exclusive": false,
+    "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+    "mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "timestamp": "2026-09-13T13:37:40Z"
+  },
+  "kind": "positioned-read-common-kernel-ab",
+  "process_io_delta": {
+    "read_storage_bytes": 0,
+    "read_syscalls": 63844,
+    "write_storage_bytes": 0,
+    "write_syscalls": 0
+  },
+  "samples_per_arm": 30,
+  "schema": 1,
+  "scope": "same opened persistent file; warm buffered reads; direct baseline and candidate have identical exact-read semantics; no governor, codec, CRC, Engine, cold cache or leaf block counters"
+}
