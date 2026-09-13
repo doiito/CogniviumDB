@@ -28,6 +28,8 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0112](docs/adr/0112-parent-governed-recovery-proof-memory.md)继续把恢复 proof 的页目录、digest page 和可复用 8 KiB 规范化缓冲接入同一进程父池。prefix/WAL tail 两表和 open/checkpoint 复核共享单一 capability，页 allocation 前动态准入，竞争失败可重试且 drop 后两级账本归零；配置不能容纳派生 child 时在建目录前失败。1～262,144 条目的持久 ext4 30 对消融通过校准后的 wall/当前线程 CPU 门禁；[验证记录](docs/RECOVERY_PROOF_MEMORY_VERIFICATION.md)保留首次不合理微比例门禁的失败证据，并继续开放物理 HDD、完整 Engine State/cgroup 与当前提交原生 ARM64 门禁。
 
+[ADR-0113](docs/adr/0113-disk-authoritative-engine-state.md)定义 Engine State 从全历史内存视图迁往磁盘 authority 的模块、端口、提交、恢复和资源合同。首个行为保持切片已把 State 按 Knowledge、Semantic、Resource、Delivery、Catalog 拆为独立模块并迁移全部调用点；[验证记录](docs/ENGINE_STATE_MIGRATION_VERIFICATION.md)明确该重构尚不等于磁盘化或超内存认证，逐域投影、流式读取、父预算、真实 HDD 与双原生门禁继续开放。
+
 ## 快速开始
 
 活跃 memtable 使用共享不可变有序树，捕获快照不复制全表；点查、扫描和维护共享行生命周期。`--memtable-retained-bytes`（默认 2 GiB）限制同一数据库的新旧 memtable 节点/payload 保留估计，快照释放后归还额度。Delta 候选在 WAL 前完成实际预留，容量不足返回可重试 503，不新增事务。memtable、WAL recovery、recovery proof、page codec、索引制品/Provider、row-group/filter cache 和 transient group decode 都派生自 `--process-retained-memory-bytes`（默认 4 GiB）的同一个父池；WAL 原始 frame、proof 页/规范化缓冲、codec session、cache miss、索引制品原始 bytes 与 Provider 解码/构建/apply 峰值都在实际分配前取得额度，frame/proof/snapshot/index pin 由最后 owner 释放。Engine State、解码后的完整 DurableRecord 集合、调用方最终页/列/响应缓冲和其他 scratch 尚未全部接入父池，因此仍不能称为完整进程内存上限；精确边界见[架构与边界](docs/ARCHITECTURE.md)及[运维限制](docs/OPERATIONS.md)。

@@ -12,12 +12,15 @@ ADR-0110 的[WAL 命名空间验证](WAL_NAMESPACE_VERIFICATION.md)进一步覆�
 
 ADR-0111 的[WAL 恢复内存验证](WAL_RECOVERY_MEMORY_VERIFICATION.md)将 reader buffer、原始 frame payload 和 compatibility collection 接入进程 retained-memory 父池；首遍 proof、二遍 replay、verify、backup 与 checkpoint 共用同一 capability，逐 frame reservation 随唯一 owner 保留。128 B～1 MiB 四组各 30 对持久虚拟 ext4 warm A/B 的内存守恒及 wall/CPU P95 门槛通过；physical I/O 为零，且 Engine State、解码后完整 record collection、物理 HDD cold 与当前提交原生 ARM64 仍为 Partial。
 
+ADR-0113 的[Engine State 迁移验证](ENGINE_STATE_MIGRATION_VERIFICATION.md)先固定磁盘权威最终边界，并完成行为保持型领域拆分：组合根不再拥有单体业务集合，Knowledge、Semantic、Resource、Delivery、Catalog 分属独立模块，全部生产/测试/基准访问点已显式迁移且 all-features workspace 测试通过。该证据只关闭源码耦合，不关闭全历史内存恢复；逐域 object projection、authority port、前置资源计划、tail-only 恢复、超内存/cgroup、物理 HDD 和双原生认证仍为 Partial。
+
 ## 功能验收
 
 | 需求域 | 状态 | 当前证据 | 下一硬门禁 |
 |---|---|---|---|
 | WAL 恢复内存 | Partial | ADR-0111：默认128 MiB、最大1 GiB父级child；reader与frame在payload allocation/read前准入，reservation-owned不可复制frame、fallible payload/collection allocation；Engine proof/replay/verify/backup/checkpoint同域，配置前置失败、父子竞争/拒绝重试/drop守恒；四payload×30对clean x86-64持久warm A/B全部通过，合计401,920次frame admission且峰值精确为reader+单frame | Engine State、完整`Vec<DurableRecord>`及Manifest owner父级治理；超内存/cgroup-RSS；物理HDD cold/warm/多segment/尾修复/混合干扰；当前提交原生x86-64与ARM64功能、格式互换、性能和E2E |
 | 恢复证明内存 | Partial | ADR-0112：proof目录/page及8 KiB borrowed canonical buffer先准入后fallible allocation；prefix/tail与open/checkpoint共享父级child，配置建目录前校验；父池竞争同实例重试、drop两级归零、实时/启动指标；recovery拆为协调/proof/memory三模块；1～262,144 entries×30对持久ext4消融通过绝对/相对wall与线程CPU门禁，首次错误微比例门禁失败证据保留 | Engine State、解码对象/集合、Manifest与cgroup/RSS组合超内存；物理HDD WAL-only/pack+tail cold/warm及混合干扰；当前提交原生x86-64/ARM64功能、互换、E2E与性能 |
+| Engine State 磁盘权威 | Partial | ADR-0113：最终 repository/恢复/资源模型与硬门禁已批准；单体 State 已按 Knowledge、Semantic、Resource、Delivery、Catalog 拆为独立模块，组合根降至 881 行；all-features check/Clippy/workspace tests、架构和正式文档门禁通过 | 逐域 MVCC projection 与旧库迁移；查询/TTL/Outbox/索引流式 authority；decode/窗口父预算及 WAL 前准入；删除全历史 replay；超内存/cgroup、真实 HDD、双原生与长稳认证 |
 | Claim/Evidence/Observation 账本 | Complete | durable transaction、状态迁移、证据回读、恢复测试 | 继续扩展质量维度 |
 | Resource/Entity/Artifact/Chunk 生命周期 | Partial | durable object、乐观版本、tombstone、历史快照、Chunk→Artifact 同租户约束 | 保留策略 worker、Artifact 与 Evidence 直接关联 |
 | 双时态当前与历史读 | Complete | Claim version interval 与 snapshot/valid-time 测试 | 新资源类型复用相同语义 |
