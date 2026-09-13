@@ -6,6 +6,9 @@ use std::mem::size_of;
 mod memory;
 use memory::{ALLOCATION_ENVELOPE_BYTES, AllocationOwner};
 
+#[cfg(test)]
+mod bench;
+
 const PAGE_ENTRIES: usize = 4096;
 
 #[repr(C)]
