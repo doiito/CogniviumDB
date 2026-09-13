@@ -184,7 +184,7 @@ struct Sample {
     wall_ns: u64,
     cpu: cognivium_testkit::benchmark::ThreadSchedstat,
     logical_write_bytes: u64,
-    device_written_sectors: u64,
+    device_written_sectors: Option<u64>,
     digest: String,
     report: Value,
 }
@@ -539,11 +539,13 @@ fn execute(
     assert_eq!(class_after.inflight_operations, 0);
     assert_eq!(class_after.failed_total, class_before.failed_total);
     let device_delta = device_deltas(&config.devices, before_device);
-    let device_written_sectors = device_delta
-        .iter()
-        .map(|(_, stat)| stat.sectors_written)
-        .try_fold(0_u64, u64::checked_add)
-        .unwrap();
+    let device_written_sectors = (!config.devices.is_empty()).then(|| {
+        device_delta
+            .iter()
+            .map(|(_, stat)| stat.sectors_written)
+            .try_fold(0_u64, u64::checked_add)
+            .unwrap()
+    });
     let process_delta = process_delta(before_process, process_io_counters());
     let digest = digest.finalize().to_hex().to_string();
     Sample {
@@ -567,7 +569,7 @@ fn execute(
                 "service_micros":class_after.service_micros_total-class_before.service_micros_total,
             },
             "block_device_delta":device_delta,
-            "block_device_written_bytes":device_written_sectors.checked_mul(SECTOR_BYTES),
+            "block_device_written_bytes":device_written_sectors.and_then(|sectors| sectors.checked_mul(SECTOR_BYTES)),
         }),
     }
 }
@@ -635,6 +637,9 @@ fn case_report(case: &CaseResult) -> Value {
             .iter()
             .map(|sample| sample.wall_ns)
             .collect::<Vec<_>>();
+        let device_reduction = sum_device_metric(&case.arms[Arm::Raw.index()])
+            .zip(sum_device_metric(&case.arms[candidate.index()]))
+            .map(|(raw, candidate)| reduction(raw, candidate));
         json!({
             "candidate":candidate.name(),
             "wall_relative_to_raw_ci95":paired_change_ci95(&raw_wall, &candidate_wall),
@@ -642,10 +647,7 @@ fn case_report(case: &CaseResult) -> Value {
                 sum_metric(&case.arms[Arm::Raw.index()], |sample| sample.logical_write_bytes),
                 sum_metric(&case.arms[candidate.index()], |sample| sample.logical_write_bytes),
             ),
-            "device_written_sector_reduction":reduction(
-                sum_metric(&case.arms[Arm::Raw.index()], |sample| sample.device_written_sectors),
-                sum_metric(&case.arms[candidate.index()], |sample| sample.device_written_sectors),
-            ),
+            "device_written_sector_reduction":device_reduction,
         })
     });
     json!({"pattern":case.pattern.name(), "arms":arms, "comparisons":comparisons})
@@ -680,8 +682,8 @@ fn certification_verdict(config: &BenchConfig, cases: &[CaseResult]) -> (bool, V
             sum_metric(selected, |sample| sample.logical_write_bytes),
         );
         let physical_reduction = reduction(
-            sum_metric(raw, |sample| sample.device_written_sectors),
-            sum_metric(selected, |sample| sample.device_written_sectors),
+            sum_device_metric(raw).unwrap(),
+            sum_device_metric(selected).unwrap(),
         );
         if matches!(case.pattern, Pattern::Repeated | Pattern::KnowledgeLike) {
             if logical_reduction < 0.15 {
@@ -860,6 +862,12 @@ fn sum_metric(samples: &[Sample], metric: impl Fn(&Sample) -> u64) -> u64 {
         .map(metric)
         .try_fold(0, u64::checked_add)
         .unwrap()
+}
+
+fn sum_device_metric(samples: &[Sample]) -> Option<u64> {
+    samples.iter().try_fold(0_u64, |total, sample| {
+        total.checked_add(sample.device_written_sectors?)
+    })
 }
 
 fn reduction(raw: u64, candidate: u64) -> f64 {
