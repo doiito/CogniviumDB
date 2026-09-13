@@ -1,0 +1,2084 @@
+{
+  "cases": [
+    {
+      "file_plan": {
+        "namespace_envelope_bytes": 131072,
+        "namespace_objects": 2,
+        "payload_allocated_upper_bytes": 1048576,
+        "payload_maximum_bytes": 1048576,
+        "requested_bytes": 1179648
+      },
+      "gate": {
+        "cpu_pass": true,
+        "wall_pass": true
+      },
+      "governed_shared_reservation": {
+        "thread_cpu": {
+          "execution": {
+            "p50_ns": 1032,
+            "p95_ns": 1210,
+            "p99_ns": 1249,
+            "samples_ns": [
+              1063,
+              1035,
+              997,
+              1033,
+              1007,
+              1040,
+              995,
+              1008,
+              1122,
+              1004,
+              1025,
+              1066,
+              1019,
+              1019,
+              1012,
+              1019,
+              1018,
+              1015,
+              1032,
+              1047,
+              1043,
+              1044,
+              1050,
+              1054,
+              1009,
+              1074,
+              1020,
+              1249,
+              1155,
+              1210
+            ]
+          },
+          "run_delay": {
+            "p50_ns": 0,
+            "p95_ns": 0,
+            "p99_ns": 0,
+            "samples_ns": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "samples": [
+            {
+              "execution_ns": 1063,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1035,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 997,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1033,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1007,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1040,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 995,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1008,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1122,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1004,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1025,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1066,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1019,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1019,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1012,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1019,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1018,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1015,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1032,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1047,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1043,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1044,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1050,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1054,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1009,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1074,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1020,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1249,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1155,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1210,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            }
+          ],
+          "timeslices": {
+            "p50_ns": 0,
+            "p95_ns": 0,
+            "p99_ns": 0,
+            "samples_ns": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "wall": {
+          "p50_ns": 1025,
+          "p95_ns": 1202,
+          "p99_ns": 1240,
+          "samples_ns": [
+            1032,
+            1027,
+            990,
+            1025,
+            1000,
+            1033,
+            988,
+            1000,
+            1112,
+            996,
+            1018,
+            1059,
+            1011,
+            1012,
+            1005,
+            1012,
+            1011,
+            1007,
+            1025,
+            1039,
+            1036,
+            1037,
+            1042,
+            1046,
+            1001,
+            1064,
+            1013,
+            1240,
+            1144,
+            1202
+          ]
+        }
+      },
+      "manifest_plan": {
+        "namespace_envelope_bytes": 65536,
+        "namespace_objects": 1,
+        "payload_allocated_upper_bytes": 1048576,
+        "payload_maximum_bytes": 1048576,
+        "requested_bytes": 1114112
+      },
+      "observations_per_operation": 2,
+      "output_files": 1,
+      "raw_plan_and_observation": {
+        "thread_cpu": {
+          "execution": {
+            "p50_ns": 848,
+            "p95_ns": 935,
+            "p99_ns": 938,
+            "samples_ns": [
+              815,
+              836,
+              844,
+              935,
+              844,
+              877,
+              816,
+              868,
+              845,
+              865,
+              809,
+              880,
+              872,
+              860,
+              809,
+              847,
+              853,
+              825,
+              875,
+              842,
+              872,
+              836,
+              867,
+              809,
+              875,
+              867,
+              895,
+              815,
+              938,
+              848
+            ]
+          },
+          "run_delay": {
+            "p50_ns": 0,
+            "p95_ns": 0,
+            "p99_ns": 0,
+            "samples_ns": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "samples": [
+            {
+              "execution_ns": 815,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 836,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 844,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 935,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 844,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 877,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 816,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 868,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 845,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 865,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 809,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 880,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 872,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 860,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 809,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 847,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 853,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 825,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 875,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 842,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 872,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 836,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 867,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 809,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 875,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 867,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 895,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 815,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 938,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 848,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            }
+          ],
+          "timeslices": {
+            "p50_ns": 0,
+            "p95_ns": 0,
+            "p99_ns": 0,
+            "samples_ns": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "wall": {
+          "p50_ns": 840,
+          "p95_ns": 927,
+          "p99_ns": 931,
+          "samples_ns": [
+            806,
+            829,
+            837,
+            927,
+            837,
+            869,
+            809,
+            861,
+            835,
+            858,
+            802,
+            854,
+            865,
+            853,
+            801,
+            840,
+            846,
+            818,
+            868,
+            834,
+            864,
+            829,
+            860,
+            802,
+            867,
+            859,
+            888,
+            799,
+            931,
+            840
+          ]
+        }
+      },
+      "relative_to_raw": {
+        "cpu_ci95": {
+          "lower": 0.20215531827080666,
+          "mean_relative_change": 0.22967173594017293,
+          "replicates": 2000,
+          "upper": 0.2615629456337736
+        },
+        "cpu_p95_ratio": 1.2941176470588236,
+        "wall_ci95": {
+          "lower": 0.2037134707726307,
+          "mean_relative_change": 0.2318253459289944,
+          "replicates": 2000,
+          "upper": 0.26493121647908474
+        },
+        "wall_p95_ratio": 1.296655879180151
+      }
+    },
+    {
+      "file_plan": {
+        "namespace_envelope_bytes": 131072,
+        "namespace_objects": 2,
+        "payload_allocated_upper_bytes": 1048576,
+        "payload_maximum_bytes": 1048576,
+        "requested_bytes": 1179648
+      },
+      "gate": {
+        "cpu_pass": true,
+        "wall_pass": true
+      },
+      "governed_shared_reservation": {
+        "thread_cpu": {
+          "execution": {
+            "p50_ns": 1023,
+            "p95_ns": 1040,
+            "p99_ns": 1064,
+            "samples_ns": [
+              1026,
+              1064,
+              1034,
+              1031,
+              1004,
+              1016,
+              1009,
+              1006,
+              1025,
+              1022,
+              1035,
+              1027,
+              1008,
+              1007,
+              1009,
+              1034,
+              1028,
+              1012,
+              1020,
+              1040,
+              1031,
+              1015,
+              1026,
+              1027,
+              1019,
+              1015,
+              1023,
+              1027,
+              1026,
+              1020
+            ]
+          },
+          "run_delay": {
+            "p50_ns": 0,
+            "p95_ns": 0,
+            "p99_ns": 2,
+            "samples_ns": [
+              0,
+              2,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "samples": [
+            {
+              "execution_ns": 1026,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1064,
+              "run_delay_ns": 2,
+              "timeslices": 1
+            },
+            {
+              "execution_ns": 1034,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1031,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1004,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1016,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1009,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1006,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1025,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1022,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1035,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1027,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1008,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1007,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1009,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1034,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1028,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1012,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1020,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1040,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1031,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1015,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1026,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1027,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1019,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1015,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1023,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1027,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1026,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1020,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            }
+          ],
+          "timeslices": {
+            "p50_ns": 0,
+            "p95_ns": 0,
+            "p99_ns": 1,
+            "samples_ns": [
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "wall": {
+          "p50_ns": 1022,
+          "p95_ns": 1039,
+          "p99_ns": 1065,
+          "samples_ns": [
+            1023,
+            1065,
+            1033,
+            1031,
+            1003,
+            1015,
+            1008,
+            1005,
+            1024,
+            1021,
+            1034,
+            1026,
+            1007,
+            1006,
+            1008,
+            1033,
+            1027,
+            1011,
+            1019,
+            1039,
+            1030,
+            1015,
+            1025,
+            1026,
+            1019,
+            1014,
+            1022,
+            1026,
+            1025,
+            1019
+          ]
+        }
+      },
+      "manifest_plan": {
+        "namespace_envelope_bytes": 65536,
+        "namespace_objects": 1,
+        "payload_allocated_upper_bytes": 1048576,
+        "payload_maximum_bytes": 1048576,
+        "requested_bytes": 1114112
+      },
+      "observations_per_operation": 17,
+      "output_files": 16,
+      "raw_plan_and_observation": {
+        "thread_cpu": {
+          "execution": {
+            "p50_ns": 819,
+            "p95_ns": 837,
+            "p99_ns": 848,
+            "samples_ns": [
+              837,
+              822,
+              848,
+              825,
+              804,
+              830,
+              813,
+              810,
+              814,
+              818,
+              837,
+              823,
+              813,
+              814,
+              816,
+              830,
+              825,
+              819,
+              817,
+              833,
+              819,
+              801,
+              816,
+              830,
+              817,
+              803,
+              819,
+              830,
+              815,
+              820
+            ]
+          },
+          "run_delay": {
+            "p50_ns": 0,
+            "p95_ns": 0,
+            "p99_ns": 0,
+            "samples_ns": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "samples": [
+            {
+              "execution_ns": 837,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 822,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 848,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 825,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 804,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 830,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 813,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 810,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 814,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 818,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 837,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 823,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 813,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 814,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 816,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 830,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 825,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 819,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 817,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 833,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 819,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 801,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 816,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 830,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 817,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 803,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 819,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 830,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 815,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 820,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            }
+          ],
+          "timeslices": {
+            "p50_ns": 0,
+            "p95_ns": 0,
+            "p99_ns": 0,
+            "samples_ns": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "wall": {
+          "p50_ns": 818,
+          "p95_ns": 836,
+          "p99_ns": 847,
+          "samples_ns": [
+            835,
+            821,
+            847,
+            824,
+            804,
+            829,
+            812,
+            809,
+            813,
+            817,
+            836,
+            822,
+            812,
+            813,
+            815,
+            829,
+            824,
+            818,
+            817,
+            832,
+            819,
+            800,
+            815,
+            830,
+            816,
+            802,
+            819,
+            829,
+            815,
+            819
+          ]
+        }
+      },
+      "relative_to_raw": {
+        "cpu_ci95": {
+          "lower": 0.24154313972782476,
+          "mean_relative_change": 0.2465780030527987,
+          "replicates": 2000,
+          "upper": 0.25204182955755433
+        },
+        "cpu_p95_ratio": 1.2425328554360813,
+        "wall_ci95": {
+          "lower": 0.24167523718899436,
+          "mean_relative_change": 0.24674625054740876,
+          "replicates": 2000,
+          "upper": 0.25232945525069866
+        },
+        "wall_p95_ratio": 1.242822966507177
+      }
+    },
+    {
+      "file_plan": {
+        "namespace_envelope_bytes": 131072,
+        "namespace_objects": 2,
+        "payload_allocated_upper_bytes": 1048576,
+        "payload_maximum_bytes": 1048576,
+        "requested_bytes": 1179648
+      },
+      "gate": {
+        "cpu_pass": true,
+        "wall_pass": true
+      },
+      "governed_shared_reservation": {
+        "thread_cpu": {
+          "execution": {
+            "p50_ns": 1018,
+            "p95_ns": 1123,
+            "p99_ns": 1157,
+            "samples_ns": [
+              1024,
+              1012,
+              1020,
+              1015,
+              1007,
+              1020,
+              1016,
+              1011,
+              1020,
+              1020,
+              1027,
+              1011,
+              1007,
+              1014,
+              1007,
+              1007,
+              1017,
+              1017,
+              1025,
+              1042,
+              1019,
+              1018,
+              1020,
+              1157,
+              1123,
+              1022,
+              1003,
+              1021,
+              1016,
+              1019
+            ]
+          },
+          "run_delay": {
+            "p50_ns": 0,
+            "p95_ns": 0,
+            "p99_ns": 1,
+            "samples_ns": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1
+            ]
+          },
+          "samples": [
+            {
+              "execution_ns": 1024,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1012,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1020,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1015,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1007,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1020,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1016,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1011,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1020,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1020,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1027,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1011,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1007,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1014,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1007,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1007,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1017,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1017,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1025,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1042,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1019,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1018,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1020,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1157,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1123,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1022,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1003,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1021,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1016,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 1019,
+              "run_delay_ns": 1,
+              "timeslices": 1
+            }
+          ],
+          "timeslices": {
+            "p50_ns": 0,
+            "p95_ns": 0,
+            "p99_ns": 1,
+            "samples_ns": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        },
+        "wall": {
+          "p50_ns": 1018,
+          "p95_ns": 1122,
+          "p99_ns": 1157,
+          "samples_ns": [
+            1024,
+            1012,
+            1020,
+            1014,
+            1006,
+            1020,
+            1015,
+            1011,
+            1020,
+            1020,
+            1026,
+            1011,
+            1007,
+            1014,
+            1007,
+            1007,
+            1016,
+            1017,
+            1024,
+            1042,
+            1019,
+            1018,
+            1020,
+            1157,
+            1122,
+            1022,
+            1003,
+            1021,
+            1016,
+            1020
+          ]
+        }
+      },
+      "manifest_plan": {
+        "namespace_envelope_bytes": 65536,
+        "namespace_objects": 1,
+        "payload_allocated_upper_bytes": 1048576,
+        "payload_maximum_bytes": 1048576,
+        "requested_bytes": 1114112
+      },
+      "observations_per_operation": 129,
+      "output_files": 128,
+      "raw_plan_and_observation": {
+        "thread_cpu": {
+          "execution": {
+            "p50_ns": 816,
+            "p95_ns": 848,
+            "p99_ns": 853,
+            "samples_ns": [
+              819,
+              814,
+              820,
+              830,
+              804,
+              820,
+              805,
+              853,
+              807,
+              816,
+              817,
+              821,
+              816,
+              807,
+              813,
+              833,
+              822,
+              813,
+              812,
+              813,
+              819,
+              815,
+              822,
+              848,
+              837,
+              832,
+              816,
+              810,
+              821,
+              816
+            ]
+          },
+          "run_delay": {
+            "p50_ns": 0,
+            "p95_ns": 0,
+            "p99_ns": 2,
+            "samples_ns": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              2,
+              0
+            ]
+          },
+          "samples": [
+            {
+              "execution_ns": 819,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 814,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 820,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 830,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 804,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 820,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 805,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 853,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 807,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 816,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 817,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 821,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 816,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 807,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 813,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 833,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 822,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 813,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 812,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 813,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 819,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 815,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 822,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 848,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 837,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 832,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 816,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 810,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            },
+            {
+              "execution_ns": 821,
+              "run_delay_ns": 2,
+              "timeslices": 1
+            },
+            {
+              "execution_ns": 816,
+              "run_delay_ns": 0,
+              "timeslices": 0
+            }
+          ],
+          "timeslices": {
+            "p50_ns": 0,
+            "p95_ns": 0,
+            "p99_ns": 1,
+            "samples_ns": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0
+            ]
+          }
+        },
+        "wall": {
+          "p50_ns": 816,
+          "p95_ns": 848,
+          "p99_ns": 853,
+          "samples_ns": [
+            819,
+            814,
+            820,
+            830,
+            804,
+            820,
+            805,
+            853,
+            807,
+            816,
+            817,
+            821,
+            816,
+            807,
+            813,
+            833,
+            822,
+            813,
+            812,
+            813,
+            818,
+            815,
+            822,
+            848,
+            837,
+            832,
+            816,
+            810,
+            822,
+            816
+          ]
+        }
+      },
+      "relative_to_raw": {
+        "cpu_ci95": {
+          "lower": 0.24014638484487666,
+          "mean_relative_change": 0.25070827772557536,
+          "replicates": 2000,
+          "upper": 0.2625572199761794
+        },
+        "cpu_p95_ratio": 1.3242924528301887,
+        "wall_ci95": {
+          "lower": 0.23982245747404113,
+          "mean_relative_change": 0.25046439047804436,
+          "replicates": 2000,
+          "upper": 0.26233586606367065
+        },
+        "wall_p95_ratio": 1.3231132075471699
+      }
+    }
+  ],
+  "device_snapshot": {
+    "capacity": {
+      "admissions": 568320,
+      "last_available_bytes": 306086436864,
+      "last_emergency_reserve_bytes": 1,
+      "last_required_bytes": 1179648,
+      "observations": 568320,
+      "peak_reserved_bytes": 2293760,
+      "rejections": 0,
+      "reserved_bytes": 0
+    },
+    "classes": {
+      "bulk": {
+        "admitted_bytes_total": 0,
+        "admitted_total": 0,
+        "cancelled_total": 0,
+        "completed_bytes_total": 0,
+        "completed_total": 0,
+        "data_admitted_total": 0,
+        "failed_total": 0,
+        "inflight_bytes": 0,
+        "inflight_operations": 0,
+        "metadata_admitted_total": 0,
+        "oversized_rejected_total": 0,
+        "queue_rejected_total": 0,
+        "queued": 0,
+        "service_micros_total": 0,
+        "timed_out_total": 0,
+        "wait_micros_total": 0
+      },
+      "commit_recovery": {
+        "admitted_bytes_total": 0,
+        "admitted_total": 0,
+        "cancelled_total": 0,
+        "completed_bytes_total": 0,
+        "completed_total": 0,
+        "data_admitted_total": 0,
+        "failed_total": 0,
+        "inflight_bytes": 0,
+        "inflight_operations": 0,
+        "metadata_admitted_total": 0,
+        "oversized_rejected_total": 0,
+        "queue_rejected_total": 0,
+        "queued": 0,
+        "service_micros_total": 0,
+        "timed_out_total": 0,
+        "wait_micros_total": 0
+      },
+      "interactive": {
+        "admitted_bytes_total": 0,
+        "admitted_total": 0,
+        "cancelled_total": 0,
+        "completed_bytes_total": 0,
+        "completed_total": 0,
+        "data_admitted_total": 0,
+        "failed_total": 0,
+        "inflight_bytes": 0,
+        "inflight_operations": 0,
+        "metadata_admitted_total": 0,
+        "oversized_rejected_total": 0,
+        "queue_rejected_total": 0,
+        "queued": 0,
+        "service_micros_total": 0,
+        "timed_out_total": 0,
+        "wait_micros_total": 0
+      },
+      "maintenance": {
+        "admitted_bytes_total": 0,
+        "admitted_total": 568320,
+        "cancelled_total": 0,
+        "completed_bytes_total": 0,
+        "completed_total": 568320,
+        "data_admitted_total": 0,
+        "failed_total": 0,
+        "inflight_bytes": 0,
+        "inflight_operations": 0,
+        "metadata_admitted_total": 568320,
+        "oversized_rejected_total": 0,
+        "queue_rejected_total": 0,
+        "queued": 0,
+        "service_micros_total": 21903,
+        "timed_out_total": 0,
+        "wait_micros_total": 0
+      }
+    },
+    "device_label": "database-root",
+    "fenced": false,
+    "inflight_bytes": 0,
+    "inflight_operations": 0,
+    "max_inflight_bytes": 4194304,
+    "max_inflight_operations": 4,
+    "max_queued_operations": 4096,
+    "max_request_bytes": 1048576,
+    "peak_inflight_bytes": 0,
+    "peak_inflight_operations": 1
+  },
+  "environment": {
+    "architecture": "x86_64",
+    "benchmark_root": "/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/storage-output-capacity",
+    "cache_state": "CPU resident input; not a cold-I/O benchmark",
+    "compiler": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8",
+    "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Core(TM) i9-14900KF\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                6374.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves umip gfni vaes vpclmulqdq rdpid fsrm md_clear flush_l1d arch_capabilities\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                32 MiB (16 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+    "cpu_clock": "Linux /proc/thread-self/schedstat; synchronous calls run on measured thread",
+    "devices": "NAME   TYPE   SIZE ROTA MODEL\nsda    disk 356.9M    1 Virtual Disk\nsdb    disk 159.4M    1 Virtual Disk\nsdc    disk    24G    1 Virtual Disk\nsdd    disk   3.4T    1 Virtual Disk\n└─sdd1 part   3.4T    1 \nsde    disk     1T    1 Virtual Disk",
+    "excluded_user_worktree_paths": [
+      ".gitignore"
+    ],
+    "filesystem_capacity": {
+      "allocation_unit_bytes": 4096,
+      "available_bytes": 306086436864
+    },
+    "hardware_counters": "not collected",
+    "host_exclusive": false,
+    "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+    "mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "source_dirty_excluding_user_gitignore": false,
+    "source_revision": "cd3de04e48cf48f8424ffd89061856c0ba349106",
+    "timestamp": "2026-09-13T00:53:37Z"
+  },
+  "gate": {
+    "maximum_governed_p95_ns": 50000,
+    "maximum_p95_ratio": 4.0,
+    "passed": true,
+    "production_shape": true
+  },
+  "iterations_per_sample": 128,
+  "limitations": [
+    "The persistent virtual ext4 device is not a certified physical HDD",
+    "No Base or Run encoding, payload write, fsync, reopen, near-full state or foreground interference",
+    "Process I/O counters do not expose statvfs device service or filesystem journal traffic",
+    "Thirty adjacent pairs on one shared host are not independent host replication"
+  ],
+  "process_io": {
+    "physical_read_bytes": 0,
+    "physical_write_bytes": 0,
+    "read_calls": 724,
+    "write_calls": 0
+  },
+  "reported_unit": "normalized nanoseconds per filesystem observation and capacity plan",
+  "samples": 30,
+  "schema": "cognivium.storage-output-capacity-admission-ab.v1",
+  "scope": "one operation-long Manifest guard plus sequential per-file fresh observations and immediately released file permits; no payload files are written"
+}

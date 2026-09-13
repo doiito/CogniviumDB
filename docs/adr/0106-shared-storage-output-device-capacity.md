@@ -1,6 +1,6 @@
 # ADR-0106：Storage 输出共享设备容量准入
 
-- 状态：Accepted；按本设计顺序实施
+- 状态：Implemented；设计提交 `2734531`，实现提交 `cd3de04`
 - 日期：2026-09-13
 - 关联：ADR-0048、0051、0059、0071～0074、0083、0104、0105；HDD最终设计第14.5、16.2节
 
@@ -115,3 +115,9 @@ x86-64和ARM64必须执行相同公式、故障、E2E、格式互换与原生性
 3. 依次接入freeze/compaction、global/history/range checkpoint，补齐普通错误与unwind生命周期。
 4. 接入Config、CLI/env、Engine metrics、自动freeze/import语义及同设备竞争E2E。
 5. 全功能门禁通过后，在clean revision和`/dev-data`持久路径生成A/B原始报告，再更新正式文档；物理HDD与原生ARM64未实测项继续保持开放。
+
+## 实施记录
+
+实现按上述顺序完成，独立容量模块没有扩大 `lifecycle.rs` 的算法职责；所有 Base/Run 生产调用点均持有线性 file admission到binding完成。clean实现提交上的持久虚拟ext4 A/B覆盖1/16/128输出、30对×128次，568,320次共享容量准入全部释放；governed P95 wall/CPU为1.039～1.202/1.040～1.210 µs，相对raw最高1.323/1.324倍，通过50 µs与4倍门槛。原始数据与限制见[Storage输出设备容量验证记录](../STORAGE_OUTPUT_DEVICE_CAPACITY_VERIFICATION.md)。
+
+该实施不改变本ADR的物理HDD、native ARM64、真实ENOSPC/断电和完整输出I/O硬门禁，也没有据此启用新的SIMD、压缩默认、Direct I/O或`io_uring`。
