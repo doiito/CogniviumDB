@@ -43,7 +43,10 @@ Chunk不单独推导TTL。它跟随当前Artifact的保留事务，避免客户�
 - `due_artifacts(tenant, cutoff, after, limit, budget)`按
   `(retention_until, artifact_id)`严格递增返回current、非hold候选；
 - `dependencies(tenant, artifact_id, snapshot, limits, sink)`流式返回current live Chunk，以及通过
-  `ArtifactEvidenceRef`关联到current Verified/Contested Claim的依赖。
+`ArtifactEvidenceRef`关联到current Verified/Contested Claim的依赖。
+
+依赖记录使用各对象真实的并发令牌：Artifact/Chunk为数字`version + system_from`，Claim模型没有独立
+数字version，因而只保存并复核其权威`system_from`；provider不得派生不可被authority验证的伪版本。
 
 provider结果只是候选，不是删除authority。worker在commit guard内回到固定文件权威快照复核Artifact、
 Chunk、Evidence、Claim的tenant、版本、状态和完整关系。任何缺失、重复、乱序、跨tenant、snapshot/
