@@ -3,8 +3,10 @@
 - 日期：2026-09-13
 - 总账本实现：`c062a8a`
 - 开销门禁实现：`dde595f`
-- 设计：ADR-0125、ADR-0126
+- 叶设备证据实现：`9219beb`
+- 设计：ADR-0125～ADR-0127
 - 原始报告：`performance-reports/2026-09-13-artifact-range-ledger-overhead-ab.json`
+- 叶设备报告：`performance-reports/2026-09-13-artifact-range-ledger-leaf-evidence.json`
 
 ## 正确性与集成
 
@@ -40,16 +42,36 @@ active memtable 的当前、历史和 closure 读取不改变该快照。
 本机 schedstat 对部分短样本产生零 execution delta，CPU 相对区间按预设规则保存为 unavailable，
 原始 execution/run-delay 样本仍保留；没有以其他时钟替代或对零分母计算。
 
+## 叶块设备证据复测
+
+ADR-0127 将 mount、partition-parent、RAID/LVM slave、leaf 属性和 Linux block stat 统一收口到
+testkit 小模块。绑定 `9219beb` 且相关实现路径干净的复测仍使用相同 30 对协议，并在全部计时 arm
+之外捕获 suite 级 leaf stat：
+
+| 读取粒度 | wall 配对均值变化 | 95% 区间 | 预设上界 | 结果 |
+|---|---:|---:|---:|---:|
+| 32 KiB | -0.295% | -3.024% ～ +1.887% | +5% | 通过 |
+| 1 MiB | +0.273% | -1.501% ～ +1.837% | +3% | 通过 |
+
+工具从 `/dev-data` mount 的 `MAJ:MIN=8:49` 先解析分区 `sdd1`，再绑定父 leaf `sdd`；记录
+`rotational=true`、logical block 512 bytes 和 model `Virtual Disk`。suite 的 leaf reads/sectors/
+read-ms/io-ms 均为零，进程 `read_storage_bytes` 也为零，但逻辑/backend 工作仍为每臂每组
+960 MiB。`ROTA=1` 没有被单独用于认证：工具因 Virtual model 与宿主非独占输出两项稳定拒绝原因，
+`physical_hdd_certified=false`。
+
 ## 工程门禁
 
 - workspace all-feature 测试通过；根库 173 passed、2 个显式性能项 ignored；
 - Index artifact 38 passed、3 个显式性能项 ignored；
 - production profile E2E、workspace all-target/all-feature strict Clippy、格式、正式文档和架构检查通过；
-- 新模块与 benchmark 分别 166/250 行，现有源码均保持 3,000 行以内。
+- range metrics、range benchmark 与共通 leaf 证据模块分别 166/287/550 行，现有源码均保持
+  3,000 行以内；
+- 本次共通模块全部 target 通过 `aarch64-unknown-linux-musl` 交叉检查；本机缺少 AArch64 musl C
+  sysroot，故全 workspace 原生 ARM64 门禁仍开放，未用局部检查冒充完整认证。
 
 ## 结论与边界
 
 零增量快路避免成功请求对 interrupt/short/failure counter 做无意义 CAS；持久 warm 消融在预设门槛内，
 因此保留精确共享账本。当前 mount 为 `/dev/sdd1` ext4，设备模型是 Virtual Disk，主机不独占且计时
 段物理读取为零。本记录不证明物理 HDD 延迟/吞吐，不授权 `io_uring`、Direct I/O 或压缩默认切换。
-完整裁决仍需独占旋转盘 cold/warm/mixed、leaf block、P95/P99 和原生 x86-64/ARM64 结果。
+完整裁决仍需独占旋转盘 cold/warm/mixed、P95/P99 和原生 x86-64/ARM64 结果。

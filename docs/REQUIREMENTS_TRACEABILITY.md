@@ -20,6 +20,8 @@ ADR-0125 将 LocalArtifactStore 创建的 verified-range 与 External scratch �
 
 ADR-0126 对 Range I/O 总账本增加零增量无 CAS 快路、八线程精确守恒与持久卷 30 对消融。32 KiB/1 MiB 的 mean wall 变化为 -0.240%/-1.329%，95% 上界 +1.727%/+0.755%，分别通过预设 +5%/+3% 门槛；两臂 checksum/backend 收据相同，candidate 31,680 calls 与 1.875 GiB 精确入账。schedstat 分辨率不足被明确记录，物理读取为零且介质是非独占 Virtual Disk，故只关闭 warm 软件开销，不改变物理 HDD、双原生或 I/O backend 的 Partial 状态。
 
+ADR-0127 将外排序私有的 mount→partition-parent→slave→leaf 解析、设备属性、Linux block stat checked delta 和物理 HDD 通用拒绝条件抽为 testkit 共通模块，并接入 Range A/B。绑定 `9219beb` 的报告从 `8:49` 正确解析到 `sdd`，保存零 leaf physical reads，并因 Virtual model/非独占宿主稳定拒绝认证；32 KiB/1 MiB wall 上界 +1.887%/+1.837% 继续通过软件门禁。模块全部 target 的 ARM64 musl 交叉检查通过，但全 workspace 因本机缺少目标 C sysroot 未完成，物理 HDD/cold/mixed/完整双原生仍为 Partial。
+
 ## 功能验收
 
 | 需求域 | 状态 | 当前证据 | 下一硬门禁 |

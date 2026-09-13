@@ -30,6 +30,8 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 
 [ADR-0125](adr/0125-artifact-range-io-process-ledger.md)在 `index-artifact-local::range_metrics` 增加 Store 级共享总账本。所有本地 `GovernedArtifactSource` 在每次 logical call 与共通内核回执处直接累计，source/generation/Provider handle 释放或 fallback 不丢失进程期证据；Engine 只读取嵌套快照，不遍历或 downcast 可扩展 Provider。边界/准入错误与已进入 backend 的失败分离，buffered eager、metadata、publish 和远端自定义 source 明确不混入本地 range data 指标。
 
+[ADR-0127](adr/0127-reusable-leaf-block-device-evidence.md)在 test-only `testkit::benchmark::block_device` 隔离 mount `MAJ:MIN`、partition-parent、sysfs slave 递归、leaf 属性、block stat checked delta 和通用物理 HDD 拒绝条件。它被外排序与 range 持久工具复用，但不进入 production crate/热路径；logical/backend/governor/process/leaf 五层证据保持独立，缺失 sysfs、计数回退、Virtual model 或非独占宿主均不能降级为物理认证。
+
 [ADR-0080](adr/0080-parent-governed-index-artifact-load-memory.md)在 `index-artifact-local::memory` 中隔离 Manifest 瞬时 charge、完整 snapshot charge 和父子 reservation。`ArtifactSnapshot` 的私有 opaque owner 随 clone 共享，避免返回或跨 provider 交接时提前释放；Manifest 按实际编码长度先准入，完整 snapshot 在首个 payload byte 前一次准入，accounted read primitive 必须借用 reservation capability。该边界只拥有强校验后的原始 artifact bytes，不拥有 provider 解码的 postings/vector/graph 常驻分配。
 
 [ADR-0081](adr/0081-parent-governed-provider-index-memory.md)以独立 `index-runtime` 承接 provider 解码、构建与增量变更的峰值/常驻合同，并从同一进程父池派生子池。`GovernedMutableIndex` 把不可拆分 reservation 与 handle 共享生命周期，Engine 的启动 fallback、持久 generation open、在线 build/reopen、activate/rollback、catch-up 和提交后 apply 都经过同一 runtime。五类内置 provider 缓存经校验的常驻 charge，热路径为 `O(1)`；图制品新写格式用受 decoder 约束的 fixed-size shape header 在分配前验证容量，保留旧格式完整读兼容。

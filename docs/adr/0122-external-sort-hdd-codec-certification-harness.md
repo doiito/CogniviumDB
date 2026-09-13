@@ -105,3 +105,8 @@ production-profile 工具、证据缺失使用 `null`、mount→sysfs leaf 拓�
 devices，故报告只标记 persistent regression；物理 HDD、完整 Engine、超缓存/混合负载和原生
 x86-64/ARM64 认证仍开放。原始证据与裁决见
 [外排序 HDD Codec 验证记录](../EXTERNAL_SORT_HDD_CODEC_VERIFICATION.md)。
+
+ADR-0127 已将本工具的 mount/partition/slave/leaf、设备属性、block stat checked delta 与通用物理
+HDD 拒绝条件迁入 `cognivium-testkit::benchmark::block_device`；外排序仍保留自己的 workload、
+clean-tree、候选和收益阈值。实现 `9219beb` 的四分布×三 codec×30-arm 小型持久 smoke 保持输出、
+完整性、资源归零与清理语义，重构未改变原报告 schema 或生产排序路径。

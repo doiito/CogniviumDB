@@ -85,6 +85,12 @@ error；已进入 positioned backend 后的 EOF/零进展/I/O error 才增加 ba
 buffered eager artifact、Manifest/目录/publish 或远端自定义 source，也不能代替 provider 页/CRC、
 device governor、进程 I/O 和 leaf block 指标。
 
+ADR-0127 的 leaf 设备采证只用于 opt-in 持久测试：从测试路径 mount 的 `MAJ:MIN` 解析分区父盘和
+RAID/LVM `slaves`，再在计时区间外读取每个 leaf 的 `/sys/class/block/*/stat`。sector 按 Linux ABI
+固定 512 bytes 换算，同时保留原始 sector；它不是 seek 计数。认证必须匹配显式声明设备、物理
+旋转 model、独占宿主和 warm/cold 协议。缺 sysfs、Virtual Disk、共享宿主或 counter 回退必须
+拒绝，不能改用 `/proc/self/io` 或 `ROTA=1` 单字段放行。
+
 点查只校验本次答案依赖的文件页：新版本覆盖的旧文件若在打开后损坏，短路点查可能仍成功。读取该旧版本、完整 verify 和备份仍会校验并拒绝损坏；普通 Manifest-bound v3 重开只检查 metadata/page 声明，未命中 body 的 bit rot 可延迟发现。不能把点查或 deferred 重开成功当作全库健康或取消定期完整验证。FileReadView 在持久发布前绑定实际已验证文件和覆盖区间，不跳过胜出页的 CRC。
 
 ## 可选成员过滤

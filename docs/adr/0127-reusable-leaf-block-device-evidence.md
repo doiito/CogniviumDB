@@ -1,6 +1,6 @@
 # ADR-0127：可复用叶块设备证据与物理 HDD 认证边界
 
-- 状态：Design accepted；implementation pending
+- 状态：Implemented；物理 HDD 与完整双原生认证仍开放
 - 日期：2026-09-13
 - 关联：ADR-0031、0048、0122、0124～0126
 
@@ -75,3 +75,20 @@ sysfs 观测位于计时边界外，不进入查询、CRC 或 codec 热路径。
 - 不自动 drop 系统 page cache，不在共享宿主执行破坏性 cache 操作；
 - 不在 production metrics 请求时遍历 sysfs，不引入业务标签或设备高基数热路径；
 - 不因测试基础设施共通化改变现有格式、CRC 多项式、压缩默认或 I/O backend。
+
+## 实现与当前证据
+
+实现提交 `9219beb` 增加 550 行独立 safe-Rust 模块，并从外排序私有测试中移除 260 余行重复
+拓扑/stat 逻辑。临时 sysfs fixture 覆盖递归、共享 leaf 去重、枚举排序、环、严格名称、stat 解析、
+回退和物理介质拒绝；外排序另以 512 条、四分布、三 codec、每臂 30 样本完成持久 smoke，输出、
+完整性、资源与清理合同均保持。
+
+绑定该提交的 Range A/B 报告自动将 mount `8:49` 分区解析为父 leaf `sdd`，记录 model、rotation、
+logical block size 与 suite stat delta；物理认证因宿主非独占和 model 为 Virtual Disk 被明确拒绝。
+32 KiB/1 MiB wall 95% 上界为 +1.887%/+1.837%，仍通过 ADR-0126 的 +5%/+3% 门槛；进程与
+leaf physical read bytes 均为零。完整证据见
+[Index Artifact Range I/O 验证记录](../ARTIFACT_RANGE_IO_VERIFICATION.md)。
+
+本模块全部 target 以 `aarch64-unknown-linux-musl` 完成交叉检查（依赖的 C NEON 路径因本机缺少
+AArch64 musl sysroot 而显式关闭）；全 workspace 原生 ARM64、物理 HDD、cold/mixed 和完整 Engine
+门禁未因此关闭。
