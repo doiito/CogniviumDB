@@ -10,10 +10,13 @@ ADR-0109 的[恢复包命名空间验证](RECOVERY_PACK_NAMESPACE_VERIFICATION.m
 
 ADR-0110 的[WAL 命名空间验证](WAL_NAMESPACE_VERIFICATION.md)进一步覆盖 WAL open/rotation/retention/verify 的 O(1) inventory、64-entry metadata 量子、verified open 以及 orphan segment/Manifest temporary 的先证后删 reconcile。64/4,096/65,536 项的 30 对持久虚拟 ext4 warm A/B 中，大目录状态模型降低 98.44%/99.90%，35,136 次 metadata admission 守恒；计时区间 physical I/O 为零，故物理 HDD cold/reconcile/fsync、干扰和当前提交原生 ARM64 门禁仍为 Partial。
 
+ADR-0111 的[WAL 恢复内存验证](WAL_RECOVERY_MEMORY_VERIFICATION.md)将 reader buffer、原始 frame payload 和 compatibility collection 接入进程 retained-memory 父池；首遍 proof、二遍 replay、verify、backup 与 checkpoint 共用同一 capability，逐 frame reservation 随唯一 owner 保留。128 B～1 MiB 四组各 30 对持久虚拟 ext4 warm A/B 的内存守恒及 wall/CPU P95 门槛通过；physical I/O 为零，且 Engine State、解码后完整 record collection、物理 HDD cold 与当前提交原生 ARM64 仍为 Partial。
+
 ## 功能验收
 
 | 需求域 | 状态 | 当前证据 | 下一硬门禁 |
 |---|---|---|---|
+| WAL 恢复内存 | Partial | ADR-0111：默认128 MiB、最大1 GiB父级child；reader与frame在payload allocation/read前准入，reservation-owned不可复制frame、fallible payload/collection allocation；Engine proof/replay/verify/backup/checkpoint同域，配置前置失败、父子竞争/拒绝重试/drop守恒；四payload×30对clean x86-64持久warm A/B全部通过，合计401,920次frame admission且峰值精确为reader+单frame | Engine State、完整`Vec<DurableRecord>`、证明表及Manifest owner父级治理；超内存/cgroup-RSS；物理HDD cold/warm/多segment/尾修复/混合干扰；当前提交原生x86-64与ARM64功能、格式互换、性能和E2E |
 | Claim/Evidence/Observation 账本 | Complete | durable transaction、状态迁移、证据回读、恢复测试 | 继续扩展质量维度 |
 | Resource/Entity/Artifact/Chunk 生命周期 | Partial | durable object、乐观版本、tombstone、历史快照、Chunk→Artifact 同租户约束 | 保留策略 worker、Artifact 与 Evidence 直接关联 |
 | 双时态当前与历史读 | Complete | Claim version interval 与 snapshot/valid-time 测试 | 新资源类型复用相同语义 |

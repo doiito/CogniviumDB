@@ -107,6 +107,8 @@ commit_marker[8]
 
 整数使用 little-endian。格式版本不匹配会拒绝打开。恢复先校验 sealed segment 链和 checkpoint，再从 checkpoint watermark 之后重放 WAL。只容忍 current segment 末尾的不完整写；sealed segment 或中部的校验错误使打开失败。具体格式和发布顺序见 [STORAGE_FORMAT.md](STORAGE_FORMAT.md)。
 
+WAL 恢复内存由独立 `WalRecoveryMemory` capability 管理，但其 child 派生自 Database 的进程 retained-memory 父池。每段 reader buffer 和每个原始 frame 在分配前准入；reservation 随不可复制 frame 的所有权移动，因此 streaming 为 reader+单 frame 常数峰值，compatibility collection 则按实际保留 frame 增长并在硬上限失败。首遍 proof、二遍 pack+tail replay、verify、backup 目标校验与 checkpoint 使用同一 capability；standalone WAL API 按 `WalConfig` 建立独立有界账本。该边界不覆盖 JSON 解码后的完整 `DurableRecord` collection、Engine `State`、恢复证明表或 allocator RSS，详见 [WAL 恢复内存验证](WAL_RECOVERY_MEMORY_VERIFICATION.md)。
+
 ## 并发与一致性
 
 写入串行提交，读取通过 `RwLock` 获取一致的已发布状态快照。当前 Preview 不提供长事务或任意读写事务 API；每个 ingest 是一个原子事务。此取舍缩小了恢复证明面，批量/group commit 将作为下一阶段优化。

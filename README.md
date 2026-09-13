@@ -24,9 +24,11 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0110](docs/adr/0110-governed-streaming-wal-namespace.md)将 WAL open、rotation、retention、verify 和 reconcile 的目录元数据统一接入同 device governor，以 O(1) 条目/最大 id fold 取代每次构建全 segment 树，并采用 64-entry 调度量子。reconcile 先完整验证再删除孤儿 segment 与规范 Manifest temporary，未知或特殊项失败时零删除。clean x86-64 持久虚拟 ext4 的 64/4,096/65,536 项 30 对 warm A/B 中，大目录 P95 wall 为旧路径的 80.06%/68.84%，状态模型降低 98.44%/99.90%，35,136 次 metadata admission 全部释放；[验证记录](docs/WAL_NAMESPACE_VERIFICATION.md)继续保留物理 HDD cold/reconcile、干扰和原生 ARM64 硬门禁。
 
+[ADR-0111](docs/adr/0111-parent-governed-wal-recovery-memory.md)将 WAL reader buffer、原始 frame payload 和兼容 collecting API 接入进程 retained-memory 父池。header/sequence/长度先验证，payload 分配和读取前取得逐 frame reservation；不可复制 frame 携带额度到最后 owner，Engine 的首遍 proof、二遍 replay、verify、backup 与 checkpoint 复用同一 capability。128 B～1 MiB 的四组 clean x86-64 持久虚拟 ext4 30 对 warm A/B 全部通过内存守恒与 P95 门槛；[验证记录](docs/WAL_RECOVERY_MEMORY_VERIFICATION.md)明确 page cache、物理 HDD、上层 Engine State 和原生 ARM64 仍是开放门禁。
+
 ## 快速开始
 
-活跃 memtable 使用共享不可变有序树，捕获快照不复制全表；点查、扫描和维护共享行生命周期。`--memtable-retained-bytes`（默认 2 GiB）限制同一数据库的新旧 memtable 节点/payload 保留估计，快照释放后归还额度。Delta 候选在 WAL 前完成实际预留，容量不足返回可重试 503，不新增事务。memtable、`--page-codec-session-memory-bytes`（默认 512 MiB）、`--index-artifact-load-memory-bytes`（默认 1 GiB+8 MiB）、`--index-provider-memory-bytes`（默认 2 GiB）、row-group/filter cache 和 transient group decode 都派生自 `--process-retained-memory-bytes`（默认 4 GiB）的同一个父池；codec session、cache miss、索引制品原始 bytes 与 Provider 解码/构建/apply 峰值都在实际分配前取得额度，snapshot/index pin 由最后 owner 释放。Engine State、调用方最终页/列/响应缓冲和其他 scratch 尚未全部接入父池，因此仍不能称为完整进程内存上限；精确边界见[架构与边界](docs/ARCHITECTURE.md)及[运维限制](docs/OPERATIONS.md)。
+活跃 memtable 使用共享不可变有序树，捕获快照不复制全表；点查、扫描和维护共享行生命周期。`--memtable-retained-bytes`（默认 2 GiB）限制同一数据库的新旧 memtable 节点/payload 保留估计，快照释放后归还额度。Delta 候选在 WAL 前完成实际预留，容量不足返回可重试 503，不新增事务。memtable、`--wal-recovery-memory-bytes`（默认 128 MiB）、`--page-codec-session-memory-bytes`（默认 512 MiB）、`--index-artifact-load-memory-bytes`（默认 1 GiB+8 MiB）、`--index-provider-memory-bytes`（默认 2 GiB）、row-group/filter cache 和 transient group decode 都派生自 `--process-retained-memory-bytes`（默认 4 GiB）的同一个父池；WAL 原始 frame、codec session、cache miss、索引制品原始 bytes 与 Provider 解码/构建/apply 峰值都在实际分配前取得额度，frame/snapshot/index pin 由最后 owner 释放。Engine State、解码后的完整 DurableRecord 集合、调用方最终页/列/响应缓冲和其他 scratch 尚未全部接入父池，因此仍不能称为完整进程内存上限；精确边界见[架构与边界](docs/ARCHITECTURE.md)及[运维限制](docs/OPERATIONS.md)。
 
 ```bash
 cargo build --release

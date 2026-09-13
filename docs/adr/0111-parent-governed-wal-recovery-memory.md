@@ -1,6 +1,6 @@
 # ADR-0111：WAL 恢复内存父级治理与有界兼容收集
 
-- 状态：Accepted；按本设计顺序实施
+- 状态：Implemented；物理 HDD 与当前提交原生 ARM64 认证开放
 - 日期：2026-09-13
 - 关联：ADR-0046、0054、0057、0059、0080、0081、0110；HDD 最终设计第 8、13.1、13.2、16.1、17 节
 
@@ -42,7 +42,7 @@ reader buffer 在创建 `BufReader` 前准入，并在一个 segment 扫描结�
 
 ### API 与错误语义
 
-现有 API 保持源码兼容并改为 standalone 有界实现。新增显式 resources 入口，使 Engine 注入 `DeviceIoGovernor + WalRecoveryMemory`，禁止生产路径悄悄创建第二个内存账本。`SegmentedWal` 保存 capability，`WalSnapshot`、`WalInspection` 与 `WalStreamInspection` 暴露 snapshot；第二遍只读 traversal 使用同一 capability。
+现有入口名称和调用语义保留并改为 standalone 有界实现；`WalConfig` 新字段使显式 struct literal 需要补值。新增显式 resources 入口，使 Engine 注入 `DeviceIoGovernor + WalRecoveryMemory`，禁止生产路径悄悄创建第二个内存账本。`SegmentedWal` 保存 capability，`WalSnapshot`、`WalInspection` 与 `WalStreamInspection` 暴露 snapshot；第二遍只读 traversal 使用同一 capability。`RecoveredFrame` 有意取消 `Clone`：reservation 必须随唯一所有权移动，不能通过复制 payload 制造未计费副本。
 
 父/子预算拒绝保持 `MEMORY_BUDGET_EXCEEDED`、retryable，并由 Engine 映射为 Backpressure。fallible allocation 失败使用稳定可重试 `MEMORY_ALLOCATION_FAILED`。CRC、sequence、marker、digest chain 和格式错误仍为 corruption，不能被内存错误遮蔽：固定 header 必须先校验，但声明 payload 在取得内存前不得读取。
 
@@ -51,7 +51,7 @@ collecting API 达到上限时返回错误并释放已收集 frame 的全部 res
 ## 正确性与故障门禁
 
 1. 0、1、边界 payload、跨 segment 和 retained 多 frame 的 streaming/collecting 结果与独立字节 oracle 相同；CRC auto/portable 的持久字节不变。
-2. 精确小预算在目标 frame payload read 前拒绝；visitor 调用数、device completed bytes 和文件 namespace 证明没有越界读取或变更。释放竞争 reservation 后同一操作可重试。
+2. 精确小预算在目标 frame payload 分配、解码和 visitor 交付前拒绝；visitor 调用数和文件 namespace 证明没有越界交付或变更。`BufReader` 可在前一 frame 的已准入读取中预取后续物理字节，因此 device completed bytes 不能被错误解释为目标 frame 零预读证明。释放竞争 reservation 后同一操作可重试。
 3. streaming 峰值不随 frame 数增长；collecting used 随已返回 frame 单调增长且不超过 limit，消费/drop 后父/子 used 都归零。visitor error、panic、CRC/marker/digest corruption 与 fallible allocation error 都不泄漏。
 4. Engine 首遍 proof、二遍 pack+WAL replay、verify、backup、checkpoint/restart、旧格式与独立进程 exit 矩阵使用同一父级恢复内存域；父池与 codec/index/memtable 竞争时失败关闭。
 5. 配置、CLI、metrics、HTTP readiness/backpressure、SDK/ABI 行为保持稳定；workspace all-target/all-feature、strict Clippy、release、架构/正式文档及 3,000 行门禁通过。
@@ -74,10 +74,8 @@ x86-64 与 ARM64 必须运行相同 frame 字节、CRC、预算边界、旧格�
 - 不用 infallible `vec![0; length]` 作为已检查长度后的“安全分配”：格式上限不是可用内存证明。
 - 不把原始 JSON payload 字节等同解码后 Engine State：上层对象及索引的实际 capacity/allocator envelope 必须另行治理。
 
-## 实施顺序
+## 实现与证据
 
-1. 先提交本 ADR。
-2. 实现 recovery-memory capability、配置、reservation-owned frame 与 fallible decoder allocation。
-3. 增加 resources API，接入 standalone collecting/streaming、Engine 两遍恢复、CLI 和 metrics。
-4. 补齐预算竞争、读取前拒绝、error/panic/drop、兼容与跨 segment 测试。
-5. 完整软件门禁后在 clean revision 和 `/dev-data` 生成报告并更新正式文档；物理 HDD、原生 ARM64 和上层 State 内存保持开放。
+设计提交 `6dca83a`，实现提交 `d06961b035f22ab590e2b6600656cb6fd2b200f9`。实现增加 capability、配置、reservation-owned frame、payload 与 collection 的 fallible allocation、resources API、Engine 两遍恢复/verify/backup/checkpoint 接入、CLI、metrics 和资源竞争测试。
+
+clean revision 在 `/dev/sdd1` ext4 持久路径完成 128 B、4 KiB、64 KiB、1 MiB 四组各 30 对 release A/B，所有内存守恒和 wall/CPU P95 门槛通过；原始报告及限制见 [WAL 恢复内存验证](../WAL_RECOVERY_MEMORY_VERIFICATION.md)。物理 HDD、原生 ARM64、cold cache、上层 `State`/`DurableRecord` owner 与 cgroup/RSS 保持开放。
