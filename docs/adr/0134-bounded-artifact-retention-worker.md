@@ -30,6 +30,10 @@ retention_until: Option<TimestampMillis>
 候选。更新Artifact可延长/缩短截止时间或切换hold，并产生正常新版本；worker只接受与候选中
 `version/retention_until`完全相同的current版本。
 
+新API写入严格执行成对规则。旧持久格式曾允许只有`retention_class`；恢复/只读必须继续接受该历史形态，
+但因没有可证明的绝对截止时间而永不进入schedule。它下一次经新API改写时必须同时补齐
+`retention_until`或同时清除两个字段。`retention_until`单独存在的任何新旧记录始终视为损坏。
+
 Chunk不单独推导TTL。它跟随当前Artifact的保留事务，避免客户端为父子对象配置冲突截止时间。
 
 ### 2. Provider-neutral保留调度与反向依赖
