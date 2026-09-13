@@ -1,5 +1,6 @@
 mod bytes;
 mod data;
+mod data_reader;
 mod key;
 mod page;
 mod record;
@@ -12,6 +13,7 @@ pub use data::{
     DataConfig, DataHeader, DataPageLocator, DataPlan, DataStreamEmitter, inspect_data_header,
     plan_data,
 };
+pub use data_reader::{DataIndex, DataReadLimits, DataReadReceipt, DataReadSession};
 pub use key::{RetentionKey, RetentionTable};
 pub use page::{DecodedPage, PageLimits, decode_page, encode_page};
 pub use record::{ChunkValue, ClaimValue, EvidenceValue, RetentionRecord, ScheduleValue};
@@ -35,6 +37,8 @@ fn limit(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_RETENTION_LIMIT", message)
 }
 
+#[cfg(test)]
+mod data_reader_tests;
 #[cfg(test)]
 mod data_tests;
 #[cfg(test)]
