@@ -1,4 +1,6 @@
 //! Shared, non-production reporting for opt-in CPU/component experiments.
+pub mod block_device;
+
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;

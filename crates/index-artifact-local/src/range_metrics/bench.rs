@@ -5,8 +5,11 @@ use std::path::Path;
 use std::time::Instant;
 
 use cognivium_common::positioned_io::{PositionedReadReceipt, read_exact_at};
+use cognivium_testkit::benchmark::block_device::{
+    BlockStatSnapshot, KERNEL_SECTOR_BYTES, LeafBlockTopology, PhysicalHddRequirements,
+};
 use cognivium_testkit::benchmark::{
-    current_thread_schedstat, distribution, paired_change_ci95, process_io_counters,
+    command, current_thread_schedstat, distribution, paired_change_ci95, process_io_counters,
     report_from_env, thread_schedstat_delta, thread_schedstat_report, write_report,
 };
 use serde_json::{Value, json};
@@ -140,6 +143,10 @@ fn persistent_range_ledger_overhead_ab() {
     read_exact_at(&file, 0, &mut warm).unwrap();
     assert_eq!(warm, data);
 
+    let block_before =
+        LeafBlockTopology::discover(report_path.parent().unwrap()).and_then(|topology| {
+            BlockStatSnapshot::capture(&topology).map(|snapshot| (topology, snapshot))
+        });
     let process_before = process_io_counters();
     let metrics = ArtifactRangeReadMetrics::default();
     let mut cases = Vec::new();
@@ -227,16 +234,51 @@ fn persistent_range_ledger_overhead_ab() {
             "write_syscalls":after.read_write_calls[1].checked_sub(before.read_write_calls[1]),
         })
     });
+    let block_device_evidence = match block_before {
+        Ok((topology, before)) => match BlockStatSnapshot::capture(&topology)
+            .and_then(|after| after.checked_delta(&before))
+        {
+            Ok(delta) => {
+                let sectors_read = delta.sectors_read().unwrap();
+                let sectors_written = delta.sectors_written().unwrap();
+                let rejections = PhysicalHddRequirements {
+                    host_exclusive: false,
+                    cache_protocol: Some("warm buffered reads after explicit full warmup"),
+                }
+                .rejections(&topology);
+                json!({
+                    "available":true,
+                    "topology":topology,
+                    "suite_delta":delta.stats,
+                    "kernel_sector_bytes":KERNEL_SECTOR_BYTES,
+                    "read_bytes":sectors_read.checked_mul(KERNEL_SECTOR_BYTES),
+                    "written_bytes":sectors_written.checked_mul(KERNEL_SECTOR_BYTES),
+                    "host_exclusive":false,
+                    "physical_hdd_certified":false,
+                    "physical_hdd_rejections":rejections,
+                    "scope":"whole A/B suite; shared-device activity may be included; observation is outside timed arms",
+                })
+            }
+            Err(error) => json!({"available":false,"error":error.to_string()}),
+        },
+        Err(error) => json!({"available":false,"error":error.to_string()}),
+    };
     write_report(
         report,
         &json!({
             "schema":1,
             "kind":"artifact-range-ledger-incremental-overhead-ab",
+            "implementation_revision":command("git", &["rev-parse", "HEAD"]).unwrap(),
+            "implementation_status":command("git", &[
+                "status", "--short", "--", "Cargo.toml", "Cargo.lock", "crates/common",
+                "crates/index-api", "crates/index-artifact-local", "crates/testkit"
+            ]).unwrap(),
             "environment":environment,
             "samples_per_arm":30,
             "arms":["common_positioned_read","common_positioned_read_plus_store_ledger"],
-            "scope":"same opened persistent file and exact read kernel; warm buffered reads; incremental Store ledger overhead only; no governor, Provider, codec, CRC, Engine, cold cache or leaf block counters",
+            "scope":"same opened persistent file and exact read kernel; warm buffered reads; incremental Store ledger overhead only; no governor, Provider, codec, CRC, Engine or cold cache; leaf block evidence is suite-scoped and outside timed arms",
             "process_io_delta":process_delta,
+            "block_device_evidence":block_device_evidence,
             "all_gates_passed":all_gates_passed,
             "final_candidate_ledger":metrics.snapshot(),
             "cases":cases,

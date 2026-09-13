@@ -1,6 +1,5 @@
 //! Opt-in persistent-media codec comparison. This is not run by default CI.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -13,11 +12,13 @@ use cognivium_external_sort::{
 };
 use cognivium_page_codec::{CompressionProbeKey, PageCodecRuntime};
 use cognivium_resource_governor::{DeviceIoGovernor, IoClass, IoGovernorConfig};
+use cognivium_testkit::benchmark::block_device::{
+    BlockStatSnapshot, KERNEL_SECTOR_BYTES, LeafBlockTopology, PhysicalHddRequirements,
+};
 use cognivium_testkit::benchmark::{
     command, current_thread_schedstat, distribution, paired_change_ci95, process_io_counters,
     report_from_env, thread_schedstat_delta, thread_schedstat_report, write_report,
 };
-use serde::Serialize;
 use serde_json::{Value, json};
 
 const SAMPLES: usize = 30;
@@ -25,7 +26,6 @@ const DEFAULT_RECORDS: u64 = 2_048;
 const DEFAULT_PAYLOAD_BYTES: u32 = 4 * 1024;
 const DEFAULT_RUN_MEMORY_BYTES: usize = 1024 * 1024;
 const DEFAULT_BLOCK_BYTES: u32 = 256 * 1024;
-const SECTOR_BYTES: u64 = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Arm {
@@ -103,74 +103,12 @@ struct BenchConfig {
     payload_bytes: u32,
     run_memory_bytes: usize,
     block_bytes: u32,
-    devices: Vec<BlockDevice>,
+    devices: LeafBlockTopology,
     certify: bool,
     candidate: Option<Arm>,
     host_exclusive: bool,
     cache_protocol: String,
     implementation_status: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct BlockDevice {
-    name: String,
-    rotational: String,
-    model: String,
-    logical_block_bytes: String,
-}
-
-#[derive(Debug, Clone, Copy, Serialize)]
-struct BlockStat {
-    reads_completed: u64,
-    sectors_read: u64,
-    read_millis: u64,
-    writes_completed: u64,
-    sectors_written: u64,
-    write_millis: u64,
-    io_millis: u64,
-    weighted_io_millis: u64,
-}
-
-impl BlockStat {
-    fn read(device: &str) -> std::io::Result<Self> {
-        let text = fs::read_to_string(format!("/sys/class/block/{device}/stat"))?;
-        let fields = text
-            .split_whitespace()
-            .map(str::parse::<u64>)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(std::io::Error::other)?;
-        if fields.len() < 11 {
-            return Err(std::io::Error::other("block stat has fewer than 11 fields"));
-        }
-        Ok(Self {
-            reads_completed: fields[0],
-            sectors_read: fields[2],
-            read_millis: fields[3],
-            writes_completed: fields[4],
-            sectors_written: fields[6],
-            write_millis: fields[7],
-            io_millis: fields[9],
-            weighted_io_millis: fields[10],
-        })
-    }
-
-    fn checked_delta(self, before: Self) -> std::io::Result<Self> {
-        let sub = |after: u64, earlier: u64| {
-            after
-                .checked_sub(earlier)
-                .ok_or_else(|| std::io::Error::other("block stat counter regressed"))
-        };
-        Ok(Self {
-            reads_completed: sub(self.reads_completed, before.reads_completed)?,
-            sectors_read: sub(self.sectors_read, before.sectors_read)?,
-            read_millis: sub(self.read_millis, before.read_millis)?,
-            writes_completed: sub(self.writes_completed, before.writes_completed)?,
-            sectors_written: sub(self.sectors_written, before.sectors_written)?,
-            write_millis: sub(self.write_millis, before.write_millis)?,
-            io_millis: sub(self.io_millis, before.io_millis)?,
-            weighted_io_millis: sub(self.weighted_io_millis, before.weighted_io_millis)?,
-        })
-    }
 }
 
 struct ArmRuntime {
@@ -215,7 +153,7 @@ fn persistent_raw_lz4_zstd_external_sort_ab() {
         )
         .unwrap()
     );
-    environment["block_devices"] = json!(config.devices);
+    environment["block_devices"] = json!(config.devices.devices);
 
     let shape = source_shape(&config);
     let mut case_results = Vec::new();
@@ -301,7 +239,8 @@ impl BenchConfig {
         let cache_protocol = declared_cache_protocol
             .clone()
             .unwrap_or_else(|| "warm after fixture generation; no cache eviction".into());
-        let devices = block_devices();
+        let device_names = block_device_names();
+        let devices = LeafBlockTopology::from_names(device_names).unwrap();
         let implementation_status = command(
             "git",
             &[
@@ -327,44 +266,24 @@ impl BenchConfig {
             });
         if certify {
             assert!(
-                host_exclusive,
-                "physical certification requires exclusive host"
-            );
-            assert!(
                 candidate.is_some(),
                 "physical certification requires one candidate"
-            );
-            assert!(
-                !devices.is_empty(),
-                "physical certification requires leaf devices"
-            );
-            assert!(
-                declared_cache_protocol.is_some(),
-                "physical certification requires an explicit cache protocol"
             );
             assert!(
                 implementation_status.is_empty(),
                 "physical certification requires a clean relevant implementation tree"
             );
-            assert!(
-                cache_protocol.contains("warm") || cache_protocol.contains("cold"),
-                "physical certification requires an explicit warm/cold cache protocol"
-            );
-            let declared = devices
-                .iter()
-                .map(|device| device.name.clone())
-                .collect::<BTreeSet<_>>();
-            assert_eq!(declared, root_leaf_devices(&root).unwrap());
-            for device in &devices {
-                assert_eq!(device.rotational, "1");
-                let model = device.model.to_ascii_lowercase();
-                assert!(
-                    !["virtual", "qemu", "loop", "ram"]
-                        .iter()
-                        .any(|word| model.contains(word))
-                );
-                assert!(device.model != "unavailable");
+            let rejections = PhysicalHddRequirements {
+                host_exclusive,
+                cache_protocol: declared_cache_protocol.as_deref(),
             }
+            .rejections(&devices);
+            assert!(rejections.is_empty(), "{}", rejections.join("; "));
+            assert_eq!(
+                devices.names(),
+                LeafBlockTopology::discover(&root).unwrap().names(),
+                "declared devices must exactly match mount leaf devices"
+            );
         }
         Self {
             root,
@@ -468,7 +387,7 @@ fn execute(
     let admission = ExternalSortAdmissionPlan::build(plan, Some(&runtime.codecs)).unwrap();
     let memory = SharedMemoryBudget::new(usize::try_from(admission.main_memory_bytes).unwrap());
     let before_process = process_io_counters();
-    let before_device = read_device_stats(&config.devices);
+    let before_device = BlockStatSnapshot::capture(&config.devices).unwrap();
     let before_governor = runtime.governor.snapshot().unwrap();
     let before_cpu = current_thread_schedstat().unwrap();
     let started = Instant::now();
@@ -538,14 +457,12 @@ fn execute(
     assert_eq!(class_after.queued, 0);
     assert_eq!(class_after.inflight_operations, 0);
     assert_eq!(class_after.failed_total, class_before.failed_total);
-    let device_delta = device_deltas(&config.devices, before_device);
-    let device_written_sectors = (!config.devices.is_empty()).then(|| {
-        device_delta
-            .iter()
-            .map(|(_, stat)| stat.sectors_written)
-            .try_fold(0_u64, u64::checked_add)
-            .unwrap()
-    });
+    let device_delta = BlockStatSnapshot::capture(&config.devices)
+        .unwrap()
+        .checked_delta(&before_device)
+        .unwrap();
+    let device_written_sectors =
+        (!config.devices.devices.is_empty()).then(|| device_delta.sectors_written().unwrap());
     let process_delta = process_delta(before_process, process_io_counters());
     let digest = digest.finalize().to_hex().to_string();
     Sample {
@@ -568,8 +485,8 @@ fn execute(
                 "wait_micros":class_after.wait_micros_total-class_before.wait_micros_total,
                 "service_micros":class_after.service_micros_total-class_before.service_micros_total,
             },
-            "block_device_delta":device_delta,
-            "block_device_written_bytes":device_written_sectors.and_then(|sectors| sectors.checked_mul(SECTOR_BYTES)),
+            "block_device_delta":device_delta.stats,
+            "block_device_written_bytes":device_written_sectors.and_then(|sectors| sectors.checked_mul(KERNEL_SECTOR_BYTES)),
         }),
     }
 }
@@ -712,131 +629,12 @@ fn certification_verdict(config: &BenchConfig, cases: &[CaseResult]) -> (bool, V
     (reasons.is_empty(), reasons)
 }
 
-fn block_devices() -> Vec<BlockDevice> {
+fn block_device_names() -> Vec<String> {
     std::env::var("COGNIVIUM_EXTERNAL_SORT_BLOCK_DEVICES")
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .map(|value| {
-            value
-                .split(',')
-                .map(str::trim)
-                .map(|name| {
-                    assert!(
-                        name.chars()
-                            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-                    );
-                    let base = PathBuf::from("/sys/class/block").join(name);
-                    assert!(base.is_dir());
-                    BlockDevice {
-                        name: name.into(),
-                        rotational: read_trim(base.join("queue/rotational")),
-                        model: block_model(name),
-                        logical_block_bytes: read_trim(base.join("queue/logical_block_size")),
-                    }
-                })
-                .collect()
-        })
+        .map(|value| value.split(',').map(str::trim).map(str::to_owned).collect())
         .unwrap_or_default()
-}
-
-fn root_leaf_devices(root: &Path) -> std::io::Result<BTreeSet<String>> {
-    let major_minor = command(
-        "findmnt",
-        &["-T", root.to_str().unwrap(), "-n", "-o", "MAJ:MIN"],
-    )?;
-    let target = fs::canonicalize(PathBuf::from("/sys/dev/block").join(major_minor))?;
-    let name = target
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| std::io::Error::other("mount block device name is invalid"))?;
-    let mut visiting = BTreeSet::new();
-    let mut leaves = BTreeSet::new();
-    collect_leaf_devices(name, &mut visiting, &mut leaves)?;
-    Ok(leaves)
-}
-
-fn collect_leaf_devices(
-    name: &str,
-    visiting: &mut BTreeSet<String>,
-    leaves: &mut BTreeSet<String>,
-) -> std::io::Result<()> {
-    if !visiting.insert(name.to_owned()) {
-        return Err(std::io::Error::other("block device graph contains a cycle"));
-    }
-    let slaves = PathBuf::from("/sys/class/block").join(name).join("slaves");
-    let mut children = fs::read_dir(slaves)?
-        .map(|entry| {
-            entry.and_then(|entry| {
-                entry
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| std::io::Error::other("block slave name is not UTF-8"))
-            })
-        })
-        .collect::<std::io::Result<Vec<_>>>()?;
-    children.sort();
-    if children.is_empty() {
-        leaves.insert(name.to_owned());
-    } else {
-        for child in children {
-            collect_leaf_devices(&child, visiting, leaves)?;
-        }
-    }
-    visiting.remove(name);
-    Ok(())
-}
-
-fn block_model(name: &str) -> String {
-    let direct = read_trim(
-        PathBuf::from("/sys/class/block")
-            .join(name)
-            .join("device/model"),
-    );
-    if direct != "unavailable" {
-        return direct;
-    }
-    let class = PathBuf::from("/sys/class/block").join(name);
-    let parent = fs::canonicalize(&class)
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_owned))
-        .and_then(|path| path.file_name().map(|name| name.to_owned()))
-        .and_then(|name| name.to_str().map(str::to_owned));
-    parent
-        .map(|parent| {
-            read_trim(
-                PathBuf::from("/sys/class/block")
-                    .join(parent)
-                    .join("device/model"),
-            )
-        })
-        .unwrap_or_else(|| "unavailable".into())
-}
-
-fn read_device_stats(devices: &[BlockDevice]) -> Vec<(String, BlockStat)> {
-    devices
-        .iter()
-        .map(|device| (device.name.clone(), BlockStat::read(&device.name).unwrap()))
-        .collect()
-}
-
-fn device_deltas(
-    devices: &[BlockDevice],
-    before: Vec<(String, BlockStat)>,
-) -> Vec<(String, BlockStat)> {
-    devices
-        .iter()
-        .zip(before)
-        .map(|(device, (name, earlier))| {
-            assert_eq!(device.name, name);
-            (
-                name,
-                BlockStat::read(&device.name)
-                    .unwrap()
-                    .checked_delta(earlier)
-                    .unwrap(),
-            )
-        })
-        .collect()
 }
 
 fn process_delta(
@@ -884,12 +682,6 @@ fn percentile(samples: &[u64], percent: usize) -> u64 {
     sorted[(sorted.len() * percent).div_ceil(100) - 1]
 }
 
-fn read_trim(path: PathBuf) -> String {
-    fs::read_to_string(path)
-        .map(|value| value.trim().to_owned())
-        .unwrap_or_else(|_| "unavailable".into())
-}
-
 fn flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|value| value == "1")
 }
@@ -916,28 +708,6 @@ fn payloads_are_deterministic_fixed_size_and_distribution_distinct() {
 }
 
 #[test]
-fn block_stat_delta_and_percentile_are_checked() {
-    let before = BlockStat {
-        reads_completed: 1,
-        sectors_read: 2,
-        read_millis: 3,
-        writes_completed: 4,
-        sectors_written: 5,
-        write_millis: 6,
-        io_millis: 7,
-        weighted_io_millis: 8,
-    };
-    let after = BlockStat {
-        reads_completed: 2,
-        sectors_read: 4,
-        read_millis: 6,
-        writes_completed: 8,
-        sectors_written: 10,
-        write_millis: 12,
-        io_millis: 14,
-        weighted_io_millis: 16,
-    };
-    assert_eq!(after.checked_delta(before).unwrap().sectors_written, 5);
-    assert!(before.checked_delta(after).is_err());
+fn percentile_is_stable() {
     assert_eq!(percentile(&(1..=30).collect::<Vec<_>>(), 95), 29);
 }
