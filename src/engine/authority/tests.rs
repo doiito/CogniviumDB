@@ -461,6 +461,19 @@ impl AuthorityReadSnapshot for EmptyAuthoritySnapshot {
         Err(Error::NotFound)
     }
 
+    fn evidence(&self, _tenant: &str, _id: &str) -> Result<Evidence> {
+        Err(Error::NotFound)
+    }
+
+    fn evidences(
+        &self,
+        _tenant: &str,
+        ids: &[String],
+        _deadline: Deadline,
+    ) -> Result<Vec<Option<Evidence>>> {
+        Ok(vec![None; ids.len()])
+    }
+
     fn claim(&self, _tenant: &str, _id: &str) -> Result<Claim> {
         Err(Error::NotFound)
     }
@@ -506,6 +519,21 @@ fn authority_repository_and_snapshot_are_object_safe_provider_ports() {
         snapshot.claim("tenant", "missing"),
         Err(Error::NotFound)
     ));
+    assert!(matches!(
+        snapshot.evidence("tenant", "missing"),
+        Err(Error::NotFound)
+    ));
+    assert!(
+        snapshot
+            .evidences(
+                "tenant",
+                &["missing".into(), "missing".into()],
+                Deadline::after(Duration::from_secs(1)),
+            )
+            .unwrap()
+            .iter()
+            .all(Option::is_none)
+    );
     assert!(matches!(
         snapshot.resource("tenant", "missing"),
         Err(Error::NotFound)
@@ -611,6 +639,40 @@ fn online_knowledge_projection_preserves_observation_history_and_evidence_identi
     assert_eq!(stored.object.tenant_id, "t");
     assert_eq!(stored.object.commit_seq, 2);
     assert_eq!(stored.object.artifact_uri, "urn:test");
+    assert_eq!(
+        current.evidence("t", &claim.evidence_ids[0]).unwrap().id,
+        claim.evidence_ids[0]
+    );
+    let batch = current
+        .evidences(
+            "t",
+            &[
+                claim.evidence_ids[0].clone(),
+                "missing".into(),
+                claim.evidence_ids[0].clone(),
+            ],
+            Deadline::after(Duration::from_secs(1)),
+        )
+        .unwrap();
+    assert_eq!(batch[0].as_ref().unwrap().id, claim.evidence_ids[0]);
+    assert!(batch[1].is_none());
+    assert_eq!(batch[2].as_ref().unwrap().id, claim.evidence_ids[0]);
+    assert!(matches!(
+        current.evidences(
+            "other",
+            &[claim.evidence_ids[0].clone()],
+            Deadline::after(Duration::from_secs(1)),
+        ),
+        Ok(values) if values.len() == 1 && values[0].is_none()
+    ));
+    assert!(matches!(
+        current.evidences(
+            "t",
+            &vec!["x".into(); 257],
+            Deadline::after(Duration::from_secs(1)),
+        ),
+        Err(Error::InvalidInput(_))
+    ));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! WAL-derived logical objects. Storage owns MVCC; this module owns domain
 //! identity, normalized payloads and the API's observed history boundaries.
 use super::*;
-use cognivium_storage_api::{HistoryMutation, PreparedWrite, SnapshotReader};
+use cognivium_storage_api::{HistoryMutation, PointBatchOptions, PreparedWrite, SnapshotReader};
 
 #[cfg(test)]
 mod admission_tests;

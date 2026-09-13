@@ -7,6 +7,20 @@ use super::*;
 pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
     fn observation(&self, tenant: &str, id: &str) -> Result<Observation>;
 
+    #[allow(dead_code)] // activated after epoch-2 legacy migration is authoritative
+    fn evidence(&self, tenant: &str, id: &str) -> Result<Evidence>;
+
+    /// Resolves no more than 256 immutable Evidence objects in caller order.
+    /// Missing objects retain their input slot; providers may internally sort,
+    /// deduplicate and cluster physical reads but must revalidate every result.
+    #[allow(dead_code)] // activated after epoch-2 legacy migration is authoritative
+    fn evidences(
+        &self,
+        tenant: &str,
+        ids: &[String],
+        deadline: Deadline,
+    ) -> Result<Vec<Option<Evidence>>>;
+
     fn claim(&self, tenant: &str, id: &str) -> Result<Claim>;
 
     fn resource(&self, tenant: &str, id: &str) -> Result<ResourceObject>;

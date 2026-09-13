@@ -72,15 +72,64 @@ impl LocalAuthoritySnapshot {
             .get_row(&key)
             .map_err(storage_error)?
             .map(|row| {
-                let object = self.decode::<T>(&row)?;
-                if object.tenant() != tenant || object.id() != id {
-                    return Err(corrupt_message(
-                        "authority object does not match requested identity",
-                    ));
-                }
-                self.close(object)
+                self.decode_requested::<T>(&row, tenant, id)
+                    .and_then(|value| self.close(value))
             })
             .transpose()
+    }
+
+    fn decode_requested<T: AuthorityObject>(
+        &self,
+        row: &cognivium_storage_api::SnapshotRow,
+        tenant: &str,
+        id: &str,
+    ) -> Result<T> {
+        let object = self.decode::<T>(row)?;
+        if object.tenant() != tenant || object.id() != id {
+            return Err(corrupt_message(
+                "authority object does not match requested identity",
+            ));
+        }
+        Ok(object)
+    }
+
+    #[allow(dead_code)] // exercised by contract tests before epoch-2 cutover
+    fn read_evidences(
+        &self,
+        tenant: &str,
+        ids: &[String],
+        deadline: Deadline,
+    ) -> Result<Vec<Option<Evidence>>> {
+        const MAX_BATCH_ROWS: usize = 256;
+        if ids.len() > MAX_BATCH_ROWS {
+            return Err(Error::InvalidInput(
+                "authority evidence batch exceeds 256 rows".into(),
+            ));
+        }
+        deadline.check().map_err(authority_read_error)?;
+        let mut keys = Vec::new();
+        keys.try_reserve_exact(ids.len())
+            .map_err(|_| Error::Backpressure {
+                code: "AUTHORITY_LIMIT".into(),
+                message: "authority evidence key batch allocation failed".into(),
+            })?;
+        keys.extend(ids.iter().map(|id| object_key::<Evidence>(tenant, id)));
+        let rows = self
+            .objects
+            .get_rows_with_options(
+                &keys,
+                PointBatchOptions {
+                    deadline: Some(deadline),
+                },
+            )
+            .map_err(authority_read_error)?;
+        rows.into_iter()
+            .zip(ids)
+            .map(|(row, id)| {
+                row.map(|row| self.decode_requested::<Evidence>(&row, tenant, id))
+                    .transpose()
+            })
+            .collect()
     }
 
     fn decode<T: AuthorityObject>(&self, row: &cognivium_storage_api::SnapshotRow) -> Result<T> {
@@ -186,6 +235,19 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
         self.get(tenant, id)?.ok_or(Error::NotFound)
     }
 
+    fn evidence(&self, tenant: &str, id: &str) -> Result<Evidence> {
+        self.get(tenant, id)?.ok_or(Error::NotFound)
+    }
+
+    fn evidences(
+        &self,
+        tenant: &str,
+        ids: &[String],
+        deadline: Deadline,
+    ) -> Result<Vec<Option<Evidence>>> {
+        self.read_evidences(tenant, ids, deadline)
+    }
+
     fn claim(&self, tenant: &str, id: &str) -> Result<Claim> {
         self.get(tenant, id)?.ok_or(Error::NotFound)
     }
@@ -214,5 +276,14 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
         limit: usize,
     ) -> Result<Vec<Claim>> {
         self.read_claims(tenant, valid_time, limit)
+    }
+}
+
+#[allow(dead_code)] // exercised by contract tests before epoch-2 cutover
+fn authority_read_error(error: cognivium_common::StableError) -> Error {
+    if error.code == "DEADLINE_EXCEEDED" {
+        Error::DeadlineExceeded
+    } else {
+        storage_error(error)
     }
 }
