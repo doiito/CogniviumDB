@@ -95,3 +95,13 @@ warm、超缓存、query+ingest+compaction/backup 干扰、队列深度 1/2/4、
 - 不在默认 CI 执行 30 对介质测试，也不把 ignored 计为通过；
 - 不用 `/tmp`、单样本、warm-cache 零 physical bytes 或 codec microbenchmark 决定默认策略；
 - 不为基准改变生产完整性、sync、内存/capacity 或 governor 路径。
+
+## 当前验证边界
+
+production-profile 工具、证据缺失使用 `null`、mount→sysfs leaf 拓扑绑定、相关实现 clean-tree
+门禁及非 ignored parser/workload 合同测试已完成。干净提交上的 `/dev-data` 持久 ext4 smoke
+完成四分布 × 三臂 × 30 样本，Raw/LZ4/Zstandard 输出完全一致；压缩分布 logical scratch write
+下降 78.43%～95.30%，高熵输入保持 0% 增量。介质是 warm-cache Virtual Disk，未声明 block
+devices，故报告只标记 persistent regression；物理 HDD、完整 Engine、超缓存/混合负载和原生
+x86-64/ARM64 认证仍开放。原始证据与裁决见
+[外排序 HDD Codec 验证记录](../EXTERNAL_SORT_HDD_CODEC_VERIFICATION.md)。

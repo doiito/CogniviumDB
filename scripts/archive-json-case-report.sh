@@ -28,7 +28,10 @@ jq 'del(.cases)' "$report" > "$header"
 case_files=()
 for ((number = 0; number < count; number++)); do
   name=$(printf '%s-case-%02d.json' "$prefix" "$number")
-  jq ".cases[$number]" "$report" > "$output/$name"
+  # Raw sample cases can be large even when their semantic JSON is bounded.
+  # Keep one independently hashable compact case per file so the repository's
+  # 3,000-line source/report gate does not depend on jq pretty-print density.
+  jq -c ".cases[$number]" "$report" > "$output/$name"
   case_files+=("$name")
 done
 
