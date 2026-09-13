@@ -54,10 +54,11 @@ generation、base/delta watermark、page/record计数、目标decoded page bytes
 规范化payload摘要和header CRC。未知major、kind、保留位、非规范偏移或计数立即拒绝；minor只能通过
 显式reader分支升级。
 
-每页包含96-byte固定头、encoded payload和32-byte footer。页头固定包含ordinal、首末完整键在payload中
+每页包含96-byte固定头、encoded payload和64-byte footer。页头固定包含ordinal、首末完整键在payload中
 的offset/length、记录数、decoded/encoded长度、codec id/version、decoded CRC、encoded CRC及header CRC；
-footer重复页ordinal、物理总长和页摘要。Manifest再以BLAKE3绑定每个完整文件，形成header/page/file三层
-独立完整性证据。
+footer以8-byte magic、8-byte页ordinal、8-byte物理总长、32-byte完整BLAKE3页摘要和8-byte零保留位
+组成；摘要覆盖规范化页头（header CRC字段置零）与encoded payload，footer保留位也由外层文件摘要绑定。
+Manifest再以BLAKE3绑定每个完整文件，形成header/page/file三层独立完整性证据。
 
 页decoded目标默认64 KiB，允许单条最大合法记录形成受限oversize页；构建计划必须在读取输入前证明
 该页的codec bound、encoded buffer、decoded buffer和目录fence均能进入父级内存额度。记录不得跨页，
