@@ -1,6 +1,8 @@
 //! Provider-neutral bounded streaming integrity and complete vectored writes.
 use crate::Digest;
 use std::io::{self, IoSlice, Read, Write};
+mod borrowed_buffer;
+pub use borrowed_buffer::BorrowedBufWriter;
 #[cfg(test)]
 mod copy_tests;
 

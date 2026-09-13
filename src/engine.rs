@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 #[cfg(test)]
 use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -289,6 +288,7 @@ pub struct MetricsSnapshot {
     pub reviewed_total: u64,
     pub queries_total: u64,
     pub recoveries_total: u64,
+    pub recovery_proof_memory: recovery::RecoveryProofMemorySnapshot,
     pub index_artifact_opens_total: u64,
     pub index_artifact_fallbacks_total: u64,
     pub index_artifact_quarantines_total: u64,
@@ -535,6 +535,7 @@ pub struct Database {
     wal: Mutex<Wal>,
     wal_health: cognivium_wal::WalHealth,
     recovery_stats: RecoveryStats,
+    recovery_proof_memory: recovery::RecoveryProofMemory,
     recovery_pack_capacity: RecoveryPackCapacityCounters,
     recovery_pack_namespace: Arc<RecoveryPackNamespaceCounters>,
     resource_governor: ResourceGovernor,
@@ -605,6 +606,8 @@ impl Database {
         .map_err(resource_error)?;
         config.storage.validate().map_err(resource_error)?;
         config.recovery.validate()?;
+        let recovery_proof_memory_limit =
+            recovery::RecoveryProofMemory::required_limit(&config.recovery)?;
         index_resources::validate_index_memory_resource_config(&config)?;
         config.resources.validate().map_err(resource_error)?;
         config
@@ -618,6 +621,10 @@ impl Database {
         config
             .resources
             .validate_child_memory_limit(config.wal.recovery_memory_hard_bytes)
+            .map_err(resource_error)?;
+        config
+            .resources
+            .validate_child_memory_limit(recovery_proof_memory_limit)
             .map_err(resource_error)?;
         codec_resources::validate_columnar_read_memory_resource_config(&config)?;
         codec_resources::validate_page_codec_resource_config(&config)?;
@@ -635,6 +642,12 @@ impl Database {
                 .memory_pool(config.wal.recovery_memory_hard_bytes)
                 .map_err(resource_error)?,
         );
+        let recovery_proof_memory = recovery::RecoveryProofMemory::from_budget(
+            resource_governor
+                .memory_pool(recovery_proof_memory_limit)
+                .map_err(resource_error)?,
+            &config.recovery,
+        )?;
         let artifact_load_memory =
             index_resources::artifact_load_memory(&resource_governor, &config)?;
         let index_memory = index_resources::provider_memory(&resource_governor, &config)?;
@@ -649,9 +662,12 @@ impl Database {
         )
         .map_err(resource_error)?;
         let recovery_pack_namespace = Arc::new(RecoveryPackNamespaceCounters::default());
-        let mut proof =
-            recovery::RecoveryProof::new_with_codecs(&config.recovery, page_codecs.clone())?
-                .with_namespace_counters(recovery_pack_namespace.clone());
+        let mut proof = recovery::RecoveryProof::new_with_resources(
+            &config.recovery,
+            page_codecs.clone(),
+            recovery_proof_memory.clone(),
+        )?
+        .with_namespace_counters(recovery_pack_namespace.clone());
         let column_codecs = Arc::new(ColumnCodecRegistry::with_builtins_and_page_codecs(
             page_codecs.clone(),
         ));
@@ -856,6 +872,7 @@ impl Database {
             wal: Mutex::new(wal),
             wal_health,
             recovery_stats,
+            recovery_proof_memory,
             recovery_pack_capacity: RecoveryPackCapacityCounters::default(),
             recovery_pack_namespace,
             resource_governor,

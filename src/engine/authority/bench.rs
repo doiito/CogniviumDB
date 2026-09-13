@@ -2,6 +2,7 @@
 use super::*;
 use cognivium_storage_columnar::PayloadCompression;
 use serde_json::json;
+use std::io::Write;
 use std::process::Command;
 
 fn command(program: &str, args: &[&str]) -> String {

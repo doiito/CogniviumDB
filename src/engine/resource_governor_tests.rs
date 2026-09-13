@@ -63,6 +63,33 @@ fn wal_recovery_child_must_fit_process_memory_before_directory_creation() {
 }
 
 #[test]
+fn recovery_proof_child_must_fit_process_memory_before_directory_creation() {
+    let parent = tempfile::tempdir().unwrap();
+    let path = parent.path().join("recovery-proof-must-not-exist");
+    let mut config = DatabaseConfig::new(&path);
+    let required = recovery::RecoveryProofMemory::required_limit(&config.recovery).unwrap();
+    config.resources.retained_memory_hard_bytes = required - 1;
+    let smaller_child = 64 * 1024 * 1024;
+    config.resources.page_codec_session_hard_bytes = smaller_child;
+    config.resources.index_artifact_load_hard_bytes = smaller_child;
+    config.resources.index_provider_memory_hard_bytes = smaller_child;
+    config.resources.paged_vector_query_memory_hard_bytes = smaller_child;
+    config.resources.paged_fulltext_query_memory_hard_bytes = smaller_child;
+    config.storage.memtable_retained_hard_bytes = smaller_child;
+    config.storage.metadata_scan_memory_hard_bytes = smaller_child;
+    config.wal.recovery_memory_hard_bytes = smaller_child;
+    let error = match Database::open(config) {
+        Ok(_) => panic!("undersized recovery proof parent was accepted"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(&error, Error::InvalidInput(message) if message.contains("memory pool hard limit")),
+        "unexpected error: {error:?}"
+    );
+    assert!(!path.exists());
+}
+
+#[test]
 fn undersized_process_memory_for_columnar_work_fails_before_directory_creation() {
     let parent = tempfile::tempdir().unwrap();
     for (name, configure) in [

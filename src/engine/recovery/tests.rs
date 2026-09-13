@@ -1,5 +1,6 @@
 use super::*;
 use cognivium_storage_api::SnapshotBatchVisitor;
+use std::io::Write;
 
 fn request(seq: u64) -> ResourceWriteRequest {
     serde_json::from_value(serde_json::json!({"id":format!("r-{seq}"),
@@ -371,6 +372,67 @@ fn recovery_config_rejected_before_directory_creation() {
         ));
         assert!(!path.exists());
     }
+}
+
+#[test]
+fn proof_memory_competes_with_parent_retries_and_releases_every_owner() {
+    use cognivium_common::SharedMemoryBudget;
+
+    let config = RecoveryConfig::default();
+    let limit = RecoveryProofMemory::required_limit(&config).unwrap();
+    let parent = SharedMemoryBudget::new(limit);
+    let memory = RecoveryProofMemory::from_budget(parent.child(limit), &config).unwrap();
+    let mut proof = RecoveryProof::new_with_resources(
+        &config,
+        PageCodecRuntime::isolated_with_builtins(),
+        memory.clone(),
+    )
+    .unwrap();
+    let after_scratch = memory.snapshot().memory.used;
+    assert!(after_scratch >= CANONICAL_BUFFER_BYTES);
+    assert_eq!(parent.usage().used, after_scratch);
+
+    let competitor = parent.reserve(limit - parent.usage().used).unwrap();
+    let record = records(1).remove(0);
+    let error = proof.append(record.clone()).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Backpressure { ref code, .. } if code == "MEMORY_BUDGET_EXCEEDED"
+    ));
+    assert_eq!(memory.snapshot().memory.used, after_scratch);
+    assert_eq!(memory.snapshot().rejections_total, 1);
+    drop(competitor);
+
+    proof.append(record).unwrap();
+    proof.complete_verification();
+    let active = memory.snapshot();
+    assert_eq!((active.attempts_total, active.completions_total), (1, 1));
+    assert!(active.allocation_admissions_total >= 3);
+    assert!(active.memory.used > after_scratch);
+    assert_eq!(active.allocation_failures_total, 0);
+    drop(proof);
+    assert_eq!(memory.snapshot().memory.used, 0);
+    assert_eq!(parent.usage().used, 0);
+}
+
+#[test]
+fn database_reuses_one_proof_memory_capability_for_open_and_checkpoint() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    db.upsert_resource("t", "k", &request(1)).unwrap();
+    let opened = db.metrics().unwrap().recovery_proof_memory;
+    assert_eq!(opened.memory.used, 0);
+    assert_eq!((opened.attempts_total, opened.completions_total), (1, 1));
+    assert!(opened.memory.peak >= CANONICAL_BUFFER_BYTES);
+    db.checkpoint().unwrap();
+    let checkpoint = db.metrics().unwrap().recovery_proof_memory;
+    assert_eq!(checkpoint.memory.used, 0);
+    assert_eq!(
+        (checkpoint.attempts_total, checkpoint.completions_total),
+        (2, 2)
+    );
+    assert!(checkpoint.allocation_admissions_total > opened.allocation_admissions_total);
+    assert!(checkpoint.memory.peak >= opened.memory.peak);
 }
 
 #[test]

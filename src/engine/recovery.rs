@@ -1,6 +1,11 @@
-//! Recovery coordination; the proof budget excludes business State and indexes.
+//! Recovery coordination; proof memory is parent-governed, while business State
+//! and decoded business objects remain a separate ownership domain.
 use super::*;
-use cognivium_common::{StableError, ordinal_proof::OrdinalProofTable, stream_io::DigestWriter};
+use cognivium_common::{
+    MemoryReservation, StableError,
+    ordinal_proof::OrdinalProofTable,
+    stream_io::{BorrowedBufWriter, DigestWriter},
+};
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_recovery_pack_local::{
     PackDescriptor, RecoveryPackCapacityCounters, RecoveryPackCodecUsage,
@@ -8,9 +13,10 @@ use cognivium_recovery_pack_local::{
 };
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use cognivium_storage_api::{SnapshotReader, SnapshotRow};
-use std::io::BufWriter;
-
-const CANONICAL_BUFFER_BYTES: usize = 8 * 1024;
+mod proof_memory;
+use proof_memory::CANONICAL_BUFFER_BYTES;
+pub(super) use proof_memory::RecoveryProofMemory;
+pub use proof_memory::RecoveryProofMemorySnapshot;
 
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod hash_performance;
@@ -66,6 +72,10 @@ pub struct RecoveryStats {
     pub recovery_pack_scan_passes: u64,
     pub canonical_bytes_hashed: u64,
     pub canonical_buffer_bytes: usize,
+    pub proof_memory_charged_bytes: usize,
+    pub proof_memory_peak_bytes: usize,
+    pub proof_memory_limit_bytes: usize,
+    pub proof_memory_allocation_admissions: u64,
 }
 
 pub(super) struct RecoveryProof {
@@ -77,16 +87,39 @@ pub(super) struct RecoveryProof {
     budget: usize,
     page_codecs: PageCodecRuntime,
     namespace_counters: Option<Arc<RecoveryPackNamespaceCounters>>,
+    memory: RecoveryProofMemory,
+    canonical_buffer: Vec<u8>,
+    _canonical_reservation: MemoryReservation,
+    observed_table_allocations: u64,
+    completed: bool,
 }
 
 impl RecoveryProof {
     #[cfg(test)]
     pub fn new(config: &RecoveryConfig) -> Result<Self> {
-        Self::new_with_codecs(config, PageCodecRuntime::isolated_with_builtins())
+        let memory = RecoveryProofMemory::standalone(config)?;
+        Self::new_with_resources(config, PageCodecRuntime::isolated_with_builtins(), memory)
     }
 
-    pub fn new_with_codecs(config: &RecoveryConfig, page_codecs: PageCodecRuntime) -> Result<Self> {
+    pub fn new_with_resources(
+        config: &RecoveryConfig,
+        page_codecs: PageCodecRuntime,
+        memory: RecoveryProofMemory,
+    ) -> Result<Self> {
         config.validate()?;
+        memory.begin();
+        let mut canonical_reservation = memory.reserve_canonical_buffer()?;
+        let mut canonical_buffer = Vec::new();
+        canonical_buffer
+            .try_reserve_exact(CANONICAL_BUFFER_BYTES)
+            .map_err(|_| memory.allocation_failed())?;
+        if canonical_buffer.capacity() > CANONICAL_BUFFER_BYTES {
+            memory.grow_canonical_buffer(
+                &mut canonical_reservation,
+                canonical_buffer.capacity() - CANONICAL_BUFFER_BYTES,
+            )?;
+        }
+        canonical_buffer.resize(CANONICAL_BUFFER_BYTES, 0);
         Ok(Self {
             prefix: None,
             tail: None,
@@ -96,12 +129,46 @@ impl RecoveryProof {
             budget: config.proof_budget_bytes,
             page_codecs,
             namespace_counters: None,
+            memory,
+            canonical_buffer,
+            _canonical_reservation: canonical_reservation,
+            observed_table_allocations: 0,
+            completed: false,
         })
     }
 
     pub fn with_namespace_counters(mut self, counters: Arc<RecoveryPackNamespaceCounters>) -> Self {
         self.namespace_counters = Some(counters);
         self
+    }
+
+    fn table_accounting(&self) -> (u64, usize) {
+        [&self.prefix, &self.tail].into_iter().flatten().fold(
+            (0_u64, 0_usize),
+            |(count, maximum), table| {
+                (
+                    count.saturating_add(table.allocation_count()),
+                    maximum.max(table.maximum_allocation_request_bytes()),
+                )
+            },
+        )
+    }
+
+    fn observe_table_allocations(&mut self) {
+        let (allocations, maximum) = self.table_accounting();
+        let new = allocations.saturating_sub(self.observed_table_allocations);
+        if new != 0 {
+            self.memory.observe_table_allocations(new, maximum);
+            self.observed_table_allocations = allocations;
+        }
+    }
+
+    pub(super) fn complete_verification(&mut self) {
+        if !self.completed {
+            self.observe_table_allocations();
+            self.memory.complete();
+            self.completed = true;
+        }
     }
 
     fn fingerprint(&mut self, record: &DurableRecord) -> Result<[u8; 32]> {
@@ -113,9 +180,9 @@ impl RecoveryProof {
         }
         let mut sink = DigestWriter::default();
         {
-            let mut writer = BufWriter::with_capacity(CANONICAL_BUFFER_BYTES, &mut sink);
+            let mut writer = BorrowedBufWriter::new(&mut sink, &mut self.canonical_buffer)?;
             serde_json::to_writer(&mut writer, record)?;
-            writer.flush()?;
+            let _ = writer.finish()?;
         }
         let (digest, bytes) = sink.finish();
         self.canonical_bytes = self
@@ -129,15 +196,23 @@ impl RecoveryProof {
         let digest = self.fingerprint(&record)?;
         if self.tail.is_none() {
             self.tail = Some(
-                OrdinalProofTable::with_first(record.commit_seq(), self.budget)
-                    .map_err(proof_error)?,
+                OrdinalProofTable::with_first_and_memory(
+                    record.commit_seq(),
+                    self.budget,
+                    self.memory.budget(),
+                )
+                .map_err(|error| observed_proof_error(&self.memory, error))?,
             );
+            self.observe_table_allocations();
         }
-        self.tail
+        let result = self
+            .tail
             .as_mut()
             .expect("tail initialized")
             .append(record.commit_seq(), digest)
-            .map_err(proof_error)
+            .map_err(|error| observed_proof_error(&self.memory, error));
+        self.observe_table_allocations();
+        result
     }
 
     pub fn attach_anchor(
@@ -182,7 +257,11 @@ impl RecoveryProof {
                 "retained WAL proof exceeds recovery budget",
             ))
         })?;
-        let mut prefix = OrdinalProofTable::new(remaining).map_err(proof_error)?;
+        let mut prefix = OrdinalProofTable::new_with_memory(remaining, self.memory.budget())
+            .map_err(|error| observed_proof_error(&self.memory, error))?;
+        let proof_memory = self.memory.clone();
+        let mut observed_prefix_allocations = 0_u64;
+        observe_table_growth(&proof_memory, &prefix, &mut observed_prefix_allocations);
         let page_codecs = self.page_codecs.clone();
         let namespace_counters = self.namespace_counters.clone();
         let mut resources = RecoveryPackResources::new(device_io, context, &page_codecs);
@@ -197,7 +276,11 @@ impl RecoveryProof {
             |physical_seq, payload| {
                 let record = decode_pack_record(physical_seq, payload)?;
                 let digest = self.fingerprint(&record)?;
-                prefix.append(physical_seq, digest).map_err(proof_error)
+                let result = prefix
+                    .append(physical_seq, digest)
+                    .map_err(|error| observed_proof_error(&proof_memory, error));
+                observe_table_growth(&proof_memory, &prefix, &mut observed_prefix_allocations);
+                result
             },
         )?;
         self.pack_codec_usage
@@ -214,6 +297,7 @@ impl RecoveryProof {
             ));
         }
         self.prefix = Some(prefix);
+        self.observed_table_allocations = self.table_accounting().0;
         self.pack = Some(descriptor);
         Ok(())
     }
@@ -411,6 +495,8 @@ impl RecoveryProof {
         if migrate {
             authority::migrate(storage, &state)?;
         }
+        self.complete_verification();
+        let proof_memory = self.memory.snapshot();
         let stats = RecoveryStats {
             wal_records: validated_head,
             retained_wal_records: self.tail.as_ref().map_or(0, OrdinalProofTable::len),
@@ -431,6 +517,10 @@ impl RecoveryProof {
             recovery_pack_scan_passes: u64::from(self.pack.is_some()) * 2,
             canonical_bytes_hashed: self.canonical_bytes,
             canonical_buffer_bytes: CANONICAL_BUFFER_BYTES,
+            proof_memory_charged_bytes: proof_memory.memory.used,
+            proof_memory_peak_bytes: proof_memory.memory.peak,
+            proof_memory_limit_bytes: proof_memory.memory.limit,
+            proof_memory_allocation_admissions: proof_memory.allocation_admissions_total,
         };
         Ok((state, stats))
     }
@@ -450,6 +540,24 @@ fn decode_pack_record(physical_seq: u64, payload: &[u8]) -> Result<DurableRecord
     Ok(record)
 }
 
+fn observe_table_growth(
+    memory: &RecoveryProofMemory,
+    table: &OrdinalProofTable,
+    observed: &mut u64,
+) {
+    let allocations = table.allocation_count();
+    let new = allocations.saturating_sub(*observed);
+    if new != 0 {
+        memory.observe_table_allocations(new, table.maximum_allocation_request_bytes());
+        *observed = allocations;
+    }
+}
+
+fn observed_proof_error(memory: &RecoveryProofMemory, error: StableError) -> Error {
+    memory.observe_error(&error);
+    proof_error(error)
+}
+
 fn proof_error(error: StableError) -> Error {
     if error.code == "ORDINAL_PROOF_BUDGET" {
         Error::RecoveryRequired {
@@ -458,6 +566,11 @@ fn proof_error(error: StableError) -> Error {
                 "{}; raise recovery.proof_budget_bytes before retrying",
                 error.message
             ),
+        }
+    } else if error.retryable {
+        Error::Backpressure {
+            code: error.code,
+            message: error.message,
         }
     } else {
         corrupt_message(error.to_string())
@@ -561,6 +674,7 @@ pub(super) fn visit_validated_records(
 pub(super) struct CheckpointPackResources<'a> {
     pub(super) device_io: &'a DeviceIoGovernor,
     pub(super) recovery_memory: &'a cognivium_wal::WalRecoveryMemory,
+    pub(super) proof_memory: &'a RecoveryProofMemory,
     pub(super) page_codecs: &'a PageCodecRuntime,
     pub(super) capacity_counters: &'a RecoveryPackCapacityCounters,
     pub(super) namespace_counters: &'a Arc<RecoveryPackNamespaceCounters>,
@@ -575,6 +689,7 @@ pub(super) fn publish_checkpoint_pack(
     let CheckpointPackResources {
         device_io,
         recovery_memory,
+        proof_memory,
         page_codecs,
         capacity_counters,
         namespace_counters,
@@ -613,8 +728,12 @@ pub(super) fn publish_checkpoint_pack(
         },
     )?;
     let anchor = recovery_pack::anchor_from_descriptor(&published.descriptor)?;
-    let mut proof = RecoveryProof::new_with_codecs(&config.recovery, page_codecs.clone())?
-        .with_namespace_counters(namespace_counters.clone());
+    let mut proof = RecoveryProof::new_with_resources(
+        &config.recovery,
+        page_codecs.clone(),
+        proof_memory.clone(),
+    )?
+    .with_namespace_counters(namespace_counters.clone());
     proof.attach_anchor(
         &config.data_dir,
         &config.recovery,
@@ -629,6 +748,7 @@ pub(super) fn publish_checkpoint_pack(
             .as_ref(),
         expected.head,
     )?;
+    proof.complete_verification();
     Ok(published)
 }
 

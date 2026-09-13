@@ -182,6 +182,7 @@ impl Database {
             reviewed_total: self.metrics.reviewed.load(Ordering::Relaxed),
             queries_total: self.metrics.queries.load(Ordering::Relaxed),
             recoveries_total: self.metrics.recoveries.load(Ordering::Relaxed),
+            recovery_proof_memory: self.recovery_proof_memory.snapshot(),
             index_artifact_opens_total: self.metrics.index_artifact_opens.load(Ordering::Relaxed),
             index_artifact_fallbacks_total: self
                 .metrics
@@ -589,6 +590,7 @@ impl Database {
                 recovery::CheckpointPackResources {
                     device_io: self.resource_governor.device_io(),
                     recovery_memory: wal.recovery_memory(),
+                    proof_memory: &self.recovery_proof_memory,
                     page_codecs: &self.page_codecs,
                     capacity_counters: &self.recovery_pack_capacity,
                     namespace_counters: &self.recovery_pack_namespace,
