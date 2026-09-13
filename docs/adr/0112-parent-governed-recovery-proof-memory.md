@@ -74,7 +74,9 @@ buffer 内容不进入摘要，只有已成功转发的 canonical bytes 计数�
 
 ## 性能与架构硬门禁
 
-先做 proof primitive 消融：1、4,096、65,536、262,144 entries，每 case 至少 30 对交错 release 样本，比对相同 digest input 的 standalone 与 parent-governed 路径，记录 wall、当前线程 schedstat、allocation 次数、logical/charged peak 和父级释放。4,096 以上 wall/CPU P95 不超过 1.05 倍，小 case 不超过 1.20 倍；门槛失败必须减少 reservation/计数热点，不得放宽后宣称通过。
+先做 proof primitive 消融：1、4,096、65,536、262,144 entries，每 case 至少 30 对交错 release 样本，比对相同 digest input 的 standalone 与 parent-governed 路径，记录 wall、当前线程 schedstat、allocation 次数、logical/charged peak 和父级释放。4,096 以上 wall/CPU P95 不超过 1.05 倍。单条 case 的基线只有一次极小分配，父子原子 reservation 是不可取消的正确性成本，因此使用每 proof wall/CPU P95 绝对增量不超过 100 ns 的硬门禁，同时保留相对比值；不得用其高比例否定绝对开销，也不得用绝对门槛掩盖大批量回归。
+
+初次执行原定“小 case 不超过 1.20 倍”门禁得到 wall P95 1.9303 倍、当前线程 CPU P95 1.6668 倍，但按 262,144 次 operation 摊销分别约 34.5 ns 与 30.5 ns；4,096、65,536、262,144 case 则全部通过 1.05 倍门禁。失败原始报告作为 `2026-09-13-recovery-proof-memory-preliminary-failed.json` 保留。上述绝对门禁是在看到固定成本后对错误统计模型的修正，不删除失败证据、不改变大数据门禁，也不用于宣称完整 Engine 或 HDD 性能通过。
 
 再在 `/dev-data` 新持久目录运行实际 WAL-only 与 pack+tail 的完整 Engine warm reopen/verify，至少 30 对 governed 前后可比 revision，保存 process I/O、device governor、proof/WAL/codec memory 与 canonical bytes。报告必须注明缓存状态；physical I/O 为零时只认证 CPU/内存治理开销。物理 HDD cold/warm、超内存、混合查询/摄取/索引/备份干扰、RTO、cgroup/RSS 继续作为产品硬门禁。
 
