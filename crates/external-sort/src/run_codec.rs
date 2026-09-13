@@ -91,6 +91,11 @@ pub struct ExternalSortCodecStats {
     pub codec_decode_failures: u64,
     pub compression_accepted: u64,
     pub compression_fallbacks: u64,
+    pub encoded_crc_calls: u64,
+    pub encoded_crc_bytes: u64,
+    pub decoded_crc_calls: u64,
+    pub decoded_crc_bytes: u64,
+    pub dedicated_blocks: u64,
     pub maximum_decoded_block_bytes: u64,
     pub maximum_encoded_block_bytes: u64,
 }
@@ -227,6 +232,33 @@ impl RunCodecEncoder {
 
     pub const fn stats(&self) -> ExternalSortCodecStats {
         self.stats
+    }
+
+    pub(crate) fn record_integrity(
+        &mut self,
+        codec: RunCodecKey,
+        decoded_bytes: usize,
+        encoded_bytes: usize,
+        dedicated: bool,
+    ) -> Result<()> {
+        self.stats.encoded_crc_calls = increment(self.stats.encoded_crc_calls)?;
+        self.stats.encoded_crc_bytes = checked_add(
+            self.stats.encoded_crc_bytes,
+            encoded_bytes,
+            "run encoded CRC byte counter overflows",
+        )?;
+        if codec != RunCodecKey::raw() {
+            self.stats.decoded_crc_calls = increment(self.stats.decoded_crc_calls)?;
+            self.stats.decoded_crc_bytes = checked_add(
+                self.stats.decoded_crc_bytes,
+                decoded_bytes,
+                "run decoded CRC byte counter overflows",
+            )?;
+        }
+        if dedicated {
+            self.stats.dedicated_blocks = increment(self.stats.dedicated_blocks)?;
+        }
+        Ok(())
     }
 
     fn raw(&mut self, decoded: &[u8]) -> Result<EncodedRunBlock> {
@@ -375,6 +407,33 @@ impl RunCodecDecoder {
 
     pub const fn stats(&self) -> ExternalSortCodecStats {
         self.stats
+    }
+
+    pub(crate) fn record_integrity(
+        &mut self,
+        codec: RunCodecKey,
+        decoded_bytes: usize,
+        encoded_bytes: usize,
+        dedicated: bool,
+    ) -> Result<()> {
+        self.stats.encoded_crc_calls = increment(self.stats.encoded_crc_calls)?;
+        self.stats.encoded_crc_bytes = checked_add(
+            self.stats.encoded_crc_bytes,
+            encoded_bytes,
+            "run encoded CRC byte counter overflows",
+        )?;
+        if codec != RunCodecKey::raw() {
+            self.stats.decoded_crc_calls = increment(self.stats.decoded_crc_calls)?;
+            self.stats.decoded_crc_bytes = checked_add(
+                self.stats.decoded_crc_bytes,
+                decoded_bytes,
+                "run decoded CRC byte counter overflows",
+            )?;
+        }
+        if dedicated {
+            self.stats.dedicated_blocks = increment(self.stats.dedicated_blocks)?;
+        }
+        Ok(())
     }
 }
 
