@@ -30,6 +30,7 @@ members = [
     "crates/index-graph",
     "crates/index-memory",
     "crates/resource-api",
+    "crates/retention-api",
     "crates/index-scalar",
     "crates/query",
     "crates/semantic",

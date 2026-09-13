@@ -1805,6 +1805,7 @@ pub(super) fn resource_fields(object: &ResourceObject) -> BTreeMap<String, Strin
             mime_type,
             license,
             retention_class,
+            retention_until,
             legal_hold,
         } => {
             fields.insert("uri".into(), uri.clone());
@@ -1816,6 +1817,9 @@ pub(super) fn resource_fields(object: &ResourceObject) -> BTreeMap<String, Strin
             }
             if let Some(value) = retention_class {
                 fields.insert("retention_class".into(), value.clone());
+            }
+            if let Some(value) = retention_until {
+                fields.insert("retention_until".into(), value.to_string());
             }
         }
         ResourcePayload::Chunk {

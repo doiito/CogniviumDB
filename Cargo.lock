@@ -599,6 +599,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-retention-api"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-resource-api",
+ "cognivium-types",
+ "serde",
+]
+
+[[package]]
 name = "cognivium-scalar"
 version = "0.1.0"
 dependencies = [

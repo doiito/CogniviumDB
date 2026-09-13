@@ -8,6 +8,8 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0133](docs/adr/0133-version-bound-artifact-evidence-reference.md)为 Evidence 增加可选的 Artifact 强绑定：写入在 WAL 前从 tenant-local 文件权威解析当前 Artifact，并逐项核对类型、URI 与内容摘要；持久绑定保存 Artifact ID、版本和 `system_from`，所以 Artifact 后续更新或 tombstone 不会改变历史证据语义。review promotion 会重新解析并拒绝审核期间的版本漂移。旧记录保持兼容，绑定字段可用于 Evidence 关系查询；实现、恢复、备份与 HTTP 证据见 [验证记录](docs/ARTIFACT_EVIDENCE_VERIFICATION.md)。保留策略 worker、法规物理擦除、legal hold 与 backup 删除证明仍是独立开放门禁。
 
+[ADR-0134](docs/adr/0134-bounded-artifact-retention-worker.md)已冻结Artifact保留策略的有界调度、反向依赖、原子事务及物理擦除边界。第一阶段仅完成`retention_until`严格新写入/旧持久格式兼容、Provider-neutral SPI和内存oracle合同；[基础验证记录](docs/ARTIFACT_RETENTION_FOUNDATION_VERIFICATION.md)明确列出测试与剩余门禁。HDD分页Provider、运行时治理、原子worker、管理API、双原生架构和物理HDD认证尚未完成，因此当前版本不开放Artifact自动回收。
+
 [ADR-0086](docs/adr/0086-versioned-memory-retrieval-indexes.md)冻结并实现了Memory独立domain、历史authority、`memory-fulltext`/`memory-temporal`可替换索引和text/agent/kind/event-time联合检索。持久虚拟ext4的100k production A/B在默认2 GiB Provider子池中完成构建、发布和重开；选择性current查询P95相对authority scan加速43.95倍、复核0.1%行，构建内存峰值从旧模型的27.51 GB降为1.67 GB。原始不利原型和最终30对样本均保留在[验证记录](docs/MEMORY_RETRIEVAL_VERIFICATION.md)。该结果是warm resident路径，1m/低选择率/干扰、物理HDD和原生ARM64性能仍保持开放。
 
 [ADR-0103](docs/adr/0103-bounded-durable-memory-ttl-reaper.md)增加租户优先的有序到期目录与`memory.manage`维护操作。每个到期Working Memory都在锁内复核版本/expiry后通过独立strict WAL事务写入tombstone、audit和Outbox；目录由durable authority确定性重建，不是第二份磁盘权威。100k、10%到期、四种batch的30对算法门禁中，目录选择P95 wall/CPU最多为全扫描的1.080%/1.095%；[验证记录](docs/MEMORY_TTL_REAPER_VERIFICATION.md)明确该结果是Virtual Disk上的resident CPU证据，物理HDD逐项fsync吞吐、1m/多租户/干扰和原生ARM64仍未关闭。

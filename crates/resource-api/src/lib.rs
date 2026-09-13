@@ -34,6 +34,8 @@ pub enum ResourcePayload {
         #[serde(default)]
         retention_class: Option<String>,
         #[serde(default)]
+        retention_until: Option<TimestampMillis>,
+        #[serde(default)]
         legal_hold: bool,
     },
     Chunk {
@@ -78,11 +80,14 @@ impl ResourcePayload {
                 uri,
                 content_digest,
                 mime_type,
+                retention_class,
+                retention_until,
                 ..
             } => {
                 non_empty(uri, "artifact URI")?;
                 digest(content_digest)?;
-                non_empty(mime_type, "artifact MIME type")
+                non_empty(mime_type, "artifact MIME type")?;
+                validate_artifact_retention(retention_class, *retention_until, false)
             }
             Self::Chunk {
                 artifact_id,
@@ -100,6 +105,28 @@ impl ResourcePayload {
                 }
                 Ok(())
             }
+        }
+    }
+
+    /// Validates a resource decoded from durable formats written by earlier
+    /// releases. Legacy Artifacts could carry a policy class without an
+    /// executable deadline; they remain readable but are never schedulable.
+    pub fn validate_persisted(&self) -> Result<()> {
+        match self {
+            Self::Artifact {
+                uri,
+                content_digest,
+                mime_type,
+                retention_class,
+                retention_until,
+                ..
+            } => {
+                non_empty(uri, "artifact URI")?;
+                digest(content_digest)?;
+                non_empty(mime_type, "artifact MIME type")?;
+                validate_artifact_retention(retention_class, *retention_until, true)
+            }
+            _ => self.validate(),
         }
     }
 }
@@ -450,6 +477,89 @@ pub struct MemoryTtlReapResponse {
     pub deadline_exhausted: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactRetentionCursor {
+    pub retention_until: TimestampMillis,
+    pub artifact_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactRetentionReapRequest {
+    pub cutoff: TimestampMillis,
+    #[serde(default)]
+    pub after: Option<ArtifactRetentionCursor>,
+    #[serde(default = "default_artifact_retention_reap_items")]
+    pub max_artifacts: usize,
+    #[serde(default = "default_artifact_retention_dependencies")]
+    pub max_dependencies_per_artifact: usize,
+    #[serde(default = "default_artifact_retention_deadline_ms")]
+    pub deadline_ms: u64,
+}
+
+impl ArtifactRetentionReapRequest {
+    pub fn validate(&self, now: TimestampMillis) -> Result<()> {
+        if self.cutoff <= 0 || self.cutoff > now {
+            return Err(invalid(
+                "artifact retention cutoff must be positive and cannot be in the future",
+            ));
+        }
+        if let Some(after) = &self.after {
+            if after.retention_until <= 0 {
+                return Err(invalid(
+                    "artifact retention cursor timestamp must be positive",
+                ));
+            }
+            non_empty(&after.artifact_id, "artifact retention cursor ID")?;
+        }
+        if !(1..=1_000).contains(&self.max_artifacts) {
+            return Err(invalid(
+                "artifact retention max_artifacts must be within 1..1000",
+            ));
+        }
+        if !(1..=100_000).contains(&self.max_dependencies_per_artifact) {
+            return Err(invalid(
+                "artifact retention max_dependencies_per_artifact must be within 1..100000",
+            ));
+        }
+        if !(1..=60_000).contains(&self.deadline_ms) {
+            return Err(invalid(
+                "artifact retention deadline_ms must be within 1..60000",
+            ));
+        }
+        Ok(())
+    }
+}
+
+const fn default_artifact_retention_reap_items() -> usize {
+    100
+}
+
+const fn default_artifact_retention_dependencies() -> usize {
+    10_000
+}
+
+const fn default_artifact_retention_deadline_ms() -> u64 {
+    1_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactRetentionReapResponse {
+    pub cutoff: TimestampMillis,
+    pub scanned: usize,
+    pub reaped: usize,
+    pub concurrent_skips: usize,
+    pub legal_hold_skips: usize,
+    pub dependency_limit_skips: usize,
+    pub expired_claims: usize,
+    pub deleted_chunks: usize,
+    pub last_commit_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<ArtifactRetentionCursor>,
+    pub deadline_exhausted: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProvenanceWriteRequest {
     pub kind: String,
@@ -570,6 +680,28 @@ fn digest(value: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_artifact_retention(
+    retention_class: &Option<String>,
+    retention_until: Option<TimestampMillis>,
+    allow_legacy_class_only: bool,
+) -> Result<()> {
+    if retention_class.is_none() && retention_until.is_some() {
+        return Err(invalid("artifact retention_until requires retention_class"));
+    }
+    if retention_class.is_some() && retention_until.is_none() && !allow_legacy_class_only {
+        return Err(invalid(
+            "artifact retention_class and retention_until must be set together",
+        ));
+    }
+    if let Some(value) = retention_class {
+        non_empty(value, "artifact retention class")?;
+    }
+    if retention_until.is_some_and(|value| value <= 0) {
+        return Err(invalid("artifact retention_until must be positive"));
+    }
+    Ok(())
+}
+
 fn invalid(message: impl Into<String>) -> StableError {
     StableError::new("INVALID_RESOURCE", message)
 }
@@ -610,6 +742,72 @@ mod tests {
             MemoryTtlReapRequest {
                 cutoff: Some(11),
                 ..MemoryTtlReapRequest::default()
+            }
+            .validate(10)
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn artifact_retention_fields_are_paired_and_legacy_json_remains_valid() {
+        let legacy: ResourcePayload = serde_json::from_value(serde_json::json!({
+            "kind": "artifact",
+            "uri": "file:///evidence.bin",
+            "content_digest": "blake3:01234567",
+            "mime_type": "application/octet-stream"
+        }))
+        .unwrap();
+        assert!(legacy.validate().is_ok());
+
+        let missing_deadline: ResourcePayload = serde_json::from_value(serde_json::json!({
+            "kind": "artifact",
+            "uri": "file:///evidence.bin",
+            "content_digest": "blake3:01234567",
+            "mime_type": "application/octet-stream",
+            "retention_class": "short"
+        }))
+        .unwrap();
+        assert_eq!(
+            missing_deadline.validate().unwrap_err().code,
+            "INVALID_RESOURCE"
+        );
+        assert!(missing_deadline.validate_persisted().is_ok());
+
+        let retained: ResourcePayload = serde_json::from_value(serde_json::json!({
+            "kind": "artifact",
+            "uri": "file:///evidence.bin",
+            "content_digest": "blake3:01234567",
+            "mime_type": "application/octet-stream",
+            "retention_class": "short",
+            "retention_until": 123,
+            "legal_hold": true
+        }))
+        .unwrap();
+        assert!(retained.validate().is_ok());
+    }
+
+    #[test]
+    fn artifact_retention_reap_request_is_strict_and_bounded() {
+        let request: ArtifactRetentionReapRequest =
+            serde_json::from_value(serde_json::json!({"cutoff": 10})).unwrap();
+        assert_eq!(request.max_artifacts, 100);
+        assert_eq!(request.max_dependencies_per_artifact, 10_000);
+        assert_eq!(request.deadline_ms, 1_000);
+        assert!(request.validate(10).is_ok());
+        assert!(
+            serde_json::from_value::<ArtifactRetentionReapRequest>(serde_json::json!({
+                "cutoff": 10,
+                "unexpected": true
+            }))
+            .is_err()
+        );
+        assert!(
+            ArtifactRetentionReapRequest {
+                cutoff: 11,
+                after: None,
+                max_artifacts: 100,
+                max_dependencies_per_artifact: 10_000,
+                deadline_ms: 1_000,
             }
             .validate(10)
             .is_err()

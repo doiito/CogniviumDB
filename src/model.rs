@@ -8,6 +8,7 @@ pub use cognivium_index_catalog::{
 };
 pub use cognivium_query::{ExplainMode, LogicalOperator, PhysicalOperator, StatisticsSource};
 pub use cognivium_resource_api::{
+    ArtifactRetentionCursor, ArtifactRetentionReapRequest, ArtifactRetentionReapResponse,
     ExecutionReceipt, ExecutionReceiptWriteRequest, ExternalProvenanceRef, MAX_IDENTIFIER_BYTES,
     ManagedWriteResponse, MemoryExpiryCursor, MemoryKind, MemoryRecord, MemorySearchRequest,
     MemorySearchResponse, MemorySearchTrace, MemoryTextMode, MemoryTtlReapRequest,

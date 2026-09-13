@@ -789,7 +789,10 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
         IntegrationOperation::UpsertResource { object }
         | IntegrationOperation::DeleteResource { object } => {
             validate_owned(&record.tenant_id, &object.tenant_id, &object.id)?;
-            object.payload.validate().map_err(integration_corruption)?;
+            object
+                .payload
+                .validate_persisted()
+                .map_err(integration_corruption)?;
             if !object.deleted {
                 validate_resource_references(state, &record.tenant_id, &object.payload)
                     .map_err(as_corruption)?;

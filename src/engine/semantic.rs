@@ -1524,6 +1524,7 @@ pub(super) fn resource_shape_node(
             mime_type,
             license,
             retention_class,
+            retention_until,
             legal_hold,
         } => {
             node.insert("uri".into(), uri.clone().into());
@@ -1535,6 +1536,9 @@ pub(super) fn resource_shape_node(
             }
             if let Some(value) = retention_class {
                 node.insert("retention_class".into(), value.clone().into());
+            }
+            if let Some(value) = retention_until {
+                node.insert("retention_until".into(), (*value).into());
             }
             ShapeTarget::Artifact
         }

@@ -9,6 +9,7 @@ fn artifact(id: Option<&str>, expected_version: Option<u64>) -> ResourceWriteReq
             mime_type: "text/plain".into(),
             license: None,
             retention_class: Some("standard".into()),
+            retention_until: Some(9_999_999),
             legal_hold: false,
         },
         attributes: BTreeMap::new(),

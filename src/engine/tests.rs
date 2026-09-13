@@ -678,6 +678,7 @@ fn resource_lifecycle_is_versioned_tenant_scoped_and_recovers() {
             mime_type: "text/plain".into(),
             license: None,
             retention_class: Some("standard".into()),
+            retention_until: Some(9_999_999),
             legal_hold: false,
         },
         attributes: BTreeMap::new(),
