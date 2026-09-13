@@ -302,8 +302,28 @@ fn epoch2_migration_rebuilds_review_promotion_closure_and_evidence_from_records(
     assert_eq!(decode_coverage_v2(&coverage.payload).unwrap().head, 2);
     let metrics = db.metrics().unwrap();
     let migration_memory = metrics.projection_migration_memory;
+    let migration = metrics.projection_migration_execution;
     assert_eq!(migration_memory.used, 0);
     assert!(migration_memory.peak >= 512 * 1024);
+    assert!(migration.attempted && migration.completed);
+    assert_eq!(migration.source_head, 2);
+    assert_eq!(migration.source_rescan_passes, 1);
+    assert_eq!(migration.event_shape.unwrap().records, 4);
+    assert!(migration.physical_shape.unwrap().records >= 5);
+    let event_plan = migration.event_plan.unwrap();
+    let physical_plan = migration.physical_plan.unwrap();
+    assert_eq!(event_plan.initial_runs, 4);
+    assert!(event_plan.merge_passes >= 2);
+    assert!(physical_plan.initial_runs >= 5);
+    assert!(physical_plan.merge_passes >= 2);
+    assert_eq!(
+        migration.pipeline_memory_upper_bytes,
+        event_plan.maximum_operation_memory_bytes + physical_plan.maximum_operation_memory_bytes
+    );
+    assert_eq!(
+        migration.pipeline_scratch_upper_bytes,
+        event_plan.maximum_scratch_bytes + physical_plan.maximum_scratch_bytes
+    );
     assert!(metrics.resource_governor.device_io.capacity.admissions >= 2);
     assert!(
         fs::read_dir(target.path().join("projection-scratch"))
@@ -315,6 +335,10 @@ fn epoch2_migration_rebuilds_review_promotion_closure_and_evidence_from_records(
 
     let reopened = Database::open(config).unwrap();
     assert!(!needs_migration(&reopened.storage, 2).unwrap());
+    assert_eq!(
+        reopened.metrics().unwrap().projection_migration_execution,
+        ProjectionMigrationStats::default()
+    );
 }
 
 #[test]

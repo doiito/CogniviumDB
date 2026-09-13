@@ -5,8 +5,49 @@ use cognivium_external_sort::{
     ScratchLimits, ScratchReconcileReport, ScratchRoot, SortPlan, SortPolicy, SourceShape,
 };
 use cognivium_resource_governor::{IoContext, ResourceGovernor, ResourceGovernorConfig};
+use serde::Serialize;
 
 const SCRATCH_DIRECTORY: &str = "projection-scratch";
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ProjectionSortPlanStats {
+    pub digest: cognivium_common::Digest,
+    pub initial_runs: u32,
+    pub merge_passes: u16,
+    pub maximum_live_files: u32,
+    pub maximum_operation_memory_bytes: u64,
+    pub maximum_scratch_bytes: u64,
+    pub maximum_final_bytes: u64,
+}
+
+impl ProjectionSortPlanStats {
+    pub(super) fn from_plan(plan: SortPlan) -> Result<Self> {
+        Ok(Self {
+            digest: plan.digest().map_err(integration_corruption)?,
+            initial_runs: plan.initial_runs,
+            merge_passes: plan.merge_passes,
+            maximum_live_files: plan.maximum_live_files,
+            maximum_operation_memory_bytes: plan.maximum_operation_memory_bytes,
+            maximum_scratch_bytes: plan.maximum_scratch_bytes,
+            maximum_final_bytes: plan.maximum_final_bytes,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct ProjectionMigrationStats {
+    pub attempted: bool,
+    pub completed: bool,
+    pub source_head: u64,
+    pub source_rescan_passes: u8,
+    pub event_shape: Option<SourceShape>,
+    pub physical_shape: Option<SourceShape>,
+    pub event_plan: Option<ProjectionSortPlanStats>,
+    pub physical_plan: Option<ProjectionSortPlanStats>,
+    pub pipeline_memory_upper_bytes: u64,
+    pub pipeline_scratch_upper_bytes: u64,
+    pub elapsed_micros: u64,
+}
 
 #[derive(Debug, Clone)]
 pub struct ProjectionMigrationConfig {
@@ -66,6 +107,7 @@ pub(super) struct ProjectionMigrationRuntime {
     scratch: ScratchRoot,
     memory: cognivium_common::SharedMemoryBudget,
     reconciliation: ScratchReconcileReport,
+    stats: Mutex<ProjectionMigrationStats>,
 }
 
 impl ProjectionMigrationRuntime {
@@ -88,6 +130,7 @@ impl ProjectionMigrationRuntime {
             scratch,
             memory,
             reconciliation,
+            stats: Mutex::new(ProjectionMigrationStats::default()),
         })
     }
 
@@ -105,6 +148,28 @@ impl ProjectionMigrationRuntime {
 
     pub(super) fn reconciliation(&self) -> ScratchReconcileReport {
         self.reconciliation
+    }
+
+    pub(super) fn stats(&self) -> Result<ProjectionMigrationStats> {
+        Ok(self.stats.lock().map_err(lock_error)?.clone())
+    }
+
+    pub(super) fn record_completed(&self, stats: ProjectionMigrationStats) -> Result<()> {
+        if !stats.attempted
+            || !stats.completed
+            || stats.source_head == 0
+            || stats.source_rescan_passes != 1
+            || stats.event_shape.is_none()
+            || stats.physical_shape.is_none()
+            || stats.event_plan.is_none()
+            || stats.physical_plan.is_none()
+        {
+            return Err(corrupt_message(
+                "completed projection migration statistics are incomplete",
+            ));
+        }
+        *self.stats.lock().map_err(lock_error)? = stats;
+        Ok(())
     }
 
     pub(super) fn deadline(&self) -> cognivium_common::Deadline {
@@ -161,6 +226,13 @@ mod tests {
         assert_eq!(metrics.projection_scratch_validated_workspaces, 0);
         assert_eq!(metrics.projection_scratch_removed_workspaces, 0);
         assert_eq!(metrics.projection_migration_memory.used, 0);
+        assert_eq!(
+            metrics.projection_migration_execution,
+            ProjectionMigrationStats::default()
+        );
+        let json = serde_json::to_string(&metrics).unwrap();
+        assert!(json.contains("projection_migration_execution"));
+        assert!(!json.contains(directory.path().to_string_lossy().as_ref()));
     }
 
     #[test]

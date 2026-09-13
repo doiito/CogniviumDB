@@ -129,8 +129,10 @@ use self::indexes::*;
 use self::initialization::*;
 use self::operations::*;
 use self::persistence::*;
-pub use self::projection_migration::ProjectionMigrationConfig;
 use self::projection_migration::ProjectionMigrationRuntime;
+pub use self::projection_migration::{
+    ProjectionMigrationConfig, ProjectionMigrationStats, ProjectionSortPlanStats,
+};
 use self::query::*;
 use self::resources::*;
 use self::semantic::*;
@@ -258,6 +260,7 @@ pub struct MetricsSnapshot {
     pub recoveries_total: u64,
     pub recovery_proof_memory: recovery::RecoveryProofMemorySnapshot,
     pub projection_migration_memory: cognivium_common::MemoryUsage,
+    pub projection_migration_execution: ProjectionMigrationStats,
     pub projection_scratch_maximum_workspaces: u16,
     pub projection_scratch_maximum_entries_per_workspace: u32,
     pub projection_scratch_validated_workspaces: u64,

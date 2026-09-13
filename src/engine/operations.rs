@@ -144,6 +144,7 @@ impl Database {
         let paged_fulltext_query_memory = self.paged_fulltext_query_memory.snapshot();
         let paged_fulltext_io = self.paged_fulltext_metrics.snapshot();
         let projection_migration_memory = self.projection_migration.memory().usage();
+        let projection_migration_execution = self.projection_migration.stats()?;
         let projection_scratch_limits = self.projection_migration.scratch().limits();
         let projection_reconciliation = self.projection_migration.reconciliation();
         Ok(MetricsSnapshot {
@@ -199,6 +200,7 @@ impl Database {
             recoveries_total: self.metrics.recoveries.load(Ordering::Relaxed),
             recovery_proof_memory: self.recovery_proof_memory.snapshot(),
             projection_migration_memory,
+            projection_migration_execution,
             projection_scratch_maximum_workspaces: projection_scratch_limits.maximum_workspaces,
             projection_scratch_maximum_entries_per_workspace: projection_scratch_limits
                 .maximum_entries_per_workspace,

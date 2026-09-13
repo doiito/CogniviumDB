@@ -76,8 +76,9 @@ pub(in crate::engine) fn migrate(
     if state.commit_seq == 0 {
         return Ok(());
     }
+    let started = std::time::Instant::now();
     let deadline = runtime.deadline();
-    let events = sorted_event_source(
+    let (events, event_plan) = sorted_event_source(
         state.commit_seq,
         runtime,
         event_shape,
@@ -89,6 +90,16 @@ pub(in crate::engine) fn migrate(
     let mut policy = runtime.config().sort_policy;
     policy.duplicate_policy = DuplicatePolicy::Identical;
     let physical_plan = SortPlan::build(physical_shape, policy).map_err(integration_corruption)?;
+    let event_plan_stats = ProjectionSortPlanStats::from_plan(event_plan)?;
+    let physical_plan_stats = ProjectionSortPlanStats::from_plan(physical_plan)?;
+    let pipeline_memory_upper_bytes = event_plan
+        .maximum_operation_memory_bytes
+        .checked_add(physical_plan.maximum_operation_memory_bytes)
+        .ok_or_else(|| corrupt_message("projection pipeline memory plan overflows"))?;
+    let pipeline_scratch_upper_bytes = event_plan
+        .maximum_scratch_bytes
+        .checked_add(physical_plan.maximum_scratch_bytes)
+        .ok_or_else(|| corrupt_message("projection pipeline scratch plan overflows"))?;
     let mut mapper = PhysicalMapper {
         projector: physical::PhysicalProjector::new(state.commit_seq, expected_source_digest)?,
     };
@@ -109,6 +120,21 @@ pub(in crate::engine) fn migrate(
     storage
         .augment_history(CommitSeq(state.commit_seq), history)
         .map_err(storage_error)?;
+    let elapsed_micros = u64::try_from(started.elapsed().as_micros())
+        .map_err(|_| corrupt_message("projection migration elapsed time overflows"))?;
+    runtime.record_completed(ProjectionMigrationStats {
+        attempted: true,
+        completed: true,
+        source_head: state.commit_seq,
+        source_rescan_passes: 1,
+        event_shape: Some(event_shape),
+        physical_shape: Some(physical_shape),
+        event_plan: Some(event_plan_stats),
+        physical_plan: Some(physical_plan_stats),
+        pipeline_memory_upper_bytes,
+        pipeline_scratch_upper_bytes,
+        elapsed_micros,
+    })?;
     Ok(())
 }
 
@@ -118,7 +144,7 @@ fn sorted_event_source(
     event_shape: cognivium_external_sort::SourceShape,
     expected_source_digest: [u8; 32],
     visit: &mut ValidatedHistoryVisitor<'_>,
-) -> Result<SortedOutput> {
+) -> Result<(SortedOutput, SortPlan)> {
     let mut policy = runtime.config().sort_policy;
     policy.duplicate_policy = DuplicatePolicy::Identical;
     let plan = SortPlan::build(event_shape, policy).map_err(integration_corruption)?;
@@ -141,7 +167,7 @@ fn sorted_event_source(
             "projection migration source changed between validated passes",
         ));
     }
-    sorter.finish().map_err(integration_corruption)
+    Ok((sorter.finish().map_err(integration_corruption)?, plan))
 }
 
 fn physical_shape(

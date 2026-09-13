@@ -1,6 +1,6 @@
 # Engine State 磁盘权威迁移验证记录
 
-状态：ADR-0113 的领域拆分和对象安全读取端口完成；ADR-0114 已批准 Knowledge 权威投影/迁移设计并完成 Observation、Evidence、Claim 在线原子投影；ADR-0115 的共通受治 external-sort 执行层和崩溃 orphan 协调 capability 完成；ADR-0116 的 epoch-2 两阶段有界历史迁移、Engine startup 接入和 source coverage proof 已实现。逐边界故障矩阵、上层全量切读、迁移观测与硬件认证仍开放。
+状态：ADR-0113 的领域拆分和对象安全读取端口完成；ADR-0114 已批准 Knowledge 权威投影/迁移设计并完成 Observation、Evidence、Claim 在线原子投影；ADR-0115 的共通受治 external-sort 执行层和崩溃 orphan 协调 capability 完成；ADR-0116 的 epoch-2 两阶段有界历史迁移、Engine startup 接入和 source coverage proof 已实现；ADR-0117 的冻结计划/shape/耗时快照已公开。逐边界故障矩阵、上层全量切读、scoped I/O 与硬件认证仍开放。
 
 日期：2026-09-13
 
@@ -28,6 +28,8 @@ ADR-0116 已将该 capability 接入数据库写锁内的启动流程：WAL/reco
 
 当前仍未覆盖每个 create/write/sync/rename/open/remove 位置的 Error/unwind/exit 矩阵。reader 为“验证全 run 后再返回记录”，因此 merge/visit 存在安全优先的双遍顺序读；在物理 HDD 的 30 对消融证明完成前不以虚拟盘结果降低验证或默认启用异步 I/O。epoch-2 核心执行已实现，但其生产认证仍保持开放。
 
+ADR-0117 增加低频、一次安装的 `ProjectionMigrationStats`：区分未迁移与已完成迁移，报告 source head/rescan、A/B `SourceShape`、architecture-stable plan digest、initial run/merge pass/live-file、各阶段 memory/scratch/final 上界、pipeline 同时上界与 wall time。该快照不在逐 event 热循环加锁，不包含路径、tenant、对象 ID 或 payload；健康重开不会继承上一个进程的瞬时迁移统计。计划上界不冒充实际物理 I/O，scoped application/设备字节和队列服务时间仍是开放项。
+
 ## 软件验证
 
 - `cargo check --workspace --all-features`：通过。
@@ -48,7 +50,7 @@ ADR-0116 已将该 capability 接入数据库写锁内的启动流程：WAL/reco
 
 - 在现有 Resource/Claim 对象安全读取端口之上补齐 batch/history/range/stream sink 与其余 durable domain，继续禁止无界结果集合。
 - 继续投影 Memory、语义文档/派生行、Audit、Outbox 与控制 Catalog；在原生双架构执行已固定的 epoch-2 coverage/event/physical golden，并补齐全历史 oracle。
-- 补齐 epoch-2 两阶段迁移逐 I/O Error/unwind/独立进程退出矩阵、细粒度阶段指标，并完成双遍验证 I/O 消融和物理 HDD 性能门禁。
+- 补齐 epoch-2 两阶段迁移逐 I/O Error/unwind/独立进程退出矩阵与 scoped logical/physical I/O 指标，并完成双遍验证 I/O 消融和物理 HDD 性能门禁。
 - 查询复核、TTL、Outbox、索引 build/rebuild 和 verify 不再读取全历史 Engine 集合。
 - record codec 在 decode 前提供 architecture-stable peak/retained plan；State 窗口和 compiled generation 由进程父预算治理，所有准入位于 WAL 前。
 - 恢复只协调 storage watermark 之后的 tail，再从磁盘 bootstrap 有界 control window；超内存数据库可 open/query/write/checkpoint。
