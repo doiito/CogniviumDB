@@ -106,6 +106,7 @@ mod paged_fulltext_tests;
 #[cfg(test)]
 mod paged_vector_tests;
 mod persistence;
+mod projection_migration;
 #[cfg(all(test, feature = "fault-injection"))]
 mod publication_tests;
 mod query;
@@ -128,6 +129,8 @@ use self::indexes::*;
 use self::initialization::*;
 use self::operations::*;
 use self::persistence::*;
+pub use self::projection_migration::ProjectionMigrationConfig;
+use self::projection_migration::ProjectionMigrationRuntime;
 use self::query::*;
 use self::resources::*;
 use self::semantic::*;
@@ -145,6 +148,7 @@ pub struct DatabaseConfig {
     pub wal: cognivium_wal::WalConfig,
     pub recovery: RecoveryConfig,
     pub resources: ResourceGovernorConfig,
+    pub projection_migration: ProjectionMigrationConfig,
     pub index_artifact_max_file_bytes: u64,
     pub index_artifact_max_generation_bytes: u64,
     pub index_artifact_emergency_reserve_bytes: u64,
@@ -167,6 +171,7 @@ impl DatabaseConfig {
             wal: cognivium_wal::WalConfig::default(),
             recovery: RecoveryConfig::default(),
             resources: ResourceGovernorConfig::default(),
+            projection_migration: ProjectionMigrationConfig::default(),
             index_artifact_max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
             index_artifact_max_generation_bytes: DEFAULT_MAX_ARTIFACT_GENERATION_BYTES,
             index_artifact_emergency_reserve_bytes: DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES,
@@ -252,6 +257,12 @@ pub struct MetricsSnapshot {
     pub queries_total: u64,
     pub recoveries_total: u64,
     pub recovery_proof_memory: recovery::RecoveryProofMemorySnapshot,
+    pub projection_migration_memory: cognivium_common::MemoryUsage,
+    pub projection_scratch_maximum_workspaces: u16,
+    pub projection_scratch_maximum_entries_per_workspace: u32,
+    pub projection_scratch_validated_workspaces: u64,
+    pub projection_scratch_validated_entries: u64,
+    pub projection_scratch_removed_workspaces: u64,
     pub index_artifact_opens_total: u64,
     pub index_artifact_fallbacks_total: u64,
     pub index_artifact_quarantines_total: u64,
@@ -522,6 +533,7 @@ pub struct Database {
     retained_indexes: Mutex<RetainedIndexHandles>,
     rebuild_queue: Mutex<BTreeMap<IndexId, PendingRebuild>>,
     storage: LocalStorage,
+    projection_migration: ProjectionMigrationRuntime,
     _lock: DatabaseLock,
 }
 
@@ -588,6 +600,10 @@ impl Database {
         config
             .resources
             .validate_child_memory_limit(recovery_proof_memory_limit)
+            .map_err(resource_error)?;
+        config
+            .projection_migration
+            .validate(&config.resources)
             .map_err(resource_error)?;
         codec_resources::validate_columnar_read_memory_resource_config(&config)?;
         codec_resources::validate_page_codec_resource_config(&config)?;
@@ -715,6 +731,11 @@ impl Database {
             &recovery_pack_namespace,
         )?;
         let wal_reclaim = wal.reconcile_unreferenced_segments()?;
+        let projection_migration = ProjectionMigrationRuntime::open(
+            &config.data_dir,
+            &config.projection_migration,
+            &resource_governor,
+        )?;
         if !has_format {
             initialize_directory(
                 &config.data_dir,
@@ -859,6 +880,7 @@ impl Database {
             retained_indexes: Mutex::new(retained_indexes),
             rebuild_queue: Mutex::new(indexes.pending_rebuilds),
             storage,
+            projection_migration,
             _lock: lock,
         })
     }

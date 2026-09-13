@@ -67,8 +67,11 @@ evidence / cognivium.object.evidence.v1 / schema 1 / immutable
 closure / cognivium.object.closure.v1 / schema 1 / immutable
 ```
 
-`source_digest` 从 `1..=head` 的 canonical DurableRecord 构造，域分隔为
-`cognivium.projection.source.v2\0`，每条追加 `seq:u64-le || record_digest:[32]`。
+`source_digest` 是可增量验证的 hash chain。初值为
+`BLAKE3("cognivium.projection.source.v2\\0")`；每条按顺序计算
+`BLAKE3("cognivium.projection.source.v2\\0" || previous:[32] || seq:u64-le ||
+record_digest:[32])`。这样在线提交能从 head 的已验证 coverage 精确派生 head+1，而迁移仍能从
+零独立重算完整链。
 CRC-32/ISO-HDLC 使用版本化 checksum adapter；portable 与硬件路径必须逐字节等价。未知长度、magic、
 epoch、head、摘要、CRC 或物理 row 元数据全部按 corruption 失败，不允许回退 epoch-1。
 

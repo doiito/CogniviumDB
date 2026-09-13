@@ -143,6 +143,9 @@ impl Database {
         let paged_vector_io = self.paged_vector_metrics.snapshot();
         let paged_fulltext_query_memory = self.paged_fulltext_query_memory.snapshot();
         let paged_fulltext_io = self.paged_fulltext_metrics.snapshot();
+        let projection_migration_memory = self.projection_migration.memory().usage();
+        let projection_scratch_limits = self.projection_migration.scratch().limits();
+        let projection_reconciliation = self.projection_migration.reconciliation();
         Ok(MetricsSnapshot {
             commit_seq: state.commit_seq,
             observations: state.knowledge.observations.len(),
@@ -195,6 +198,13 @@ impl Database {
             queries_total: self.metrics.queries.load(Ordering::Relaxed),
             recoveries_total: self.metrics.recoveries.load(Ordering::Relaxed),
             recovery_proof_memory: self.recovery_proof_memory.snapshot(),
+            projection_migration_memory,
+            projection_scratch_maximum_workspaces: projection_scratch_limits.maximum_workspaces,
+            projection_scratch_maximum_entries_per_workspace: projection_scratch_limits
+                .maximum_entries_per_workspace,
+            projection_scratch_validated_workspaces: projection_reconciliation.validated_workspaces,
+            projection_scratch_validated_entries: projection_reconciliation.validated_entries,
+            projection_scratch_removed_workspaces: projection_reconciliation.removed_workspaces,
             index_artifact_opens_total: self.metrics.index_artifact_opens.load(Ordering::Relaxed),
             index_artifact_fallbacks_total: self
                 .metrics
