@@ -52,6 +52,11 @@ provider结果只是候选，不是删除authority。worker在commit guard内回
 Chunk、Evidence、Claim的tenant、版本、状态和完整关系。任何缺失、重复、乱序、跨tenant、snapshot/
 watermark不匹配、预算或provider错误都使本次调用失败关闭，不从半游标继续。
 
+Artifact候选的`version/system_from`必须等于current权威版本；Evidence中的`ArtifactEvidenceRef`则是不可变
+历史精确版本，依赖发现按同一Artifact ID覆盖所有历史绑定，不能要求它等于current版本。锁内复核必须
+证明该ref指向的历史Artifact版本、URI和digest真实存在且与Evidence一致，再处理使用该Evidence的
+current Claim。Artifact更新不得使旧Evidence从回收依赖图中消失。
+
 SPI具有独立descriptor/capability、memory estimate、watermark、verify与metrics合同，可注册内存oracle和
 HDD分页实现。production配置只接受通过完整verify且watermark等于durable head的provider；不得因
 provider缺失退化为全State扫描。恢复可从文件authority以有界external build重建derived generation，
