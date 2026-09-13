@@ -15,6 +15,7 @@ mod repository;
 mod tests;
 mod write;
 
+pub(in crate::engine) use format::ProjectionSourceDigest as AuthorityProjectionSourceDigest;
 use format::*;
 pub(super) use migration::{migrate, needs_migration};
 use read::LocalAuthoritySnapshot;

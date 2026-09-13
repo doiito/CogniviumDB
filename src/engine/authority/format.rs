@@ -1,8 +1,32 @@
 use super::*;
+use cognivium_common::checksum;
 use serde::{Deserialize, de::DeserializeOwned};
+
+const COVERAGE_V2_MAGIC: &[u8; 8] = b"CGOPCV02";
+const COVERAGE_V2_BYTES: usize = 88;
+const COVERAGE_V2_CRC_OFFSET: usize = 84;
+const SOURCE_DIGEST_CONTEXT: &[u8] = b"cognivium.projection.source.v2\0";
+const DOMAIN_DIGEST_CONTEXT: &[u8] = b"cognivium.projection.domains.v2\0";
+const DOMAIN_CONTRACT: &[(&str, &str, u32, &str)] = &[
+    ("resource", "cognivium.object.resource.v1", 1, "interval"),
+    ("claim", "cognivium.object.claim.v1", 1, "interval"),
+    (
+        "observation",
+        "cognivium.object.observation.v1",
+        1,
+        "interval",
+    ),
+    ("evidence", "cognivium.object.evidence.v1", 1, "immutable"),
+    ("closure", "cognivium.object.closure.v1", 1, "immutable"),
+];
 
 pub(super) fn coverage_key(head: u64) -> ResourceId {
     ResourceId::parse(format!("system:object-projection:1:coverage:{head:020}"))
+        .expect("fixed-size internal coverage key")
+}
+
+pub(super) fn coverage_v2_key(head: u64) -> ResourceId {
+    ResourceId::parse(format!("system:object-projection:2:coverage:{head:020}"))
         .expect("fixed-size internal coverage key")
 }
 
@@ -15,6 +39,141 @@ pub(super) fn json_corruption(error: serde_json::Error) -> Error {
 pub(super) struct Coverage {
     pub(super) version: u32,
     pub(super) head: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CoverageV2 {
+    pub(super) head: u64,
+    pub(super) domains_digest: [u8; 32],
+    pub(super) source_digest: [u8; 32],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) struct ProjectionSourceDigest {
+    head: u64,
+    digest: [u8; 32],
+}
+
+impl ProjectionSourceDigest {
+    pub(in crate::engine) fn empty() -> Self {
+        Self {
+            head: 0,
+            digest: *blake3::hash(SOURCE_DIGEST_CONTEXT).as_bytes(),
+        }
+    }
+
+    #[allow(dead_code)] // Used by online coverage chaining at the epoch-2 cutover.
+    pub(super) fn resume(head: u64, digest: [u8; 32]) -> Self {
+        Self { head, digest }
+    }
+
+    pub(in crate::engine) fn append_digest(
+        &mut self,
+        seq: u64,
+        record_digest: [u8; 32],
+    ) -> Result<()> {
+        let expected = self
+            .head
+            .checked_add(1)
+            .ok_or_else(|| corrupt_message("projection source sequence exhausted"))?;
+        if seq != expected {
+            return Err(corrupt_message(format!(
+                "projection source sequence mismatch: expected {expected}, got {seq}"
+            )));
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(SOURCE_DIGEST_CONTEXT);
+        hasher.update(&self.digest);
+        hasher.update(&seq.to_le_bytes());
+        hasher.update(&record_digest);
+        self.digest = *hasher.finalize().as_bytes();
+        self.head = seq;
+        Ok(())
+    }
+
+    pub(in crate::engine) const fn head(self) -> u64 {
+        self.head
+    }
+
+    pub(in crate::engine) const fn digest(self) -> [u8; 32] {
+        self.digest
+    }
+}
+
+pub(super) fn domains_digest() -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(DOMAIN_DIGEST_CONTEXT);
+    for (domain, type_url, schema, lifecycle) in DOMAIN_CONTRACT {
+        for field in [*domain, *type_url, *lifecycle] {
+            let length = u32::try_from(field.len()).expect("static domain field fits u32");
+            hasher.update(&length.to_le_bytes());
+            hasher.update(field.as_bytes());
+        }
+        hasher.update(&schema.to_le_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
+pub(super) fn encode_coverage_v2(coverage: CoverageV2) -> Result<Vec<u8>> {
+    if coverage.head == 0 || coverage.domains_digest != domains_digest() {
+        return Err(corrupt_message(
+            "epoch-2 coverage head or domain contract is invalid",
+        ));
+    }
+    let mut bytes = vec![0_u8; COVERAGE_V2_BYTES];
+    bytes[..8].copy_from_slice(COVERAGE_V2_MAGIC);
+    bytes[8..10].copy_from_slice(&2_u16.to_le_bytes());
+    bytes[10..12].copy_from_slice(&2_u16.to_le_bytes());
+    bytes[12..20].copy_from_slice(&coverage.head.to_le_bytes());
+    bytes[20..52].copy_from_slice(&coverage.domains_digest);
+    bytes[52..84].copy_from_slice(&coverage.source_digest);
+    let crc = checksum::hash(&bytes[..COVERAGE_V2_CRC_OFFSET]);
+    bytes[COVERAGE_V2_CRC_OFFSET..].copy_from_slice(&crc.to_le_bytes());
+    Ok(bytes)
+}
+
+pub(super) fn decode_coverage_v2(bytes: &[u8]) -> Result<CoverageV2> {
+    if bytes.len() != COVERAGE_V2_BYTES
+        || &bytes[..8] != COVERAGE_V2_MAGIC
+        || u16::from_le_bytes(bytes[8..10].try_into().expect("fixed coverage version")) != 2
+        || u16::from_le_bytes(bytes[10..12].try_into().expect("fixed coverage epoch")) != 2
+        || checksum::hash(&bytes[..COVERAGE_V2_CRC_OFFSET])
+            != u32::from_le_bytes(
+                bytes[COVERAGE_V2_CRC_OFFSET..]
+                    .try_into()
+                    .expect("fixed coverage CRC"),
+            )
+    {
+        return Err(corrupt_message("epoch-2 coverage envelope is corrupt"));
+    }
+    let coverage = CoverageV2 {
+        head: u64::from_le_bytes(bytes[12..20].try_into().expect("fixed coverage head")),
+        domains_digest: bytes[20..52]
+            .try_into()
+            .expect("fixed coverage domain digest"),
+        source_digest: bytes[52..84]
+            .try_into()
+            .expect("fixed coverage source digest"),
+    };
+    if coverage.head == 0 || coverage.domains_digest != domains_digest() {
+        return Err(corrupt_message(
+            "epoch-2 coverage head or domain contract is invalid",
+        ));
+    }
+    Ok(coverage)
+}
+
+#[allow(dead_code)] // Published only when the two-stage migration is wired atomically.
+pub(super) fn coverage_v2_mutation(head: u64, source_digest: [u8; 32]) -> Result<Mutation> {
+    Ok(put(
+        coverage_v2_key(head),
+        "cognivium.object.coverage.v2",
+        encode_coverage_v2(CoverageV2 {
+            head,
+            domains_digest: domains_digest(),
+            source_digest,
+        })?,
+    ))
 }
 
 pub(super) trait AuthorityObject: Serialize + DeserializeOwned + Clone {

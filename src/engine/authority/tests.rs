@@ -1,6 +1,45 @@
 use super::*;
 use cognivium_storage_columnar::PayloadCompression;
 
+#[test]
+fn epoch2_coverage_and_source_chain_are_canonical_and_fail_closed() {
+    let mut source = ProjectionSourceDigest::empty();
+    assert_eq!(source.head(), 0);
+    source.append_digest(1, [0x11; 32]).unwrap();
+    source.append_digest(2, [0x22; 32]).unwrap();
+    assert_eq!(source.head(), 2);
+    let coverage = CoverageV2 {
+        head: 2,
+        domains_digest: domains_digest(),
+        source_digest: source.digest(),
+    };
+    let encoded = encode_coverage_v2(coverage).unwrap();
+    let golden = encoded
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    assert_eq!(
+        golden,
+        "43474f50435630320200020002000000000000008f15c7be29f388c2ed52e2c625b62ec20a5a4969fbbef9c3c665db37b8364f30d7d4d7d133344312aa78388535eb223d1be8ea1bdc46d01a42abaa90769e4302edab3947"
+    );
+    assert_eq!(encoded.len(), 88);
+    assert_eq!(decode_coverage_v2(&encoded).unwrap(), coverage);
+    assert_eq!(
+        coverage_v2_mutation(2, source.digest()).unwrap().payload,
+        encoded
+    );
+
+    let resumed = ProjectionSourceDigest::resume(2, source.digest());
+    assert_eq!(resumed, source);
+    assert!(source.append_digest(4, [0x44; 32]).is_err());
+    for offset in [0, 8, 10, 12, 20, 52, 84, 87] {
+        let mut corrupt = encoded.clone();
+        corrupt[offset] ^= 0x80;
+        assert!(decode_coverage_v2(&corrupt).is_err(), "offset {offset}");
+    }
+    assert!(decode_coverage_v2(&encoded[..87]).is_err());
+}
+
 fn request(id: &str, version: Option<u64>, value: &str) -> ResourceWriteRequest {
     serde_json::from_value(serde_json::json!({
         "id": id, "expected_version": version,

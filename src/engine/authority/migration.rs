@@ -5,6 +5,22 @@ pub(in crate::engine) fn needs_migration(storage: &LocalStorage, head: u64) -> R
         return Ok(false);
     }
     let snapshot = storage.snapshot(CommitSeq(head)).map_err(storage_error)?;
+    if let Some(row) = snapshot
+        .get_row(&coverage_v2_key(head))
+        .map_err(storage_error)?
+    {
+        let coverage = decode_coverage_v2(&row.payload)?;
+        if coverage.head != head
+            || row.commit_seq.0 != head
+            || row.schema_version != 1
+            || row.type_url != "cognivium.object.coverage.v2"
+        {
+            return Err(corrupt_message(
+                "epoch-2 object projection coverage metadata is invalid",
+            ));
+        }
+        return Ok(false);
+    }
     let Some(row) = snapshot
         .get_row(&coverage_key(head))
         .map_err(storage_error)?

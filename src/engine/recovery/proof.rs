@@ -59,6 +59,7 @@ pub struct RecoveryStats {
     pub wal_scan_passes: u64,
     pub recovery_pack_scan_passes: u64,
     pub canonical_bytes_hashed: u64,
+    pub projection_source_digest: Digest,
     pub canonical_buffer_bytes: usize,
     pub proof_memory_charged_bytes: usize,
     pub proof_memory_peak_bytes: usize,
@@ -430,6 +431,7 @@ impl RecoveryProof {
         )?;
         let migrate = authority::needs_migration(storage, head)?;
         let mut state = State::default();
+        let mut projection_source = authority::AuthorityProjectionSourceDigest::empty();
         if let Some(descriptor) = self.pack.clone() {
             let page_codecs = self.page_codecs.clone();
             let namespace_counters = self.namespace_counters.clone();
@@ -450,6 +452,7 @@ impl RecoveryProof {
                     let record = decode_pack_record(physical_seq, payload)?;
                     let digest = self.fingerprint(&record)?;
                     self.matches(physical_seq, &digest)?;
+                    projection_source.append_digest(physical_seq, digest)?;
                     apply_durable_record(&mut state, record)
                 },
             )?;
@@ -466,6 +469,7 @@ impl RecoveryProof {
                 let seq = record.commit_seq();
                 let digest = self.fingerprint(&record)?;
                 self.matches(seq, &digest)?;
+                projection_source.append_digest(seq, digest)?;
                 if seq > head {
                     publish_storage_record(storage, &record, !migrate)?;
                 }
@@ -474,9 +478,9 @@ impl RecoveryProof {
         )?;
         check_inspection(&inspection, &wal.snapshot())?;
         let validated_head = self.validated_head()?;
-        if state.commit_seq != validated_head {
+        if state.commit_seq != validated_head || projection_source.head() != validated_head {
             return Err(corrupt_message(
-                "replay did not reach the validated WAL head",
+                "replay state or projection digest did not reach the validated WAL head",
             ));
         }
         memory_ttl::verify_expiration_projection(&state)?;
@@ -504,6 +508,7 @@ impl RecoveryProof {
             wal_scan_passes: 2,
             recovery_pack_scan_passes: u64::from(self.pack.is_some()) * 2,
             canonical_bytes_hashed: self.canonical_bytes,
+            projection_source_digest: Digest::from_blake3_bytes(projection_source.digest()),
             canonical_buffer_bytes: CANONICAL_BUFFER_BYTES,
             proof_memory_charged_bytes: proof_memory.memory.used,
             proof_memory_peak_bytes: proof_memory.memory.peak,
