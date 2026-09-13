@@ -609,6 +609,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-retention-paged"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-page-codec",
+]
+
+[[package]]
 name = "cognivium-scalar"
 version = "0.1.0"
 dependencies = [

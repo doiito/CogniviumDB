@@ -1,0 +1,25 @@
+mod bytes;
+mod key;
+mod page;
+mod record;
+
+pub use key::{RetentionKey, RetentionTable};
+pub use page::{DecodedPage, PageLimits, decode_page, encode_page};
+pub use record::{ChunkValue, ClaimValue, EvidenceValue, RetentionRecord, ScheduleValue};
+
+use cognivium_common::StableError;
+
+pub const MAX_STRING_BYTES: usize = 4_096;
+pub const MAX_KEY_BYTES: usize = 32 * 1_024;
+pub const MAX_VALUE_BYTES: usize = 16 * 1_024;
+
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("PAGED_RETENTION_CORRUPT", message)
+}
+
+fn limit(message: impl Into<String>) -> StableError {
+    StableError::new("PAGED_RETENTION_LIMIT", message)
+}
+
+#[cfg(test)]
+mod tests;
