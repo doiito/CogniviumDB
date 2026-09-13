@@ -2,12 +2,12 @@
 
 - 日期：2026-09-14
 - 设计：ADR-0135
-- 当前范围：四表key/value与独立data page codec
+- 当前范围：四表key/value、独立data page codec与两遍顺序`.data`文件流
 - 当前架构：x86-64；原生ARM64仍是开放硬门禁
 
 ## 已实现
 
-- `retention-paged`为独立crate，format按`bytes/key/record/page`拆分，最大文件331行；
+- `retention-paged`为独立crate，format按`bytes/key/record/page/data`拆分，最大文件437行；
 - schedule、chunk、evidence、claim四类完整键，排序segment使用NUL转义终止编码，时间使用固定大端
   符号位翻转编码；
 - 四类record value使用版本化固定大端字段和有界length-prefixed UTF-8，不依赖宿主padding或`usize`；
@@ -18,6 +18,12 @@
 - 页编码前拒绝空页、零ordinal、混合table、重复/乱序键、record/decoded/encoded上限和算术溢出；
 - 页解码在分配/codec调用前校验identity、保留位、计数、长度、header CRC、encoded CRC、footer和页摘要，
   解码后再验证decoded CRC、规范record与首末完整键locator。
+- 可重开`RetentionRecordSource`把external run与格式层解耦；计划pass在有界单页内存中计算精确
+  page/record/file计数、payload digest及连续`DataPageLocator`流，发射pass通过共通
+  `ArtifactFileEmitter`只做顺序写并逐项复核计划；
+- 128-byte `.data` header绑定table、generation、base/delta watermark、页/记录数、页目标、codec、
+  文件长度和全部页payload摘要。配置与codec session在source open前准入，source两遍间变化使发射失败，
+  不会被ArtifactStore发布。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -37,7 +43,7 @@ git diff --check
 
 ## 尚未完成
 
-- `.data`文件头、stream page emitter和跨页连续性；
+- `.data` range open、逐页I/O预算、跨页deep scrub与持久介质故障注入；
 - `.tree`精确B+tree、range reader、leaf链与full scrub；
 - 四表generation、external build、ArtifactStore发布、父内存/I/O/容量治理；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；

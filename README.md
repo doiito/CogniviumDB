@@ -10,7 +10,7 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0134](docs/adr/0134-bounded-artifact-retention-worker.md)已冻结Artifact保留策略的有界调度、反向依赖、原子事务及物理擦除边界。第一阶段仅完成`retention_until`严格新写入/旧持久格式兼容、Provider-neutral SPI和内存oracle合同；[基础验证记录](docs/ARTIFACT_RETENTION_FOUNDATION_VERIFICATION.md)明确列出测试与剩余门禁。HDD分页Provider、运行时治理、原子worker、管理API、双原生架构和物理HDD认证尚未完成，因此当前版本不开放Artifact自动回收。
 
-[ADR-0135](docs/adr/0135-paged-retention-generation-format.md)进一步冻结八文件generation、精确B+tree、版本化页codec、三层完整性、base+delta追平和有界external build。当前只完成四表保序key/value与独立data page codec，[格式基础验证记录](docs/PAGED_RETENTION_FORMAT_VERIFICATION.md)保存golden bytes、三codec一致性和损坏矩阵；B+tree、文件发布、运行时及HDD/ARM64认证仍未完成。
+[ADR-0135](docs/adr/0135-paged-retention-generation-format.md)进一步冻结八文件generation、精确B+tree、版本化页codec、三层完整性、base+delta追平和有界external build。当前完成四表保序key/value、独立data page codec及可重开source驱动的两遍顺序`.data`流，[格式基础验证记录](docs/PAGED_RETENTION_FORMAT_VERIFICATION.md)保存golden bytes、三codec一致性、布局复核和损坏矩阵；B+tree、文件发布、运行时及HDD/ARM64认证仍未完成。
 
 [ADR-0086](docs/adr/0086-versioned-memory-retrieval-indexes.md)冻结并实现了Memory独立domain、历史authority、`memory-fulltext`/`memory-temporal`可替换索引和text/agent/kind/event-time联合检索。持久虚拟ext4的100k production A/B在默认2 GiB Provider子池中完成构建、发布和重开；选择性current查询P95相对authority scan加速43.95倍、复核0.1%行，构建内存峰值从旧模型的27.51 GB降为1.67 GB。原始不利原型和最终30对样本均保留在[验证记录](docs/MEMORY_RETRIEVAL_VERIFICATION.md)。该结果是warm resident路径，1m/低选择率/干扰、物理HDD和原生ARM64性能仍保持开放。
 

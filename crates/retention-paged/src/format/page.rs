@@ -33,7 +33,7 @@ impl Default for PageLimits {
 }
 
 impl PageLimits {
-    fn validate(self) -> Result<()> {
+    pub(crate) fn validate(self) -> Result<()> {
         if self.maximum_records == 0
             || self.maximum_decoded_bytes == 0
             || self.maximum_encoded_bytes == 0
@@ -164,6 +164,15 @@ pub fn encode_page(
         return Err(corrupt("retention page width disagrees with its plan"));
     }
     Ok(output)
+}
+
+pub(crate) fn record_wire_bytes(record: &RetentionRecord) -> Result<usize> {
+    let key = record.encode_key()?;
+    let value = record.encode_value()?;
+    8_usize
+        .checked_add(key.len())
+        .and_then(|bytes| bytes.checked_add(value.len()))
+        .ok_or_else(|| limit("retention page record length overflow"))
 }
 
 pub fn decode_page(

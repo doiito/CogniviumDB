@@ -8,6 +8,7 @@ rust-version = "1.94.1"
 [dependencies]
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
+cognivium-index-api = { path = "../index-api" }
 cognivium-page-codec = { path = "../page-codec" }
 
 [lints]
