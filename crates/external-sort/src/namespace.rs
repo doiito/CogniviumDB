@@ -15,6 +15,7 @@ use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use uuid::Uuid;
 
 use crate::faults::{FaultPoint, Hooks};
+use crate::telemetry::{ExternalSortIoTelemetry, MeteredWriter};
 use crate::{SortPlan, busy, corrupt, invalid, io_error, limit};
 
 pub(crate) const WORKSPACE_PREFIX: &str = ".cognivium-sort-";
@@ -165,49 +166,73 @@ impl ScratchRoot {
         self.0.hooks.hit(point)
     }
 
-    pub(crate) fn sync_root(&self, context: IoContext) -> Result<()> {
-        sync_directory(&self.0.root, &self.0.governor, context)?;
+    pub(crate) fn sync_root(
+        &self,
+        context: IoContext,
+        telemetry: &ExternalSortIoTelemetry,
+    ) -> Result<()> {
+        telemetry.directory_sync(|| sync_directory(&self.0.root, &self.0.governor, context))?;
         self.hit(FaultPoint::WorkspaceRootSynced)
     }
 
-    pub(crate) fn create_workspace_directory(&self, id: Uuid) -> Result<PathBuf> {
+    pub(crate) fn create_workspace_directory(
+        &self,
+        id: Uuid,
+        telemetry: &ExternalSortIoTelemetry,
+    ) -> Result<PathBuf> {
         let path = self
             .0
             .root
             .join(format!("{WORKSPACE_PREFIX}{}", id.as_hyphenated()));
-        metadata_operation(&self.0.governor, IoContext::maintenance(), || {
-            let mut builder = fs::DirBuilder::new();
-            builder.mode(0o700).create(&path)
+        telemetry.metadata(|| {
+            metadata_operation(&self.0.governor, IoContext::maintenance(), || {
+                let mut builder = fs::DirBuilder::new();
+                builder.mode(0o700).create(&path)
+            })
         })?;
+        telemetry.workspace_created()?;
         self.hit(FaultPoint::WorkspaceCreated)?;
         Ok(path)
     }
 
-    pub(crate) fn publish_owner(&self, directory: &Path, id: Uuid, plan: SortPlan) -> Result<()> {
+    pub(crate) fn publish_owner(
+        &self,
+        directory: &Path,
+        id: Uuid,
+        plan: SortPlan,
+        telemetry: &ExternalSortIoTelemetry,
+    ) -> Result<()> {
         let context = IoContext::maintenance();
         let temporary = directory.join(OWNER_TEMPORARY);
         let final_path = directory.join(OWNER_FILE);
         let bytes = encode_owner(id, plan)?;
-        let file = metadata_operation(&self.0.governor, context, || {
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temporary)
+        let file = telemetry.metadata(|| {
+            metadata_operation(&self.0.governor, context, || {
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&temporary)
+            })
         })?;
         self.hit(FaultPoint::OwnerTemporaryCreated)?;
-        let mut writer = GovernedWriter::new(file, self.0.governor.clone(), context);
+        let governed = GovernedWriter::new(file, self.0.governor.clone(), context);
+        let mut writer = MeteredWriter::new(governed, telemetry.clone());
         writer.write_all(&bytes).map_err(io_error)?;
         writer.flush().map_err(io_error)?;
         self.hit(FaultPoint::OwnerWritten)?;
-        let file = writer.into_inner();
-        metadata_operation(&self.0.governor, context, || file.sync_all())?;
+        let file = writer.into_inner().into_inner();
+        telemetry
+            .file_sync(|| metadata_operation(&self.0.governor, context, || file.sync_all()))?;
         self.hit(FaultPoint::OwnerFileSynced)?;
-        metadata_operation(&self.0.governor, context, || {
-            fs::rename(&temporary, &final_path)
+        telemetry.metadata(|| {
+            metadata_operation(&self.0.governor, context, || {
+                fs::rename(&temporary, &final_path)
+            })
         })?;
+        telemetry.owner_installed()?;
         self.hit(FaultPoint::OwnerInstalled)?;
-        sync_directory(directory, &self.0.governor, context)?;
+        telemetry.directory_sync(|| sync_directory(directory, &self.0.governor, context))?;
         self.hit(FaultPoint::OwnerDirectorySynced)
     }
 }
@@ -506,9 +531,11 @@ mod tests {
     }
 
     fn owned_workspace(root: &ScratchRoot, id: Uuid) -> PathBuf {
-        let directory = root.create_workspace_directory(id).unwrap();
+        let telemetry = ExternalSortIoTelemetry::new();
+        let directory = root.create_workspace_directory(id, &telemetry).unwrap();
         sync_directory(root.root(), root.governor(), IoContext::maintenance()).unwrap();
-        root.publish_owner(&directory, id, plan()).unwrap();
+        root.publish_owner(&directory, id, plan(), &telemetry)
+            .unwrap();
         directory
     }
 

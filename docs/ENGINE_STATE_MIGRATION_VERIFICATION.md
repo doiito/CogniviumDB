@@ -1,6 +1,6 @@
 # Engine State 磁盘权威迁移验证记录
 
-状态：ADR-0113 的领域拆分和对象安全读取端口完成；ADR-0114 已批准 Knowledge 权威投影/迁移设计并完成 Observation、Evidence、Claim 在线原子投影；ADR-0115 的共通受治 external-sort 执行层和崩溃 orphan 协调 capability 完成；ADR-0116 的 epoch-2 两阶段有界历史迁移、Engine startup 接入和 source coverage proof 已实现；ADR-0117 的冻结计划/shape/耗时快照已公开；ADR-0118 的共通外排逐持久化边界 Error/unwind/exit 矩阵及上层 epoch-2 逐点进程退出恢复已实现。全量切读、scoped I/O 与硬件认证仍开放。
+状态：ADR-0113 的领域拆分和对象安全读取端口完成；ADR-0114 已批准 Knowledge 权威投影/迁移设计并完成 Observation、Evidence、Claim 在线原子投影；ADR-0115 的共通受治 external-sort 执行层和崩溃 orphan 协调 capability 完成；ADR-0116 的 epoch-2 两阶段有界历史迁移、Engine startup 接入和 source coverage proof 已实现；ADR-0117 的冻结计划/shape/耗时快照已公开；ADR-0118 的共通外排逐持久化边界 Error/unwind/exit 矩阵及上层 epoch-2 逐点进程退出恢复已实现；ADR-0119 的外排 operation-scoped logical-I/O 收据已接入。全量切读、完整迁移/physical-I/O 与硬件认证仍开放。
 
 日期：2026-09-13
 
@@ -32,7 +32,9 @@ ADR-0118 已在共通外排层加入非默认、编译期隔离的逐持久化�
 
 reader 为“验证全 run 后再返回记录”，因此 merge/visit 存在安全优先的双遍顺序读；在物理 HDD 的 30 对消融证明完成前不以虚拟盘结果降低验证或默认启用异步 I/O。epoch-2 的逻辑执行与崩溃恢复已实现，但介质性能和双架构生产认证仍保持开放。
 
-ADR-0117 增加低频、一次安装的 `ProjectionMigrationStats`：区分未迁移与已完成迁移，报告 source head/rescan、A/B `SourceShape`、architecture-stable plan digest、initial run/merge pass/live-file、各阶段 memory/scratch/final 上界、pipeline 同时上界与 wall time。该快照不在逐 event 热循环加锁，不包含路径、tenant、对象 ID 或 payload；健康重开不会继承上一个进程的瞬时迁移统计。计划上界不冒充实际物理 I/O，scoped application/设备字节和队列服务时间仍是开放项。
+ADR-0117 增加低频、一次安装的 `ProjectionMigrationStats`：区分未迁移与已完成迁移，报告 source head/rescan、A/B `SourceShape`、architecture-stable plan digest、initial run/merge pass/live-file、各阶段 memory/scratch/final 上界、pipeline 同时上界与 wall time。该快照不在逐 event 热循环加锁，不包含路径、tenant、对象 ID 或 payload；健康重开不会继承上一个进程的瞬时迁移统计。计划上界不冒充实际物理 I/O；完整 source/Storage application bytes、设备字节和队列服务时间仍是开放项。
+
+ADR-0119 增加独立 `ExternalSortIoTelemetry` capability。run reader/writer 用局部 checked 计数，结束时一次合并，逐 record CRC/encode/decode 不增加共享 atomic 或锁；低频 metadata/sync 每边界计一次。完成收据报告 workspace 数据 logical read/write calls/bytes、seek/flush、metadata、file/directory sync、workspace/owner/run 生命周期及实际 live-run files/bytes peak。两阶段 transform 共享同一收据；迁移在最终 iterator 被 Storage 消费并触发 workspace cleanup 后才读取，强制 multi-pass 用例证明一个 workspace/owner、全部 run verified、除最终随 workspace 删除的一份 run 外逐项 remove、同步数和 pipeline peak 上界守恒。该证据不包含 DurableRecord source rescan、Storage publication、governor queue/service 或块设备 physical I/O，不能写成完整迁移 WA。
 
 ## 软件验证
 
@@ -40,7 +42,7 @@ ADR-0117 增加低频、一次安装的 `ProjectionMigrationStats`：区分未�
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`：通过。
 - `cargo test --workspace --all-features authority::tests`：通过；覆盖端口对象安全/替换实现、本地有限扫描、快照 pin、历史迁移、Knowledge 在线 object/closure、磁盘前任、覆盖/closure/object 损坏与存储落后 fail-closed。
 - `cargo test --workspace --all-features`：通过；覆盖所有 workspace 单元、集成、进程故障、WAL/恢复包/checkpoint/backup、HTTP/SDK 和文档测试，需显式持久报告或旧 writer 的测试按既有约定 ignored。
-- `cargo test -p cognivium-external-sort --all-features` 及 strict Clippy：通过；16 项 unit、32-case Error/unwind 矩阵、16-case 独立 exit 矩阵和既有进程 orphan 测试覆盖 plan/format/golden/损坏、精确容量、持久工作目录、多轮归并、二阶段 transform、跨 run 重复、资源拒绝/释放、owner marker、先证后删和同根重做。
+- `cargo test -p cognivium-external-sort --all-features` 及 strict Clippy：通过；17 项 unit、32-case Error/unwind 矩阵、16-case 独立 exit 矩阵和既有进程 orphan 测试覆盖 plan/format/golden/损坏、精确容量、持久工作目录、多轮归并、二阶段 transform、逻辑 I/O 精确 oracle、跨 run 重复、资源拒绝/释放、owner marker、先证后删和同根重做。
 - `cargo test --lib --features fault-injection engine::authority::tests::epoch2_process_exit_at_every_sort_and_reconcile_boundary_recovers -- --exact --test-threads=1`：通过；真实旧 coverage/checkpoint/WAL tail 在全部16个持久化边界退出后均恢复四域历史并发布一致 coverage。
 - `scripts/check-architecture.sh`：通过；48 个受保护 handler 仍满足 pre-body 授权，依赖方向、安全核心和源码行数门禁通过。
 - `scripts/check-formal-docs.sh`：通过。
@@ -55,7 +57,7 @@ ADR-0117 增加低频、一次安装的 `ProjectionMigrationStats`：区分未�
 
 - 在现有 Resource/Claim 对象安全读取端口之上补齐 batch/history/range/stream sink 与其余 durable domain，继续禁止无界结果集合。
 - 继续投影 Memory、语义文档/派生行、Audit、Outbox 与控制 Catalog；在原生双架构执行已固定的 epoch-2 coverage/event/physical golden，并补齐全历史 oracle。
-- 补齐 scoped logical/physical I/O 指标，并完成双遍验证 I/O 消融和物理 HDD 性能门禁；已完成的故障矩阵须进入 x86-64/ARM64 同提交 CI。
+- 补齐 DurableRecord source rescan、Storage publication、governor queue/service 与块设备 physical-I/O 的分层 scoped 指标，并完成双遍验证 I/O 消融和物理 HDD 性能门禁；已完成的外排逻辑收据与故障矩阵须进入 x86-64/ARM64 同提交 CI。
 - 查询复核、TTL、Outbox、索引 build/rebuild 和 verify 不再读取全历史 Engine 集合。
 - record codec 在 decode 前提供 architecture-stable peak/retained plan；State 窗口和 compiled generation 由进程父预算治理，所有准入位于 WAL 前。
 - 恢复只协调 storage watermark 之后的 tail，再从磁盘 bootstrap 有界 control window；超内存数据库可 open/query/write/checkpoint。

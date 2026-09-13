@@ -11,6 +11,7 @@ use cognivium_resource_governor::{DeviceCapacityPermit, DeviceIoGovernor, IoCont
 use crate::faults::FaultPoint;
 use crate::merge::merge_all;
 use crate::namespace::{ScratchPermit, sync_directory};
+use crate::telemetry::{ExternalSortIoTelemetry, MeteredReader, MeteredWriter};
 use crate::{
     DuplicatePolicy, RunReader, ScratchRoot, SortPlan, SortRecord, StreamingRunWriter, corrupt,
     invalid, io_error, limit,
@@ -57,6 +58,7 @@ pub(crate) struct OwnedWorkspace {
     live_files: u32,
     live_bytes: u64,
     capacity: Vec<DeviceCapacityPermit>,
+    telemetry: ExternalSortIoTelemetry,
     _exclusive: ScratchPermit,
 }
 
@@ -66,6 +68,7 @@ impl OwnedWorkspace {
         plan: SortPlan,
         exclusive: ScratchPermit,
         emergency_reserve_bytes: u64,
+        telemetry: ExternalSortIoTelemetry,
     ) -> Result<Self> {
         let context = IoContext::maintenance();
         if !exclusive.belongs_to(scratch) {
@@ -82,8 +85,10 @@ impl OwnedWorkspace {
         }
         let root = scratch.root();
         let governor = scratch.governor().clone();
-        let filesystem = metadata_result_operation(&governor, context, || {
-            cognivium_resource_governor::filesystem_capacity(root)
+        let filesystem = telemetry.metadata(|| {
+            metadata_result_operation(&governor, context, || {
+                cognivium_resource_governor::filesystem_capacity(root)
+            })
         })?;
         let requested = capacity_upper(plan, filesystem.allocation_unit_bytes)?;
         let capacity = governor.reserve_capacity(
@@ -92,15 +97,18 @@ impl OwnedWorkspace {
             emergency_reserve_bytes,
         )?;
         let id = uuid::Uuid::now_v7();
-        let directory = scratch.create_workspace_directory(id)?;
-        if let Err(error) = scratch.sync_root(context) {
-            let _ = metadata_operation(&governor, context, || fs::remove_dir(&directory));
-            let _ = sync_directory(root, &governor, context);
+        let directory = scratch.create_workspace_directory(id, &telemetry)?;
+        if let Err(error) = scratch.sync_root(context, &telemetry) {
+            let _ = telemetry
+                .metadata(|| metadata_operation(&governor, context, || fs::remove_dir(&directory)));
+            let _ = telemetry.directory_sync(|| sync_directory(root, &governor, context));
             return Err(error);
         }
-        if let Err(error) = scratch.publish_owner(&directory, id, plan) {
-            let _ = metadata_operation(&governor, context, || fs::remove_dir_all(&directory));
-            let _ = sync_directory(root, &governor, context);
+        if let Err(error) = scratch.publish_owner(&directory, id, plan, &telemetry) {
+            let _ = telemetry.metadata(|| {
+                metadata_operation(&governor, context, || fs::remove_dir_all(&directory))
+            });
+            let _ = telemetry.directory_sync(|| sync_directory(root, &governor, context));
             return Err(error);
         }
         Ok(Self {
@@ -116,6 +124,7 @@ impl OwnedWorkspace {
             live_files: 0,
             live_bytes: 0,
             capacity: vec![capacity],
+            telemetry,
             _exclusive: exclusive,
         })
     }
@@ -125,7 +134,7 @@ impl OwnedWorkspace {
         first_source_ordinal: u64,
         last_source_ordinal: u64,
         produce: impl FnOnce(
-            &mut StreamingRunWriter<BorrowedBufWriter<'_, GovernedWriter<File>>>,
+            &mut StreamingRunWriter<BorrowedBufWriter<'_, MeteredWriter<GovernedWriter<File>>>>,
         ) -> Result<()>,
     ) -> Result<RunMeta> {
         if first_source_ordinal == 0 || first_source_ordinal > last_source_ordinal {
@@ -146,13 +155,16 @@ impl OwnedWorkspace {
             .directory
             .join(format!("run-{:020}.cgs", self.next_run));
         let result = (|| {
-            let file = metadata_operation(&self.governor, self.context, || {
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)
+            let file = self.telemetry.metadata(|| {
+                metadata_operation(&self.governor, self.context, || {
+                    OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                })
             })?;
+            self.telemetry.run_created()?;
             self.workspace_hit(FaultPoint::RunCreated)?;
             let mut buffer = Vec::new();
             buffer
@@ -160,17 +172,23 @@ impl OwnedWorkspace {
                 .map_err(|_| limit("external sort I/O buffer allocation failed"))?;
             buffer.resize(self.plan.policy.io_buffer_bytes, 0);
             let governed = GovernedWriter::new(file, self.governor.clone(), self.context);
-            let borrowed = BorrowedBufWriter::new(governed, &mut buffer).map_err(io_error)?;
+            let metered = MeteredWriter::new(governed, self.telemetry.clone());
+            let borrowed = BorrowedBufWriter::new(metered, &mut buffer).map_err(io_error)?;
             let mut writer = StreamingRunWriter::new(borrowed, self.plan)?;
             produce(&mut writer)?;
             let (borrowed, _, _) = writer.finish()?;
-            let governed = borrowed.finish().map_err(io_error)?;
+            let metered = borrowed.finish().map_err(io_error)?;
             self.workspace_hit(FaultPoint::RunWritten)?;
+            let governed = metered.into_inner();
             let file = governed.into_inner();
-            metadata_operation(&self.governor, self.context, || file.sync_all())?;
+            self.telemetry.file_sync(|| {
+                metadata_operation(&self.governor, self.context, || file.sync_all())
+            })?;
             self.workspace_hit(FaultPoint::RunFileSynced)?;
-            let bytes = metadata_operation(&self.governor, self.context, || {
-                fs::metadata(&path).map(|metadata| metadata.len())
+            let bytes = self.telemetry.metadata(|| {
+                metadata_operation(&self.governor, self.context, || {
+                    fs::metadata(&path).map(|metadata| metadata.len())
+                })
             })?;
             let next_bytes = self
                 .live_bytes
@@ -186,21 +204,33 @@ impl OwnedWorkspace {
                 last_source_ordinal,
             };
             self.verify_run(&run)?;
+            self.telemetry.run_verified()?;
             self.workspace_hit(FaultPoint::RunVerified)?;
             self.live_files = next_live;
             self.live_bytes = next_bytes;
+            self.telemetry.observe_live(next_live, next_bytes)?;
             Ok(run)
         })();
         if result.is_err() {
-            let _ = metadata_operation(&self.governor, self.context, || fs::remove_file(&path));
+            let _ = self.telemetry.metadata(|| {
+                metadata_operation(&self.governor, self.context, || fs::remove_file(&path))
+            });
         }
         result
     }
 
-    pub(crate) fn open_run(&self, run: &RunMeta) -> Result<RunReader<GovernedReader<File>>> {
-        let file = metadata_operation(&self.governor, self.context, || File::open(&run.path))?;
+    pub(crate) fn open_run(
+        &self,
+        run: &RunMeta,
+    ) -> Result<RunReader<MeteredReader<GovernedReader<File>>>> {
+        let file = self.telemetry.metadata(|| {
+            metadata_operation(&self.governor, self.context, || File::open(&run.path))
+        })?;
         RunReader::open(
-            GovernedReader::new(file, self.governor.clone(), self.context),
+            MeteredReader::new(
+                GovernedReader::new(file, self.governor.clone(), self.context),
+                self.telemetry.clone(),
+            ),
             self.plan,
         )
     }
@@ -208,9 +238,11 @@ impl OwnedWorkspace {
     fn verify_run(&self, run: &RunMeta) -> Result<()> {
         let mut reader = self.open_run(run)?;
         while reader.next_record()?.is_some() {}
-        let file = reader.into_inner().into_inner();
-        let bytes = metadata_operation(&self.governor, self.context, || {
-            file.metadata().map(|metadata| metadata.len())
+        let file = reader.into_inner().into_inner().into_inner();
+        let bytes = self.telemetry.metadata(|| {
+            metadata_operation(&self.governor, self.context, || {
+                file.metadata().map(|metadata| metadata.len())
+            })
         })?;
         if bytes != run.bytes {
             return Err(corrupt("external run changed during verified open"));
@@ -220,7 +252,10 @@ impl OwnedWorkspace {
 
     pub(crate) fn remove_run(&mut self, run: &RunMeta) -> Result<()> {
         self.workspace_hit(FaultPoint::BeforeRunRemove)?;
-        metadata_operation(&self.governor, self.context, || fs::remove_file(&run.path))?;
+        self.telemetry.metadata(|| {
+            metadata_operation(&self.governor, self.context, || fs::remove_file(&run.path))
+        })?;
+        self.telemetry.run_removed()?;
         self.workspace_hit(FaultPoint::RunRemoved)?;
         self.live_files = self
             .live_files
@@ -263,8 +298,10 @@ impl OwnedWorkspace {
             .maximum_live_bytes
             .checked_add(next.maximum_scratch_bytes)
             .ok_or_else(|| limit("pipeline scratch byte plan overflows"))?;
-        let filesystem = metadata_result_operation(&self.governor, self.context, || {
-            cognivium_resource_governor::filesystem_capacity(&self.root)
+        let filesystem = self.telemetry.metadata(|| {
+            metadata_result_operation(&self.governor, self.context, || {
+                cognivium_resource_governor::filesystem_capacity(&self.root)
+            })
         })?;
         let requested = capacity_upper(next, filesystem.allocation_unit_bytes)?;
         let capacity = self.governor.reserve_capacity(
@@ -285,10 +322,20 @@ impl OwnedWorkspace {
 
 impl Drop for OwnedWorkspace {
     fn drop(&mut self) {
-        let _ = metadata_operation(&self.governor, self.context, || {
-            fs::remove_dir_all(&self.directory)
-        });
-        let _ = sync_directory(&self.root, &self.governor, self.context);
+        if self
+            .telemetry
+            .metadata(|| {
+                metadata_operation(&self.governor, self.context, || {
+                    fs::remove_dir_all(&self.directory)
+                })
+            })
+            .is_ok()
+        {
+            self.telemetry.workspace_removed();
+        }
+        let _ = self
+            .telemetry
+            .directory_sync(|| sync_directory(&self.root, &self.governor, self.context));
     }
 }
 
@@ -325,7 +372,9 @@ impl ExternalSorter {
             .map_err(|_| limit("external sort memory plan exceeds address space"))?;
         let reservation = memory.reserve(memory_bytes)?;
         let exclusive = scratch.acquire()?;
-        let workspace = OwnedWorkspace::create(scratch, plan, exclusive, emergency_reserve_bytes)?;
+        let telemetry = ExternalSortIoTelemetry::new();
+        let workspace =
+            OwnedWorkspace::create(scratch, plan, exclusive, emergency_reserve_bytes, telemetry)?;
         Ok(Self {
             plan,
             workspace,
@@ -339,6 +388,10 @@ impl ExternalSorter {
             maximum_value_bytes: 0,
             _memory: reservation,
         })
+    }
+
+    pub fn io_telemetry(&self) -> ExternalSortIoTelemetry {
+        self.workspace.telemetry.clone()
     }
 
     pub fn push(&mut self, record: SortRecord) -> Result<()> {
@@ -473,7 +526,7 @@ pub struct SortedOutput {
 #[derive(Debug)]
 pub struct SortedOutputIterator {
     _workspace: OwnedWorkspace,
-    reader: Option<RunReader<GovernedReader<File>>>,
+    reader: Option<RunReader<MeteredReader<GovernedReader<File>>>>,
     deadline: Deadline,
     _memory: MemoryReservation,
     finished: bool,
@@ -491,18 +544,27 @@ impl TransformSink<'_> {
 }
 
 impl SortedOutput {
+    pub fn io_telemetry(&self) -> ExternalSortIoTelemetry {
+        self.workspace.telemetry.clone()
+    }
+
     pub fn visit(&self, deadline: Deadline, visitor: &mut SortedRecordVisitor<'_>) -> Result<()> {
         let Some(run) = &self.final_run else {
             return Ok(());
         };
-        let file = metadata_operation(&self.workspace.governor, self.workspace.context, || {
-            File::open(&run.path)
+        let file = self.workspace.telemetry.metadata(|| {
+            metadata_operation(&self.workspace.governor, self.workspace.context, || {
+                File::open(&run.path)
+            })
         })?;
         let mut reader = RunReader::open_with_deadline(
-            GovernedReader::new(
-                file,
-                self.workspace.governor.clone(),
-                self.workspace.context,
+            MeteredReader::new(
+                GovernedReader::new(
+                    file,
+                    self.workspace.governor.clone(),
+                    self.workspace.context,
+                ),
+                self.workspace.telemetry.clone(),
             ),
             self.plan,
             Some(deadline),
@@ -542,11 +604,16 @@ impl SortedOutput {
         let reader = final_run
             .as_ref()
             .map(|run| {
-                let file = metadata_operation(&workspace.governor, workspace.context, || {
-                    File::open(&run.path)
+                let file = workspace.telemetry.metadata(|| {
+                    metadata_operation(&workspace.governor, workspace.context, || {
+                        File::open(&run.path)
+                    })
                 })?;
                 RunReader::open_with_deadline(
-                    GovernedReader::new(file, workspace.governor.clone(), workspace.context),
+                    MeteredReader::new(
+                        GovernedReader::new(file, workspace.governor.clone(), workspace.context),
+                        workspace.telemetry.clone(),
+                    ),
                     plan,
                     Some(deadline),
                 )
@@ -653,6 +720,12 @@ impl Iterator for SortedOutputIterator {
                 Some(Err(error))
             }
         }
+    }
+}
+
+impl SortedOutputIterator {
+    pub fn io_telemetry(&self) -> ExternalSortIoTelemetry {
+        self._workspace.telemetry.clone()
     }
 }
 
@@ -877,6 +950,8 @@ mod tests {
         let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
         let scratch = ScratchRoot::open(root.path(), governor, ScratchLimits::default()).unwrap();
         let mut sorter = ExternalSorter::create(&scratch, first_plan, &memory, 0).unwrap();
+        let telemetry = sorter.io_telemetry();
+        assert_eq!(telemetry.snapshot().unwrap().workspaces_created, 1);
         for item in first_records {
             sorter.push(item).unwrap();
         }
@@ -926,6 +1001,25 @@ mod tests {
             ]
         );
         drop(output);
+        let stats = telemetry.snapshot().unwrap();
+        assert_eq!(stats.workspaces_created, 1);
+        assert_eq!(stats.workspaces_removed, 1);
+        assert_eq!(stats.owner_markers_installed, 1);
+        assert_eq!(stats.runs_created, 16);
+        assert_eq!(stats.runs_verified, 16);
+        assert_eq!(stats.runs_removed, 15);
+        assert!(stats.data_read_calls > stats.runs_verified);
+        assert!(stats.data_read_bytes > stats.data_write_bytes);
+        assert!(stats.data_write_calls >= stats.runs_created);
+        assert!(stats.data_write_bytes > 68);
+        assert!(stats.seek_calls >= stats.runs_verified * 4);
+        assert_eq!(stats.file_sync_calls, stats.runs_created + 1);
+        assert_eq!(stats.peak_live_run_files, 8);
+        assert!(stats.peak_live_run_bytes > 0);
+        assert!(
+            stats.peak_live_run_bytes
+                <= first_plan.maximum_scratch_bytes + second_plan.maximum_scratch_bytes
+        );
         assert_eq!(memory.usage().used, 0);
         assert!(fs::read_dir(root.path()).unwrap().next().is_none());
     }

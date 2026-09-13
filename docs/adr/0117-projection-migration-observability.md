@@ -1,6 +1,6 @@
 # ADR-0117：权威投影迁移可观测性与性能证据合同
 
-- 状态：Implemented core；scoped physical-I/O 与介质认证开放
+- 状态：Implemented core；外排 scoped logical-I/O 已实现，完整迁移/physical-I/O 与介质认证开放
 - 日期：2026-09-13
 - 关联：ADR-0114、ADR-0115、ADR-0116；HDD 最终设计第 13～18 节
 
@@ -27,6 +27,7 @@ writer lock，迁移只有一个写者；迁移完成后该值只读，因此使
 - 两个可重复 `SortPlan` 的 digest、initial runs、merge passes、最大 live files；
 - 两个计划的 memory、scratch、final byte 上界，以及转换期间同时存活的合计上界；
 - 从第二遍固定源读取开始，到 `augment_history` 返回成功为止的单调 wall time；
+- ADR-0119 定义的 operation-scoped external-sort logical-I/O 与实际 live-run 峰值；
 - coverage-only 的零业务 event 也必须产生明确的 B shape 和计划，不能记为未执行。
 
 digest 使用既有 architecture-stable `SortPlan::digest`，公开为可选字段：未迁移时没有计划，
@@ -42,6 +43,10 @@ ready，也不存在可提供 `/metrics` 的半初始化实例；失败阶段由
 
 统计不写入 WAL、Manifest 或 coverage，不参与恢复正确性，不改变格式兼容合同。测试必须证明
 获取快照不改变 migration memory/capacity 所有权，重复 `/metrics` 结果稳定。
+
+ADR-0119 的收据由 sorter capability 独立持有，不对共享 governor 做差分。它覆盖 owner/run 的
+逻辑 read/write、seek、flush、metadata、file/directory sync、生命周期和实际 scratch 峰值；
+不包含 source rescan、`augment_history` 或物理块设备 I/O，因此不能单独计算完整迁移 WA。
 
 ## HDD 证据边界
 

@@ -440,6 +440,7 @@ fn epoch2_migration_rebuilds_review_promotion_closure_and_evidence_from_records(
     assert!(migration.physical_shape.unwrap().records >= 5);
     let event_plan = migration.event_plan.unwrap();
     let physical_plan = migration.physical_plan.unwrap();
+    let io = migration.external_sort_io.unwrap();
     assert_eq!(event_plan.initial_runs, 4);
     assert!(event_plan.merge_passes >= 2);
     assert!(physical_plan.initial_runs >= 5);
@@ -452,6 +453,19 @@ fn epoch2_migration_rebuilds_review_promotion_closure_and_evidence_from_records(
         migration.pipeline_scratch_upper_bytes,
         event_plan.maximum_scratch_bytes + physical_plan.maximum_scratch_bytes
     );
+    assert_eq!(io.workspaces_created, 1);
+    assert_eq!(io.workspaces_removed, 1);
+    assert_eq!(io.owner_markers_installed, 1);
+    assert!(io.runs_created > 1);
+    assert_eq!(io.runs_created, io.runs_verified);
+    assert_eq!(io.runs_removed + 1, io.runs_created);
+    assert!(io.data_read_bytes > io.data_write_bytes);
+    assert!(io.data_write_calls >= io.runs_created);
+    assert_eq!(io.file_sync_calls, io.runs_created + 1);
+    assert!(
+        io.peak_live_run_files <= event_plan.maximum_live_files + physical_plan.maximum_live_files
+    );
+    assert!(io.peak_live_run_bytes <= migration.pipeline_scratch_upper_bytes);
     assert!(metrics.resource_governor.device_io.capacity.admissions >= 2);
     assert!(
         fs::read_dir(target.path().join("projection-scratch"))

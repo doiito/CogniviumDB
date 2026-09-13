@@ -10,6 +10,7 @@ mod format;
 mod merge;
 mod namespace;
 mod plan;
+mod telemetry;
 mod workspace;
 
 pub use faults::FaultPoint;
@@ -18,6 +19,7 @@ pub use faults::{FaultAction, FaultController};
 pub use format::{RunReader, RunWriter, SortRecord, StreamingRunWriter};
 pub use namespace::{ScratchLimits, ScratchReconcileReport, ScratchRoot};
 pub use plan::{DuplicatePolicy, SortPlan, SortPolicy, SourceShape};
+pub use telemetry::{ExternalSortIoStats, ExternalSortIoTelemetry};
 pub use workspace::{
     ExternalSorter, SortedOutput, SortedOutputIterator, SortedRecordMapper, SortedRecordVisitor,
     TransformSink,

@@ -44,6 +44,7 @@ pub struct ProjectionMigrationStats {
     pub physical_shape: Option<SourceShape>,
     pub event_plan: Option<ProjectionSortPlanStats>,
     pub physical_plan: Option<ProjectionSortPlanStats>,
+    pub external_sort_io: Option<cognivium_external_sort::ExternalSortIoStats>,
     pub pipeline_memory_upper_bytes: u64,
     pub pipeline_scratch_upper_bytes: u64,
     pub elapsed_micros: u64,
@@ -179,6 +180,7 @@ impl ProjectionMigrationRuntime {
             || stats.physical_shape.is_none()
             || stats.event_plan.is_none()
             || stats.physical_plan.is_none()
+            || stats.external_sort_io.is_none()
         {
             return Err(corrupt_message(
                 "completed projection migration statistics are incomplete",
@@ -248,6 +250,7 @@ mod tests {
         );
         let json = serde_json::to_string(&metrics).unwrap();
         assert!(json.contains("projection_migration_execution"));
+        assert!(json.contains("external_sort_io"));
         assert!(!json.contains(directory.path().to_string_lossy().as_ref()));
     }
 

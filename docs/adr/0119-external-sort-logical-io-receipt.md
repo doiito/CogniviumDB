@@ -1,6 +1,6 @@
 # ADR-0119：外排操作级逻辑 I/O 收据与实际峰值
 
-- 状态：Accepted，待实现验证后转为 Implemented
+- 状态：Implemented；完整迁移/块设备 physical-I/O 与介质认证开放
 - 日期：2026-09-13
 - 关联：ADR-0059、ADR-0115～0118；HDD 最终设计第 4、9、13～18 节
 
@@ -19,7 +19,7 @@
 
 公开 `ExternalSortIoStats`，字段固定为：
 
-- run data 的 read/write 调用与成功传输字节、seek 与 flush 调用；
+- workspace data 的 read/write 调用与成功传输字节、seek 与 flush 调用（写入含 owner marker）；
 - namespace/stat/open/create/rename/remove 等 metadata 调用；
 - 文件同步与目录同步调用，二者必须分开；
 - workspace create/remove、owner install、run create/verify/remove 完成数；

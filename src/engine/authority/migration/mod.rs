@@ -78,7 +78,7 @@ pub(in crate::engine) fn migrate(
     }
     let started = std::time::Instant::now();
     let deadline = runtime.deadline();
-    let (events, event_plan) = sorted_event_source(
+    let (events, event_plan, external_sort_io) = sorted_event_source(
         state.commit_seq,
         runtime,
         event_shape,
@@ -120,6 +120,15 @@ pub(in crate::engine) fn migrate(
     storage
         .augment_history(CommitSeq(state.commit_seq), history)
         .map_err(storage_error)?;
+    let external_sort_io = external_sort_io
+        .snapshot()
+        .map_err(integration_corruption)?;
+    validate_external_sort_io(
+        external_sort_io,
+        event_plan,
+        physical_plan,
+        pipeline_scratch_upper_bytes,
+    )?;
     let elapsed_micros = u64::try_from(started.elapsed().as_micros())
         .map_err(|_| corrupt_message("projection migration elapsed time overflows"))?;
     runtime.record_completed(ProjectionMigrationStats {
@@ -131,6 +140,7 @@ pub(in crate::engine) fn migrate(
         physical_shape: Some(physical_shape),
         event_plan: Some(event_plan_stats),
         physical_plan: Some(physical_plan_stats),
+        external_sort_io: Some(external_sort_io),
         pipeline_memory_upper_bytes,
         pipeline_scratch_upper_bytes,
         elapsed_micros,
@@ -144,7 +154,11 @@ fn sorted_event_source(
     event_shape: cognivium_external_sort::SourceShape,
     expected_source_digest: [u8; 32],
     visit: &mut ValidatedHistoryVisitor<'_>,
-) -> Result<(SortedOutput, SortPlan)> {
+) -> Result<(
+    SortedOutput,
+    SortPlan,
+    cognivium_external_sort::ExternalSortIoTelemetry,
+)> {
     let mut policy = runtime.config().sort_policy;
     policy.duplicate_policy = DuplicatePolicy::Identical;
     let plan = SortPlan::build(event_shape, policy).map_err(integration_corruption)?;
@@ -155,6 +169,7 @@ fn sorted_event_source(
         runtime.config().scratch_emergency_reserve_bytes,
     )
     .map_err(integration_corruption)?;
+    let telemetry = sorter.io_telemetry();
     let mut source = ProjectionSourceDigest::empty();
     visit(&mut |record| {
         source.append_record(&record)?;
@@ -167,7 +182,40 @@ fn sorted_event_source(
             "projection migration source changed between validated passes",
         ));
     }
-    Ok((sorter.finish().map_err(integration_corruption)?, plan))
+    Ok((
+        sorter.finish().map_err(integration_corruption)?,
+        plan,
+        telemetry,
+    ))
+}
+
+fn validate_external_sort_io(
+    io: cognivium_external_sort::ExternalSortIoStats,
+    event_plan: SortPlan,
+    physical_plan: SortPlan,
+    pipeline_scratch_upper_bytes: u64,
+) -> Result<()> {
+    let maximum_live_files = event_plan
+        .maximum_live_files
+        .checked_add(physical_plan.maximum_live_files)
+        .ok_or_else(|| corrupt_message("projection pipeline live-file plan overflows"))?;
+    if io.workspaces_created != 1
+        || io.workspaces_removed != 1
+        || io.owner_markers_installed != 1
+        || io.runs_created == 0
+        || io.runs_created != io.runs_verified
+        || io.runs_removed.checked_add(1) != Some(io.runs_created)
+        || io.peak_live_run_files > maximum_live_files
+        || io.peak_live_run_bytes > pipeline_scratch_upper_bytes
+        || io.data_write_bytes == 0
+        || io.runs_created.checked_add(1) != Some(io.file_sync_calls)
+        || io.directory_sync_calls < 3
+    {
+        return Err(corrupt_message(
+            "projection external-sort I/O receipt violates its frozen plans",
+        ));
+    }
+    Ok(())
 }
 
 fn physical_shape(
