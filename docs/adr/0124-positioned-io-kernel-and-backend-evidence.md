@@ -1,6 +1,6 @@
 # ADR-0124：共通 Positioned I/O 内核、物理调用收据与后端裁决
 
-- 状态：Design accepted；implementation in progress
+- 状态：Implemented；物理 HDD 后端选择认证仍开放
 - 日期：2026-09-13
 - 关联：ADR-0042、0048、0059、0060、0065、0076、0122
 

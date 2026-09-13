@@ -1,10 +1,10 @@
 use std::fs::File;
 use std::io::{Error, ErrorKind};
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use cognivium_common::positioned_io::{PositionedReadReceipt, read_exact_at};
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_resource_governor::{DeviceIoGovernor, IoOutcome, IoRequest, current_io_context};
 use cognivium_storage_columnar::{ByteSource, ByteSourceUsage};
@@ -21,6 +21,9 @@ pub(crate) struct FileByteSource {
     read_calls: AtomicU64,
     read_bytes: AtomicU64,
     read_errors: AtomicU64,
+    backend_calls: AtomicU64,
+    backend_interrupts: AtomicU64,
+    backend_short_progress: AtomicU64,
 }
 
 impl FileByteSource {
@@ -42,12 +45,22 @@ impl FileByteSource {
             read_calls: AtomicU64::new(0),
             read_bytes: AtomicU64::new(0),
             read_errors: AtomicU64::new(0),
+            backend_calls: AtomicU64::new(0),
+            backend_interrupts: AtomicU64::new(0),
+            backend_short_progress: AtomicU64::new(0),
         })
     }
 
     fn fail(&self, error: Error) -> std::io::Result<()> {
-        self.read_errors.fetch_add(1, Ordering::Relaxed);
+        increment(&self.read_errors, 1);
         Err(error)
+    }
+
+    fn record_receipt(&self, receipt: PositionedReadReceipt) {
+        increment(&self.read_bytes, receipt.bytes);
+        increment(&self.backend_calls, receipt.backend_calls);
+        increment(&self.backend_interrupts, receipt.interrupts);
+        increment(&self.backend_short_progress, receipt.short_progress);
     }
 }
 
@@ -57,7 +70,7 @@ impl ByteSource for FileByteSource {
     }
 
     fn read_exact_at(&self, offset: u64, mut buffer: &mut [u8]) -> std::io::Result<()> {
-        self.read_calls.fetch_add(1, Ordering::Relaxed);
+        increment(&self.read_calls, 1);
         let requested = u64::try_from(buffer.len())
             .map_err(|_| Error::new(ErrorKind::InvalidInput, "file source length overflow"))?;
         if offset
@@ -91,48 +104,28 @@ impl ByteSource for FileByteSource {
                 Err(error) => return self.fail(error),
             };
             let (chunk, rest) = buffer.split_at_mut(chunk_length);
-            let mut remaining = chunk;
-            let mut actual = 0u64;
-            let result = loop {
-                match self.file.read_at(remaining, position) {
-                    Ok(0) => {
-                        break Err(Error::new(
-                            ErrorKind::UnexpectedEof,
-                            "file source was truncated after open",
-                        ));
-                    }
-                    Ok(read) => {
-                        actual = actual.saturating_add(read as u64);
-                        self.read_bytes.fetch_add(read as u64, Ordering::Relaxed);
-                        match position.checked_add(read as u64) {
-                            Some(next) => position = next,
-                            None => {
-                                break Err(Error::new(
-                                    ErrorKind::InvalidInput,
-                                    "file source offset overflow",
-                                ));
-                            }
-                        }
-                        remaining = &mut remaining[read..];
-                        if remaining.is_empty() {
-                            break Ok(());
-                        }
-                    }
-                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                    Err(error) => break Err(error),
+            let (receipt, result) = match read_exact_at(&self.file, position, chunk) {
+                Ok(receipt) => (receipt, Ok(())),
+                Err(error) => {
+                    let receipt = error.receipt();
+                    (receipt, Err(error.into_io_error()))
                 }
             };
+            self.record_receipt(receipt);
             let outcome = if result.is_ok() {
                 IoOutcome::Success
             } else {
                 IoOutcome::Failed
             };
-            if let Err(error) = permit.finish(actual, outcome) {
+            if let Err(error) = permit.finish(receipt.bytes, outcome) {
                 return self.fail(governor_error(error));
             }
             if let Err(error) = result {
                 return self.fail(error);
             }
+            position = position.checked_add(chunk_length as u64).ok_or_else(|| {
+                Error::new(ErrorKind::InvalidInput, "file source offset overflow")
+            })?;
             buffer = rest;
         }
         Ok(())
@@ -147,8 +140,17 @@ impl ByteSource for FileByteSource {
             read_calls: self.read_calls.load(Ordering::Relaxed),
             read_bytes: self.read_bytes.load(Ordering::Relaxed),
             read_errors: self.read_errors.load(Ordering::Relaxed),
+            backend_calls: self.backend_calls.load(Ordering::Relaxed),
+            backend_interrupts: self.backend_interrupts.load(Ordering::Relaxed),
+            backend_short_progress: self.backend_short_progress.load(Ordering::Relaxed),
         }
     }
+}
+
+fn increment(counter: &AtomicU64, amount: u64) {
+    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        Some(current.saturating_add(amount))
+    });
 }
 
 #[cfg(test)]
@@ -324,8 +326,12 @@ mod tests {
             &*read_source_bytes(source.as_ref(), 0, 4_096).unwrap(),
             &bytes[..4_096]
         );
-        assert!(source.usage().read_calls >= 10);
-        assert_eq!(source.usage().read_errors, 0);
+        let source_usage = source.usage();
+        assert!(source_usage.read_calls >= 10);
+        assert!(source_usage.backend_calls > source_usage.read_calls);
+        assert_eq!(source_usage.backend_interrupts, 0);
+        assert_eq!(source_usage.backend_short_progress, 0);
+        assert_eq!(source_usage.read_errors, 0);
 
         OpenOptions::new()
             .write(true)
@@ -338,6 +344,7 @@ mod tests {
             ErrorKind::UnexpectedEof
         );
         assert_eq!(source.usage().read_errors, 1);
+        assert_eq!(source.usage().backend_calls, source_usage.backend_calls + 1);
         let usage = governor.snapshot().unwrap();
         let interactive = &usage.classes[&cognivium_resource_governor::IoClass::Interactive];
         assert!(interactive.completed_total >= 36);

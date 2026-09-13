@@ -148,6 +148,7 @@ mod tests {
                 read_calls: self.calls.load(Ordering::Relaxed),
                 read_bytes: self.read_bytes.load(Ordering::Relaxed),
                 read_errors: 0,
+                ..ByteSourceUsage::default()
             }
         }
     }

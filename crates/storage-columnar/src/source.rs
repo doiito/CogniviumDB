@@ -12,6 +12,9 @@ pub struct ByteSourceUsage {
     pub read_calls: u64,
     pub read_bytes: u64,
     pub read_errors: u64,
+    pub backend_calls: u64,
+    pub backend_interrupts: u64,
+    pub backend_short_progress: u64,
 }
 
 pub trait ByteSource: Debug + Send + Sync {

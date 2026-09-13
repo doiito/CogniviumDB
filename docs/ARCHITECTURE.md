@@ -26,6 +26,8 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 
 [ADR-0059](adr/0059-process-resource-governor-and-device-io-admission.md)规定全进程父子 retained-memory 账本和按物理设备共享的 I/O 准入：commit/recovery、交互读取、必要维护和 bulk 采用有界加权轮转，同类 workload 公平；operation、bytes、队列和 deadline 均为硬边界。该层只负责准入与计量，不改变持久格式，也不把软件 source 字节冒充设备 I/O；只有实际持有 RAII reservation 的组件才算接入全局内存治理。
 
+[ADR-0124](adr/0124-positioned-io-kernel-and-backend-evidence.md)把 Storage 与 Index artifact 的完整 positioned-read 状态机收口到 `common::positioned_io`：内核只接受已打开文件、checked offset 和借用缓冲，统一处理短进展、`Interrupted`、零进展与 EOF，并在成功和失败时返回 backend call/bytes/retry 收据。领域 adapter 继续拥有路径校验、device governor 分块和稳定错误映射。指标明确分离 source 逻辑调用、backend 尝试、governor request 与 leaf block I/O；当前只启用 buffered positioned read，批量 `io_uring`、Direct I/O 或其他后端必须先通过独占物理 HDD、尾延迟、资源守恒及原生 x86-64/ARM64 门禁。
+
 [ADR-0080](adr/0080-parent-governed-index-artifact-load-memory.md)在 `index-artifact-local::memory` 中隔离 Manifest 瞬时 charge、完整 snapshot charge 和父子 reservation。`ArtifactSnapshot` 的私有 opaque owner 随 clone 共享，避免返回或跨 provider 交接时提前释放；Manifest 按实际编码长度先准入，完整 snapshot 在首个 payload byte 前一次准入，accounted read primitive 必须借用 reservation capability。该边界只拥有强校验后的原始 artifact bytes，不拥有 provider 解码的 postings/vector/graph 常驻分配。
 
 [ADR-0081](adr/0081-parent-governed-provider-index-memory.md)以独立 `index-runtime` 承接 provider 解码、构建与增量变更的峰值/常驻合同，并从同一进程父池派生子池。`GovernedMutableIndex` 把不可拆分 reservation 与 handle 共享生命周期，Engine 的启动 fallback、持久 generation open、在线 build/reopen、activate/rollback、catch-up 和提交后 apply 都经过同一 runtime。五类内置 provider 缓存经校验的常驻 charge，热路径为 `O(1)`；图制品新写格式用受 decoder 约束的 fixed-size shape header 在分配前验证容量，保留旧格式完整读兼容。

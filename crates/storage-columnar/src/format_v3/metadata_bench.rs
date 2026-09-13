@@ -103,6 +103,7 @@ impl ByteSource for PersistentSource {
             read_calls: self.calls.load(Ordering::Relaxed),
             read_bytes: self.bytes.load(Ordering::Relaxed),
             read_errors: self.errors.load(Ordering::Relaxed),
+            ..ByteSourceUsage::default()
         }
     }
 }

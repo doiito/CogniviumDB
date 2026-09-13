@@ -1,9 +1,9 @@
 use std::fs::{self, File};
 use std::io::{Error, ErrorKind};
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use cognivium_common::positioned_io::{PositionedReadReceipt, read_exact_at};
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::{ArtifactByteSource, ArtifactSourceUsage};
 use cognivium_resource_governor::{
@@ -24,6 +24,9 @@ pub(crate) struct GovernedArtifactSource {
     read_calls: AtomicU64,
     read_bytes: AtomicU64,
     read_errors: AtomicU64,
+    backend_calls: AtomicU64,
+    backend_interrupts: AtomicU64,
+    backend_short_progress: AtomicU64,
 }
 
 impl GovernedArtifactSource {
@@ -60,6 +63,9 @@ impl GovernedArtifactSource {
             read_calls: AtomicU64::new(0),
             read_bytes: AtomicU64::new(0),
             read_errors: AtomicU64::new(0),
+            backend_calls: AtomicU64::new(0),
+            backend_interrupts: AtomicU64::new(0),
+            backend_short_progress: AtomicU64::new(0),
         })
     }
 
@@ -127,41 +133,36 @@ impl GovernedArtifactSource {
                 ))
                 .map_err(governor_error)?;
             let (chunk, rest) = output.split_at_mut(chunk_length);
-            let mut remaining = chunk;
-            let mut actual = 0_u64;
-            let result = loop {
-                match self.file.read_at(remaining, position) {
-                    Ok(0) => {
-                        break Err(Error::new(
-                            ErrorKind::UnexpectedEof,
-                            "artifact source was truncated after open",
-                        ));
-                    }
-                    Ok(read) => {
-                        actual = actual.saturating_add(read as u64);
-                        self.read_bytes.fetch_add(read as u64, Ordering::Relaxed);
-                        position = position.checked_add(read as u64).ok_or_else(|| {
-                            Error::new(ErrorKind::InvalidInput, "artifact read offset overflow")
-                        })?;
-                        remaining = &mut remaining[read..];
-                        if remaining.is_empty() {
-                            break Ok(());
-                        }
-                    }
-                    Err(value) if value.kind() == ErrorKind::Interrupted => {}
-                    Err(value) => break Err(value),
+            let (receipt, result) = match read_exact_at(&self.file, position, chunk) {
+                Ok(receipt) => (receipt, Ok(())),
+                Err(error) => {
+                    let receipt = error.receipt();
+                    (receipt, Err(error.into_io_error()))
                 }
             };
+            self.record_receipt(receipt);
             let outcome = if result.is_ok() {
                 IoOutcome::Success
             } else {
                 IoOutcome::Failed
             };
-            permit.finish(actual, outcome).map_err(governor_error)?;
+            permit
+                .finish(receipt.bytes, outcome)
+                .map_err(governor_error)?;
             result?;
+            position = position.checked_add(chunk_length as u64).ok_or_else(|| {
+                Error::new(ErrorKind::InvalidInput, "artifact read offset overflow")
+            })?;
             output = rest;
         }
         Ok(())
+    }
+
+    fn record_receipt(&self, receipt: PositionedReadReceipt) {
+        increment(&self.read_bytes, receipt.bytes);
+        increment(&self.backend_calls, receipt.backend_calls);
+        increment(&self.backend_interrupts, receipt.interrupts);
+        increment(&self.backend_short_progress, receipt.short_progress);
     }
 }
 
@@ -171,9 +172,9 @@ impl ArtifactByteSource for GovernedArtifactSource {
     }
 
     fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> std::io::Result<()> {
-        self.read_calls.fetch_add(1, Ordering::Relaxed);
+        increment(&self.read_calls, 1);
         self.read_inner(offset, output).inspect_err(|_| {
-            self.read_errors.fetch_add(1, Ordering::Relaxed);
+            increment(&self.read_errors, 1);
         })
     }
 
@@ -186,8 +187,17 @@ impl ArtifactByteSource for GovernedArtifactSource {
             read_calls: self.read_calls.load(Ordering::Relaxed),
             read_bytes: self.read_bytes.load(Ordering::Relaxed),
             read_errors: self.read_errors.load(Ordering::Relaxed),
+            backend_calls: self.backend_calls.load(Ordering::Relaxed),
+            backend_interrupts: self.backend_interrupts.load(Ordering::Relaxed),
+            backend_short_progress: self.backend_short_progress.load(Ordering::Relaxed),
         }
     }
+}
+
+fn increment(counter: &AtomicU64, amount: u64) {
+    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        Some(current.saturating_add(amount))
+    });
 }
 
 fn governor_error(value: StableError) -> Error {
@@ -198,4 +208,87 @@ fn governor_error(value: StableError) -> Error {
         _ => ErrorKind::Other,
     };
     Error::new(kind, value)
+}
+
+#[cfg(test)]
+mod tests {
+    use cognivium_resource_governor::{IoClass, IoGovernorConfig, WorkloadId};
+
+    use super::*;
+
+    #[test]
+    fn governed_artifact_source_reports_logical_backend_and_device_layers() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("artifact.bin");
+        let bytes = (0..5_000)
+            .map(|value| (value % 251) as u8)
+            .collect::<Vec<_>>();
+        fs::write(&path, &bytes).unwrap();
+        let governor = DeviceIoGovernor::new(IoGovernorConfig {
+            max_inflight_operations: 2,
+            max_inflight_bytes: 2_048,
+            max_request_bytes: 1_024,
+            ..IoGovernorConfig::default()
+        })
+        .unwrap();
+        let source = GovernedArtifactSource::open(
+            &path,
+            bytes.len() as u64,
+            governor.clone(),
+            IoContext::interactive(WorkloadId(7)),
+        )
+        .unwrap();
+        let before = governor.snapshot().unwrap();
+        let mut output = vec![0; 4_096];
+        source.read_exact_at(128, &mut output).unwrap();
+        assert_eq!(&output, &bytes[128..128 + 4_096]);
+        assert_eq!(
+            source.usage(),
+            ArtifactSourceUsage {
+                read_calls: 1,
+                read_bytes: 4_096,
+                read_errors: 0,
+                backend_calls: 4,
+                backend_interrupts: 0,
+                backend_short_progress: 0,
+            }
+        );
+        let device = governor.snapshot().unwrap();
+        assert_eq!(
+            device.classes[&IoClass::Interactive]
+                .completed_total
+                .saturating_sub(before.classes[&IoClass::Interactive].completed_total),
+            4
+        );
+        assert_eq!(
+            device.classes[&IoClass::Interactive]
+                .completed_bytes_total
+                .saturating_sub(before.classes[&IoClass::Interactive].completed_bytes_total),
+            4_096
+        );
+        assert_eq!(device.inflight_operations, 0);
+        assert_eq!(device.inflight_bytes, 0);
+
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(16)
+            .unwrap();
+        let before_failure = governor.snapshot().unwrap();
+        assert_eq!(
+            source.read_exact_at(32, &mut [0; 64]).unwrap_err().kind(),
+            ErrorKind::UnexpectedEof
+        );
+        let usage = source.usage();
+        assert_eq!(usage.read_errors, 1);
+        assert_eq!(usage.backend_calls, 5);
+        assert_eq!(usage.read_bytes, 4_096);
+        assert_eq!(
+            governor.snapshot().unwrap().classes[&IoClass::Interactive]
+                .failed_total
+                .saturating_sub(before_failure.classes[&IoClass::Interactive].failed_total),
+            1
+        );
+    }
 }

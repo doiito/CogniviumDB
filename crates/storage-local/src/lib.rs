@@ -173,6 +173,9 @@ pub struct StorageMaintenanceSnapshot {
     pub source_read_calls: u64,
     pub source_read_bytes: u64,
     pub source_read_errors: u64,
+    pub source_backend_calls: u64,
+    pub source_backend_interrupts: u64,
+    pub source_backend_short_progress: u64,
     pub lazy_metadata_read_calls: u64,
     pub lazy_metadata_read_bytes: u64,
     pub lazy_point_batch_calls: u64,
@@ -600,6 +603,9 @@ impl LocalStorage {
         let mut source_read_calls = 0u64;
         let mut source_read_bytes = 0u64;
         let mut source_read_errors = 0u64;
+        let mut source_backend_calls = 0u64;
+        let mut source_backend_interrupts = 0u64;
+        let mut source_backend_short_progress = 0u64;
         let mut lazy_metadata_read_calls = 0u64;
         let mut lazy_metadata_read_bytes = 0u64;
         let mut lazy_point_batch_calls = 0u64;
@@ -655,6 +661,11 @@ impl LocalStorage {
             source_read_calls = source_read_calls.saturating_add(usage.read_calls);
             source_read_bytes = source_read_bytes.saturating_add(usage.read_bytes);
             source_read_errors = source_read_errors.saturating_add(usage.read_errors);
+            source_backend_calls = source_backend_calls.saturating_add(usage.backend_calls);
+            source_backend_interrupts =
+                source_backend_interrupts.saturating_add(usage.backend_interrupts);
+            source_backend_short_progress =
+                source_backend_short_progress.saturating_add(usage.backend_short_progress);
             let lazy = reader.lazy_usage();
             lazy_metadata_read_calls =
                 lazy_metadata_read_calls.saturating_add(lazy.metadata_read_calls);
@@ -820,6 +831,9 @@ impl LocalStorage {
             source_read_calls,
             source_read_bytes,
             source_read_errors,
+            source_backend_calls,
+            source_backend_interrupts,
+            source_backend_short_progress,
             lazy_metadata_read_calls,
             lazy_metadata_read_bytes,
             lazy_point_batch_calls,

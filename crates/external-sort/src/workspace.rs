@@ -1090,7 +1090,9 @@ mod tests {
                 second_plan,
                 &memory,
                 0,
-                Deadline::after(Duration::from_secs(5)),
+                // This is a correctness/resource-ownership test, not a deadline
+                // test. Leave enough headroom for contended persistent CI disks.
+                Deadline::after(Duration::from_secs(30)),
                 &mut |source: &SortRecord, sink: &mut TransformSink<'_>| {
                     sink.push(SortRecord::new(
                         source.value().to_vec(),
@@ -1108,7 +1110,7 @@ mod tests {
         );
         let mut actual = Vec::new();
         let mut output = second
-            .into_iter(Deadline::after(Duration::from_secs(5)))
+            .into_iter(Deadline::after(Duration::from_secs(30)))
             .unwrap();
         for item in output.by_ref() {
             actual.push(item.unwrap().key().to_vec());

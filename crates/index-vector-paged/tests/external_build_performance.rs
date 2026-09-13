@@ -503,6 +503,13 @@ fn source_usage(snapshot: &ArtifactRangeSnapshot) -> ArtifactSourceUsage {
                 read_calls: total.read_calls.saturating_add(usage.read_calls),
                 read_bytes: total.read_bytes.saturating_add(usage.read_bytes),
                 read_errors: total.read_errors.saturating_add(usage.read_errors),
+                backend_calls: total.backend_calls.saturating_add(usage.backend_calls),
+                backend_interrupts: total
+                    .backend_interrupts
+                    .saturating_add(usage.backend_interrupts),
+                backend_short_progress: total
+                    .backend_short_progress
+                    .saturating_add(usage.backend_short_progress),
             }
         })
 }
@@ -512,6 +519,13 @@ fn usage_delta(before: ArtifactSourceUsage, after: ArtifactSourceUsage) -> Artif
         read_calls: after.read_calls.saturating_sub(before.read_calls),
         read_bytes: after.read_bytes.saturating_sub(before.read_bytes),
         read_errors: after.read_errors.saturating_sub(before.read_errors),
+        backend_calls: after.backend_calls.saturating_sub(before.backend_calls),
+        backend_interrupts: after
+            .backend_interrupts
+            .saturating_sub(before.backend_interrupts),
+        backend_short_progress: after
+            .backend_short_progress
+            .saturating_sub(before.backend_short_progress),
     }
 }
 

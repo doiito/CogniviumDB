@@ -12,6 +12,12 @@ pub struct ArtifactSourceUsage {
     pub read_calls: u64,
     pub read_bytes: u64,
     pub read_errors: u64,
+    #[serde(default)]
+    pub backend_calls: u64,
+    #[serde(default)]
+    pub backend_interrupts: u64,
+    #[serde(default)]
+    pub backend_short_progress: u64,
 }
 
 pub trait ArtifactByteSource: Debug + Send + Sync {
@@ -113,6 +119,23 @@ mod tests {
         fn drop(&mut self) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn source_usage_accepts_reports_from_before_backend_counters() {
+        let usage: ArtifactSourceUsage =
+            serde_json::from_str(r#"{"read_calls":3,"read_bytes":4096,"read_errors":1}"#).unwrap();
+        assert_eq!(
+            usage,
+            ArtifactSourceUsage {
+                read_calls: 3,
+                read_bytes: 4_096,
+                read_errors: 1,
+                backend_calls: 0,
+                backend_interrupts: 0,
+                backend_short_progress: 0,
+            }
+        );
     }
 
     #[test]

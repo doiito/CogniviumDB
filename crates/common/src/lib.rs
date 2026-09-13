@@ -4,6 +4,7 @@ pub mod cache;
 pub mod checksum;
 pub mod closed_ranges;
 pub mod ordinal_proof;
+pub mod positioned_io;
 pub mod publication;
 pub mod range_watermark;
 pub mod stream_io;
