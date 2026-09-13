@@ -14,7 +14,10 @@ pub use data::{
     DataConfig, DataHeader, DataPageLocator, DataPlan, DataStreamEmitter, inspect_data_header,
     plan_data,
 };
-pub use data_reader::{DataIndex, DataReadLimits, DataReadReceipt, DataReadSession};
+pub use data_reader::{
+    DataIndex, DataReadLimits, DataReadReceipt, DataReadSession, MAX_COALESCED_DATA_BYTES,
+    MAX_COALESCED_DATA_PAGES,
+};
 pub use key::{RetentionKey, RetentionTable};
 pub(crate) use key::{
     encode_relationship_prefix, encode_schedule_deadline_prefix, encode_tenant_prefix,

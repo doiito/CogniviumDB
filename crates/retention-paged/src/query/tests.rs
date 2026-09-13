@@ -177,6 +177,8 @@ fn range_limits() -> RetentionRangeLimits {
     RetentionRangeLimits {
         maximum_pages: 128,
         maximum_records: 128,
+        maximum_coalesced_pages: 16,
+        maximum_coalesced_bytes: 1024 * 1024,
     }
 }
 
@@ -296,6 +298,7 @@ fn relationship_ranges_cross_pages_and_leaves_without_tenant_or_owner_escape() {
             )
             .unwrap();
             let (tree, data) = open(&artifact, &mut resource, &mut tree_reads, &mut data_reads);
+            let data_calls_before = artifact.data.calls.load(Ordering::Relaxed);
             let mut cursor = RetentionRangeCursor::open(
                 RetentionRange::relationships(table, "a", "owner").unwrap(),
                 &tree,
@@ -310,6 +313,11 @@ fn relationship_ranges_cross_pages_and_leaves_without_tenant_or_owner_escape() {
             assert_eq!(result.len(), 7);
             assert_eq!(cursor.receipt().status, RetentionRangeStatus::UpperBound);
             assert_eq!(cursor.receipt().pages, 7);
+            assert_eq!(
+                artifact.data.calls.load(Ordering::Relaxed) - data_calls_before,
+                1,
+                "seven adjacent logical pages must use one data extent read"
+            );
             assert!(cursor.receipt().leaf_transitions > 0);
             assert!(result.iter().all(|record| match record.key() {
                 RetentionKey::Chunk {
@@ -467,12 +475,58 @@ fn exact_gap_finishes_without_data_page_io_and_limits_fail_closed() {
         RetentionRangeLimits {
             maximum_pages: 1,
             maximum_records: 8,
+            maximum_coalesced_pages: 1,
+            maximum_coalesced_bytes: 1024 * 1024,
         },
     )
     .unwrap();
     assert!(cursor.next_record(&mut resource).unwrap().is_some());
     assert!(cursor.next_record(&mut resource).is_err());
     assert_eq!(cursor.receipt().pages, 1);
+}
+
+#[test]
+fn coalesced_limits_reject_before_data_payload_io() {
+    let records = vec![claim("a", "owner", "a", 1)];
+    let artifact = build(records, RetentionTable::Claim, PageCodecKey::raw());
+    let mut resource = budget(8);
+    let mut tree_reads = TreeReadSession::new(tree_limits()).unwrap();
+    let mut data_reads = DataReadSession::new(
+        data_limits(),
+        PageCodecRuntime::isolated_with_builtins(),
+        artifact.data_config,
+    )
+    .unwrap();
+    let (tree, data) = open(&artifact, &mut resource, &mut tree_reads, &mut data_reads);
+    let calls = artifact.data.calls.load(Ordering::Relaxed);
+    let mut cursor = RetentionRangeCursor::open(
+        RetentionRange::relationships(RetentionTable::Claim, "a", "owner").unwrap(),
+        &tree,
+        &data,
+        &mut resource,
+        &mut tree_reads,
+        &mut data_reads,
+        RetentionRangeLimits {
+            maximum_pages: 8,
+            maximum_records: 8,
+            maximum_coalesced_pages: 8,
+            maximum_coalesced_bytes: 1,
+        },
+    )
+    .unwrap();
+    assert!(cursor.next_record(&mut resource).is_err());
+    assert_eq!(artifact.data.calls.load(Ordering::Relaxed), calls);
+
+    assert!(
+        RetentionRangeLimits {
+            maximum_pages: 1,
+            maximum_records: 1,
+            maximum_coalesced_pages: 2,
+            maximum_coalesced_bytes: 1,
+        }
+        .validate()
+        .is_err()
+    );
 }
 
 #[test]
@@ -533,12 +587,19 @@ fn record_and_candidate_limits_never_return_an_excess_record() {
         RetentionRangeLimits {
             maximum_pages: 8,
             maximum_records: 1,
+            maximum_coalesced_pages: 8,
+            maximum_coalesced_bytes: 1024 * 1024,
         },
     )
     .unwrap();
+    let record_limited_calls = artifact.data.calls.load(Ordering::Relaxed);
     assert!(cursor.next_record(&mut resource).unwrap().is_some());
     assert!(cursor.next_record(&mut resource).is_err());
     assert_eq!(cursor.receipt().records, 1);
+    assert_eq!(
+        artifact.data.calls.load(Ordering::Relaxed),
+        record_limited_calls + 1
+    );
     drop(cursor);
 
     let mut resource = budget(1);
@@ -552,9 +613,36 @@ fn record_and_candidate_limits_never_return_an_excess_record() {
         range_limits(),
     )
     .unwrap();
+    let candidate_limited_calls = artifact.data.calls.load(Ordering::Relaxed);
     assert!(cursor.next_record(&mut resource).unwrap().is_some());
     assert!(cursor.next_record(&mut resource).is_err());
     assert_eq!(cursor.receipt().records, 1);
+    assert_eq!(
+        artifact.data.calls.load(Ordering::Relaxed),
+        candidate_limited_calls + 1
+    );
+    drop(cursor);
+
+    let mut resource = budget(0);
+    let mut cursor = RetentionRangeCursor::open(
+        RetentionRange::relationships(RetentionTable::Claim, "a", "owner").unwrap(),
+        &tree,
+        &data,
+        &mut resource,
+        &mut tree_reads,
+        &mut data_reads,
+        range_limits(),
+    )
+    .unwrap();
+    let zero_candidate_calls = artifact.data.calls.load(Ordering::Relaxed);
+    assert_eq!(
+        cursor.next_record(&mut resource).unwrap_err().code,
+        "BUDGET_EXCEEDED"
+    );
+    assert_eq!(
+        artifact.data.calls.load(Ordering::Relaxed),
+        zero_candidate_calls
+    );
 }
 
 #[test]

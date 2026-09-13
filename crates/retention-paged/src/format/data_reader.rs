@@ -10,6 +10,8 @@ use super::{
 };
 
 const HEADER_BYTES: usize = 128;
+pub const MAX_COALESCED_DATA_PAGES: u16 = 256;
+pub const MAX_COALESCED_DATA_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataReadLimits {
@@ -138,6 +140,72 @@ impl DataIndex {
         self.read_page_inner(locator, budget, reads, |_| {})
     }
 
+    pub fn read_pages(
+        &self,
+        locators: &[DataPageLocator],
+        budget: &mut ResourceBudget,
+        reads: &mut DataReadSession,
+    ) -> Result<Vec<DecodedPage>> {
+        if locators.is_empty() || locators.len() > usize::from(MAX_COALESCED_DATA_PAGES) {
+            return Err(limit("retention coalesced data page count is invalid"));
+        }
+        let mut total_bytes = 0_u64;
+        let mut expected_offset = locators[0].offset;
+        let mut expected_ordinal = locators[0].ordinal;
+        for locator in locators {
+            self.validate_locator(locator)?;
+            if locator.offset != expected_offset || locator.ordinal != expected_ordinal {
+                return Err(corrupt(
+                    "retention coalesced data locators are not physically continuous",
+                ));
+            }
+            total_bytes = total_bytes
+                .checked_add(u64::from(locator.bytes))
+                .ok_or_else(|| limit("retention coalesced data byte count overflow"))?;
+            if total_bytes > MAX_COALESCED_DATA_BYTES {
+                return Err(limit(
+                    "retention coalesced data extent exceeds its hard limit",
+                ));
+            }
+            expected_offset = expected_offset
+                .checked_add(u64::from(locator.bytes))
+                .ok_or_else(|| corrupt("retention coalesced data offset overflow"))?;
+            expected_ordinal = expected_ordinal
+                .checked_add(1)
+                .ok_or_else(|| corrupt("retention coalesced data ordinal overflow"))?;
+        }
+        let extent_bytes = usize::try_from(total_bytes)
+            .map_err(|_| limit("retention coalesced data extent exceeds address space"))?;
+        let extent = read_range(
+            self.source.as_ref(),
+            locators[0].offset,
+            extent_bytes,
+            budget,
+            reads,
+        )?;
+        let mut pages = Vec::new();
+        pages
+            .try_reserve_exact(locators.len())
+            .map_err(|_| limit("retention coalesced page directory allocation failed"))?;
+        let mut start = 0_usize;
+        for locator in locators {
+            let end = start
+                .checked_add(locator.bytes as usize)
+                .ok_or_else(|| corrupt("retention coalesced data slice overflow"))?;
+            let encoded = extent
+                .get(start..end)
+                .ok_or_else(|| corrupt("retention coalesced data extent is truncated"))?;
+            pages.push(self.decode_locator(locator, encoded, reads)?);
+            start = end;
+        }
+        if start != extent.len() {
+            return Err(corrupt(
+                "retention coalesced data extent has trailing bytes",
+            ));
+        }
+        Ok(pages)
+    }
+
     pub(super) fn read_page_for_scrub(
         &self,
         locator: &DataPageLocator,
@@ -155,6 +223,19 @@ impl DataIndex {
         reads: &mut DataReadSession,
         observer: impl FnOnce(&[u8]),
     ) -> Result<DecodedPage> {
+        self.validate_locator(locator)?;
+        let bytes = read_range(
+            self.source.as_ref(),
+            locator.offset,
+            locator.bytes as usize,
+            budget,
+            reads,
+        )?;
+        observer(&bytes);
+        self.decode_locator(locator, &bytes, reads)
+    }
+
+    fn validate_locator(&self, locator: &DataPageLocator) -> Result<()> {
         let end = locator
             .offset
             .checked_add(u64::from(locator.bytes))
@@ -165,22 +246,24 @@ impl DataIndex {
             || locator.ordinal == 0
             || locator.ordinal > self.header.page_count
             || locator.record_count == 0
+            || locator.record_count as usize > self.config.page_limits.maximum_records
         {
             return Err(corrupt("retention data page locator is invalid"));
         }
-        let bytes = read_range(
-            self.source.as_ref(),
-            locator.offset,
-            locator.bytes as usize,
-            budget,
-            reads,
-        )?;
-        if checksum::hash(&bytes) != locator.page_crc {
+        Ok(())
+    }
+
+    fn decode_locator(
+        &self,
+        locator: &DataPageLocator,
+        bytes: &[u8],
+        reads: &mut DataReadSession,
+    ) -> Result<DecodedPage> {
+        if checksum::hash(bytes) != locator.page_crc {
             return Err(corrupt("retention data page locator CRC mismatch"));
         }
-        observer(&bytes);
         let page = decode_page(
-            &bytes,
+            bytes,
             self.header.table,
             locator.ordinal,
             self.config.page_limits,

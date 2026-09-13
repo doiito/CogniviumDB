@@ -428,6 +428,8 @@ fn generation_scrub_config(
             range: RetentionRangeLimits {
                 maximum_pages: 128,
                 maximum_records: 128,
+                maximum_coalesced_pages: 16,
+                maximum_coalesced_bytes: 1024 * 1024,
             },
         },
     }

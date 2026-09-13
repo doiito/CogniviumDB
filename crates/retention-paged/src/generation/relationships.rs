@@ -116,6 +116,8 @@ pub(super) fn prove_reachable_relationships(
     let schedule_limits = RetentionRangeLimits {
         maximum_pages: generation.schedule.data.maximum_pages,
         maximum_records: generation.schedule.data.maximum_records,
+        maximum_coalesced_pages: config.range.maximum_coalesced_pages,
+        maximum_coalesced_bytes: config.range.maximum_coalesced_bytes,
     };
     let mut schedules = schedule.cursor(
         RetentionRange::all(RetentionTable::Schedule),

@@ -1,8 +1,8 @@
 # 分页保留索引格式基础验证记录
 
 - 日期：2026-09-14
-- 设计：ADR-0135～0144
-- 当前范围：四表key/value、data/tree文件流、文件对/代际scrub、有界跨leaf语义查询、generation workspace、external-sort构建、磁盘权威投影与类型化原子发布
+- 设计：ADR-0135～0145
+- 当前范围：四表key/value、data/tree文件流、文件对/代际scrub、有界跨leaf语义查询及相邻data页合并、generation workspace、external-sort构建、磁盘权威投影与类型化原子发布
 - 当前架构：x86-64；原生ARM64仍是开放硬门禁
 
 ## 已实现
@@ -42,6 +42,11 @@
 - `DataIndex`只读固定header并复核期望table/generation/watermark/codec/文件长度；`DataReadSession`在首次
   source I/O前准备受父runtime约束的decoder。单页读取先按双预算读取精确range，再验证tree保存的完整页
   CRC、页内header/encoded/decoded/footer完整性、ordinal、record count及完整首末键，Raw/LZ4重开结果一致。
+- `DataIndex::read_pages`只接受offset及ordinal均连续的locator，并在一次backend range read后逐页独立复核
+  locator CRC、页内完整性、codec、record count和完整键fence。查询以显式1～256页、1 B～16 MiB双硬帽形成extent，
+  同时受范围页/record、调用方candidate/I/O/deadline约束；到达record或candidate额度后的下一次调用不增加data
+  payload I/O，零candidate在首个相关locator定位后、payload读取前失败。Raw/LZ4三类relationship各跨7个逻辑页及
+  多个tree leaf时，结果与逐页oracle一致且data payload source只增加1次调用，`receipt.pages`仍准确报告7个已验证页。
 - `scrub_retention_files`对一个tree/data文件对执行有界完整校验：物理顺序发现level并重算tree/data payload
   digest，证明全局node/page ordinal、leaf next、物理连续区和完整键序；随后对每对相邻level使用两个有界
   游标复核parent route的level/offset/bytes/ordinal/CRC/fence/subtree count，拒绝孤儿、别名和遗漏。
@@ -132,7 +137,7 @@ git diff --check
 
 - 持久介质查询/scrub故障注入与真实backend receipt；
 - `.tree`批量target分组与同child去重读取；
-- 父内存准入后的相邻data range coalescing及Provider/backend细分receipt；
+- Retention query完整operation decoded峰值的父内存预留，以及Provider/backend/物理设备receipt贯通；
 - Engine authority对未调度父对象、旧Evidence和历史版本/URI/digest真实性的交叉证明；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。

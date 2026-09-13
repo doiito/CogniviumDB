@@ -145,6 +145,46 @@ fn range_reader_round_trips_tree_locators_for_raw_and_lz4() {
 }
 
 #[test]
+fn coalesced_reader_uses_one_extent_and_rejects_noncontinuous_locators_pre_io() {
+    let (bytes, locators) = artifact(PageCodecKey::lz4_fast());
+    let source = Arc::new(BytesSource {
+        bytes,
+        calls: AtomicU64::new(0),
+    });
+    let mut resource = budget(64 * 1024);
+    let mut reads = DataReadSession::new(
+        limits(),
+        PageCodecRuntime::isolated_with_builtins(),
+        config(PageCodecKey::lz4_fast()),
+    )
+    .unwrap();
+    let index = DataIndex::open(
+        source.clone(),
+        config(PageCodecKey::lz4_fast()),
+        &mut resource,
+        &mut reads,
+    )
+    .unwrap();
+    let pages = index
+        .read_pages(&locators, &mut resource, &mut reads)
+        .unwrap();
+    assert_eq!(pages.len(), 3);
+    assert_eq!(reads.receipt().verified_pages, 3);
+    assert_eq!(reads.receipt().read_calls, 2);
+    assert_eq!(source.calls.load(Ordering::Relaxed), 2);
+
+    let mut noncontinuous = locators.clone();
+    noncontinuous[1].offset += 1;
+    let calls = source.calls.load(Ordering::Relaxed);
+    assert!(
+        index
+            .read_pages(&noncontinuous, &mut resource, &mut reads)
+            .is_err()
+    );
+    assert_eq!(source.calls.load(Ordering::Relaxed), calls);
+}
+
+#[test]
 fn locator_crc_fence_and_budget_damage_fail_before_success() {
     let (bytes, locators) = artifact(PageCodecKey::raw());
     let source = Arc::new(BytesSource {
