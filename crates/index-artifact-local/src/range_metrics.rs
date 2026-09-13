@@ -62,11 +62,16 @@ impl ArtifactRangeReadMetrics {
 }
 
 fn increment(counter: &AtomicU64, amount: u64) {
+    if amount == 0 {
+        return;
+    }
     let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
         Some(current.saturating_add(amount))
     });
 }
 
+#[cfg(test)]
+mod bench;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +117,49 @@ mod tests {
                 backend_interrupts: u64::MAX,
                 backend_short_progress: u64::MAX,
                 backend_failures: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn concurrent_updates_preserve_every_nonzero_event() {
+        let metrics = ArtifactRangeReadMetrics::default();
+        let threads = (0..8)
+            .map(|_| {
+                let metrics = metrics.clone();
+                std::thread::spawn(move || {
+                    for operation in 0..1_000 {
+                        metrics.record_logical_call();
+                        let failed = operation % 10 == 0;
+                        if failed {
+                            metrics.record_logical_error();
+                        }
+                        metrics.record_backend(
+                            PositionedReadReceipt {
+                                backend_calls: 1,
+                                bytes: 32,
+                                interrupts: 0,
+                                short_progress: 0,
+                            },
+                            failed,
+                        );
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(
+            metrics.snapshot(),
+            ArtifactRangeReadSnapshot {
+                logical_calls: 8_000,
+                logical_bytes: 256_000,
+                logical_errors: 800,
+                backend_calls: 8_000,
+                backend_interrupts: 0,
+                backend_short_progress: 0,
+                backend_failures: 800,
             }
         );
     }

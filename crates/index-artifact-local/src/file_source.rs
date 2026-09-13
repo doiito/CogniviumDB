@@ -202,6 +202,9 @@ impl ArtifactByteSource for GovernedArtifactSource {
 }
 
 fn increment(counter: &AtomicU64, amount: u64) {
+    if amount == 0 {
+        return;
+    }
     let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
         Some(current.saturating_add(amount))
     });
