@@ -19,7 +19,7 @@ mod run_codec;
 mod telemetry;
 mod workspace;
 
-pub use admission::ExternalSortAdmissionPlan;
+pub use admission::{ExternalSortAdmissionPlan, ExternalSortRuntimeAdmission};
 pub use faults::FaultPoint;
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{FaultAction, FaultController};

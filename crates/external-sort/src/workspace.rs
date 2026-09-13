@@ -16,8 +16,8 @@ use crate::merge::merge_all;
 use crate::namespace::{ScratchPermit, sync_directory};
 use crate::telemetry::{ExternalSortIoTelemetry, MeteredReader, MeteredWriter};
 use crate::{
-    DuplicatePolicy, ExternalSortAdmissionPlan, ScratchRoot, SortPlan, SortRecord, corrupt,
-    invalid, io_error, limit,
+    DuplicatePolicy, ExternalSortAdmissionPlan, ExternalSortRuntimeAdmission, ScratchRoot,
+    SortPlan, SortRecord, corrupt, invalid, io_error, limit,
 };
 
 pub type SortedRecordVisitor<'a> = dyn FnMut(&[SortRecord]) -> Result<bool> + 'a;
@@ -235,6 +235,15 @@ impl OwnedWorkspace {
         &self,
         run: &RunMeta,
     ) -> Result<BlockedRunReader<MeteredReader<GovernedReader<File>>>> {
+        self.open_run_for(run, self.plan, self.codecs.clone())
+    }
+
+    fn open_run_for(
+        &self,
+        run: &RunMeta,
+        plan: SortPlan,
+        codecs: RunCodecCapability,
+    ) -> Result<BlockedRunReader<MeteredReader<GovernedReader<File>>>> {
         let file = self.telemetry.metadata(|| {
             metadata_operation(&self.governor, self.context, || File::open(&run.path))
         })?;
@@ -243,9 +252,9 @@ impl OwnedWorkspace {
                 GovernedReader::new(file, self.governor.clone(), self.context),
                 self.telemetry.clone(),
             ),
-            self.plan,
+            plan,
             None,
-            self.codecs.clone(),
+            codecs,
         )
     }
 
@@ -289,6 +298,7 @@ impl OwnedWorkspace {
     fn extend_for_pipeline(
         &mut self,
         next: SortPlan,
+        next_codecs: RunCodecCapability,
         scratch: &ScratchRoot,
         emergency_reserve_bytes: u64,
     ) -> Result<()> {
@@ -296,12 +306,9 @@ impl OwnedWorkspace {
             return Err(invalid("pipeline scratch root has the wrong owner"));
         }
         let next = next.validate()?;
-        if next.policy.run_compression != crate::RunCompression::Raw {
-            return Err(invalid(
-                "adaptive pipeline target requires an explicit codec runtime",
-            ));
+        if !next_codecs.belongs_to(next) {
+            return Err(invalid("pipeline codec capability has the wrong plan"));
         }
-        let next_codecs = RunCodecCapability::raw_metered(next, self.telemetry.clone())?;
         let maximum_live_files = self
             .maximum_live_files
             .checked_add(next.maximum_live_files)
@@ -703,21 +710,74 @@ impl SortedOutput {
         deadline: Deadline,
         mapper: &mut dyn SortedRecordMapper,
     ) -> Result<SortedOutput> {
+        let next_plan = next_plan.validate()?;
+        if next_plan.policy.run_compression != crate::RunCompression::Raw {
+            return Err(invalid(
+                "adaptive pipeline target requires an explicit codec runtime",
+            ));
+        }
+        let admission = ExternalSortAdmissionPlan::build(next_plan, None)?;
+        self.transform_admitted(
+            scratch,
+            admission,
+            None,
+            memory,
+            emergency_reserve_bytes,
+            deadline,
+            mapper,
+        )
+    }
+
+    pub fn transform_with_runtime(
+        self,
+        scratch: &ScratchRoot,
+        next: ExternalSortRuntimeAdmission<'_>,
+        memory: &SharedMemoryBudget,
+        emergency_reserve_bytes: u64,
+        deadline: Deadline,
+        mapper: &mut dyn SortedRecordMapper,
+    ) -> Result<SortedOutput> {
+        self.transform_admitted(
+            scratch,
+            next.admission(),
+            Some(next.runtime()),
+            memory,
+            emergency_reserve_bytes,
+            deadline,
+            mapper,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transform_admitted(
+        self,
+        scratch: &ScratchRoot,
+        next_admission: ExternalSortAdmissionPlan,
+        runtime: Option<&PageCodecRuntime>,
+        memory: &SharedMemoryBudget,
+        emergency_reserve_bytes: u64,
+        deadline: Deadline,
+        mapper: &mut dyn SortedRecordMapper,
+    ) -> Result<SortedOutput> {
         let SortedOutput {
-            plan: _source_plan,
+            plan: source_plan,
             mut workspace,
             final_run: source_run,
             _memory: source_memory,
         } = self;
-        let next_plan = next_plan.validate()?;
-        let next_memory_bytes = usize::try_from(next_plan.maximum_operation_memory_bytes)
+        let next_admission = next_admission.validate(runtime)?;
+        let next_plan = next_admission.sort;
+        let next_memory_bytes = usize::try_from(next_admission.main_memory_bytes)
             .map_err(|_| limit("pipeline memory plan exceeds address space"))?;
         let next_memory = memory.reserve(next_memory_bytes)?;
+        let source_codecs = workspace.codecs.clone();
+        let next_codecs =
+            RunCodecCapability::new_metered(next_admission, runtime, workspace.telemetry.clone())?;
+        workspace.extend_for_pipeline(next_plan, next_codecs, scratch, emergency_reserve_bytes)?;
         let mut source_reader = source_run
             .as_ref()
-            .map(|run| workspace.open_run(run))
+            .map(|run| workspace.open_run_for(run, source_plan, source_codecs.clone()))
             .transpose()?;
-        workspace.extend_for_pipeline(next_plan, scratch, emergency_reserve_bytes)?;
         let mut sorter = ExternalSorter {
             plan: next_plan,
             workspace,
@@ -1260,5 +1320,94 @@ mod tests {
             assert!(adaptive_io.codec.encoded_bytes <= adaptive_io.codec.decoded_bytes);
             assert!(fs::read_dir(adaptive_root.path()).unwrap().next().is_none());
         }
+    }
+
+    #[test]
+    fn adaptive_transform_admits_both_codec_stages_before_source_scan() {
+        use cognivium_page_codec::{CompressionProbeKey, PageCodecRuntime};
+
+        let root = persistent_root();
+        let records: Vec<_> = (0..4)
+            .rev()
+            .map(|index| {
+                SortRecord::new(
+                    format!("key-{index:04}").into_bytes(),
+                    vec![b'a' + index as u8; 12 * 1024],
+                )
+                .unwrap()
+            })
+            .collect();
+        let policy = |codec| SortPolicy {
+            run_memory_bytes: 64 * 1024,
+            maximum_records_per_run: 1,
+            fan_in: 2,
+            run_block_bytes: 16 * 1024,
+            run_compression: crate::RunCompression::Adaptive {
+                codec,
+                probe: CompressionProbeKey::sampled_correlation(),
+                minimum_savings_bps: 1_250,
+            },
+            ..SortPolicy::default()
+        };
+        let first_plan =
+            SortPlan::build(shape(&records), policy(crate::RunCodecKey::lz4_fast())).unwrap();
+        let second_plan =
+            SortPlan::build(shape(&records), policy(crate::RunCodecKey::zstd_level1())).unwrap();
+        let runtime =
+            PageCodecRuntime::with_builtins(SharedMemoryBudget::new(128 * 1024 * 1024)).unwrap();
+        let first_admission = ExternalSortAdmissionPlan::build(first_plan, Some(&runtime)).unwrap();
+        let second_admission =
+            ExternalSortAdmissionPlan::build(second_plan, Some(&runtime)).unwrap();
+        let memory = SharedMemoryBudget::new(
+            usize::try_from(first_admission.main_memory_bytes + second_admission.main_memory_bytes)
+                .unwrap(),
+        );
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let scratch = ScratchRoot::open(root.path(), governor, ScratchLimits::default()).unwrap();
+        let mut sorter =
+            ExternalSorter::create_with_runtime(&scratch, first_admission, &runtime, &memory, 0)
+                .unwrap();
+        let telemetry = sorter.io_telemetry();
+        for record in records.iter().cloned() {
+            sorter.push(record).unwrap();
+        }
+        let first = sorter.finish().unwrap();
+        let second = first
+            .transform_with_runtime(
+                &scratch,
+                ExternalSortRuntimeAdmission::new(second_admission, &runtime).unwrap(),
+                &memory,
+                0,
+                Deadline::after(Duration::from_secs(10)),
+                &mut |source: &SortRecord, sink: &mut TransformSink<'_>| sink.push(source.clone()),
+            )
+            .unwrap();
+        assert_eq!(
+            memory.usage().used as u64,
+            second_admission.main_memory_bytes
+        );
+        assert!(
+            runtime.memory_snapshot().sessions.peak as u64
+                >= first_admission.codec_session_bytes + second_admission.codec_session_bytes
+        );
+        let mut actual = Vec::new();
+        second
+            .visit(Deadline::after(Duration::from_secs(10)), &mut |batch| {
+                actual.extend_from_slice(batch);
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(actual, {
+            let mut expected = records.clone();
+            expected.sort_by(|left, right| left.key().cmp(right.key()));
+            expected
+        });
+        drop(second);
+        assert_eq!(memory.usage().used, 0);
+        assert_eq!(runtime.memory_snapshot().sessions.used, 0);
+        let stats = telemetry.snapshot().unwrap();
+        assert!(stats.codec.compressed_blocks > 0);
+        assert!(stats.codec.compressed_decode_blocks > stats.codec.compressed_blocks);
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
     }
 }

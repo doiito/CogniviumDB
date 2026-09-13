@@ -84,12 +84,8 @@ impl RunCodecCapability {
 
     #[cfg(test)]
     pub(crate) fn raw(plan: SortPlan) -> Result<Self> {
-        Self::raw_metered(plan, ExternalSortIoTelemetry::new())
-    }
-
-    pub(crate) fn raw_metered(plan: SortPlan, telemetry: ExternalSortIoTelemetry) -> Result<Self> {
         let admission = ExternalSortAdmissionPlan::build(plan, None)?;
-        Self::new_metered(admission, None, telemetry)
+        Self::new(admission, None)
     }
 
     pub(crate) fn belongs_to(&self, plan: SortPlan) -> bool {

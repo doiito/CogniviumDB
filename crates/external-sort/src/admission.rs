@@ -14,6 +14,32 @@ pub struct ExternalSortAdmissionPlan {
     pub maximum_persisted_encoded_block_bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ExternalSortRuntimeAdmission<'a> {
+    admission: ExternalSortAdmissionPlan,
+    runtime: &'a PageCodecRuntime,
+}
+
+impl<'a> ExternalSortRuntimeAdmission<'a> {
+    pub fn new(
+        admission: ExternalSortAdmissionPlan,
+        runtime: &'a PageCodecRuntime,
+    ) -> Result<Self> {
+        Ok(Self {
+            admission: admission.validate(Some(runtime))?,
+            runtime,
+        })
+    }
+
+    pub const fn admission(self) -> ExternalSortAdmissionPlan {
+        self.admission
+    }
+
+    pub const fn runtime(self) -> &'a PageCodecRuntime {
+        self.runtime
+    }
+}
+
 impl ExternalSortAdmissionPlan {
     pub fn build(plan: SortPlan, runtime: Option<&PageCodecRuntime>) -> Result<Self> {
         let plan = plan.validate()?;

@@ -237,5 +237,6 @@ workspace；LZ4/Zstandard 均完成 multi-run spill/merge、完整重开、结�
 及 session 释放 E2E。每个操作在 workspace 前预创建一个 encoder 和一个共享串行 decoder，
 frame I/O 在 decoder 锁外完成。操作收据已分别累计 writer Raw/Compressed block、reader
 Raw/Compressed decode、logical encoded/decoded bytes、probe/codec/fallback、CRC 与最大 block，
-并通过生产 E2E 守恒。Adaptive 二阶段 transform、扩展损坏矩阵和物理 HDD 双架构 A/B 仍是
-下一实施项；在其完成并通过门禁前默认生产模式保持 Raw。
+并通过生产 E2E 守恒。Adaptive 二阶段 transform 也已在 target memory/capacity/session 全部
+准入后才扫描 source，并证明两阶段 session 峰值、结果和释放守恒。扩展损坏矩阵和物理 HDD
+双架构 A/B 仍是下一实施项；在其完成并通过门禁前默认生产模式保持 Raw。
