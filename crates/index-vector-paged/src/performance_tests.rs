@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_index_api::{
     ArtifactKey, ArtifactManifestSeed, ArtifactRangeSnapshot, ArtifactSourceUsage, ArtifactStore,
-    DeltaOperation, FormatVersion, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery,
-    VectorMetric, descriptor_digest,
+    DeltaOperation, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, VectorMetric,
+    descriptor_digest,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_runtime::IndexMemoryRuntime;
@@ -358,12 +358,13 @@ fn benchmark_descriptor(
     normalized: &[u8],
     name: &str,
 ) -> IndexDescriptor {
+    let format = provider.preferred_format();
     IndexDescriptor {
         id: IndexId::parse(format!("paged-{name}")).unwrap(),
         provider: provider.provider_id(),
         domain: Domain::Claim,
-        capabilities: provider.capabilities(),
-        format: FormatVersion { major: 1, minor: 0 },
+        capabilities: provider.capabilities_for_format(format).unwrap(),
+        format,
         generation: Generation(1),
         config_digest: provider.validate(normalized).unwrap(),
     }

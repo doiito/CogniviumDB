@@ -8,8 +8,8 @@ use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     ArtifactKey, ArtifactManifestSeed, ArtifactRangeSnapshot, ArtifactSourceUsage, ArtifactStore,
     DeltaOperation, ExternalBuildReceipt, ExternalBuildSourceShape, ExternalWorkspaceUsage,
-    FormatVersion, IndexDelta, IndexDeltaSource, IndexDescriptor, IndexProvider, IndexQuery,
-    IndexWatermark, VectorMetric, descriptor_digest,
+    IndexDelta, IndexDeltaSource, IndexDescriptor, IndexProvider, IndexQuery, IndexWatermark,
+    VectorMetric, descriptor_digest,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_runtime::IndexMemoryRuntime;
@@ -326,7 +326,7 @@ fn run_case(
             workspace_usage.scratch_remove_calls,
             workspace_usage.scratch_write_calls
         );
-        assert_eq!(workspace_usage.final_write_calls, 3);
+        assert_eq!(workspace_usage.final_write_calls, 4);
         assert!(workspace_usage.scratch_written_bytes >= receipt.scratch_peak_bytes);
         assert_eq!(
             representative_receipt.get_or_insert_with(|| receipt.clone()),
@@ -430,12 +430,13 @@ fn descriptor(
     name: &str,
     sample: usize,
 ) -> IndexDescriptor {
+    let format = provider.preferred_format();
     IndexDescriptor {
         id: IndexId::parse(format!("external-{name}-{sample:03}")).unwrap(),
         provider: provider.provider_id(),
         domain: Domain::Claim,
-        capabilities: provider.capabilities(),
-        format: FormatVersion { major: 1, minor: 0 },
+        capabilities: provider.capabilities_for_format(format).unwrap(),
+        format,
         generation: Generation(1),
         config_digest: provider.validate(normalized).unwrap(),
     }

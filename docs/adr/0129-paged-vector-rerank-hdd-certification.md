@@ -1,6 +1,6 @@
 # ADR-0129：分页向量候选重排的物理 HDD 认证
 
-- 状态：Accepted；测试工具实施中，物理介质认证开放
+- 状态：Implemented（认证工具）；物理 HDD 与双原生认证开放
 - 日期：2026-09-13
 - 关联：ADR-0031、0048、0122、0124～0128
 
@@ -119,3 +119,19 @@ QD1/2/4成对实验，报告CPU、P95/P99、完成请求、weighted I/O与混合
 - 不用`pread`次数估算物理seek，不把`/proc/self/io`当leaf block完成量；
 - 不为压缩/SIMD/backend性能关闭CRC、膨胀上限、预算、deadline或canonical score；
 - 不因x86-64单机结果默认启用ARM64路径、`io_uring`、Direct I/O或更高queue depth。
+
+## 实现与当前证据
+
+实现将既有分页向量和external-build持久基准切换到provider声明的format 1.1，并增加独立的
+`candidate_rerank_performance`工具。工具实际断言1.1、`VectorRerank`和四文件制品，交错执行三查询
+臂，逐臂采集wall、thread schedstat、provider/source差值、query/runtime memory，并复用testkit采集
+mount到leaf topology及suite block-stat delta；认证模式集中执行源码、样本、介质、缓存、结果和预设
+收益门槛。
+
+在项目持久目录完成的2样本、2,000条、16维、16 KiB页软件smoke中，六个分布/codec case的结果
+digest与oracle一致，query memory归零且CRC失败为零。clustered每query跨两个独立校验页并合成一个
+data extent；Raw累计source bytes从full scan的377,064降至67,958。该结果不作为性能认证：leaf `sdd`
+型号为Virtual Disk、宿主非独占、无受控cold/warm协议、源码处于本次开发状态且样本/规模不足；
+整个含构建的suite只观测到3次leaf read completion、24个sector，不能证明cold查询。工具将拒绝
+条件逐项写入`certification_rejections`，物理HDD及原生
+x86-64/ARM64门禁保持开放。
