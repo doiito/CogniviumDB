@@ -156,6 +156,12 @@ fn positioned_read_kernel_ab() {
             .iter()
             .map(|sample| sample.execution_ns)
             .collect::<Vec<_>>();
+        let cpu_resolution_sufficient = baseline_cpu
+            .iter()
+            .chain(&candidate_cpu)
+            .all(|value| *value > 0);
+        let cpu_change =
+            cpu_resolution_sufficient.then(|| paired_change_ci95(&baseline_cpu, &candidate_cpu));
         cases.push(json!({
             "read_bytes":size,
             "iterations_per_sample":iterations,
@@ -165,7 +171,10 @@ fn positioned_read_kernel_ab() {
             "candidate_relative_wall_ci95":paired_change_ci95(&wall[0],&wall[1]),
             "baseline_schedstat":thread_schedstat_report(&cpu[0]),
             "candidate_schedstat":thread_schedstat_report(&cpu[1]),
-            "candidate_relative_cpu_ci95":paired_change_ci95(&baseline_cpu,&candidate_cpu),
+            "candidate_relative_cpu_ci95":cpu_change,
+            "cpu_ci_unavailable_reason":(!cpu_resolution_sufficient).then_some(
+                "current-thread schedstat resolution produced at least one zero execution delta"
+            ),
             "baseline_run_delay":distribution(&run_delay[0]),
             "candidate_run_delay":distribution(&run_delay[1]),
             "result_checksums":checksums[0],
