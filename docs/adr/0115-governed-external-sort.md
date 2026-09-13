@@ -63,6 +63,14 @@ Knowledge migration 固定使用 `Identical`。多 run 归并采用最小堆和�
 
 每个 scratch/final extent 和 namespace object 在创建前依据同设备 `filesystem_capacity` 取得共享 capacity permit，permit 持有到文件删除或交给下一个唯一 owner。ENOSPC、短读写、fsync、rename、目录 sync、取消和进程退出均不得让调用方发布 coverage。`io_uring` 只能作为 governor 后的可替换顺序 I/O adapter；同步路径保持语义 oracle，未通过物理 HDD 30 对端到端收益与故障等价门禁时不启用。
 
+## Scratch capability 与崩溃协调
+
+调用方不直接传裸目录，而是复用一个 `ScratchRoot` capability。它绑定规范 root、共享 device governor、namespace limits 和进程内 `ExclusiveGate`；sort 和 reconcile 必须先取得同一不可复制 permit，并持有到整个操作结束。数据库调用方还必须先持有既有跨进程 writer lock；同一路径构造多个独立 `ScratchRoot` 属于调用方合同错误，不能用进程内 gate 冒充跨进程锁。
+
+每个 workspace 目录严格命名为 `.cognivium-sort-<lowercase UUID>`，该前缀为保留命名空间。目录创建后先同步 root，再用 `owner.cgm.tmp -> owner.cgm` 写入并发布固定长度 marker；marker 绑定格式版本、workspace UUID、plan digest 和 CRC。run 只允许 `run-<20 位十进制非零序号>.cgs`。root 中不使用保留前缀的其他数据库文件不属于 sorter，扫描时忽略；保留前缀但名称非法、workspace symlink/special file、目录内未知名称、重复 marker、嵌套目录或超过 workspace/entry 上限一律失败关闭。
+
+进程退出不恢复中间 merge，也不把 scratch 解释为 authority。持有 caller 的跨进程 writer lock 和 `ScratchRoot` 独占 permit 后，startup reconcile 执行两遍：第一遍只读遍历并验证全部受管 workspace、marker/temporary 状态、entry 类型和配置上限，不做删除；第二遍再次验证每个目标后删除精确受管目录，最后同步 root。遍历使用固定 64-entry metadata quantum 和 O(1) 显式状态；reconcile 固定内存 reservation 必须在首次目录读取前取得。第一遍遇到任何未知/特殊项不得删除此前已验证目录；第二遍失败允许形成可观测、可重试的已删除前缀，但不能影响任何非保留名称或调用方 authority。
+
 ## 模块与依赖
 
 新增 workspace crate `cognivium-external-sort`：
