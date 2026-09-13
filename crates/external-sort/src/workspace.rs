@@ -301,7 +301,7 @@ impl OwnedWorkspace {
                 "adaptive pipeline target requires an explicit codec runtime",
             ));
         }
-        let next_codecs = RunCodecCapability::raw(next)?;
+        let next_codecs = RunCodecCapability::raw_metered(next, self.telemetry.clone())?;
         let maximum_live_files = self
             .maximum_live_files
             .checked_add(next.maximum_live_files)
@@ -426,9 +426,9 @@ impl ExternalSorter {
         let memory_bytes = usize::try_from(admission.main_memory_bytes)
             .map_err(|_| limit("external sort memory plan exceeds address space"))?;
         let reservation = memory.reserve(memory_bytes)?;
-        let codecs = RunCodecCapability::new(admission, runtime)?;
-        let exclusive = scratch.acquire()?;
         let telemetry = ExternalSortIoTelemetry::new();
+        let codecs = RunCodecCapability::new_metered(admission, runtime, telemetry.clone())?;
+        let exclusive = scratch.acquire()?;
         let workspace = OwnedWorkspace::create(
             scratch,
             plan,
@@ -1227,6 +1227,10 @@ mod tests {
         let (raw_keys, raw_io, raw_sessions) =
             execute(raw_root.path(), &records, crate::RunCompression::Raw);
         assert_eq!(raw_sessions, 0);
+        assert!(raw_io.codec.raw_blocks > 0);
+        assert!(raw_io.codec.raw_decode_blocks > raw_io.codec.raw_blocks);
+        assert_eq!(raw_io.codec.compressed_blocks, 0);
+        assert_eq!(raw_io.codec.compressed_decode_blocks, 0);
         assert!(fs::read_dir(raw_root.path()).unwrap().next().is_none());
         for codec in [
             crate::RunCodecKey::lz4_fast(),
@@ -1245,6 +1249,15 @@ mod tests {
             assert_eq!(adaptive_keys, raw_keys);
             assert!(adaptive_sessions > 0);
             assert!(adaptive_io.data_write_bytes < raw_io.data_write_bytes);
+            assert!(adaptive_io.codec.compressed_blocks > 0);
+            assert_eq!(
+                adaptive_io.codec.compressed_blocks,
+                adaptive_io.codec.compression_accepted
+            );
+            assert!(
+                adaptive_io.codec.compressed_decode_blocks > adaptive_io.codec.compressed_blocks
+            );
+            assert!(adaptive_io.codec.encoded_bytes <= adaptive_io.codec.decoded_bytes);
             assert!(fs::read_dir(adaptive_root.path()).unwrap().next().is_none());
         }
     }

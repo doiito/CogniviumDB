@@ -5,22 +5,45 @@ use cognivium_common::Result;
 use cognivium_page_codec::PageCodecRuntime;
 
 use crate::run_block::EncodedRunPayload;
+use crate::telemetry::ExternalSortIoTelemetry;
 use crate::{
-    DecodedRunFrame, EncodedRunFrame, ExternalSortAdmissionPlan, RunBlockDecoder, RunBlockEncoder,
-    SortPlan, StableError, limit,
+    DecodedRunFrame, EncodedRunFrame, ExternalSortAdmissionPlan, ExternalSortCodecStats,
+    RunBlockDecoder, RunBlockEncoder, SortPlan, StableError, limit,
 };
+
+#[derive(Debug)]
+struct EncoderState {
+    codec: RunBlockEncoder,
+    published: ExternalSortCodecStats,
+}
+
+#[derive(Debug)]
+struct DecoderState {
+    codec: RunBlockDecoder,
+    published: ExternalSortCodecStats,
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct RunCodecCapability {
     plan: SortPlan,
-    encoder: Option<Arc<Mutex<RunBlockEncoder>>>,
-    decoder: Option<Arc<Mutex<RunBlockDecoder>>>,
+    encoder: Option<Arc<Mutex<EncoderState>>>,
+    decoder: Option<Arc<Mutex<DecoderState>>>,
+    telemetry: ExternalSortIoTelemetry,
 }
 
 impl RunCodecCapability {
+    #[cfg(test)]
     pub(crate) fn new(
         admission: ExternalSortAdmissionPlan,
         runtime: Option<&PageCodecRuntime>,
+    ) -> Result<Self> {
+        Self::new_metered(admission, runtime, ExternalSortIoTelemetry::new())
+    }
+
+    pub(crate) fn new_metered(
+        admission: ExternalSortAdmissionPlan,
+        runtime: Option<&PageCodecRuntime>,
+        telemetry: ExternalSortIoTelemetry,
     ) -> Result<Self> {
         let admission = admission.validate(runtime)?;
         let plan = admission.sort;
@@ -29,6 +52,7 @@ impl RunCodecCapability {
                 plan,
                 encoder: None,
                 decoder: None,
+                telemetry,
             });
         }
         let maximum = usize::try_from(plan.maximum_decoded_block_bytes)
@@ -46,14 +70,26 @@ impl RunCodecCapability {
         )?;
         Ok(Self {
             plan,
-            encoder: Some(Arc::new(Mutex::new(encoder))),
-            decoder: Some(Arc::new(Mutex::new(decoder))),
+            encoder: Some(Arc::new(Mutex::new(EncoderState {
+                codec: encoder,
+                published: ExternalSortCodecStats::default(),
+            }))),
+            decoder: Some(Arc::new(Mutex::new(DecoderState {
+                codec: decoder,
+                published: ExternalSortCodecStats::default(),
+            }))),
+            telemetry,
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn raw(plan: SortPlan) -> Result<Self> {
+        Self::raw_metered(plan, ExternalSortIoTelemetry::new())
+    }
+
+    pub(crate) fn raw_metered(plan: SortPlan, telemetry: ExternalSortIoTelemetry) -> Result<Self> {
         let admission = ExternalSortAdmissionPlan::build(plan, None)?;
-        Self::new(admission, None)
+        Self::new_metered(admission, None, telemetry)
     }
 
     pub(crate) fn belongs_to(&self, plan: SortPlan) -> bool {
@@ -68,8 +104,16 @@ impl RunCodecCapability {
         last_key: &[u8],
         dedicated: bool,
     ) -> Result<EncodedRunFrame> {
-        self.encoder()?
-            .encode(decoded, record_count, first_key, last_key, dedicated)
+        let mut state = self.encoder()?;
+        let result = state
+            .codec
+            .encode(decoded, record_count, first_key, last_key, dedicated);
+        let current = state.codec.stats();
+        let delta = current.saturating_difference(state.published);
+        state.published = current;
+        drop(state);
+        self.telemetry.merge_codec(delta);
+        result
     }
 
     pub(crate) fn read(
@@ -88,10 +132,17 @@ impl RunCodecCapability {
     }
 
     fn decode(&self, encoded: EncodedRunPayload) -> Result<DecodedRunFrame> {
-        self.decoder()?.decode_encoded(encoded)
+        let mut state = self.decoder()?;
+        let result = state.codec.decode_encoded(encoded);
+        let current = state.codec.stats();
+        let delta = current.saturating_difference(state.published);
+        state.published = current;
+        drop(state);
+        self.telemetry.merge_codec(delta);
+        result
     }
 
-    fn encoder(&self) -> Result<MutexGuard<'_, RunBlockEncoder>> {
+    fn encoder(&self) -> Result<MutexGuard<'_, EncoderState>> {
         self.encoder
             .as_ref()
             .ok_or_else(|| invalid("empty sort codec capability has no encoder"))?
@@ -99,7 +150,7 @@ impl RunCodecCapability {
             .map_err(|_| invalid("external sort encoder capability is poisoned"))
     }
 
-    fn decoder(&self) -> Result<MutexGuard<'_, RunBlockDecoder>> {
+    fn decoder(&self) -> Result<MutexGuard<'_, DecoderState>> {
         self.decoder
             .as_ref()
             .ok_or_else(|| invalid("empty sort codec capability has no decoder"))?

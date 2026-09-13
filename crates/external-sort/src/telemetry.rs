@@ -4,8 +4,11 @@ use std::sync::{Arc, Mutex};
 use cognivium_common::{Result, StableError};
 use serde::Serialize;
 
+use crate::ExternalSortCodecStats;
+
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 pub struct ExternalSortIoStats {
+    pub codec: ExternalSortCodecStats,
     pub data_read_calls: u64,
     pub data_read_bytes: u64,
     pub data_write_calls: u64,
@@ -132,11 +135,55 @@ impl ExternalSortIoTelemetry {
         }
     }
 
+    pub(crate) fn merge_codec(&self, local: ExternalSortCodecStats) {
+        let mut accumulator = match self.0.lock() {
+            Ok(accumulator) => accumulator,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if merge_codec(&mut accumulator.stats.codec, local).is_none() {
+            accumulator.overflowed = true;
+        }
+    }
+
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Accumulator>> {
         self.0
             .lock()
             .map_err(|_| telemetry_error("external sort I/O telemetry lock is poisoned"))
     }
+}
+
+fn merge_codec(stats: &mut ExternalSortCodecStats, local: ExternalSortCodecStats) -> Option<()> {
+    macro_rules! add {
+        ($field:ident) => {
+            stats.$field = stats.$field.checked_add(local.$field)?;
+        };
+    }
+    add!(raw_blocks);
+    add!(compressed_blocks);
+    add!(raw_decode_blocks);
+    add!(compressed_decode_blocks);
+    add!(decoded_bytes);
+    add!(encoded_bytes);
+    add!(probe_calls);
+    add!(probe_rejections);
+    add!(codec_encode_calls);
+    add!(codec_encode_failures);
+    add!(codec_decode_calls);
+    add!(codec_decode_failures);
+    add!(compression_accepted);
+    add!(compression_fallbacks);
+    add!(encoded_crc_calls);
+    add!(encoded_crc_bytes);
+    add!(decoded_crc_calls);
+    add!(decoded_crc_bytes);
+    add!(dedicated_blocks);
+    stats.maximum_decoded_block_bytes = stats
+        .maximum_decoded_block_bytes
+        .max(local.maximum_decoded_block_bytes);
+    stats.maximum_encoded_block_bytes = stats
+        .maximum_encoded_block_bytes
+        .max(local.maximum_encoded_block_bytes);
+    Some(())
 }
 
 fn merge_data(stats: &mut ExternalSortIoStats, local: LocalDataIo) -> Option<()> {

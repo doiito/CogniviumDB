@@ -95,6 +95,8 @@ impl RunCompression {
 pub struct ExternalSortCodecStats {
     pub raw_blocks: u64,
     pub compressed_blocks: u64,
+    pub raw_decode_blocks: u64,
+    pub compressed_decode_blocks: u64,
     pub decoded_bytes: u64,
     pub encoded_bytes: u64,
     pub probe_calls: u64,
@@ -112,6 +114,64 @@ pub struct ExternalSortCodecStats {
     pub dedicated_blocks: u64,
     pub maximum_decoded_block_bytes: u64,
     pub maximum_encoded_block_bytes: u64,
+}
+
+impl ExternalSortCodecStats {
+    pub(crate) fn saturating_difference(self, earlier: Self) -> Self {
+        Self {
+            raw_blocks: self.raw_blocks.saturating_sub(earlier.raw_blocks),
+            compressed_blocks: self
+                .compressed_blocks
+                .saturating_sub(earlier.compressed_blocks),
+            raw_decode_blocks: self
+                .raw_decode_blocks
+                .saturating_sub(earlier.raw_decode_blocks),
+            compressed_decode_blocks: self
+                .compressed_decode_blocks
+                .saturating_sub(earlier.compressed_decode_blocks),
+            decoded_bytes: self.decoded_bytes.saturating_sub(earlier.decoded_bytes),
+            encoded_bytes: self.encoded_bytes.saturating_sub(earlier.encoded_bytes),
+            probe_calls: self.probe_calls.saturating_sub(earlier.probe_calls),
+            probe_rejections: self
+                .probe_rejections
+                .saturating_sub(earlier.probe_rejections),
+            codec_encode_calls: self
+                .codec_encode_calls
+                .saturating_sub(earlier.codec_encode_calls),
+            codec_encode_failures: self
+                .codec_encode_failures
+                .saturating_sub(earlier.codec_encode_failures),
+            codec_decode_calls: self
+                .codec_decode_calls
+                .saturating_sub(earlier.codec_decode_calls),
+            codec_decode_failures: self
+                .codec_decode_failures
+                .saturating_sub(earlier.codec_decode_failures),
+            compression_accepted: self
+                .compression_accepted
+                .saturating_sub(earlier.compression_accepted),
+            compression_fallbacks: self
+                .compression_fallbacks
+                .saturating_sub(earlier.compression_fallbacks),
+            encoded_crc_calls: self
+                .encoded_crc_calls
+                .saturating_sub(earlier.encoded_crc_calls),
+            encoded_crc_bytes: self
+                .encoded_crc_bytes
+                .saturating_sub(earlier.encoded_crc_bytes),
+            decoded_crc_calls: self
+                .decoded_crc_calls
+                .saturating_sub(earlier.decoded_crc_calls),
+            decoded_crc_bytes: self
+                .decoded_crc_bytes
+                .saturating_sub(earlier.decoded_crc_bytes),
+            dedicated_blocks: self
+                .dedicated_blocks
+                .saturating_sub(earlier.dedicated_blocks),
+            maximum_decoded_block_bytes: self.maximum_decoded_block_bytes,
+            maximum_encoded_block_bytes: self.maximum_encoded_block_bytes,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -365,7 +425,7 @@ impl RunCodecDecoder {
                 .try_reserve_exact(decoded_bytes)
                 .map_err(|_| limit("raw run block decode allocation failed"))?;
             decoded.extend_from_slice(encoded);
-            self.stats.raw_blocks = increment(self.stats.raw_blocks)?;
+            self.stats.raw_decode_blocks = increment(self.stats.raw_decode_blocks)?;
             decoded
         } else {
             let configured = match self.compression {
@@ -395,7 +455,7 @@ impl RunCodecDecoder {
                     return Err(error);
                 }
             };
-            self.stats.compressed_blocks = increment(self.stats.compressed_blocks)?;
+            self.stats.compressed_decode_blocks = increment(self.stats.compressed_decode_blocks)?;
             decoded
         };
         self.stats.decoded_bytes = checked_add(
