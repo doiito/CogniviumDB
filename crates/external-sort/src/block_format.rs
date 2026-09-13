@@ -497,8 +497,11 @@ fn check_deadline(deadline: Option<Deadline>) -> Result<()> {
 mod tests {
     use std::io::Cursor;
 
+    use cognivium_common::{SharedMemoryBudget, checksum};
+    use cognivium_page_codec::{CompressionProbeKey, PageCodecRuntime};
+
     use super::*;
-    use crate::{SortPolicy, SourceShape};
+    use crate::{ExternalSortAdmissionPlan, RunCodecKey, RunCompression, SortPolicy, SourceShape};
 
     fn record(key: &[u8], value_bytes: usize) -> SortRecord {
         SortRecord::new(key.to_vec(), vec![key[0]; value_bytes]).unwrap()
@@ -535,6 +538,73 @@ mod tests {
             writer.push(record).unwrap();
         }
         writer.finish().unwrap().0.into_inner()
+    }
+
+    fn adaptive(
+        records: &[SortRecord],
+        codec: RunCodecKey,
+    ) -> (SortPlan, PageCodecRuntime, RunCodecCapability) {
+        let shape = SourceShape {
+            records: records.len() as u64,
+            key_bytes: records.iter().map(|record| record.key().len() as u64).sum(),
+            value_bytes: records
+                .iter()
+                .map(|record| record.value().len() as u64)
+                .sum(),
+            maximum_key_bytes: records
+                .iter()
+                .map(|record| record.key().len() as u32)
+                .max()
+                .unwrap_or(0),
+            maximum_value_bytes: records
+                .iter()
+                .map(|record| record.value().len() as u32)
+                .max()
+                .unwrap_or(0),
+        };
+        let plan = SortPlan::build(
+            shape,
+            SortPolicy {
+                run_block_bytes: 16 * 1024,
+                run_compression: RunCompression::Adaptive {
+                    codec,
+                    probe: CompressionProbeKey::sampled_correlation(),
+                    minimum_savings_bps: 1_250,
+                },
+                ..SortPolicy::default()
+            },
+        )
+        .unwrap();
+        let runtime =
+            PageCodecRuntime::with_builtins(SharedMemoryBudget::new(64 * 1024 * 1024)).unwrap();
+        let admission = ExternalSortAdmissionPlan::build(plan, Some(&runtime)).unwrap();
+        let codecs = RunCodecCapability::new(admission, Some(&runtime)).unwrap();
+        (plan, runtime, codecs)
+    }
+
+    fn encode_with_codecs(
+        records: &[SortRecord],
+        plan: SortPlan,
+        codecs: RunCodecCapability,
+    ) -> Vec<u8> {
+        let mut writer =
+            BlockedStreamingRunWriter::new_with_codecs(Cursor::new(Vec::new()), plan, codecs)
+                .unwrap();
+        for record in records {
+            writer.push(record).unwrap();
+        }
+        writer.finish().unwrap().0.into_inner()
+    }
+
+    fn repair_block_header_and_run_footer(bytes: &mut [u8]) {
+        let block = HEADER_BYTES;
+        let block_crc = checksum::hash(&bytes[block..block + 124]);
+        bytes[block + 124..block + 128].copy_from_slice(&block_crc.to_le_bytes());
+        let footer = bytes.len() - FOOTER_BYTES;
+        let body_digest = *blake3::hash(&bytes[HEADER_BYTES..footer]).as_bytes();
+        bytes[footer + 88..footer + 120].copy_from_slice(&body_digest);
+        let footer_crc = checksum::hash(&bytes[footer..footer + 124]);
+        bytes[footer + 124..footer + 128].copy_from_slice(&footer_crc.to_le_bytes());
     }
 
     #[test]
@@ -581,5 +651,53 @@ mod tests {
             damaged[offset] ^= 0x5a;
             assert!(BlockedRunReader::open(Cursor::new(damaged), plan).is_err());
         }
+    }
+
+    #[test]
+    fn recomputed_outer_layers_do_not_hide_codec_or_record_corruption() {
+        let records = vec![record(b"k", 32 * 1024)];
+        let (adaptive_plan, _runtime, codecs) = adaptive(&records, RunCodecKey::lz4_fast());
+        let valid = encode_with_codecs(&records, adaptive_plan, codecs.clone());
+
+        let mut unknown_codec = valid.clone();
+        unknown_codec[HEADER_BYTES + 12..HEADER_BYTES + 14]
+            .copy_from_slice(&65_000_u16.to_le_bytes());
+        repair_block_header_and_run_footer(&mut unknown_codec);
+        assert!(
+            BlockedRunReader::open_with_codecs(
+                Cursor::new(unknown_codec),
+                adaptive_plan,
+                None,
+                codecs.clone(),
+            )
+            .is_err()
+        );
+
+        let mut forged_decoded_crc = valid;
+        forged_decoded_crc[HEADER_BYTES + 44] ^= 0x5a;
+        repair_block_header_and_run_footer(&mut forged_decoded_crc);
+        assert!(
+            BlockedRunReader::open_with_codecs(
+                Cursor::new(forged_decoded_crc),
+                adaptive_plan,
+                None,
+                codecs,
+            )
+            .is_err()
+        );
+
+        let raw_records = vec![record(b"r", 1024)];
+        let raw_plan = plan(&raw_records);
+        let mut forged_record = encode(&raw_records, raw_plan);
+        let payload = HEADER_BYTES + crate::RUN_BLOCK_HEADER_BYTES;
+        forged_record[payload + 9] ^= 0x33;
+        let footer = forged_record.len() - FOOTER_BYTES;
+        let encoded_crc = checksum::hash(&forged_record[payload..footer]);
+        forged_record[HEADER_BYTES + 40..HEADER_BYTES + 44]
+            .copy_from_slice(&encoded_crc.to_le_bytes());
+        forged_record[HEADER_BYTES + 44..HEADER_BYTES + 48]
+            .copy_from_slice(&encoded_crc.to_le_bytes());
+        repair_block_header_and_run_footer(&mut forged_record);
+        assert!(BlockedRunReader::open(Cursor::new(forged_record), raw_plan).is_err());
     }
 }
