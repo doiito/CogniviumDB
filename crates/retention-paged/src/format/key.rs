@@ -182,6 +182,40 @@ impl RetentionKey {
     }
 }
 
+pub(crate) fn encode_tenant_prefix(tenant: &str) -> Result<Vec<u8>> {
+    valid_string(tenant)?;
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(tenant.len().saturating_mul(2).saturating_add(2))
+        .map_err(|_| limit("retention tenant prefix allocation failed"))?;
+    put_ordered_segment(&mut output, tenant);
+    check_prefix(output)
+}
+
+pub(crate) fn encode_schedule_deadline_prefix(tenant: &str, cutoff: i64) -> Result<Vec<u8>> {
+    if cutoff <= 0 {
+        return Err(corrupt("schedule cutoff must be positive"));
+    }
+    let mut output = encode_tenant_prefix(tenant)?;
+    put_i64_ordered(&mut output, cutoff);
+    check_prefix(output)
+}
+
+pub(crate) fn encode_relationship_prefix(tenant: &str, owner: &str) -> Result<Vec<u8>> {
+    valid_string(owner)?;
+    let mut output = encode_tenant_prefix(tenant)?;
+    put_ordered_segment(&mut output, owner);
+    check_prefix(output)
+}
+
+fn check_prefix(output: Vec<u8>) -> Result<Vec<u8>> {
+    if output.is_empty() || output.len() > MAX_KEY_BYTES {
+        Err(limit("encoded retention key prefix exceeds its hard limit"))
+    } else {
+        Ok(output)
+    }
+}
+
 fn encoded_upper_bound(key: &RetentionKey) -> Result<usize> {
     let (strings, fixed): ([&str; 3], usize) = match key {
         RetentionKey::Schedule {

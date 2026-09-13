@@ -146,11 +146,19 @@ fn root_is_pinned_and_lower_bound_descends_exact_full_key_fences() {
             .unwrap();
         assert_eq!(page.ordinal, id as u64 / 2 + 1);
     }
+    assert_eq!(
+        index
+            .lower_bound(&key("claim-00015"), &mut resource, &mut reads)
+            .unwrap()
+            .unwrap()
+            .ordinal,
+        2
+    );
     assert!(
         index
             .lower_bound(&[0], &mut resource, &mut reads)
             .unwrap()
-            .is_none()
+            .is_some_and(|page| page.ordinal == 1)
     );
     assert!(
         index
@@ -162,6 +170,70 @@ fn root_is_pinned_and_lower_bound_descends_exact_full_key_fences() {
         source.calls.load(Ordering::Relaxed),
         reads.receipt().read_calls
     );
+}
+
+#[test]
+fn final_leaf_successor_forgery_fails_before_following_the_range() {
+    let (mut bytes, _) = tree(2);
+    let header = inspect_tree_header(&bytes[..128]).unwrap();
+    let start = header.root_offset as usize;
+    let end = start + header.root_bytes as usize;
+    let mut root = decode_tree_node(
+        &bytes[start..end],
+        RetentionTable::Claim,
+        config().node_limits,
+    )
+    .unwrap();
+    root.next_leaf_offset = header.file_bytes;
+    root.next_leaf_bytes = 1;
+    let damaged = encode_tree_node(&root, config().node_limits).unwrap();
+    assert_eq!(damaged.len(), end - start);
+    bytes[start..end].copy_from_slice(&damaged);
+
+    let source = Arc::new(BytesSource::new(bytes));
+    let mut resource = budget(32 * 1024);
+    let mut reads = TreeReadSession::new(read_limits()).unwrap();
+    let index = TreeIndex::open(source.clone(), config(), &mut resource, &mut reads).unwrap();
+    let mut cursor = index
+        .leaf_cursor(&key("claim-0000"), &mut resource, &mut reads)
+        .unwrap();
+    assert!(
+        cursor
+            .next_locator(&mut resource, &mut reads)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        cursor
+            .next_locator(&mut resource, &mut reads)
+            .unwrap()
+            .is_some()
+    );
+    let calls = source.calls.load(Ordering::Relaxed);
+    assert!(cursor.next_locator(&mut resource, &mut reads).is_err());
+    assert_eq!(source.calls.load(Ordering::Relaxed), calls);
+}
+
+#[test]
+fn leaf_cursor_crosses_physical_leaves_without_repeating_pages() {
+    let (bytes, _) = tree(9);
+    let source = Arc::new(BytesSource::new(bytes));
+    let mut resource = budget(64 * 1024);
+    let mut reads = TreeReadSession::new(TreeReadLimits {
+        maximum_read_calls: 64,
+        maximum_read_bytes: 64 * 1024,
+    })
+    .unwrap();
+    let index = TreeIndex::open(source, config(), &mut resource, &mut reads).unwrap();
+    let mut cursor = index
+        .leaf_cursor(&key("claim-0003"), &mut resource, &mut reads)
+        .unwrap();
+    let mut ordinals = Vec::new();
+    while let Some(locator) = cursor.next_locator(&mut resource, &mut reads).unwrap() {
+        ordinals.push(locator.ordinal);
+    }
+    assert_eq!(ordinals, (2..=9).collect::<Vec<_>>());
+    assert_eq!(reads.receipt().leaf_transitions, 4);
 }
 
 #[test]

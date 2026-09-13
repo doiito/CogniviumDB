@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use cognivium_common::{ResourceBudget, Result, StableError, checksum};
@@ -31,6 +32,7 @@ pub struct TreeReadReceipt {
     pub read_bytes: u64,
     pub branch_nodes: u64,
     pub leaf_nodes: u64,
+    pub leaf_transitions: u64,
 }
 
 #[derive(Debug)]
@@ -159,37 +161,55 @@ impl TreeIndex {
         if target.is_empty() {
             return Err(corrupt("retention tree lookup key is empty"));
         }
-        let Some(root) = self.root.as_ref() else {
-            return Ok(None);
-        };
-        self.descend(root, target, budget, reads)
+        let mut cursor = self.leaf_cursor(target, budget, reads)?;
+        cursor.next_locator(budget, reads)
     }
 
-    fn descend(
-        &self,
-        node: &TreeNode,
+    pub fn leaf_cursor<'a>(
+        &'a self,
         target: &[u8],
         budget: &mut ResourceBudget,
         reads: &mut TreeReadSession,
-    ) -> Result<Option<DataPageLocator>> {
-        let Some(entry) = route(node, target) else {
-            return Ok(None);
-        };
-        if node.level == 0 {
-            let record_count = u32::try_from(entry.record_count)
-                .map_err(|_| corrupt("retention leaf record count exceeds u32"))?;
-            return Ok(Some(DataPageLocator {
-                first_key: entry.first_key.clone(),
-                last_key: entry.last_key.clone(),
-                offset: entry.offset,
-                bytes: entry.bytes,
-                ordinal: entry.ordinal,
-                record_count,
-                page_crc: entry.child_crc,
-            }));
+    ) -> Result<TreeLeafCursor<'a>> {
+        if target.is_empty() {
+            return Err(corrupt("retention tree lookup key is empty"));
         }
-        let child = self.load_child(entry, node.level - 1, budget, reads)?;
-        self.descend(&child, target, budget, reads)
+        let Some(root) = self.root.as_ref() else {
+            return Ok(TreeLeafCursor {
+                index: self,
+                leaf: None,
+            });
+        };
+        let mut node = Cow::Borrowed(root);
+        let mut offset = self.header.root_offset;
+        let mut bytes = self.header.root_bytes;
+        loop {
+            let Some(entry_index) = route_index(&node, target) else {
+                return Ok(TreeLeafCursor {
+                    index: self,
+                    leaf: None,
+                });
+            };
+            if node.level == 0 {
+                if node.ordinal > self.header.leaf_count {
+                    return Err(corrupt("retention leaf ordinal exceeds its header"));
+                }
+                return Ok(TreeLeafCursor {
+                    index: self,
+                    leaf: Some(LeafState {
+                        node,
+                        offset,
+                        bytes,
+                        next_entry: entry_index,
+                    }),
+                });
+            }
+            let route = node.entries[entry_index].clone();
+            let child = self.load_child(&route, node.level - 1, budget, reads)?;
+            offset = route.offset;
+            bytes = route.bytes;
+            node = Cow::Owned(child);
+        }
     }
 
     fn load_child(
@@ -238,12 +258,140 @@ impl TreeIndex {
     }
 }
 
-fn route<'a>(node: &'a TreeNode, target: &[u8]) -> Option<&'a RouteEntry> {
+#[derive(Debug)]
+struct LeafState<'a> {
+    node: Cow<'a, TreeNode>,
+    offset: u64,
+    bytes: u32,
+    next_entry: usize,
+}
+
+#[derive(Debug)]
+pub struct TreeLeafCursor<'a> {
+    index: &'a TreeIndex,
+    leaf: Option<LeafState<'a>>,
+}
+
+impl TreeLeafCursor<'_> {
+    pub fn next_locator(
+        &mut self,
+        budget: &mut ResourceBudget,
+        reads: &mut TreeReadSession,
+    ) -> Result<Option<DataPageLocator>> {
+        loop {
+            let Some(leaf) = self.leaf.as_mut() else {
+                return Ok(None);
+            };
+            if let Some(entry) = leaf.node.entries.get(leaf.next_entry) {
+                leaf.next_entry += 1;
+                return locator(entry).map(Some);
+            }
+            self.advance_leaf(budget, reads)?;
+        }
+    }
+
+    fn advance_leaf(
+        &mut self,
+        budget: &mut ResourceBudget,
+        reads: &mut TreeReadSession,
+    ) -> Result<()> {
+        let current = self
+            .leaf
+            .take()
+            .ok_or_else(|| corrupt("retention leaf cursor has no current leaf"))?;
+        let final_leaf = current.node.ordinal == self.index.header.leaf_count;
+        if final_leaf {
+            if current.node.next_leaf_offset != 0 || current.node.next_leaf_bytes != 0 {
+                return Err(corrupt("retention final leaf unexpectedly has a successor"));
+            }
+            return Ok(());
+        }
+        if current.node.next_leaf_offset == 0 || current.node.next_leaf_bytes == 0 {
+            return Err(corrupt("retention non-final leaf has no successor"));
+        }
+        let expected_offset = current
+            .offset
+            .checked_add(u64::from(current.bytes))
+            .ok_or_else(|| corrupt("retention leaf physical range overflow"))?;
+        if current.node.next_leaf_offset != expected_offset {
+            return Err(corrupt(
+                "retention leaf successor is not physically contiguous",
+            ));
+        }
+        let encoded = read_range(
+            self.index.source.as_ref(),
+            current.node.next_leaf_offset,
+            current.node.next_leaf_bytes as usize,
+            budget,
+            reads,
+        )?;
+        let next = decode_tree_node(&encoded, self.index.header.table, self.index.limits)?;
+        let expected_ordinal = current
+            .node
+            .ordinal
+            .checked_add(1)
+            .ok_or_else(|| corrupt("retention leaf ordinal overflow"))?;
+        let previous = current
+            .node
+            .entries
+            .last()
+            .ok_or_else(|| corrupt("retention leaf has no last route"))?;
+        let first = next
+            .entries
+            .first()
+            .ok_or_else(|| corrupt("retention successor leaf has no first route"))?;
+        let expected_data_offset = previous
+            .offset
+            .checked_add(u64::from(previous.bytes))
+            .ok_or_else(|| corrupt("retention data page range overflow"))?;
+        let expected_page_ordinal = previous
+            .ordinal
+            .checked_add(1)
+            .ok_or_else(|| corrupt("retention data page ordinal overflow"))?;
+        if next.level != 0
+            || next.ordinal != expected_ordinal
+            || next.ordinal > self.index.header.leaf_count
+            || first.first_key <= previous.last_key
+            || first.offset != expected_data_offset
+            || first.ordinal != expected_page_ordinal
+        {
+            return Err(corrupt("retention leaf successor continuity is invalid"));
+        }
+        reads.record_node(0)?;
+        reads.receipt.leaf_transitions = reads
+            .receipt
+            .leaf_transitions
+            .checked_add(1)
+            .ok_or_else(|| limit("retention leaf transition count overflow"))?;
+        self.leaf = Some(LeafState {
+            node: Cow::Owned(next),
+            offset: current.node.next_leaf_offset,
+            bytes: current.node.next_leaf_bytes,
+            next_entry: 0,
+        });
+        Ok(())
+    }
+}
+
+fn locator(entry: &RouteEntry) -> Result<DataPageLocator> {
+    let record_count = u32::try_from(entry.record_count)
+        .map_err(|_| corrupt("retention leaf record count exceeds u32"))?;
+    Ok(DataPageLocator {
+        first_key: entry.first_key.clone(),
+        last_key: entry.last_key.clone(),
+        offset: entry.offset,
+        bytes: entry.bytes,
+        ordinal: entry.ordinal,
+        record_count,
+        page_crc: entry.child_crc,
+    })
+}
+
+fn route_index(node: &TreeNode, target: &[u8]) -> Option<usize> {
     let index = node
         .entries
         .partition_point(|entry| entry.last_key.as_slice() < target);
-    let entry = node.entries.get(index)?;
-    (entry.first_key.as_slice() <= target).then_some(entry)
+    (index < node.entries.len()).then_some(index)
 }
 
 pub(super) fn read_range(

@@ -16,13 +16,18 @@ pub use data::{
 };
 pub use data_reader::{DataIndex, DataReadLimits, DataReadReceipt, DataReadSession};
 pub use key::{RetentionKey, RetentionTable};
+pub(crate) use key::{
+    encode_relationship_prefix, encode_schedule_deadline_prefix, encode_tenant_prefix,
+};
 pub use page::{DecodedPage, PageLimits, decode_page, encode_page};
 pub use record::{ChunkValue, ClaimValue, EvidenceValue, RetentionRecord, ScheduleValue};
 pub use tree_file::{
     TreeConfig, TreeHeader, TreePlan, TreeStreamEmitter, inspect_tree_header, plan_tree,
 };
 pub use tree_node::{NodeLimits, RouteEntry, TreeNode, decode_tree_node, encode_tree_node};
-pub use tree_reader::{TreeIndex, TreeReadLimits, TreeReadReceipt, TreeReadSession};
+pub use tree_reader::{
+    TreeIndex, TreeLeafCursor, TreeReadLimits, TreeReadReceipt, TreeReadSession,
+};
 pub use tree_scrub::{RetentionFilePairScrubReport, RetentionScrubConfig, scrub_retention_files};
 
 use cognivium_common::StableError;
