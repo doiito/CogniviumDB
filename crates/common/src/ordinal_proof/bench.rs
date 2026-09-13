@@ -101,7 +101,7 @@ fn recovery_proof_memory_governance_ab() {
     let (report, environment) = report_from_env("COGNIVIUM_PROOF_MEMORY_REPORT").unwrap();
     let mut cases = Vec::new();
     let mut all_passed = true;
-    for (entries, repeats) in [(1, 8192), (4096, 32), (65_536, 2), (262_144, 1)] {
+    for (entries, repeats) in [(1, 262_144), (4096, 64), (65_536, 4), (262_144, 1)] {
         let budget = logical_budget(entries);
         let limit = OrdinalProofTable::maximum_governed_charge(budget, 1).unwrap();
         let governed = SharedMemoryBudget::new(limit);
