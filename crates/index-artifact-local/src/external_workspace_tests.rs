@@ -259,11 +259,24 @@ fn external_workspace_publishes_exact_files_and_owned_scratch_is_unlinked() {
     assert_eq!(published.workspace.final_write_calls, 2);
     assert_eq!(published.workspace.final_written_bytes, 6);
     let capacity = store.device_io.snapshot().unwrap().capacity;
-    assert_eq!(
-        capacity.last_required_bytes,
-        plan().maximum_workspace_bytes + MAX_MANIFEST_BYTES as u64
-    );
+    let filesystem = cognivium_resource_governor::filesystem_capacity(root.path()).unwrap();
+    let live_file_count =
+        u64::from(plan().maximum_scratch_entries) + u64::from(plan().final_file_count);
+    let expected = crate::ArtifactCapacityPlan::external(
+        plan().maximum_workspace_bytes,
+        live_file_count,
+        filesystem.allocation_unit_bytes,
+    )
+    .unwrap();
+    assert_eq!(capacity.last_required_bytes, expected.requested_bytes);
     assert_eq!(capacity.reserved_bytes, 0);
+    let artifact_capacity = store.capacity_snapshot();
+    assert_eq!(artifact_capacity.external_admissions, 1);
+    assert_eq!(artifact_capacity.rejections, 0);
+    assert_eq!(
+        artifact_capacity.last_required_bytes,
+        expected.requested_bytes
+    );
     let snapshot = store
         .open(&seed.key, &published.manifest.manifest_digest)
         .unwrap();
@@ -473,6 +486,9 @@ fn device_capacity_rejects_before_staging_or_source_consumption_and_releases() {
     assert_eq!(capacity.admissions, 0);
     assert_eq!(capacity.rejections, 1);
     assert_eq!(capacity.reserved_bytes, 0);
+    let artifact_capacity = store.capacity_snapshot();
+    assert_eq!(artifact_capacity.external_admissions, 0);
+    assert_eq!(artifact_capacity.rejections, 1);
 }
 
 #[test]

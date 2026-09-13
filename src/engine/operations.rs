@@ -129,6 +129,7 @@ impl Database {
                 })
         })?;
         let artifact_load_memory = self.artifact_store.load_memory_snapshot();
+        let artifact_capacity = self.artifact_store.capacity_snapshot();
         let index_provider_memory = self.index_memory.snapshot();
         let paged_vector_query_memory = self.paged_vector_query_memory.snapshot();
         let paged_vector_io = self.paged_vector_metrics.snapshot();
@@ -194,6 +195,15 @@ impl Database {
             index_artifact_snapshot_memory_admissions_total: artifact_load_memory
                 .snapshot_admissions,
             index_artifact_load_memory_rejections: artifact_load_memory.rejections,
+            index_artifact_buffered_capacity_admissions_total: artifact_capacity
+                .buffered_admissions,
+            index_artifact_streaming_capacity_admissions_total: artifact_capacity
+                .streaming_admissions,
+            index_artifact_external_capacity_admissions_total: artifact_capacity
+                .external_admissions,
+            index_artifact_capacity_rejections_total: artifact_capacity.rejections,
+            index_artifact_capacity_last_required_bytes: artifact_capacity.last_required_bytes,
+            index_artifact_capacity_max_required_bytes: artifact_capacity.max_required_bytes,
             index_provider_memory: index_provider_memory.memory,
             index_provider_build_memory_admissions_total: index_provider_memory.build_admissions,
             index_provider_external_profile_admissions_total: index_provider_memory

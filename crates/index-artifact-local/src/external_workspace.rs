@@ -444,18 +444,17 @@ impl LocalArtifactStore {
         let parent = final_path
             .parent()
             .ok_or_else(|| error("INVALID_ARTIFACT_PATH", "artifact parent is missing"))?;
-        let capacity_bytes = byte_limit
-            .checked_add(MAX_MANIFEST_BYTES as u64)
-            .ok_or_else(|| error("ARTIFACT_LIMIT", "external capacity bound overflow"))?;
-        let available_bytes = cognivium_resource_governor::stream_io::metadata_result_operation(
+        let live_file_count = u64::from(plan.maximum_scratch_entries)
+            .checked_add(u64::from(plan.final_file_count))
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "external live file count overflow"))?;
+        let _capacity = crate::capacity::reserve_external(
+            byte_limit,
+            live_file_count,
+            &self.root,
             &self.device_io,
             context,
-            || cognivium_resource_governor::filesystem_available_bytes(&self.root),
-        )?;
-        let _capacity = self.device_io.reserve_capacity(
-            available_bytes,
-            capacity_bytes,
             self.capacity_emergency_reserve_bytes,
+            &self.capacity_counters,
         )?;
         let staging = OwnedStaging {
             store: self,

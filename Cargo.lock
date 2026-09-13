@@ -375,6 +375,7 @@ dependencies = [
  "cognivium-testkit",
  "cognivium-types",
  "rustix",
+ "serde",
  "serde_json",
  "tempfile",
  "uuid",

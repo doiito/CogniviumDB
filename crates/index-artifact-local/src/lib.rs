@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +19,7 @@ use cognivium_resource_governor::{
 };
 use uuid::Uuid;
 
+mod capacity;
 mod emitter_io;
 mod export;
 mod external_usage;
@@ -29,6 +31,7 @@ mod memory;
 mod performance;
 mod range_open;
 mod stream_publish;
+pub use capacity::{ArtifactCapacityKind, ArtifactCapacityPlan, ArtifactCapacitySnapshot};
 pub use export::ArtifactExportView;
 pub use memory::{ArtifactLoadMemory, ArtifactLoadMemorySnapshot};
 
@@ -48,6 +51,7 @@ pub struct LocalArtifactStore {
     max_generation_bytes: u64,
     capacity_emergency_reserve_bytes: u64,
     device_io: DeviceIoGovernor,
+    capacity_counters: Arc<capacity::ArtifactCapacityCounters>,
     load_memory: ArtifactLoadMemory,
     fallback_io_context: IoContext,
     #[cfg(test)]
@@ -103,6 +107,7 @@ impl LocalArtifactStore {
             max_generation_bytes: DEFAULT_MAX_ARTIFACT_GENERATION_BYTES,
             capacity_emergency_reserve_bytes: DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES,
             device_io,
+            capacity_counters: Arc::new(capacity::ArtifactCapacityCounters::default()),
             load_memory,
             fallback_io_context,
             #[cfg(test)]
@@ -116,6 +121,10 @@ impl LocalArtifactStore {
 
     pub fn load_memory_snapshot(&self) -> ArtifactLoadMemorySnapshot {
         self.load_memory.snapshot()
+    }
+
+    pub fn capacity_snapshot(&self) -> ArtifactCapacitySnapshot {
+        self.capacity_counters.snapshot()
     }
 
     pub fn with_limits(mut self, max_file_bytes: u64, max_generation_bytes: u64) -> Result<Self> {
@@ -252,6 +261,16 @@ impl ArtifactStore for LocalArtifactStore {
         let parent = final_path
             .parent()
             .ok_or_else(|| error("INVALID_ARTIFACT_PATH", "artifact parent is missing"))?;
+        let _capacity = capacity::reserve_buffered(
+            manifest.body.files.values().map(|file| file.bytes),
+            u64::try_from(manifest_bytes.len())
+                .map_err(|_| error("ARTIFACT_LIMIT", "artifact manifest length overflow"))?,
+            &self.root,
+            &self.device_io,
+            context,
+            self.capacity_emergency_reserve_bytes,
+            &self.capacity_counters,
+        )?;
         let temporary = parent.join(format!(".tmp-{}", Uuid::now_v7()));
         io::metadata(&self.device_io, context, || fs::create_dir(&temporary))?;
         let result = (|| {
@@ -625,6 +644,41 @@ mod tests {
         let second_store = LocalArtifactStore::open(second_directory.path()).unwrap();
         let second = second_store.publish(seed(1), files()).unwrap();
         assert_eq!(first.manifest_digest, second.manifest_digest);
+    }
+
+    #[test]
+    fn buffered_capacity_rejects_before_namespace_and_retry_succeeds() {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let store = LocalArtifactStore::open_with_governor(root.path(), governor.clone())
+            .unwrap()
+            .with_capacity_emergency_reserve_bytes(1);
+        let held = governor
+            .reserve_capacity(u64::MAX, u64::MAX - 1, 0)
+            .unwrap();
+
+        let artifact_seed = seed(41);
+        let rejected = store.publish(artifact_seed.clone(), files()).unwrap_err();
+        assert_eq!(rejected.code, "DEVICE_CAPACITY");
+        assert!(rejected.retryable);
+        assert!(!store.contains(&artifact_seed.key).unwrap());
+        assert_eq!(
+            fs::read_dir(root.path().join("generations"))
+                .unwrap()
+                .count(),
+            0
+        );
+        let rejected_capacity = store.capacity_snapshot();
+        assert_eq!(rejected_capacity.buffered_admissions, 0);
+        assert_eq!(rejected_capacity.rejections, 1);
+
+        drop(held);
+        store.publish(artifact_seed.clone(), files()).unwrap();
+        assert!(store.contains(&artifact_seed.key).unwrap());
+        let admitted_capacity = store.capacity_snapshot();
+        assert_eq!(admitted_capacity.buffered_admissions, 1);
+        assert_eq!(admitted_capacity.rejections, 1);
+        assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
     }
 
     #[test]

@@ -1974,7 +1974,10 @@ pub(super) fn noop_index_delta(seq: u64) -> Result<IndexDelta> {
 }
 
 pub(super) fn index_error(error: cognivium_common::StableError) -> Error {
-    if matches!(error.code.as_str(), "ARTIFACT_MEMORY" | "INDEX_MEMORY") {
+    if matches!(
+        error.code.as_str(),
+        "ARTIFACT_MEMORY" | "INDEX_MEMORY" | "DEVICE_CAPACITY"
+    ) {
         Error::Backpressure {
             code: error.code,
             message: error.message,

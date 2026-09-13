@@ -550,6 +550,122 @@ fn storage_checkpoint_capacity_rejection_is_retryable_and_keeps_database_ready()
 }
 
 #[test]
+fn pinned_index_generation_capacity_rejection_is_atomic_and_retryable() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let mut config = DatabaseConfig::new(root.path().join("database"));
+    config.index_artifact_emergency_reserve_bytes = 1;
+    let db = Database::open(config).unwrap();
+    db.ingest("tenant-capacity", "pinned-index-input", input())
+        .unwrap();
+    db.build_index_generation(
+        "system",
+        "pinned-index-build-2",
+        &IndexBuildRequest {
+            index_id: "claim-fulltext".into(),
+            provider: "builtin.bm25".into(),
+            config: serde_json::json!({}),
+        },
+    )
+    .unwrap();
+    db.activate_index_generation(
+        "system",
+        "claim-fulltext",
+        "pinned-index-activate-2",
+        &IndexActivationRequest {
+            generation: 2,
+            expected_active_generation: None,
+        },
+    )
+    .unwrap();
+    let index_id = IndexId::parse("claim-fulltext").unwrap();
+    let lease = db
+        .retained_indexes
+        .lock()
+        .unwrap()
+        .get(&(index_id, Generation(2)))
+        .unwrap()
+        .clone();
+    lease.verify().unwrap();
+    let before = db.metrics().unwrap();
+    let catalog_before = db.index_generations("system", "claim-fulltext").unwrap();
+    let held = db
+        .resource_governor
+        .device_io()
+        .reserve_capacity(u64::MAX, u64::MAX - 1, 0)
+        .unwrap();
+    let request = IndexBuildRequest {
+        index_id: "claim-fulltext".into(),
+        provider: "builtin.bm25".into(),
+        config: serde_json::json!({"k1": 1.4}),
+    };
+
+    assert!(matches!(
+        db.build_index_generation("system", "pinned-index-build-3", &request),
+        Err(Error::Backpressure { code, .. }) if code == "DEVICE_CAPACITY"
+    ));
+    assert!(db.is_ready());
+    lease.verify().unwrap();
+    let rejected = db.metrics().unwrap();
+    assert_eq!(rejected.commit_seq, before.commit_seq);
+    assert_eq!(rejected.storage_head, before.storage_head);
+    assert_eq!(rejected.wal.head, before.wal.head);
+    let catalog_after = db.index_generations("system", "claim-fulltext").unwrap();
+    assert_eq!(catalog_after.len(), catalog_before.len());
+    assert_eq!(
+        catalog_after
+            .iter()
+            .map(|record| (record.descriptor.generation, record.state))
+            .collect::<Vec<_>>(),
+        catalog_before
+            .iter()
+            .map(|record| (record.descriptor.generation, record.state))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        rejected.index_artifact_capacity_rejections_total,
+        before.index_artifact_capacity_rejections_total + 1
+    );
+    assert!(
+        std::fs::read_dir(root.path().join("database/index-artifacts/generations"))
+            .unwrap()
+            .all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".tmp-"))
+    );
+
+    drop(held);
+    let built = db
+        .build_index_generation("system", "pinned-index-build-3", &request)
+        .unwrap();
+    assert_eq!(built.version, 3);
+    db.activate_index_generation(
+        "system",
+        "claim-fulltext",
+        "pinned-index-activate-3",
+        &IndexActivationRequest {
+            generation: 3,
+            expected_active_generation: Some(2),
+        },
+    )
+    .unwrap();
+    lease.verify().unwrap();
+    let admitted = db.metrics().unwrap();
+    assert_eq!(admitted.index_artifact_capacity_rejections_total, 1);
+    assert_eq!(
+        admitted.index_artifact_buffered_capacity_admissions_total
+            + admitted.index_artifact_streaming_capacity_admissions_total
+            + admitted.index_artifact_external_capacity_admissions_total,
+        2
+    );
+    assert_eq!(
+        admitted.resource_governor.device_io.capacity.reserved_bytes,
+        0
+    );
+}
+
+#[test]
 fn zero_backup_capacity_reserve_rejects_before_database_directory_creation() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("database");

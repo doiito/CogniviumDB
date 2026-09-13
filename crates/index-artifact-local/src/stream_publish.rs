@@ -121,6 +121,15 @@ impl LocalArtifactStore {
         let parent = final_path
             .parent()
             .ok_or_else(|| error("INVALID_ARTIFACT_PATH", "artifact parent is missing"))?;
+        let _capacity = capacity::reserve_streaming(
+            producer_maximum,
+            file_count,
+            &self.root,
+            &self.device_io,
+            context,
+            self.capacity_emergency_reserve_bytes,
+            &self.capacity_counters,
+        )?;
         let temporary = parent.join(format!(".tmp-{}", Uuid::now_v7()));
         crate::io::metadata(&self.device_io, context, || fs::create_dir(&temporary))?;
         let result = (|| {
@@ -198,6 +207,8 @@ mod tests {
     use cognivium_common::StableError;
     use cognivium_index_api::{ArtifactKey, ArtifactStore, FormatVersion, IndexWatermark};
     use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[derive(Debug)]
     struct BytesEmitter {
@@ -286,6 +297,31 @@ mod tests {
         })
     }
 
+    #[derive(Debug)]
+    struct CountingProducer {
+        calls: Arc<AtomicU64>,
+    }
+
+    impl ArtifactSetProducer for CountingProducer {
+        fn file_count(&self) -> usize {
+            1
+        }
+
+        fn maximum_total_bytes(&self) -> u64 {
+            64
+        }
+
+        fn produce(self: Box<Self>, sink: &mut dyn ArtifactBuildSink) -> Result<()> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let mut emitter = BytesEmitter {
+                bytes: b"capacity".to_vec(),
+                maximum: 64,
+            };
+            sink.write_file("data.bin", &mut emitter)?;
+            Ok(())
+        }
+    }
+
     #[test]
     fn streaming_publish_is_digest_bound_immutable_and_byte_exact() {
         let root = tempfile::tempdir().unwrap();
@@ -307,6 +343,50 @@ mod tests {
                 .code,
             "ARTIFACT_EXISTS"
         );
+    }
+
+    #[test]
+    fn streaming_capacity_rejects_before_producer_and_retry_succeeds() {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let store = LocalArtifactStore::open_with_governor(root.path(), governor.clone())
+            .unwrap()
+            .with_capacity_emergency_reserve_bytes(1);
+        let calls = Arc::new(AtomicU64::new(0));
+        let held = governor
+            .reserve_capacity(u64::MAX, u64::MAX - 1, 0)
+            .unwrap();
+        let artifact_seed = seed(41);
+
+        let error = store
+            .publish_streaming(
+                artifact_seed.clone(),
+                Box::new(CountingProducer {
+                    calls: Arc::clone(&calls),
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "DEVICE_CAPACITY");
+        assert!(error.retryable);
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert!(!store.contains(&artifact_seed.key).unwrap());
+        assert_eq!(store.capacity_snapshot().rejections, 1);
+
+        drop(held);
+        store
+            .publish_streaming(
+                artifact_seed.clone(),
+                Box::new(CountingProducer {
+                    calls: Arc::clone(&calls),
+                }),
+            )
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(store.contains(&artifact_seed.key).unwrap());
+        let capacity = store.capacity_snapshot();
+        assert_eq!(capacity.streaming_admissions, 1);
+        assert_eq!(capacity.rejections, 1);
+        assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
     }
 
     #[test]
