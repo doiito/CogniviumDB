@@ -19,7 +19,10 @@ pub(in crate::engine) use format::ProjectionSourceDigest as AuthorityProjectionS
 use format::*;
 pub(super) use migration::{MigrationEventShape, migrate, needs_migration, validate_coverage};
 use read::LocalAuthoritySnapshot;
-pub(super) use repository::{AuthorityReadSnapshot, AuthorityRepository};
+pub(super) use repository::{
+    AuthorityClaimVisitor, AuthorityEvidenceVisitor, AuthorityReadSnapshot, AuthorityRepository,
+    AuthorityResourceVisitor,
+};
 pub(super) use write::append_projection;
 
 impl Database {

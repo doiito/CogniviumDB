@@ -1,11 +1,38 @@
 use super::*;
 
+pub(in crate::engine) type AuthorityResourceVisitor<'a> =
+    dyn FnMut(&ResourceObject) -> Result<bool> + 'a;
+pub(in crate::engine) type AuthorityEvidenceVisitor<'a> = dyn FnMut(&Evidence) -> Result<bool> + 'a;
+pub(in crate::engine) type AuthorityClaimVisitor<'a> = dyn FnMut(&Claim) -> Result<bool> + 'a;
+
 /// Engine-facing, provider-neutral view of one durable authority snapshot.
 ///
 /// Methods either return one object or a caller-bounded result. Implementations
 /// must not retain the filter or expose provider layout details.
 pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
     fn projection_source(&self) -> Result<ProjectionSourceDigest>;
+
+    /// Streams the current durable Resource winners without retaining a full
+    /// result set. Historical snapshots must reject this current-only port.
+    fn visit_current_resources(
+        &self,
+        deadline: Deadline,
+        visitor: &mut AuthorityResourceVisitor<'_>,
+    ) -> Result<()>;
+
+    /// Streams immutable Evidence visible at the current durable head.
+    fn visit_current_evidence(
+        &self,
+        deadline: Deadline,
+        visitor: &mut AuthorityEvidenceVisitor<'_>,
+    ) -> Result<()>;
+
+    /// Streams the current Claim winner for every logical Claim identity.
+    fn visit_current_claims(
+        &self,
+        deadline: Deadline,
+        visitor: &mut AuthorityClaimVisitor<'_>,
+    ) -> Result<()>;
 
     fn observation(&self, tenant: &str, id: &str) -> Result<Observation>;
 

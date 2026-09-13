@@ -835,6 +835,30 @@ impl AuthorityReadSnapshot for EmptyAuthoritySnapshot {
         Ok(ProjectionSourceDigest::empty())
     }
 
+    fn visit_current_resources(
+        &self,
+        _deadline: Deadline,
+        _visitor: &mut AuthorityResourceVisitor<'_>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn visit_current_evidence(
+        &self,
+        _deadline: Deadline,
+        _visitor: &mut AuthorityEvidenceVisitor<'_>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn visit_current_claims(
+        &self,
+        _deadline: Deadline,
+        _visitor: &mut AuthorityClaimVisitor<'_>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     fn observation(&self, _tenant: &str, _id: &str) -> Result<Observation> {
         Err(Error::NotFound)
     }

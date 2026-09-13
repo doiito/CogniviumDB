@@ -1,8 +1,8 @@
 # 分页保留索引格式基础验证记录
 
 - 日期：2026-09-14
-- 设计：ADR-0135～0141
-- 当前范围：四表key/value、data/tree文件流、文件对scrub、有界跨leaf语义查询、generation workspace与单表external-sort构建内核
+- 设计：ADR-0135～0142
+- 当前范围：四表key/value、data/tree文件流、文件对scrub、有界跨leaf语义查询、generation workspace、external-sort构建内核与磁盘权威投影
 - 当前架构：x86-64；原生ARM64仍是开放硬门禁
 
 ## 已实现
@@ -83,6 +83,15 @@
   `全部generation staging + 最大external run scratch`设备上界和四个`sort main + session + table build`峰值中的最大值。
   执行严格串行schedule、chunk、evidence、claim，任一时刻最多一个sorter，且复用原八文件/单locator tracker。四表各7条
   逆序输入均强制多run，最终receipt证明8次final、4次locator scratch和28条记录，所有sort workspace及父内存归零。
+- `AuthorityReadSnapshot`新增current Resource/Evidence/Claim对象安全visitor；`LocalAuthoritySnapshot`只在
+  `requested == observed durable head`时以256行批次复用Storage类型扫描，每行前检查deadline并执行既有身份、schema、
+  commit与区间解码校验。visitor可提前停止，不分配全表集合，也不暴露物理key/offset。
+- `retention_projection`一次capture同一Storage snapshot与epoch-2 coverage head/digest，再派生四个共享lease的强类型
+  source并按固定表序profile。真实LocalStorage集成测试在capture后提交新Artifact并清空Resource/Evidence/Claim的
+  Engine内存镜像，旧source仍严格输出capture时的1条schedule、1条chunk、1条evidence和1条claim，证明不回退到
+  HashMap且不会被新head污染。历史authority current-stream拒绝，sink稳定错误码原样传播。
+- 投影测试覆盖legacy class-only Artifact不可调度、Rejected Claim多Evidence展开且全部标记不可过期；规范编码继续
+  统一拒绝非法版本、deadline、字符串和重复目标key，不在适配器内去重或逐Chunk随机点查父Artifact。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -107,7 +116,7 @@ git diff --check
 - 父内存准入后的相邻data range coalescing及Provider/backend细分receipt；
 - 四个文件对的跨表派生关系证明及Provider级`FullArtifact`聚合；
 - 八文件最终存储readback、Manifest摘要复核与四表跨关系证明；
-- 权威Engine/Storage snapshot适配器、ArtifactStore发布、最终readback及统一Provider receipt；
+- ArtifactStore发布、最终readback、跨表父对象/历史版本证明及统一Provider receipt；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。
 

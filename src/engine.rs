@@ -123,6 +123,8 @@ mod recovery_pack;
 #[cfg(test)]
 mod resource_governor_tests;
 mod resources;
+#[allow(dead_code)] // wired into the retention provider publication stage
+mod retention_projection;
 pub use recovery::{RecoveryConfig, RecoveryStats};
 mod semantic;
 mod state;

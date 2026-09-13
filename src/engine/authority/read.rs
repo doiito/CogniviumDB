@@ -228,6 +228,45 @@ impl LocalAuthoritySnapshot {
             .map(|object| self.close(object))
             .collect()
     }
+
+    fn visit_current<T: AuthorityObject>(
+        &self,
+        deadline: Deadline,
+        visitor: &mut dyn FnMut(&T) -> Result<bool>,
+    ) -> Result<()> {
+        const BATCH_ROWS: usize = 256;
+        if self.requested != self.observed_head {
+            return Err(Error::Conflict(
+                "current authority stream requires the durable head snapshot".into(),
+            ));
+        }
+        deadline.check().map_err(authority_read_error)?;
+        let mut error = None;
+        self.objects
+            .scan_type_batches(T::TYPE_URL, BATCH_ROWS, &mut |batch| {
+                for row in batch {
+                    let result = (|| {
+                        deadline.check().map_err(authority_read_error)?;
+                        let object = self.decode::<T>(row)?;
+                        visitor(&object)
+                    })();
+                    match result {
+                        Ok(true) => {}
+                        Ok(false) => return Ok(false),
+                        Err(cause) => {
+                            error = Some(cause);
+                            return Ok(false);
+                        }
+                    }
+                }
+                Ok(true)
+            })
+            .map_err(authority_read_error)?;
+        if let Some(error) = error {
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
@@ -250,6 +289,30 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
             coverage.head,
             coverage.source_digest,
         ))
+    }
+
+    fn visit_current_resources(
+        &self,
+        deadline: Deadline,
+        visitor: &mut AuthorityResourceVisitor<'_>,
+    ) -> Result<()> {
+        self.visit_current(deadline, visitor)
+    }
+
+    fn visit_current_evidence(
+        &self,
+        deadline: Deadline,
+        visitor: &mut AuthorityEvidenceVisitor<'_>,
+    ) -> Result<()> {
+        self.visit_current(deadline, visitor)
+    }
+
+    fn visit_current_claims(
+        &self,
+        deadline: Deadline,
+        visitor: &mut AuthorityClaimVisitor<'_>,
+    ) -> Result<()> {
+        self.visit_current(deadline, visitor)
     }
 
     fn observation(&self, tenant: &str, id: &str) -> Result<Observation> {
