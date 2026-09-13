@@ -34,6 +34,11 @@
 - 128-byte `.tree` header绑定table、generation、watermark、node/leaf/data-page计数、root locator/level、
   node byte limit、file length和全部节点BLAKE3。空树是唯一header-only形态；非空root必须结束于文件尾。
   layout和emit逐层重放并复核几何、locator digest、root CRC及payload digest，source drift和writer故障失败关闭。
+- `TreeIndex`按期望table/generation/watermark/长度打开并只pin已完整解码的root；lower-bound按完整last-key
+  二分逐层下降，fence gap返回空，不会错误路由到相邻页。每个child在返回前复核父route绑定的level、
+  offset/bytes、ordinal、完整首末键、subtree record count及CRC。
+- `TreeReadSession`在每次source调用前同时准入调用方`ResourceBudget`和Provider read call/byte硬上限，
+  receipt区分branch/leaf；预算拒绝发生在下一次backend调用之前。空树只读header，root在后续查询中不重复读取。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -54,7 +59,8 @@ git diff --check
 ## 尚未完成
 
 - `.data` range open、逐页I/O预算、跨页deep scrub与持久介质故障注入；
-- `.tree` root pin/range reader、查询期全leaf链验证与full scrub；
+- `.tree`批量target分组、leaf next查询游标、查询期全leaf链验证与full scrub；
+- `.data` range reader、页完整解码、tree/data fence交叉验证与read receipt；
 - data locator的受治理scratch artifact、构建内存准入与source/backend/governor I/O receipt；
 - 四表generation、external build、ArtifactStore发布、父内存/I/O/容量治理；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；

@@ -6,6 +6,7 @@ mod record;
 mod tree_build;
 mod tree_file;
 mod tree_node;
+mod tree_reader;
 
 pub use data::{
     DataConfig, DataHeader, DataPageLocator, DataPlan, DataStreamEmitter, inspect_data_header,
@@ -18,6 +19,7 @@ pub use tree_file::{
     TreeConfig, TreeHeader, TreePlan, TreeStreamEmitter, inspect_tree_header, plan_tree,
 };
 pub use tree_node::{NodeLimits, RouteEntry, TreeNode, decode_tree_node, encode_tree_node};
+pub use tree_reader::{TreeIndex, TreeReadLimits, TreeReadReceipt, TreeReadSession};
 
 use cognivium_common::StableError;
 
@@ -41,3 +43,5 @@ mod tests;
 mod tree_file_tests;
 #[cfg(test)]
 mod tree_node_tests;
+#[cfg(test)]
+mod tree_reader_tests;
