@@ -19,7 +19,8 @@
 5. 内存oracle从显式快照构建有序schedule与Artifact→Chunk、Artifact→Evidence→Claim反向关系，只用于
    差分/合同测试。它拒绝持久化能力声明，不具备production fallback资格。
 6. 候选按`(retention_until, artifact_id)`严格排序并排除legal hold；依赖按类型及完整ID稳定排序。
-   跨watermark、版本漂移、缺失父对象、重复对象、依赖/候选预算超限均失败关闭。
+   跨watermark、缺失父对象、重复对象、依赖/候选预算超限均失败关闭；历史Artifact版本绑定不会因
+   current Artifact已更新而从依赖图消失。
 7. Claim并发令牌使用其权威`system_from`，没有制造数据模型中不存在的数字版本。
 
 ## 自动验证
@@ -37,7 +38,8 @@ git diff --check
 
 定向合同包含：旧JSON缺省、严格新写入、请求上限、同截止时间游标、tenant隔离、hold排除、反向依赖
 联接、terminal Claim排除、依赖超限零输出、watermark错配零输出、sink错误传播、candidate budget以及
-Artifact Evidence版本漂移拒绝。完整workspace回归中主引擎168项通过，性能类测试按其显式环境门禁
+Artifact Evidence历史版本保留与非法watermark拒绝。完整workspace回归中主引擎168项通过，性能类
+测试按其显式环境门禁
 保持ignored，未被计为性能证据。
 
 ## 尚未完成，不能宣称生产闭环

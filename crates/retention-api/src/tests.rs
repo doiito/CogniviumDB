@@ -244,9 +244,43 @@ fn dependency_limit_and_snapshot_mismatch_fail_before_emission() {
 }
 
 #[test]
-fn memory_oracle_rejects_version_drift_and_persistent_claims() {
+fn memory_oracle_keeps_historical_binding_and_rejects_invalid_capabilities() {
+    let mut historical = snapshot();
+    historical.evidence[0].artifact_version = 1;
+    historical.evidence[0].artifact_system_from = CommitSeq(2);
+    let provider = InMemoryRetentionProvider::from_snapshot(
+        descriptor(),
+        RetentionWatermark {
+            base_seq: CommitSeq(5),
+            delta_seq: CommitSeq(12),
+        },
+        historical,
+    )
+    .unwrap();
+    let mut emitted = Vec::new();
+    let mut sink = |dependency| {
+        emitted.push(dependency);
+        Ok(())
+    };
+    provider
+        .dependencies(
+            &tenant("tenant-a"),
+            &resource("artifact-a"),
+            CommitSeq(12),
+            RetentionDependencyLimits {
+                max_dependencies: 3,
+            },
+            &mut budget(3),
+            &mut sink,
+        )
+        .unwrap();
+    assert!(emitted.iter().any(|dependency| matches!(
+        dependency,
+        RetentionDependency::Claim(item) if item.claim_id.as_str() == "claim-verified"
+    )));
+
     let mut invalid = snapshot();
-    invalid.evidence[0].artifact_version = 1;
+    invalid.evidence[0].evidence_system_from = CommitSeq(13);
     assert_eq!(
         InMemoryRetentionProvider::from_snapshot(
             descriptor(),

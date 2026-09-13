@@ -172,18 +172,11 @@ impl InMemoryRetentionProvider {
                 return Err(invalid("evidence dependency has an invalid version"));
             }
             let key = (entry.tenant.clone(), entry.evidence_id.clone());
-            if !entry.deleted {
-                let Some((version, system_from)) =
-                    artifact_versions.get(&(entry.tenant.clone(), entry.artifact_id.clone()))
-                else {
-                    return Err(invalid("evidence dependency references missing artifact"));
-                };
-                if *version != entry.artifact_version || *system_from != entry.artifact_system_from
-                {
-                    return Err(invalid(
-                        "evidence dependency does not bind the current artifact version",
-                    ));
-                }
+            if !entry.deleted
+                && !artifact_versions
+                    .contains_key(&(entry.tenant.clone(), entry.artifact_id.clone()))
+            {
+                return Err(invalid("evidence dependency references missing artifact"));
             }
             if evidence.insert(key, entry).is_some() {
                 return Err(duplicate("evidence"));
