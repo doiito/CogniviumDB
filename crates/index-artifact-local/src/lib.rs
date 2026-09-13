@@ -336,6 +336,14 @@ impl ArtifactStore for LocalArtifactStore {
         self.publish_external_generation(seed, source, plan, builder)
     }
 
+    fn publish_workspace(
+        &self,
+        seed: ArtifactManifestSeed,
+        producer: Box<dyn cognivium_index_api::ArtifactWorkspaceProducer>,
+    ) -> Result<cognivium_index_api::ArtifactWorkspacePublishedArtifacts> {
+        self.publish_workspace_generation(seed, producer)
+    }
+
     fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot> {
         let context = self.io_context();
         let view = self.export_view(key, expected_manifest)?;

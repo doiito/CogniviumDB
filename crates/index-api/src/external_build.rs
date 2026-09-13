@@ -155,6 +155,16 @@ impl ExternalBuildPlan {
         }
         Ok(self)
     }
+
+    pub fn workspace_plan(self) -> crate::ArtifactWorkspacePlan {
+        crate::ArtifactWorkspacePlan {
+            maximum_scratch_bytes: self.maximum_scratch_bytes,
+            maximum_workspace_bytes: self.maximum_workspace_bytes,
+            maximum_scratch_entries: self.maximum_scratch_entries,
+            maximum_final_bytes: self.maximum_final_bytes,
+            final_file_count: self.final_file_count,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -274,6 +284,10 @@ pub struct ExternalIndexBuildOutput {
 pub struct ExternalWorkspaceUsage {
     /// Maximum actual scratch plus final bytes owned at the same instant.
     pub workspace_peak_bytes: u64,
+    #[serde(default)]
+    pub scratch_peak_bytes: u64,
+    #[serde(default)]
+    pub scratch_peak_entries: u32,
     pub scratch_write_calls: u64,
     pub scratch_written_bytes: u64,
     pub scratch_open_calls: u64,
@@ -297,6 +311,8 @@ impl ExternalWorkspaceUsage {
     pub fn validate(self, receipt: &ExternalBuildReceipt) -> Result<Self> {
         if self.workspace_peak_bytes < receipt.scratch_peak_bytes
             || self.workspace_peak_bytes < receipt.final_bytes
+            || self.scratch_peak_bytes != receipt.scratch_peak_bytes
+            || self.scratch_peak_entries != receipt.scratch_peak_entries
             || self.scratch_written_bytes < receipt.scratch_peak_bytes
             || self.scratch_remove_calls != self.scratch_write_calls
             || self.scratch_read_errors != 0
@@ -312,9 +328,19 @@ impl ExternalWorkspaceUsage {
     }
 
     pub fn validate_plan(self, plan: ExternalBuildPlan) -> Result<Self> {
-        if self.workspace_peak_bytes > plan.maximum_workspace_bytes {
+        self.validate_workspace_plan(plan.workspace_plan())
+    }
+
+    pub fn validate_workspace_plan(self, plan: crate::ArtifactWorkspacePlan) -> Result<Self> {
+        plan.validate()?;
+        if self.workspace_peak_bytes > plan.maximum_workspace_bytes
+            || self.scratch_peak_bytes > plan.maximum_scratch_bytes
+            || self.scratch_peak_entries > plan.maximum_scratch_entries
+            || self.final_written_bytes > plan.maximum_final_bytes
+            || self.final_write_calls != u64::from(plan.final_file_count)
+        {
             return Err(contract(
-                "external workspace peak exceeds its frozen build plan",
+                "external workspace usage exceeds its frozen workspace plan",
             ));
         }
         Ok(self)
@@ -682,6 +708,8 @@ mod tests {
         let receipt = receipt();
         let usage = ExternalWorkspaceUsage {
             workspace_peak_bytes: 3_000_000,
+            scratch_peak_bytes: 2_000_000,
+            scratch_peak_entries: 6,
             scratch_write_calls: 4,
             scratch_written_bytes: 3_000_000,
             scratch_open_calls: 7,

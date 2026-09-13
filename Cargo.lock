@@ -616,6 +616,7 @@ dependencies = [
  "cognivium-common",
  "cognivium-external-sort",
  "cognivium-index-api",
+ "cognivium-index-artifact-local",
  "cognivium-page-codec",
  "cognivium-resource-governor",
  "cognivium-types",

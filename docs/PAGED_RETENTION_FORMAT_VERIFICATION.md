@@ -1,8 +1,8 @@
 # 分页保留索引格式基础验证记录
 
 - 日期：2026-09-14
-- 设计：ADR-0135～0142
-- 当前范围：四表key/value、data/tree文件流、文件对scrub、有界跨leaf语义查询、generation workspace、external-sort构建内核与磁盘权威投影
+- 设计：ADR-0135～0144
+- 当前范围：四表key/value、data/tree文件流、文件对/代际scrub、有界跨leaf语义查询、generation workspace、external-sort构建、磁盘权威投影与类型化原子发布
 - 当前架构：x86-64；原生ARM64仍是开放硬门禁
 
 ## 已实现
@@ -102,8 +102,15 @@
   以独立read sessions遍历全部schedule根并验证Artifact→Chunk/Evidence→Claim可达关系。游标在`next_record`时短借同一
   ResourceBudget，因此嵌套范围共享deadline、candidate和I/O总预算，不需要全库Map。报告分离Manifest、顺序scrub和关系
   seek读取量；合法链准确统计1个Artifact和2个删除依赖，Claim早于Evidence、record晚于base及伪造Manifest均失败关闭。
+- `ArtifactWorkspaceProducer`新增与业务类型无关的冻结workspace计划、seed预检、完整校验收据和类型化Provider receipt；本地
+  ArtifactStore复用同设备容量permit、Store-owned staging、Manifest sync、原子rename、父目录sync及不确定发布隔离。
+  实际scratch同时存活字节/条目独立于累计写量计入收据，成功/错误/unwind都由同一owner清理。
+- `RetentionGenerationWorkspaceProducer`把精确Manifest seed、authority head/source digest、四表external generation计划、共享
+  build/scrub父内存和最终校验绑定为一个不可移植的发布证明。仓库所在持久文件系统上的集成测试完成LZ4四表
+  profile→external build→八文件staging摘要/语义/关系校验→Manifest原子发布→range reopen→Manifest及八文件再次全量校验；
+  4个source各执行profile和build两次scan，8次final open无错误，scratch、内存和容量所有权归零。
 - `authority_cross_check_required`保持为true：current schedule八文件不能自证未调度Chunk父对象、旧Evidence或历史Artifact
-  URI/digest真实性。后续Provider必须把固定authority head/source digest绑定到发布receipt并在ready/CAS前交叉证明。
+  URI/digest真实性。类型化receipt已经绑定固定authority head/source digest；Engine仍必须在ready/CAS前完成真实性交叉证明。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -126,7 +133,6 @@ git diff --check
 - 持久介质查询/scrub故障注入与真实backend receipt；
 - `.tree`批量target分组与同child去重读取；
 - 父内存准入后的相邻data range coalescing及Provider/backend细分receipt；
-- 强类型Retention workspace producer、ArtifactStore原子发布及authority head/source digest绑定的统一Provider receipt；
 - Engine authority对未调度父对象、旧Evidence和历史版本/URI/digest真实性的交叉证明；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。

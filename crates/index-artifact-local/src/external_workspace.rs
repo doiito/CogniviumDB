@@ -10,9 +10,10 @@ use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter,
     ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed, ArtifactRangeFile,
-    ExternalBuildPlan, ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
-    ExternalPublishedArtifacts, ExternalWorkspaceUsage, IndexDelta, IndexDeltaSource,
-    ScratchArtifact, ScratchId,
+    ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
+    ArtifactWorkspacePublishedArtifacts, ExternalBuildPlan, ExternalBuildSourceShape,
+    ExternalIndexBuildOutput, ExternalIndexBuilder, ExternalPublishedArtifacts,
+    ExternalWorkspaceUsage, IndexDelta, IndexDeltaSource, ScratchArtifact, ScratchId,
 };
 use cognivium_resource_governor::IoContext;
 use cognivium_resource_governor::stream_io::GovernedWriter;
@@ -53,7 +54,7 @@ struct LocalExternalWorkspace<'a> {
     store: &'a LocalArtifactStore,
     directory: &'a Path,
     context: IoContext,
-    plan: ExternalBuildPlan,
+    plan: ArtifactWorkspacePlan,
     next_scratch: u64,
     scratch: BTreeMap<ScratchId, ScratchEntry>,
     scratch_bytes: u64,
@@ -71,7 +72,7 @@ impl<'a> LocalExternalWorkspace<'a> {
         store: &'a LocalArtifactStore,
         directory: &'a Path,
         context: IoContext,
-        plan: ExternalBuildPlan,
+        plan: ArtifactWorkspacePlan,
     ) -> Self {
         Self {
             store,
@@ -130,9 +131,10 @@ impl<'a> LocalExternalWorkspace<'a> {
         result
     }
 
-    fn finish(
+    fn finish_external(
         self,
         output: &ExternalIndexBuildOutput,
+        plan: ExternalBuildPlan,
     ) -> Result<(BTreeMap<String, ArtifactFile>, u64, ExternalWorkspaceUsage)> {
         if !self.scratch.is_empty()
             || self.scratch_bytes != 0
@@ -150,7 +152,32 @@ impl<'a> LocalExternalWorkspace<'a> {
         }
         let mut usage = self.usage.snapshot();
         usage.workspace_peak_bytes = self.workspace_peak_bytes;
-        let usage = usage.validate(&output.receipt)?.validate_plan(self.plan)?;
+        usage.scratch_peak_bytes = self.scratch_peak_bytes;
+        usage.scratch_peak_entries = self.scratch_peak_entries;
+        let usage = usage.validate(&output.receipt)?.validate_plan(plan)?;
+        Ok((self.finals, self.final_bytes, usage))
+    }
+
+    fn finish_workspace(
+        self,
+        output: &ArtifactWorkspaceBuildOutput,
+    ) -> Result<(BTreeMap<String, ArtifactFile>, u64, ExternalWorkspaceUsage)> {
+        output.verification.validate(self.plan)?;
+        if !self.scratch.is_empty()
+            || self.scratch_bytes != 0
+            || self.finals.len() != self.plan.final_file_count as usize
+            || output.verification.checked_files > self.plan.final_file_count
+        {
+            return Err(error(
+                "ARTIFACT_WORKSPACE_CONTRACT",
+                "workspace producer output does not match workspace ownership",
+            ));
+        }
+        let mut usage = self.usage.snapshot();
+        usage.workspace_peak_bytes = self.workspace_peak_bytes;
+        usage.scratch_peak_bytes = self.scratch_peak_bytes;
+        usage.scratch_peak_entries = self.scratch_peak_entries;
+        let usage = usage.validate_workspace_plan(self.plan)?;
         Ok((self.finals, self.final_bytes, usage))
     }
 }
@@ -492,7 +519,8 @@ impl LocalArtifactStore {
         crate::io::metadata(&self.device_io, context, || fs::create_dir(&staging.path))?;
         (|| {
             let mut checked_source = CheckedDeltaSource::new(source, source_shape);
-            let mut workspace = LocalExternalWorkspace::new(self, &staging.path, context, plan);
+            let mut workspace =
+                LocalExternalWorkspace::new(self, &staging.path, context, plan.workspace_plan());
             let output = builder.build(&mut checked_source, &mut workspace)?;
             if !checked_source.exhausted
                 || output.receipt.source_records != checked_source.records
@@ -508,7 +536,7 @@ impl LocalArtifactStore {
             }
             output.receipt.validate(source_shape, plan)?;
             validate_digest(&output.receipt.run_chain_digest)?;
-            let (files, total_bytes, workspace_usage) = workspace.finish(&output)?;
+            let (files, total_bytes, workspace_usage) = workspace.finish_external(&output, plan)?;
             let body = ArtifactManifestBody {
                 seed,
                 files,
@@ -548,6 +576,109 @@ impl LocalArtifactStore {
                 return Err(value);
             }
             Ok(ExternalPublishedArtifacts {
+                manifest,
+                output,
+                workspace: workspace_usage,
+            })
+        })()
+    }
+
+    pub(crate) fn publish_workspace_generation(
+        &self,
+        seed: ArtifactManifestSeed,
+        producer: Box<dyn ArtifactWorkspaceProducer>,
+    ) -> Result<ArtifactWorkspacePublishedArtifacts> {
+        let context = self.io_context();
+        validate_key(&seed.key)?;
+        validate_digest(&seed.descriptor_digest)?;
+        validate_digest(&seed.config_digest)?;
+        producer.validate_seed(&seed)?;
+        let plan = producer.plan().validate()?;
+        let entry_limit = u64::from(plan.maximum_scratch_entries)
+            .checked_add(u64::from(plan.final_file_count))
+            .and_then(|entries| entries.checked_add(1))
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace entry count overflow"))?;
+        if plan.final_file_count as usize > MAX_ARTIFACT_FILES
+            || entry_limit > MAX_ARTIFACT_FILES as u64
+            || plan.maximum_final_bytes > self.max_generation_bytes
+            || plan.maximum_workspace_bytes > self.max_generation_bytes
+        {
+            return Err(error(
+                "ARTIFACT_LIMIT",
+                "workspace publication plan exceeds local store limits",
+            ));
+        }
+        let final_path = self.generation_path(&seed.key)?;
+        if final_path.exists() {
+            return Err(error(
+                "ARTIFACT_EXISTS",
+                "published artifact generation is immutable",
+            ));
+        }
+        let parent = final_path
+            .parent()
+            .ok_or_else(|| error("INVALID_ARTIFACT_PATH", "artifact parent is missing"))?;
+        let live_file_count = u64::from(plan.maximum_scratch_entries)
+            .checked_add(u64::from(plan.final_file_count))
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace live file count overflow"))?;
+        let _capacity = crate::capacity::reserve_external(
+            plan.maximum_workspace_bytes,
+            live_file_count,
+            &self.root,
+            &self.device_io,
+            context,
+            self.capacity_emergency_reserve_bytes,
+            &self.capacity_counters,
+        )?;
+        let staging = OwnedStaging {
+            store: self,
+            path: parent.join(format!(".tmp-{}", Uuid::now_v7())),
+            context,
+        };
+        crate::io::metadata(&self.device_io, context, || fs::create_dir(&staging.path))?;
+        (|| {
+            let mut workspace = LocalExternalWorkspace::new(self, &staging.path, context, plan);
+            let output = producer.produce(&mut workspace)?;
+            let (files, total_bytes, workspace_usage) = workspace.finish_workspace(&output)?;
+            let body = ArtifactManifestBody {
+                seed,
+                files,
+                total_bytes,
+            };
+            let body_bytes = serde_json::to_vec(&body).map_err(json_error)?;
+            let manifest = ArtifactManifest {
+                manifest_digest: Digest::blake3(&body_bytes),
+                body,
+            };
+            let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(json_error)?;
+            if manifest_bytes.len() > MAX_MANIFEST_BYTES {
+                return Err(error(
+                    "ARTIFACT_LIMIT",
+                    "workspace artifact manifest exceeds byte limit",
+                ));
+            }
+            crate::io::write_new_synced(
+                &staging.path.join(MANIFEST_FILE),
+                &manifest_bytes,
+                &self.device_io,
+                context,
+            )?;
+            #[cfg(test)]
+            self.maybe_fail(crate::PublishFailurePoint::TemporaryDirectorySync)?;
+            crate::io::sync_directory(&staging.path, &self.device_io, context)?;
+            #[cfg(test)]
+            self.maybe_fail(crate::PublishFailurePoint::Rename)?;
+            crate::io::metadata(&self.device_io, context, || {
+                fs::rename(&staging.path, &final_path)
+            })?;
+            #[cfg(test)]
+            self.maybe_fail(crate::PublishFailurePoint::ParentDirectorySync)
+                .inspect_err(|_| self.quarantine_uncertain_publish(&final_path, context))?;
+            if let Err(value) = crate::io::sync_directory(parent, &self.device_io, context) {
+                self.quarantine_uncertain_publish(&final_path, context);
+                return Err(value);
+            }
+            Ok(ArtifactWorkspacePublishedArtifacts {
                 manifest,
                 output,
                 workspace: workspace_usage,

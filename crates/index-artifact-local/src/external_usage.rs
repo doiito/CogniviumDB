@@ -82,6 +82,8 @@ impl WorkspaceUsageCounters {
         let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         ExternalWorkspaceUsage {
             workspace_peak_bytes: 0,
+            scratch_peak_bytes: 0,
+            scratch_peak_entries: 0,
             scratch_write_calls: load(&self.0.scratch_write_calls),
             scratch_written_bytes: load(&self.0.scratch_written_bytes),
             scratch_open_calls: load(&self.0.scratch_open_calls),

@@ -5,9 +5,10 @@ use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::memory::{IndexMemoryEstimate, index_delta_memory_bytes};
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactFileEmitter, ArtifactKey, ArtifactManifestSeed, ArtifactStore,
-    DeltaOperation, ExternalBuildPlan, ExternalBuildReceipt, ExternalBuildSourceShape,
-    ExternalIndexBuildOutput, ExternalIndexBuilder, FormatVersion, IndexDelta, IndexDeltaSource,
-    IndexVerificationReport, IndexWatermark,
+    ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
+    ArtifactWorkspaceVerification, DeltaOperation, ExternalBuildPlan, ExternalBuildReceipt,
+    ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder, FormatVersion,
+    IndexDelta, IndexDeltaSource, IndexVerificationReport, IndexWatermark,
 };
 use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, ResourceId, TenantId};
@@ -60,6 +61,60 @@ enum BuilderMode {
 
 #[derive(Debug)]
 struct TestBuilder(BuilderMode);
+
+#[derive(Debug)]
+struct TestWorkspaceProducer;
+
+impl ArtifactWorkspaceProducer for TestWorkspaceProducer {
+    fn plan(&self) -> ArtifactWorkspacePlan {
+        ArtifactWorkspacePlan {
+            maximum_scratch_bytes: 16,
+            maximum_workspace_bytes: 32,
+            maximum_scratch_entries: 1,
+            maximum_final_bytes: 16,
+            final_file_count: 2,
+        }
+    }
+
+    fn produce(
+        self: Box<Self>,
+        workspace: &mut dyn ArtifactBuildWorkspace,
+    ) -> Result<ArtifactWorkspaceBuildOutput> {
+        let scratch = workspace.write_scratch(&mut BytesEmitter {
+            bytes: b"run".to_vec(),
+            maximum: 8,
+        })?;
+        workspace.remove_scratch(scratch.id)?;
+        workspace.write_final(
+            "data.bin",
+            &mut BytesEmitter {
+                bytes: b"data".to_vec(),
+                maximum: 8,
+            },
+        )?;
+        workspace.write_final(
+            "meta.json",
+            &mut BytesEmitter {
+                bytes: b"{}".to_vec(),
+                maximum: 8,
+            },
+        )?;
+        for name in ["data.bin", "meta.json"] {
+            let _ = workspace.open_final(name)?;
+        }
+        Ok(ArtifactWorkspaceBuildOutput::new(
+            ArtifactWorkspaceVerification {
+                checked_files: 2,
+                checked_entries: 7,
+                checked_pages: 3,
+                checked_bytes: 12,
+                full_artifact: true,
+                verification_digest: Digest::blake3(b"verified"),
+            },
+            String::from("typed-receipt"),
+        ))
+    }
+}
 
 impl ExternalIndexBuilder for TestBuilder {
     fn build(
@@ -307,6 +362,30 @@ fn external_workspace_publishes_exact_files_and_owned_scratch_is_unlinked() {
             .to_string_lossy()
             .starts_with(".scratch-")
     }));
+}
+
+#[test]
+fn generic_workspace_publication_is_atomic_verified_and_typed() {
+    let root = tempfile::tempdir().unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let seed = seed(32);
+    let published = store
+        .publish_workspace(seed.clone(), Box::new(TestWorkspaceProducer))
+        .unwrap();
+    assert_eq!(published.manifest.body.total_bytes, 6);
+    assert!(published.output.verification.full_artifact);
+    assert_eq!(published.workspace.scratch_peak_bytes, 3);
+    assert_eq!(published.workspace.scratch_peak_entries, 1);
+    assert_eq!(published.workspace.final_open_calls, 2);
+    assert_eq!(
+        published.output.into_receipt::<String>().unwrap(),
+        "typed-receipt"
+    );
+    let snapshot = store
+        .open_range(&seed.key, &published.manifest.manifest_digest)
+        .unwrap();
+    assert_eq!(snapshot.files.len(), 2);
+    assert_eq!(snapshot.files["data.bin"].metadata.bytes, 4);
 }
 
 #[test]

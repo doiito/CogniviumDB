@@ -5,6 +5,7 @@ mod artifact_scrub;
 mod artifact_source;
 mod external_build;
 pub mod memory;
+mod workspace_publish;
 
 pub use artifact_build::{ArtifactBuildSink, ArtifactFileEmitter, ArtifactSetProducer};
 pub use artifact_scrub::{ArtifactScrubReport, scrub_range_artifact};
@@ -17,6 +18,10 @@ pub use external_build::{
     ExternalBuildReceipt, ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
     ExternalPublishedArtifacts, ExternalWorkspaceUsage, IndexBuildMode, IndexDeltaSource,
     ScratchArtifact, ScratchId,
+};
+pub use workspace_publish::{
+    ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
+    ArtifactWorkspacePublishedArtifacts, ArtifactWorkspaceReceipt, ArtifactWorkspaceVerification,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -651,6 +656,17 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
         Err(StableError::new(
             "ARTIFACT_EXTERNAL_BUILD_UNSUPPORTED",
             "artifact store does not support external index builds",
+        ))
+    }
+
+    fn publish_workspace(
+        &self,
+        _seed: ArtifactManifestSeed,
+        _producer: Box<dyn ArtifactWorkspaceProducer>,
+    ) -> Result<ArtifactWorkspacePublishedArtifacts> {
+        Err(StableError::new(
+            "ARTIFACT_WORKSPACE_UNSUPPORTED",
+            "artifact store does not support governed workspace publication",
         ))
     }
 

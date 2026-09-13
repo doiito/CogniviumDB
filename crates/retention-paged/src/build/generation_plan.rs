@@ -87,6 +87,18 @@ impl RetentionGenerationBuildConfig {
     }
 }
 
+impl RetentionGenerationBuildPlan {
+    pub fn workspace_plan(self) -> cognivium_index_api::ArtifactWorkspacePlan {
+        cognivium_index_api::ArtifactWorkspacePlan {
+            maximum_scratch_bytes: self.maximum_scratch_bytes,
+            maximum_workspace_bytes: self.maximum_workspace_bytes,
+            maximum_scratch_entries: self.maximum_scratch_entries,
+            maximum_final_bytes: self.maximum_final_bytes,
+            final_file_count: self.final_file_count,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionTableBuildPlan {
     pub table: RetentionTable,
