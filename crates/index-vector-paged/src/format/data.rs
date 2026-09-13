@@ -43,6 +43,20 @@ pub(crate) struct DataBuildSummary {
     pub(crate) file_bytes: u64,
 }
 
+/// Canonical physical identity emitted when one immutable data page closes.
+/// The complete resource fences remain the ordering authority; digests in the
+/// page header are only integrity accelerators.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PageFence {
+    pub(crate) tenant_digest: [u8; 32],
+    pub(crate) first_resource: String,
+    pub(crate) last_resource: String,
+    pub(crate) data_offset: u64,
+    pub(crate) data_bytes: u32,
+    pub(crate) record_count: u32,
+    pub(crate) data_header_crc32: u32,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ScanStats {
     pub page_count: u64,
@@ -165,6 +179,26 @@ pub(crate) fn write_data_cursor(
     output: &mut dyn Write,
     tenant_sink: &mut dyn FnMut(&str, TenantLocation) -> Result<()>,
 ) -> Result<DataStreamSummary> {
+    write_data_cursor_observed(
+        cursor,
+        plan,
+        config,
+        codecs,
+        output,
+        tenant_sink,
+        &mut |_, _| Ok(()),
+    )
+}
+
+pub(crate) fn write_data_cursor_observed(
+    cursor: &mut dyn OrderedRecordCursor,
+    plan: DataPlan,
+    config: &PagedVectorConfig,
+    codecs: &PageCodecRuntime,
+    output: &mut dyn Write,
+    tenant_sink: &mut dyn FnMut(&str, TenantLocation) -> Result<()>,
+    page_sink: &mut dyn FnMut(&str, PageFence) -> Result<()>,
+) -> Result<DataStreamSummary> {
     let mut header = vec![0_u8; HEADER_BYTES];
     encode_data_header(&mut header, config, plan.record_count, plan.page_count, 0)?;
     write_all(output, &header)?;
@@ -205,6 +239,8 @@ pub(crate) fn write_data_cursor(
                     &mut tenant_pages,
                     &mut raw_pages,
                     &mut compressed_pages,
+                    tenant,
+                    page_sink,
                 )?;
                 tenant_sink(
                     tenant,
@@ -247,6 +283,10 @@ pub(crate) fn write_data_cursor(
                 &mut tenant_pages,
                 &mut raw_pages,
                 &mut compressed_pages,
+                current_tenant
+                    .as_deref()
+                    .ok_or_else(|| corrupt("data page has no current tenant"))?,
+                page_sink,
             )?;
         }
         if page_payload.is_empty() {
@@ -284,6 +324,8 @@ pub(crate) fn write_data_cursor(
             &mut tenant_pages,
             &mut raw_pages,
             &mut compressed_pages,
+            tenant,
+            page_sink,
         )?;
         tenant_sink(
             tenant,
@@ -560,6 +602,12 @@ struct DataPageWriter<'a> {
     encoders: &'a mut PageCodecEncoderPool,
 }
 
+#[derive(Debug)]
+struct WrittenDataPage {
+    compressed: bool,
+    fence: PageFence,
+}
+
 impl DataPageWriter<'_> {
     fn write(
         &mut self,
@@ -568,10 +616,11 @@ impl DataPageWriter<'_> {
         tenant: [u8; 32],
         first_resource: &str,
         last_resource: &str,
-    ) -> Result<bool> {
+    ) -> Result<WrittenDataPage> {
         let (encoded, codec, compressed) =
             encode_page_payload(decoded, self.config, self.encoders)?;
         let header_bytes = fenced_page_header_bytes(first_resource, last_resource)?;
+        let data_offset = *self.output_offset;
         let next_offset = self
             .output_offset
             .checked_add(header_bytes as u64)
@@ -638,7 +687,20 @@ impl DataPageWriter<'_> {
         write_all(self.output, &header)?;
         write_all(self.output, &encoded)?;
         *self.output_offset = next_offset;
-        Ok(compressed)
+        let data_bytes = u32::try_from(next_offset - data_offset)
+            .map_err(|_| limit("vector data page span exceeds u32"))?;
+        Ok(WrittenDataPage {
+            compressed,
+            fence: PageFence {
+                tenant_digest: tenant,
+                first_resource: first_resource.to_owned(),
+                last_resource: last_resource.to_owned(),
+                data_offset,
+                data_bytes,
+                record_count,
+                data_header_crc32: header_crc,
+            },
+        })
     }
 }
 
@@ -657,11 +719,13 @@ fn flush_data_page(
     tenant_pages: &mut u32,
     raw_pages: &mut u64,
     compressed_pages: &mut u64,
+    tenant: &str,
+    page_sink: &mut dyn FnMut(&str, PageFence) -> Result<()>,
 ) -> Result<()> {
     if page_payload.is_empty() {
         return Ok(());
     }
-    let compressed = DataPageWriter {
+    let written = DataPageWriter {
         output,
         output_offset,
         config,
@@ -674,13 +738,14 @@ fn flush_data_page(
         first_resource,
         last_resource,
     )?;
+    page_sink(tenant, written.fence)?;
     *page_count = page_count
         .checked_add(1)
         .ok_or_else(|| limit("data page count overflow"))?;
     *tenant_pages = tenant_pages
         .checked_add(1)
         .ok_or_else(|| limit("tenant page count overflow"))?;
-    if compressed {
+    if written.compressed {
         *compressed_pages = compressed_pages
             .checked_add(1)
             .ok_or_else(|| limit("compressed page count overflow"))?;
@@ -1512,6 +1577,87 @@ mod tests {
             );
             assert_eq!(actual_summary.file_bytes, expected_summary.file_bytes);
             assert_eq!(actual_summary.tenant_count, locations.len() as u64);
+        }
+    }
+
+    #[test]
+    fn page_fence_observer_matches_canonical_data_page_headers() {
+        let mut config = test_config();
+        config.data_page_bytes = crate::config::MIN_PAGE_BYTES;
+        config.compression = PagedVectorCompression::Raw;
+        config.max_documents = 3_000;
+        let mut input = BTreeMap::new();
+        for tenant in ["tenant-a", "tenant-b"] {
+            for ordinal in 0..1_000_u64 {
+                input.insert(
+                    DocumentKey::new(tenant, format!("resource-{ordinal:04}")),
+                    VectorRecord {
+                        vector: vec![ordinal as f32 + 1.0, ordinal as f32 + 2.0],
+                        source_commit: CommitSeq(ordinal + 1),
+                    },
+                );
+            }
+        }
+        let codecs = PageCodecRuntime::isolated_with_builtins();
+        let mut planning = OwnedCursor::new(&input);
+        let plan = plan_data_cursor(&mut planning, &config).unwrap();
+        assert!(plan.page_count > 2);
+        let mut cursor = OwnedCursor::new(&input);
+        let mut bytes = Vec::new();
+        let mut locations = Vec::new();
+        let mut fences = Vec::new();
+        let summary = write_data_cursor_observed(
+            &mut cursor,
+            plan,
+            &config,
+            &codecs,
+            &mut bytes,
+            &mut |tenant, location| {
+                locations.push((tenant.to_owned(), location));
+                Ok(())
+            },
+            &mut |tenant, fence| {
+                fences.push((tenant.to_owned(), fence));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(fences.len() as u64, summary.page_count);
+        for (tenant, fence) in &fences {
+            assert_eq!(fence.tenant_digest, tenant_digest(tenant));
+            let start = fence.data_offset as usize;
+            let end = start + fence.data_bytes as usize;
+            assert!(end <= bytes.len());
+            let header_bytes =
+                u32::from_le_bytes(bytes[start + 12..start + 16].try_into().unwrap()) as usize;
+            let header = &bytes[start..start + header_bytes];
+            assert_eq!(
+                fence.data_header_crc32,
+                u32::from_le_bytes(
+                    header[FENCED_HEADER_CRC_OFFSET..FENCED_HEADER_CRC_OFFSET + 4]
+                        .try_into()
+                        .unwrap()
+                )
+            );
+            assert_eq!(fenced_header_crc(header).unwrap(), fence.data_header_crc32);
+            assert_eq!(
+                u64::from_le_bytes(header[136..144].try_into().unwrap()),
+                end as u64
+            );
+        }
+        for (tenant, location) in locations {
+            let tenant_fences: Vec<_> = fences
+                .iter()
+                .filter(|(owner, _)| owner == &tenant)
+                .map(|(_, fence)| fence)
+                .collect();
+            assert_eq!(tenant_fences.len(), location.page_count as usize);
+            assert_eq!(tenant_fences[0].data_offset, location.data_start);
+            let last = tenant_fences.last().unwrap();
+            assert_eq!(
+                last.data_offset + u64::from(last.data_bytes),
+                location.data_end
+            );
         }
     }
 

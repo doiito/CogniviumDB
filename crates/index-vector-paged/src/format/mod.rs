@@ -3,6 +3,8 @@ mod data;
 mod data_stream;
 mod directory;
 mod directory_stream;
+#[allow(dead_code)] // Staged format kernel; production wiring follows ADR-0128 ordering.
+mod page_route;
 
 pub(crate) use bytes::read_source_vec;
 pub(crate) use data::{
