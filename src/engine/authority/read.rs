@@ -1,13 +1,13 @@
 use super::*;
 
-pub(in crate::engine) struct AuthoritySnapshot {
+pub(in crate::engine) struct LocalAuthoritySnapshot {
     requested: u64,
     observed_head: u64,
     objects: Box<dyn SnapshotReader>,
     closures: Option<Box<dyn SnapshotReader>>,
 }
 
-impl AuthoritySnapshot {
+impl LocalAuthoritySnapshot {
     pub(in crate::engine) fn capture(
         storage: &LocalStorage,
         head: u64,
@@ -36,7 +36,7 @@ impl AuthoritySnapshot {
         })
     }
 
-    pub(in crate::engine) fn resource(&self, tenant: &str, id: &str) -> Result<ResourceObject> {
+    fn read_resource(&self, tenant: &str, id: &str) -> Result<ResourceObject> {
         let object: ResourceObject = self.get(tenant, id)?.ok_or(Error::NotFound)?;
         if object.deleted {
             return Err(Error::NotFound);
@@ -44,18 +44,18 @@ impl AuthoritySnapshot {
         Ok(object)
     }
 
-    pub(in crate::engine) fn resources(
+    fn read_resources(
         &self,
         tenant: &str,
         limit: usize,
-        keep: impl Fn(&ResourceObject) -> bool,
+        keep: &mut dyn FnMut(&ResourceObject) -> bool,
     ) -> Result<Vec<ResourceObject>> {
         self.scan(tenant, limit, |object: &ResourceObject| {
             !object.deleted && keep(object)
         })
     }
 
-    pub(in crate::engine) fn claims(
+    fn read_claims(
         &self,
         tenant: &str,
         valid_time: TimestampMillis,
@@ -135,7 +135,7 @@ impl AuthoritySnapshot {
         &self,
         tenant: &str,
         limit: usize,
-        keep: impl Fn(&T) -> bool,
+        mut keep: impl FnMut(&T) -> bool,
     ) -> Result<Vec<T>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -178,5 +178,29 @@ impl AuthoritySnapshot {
             .into_values()
             .map(|object| self.close(object))
             .collect()
+    }
+}
+
+impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
+    fn resource(&self, tenant: &str, id: &str) -> Result<ResourceObject> {
+        self.read_resource(tenant, id)
+    }
+
+    fn resources(
+        &self,
+        tenant: &str,
+        limit: usize,
+        keep: &mut dyn FnMut(&ResourceObject) -> bool,
+    ) -> Result<Vec<ResourceObject>> {
+        self.read_resources(tenant, limit, keep)
+    }
+
+    fn claims(
+        &self,
+        tenant: &str,
+        valid_time: TimestampMillis,
+        limit: usize,
+    ) -> Result<Vec<Claim>> {
+        self.read_claims(tenant, valid_time, limit)
     }
 }

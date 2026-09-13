@@ -15,8 +15,11 @@ impl Database {
                 "snapshot is newer than durable head".into(),
             ));
         }
-        let authority =
-            authority::AuthoritySnapshot::capture(&self.storage, state.commit_seq, snapshot)?;
+        let authority = authority::AuthorityRepository::capture_authority(
+            &self.storage,
+            state.commit_seq,
+            snapshot,
+        )?;
         drop(state);
         authority.claims(tenant, valid_time, limit.min(10_000))
     }

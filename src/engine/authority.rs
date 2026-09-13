@@ -10,12 +10,14 @@ mod admission_tests;
 mod bench;
 mod migration;
 mod read;
+mod repository;
 #[cfg(test)]
 mod tests;
 mod write;
 
 pub(super) use migration::{migrate, needs_migration};
-pub(super) use read::AuthoritySnapshot;
+use read::LocalAuthoritySnapshot;
+pub(super) use repository::{AuthorityReadSnapshot, AuthorityRepository};
 pub(super) use write::append_projection;
 
 fn coverage_key(head: u64) -> ResourceId {

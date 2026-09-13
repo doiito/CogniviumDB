@@ -122,8 +122,11 @@ impl Database {
                 "snapshot is newer than durable head".into(),
             ));
         }
-        let authority =
-            authority::AuthoritySnapshot::capture(&self.storage, state.commit_seq, snapshot)?;
+        let authority = authority::AuthorityRepository::capture_authority(
+            &self.storage,
+            state.commit_seq,
+            snapshot,
+        )?;
         drop(state);
         authority.resource(tenant, id)
     }
@@ -163,8 +166,11 @@ impl Database {
         } else {
             None
         };
-        let authority =
-            authority::AuthoritySnapshot::capture(&self.storage, state.commit_seq, snapshot)?;
+        let authority = authority::AuthorityRepository::capture_authority(
+            &self.storage,
+            state.commit_seq,
+            snapshot,
+        )?;
         drop(state);
         let mut values = if let Some(ids) = candidate_ids {
             let mut objects = Vec::new();
@@ -182,7 +188,7 @@ impl Database {
             }
             objects
         } else {
-            authority.resources(tenant, limit, |object| {
+            authority.resources(tenant, limit, &mut |object| {
                 resource_matches(object, &request.filter)
             })?
         };

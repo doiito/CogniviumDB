@@ -413,7 +413,7 @@ fn bounded_logical_order_search_and_snapshot_pins_do_not_depend_on_state_payload
         )
         .unwrap();
     }
-    let captured = AuthoritySnapshot::capture(&db.storage, 20, 20).unwrap();
+    let captured = AuthorityRepository::capture_authority(&db.storage, 20, 20).unwrap();
     db.upsert_resource("t", "update", &request("r00", Some(1), "urn:changed"))
         .unwrap();
     db.storage.checkpoint(CommitSeq(21)).unwrap();
@@ -435,6 +435,97 @@ fn bounded_logical_order_search_and_snapshot_pins_do_not_depend_on_state_payload
         );
         assert_eq!(results[0].system_to, snapshot.map(|_| 21));
     }
+}
+
+#[derive(Default)]
+struct EmptyAuthorityRepository {
+    capture: Mutex<Option<(u64, u64)>>,
+}
+
+struct EmptyAuthoritySnapshot;
+
+impl AuthorityRepository for EmptyAuthorityRepository {
+    fn capture_authority(
+        &self,
+        durable_head: u64,
+        requested: u64,
+    ) -> Result<Box<dyn AuthorityReadSnapshot>> {
+        *self.capture.lock().unwrap() = Some((durable_head, requested));
+        Ok(Box::new(EmptyAuthoritySnapshot))
+    }
+}
+
+impl AuthorityReadSnapshot for EmptyAuthoritySnapshot {
+    fn resource(&self, _tenant: &str, _id: &str) -> Result<ResourceObject> {
+        Err(Error::NotFound)
+    }
+
+    fn resources(
+        &self,
+        _tenant: &str,
+        _limit: usize,
+        _keep: &mut dyn FnMut(&ResourceObject) -> bool,
+    ) -> Result<Vec<ResourceObject>> {
+        Ok(Vec::new())
+    }
+
+    fn claims(
+        &self,
+        _tenant: &str,
+        _valid_time: TimestampMillis,
+        _limit: usize,
+    ) -> Result<Vec<Claim>> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn authority_repository_and_snapshot_are_object_safe_provider_ports() {
+    let implementation = EmptyAuthorityRepository::default();
+    let repository: &dyn AuthorityRepository = &implementation;
+    let snapshot = repository.capture_authority(17, 11).unwrap();
+    assert_eq!(*implementation.capture.lock().unwrap(), Some((17, 11)));
+    assert!(matches!(
+        snapshot.resource("tenant", "missing"),
+        Err(Error::NotFound)
+    ));
+    assert!(
+        snapshot
+            .resources("tenant", 3, &mut |_| true)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(snapshot.claims("tenant", 0, 3).unwrap().is_empty());
+}
+
+#[test]
+fn local_authority_adapter_accepts_stateful_filters_and_enforces_result_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for n in 0..5 {
+        db.upsert_resource(
+            "t",
+            &format!("key-{n}"),
+            &request(&format!("r{n}"), None, "urn:match"),
+        )
+        .unwrap();
+    }
+    let snapshot = AuthorityRepository::capture_authority(&db.storage, 5, 5).unwrap();
+    let mut inspected = 0;
+    let objects = snapshot
+        .resources("t", 2, &mut |object| {
+            inspected += 1;
+            object.id != "r0"
+        })
+        .unwrap();
+    assert_eq!(inspected, 5);
+    assert_eq!(
+        objects
+            .iter()
+            .map(|object| object.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["r1", "r2"]
+    );
 }
 
 #[test]

@@ -1,0 +1,43 @@
+use super::*;
+
+/// Engine-facing, provider-neutral view of one durable authority snapshot.
+///
+/// Methods either return one object or a caller-bounded result. Implementations
+/// must not retain the filter or expose provider layout details.
+pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
+    fn resource(&self, tenant: &str, id: &str) -> Result<ResourceObject>;
+
+    fn resources(
+        &self,
+        tenant: &str,
+        limit: usize,
+        keep: &mut dyn FnMut(&ResourceObject) -> bool,
+    ) -> Result<Vec<ResourceObject>>;
+
+    fn claims(&self, tenant: &str, valid_time: TimestampMillis, limit: usize)
+    -> Result<Vec<Claim>>;
+}
+
+/// Engine-facing authority port. A captured capability owns its provider pin,
+/// so callers may release the Engine state lock before performing storage I/O.
+pub(in crate::engine) trait AuthorityRepository: Send + Sync {
+    fn capture_authority(
+        &self,
+        durable_head: u64,
+        requested: u64,
+    ) -> Result<Box<dyn AuthorityReadSnapshot>>;
+}
+
+impl AuthorityRepository for LocalStorage {
+    fn capture_authority(
+        &self,
+        durable_head: u64,
+        requested: u64,
+    ) -> Result<Box<dyn AuthorityReadSnapshot>> {
+        Ok(Box::new(LocalAuthoritySnapshot::capture(
+            self,
+            durable_head,
+            requested,
+        )?))
+    }
+}
