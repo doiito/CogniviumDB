@@ -67,6 +67,10 @@
   full scrub。tree final写失败不会返回receipt，scratch仍被删除且父内存归零；已写final由上层staging owner统一回收。
   receipt绑定DataPlan、TreePlan、三个workspace摘要、实际字节和scratch聚合读量，只声明`EmittedStructural`，不把尚未执行的
   最终存储读回及四表关系证明冒充`FullArtifact`。
+- generation协调器固定按schedule、chunk、evidence、claim顺序调用单表内核；tracker用8-bit规范名称集合和单个scratch
+  identity强制八文件唯一、任一时刻最多一个scratch，并以实际final加当前scratch复核冻结workspace峰值。成功receipt要求
+  8次final write和4次scratch write/open/remove，按固定表序绑定各表run-chain与workspace计数。LZ4四表混合数据在内存
+  workspace生成八文件并逐对完成full-file-pair scrub；末表tree写失败返回零generation receipt、删除scratch并释放父内存。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -90,7 +94,7 @@ git diff --check
 - `.tree`批量target分组与同child去重读取；
 - 父内存准入后的相邻data range coalescing及Provider/backend细分receipt；
 - 四个文件对的跨表派生关系证明及Provider级`FullArtifact`聚合；
-- 四表generation协调、跨表实际workspace峰值复核与八文件最终存储readback；
+- 八文件最终存储readback、Manifest摘要复核与四表跨关系证明；
 - external build、ArtifactStore发布及设备I/O/容量治理；
 - base+delta runtime、provider查询、Engine worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。
