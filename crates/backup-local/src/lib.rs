@@ -2,11 +2,13 @@
 //! the destination namespace; this is not a sandbox against hostile local writers.
 #![forbid(unsafe_code)]
 
+mod capacity;
 mod faults;
 mod model;
 mod paths;
 mod publisher;
 mod verifier;
+pub use capacity::BackupCapacityPlan;
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{FaultAction, FaultController, FaultPoint};
 pub use model::{BackupFile, BackupIo, BackupLimits, BackupManifest, BackupPlan, BackupSource};
@@ -16,8 +18,22 @@ pub use publisher::{publish_with_faults, publish_with_faults_and_io};
 pub use verifier::{BackupVerification, verify, verify_with_governor};
 
 pub const MANIFEST: &str = "BACKUP-MANIFEST.json";
+pub const DEFAULT_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
 const TEMPORARY: &str = "BACKUP-MANIFEST.json.tmp";
 use cognivium_common::StableError;
+
+pub fn validate_backup_capacity_emergency_reserve_bytes(
+    bytes: u64,
+) -> cognivium_common::Result<()> {
+    if bytes == 0 {
+        return Err(StableError::new(
+            "BACKUP_CAPACITY_CONFIG",
+            "backup capacity emergency reserve must be nonzero",
+        ));
+    }
+    Ok(())
+}
+
 fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("BACKUP_CORRUPT", message)
 }

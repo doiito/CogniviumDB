@@ -61,9 +61,19 @@ fn publication_backup_every_boundary_error_and_unwind_preserves_source_and_parti
             let output = root.path().join("backup");
             let plan = plan(root.path());
             let controller = FaultController::default();
+            let governor = cognivium_resource_governor::DeviceIoGovernor::new(
+                cognivium_resource_governor::IoGovernorConfig::default(),
+            )
+            .unwrap();
+            let io = BackupIo::shared(
+                governor.clone(),
+                cognivium_resource_governor::IoContext::bulk(),
+            )
+            .with_capacity_emergency_reserve_bytes(1)
+            .unwrap();
             controller.arm(point, occurrence, action).unwrap();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                publish_with_faults(plan, &output, 7, 1, |_| Ok(()), controller.clone())
+                publish_with_faults_and_io(plan, &output, 7, 1, &io, |_| Ok(()), controller.clone())
             }));
             assert!(result.is_err() || result.unwrap().is_err());
             assert!(controller.was_triggered(), "{point:?}");
@@ -81,8 +91,62 @@ fn publication_backup_every_boundary_error_and_unwind_preserves_source_and_parti
                 published,
                 "{point:?}"
             );
+            assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
         }
     }
+}
+
+#[test]
+fn backup_capacity_rejects_before_namespace_mutation_and_retries_on_target_only() {
+    use cognivium_resource_governor::{DeviceIoGovernor, IoContext, IoGovernorConfig};
+
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("capacity-backup");
+    let source_io = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let destination_io = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let io = BackupIo::new(source_io.clone(), destination_io.clone(), IoContext::bulk())
+        .with_capacity_emergency_reserve_bytes(1)
+        .unwrap();
+    let available = u64::MAX;
+    let held_bytes = available - 1;
+    let held = destination_io
+        .reserve_capacity(available, held_bytes, 0)
+        .unwrap();
+    let rejected_plan = plan(root.path());
+    let source_before = fs::read(root.path().join("nested-deep-payload")).unwrap();
+    let error = publish_with_io(rejected_plan, &output, 7, 1, &io, |_| Ok(())).unwrap_err();
+    assert_eq!(error.code, "DEVICE_CAPACITY");
+    assert!(error.retryable);
+    assert!(!output.exists());
+    assert_eq!(
+        fs::read(root.path().join("nested-deep-payload")).unwrap(),
+        source_before
+    );
+    assert_eq!(source_io.snapshot().unwrap().capacity.observations, 0);
+    let rejected = destination_io.snapshot().unwrap().capacity;
+    assert_eq!(rejected.reserved_bytes, held_bytes);
+    assert_eq!(rejected.rejections, 1);
+
+    drop(held);
+    publish_with_io(plan(root.path()), &output, 7, 1, &io, |_| Ok(())).unwrap();
+    assert_eq!(verify(&output, &BackupLimits::default()).unwrap().bytes, 16);
+    let completed = destination_io.snapshot().unwrap().capacity;
+    assert_eq!(completed.reserved_bytes, 0);
+    assert_eq!(completed.admissions, 2);
+    assert_eq!(completed.rejections, 1);
+
+    let held = destination_io
+        .reserve_capacity(u64::MAX, u64::MAX - 1, 0)
+        .unwrap();
+    let before_conflict = destination_io.snapshot().unwrap().capacity;
+    assert_eq!(
+        publish_with_io(plan(root.path()), &output, 7, 1, &io, |_| Ok(()))
+            .unwrap_err()
+            .code,
+        "BACKUP_EXISTS"
+    );
+    assert_eq!(destination_io.snapshot().unwrap().capacity, before_conflict);
+    drop(held);
 }
 
 #[test]
@@ -142,6 +206,22 @@ fn governed_backup_separates_device_roles_and_preserves_exact_bytes() {
     );
     assert_eq!(source_bulk.metadata_admitted_total, 0);
     assert!(destination_bulk.metadata_admitted_total > 0);
+    let filesystem = cognivium_resource_governor::filesystem_capacity(root.path()).unwrap();
+    let expected_capacity = BackupCapacityPlan::new(
+        [0, 16],
+        2,
+        usize::try_from(manifest_bytes).unwrap(),
+        filesystem.allocation_unit_bytes,
+    )
+    .unwrap();
+    assert_eq!(
+        destination.capacity.last_required_bytes,
+        expected_capacity.requested_bytes
+    );
+    assert_eq!(
+        destination.capacity.last_emergency_reserve_bytes,
+        DEFAULT_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES
+    );
 
     let verifier_io = DeviceIoGovernor::new(IoGovernorConfig {
         max_inflight_operations: 1,

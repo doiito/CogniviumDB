@@ -145,6 +145,7 @@ pub struct DatabaseConfig {
     pub index_artifact_max_file_bytes: u64,
     pub index_artifact_max_generation_bytes: u64,
     pub index_artifact_emergency_reserve_bytes: u64,
+    pub backup_capacity_emergency_reserve_bytes: u64,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
     #[cfg(feature = "fault-injection")]
@@ -166,6 +167,8 @@ impl DatabaseConfig {
             index_artifact_max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
             index_artifact_max_generation_bytes: DEFAULT_MAX_ARTIFACT_GENERATION_BYTES,
             index_artifact_emergency_reserve_bytes: DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES,
+            backup_capacity_emergency_reserve_bytes:
+                cognivium_backup_local::DEFAULT_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES,
             #[cfg(feature = "fault-injection")]
             wal_faults: None,
             #[cfg(feature = "fault-injection")]
@@ -567,6 +570,10 @@ impl Database {
 
     pub fn open_with_runtime(config: DatabaseConfig, runtime: DatabaseRuntime) -> Result<Self> {
         config.wal.validate().map_err(wal::map_error)?;
+        cognivium_backup_local::validate_backup_capacity_emergency_reserve_bytes(
+            config.backup_capacity_emergency_reserve_bytes,
+        )
+        .map_err(resource_error)?;
         config.storage.validate().map_err(storage_error)?;
         config.recovery.validate()?;
         index_resources::validate_index_memory_resource_config(&config)?;

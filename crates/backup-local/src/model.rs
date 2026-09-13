@@ -1,4 +1,7 @@
-use crate::{MANIFEST, TEMPORARY, corrupt, limit, paths};
+use crate::{
+    DEFAULT_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES, MANIFEST, TEMPORARY, corrupt, limit, paths,
+    validate_backup_capacity_emergency_reserve_bytes,
+};
 use cognivium_common::{Digest, Result};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use serde::{
@@ -107,6 +110,7 @@ pub struct BackupIo {
     source: DeviceIoGovernor,
     destination: DeviceIoGovernor,
     context: IoContext,
+    capacity_emergency_reserve_bytes: u64,
 }
 
 impl BackupIo {
@@ -119,6 +123,7 @@ impl BackupIo {
             source,
             destination,
             context,
+            capacity_emergency_reserve_bytes: DEFAULT_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES,
         }
     }
 
@@ -136,6 +141,16 @@ impl BackupIo {
 
     pub fn context(&self) -> IoContext {
         self.context
+    }
+
+    pub fn with_capacity_emergency_reserve_bytes(mut self, bytes: u64) -> Result<Self> {
+        validate_backup_capacity_emergency_reserve_bytes(bytes)?;
+        self.capacity_emergency_reserve_bytes = bytes;
+        Ok(self)
+    }
+
+    pub fn capacity_emergency_reserve_bytes(&self) -> u64 {
+        self.capacity_emergency_reserve_bytes
     }
 }
 impl BackupPlan {

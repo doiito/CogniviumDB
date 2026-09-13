@@ -420,6 +420,15 @@ fn backup_uses_destination_domain_for_copy_and_validation() {
     )
     .unwrap();
     db.ingest("tenant-split", "split-write", input()).unwrap();
+    let before = db.metrics().unwrap();
+    let source_capacity_before = before
+        .device_io_registry
+        .devices
+        .iter()
+        .find(|entry| entry.identity.as_str() == "source-device")
+        .unwrap()
+        .io
+        .capacity;
     db.backup(&destination.path().join("snapshot")).unwrap();
     let metrics = db.metrics().unwrap();
     assert_eq!(metrics.device_io_registry.registered_devices, 2);
@@ -438,8 +447,71 @@ fn backup_uses_destination_domain_for_copy_and_validation() {
     assert!(source.io.classes[&IoClass::Bulk].completed_bytes_total > 0);
     assert!(destination.io.classes[&IoClass::Bulk].completed_bytes_total > 0);
     assert!(destination.io.classes[&IoClass::Bulk].metadata_admitted_total > 0);
+    assert_eq!(source.io.capacity, source_capacity_before);
+    assert_eq!(destination.io.capacity.admissions, 1);
+    assert_eq!(destination.io.capacity.observations, 1);
     for snapshot in [&source.io, &destination.io] {
         assert_eq!(snapshot.inflight_operations, 0);
         assert_eq!(snapshot.inflight_bytes, 0);
     }
+}
+
+#[test]
+fn backup_capacity_rejection_is_pre_namespace_retryable_and_keeps_database_ready() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = DatabaseConfig::new(root.path().join("database"));
+    config.backup_capacity_emergency_reserve_bytes = 1;
+    let db = Database::open(config).unwrap();
+    db.ingest("tenant-capacity", "capacity-write", input())
+        .unwrap();
+    let before = db.metrics().unwrap();
+    let available = u64::MAX;
+    let held_bytes = available - 1;
+    let held = db
+        .resource_governor
+        .device_io()
+        .reserve_capacity(available, held_bytes, 0)
+        .unwrap();
+    let output = root.path().join("snapshot");
+    assert!(matches!(
+        db.backup(&output),
+        Err(Error::Backpressure { code, .. }) if code == "DEVICE_CAPACITY"
+    ));
+    assert!(!output.exists());
+    assert!(db.is_ready());
+    let rejected = db.metrics().unwrap();
+    assert_eq!(rejected.commit_seq, before.commit_seq);
+    assert_eq!(rejected.storage_head, before.storage_head);
+    assert_eq!(rejected.wal.head, before.wal.head);
+    assert_eq!(
+        rejected.resource_governor.device_io.capacity.reserved_bytes,
+        held_bytes
+    );
+
+    drop(held);
+    let manifest = db.backup(&output).unwrap();
+    assert_eq!(manifest.commit_seq, before.commit_seq);
+    assert!(cognivium_backup_local::verify(&output, &Default::default()).is_ok());
+    assert_eq!(
+        db.metrics()
+            .unwrap()
+            .resource_governor
+            .device_io
+            .capacity
+            .reserved_bytes,
+        0
+    );
+}
+
+#[test]
+fn zero_backup_capacity_reserve_rejects_before_database_directory_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("database");
+    let mut config = DatabaseConfig::new(&directory);
+    config.backup_capacity_emergency_reserve_bytes = 0;
+    assert!(matches!(
+        Database::open(config),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(!directory.exists());
 }

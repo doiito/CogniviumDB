@@ -79,6 +79,8 @@ mod cli_tests {
             "2199023255552",
             "--index-artifact-emergency-reserve-bytes",
             "805306368",
+            "--backup-capacity-emergency-reserve-bytes",
+            "671088640",
             "--wal-capacity-emergency-reserve-bytes",
             "536870912",
             "--paged-vector-query-memory-bytes",
@@ -120,6 +122,7 @@ mod cli_tests {
             2_199_023_255_552
         );
         assert_eq!(config.index_artifact_emergency_reserve_bytes, 805_306_368);
+        assert_eq!(config.backup_capacity_emergency_reserve_bytes, 671_088_640);
         assert_eq!(config.wal.capacity_emergency_reserve_bytes, 536_870_912);
         let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
@@ -331,6 +334,31 @@ mod cli_tests {
             cognivium_wal::WalConfig::default()
         );
     }
+
+    #[test]
+    fn backup_capacity_emergency_reserve_is_explicit_and_nonzero() {
+        for (reserve, valid) in [(805_306_368_u64, true), (1, true), (0, false)] {
+            let cli = Cli::try_parse_from([
+                "cogniviumd",
+                "verify",
+                "--data-dir",
+                "unused",
+                "--backup-capacity-emergency-reserve-bytes",
+                &reserve.to_string(),
+            ])
+            .unwrap();
+            let Command::Verify { data_dir, storage } = cli.command else {
+                unreachable!()
+            };
+            let config = database_config(data_dir, &storage);
+            assert_eq!(config.backup_capacity_emergency_reserve_bytes, reserve);
+            assert_eq!(
+                cognivium_backup_local::validate_backup_capacity_emergency_reserve_bytes(reserve)
+                    .is_ok(),
+                valid
+            );
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -406,6 +434,12 @@ struct StorageTuning {
         default_value_t = 1024_u64 * 1024 * 1024
     )]
     index_artifact_emergency_reserve_bytes: u64,
+    #[arg(
+        long,
+        env = "COGNIVIUM_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES",
+        default_value_t = 1024_u64 * 1024 * 1024
+    )]
+    backup_capacity_emergency_reserve_bytes: u64,
     #[arg(
         long,
         env = "COGNIVIUM_PAGED_VECTOR_QUERY_MEMORY_BYTES",
@@ -769,6 +803,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 index_artifact_max_file_bytes = storage.index_artifact_max_file_bytes,
                 index_artifact_max_generation_bytes = storage.index_artifact_max_generation_bytes,
                 index_artifact_emergency_reserve_bytes = storage.index_artifact_emergency_reserve_bytes,
+                backup_capacity_emergency_reserve_bytes = storage.backup_capacity_emergency_reserve_bytes,
                 wal_capacity_emergency_reserve_bytes = storage.wal_capacity_emergency_reserve_bytes,
                 paged_vector_query_memory_bytes = storage.paged_vector_query_memory_bytes,
                 paged_fulltext_query_memory_bytes = storage.paged_fulltext_query_memory_bytes,
@@ -846,6 +881,7 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.index_artifact_max_file_bytes = tuning.index_artifact_max_file_bytes;
     config.index_artifact_max_generation_bytes = tuning.index_artifact_max_generation_bytes;
     config.index_artifact_emergency_reserve_bytes = tuning.index_artifact_emergency_reserve_bytes;
+    config.backup_capacity_emergency_reserve_bytes = tuning.backup_capacity_emergency_reserve_bytes;
     config.resources.paged_vector_query_memory_hard_bytes = tuning.paged_vector_query_memory_bytes;
     config.resources.paged_fulltext_query_memory_hard_bytes =
         tuning.paged_fulltext_query_memory_bytes;

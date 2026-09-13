@@ -1,5 +1,7 @@
 use crate::{
-    BackupFile, BackupIo, BackupManifest, BackupPlan, MANIFEST, TEMPORARY, corrupt,
+    BackupFile, BackupIo, BackupManifest, BackupPlan, MANIFEST, TEMPORARY,
+    capacity::BackupCapacityPlan,
+    corrupt,
     faults::{FaultPoint as P, Hooks},
     governed_io_error, io_error, limit, paths,
 };
@@ -8,7 +10,7 @@ use cognivium_common::{
     stream_io::{blake3_copy_exact, blake3_read_exact},
 };
 use cognivium_resource_governor::{
-    IoContext,
+    IoContext, filesystem_capacity,
     stream_io::{GovernedReader, GovernedWriter, metadata_operation, metadata_result_operation},
 };
 use std::{
@@ -104,6 +106,16 @@ fn publish_inner(
     }
     let parent = paths::parent(output)?;
     paths::directory_chain(parent)?;
+    match fs::symlink_metadata(output) {
+        Ok(_) => {
+            return Err(StableError::new(
+                "BACKUP_EXISTS",
+                "backup output already exists; use a new destination",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error(error)),
+    }
     let directories = paths::directories(plan.sources.keys(), &plan.limits)?;
     // Preflight exact encoded size with fixed-width placeholder digests, before creating output.
     let provisional = BackupManifest {
@@ -130,6 +142,7 @@ fn publish_inner(
         remaining: plan.limits.max_manifest_bytes,
     };
     serde_json::to_writer_pretty(&mut budget, &provisional).map_err(|e| limit(e.to_string()))?;
+    let exact_manifest_bytes = plan.limits.max_manifest_bytes - budget.remaining;
     drop(provisional);
     for source in plan.sources.values() {
         if paths::regular(&source.source)?
@@ -141,6 +154,19 @@ fn publish_inner(
             return Err(corrupt("backup source changed length before copying"));
         }
     }
+    let filesystem =
+        metadata_result_operation(destination_io, context, || filesystem_capacity(parent))?;
+    let capacity_plan = BackupCapacityPlan::new(
+        plan.sources.values().map(|source| source.bytes),
+        directories.len(),
+        exact_manifest_bytes,
+        filesystem.allocation_unit_bytes,
+    )?;
+    let _capacity = destination_io.reserve_capacity(
+        filesystem.available_bytes,
+        capacity_plan.requested_bytes,
+        io.capacity_emergency_reserve_bytes(),
+    )?;
     metadata_result_operation(destination_io, context, || {
         paths::create_directory(output).map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {

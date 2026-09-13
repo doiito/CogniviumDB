@@ -35,7 +35,9 @@ impl Database {
             self.resource_governor.device_io().clone(),
             destination_io,
             cognivium_resource_governor::IoContext::bulk(),
-        );
+        )
+        .with_capacity_emergency_reserve_bytes(self.config.backup_capacity_emergency_reserve_bytes)
+        .map_err(resource_error)?;
         let seq = self.state.read().map_err(lock_error)?.commit_seq;
         let (wal_files, wal_snapshot) = {
             let wal = self.wal.lock().map_err(lock_error)?;
@@ -204,6 +206,11 @@ fn add_source(
 fn backup_error(error: StableError) -> Error {
     if error.code == "BACKUP_EXISTS" {
         Error::Conflict(error.message)
+    } else if error.retryable {
+        Error::Backpressure {
+            code: error.code,
+            message: error.message,
+        }
     } else {
         Error::Corruption {
             offset: 0,
