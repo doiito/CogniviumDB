@@ -14,6 +14,7 @@ use cognivium_resource_governor::stream_io::{
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use uuid::Uuid;
 
+use crate::faults::{FaultPoint, Hooks};
 use crate::{SortPlan, busy, corrupt, invalid, io_error, limit};
 
 pub(crate) const WORKSPACE_PREFIX: &str = ".cognivium-sort-";
@@ -71,6 +72,7 @@ struct ScratchRootInner {
     governor: DeviceIoGovernor,
     limits: ScratchLimits,
     gate: ExclusiveGate,
+    hooks: Hooks,
 }
 
 /// One process-local capability for a scratch root. The database owner must
@@ -83,6 +85,25 @@ pub(crate) struct ScratchPermit(ExclusivePermit);
 
 impl ScratchRoot {
     pub fn open(root: &Path, governor: DeviceIoGovernor, limits: ScratchLimits) -> Result<Self> {
+        Self::open_with_hooks(root, governor, limits, Hooks::default())
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_fault_controller(
+        root: &Path,
+        governor: DeviceIoGovernor,
+        limits: ScratchLimits,
+        controller: crate::FaultController,
+    ) -> Result<Self> {
+        Self::open_with_hooks(root, governor, limits, Hooks { controller })
+    }
+
+    fn open_with_hooks(
+        root: &Path,
+        governor: DeviceIoGovernor,
+        limits: ScratchLimits,
+        hooks: Hooks,
+    ) -> Result<Self> {
         let limits = limits.validate()?;
         validate_root(root, &governor)?;
         let canonical = metadata_operation(&governor, IoContext::maintenance(), || {
@@ -96,6 +117,7 @@ impl ScratchRoot {
             governor,
             limits,
             gate: ExclusiveGate::default(),
+            hooks,
         })))
     }
 
@@ -116,6 +138,7 @@ impl ScratchRoot {
         let removed = scan_root(self, context, true)?;
         if removed.workspaces > 0 {
             sync_directory(&self.0.root, &self.0.governor, context)?;
+            self.hit(FaultPoint::ReconcileRootSynced)?;
         }
         Ok(ScratchReconcileReport {
             validation_passes: 1,
@@ -138,6 +161,15 @@ impl ScratchRoot {
         &self.0.governor
     }
 
+    pub(crate) fn hit(&self, point: FaultPoint) -> Result<()> {
+        self.0.hooks.hit(point)
+    }
+
+    pub(crate) fn sync_root(&self, context: IoContext) -> Result<()> {
+        sync_directory(&self.0.root, &self.0.governor, context)?;
+        self.hit(FaultPoint::WorkspaceRootSynced)
+    }
+
     pub(crate) fn create_workspace_directory(&self, id: Uuid) -> Result<PathBuf> {
         let path = self
             .0
@@ -147,6 +179,7 @@ impl ScratchRoot {
             let mut builder = fs::DirBuilder::new();
             builder.mode(0o700).create(&path)
         })?;
+        self.hit(FaultPoint::WorkspaceCreated)?;
         Ok(path)
     }
 
@@ -162,15 +195,20 @@ impl ScratchRoot {
                 .mode(0o600)
                 .open(&temporary)
         })?;
+        self.hit(FaultPoint::OwnerTemporaryCreated)?;
         let mut writer = GovernedWriter::new(file, self.0.governor.clone(), context);
         writer.write_all(&bytes).map_err(io_error)?;
         writer.flush().map_err(io_error)?;
+        self.hit(FaultPoint::OwnerWritten)?;
         let file = writer.into_inner();
         metadata_operation(&self.0.governor, context, || file.sync_all())?;
+        self.hit(FaultPoint::OwnerFileSynced)?;
         metadata_operation(&self.0.governor, context, || {
             fs::rename(&temporary, &final_path)
         })?;
-        sync_directory(directory, &self.0.governor, context)
+        self.hit(FaultPoint::OwnerInstalled)?;
+        sync_directory(directory, &self.0.governor, context)?;
+        self.hit(FaultPoint::OwnerDirectorySynced)
     }
 }
 
@@ -232,7 +270,9 @@ fn scan_root(root: &ScratchRoot, context: IoContext, remove: bool) -> Result<Sca
                 .checked_add(workspace_entries)
                 .ok_or_else(|| limit("external sort workspace entry count overflows"))?;
             if remove {
+                root.hit(FaultPoint::BeforeReconcileWorkspaceRemove)?;
                 metadata_operation(governor, context, || fs::remove_dir_all(&entry.path))?;
+                root.hit(FaultPoint::ReconcileWorkspaceRemoved)?;
             }
         }
         if finished {

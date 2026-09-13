@@ -1,6 +1,6 @@
 # ADR-0118：外排临时状态逐持久化边界故障认证
 
-- 状态：Accepted，待实现验证后转为 Implemented
+- 状态：Implemented；双架构与物理介质认证开放
 - 日期：2026-09-13
 - 关联：ADR-0115、ADR-0116、ADR-0117；HDD 最终设计第 13、14、17 节
 
@@ -68,4 +68,4 @@ testkit 和注入符号。
 3. 未知或损坏 reserved workspace 继续 fail-closed，故障注入不得放宽验证；
 4. 默认构建不含 testkit/控制器，生产 profile 保持 `panic=abort`；
 5. 同一提交在 x86-64 与 ARM64 运行 correctness/process 矩阵，才可关闭双架构门禁；
-6. 只有上层 epoch-2 进程退出矩阵也逐边界通过后，ADR-0117 的迁移故障门禁才可关闭。
+6. 上层 epoch-2 进程退出矩阵也必须逐边界通过，不能只用组件测试外推业务恢复。

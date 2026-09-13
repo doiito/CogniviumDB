@@ -212,6 +212,134 @@ fn legacy_copy(source: &Path, target: &Path, persisted: u64, conflict: bool) {
     storage.flush_delta().unwrap();
 }
 
+#[cfg(feature = "fault-injection")]
+const MIGRATION_FAULT_CHILD: &str = "COGNIVIUM_MIGRATION_FAULT_CHILD";
+#[cfg(feature = "fault-injection")]
+const MIGRATION_FAULT_ROOT: &str = "COGNIVIUM_MIGRATION_FAULT_ROOT";
+#[cfg(feature = "fault-injection")]
+const MIGRATION_FAULT_INDEX: &str = "COGNIVIUM_MIGRATION_FAULT_INDEX";
+
+#[cfg(feature = "fault-injection")]
+fn migration_fault_config(
+    path: &Path,
+    point: cognivium_external_sort::FaultPoint,
+) -> DatabaseConfig {
+    let controller = cognivium_external_sort::FaultController::default();
+    controller
+        .arm(point, 1, cognivium_external_sort::FaultAction::Exit)
+        .unwrap();
+    let mut config = DatabaseConfig::new(path);
+    config.projection_migration.sort_policy.run_memory_bytes = 64 * 1024;
+    config
+        .projection_migration
+        .sort_policy
+        .maximum_records_per_run = 1;
+    config.projection_migration.sort_policy.fan_in = 2;
+    config.projection_migration.sort_policy.io_buffer_bytes = 4 * 1024;
+    config.projection_migration.scratch_fault_controller = Some(controller);
+    config
+}
+
+#[cfg(feature = "fault-injection")]
+fn leave_projection_scratch_orphan(path: &Path) {
+    use cognivium_external_sort::{
+        ExternalSorter, ScratchLimits, ScratchRoot, SortPlan, SortPolicy, SortRecord, SourceShape,
+    };
+    use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
+
+    let scratch = ScratchRoot::open(
+        &path.join("projection-scratch"),
+        DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap(),
+        ScratchLimits::default(),
+    )
+    .unwrap();
+    let shape = SourceShape {
+        records: 1,
+        key_bytes: 1,
+        value_bytes: 1,
+        maximum_key_bytes: 1,
+        maximum_value_bytes: 1,
+    };
+    let plan = SortPlan::build(shape, SortPolicy::default()).unwrap();
+    let memory =
+        cognivium_common::SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize);
+    let mut sorter = ExternalSorter::create(&scratch, plan, &memory, 0).unwrap();
+    sorter
+        .push(SortRecord::new(vec![1], vec![2]).unwrap())
+        .unwrap();
+    std::mem::forget(sorter.finish().unwrap());
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn epoch2_process_exit_at_every_sort_and_reconcile_boundary_recovers() {
+    use std::process::Command;
+
+    use cognivium_external_sort::FaultPoint;
+
+    if let Some(mode) = std::env::var_os(MIGRATION_FAULT_CHILD) {
+        let index = std::env::var(MIGRATION_FAULT_INDEX)
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let point = if mode == "sort" {
+            FaultPoint::SORT_MUTATIONS[index]
+        } else {
+            FaultPoint::RECONCILE_MUTATIONS[index]
+        };
+        let root = std::env::var_os(MIGRATION_FAULT_ROOT).unwrap();
+        let _ = Database::open(migration_fault_config(Path::new(&root), point));
+        std::process::exit(91);
+    }
+
+    let source = tempfile::Builder::new()
+        .prefix(".cognivium-migration-fault-source-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let source_db = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    let expected_claim = populate(&source_db);
+    drop(source_db);
+
+    let run_case = |mode: &str, index: usize| {
+        let target = tempfile::Builder::new()
+            .prefix(".cognivium-migration-fault-target-")
+            .tempdir_in(std::env::current_dir().unwrap())
+            .unwrap();
+        legacy_copy(source.path(), target.path(), 2, false);
+        if mode == "reconcile" {
+            leave_projection_scratch_orphan(target.path());
+        }
+        let status = Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(
+                "engine::authority::tests::epoch2_process_exit_at_every_sort_and_reconcile_boundary_recovers",
+            )
+            .arg("--nocapture")
+            .env(MIGRATION_FAULT_CHILD, mode)
+            .env(MIGRATION_FAULT_ROOT, target.path())
+            .env(MIGRATION_FAULT_INDEX, index.to_string())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(86), "{mode}[{index}]");
+
+        let db = Database::open(DatabaseConfig::new(target.path())).unwrap();
+        assert_history(&db, &expected_claim);
+        assert!(!needs_migration(&db.storage, 5).unwrap());
+        assert!(
+            fs::read_dir(target.path().join("projection-scratch"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    };
+    for index in 0..FaultPoint::SORT_MUTATIONS.len() {
+        run_case("sort", index);
+    }
+    for index in 0..FaultPoint::RECONCILE_MUTATIONS.len() {
+        run_case("reconcile", index);
+    }
+}
+
 #[test]
 fn record_only_base_run_and_wal_tail_migrate_all_history_idempotently() {
     let source = tempfile::tempdir().unwrap();

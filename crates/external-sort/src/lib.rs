@@ -5,12 +5,16 @@
 //! Business domains own key/value encoding and duplicate semantics. This
 //! crate owns checked planning, scratch integrity and bounded merge mechanics.
 
+mod faults;
 mod format;
 mod merge;
 mod namespace;
 mod plan;
 mod workspace;
 
+pub use faults::FaultPoint;
+#[cfg(any(test, feature = "fault-injection"))]
+pub use faults::{FaultAction, FaultController};
 pub use format::{RunReader, RunWriter, SortRecord, StreamingRunWriter};
 pub use namespace::{ScratchLimits, ScratchReconcileReport, ScratchRoot};
 pub use plan::{DuplicatePolicy, SortPlan, SortPolicy, SourceShape};

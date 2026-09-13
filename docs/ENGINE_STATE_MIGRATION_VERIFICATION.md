@@ -1,12 +1,12 @@
 # Engine State 磁盘权威迁移验证记录
 
-状态：ADR-0113 的领域拆分和对象安全读取端口完成；ADR-0114 已批准 Knowledge 权威投影/迁移设计并完成 Observation、Evidence、Claim 在线原子投影；ADR-0115 的共通受治 external-sort 执行层和崩溃 orphan 协调 capability 完成；ADR-0116 的 epoch-2 两阶段有界历史迁移、Engine startup 接入和 source coverage proof 已实现；ADR-0117 的冻结计划/shape/耗时快照已公开。逐边界故障矩阵、上层全量切读、scoped I/O 与硬件认证仍开放。
+状态：ADR-0113 的领域拆分和对象安全读取端口完成；ADR-0114 已批准 Knowledge 权威投影/迁移设计并完成 Observation、Evidence、Claim 在线原子投影；ADR-0115 的共通受治 external-sort 执行层和崩溃 orphan 协调 capability 完成；ADR-0116 的 epoch-2 两阶段有界历史迁移、Engine startup 接入和 source coverage proof 已实现；ADR-0117 的冻结计划/shape/耗时快照已公开；ADR-0118 的共通外排逐持久化边界 Error/unwind/exit 矩阵及上层 epoch-2 逐点进程退出恢复已实现。全量切读、scoped I/O 与硬件认证仍开放。
 
 日期：2026-09-13
 
 ## 已完成边界
 
-组合根中的单体 `State` 已迁入 `engine/state/`，并按一致性与生命周期拆为 Knowledge、Semantic、Resource、Delivery、Catalog 五个数据所有权模块。生产、测试和基准调用点都显式选择领域；`engine.rs` 不再声明业务集合，当前为 904 行；迁移执行再拆为 `migration/mod.rs`、`event.rs` 与 `physical.rs`，均低于 400 行，继续满足单文件低于 3,000 行硬门禁。
+组合根中的单体 `State` 已迁入 `engine/state/`，并按一致性与生命周期拆为 Knowledge、Semantic、Resource、Delivery、Catalog 五个数据所有权模块。生产、测试和基准调用点都显式选择领域；`engine.rs` 不再声明业务集合，当前为 907 行；迁移执行再拆为 `migration/mod.rs`、`event.rs` 与 `physical.rs`，均低于 400 行，继续满足单文件低于 3,000 行硬门禁。
 
 本切片没有改变结构字段类型、默认值、锁、提交顺序、WAL/Storage 字节、恢复顺序、索引 watermark 或公开 API。它只建立后续逐域替换为 authority repository 的源码边界。因此没有伪造内存性能改进，也没有把现有全历史恢复标记为有界。
 
@@ -26,7 +26,11 @@ ADR-0115 进一步冻结可复用受治 external sort 合同，其独立 `cogniv
 
 ADR-0116 已将该 capability 接入数据库写锁内的启动流程：WAL/recovery pack 验证后、迁移源读取前创建同根真实目录并回收受管 orphan。恢复首遍在既有 proof 中统计 event shape/source digest，固定源再扫描生成 identity event；A 按 domain/identity/commit 排序，常量 identity 状态机重建 Resource/Observation/Evidence/Claim 版本与 closure；B 按物理 key/commit 排序，通过 owned iterator 交给 `augment_history`，coverage 与对象在同一 Manifest 中发布。强制多 run/multi-pass 的持久当前目录测试覆盖 review→promotion、Evidence/Claim、资源释放、scratch 清空与幂等重开。
 
-当前仍未覆盖每个 create/write/sync/rename/open/remove 位置的 Error/unwind/exit 矩阵。reader 为“验证全 run 后再返回记录”，因此 merge/visit 存在安全优先的双遍顺序读；在物理 HDD 的 30 对消融证明完成前不以虚拟盘结果降低验证或默认启用异步 I/O。epoch-2 核心执行已实现，但其生产认证仍保持开放。
+ADR-0118 已在共通外排层加入非默认、编译期隔离的逐持久化边界故障能力。13 个排序边界覆盖 workspace/root、owner temporary/write/file-sync/rename/directory-sync、run create/write/file-sync/verify 和旧 run 删除前后；3 个 reconcile 边界覆盖删除前后和根目录同步。Error 与 unwind 的 32 个 case 均断言恰好命中、资源释放、orphan 收敛和同根确定性重做；16 个独立子进程逐点 `exit(86)` 后由父进程完成相同恢复。默认依赖图不启用控制器，`Drop` 不执行可 panic hook，未知/损坏 workspace 的先证后删规则未放宽。
+
+同一控制器已经通过仅测试配置接入真实 `Database::open`。上层 16-case 子进程矩阵的每个 case 都构造 epoch-1 record-only Base、checkpoint 2 和 WAL tail 3～5，在13个排序/归并边界或3个启动回收边界之一 `exit(86)`；父进程重开后验证 Resource/Observation/Evidence/Claim 全历史、epoch-2 source coverage、scratch 清空和幂等结果。由此关闭迁移逻辑崩溃门禁；故障 capability 仍不进入默认构建。
+
+reader 为“验证全 run 后再返回记录”，因此 merge/visit 存在安全优先的双遍顺序读；在物理 HDD 的 30 对消融证明完成前不以虚拟盘结果降低验证或默认启用异步 I/O。epoch-2 的逻辑执行与崩溃恢复已实现，但介质性能和双架构生产认证仍保持开放。
 
 ADR-0117 增加低频、一次安装的 `ProjectionMigrationStats`：区分未迁移与已完成迁移，报告 source head/rescan、A/B `SourceShape`、architecture-stable plan digest、initial run/merge pass/live-file、各阶段 memory/scratch/final 上界、pipeline 同时上界与 wall time。该快照不在逐 event 热循环加锁，不包含路径、tenant、对象 ID 或 payload；健康重开不会继承上一个进程的瞬时迁移统计。计划上界不冒充实际物理 I/O，scoped application/设备字节和队列服务时间仍是开放项。
 
@@ -36,7 +40,8 @@ ADR-0117 增加低频、一次安装的 `ProjectionMigrationStats`：区分未�
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`：通过。
 - `cargo test --workspace --all-features authority::tests`：通过；覆盖端口对象安全/替换实现、本地有限扫描、快照 pin、历史迁移、Knowledge 在线 object/closure、磁盘前任、覆盖/closure/object 损坏与存储落后 fail-closed。
 - `cargo test --workspace --all-features`：通过；覆盖所有 workspace 单元、集成、进程故障、WAL/恢复包/checkpoint/backup、HTTP/SDK 和文档测试，需显式持久报告或旧 writer 的测试按既有约定 ignored。
-- `cargo test -p cognivium-external-sort` 及 strict Clippy：通过；15 项 unit 加 1 项独立进程测试覆盖 plan/format/golden/损坏、精确容量、持久工作目录、多轮归并、二阶段 transform、跨 run 重复、资源拒绝/释放、owner marker、先证后删和 `exit(86)` 后重做。
+- `cargo test -p cognivium-external-sort --all-features` 及 strict Clippy：通过；16 项 unit、32-case Error/unwind 矩阵、16-case 独立 exit 矩阵和既有进程 orphan 测试覆盖 plan/format/golden/损坏、精确容量、持久工作目录、多轮归并、二阶段 transform、跨 run 重复、资源拒绝/释放、owner marker、先证后删和同根重做。
+- `cargo test --lib --features fault-injection engine::authority::tests::epoch2_process_exit_at_every_sort_and_reconcile_boundary_recovers -- --exact --test-threads=1`：通过；真实旧 coverage/checkpoint/WAL tail 在全部16个持久化边界退出后均恢复四域历史并发布一致 coverage。
 - `scripts/check-architecture.sh`：通过；48 个受保护 handler 仍满足 pre-body 授权，依赖方向、安全核心和源码行数门禁通过。
 - `scripts/check-formal-docs.sh`：通过。
 - `git diff --check`：通过。
@@ -50,7 +55,7 @@ ADR-0117 增加低频、一次安装的 `ProjectionMigrationStats`：区分未�
 
 - 在现有 Resource/Claim 对象安全读取端口之上补齐 batch/history/range/stream sink 与其余 durable domain，继续禁止无界结果集合。
 - 继续投影 Memory、语义文档/派生行、Audit、Outbox 与控制 Catalog；在原生双架构执行已固定的 epoch-2 coverage/event/physical golden，并补齐全历史 oracle。
-- 补齐 epoch-2 两阶段迁移逐 I/O Error/unwind/独立进程退出矩阵与 scoped logical/physical I/O 指标，并完成双遍验证 I/O 消融和物理 HDD 性能门禁。
+- 补齐 scoped logical/physical I/O 指标，并完成双遍验证 I/O 消融和物理 HDD 性能门禁；已完成的故障矩阵须进入 x86-64/ARM64 同提交 CI。
 - 查询复核、TTL、Outbox、索引 build/rebuild 和 verify 不再读取全历史 Engine 集合。
 - record codec 在 decode 前提供 architecture-stable peak/retained plan；State 窗口和 compiled generation 由进程父预算治理，所有准入位于 WAL 前。
 - 恢复只协调 storage watermark 之后的 tail，再从磁盘 bootstrap 有界 control window；超内存数据库可 open/query/write/checkpoint。

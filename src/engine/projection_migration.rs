@@ -56,6 +56,8 @@ pub struct ProjectionMigrationConfig {
     pub scratch_limits: ScratchLimits,
     pub sort_policy: SortPolicy,
     pub startup_deadline_millis: u64,
+    #[cfg(feature = "fault-injection")]
+    pub scratch_fault_controller: Option<cognivium_external_sort::FaultController>,
 }
 
 impl Default for ProjectionMigrationConfig {
@@ -66,6 +68,8 @@ impl Default for ProjectionMigrationConfig {
             scratch_limits: ScratchLimits::default(),
             sort_policy: SortPolicy::default(),
             startup_deadline_millis: 60 * 60 * 1_000,
+            #[cfg(feature = "fault-injection")]
+            scratch_fault_controller: None,
         }
     }
 }
@@ -121,6 +125,18 @@ impl ProjectionMigrationRuntime {
             .map_err(resource_error)?;
         let path = data_dir.join(SCRATCH_DIRECTORY);
         create_data_directory(&path, resources.device_io(), IoContext::maintenance())?;
+        #[cfg(feature = "fault-injection")]
+        let scratch = match &config.scratch_fault_controller {
+            Some(controller) => ScratchRoot::open_with_fault_controller(
+                &path,
+                resources.device_io().clone(),
+                config.scratch_limits,
+                controller.clone(),
+            ),
+            None => ScratchRoot::open(&path, resources.device_io().clone(), config.scratch_limits),
+        }
+        .map_err(integration_corruption)?;
+        #[cfg(not(feature = "fault-injection"))]
         let scratch =
             ScratchRoot::open(&path, resources.device_io().clone(), config.scratch_limits)
                 .map_err(integration_corruption)?;

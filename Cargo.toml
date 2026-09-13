@@ -119,7 +119,7 @@ path = "src/bin/cognivium-columnar-storage-bench.rs"
 
 [features]
 default = []
-fault-injection = ["cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection"]
+fault-injection = ["cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection"]
 
 [dependencies]
 axum = "0.8.9"

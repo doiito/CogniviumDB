@@ -8,6 +8,7 @@ use cognivium_resource_governor::stream_io::{
 };
 use cognivium_resource_governor::{DeviceCapacityPermit, DeviceIoGovernor, IoContext};
 
+use crate::faults::FaultPoint;
 use crate::merge::merge_all;
 use crate::namespace::{ScratchPermit, sync_directory};
 use crate::{
@@ -44,6 +45,7 @@ pub(crate) struct RunMeta {
 
 #[derive(Debug)]
 pub(crate) struct OwnedWorkspace {
+    scratch: ScratchRoot,
     root: PathBuf,
     directory: PathBuf,
     plan: SortPlan,
@@ -91,7 +93,7 @@ impl OwnedWorkspace {
         )?;
         let id = uuid::Uuid::now_v7();
         let directory = scratch.create_workspace_directory(id)?;
-        if let Err(error) = sync_directory(root, &governor, context) {
+        if let Err(error) = scratch.sync_root(context) {
             let _ = metadata_operation(&governor, context, || fs::remove_dir(&directory));
             let _ = sync_directory(root, &governor, context);
             return Err(error);
@@ -102,6 +104,7 @@ impl OwnedWorkspace {
             return Err(error);
         }
         Ok(Self {
+            scratch: scratch.clone(),
             root: root.to_owned(),
             directory,
             plan,
@@ -150,6 +153,7 @@ impl OwnedWorkspace {
                     .create_new(true)
                     .open(&path)
             })?;
+            self.workspace_hit(FaultPoint::RunCreated)?;
             let mut buffer = Vec::new();
             buffer
                 .try_reserve_exact(self.plan.policy.io_buffer_bytes)
@@ -161,8 +165,10 @@ impl OwnedWorkspace {
             produce(&mut writer)?;
             let (borrowed, _, _) = writer.finish()?;
             let governed = borrowed.finish().map_err(io_error)?;
+            self.workspace_hit(FaultPoint::RunWritten)?;
             let file = governed.into_inner();
             metadata_operation(&self.governor, self.context, || file.sync_all())?;
+            self.workspace_hit(FaultPoint::RunFileSynced)?;
             let bytes = metadata_operation(&self.governor, self.context, || {
                 fs::metadata(&path).map(|metadata| metadata.len())
             })?;
@@ -180,6 +186,7 @@ impl OwnedWorkspace {
                 last_source_ordinal,
             };
             self.verify_run(&run)?;
+            self.workspace_hit(FaultPoint::RunVerified)?;
             self.live_files = next_live;
             self.live_bytes = next_bytes;
             Ok(run)
@@ -212,7 +219,9 @@ impl OwnedWorkspace {
     }
 
     pub(crate) fn remove_run(&mut self, run: &RunMeta) -> Result<()> {
+        self.workspace_hit(FaultPoint::BeforeRunRemove)?;
         metadata_operation(&self.governor, self.context, || fs::remove_file(&run.path))?;
+        self.workspace_hit(FaultPoint::RunRemoved)?;
         self.live_files = self
             .live_files
             .checked_sub(1)
@@ -222,6 +231,10 @@ impl OwnedWorkspace {
             .checked_sub(run.bytes)
             .ok_or_else(|| corrupt("external sort live byte accounting underflow"))?;
         Ok(())
+    }
+
+    fn workspace_hit(&self, point: FaultPoint) -> Result<()> {
+        self.scratch.hit(point)
     }
 
     fn extend_for_pipeline(
