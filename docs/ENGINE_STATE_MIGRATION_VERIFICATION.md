@@ -1,6 +1,6 @@
 # Engine State 磁盘权威迁移验证记录
 
-状态：ADR-0113 的设计和行为保持型领域拆分完成；磁盘权威、完整资源治理与硬件认证仍开放。
+状态：ADR-0113 的设计、行为保持型领域拆分及首个对象安全读取端口完成；其余领域磁盘权威、完整资源治理与硬件认证仍开放。
 
 日期：2026-09-13
 
@@ -10,10 +10,15 @@
 
 本切片没有改变结构字段类型、默认值、锁、提交顺序、WAL/Storage 字节、恢复顺序、索引 watermark 或公开 API。它只建立后续逐域替换为 authority repository 的源码边界。因此没有伪造内存性能改进，也没有把现有全历史恢复标记为有界。
 
+提交 `fbf5a49` 增加对象安全的 `AuthorityRepository` 与 `AuthorityReadSnapshot` 端口。Resource 点查、Resource 搜索的索引候选复核/有界权威扫描以及 Claim 当前/历史列表不再构造本地快照实现；它们只依赖 snapshot capability。首个本地 adapter 继续复用既有 MVCC object projection、固定 snapshot pin、closure 校验和有界最小逻辑 ID 保留，不引入第二套格式或旁路权威。
+
+端口不暴露文件、页、BTree/HashMap 或 codec 类型。结果方法只返回单对象或 caller 给定 `limit` 的集合；Resource 过滤器是对象安全、不可保留的 `FnMut` 调用方能力。合同测试以独立空 Provider 经 `&dyn AuthorityRepository` 和 `Box<dyn AuthorityReadSnapshot>` 动态分派，证明替换实现不必依赖本地布局；本地 adapter 测试同时证明状态型过滤器、逻辑排序和结果上限。该切片只覆盖已经投影的 Resource/Claim，不能外推为所有 durable domain 已完成。
+
 ## 软件验证
 
 - `cargo check --workspace --all-features`：通过。
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`：通过。
+- `cargo test --workspace --all-features authority::tests`：通过；13 项覆盖端口对象安全/替换实现、本地有限扫描、快照 pin、历史迁移、覆盖/closure/object 损坏与存储落后 fail-closed。
 - `cargo test --workspace --all-features`：通过；覆盖所有 workspace 单元、集成、进程故障、WAL/恢复包/checkpoint/backup、HTTP/SDK 和文档测试，需显式持久报告或旧 writer 的测试按既有约定 ignored。
 - `scripts/check-architecture.sh`：通过；48 个受保护 handler 仍满足 pre-body 授权，依赖方向、安全核心和源码行数门禁通过。
 - `scripts/check-formal-docs.sh`：通过。
@@ -24,7 +29,7 @@
 
 ## 开放硬门禁
 
-- 为所有 durable domain 补齐 point/batch/history/range/stream authority port，禁止无界结果集合。
+- 在现有 Resource/Claim 对象安全读取端口之上补齐 batch/history/range/stream sink 与其余 durable domain，继续禁止无界结果集合。
 - 将 Observation、Evidence、Memory、语义文档/派生行、Audit、Outbox 与控制 Catalog 投影到现有 MVCC authority，并完成旧库幂等迁移。
 - 查询复核、TTL、Outbox、索引 build/rebuild 和 verify 不再读取全历史 Engine 集合。
 - record codec 在 decode 前提供 architecture-stable peak/retained plan；State 窗口和 compiled generation 由进程父预算治理，所有准入位于 WAL 前。

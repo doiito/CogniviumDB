@@ -1,6 +1,6 @@
 # CogniviumDB Production Preview 架构设计
 
-存储组件点查采用 [ADR-0044](adr/0044-mvcc-point-selection-before-payload-reads.md)：通过数据库级完整工作集 admission 选择整行 cache 或先完成 MVCC 的 deferred point；超预算路径先读取所有候选头部，最后只物化 winner。[ADR-0045](adr/0045-logical-object-authority-and-history-migration.md) 将 Resource/Claim 逻辑版本、关闭边界、覆盖标记与 durable record 同批发布。Resource 点查/搜索和 Claim 当前/历史列表在 Engine read guard 内捕获固定文件快照，释放 guard 后读文件；逐行核对物理 commit/type/schema 与 payload 身份，存储落后或损坏不得回退内存。历史增补复用流式 multi-Base writer、完整性验证、Manifest 原子切换与 lease 回收。
+存储组件点查采用 [ADR-0044](adr/0044-mvcc-point-selection-before-payload-reads.md)：通过数据库级完整工作集 admission 选择整行 cache 或先完成 MVCC 的 deferred point；超预算路径先读取所有候选头部，最后只物化 winner。[ADR-0045](adr/0045-logical-object-authority-and-history-migration.md) 将 Resource/Claim 逻辑版本、关闭边界、覆盖标记与 durable record 同批发布。Resource 点查/搜索和 Claim 当前/历史列表经对象安全的 repository/read-snapshot 端口，在 Engine read guard 内捕获固定 snapshot capability，释放 guard 后读权威存储；上层不感知文件、页、容器或 codec，本地 adapter 逐行核对物理 commit/type/schema 与 payload 身份，存储落后或损坏不得回退内存。历史增补复用流式 multi-Base writer、完整性验证、Manifest 原子切换与 lease 回收。
 
 [ADR-0046](adr/0046-shared-memtable-snapshots-and-retained-memory.md) 将活跃 memtable 改为不可变共享 AVL：捕获快照只复制 root 引用，更新只构建平衡路径；有序 owned cursor 供 scan、freeze、checkpoint 和历史迁移逐行消费。lazy row 持有 payload 及其 RAII reservation，只有胜出行才物化。一个数据库的所有新旧 memtable、快照和行句柄共享 retained allocation 硬预算，不能通过 flush 或迁移重置额度。
 

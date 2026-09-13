@@ -28,7 +28,7 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0112](docs/adr/0112-parent-governed-recovery-proof-memory.md)继续把恢复 proof 的页目录、digest page 和可复用 8 KiB 规范化缓冲接入同一进程父池。prefix/WAL tail 两表和 open/checkpoint 复核共享单一 capability，页 allocation 前动态准入，竞争失败可重试且 drop 后两级账本归零；配置不能容纳派生 child 时在建目录前失败。1～262,144 条目的持久 ext4 30 对消融通过校准后的 wall/当前线程 CPU 门禁；[验证记录](docs/RECOVERY_PROOF_MEMORY_VERIFICATION.md)保留首次不合理微比例门禁的失败证据，并继续开放物理 HDD、完整 Engine State/cgroup 与当前提交原生 ARM64 门禁。
 
-[ADR-0113](docs/adr/0113-disk-authoritative-engine-state.md)定义 Engine State 从全历史内存视图迁往磁盘 authority 的模块、端口、提交、恢复和资源合同。首个行为保持切片已把 State 按 Knowledge、Semantic、Resource、Delivery、Catalog 拆为独立模块并迁移全部调用点；[验证记录](docs/ENGINE_STATE_MIGRATION_VERIFICATION.md)明确该重构尚不等于磁盘化或超内存认证，逐域投影、流式读取、父预算、真实 HDD 与双原生门禁继续开放。
+[ADR-0113](docs/adr/0113-disk-authoritative-engine-state.md)定义 Engine State 从全历史内存视图迁往磁盘 authority 的模块、端口、提交、恢复和资源合同。首个行为保持切片已把 State 按 Knowledge、Semantic、Resource、Delivery、Catalog 拆为独立模块并迁移全部调用点；随后增加对象安全、Provider-neutral 的 repository/snapshot capability，使 Resource 点查/搜索复核和 Claim 列表只依赖有界权威读取端口，本地文件快照成为可替换 adapter。[验证记录](docs/ENGINE_STATE_MIGRATION_VERIFICATION.md)明确这些重构尚不等于所有领域磁盘化或超内存认证，逐域投影、流式 sink、父预算、真实 HDD 与双原生门禁继续开放。
 
 ## 快速开始
 
