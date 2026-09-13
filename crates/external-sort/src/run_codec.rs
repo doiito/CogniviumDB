@@ -32,7 +32,7 @@ impl RunCodecKey {
         Self::new(key.id, key.version)
     }
 
-    const fn page_key(self) -> PageCodecKey {
+    pub(crate) const fn page_key(self) -> PageCodecKey {
         PageCodecKey::new(self.id, self.version)
     }
 }
@@ -50,7 +50,7 @@ pub enum RunCompression {
 }
 
 impl RunCompression {
-    pub fn validate(self, runtime: Option<&PageCodecRuntime>) -> Result<Self> {
+    pub(crate) fn validate_declaration(self) -> Result<Self> {
         match self {
             Self::Raw => Ok(self),
             Self::Adaptive {
@@ -59,6 +59,10 @@ impl RunCompression {
                 minimum_savings_bps,
             } => {
                 if codec == RunCodecKey::raw()
+                    || codec.id == 0
+                    || codec.version == 0
+                    || probe.id == 0
+                    || probe.version == 0
                     || minimum_savings_bps == 0
                     || minimum_savings_bps > MAXIMUM_SAVINGS_BPS
                 {
@@ -66,6 +70,16 @@ impl RunCompression {
                         "adaptive run codec policy is outside bounded limits",
                     ));
                 }
+                Ok(self)
+            }
+        }
+    }
+
+    pub fn validate(self, runtime: Option<&PageCodecRuntime>) -> Result<Self> {
+        self.validate_declaration()?;
+        match self {
+            Self::Raw => Ok(self),
+            Self::Adaptive { codec, probe, .. } => {
                 let runtime = runtime.ok_or_else(|| {
                     invalid("adaptive run compression requires an explicit codec runtime")
                 })?;

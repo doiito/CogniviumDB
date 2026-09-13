@@ -370,6 +370,11 @@ impl ExternalSorter {
         emergency_reserve_bytes: u64,
     ) -> Result<Self> {
         let plan = plan.validate()?;
+        if plan.policy.run_compression != crate::RunCompression::Raw {
+            return Err(invalid(
+                "adaptive external sort requires an explicit codec runtime",
+            ));
+        }
         let memory_bytes = usize::try_from(plan.maximum_operation_memory_bytes)
             .map_err(|_| limit("external sort memory plan exceeds address space"))?;
         let reservation = memory.reserve(memory_bytes)?;
@@ -1038,6 +1043,24 @@ mod tests {
         assert!(ExternalSorter::create(&scratch, plan, &insufficient, 0).is_err());
         assert!(fs::read_dir(root.path()).unwrap().next().is_none());
         assert_eq!(insufficient.usage().used, 0);
+
+        let adaptive_plan = SortPlan::build(
+            shape(&records),
+            SortPolicy {
+                run_compression: crate::RunCompression::Adaptive {
+                    codec: crate::RunCodecKey::lz4_fast(),
+                    probe: cognivium_page_codec::CompressionProbeKey::sampled_correlation(),
+                    minimum_savings_bps: 1_250,
+                },
+                ..SortPolicy::default()
+            },
+        )
+        .unwrap();
+        let adaptive_memory =
+            SharedMemoryBudget::new(adaptive_plan.maximum_operation_memory_bytes as usize);
+        assert!(ExternalSorter::create(&scratch, adaptive_plan, &adaptive_memory, 0).is_err());
+        assert_eq!(adaptive_memory.usage().used, 0);
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
 
         let memory = SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize);
         let mut sorter = ExternalSorter::create(&scratch, plan, &memory, 0).unwrap();

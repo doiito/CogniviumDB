@@ -5,6 +5,7 @@
 //! Business domains own key/value encoding and duplicate semantics. This
 //! crate owns checked planning, scratch integrity and bounded merge mechanics.
 
+mod admission;
 mod block_format;
 mod faults;
 mod format;
@@ -17,6 +18,7 @@ mod run_codec;
 mod telemetry;
 mod workspace;
 
+pub use admission::ExternalSortAdmissionPlan;
 pub use faults::FaultPoint;
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{FaultAction, FaultController};

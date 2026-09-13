@@ -2,7 +2,7 @@ use cognivium_common::{Digest, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::run_block::RUN_BLOCK_HEADER_BYTES;
-use crate::{invalid, limit};
+use crate::{RunCompression, invalid, limit};
 
 const MIN_RUN_MEMORY_BYTES: usize = 64 * 1024;
 const MAX_RUN_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
@@ -68,6 +68,7 @@ pub struct SortPolicy {
     pub maximum_merge_passes: u16,
     pub io_buffer_bytes: usize,
     pub run_block_bytes: u32,
+    pub run_compression: RunCompression,
     pub output_batch_rows: u16,
     pub duplicate_policy: DuplicatePolicy,
 }
@@ -82,6 +83,7 @@ impl Default for SortPolicy {
             maximum_merge_passes: 16,
             io_buffer_bytes: 256 * 1024,
             run_block_bytes: 256 * 1024,
+            run_compression: RunCompression::Raw,
             output_batch_rows: 256,
             duplicate_policy: DuplicatePolicy::Identical,
         }
@@ -270,6 +272,7 @@ impl SortPlan {
 }
 
 fn validate_policy(policy: SortPolicy) -> Result<()> {
+    policy.run_compression.validate_declaration()?;
     if !(MIN_RUN_MEMORY_BYTES..=MAX_RUN_MEMORY_BYTES).contains(&policy.run_memory_bytes)
         || policy.maximum_records_per_run == 0
         || !(2..=64).contains(&policy.fan_in)

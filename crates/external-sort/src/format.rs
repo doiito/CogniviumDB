@@ -668,7 +668,7 @@ mod tests {
         assert_eq!(first, encode(&records, plan));
         assert_eq!(
             blake3::hash(&first).to_hex().to_string(),
-            "8adb065d549b9f656c4cbdec61927e277d58ece52c3c5cfef430d0d502f1ac97"
+            "a101bbd39f97c5c0f57aa238714a72c677230b120f2f7ce5af031e4ec6ca8240"
         );
         assert_eq!(
             first.len() as u64,
