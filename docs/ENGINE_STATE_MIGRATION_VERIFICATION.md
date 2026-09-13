@@ -20,12 +20,15 @@ ADR-0114 先固定 Knowledge 对象键、版本/closure、coverage epoch、受�
 
 当前 coverage 仍是 epoch 1，只证明原 Resource/Claim 域。在受治的 validated-record external migration、domain/source digest 和原子 epoch-2 发布落地前，打开旧库仍不能宣称 Observation/Evidence 历史覆盖完整。
 
+ADR-0115 进一步冻结可复用受治 external sort 合同，其独立 `cognivium-external-sort` crate 已完成 checked source/policy plan 和 architecture-stable run codec 基础层。run 使用固定字节序、plan digest、count、首尾 key digest、每记录 IEEE CRC 和整 body BLAKE3；reader 先扫全部 body 核对长度、排序、CRC、digest 和 fence，通过后才允许返回第一条记录。固定 golden digest、截断/尾随/多层损坏、伪造 plan 和边界测试已通过。受治 staging/capacity owner、固定 fan-in heap merge、进程退出清理和 Knowledge projector 尚未接入，因此此基础切片不使 epoch-2 状态变为完成。
+
 ## 软件验证
 
 - `cargo check --workspace --all-features`：通过。
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`：通过。
 - `cargo test --workspace --all-features authority::tests`：通过；覆盖端口对象安全/替换实现、本地有限扫描、快照 pin、历史迁移、Knowledge 在线 object/closure、磁盘前任、覆盖/closure/object 损坏与存储落后 fail-closed。
 - `cargo test --workspace --all-features`：通过；覆盖所有 workspace 单元、集成、进程故障、WAL/恢复包/checkpoint/backup、HTTP/SDK 和文档测试，需显式持久报告或旧 writer 的测试按既有约定 ignored。
+- `cargo test -p cognivium-external-sort` 及 strict Clippy：通过；6 项 plan/format/golden/损坏基础测试已纳入上述全 workspace 回归。
 - `scripts/check-architecture.sh`：通过；48 个受保护 handler 仍满足 pre-body 授权，依赖方向、安全核心和源码行数门禁通过。
 - `scripts/check-formal-docs.sh`：通过。
 - `git diff --check`：通过。
@@ -39,6 +42,7 @@ ADR-0114 先固定 Knowledge 对象键、版本/closure、coverage epoch、受�
 
 - 在现有 Resource/Claim 对象安全读取端口之上补齐 batch/history/range/stream sink 与其余 durable domain，继续禁止无界结果集合。
 - 完成 Observation/Evidence/Claim 的 epoch-2 受治有界外排迁移和 domain/source coverage proof；继续投影 Memory、语义文档/派生行、Audit、Outbox 与控制 Catalog。
+- 在已验证 run codec 上完成 external-sort 的 memory/capacity/I/O workspace、固定 fan-in merge、重复策略、故障/退出清理和物理 HDD 性能门禁。
 - 查询复核、TTL、Outbox、索引 build/rebuild 和 verify 不再读取全历史 Engine 集合。
 - record codec 在 decode 前提供 architecture-stable peak/retained plan；State 窗口和 compiled generation 由进程父预算治理，所有准入位于 WAL 前。
 - 恢复只协调 storage watermark 之后的 tail，再从磁盘 bootstrap 有界 control window；超内存数据库可 open/query/write/checkpoint。

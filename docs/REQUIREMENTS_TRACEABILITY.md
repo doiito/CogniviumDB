@@ -12,7 +12,7 @@ ADR-0110 的[WAL 命名空间验证](WAL_NAMESPACE_VERIFICATION.md)进一步覆�
 
 ADR-0111 的[WAL 恢复内存验证](WAL_RECOVERY_MEMORY_VERIFICATION.md)将 reader buffer、原始 frame payload 和 compatibility collection 接入进程 retained-memory 父池；首遍 proof、二遍 replay、verify、backup 与 checkpoint 共用同一 capability，逐 frame reservation 随唯一 owner 保留。128 B～1 MiB 四组各 30 对持久虚拟 ext4 warm A/B 的内存守恒及 wall/CPU P95 门槛通过；physical I/O 为零，且 Engine State、解码后完整 record collection、物理 HDD cold 与当前提交原生 ARM64 仍为 Partial。
 
-ADR-0113 的[Engine State 迁移验证](ENGINE_STATE_MIGRATION_VERIFICATION.md)先固定磁盘权威最终边界，并完成行为保持型领域拆分：组合根不再拥有单体业务集合，Knowledge、Semantic、Resource、Delivery、Catalog 分属独立模块。Resource/Claim 查询随后切换到对象安全、Provider-neutral 的 repository/snapshot capability。ADR-0114 再固定 Knowledge 对象/closure、epoch coverage、受治有界外排和 HDD/CPU 边界，并已将 Observation、Evidence、Claim 的在线写入纳入 DurableRecord 同批原子投影；promotion 和 Resource/Claim transition 前任均从固定磁盘快照读取。该证据仍不关闭 epoch-2 旧库迁移、上层全量切读、全历史内存恢复、超内存/cgroup、物理 HDD 和双原生认证。
+ADR-0113 的[Engine State 迁移验证](ENGINE_STATE_MIGRATION_VERIFICATION.md)先固定磁盘权威最终边界，并完成行为保持型领域拆分：组合根不再拥有单体业务集合，Knowledge、Semantic、Resource、Delivery、Catalog 分属独立模块。Resource/Claim 查询随后切换到对象安全、Provider-neutral 的 repository/snapshot capability。ADR-0114 再固定 Knowledge 对象/closure、epoch coverage、受治有界外排和 HDD/CPU 边界，并已将 Observation、Evidence、Claim 的在线写入纳入 DurableRecord 同批原子投影；promotion 和 Resource/Claim transition 前任均从固定磁盘快照读取。ADR-0115 的共通 external-sort crate 已交付 checked plan 与带固定 golden digest、每记录 CRC、整 run digest/fence 的先验后读 codec，但 workspace/merge/Knowledge 集成尚未完成。该证据仍不关闭 epoch-2 旧库迁移、上层全量切读、全历史内存恢复、超内存/cgroup、物理 HDD 和双原生认证。
 
 ## 功能验收
 
