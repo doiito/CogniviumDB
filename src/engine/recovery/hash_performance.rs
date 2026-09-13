@@ -1,9 +1,13 @@
 use super::*;
+use cognivium_common::stream_io::DigestWriter;
 use cognivium_testkit::benchmark::{
     command, distribution, paired_change_ci95, report_from_env, write_report,
 };
 use serde_json::json;
-use std::{hint::black_box, io::BufWriter};
+use std::{
+    hint::black_box,
+    io::{BufWriter, Write},
+};
 
 fn digest(record: &DurableRecord, capacity: usize) -> ([u8; 32], u64) {
     let mut sink = DigestWriter::default();
