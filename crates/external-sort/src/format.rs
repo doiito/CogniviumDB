@@ -1,9 +1,11 @@
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use cognivium_common::checksum;
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Deadline, Result, StableError};
 
-use crate::plan::{RECORD_PREFIX_CRC_BYTES, RUN_FOOTER_BYTES, RUN_HEADER_BYTES};
+use crate::plan::{
+    RECORD_OWNER_ENVELOPE_BYTES, RECORD_PREFIX_CRC_BYTES, RUN_FOOTER_BYTES, RUN_HEADER_BYTES,
+};
 use crate::{SortPlan, corrupt, invalid, io_error, limit};
 
 const HEADER_MAGIC: &[u8; 8] = b"CGXSRUN1";
@@ -13,19 +15,60 @@ const FOOTER_BYTES: usize = RUN_FOOTER_BYTES as usize;
 const HEADER_CRC_OFFSET: usize = HEADER_BYTES - 4;
 const FOOTER_CRC_OFFSET: usize = FOOTER_BYTES - 4;
 
+#[derive(Debug, Clone, Copy)]
+struct RunIntegrity {
+    records: u64,
+    body_bytes: u64,
+    first_key_digest: [u8; 32],
+    last_key_digest: [u8; 32],
+    body_digest: [u8; 32],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SortRecord {
-    pub key: Vec<u8>,
-    pub value: Vec<u8>,
+    pub(crate) key: Vec<u8>,
+    pub(crate) value: Vec<u8>,
 }
 
 impl SortRecord {
+    /// Builds a record with exact-capacity owned fields so caller-side spare
+    /// capacity cannot escape the sort plan's memory accounting contract.
+    pub fn new(key: Vec<u8>, value: Vec<u8>) -> Result<Self> {
+        if key.is_empty() {
+            return Err(invalid("sort record key must be nonempty"));
+        }
+        Ok(Self {
+            key: key.into_boxed_slice().into_vec(),
+            value: value.into_boxed_slice().into_vec(),
+        })
+    }
+
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    pub fn value(&self) -> &[u8] {
+        &self.value
+    }
+
+    pub fn into_parts(self) -> (Vec<u8>, Vec<u8>) {
+        (self.key, self.value)
+    }
+
     pub fn encoded_bytes(&self) -> Result<u64> {
         u64::try_from(self.key.len())
             .ok()
             .and_then(|key| key.checked_add(self.value.len() as u64))
             .and_then(|bytes| bytes.checked_add(RECORD_PREFIX_CRC_BYTES))
             .ok_or_else(|| limit("sort record encoded size overflows"))
+    }
+
+    pub(crate) fn owned_memory_bytes(&self) -> Result<usize> {
+        self.key
+            .capacity()
+            .checked_add(self.value.capacity())
+            .and_then(|bytes| bytes.checked_add(RECORD_OWNER_ENVELOPE_BYTES as usize))
+            .ok_or_else(|| limit("sort record owned memory overflows"))
     }
 }
 
@@ -161,6 +204,110 @@ impl<W: Write> RunWriter<W> {
     }
 }
 
+/// Single-pass run writer for spill and merge output. It reserves the fixed
+/// header, streams the body, appends the footer, then backfills the header.
+#[derive(Debug)]
+pub struct StreamingRunWriter<W> {
+    inner: W,
+    plan: SortPlan,
+    records: u64,
+    body_bytes: u64,
+    first_key_digest: Option<[u8; 32]>,
+    last_key_digest: Option<[u8; 32]>,
+    previous_key: Option<Vec<u8>>,
+    body_digest: blake3::Hasher,
+}
+
+impl<W: Write + Seek> StreamingRunWriter<W> {
+    pub fn new(mut inner: W, plan: SortPlan) -> Result<Self> {
+        let plan = plan.validate()?;
+        inner.write_all(&[0_u8; HEADER_BYTES]).map_err(io_error)?;
+        Ok(Self {
+            inner,
+            plan,
+            records: 0,
+            body_bytes: 0,
+            first_key_digest: None,
+            last_key_digest: None,
+            previous_key: None,
+            body_digest: blake3::Hasher::new(),
+        })
+    }
+
+    pub fn push(&mut self, record: &SortRecord) -> Result<()> {
+        validate_record(self.plan, record)?;
+        if self.records >= self.plan.shape.records
+            || self
+                .previous_key
+                .as_ref()
+                .is_some_and(|previous| previous.as_slice() > record.key.as_slice())
+        {
+            return Err(invalid("streaming run exceeds its plan or is unordered"));
+        }
+        let key_len =
+            u32::try_from(record.key.len()).map_err(|_| limit("run key length exceeds u32"))?;
+        let value_len =
+            u32::try_from(record.value.len()).map_err(|_| limit("run value length exceeds u32"))?;
+        let mut prefix = [0_u8; 8];
+        prefix[..4].copy_from_slice(&key_len.to_le_bytes());
+        prefix[4..].copy_from_slice(&value_len.to_le_bytes());
+        let mut crc = checksum::Hasher::new();
+        crc.update(&prefix);
+        crc.update(&record.key);
+        crc.update(&record.value);
+        let crc = crc.finalize().to_le_bytes();
+        for bytes in [
+            prefix.as_slice(),
+            &record.key,
+            &record.value,
+            crc.as_slice(),
+        ] {
+            self.inner.write_all(bytes).map_err(io_error)?;
+            self.body_digest.update(bytes);
+        }
+        let key_digest = *blake3::hash(&record.key).as_bytes();
+        self.first_key_digest.get_or_insert(key_digest);
+        self.last_key_digest = Some(key_digest);
+        self.records = self
+            .records
+            .checked_add(1)
+            .ok_or_else(|| limit("streaming run record count overflows"))?;
+        self.body_bytes = self
+            .body_bytes
+            .checked_add(record.encoded_bytes()?)
+            .ok_or_else(|| limit("streaming run body bytes overflow"))?;
+        if self.body_bytes > self.plan.record_encoded_bytes {
+            return Err(limit("streaming run body exceeds its plan"));
+        }
+        self.previous_key = Some(record.key.clone());
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<(W, u64, u64)> {
+        let first = self
+            .first_key_digest
+            .ok_or_else(|| invalid("an empty streaming run cannot be published"))?;
+        let last = self
+            .last_key_digest
+            .expect("first and last are set together");
+        let footer = encode_footer(
+            self.records,
+            self.body_bytes,
+            first,
+            last,
+            *self.body_digest.finalize().as_bytes(),
+        );
+        self.inner.write_all(&footer).map_err(io_error)?;
+        self.inner.flush().map_err(io_error)?;
+        self.inner.seek(SeekFrom::Start(0)).map_err(io_error)?;
+        let header = encode_header(self.plan, self.records, self.body_bytes, first, last)?;
+        self.inner.write_all(&header).map_err(io_error)?;
+        self.inner.flush().map_err(io_error)?;
+        self.inner.seek(SeekFrom::End(0)).map_err(io_error)?;
+        Ok((self.inner, self.records, self.body_bytes))
+    }
+}
+
 #[derive(Debug)]
 pub struct RunReader<R> {
     inner: R,
@@ -172,7 +319,18 @@ pub struct RunReader<R> {
 }
 
 impl<R: Read + Seek> RunReader<R> {
-    pub fn open(mut inner: R, plan: SortPlan) -> Result<Self> {
+    pub fn open(inner: R, plan: SortPlan) -> Result<Self> {
+        Self::open_with_deadline(inner, plan, None)
+    }
+
+    pub fn open_with_deadline(
+        mut inner: R,
+        plan: SortPlan,
+        deadline: Option<Deadline>,
+    ) -> Result<Self> {
+        if let Some(deadline) = deadline {
+            deadline.check()?;
+        }
         let plan = plan.validate()?;
         let length = inner.seek(SeekFrom::End(0)).map_err(io_error)?;
         if length < RUN_HEADER_BYTES + RUN_FOOTER_BYTES {
@@ -199,11 +357,14 @@ impl<R: Read + Seek> RunReader<R> {
         verify_body(
             &mut inner,
             plan,
-            records,
-            body_bytes,
-            first_digest,
-            last_digest,
-            body_digest,
+            RunIntegrity {
+                records,
+                body_bytes,
+                first_key_digest: first_digest,
+                last_key_digest: last_digest,
+                body_digest,
+            },
+            deadline,
         )?;
         inner
             .seek(SeekFrom::Start(RUN_HEADER_BYTES))
@@ -350,11 +511,8 @@ fn decode_footer(
 fn verify_body<R: Read + Seek>(
     inner: &mut R,
     plan: SortPlan,
-    records: u64,
-    body_bytes: u64,
-    expected_first_digest: [u8; 32],
-    expected_last_digest: [u8; 32],
-    expected_body_digest: [u8; 32],
+    integrity: RunIntegrity,
+    deadline: Option<Deadline>,
 ) -> Result<()> {
     inner
         .seek(SeekFrom::Start(RUN_HEADER_BYTES))
@@ -364,12 +522,15 @@ fn verify_body<R: Read + Seek>(
     let mut previous: Option<Vec<u8>> = None;
     let mut first = None;
     let mut last = None;
-    for _ in 0..records {
+    for _ in 0..integrity.records {
+        if let Some(deadline) = deadline {
+            deadline.check()?;
+        }
         let (record, encoded, exact) = read_record_bytes(inner, plan)?;
         consumed = consumed
             .checked_add(encoded)
             .ok_or_else(|| corrupt("run verification byte count overflows"))?;
-        if consumed > body_bytes
+        if consumed > integrity.body_bytes
             || previous
                 .as_ref()
                 .is_some_and(|key| key.as_slice() > record.key.as_slice())
@@ -383,10 +544,10 @@ fn verify_body<R: Read + Seek>(
         last = Some(*blake3::hash(&record.key).as_bytes());
         previous = Some(record.key);
     }
-    if consumed != body_bytes
-        || digest.finalize().as_bytes() != &expected_body_digest
-        || first != Some(expected_first_digest)
-        || last != Some(expected_last_digest)
+    if consumed != integrity.body_bytes
+        || digest.finalize().as_bytes() != &integrity.body_digest
+        || first != Some(integrity.first_key_digest)
+        || last != Some(integrity.last_key_digest)
     {
         return Err(corrupt("run body count, digest or fences are invalid"));
     }
@@ -474,6 +635,24 @@ mod tests {
     use super::*;
     use crate::{DuplicatePolicy, SortPolicy, SourceShape};
 
+    #[test]
+    fn public_record_constructor_normalizes_owned_capacity() {
+        let mut key = Vec::with_capacity(4096);
+        key.extend_from_slice(b"key");
+        let mut value = Vec::with_capacity(8192);
+        value.extend_from_slice(b"value");
+        let record = SortRecord::new(key, value).unwrap();
+        assert_eq!(record.key(), b"key");
+        assert_eq!(record.value(), b"value");
+        assert_eq!(record.key.capacity(), record.key.len());
+        assert_eq!(record.value.capacity(), record.value.len());
+        assert_eq!(record.into_parts(), (b"key".to_vec(), b"value".to_vec()));
+        assert_eq!(
+            SortRecord::new(Vec::new(), Vec::new()).unwrap_err().code,
+            "EXTERNAL_SORT_INVALID"
+        );
+    }
+
     fn records() -> Vec<SortRecord> {
         vec![
             SortRecord {
@@ -546,7 +725,7 @@ mod tests {
         assert_eq!(first, encode(&records, plan));
         assert_eq!(
             blake3::hash(&first).to_hex().to_string(),
-            "9d7d318c1254090c33545f6f59dee2c9a4f6f1e47900e9a4b5360aea16ed17f3"
+            "82146c2c0c6361f9193b90f6b146d93ffb724817c9a69048900fdbd3458ea270"
         );
         assert_eq!(first.len() as u64, plan.maximum_final_bytes);
         let mut reader = RunReader::open(Cursor::new(first), plan).unwrap();
@@ -556,6 +735,16 @@ mod tests {
             actual.push(record);
         }
         assert_eq!(actual, records);
+
+        let cursor = Cursor::new(Vec::new());
+        let mut streaming = StreamingRunWriter::new(cursor, plan).unwrap();
+        for record in &records {
+            streaming.push(record).unwrap();
+        }
+        let (cursor, count, body_bytes) = streaming.finish().unwrap();
+        assert_eq!(count, records.len() as u64);
+        assert_eq!(body_bytes, plan.record_encoded_bytes);
+        assert_eq!(cursor.into_inner(), encode(&records, plan));
     }
 
     #[test]

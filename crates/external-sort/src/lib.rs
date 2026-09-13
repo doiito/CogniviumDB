@@ -6,10 +6,13 @@
 //! crate owns checked planning, scratch integrity and bounded merge mechanics.
 
 mod format;
+mod merge;
 mod plan;
+mod workspace;
 
-pub use format::{RunReader, RunWriter, SortRecord};
+pub use format::{RunReader, RunWriter, SortRecord, StreamingRunWriter};
 pub use plan::{DuplicatePolicy, SortPlan, SortPolicy, SourceShape};
+pub use workspace::{ExternalSorter, SortedOutput, SortedRecordVisitor};
 
 use cognivium_common::StableError;
 

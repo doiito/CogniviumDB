@@ -7,7 +7,10 @@ const MIN_RUN_MEMORY_BYTES: usize = 64 * 1024;
 const MAX_RUN_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
 const MIN_IO_BUFFER_BYTES: usize = 4 * 1024;
 const MAX_IO_BUFFER_BYTES: usize = 8 * 1024 * 1024;
-const RECORD_OWNER_ENVELOPE_BYTES: u64 = 96;
+pub(crate) const RECORD_OWNER_ENVELOPE_BYTES: u64 = 256;
+const MERGE_SOURCE_ENVELOPE_BYTES: u64 = 256;
+const RUN_META_ENVELOPE_BYTES: u64 = 512;
+const OPERATION_FIXED_ENVELOPE_BYTES: u64 = 4 * 1024;
 pub(crate) const RUN_HEADER_BYTES: u64 = 80;
 pub(crate) const RUN_FOOTER_BYTES: u64 = 128;
 pub(crate) const RECORD_PREFIX_CRC_BYTES: u64 = 12;
@@ -90,6 +93,7 @@ pub struct SortPlan {
     pub initial_runs: u32,
     pub merge_passes: u16,
     pub maximum_live_files: u32,
+    pub maximum_operation_memory_bytes: u64,
     pub maximum_scratch_bytes: u64,
     pub maximum_final_bytes: u64,
     pub namespace_objects: u32,
@@ -142,6 +146,32 @@ impl SortPlan {
             .ok_or_else(|| limit("live file plan overflows"))?;
         let maximum_live_files = u32::try_from(maximum_live_files_u64)
             .map_err(|_| limit("live file count exceeds address space"))?;
+        // One verified reader temporarily owns exact bytes plus decoded
+        // key/value/previous-key. The live merge heap then retains one decoded
+        // record per input. Keep this architecture-stable and conservative.
+        let merge_record_slots = u64::from(policy.fan_in.max(policy.output_batch_rows))
+            .checked_add(3)
+            .ok_or_else(|| limit("merge record slot plan overflows"))?;
+        let merge_memory = maximum_record_memory
+            .checked_mul(merge_record_slots)
+            .and_then(|bytes| {
+                u64::from(policy.fan_in)
+                    .checked_mul(MERGE_SOURCE_ENVELOPE_BYTES)
+                    .and_then(|sources| bytes.checked_add(sources))
+            })
+            .and_then(|bytes| bytes.checked_add(policy.io_buffer_bytes as u64))
+            .ok_or_else(|| limit("merge memory plan overflows"))?;
+        let spill_memory = (policy.run_memory_bytes as u64)
+            .checked_add(policy.io_buffer_bytes as u64)
+            .ok_or_else(|| limit("spill memory plan overflows"))?;
+        let metadata_memory = u64::from(maximum_live_files)
+            .checked_mul(RUN_META_ENVELOPE_BYTES)
+            .and_then(|bytes| bytes.checked_add(OPERATION_FIXED_ENVELOPE_BYTES))
+            .ok_or_else(|| limit("external sort metadata memory plan overflows"))?;
+        let maximum_operation_memory_bytes = spill_memory
+            .max(merge_memory)
+            .checked_add(metadata_memory)
+            .ok_or_else(|| limit("external sort operation memory plan overflows"))?;
         let namespace_objects = maximum_live_files
             .checked_add(1)
             .ok_or_else(|| limit("namespace object plan overflows"))?;
@@ -154,6 +184,7 @@ impl SortPlan {
             initial_runs,
             merge_passes,
             maximum_live_files,
+            maximum_operation_memory_bytes,
             maximum_scratch_bytes,
             maximum_final_bytes: run_bytes(record_encoded_bytes, u64::from(initial_runs != 0))?,
             namespace_objects,
@@ -245,6 +276,18 @@ mod tests {
         assert!(plan.merge_passes > 0);
         assert_eq!(plan.digest().unwrap(), plan.digest().unwrap());
         assert!(plan.maximum_scratch_bytes >= plan.maximum_final_bytes);
+        let maximum_record_memory = 32 + 128 + RECORD_OWNER_ENVELOPE_BYTES;
+        let merge_slots = u64::from(plan.policy.fan_in.max(plan.policy.output_batch_rows)) + 3;
+        let merge_memory = maximum_record_memory * merge_slots
+            + u64::from(plan.policy.fan_in) * MERGE_SOURCE_ENVELOPE_BYTES
+            + plan.policy.io_buffer_bytes as u64;
+        let spill_memory = plan.policy.run_memory_bytes as u64 + plan.policy.io_buffer_bytes as u64;
+        let metadata_memory = u64::from(plan.maximum_live_files) * RUN_META_ENVELOPE_BYTES
+            + OPERATION_FIXED_ENVELOPE_BYTES;
+        assert_eq!(
+            plan.maximum_operation_memory_bytes,
+            spill_memory.max(merge_memory) + metadata_memory
+        );
     }
 
     #[test]

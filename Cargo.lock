@@ -331,6 +331,8 @@ dependencies = [
  "cognivium-resource-governor",
  "serde",
  "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

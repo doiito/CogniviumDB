@@ -1,0 +1,638 @@
+use std::fs::{self, File, OpenOptions};
+use std::path::{Path, PathBuf};
+
+use cognivium_common::stream_io::BorrowedBufWriter;
+use cognivium_common::{Deadline, MemoryReservation, Result, SharedMemoryBudget};
+use cognivium_resource_governor::stream_io::{
+    GovernedReader, GovernedWriter, metadata_operation, metadata_result_operation,
+};
+use cognivium_resource_governor::{DeviceCapacityPermit, DeviceIoGovernor, IoContext};
+use uuid::Uuid;
+
+use crate::merge::merge_all;
+use crate::{
+    DuplicatePolicy, RunReader, SortPlan, SortRecord, StreamingRunWriter, corrupt, invalid,
+    io_error, limit,
+};
+
+pub type SortedRecordVisitor<'a> = dyn FnMut(&[SortRecord]) -> Result<bool> + 'a;
+
+#[derive(Debug, Clone)]
+pub(crate) struct RunMeta {
+    path: PathBuf,
+    bytes: u64,
+    pub(crate) first_source_ordinal: u64,
+    pub(crate) last_source_ordinal: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct OwnedWorkspace {
+    root: PathBuf,
+    directory: PathBuf,
+    plan: SortPlan,
+    governor: DeviceIoGovernor,
+    context: IoContext,
+    next_run: u64,
+    live_files: u32,
+    live_bytes: u64,
+    _capacity: DeviceCapacityPermit,
+}
+
+impl OwnedWorkspace {
+    fn create(
+        root: &Path,
+        plan: SortPlan,
+        governor: DeviceIoGovernor,
+        emergency_reserve_bytes: u64,
+    ) -> Result<Self> {
+        let context = IoContext::maintenance();
+        let metadata = metadata_operation(&governor, context, || fs::symlink_metadata(root))?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(invalid(
+                "external sort root must be an existing real directory",
+            ));
+        }
+        let filesystem = metadata_result_operation(&governor, context, || {
+            cognivium_resource_governor::filesystem_capacity(root)
+        })?;
+        let requested = capacity_upper(plan, filesystem.allocation_unit_bytes)?;
+        let capacity = governor.reserve_capacity(
+            filesystem.available_bytes,
+            requested,
+            emergency_reserve_bytes,
+        )?;
+        let directory = root.join(format!(".cognivium-sort-{}", Uuid::now_v7()));
+        metadata_operation(&governor, context, || fs::create_dir(&directory))?;
+        if let Err(error) = sync_directory(root, &governor, context) {
+            let _ = metadata_operation(&governor, context, || fs::remove_dir(&directory));
+            let _ = sync_directory(root, &governor, context);
+            return Err(error);
+        }
+        Ok(Self {
+            root: root.to_owned(),
+            directory,
+            plan,
+            governor,
+            context,
+            next_run: 0,
+            live_files: 0,
+            live_bytes: 0,
+            _capacity: capacity,
+        })
+    }
+
+    pub(crate) fn write_stream(
+        &mut self,
+        first_source_ordinal: u64,
+        last_source_ordinal: u64,
+        produce: impl FnOnce(
+            &mut StreamingRunWriter<BorrowedBufWriter<'_, GovernedWriter<File>>>,
+        ) -> Result<()>,
+    ) -> Result<RunMeta> {
+        if first_source_ordinal == 0 || first_source_ordinal > last_source_ordinal {
+            return Err(invalid("external run source ordinal range is invalid"));
+        }
+        let next_live = self
+            .live_files
+            .checked_add(1)
+            .ok_or_else(|| limit("external sort live file count overflows"))?;
+        if next_live > self.plan.maximum_live_files {
+            return Err(limit("external sort exceeded its live file plan"));
+        }
+        self.next_run = self
+            .next_run
+            .checked_add(1)
+            .ok_or_else(|| limit("external sort run identity exhausted"))?;
+        let path = self
+            .directory
+            .join(format!("run-{:020}.cgs", self.next_run));
+        let result = (|| {
+            let file = metadata_operation(&self.governor, self.context, || {
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+            })?;
+            let mut buffer = Vec::new();
+            buffer
+                .try_reserve_exact(self.plan.policy.io_buffer_bytes)
+                .map_err(|_| limit("external sort I/O buffer allocation failed"))?;
+            buffer.resize(self.plan.policy.io_buffer_bytes, 0);
+            let governed = GovernedWriter::new(file, self.governor.clone(), self.context);
+            let borrowed = BorrowedBufWriter::new(governed, &mut buffer).map_err(io_error)?;
+            let mut writer = StreamingRunWriter::new(borrowed, self.plan)?;
+            produce(&mut writer)?;
+            let (borrowed, _, _) = writer.finish()?;
+            let governed = borrowed.finish().map_err(io_error)?;
+            let file = governed.into_inner();
+            metadata_operation(&self.governor, self.context, || file.sync_all())?;
+            let bytes = metadata_operation(&self.governor, self.context, || {
+                fs::metadata(&path).map(|metadata| metadata.len())
+            })?;
+            let next_bytes = self
+                .live_bytes
+                .checked_add(bytes)
+                .ok_or_else(|| limit("external sort live bytes overflow"))?;
+            if next_bytes > self.plan.maximum_scratch_bytes {
+                return Err(limit("external sort exceeded its scratch byte plan"));
+            }
+            let run = RunMeta {
+                path: path.clone(),
+                bytes,
+                first_source_ordinal,
+                last_source_ordinal,
+            };
+            self.verify_run(&run)?;
+            self.live_files = next_live;
+            self.live_bytes = next_bytes;
+            Ok(run)
+        })();
+        if result.is_err() {
+            let _ = metadata_operation(&self.governor, self.context, || fs::remove_file(&path));
+        }
+        result
+    }
+
+    pub(crate) fn open_run(&self, run: &RunMeta) -> Result<RunReader<GovernedReader<File>>> {
+        let file = metadata_operation(&self.governor, self.context, || File::open(&run.path))?;
+        RunReader::open(
+            GovernedReader::new(file, self.governor.clone(), self.context),
+            self.plan,
+        )
+    }
+
+    fn verify_run(&self, run: &RunMeta) -> Result<()> {
+        let mut reader = self.open_run(run)?;
+        while reader.next_record()?.is_some() {}
+        let file = reader.into_inner().into_inner();
+        let bytes = metadata_operation(&self.governor, self.context, || {
+            file.metadata().map(|metadata| metadata.len())
+        })?;
+        if bytes != run.bytes {
+            return Err(corrupt("external run changed during verified open"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_run(&mut self, run: &RunMeta) -> Result<()> {
+        metadata_operation(&self.governor, self.context, || fs::remove_file(&run.path))?;
+        self.live_files = self
+            .live_files
+            .checked_sub(1)
+            .ok_or_else(|| corrupt("external sort live file accounting underflow"))?;
+        self.live_bytes = self
+            .live_bytes
+            .checked_sub(run.bytes)
+            .ok_or_else(|| corrupt("external sort live byte accounting underflow"))?;
+        Ok(())
+    }
+}
+
+impl Drop for OwnedWorkspace {
+    fn drop(&mut self) {
+        let _ = metadata_operation(&self.governor, self.context, || {
+            fs::remove_dir_all(&self.directory)
+        });
+        let _ = sync_directory(&self.root, &self.governor, self.context);
+    }
+}
+
+#[derive(Debug)]
+struct BufferedRecord {
+    ordinal: u64,
+    record: SortRecord,
+}
+
+#[derive(Debug)]
+pub struct ExternalSorter {
+    plan: SortPlan,
+    workspace: OwnedWorkspace,
+    buffer: Vec<BufferedRecord>,
+    buffer_bytes: usize,
+    runs: Vec<RunMeta>,
+    seen_records: u64,
+    seen_key_bytes: u64,
+    seen_value_bytes: u64,
+    maximum_key_bytes: u32,
+    maximum_value_bytes: u32,
+    _memory: MemoryReservation,
+}
+
+impl ExternalSorter {
+    pub fn create(
+        root: &Path,
+        plan: SortPlan,
+        memory: &SharedMemoryBudget,
+        governor: DeviceIoGovernor,
+        emergency_reserve_bytes: u64,
+    ) -> Result<Self> {
+        let plan = plan.validate()?;
+        let memory_bytes = usize::try_from(plan.maximum_operation_memory_bytes)
+            .map_err(|_| limit("external sort memory plan exceeds address space"))?;
+        let reservation = memory.reserve(memory_bytes)?;
+        let workspace = OwnedWorkspace::create(root, plan, governor, emergency_reserve_bytes)?;
+        Ok(Self {
+            plan,
+            workspace,
+            buffer: Vec::new(),
+            buffer_bytes: 0,
+            runs: Vec::new(),
+            seen_records: 0,
+            seen_key_bytes: 0,
+            seen_value_bytes: 0,
+            maximum_key_bytes: 0,
+            maximum_value_bytes: 0,
+            _memory: reservation,
+        })
+    }
+
+    pub fn push(&mut self, record: SortRecord) -> Result<()> {
+        let owned = record.owned_memory_bytes()?;
+        if owned > self.plan.policy.run_memory_bytes {
+            return Err(limit("one owned record exceeds run memory"));
+        }
+        if record.key.capacity() > self.plan.shape.maximum_key_bytes as usize
+            || record.value.capacity() > self.plan.shape.maximum_value_bytes as usize
+        {
+            return Err(limit(
+                "sort record capacity exceeds its architecture-stable source shape",
+            ));
+        }
+        let next_records = self
+            .seen_records
+            .checked_add(1)
+            .ok_or_else(|| limit("external sort source record count overflows"))?;
+        let next_key_bytes = self
+            .seen_key_bytes
+            .checked_add(record.key.len() as u64)
+            .ok_or_else(|| limit("external sort source key bytes overflow"))?;
+        let next_value_bytes = self
+            .seen_value_bytes
+            .checked_add(record.value.len() as u64)
+            .ok_or_else(|| limit("external sort source value bytes overflow"))?;
+        if next_records > self.plan.shape.records
+            || next_key_bytes > self.plan.shape.key_bytes
+            || next_value_bytes > self.plan.shape.value_bytes
+            || record.key.is_empty()
+            || record.key.len() > self.plan.shape.maximum_key_bytes as usize
+            || record.value.len() > self.plan.shape.maximum_value_bytes as usize
+        {
+            return Err(limit("external sort source exceeds its frozen shape"));
+        }
+        let next_buffer_bytes = self
+            .buffer_bytes
+            .checked_add(owned)
+            .ok_or_else(|| limit("external sort buffer bytes overflow"))?;
+        if !self.buffer.is_empty()
+            && (next_buffer_bytes > self.plan.policy.run_memory_bytes
+                || self.buffer.len() >= self.plan.policy.maximum_records_per_run as usize)
+        {
+            self.spill()?;
+        }
+        self.buffer
+            .try_reserve_exact(1)
+            .map_err(|_| limit("external sort record slot allocation failed"))?;
+        self.buffer_bytes = self
+            .buffer_bytes
+            .checked_add(owned)
+            .ok_or_else(|| limit("external sort buffer bytes overflow"))?;
+        self.seen_records = next_records;
+        self.seen_key_bytes = next_key_bytes;
+        self.seen_value_bytes = next_value_bytes;
+        self.maximum_key_bytes = self.maximum_key_bytes.max(record.key.len() as u32);
+        self.maximum_value_bytes = self.maximum_value_bytes.max(record.value.len() as u32);
+        self.buffer.push(BufferedRecord {
+            ordinal: next_records,
+            record,
+        });
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<SortedOutput> {
+        if self.seen_records != self.plan.shape.records
+            || self.seen_key_bytes != self.plan.shape.key_bytes
+            || self.seen_value_bytes != self.plan.shape.value_bytes
+            || self.maximum_key_bytes != self.plan.shape.maximum_key_bytes
+            || self.maximum_value_bytes != self.plan.shape.maximum_value_bytes
+        {
+            return Err(invalid(
+                "external sort source did not reproduce its frozen shape",
+            ));
+        }
+        self.spill()?;
+        if self.runs.len() > self.plan.initial_runs as usize {
+            return Err(limit(
+                "external sort produced more initial runs than planned",
+            ));
+        }
+        let runs = std::mem::take(&mut self.runs);
+        let final_run = merge_all(&mut self.workspace, self.plan, runs)?;
+        Ok(SortedOutput {
+            plan: self.plan,
+            workspace: self.workspace,
+            final_run,
+            _memory: self._memory,
+        })
+    }
+
+    fn spill(&mut self) -> Result<()> {
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        let first_source_ordinal = self.buffer[0].ordinal;
+        let last_source_ordinal = self.buffer.last().expect("nonempty spill").ordinal;
+        self.buffer.sort_unstable_by(|left, right| {
+            left.record
+                .key
+                .cmp(&right.record.key)
+                .then_with(|| left.ordinal.cmp(&right.ordinal))
+        });
+        compact_duplicates(&mut self.buffer, self.plan.policy.duplicate_policy)?;
+        let records = &self.buffer;
+        let run =
+            self.workspace
+                .write_stream(first_source_ordinal, last_source_ordinal, |writer| {
+                    for record in records {
+                        writer.push(&record.record)?;
+                    }
+                    Ok(())
+                })?;
+        self.runs
+            .try_reserve_exact(1)
+            .map_err(|_| limit("external sort run metadata allocation failed"))?;
+        self.runs.push(run);
+        self.buffer.clear();
+        self.buffer_bytes = 0;
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub struct SortedOutput {
+    plan: SortPlan,
+    workspace: OwnedWorkspace,
+    final_run: Option<RunMeta>,
+    _memory: MemoryReservation,
+}
+
+impl SortedOutput {
+    pub fn visit(&self, deadline: Deadline, visitor: &mut SortedRecordVisitor<'_>) -> Result<()> {
+        let Some(run) = &self.final_run else {
+            return Ok(());
+        };
+        let file = metadata_operation(&self.workspace.governor, self.workspace.context, || {
+            File::open(&run.path)
+        })?;
+        let mut reader = RunReader::open_with_deadline(
+            GovernedReader::new(
+                file,
+                self.workspace.governor.clone(),
+                self.workspace.context,
+            ),
+            self.plan,
+            Some(deadline),
+        )?;
+        let batch_rows = self.plan.policy.output_batch_rows as usize;
+        let mut batch = Vec::new();
+        batch
+            .try_reserve_exact(batch_rows)
+            .map_err(|_| limit("external sort output batch allocation failed"))?;
+        loop {
+            deadline.check()?;
+            let Some(record) = reader.next_record()? else {
+                break;
+            };
+            batch.push(record);
+            if batch.len() == batch_rows {
+                if !visitor(&batch)? {
+                    return Ok(());
+                }
+                batch.clear();
+            }
+        }
+        if !batch.is_empty() {
+            let _ = visitor(&batch)?;
+        }
+        Ok(())
+    }
+}
+
+fn compact_duplicates(records: &mut Vec<BufferedRecord>, policy: DuplicatePolicy) -> Result<()> {
+    let mut write = 0_usize;
+    for read in 0..records.len() {
+        if write == 0 || records[write - 1].record.key != records[read].record.key {
+            if write != read {
+                records.swap(write, read);
+            }
+            write += 1;
+            continue;
+        }
+        match policy {
+            DuplicatePolicy::Reject => {
+                return Err(corrupt("external sort encountered a duplicate key"));
+            }
+            DuplicatePolicy::Identical => {
+                if records[write - 1].record.value != records[read].record.value {
+                    return Err(corrupt(
+                        "external sort duplicate key has conflicting values",
+                    ));
+                }
+            }
+            DuplicatePolicy::KeepFirst => {}
+            DuplicatePolicy::KeepLast => records.swap(write - 1, read),
+        }
+    }
+    records.truncate(write);
+    Ok(())
+}
+
+fn capacity_upper(plan: SortPlan, unit: u64) -> Result<u64> {
+    if unit == 0 {
+        return Err(limit("external sort allocation unit is zero"));
+    }
+    let rounded = plan
+        .maximum_scratch_bytes
+        .checked_add(unit - 1)
+        .map(|bytes| bytes / unit * unit)
+        .ok_or_else(|| limit("external sort capacity rounding overflows"))?;
+    rounded
+        .checked_add(
+            u64::from(plan.maximum_live_files)
+                .checked_mul(unit - 1)
+                .ok_or_else(|| limit("external sort file slack overflows"))?,
+        )
+        .and_then(|bytes| {
+            u64::from(plan.namespace_objects)
+                .checked_mul(unit)
+                .and_then(|namespace| bytes.checked_add(namespace))
+        })
+        .ok_or_else(|| limit("external sort capacity plan overflows"))
+}
+
+fn sync_directory(path: &Path, governor: &DeviceIoGovernor, context: IoContext) -> Result<()> {
+    let directory = metadata_operation(governor, context, || File::open(path))?;
+    metadata_operation(governor, context, || directory.sync_all())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use cognivium_resource_governor::IoGovernorConfig;
+
+    use super::*;
+    use crate::{SortPolicy, SourceShape};
+
+    fn persistent_root() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(".cognivium-external-sort-test-")
+            .tempdir_in(std::env::current_dir().unwrap())
+            .unwrap()
+    }
+
+    fn exact(bytes: impl AsRef<[u8]>) -> Vec<u8> {
+        bytes.as_ref().to_vec().into_boxed_slice().into_vec()
+    }
+
+    fn record(key: &str, value: &str) -> SortRecord {
+        SortRecord {
+            key: exact(key),
+            value: exact(value),
+        }
+    }
+
+    fn shape(records: &[SortRecord]) -> SourceShape {
+        SourceShape {
+            records: records.len() as u64,
+            key_bytes: records.iter().map(|record| record.key.len() as u64).sum(),
+            value_bytes: records.iter().map(|record| record.value.len() as u64).sum(),
+            maximum_key_bytes: records
+                .iter()
+                .map(|record| record.key.len() as u32)
+                .max()
+                .unwrap_or(0),
+            maximum_value_bytes: records
+                .iter()
+                .map(|record| record.value.len() as u32)
+                .max()
+                .unwrap_or(0),
+        }
+    }
+
+    fn sort(
+        root: &Path,
+        records: Vec<SortRecord>,
+        policy: DuplicatePolicy,
+    ) -> Result<(Vec<SortRecord>, cognivium_common::MemoryUsage)> {
+        let plan = SortPlan::build(
+            shape(&records),
+            SortPolicy {
+                maximum_records_per_run: 2,
+                fan_in: 2,
+                duplicate_policy: policy,
+                ..SortPolicy::default()
+            },
+        )?;
+        let memory = SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize);
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default())?;
+        let mut sorter = ExternalSorter::create(root, plan, &memory, governor, 0)?;
+        for record in records {
+            sorter.push(record)?;
+        }
+        let output = sorter.finish()?;
+        assert_eq!(
+            memory.usage().used,
+            plan.maximum_operation_memory_bytes as usize
+        );
+        let mut actual = Vec::new();
+        output.visit(Deadline::after(Duration::from_secs(5)), &mut |batch| {
+            actual.extend_from_slice(batch);
+            Ok(true)
+        })?;
+        drop(output);
+        Ok((actual, memory.usage()))
+    }
+
+    #[test]
+    fn multi_pass_merge_is_sorted_deterministic_and_cleans_workspace() {
+        let root = persistent_root();
+        let input = vec![
+            record("g", "7"),
+            record("a", "1"),
+            record("f", "6"),
+            record("b", "2"),
+            record("e", "5"),
+            record("c", "3"),
+            record("d", "4"),
+        ];
+        let (actual, usage) = sort(root.path(), input, DuplicatePolicy::Reject).unwrap();
+        assert_eq!(
+            actual
+                .iter()
+                .map(|record| record.key.as_slice())
+                .collect::<Vec<_>>(),
+            [b"a", b"b", b"c", b"d", b"e", b"f", b"g"]
+        );
+        assert_eq!(usage.used, 0);
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn duplicate_policies_cross_run_boundaries_and_conflicts_fail_closed() {
+        for (policy, expected) in [
+            (DuplicatePolicy::KeepFirst, "first"),
+            (DuplicatePolicy::KeepLast, "last"),
+        ] {
+            let root = persistent_root();
+            let input = vec![
+                record("k", "first"),
+                record("a", "a"),
+                record("z", "z"),
+                record("k", "last"),
+            ];
+            let (actual, usage) = sort(root.path(), input, policy).unwrap();
+            assert_eq!(
+                actual
+                    .iter()
+                    .find(|record| record.key == b"k")
+                    .unwrap()
+                    .value,
+                expected.as_bytes()
+            );
+            assert_eq!(usage.used, 0);
+        }
+
+        let root = persistent_root();
+        let input = vec![record("k", "same"), record("a", "a"), record("k", "same")];
+        let (actual, _) = sort(root.path(), input, DuplicatePolicy::Identical).unwrap();
+        assert_eq!(actual.iter().filter(|record| record.key == b"k").count(), 1);
+
+        let root = persistent_root();
+        let input = vec![record("k", "left"), record("k", "right")];
+        assert!(sort(root.path(), input, DuplicatePolicy::Identical).is_err());
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn memory_and_source_shape_reject_before_unbounded_growth_and_release() {
+        let root = persistent_root();
+        let records = vec![record("a", "1")];
+        let plan = SortPlan::build(shape(&records), SortPolicy::default()).unwrap();
+        let insufficient =
+            SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize - 1);
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        assert!(
+            ExternalSorter::create(root.path(), plan, &insufficient, governor.clone(), 0).is_err()
+        );
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+        assert_eq!(insufficient.usage().used, 0);
+
+        let memory = SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize);
+        let mut sorter = ExternalSorter::create(root.path(), plan, &memory, governor, 0).unwrap();
+        assert!(sorter.push(record("a", "too-long")).is_err());
+        drop(sorter);
+        assert_eq!(memory.usage().used, 0);
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+}
