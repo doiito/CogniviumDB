@@ -384,10 +384,11 @@ impl RecoveryProof {
             self.pack_codec_usage
                 .saturating_merge(inspection.codec_usage);
         }
-        let inspection = wal::visit_records_with_governor_and_context(
+        let inspection = wal::visit_records_with_resources_and_context(
             &config.data_dir,
             &config.wal,
             wal.device_io(),
+            wal.recovery_memory(),
             IoContext::commit_recovery(),
             |record| {
                 let seq = record.commit_seq();
@@ -482,15 +483,28 @@ fn check_inspection(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct HistoryResources<'a> {
+    pub(super) device_io: &'a DeviceIoGovernor,
+    pub(super) recovery_memory: &'a cognivium_wal::WalRecoveryMemory,
+    pub(super) context: IoContext,
+    pub(super) page_codecs: &'a PageCodecRuntime,
+    pub(super) namespace_counters: Option<&'a RecoveryPackNamespaceCounters>,
+}
+
 pub(super) fn visit_validated_records(
     config: &DatabaseConfig,
     expected: &wal::WalSnapshot,
-    device_io: &DeviceIoGovernor,
-    context: IoContext,
-    page_codecs: &PageCodecRuntime,
-    namespace_counters: Option<&RecoveryPackNamespaceCounters>,
+    resources: HistoryResources<'_>,
     mut visitor: impl FnMut(DurableRecord) -> Result<()>,
 ) -> Result<()> {
+    let HistoryResources {
+        device_io,
+        recovery_memory,
+        context,
+        page_codecs,
+        namespace_counters,
+    } = resources;
     let mut next_seq = 1_u64;
     if let Some(anchor) = &expected.retention_anchor {
         let descriptor = recovery_pack::descriptor_from_anchor(anchor)?;
@@ -516,10 +530,13 @@ pub(super) fn visit_validated_records(
             },
         )?;
     }
-    let inspection = wal::visit_records_with_governor_and_context(
+    let inspection = wal::visit_records_with_resources_and_context(
         &config.data_dir,
         &config.wal,
         device_io,
+        // The expected snapshot belongs to the writer, but this read-only helper
+        // has no writer capability. Its caller supplies the same process child.
+        recovery_memory,
         context,
         |record| {
             if record.commit_seq() != next_seq {
@@ -541,15 +558,27 @@ pub(super) fn visit_validated_records(
     Ok(())
 }
 
+pub(super) struct CheckpointPackResources<'a> {
+    pub(super) device_io: &'a DeviceIoGovernor,
+    pub(super) recovery_memory: &'a cognivium_wal::WalRecoveryMemory,
+    pub(super) page_codecs: &'a PageCodecRuntime,
+    pub(super) capacity_counters: &'a RecoveryPackCapacityCounters,
+    pub(super) namespace_counters: &'a Arc<RecoveryPackNamespaceCounters>,
+}
+
 pub(super) fn publish_checkpoint_pack(
     config: &DatabaseConfig,
     expected: &wal::WalSnapshot,
     storage: &LocalStorage,
-    device_io: &DeviceIoGovernor,
-    page_codecs: &PageCodecRuntime,
-    capacity_counters: &RecoveryPackCapacityCounters,
-    namespace_counters: &Arc<RecoveryPackNamespaceCounters>,
+    resources: CheckpointPackResources<'_>,
 ) -> Result<cognivium_recovery_pack_local::PublishedPack> {
+    let CheckpointPackResources {
+        device_io,
+        recovery_memory,
+        page_codecs,
+        capacity_counters,
+        namespace_counters,
+    } = resources;
     if expected.head == 0 {
         return Err(Error::InvalidInput(
             "an empty database does not require a recovery pack".into(),
@@ -568,10 +597,13 @@ pub(super) fn publish_checkpoint_pack(
             visit_validated_records(
                 config,
                 expected,
-                device_io,
-                IoContext::maintenance(),
-                page_codecs,
-                Some(namespace_counters.as_ref()),
+                HistoryResources {
+                    device_io,
+                    recovery_memory,
+                    context: IoContext::maintenance(),
+                    page_codecs,
+                    namespace_counters: Some(namespace_counters.as_ref()),
+                },
                 |record| {
                     let seq = record.commit_seq();
                     let payload = serde_json::to_vec(&record)?;
@@ -604,6 +636,7 @@ pub(super) fn verify_stream(
     config: &DatabaseConfig,
     expected: &wal::WalSnapshot,
     device_io: &DeviceIoGovernor,
+    recovery_memory: &cognivium_wal::WalRecoveryMemory,
     page_codecs: &PageCodecRuntime,
     namespace_counters: Option<&RecoveryPackNamespaceCounters>,
 ) -> Result<VerificationReport> {
@@ -611,10 +644,13 @@ pub(super) fn verify_stream(
     visit_validated_records(
         config,
         expected,
-        device_io,
-        IoContext::maintenance(),
-        page_codecs,
-        namespace_counters,
+        HistoryResources {
+            device_io,
+            recovery_memory,
+            context: IoContext::maintenance(),
+            page_codecs,
+            namespace_counters,
+        },
         |record| {
             validate_semantic_record(&record)?;
             apply_durable_record(&mut state, record)

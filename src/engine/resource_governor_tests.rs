@@ -43,6 +43,26 @@ fn invalid_process_memory_fails_before_creating_the_database_directory() {
 }
 
 #[test]
+fn wal_recovery_child_must_fit_process_memory_before_directory_creation() {
+    let parent = tempfile::tempdir().unwrap();
+    let path = parent.path().join("wal-recovery-must-not-exist");
+    let mut config = DatabaseConfig::new(&path);
+    config.resources.retained_memory_hard_bytes = 512 * 1024 * 1024;
+    config.resources.page_codec_session_hard_bytes = 128 * 1024 * 1024;
+    config.resources.index_artifact_load_hard_bytes = 128 * 1024 * 1024;
+    config.resources.index_provider_memory_hard_bytes = 128 * 1024 * 1024;
+    config.resources.paged_vector_query_memory_hard_bytes = 128 * 1024 * 1024;
+    config.resources.paged_fulltext_query_memory_hard_bytes = 128 * 1024 * 1024;
+    config.storage.memtable_retained_hard_bytes = 128 * 1024 * 1024;
+    config.wal.recovery_memory_hard_bytes = 768 * 1024 * 1024;
+    assert!(matches!(
+        Database::open(config),
+        Err(Error::InvalidInput(message)) if message.contains("memory pool hard limit")
+    ));
+    assert!(!path.exists());
+}
+
+#[test]
 fn undersized_process_memory_for_columnar_work_fails_before_directory_creation() {
     let parent = tempfile::tempdir().unwrap();
     for (name, configure) in [

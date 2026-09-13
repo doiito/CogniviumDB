@@ -10,6 +10,8 @@ mod header;
 
 #[cfg(test)]
 pub(crate) use decoder::recover;
+#[cfg(test)]
+pub(crate) use decoder::visit_unaccounted;
 pub(crate) use decoder::{FrameContext, visit};
 #[cfg(test)]
 pub(crate) use header::MAX_FRAME_BYTES;

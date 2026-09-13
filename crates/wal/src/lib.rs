@@ -21,11 +21,14 @@ mod model;
 mod namespace;
 mod reclaim;
 mod recovery;
+mod recovery_memory;
 mod retention;
 mod rotation;
 mod writer;
 pub use capacity::WalCapacitySnapshot;
-pub use config::{OpenMode, WalConfig};
+pub use config::{
+    DEFAULT_RECOVERY_MEMORY_HARD_BYTES, MAX_RECOVERY_MEMORY_HARD_BYTES, OpenMode, WalConfig,
+};
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{FaultAction, FaultController, FaultPoint};
 pub use model::{
@@ -33,6 +36,7 @@ pub use model::{
     WalRetentionAnchor, WalRetentionPublication,
 };
 pub use namespace::WalNamespaceSnapshot;
+pub use recovery_memory::{WalRecoveryMemory, WalRecoveryMemorySnapshot};
 
 #[derive(Debug)]
 pub struct SegmentedWal {
@@ -47,6 +51,7 @@ pub struct SegmentedWal {
     device_io: DeviceIoGovernor,
     capacity: capacity::WalCapacityState,
     namespace: Arc<namespace::WalNamespaceCounters>,
+    recovery_memory: WalRecoveryMemory,
 }
 
 impl SegmentedWal {
@@ -77,12 +82,24 @@ impl SegmentedWal {
         mode: OpenMode,
         device_io: DeviceIoGovernor,
     ) -> Result<(Self, Vec<RecoveredFrame>)> {
+        let recovery_memory = WalRecoveryMemory::standalone(config.recovery_memory_hard_bytes);
+        Self::open_with_resources(database_dir, config, mode, device_io, recovery_memory)
+    }
+
+    pub fn open_with_resources(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        device_io: DeviceIoGovernor,
+        recovery_memory: WalRecoveryMemory,
+    ) -> Result<(Self, Vec<RecoveredFrame>)> {
         Self::open_with_hooks(
             database_dir,
             config,
             mode,
             faults::Hooks::default(),
             device_io,
+            recovery_memory,
         )
     }
     #[cfg(any(test, feature = "fault-injection"))]
@@ -109,12 +126,33 @@ impl SegmentedWal {
         controller: FaultController,
         device_io: DeviceIoGovernor,
     ) -> Result<(Self, Vec<RecoveredFrame>)> {
+        let recovery_memory = WalRecoveryMemory::standalone(config.recovery_memory_hard_bytes);
+        Self::open_with_faults_and_resources(
+            database_dir,
+            config,
+            mode,
+            controller,
+            device_io,
+            recovery_memory,
+        )
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_faults_and_resources(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        controller: FaultController,
+        device_io: DeviceIoGovernor,
+        recovery_memory: WalRecoveryMemory,
+    ) -> Result<(Self, Vec<RecoveredFrame>)> {
         Self::open_with_hooks(
             database_dir,
             config,
             mode,
             faults::Hooks { controller },
             device_io,
+            recovery_memory,
         )
     }
     fn open_with_hooks(
@@ -123,6 +161,7 @@ impl SegmentedWal {
         mode: OpenMode,
         hooks: faults::Hooks,
         device_io: DeviceIoGovernor,
+        recovery_memory: WalRecoveryMemory,
     ) -> Result<(Self, Vec<RecoveredFrame>)> {
         let mut frames = Vec::new();
         let wal = Self::open_with_visitor_hooks(
@@ -131,10 +170,8 @@ impl SegmentedWal {
             mode,
             hooks,
             device_io,
-            &mut |frame| {
-                frames.push(frame);
-                Ok(())
-            },
+            recovery_memory.clone(),
+            &mut |frame| recovery_memory.push_frame(&mut frames, frame),
         )?;
         Ok((wal, frames))
     }
@@ -162,6 +199,25 @@ impl SegmentedWal {
         config: WalConfig,
         mode: OpenMode,
         device_io: DeviceIoGovernor,
+        visitor: impl FnMut(RecoveredFrame) -> Result<()>,
+    ) -> Result<Self> {
+        let recovery_memory = WalRecoveryMemory::standalone(config.recovery_memory_hard_bytes);
+        Self::open_with_visitor_and_resources(
+            database_dir,
+            config,
+            mode,
+            device_io,
+            recovery_memory,
+            visitor,
+        )
+    }
+
+    pub fn open_with_visitor_and_resources(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        device_io: DeviceIoGovernor,
+        recovery_memory: WalRecoveryMemory,
         mut visitor: impl FnMut(RecoveredFrame) -> Result<()>,
     ) -> Result<Self> {
         Self::open_with_visitor_hooks(
@@ -170,6 +226,7 @@ impl SegmentedWal {
             mode,
             faults::Hooks::default(),
             device_io,
+            recovery_memory,
             &mut visitor,
         )
     }
@@ -199,6 +256,28 @@ impl SegmentedWal {
         mode: OpenMode,
         controller: FaultController,
         device_io: DeviceIoGovernor,
+        visitor: impl FnMut(RecoveredFrame) -> Result<()>,
+    ) -> Result<Self> {
+        let recovery_memory = WalRecoveryMemory::standalone(config.recovery_memory_hard_bytes);
+        Self::open_with_visitor_faults_and_resources(
+            database_dir,
+            config,
+            mode,
+            controller,
+            device_io,
+            recovery_memory,
+            visitor,
+        )
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_visitor_faults_and_resources(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        controller: FaultController,
+        device_io: DeviceIoGovernor,
+        recovery_memory: WalRecoveryMemory,
         mut visitor: impl FnMut(RecoveredFrame) -> Result<()>,
     ) -> Result<Self> {
         Self::open_with_visitor_hooks(
@@ -207,6 +286,7 @@ impl SegmentedWal {
             mode,
             faults::Hooks { controller },
             device_io,
+            recovery_memory,
             &mut visitor,
         )
     }
@@ -217,8 +297,11 @@ impl SegmentedWal {
         mode: OpenMode,
         hooks: faults::Hooks,
         device_io: DeviceIoGovernor,
+        recovery_memory: WalRecoveryMemory,
         visitor: &mut impl FnMut(RecoveredFrame) -> Result<()>,
     ) -> Result<Self> {
+        config.validate()?;
+        recovery_memory.validate_limit(config.recovery_memory_hard_bytes)?;
         let health = WalHealth::default();
         let namespace = Arc::new(namespace::WalNamespaceCounters::default());
         let scanned = recovery::open(
@@ -230,6 +313,7 @@ impl SegmentedWal {
                 health: &health,
                 governor: &device_io,
                 namespace: &namespace,
+                recovery_memory: &recovery_memory,
             },
             visitor,
         )?;
@@ -246,6 +330,7 @@ impl SegmentedWal {
             device_io,
             capacity: capacity::WalCapacityState::default(),
             namespace,
+            recovery_memory,
         })
     }
     /// Payload-aware callers may cross-check, but never override, the frame ordinal.
@@ -285,6 +370,12 @@ impl SegmentedWal {
     pub fn namespace_snapshot(&self) -> WalNamespaceSnapshot {
         self.namespace.snapshot()
     }
+    pub fn recovery_memory(&self) -> &WalRecoveryMemory {
+        &self.recovery_memory
+    }
+    pub fn recovery_memory_snapshot(&self) -> WalRecoveryMemorySnapshot {
+        self.recovery_memory.snapshot()
+    }
     pub fn retention_anchor(&self) -> Option<&WalRetentionAnchor> {
         self.manifest.retention_anchor.as_ref()
     }
@@ -305,7 +396,18 @@ pub fn inspect_with_governor(
     config: &WalConfig,
     device_io: &DeviceIoGovernor,
 ) -> Result<WalInspection> {
+    let recovery_memory = WalRecoveryMemory::standalone(config.recovery_memory_hard_bytes);
+    inspect_with_resources(database_dir, config, device_io, &recovery_memory)
+}
+
+pub fn inspect_with_resources(
+    database_dir: &Path,
+    config: &WalConfig,
+    device_io: &DeviceIoGovernor,
+    recovery_memory: &WalRecoveryMemory,
+) -> Result<WalInspection> {
     config.validate()?;
+    recovery_memory.validate_limit(config.recovery_memory_hard_bytes)?;
     let namespace = namespace::WalNamespaceCounters::default();
     Ok(recovery::scan(
         &database_dir.join("wal"),
@@ -314,6 +416,7 @@ pub fn inspect_with_governor(
         device_io,
         IoContext::maintenance(),
         &namespace,
+        recovery_memory,
     )?
     .inspection)
 }
@@ -329,6 +432,7 @@ pub struct WalStreamInspection {
     pub valid_current_bytes: u64,
     pub observed_current_bytes: u64,
     pub namespace: WalNamespaceSnapshot,
+    pub recovery_memory: WalRecoveryMemorySnapshot,
 }
 
 /// Bounded, read-only frame traversal over a caller-pinned namespace. Callbacks
@@ -362,17 +466,40 @@ pub fn visit_with_governor_and_context(
     config: &WalConfig,
     device_io: &DeviceIoGovernor,
     context: IoContext,
+    visitor: impl FnMut(RecoveredFrame) -> Result<()>,
+) -> Result<WalStreamInspection> {
+    let recovery_memory = WalRecoveryMemory::standalone(config.recovery_memory_hard_bytes);
+    visit_with_resources_and_context(
+        database_dir,
+        config,
+        device_io,
+        &recovery_memory,
+        context,
+        visitor,
+    )
+}
+
+pub fn visit_with_resources_and_context(
+    database_dir: &Path,
+    config: &WalConfig,
+    device_io: &DeviceIoGovernor,
+    recovery_memory: &WalRecoveryMemory,
+    context: IoContext,
     mut visitor: impl FnMut(RecoveredFrame) -> Result<()>,
 ) -> Result<WalStreamInspection> {
     config.validate()?;
+    recovery_memory.validate_limit(config.recovery_memory_hard_bytes)?;
     let namespace = namespace::WalNamespaceCounters::default();
     let scanned = recovery::scan_with(
         &database_dir.join("wal"),
         config,
         false,
-        device_io,
-        context,
-        &namespace,
+        recovery::ScanResources {
+            governor: device_io,
+            context,
+            namespace: &namespace,
+            recovery_memory,
+        },
         &mut visitor,
     )?
     .inspection;
@@ -382,6 +509,7 @@ pub fn visit_with_governor_and_context(
         valid_current_bytes: scanned.valid_current_bytes,
         observed_current_bytes: scanned.observed_current_bytes,
         namespace: namespace.snapshot(),
+        recovery_memory: recovery_memory.snapshot(),
     })
 }
 

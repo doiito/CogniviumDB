@@ -23,11 +23,19 @@ pub(crate) fn recover(
     file_len: u64,
     allow_tail: bool,
 ) -> Result<(Vec<RecoveredFrame>, u64)> {
+    let memory = crate::WalRecoveryMemory::standalone(crate::DEFAULT_RECOVERY_MEMORY_HARD_BYTES);
     let mut frames = Vec::new();
-    let (_, valid_len) = visit(reader, context, file_len, allow_tail, &mut |frame| {
-        frames.push(frame);
-        Ok(())
-    })?;
+    let (_, valid_len) = visit(
+        reader,
+        context,
+        file_len,
+        allow_tail,
+        &memory,
+        &mut |frame| {
+            frames.push(frame);
+            Ok(())
+        },
+    )?;
     Ok((frames, valid_len))
 }
 
@@ -36,6 +44,29 @@ pub(crate) fn visit(
     context: FrameContext,
     file_len: u64,
     allow_tail: bool,
+    memory: &crate::WalRecoveryMemory,
+    visitor: &mut impl FnMut(RecoveredFrame) -> Result<()>,
+) -> Result<(u64, u64)> {
+    visit_inner(reader, context, file_len, allow_tail, Some(memory), visitor)
+}
+
+#[cfg(test)]
+pub(crate) fn visit_unaccounted(
+    reader: &mut impl Read,
+    context: FrameContext,
+    file_len: u64,
+    allow_tail: bool,
+    visitor: &mut impl FnMut(RecoveredFrame) -> Result<()>,
+) -> Result<(u64, u64)> {
+    visit_inner(reader, context, file_len, allow_tail, None, visitor)
+}
+
+fn visit_inner(
+    reader: &mut impl Read,
+    context: FrameContext,
+    file_len: u64,
+    allow_tail: bool,
+    memory: Option<&crate::WalRecoveryMemory>,
     visitor: &mut impl FnMut(RecoveredFrame) -> Result<()>,
 ) -> Result<(u64, u64)> {
     if context.first_commit_seq == 0 {
@@ -93,11 +124,23 @@ pub(crate) fn visit(
             }
             return Err(corruption(offset, "incomplete frame"));
         }
-        let mut payload = vec![
-            0;
-            usize::try_from(decoded.length)
-                .map_err(|_| corruption(offset, "length overflow"))?
-        ];
+        let payload_len =
+            usize::try_from(decoded.length).map_err(|_| corruption(offset, "length overflow"))?;
+        let reservation = memory
+            .map(|memory| memory.reserve_frame(payload_len))
+            .transpose()?;
+        let mut payload = Vec::new();
+        payload.try_reserve_exact(payload_len).map_err(|_| {
+            memory.map_or_else(
+                || StableError {
+                    code: "MEMORY_ALLOCATION_FAILED".into(),
+                    message: "WAL recovery payload allocation failed".into(),
+                    retryable: true,
+                },
+                crate::WalRecoveryMemory::allocation_failed,
+            )
+        })?;
+        payload.resize(payload_len, 0);
         reader.read_exact(&mut payload).map_err(io_error)?;
         let mut marker = [0; MARKER.len()];
         reader.read_exact(&mut marker).map_err(io_error)?;
@@ -113,7 +156,11 @@ pub(crate) fn visit(
             payload,
             format_version: context.version as u16,
             commit_seq,
+            _memory: reservation,
         })?;
+        if let Some(memory) = memory {
+            memory.delivered();
+        }
         frames = frames
             .checked_add(1)
             .ok_or_else(|| corruption(offset, "frame count overflow"))?;

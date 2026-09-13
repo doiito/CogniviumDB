@@ -258,3 +258,45 @@ fn wal_capacity_rejects_all_commit_routes_without_consuming_state_or_key() {
         );
     }
 }
+
+#[test]
+fn wal_recovery_memory_rejects_before_replay_and_retry_preserves_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = DatabaseConfig::new(directory.path());
+    let db = Database::open(config.clone()).unwrap();
+    db.upsert_resource("t", "memory-owned", &resource())
+        .unwrap();
+    let healthy = db.metrics().unwrap();
+    assert_eq!(healthy.wal.recovery_memory.memory.used, 0);
+    assert!(healthy.wal.recovery_memory.memory.peak > 0);
+    assert!(healthy.wal.recovery_memory.reader_admissions_total > 0);
+    assert_eq!(healthy.wal.recovery_memory.frame_admissions_total, 0);
+    assert_eq!(healthy.wal.recovery_memory.rejections_total, 0);
+    assert!(
+        healthy.resource_governor.retained_memory.peak >= healthy.wal.recovery_memory.memory.peak
+    );
+    drop(db);
+
+    let before = wal_bytes(directory.path());
+    let mut constrained = config.clone();
+    constrained.wal.recovery_memory_hard_bytes = 64 * 1024;
+    let error = Database::open(constrained).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Backpressure { code, .. } if code == "MEMORY_BUDGET_EXCEEDED"
+    ));
+    assert_eq!(wal_bytes(directory.path()), before);
+
+    let reopened = Database::open(config).unwrap();
+    assert_eq!(
+        reopened.resource("t", "acknowledged", None).unwrap().id,
+        "acknowledged"
+    );
+    let recovered = reopened.metrics().unwrap();
+    assert_eq!(recovered.wal.recovery_memory.memory.used, 0);
+    assert!(recovered.wal.recovery_memory.frames_delivered_total >= 2);
+    assert!(
+        recovered.resource_governor.retained_memory.peak
+            >= recovered.wal.recovery_memory.memory.peak
+    );
+}

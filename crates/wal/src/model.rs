@@ -65,13 +65,14 @@ impl WalManifest {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RecoveredFrame {
     pub segment_id: u64,
     pub format_version: u16,
     pub commit_seq: u64,
     pub offset: u64,
     pub payload: Vec<u8>,
+    pub(crate) _memory: Option<cognivium_common::MemoryReservation>,
 }
 
 #[derive(Debug)]
@@ -82,6 +83,7 @@ pub struct WalInspection {
     pub valid_current_bytes: u64,
     pub observed_current_bytes: u64,
     pub namespace: crate::WalNamespaceSnapshot,
+    pub recovery_memory: crate::WalRecoveryMemorySnapshot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -39,14 +39,14 @@ impl Database {
         .with_capacity_emergency_reserve_bytes(self.config.backup_capacity_emergency_reserve_bytes)
         .map_err(resource_error)?;
         let seq = self.state.read().map_err(lock_error)?.commit_seq;
-        let (wal_files, wal_snapshot) = {
+        let (wal_files, wal_snapshot, wal_recovery_memory) = {
             let wal = self.wal.lock().map_err(lock_error)?;
             wal.sync()?;
             let snapshot = wal.snapshot();
             if snapshot.head != seq {
                 return Err(corrupt_message("backup WAL head differs from state"));
             }
-            (wal.backup_files()?, snapshot)
+            (wal.backup_files()?, snapshot, wal.recovery_memory().clone())
         };
         let storage_backup = self.storage.backup_view().map_err(storage_error)?;
         let mut plan = BackupPlan::new(BackupLimits::default()).map_err(backup_error)?;
@@ -142,10 +142,13 @@ impl Database {
             recovery::visit_validated_records(
                 &target_config,
                 &wal_snapshot,
-                &validation_io,
-                cognivium_resource_governor::IoContext::bulk(),
-                &self.page_codecs,
-                Some(&self.recovery_pack_namespace),
+                recovery::HistoryResources {
+                    device_io: &validation_io,
+                    recovery_memory: &wal_recovery_memory,
+                    context: cognivium_resource_governor::IoContext::bulk(),
+                    page_codecs: &self.page_codecs,
+                    namespace_counters: Some(&self.recovery_pack_namespace),
+                },
                 |_| Ok(()),
             )
             .map_err(|error| StableError::new("BACKUP_CORRUPT", error.to_string()))

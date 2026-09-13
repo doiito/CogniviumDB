@@ -85,6 +85,8 @@ mod cli_tests {
             "704643072",
             "--wal-capacity-emergency-reserve-bytes",
             "536870912",
+            "--wal-recovery-memory-bytes",
+            "100663296",
             "--paged-vector-query-memory-bytes",
             "268435456",
             "--paged-fulltext-query-memory-bytes",
@@ -136,6 +138,7 @@ mod cli_tests {
             704_643_072
         );
         assert_eq!(config.wal.capacity_emergency_reserve_bytes, 536_870_912);
+        assert_eq!(config.wal.recovery_memory_hard_bytes, 100_663_296);
         let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
         assert_eq!(resources.page_codec_session_hard_bytes, 402_653_184);
@@ -615,6 +618,12 @@ struct StorageTuning {
     wal_max_directory_entries: usize,
     #[arg(
         long,
+        env = "COGNIVIUM_WAL_RECOVERY_MEMORY_BYTES",
+        default_value_t = cognivium_wal::DEFAULT_RECOVERY_MEMORY_HARD_BYTES
+    )]
+    wal_recovery_memory_bytes: usize,
+    #[arg(
+        long,
         env = "COGNIVIUM_WAL_CAPACITY_EMERGENCY_RESERVE_BYTES",
         default_value_t = 1024 * 1024 * 1024
     )]
@@ -857,6 +866,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 memtable_retained_bytes = storage.memtable_retained_bytes,
                 metadata_scan_memory_bytes = storage.storage_metadata_scan_memory_bytes,
                 storage_capacity_emergency_reserve_bytes = storage.storage_capacity_emergency_reserve_bytes,
+                wal_recovery_memory_bytes = storage.wal_recovery_memory_bytes,
                 process_retained_memory_bytes = storage.process_retained_memory_bytes,
                 page_codec_session_memory_bytes = storage.page_codec_session_memory_bytes,
                 index_artifact_load_memory_bytes = storage.index_artifact_load_memory_bytes,
@@ -975,6 +985,7 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.wal.max_manifest_bytes = tuning.wal_max_manifest_bytes;
     config.wal.max_sealed_segments = tuning.wal_max_sealed_segments;
     config.wal.max_directory_entries = tuning.wal_max_directory_entries;
+    config.wal.recovery_memory_hard_bytes = tuning.wal_recovery_memory_bytes;
     config.wal.capacity_emergency_reserve_bytes = tuning.wal_capacity_emergency_reserve_bytes;
     config.storage.range_source_soft_limit = tuning.range_source_soft_limit;
     config.storage.range_source_hard_limit = tuning.range_source_hard_limit;

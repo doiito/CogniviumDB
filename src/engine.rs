@@ -615,6 +615,10 @@ impl Database {
             .resources
             .validate_child_memory_limit(config.storage.metadata_scan_memory_hard_bytes)
             .map_err(resource_error)?;
+        config
+            .resources
+            .validate_child_memory_limit(config.wal.recovery_memory_hard_bytes)
+            .map_err(resource_error)?;
         codec_resources::validate_columnar_read_memory_resource_config(&config)?;
         codec_resources::validate_page_codec_resource_config(&config)?;
         let bootstrap_io =
@@ -626,6 +630,11 @@ impl Database {
         let resource_governor =
             ResourceGovernor::with_device_io(config.resources.clone(), device_io)
                 .map_err(resource_error)?;
+        let wal_recovery_memory = cognivium_wal::WalRecoveryMemory::from_budget(
+            resource_governor
+                .memory_pool(config.wal.recovery_memory_hard_bytes)
+                .map_err(resource_error)?,
+        );
         let artifact_load_memory =
             index_resources::artifact_load_memory(&resource_governor, &config)?;
         let index_memory = index_resources::provider_memory(&resource_governor, &config)?;
@@ -677,29 +686,32 @@ impl Database {
         };
         #[cfg(feature = "fault-injection")]
         let wal = if let Some(controller) = &config.wal_faults {
-            Wal::open_with_visitor_faults_and_governor(
+            Wal::open_with_visitor_faults_and_resources(
                 &config.data_dir,
                 config.wal.clone(),
                 mode,
                 controller.clone(),
                 resource_governor.device_io().clone(),
+                wal_recovery_memory.clone(),
                 |record| proof.append(record),
             )?
         } else {
-            Wal::open_with_visitor_and_governor(
+            Wal::open_with_visitor_and_resources(
                 &config.data_dir,
                 config.wal.clone(),
                 mode,
                 resource_governor.device_io().clone(),
+                wal_recovery_memory.clone(),
                 |record| proof.append(record),
             )?
         };
         #[cfg(not(feature = "fault-injection"))]
-        let wal = Wal::open_with_visitor_and_governor(
+        let wal = Wal::open_with_visitor_and_resources(
             &config.data_dir,
             config.wal.clone(),
             mode,
             resource_governor.device_io().clone(),
+            wal_recovery_memory,
             |record| proof.append(record),
         )?;
         let wal_snapshot = wal.snapshot();

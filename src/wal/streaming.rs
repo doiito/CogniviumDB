@@ -35,6 +35,27 @@ impl Wal {
         Ok(Self { inner })
     }
 
+    pub fn open_with_visitor_and_resources(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        device_io: DeviceIoGovernor,
+        recovery_memory: cognivium_wal::WalRecoveryMemory,
+        visitor: impl FnMut(DurableRecord) -> Result<()>,
+    ) -> Result<Self> {
+        let inner = decoded_visit(visitor, |callback| {
+            SegmentedWal::open_with_visitor_and_resources(
+                database_dir,
+                config,
+                mode,
+                device_io,
+                recovery_memory,
+                callback,
+            )
+        })?;
+        Ok(Self { inner })
+    }
+
     #[cfg(feature = "fault-injection")]
     pub fn open_with_visitor_and_faults(
         database_dir: &Path,
@@ -71,6 +92,30 @@ impl Wal {
                 mode,
                 controller,
                 device_io,
+                callback,
+            )
+        })?;
+        Ok(Self { inner })
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub fn open_with_visitor_faults_and_resources(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        controller: cognivium_wal::FaultController,
+        device_io: DeviceIoGovernor,
+        recovery_memory: cognivium_wal::WalRecoveryMemory,
+        visitor: impl FnMut(DurableRecord) -> Result<()>,
+    ) -> Result<Self> {
+        let inner = decoded_visit(visitor, |callback| {
+            SegmentedWal::open_with_visitor_faults_and_resources(
+                database_dir,
+                config,
+                mode,
+                controller,
+                device_io,
+                recovery_memory,
                 callback,
             )
         })?;
@@ -113,6 +158,26 @@ pub fn visit_records_with_governor_and_context(
             database_dir,
             config,
             device_io,
+            context,
+            callback,
+        )
+    })
+}
+
+pub fn visit_records_with_resources_and_context(
+    database_dir: &Path,
+    config: &WalConfig,
+    device_io: &DeviceIoGovernor,
+    recovery_memory: &cognivium_wal::WalRecoveryMemory,
+    context: IoContext,
+    visitor: impl FnMut(DurableRecord) -> Result<()>,
+) -> Result<cognivium_wal::WalStreamInspection> {
+    decoded_visit(visitor, |callback| {
+        cognivium_wal::visit_with_resources_and_context(
+            database_dir,
+            config,
+            device_io,
+            recovery_memory,
             context,
             callback,
         )

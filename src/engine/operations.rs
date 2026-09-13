@@ -548,16 +548,17 @@ impl Database {
 
     pub fn verify(&self) -> Result<VerificationReport> {
         let _commit_guard = self.lock_commit()?;
-        let expected = {
+        let (expected, recovery_memory) = {
             let wal = self.wal.lock().map_err(lock_error)?;
             wal.sync()?;
-            wal.snapshot()
+            (wal.snapshot(), wal.recovery_memory().clone())
         };
         self.storage.verify_active_files().map_err(storage_error)?;
         recovery::verify_stream(
             &self.config,
             &expected,
             self.resource_governor.device_io(),
+            &recovery_memory,
             &self.page_codecs,
             Some(&self.recovery_pack_namespace),
         )
@@ -585,10 +586,13 @@ impl Database {
                 &self.config,
                 &expected,
                 &self.storage,
-                self.resource_governor.device_io(),
-                &self.page_codecs,
-                &self.recovery_pack_capacity,
-                &self.recovery_pack_namespace,
+                recovery::CheckpointPackResources {
+                    device_io: self.resource_governor.device_io(),
+                    recovery_memory: wal.recovery_memory(),
+                    page_codecs: &self.page_codecs,
+                    capacity_counters: &self.recovery_pack_capacity,
+                    namespace_counters: &self.recovery_pack_namespace,
+                },
             )?;
             let anchor = recovery_pack::anchor_from_descriptor(&published.descriptor)?;
             let publication = wal.advance_retention(anchor)?;

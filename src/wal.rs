@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_wal::{
-    OpenMode, RecoveredFrame, SegmentedWal, WalConfig, WalHealth, WalRetentionAnchor,
-    WalRetentionPublication,
+    OpenMode, RecoveredFrame, SegmentedWal, WalConfig, WalHealth, WalRecoveryMemory,
+    WalRetentionAnchor, WalRetentionPublication,
 };
 
 use crate::error::{Error, Result};
@@ -14,6 +14,7 @@ mod streaming;
 mod tests;
 pub use streaming::{
     visit_records, visit_records_with_governor, visit_records_with_governor_and_context,
+    visit_records_with_resources_and_context,
 };
 
 #[derive(Debug)]
@@ -34,6 +35,7 @@ pub struct WalSnapshot {
     pub retention_anchor: Option<WalRetentionAnchor>,
     pub capacity: cognivium_wal::WalCapacitySnapshot,
     pub namespace: cognivium_wal::WalNamespaceSnapshot,
+    pub recovery_memory: cognivium_wal::WalRecoveryMemorySnapshot,
     pub config: WalConfig,
 }
 
@@ -59,6 +61,25 @@ impl Wal {
         Self::decode(
             SegmentedWal::open_with_governor(database_dir, config, mode, device_io)
                 .map_err(map_error)?,
+        )
+    }
+
+    pub fn open_with_config_and_resources(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        device_io: DeviceIoGovernor,
+        recovery_memory: WalRecoveryMemory,
+    ) -> Result<(Self, Vec<DurableRecord>)> {
+        Self::decode(
+            SegmentedWal::open_with_resources(
+                database_dir,
+                config,
+                mode,
+                device_io,
+                recovery_memory,
+            )
+            .map_err(map_error)?,
         )
     }
 
@@ -90,6 +111,28 @@ impl Wal {
                 mode,
                 controller,
                 device_io,
+            )
+            .map_err(map_error)?,
+        )
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub fn open_with_faults_and_resources(
+        database_dir: &Path,
+        config: WalConfig,
+        mode: OpenMode,
+        controller: cognivium_wal::FaultController,
+        device_io: DeviceIoGovernor,
+        recovery_memory: WalRecoveryMemory,
+    ) -> Result<(Self, Vec<DurableRecord>)> {
+        Self::decode(
+            SegmentedWal::open_with_faults_and_resources(
+                database_dir,
+                config,
+                mode,
+                controller,
+                device_io,
+                recovery_memory,
             )
             .map_err(map_error)?,
         )
@@ -131,6 +174,10 @@ impl Wal {
         self.inner.device_io()
     }
 
+    pub fn recovery_memory(&self) -> &WalRecoveryMemory {
+        self.inner.recovery_memory()
+    }
+
     pub fn snapshot(&self) -> WalSnapshot {
         WalSnapshot {
             publication: self.health().status(),
@@ -150,6 +197,7 @@ impl Wal {
             retention_anchor: self.inner.retention_anchor().cloned(),
             capacity: self.inner.capacity_snapshot(),
             namespace: self.inner.namespace_snapshot(),
+            recovery_memory: self.inner.recovery_memory_snapshot(),
             config: self.inner.config().clone(),
         }
     }

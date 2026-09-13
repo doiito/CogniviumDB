@@ -114,3 +114,80 @@ fn wal_streaming_visit_matches_collecting_reader_and_never_repairs_or_hides_fail
     fs::write(sealed, damaged).unwrap();
     assert!(visit(directory.path(), &config(), |_| Ok(())).is_err());
 }
+
+#[test]
+fn recovery_memory_is_constant_for_streaming_and_owned_by_collected_frames() {
+    use cognivium_common::SharedMemoryBudget;
+
+    let directory = tempfile::tempdir().unwrap();
+    let payload = vec![7_u8; 400];
+    let (mut wal, _) = SegmentedWal::open(directory.path(), 4096).unwrap();
+    for sequence in 1..=3 {
+        wal.append(sequence, &payload).unwrap();
+    }
+    drop(wal);
+
+    let reader = crate::recovery_memory::reader_charge_bytes().unwrap();
+    let frame = crate::recovery_memory::frame_charge_bytes(payload.len()).unwrap();
+    let limit = reader.checked_add(frame * 2).unwrap() - 1;
+    let collection_limit = reader + frame * 4;
+    let parent = SharedMemoryBudget::new(collection_limit);
+    let streaming = WalRecoveryMemory::from_budget(parent.child(limit));
+    let mut streaming_config = config();
+    streaming_config.recovery_memory_hard_bytes = limit;
+    let mut count = 0;
+    let report = visit_with_resources_and_context(
+        directory.path(),
+        &streaming_config,
+        &default_governor().unwrap(),
+        &streaming,
+        IoContext::maintenance(),
+        |_| {
+            count += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!((count, report.recovered_head), (3, 3));
+    let streamed = streaming.snapshot();
+    assert_eq!(streamed.memory.used, 0);
+    assert_eq!(parent.usage().used, 0);
+    assert_eq!(streamed.frame_admissions_total, 3);
+    assert_eq!(streamed.frames_delivered_total, 3);
+    assert_eq!(streamed.rejections_total, 0);
+    assert!(streamed.memory.peak >= reader + frame);
+    assert!(streamed.memory.peak <= limit);
+
+    let collecting = WalRecoveryMemory::from_budget(parent.child(limit));
+    let error = inspect_with_resources(
+        directory.path(),
+        &streaming_config,
+        &default_governor().unwrap(),
+        &collecting,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "MEMORY_BUDGET_EXCEEDED");
+    assert!(error.retryable);
+    let rejected = collecting.snapshot();
+    assert_eq!(rejected.frame_admissions_total, 1);
+    assert_eq!(rejected.frames_delivered_total, 1);
+    assert_eq!(rejected.rejections_total, 1);
+    assert_eq!(rejected.memory.used, 0);
+    assert_eq!(parent.usage().used, 0);
+
+    let collected = WalRecoveryMemory::from_budget(parent.child(collection_limit));
+    let mut collection_config = config();
+    collection_config.recovery_memory_hard_bytes = collection_limit;
+    let inspection = inspect_with_resources(
+        directory.path(),
+        &collection_config,
+        &default_governor().unwrap(),
+        &collected,
+    )
+    .unwrap();
+    assert_eq!(inspection.frames.len(), 3);
+    assert_eq!(collected.snapshot().memory.used, frame * 3);
+    drop(inspection);
+    assert_eq!(collected.snapshot().memory.used, 0);
+    assert_eq!(parent.usage().used, 0);
+}

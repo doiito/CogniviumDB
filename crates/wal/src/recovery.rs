@@ -26,6 +26,15 @@ pub(crate) struct OpenResources<'a> {
     pub(crate) health: &'a WalHealth,
     pub(crate) governor: &'a DeviceIoGovernor,
     pub(crate) namespace: &'a crate::namespace::WalNamespaceCounters,
+    pub(crate) recovery_memory: &'a crate::WalRecoveryMemory,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ScanResources<'a> {
+    pub(crate) governor: &'a DeviceIoGovernor,
+    pub(crate) context: IoContext,
+    pub(crate) namespace: &'a crate::namespace::WalNamespaceCounters,
+    pub(crate) recovery_memory: &'a crate::WalRecoveryMemory,
 }
 
 pub(crate) fn scan(
@@ -35,19 +44,20 @@ pub(crate) fn scan(
     governor: &DeviceIoGovernor,
     context: IoContext,
     namespace: &crate::namespace::WalNamespaceCounters,
+    recovery_memory: &crate::WalRecoveryMemory,
 ) -> Result<Scanned> {
     let mut frames = Vec::new();
     let mut scanned = scan_with(
         directory,
         config,
         writable,
-        governor,
-        context,
-        namespace,
-        &mut |frame| {
-            frames.push(frame);
-            Ok(())
+        ScanResources {
+            governor,
+            context,
+            namespace,
+            recovery_memory,
         },
+        &mut |frame| recovery_memory.push_frame(&mut frames, frame),
     )?;
     scanned.inspection.frames = frames;
     Ok(scanned)
@@ -57,11 +67,15 @@ pub(crate) fn scan_with(
     directory: &Path,
     config: &WalConfig,
     writable: bool,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    namespace: &crate::namespace::WalNamespaceCounters,
+    resources: ScanResources<'_>,
     visitor: &mut impl FnMut(crate::RecoveredFrame) -> Result<()>,
 ) -> Result<Scanned> {
+    let ScanResources {
+        governor,
+        context,
+        namespace,
+        recovery_memory,
+    } = resources;
     crate::namespace::inventory(
         directory,
         config,
@@ -84,6 +98,7 @@ pub(crate) fn scan_with(
             return Err(corrupt("sealed WAL length mismatch"));
         }
         let reader = GovernedReader::new(opened.file, governor.clone(), context);
+        let _reader_memory = recovery_memory.reserve_reader_buffer()?;
         let mut reader = DigestReader::new(BufReader::with_capacity(64 * 1024, reader));
         let (recovered, valid_len) = frame::visit(
             &mut reader,
@@ -94,6 +109,7 @@ pub(crate) fn scan_with(
             },
             segment.bytes,
             false,
+            recovery_memory,
             visitor,
         )?;
         let (_, digest, read_bytes) = reader.finish();
@@ -117,6 +133,7 @@ pub(crate) fn scan_with(
     let mut current = opened.file;
     let observed_current_bytes = opened.bytes;
     let (current_frames, valid_current_bytes) = {
+        let _reader_memory = recovery_memory.reserve_reader_buffer()?;
         let reader = GovernedReader::new(&mut current, governor.clone(), context);
         frame::visit(
             &mut BufReader::with_capacity(64 * 1024, reader),
@@ -127,6 +144,7 @@ pub(crate) fn scan_with(
             },
             observed_current_bytes,
             true,
+            recovery_memory,
             visitor,
         )?
     };
@@ -142,6 +160,7 @@ pub(crate) fn scan_with(
             valid_current_bytes,
             observed_current_bytes,
             namespace: namespace.snapshot(),
+            recovery_memory: recovery_memory.snapshot(),
         },
         current,
         manifest_file,
@@ -160,6 +179,7 @@ pub(crate) fn open(
         health,
         governor,
         namespace,
+        recovery_memory,
     } = resources;
     config.validate()?;
     let context = IoContext::commit_recovery();
@@ -203,9 +223,12 @@ pub(crate) fn open(
         &directory,
         config,
         true,
-        governor,
-        IoContext::commit_recovery(),
-        namespace,
+        ScanResources {
+            governor,
+            context: IoContext::commit_recovery(),
+            namespace,
+            recovery_memory,
+        },
         visitor,
     )?;
     if mode == OpenMode::InitializeEmpty
