@@ -7,7 +7,13 @@ use super::*;
 pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
     fn observation(&self, tenant: &str, id: &str) -> Result<Observation>;
 
+    fn claim(&self, tenant: &str, id: &str) -> Result<Claim>;
+
     fn resource(&self, tenant: &str, id: &str) -> Result<ResourceObject>;
+
+    /// Returns the latest resource version including a tombstone. Commit
+    /// projection uses this to close the exact predecessor before replacement.
+    fn resource_version(&self, tenant: &str, id: &str) -> Result<ResourceObject>;
 
     fn resources(
         &self,

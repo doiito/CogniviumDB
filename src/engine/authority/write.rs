@@ -1,8 +1,8 @@
 use super::*;
 
 pub(in crate::engine) fn append_projection(
-    state: &State,
     record: &DurableRecord,
+    authority: &dyn AuthorityReadSnapshot,
     mutations: &mut Vec<Mutation>,
     history_complete: bool,
 ) -> Result<()> {
@@ -23,17 +23,20 @@ pub(in crate::engine) fn append_projection(
                     "observation projection status/object set mismatch",
                 ));
             }
-            if let Some(previous) = state.knowledge.observations.get(&observation.id) {
-                if previous.tenant_id != observation.tenant_id
-                    || previous.commit_seq >= seq
-                    || previous.status != ObservationStatus::ReviewRequired
-                    || observation.status != ObservationStatus::Committed
-                {
-                    return Err(corrupt_message(
-                        "observation projection predecessor mismatch",
-                    ));
+            match authority.observation(&observation.tenant_id, &observation.id) {
+                Ok(previous) => {
+                    if previous.commit_seq >= seq
+                        || previous.status != ObservationStatus::ReviewRequired
+                        || observation.status != ObservationStatus::Committed
+                    {
+                        return Err(corrupt_message(
+                            "observation projection predecessor mismatch",
+                        ));
+                    }
+                    mutations.push(closure_mutation(&previous, seq)?);
                 }
-                mutations.push(closure_mutation(previous, seq)?);
+                Err(Error::NotFound) => {}
+                Err(error) => return Err(error),
             }
             mutations.push(object_mutation(observation)?);
             if let Some(evidence) = &record.evidence {
@@ -72,18 +75,18 @@ pub(in crate::engine) fn append_projection(
                 ..
             } = &record.operation
             {
-                let current = state
-                    .knowledge
-                    .claims
-                    .get(claim_id)
-                    .filter(|claim| {
-                        claim.tenant_id == record.tenant_id
-                            && claim.system_from == *expected_system_from
-                            && claim.system_to.is_none()
-                    })
-                    .ok_or_else(|| corrupt_message("claim projection predecessor mismatch"))?;
-                mutations.push(closure_mutation(current, seq)?);
-                let mut next = current.clone();
+                let current = match authority.claim(&record.tenant_id, claim_id) {
+                    Ok(current) => current,
+                    Err(Error::NotFound) => {
+                        return Err(corrupt_message("claim projection predecessor mismatch"));
+                    }
+                    Err(error) => return Err(error),
+                };
+                if current.system_from != *expected_system_from || current.system_to.is_some() {
+                    return Err(corrupt_message("claim projection predecessor mismatch"));
+                }
+                mutations.push(closure_mutation(&current, seq)?);
+                let mut next = current;
                 next.status = *new_status;
                 next.system_from = seq;
                 next.superseded_by.clone_from(superseded_by);
@@ -102,13 +105,10 @@ pub(in crate::engine) fn append_projection(
                         "resource projection identity/sequence mismatch",
                     ));
                 }
-                if let Some(previous) = state.resource.resources.get(&object.id) {
-                    if previous.tenant_id != object.tenant_id {
-                        return Err(corrupt_message(
-                            "resource projection predecessor tenant mismatch",
-                        ));
-                    }
-                    mutations.push(closure_mutation(previous, seq)?);
+                match authority.resource_version(&object.tenant_id, &object.id) {
+                    Ok(previous) => mutations.push(closure_mutation(&previous, seq)?),
+                    Err(Error::NotFound) => {}
+                    Err(error) => return Err(error),
                 }
                 mutations.push(object_mutation(object)?);
             }

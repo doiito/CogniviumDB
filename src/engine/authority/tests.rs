@@ -234,7 +234,7 @@ fn migration_interrupted_before_atomic_install_remains_incomplete_after_tail_flu
         .into_iter()
         .filter(|r| (3..=4).contains(&r.commit_seq()))
     {
-        publish_storage_record(&storage, &state, &record, false).unwrap();
+        publish_storage_record(&storage, &record, false).unwrap();
         apply_durable_record(&mut state, record).unwrap();
         storage.flush_delta().unwrap();
     }
@@ -325,7 +325,8 @@ fn previous_global_coverage_layout_migrates_without_conflicting_with_existing_ob
     for record in records {
         wal.append(&record).unwrap();
         let seq = record.commit_seq();
-        let mut batch = storage_record_batch(&state, &record, true).unwrap();
+        let authority = AuthorityRepository::capture_authority(&storage, seq - 1, seq - 1).unwrap();
+        let mut batch = storage_record_batch(&record, true, authority.as_ref()).unwrap();
         for mutation in &mut batch.mutations {
             if mutation.resource_id == coverage_key(seq) {
                 mutation.resource_id =
@@ -460,7 +461,15 @@ impl AuthorityReadSnapshot for EmptyAuthoritySnapshot {
         Err(Error::NotFound)
     }
 
+    fn claim(&self, _tenant: &str, _id: &str) -> Result<Claim> {
+        Err(Error::NotFound)
+    }
+
     fn resource(&self, _tenant: &str, _id: &str) -> Result<ResourceObject> {
+        Err(Error::NotFound)
+    }
+
+    fn resource_version(&self, _tenant: &str, _id: &str) -> Result<ResourceObject> {
         Err(Error::NotFound)
     }
 
@@ -494,7 +503,15 @@ fn authority_repository_and_snapshot_are_object_safe_provider_ports() {
         Err(Error::NotFound)
     ));
     assert!(matches!(
+        snapshot.claim("tenant", "missing"),
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
         snapshot.resource("tenant", "missing"),
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        snapshot.resource_version("tenant", "missing"),
         Err(Error::NotFound)
     ));
     assert!(
@@ -544,6 +561,7 @@ fn online_knowledge_projection_preserves_observation_history_and_evidence_identi
     input.confidence = 0.1;
     let staged = db.ingest("t", "stage", input).unwrap();
     assert_eq!(staged.status, ObservationStatus::ReviewRequired);
+    db.state.write().unwrap().knowledge.observations.clear();
     let promoted = db
         .promote(
             "t",

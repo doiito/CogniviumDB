@@ -1,9 +1,9 @@
 use super::*;
 
 pub(super) fn storage_record_batch(
-    state: &State,
     record: &DurableRecord,
     history_complete: bool,
+    authority: &dyn authority::AuthorityReadSnapshot,
 ) -> Result<MutationBatch> {
     let seq = record.commit_seq();
     let mut batch = MutationBatch {
@@ -16,18 +16,19 @@ pub(super) fn storage_record_batch(
             payload: serde_json::to_vec(record)?,
         }],
     };
-    authority::append_projection(state, record, &mut batch.mutations, history_complete)?;
+    authority::append_projection(record, authority, &mut batch.mutations, history_complete)?;
     Ok(batch)
 }
 
 pub(super) fn publish_storage_record(
     storage: &LocalStorage,
-    state: &State,
     record: &DurableRecord,
     history_complete: bool,
 ) -> Result<()> {
     let seq = record.commit_seq();
-    let batch = storage_record_batch(state, record, history_complete)?;
+    let head = storage.head().map_err(storage_error)?.0;
+    let authority = authority::AuthorityRepository::capture_authority(storage, head, head)?;
+    let batch = storage_record_batch(record, history_complete, authority.as_ref())?;
     let prepared = storage.prepare(&batch).map_err(storage_error)?;
     storage
         .publish(

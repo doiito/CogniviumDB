@@ -27,14 +27,17 @@ impl Database {
         record: &DurableRecord,
     ) -> Result<Box<dyn PreparedWrite>> {
         let state = self.state.read().map_err(lock_error)?;
-        if self.storage.head().map_err(storage_error)?.0 != state.commit_seq {
+        let head = state.commit_seq;
+        if self.storage.head().map_err(storage_error)?.0 != head {
             return Err(Error::Conflict(
                 "authority storage requires recovery before another commit".into(),
             ));
         }
+        let authority = AuthorityRepository::capture_authority(&self.storage, head, head)?;
+        drop(state);
         let prepared = self
             .storage
-            .prepare(&storage_record_batch(&state, record, true)?)
+            .prepare(&storage_record_batch(record, true, authority.as_ref())?)
             .map_err(storage_error)?;
         if prepared.commit_seq().0 != record.commit_seq() {
             return Err(Error::Conflict(

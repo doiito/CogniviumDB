@@ -467,7 +467,7 @@ impl RecoveryProof {
                 let digest = self.fingerprint(&record)?;
                 self.matches(seq, &digest)?;
                 if seq > head {
-                    publish_storage_record(storage, &state, &record, !migrate)?;
+                    publish_storage_record(storage, &record, !migrate)?;
                 }
                 apply_durable_record(&mut state, record)
             },
