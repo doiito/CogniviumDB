@@ -100,6 +100,7 @@ fn recovery_proof_memory_governance_ab() {
     );
     let (report, environment) = report_from_env("COGNIVIUM_PROOF_MEMORY_REPORT").unwrap();
     let mut cases = Vec::new();
+    let mut all_passed = true;
     for (entries, repeats) in [(1, 8192), (4096, 32), (65_536, 2), (262_144, 1)] {
         let budget = logical_budget(entries);
         let limit = OrdinalProofTable::maximum_governed_charge(budget, 1).unwrap();
@@ -134,14 +135,8 @@ fn recovery_proof_memory_governance_ab() {
         let maximum_ratio = if entries < 4096 { 1.20 } else { 1.05 };
         let wall_ratio = percentile95(&wall[1]) as f64 / percentile95(&wall[0]) as f64;
         let cpu_ratio = percentile95(&governed_cpu) as f64 / percentile95(&standalone_cpu) as f64;
-        assert!(
-            wall_ratio <= maximum_ratio,
-            "governed wall P95 ratio {wall_ratio:.4} exceeds {maximum_ratio:.2} for {entries} entries"
-        );
-        assert!(
-            cpu_ratio <= maximum_ratio,
-            "governed CPU P95 ratio {cpu_ratio:.4} exceeds {maximum_ratio:.2} for {entries} entries"
-        );
+        let passed = wall_ratio <= maximum_ratio && cpu_ratio <= maximum_ratio;
+        all_passed &= passed;
         cases.push(json!({
             "entries":entries,
             "repeats_per_sample":repeats,
@@ -154,7 +149,7 @@ fn recovery_proof_memory_governance_ab() {
             "standalone_schedstat":thread_schedstat_report(&cpu[0]),
             "governed_schedstat":thread_schedstat_report(&cpu[1]),
             "governed_cpu_relative_ci95":paired_change_ci95(&standalone_cpu, &governed_cpu),
-            "p95_gate":{"maximum_ratio":maximum_ratio,"wall_ratio":wall_ratio,"cpu_ratio":cpu_ratio,"passed":true},
+            "p95_gate":{"maximum_ratio":maximum_ratio,"wall_ratio":wall_ratio,"cpu_ratio":cpu_ratio,"passed":passed},
             "parent_used_after_each_repeat":0,
         }));
     }
@@ -169,4 +164,8 @@ fn recovery_proof_memory_governance_ab() {
         "cases":cases,
     }))
     .unwrap();
+    assert!(
+        all_passed,
+        "one or more proof-memory performance gates failed; inspect the report"
+    );
 }
