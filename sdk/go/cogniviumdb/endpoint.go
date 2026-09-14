@@ -23,6 +23,7 @@ type Endpoint struct {
 	method              string
 	pathAndQuery        string
 	requiresIdempotency bool
+	requiresApproval    bool
 	bodyPolicy          bodyPolicy
 }
 
@@ -80,6 +81,22 @@ func GetDeletionRecordEndpoint(id string) (Endpoint, error) {
 		return Endpoint{}, err
 	}
 	return fixed(http.MethodGet, "/v1/resources/deletions/"+segment, false, bodyForbidden), nil
+}
+
+func EstablishDeletionHoldEndpoint(id string) (Endpoint, error) {
+	segment, err := encodeComponent(id, maxPathSegmentBytes, "deletion ID")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return approval("/v1/resources/deletions/" + segment + "/hold/establish"), nil
+}
+
+func ReleaseDeletionHoldEndpoint(id string) (Endpoint, error) {
+	segment, err := encodeComponent(id, maxPathSegmentBytes, "deletion ID")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return approval("/v1/resources/deletions/" + segment + "/hold/release"), nil
 }
 
 func UpsertMemoryEndpoint() Endpoint {
@@ -144,6 +161,10 @@ func AckOutboxEndpoint() Endpoint {
 
 func fixed(method, path string, idempotency bool, policy bodyPolicy) Endpoint {
 	return Endpoint{method: method, pathAndQuery: path, requiresIdempotency: idempotency, bodyPolicy: policy}
+}
+
+func approval(path string) Endpoint {
+	return Endpoint{method: http.MethodPost, pathAndQuery: path, requiresApproval: true, bodyPolicy: bodyRequired}
 }
 
 func encodeComponent(value string, maximum int, name string) (string, error) {

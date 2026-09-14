@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: CogniviumDB API
   version: 0.1.0
-  description: All /v1 clients may send X-Cognivium-Protocol-Version 1 and every /v1 response returns the selected version. Unsupported non-empty versions fail before authentication. Protected operations derive tenant and capabilities only from the bearer credential; constrained credentials must also send the declared purpose and workspace headers. Authorization runs before request-body extraction.
+  description: All /v1 clients may send X-Cognivium-Protocol-Version 1 and every /v1 response returns the selected version. Unsupported non-empty versions fail before authentication. Protected operations derive tenant and capabilities only from bearer credentials; constrained credentials must also send the declared purpose and workspace headers. Deletion-governance mutations require two distinct credentials. Authorization runs before request-body extraction.
   x-cognivium-protocol-version: "1"
 servers:
   - url: http://127.0.0.1:8080
@@ -26,6 +26,12 @@ components:
       required: false
       description: Required when the bearer credential is constrained to one or more workspaces.
       schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' }
+    ApprovalAuthorization:
+      in: header
+      name: X-Cognivium-Approval-Authorization
+      required: true
+      description: A second sensitive Bearer credential for a distinct same-tenant deletion governor.
+      schema: { type: string, minLength: 15, maxLength: 519, pattern: '^Bearer [A-Za-z0-9._~+/-]+$' }
   headers:
     ProtocolVersion:
       description: Selected wire protocol major version.
@@ -76,11 +82,32 @@ components:
         context_hash: { type: [string, "null"] }
         attributes: { type: object }
       additionalProperties: false
+    DeletionHoldRequest:
+      type: object
+      required: [source, reason, expected_revision, expected_revision_commit_seq]
+      properties:
+        source: { type: string, minLength: 1, maxLength: 256 }
+        reason: { type: string, minLength: 1, maxLength: 16384, writeOnly: true }
+        expected_revision: { type: integer, minimum: 1 }
+        expected_revision_commit_seq: { type: integer, minimum: 1 }
+      additionalProperties: false
+    DeletionHoldReleaseRequest:
+      type: object
+      required: [expected_revision, expected_revision_commit_seq]
+      properties:
+        expected_revision: { type: integer, minimum: 1 }
+        expected_revision_commit_seq: { type: integer, minimum: 1 }
+      additionalProperties: false
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       description: Opaque credential bound server-side to one tenant, subject, capability set, constraints and policy generation.
+    approvalBearerAuth:
+      type: apiKey
+      in: header
+      name: X-Cognivium-Approval-Authorization
+      description: Sensitive Bearer credential for the independent deletion approver.
 paths:
   /health/live:
     get:
@@ -488,6 +515,50 @@ paths:
         "400": { description: Invalid deletion ID }
         "403": { description: Resource management capability required }
         "404": { description: Missing or cross-tenant deletion record }
+  /v1/resources/deletions/{id}/hold/establish:
+    post:
+      security: [{ bearerAuth: [], approvalBearerAuth: [] }]
+      description: Establishes a durable legal hold after two-person deletion.govern authorization.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, pattern: '^deletion:[0-9]{20}:[0-9a-f]{64}$' }
+        - $ref: '#/components/parameters/ApprovalAuthorization'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeletionHoldRequest' }
+      responses:
+        "200": { description: Hold revision committed or content-identical request replayed }
+        "400": { description: Invalid bounded request }
+        "401": { description: Missing or invalid primary or approval credential }
+        "403": { description: Capability, constraint, tenant, generation or distinct-subject check failed }
+        "404": { description: Missing or cross-tenant deletion record }
+        "409": { description: Expected deletion revision changed }
+  /v1/resources/deletions/{id}/hold/release:
+    post:
+      security: [{ bearerAuth: [], approvalBearerAuth: [] }]
+      description: Releases a durable legal hold after two-person deletion.govern authorization.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, pattern: '^deletion:[0-9]{20}:[0-9a-f]{64}$' }
+        - $ref: '#/components/parameters/ApprovalAuthorization'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeletionHoldReleaseRequest' }
+      responses:
+        "200": { description: Hold release committed or content-identical request replayed }
+        "400": { description: Invalid bounded request }
+        "401": { description: Missing or invalid primary or approval credential }
+        "403": { description: Capability, constraint, tenant, generation or distinct-subject check failed }
+        "404": { description: Missing or cross-tenant deletion record }
+        "409": { description: Expected deletion revision changed }
   /v1/memories:
     post:
       security: [{ bearerAuth: [] }]

@@ -21,15 +21,15 @@ mod authorization;
 mod static_keys;
 
 pub use authorization::{
-    Action, AuthorizationDenial, AuthorizationMetrics, AuthorizationObservation,
-    AuthorizationProvider, AuthorizedPrincipal, DenialReason, PURPOSE_HEADER,
-    RequestSecurityContext, SharedAuthorizer, WORKSPACE_HEADER,
+    APPROVAL_AUTHORIZATION_HEADER, Action, AuthorizationDenial, AuthorizationMetrics,
+    AuthorizationObservation, AuthorizationProvider, AuthorizedPrincipal, DenialReason,
+    PURPOSE_HEADER, RequestSecurityContext, SharedAuthorizer, WORKSPACE_HEADER,
 };
 use authorization::{
-    AuditRead, EventAck, EventRead, IndexManage, IndexRead, KnowledgeRead, KnowledgeWrite,
-    MemoryManage, MemoryRead, MemoryWrite, MetricsRead, ProvenanceRead, ProvenanceWrite,
-    QueryExecute, ReceiptRead, ReceiptWrite, ResourceManage, ResourceRead, ResourceWrite,
-    RetrievalExecute, SchemaManage, SchemaRead, SemanticRead, SemanticWrite,
+    AuditRead, DeletionGovern, EventAck, EventRead, IndexManage, IndexRead, KnowledgeRead,
+    KnowledgeWrite, MemoryManage, MemoryRead, MemoryWrite, MetricsRead, ProvenanceRead,
+    ProvenanceWrite, QueryExecute, ReceiptRead, ReceiptWrite, ResourceManage, ResourceRead,
+    ResourceWrite, RetrievalExecute, SchemaManage, SchemaRead, SemanticRead, SemanticWrite,
 };
 pub use static_keys::ApiKeys;
 
@@ -108,6 +108,14 @@ pub fn router_with_authorizer(
             post(reap_retained_artifacts),
         )
         .route("/v1/resources/deletions/{id}", get(get_deletion_record))
+        .route(
+            "/v1/resources/deletions/{id}/hold/establish",
+            post(establish_deletion_hold),
+        )
+        .route(
+            "/v1/resources/deletions/{id}/hold/release",
+            post(release_deletion_hold),
+        )
         .route(
             "/v1/resources/{id}",
             get(get_resource).delete(delete_resource),
@@ -636,6 +644,36 @@ async fn get_deletion_record(
     auth: ResourceManage,
 ) -> Result<Json<DeletionRecord>, ApiError> {
     Ok(Json(state.db.deletion_record(auth.tenant(), &id)?))
+}
+
+async fn establish_deletion_hold(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    authorization: DeletionGovern,
+    Json(request): Json<crate::DeletionHoldRequest>,
+) -> Result<Json<ManagedWriteResponse>, ApiError> {
+    let approval = authorization.approval();
+    Ok(Json(state.db.establish_deletion_hold_approved(
+        authorization.tenant(),
+        &id,
+        &request,
+        &approval,
+    )?))
+}
+
+async fn release_deletion_hold(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    authorization: DeletionGovern,
+    Json(request): Json<crate::DeletionHoldReleaseRequest>,
+) -> Result<Json<ManagedWriteResponse>, ApiError> {
+    let approval = authorization.approval();
+    Ok(Json(state.db.release_deletion_hold_approved(
+        authorization.tenant(),
+        &id,
+        &request,
+        &approval,
+    )?))
 }
 
 async fn upsert_memory(
@@ -1297,6 +1335,88 @@ mod tests {
             app.oneshot(missing).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn deletion_hold_requires_two_distinct_governors_before_body_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let app = router(
+            db.clone(),
+            ApiKeys::parse(
+                "primary-key=tenant-a|subject=alice|allow=deletion.govern,approval-key=tenant-a|subject=bob|allow=deletion.govern,same-key=tenant-a|subject=alice|allow=deletion.govern,cross-key=tenant-b|subject=carol|allow=deletion.govern,writer-key=tenant-a|roles=writer,legacy-owner=tenant-a",
+            )
+            .unwrap(),
+            1_024,
+        );
+        let deletion_id = "deletion:00000000000000000001:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let uri = format!("/v1/resources/deletions/{deletion_id}/hold/establish");
+
+        for (primary, approval, expected) in [
+            ("writer-key", Some("approval-key"), StatusCode::FORBIDDEN),
+            ("legacy-owner", Some("approval-key"), StatusCode::FORBIDDEN),
+            ("primary-key", None, StatusCode::UNAUTHORIZED),
+            ("primary-key", Some("same-key"), StatusCode::FORBIDDEN),
+            ("primary-key", Some("cross-key"), StatusCode::FORBIDDEN),
+        ] {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(&uri)
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {primary}"));
+            if let Some(approval) = approval {
+                request =
+                    request.header(APPROVAL_AUTHORIZATION_HEADER, format!("Bearer {approval}"));
+            }
+            let response = app
+                .clone()
+                .oneshot(
+                    request
+                        .body(Body::from("invalid body that must not be parsed"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+            assert_eq!(db.metrics().unwrap().commit_seq, 0);
+        }
+
+        let authenticated_invalid = Request::builder()
+            .method("POST")
+            .uri(&uri)
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer primary-key")
+            .header(APPROVAL_AUTHORIZATION_HEADER, "Bearer approval-key")
+            .body(Body::from("invalid body"))
+            .unwrap();
+        assert_eq!(
+            app.clone()
+                .oneshot(authenticated_invalid)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(db.metrics().unwrap().commit_seq, 0);
+
+        let authenticated_missing = Request::builder()
+            .method("POST")
+            .uri(&uri)
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer primary-key")
+            .header(
+                APPROVAL_AUTHORIZATION_HEADER,
+                "Bearer approval-key",
+            )
+            .body(Body::from(
+                r#"{"source":"legal.case.v1","reason":"secret","expected_revision":1,"expected_revision_commit_seq":1}"#,
+            ))
+            .unwrap();
+        assert_eq!(
+            app.oneshot(authenticated_missing).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(db.metrics().unwrap().commit_seq, 0);
     }
 
     #[tokio::test]

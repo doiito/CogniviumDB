@@ -1,7 +1,7 @@
 {
   "abi_major": 1,
-  "abi_minor": 4,
-  "version_encoding": 65540,
+  "abi_minor": 5,
+  "version_encoding": 65541,
   "handle": "opaque_nonzero_u64",
   "buffer_fields": ["data", "len", "allocation_id"],
   "statuses": {
@@ -41,7 +41,9 @@
     "search_memories": 14,
     "reap_expired_memories": 15,
     "reap_retained_artifacts": 16,
-    "get_deletion_record": 17
+    "get_deletion_record": 17,
+    "establish_deletion_hold": 18,
+    "release_deletion_hold": 19
   },
   "exports": [
     "cognivium_abi_version",

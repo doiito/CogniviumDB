@@ -33,6 +33,7 @@ ACTION_EXTRACTORS = {
     "IndexRead",
     "IndexManage",
     "AuditRead",
+    "DeletionGovern",
 }
 
 

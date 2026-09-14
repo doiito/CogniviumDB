@@ -57,3 +57,50 @@ async fn injected_transport_observes_one_bounded_redacted_request() {
     assert_eq!(authorization.value(), "Bearer secret-token");
     assert!(!format!("{request:?}").contains("secret-token"));
 }
+
+#[tokio::test]
+async fn deletion_governance_transports_both_credentials_as_sensitive_headers() {
+    let config = ClientConfig::builder("https://db.example", "primary-secret")
+        .build()
+        .unwrap();
+    let transport = Arc::new(RecordingTransport::default());
+    let client = Client::with_transport(config, transport.clone());
+    let _: serde_json::Value = client
+        .establish_deletion_hold(
+            "deletion:1:abc",
+            "approval-secret",
+            &serde_json::json!({
+                "source": "legal.case.v1",
+                "reason": "confidential",
+                "expected_revision": 1,
+                "expected_revision_commit_seq": 1
+            }),
+        )
+        .await
+        .unwrap();
+
+    let requests = transport.requests.lock().unwrap();
+    let request = requests.last().unwrap();
+    let approval = request
+        .headers
+        .iter()
+        .find(|header| header.name() == "x-cognivium-approval-authorization")
+        .unwrap();
+    assert!(approval.is_sensitive());
+    assert_eq!(approval.value(), "Bearer approval-secret");
+    let debug = format!("{request:?}");
+    assert!(!debug.contains("primary-secret"));
+    assert!(!debug.contains("approval-secret"));
+    assert!(!debug.contains("confidential"));
+}
+
+#[test]
+fn deletion_governance_options_redact_the_approval_credential() {
+    let options = cognivium_client::RequestOptions {
+        approval_bearer_token: Some("approval-secret-token".into()),
+        ..cognivium_client::RequestOptions::default()
+    };
+    let debug = format!("{options:?}");
+    assert!(debug.contains("[REDACTED]"));
+    assert!(!debug.contains("approval-secret-token"));
+}

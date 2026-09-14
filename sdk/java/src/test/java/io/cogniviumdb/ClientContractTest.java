@@ -21,8 +21,16 @@ public final class ClientContractTest {
         }
         goldenPaths(arguments[0]);
         configurationAndRedaction();
+        approvalOptionsRedaction();
         httpContract();
         timeoutIsNotRetried();
+    }
+
+    private static void approvalOptionsRedaction() {
+        String rendered = RequestOptions.approved("approval-secret-token").toString();
+        if (!rendered.contains("[REDACTED]") || rendered.contains("approval-secret-token")) {
+            throw new AssertionError("approval token leaked from RequestOptions.toString");
+        }
     }
 
     private static void goldenPaths(String path) throws Exception {
@@ -67,6 +75,18 @@ public final class ClientContractTest {
         endpoint = Endpoint.getDeletionRecord((String) deletion.get("id"));
         equal(deletion.get("path_and_query"), endpoint.pathAndQuery(), "deletion record path");
         equal("GET", endpoint.method(), "deletion record method");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> hold = (Map<String, Object>) root.get("deletion_hold_paths");
+        endpoint = Endpoint.establishDeletionHold((String) hold.get("id"));
+        equal(hold.get("establish"), endpoint.pathAndQuery(), "deletion hold establish path");
+        if (!endpoint.requiresApproval()) {
+            throw new AssertionError("deletion hold establish omitted approval requirement");
+        }
+        endpoint = Endpoint.releaseDeletionHold((String) hold.get("id"));
+        equal(hold.get("release"), endpoint.pathAndQuery(), "deletion hold release path");
+        if (!endpoint.requiresApproval()) {
+            throw new AssertionError("deletion hold release omitted approval requirement");
+        }
     }
 
     private static void configurationAndRedaction() throws Exception {
@@ -126,6 +146,13 @@ public final class ClientContractTest {
                 respond(exchange, 200, new byte[65], true);
             }
         });
+        server.createContext("/v1/resources/deletions/", new HttpHandler() {
+            @Override public void handle(HttpExchange exchange) throws IOException {
+                equal("Bearer secret-token", exchange.getRequestHeaders().getFirst("Authorization"), "primary governance credential");
+                equal("Bearer approval-token", exchange.getRequestHeaders().getFirst("X-Cognivium-Approval-Authorization"), "approval governance credential");
+                respond(exchange, 200, "{}".getBytes(StandardCharsets.UTF_8), true);
+            }
+        });
         server.start();
         try {
             String base = "http://127.0.0.1:" + server.getAddress().getPort();
@@ -151,6 +178,12 @@ public final class ClientContractTest {
                     CogniviumClient bounded = new CogniviumClient(ClientConfig.builder(base, "secret-token")
                             .allowInsecureLoopback(true).maxResponseBytes(64).build());
                     bounded.graphRag("{}");
+                }
+            });
+            client.establishDeletionHold("deletion:1:abc", "approval-token", "{\"reason\":\"secret\"}");
+            expectClientKind(ClientException.Kind.INVALID_REQUEST, new CheckedAction() {
+                @Override public void run() throws Exception {
+                    client.execute(Endpoint.query(), "{}", RequestOptions.approved("approval-token"));
                 }
             });
             final Endpoint get = Endpoint.getResource("id", null);

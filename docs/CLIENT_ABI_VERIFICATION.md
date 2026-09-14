@@ -1,6 +1,6 @@
 # C ABI v1 验证记录
 
-- 日期：2026-09-12
+- 日期：2026-09-14
 - 设计：[ADR-0077](adr/0077-versioned-client-sdk-and-c-abi.md)
 - 实现：`crates/ffi`、`crates/ffi/include/cogniviumdb.h`
 - 本地环境：Linux x86-64；仓库 `target/` 持久路径
@@ -17,8 +17,8 @@ ABI 只有 5 个导出 symbol。数据库对象由单调、不复用的非零 64
 
 `./scripts/check-client-abi.sh` 在本地通过：
 
-- 13 个 Rust 测试覆盖空/非法 pointer、未知 operation、invalid handle、1,000 个单调 handle、registry entry limit、buffer 篡改/复制释放、输入/结果/retained hard limit、真实 open/execute/close/reopen、并发 close/execute；
-- 17 个 ABI v1.4 operation ID 均进入真实 Engine dispatch：query、ingest、GraphRAG、answer verification、Resource CRUD/search、Memory 写读删、联合search与TTL维护、Artifact Retention逻辑回收、Deletion Ledger精确读、Outbox read/ack；minor兼容追加到4，原1～16数值不变；无active Retention generation时operation 16按Engine合同失败关闭，operation 17进入tenant精确点查；
+- 14 个 Rust 测试覆盖空/非法 pointer、未知 operation、invalid handle、1,000 个单调 handle、registry entry limit、buffer 篡改/复制释放、输入/结果/retained hard limit、真实 open/execute/close/reopen、并发 close/execute，以及双治理凭证的缺失、同主体、未配置策略和成功鉴权路径；
+- 19 个 ABI v1.5 operation ID 均进入真实 Engine dispatch：query、ingest、GraphRAG、answer verification、Resource CRUD/search、Memory 写读删、联合search与TTL维护、Artifact Retention逻辑回收、Deletion Ledger精确读、双人hold建立/解除、Outbox read/ack；minor兼容追加到5，原1～17数值不变；operation 18/19要求open配置提供`api_keys`且execute envelope同时提供initiator/approval token，未配置或双主体合同不成立时不调用Engine；
 - committed manifest 与 Rust 数值对拍；C11 与 C++17 header 在 `-Wall -Wextra -Wpedantic -Werror` 下通过；
 - production `cdylib` 导出 symbol 与 allowlist 完全一致；C consumer 对 shared/static library 均完成写入、buffer 释放、防重复释放、close、reopen 和持久读回；
 - AddressSanitizer/UndefinedBehaviorSanitizer consumer 通过。

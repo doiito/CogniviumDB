@@ -6,7 +6,9 @@ use cogniviumdb::model::{
     MemoryWriteRequest, ObservationInput, OutboxAckRequest, ResourceSearchRequest,
     ResourceWriteRequest, RetrievalRequest, VerifyAnswerRequest,
 };
-use cogniviumdb::{Database, DatabaseConfig};
+use cogniviumdb::{
+    Database, DatabaseConfig, DeletionHoldReleaseRequest, DeletionHoldRequest, api::ApiKeys,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,19 +17,39 @@ use crate::Operation;
 use crate::failure::Failure;
 use crate::types::MAX_RESULT_BYTES;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpenConfig {
     data_dir: String,
+    #[serde(default)]
+    api_keys: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExecuteEnvelope {
     tenant: String,
     #[serde(default)]
     idempotency_key: Option<String>,
+    #[serde(default)]
+    initiator_bearer_token: Option<String>,
+    #[serde(default)]
+    approval_bearer_token: Option<String>,
     request: Value,
+}
+
+#[derive(Debug)]
+pub(crate) struct FfiDatabase {
+    database: Database,
+    governance: Option<ApiKeys>,
+}
+
+impl std::ops::Deref for FfiDatabase {
+    type Target = Database;
+
+    fn deref(&self) -> &Self::Target {
+        &self.database
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -42,6 +64,24 @@ struct ResourceRead {
 #[serde(deny_unknown_fields)]
 struct DeletionRead {
     id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EstablishDeletionHold {
+    id: String,
+    source: String,
+    reason: String,
+    expected_revision: u64,
+    expected_revision_commit_seq: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseDeletionHold {
+    id: String,
+    expected_revision: u64,
+    expected_revision_commit_seq: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,7 +124,7 @@ const fn default_limit() -> usize {
     100
 }
 
-pub(crate) fn open_database(config: &[u8]) -> Result<Database, Failure> {
+pub(crate) fn open_database(config: &[u8]) -> Result<FfiDatabase, Failure> {
     let config: OpenConfig = serde_json::from_slice(config)?;
     if config.data_dir.trim().is_empty()
         || config.data_dir.len() > 16 * 1024
@@ -95,20 +135,36 @@ pub(crate) fn open_database(config: &[u8]) -> Result<Database, Failure> {
             "data_dir must contain 1..=16384 bytes without NUL",
         ));
     }
-    Database::open(DatabaseConfig::new(PathBuf::from(config.data_dir))).map_err(Failure::from)
+    let governance = config
+        .api_keys
+        .map(|keys| ApiKeys::parse(&keys))
+        .transpose()?;
+    let database = Database::open(DatabaseConfig::new(PathBuf::from(config.data_dir)))?;
+    Ok(FfiDatabase {
+        database,
+        governance,
+    })
 }
 
 pub(crate) fn execute(
-    database: &Database,
+    database: &FfiDatabase,
     operation: Operation,
     input: &[u8],
 ) -> Result<Vec<u8>, Failure> {
     let ExecuteEnvelope {
         tenant,
         idempotency_key,
+        initiator_bearer_token,
+        approval_bearer_token,
         request: request_value,
     } = serde_json::from_slice(input)?;
-    validate_identity(&tenant, idempotency_key.as_deref(), operation)?;
+    validate_identity(
+        &tenant,
+        idempotency_key.as_deref(),
+        initiator_bearer_token.as_deref(),
+        approval_bearer_token.as_deref(),
+        operation,
+    )?;
     match operation {
         Operation::Query => {
             let request = request(request_value)?;
@@ -181,6 +237,44 @@ pub(crate) fn execute(
         Operation::GetDeletionRecord => {
             let request = request::<DeletionRead>(request_value)?;
             success(database.deletion_record(&tenant, &request.id)?)
+        }
+        Operation::EstablishDeletionHold => {
+            let approval = authorize_governance(
+                database,
+                &tenant,
+                initiator_bearer_token.as_deref(),
+                approval_bearer_token.as_deref(),
+            )?;
+            let request = request::<EstablishDeletionHold>(request_value)?;
+            success(database.establish_deletion_hold_approved(
+                &tenant,
+                &request.id,
+                &DeletionHoldRequest {
+                    source: request.source,
+                    reason: request.reason,
+                    expected_revision: request.expected_revision,
+                    expected_revision_commit_seq: request.expected_revision_commit_seq,
+                },
+                &approval,
+            )?)
+        }
+        Operation::ReleaseDeletionHold => {
+            let approval = authorize_governance(
+                database,
+                &tenant,
+                initiator_bearer_token.as_deref(),
+                approval_bearer_token.as_deref(),
+            )?;
+            let request = request::<ReleaseDeletionHold>(request_value)?;
+            success(database.release_deletion_hold_approved(
+                &tenant,
+                &request.id,
+                &DeletionHoldReleaseRequest {
+                    expected_revision: request.expected_revision,
+                    expected_revision_commit_seq: request.expected_revision_commit_seq,
+                },
+                &approval,
+            )?)
         }
         Operation::DeleteMemory => {
             let request = request::<MemoryDelete>(request_value)?;
@@ -305,6 +399,8 @@ fn required_key(idempotency_key: Option<&str>) -> Result<&str, Failure> {
 fn validate_identity(
     tenant: &str,
     idempotency_key: Option<&str>,
+    initiator_bearer_token: Option<&str>,
+    approval_bearer_token: Option<&str>,
     operation: Operation,
 ) -> Result<(), Failure> {
     if tenant.trim().is_empty()
@@ -325,6 +421,18 @@ fn validate_identity(
             | Operation::DeleteMemory
             | Operation::AckOutbox
     );
+    let requires_approval = matches!(
+        operation,
+        Operation::EstablishDeletionHold | Operation::ReleaseDeletionHold
+    );
+    if requires_approval != initiator_bearer_token.is_some()
+        || requires_approval != approval_bearer_token.is_some()
+    {
+        return Err(Failure::invalid(
+            "INVALID_APPROVAL",
+            "deletion governance operations require exactly two bearer tokens",
+        ));
+    }
     match idempotency_key {
         Some(key)
             if key.is_empty()
@@ -348,11 +456,45 @@ fn validate_identity(
     }
 }
 
+fn authorize_governance(
+    database: &FfiDatabase,
+    tenant: &str,
+    initiator: Option<&str>,
+    approver: Option<&str>,
+) -> Result<cogniviumdb::DeletionGovernanceApproval, Failure> {
+    let keys = database.governance.as_ref().ok_or_else(|| {
+        Failure::invalid(
+            "GOVERNANCE_NOT_CONFIGURED",
+            "FFI deletion governance requires api_keys in the open configuration",
+        )
+    })?;
+    let (authorized_tenant, approval) = keys.authorize_deletion_governance(
+        initiator.ok_or_else(|| Failure::invalid("INVALID_APPROVAL", "missing initiator"))?,
+        approver.ok_or_else(|| Failure::invalid("INVALID_APPROVAL", "missing approver"))?,
+    )?;
+    if authorized_tenant != tenant {
+        return Err(Failure::from(cogniviumdb::Error::Forbidden));
+    }
+    Ok(approval)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn call(database: &Database, operation: Operation, key: Option<&str>, request: Value) -> Value {
+    fn database(path: &std::path::Path) -> FfiDatabase {
+        FfiDatabase {
+            database: Database::open(DatabaseConfig::new(path)).unwrap(),
+            governance: None,
+        }
+    }
+
+    fn call(
+        database: &FfiDatabase,
+        operation: Operation,
+        key: Option<&str>,
+        request: Value,
+    ) -> Value {
         let mut envelope = serde_json::json!({"tenant": "tenant-a", "request": request});
         if let Some(key) = key {
             envelope["idempotency_key"] = Value::String(key.to_owned());
@@ -364,7 +506,7 @@ mod tests {
     #[test]
     fn dispatch_preserves_resource_idempotency_and_read_back() {
         let directory = tempfile::tempdir().unwrap();
-        let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let database = database(directory.path());
         let write = br#"{
           "tenant":"tenant-a",
           "idempotency_key":"ffi-resource-1",
@@ -393,7 +535,7 @@ mod tests {
     #[test]
     fn dispatch_rejects_key_on_reads_and_missing_key_on_mutations() {
         let directory = tempfile::tempdir().unwrap();
-        let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let database = database(directory.path());
         let read =
             br#"{"tenant":"tenant-a","idempotency_key":"bad","request":{"cypher":"RETURN 1"}}"#;
         assert_eq!(
@@ -410,6 +552,61 @@ mod tests {
     }
 
     #[test]
+    fn deletion_governance_requires_configured_distinct_credentials_before_request_execution() {
+        let directory = tempfile::tempdir().unwrap();
+        let governed = FfiDatabase {
+            database: Database::open(DatabaseConfig::new(directory.path())).unwrap(),
+            governance: Some(
+                ApiKeys::parse(
+                    "primary-key=tenant-a|subject=alice|allow=deletion.govern,approval-key=tenant-a|subject=bob|allow=deletion.govern,same-key=tenant-a|subject=alice|allow=deletion.govern",
+                )
+                .unwrap(),
+            ),
+        };
+        let missing_tokens = br#"{"tenant":"tenant-a","request":{}}"#;
+        assert_eq!(
+            execute(&governed, Operation::EstablishDeletionHold, missing_tokens)
+                .unwrap_err()
+                .code,
+            "INVALID_APPROVAL"
+        );
+        let same_subject = br#"{
+          "tenant":"tenant-a",
+          "initiator_bearer_token":"primary-key",
+          "approval_bearer_token":"same-key",
+          "request":{}
+        }"#;
+        assert_eq!(
+            execute(&governed, Operation::EstablishDeletionHold, same_subject)
+                .unwrap_err()
+                .code,
+            "FORBIDDEN"
+        );
+        let valid = br#"{
+          "tenant":"tenant-a",
+          "initiator_bearer_token":"primary-key",
+          "approval_bearer_token":"approval-key",
+          "request":{"id":"deletion:00000000000000000001:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","source":"legal.case.v1","reason":"secret","expected_revision":1,"expected_revision_commit_seq":1}
+        }"#;
+        assert_eq!(
+            execute(&governed, Operation::EstablishDeletionHold, valid)
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        assert_eq!(governed.metrics().unwrap().commit_seq, 0);
+
+        let ungoverned_directory = tempfile::tempdir().unwrap();
+        let no_governance = database(ungoverned_directory.path());
+        assert_eq!(
+            execute(&no_governance, Operation::EstablishDeletionHold, valid)
+                .unwrap_err()
+                .code,
+            "GOVERNANCE_NOT_CONFIGURED"
+        );
+    }
+
+    #[test]
     fn success_serialization_is_hard_bounded() {
         let failure = encode_success("result larger than limit", 8).unwrap_err();
         assert_eq!(failure.status, crate::Status::ResourceExhausted);
@@ -419,7 +616,7 @@ mod tests {
     #[test]
     fn all_v1_operation_ids_dispatch_to_real_engine_paths() {
         let directory = tempfile::tempdir().unwrap();
-        let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let database = database(directory.path());
         let typed_value = serde_json::json!({"type": "string", "value": "ready"});
         let ingest = call(
             &database,

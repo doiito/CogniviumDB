@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use cogniviumdb::Database;
-
+use crate::dispatch::FfiDatabase;
 use crate::failure::Failure;
 use crate::types::{MAX_DATABASE_HANDLES, MAX_RETAINED_OUTPUT_BUFFERS, MAX_RETAINED_OUTPUT_BYTES};
 use crate::{CogniviumBuffer, CogniviumHandle, Status};
@@ -53,8 +52,8 @@ impl<T> OpaqueRegistry<T> {
     }
 }
 
-fn databases() -> &'static Mutex<OpaqueRegistry<Arc<Database>>> {
-    static DATABASES: OnceLock<Mutex<OpaqueRegistry<Arc<Database>>>> = OnceLock::new();
+fn databases() -> &'static Mutex<OpaqueRegistry<Arc<FfiDatabase>>> {
+    static DATABASES: OnceLock<Mutex<OpaqueRegistry<Arc<FfiDatabase>>>> = OnceLock::new();
     DATABASES.get_or_init(|| Mutex::new(OpaqueRegistry::default()))
 }
 
@@ -100,14 +99,14 @@ fn buffers() -> &'static Mutex<BufferRegistry> {
     BUFFERS.get_or_init(|| Mutex::new(BufferRegistry::default()))
 }
 
-pub(crate) fn insert_database(database: Database) -> Result<CogniviumHandle, Failure> {
+pub(crate) fn insert_database(database: FfiDatabase) -> Result<CogniviumHandle, Failure> {
     databases()
         .lock()
         .map_err(|_| Failure::internal("database handle registry is poisoned"))?
         .insert_bounded(Arc::new(database), MAX_DATABASE_HANDLES, "database handles")
 }
 
-pub(crate) fn database(handle: CogniviumHandle) -> Result<Arc<Database>, Failure> {
+pub(crate) fn database(handle: CogniviumHandle) -> Result<Arc<FfiDatabase>, Failure> {
     if handle == 0 {
         return Err(invalid_handle());
     }

@@ -25,6 +25,12 @@
     "id": "deletion:00000000000000000008:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "path_and_query": "/v1/resources/deletions/deletion:00000000000000000008:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
+  "deletion_hold_paths": {
+    "id": "deletion:00000000000000000008:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "establish": "/v1/resources/deletions/deletion:00000000000000000008:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/hold/establish",
+    "release": "/v1/resources/deletions/deletion:00000000000000000008:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/hold/release",
+    "requires_approval": true
+  },
   "server_error": {
     "status": 503,
     "body": {

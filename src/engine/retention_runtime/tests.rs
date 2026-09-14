@@ -3,6 +3,8 @@ use std::fs;
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
 use cognivium_common::{Deadline, Digest, ResourceBudget, SharedMemoryBudget};
 use cognivium_deletion_api::{
     DeletionDomain, DeletionProof, DeletionProofEvidence, DeletionProofKind, DeletionProofProvider,
@@ -42,6 +44,7 @@ use cognivium_retention_paged::publication::{
 use cognivium_retention_paged::query::RetentionRangeLimits;
 use cognivium_storage_api::StorageEngine;
 use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, TenantId};
+use tower::ServiceExt;
 
 use crate::engine::authority::{AuthorityReadSnapshot, AuthorityRepository};
 use crate::engine::retention_projection::profile::profile_authority_retention_sources;
@@ -50,6 +53,44 @@ use crate::model::IntegrationOperation;
 use crate::model::{ArtifactRetentionReapRequest, ResourcePayload, ResourceWriteRequest};
 
 use super::{ActiveRetentionRuntime, RetentionRuntimeConfig};
+
+fn govern_deletion_over_http(
+    db: Arc<Database>,
+    deletion_id: &str,
+    transition: &str,
+    body: String,
+) -> Vec<u8> {
+    let keys = crate::api::ApiKeys::parse(
+        "legal-primary=tenant|subject=legal-alice|allow=deletion.govern|policy_generation=7,legal-approval=tenant|subject=legal-bob|allow=deletion.govern|policy_generation=7",
+    )
+    .unwrap();
+    let app = crate::api::router(db, keys, 64 * 1_024);
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/v1/resources/deletions/{deletion_id}/hold/{transition}"
+        ))
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer legal-primary")
+        .header(
+            crate::api::APPROVAL_AUTHORIZATION_HEADER,
+            "Bearer legal-approval",
+        )
+        .body(Body::from(body))
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async move {
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        to_bytes(response.into_body(), 64 * 1_024)
+            .await
+            .unwrap()
+            .to_vec()
+    })
+}
 
 #[derive(Debug)]
 struct NeverAuthority;
@@ -1090,7 +1131,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
 
     drop(restored_provider);
     drop(restored);
-    let restarted = Database::open(DatabaseConfig::new(&retry_backup)).unwrap();
+    let restarted = Arc::new(Database::open(DatabaseConfig::new(&retry_backup)).unwrap());
     let retry_row = restarted
         .storage
         .snapshot(restarted.storage.head().unwrap())
@@ -1152,15 +1193,42 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         Err(crate::Error::Conflict(_))
     ));
     assert_eq!(restarted.storage.head().unwrap(), head_before_hold);
-    let established = restarted
-        .establish_deletion_hold("tenant", &second_deletion_id, &hold_request)
+    let establish_body = serde_json::to_string(&hold_request).unwrap();
+    let established = govern_deletion_over_http(
+        restarted.clone(),
+        &second_deletion_id,
+        "establish",
+        establish_body.clone(),
+    );
+    assert!(
+        established
+            .windows(b"\"commit_seq\":13".len())
+            .any(|window| window == b"\"commit_seq\":13")
+    );
+    let replay = govern_deletion_over_http(
+        restarted.clone(),
+        &second_deletion_id,
+        "establish",
+        establish_body,
+    );
+    assert!(
+        replay
+            .windows(b"\"idempotent_replay\":true".len())
+            .any(|window| window == b"\"idempotent_replay\":true")
+    );
+    let hold_audit = restarted
+        .audit("tenant", 12, 4)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.commit_seq == 13)
         .unwrap();
-    assert_eq!(established.commit_seq, 13);
-    let replay = restarted
-        .establish_deletion_hold("tenant", &second_deletion_id, &hold_request)
-        .unwrap();
-    assert_eq!(replay.commit_seq, 13);
-    assert!(replay.idempotent_replay);
+    assert_eq!(hold_audit.subject, "legal-alice+legal-bob");
+    assert!(
+        !serde_json::to_vec(&hold_audit)
+            .unwrap()
+            .windows(b"confidential-case-42".len())
+            .any(|window| window == b"confidential-case-42")
+    );
     let held = restarted
         .deletion_record("tenant", &second_deletion_id)
         .unwrap();
@@ -1198,7 +1266,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     let held_backup = held_backup_parent.path().join("deletion-hold-backup");
     restarted.backup(&held_backup).unwrap();
     drop(restarted);
-    let held_restored = Database::open(DatabaseConfig::new(&held_backup)).unwrap();
+    let held_restored = Arc::new(Database::open(DatabaseConfig::new(&held_backup)).unwrap());
     assert_eq!(
         held_restored
             .deletion_record("tenant", &second_deletion_id)
@@ -1210,15 +1278,29 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         expected_revision: 3,
         expected_revision_commit_seq: 13,
     };
-    let released = held_restored
-        .release_deletion_hold("tenant", &second_deletion_id, &release_request)
-        .unwrap();
-    assert_eq!(released.commit_seq, 14);
-    let replay = held_restored
-        .release_deletion_hold("tenant", &second_deletion_id, &release_request)
-        .unwrap();
-    assert_eq!(replay.commit_seq, 14);
-    assert!(replay.idempotent_replay);
+    let release_body = serde_json::to_string(&release_request).unwrap();
+    let released = govern_deletion_over_http(
+        held_restored.clone(),
+        &second_deletion_id,
+        "release",
+        release_body.clone(),
+    );
+    assert!(
+        released
+            .windows(b"\"commit_seq\":14".len())
+            .any(|window| window == b"\"commit_seq\":14")
+    );
+    let replay = govern_deletion_over_http(
+        held_restored.clone(),
+        &second_deletion_id,
+        "release",
+        release_body,
+    );
+    assert!(
+        replay
+            .windows(b"\"idempotent_replay\":true".len())
+            .any(|window| window == b"\"idempotent_replay\":true")
+    );
     let released_record = held_restored
         .deletion_record("tenant", &second_deletion_id)
         .unwrap();

@@ -13,7 +13,8 @@ use crate::error::Error;
 const MAX_ENTRIES: usize = 4_096;
 const MAX_KEY_BYTES: usize = 512;
 const MAX_ID_BYTES: usize = 128;
-const ALL_CAPABILITIES: u64 = (1_u64 << 24) - 1;
+const LEGACY_OWNER_CAPABILITIES: u64 = (1_u64 << 24) - 1;
+const ALL_CAPABILITIES: u64 = (1_u64 << 25) - 1;
 
 #[derive(Clone)]
 pub struct ApiKeys {
@@ -37,6 +38,66 @@ impl ApiKeys {
 
     pub(crate) fn authorizer(&self) -> SharedAuthorizer {
         self.provider.clone()
+    }
+
+    pub fn authorize_deletion_governance(
+        &self,
+        initiator_credential: &str,
+        approver_credential: &str,
+    ) -> Result<(String, crate::DeletionGovernanceApproval), Error> {
+        let context = RequestSecurityContext {
+            action: Action::DeletionGovern,
+            purpose: None,
+            workspace: None,
+            resource_domain: Action::DeletionGovern.resource_domain(),
+        };
+        let initiator = self.authorize_governor(initiator_credential, &context)?;
+        let approver = self.authorize_governor(approver_credential, &context)?;
+        if initiator.tenant() != approver.tenant()
+            || initiator.subject() == approver.subject()
+            || initiator.policy_generation() != approver.policy_generation()
+        {
+            return Err(Error::Forbidden);
+        }
+        let tenant = initiator.tenant().to_owned();
+        Ok((
+            tenant,
+            super::authorization::governance_approval(&initiator, &approver),
+        ))
+    }
+
+    fn authorize_governor(
+        &self,
+        credential: &str,
+        context: &RequestSecurityContext,
+    ) -> Result<AuthorizedPrincipal, Error> {
+        self.provider.observe(AuthorizationObservation::Attempt);
+        if !(8..=MAX_KEY_BYTES).contains(&credential.len())
+            || !valid_credential_bytes(credential.as_bytes())
+        {
+            self.provider.observe(AuthorizationObservation::Denied(
+                DenialReason::InvalidCredential,
+            ));
+            return Err(Error::Unauthorized);
+        }
+        match self
+            .provider
+            .authorize(credential.as_bytes(), context, current_time_millis())
+        {
+            Ok(principal) => {
+                self.provider.observe(AuthorizationObservation::Authorized);
+                Ok(principal)
+            }
+            Err(denial) => {
+                self.provider
+                    .observe(AuthorizationObservation::Denied(denial.reason));
+                if denial.reason.is_unauthorized() {
+                    Err(Error::Unauthorized)
+                } else {
+                    Err(Error::Forbidden)
+                }
+            }
+        }
     }
 }
 
@@ -334,7 +395,7 @@ fn parse_entry(item: &str) -> Result<(StaticKeyEntry, u64), Error> {
     }
 
     let capabilities = if legacy_owner {
-        ALL_CAPABILITIES
+        LEGACY_OWNER_CAPABILITIES
     } else {
         if roles.is_none() && allow.is_none() {
             return Err(invalid(
@@ -397,6 +458,7 @@ fn parse_roles(value: &str) -> Result<u64, Error> {
                     | Action::IndexRead.bit()
                     | Action::IndexManage.bit()
             }
+            "deletion_governor" => Action::DeletionGovern.bit(),
             "owner" => ALL_CAPABILITIES,
             _ => return Err(invalid("unknown API key role")),
         };
@@ -681,6 +743,26 @@ mod tests {
                 .reason,
             DenialReason::CapabilityDenied
         );
+    }
+
+    #[test]
+    fn deletion_governance_is_explicit_and_not_granted_to_legacy_owner_or_operator() {
+        let keys = ApiKeys::parse(
+            "legacy-owner=tenant-a,operator-key=tenant-a|roles=operator,governor-key=tenant-a|roles=deletion_governor,explicit-key=tenant-a|allow=deletion.govern",
+        )
+        .unwrap();
+        let request = context(Action::DeletionGovern);
+        for key in [b"governor-key".as_slice(), b"explicit-key".as_slice()] {
+            assert!(keys.authorize(key, &request, current_time_millis()).is_ok());
+        }
+        for key in [b"legacy-owner".as_slice(), b"operator-key".as_slice()] {
+            assert_eq!(
+                keys.authorize(key, &request, current_time_millis())
+                    .unwrap_err()
+                    .reason,
+                DenialReason::CapabilityDenied
+            );
+        }
     }
 
     #[test]

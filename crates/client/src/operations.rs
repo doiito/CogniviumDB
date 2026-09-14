@@ -224,6 +224,42 @@ impl Client {
             .await
     }
 
+    pub async fn establish_deletion_hold<Request, Response>(
+        &self,
+        id: &str,
+        approval_bearer_token: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::establish_deletion_hold(id)?,
+            request,
+            approved(approval_bearer_token),
+        )
+        .await
+    }
+
+    pub async fn release_deletion_hold<Request, Response>(
+        &self,
+        id: &str,
+        approval_bearer_token: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::release_deletion_hold(id)?,
+            request,
+            approved(approval_bearer_token),
+        )
+        .await
+    }
+
     pub async fn ack_outbox<Request, Response>(
         &self,
         idempotency_key: impl Into<String>,
@@ -266,5 +302,14 @@ fn keyed(idempotency_key: impl Into<String>) -> RequestOptions {
     RequestOptions {
         idempotency_key: Some(idempotency_key.into()),
         timeout: None,
+        approval_bearer_token: None,
+    }
+}
+
+fn approved(approval_bearer_token: impl Into<String>) -> RequestOptions {
+    RequestOptions {
+        idempotency_key: None,
+        timeout: None,
+        approval_bearer_token: Some(approval_bearer_token.into()),
     }
 }

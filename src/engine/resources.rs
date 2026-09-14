@@ -440,6 +440,39 @@ impl Database {
         aggregate_id: &str,
         version: u64,
     ) -> Result<ManagedWriteResponse> {
+        self.commit_integration_as(
+            tenant,
+            idempotency_key,
+            operation,
+            action,
+            event_type,
+            aggregate_id,
+            version,
+            tenant,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn commit_integration_as(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        operation: IntegrationOperation,
+        action: &str,
+        event_type: &str,
+        aggregate_id: &str,
+        version: u64,
+        audit_subject: &str,
+    ) -> Result<ManagedWriteResponse> {
+        if audit_subject.trim() != audit_subject
+            || audit_subject.is_empty()
+            || audit_subject.len() > 512
+            || audit_subject.bytes().any(|byte| byte.is_ascii_control())
+        {
+            return Err(Error::InvalidInput(
+                "audit subject must contain 1..=512 canonical bytes".into(),
+            ));
+        }
         let state = self.state.read().map_err(lock_error)?;
         let seq = next_sequence(&state)?;
         drop(state);
@@ -448,7 +481,7 @@ impl Database {
             id: resource_id(tenant, "audit"),
             tenant_id: tenant.to_owned(),
             action: action.to_owned(),
-            subject: tenant.to_owned(),
+            subject: audit_subject.to_owned(),
             object_ids: vec![aggregate_id.to_owned()],
             outcome: "committed".into(),
             timestamp: now,

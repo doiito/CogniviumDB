@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -40,6 +41,12 @@ type goldenContract struct {
 		ID           string `json:"id"`
 		PathAndQuery string `json:"path_and_query"`
 	} `json:"deletion_record_path"`
+	DeletionHoldPaths struct {
+		ID               string `json:"id"`
+		Establish        string `json:"establish"`
+		Release          string `json:"release"`
+		RequiresApproval bool   `json:"requires_approval"`
+	} `json:"deletion_hold_paths"`
 	ServerError struct {
 		Status int             `json:"status"`
 		Body   json.RawMessage `json:"body"`
@@ -85,6 +92,14 @@ func TestGoldenPathsAndConfiguration(t *testing.T) {
 	if err != nil || deletion.pathAndQuery != golden.DeletionRecordPath.PathAndQuery || deletion.method != http.MethodGet {
 		t.Fatalf("deletion record endpoint: %#v %v", deletion, err)
 	}
+	establish, err := EstablishDeletionHoldEndpoint(golden.DeletionHoldPaths.ID)
+	if err != nil || establish.pathAndQuery != golden.DeletionHoldPaths.Establish || establish.requiresApproval != golden.DeletionHoldPaths.RequiresApproval {
+		t.Fatalf("deletion hold establish endpoint: %#v %v", establish, err)
+	}
+	release, err := ReleaseDeletionHoldEndpoint(golden.DeletionHoldPaths.ID)
+	if err != nil || release.pathAndQuery != golden.DeletionHoldPaths.Release || !release.requiresApproval {
+		t.Fatalf("deletion hold release endpoint: %#v %v", release, err)
+	}
 	if _, err := NewClient(Config{BaseURL: "http://example.com", BearerToken: "secret-token", AllowInsecureLoopback: true}); err == nil {
 		t.Fatal("non-loopback HTTP accepted")
 	}
@@ -97,6 +112,15 @@ func TestGoldenPathsAndConfiguration(t *testing.T) {
 	}
 	if strings.Contains(client.String(), "secret-token") {
 		t.Fatal("token leaked from String")
+	}
+}
+
+func TestRequestOptionsStringRedactsApprovalToken(t *testing.T) {
+	options := RequestOptions{ApprovalBearerToken: "approval-secret-token"}
+	for _, rendered := range []string{fmt.Sprint(options), fmt.Sprintf("%+v", options), fmt.Sprintf("%#v", options)} {
+		if strings.Contains(rendered, "approval-secret-token") || !strings.Contains(rendered, "[REDACTED]") {
+			t.Fatalf("approval credential was not redacted: %s", rendered)
+		}
 	}
 }
 
@@ -133,6 +157,34 @@ func TestRequestContractErrorAndBounds(t *testing.T) {
 	_, err = client.Do(context.Background(), resource, map[string]string{}, RequestOptions{})
 	if !errors.As(err, &clientError) || clientError.Kind != FailureInvalidRequest {
 		t.Fatalf("expected body policy, got %#v", err)
+	}
+}
+
+func TestDeletionApprovalHeaderAndOptionBoundary(t *testing.T) {
+	var approvalSeen atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Header.Get("Authorization") != "Bearer primary-token" || request.Header.Get("X-Cognivium-Approval-Authorization") != "Bearer approval-token" {
+			t.Error("deletion governance credentials mismatch")
+		}
+		approvalSeen.Store(true)
+		writer.Header().Set(ProtocolVersionHeader, ProtocolVersion)
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{BaseURL: server.URL, BearerToken: "primary-token", AllowInsecureLoopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, _ := EstablishDeletionHoldEndpoint("deletion:1:abc")
+	_, err = client.Do(context.Background(), endpoint, map[string]any{"reason": "secret"}, RequestOptions{ApprovalBearerToken: "approval-token"})
+	if err != nil || !approvalSeen.Load() {
+		t.Fatalf("approval request failed: %v", err)
+	}
+	_, err = client.Do(context.Background(), QueryEndpoint(), map[string]string{"cypher": "RETURN 1"}, RequestOptions{ApprovalBearerToken: "approval-token"})
+	var clientError *ClientError
+	if !errors.As(err, &clientError) || clientError.Kind != FailureInvalidRequest {
+		t.Fatalf("approval token accepted by ordinary endpoint: %#v", err)
 	}
 }
 

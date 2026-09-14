@@ -30,10 +30,25 @@ impl fmt::Debug for Client {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RequestOptions {
     pub idempotency_key: Option<String>,
     pub timeout: Option<Duration>,
+    pub approval_bearer_token: Option<String>,
+}
+
+impl fmt::Debug for RequestOptions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RequestOptions")
+            .field("idempotency_key", &self.idempotency_key)
+            .field("timeout", &self.timeout)
+            .field(
+                "approval_bearer_token",
+                &self.approval_bearer_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +128,12 @@ impl Client {
         }
         if encoded_body.is_some() {
             headers.push(TransportHeader::public("content-type", "application/json"));
+        }
+        if let Some(token) = &options.approval_bearer_token {
+            headers.push(TransportHeader::sensitive(
+                "x-cognivium-approval-authorization",
+                format!("Bearer {token}"),
+            ));
         }
         let response = self
             .transport
@@ -209,6 +230,28 @@ fn validate_options(
         return Err(ClientError::request(
             "idempotency key is not accepted by this endpoint",
         ));
+    }
+    match &options.approval_bearer_token {
+        Some(token)
+            if token.len() < 8
+                || token.len() > 512
+                || token.bytes().any(|byte| byte.is_ascii_control()) =>
+        {
+            return Err(ClientError::request(
+                "approval bearer token length must be within 8..=512 bytes without controls",
+            ));
+        }
+        None if endpoint.requires_approval() => {
+            return Err(ClientError::request(
+                "this endpoint requires an approval bearer token",
+            ));
+        }
+        Some(_) if !endpoint.requires_approval() => {
+            return Err(ClientError::request(
+                "approval bearer token is not accepted by this endpoint",
+            ));
+        }
+        _ => {}
     }
     if let Some(timeout) = options.timeout {
         if timeout.is_zero() {

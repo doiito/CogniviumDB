@@ -98,6 +98,17 @@ async fn shared_golden_contract_matches_paths_headers_and_server_errors() {
         deletion["path_and_query"].as_str().unwrap()
     );
 
+    let hold = &golden["deletion_hold_paths"];
+    let establish = Endpoint::establish_deletion_hold(hold["id"].as_str().unwrap()).unwrap();
+    let release = Endpoint::release_deletion_hold(hold["id"].as_str().unwrap()).unwrap();
+    assert_eq!(establish.path_and_query(), hold["establish"]);
+    assert_eq!(release.path_and_query(), hold["release"]);
+    assert_eq!(
+        establish.requires_approval(),
+        hold["requires_approval"].as_bool().unwrap()
+    );
+    assert!(release.requires_approval());
+
     let server = &golden["server_error"];
     let body = serde_json::to_vec(&server["body"]).unwrap();
     let observed = Arc::new(Mutex::new(Vec::new()));

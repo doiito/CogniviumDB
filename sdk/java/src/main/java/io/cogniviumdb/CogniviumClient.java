@@ -65,6 +65,10 @@ public final class CogniviumClient implements AutoCloseable {
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("User-Agent", config.userAgent());
             connection.setRequestProperty(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION);
+            String approval = options.approvalBearerToken();
+            if (approval != null) {
+                connection.setRequestProperty("X-Cognivium-Approval-Authorization", "Bearer " + approval);
+            }
             if (connection instanceof HttpsURLConnection) {
                 ((HttpsURLConnection) connection).setSSLSocketFactory(tlsFactory);
             }
@@ -180,6 +184,16 @@ public final class CogniviumClient implements AutoCloseable {
         return execute(Endpoint.getDeletionRecord(id), (byte[]) null, RequestOptions.defaults());
     }
 
+    public Response establishDeletionHold(String id, String approvalBearerToken, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(Endpoint.establishDeletionHold(id), jsonBody, RequestOptions.approved(approvalBearerToken));
+    }
+
+    public Response releaseDeletionHold(String id, String approvalBearerToken, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(Endpoint.releaseDeletionHold(id), jsonBody, RequestOptions.approved(approvalBearerToken));
+    }
+
     public Response deleteMemory(String id, String idempotencyKey, String jsonBody)
             throws ClientException, ApiException {
         return execute(Endpoint.deleteMemory(id), jsonBody, RequestOptions.idempotent(idempotencyKey));
@@ -224,6 +238,16 @@ public final class CogniviumClient implements AutoCloseable {
                 || key.getBytes(StandardCharsets.UTF_8).length > MAX_IDEMPOTENCY_KEY_BYTES
                 || containsControl(key))) {
             throw invalid("idempotency key must be 1..=512 bytes without controls");
+        }
+        String approval = options.approvalBearerToken();
+        if (approval != null && (approval.length() < 8 || approval.length() > 512 || containsControl(approval))) {
+            throw invalid("approval bearer token must contain 8..=512 bytes without controls");
+        }
+        if (endpoint.requiresApproval() && approval == null) {
+            throw invalid("this endpoint requires an approval bearer token");
+        }
+        if (!endpoint.requiresApproval() && approval != null) {
+            throw invalid("approval bearer token is not accepted by this endpoint");
         }
         if (options.timeoutMillis() < 0 || options.timeoutMillis() > config.requestTimeoutMillis()) {
             throw invalid("request timeout must not exceed the configured client timeout");

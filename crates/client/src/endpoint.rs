@@ -22,6 +22,7 @@ pub struct Endpoint {
     path_and_query: String,
     requires_idempotency: bool,
     body_policy: BodyPolicy,
+    requires_approval: bool,
 }
 
 impl Endpoint {
@@ -113,6 +114,20 @@ impl Endpoint {
             false,
             BodyPolicy::Forbidden,
         ))
+    }
+
+    pub fn establish_deletion_hold(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::approval(format!(
+            "/v1/resources/deletions/{}/hold/establish",
+            encode_path_segment(id)?
+        )))
+    }
+
+    pub fn release_deletion_hold(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::approval(format!(
+            "/v1/resources/deletions/{}/hold/release",
+            encode_path_segment(id)?
+        )))
     }
 
     pub fn upsert_memory() -> Self {
@@ -214,6 +229,10 @@ impl Endpoint {
         self.body_policy
     }
 
+    pub const fn requires_approval(&self) -> bool {
+        self.requires_approval
+    }
+
     fn fixed(
         method: HttpMethod,
         path: impl Into<String>,
@@ -225,6 +244,17 @@ impl Endpoint {
             path_and_query: path.into(),
             requires_idempotency,
             body_policy,
+            requires_approval: false,
+        }
+    }
+
+    fn approval(path: impl Into<String>) -> Self {
+        Self {
+            method: HttpMethod::Post,
+            path_and_query: path.into(),
+            requires_idempotency: false,
+            body_policy: BodyPolicy::Required,
+            requires_approval: true,
         }
     }
 
@@ -316,5 +346,22 @@ mod tests {
         );
         assert!(!Endpoint::reap_expired_memories().requires_idempotency());
         assert!(!Endpoint::reap_retained_artifacts().requires_idempotency());
+    }
+
+    #[test]
+    fn deletion_hold_paths_require_approval_and_encode_the_id() {
+        let establish = Endpoint::establish_deletion_hold("deletion:a/b").unwrap();
+        assert_eq!(
+            establish.path_and_query(),
+            "/v1/resources/deletions/deletion:a%2Fb/hold/establish"
+        );
+        assert!(establish.requires_approval());
+        assert!(!establish.requires_idempotency());
+        let release = Endpoint::release_deletion_hold("deletion:a/b").unwrap();
+        assert_eq!(
+            release.path_and_query(),
+            "/v1/resources/deletions/deletion:a%2Fb/hold/release"
+        );
+        assert!(release.requires_approval());
     }
 }

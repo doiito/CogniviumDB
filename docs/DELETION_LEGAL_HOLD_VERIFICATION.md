@@ -3,7 +3,8 @@
 ## 结论
 
 ADR-0162的Deletion Ledger legal hold建立/解除内核、Engine管理API、WAL/Storage原子投影、schedule/retry
-联动及并发proof fence已经实现。HTTP/SDK权限入口和双审批工作流尚未接入，不计为完成。
+联动及并发proof fence已经实现；ADR-0163又交付独立权限、双主体HTTP/OpenAPI、三语言SDK和C ABI入口。
+组织外部工单/签章与WORM审计仍不计为完成。
 
 ## 已实现合同
 
@@ -50,7 +51,7 @@ tmpfs，也不是可认证的独占物理HDD。
 
 ## 仍开放
 
-- HTTP/OpenAPI、Rust/Go/Java SDK、C ABI typed入口及独立删除治理权限、双审批和不可变外部审计；
+- production binary socket级hold正向E2E、外部工单/签章身份绑定及不可变WORM审计；
 - 六个真实物理proof provider、restore-before-read deletion manifest和backup inventory；
 - 进程退出每个hold WAL/Storage边界的专项故障注入；现有通用WAL恢复与真实backup/reopen已经覆盖普通路径；
 - 独占物理HDD的cold/warm、1/4/16并发、混合维护、leaf I/O、P95/P99/长稳；

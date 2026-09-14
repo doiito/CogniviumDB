@@ -23,7 +23,7 @@ dependency-limit skip。
 
 管理接口为 `POST /v1/resources/maintenance/reap-retained`，要求独立 `resource.manage`；writer 不隐含该
 权限，operator、owner或显式 allow 可调用。请求/响应、OpenAPI、Rust/Go/Java helper、共享 golden contract、
-Deletion Ledger精确读接口及 C ABI v1.4 operation 16/17 已同步。指标只输出低基数总量、最后 cutoff/commit 和既有 runtime generation
+Deletion Ledger精确读接口及当时的 C ABI v1.4 operation 16/17 已同步；后续双人hold治理由v1.5 operation 18/19兼容追加。指标只输出低基数总量、最后 cutoff/commit 和既有 runtime generation
 信息。
 
 ## 执行证据

@@ -17,12 +17,14 @@ public final class Endpoint {
     private final String method;
     private final String pathAndQuery;
     private final boolean requiresIdempotency;
+    private final boolean requiresApproval;
     private final BodyPolicy bodyPolicy;
 
-    private Endpoint(String method, String pathAndQuery, boolean requiresIdempotency, BodyPolicy bodyPolicy) {
+    private Endpoint(String method, String pathAndQuery, boolean requiresIdempotency, boolean requiresApproval, BodyPolicy bodyPolicy) {
         this.method = method;
         this.pathAndQuery = pathAndQuery;
         this.requiresIdempotency = requiresIdempotency;
+        this.requiresApproval = requiresApproval;
         this.bodyPolicy = bodyPolicy;
     }
 
@@ -71,6 +73,14 @@ public final class Endpoint {
 
     public static Endpoint getDeletionRecord(String id) throws ClientException {
         return fixed("GET", "/v1/resources/deletions/" + encode(id, MAX_PATH_SEGMENT_BYTES, "deletion ID"), false, BodyPolicy.FORBIDDEN);
+    }
+
+    public static Endpoint establishDeletionHold(String id) throws ClientException {
+        return approval("/v1/resources/deletions/" + encode(id, MAX_PATH_SEGMENT_BYTES, "deletion ID") + "/hold/establish");
+    }
+
+    public static Endpoint releaseDeletionHold(String id) throws ClientException {
+        return approval("/v1/resources/deletions/" + encode(id, MAX_PATH_SEGMENT_BYTES, "deletion ID") + "/hold/release");
     }
 
     public static Endpoint upsertMemory() {
@@ -136,12 +146,20 @@ public final class Endpoint {
         return requiresIdempotency;
     }
 
+    boolean requiresApproval() {
+        return requiresApproval;
+    }
+
     BodyPolicy bodyPolicy() {
         return bodyPolicy;
     }
 
     private static Endpoint fixed(String method, String path, boolean idempotency, BodyPolicy policy) {
-        return new Endpoint(method, path, idempotency, policy);
+        return new Endpoint(method, path, idempotency, false, policy);
+    }
+
+    private static Endpoint approval(String path) {
+        return new Endpoint("POST", path, false, true, BodyPolicy.REQUIRED);
     }
 
     private static String encode(String value, int maximum, String name) throws ClientException {

@@ -55,8 +55,8 @@ Rust Client 的 endpoint 元数据声明 `requires_approval`，执行器只在�
 bearer token，并把它标记为 sensitive。Go/Java 提供等价 typed/raw helper，复用相同路径编码、body限制、
 超时和不自动重试语义。
 
-C ABI 新增两个 append-only operation ID。输入 JSON 显式包含 approval bearer token 与 hold body；dispatch
-在调用 Engine 前执行与 HTTP 相同的双人 authorization helper，而不是直接调用无鉴权的 hold 方法。ABI minor
+C ABI 新增两个 append-only operation ID。open配置显式提供受限的`api_keys`，输入 JSON 显式包含两份bearer
+token与hold body；dispatch在调用 Engine 前执行与 HTTP 相同的双人 authorization helper，而不是直接调用无鉴权的 hold 方法。ABI minor
 只增加，旧 operation ID、状态码、符号和结构体布局不变。
 
 ### 4. 错误、审计与重放

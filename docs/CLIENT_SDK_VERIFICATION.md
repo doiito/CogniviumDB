@@ -1,6 +1,6 @@
 # 客户端 SDK 验证记录
 
-- 日期：2026-09-12
+- 日期：2026-09-14
 - 设计：[ADR-0077](adr/0077-versioned-client-sdk-and-c-abi.md)
 - 范围：HTTP protocol v1、Rust/Go/Java 8 核心客户端、共享 golden contract、真实服务 E2E
 - 本地环境：Linux x86-64；仓库 `target/` 持久路径
@@ -9,7 +9,7 @@
 
 `./scripts/check-client-sdk.sh` 已通过：
 
-- Rust：5 个 crate unit、共享 golden、3 个 HTTP 负路径、Transport SPI 和 live-service 可选入口；strict Clippy 无 warning；
+- Rust：6 个 crate unit、共享 golden、3 个 HTTP 负路径、3 个Transport SPI/脱敏测试和live-service可选入口；strict Clippy无warning；
 - Go：共享 golden、路径/鉴权/协议/超时/重定向/请求响应上限测试，`go test`、`go vet` 与 `go test -race` 均通过；
 - Java：`javac --release 8 -Xlint:all -Werror` 通过，`javap` 为 major version 52；golden/path、HTTPS 默认、token 脱敏、请求响应上限、协议缺失、timeout 零重试、401 结构化错误且单次调用均通过。
 
@@ -21,10 +21,12 @@ ADR-0152进一步把Artifact Retention逻辑回收路径加入同一golden和Rus
 
 ADR-0153又加入`GET /v1/resources/deletions/{id}`的三语言raw helper和共享golden路径。该接口由Engine固定durable head上的Storage exact read实现并要求`resource.manage`；contract测试不冒充六个物理域proof已完成。
 
+ADR-0163继续为Rust/Go/Java 8加入hold建立/解除typed helper、共享golden和第二敏感Bearer header。三种SDK都只允许在这两个endpoint携带approval token，并验证缺失、越界及普通endpoint误带均在发送前失败。成功持久状态转换由同一HTTP Router进入真实Engine/WAL/Storage的集成测试覆盖；production binary socket级正向治理E2E仍单列为开放项，不由contract测试替代。
+
 架构门禁已扩展为扫描 Rust、Go、Java、C/header 和 shell 文件的 3,000 行上限。CI 的 x86-64 与原生 ARM64 quality job 安装固定 Go 1.22 与 JDK 21，并在各自原生架构上运行相同 SDK contract、race、Java 8 bytecode和真实服务 E2E。
 
 ## 已知边界
 
 本地结果只证明当前 x86-64 环境。原生 ARM64 结论必须以远端 native job 实际成功为准；cross compile 或模拟器不关闭门禁。SDK E2E 不是吞吐或介质性能实验，因此没有用它推断 HDD latency、压缩、CRC 或 SIMD 收益。
 
-本记录只证明 ADR-0077 的 HTTP SDK 纵向切片；C ABI 的独立证据见 [C ABI v1 验证记录](CLIENT_ABI_VERIFICATION.md)。Arrow C Stream、全部管理 endpoint 的 typed helper、包仓发布与长期兼容矩阵仍未完成，组合需求状态保持 `Partial`。
+本记录只证明 ADR-0077 的 HTTP SDK 纵向切片；C ABI 的独立证据见 [C ABI v1 验证记录](CLIENT_ABI_VERIFICATION.md)。production binary socket级hold正向E2E、Arrow C Stream、全部管理 endpoint 的 typed helper、包仓发布与长期兼容矩阵仍未完成，组合需求状态保持 `Partial`。

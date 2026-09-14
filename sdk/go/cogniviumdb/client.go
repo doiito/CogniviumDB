@@ -25,8 +25,21 @@ type Client struct {
 }
 
 type RequestOptions struct {
-	IdempotencyKey string
-	Timeout        time.Duration
+	IdempotencyKey      string
+	Timeout             time.Duration
+	ApprovalBearerToken string
+}
+
+func (options RequestOptions) String() string {
+	approval := ""
+	if options.ApprovalBearerToken != "" {
+		approval = "[REDACTED]"
+	}
+	return fmt.Sprintf("RequestOptions{IdempotencyKey=%q, Timeout=%s, ApprovalBearerToken=%s}", options.IdempotencyKey, options.Timeout, approval)
+}
+
+func (options RequestOptions) GoString() string {
+	return options.String()
 }
 
 type Response struct {
@@ -96,6 +109,9 @@ func (client *Client) Do(ctx context.Context, endpoint Endpoint, body any, optio
 	}
 	if options.IdempotencyKey != "" {
 		request.Header.Set("Idempotency-Key", options.IdempotencyKey)
+	}
+	if options.ApprovalBearerToken != "" {
+		request.Header.Set("X-Cognivium-Approval-Authorization", "Bearer "+options.ApprovalBearerToken)
 	}
 	timeout := options.Timeout
 	if timeout == 0 {
@@ -231,6 +247,22 @@ func (client *Client) GetDeletionRecord(ctx context.Context, id string, destinat
 	return client.DoJSON(ctx, endpoint, nil, destination, RequestOptions{})
 }
 
+func (client *Client) EstablishDeletionHold(ctx context.Context, id, approvalBearerToken string, request, destination any) error {
+	endpoint, err := EstablishDeletionHoldEndpoint(id)
+	if err != nil {
+		return err
+	}
+	return client.DoJSON(ctx, endpoint, request, destination, RequestOptions{ApprovalBearerToken: approvalBearerToken})
+}
+
+func (client *Client) ReleaseDeletionHold(ctx context.Context, id, approvalBearerToken string, request, destination any) error {
+	endpoint, err := ReleaseDeletionHoldEndpoint(id)
+	if err != nil {
+		return err
+	}
+	return client.DoJSON(ctx, endpoint, request, destination, RequestOptions{ApprovalBearerToken: approvalBearerToken})
+}
+
 func (client *Client) DeleteMemory(ctx context.Context, id, key string, request, destination any) error {
 	endpoint, err := DeleteMemoryEndpoint(id)
 	if err != nil {
@@ -265,6 +297,16 @@ func validateOptions(endpoint Endpoint, options RequestOptions, configuredTimeou
 	}
 	if !endpoint.requiresIdempotency && key != "" {
 		return invalidRequest("idempotency key is not accepted by this endpoint")
+	}
+	approval := options.ApprovalBearerToken
+	if approval != "" && (len(approval) < 8 || len(approval) > 512 || containsControl(approval)) {
+		return invalidRequest("approval bearer token must contain 8..=512 bytes without controls")
+	}
+	if endpoint.requiresApproval && approval == "" {
+		return invalidRequest("this endpoint requires an approval bearer token")
+	}
+	if !endpoint.requiresApproval && approval != "" {
+		return invalidRequest("approval bearer token is not accepted by this endpoint")
 	}
 	if options.Timeout < 0 || options.Timeout > configuredTimeout {
 		return invalidRequest("request timeout must be positive and not exceed the client timeout")

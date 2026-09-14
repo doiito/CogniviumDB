@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define COGNIVIUM_ABI_V1_MAJOR 1u
-#define COGNIVIUM_ABI_V1_MINOR 4u
+#define COGNIVIUM_ABI_V1_MINOR 5u
 #define COGNIVIUM_ABI_V1_VERSION ((COGNIVIUM_ABI_V1_MAJOR << 16u) | COGNIVIUM_ABI_V1_MINOR)
 #define COGNIVIUM_V1_MAX_OPEN_CONFIG_BYTES 65536u
 #define COGNIVIUM_V1_MAX_EXECUTE_INPUT_BYTES 16777216u
@@ -56,14 +56,18 @@ typedef enum CogniviumOperation {
     COGNIVIUM_OPERATION_SEARCH_MEMORIES = 14,
     COGNIVIUM_OPERATION_REAP_EXPIRED_MEMORIES = 15,
     COGNIVIUM_OPERATION_REAP_RETAINED_ARTIFACTS = 16,
-    COGNIVIUM_OPERATION_GET_DELETION_RECORD = 17
+    COGNIVIUM_OPERATION_GET_DELETION_RECORD = 17,
+    COGNIVIUM_OPERATION_ESTABLISH_DELETION_HOLD = 18,
+    COGNIVIUM_OPERATION_RELEASE_DELETION_HOLD = 19
 } CogniviumOperation;
 
 /* Returns (major << 16) | minor and never allocates. */
 uint32_t cognivium_abi_version(void);
 
 /*
- * config_json is a UTF-8 object: {"data_dir":"/durable/path"}.
+ * config_json is a UTF-8 object: {"data_dir":"/durable/path"}. The optional
+ * "api_keys" string configures deletion-governance credentials for operation
+ * IDs 18 and 19 and is copied, parsed and never returned.
  * On success, handle_out is non-zero and error_out is empty. On failure,
  * handle_out is zero and error_out contains a finite UTF-8 JSON error.
  * The two output objects and input bytes must not overlap.
@@ -83,6 +87,8 @@ uint32_t cognivium_v1_close(CogniviumHandle handle, CogniviumBuffer *error_out);
 /*
  * Executes one operation envelope:
  * {"tenant":"...","idempotency_key":"...","request":{...}}
+ * Deletion-governance operations instead require initiator_bearer_token and
+ * approval_bearer_token in the envelope; both are sensitive caller-owned data.
  * idempotency_key is required only for mutation operation IDs. output is a
  * complete finite JSON success or error and never a borrowed database view.
  * RESOURCE_EXHAUSTED asks the caller to reduce request/result concurrency or

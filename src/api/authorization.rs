@@ -11,6 +11,7 @@ use crate::error::Error;
 
 pub const PURPOSE_HEADER: &str = "x-cognivium-purpose";
 pub const WORKSPACE_HEADER: &str = "x-cognivium-workspace";
+pub const APPROVAL_AUTHORIZATION_HEADER: &str = "x-cognivium-approval-authorization";
 const MAX_BEARER_BYTES: usize = 512;
 const MAX_CONTEXT_VALUE_BYTES: usize = 128;
 
@@ -41,10 +42,11 @@ pub enum Action {
     IndexRead,
     IndexManage,
     AuditRead,
+    DeletionGovern,
 }
 
 impl Action {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::MetricsRead,
         Self::KnowledgeRead,
         Self::KnowledgeWrite,
@@ -69,6 +71,7 @@ impl Action {
         Self::IndexRead,
         Self::IndexManage,
         Self::AuditRead,
+        Self::DeletionGovern,
     ];
 
     pub const fn bit(self) -> u64 {
@@ -101,6 +104,7 @@ impl Action {
             Self::IndexRead => "index.read",
             Self::IndexManage => "index.manage",
             Self::AuditRead => "audit.read",
+            Self::DeletionGovern => "deletion.govern",
         }
     }
 
@@ -119,6 +123,7 @@ impl Action {
             Self::RetrievalExecute => "retrieval",
             Self::IndexRead | Self::IndexManage => "index",
             Self::AuditRead => "audit",
+            Self::DeletionGovern => "deletion",
         }
     }
 
@@ -299,8 +304,8 @@ pub(crate) fn current_time_millis() -> u64 {
     u64::try_from(now_millis()).unwrap_or(0)
 }
 
-fn bearer(headers: &HeaderMap) -> Result<&[u8], AuthorizationDenial> {
-    let mut values = headers.get_all("authorization").iter();
+fn bearer<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<&'a [u8], AuthorizationDenial> {
+    let mut values = headers.get_all(name).iter();
     let value = values
         .next()
         .ok_or_else(|| AuthorizationDenial::new(DenialReason::MissingCredential))?;
@@ -356,9 +361,18 @@ async fn extract_authorized(
     state: &AppState,
     action: Action,
 ) -> Result<AuthorizedPrincipal, ApiError> {
+    extract_authorized_header(parts, state, action, "authorization").await
+}
+
+async fn extract_authorized_header(
+    parts: &mut Parts,
+    state: &AppState,
+    action: Action,
+    header: &'static str,
+) -> Result<AuthorizedPrincipal, ApiError> {
     state.authorizer.observe(AuthorizationObservation::Attempt);
     let result = (|| {
-        let credential = bearer(&parts.headers)?;
+        let credential = bearer(&parts.headers, header)?;
         let now_ms = current_time_millis();
         match RequestSecurityContext::from_headers(action, &parts.headers) {
             Ok(context) => state.authorizer.authorize(credential, &context, now_ms),
@@ -450,3 +464,74 @@ action_extractor!(RetrievalExecute, RetrievalExecute);
 action_extractor!(IndexRead, IndexRead);
 action_extractor!(IndexManage, IndexManage);
 action_extractor!(AuditRead, AuditRead);
+
+#[derive(Debug, Clone)]
+pub(crate) struct DeletionGovern {
+    initiator: AuthorizedPrincipal,
+    approver: AuthorizedPrincipal,
+}
+
+impl DeletionGovern {
+    pub(crate) fn tenant(&self) -> &str {
+        self.initiator.tenant()
+    }
+
+    pub(crate) fn approval(&self) -> crate::DeletionGovernanceApproval {
+        governance_approval(&self.initiator, &self.approver)
+    }
+}
+
+impl FromRequestParts<AppState> for DeletionGovern {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let initiator = extract_authorized(parts, state, Action::DeletionGovern).await?;
+        let approver = extract_authorized_header(
+            parts,
+            state,
+            Action::DeletionGovern,
+            APPROVAL_AUTHORIZATION_HEADER,
+        )
+        .await?;
+        if initiator.tenant() != approver.tenant()
+            || initiator.subject() == approver.subject()
+            || initiator.policy_generation() != approver.policy_generation()
+        {
+            return Err(ApiError::new(Error::Forbidden));
+        }
+        Ok(Self {
+            initiator,
+            approver,
+        })
+    }
+}
+
+fn hash_approval_field(hasher: &mut blake3::Hasher, value: &[u8]) {
+    hasher.update(&(value.len() as u64).to_le_bytes());
+    hasher.update(value);
+}
+
+pub(super) fn governance_approval(
+    initiator: &AuthorizedPrincipal,
+    approver: &AuthorizedPrincipal,
+) -> crate::DeletionGovernanceApproval {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"cognivium.deletion.governance.approval.v1\0");
+    hash_approval_field(&mut hasher, initiator.subject().as_bytes());
+    hash_approval_field(&mut hasher, approver.subject().as_bytes());
+    hasher.update(&initiator.policy_generation().to_le_bytes());
+    hasher.update(initiator.context_digest());
+    hasher.update(approver.context_digest());
+    crate::DeletionGovernanceApproval {
+        initiator: initiator.subject().to_owned(),
+        approver: approver.subject().to_owned(),
+        policy_generation: initiator.policy_generation(),
+        context_digest: cognivium_common::Digest {
+            algorithm: "blake3".into(),
+            value: hasher.finalize().to_hex().to_string(),
+        },
+    }
+}

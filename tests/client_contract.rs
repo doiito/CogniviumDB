@@ -44,6 +44,7 @@ async fn rust_sdk_preserves_version_auth_and_ingest_idempotency() {
     let options = RequestOptions {
         idempotency_key: Some("sdk-e2e-1".to_owned()),
         timeout: Some(Duration::from_secs(2)),
+        approval_bearer_token: None,
     };
     let first = client
         .execute(&Endpoint::ingest(), Some(&request), options.clone())
