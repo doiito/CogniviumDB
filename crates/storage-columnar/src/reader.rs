@@ -75,7 +75,7 @@ pub struct SegmentReader {
     pub(crate) region_start: u64,
     region_end: u64,
     pub(crate) limits: ColumnarLimits,
-    groups: Arc<[GroupMetadata]>,
+    pub(crate) groups: Arc<[GroupMetadata]>,
     row_count: usize,
     min_commit: CommitSeq,
     max_commit: CommitSeq,
@@ -545,6 +545,18 @@ impl SegmentReader {
         )
     }
 
+    /// Maps a physical typed predicate scan to ResourceID candidates by
+    /// reading only authority metadata for matched or fallback groups.
+    ///
+    /// Returned IDs can contain multiple MVCC versions and are not final
+    /// snapshot visibility. Callers must resolve winners across every source.
+    pub fn scan_typed_physical_candidates(
+        &self,
+        request: &crate::TypedPredicateScanRequest,
+    ) -> Result<crate::TypedPhysicalCandidateResult> {
+        crate::typed::scan_physical_candidates(self, request)
+    }
+
     pub fn cursor(&self) -> SegmentCursor {
         SegmentCursor {
             reader: self.clone(),
@@ -812,7 +824,7 @@ impl SegmentReader {
             .saturating_merge(usage);
     }
 
-    fn lazy_group(
+    pub(crate) fn lazy_group(
         &self,
         group: &GroupMetadata,
         operation: Option<&LazyReadOperationObserver>,

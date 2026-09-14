@@ -1,6 +1,6 @@
 # ADR-0170：MVCC 安全的类型化候选查询链
 
-- 状态：Accepted
+- 状态：Accepted（第一阶段 physical ordinal→ResourceID 与 fallback 补集已实现；LocalStorage MVCC/权威复算待完成）
 - 日期：2026-09-14
 - 前置：ADR-0075、0158、0160、0165～0169
 
@@ -88,4 +88,6 @@ CRC32C、BLAKE3、页压缩继续复用共通运行时分派与 portable authori
 
 ## 非完成声明
 
-在代码、property/E2E 和持久磁盘收据完成前，本 ADR 保持 Accepted。物理 HDD 和原生 ARM64 仍是独立开放门禁。
+第一阶段已在 `typed/candidate.rs` 实现：匹配 ordinal 只映射选中 authority header，fallback group 纳入全部 ID，统计已剪枝组不读取 authority metadata；fallback 与 typed match 共用原子 candidate limit，ResourceID 容器和最坏内容在 header I/O 前准入并在结果 drop 后释放。收据分离 typed predicate 与 authority metadata source work。测试覆盖 prune/evaluate/fallback 三组组合、payload 零读取、候选精确边界和拒绝前 header I/O 为零。
+
+LocalStorage 的全 source 补集、排序去重、batch point winner、当前 projector 权威复算、分页 continuation、Engine 领域门禁及持久 HDD 收据仍未实现，因此本 ADR 保持 Accepted。物理 HDD 和原生 ARM64 仍是独立开放门禁。

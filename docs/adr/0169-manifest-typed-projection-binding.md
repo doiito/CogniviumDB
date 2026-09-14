@@ -95,4 +95,4 @@ CRC32C 继续使用共通运行时硬件分派：x86-64 可选 SSE4.2/PCLMULQDQ�
 
 本 ADR 的兼容和安全证明已实现：新 Base/Run 绑定完整 registry digest，v4/v5 文件保持 unbound，v6 发布统一携带 canonical range coverage；打开时仅向 exact-match reader 注入 typed registry，不匹配 reader 使用保留 authority/page/filter/compression 能力的 authority-only runtime。测试覆盖 Run 与 checkpoint Base、重启时 digest mismatch、旧新 Run 共存及 MVCC 历史、未知 contract 和把 v6 binding 回填到 v5 的失败关闭。
 
-这不等同于最终 typed MVCC 查询、物理 HDD 认证或原生 ARM64 认证。字段候选到 ResourceID 的映射、fallback 候选补集、winner resolve 和 Engine 权威复核仍按后续顺序推进。
+这不等同于最终 typed MVCC 查询、物理 HDD 认证或原生 ARM64 认证。ADR-0170 第一阶段已完成文件内字段候选到 ResourceID 的映射和 fallback group 补集；跨 source 补集、winner resolve 和 Engine 权威复核仍按后续顺序推进。

@@ -1,3 +1,4 @@
+mod candidate;
 mod contract;
 mod encoding;
 mod format;
@@ -7,6 +8,7 @@ mod registry;
 mod scan;
 mod statistics;
 
+pub(crate) use candidate::scan_physical_candidates;
 pub(crate) use contract::{
     MAX_TYPED_FIELDS, MAX_TYPED_PROJECTED_ROW_BYTES, MAX_TYPED_PROJECTOR_SCRATCH_BYTES,
 };
@@ -23,6 +25,7 @@ pub(crate) use statistics::{
     projection_statistics_decode_memory_bound, validate_statistics_against_pack,
 };
 
+pub use candidate::{TypedPhysicalCandidateReceipt, TypedPhysicalCandidateResult};
 pub use contract::{
     FiniteF64, ProjectedTypedRow, TypedColumnProjector, TypedColumnValue, TypedField,
     TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey, TypedValueKind,
