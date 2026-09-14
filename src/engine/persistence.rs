@@ -1016,6 +1016,45 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
                 u64::try_from(reclamation.generations.len()).unwrap_or(u64::MAX),
             )
         }
+        IntegrationOperation::RegisterRetentionGeneration { generation } => {
+            retention_catalog::register(
+                &state.catalog.retention_catalog,
+                generation,
+                record.commit_seq,
+            )?
+        }
+        IntegrationOperation::PublishRetentionGeneration { generation } => {
+            retention_catalog::publish_ready(
+                &state.catalog.retention_catalog,
+                generation,
+                record.commit_seq,
+            )?
+        }
+        IntegrationOperation::FailRetentionGeneration {
+            generation,
+            failure_code,
+        } => retention_catalog::fail(&state.catalog.retention_catalog, *generation, failure_code)?,
+        IntegrationOperation::ActivateRetentionGeneration { activation } => {
+            retention_catalog::activate(
+                &state.catalog.retention_catalog,
+                activation,
+                record.commit_seq,
+            )?
+        }
+        IntegrationOperation::RollbackRetentionGeneration { activation } => {
+            retention_catalog::rollback(
+                &state.catalog.retention_catalog,
+                activation,
+                record.commit_seq,
+            )?
+        }
+        IntegrationOperation::ReclaimRetentionGenerations { reclamation } => {
+            retention_catalog::reclaim(
+                &state.catalog.retention_catalog,
+                reclamation,
+                record.commit_seq,
+            )?
+        }
     };
     let response = ManagedWriteResponse {
         id,

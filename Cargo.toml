@@ -157,6 +157,8 @@ cognivium-index-catalog = { path = "crates/index-catalog" }
 cognivium-index-graph = { path = "crates/index-graph" }
 cognivium-index-memory = { path = "crates/index-memory" }
 cognivium-resource-api = { path = "crates/resource-api" }
+cognivium-retention-api = { path = "crates/retention-api" }
+cognivium-retention-catalog = { path = "crates/retention-catalog" }
 cognivium-retention-paged = { path = "crates/retention-paged" }
 cognivium-index-scalar = { path = "crates/index-scalar" }
 cognivium-query = { path = "crates/query" }

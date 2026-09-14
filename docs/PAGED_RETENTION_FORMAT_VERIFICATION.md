@@ -1,8 +1,8 @@
 # 分页保留索引格式基础验证记录
 
 - 日期：2026-09-14
-- 设计：ADR-0135～0149
-- 当前范围：四表key/value、data/tree文件流、文件对/代际scrub、有界跨leaf语义查询及相邻data页合并、generation workspace、external-sort构建、磁盘权威投影、类型化原子发布、base+delta Provider、耐久连续追平与独立Catalog内核
+- 设计：ADR-0135～0150
+- 当前范围：四表key/value、data/tree文件流、文件对/代际scrub、有界跨leaf语义查询及相邻data页合并、generation workspace、external-sort构建、磁盘权威投影、类型化原子发布、base+delta Provider、耐久连续追平与Catalog统一WAL恢复
 - 当前架构：x86-64；原生ARM64仍是开放硬门禁
 
 ## 已实现
@@ -161,6 +161,10 @@
 - `cognivium-retention-catalog`作为独立crate维护Building/Ready/Active/Retired/Reclaimed/Failed状态；Ready强制生产能力、config digest、
   base/target/authority一致、FullArtifact和Manifest/publication摘要，Activation/Rollback要求`expected_active` CAS及验证至自身commit。
   Catalog没有无关commit的自动watermark推进API；非法artifact转换保持Building不变，错误CAS保持旧Active不变。
+- Engine `State`新增独立Retention Catalog，统一Integration durable record承载Building、Ready、Failed、Activation、Rollback和Reclamation
+  六类事件。一步Ready和Building→Ready均冻结descriptor/config/target；事件commit与activation/reclamation commit交叉验证。持久工作区测试在
+  commit 4完成checkpoint后继续写入WAL tail，覆盖代际切换、回滚、回收和失败，再分别从原库及backup重开得到相同Active、watermark和状态。
+  Active在普通commit 4之后仍保持delta watermark 3，证明没有复用通用Index Catalog的自动推进。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -172,6 +176,7 @@ deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需
 cargo test --locked -p cognivium-persistent-map -p cognivium-retention-api -p cognivium-retention-paged
 cargo test --locked -p cognivium-retention-catalog
 cargo test --locked -p cogniviumdb engine::retention_projection::tests
+cargo test --locked -p cogniviumdb engine::retention_catalog_tests
 cargo clippy --locked -p cognivium-persistent-map -p cognivium-retention-api -p cognivium-retention-paged --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -186,7 +191,7 @@ git diff --check
 - `.tree`批量target分组与同child去重读取；
 - Provider/backend/物理设备receipt到Engine运维面的贯通；
 - Engine authority对未调度父对象、旧Evidence和历史版本/URI/digest真实性的交叉证明；
-- Retention Catalog统一WAL事件、Engine runtime安装/逐提交同步、worker、API/SDK/C ABI、backup/restore/E2E；
+- Engine Retention runtime安装/逐提交同步、worker、API/SDK/C ABI、物理artifact backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。
 
 本记录没有运行性能基准，不能据此声称HDD性能改善。实现复用了现有CRC SIMD自检与codec runtime，

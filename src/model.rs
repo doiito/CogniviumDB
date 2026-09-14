@@ -15,6 +15,10 @@ pub use cognivium_resource_api::{
     MemoryTtlReapResponse, MemoryWriteRequest, ProvenanceWriteRequest, ResourceFilter,
     ResourceObject, ResourcePayload, ResourceSearchRequest, ResourceWriteRequest,
 };
+pub use cognivium_retention_catalog::{
+    RetentionActivation, RetentionArtifactBinding, RetentionGenerationRecord,
+    RetentionLifecycleState, RetentionReclamation,
+};
 pub use cognivium_semantic::ProcessedDocument;
 pub use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, DerivedStatement, ProjectedRow,
@@ -456,6 +460,25 @@ pub enum IntegrationOperation {
     },
     ReclaimIndexGenerations {
         reclamation: IndexReclamation,
+    },
+    RegisterRetentionGeneration {
+        generation: RetentionGenerationRecord,
+    },
+    PublishRetentionGeneration {
+        generation: RetentionGenerationRecord,
+    },
+    FailRetentionGeneration {
+        generation: u64,
+        failure_code: String,
+    },
+    ActivateRetentionGeneration {
+        activation: RetentionActivation,
+    },
+    RollbackRetentionGeneration {
+        activation: RetentionActivation,
+    },
+    ReclaimRetentionGenerations {
+        reclamation: RetentionReclamation,
     },
     UpsertSemanticDocument {
         document: Box<SemanticDocumentRecord>,

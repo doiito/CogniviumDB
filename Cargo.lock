@@ -780,6 +780,8 @@ dependencies = [
  "cognivium-recovery-pack-local",
  "cognivium-resource-api",
  "cognivium-resource-governor",
+ "cognivium-retention-api",
+ "cognivium-retention-catalog",
  "cognivium-retention-paged",
  "cognivium-scalar",
  "cognivium-semantic",
