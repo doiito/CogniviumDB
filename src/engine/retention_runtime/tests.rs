@@ -40,6 +40,7 @@ use cognivium_retention_paged::publication::{
     RetentionGenerationPublicationReceipt, RetentionGenerationWorkspaceProducer,
 };
 use cognivium_retention_paged::query::RetentionRangeLimits;
+use cognivium_storage_api::StorageEngine;
 use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, TenantId};
 
 use crate::engine::authority::{AuthorityReadSnapshot, AuthorityRepository};
@@ -105,6 +106,27 @@ fn persistent_directory() -> tempfile::TempDir {
         .prefix("cognivium-retention-runtime-")
         .tempdir_in(std::env::current_dir().unwrap())
         .unwrap()
+}
+
+fn pending_deletions(db: &Database) -> Vec<(DeletionDomain, u64)> {
+    let head = db.storage.head().unwrap();
+    let snapshot = db.storage.snapshot(head).unwrap();
+    let mut entries = Vec::new();
+    snapshot
+        .scan_type_batches(
+            crate::engine::deletion_ledger::schedule::TYPE_URL,
+            16,
+            &mut |batch| {
+                for row in batch {
+                    let entry = crate::engine::deletion_ledger::schedule::decode(row).unwrap();
+                    entries.push((entry.domain, entry.expected_revision));
+                }
+                Ok(true)
+            },
+        )
+        .unwrap();
+    entries.sort_unstable();
+    entries
 }
 
 fn table_config(
@@ -691,6 +713,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         1
     );
     assert!(!deletion.is_complete());
+    assert_eq!(pending_deletions(&db).len(), 6);
     assert!(matches!(
         db.deletion_record("another-tenant", &deletion_id),
         Err(crate::Error::NotFound)
@@ -727,6 +750,14 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         .unwrap();
     assert_eq!(committed.response.commit_seq, 9);
     assert_eq!(committed.provider.physical_read_bytes, Some(0));
+    let pending = pending_deletions(&db);
+    assert_eq!(pending.len(), 5);
+    assert!(pending.iter().all(|(_, revision)| *revision == 2));
+    assert!(
+        !pending
+            .iter()
+            .any(|(domain, _)| *domain == DeletionDomain::Cache)
+    );
     assert_eq!(
         db.deletion_record("tenant", &deletion_id).unwrap(),
         deletion
@@ -793,6 +824,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
             .targets,
         deletion.intent.targets
     );
+    assert_eq!(pending_deletions(&reopened), pending);
     let active = reopened
         .retention_runtime
         .active_provider()
@@ -838,6 +870,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         restored.deletion_record("tenant", &deletion_id).unwrap(),
         deletion
     );
+    assert_eq!(pending_deletions(&restored), pending);
     assert!(restored.resource("tenant", "artifact", None).is_err());
     assert!(restored.resource("tenant", "chunk", None).is_err());
     assert!(

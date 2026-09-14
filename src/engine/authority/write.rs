@@ -137,9 +137,17 @@ pub(in crate::engine) fn append_projection(
                     application,
                     &previous,
                 )?;
-                mutations.push(super::super::deletion_ledger::format::mutation(
+                let mut prepared = Vec::with_capacity(7);
+                prepared.push(super::super::deletion_ledger::format::mutation(
                     &application.record,
                 )?);
+                prepared.extend(
+                    super::super::deletion_ledger::schedule::transition_mutations(
+                        &previous,
+                        &application.record,
+                    )?,
+                );
+                mutations.extend(prepared);
             }
             _ => {}
         },
@@ -184,7 +192,7 @@ fn append_artifact_retention(
                 .saturating_add(application.chunks.len())
                 .saturating_add(application.claims.len()),
         )
-        .saturating_add(usize::from(application.deletion.is_some()));
+        .saturating_add(if application.deletion.is_some() { 7 } else { 0 });
     let mut prepared = Vec::new();
     prepared
         .try_reserve_exact(expected_mutations)
@@ -289,6 +297,9 @@ fn append_artifact_retention(
             ));
         }
         prepared.push(super::super::deletion_ledger::format::mutation(actual)?);
+        prepared.extend(super::super::deletion_ledger::schedule::initial_mutations(
+            actual,
+        )?);
     }
     mutations.extend(prepared);
     Ok(())

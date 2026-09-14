@@ -7,6 +7,7 @@ pub(super) mod format;
 pub(super) mod reconcile;
 pub(super) mod retention;
 pub(super) mod revision;
+pub(super) mod schedule;
 
 use cognivium_deletion_api::{DeletionRecord, validate_deletion_id};
 use cognivium_storage_api::StorageEngine;
