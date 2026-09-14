@@ -44,7 +44,7 @@ cargo clippy -p cognivium-storage-api -p cognivium-storage-columnar \
 ## 尚未关闭的硬门禁
 
 - 为每次range operation提供不受并发污染的source/group/logical-byte/backend/device-I/O receipt；
-- pending schedule按domain/due范围分页、固定head复核、并发revision CAS、退避和崩溃恢复；
+- pending schedule已按domain/due范围分页并完成固定head Ledger复核；自动worker、并发skip、退避和逐操作收据仍待完成；
 - 真实CMR/SMR机械盘cold/warm、1/4/16并发、前台与维护混合干扰、P95/P99及长期债务；
 - 当前提交原生x86-64与ARM64的同格式、同结果、corruption和E2E矩阵；
 - 只有上述profile证明端到端收益，才调整extent/压缩默认值或启用新的SIMD、Direct I/O、`io_uring`路径。

@@ -385,5 +385,9 @@ fn materialize_range_batch(
 }
 
 fn range_limit(message: impl Into<String>) -> StableError {
-    StableError::new("STORAGE_LIMIT", message)
+    StableError {
+        code: "STORAGE_LIMIT".into(),
+        message: message.into(),
+        retryable: true,
+    }
 }

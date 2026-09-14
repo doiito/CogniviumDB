@@ -714,6 +714,41 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     );
     assert!(!deletion.is_complete());
     assert_eq!(pending_deletions(&db).len(), 6);
+    let schedule_request = crate::engine::DeletionSchedulePageRequest {
+        domain: DeletionDomain::Cache,
+        cutoff_millis: deletion.intent.artifact.retention_until,
+        after: None,
+        max_candidates: 4,
+        max_schedule_materialized_bytes: 4_096,
+        max_ledger_validation_bytes: 4_096,
+        deadline_ms: 1_000,
+    };
+    let schedule_page = db.due_deletion_obligations(&schedule_request).unwrap();
+    assert_eq!(schedule_page.authority_head, 8);
+    assert_eq!(schedule_page.candidates.len(), 1);
+    assert_eq!(schedule_page.candidates[0].deletion_id, deletion_id);
+    assert_eq!(schedule_page.candidates[0].expected_revision, 1);
+    assert!(schedule_page.next_after.is_none());
+    let mut before_due = schedule_request.clone();
+    before_due.cutoff_millis -= 1;
+    assert!(
+        db.due_deletion_obligations(&before_due)
+            .unwrap()
+            .candidates
+            .is_empty()
+    );
+    let mut tight_ledger = schedule_request.clone();
+    tight_ledger.max_ledger_validation_bytes = 1;
+    assert!(matches!(
+        db.due_deletion_obligations(&tight_ledger),
+        Err(crate::Error::Backpressure { code, .. }) if code == "DELETION_SCHEDULE_LIMIT"
+    ));
+    let mut tight_schedule = schedule_request.clone();
+    tight_schedule.max_schedule_materialized_bytes = 1;
+    assert!(matches!(
+        db.due_deletion_obligations(&tight_schedule),
+        Err(crate::Error::Backpressure { code, .. }) if code == "STORAGE_LIMIT"
+    ));
     assert!(matches!(
         db.deletion_record("another-tenant", &deletion_id),
         Err(crate::Error::NotFound)
@@ -757,6 +792,12 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         !pending
             .iter()
             .any(|(domain, _)| *domain == DeletionDomain::Cache)
+    );
+    assert!(
+        db.due_deletion_obligations(&schedule_request)
+            .unwrap()
+            .candidates
+            .is_empty()
     );
     assert_eq!(
         db.deletion_record("tenant", &deletion_id).unwrap(),

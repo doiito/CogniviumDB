@@ -32,7 +32,7 @@ Deletion Ledger精确读接口及 C ABI v1.4 operation 16/17 已同步。指标�
 
 ~~~text
 cargo test --workspace --all-targets --all-features
-结果：通过；主库 202 passed、2 ignored，workspace 其余 suite 全通过；需要专用持久介质的性能型用例未冒充执行结果。
+结果：通过；主库 203 passed、2 ignored，workspace 其余 suite 全通过；需要专用持久介质的性能型用例未冒充执行结果。
 
 cargo test -p cogniviumdb --lib \
   engine::retention_runtime::tests::persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second_open
@@ -58,7 +58,7 @@ cargo test -p cogniviumdb --lib \
 - 新Deletion Intent在同一Storage batch写入六个有序physical-domain pending schedule行；单域ack同批删除对应
   行并把其余五行的expected revision/commit推进到新head。E2E验证6→5、Cache任务消失、其余revision=2，
   并在重启与完整备份恢复后逐项一致；Storage已提供Columnar/Delta lower-bound合并和有界半开范围分页，
-  真正pending schedule worker尚未接入，当前不运行全类型扫描替代品；
+  schedule selector已按domain/due固定head分页并逐项交叉验证Ledger；自动worker尚未接入，当前不运行全类型扫描替代品；
 - Catalog引用的Retention不可变制品进入同一一致备份；新目录恢复后runtime保持Active、due集合一致，Deletion
   ID/digest/commit/obligations逐字段相同，Artifact/Chunk/Claim不会复活；
 - 同 sequence 两个 Resource tombstone 的索引批次按稳定 ID 顺序完整生成。
@@ -72,7 +72,7 @@ cold-cache、P95/P99、并发干扰或进程 physical-I/O 计数，本记录不�
 - Retention worker 的独立 CMR/SMR 机械盘 1/4/16 并发、cold/warm cache、fsync、P95/P99 和长稳矩阵；
 - 原生 x86-64 与 ARM64 的同格式 build/open/catch-up/reap/scrub/corruption/backup/E2E；
 - 针对大依赖事务的 WAL/Storage/index 每个故障点与双 worker/backup restore 扩展矩阵；
-- legal-hold、authority/WAL/index/cache/snapshot lease/backup实际proof provider、pending schedule分页runtime与可证明物理擦除；
+- legal-hold、authority/WAL/index/cache/snapshot lease/backup实际proof provider、pending schedule自动worker/逐操作收据与可证明物理擦除；
 - backup inventory、备份到期删除确认和restore-before-read deletion manifest仍未实现，不能把“备份携带ledger”
   误报成`backups`域已确认；
 - SIMD CRC、压缩、io_uring、Direct I/O 仍按共通 capability dispatch 和目标 HDD 实测收益决定，不因可用

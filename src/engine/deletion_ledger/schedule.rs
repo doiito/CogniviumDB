@@ -4,13 +4,11 @@ use cognivium_deletion_api::{
     DeletionDomain, DeletionObligationState, DeletionRecord, validate_deletion_id,
     validate_successor,
 };
-#[cfg(test)]
 use cognivium_storage_api::SnapshotRow;
 use cognivium_storage_api::{Mutation, MutationOperation};
 use cognivium_types::{ResourceId, TenantId};
 use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
 use crate::Error;
 use crate::Result;
 use crate::engine::persistence::{corrupt_message, integration_corruption};
@@ -141,14 +139,13 @@ fn delete(entry: &PendingDeletionEntry) -> Result<Mutation> {
     })
 }
 
-#[cfg(test)]
 pub(in crate::engine) fn decode(row: &SnapshotRow) -> Result<PendingDeletionEntry> {
     let entry: PendingDeletionEntry = serde_json::from_slice(&row.payload)
         .map_err(|error| corrupt_message(format!("deletion schedule JSON is invalid: {error}")))?;
     if row.type_url != TYPE_URL
         || row.schema_version != 1
         || row.resource_id != entry.key()?
-        || row.commit_seq.0 < entry.expected_revision_commit_seq
+        || row.commit_seq.0 != entry.expected_revision_commit_seq
     {
         return Err(Error::Corruption {
             offset: 0,
@@ -156,6 +153,29 @@ pub(in crate::engine) fn decode(row: &SnapshotRow) -> Result<PendingDeletionEntr
         });
     }
     Ok(entry)
+}
+
+pub(super) fn due_range(
+    domain: DeletionDomain,
+    cutoff_millis: i64,
+) -> Result<(ResourceId, ResourceId)> {
+    if !domain.is_physical() || cutoff_millis <= 0 {
+        return Err(Error::InvalidInput(
+            "deletion schedule requires a physical domain and positive cutoff".into(),
+        ));
+    }
+    let code = domain_code(domain);
+    let lower = ResourceId::parse(format!("{KEY_PREFIX}:{code:02x}:{:016x}", ordered_i64(1)))
+        .map_err(integration_corruption)?;
+    let upper = match cutoff_millis.checked_add(1) {
+        Some(exclusive) => ResourceId::parse(format!(
+            "{KEY_PREFIX}:{code:02x}:{:016x}",
+            ordered_i64(exclusive)
+        )),
+        None => ResourceId::parse(format!("{KEY_PREFIX}:{:02x}", code + 1)),
+    }
+    .map_err(integration_corruption)?;
+    Ok((lower, upper))
 }
 
 fn ordered_i64(value: i64) -> u64 {
@@ -299,5 +319,36 @@ mod tests {
         let mut forged_payload = row;
         forged_payload.payload[0] ^= 0xff;
         assert!(decode(&forged_payload).is_err());
+    }
+
+    #[test]
+    fn due_ranges_include_only_the_requested_physical_domain_and_cutoff() {
+        let record = record();
+        for domain in DeletionDomain::ALL {
+            if !domain.is_physical() {
+                continue;
+            }
+            let key = PendingDeletionEntry::from_record(&record, domain)
+                .unwrap()
+                .key()
+                .unwrap();
+            let (lower, upper) = due_range(domain, 100).unwrap();
+            assert!(lower <= key && key < upper);
+            let (_, before) = due_range(domain, 99).unwrap();
+            assert!(key >= before);
+            let (_, maximum) = due_range(domain, i64::MAX).unwrap();
+            assert!(key < maximum);
+            for other in DeletionDomain::ALL {
+                if other.is_physical() && other != domain {
+                    let other_key = PendingDeletionEntry::from_record(&record, other)
+                        .unwrap()
+                        .key()
+                        .unwrap();
+                    assert!(other_key < lower || other_key >= upper);
+                }
+            }
+        }
+        assert!(due_range(DeletionDomain::LogicalVisibility, 100).is_err());
+        assert!(due_range(DeletionDomain::Cache, 0).is_err());
     }
 }
