@@ -122,6 +122,45 @@ fn continuous_batches_publish_one_immutable_four_table_snapshot() {
 }
 
 #[test]
+fn lineage_is_canonical_order_independent_and_commits_empty_batches() {
+    let parent = SharedMemoryBudget::new(32 * 1024 * 1024);
+    let left = RetentionDeltaStore::new(CommitSeq(9), config(8 * 1024 * 1024), &parent).unwrap();
+    let right = RetentionDeltaStore::new(CommitSeq(9), config(8 * 1024 * 1024), &parent).unwrap();
+    let mut forward = all_tables(10);
+    let mut reverse = forward.clone();
+    reverse.reverse();
+    left.apply(&RetentionDeltaBatch {
+        expected_previous: CommitSeq(9),
+        commit_seq: CommitSeq(10),
+        mutations: forward.clone(),
+    })
+    .unwrap();
+    right
+        .apply(&RetentionDeltaBatch {
+            expected_previous: CommitSeq(9),
+            commit_seq: CommitSeq(10),
+            mutations: reverse,
+        })
+        .unwrap();
+    assert_eq!(left.lineage().unwrap(), right.lineage().unwrap());
+    let before_empty = left.lineage().unwrap();
+    left.apply(&RetentionDeltaBatch::empty(CommitSeq(10), CommitSeq(11)))
+        .unwrap();
+    assert_ne!(left.lineage().unwrap(), before_empty);
+    assert_eq!(left.lineage().unwrap().watermark(), CommitSeq(11));
+
+    forward[0] = RetentionDeltaMutation::Put(schedule("different", 10));
+    let changed = RetentionDeltaLineage::initial(CommitSeq(9))
+        .advance(&RetentionDeltaBatch {
+            expected_previous: CommitSeq(9),
+            commit_seq: CommitSeq(10),
+            mutations: forward,
+        })
+        .unwrap();
+    assert_ne!(changed, right.lineage().unwrap());
+}
+
+#[test]
 fn gaps_duplicates_future_versions_and_bad_tables_leave_root_unchanged() {
     let parent = SharedMemoryBudget::new(16 * 1024 * 1024);
     let store = RetentionDeltaStore::new(CommitSeq(7), config(8 * 1024 * 1024), &parent).unwrap();

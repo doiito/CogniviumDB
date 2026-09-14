@@ -4,6 +4,7 @@ use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactManifestSeed, ArtifactWorkspaceBuildOutput,
     ArtifactWorkspacePlan, ArtifactWorkspaceProducer, ArtifactWorkspaceVerification,
 };
+use cognivium_retention_api::RetentionAuthorityBinding;
 
 use crate::build::{
     RetentionBuildResources, RetentionExternalGenerationBuildReceipt,
@@ -13,29 +14,6 @@ use crate::generation::{
     RetentionGenerationScrubConfig, RetentionGenerationScrubReport, RetentionScrubResources,
     scrub_retention_workspace,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RetentionAuthorityBinding {
-    pub head: u64,
-    pub source_digest: Digest,
-}
-
-impl RetentionAuthorityBinding {
-    pub fn validate(&self) -> Result<()> {
-        if self.head == 0
-            || self.source_digest.algorithm != "blake3"
-            || self.source_digest.value.len() != 64
-            || !self
-                .source_digest
-                .value
-                .bytes()
-                .all(|value| value.is_ascii_digit() || (b'a'..=b'f').contains(&value))
-        {
-            return Err(contract("retention authority binding is invalid"));
-        }
-        Ok(())
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetentionGenerationPublicationReceipt {

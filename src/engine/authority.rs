@@ -7,6 +7,7 @@ use cognivium_storage_api::{PointBatchOptions, PreparedWrite, SnapshotReader};
 mod admission_tests;
 #[cfg(test)]
 mod bench;
+mod durable;
 mod format;
 mod migration;
 mod read;
@@ -20,8 +21,8 @@ use format::*;
 pub(super) use migration::{MigrationEventShape, migrate, needs_migration, validate_coverage};
 use read::LocalAuthoritySnapshot;
 pub(super) use repository::{
-    AuthorityClaimVisitor, AuthorityEvidenceVisitor, AuthorityReadSnapshot, AuthorityRepository,
-    AuthorityResourceVisitor,
+    AuthorityClaimVisitor, AuthorityDurableRecordVisitor, AuthorityEvidenceVisitor,
+    AuthorityReadSnapshot, AuthorityRepository, AuthorityResourceVisitor,
 };
 pub(super) use write::append_projection;
 

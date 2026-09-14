@@ -1,8 +1,8 @@
 # 分页保留索引格式基础验证记录
 
 - 日期：2026-09-14
-- 设计：ADR-0135～0146
-- 当前范围：四表key/value、data/tree文件流、文件对/代际scrub、有界跨leaf语义查询及相邻data页合并、generation workspace、external-sort构建、磁盘权威投影、类型化原子发布与不可变base Provider
+- 设计：ADR-0135～0149
+- 当前范围：四表key/value、data/tree文件流、文件对/代际scrub、有界跨leaf语义查询及相邻data页合并、generation workspace、external-sort构建、磁盘权威投影、类型化原子发布、base+delta Provider、耐久连续追平与独立Catalog内核
 - 当前架构：x86-64；原生ARM64仍是开放硬门禁
 
 ## 已实现
@@ -146,6 +146,21 @@
   同一固定snapshot删除base Chunk/Evidence，增加新Chunk、新Evidence及eligible/ineligible Claim，最终只返回`chunk-new`和
   `claim-new`。stale snapshot在range I/O前拒绝，dependency上限时sink为空，sink自身在第二项失败时只留下明确调用的两项；
   聚合operation内存少1字节由codec真实owner拒绝且payload I/O不增加，完整组合verify仍报告FullArtifact。
+- Authority新增固定current-head的durable-record visitor：按连续commit key以1～256行point batch读取，同步核对物理key、type URL、
+  schema、row commit及DurableRecord内部commit/format；历史view、越界范围、缺行或格式漂移失败关闭。authority source coverage现在也可
+  在固定历史snapshot读取，使base publication digest能在首次delta apply前与真实持久coverage交叉验证。
+- 单commit差分器从`seq-1`与`seq`两个固定authority view产生四表old/new规范集合。Artifact deadline迁移形成old Schedule Delete和
+  new Schedule Put，无关Entity提交形成空批次，Claim从Verified迁移到Rejected形成同key的单Put并更新eligible；Resource类型变化、
+  tombstone、Chunk父引用变化及多Evidence Claim都走同一`(table, encoded key)`排序/去重算法。
+- delta新增规范lineage：base序号、每个空commit、排序后的table/key、Put/Delete标记及规范value进入BLAKE3链。不同mutation输入次序得到
+  相同lineage，内容变化或省略空commit得到不同lineage；apply在四表shadow root和lineage均成功后才一起发布。
+- Engine catch-up先验证base authority binding，再从base source digest重算至固定durable head；已apply prefix仍重新投影并与store lineage
+  核对，未apply后缀逐commit原子发布，最终同时核对authority source chain、delta lineage、watermark和四表verify。仓库持久文件系统集成
+  覆盖3个commit的key迁移/空批次/Claim更新，candidate预算在首commit后中断只留下watermark 4，重试收敛到6；从base重建得到相同lineage，
+  错误base digest和父内存少1字节均在首个delta发布前拒绝。
+- `cognivium-retention-catalog`作为独立crate维护Building/Ready/Active/Retired/Reclaimed/Failed状态；Ready强制生产能力、config digest、
+  base/target/authority一致、FullArtifact和Manifest/publication摘要，Activation/Rollback要求`expected_active` CAS及验证至自身commit。
+  Catalog没有无关commit的自动watermark推进API；非法artifact转换保持Building不变，错误CAS保持旧Active不变。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -155,6 +170,8 @@ deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需
 
 ~~~text
 cargo test --locked -p cognivium-persistent-map -p cognivium-retention-api -p cognivium-retention-paged
+cargo test --locked -p cognivium-retention-catalog
+cargo test --locked -p cogniviumdb engine::retention_projection::tests
 cargo clippy --locked -p cognivium-persistent-map -p cognivium-retention-api -p cognivium-retention-paged --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -169,7 +186,7 @@ git diff --check
 - `.tree`批量target分组与同child去重读取；
 - Provider/backend/物理设备receipt到Engine运维面的贯通；
 - Engine authority对未调度父对象、旧Evidence和历史版本/URI/digest真实性的交叉证明；
-- Engine durable catch-up、Retention Catalog/runtime/worker、API/SDK/C ABI、backup/restore/E2E；
+- Retention Catalog统一WAL事件、Engine runtime安装/逐提交同步、worker、API/SDK/C ABI、backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。
 
 本记录没有运行性能基准，不能据此声称HDD性能改善。实现复用了现有CRC SIMD自检与codec runtime，

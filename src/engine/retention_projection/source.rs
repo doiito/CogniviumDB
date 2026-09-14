@@ -165,7 +165,10 @@ pub(super) fn project_resource(
     }
 }
 
-fn project_evidence(snapshot: u64, evidence: &Evidence) -> CommonResult<Option<RetentionRecord>> {
+pub(super) fn project_evidence(
+    snapshot: u64,
+    evidence: &Evidence,
+) -> CommonResult<Option<RetentionRecord>> {
     validate_current(snapshot, evidence.commit_seq, None, "evidence")?;
     let Some(binding) = &evidence.artifact_ref else {
         return Ok(None);
@@ -216,7 +219,11 @@ fn validate_current(
     system_to: Option<u64>,
     domain: &'static str,
 ) -> CommonResult<()> {
-    if snapshot == 0 || system_from == 0 || system_from > snapshot || system_to.is_some() {
+    if snapshot == 0
+        || system_from == 0
+        || system_from > snapshot
+        || system_to.is_some_and(|end| end <= system_from || snapshot >= end)
+    {
         return Err(contract(format!(
             "current {domain} authority interval is invalid"
         )));

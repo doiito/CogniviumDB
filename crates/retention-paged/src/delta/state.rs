@@ -9,6 +9,7 @@ type Entries = PersistentMap<Vec<u8>, Option<RetentionRecord>>;
 #[derive(Debug, Clone)]
 pub(super) struct RetentionDeltaState {
     watermark: CommitSeq,
+    lineage_digest: [u8; 32],
     schedule: Entries,
     chunk: Entries,
     evidence: Entries,
@@ -18,10 +19,12 @@ pub(super) struct RetentionDeltaState {
 impl RetentionDeltaState {
     pub(super) fn empty(
         watermark: CommitSeq,
+        lineage_digest: [u8; 32],
         memory: cognivium_common::SharedMemoryBudget,
     ) -> Self {
         Self {
             watermark,
+            lineage_digest,
             schedule: Entries::new(memory.clone()),
             chunk: Entries::new(memory.clone()),
             evidence: Entries::new(memory.clone()),
@@ -35,6 +38,14 @@ impl RetentionDeltaState {
 
     pub(super) fn set_watermark(&mut self, watermark: CommitSeq) {
         self.watermark = watermark;
+    }
+
+    pub(super) const fn lineage_digest(&self) -> [u8; 32] {
+        self.lineage_digest
+    }
+
+    pub(super) fn set_lineage_digest(&mut self, digest: [u8; 32]) {
+        self.lineage_digest = digest;
     }
 
     pub(super) fn table(&self, table: RetentionTable) -> &Entries {

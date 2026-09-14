@@ -62,7 +62,7 @@ impl ProjectionSourceDigest {
         }
     }
 
-    pub(super) fn resume(head: u64, digest: [u8; 32]) -> Self {
+    pub(in crate::engine) fn resume(head: u64, digest: [u8; 32]) -> Self {
         Self { head, digest }
     }
 

@@ -1,0 +1,229 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use cognivium_retention_paged::delta::{RetentionDeltaBatch, RetentionDeltaMutation};
+use cognivium_retention_paged::format::{RetentionRecord, RetentionTable};
+use cognivium_types::CommitSeq;
+
+use super::source::{project_claim, project_evidence, project_resource};
+use crate::engine::authority::AuthorityReadSnapshot;
+use crate::engine::persistence::corrupt_message;
+use crate::model::{
+    Claim, DurableRecord, IntegrationOperation, ManagementOperation, ResourceObject,
+};
+use crate::{Error, Result};
+
+type CanonicalKey = (RetentionTable, Vec<u8>);
+
+pub(super) fn project_delta_batch(
+    record: &DurableRecord,
+    before: &dyn AuthorityReadSnapshot,
+    after: &dyn AuthorityReadSnapshot,
+    maximum_mutations: usize,
+) -> Result<RetentionDeltaBatch> {
+    let seq = record.commit_seq();
+    if seq == 0 || maximum_mutations == 0 {
+        return Err(corrupt_message(
+            "retention delta projection sequence or mutation bound is invalid",
+        ));
+    }
+    let (old, new) = match record {
+        DurableRecord::Knowledge(record) => {
+            let mut expected = Vec::new();
+            if let Some(evidence) = &record.evidence
+                && let Some(projected) =
+                    project_evidence(seq, evidence).map_err(projection_error)?
+            {
+                expected.push(projected);
+            }
+            if let Some(claim) = &record.claim {
+                append_claim_records(seq, claim, maximum_mutations, &mut expected)?;
+            }
+            let mut actual = Vec::new();
+            if let Some(evidence) = &record.evidence {
+                let persisted = after.evidence(&evidence.tenant_id, &evidence.id)?;
+                if let Some(projected) =
+                    project_evidence(seq, &persisted).map_err(projection_error)?
+                {
+                    actual.push(projected);
+                }
+            }
+            if let Some(claim) = &record.claim {
+                let persisted = after.claim(&claim.tenant_id, &claim.id)?;
+                append_claim_records(seq, &persisted, maximum_mutations, &mut actual)?;
+            }
+            require_same_projection(&expected, &actual, "knowledge")?;
+            (Vec::new(), expected)
+        }
+        DurableRecord::Management(record) => {
+            if let ManagementOperation::ClaimTransition {
+                claim_id,
+                new_status,
+                superseded_by,
+                ..
+            } = &record.operation
+            {
+                let previous = before.claim(&record.tenant_id, claim_id)?;
+                let mut next = previous.clone();
+                next.status = *new_status;
+                next.system_from = seq;
+                next.system_to = None;
+                next.superseded_by.clone_from(superseded_by);
+                let persisted = after.claim(&record.tenant_id, claim_id)?;
+                let old = claim_records(seq - 1, &previous, maximum_mutations)?;
+                let new = claim_records(seq, &next, maximum_mutations)?;
+                let actual = claim_records(seq, &persisted, maximum_mutations)?;
+                require_same_projection(&new, &actual, "claim transition")?;
+                (old, new)
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        }
+        DurableRecord::Integration(record) => {
+            if let IntegrationOperation::UpsertResource { object }
+            | IntegrationOperation::DeleteResource { object } = &record.operation
+            {
+                let previous = optional_resource(before, &object.tenant_id, &object.id)?;
+                let old = previous
+                    .as_ref()
+                    .map(|value| resource_records(seq - 1, value))
+                    .transpose()?
+                    .unwrap_or_default();
+                let new = resource_records(seq, object)?;
+                let persisted = after.resource_version(&object.tenant_id, &object.id)?;
+                let actual = resource_records(seq, &persisted)?;
+                require_same_projection(&new, &actual, "resource")?;
+                (old, new)
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        }
+    };
+    let mutations = diff(old, new, maximum_mutations)?;
+    Ok(RetentionDeltaBatch {
+        expected_previous: CommitSeq(seq - 1),
+        commit_seq: CommitSeq(seq),
+        mutations,
+    })
+}
+
+fn resource_records(snapshot: u64, object: &ResourceObject) -> Result<Vec<RetentionRecord>> {
+    let mut output = Vec::new();
+    for table in [RetentionTable::Schedule, RetentionTable::Chunk] {
+        if let Some(record) = project_resource(table, snapshot, object).map_err(projection_error)? {
+            output.push(record);
+        }
+    }
+    Ok(output)
+}
+
+fn claim_records(snapshot: u64, claim: &Claim, maximum: usize) -> Result<Vec<RetentionRecord>> {
+    let mut output = Vec::new();
+    append_claim_records(snapshot, claim, maximum, &mut output)?;
+    Ok(output)
+}
+
+fn append_claim_records(
+    snapshot: u64,
+    claim: &Claim,
+    maximum: usize,
+    output: &mut Vec<RetentionRecord>,
+) -> Result<()> {
+    let result = project_claim(snapshot, claim, &mut |record| {
+        if output.len() >= maximum {
+            return Err(cognivium_common::StableError::new(
+                "RETENTION_CATCH_UP_LIMIT",
+                "claim retention expansion exceeds the per-commit hard limit",
+            ));
+        }
+        output.push(record);
+        Ok(true)
+    });
+    result.map(|_| ()).map_err(projection_error)
+}
+
+fn optional_resource(
+    authority: &dyn AuthorityReadSnapshot,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<ResourceObject>> {
+    match authority.resource_version(tenant, id) {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::NotFound) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn diff(
+    old: Vec<RetentionRecord>,
+    new: Vec<RetentionRecord>,
+    maximum: usize,
+) -> Result<Vec<RetentionDeltaMutation>> {
+    let old = canonical_map(old)?;
+    let new = canonical_map(new)?;
+    let keys = old
+        .keys()
+        .chain(new.keys())
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let mut mutations = Vec::new();
+    mutations
+        .try_reserve_exact(keys.len().min(maximum))
+        .map_err(|_| Error::Backpressure {
+            code: "RETENTION_CATCH_UP_MEMORY".into(),
+            message: "retention delta mutation allocation failed".into(),
+        })?;
+    for key in keys {
+        let mutation = match (old.get(&key), new.get(&key)) {
+            (Some(left), Some(right)) if left == right => None,
+            (Some(_), Some(right)) | (None, Some(right)) => {
+                Some(RetentionDeltaMutation::Put(right.clone()))
+            }
+            (Some(left), None) => Some(RetentionDeltaMutation::Delete(left.key().clone())),
+            (None, None) => unreachable!("key came from one projection map"),
+        };
+        if let Some(mutation) = mutation {
+            if mutations.len() >= maximum {
+                return Err(Error::Backpressure {
+                    code: "RETENTION_CATCH_UP_LIMIT".into(),
+                    message: "retention delta exceeds the per-commit mutation hard limit".into(),
+                });
+            }
+            mutations.push(mutation);
+        }
+    }
+    Ok(mutations)
+}
+
+fn canonical_map(records: Vec<RetentionRecord>) -> Result<BTreeMap<CanonicalKey, RetentionRecord>> {
+    let mut output = BTreeMap::new();
+    for record in records {
+        record.encode_value().map_err(projection_error)?;
+        let key = (
+            record.table(),
+            record.encode_key().map_err(projection_error)?,
+        );
+        if output.insert(key, record).is_some() {
+            return Err(corrupt_message(
+                "retention projection contains a duplicate canonical key",
+            ));
+        }
+    }
+    Ok(output)
+}
+
+fn require_same_projection(
+    expected: &[RetentionRecord],
+    actual: &[RetentionRecord],
+    domain: &'static str,
+) -> Result<()> {
+    if canonical_map(expected.to_vec())? != canonical_map(actual.to_vec())? {
+        return Err(corrupt_message(format!(
+            "retention {domain} projection disagrees with post-commit authority"
+        )));
+    }
+    Ok(())
+}
+
+fn projection_error(error: cognivium_common::StableError) -> Error {
+    corrupt_message(format!("{}: {}", error.code, error.message))
+}

@@ -1,9 +1,9 @@
 use super::*;
 
 pub(in crate::engine) struct LocalAuthoritySnapshot {
-    requested: u64,
-    observed_head: u64,
-    objects: Box<dyn SnapshotReader>,
+    pub(super) requested: u64,
+    pub(super) observed_head: u64,
+    pub(super) objects: Box<dyn SnapshotReader>,
     closures: Option<Box<dyn SnapshotReader>>,
 }
 
@@ -271,20 +271,15 @@ impl LocalAuthoritySnapshot {
 
 impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
     fn projection_source(&self) -> Result<ProjectionSourceDigest> {
-        if self.requested != self.observed_head {
-            return Err(Error::Conflict(
-                "projection source requires the current durable head".into(),
-            ));
-        }
-        if self.observed_head == 0 {
+        if self.requested == 0 {
             return Ok(ProjectionSourceDigest::empty());
         }
         let row = self
             .objects
-            .get_row(&coverage_v2_key(self.observed_head))
+            .get_row(&coverage_v2_key(self.requested))
             .map_err(storage_error)?
-            .ok_or_else(|| corrupt_message("current authority snapshot has no epoch-2 coverage"))?;
-        let coverage = validate_coverage_row(&row, self.observed_head)?;
+            .ok_or_else(|| corrupt_message("authority snapshot has no epoch-2 coverage"))?;
+        let coverage = validate_coverage_row(&row, self.requested)?;
         Ok(ProjectionSourceDigest::resume(
             coverage.head,
             coverage.source_digest,
@@ -313,6 +308,17 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
         visitor: &mut AuthorityClaimVisitor<'_>,
     ) -> Result<()> {
         self.visit_current(deadline, visitor)
+    }
+
+    fn visit_durable_records(
+        &self,
+        after: CommitSeq,
+        through: CommitSeq,
+        batch_rows: usize,
+        deadline: Deadline,
+        visitor: &mut AuthorityDurableRecordVisitor<'_>,
+    ) -> Result<()> {
+        self.visit_records(after, through, batch_rows, deadline, visitor)
     }
 
     fn observation(&self, tenant: &str, id: &str) -> Result<Observation> {
@@ -364,7 +370,7 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
 }
 
 #[allow(dead_code)] // exercised by contract tests before epoch-2 cutover
-fn authority_read_error(error: cognivium_common::StableError) -> Error {
+pub(super) fn authority_read_error(error: cognivium_common::StableError) -> Error {
     if error.code == "DEADLINE_EXCEEDED" {
         Error::DeadlineExceeded
     } else {

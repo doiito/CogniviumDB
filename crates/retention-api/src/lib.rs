@@ -66,6 +66,35 @@ pub struct RetentionDescriptor {
     pub config_digest: Digest,
 }
 
+/// Binds a derived retention generation to the exact durable authority prefix
+/// from which it was built. The digest is the chained digest certified by the
+/// authority coverage row at `head`, not a digest of the derived files.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RetentionAuthorityBinding {
+    pub head: u64,
+    pub source_digest: Digest,
+}
+
+impl RetentionAuthorityBinding {
+    pub fn validate(&self) -> Result<()> {
+        if self.head == 0
+            || self.source_digest.algorithm != "blake3"
+            || self.source_digest.value.len() != 64
+            || !self
+                .source_digest
+                .value
+                .bytes()
+                .all(|value| value.is_ascii_digit() || (b'a'..=b'f').contains(&value))
+        {
+            return Err(StableError::new(
+                "RETENTION_AUTHORITY_BINDING",
+                "retention authority binding is invalid",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl RetentionDescriptor {
     pub fn canonical_digest(&self) -> Digest {
         let mut hasher = blake3::Hasher::new();

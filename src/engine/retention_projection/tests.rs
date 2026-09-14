@@ -1,18 +1,32 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use cognivium_common::{Deadline, StableError};
+use cognivium_common::{Deadline, Digest, ResourceBudget, SharedMemoryBudget, StableError};
 use cognivium_retention_paged::build::RetentionExternalTableSource;
+use cognivium_retention_paged::delta::{
+    RetentionDeltaConfig, RetentionDeltaMutation, RetentionDeltaStore,
+};
 use cognivium_retention_paged::format::{RetentionKey, RetentionRecord};
+use cognivium_retention_paged::publication::RetentionAuthorityBinding;
+use cognivium_types::CommitSeq;
 
+use super::catch_up::{RetentionCatchUpConfig, catch_up_retention_delta};
+use super::delta::project_delta_batch;
 use super::profile::profile_authority_retention_sources;
 use super::source::{project_claim, project_resource};
 use crate::engine::authority::AuthorityRepository;
 use crate::engine::{Database, DatabaseConfig};
 use crate::model::{
-    Claim, ClaimStatus, ObservationInput, ResourceObject, ResourcePayload, ResourceWriteRequest,
-    TypedValue,
+    Claim, ClaimStatus, ClaimTransitionRequest, ObservationInput, ResourceObject, ResourcePayload,
+    ResourceWriteRequest, TypedValue,
 };
+
+fn persistent_directory() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("cognivium-retention-projection-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap()
+}
 
 fn artifact_request(id: &str, deadline: Option<i64>) -> ResourceWriteRequest {
     ResourceWriteRequest {
@@ -45,7 +59,7 @@ fn collect(source: &RetentionExternalTableSource) -> Vec<RetentionRecord> {
 
 #[test]
 fn profiled_sources_are_pinned_to_disk_authority_and_ignore_engine_mirrors() {
-    let root = tempfile::tempdir().unwrap();
+    let root = persistent_directory();
     let db = Database::open(DatabaseConfig::new(root.path())).unwrap();
     let artifact = db
         .upsert_resource(
@@ -228,7 +242,7 @@ fn legacy_schedule_and_claim_expansion_follow_the_frozen_projection_rules() {
 
 #[test]
 fn historical_authority_stream_and_downstream_failure_fail_closed() {
-    let root = tempfile::tempdir().unwrap();
+    let root = persistent_directory();
     let db = Database::open(DatabaseConfig::new(root.path())).unwrap();
     let first = db
         .upsert_resource(
@@ -246,6 +260,16 @@ fn historical_authority_stream_and_downstream_failure_fail_closed() {
     let historical = AuthorityRepository::capture_authority(&db.storage, 2, 1).unwrap();
     let error = historical
         .visit_current_resources(Deadline::after(Duration::from_secs(5)), &mut |_| Ok(true))
+        .unwrap_err();
+    assert!(matches!(error, crate::Error::Conflict(_)));
+    let error = historical
+        .visit_durable_records(
+            CommitSeq(0),
+            CommitSeq(1),
+            1,
+            Deadline::after(Duration::from_secs(5)),
+            &mut |_| Ok(()),
+        )
         .unwrap_err();
     assert!(matches!(error, crate::Error::Conflict(_)));
 
@@ -266,4 +290,262 @@ fn historical_authority_stream_and_downstream_failure_fail_closed() {
     assert_eq!(error.code, "TEST_RETENTION_SINK");
     assert_eq!(profiled.source_head, 2);
     assert_eq!(first.commit_seq, 1);
+}
+
+#[test]
+fn durable_delta_projection_is_exact_and_prefix_retry_is_lineage_checked() {
+    let root = persistent_directory();
+    let db = Database::open(DatabaseConfig::new(root.path())).unwrap();
+    let artifact = db
+        .upsert_resource(
+            "tenant",
+            "artifact-base",
+            &artifact_request("artifact-a", Some(5_000)),
+        )
+        .unwrap();
+    db.upsert_resource(
+        "tenant",
+        "chunk-base",
+        &ResourceWriteRequest {
+            id: Some("chunk-a".into()),
+            payload: ResourcePayload::Chunk {
+                artifact_id: artifact.id.clone(),
+                locator: "line:1".into(),
+                text: "retention evidence".into(),
+                content_digest: Some("sha256:chunk00000000".into()),
+            },
+            attributes: BTreeMap::new(),
+            expected_version: None,
+        },
+    )
+    .unwrap();
+    let mut input: ObservationInput = crate::engine::tests::input();
+    input.evidence.artifact_id = Some(artifact.id.clone());
+    input.evidence.artifact_uri = "urn:artifact-a".into();
+    input.evidence.content_hash = "sha256:artifact-a00000000".into();
+    let ingest = db.ingest("tenant", "retention-evidence", input).unwrap();
+    assert_eq!(ingest.commit_seq, 3);
+    let claim_id = ingest.claim_ids[0].clone();
+
+    let base_snapshot = AuthorityRepository::capture_authority(&db.storage, 3, 3).unwrap();
+    let base_source = base_snapshot.projection_source().unwrap();
+    let base_authority = RetentionAuthorityBinding {
+        head: base_source.head(),
+        source_digest: Digest::from_blake3_bytes(base_source.digest()),
+    };
+
+    let mut update = artifact_request("artifact-a", Some(6_000));
+    update.expected_version = Some(artifact.version);
+    let updated = db
+        .upsert_resource("tenant", "artifact-move", &update)
+        .unwrap();
+    assert_eq!(updated.commit_seq, 4);
+    db.upsert_resource(
+        "tenant",
+        "unrelated-entity",
+        &ResourceWriteRequest {
+            id: Some("entity-a".into()),
+            payload: ResourcePayload::Entity {
+                canonical_id: "entity-a".into(),
+                entity_type: "test".into(),
+                state: "active".into(),
+                aliases: Vec::new(),
+            },
+            attributes: BTreeMap::new(),
+            expected_version: None,
+        },
+    )
+    .unwrap();
+    let claim_system_from = db
+        .state
+        .read()
+        .unwrap()
+        .knowledge
+        .claims
+        .get(&claim_id)
+        .unwrap()
+        .system_from;
+    let transitioned = db
+        .transition_claim(
+            "tenant",
+            &claim_id,
+            "retention-claim-reject",
+            &ClaimTransitionRequest {
+                expected_system_from: claim_system_from,
+                new_status: ClaimStatus::Rejected,
+                superseded_by: None,
+                actor: "retention-test".into(),
+                reason: "verify delta projection".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(transitioned.commit_seq, 6);
+
+    let head = CommitSeq(6);
+    let fixed = AuthorityRepository::capture_authority(&db.storage, head.0, head.0).unwrap();
+    let mut batches = Vec::new();
+    fixed
+        .visit_durable_records(
+            CommitSeq(3),
+            head,
+            2,
+            Deadline::after(Duration::from_secs(5)),
+            &mut |record| {
+                let before = AuthorityRepository::capture_authority(
+                    &db.storage,
+                    head.0,
+                    record.commit_seq() - 1,
+                )?;
+                let after = AuthorityRepository::capture_authority(
+                    &db.storage,
+                    head.0,
+                    record.commit_seq(),
+                )?;
+                batches.push(project_delta_batch(
+                    record,
+                    before.as_ref(),
+                    after.as_ref(),
+                    32,
+                )?);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(batches.len(), 3);
+    assert_eq!(batches[0].mutations.len(), 2);
+    assert!(batches[0].mutations.iter().any(|mutation| matches!(
+        mutation,
+        RetentionDeltaMutation::Delete(RetentionKey::Schedule {
+            retention_until: 5_000,
+            artifact_id,
+            ..
+        }) if artifact_id == "artifact-a"
+    )));
+    assert!(batches[0].mutations.iter().any(|mutation| matches!(
+        mutation,
+        RetentionDeltaMutation::Put(RetentionRecord::Schedule {
+            key: RetentionKey::Schedule {
+                retention_until: 6_000,
+                artifact_id,
+                ..
+            },
+            ..
+        }) if artifact_id == "artifact-a"
+    )));
+    assert!(batches[1].mutations.is_empty());
+    assert!(matches!(
+        batches[2].mutations.as_slice(),
+        [RetentionDeltaMutation::Put(RetentionRecord::Claim { value, .. })]
+            if !value.eligible_for_expiry && value.claim_system_from == 6
+    ));
+
+    let memory = SharedMemoryBudget::new(128 * 1024 * 1024);
+    let delta_config = RetentionDeltaConfig {
+        maximum_entries: 128,
+        maximum_batch_mutations: 32,
+        maximum_overlay_bytes: 32 * 1024 * 1024,
+    };
+    let catch_up_config = RetentionCatchUpConfig {
+        maximum_commits: 16,
+        maximum_mutations_per_commit: 32,
+        durable_record_batch_rows: 2,
+    };
+    let store = RetentionDeltaStore::new(CommitSeq(3), delta_config, &memory).unwrap();
+    let mut short_budget = ResourceBudget::new(3, 0, Deadline::after(Duration::from_secs(5)));
+    let error = catch_up_retention_delta(
+        &db.storage,
+        &store,
+        &memory,
+        &base_authority,
+        head,
+        catch_up_config,
+        Deadline::after(Duration::from_secs(5)),
+        &mut short_budget,
+    )
+    .unwrap_err();
+    assert!(matches!(error, crate::Error::Backpressure { .. }));
+    assert_eq!(store.watermark(), CommitSeq(4));
+
+    let mut retry_budget = ResourceBudget::new(1_000, 0, Deadline::after(Duration::from_secs(5)));
+    let report = catch_up_retention_delta(
+        &db.storage,
+        &store,
+        &memory,
+        &base_authority,
+        head,
+        catch_up_config,
+        Deadline::after(Duration::from_secs(5)),
+        &mut retry_budget,
+    )
+    .unwrap();
+    assert_eq!(report.previous_delta_seq, CommitSeq(4));
+    assert_eq!(report.delta_seq, head);
+    assert_eq!(report.examined_commits, 3);
+    assert_eq!(report.applied_commits, 2);
+    assert_eq!(report.applied_mutations, 1);
+    assert_eq!(
+        report.delta_lineage_digest,
+        store.lineage().unwrap().digest()
+    );
+
+    let rebuilt = RetentionDeltaStore::new(CommitSeq(3), delta_config, &memory).unwrap();
+    let mut rebuild_budget = ResourceBudget::new(1_000, 0, Deadline::after(Duration::from_secs(5)));
+    let rebuilt_report = catch_up_retention_delta(
+        &db.storage,
+        &rebuilt,
+        &memory,
+        &base_authority,
+        head,
+        catch_up_config,
+        Deadline::after(Duration::from_secs(5)),
+        &mut rebuild_budget,
+    )
+    .unwrap();
+    assert_eq!(rebuilt_report.applied_commits, 3);
+    assert_eq!(rebuilt_report.applied_mutations, 3);
+    assert_eq!(rebuilt.lineage().unwrap(), store.lineage().unwrap());
+    assert_eq!(
+        rebuilt.snapshot().unwrap().len(),
+        store.snapshot().unwrap().len()
+    );
+
+    let wrong = RetentionDeltaStore::new(CommitSeq(3), delta_config, &memory).unwrap();
+    let wrong_binding = RetentionAuthorityBinding {
+        head: 3,
+        source_digest: Digest::blake3(b"wrong-authority-prefix"),
+    };
+    let mut wrong_budget = ResourceBudget::new(1_000, 0, Deadline::after(Duration::from_secs(5)));
+    assert!(matches!(
+        catch_up_retention_delta(
+            &db.storage,
+            &wrong,
+            &memory,
+            &wrong_binding,
+            head,
+            catch_up_config,
+            Deadline::after(Duration::from_secs(5)),
+            &mut wrong_budget,
+        ),
+        Err(crate::Error::Corruption { .. })
+    ));
+    assert_eq!(wrong.watermark(), CommitSeq(3));
+
+    let tiny_memory = SharedMemoryBudget::new(1);
+    let tiny = RetentionDeltaStore::new(CommitSeq(3), delta_config, &tiny_memory).unwrap();
+    let mut tiny_budget = ResourceBudget::new(1_000, 0, Deadline::after(Duration::from_secs(5)));
+    assert!(matches!(
+        catch_up_retention_delta(
+            &db.storage,
+            &tiny,
+            &tiny_memory,
+            &base_authority,
+            head,
+            catch_up_config,
+            Deadline::after(Duration::from_secs(5)),
+            &mut tiny_budget,
+        ),
+        Err(crate::Error::Backpressure { .. })
+    ));
+    assert_eq!(tiny.watermark(), CommitSeq(3));
+    assert_eq!(tiny_memory.usage().used, 0);
 }

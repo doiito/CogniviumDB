@@ -4,6 +4,8 @@ pub(in crate::engine) type AuthorityResourceVisitor<'a> =
     dyn FnMut(&ResourceObject) -> Result<bool> + 'a;
 pub(in crate::engine) type AuthorityEvidenceVisitor<'a> = dyn FnMut(&Evidence) -> Result<bool> + 'a;
 pub(in crate::engine) type AuthorityClaimVisitor<'a> = dyn FnMut(&Claim) -> Result<bool> + 'a;
+pub(in crate::engine) type AuthorityDurableRecordVisitor<'a> =
+    dyn FnMut(&DurableRecord) -> Result<()> + 'a;
 
 /// Engine-facing, provider-neutral view of one durable authority snapshot.
 ///
@@ -33,6 +35,22 @@ pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
         deadline: Deadline,
         visitor: &mut AuthorityClaimVisitor<'_>,
     ) -> Result<()>;
+
+    /// Visits every durable record in `(after, through]` exactly once and in
+    /// commit order from one fixed current-head storage snapshot.
+    fn visit_durable_records(
+        &self,
+        after: CommitSeq,
+        through: CommitSeq,
+        batch_rows: usize,
+        deadline: Deadline,
+        visitor: &mut AuthorityDurableRecordVisitor<'_>,
+    ) -> Result<()> {
+        let _ = (after, through, batch_rows, deadline, visitor);
+        Err(Error::Conflict(
+            "authority provider does not expose durable record iteration".into(),
+        ))
+    }
 
     fn observation(&self, tenant: &str, id: &str) -> Result<Observation>;
 
