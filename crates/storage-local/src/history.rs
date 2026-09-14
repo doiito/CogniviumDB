@@ -127,14 +127,14 @@ impl LocalStorage {
             },
         )?;
         let next_manifest = manifest::Manifest {
-            format_version: old_manifest.format_version,
+            format_version: manifest::CURRENT_FORMAT_VERSION,
             generation,
             base_watermark: expected_head,
             durable_delta_watermark: expected_head,
             bases: published.bindings,
             runs: Vec::new(),
             range_watermarks: manifest::uniform_coverage(
-                old_manifest.format_version,
+                manifest::CURRENT_FORMAT_VERSION,
                 expected_head,
             ),
         };

@@ -45,17 +45,15 @@ fn forged_v5_partitions_fail_closed_on_restart_and_backup() {
         assert!(LocalStorage::open(dir.path()).is_err());
         assert!(storage.backup_view().is_err());
     }
-    for version in [4, 6] {
-        let mut bad = old.clone();
-        bad.format_version = version;
-        bad.range_watermarks = Some(vec![band(None, None, 0)]);
-        fs::write(
-            storage.directory.join("MANIFEST.json"),
-            serde_json::to_vec(&bad).unwrap(),
-        )
-        .unwrap();
-        assert!(LocalStorage::open(dir.path()).is_err());
-    }
+    let mut bad = old.clone();
+    bad.format_version = 4;
+    bad.range_watermarks = Some(vec![band(None, None, 0)]);
+    fs::write(
+        storage.directory.join("MANIFEST.json"),
+        serde_json::to_vec(&bad).unwrap(),
+    )
+    .unwrap();
+    assert!(LocalStorage::open(dir.path()).is_err());
     let mut wire = serde_json::to_value(&old).unwrap();
     wire["format_version"] = serde_json::json!(5);
     wire["range_watermarks"] =

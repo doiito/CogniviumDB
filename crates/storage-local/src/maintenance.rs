@@ -111,12 +111,14 @@ impl LocalStorage {
             published.digest,
             published.crc32,
             &published.run,
+            self.column_codecs.as_ref(),
         )?;
         drop(admission);
         let mut next_manifest = old_manifest.clone();
         next_manifest.generation = generation;
         next_manifest.durable_delta_watermark = end;
         next_manifest.runs.push(binding);
+        manifest::upgrade_for_publish(&mut next_manifest);
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;
         inventory.admit_manifest(manifest_bytes.len(), &self.config)?;
         old_runs.push(Arc::new(published.run));
@@ -248,11 +250,13 @@ impl LocalStorage {
             published.digest,
             published.crc32,
             &published.run,
+            self.column_codecs.as_ref(),
         )?;
         drop(admission);
         let mut next_manifest = old_manifest.clone();
         next_manifest.generation = generation;
         next_manifest.runs.splice(start..end, [binding]);
+        manifest::upgrade_for_publish(&mut next_manifest);
         let retired =
             lifecycle::retired_between(&old_manifest, &old_bases, &old_runs, &next_manifest)?;
         let manifest_bytes = manifest::encode(&next_manifest, &self.config)?;

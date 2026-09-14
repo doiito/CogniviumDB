@@ -83,4 +83,4 @@ scalar evaluate 首版以 portable iterator 为 authority。只有在固定宽�
 
 ## 非完成声明
 
-本物理 API 是 MVCC merge 的输入，不是最终查询。Base/Run/memtable winner-first、delta 新增候选补集、LocalStorage 分页/deadline、Engine authority fallback/ACL/双时态复核和 Manifest projection binding 仍需后续实现；在这些完成前需求追踪保持 Partial。
+本物理 API 是 MVCC merge 的输入，不是最终查询。Manifest v6 projection binding 已由 ADR-0169 实现；Base/Run/memtable winner-first、delta 新增候选补集、LocalStorage 分页/deadline 和 Engine authority fallback/ACL/双时态复核仍需后续实现。在这些完成前需求追踪保持 Partial。

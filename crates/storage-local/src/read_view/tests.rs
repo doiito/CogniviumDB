@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
 };
-use cognivium_storage_columnar::{ColumnarLimits, PayloadCompression, RowOperation};
+use cognivium_storage_columnar::{
+    ColumnCodecRegistry, ColumnarLimits, PayloadCompression, RowOperation,
+};
 
 use super::*;
 use crate::LocalStorage;
@@ -402,6 +404,7 @@ fn empty_commits_and_maximum_temporal_coverage_do_not_overflow() {
             run.file_digest().clone(),
             run.file_crc32(),
             &run,
+            &ColumnCodecRegistry::with_builtins(),
         )
         .unwrap();
         let view = FileReadView::new(

@@ -1,6 +1,6 @@
 # ADR-0169：Manifest 类型化投影能力绑定
 
-- 状态：Accepted
+- 状态：Implemented（Manifest v6、逐文件证明、兼容回退与混合 generation 门禁已实现；最终 MVCC typed query 待完成）
 - 日期：2026-09-14
 - 前置：ADR-0028、0042、0075、0165、0166、0167、0168
 
@@ -93,4 +93,6 @@ CRC32C 继续使用共通运行时硬件分派：x86-64 可选 SSE4.2/PCLMULQDQ�
 
 ## 非完成声明
 
-本 ADR 只确定兼容和安全证明，状态在代码、兼容测试和发布恢复测试完成前保持 Accepted。它不等同于最终 typed MVCC 查询、物理 HDD 认证或原生 ARM64 认证。
+本 ADR 的兼容和安全证明已实现：新 Base/Run 绑定完整 registry digest，v4/v5 文件保持 unbound，v6 发布统一携带 canonical range coverage；打开时仅向 exact-match reader 注入 typed registry，不匹配 reader 使用保留 authority/page/filter/compression 能力的 authority-only runtime。测试覆盖 Run 与 checkpoint Base、重启时 digest mismatch、旧新 Run 共存及 MVCC 历史、未知 contract 和把 v6 binding 回填到 v5 的失败关闭。
+
+这不等同于最终 typed MVCC 查询、物理 HDD 认证或原生 ARM64 认证。字段候选到 ResourceID 的映射、fallback 候选补集、winner resolve 和 Engine 权威复核仍按后续顺序推进。

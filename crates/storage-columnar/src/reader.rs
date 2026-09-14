@@ -95,6 +95,16 @@ pub struct SegmentReader {
 }
 
 impl SegmentReader {
+    /// Returns the canonical projection-registry proof used by this reader.
+    ///
+    /// `None` means the runtime has no typed projection capability. The digest
+    /// is architecture-independent and can be compared with a Manifest proof
+    /// before optional typed extents are read.
+    pub fn typed_projection_registry_digest(&self) -> Option<[u8; 32]> {
+        let registry = self.codec_registry.typed_projections();
+        (!registry.is_empty()).then(|| registry.digest())
+    }
+
     pub fn build(rows: Vec<PhysicalRow>, limits: ColumnarLimits) -> Result<(Vec<u8>, Self)> {
         let bytes = encode(rows, &limits)?;
         let reader = Self::open(bytes.clone(), limits)?;

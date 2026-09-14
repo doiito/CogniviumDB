@@ -295,6 +295,7 @@ fn publish_accumulated(
         stats.digest,
         stats.crc32,
         &reopened,
+        codecs.as_ref(),
     )?;
     drop(admission);
     outputs.encoded_bytes = next_total_bytes;

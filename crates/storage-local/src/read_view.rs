@@ -19,6 +19,8 @@ pub(crate) struct FileReadView {
     pub runs: Vec<Arc<ImmutableRun>>,
     pub range_sources: crate::source_policy::SourceSummary,
     pub coverage: manifest::CoverageMap,
+    pub typed_projection_bases: Vec<manifest::TypedProjectionEligibility>,
+    pub typed_projection_runs: Vec<manifest::TypedProjectionEligibility>,
 }
 
 impl FileReadView {
@@ -97,12 +99,46 @@ impl FileReadView {
         }
         let range_sources = crate::source_policy::summarize_scoped(&runs, &coverage)?;
         crate::source_policy::enforce(range_sources, config)?;
+        let typed_projection_bases = previous
+            .filter(|old| old.manifest.bases == manifest.bases)
+            .map(|old| old.typed_projection_bases.clone())
+            .unwrap_or_else(|| {
+                manifest
+                    .bases
+                    .iter()
+                    .zip(&bases)
+                    .map(|(binding, reader)| {
+                        manifest::typed_projection_eligibility(
+                            &binding.file,
+                            reader.typed_projection_registry_digest(),
+                        )
+                    })
+                    .collect()
+            });
+        let typed_projection_runs = previous
+            .filter(|old| old.manifest.runs == manifest.runs)
+            .map(|old| old.typed_projection_runs.clone())
+            .unwrap_or_else(|| {
+                manifest
+                    .runs
+                    .iter()
+                    .zip(&runs)
+                    .map(|(binding, run)| {
+                        manifest::typed_projection_eligibility(
+                            &binding.file,
+                            run.reader().typed_projection_registry_digest(),
+                        )
+                    })
+                    .collect()
+            });
         Ok(Arc::new(Self {
             manifest,
             bases,
             runs,
             range_sources,
             coverage,
+            typed_projection_bases,
+            typed_projection_runs,
         }))
     }
 

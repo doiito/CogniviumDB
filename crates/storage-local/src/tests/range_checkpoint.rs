@@ -300,14 +300,14 @@ fn local_relocation_conserves_history_cold_files_empty_coverage_pins_and_backup(
                     .file_view
                     .manifest
                     .format_version,
-                5
+                6
             );
         }
     }
 }
 
 #[test]
-fn boundary_base_keeps_newer_outside_versions_and_global_paths_normalize_v5() {
+fn boundary_base_keeps_newer_outside_versions_and_global_paths_normalize_v6() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config();
     cfg.base_segment_target_rows = 100;
@@ -360,7 +360,7 @@ fn boundary_base_keeps_newer_outside_versions_and_global_paths_normalize_v5() {
             .file_view
             .manifest
             .format_version,
-        5
+        6
     );
     assert_history(&storage, &oracle);
     drop(storage);
@@ -632,6 +632,6 @@ fn manifest_rename_failure_does_not_install_prepared_range_outputs() {
             .file_view
             .manifest
             .format_version,
-        4
+        6
     );
 }

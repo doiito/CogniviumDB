@@ -10,10 +10,13 @@ use cognivium_types::CommitSeq;
 use crate::config::LocalStorageConfig;
 use crate::file_source;
 
-use super::model::{FileBinding, FileFormat, FileRole, Manifest, ManifestV3, RunBinding};
+use super::model::{
+    CURRENT_FORMAT_VERSION, FileBinding, FileFormat, FileRole, Manifest, ManifestV3, RunBinding,
+    TYPED_PROJECTION_CONTRACT_VERSION,
+};
 
 pub(crate) fn validate_structure(manifest: &Manifest, config: &LocalStorageConfig) -> Result<()> {
-    if !matches!(manifest.format_version, 4 | 5)
+    if !(4..=CURRENT_FORMAT_VERSION).contains(&manifest.format_version)
         || manifest.generation == 0
         || manifest.durable_delta_watermark < manifest.base_watermark
         || manifest.bases.len() > config.max_base_segments
@@ -31,6 +34,7 @@ pub(crate) fn validate_structure(manifest: &Manifest, config: &LocalStorageConfi
     let mut previous_max = None;
     for base in &manifest.bases {
         validate_binding(&base.file)?;
+        validate_typed_projection_binding(&base.file, manifest.format_version)?;
         base_rows = base_rows
             .checked_add(to_usize(base.file.row_count)?)
             .ok_or_else(|| limit("active base row count overflow"))?;
@@ -75,6 +79,7 @@ pub(crate) fn validate_structure(manifest: &Manifest, config: &LocalStorageConfi
         return Err(limit("active base rows or bytes exceed configured limit"));
     }
     validate_runs(
+        manifest.format_version,
         manifest.base_watermark,
         manifest.durable_delta_watermark,
         &manifest.runs,
@@ -102,6 +107,7 @@ pub(crate) fn validate_v3_structure(
     match &manifest.base {
         Some(base) => {
             validate_binding(base)?;
+            validate_typed_projection_binding(base, 3)?;
             if base.role != FileRole::Base
                 || !matches!(
                     base.file_format,
@@ -122,6 +128,7 @@ pub(crate) fn validate_v3_structure(
         None => {}
     }
     validate_runs(
+        3,
         manifest.base_watermark,
         manifest.durable_delta_watermark,
         &manifest.runs,
@@ -132,6 +139,7 @@ pub(crate) fn validate_v3_structure(
 }
 
 fn validate_runs<'a>(
+    manifest_version: u16,
     base_watermark: CommitSeq,
     durable_delta_watermark: CommitSeq,
     runs: &'a [RunBinding],
@@ -143,6 +151,7 @@ fn validate_runs<'a>(
     let mut run_bytes = 0usize;
     for run in runs {
         validate_binding(&run.file)?;
+        validate_typed_projection_binding(&run.file, manifest_version)?;
         run_bytes = run_bytes
             .checked_add(to_usize(run.file.bytes)?)
             .ok_or_else(|| limit("active run byte count overflow"))?;
@@ -186,6 +195,34 @@ pub(crate) fn validate_binding(binding: &FileBinding) -> Result<()> {
         return Err(corrupt("storage file binding metadata is invalid"));
     }
     Ok(())
+}
+
+fn validate_typed_projection_binding(binding: &FileBinding, manifest_version: u16) -> Result<()> {
+    let Some(typed) = &binding.typed_projection else {
+        return Ok(());
+    };
+    if manifest_version != CURRENT_FORMAT_VERSION
+        || !matches!(
+            binding.file_format,
+            FileFormat::ColumnarV2 | FileFormat::DeltaRunV1
+        )
+        || typed.contract_version != TYPED_PROJECTION_CONTRACT_VERSION
+        || !is_canonical_blake3(&typed.registry_digest)
+    {
+        return Err(corrupt(
+            "storage typed projection binding is invalid for this Manifest",
+        ));
+    }
+    Ok(())
+}
+
+fn is_canonical_blake3(digest: &cognivium_common::Digest) -> bool {
+    digest.algorithm == "blake3"
+        && digest.value.len() == 64
+        && digest
+            .value
+            .bytes()
+            .all(|value| value.is_ascii_digit() || (b'a'..=b'f').contains(&value))
 }
 
 pub(crate) fn read_bound_file(

@@ -13,7 +13,7 @@ pub(crate) fn uniform_coverage(
     version: u16,
     watermark: CommitSeq,
 ) -> Option<Vec<WatermarkBand<ResourceId, CommitSeq>>> {
-    (version == 5).then(|| {
+    matches!(version, 5 | 6).then(|| {
         vec![WatermarkBand {
             start: None,
             end: None,
@@ -30,7 +30,7 @@ pub(crate) fn coverage_map(
         (None, 4) => {
             CoverageMap::uniform(manifest.base_watermark, config.max_range_watermark_bands)?
         }
-        (Some(bands), 5) => {
+        (Some(bands), 5 | 6) => {
             if bands.len() > config.max_range_watermark_bands {
                 return Err(corrupt("range coverage exceeds its band limit"));
             }

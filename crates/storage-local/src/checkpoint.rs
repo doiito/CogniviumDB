@@ -145,6 +145,7 @@ impl LocalStorage {
                     published_run.digest,
                     published_run.crc32,
                     &published_run.run,
+                    self.column_codecs.as_ref(),
                 )?);
                 next_runs.push(Arc::new(published_run.run));
             } else {
@@ -154,13 +155,13 @@ impl LocalStorage {
         }
         let durable = std::cmp::max(target, old_manifest.durable_delta_watermark);
         let next_manifest = manifest::Manifest {
-            format_version: old_manifest.format_version,
+            format_version: manifest::CURRENT_FORMAT_VERSION,
             generation,
             base_watermark: target,
             durable_delta_watermark: durable,
             bases: published.bindings.clone(),
             runs: next_bindings,
-            range_watermarks: manifest::uniform_coverage(old_manifest.format_version, target),
+            range_watermarks: manifest::uniform_coverage(manifest::CURRENT_FORMAT_VERSION, target),
         };
         let retired =
             lifecycle::retired_between(&old_manifest, &old_bases, &old_runs, &next_manifest)?;

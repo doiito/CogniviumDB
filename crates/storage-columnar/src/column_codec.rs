@@ -137,6 +137,17 @@ impl ColumnCodecRegistry {
         &mut self.typed_projections
     }
 
+    /// Clones the codec runtime while disabling optional typed projections.
+    ///
+    /// Authority, page, filter, compression and predicate codecs are retained.
+    /// This is used when persistent metadata cannot prove that a file's typed
+    /// projection contract matches the current runtime.
+    pub fn without_typed_projections(&self) -> Self {
+        let mut runtime = self.clone();
+        runtime.typed_projections = TypedProjectionRegistry::new();
+        runtime
+    }
+
     pub fn typed_predicates(&self) -> &TypedPredicateRegistry {
         &self.typed_predicates
     }

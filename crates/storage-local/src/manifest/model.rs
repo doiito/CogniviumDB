@@ -2,6 +2,9 @@ use cognivium_common::Digest;
 use cognivium_types::{CommitSeq, ResourceId};
 use serde::{Deserialize, Serialize};
 
+pub(crate) const CURRENT_FORMAT_VERSION: u16 = 6;
+pub(crate) const TYPED_PROJECTION_CONTRACT_VERSION: u16 = 1;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FileRole {
@@ -19,6 +22,13 @@ pub(crate) enum FileFormat {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct TypedProjectionBinding {
+    pub contract_version: u16,
+    pub registry_digest: Digest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct FileBinding {
     pub file_id: String,
     pub name: String,
@@ -30,6 +40,8 @@ pub(crate) struct FileBinding {
     pub row_count: u64,
     pub min_commit: CommitSeq,
     pub max_commit: CommitSeq,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_projection: Option<TypedProjectionBinding>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

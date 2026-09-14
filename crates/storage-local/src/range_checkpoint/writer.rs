@@ -13,7 +13,7 @@ pub(super) fn write_outputs(
     inventory: &mut lifecycle::OutputInventory,
 ) -> Result<Arc<crate::read_view::FileReadView>> {
     let mut next_manifest = plan.previous.manifest.clone();
-    next_manifest.format_version = 5;
+    next_manifest.format_version = manifest::CURRENT_FORMAT_VERSION;
     next_manifest.generation = generation;
     next_manifest.range_watermarks = Some(plan.coverage.bands().to_vec());
     let mut next_bases = plan.previous.bases.clone();
@@ -140,6 +140,7 @@ pub(super) fn write_outputs(
             published.digest,
             published.crc32,
             &published.run,
+            storage.column_codecs.as_ref(),
         )?;
         drop(admission);
         next_runs[index] = Arc::new(published.run);

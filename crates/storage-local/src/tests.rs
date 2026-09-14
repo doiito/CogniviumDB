@@ -16,6 +16,7 @@ mod range_checkpoint;
 mod range_coverage;
 mod range_sources;
 mod retained;
+mod typed_manifest;
 
 fn maintenance_config(freeze_rows: usize) -> LocalStorageConfig {
     LocalStorageConfig {
@@ -205,7 +206,7 @@ fn contract_preserves_snapshots_delete_batch_scan_and_columnar_reopen() {
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.path().join("base/MANIFEST.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest["format_version"], 4);
+    assert_eq!(manifest["format_version"], 6);
     assert!(
         manifest["bases"][0]["file"]["name"]
             .as_str()
@@ -231,7 +232,7 @@ fn contract_preserves_snapshots_delete_batch_scan_and_columnar_reopen() {
 }
 
 #[test]
-fn empty_logical_checkpoint_uses_an_empty_v4_base_directory() {
+fn empty_logical_checkpoint_uses_an_empty_v6_base_directory() {
     let directory = tempfile::tempdir().unwrap();
     let storage = LocalStorage::open(directory.path()).unwrap();
     let prepared = storage.prepare(&MutationBatch::default()).unwrap();
@@ -248,7 +249,7 @@ fn empty_logical_checkpoint_uses_an_empty_v4_base_directory() {
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.path().join("base/MANIFEST.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest["format_version"], 4);
+    assert_eq!(manifest["format_version"], 6);
     assert!(manifest["bases"].as_array().unwrap().is_empty());
     assert_eq!(storage.maintenance_snapshot().unwrap().base_segments, 0);
     drop(storage);
@@ -323,10 +324,10 @@ fn multi_base_checkpoint_routes_points_streams_scans_and_reclaims_each_segment()
     let manifest_bytes = fs::read(directory.path().join("base/MANIFEST.json")).unwrap();
     assert_eq!(
         cognivium_common::Digest::blake3(&manifest_bytes).value,
-        "14ba5ac502101284985181daf92152d04aa12b29a0a6e2f139fa877045cb3f48"
+        "0343705d73b6994bfa8beb3de463be4c1a3484a47ad1baa8b73799e2785d1c9d"
     );
     let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).unwrap();
-    assert_eq!(manifest["format_version"], 4);
+    assert_eq!(manifest["format_version"], 6);
     assert_eq!(manifest["bases"].as_array().unwrap().len(), 3);
     assert_eq!(manifest["bases"][0]["min_resource_id"], "a");
     assert_eq!(manifest["bases"][0]["max_resource_id"], "a");
@@ -520,7 +521,7 @@ fn invalid_batch_sequence_and_manifest_corruption_fail_closed() {
 }
 
 #[test]
-fn legacy_json_checkpoint_opens_and_next_checkpoint_migrates_to_v4() {
+fn legacy_json_checkpoint_opens_and_next_checkpoint_migrates_to_v6() {
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().join("base");
     fs::create_dir(&base).unwrap();
@@ -576,7 +577,7 @@ fn legacy_json_checkpoint_opens_and_next_checkpoint_migrates_to_v4() {
     drop(storage);
     let migrated: serde_json::Value =
         serde_json::from_slice(&fs::read(base.join("MANIFEST.json")).unwrap()).unwrap();
-    assert_eq!(migrated["format_version"], 4);
+    assert_eq!(migrated["format_version"], 6);
     assert_eq!(
         LocalStorage::open(directory.path())
             .unwrap()
@@ -636,7 +637,7 @@ fn flat_v2_columnar_manifest_opens_and_migrates_without_rewrite() {
     drop(storage);
     let migrated: serde_json::Value =
         serde_json::from_slice(&fs::read(base.join("MANIFEST.json")).unwrap()).unwrap();
-    assert_eq!(migrated["format_version"], 4);
+    assert_eq!(migrated["format_version"], 6);
     assert_eq!(
         LocalStorage::open(directory.path())
             .unwrap()
@@ -647,7 +648,7 @@ fn flat_v2_columnar_manifest_opens_and_migrates_without_rewrite() {
 }
 
 #[test]
-fn v3_manifest_opens_and_next_checkpoint_migrates_to_v4() {
+fn v3_manifest_opens_and_next_checkpoint_migrates_to_v6() {
     let directory = tempfile::tempdir().unwrap();
     let storage = LocalStorage::open(directory.path()).unwrap();
     let id = ResourceId::parse("v3-resource").unwrap();
@@ -682,7 +683,7 @@ fn v3_manifest_opens_and_next_checkpoint_migrates_to_v4() {
     migrated.checkpoint(CommitSeq(1)).unwrap();
     drop(migrated);
     let value: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    assert_eq!(value["format_version"], 4);
+    assert_eq!(value["format_version"], 6);
 }
 
 #[test]

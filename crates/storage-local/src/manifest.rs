@@ -19,7 +19,10 @@ use cognivium_types::{CommitSeq, ResourceId};
 use crate::config::LocalStorageConfig;
 use crate::metadata_io;
 
-pub(crate) use model::{BaseBinding, FileBinding, FileFormat, FileRole, Manifest, RunBinding};
+pub(crate) use model::{
+    BaseBinding, CURRENT_FORMAT_VERSION, FileBinding, FileFormat, FileRole, Manifest, RunBinding,
+    TYPED_PROJECTION_CONTRACT_VERSION, TypedProjectionBinding,
+};
 use model::{LegacyManifest, LegacySegment, ManifestV3};
 pub(crate) use verify::validate_structure;
 
@@ -30,6 +33,64 @@ pub(crate) struct OpenedManifest {
     pub manifest: Manifest,
     pub bases: Vec<SegmentReader>,
     pub runs: Vec<ImmutableRun>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TypedProjectionEligibility {
+    Eligible,
+    Unavailable,
+}
+
+pub(crate) fn typed_projection_eligibility(
+    binding: &FileBinding,
+    runtime_digest: Option<[u8; 32]>,
+) -> TypedProjectionEligibility {
+    let supported_file = matches!(
+        binding.file_format,
+        FileFormat::ColumnarV2 | FileFormat::DeltaRunV1
+    );
+    let Some((proof, runtime)) = binding.typed_projection.as_ref().zip(runtime_digest) else {
+        return TypedProjectionEligibility::Unavailable;
+    };
+    if !supported_file
+        || proof.contract_version != TYPED_PROJECTION_CONTRACT_VERSION
+        || proof.registry_digest.algorithm != "blake3"
+    {
+        return TypedProjectionEligibility::Unavailable;
+    }
+    let Some(expected) = decode_digest(&proof.registry_digest.value) else {
+        return TypedProjectionEligibility::Unavailable;
+    };
+    let different = expected
+        .iter()
+        .zip(runtime)
+        .fold(0_u8, |difference, (left, right)| {
+            difference | (left ^ right)
+        });
+    if different == 0 {
+        TypedProjectionEligibility::Eligible
+    } else {
+        TypedProjectionEligibility::Unavailable
+    }
+}
+
+fn decode_digest(value: &str) -> Option<[u8; 32]> {
+    if value.len() != 64 {
+        return None;
+    }
+    let mut output = [0_u8; 32];
+    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+        output[index] = decode_hex(pair[0])?.checked_mul(16)? | decode_hex(pair[1])?;
+    }
+    Some(output)
+}
+
+const fn decode_hex(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        _ => None,
+    }
 }
 
 pub(crate) fn open(
@@ -61,7 +122,9 @@ pub(crate) fn open(
     match version {
         1 | 2 => open_legacy_manifest(directory, &bytes, config, cache, codecs, governor),
         3 => open_v3(directory, &bytes, config, cache, codecs, governor),
-        4 | 5 => open_v4(directory, &bytes, config, cache, codecs, governor),
+        version if (4..=u64::from(CURRENT_FORMAT_VERSION)).contains(&version) => {
+            open_v4(directory, &bytes, config, cache, codecs, governor)
+        }
         _ => Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
             "unsupported storage manifest",
@@ -97,6 +160,7 @@ fn open_legacy_manifest(
         row_count: legacy.row_count,
         min_commit: CommitSeq(0),
         max_commit: CommitSeq(0),
+        typed_projection: None,
     };
     let reader = if legacy.format_version == 1 {
         let segment = verify::read_bound_file(directory, &provisional, config, governor)?;
@@ -253,10 +317,11 @@ fn open_base(
     codecs: &Arc<ColumnCodecRegistry>,
     governor: &DeviceIoGovernor,
 ) -> Result<SegmentReader> {
+    let file_codecs = codecs_for_binding(binding, codecs);
     let reader = match binding.file_format {
         FileFormat::LegacyJsonV1 => {
             let bytes = verify::read_bound_file(directory, binding, config, governor)?;
-            open_legacy_segment(&bytes, watermark, config, cache, codecs)?
+            open_legacy_segment(&bytes, watermark, config, cache, &file_codecs)?
         }
         FileFormat::ColumnarV2 => {
             let source = verify::open_bound_source(directory, binding, config, governor)?;
@@ -265,7 +330,7 @@ fn open_base(
                 0..binding.bytes,
                 config.columnar.clone(),
                 cache.clone(),
-                codecs.clone(),
+                file_codecs,
                 ExpectedSegmentIntegrity {
                     digest: binding.digest.clone(),
                     crc32: binding.crc32,
@@ -294,13 +359,14 @@ fn open_run(
     codecs: &Arc<ColumnCodecRegistry>,
     governor: &DeviceIoGovernor,
 ) -> Result<ImmutableRun> {
+    let file_codecs = codecs_for_binding(&binding.file, codecs);
     let source = verify::open_bound_source(directory, &binding.file, config, governor)?;
     let run = ImmutableRun::open_source_region_with_cache_and_codecs_manifest_bound(
         source,
         0..binding.file.bytes,
         config.columnar.clone(),
         cache.clone(),
-        codecs.clone(),
+        file_codecs,
         ExpectedRunIntegrity {
             digest: binding.file.digest.clone(),
             crc32: binding.file.crc32,
@@ -391,8 +457,9 @@ pub(crate) fn bind_base(
     digest: Digest,
     crc32: u32,
     reader: &SegmentReader,
+    codecs: &ColumnCodecRegistry,
 ) -> Result<BaseBinding> {
-    let file = binding_from_reader(
+    let mut file = binding_from_reader(
         file_id,
         name,
         FileFormat::ColumnarV2,
@@ -401,6 +468,7 @@ pub(crate) fn bind_base(
         crc32,
         reader,
     )?;
+    file.typed_projection = typed_projection_binding(codecs);
     base_binding_from_file(file, reader)
 }
 
@@ -411,6 +479,7 @@ pub(crate) fn bind_run(
     digest: Digest,
     crc32: u32,
     run: &ImmutableRun,
+    codecs: &ColumnCodecRegistry,
 ) -> Result<RunBinding> {
     Ok(RunBinding {
         file: FileBinding {
@@ -424,6 +493,7 @@ pub(crate) fn bind_run(
             row_count: to_u64(run.row_count())?,
             min_commit: run.min_commit(),
             max_commit: run.max_commit(),
+            typed_projection: typed_projection_binding(codecs),
         },
         level: run.level(),
         coverage_start: run.coverage_start(),
@@ -451,7 +521,38 @@ fn binding_from_reader(
         row_count: to_u64(reader.row_count())?,
         min_commit: reader.min_commit(),
         max_commit: reader.max_commit(),
+        typed_projection: None,
     })
+}
+
+pub(crate) fn upgrade_for_publish(manifest: &mut Manifest) {
+    if manifest.range_watermarks.is_none() {
+        manifest.range_watermarks =
+            uniform_coverage(CURRENT_FORMAT_VERSION, manifest.base_watermark);
+    }
+    manifest.format_version = CURRENT_FORMAT_VERSION;
+}
+
+fn typed_projection_binding(codecs: &ColumnCodecRegistry) -> Option<TypedProjectionBinding> {
+    let registry = codecs.typed_projections();
+    (!registry.is_empty()).then(|| TypedProjectionBinding {
+        contract_version: TYPED_PROJECTION_CONTRACT_VERSION,
+        registry_digest: Digest::from_blake3_bytes(registry.digest()),
+    })
+}
+
+fn codecs_for_binding(
+    binding: &FileBinding,
+    codecs: &Arc<ColumnCodecRegistry>,
+) -> Arc<ColumnCodecRegistry> {
+    let registry = codecs.typed_projections();
+    let runtime_digest = (!registry.is_empty()).then(|| registry.digest());
+    if typed_projection_eligibility(binding, runtime_digest) == TypedProjectionEligibility::Eligible
+    {
+        codecs.clone()
+    } else {
+        Arc::new(codecs.without_typed_projections())
+    }
 }
 
 fn base_binding_from_file(file: FileBinding, reader: &SegmentReader) -> Result<BaseBinding> {

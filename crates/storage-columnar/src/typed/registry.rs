@@ -24,6 +24,11 @@ impl TypedProjectionRegistry {
         Self::default()
     }
 
+    /// Returns whether this runtime has no typed projection capability.
+    pub fn is_empty(&self) -> bool {
+        self.projectors.is_empty() && self.schemas.is_empty()
+    }
+
     pub fn register_projector(&mut self, projector: Arc<dyn TypedColumnProjector>) -> Result<()> {
         let key = projector.key();
         key.validate()?;
