@@ -200,6 +200,22 @@ impl Client {
         .await
     }
 
+    pub async fn reap_retained_artifacts<Request, Response>(
+        &self,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::reap_retained_artifacts(),
+            request,
+            RequestOptions::default(),
+        )
+        .await
+    }
+
     pub async fn ack_outbox<Request, Response>(
         &self,
         idempotency_key: impl Into<String>,

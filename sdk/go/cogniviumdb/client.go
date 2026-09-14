@@ -219,6 +219,10 @@ func (client *Client) ReapExpiredMemories(ctx context.Context, request, destinat
 	return client.DoJSON(ctx, ReapExpiredMemoriesEndpoint(), request, destination, RequestOptions{})
 }
 
+func (client *Client) ReapRetainedArtifacts(ctx context.Context, request, destination any) error {
+	return client.DoJSON(ctx, ReapRetainedArtifactsEndpoint(), request, destination, RequestOptions{})
+}
+
 func (client *Client) DeleteMemory(ctx context.Context, id, key string, request, destination any) error {
 	endpoint, err := DeleteMemoryEndpoint(id)
 	if err != nil {

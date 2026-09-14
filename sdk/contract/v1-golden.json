@@ -16,6 +16,11 @@
     "path_and_query": "/v1/memories/maintenance/reap-expired",
     "requires_idempotency": false
   },
+  "artifact_retention_reap_path": {
+    "method": "POST",
+    "path_and_query": "/v1/resources/maintenance/reap-retained",
+    "requires_idempotency": false
+  },
   "server_error": {
     "status": 503,
     "body": {

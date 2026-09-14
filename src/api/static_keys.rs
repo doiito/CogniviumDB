@@ -13,7 +13,7 @@ use crate::error::Error;
 const MAX_ENTRIES: usize = 4_096;
 const MAX_KEY_BYTES: usize = 512;
 const MAX_ID_BYTES: usize = 128;
-const ALL_CAPABILITIES: u64 = (1_u64 << 23) - 1;
+const ALL_CAPABILITIES: u64 = (1_u64 << 24) - 1;
 
 #[derive(Clone)]
 pub struct ApiKeys {
@@ -392,6 +392,7 @@ fn parse_roles(value: &str) -> Result<u64, Error> {
             "auditor" => Action::AuditRead.bit(),
             "operator" => {
                 Action::MetricsRead.bit()
+                    | Action::ResourceManage.bit()
                     | Action::MemoryManage.bit()
                     | Action::IndexRead.bit()
                     | Action::IndexManage.bit()
@@ -653,6 +654,29 @@ mod tests {
         assert_eq!(
             keys.provider
                 .authorize(b"writer-key", &request, current_time_millis())
+                .unwrap_err()
+                .reason,
+            DenialReason::CapabilityDenied
+        );
+    }
+
+    #[test]
+    fn artifact_retention_is_operator_or_explicit_but_not_writer_capability() {
+        let keys = ApiKeys::parse(
+            "operator-key=tenant-a|roles=operator,writer-key=tenant-a|roles=writer,explicit-key=tenant-a|allow=resource.manage",
+        )
+        .unwrap();
+        let request = context(Action::ResourceManage);
+        assert!(
+            keys.authorize(b"operator-key", &request, current_time_millis())
+                .is_ok()
+        );
+        assert!(
+            keys.authorize(b"explicit-key", &request, current_time_millis())
+                .is_ok()
+        );
+        assert_eq!(
+            keys.authorize(b"writer-key", &request, current_time_millis())
                 .unwrap_err()
                 .reason,
             DenialReason::CapabilityDenied

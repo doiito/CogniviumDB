@@ -2,11 +2,13 @@ use super::*;
 
 mod external_source;
 mod memory;
+mod sync;
 
 use external_source::EngineExternalDeltaSource;
 pub(in crate::engine) use memory::MemoryIndexAttempt;
 pub(in crate::engine) use memory::build_memory_fallback;
 use memory::memory_index_delta;
+use sync::sync_indexes;
 
 impl Database {
     pub fn build_index_generation(
@@ -1613,105 +1615,6 @@ pub(super) fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Resu
             "provider is not compatible with the logical index".into(),
         )),
     }
-}
-
-#[derive(Debug)]
-pub(super) struct IndexSyncFailure {
-    index_id: IndexId,
-    generation: Generation,
-    reason_code: String,
-}
-
-pub(super) fn sync_indexes(
-    indexes: &Mutex<RetainedIndexHandles>,
-    state: &State,
-    seq: u64,
-) -> Result<Vec<IndexSyncFailure>> {
-    let claim_delta = state
-        .knowledge
-        .claims
-        .values()
-        .find(|claim| claim.system_from == seq)
-        .map_or_else(
-            || noop_index_delta(seq),
-            |claim| {
-                let operation =
-                    if matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested) {
-                        DeltaOperation::Upsert
-                    } else {
-                        DeltaOperation::Delete
-                    };
-                let mut delta = claim_index_delta(claim, seq, operation)?;
-                delta.prior_vector_presence = Some(claim_vector_presence_at(
-                    state,
-                    &claim.id,
-                    seq.saturating_sub(1),
-                ));
-                Ok(delta)
-            },
-        )?;
-    let resource_delta = state
-        .resource
-        .resource_versions
-        .iter()
-        .rev()
-        .find(|object| object.system_from == seq)
-        .map_or_else(
-            || noop_index_delta(seq),
-            |object| {
-                resource_index_delta(
-                    object,
-                    seq,
-                    if object.deleted {
-                        DeltaOperation::Delete
-                    } else {
-                        DeltaOperation::Upsert
-                    },
-                )
-            },
-        )?;
-    let memory_delta = state
-        .resource
-        .memory_versions
-        .iter()
-        .rev()
-        .find(|memory| memory.system_from == seq)
-        .map_or_else(
-            || noop_index_delta(seq),
-            |memory| {
-                memory_index_delta(
-                    memory,
-                    seq,
-                    if memory.deleted {
-                        DeltaOperation::Delete
-                    } else {
-                        DeltaOperation::Upsert
-                    },
-                )
-            },
-        )?;
-    let indexes = indexes.lock().map_err(lock_error)?;
-    let mut failures = Vec::new();
-    for ((index_id, generation), index) in indexes.iter() {
-        let delta = match index_id.as_str() {
-            "claim-current" | "claim-fulltext" | "claim-vector" | "claim-graph" => &claim_delta,
-            "resource-current" => &resource_delta,
-            "memory-fulltext" | "memory-temporal" => &memory_delta,
-            other => {
-                return Err(Error::Conflict(format!(
-                    "index coordinator does not support logical index {other}"
-                )));
-            }
-        };
-        if let Err(error) = index.apply(std::slice::from_ref(delta)) {
-            failures.push(IndexSyncFailure {
-                index_id: index_id.clone(),
-                generation: *generation,
-                reason_code: error.code,
-            });
-        }
-    }
-    Ok(failures)
 }
 
 pub(super) fn resource_index_delta(

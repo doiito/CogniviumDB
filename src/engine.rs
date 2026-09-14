@@ -77,6 +77,7 @@ mod admission_bench;
 mod artifact_evidence;
 #[cfg(test)]
 mod artifact_evidence_tests;
+mod artifact_retention;
 mod authority;
 mod backup;
 #[cfg(all(test, feature = "fault-injection"))]
@@ -257,6 +258,18 @@ pub struct Metrics {
     memory_ttl_reaper_failures: AtomicU64,
     memory_ttl_reaper_last_cutoff: AtomicI64,
     memory_ttl_reaper_last_commit_seq: AtomicU64,
+    artifact_retention_runs: AtomicU64,
+    artifact_retention_candidates: AtomicU64,
+    artifact_retention_reaped: AtomicU64,
+    artifact_retention_concurrent_skips: AtomicU64,
+    artifact_retention_legal_hold_skips: AtomicU64,
+    artifact_retention_dependency_limit_skips: AtomicU64,
+    artifact_retention_expired_claims: AtomicU64,
+    artifact_retention_deleted_chunks: AtomicU64,
+    artifact_retention_deadline_exhausted: AtomicU64,
+    artifact_retention_failures: AtomicU64,
+    artifact_retention_last_cutoff: AtomicI64,
+    artifact_retention_last_commit_seq: AtomicU64,
     wal_reclaimed_segments: AtomicU64,
     wal_reclaimed_bytes: AtomicU64,
     wal_reclaim_pending: AtomicU64,
@@ -357,6 +370,18 @@ pub struct MetricsSnapshot {
     pub memory_ttl_reaper_failures_total: u64,
     pub memory_ttl_reaper_last_cutoff: i64,
     pub memory_ttl_reaper_last_commit_seq: u64,
+    pub artifact_retention_runs_total: u64,
+    pub artifact_retention_candidates_total: u64,
+    pub artifact_retention_reaped_total: u64,
+    pub artifact_retention_concurrent_skips_total: u64,
+    pub artifact_retention_legal_hold_skips_total: u64,
+    pub artifact_retention_dependency_limit_skips_total: u64,
+    pub artifact_retention_expired_claims_total: u64,
+    pub artifact_retention_deleted_chunks_total: u64,
+    pub artifact_retention_deadline_exhausted_total: u64,
+    pub artifact_retention_failures_total: u64,
+    pub artifact_retention_last_cutoff: i64,
+    pub artifact_retention_last_commit_seq: u64,
     pub wal_reclaimed_segments_total: u64,
     pub wal_reclaimed_bytes_total: u64,
     pub wal_reclaim_pending: u64,
@@ -621,6 +646,12 @@ impl Database {
         config.storage.validate().map_err(resource_error)?;
         config.recovery.validate()?;
         config.retention_runtime.validate()?;
+        config
+            .resources
+            .validate_child_memory_limit(
+                config.retention_runtime.worker_operation_memory_hard_bytes,
+            )
+            .map_err(resource_error)?;
         let recovery_proof_memory_limit =
             recovery::RecoveryProofMemory::required_limit(&config.recovery)?;
         index_resources::validate_index_memory_resource_config(&config)?;

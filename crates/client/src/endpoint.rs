@@ -97,6 +97,15 @@ impl Endpoint {
         )
     }
 
+    pub fn reap_retained_artifacts() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/resources/maintenance/reap-retained",
+            false,
+            BodyPolicy::Required,
+        )
+    }
+
     pub fn upsert_memory() -> Self {
         Self::fixed(HttpMethod::Post, "/v1/memories", true, BodyPolicy::Required)
     }
@@ -297,5 +306,6 @@ mod tests {
             "/v1/memories/maintenance/reap-expired"
         );
         assert!(!Endpoint::reap_expired_memories().requires_idempotency());
+        assert!(!Endpoint::reap_retained_artifacts().requires_idempotency());
     }
 }

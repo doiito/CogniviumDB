@@ -396,6 +396,59 @@ paths:
       security: [{ bearerAuth: [] }]
       responses:
         "200": { description: Scalar-index candidates after authoritative tenant, snapshot and tombstone filtering }
+  /v1/resources/maintenance/reap-retained:
+    post:
+      security: [{ bearerAuth: [] }]
+      description: >-
+        Runs a tenant-scoped bounded Artifact retention batch. Requires resource.manage
+        and a verified active Retention generation at the exact durable head. Every
+        selected Artifact, its live Chunks and affected current Claims commit atomically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [cutoff]
+              properties:
+                cutoff: { type: integer, format: int64, minimum: 1 }
+                after:
+                  type: object
+                  additionalProperties: false
+                  required: [retention_until, artifact_id]
+                  properties:
+                    retention_until: { type: integer, format: int64, minimum: 1 }
+                    artifact_id: { type: string, minLength: 1, maxLength: 4096 }
+                max_artifacts: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+                max_dependencies_per_artifact: { type: integer, minimum: 1, maximum: 100000, default: 10000 }
+                deadline_ms: { type: integer, minimum: 1, maximum: 60000, default: 1000 }
+      responses:
+        "200":
+          description: Bounded durable retention progress and continuation cursor.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cutoff, scanned, reaped, concurrent_skips, legal_hold_skips, dependency_limit_skips, expired_claims, deleted_chunks, deadline_exhausted]
+                properties:
+                  cutoff: { type: integer, format: int64 }
+                  scanned: { type: integer, minimum: 0 }
+                  reaped: { type: integer, minimum: 0 }
+                  concurrent_skips: { type: integer, minimum: 0 }
+                  legal_hold_skips: { type: integer, minimum: 0 }
+                  dependency_limit_skips: { type: integer, minimum: 0 }
+                  expired_claims: { type: integer, minimum: 0 }
+                  deleted_chunks: { type: integer, minimum: 0 }
+                  last_commit_seq: { type: [integer, "null"], format: int64 }
+                  next_after:
+                    type: [object, "null"]
+                    properties:
+                      retention_until: { type: integer, format: int64 }
+                      artifact_id: { type: string }
+                  deadline_exhausted: { type: boolean }
+        "408": { description: Request deadline exhausted before a safe response boundary }
+        "503": { description: Retention runtime unavailable, fenced, stale or resource admission rejected }
   /v1/memories:
     post:
       security: [{ bearerAuth: [] }]

@@ -254,6 +254,43 @@ impl ActiveRetentionRuntime {
             .map(|installed| installed.provider.clone()))
     }
 
+    /// Returns the verified provider only when its installed authority head and
+    /// delta watermark exactly equal the caller's fixed durable head.
+    pub(in crate::engine) fn active_provider_at(
+        &self,
+        durable_head: CommitSeq,
+    ) -> Result<Arc<PagedRetentionOverlayProvider>> {
+        let state = self.read()?;
+        if let Some(code) = &state.fenced_code {
+            return Err(Error::RecoveryRequired {
+                code: code.clone(),
+                message: "retention runtime is fenced after a synchronization failure".into(),
+            });
+        }
+        if state.opening.is_some() {
+            return Err(Error::Backpressure {
+                code: "RETENTION_RUNTIME_OPENING".into(),
+                message: "retention runtime generation is opening".into(),
+            });
+        }
+        let installed = state
+            .installed
+            .as_ref()
+            .ok_or_else(|| Error::RecoveryRequired {
+                code: "RETENTION_RUNTIME_UNAVAILABLE".into(),
+                message: "no verified active retention generation is installed".into(),
+            })?;
+        if installed.durable_head != durable_head
+            || installed.provider.watermark().delta_seq != durable_head
+        {
+            return Err(Error::RecoveryRequired {
+                code: "RETENTION_RUNTIME_SEQUENCE".into(),
+                message: "retention runtime is not synchronized to durable authority".into(),
+            });
+        }
+        Ok(installed.provider.clone())
+    }
+
     pub(in crate::engine) fn snapshot(&self) -> Result<RetentionRuntimeSnapshot> {
         let state = self.read()?;
         let installed = state.installed.as_ref();

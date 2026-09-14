@@ -31,6 +31,11 @@ type goldenContract struct {
 		PathAndQuery        string `json:"path_and_query"`
 		RequiresIdempotency bool   `json:"requires_idempotency"`
 	} `json:"memory_ttl_reap_path"`
+	ArtifactRetentionReapPath struct {
+		Method              string `json:"method"`
+		PathAndQuery        string `json:"path_and_query"`
+		RequiresIdempotency bool   `json:"requires_idempotency"`
+	} `json:"artifact_retention_reap_path"`
 	ServerError struct {
 		Status int             `json:"status"`
 		Body   json.RawMessage `json:"body"`
@@ -68,6 +73,9 @@ func TestGoldenPathsAndConfiguration(t *testing.T) {
 	}
 	if endpoint := ReapExpiredMemoriesEndpoint(); endpoint.method != golden.MemoryTTLReapPath.Method || endpoint.pathAndQuery != golden.MemoryTTLReapPath.PathAndQuery || endpoint.requiresIdempotency != golden.MemoryTTLReapPath.RequiresIdempotency {
 		t.Fatalf("memory TTL reaper endpoint: %#v", endpoint)
+	}
+	if endpoint := ReapRetainedArtifactsEndpoint(); endpoint.method != golden.ArtifactRetentionReapPath.Method || endpoint.pathAndQuery != golden.ArtifactRetentionReapPath.PathAndQuery || endpoint.requiresIdempotency != golden.ArtifactRetentionReapPath.RequiresIdempotency {
+		t.Fatalf("Artifact retention reaper endpoint: %#v", endpoint)
 	}
 	if _, err := NewClient(Config{BaseURL: "http://example.com", BearerToken: "secret-token", AllowInsecureLoopback: true}); err == nil {
 		t.Fatal("non-loopback HTTP accepted")

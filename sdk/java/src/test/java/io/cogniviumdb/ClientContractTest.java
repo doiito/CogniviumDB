@@ -54,6 +54,14 @@ public final class ClientContractTest {
         if (endpoint.requiresIdempotency() != ((Boolean) memoryTtl.get("requires_idempotency")).booleanValue()) {
             throw new AssertionError("memory TTL reaper idempotency contract mismatch");
         }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> retention = (Map<String, Object>) root.get("artifact_retention_reap_path");
+        endpoint = Endpoint.reapRetainedArtifacts();
+        equal(retention.get("method"), endpoint.method(), "Artifact retention reaper method");
+        equal(retention.get("path_and_query"), endpoint.pathAndQuery(), "Artifact retention reaper path");
+        if (endpoint.requiresIdempotency() != ((Boolean) retention.get("requires_idempotency")).booleanValue()) {
+            throw new AssertionError("Artifact retention reaper idempotency contract mismatch");
+        }
     }
 
     private static void configurationAndRedaction() throws Exception {

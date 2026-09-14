@@ -28,8 +28,8 @@ pub use authorization::{
 use authorization::{
     AuditRead, EventAck, EventRead, IndexManage, IndexRead, KnowledgeRead, KnowledgeWrite,
     MemoryManage, MemoryRead, MemoryWrite, MetricsRead, ProvenanceRead, ProvenanceWrite,
-    QueryExecute, ReceiptRead, ReceiptWrite, ResourceRead, ResourceWrite, RetrievalExecute,
-    SchemaManage, SchemaRead, SemanticRead, SemanticWrite,
+    QueryExecute, ReceiptRead, ReceiptWrite, ResourceManage, ResourceRead, ResourceWrite,
+    RetrievalExecute, SchemaManage, SchemaRead, SemanticRead, SemanticWrite,
 };
 pub use static_keys::ApiKeys;
 
@@ -103,6 +103,10 @@ pub fn router_with_authorizer(
         .route("/v1/knowledge/verify-answer", post(verify_answer))
         .route("/v1/resources", post(upsert_resource))
         .route("/v1/resources/search", post(search_resources))
+        .route(
+            "/v1/resources/maintenance/reap-retained",
+            post(reap_retained_artifacts),
+        )
         .route(
             "/v1/resources/{id}",
             get(get_resource).delete(delete_resource),
@@ -613,6 +617,16 @@ async fn delete_resource(
     let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok(Json(state.db.delete_resource(tenant, &id, key, &request)?))
+}
+
+async fn reap_retained_artifacts(
+    State(state): State<AppState>,
+    auth: ResourceManage,
+    Json(request): Json<ArtifactRetentionReapRequest>,
+) -> Result<Json<ArtifactRetentionReapResponse>, ApiError> {
+    Ok(Json(
+        state.db.reap_retained_artifacts(auth.tenant(), &request)?,
+    ))
 }
 
 async fn upsert_memory(
@@ -1214,6 +1228,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn artifact_retention_requires_resource_manage_before_body_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let app = router(
+            db,
+            ApiKeys::parse(
+                "manager-key=tenant-a|allow=resource.manage,writer-key=tenant-a|allow=resource.write",
+            )
+            .unwrap(),
+            1_024,
+        );
+        let denied = Request::builder()
+            .method("POST")
+            .uri("/v1/resources/maintenance/reap-retained")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer writer-key")
+            .body(Body::from("invalid body that must not be parsed"))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let allowed = Request::builder()
+            .method("POST")
+            .uri("/v1/resources/maintenance/reap-retained")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer manager-key")
+            .body(Body::from(format!(
+                "{{\"cutoff\":{},\"max_artifacts\":1,\"max_dependencies_per_artifact\":1,\"deadline_ms\":1000}}",
+                now_millis()
+            )))
+            .unwrap();
+        let response = app.oneshot(allowed).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), 4_096).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["code"], "RETENTION_RUNTIME_UNAVAILABLE");
+    }
+
+    #[tokio::test]
     async fn missing_or_malformed_credentials_are_uniform_unauthorized_responses() {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
@@ -1356,6 +1411,7 @@ mod tests {
             ("POST", "/v1/knowledge/verify-answer"),
             ("POST", "/v1/resources"),
             ("POST", "/v1/resources/search"),
+            ("POST", "/v1/resources/maintenance/reap-retained"),
             ("GET", "/v1/resources/resource-1"),
             ("DELETE", "/v1/resources/resource-1"),
             ("POST", "/v1/memories"),

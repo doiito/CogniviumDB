@@ -2,9 +2,9 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use cogniviumdb::model::{
-    DeleteRequest, MemorySearchRequest, MemoryTtlReapRequest, MemoryWriteRequest, ObservationInput,
-    OutboxAckRequest, ResourceSearchRequest, ResourceWriteRequest, RetrievalRequest,
-    VerifyAnswerRequest,
+    ArtifactRetentionReapRequest, DeleteRequest, MemorySearchRequest, MemoryTtlReapRequest,
+    MemoryWriteRequest, ObservationInput, OutboxAckRequest, ResourceSearchRequest,
+    ResourceWriteRequest, RetrievalRequest, VerifyAnswerRequest,
 };
 use cogniviumdb::{Database, DatabaseConfig};
 use serde::de::DeserializeOwned;
@@ -167,6 +167,10 @@ pub(crate) fn execute(
         Operation::ReapExpiredMemories => {
             let request = request::<MemoryTtlReapRequest>(request_value)?;
             success(database.reap_expired_memories(&tenant, &request)?)
+        }
+        Operation::ReapRetainedArtifacts => {
+            let request = request::<ArtifactRetentionReapRequest>(request_value)?;
+            success(database.reap_retained_artifacts(&tenant, &request)?)
         }
         Operation::DeleteMemory => {
             let request = request::<MemoryDelete>(request_value)?;
@@ -524,6 +528,23 @@ mod tests {
             serde_json::json!({"cutoff": i64::MIN, "max_items": 1}),
         );
         assert_eq!(ttl_maintenance["result"]["reaped"], 0);
+        let retention_input = serde_json::to_vec(&serde_json::json!({
+            "tenant": "tenant-a",
+            "request": {
+                "cutoff": cogniviumdb::engine::now_millis(),
+                "max_artifacts": 1,
+                "max_dependencies_per_artifact": 1,
+                "deadline_ms": 1000
+            }
+        }))
+        .unwrap();
+        let retention = execute(
+            &database,
+            Operation::ReapRetainedArtifacts,
+            &retention_input,
+        )
+        .unwrap_err();
+        assert_eq!(retention.code, "RETENTION_RUNTIME_UNAVAILABLE");
 
         let events = call(
             &database,

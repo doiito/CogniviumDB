@@ -17,6 +17,8 @@
 
 ADR-0103已把TTL维护路径加入共享golden，并为Rust/Go/Java追加保留JSON的raw helper；各语言contract门禁均通过。当前三语言live E2E仍以Memory联合search为主，TTL的真实进程创建/到期/回收/重启语义由`./scripts/test-e2e.sh`覆盖，不把contract helper误称为三语言live维护测试。
 
+ADR-0152进一步把Artifact Retention逻辑回收路径加入同一golden和Rust/Go/Java raw helper。持久generation上的真实成功语义由Engine E2E覆盖；三语言当前验证的是路径、body/idempotency合同和无active generation时的失败关闭，不冒充跨语言成功回收E2E。
+
 架构门禁已扩展为扫描 Rust、Go、Java、C/header 和 shell 文件的 3,000 行上限。CI 的 x86-64 与原生 ARM64 quality job 安装固定 Go 1.22 与 JDK 21，并在各自原生架构上运行相同 SDK contract、race、Java 8 bytecode和真实服务 E2E。
 
 ## 已知边界

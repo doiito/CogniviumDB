@@ -107,10 +107,9 @@ pub(in crate::engine) fn append_projection(
                 mutations.push(object_mutation(&next)?);
             }
         }
-        DurableRecord::Integration(record) => {
-            if let IntegrationOperation::UpsertResource { object }
-            | IntegrationOperation::DeleteResource { object } = &record.operation
-            {
+        DurableRecord::Integration(record) => match &record.operation {
+            IntegrationOperation::UpsertResource { object }
+            | IntegrationOperation::DeleteResource { object } => {
                 if object.system_from != seq
                     || object.system_to.is_some()
                     || object.tenant_id != record.tenant_id
@@ -126,7 +125,11 @@ pub(in crate::engine) fn append_projection(
                 }
                 mutations.push(object_mutation(object)?);
             }
-        }
+            IntegrationOperation::ApplyArtifactRetention { application } => {
+                append_artifact_retention(record, application, seq, authority, mutations)?;
+            }
+            _ => {}
+        },
     }
     // Recovery may flush a new tail while a legacy prefix still lacks logical
     // objects. Only the final atomic migration may certify that entire prefix.
@@ -134,4 +137,169 @@ pub(in crate::engine) fn append_projection(
         mutations.push(coverage_v2_mutation(seq, source_digest)?);
     }
     Ok(())
+}
+
+fn append_artifact_retention(
+    record: &IntegrationRecord,
+    application: &ArtifactRetentionApplication,
+    seq: u64,
+    authority: &dyn AuthorityReadSnapshot,
+    mutations: &mut Vec<Mutation>,
+) -> Result<()> {
+    if application.cutoff <= 0
+        || application.reason.trim().is_empty()
+        || application.candidate.artifact_id != application.artifact.id
+        || application
+            .chunks
+            .windows(2)
+            .any(|pair| pair[0].id >= pair[1].id)
+        || application
+            .claims
+            .windows(2)
+            .any(|pair| pair[0].claim.id >= pair[1].claim.id)
+    {
+        return Err(corrupt_message(
+            "retention projection application is not canonical",
+        ));
+    }
+
+    // Build in an isolated vector so no caller-visible mutation is appended
+    // until every predecessor and relationship has been checked.
+    let expected_mutations = 2_usize.saturating_mul(
+        1_usize
+            .saturating_add(application.chunks.len())
+            .saturating_add(application.claims.len()),
+    );
+    let mut prepared = Vec::new();
+    prepared
+        .try_reserve_exact(expected_mutations)
+        .map_err(|error| corrupt_message(format!("retention projection capacity: {error}")))?;
+
+    let artifact = authority
+        .resource_version(&record.tenant_id, &application.candidate.artifact_id)
+        .map_err(|error| map_missing(error, "Artifact"))?;
+    validate_projection_candidate(&artifact, application)?;
+    validate_projection_tombstone(&artifact, &application.artifact, seq)?;
+    prepared.push(closure_mutation(&artifact, seq)?);
+    prepared.push(object_mutation(&application.artifact)?);
+
+    for chunk in &application.chunks {
+        let previous = authority
+            .resource_version(&record.tenant_id, &chunk.id)
+            .map_err(|error| map_missing(error, "Chunk"))?;
+        match &previous.payload {
+            ResourcePayload::Chunk { artifact_id, .. }
+                if artifact_id == &application.candidate.artifact_id => {}
+            _ => {
+                return Err(corrupt_message(
+                    "retention projection Chunk parent mismatch",
+                ));
+            }
+        }
+        validate_projection_tombstone(&previous, chunk, seq)?;
+        prepared.push(closure_mutation(&previous, seq)?);
+        prepared.push(object_mutation(chunk)?);
+    }
+
+    for dependency in &application.claims {
+        let previous = authority
+            .claim(&record.tenant_id, &dependency.claim.id)
+            .map_err(|error| map_missing(error, "Claim"))?;
+        if !matches!(
+            previous.status,
+            ClaimStatus::Verified | ClaimStatus::Contested
+        ) || previous.system_to.is_some()
+            || !previous
+                .evidence_ids
+                .iter()
+                .any(|id| id == &dependency.evidence_id)
+        {
+            return Err(corrupt_message(
+                "retention projection Claim predecessor mismatch",
+            ));
+        }
+        let evidence = authority
+            .evidence(&record.tenant_id, &dependency.evidence_id)
+            .map_err(|error| map_missing(error, "Evidence"))?;
+        if evidence.commit_seq != dependency.evidence_commit_seq
+            || evidence
+                .artifact_ref
+                .as_ref()
+                .is_none_or(|reference| reference.artifact_id != application.candidate.artifact_id)
+        {
+            return Err(corrupt_message(
+                "retention projection Evidence proof mismatch",
+            ));
+        }
+        let mut expected = previous.clone();
+        expected.status = ClaimStatus::Expired;
+        expected.system_from = seq;
+        expected.system_to = None;
+        if serde_json::to_vec(&expected)? != serde_json::to_vec(&dependency.claim)? {
+            return Err(corrupt_message(
+                "retention projection Claim expiration mismatch",
+            ));
+        }
+        prepared.push(closure_mutation(&previous, seq)?);
+        prepared.push(object_mutation(&dependency.claim)?);
+    }
+    mutations.extend(prepared);
+    Ok(())
+}
+
+fn validate_projection_candidate(
+    current: &ResourceObject,
+    application: &ArtifactRetentionApplication,
+) -> Result<()> {
+    let candidate = &application.candidate;
+    if current.id != candidate.artifact_id
+        || current.version != candidate.artifact_version
+        || current.system_from != candidate.artifact_system_from
+        || current.system_to.is_some()
+        || current.deleted
+        || candidate.retention_until > application.cutoff
+    {
+        return Err(corrupt_message(
+            "retention projection Artifact predecessor mismatch",
+        ));
+    }
+    match &current.payload {
+        ResourcePayload::Artifact {
+            retention_class: Some(class),
+            retention_until: Some(until),
+            legal_hold: false,
+            ..
+        } if class == &candidate.retention_class && *until == candidate.retention_until => Ok(()),
+        _ => Err(corrupt_message(
+            "retention projection Artifact policy mismatch",
+        )),
+    }
+}
+
+fn validate_projection_tombstone(
+    previous: &ResourceObject,
+    next: &ResourceObject,
+    seq: u64,
+) -> Result<()> {
+    let mut expected = previous.clone();
+    expected.version = expected
+        .version
+        .checked_add(1)
+        .ok_or_else(|| corrupt_message("retention projection version exhausted"))?;
+    expected.system_from = seq;
+    expected.system_to = None;
+    expected.deleted = true;
+    if next != &expected {
+        return Err(corrupt_message(
+            "retention projection resource tombstone mismatch",
+        ));
+    }
+    Ok(())
+}
+
+fn map_missing(error: Error, kind: &str) -> Error {
+    match error {
+        Error::NotFound => corrupt_message(format!("retention projection {kind} is missing")),
+        other => other,
+    }
 }

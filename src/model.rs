@@ -424,6 +424,37 @@ pub struct IntegrationRecord {
     pub outbox: Option<OutboxEvent>,
 }
 
+/// Immutable concurrency identity of the Artifact selected by the retention
+/// provider.  It is stored in the durable operation so recovery can repeat the
+/// same authority checks without trusting process-local worker state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactRetentionIdentity {
+    pub artifact_id: String,
+    pub artifact_version: u64,
+    pub artifact_system_from: u64,
+    pub retention_until: TimestampMillis,
+    pub retention_class: String,
+}
+
+/// Minimal exact Evidence proof for one Claim expired by an Artifact
+/// retention transaction.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactRetentionClaim {
+    pub claim: Claim,
+    pub evidence_id: String,
+    pub evidence_commit_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactRetentionApplication {
+    pub candidate: ArtifactRetentionIdentity,
+    pub cutoff: TimestampMillis,
+    pub artifact: ResourceObject,
+    pub chunks: Vec<ResourceObject>,
+    pub claims: Vec<ArtifactRetentionClaim>,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IntegrationOperation {
@@ -432,6 +463,9 @@ pub enum IntegrationOperation {
     },
     DeleteResource {
         object: ResourceObject,
+    },
+    ApplyArtifactRetention {
+        application: Box<ArtifactRetentionApplication>,
     },
     UpsertMemory {
         memory: MemoryRecord,

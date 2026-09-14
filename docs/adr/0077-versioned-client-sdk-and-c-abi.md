@@ -89,4 +89,4 @@ ABI v1 首个纵向切片覆盖 open/close、query、ingest、GraphRAG、answer 
 
 本 ADR 被接受只表示设计已冻结。协议 header、Rust/Go/Java SDK、C ABI、Arrow C Stream、跨语言 E2E、双原生制品和兼容性报告必须分别提供实现与权威证据；未实现项继续保留为 `Missing` 或 `Partial`。
 
-截至2026-09-13，HTTP protocol header、Rust/Go/Java 8核心SDK、共享golden、真实服务E2E以及C ABI v1.2的15个核心operation已实现；operation 14/15以同一major依次兼容追加Memory联合search与TTL维护，原有数值不变。证据分别见[客户端SDK验证](../CLIENT_SDK_VERIFICATION.md)、[C ABI验证](../CLIENT_ABI_VERIFICATION.md)和[TTL Reaper验证](../MEMORY_TTL_REAPER_VERIFICATION.md)。Arrow C Stream、全部管理 API typed surface、可发布签名制品、长期兼容矩阵及本批远端双原生结果仍未完成，组合需求保持 `Partial`。
+截至2026-09-14，HTTP protocol header、Rust/Go/Java 8核心SDK、共享golden、真实服务E2E以及C ABI v1.3的16个核心operation已实现；operation 14～16以同一major依次兼容追加Memory联合search、TTL维护与Artifact Retention逻辑回收，原有数值不变。证据分别见[客户端SDK验证](../CLIENT_SDK_VERIFICATION.md)、[C ABI验证](../CLIENT_ABI_VERIFICATION.md)、[TTL Reaper验证](../MEMORY_TTL_REAPER_VERIFICATION.md)和[Artifact Retention worker验证](../ARTIFACT_RETENTION_WORKER_VERIFICATION.md)。Arrow C Stream、全部管理 API typed surface、可发布签名制品、长期兼容矩阵及本批远端双原生结果仍未完成，组合需求保持 `Partial`。

@@ -78,10 +78,9 @@ pub(in crate::engine) fn project_delta_batch(
                 (Vec::new(), Vec::new())
             }
         }
-        DurableRecord::Integration(record) => {
-            if let IntegrationOperation::UpsertResource { object }
-            | IntegrationOperation::DeleteResource { object } = &record.operation
-            {
+        DurableRecord::Integration(record) => match &record.operation {
+            IntegrationOperation::UpsertResource { object }
+            | IntegrationOperation::DeleteResource { object } => {
                 let previous = optional_resource(before, &object.tenant_id, &object.id)?;
                 let old = previous
                     .as_ref()
@@ -93,10 +92,12 @@ pub(in crate::engine) fn project_delta_batch(
                 let actual = resource_records(seq, &persisted)?;
                 require_same_projection(&new, &actual, "resource")?;
                 (old, new)
-            } else {
-                (Vec::new(), Vec::new())
             }
-        }
+            IntegrationOperation::ApplyArtifactRetention { application } => {
+                retention_application_records(seq, application, before, after, maximum_mutations)?
+            }
+            _ => (Vec::new(), Vec::new()),
+        },
     };
     let mutations = diff(old, new, maximum_mutations)?;
     Ok(RetentionDeltaBatch {
@@ -104,6 +105,61 @@ pub(in crate::engine) fn project_delta_batch(
         commit_seq: CommitSeq(seq),
         mutations,
     })
+}
+
+fn retention_application_records(
+    seq: u64,
+    application: &crate::model::ArtifactRetentionApplication,
+    before: &dyn AuthorityReadSnapshot,
+    after: &dyn AuthorityReadSnapshot,
+    maximum: usize,
+) -> Result<(Vec<RetentionRecord>, Vec<RetentionRecord>)> {
+    let mut old = Vec::new();
+    let mut new = Vec::new();
+    let mut actual = Vec::new();
+    for expected in std::iter::once(&application.artifact).chain(&application.chunks) {
+        let previous = before.resource_version(&expected.tenant_id, &expected.id)?;
+        append_bounded(&mut old, resource_records(seq - 1, &previous)?, maximum)?;
+        append_bounded(&mut new, resource_records(seq, expected)?, maximum)?;
+        let persisted = after.resource_version(&expected.tenant_id, &expected.id)?;
+        append_bounded(&mut actual, resource_records(seq, &persisted)?, maximum)?;
+    }
+    for dependency in &application.claims {
+        let previous = before.claim(&dependency.claim.tenant_id, &dependency.claim.id)?;
+        append_bounded(
+            &mut old,
+            claim_records(seq - 1, &previous, maximum)?,
+            maximum,
+        )?;
+        append_bounded(
+            &mut new,
+            claim_records(seq, &dependency.claim, maximum)?,
+            maximum,
+        )?;
+        let persisted = after.claim(&dependency.claim.tenant_id, &dependency.claim.id)?;
+        append_bounded(
+            &mut actual,
+            claim_records(seq, &persisted, maximum)?,
+            maximum,
+        )?;
+    }
+    require_same_projection(&new, &actual, "Artifact retention")?;
+    Ok((old, new))
+}
+
+fn append_bounded(
+    target: &mut Vec<RetentionRecord>,
+    source: Vec<RetentionRecord>,
+    maximum: usize,
+) -> Result<()> {
+    if target.len().saturating_add(source.len()) > maximum {
+        return Err(Error::Backpressure {
+            code: "RETENTION_CATCH_UP_LIMIT".into(),
+            message: "retention transaction projection exceeds the per-commit hard limit".into(),
+        });
+    }
+    target.extend(source);
+    Ok(())
 }
 
 fn resource_records(snapshot: u64, object: &ResourceObject) -> Result<Vec<RetentionRecord>> {

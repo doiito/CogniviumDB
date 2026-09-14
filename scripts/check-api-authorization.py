@@ -18,6 +18,7 @@ ACTION_EXTRACTORS = {
     "SemanticWrite",
     "ResourceRead",
     "ResourceWrite",
+    "ResourceManage",
     "MemoryRead",
     "MemoryWrite",
     "MemoryManage",

@@ -1,5 +1,7 @@
 use super::*;
 
+mod retention;
+
 pub(super) fn storage_record_batch(
     record: &DurableRecord,
     history_complete: bool,
@@ -822,6 +824,9 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
                 )
                 .map_err(integration_corruption)?;
             (object.id.clone(), object.version)
+        }
+        IntegrationOperation::ApplyArtifactRetention { application } => {
+            retention::apply(state, &record.tenant_id, record.commit_seq, application)?
         }
         IntegrationOperation::UpsertMemory { memory }
         | IntegrationOperation::DeleteMemory { memory } => {

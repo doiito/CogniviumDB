@@ -41,7 +41,9 @@ use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, TenantId};
 use crate::engine::authority::{AuthorityReadSnapshot, AuthorityRepository};
 use crate::engine::retention_projection::profile::profile_authority_retention_sources;
 use crate::engine::{Database, DatabaseConfig};
-use crate::model::{IntegrationOperation, ResourcePayload, ResourceWriteRequest};
+use crate::model::{
+    ArtifactRetentionReapRequest, IntegrationOperation, ResourcePayload, ResourceWriteRequest,
+};
 
 use super::{ActiveRetentionRuntime, RetentionRuntimeConfig};
 
@@ -61,12 +63,16 @@ fn persistent_directory() -> tempfile::TempDir {
         .unwrap()
 }
 
-fn table_config(table: RetentionTable, codec: PageCodecKey) -> RetentionTableBuildConfig {
+fn table_config(
+    table: RetentionTable,
+    codec: PageCodecKey,
+    base_seq: u64,
+) -> RetentionTableBuildConfig {
     let data = DataConfig {
         table,
         generation: 7,
-        base_seq: 1,
-        delta_seq: 1,
+        base_seq,
+        delta_seq: base_seq,
         target_decoded_page_bytes: 4 * 1024,
         codec,
         page_limits: PageLimits {
@@ -84,8 +90,8 @@ fn table_config(table: RetentionTable, codec: PageCodecKey) -> RetentionTableBui
         tree: TreeConfig {
             table,
             generation: 7,
-            base_seq: 1,
-            delta_seq: 1,
+            base_seq,
+            delta_seq: base_seq,
             node_limits: NodeLimits {
                 maximum_entries: 64,
                 maximum_node_bytes: 16 * 1024,
@@ -97,8 +103,8 @@ fn table_config(table: RetentionTable, codec: PageCodecKey) -> RetentionTableBui
         scratch: LocatorScratchConfig {
             table,
             generation: 7,
-            base_seq: 1,
-            delta_seq: 1,
+            base_seq,
+            delta_seq: base_seq,
             target_block_bytes: 16 * 1024,
             maximum_block_bytes: 64 * 1024,
             maximum_locators_per_block: 256,
@@ -107,12 +113,12 @@ fn table_config(table: RetentionTable, codec: PageCodecKey) -> RetentionTableBui
     }
 }
 
-fn provider_config(codec: PageCodecKey) -> PagedRetentionProviderConfig {
+fn provider_config(codec: PageCodecKey, base_seq: u64) -> PagedRetentionProviderConfig {
     let generation = RetentionGenerationBuildConfig {
-        schedule: table_config(RetentionTable::Schedule, codec),
-        chunk: table_config(RetentionTable::Chunk, codec),
-        evidence: table_config(RetentionTable::Evidence, codec),
-        claim: table_config(RetentionTable::Claim, codec),
+        schedule: table_config(RetentionTable::Schedule, codec, base_seq),
+        chunk: table_config(RetentionTable::Chunk, codec, base_seq),
+        evidence: table_config(RetentionTable::Evidence, codec, base_seq),
+        claim: table_config(RetentionTable::Claim, codec, base_seq),
     };
     let tree_reads = TreeReadLimits {
         maximum_read_calls: 10_000,
@@ -171,7 +177,7 @@ fn descriptor(provider_config: &[u8]) -> RetentionDescriptor {
 }
 
 fn active_catalog(codec: PageCodecKey) -> RetentionCatalog {
-    let provider_config = provider_config(codec).encode_canonical().unwrap();
+    let provider_config = provider_config(codec, 1).encode_canonical().unwrap();
     let descriptor = descriptor(&provider_config);
     let record = RetentionGenerationRecord {
         descriptor,
@@ -334,9 +340,32 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         .unwrap();
     assert_eq!(artifact.commit_seq, 1);
 
+    db.upsert_resource(
+        "tenant",
+        "retention-runtime-chunk",
+        &ResourceWriteRequest {
+            id: Some("chunk".into()),
+            payload: ResourcePayload::Chunk {
+                artifact_id: "artifact".into(),
+                locator: "line:1".into(),
+                text: "retained evidence".into(),
+                content_digest: None,
+            },
+            attributes: BTreeMap::new(),
+            expected_version: None,
+        },
+    )
+    .unwrap();
+    let mut observation = crate::engine::tests::input();
+    observation.evidence.artifact_id = Some("artifact".into());
+    observation.evidence.artifact_uri = "urn:artifact".into();
+    observation.evidence.content_hash = "sha256:artifact00000000".into();
+    db.ingest("tenant", "retention-runtime-claim", observation)
+        .unwrap();
+
     let profiled = profile_authority_retention_sources(
         &db.storage,
-        1,
+        3,
         Deadline::after(Duration::from_secs(10)),
     )
     .unwrap();
@@ -344,7 +373,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         head: profiled.source_head,
         source_digest: Digest::from_blake3_bytes(profiled.source_digest),
     };
-    let configuration = provider_config(PageCodecKey::lz4_fast());
+    let configuration = provider_config(PageCodecKey::lz4_fast(), 3);
     let provider_wire = configuration.encode_canonical().unwrap();
     let descriptor = descriptor(&provider_wire);
     let seed = ArtifactManifestSeed {
@@ -357,8 +386,8 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         descriptor_digest: descriptor.canonical_digest(),
         config_digest: descriptor.config_digest.clone(),
         watermark: IndexWatermark {
-            base_seq: CommitSeq(1),
-            delta_seq: CommitSeq(1),
+            base_seq: CommitSeq(3),
+            delta_seq: CommitSeq(3),
             schema_generation: Generation(1),
             policy_generation: Generation(1),
         },
@@ -452,10 +481,10 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         descriptor,
         provider_config: provider_wire,
         state: RetentionLifecycleState::Ready,
-        target_seq: CommitSeq(1),
+        target_seq: CommitSeq(3),
         watermark: RetentionWatermark {
-            base_seq: CommitSeq(1),
-            delta_seq: CommitSeq(1),
+            base_seq: CommitSeq(3),
+            delta_seq: CommitSeq(3),
         },
         artifact: Some(RetentionArtifactBinding {
             manifest_digest: manifest.manifest_digest,
@@ -482,13 +511,13 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     let catalog = RetentionCatalog::default();
     catalog.publish_ready(ready_record.clone()).unwrap();
     catalog
-        .activate(Generation(7), None, CommitSeq(2), CommitSeq(2))
+        .activate(Generation(7), None, CommitSeq(4), CommitSeq(4))
         .unwrap();
 
     let runtime_memory = SharedMemoryBudget::new(512 * 1024 * 1024);
     let runtime = runtime(&runtime_memory);
     let opened = runtime
-        .restore_active(&catalog, CommitSeq(2), &db.artifact_store, &db.storage)
+        .restore_active(&catalog, CommitSeq(4), &db.artifact_store, &db.storage)
         .unwrap()
         .unwrap();
     let mut query_budget = ResourceBudget::new(
@@ -511,13 +540,13 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     let snapshot = runtime.snapshot().unwrap();
     assert_eq!(snapshot.phase, super::RetentionRuntimePhase::Active);
     assert_eq!(snapshot.generation, Some(7));
-    assert_eq!(snapshot.durable_head, Some(2));
+    assert_eq!(snapshot.durable_head, Some(4));
     assert_eq!(snapshot.catch_up_examined_commits, 1);
     assert_eq!(snapshot.catch_up_applied_commits, 1);
     assert_eq!(snapshot.catch_up_applied_mutations, 0);
     let before_reuse = db.artifact_store.range_read_snapshot();
     let reused = runtime
-        .restore_active(&catalog, CommitSeq(2), &db.artifact_store, &db.storage)
+        .restore_active(&catalog, CommitSeq(4), &db.artifact_store, &db.storage)
         .unwrap()
         .unwrap();
     assert!(Arc::ptr_eq(&opened, &reused));
@@ -532,7 +561,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
                 generation: ready_record,
             },
         ),
-        3
+        5
     );
     assert_eq!(
         commit_catalog(
@@ -542,17 +571,17 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
                 activation: RetentionActivation {
                     previous: None,
                     current: Generation(7),
-                    commit_seq: CommitSeq(4),
-                    verified_through: CommitSeq(4),
+                    commit_seq: CommitSeq(6),
+                    verified_through: CommitSeq(6),
                 },
             },
         ),
-        4
+        6
     );
     let online = db.retention_runtime.snapshot().unwrap();
     assert_eq!(online.phase, super::RetentionRuntimePhase::Active);
     assert_eq!(online.generation, Some(7));
-    assert_eq!(online.durable_head, Some(4));
+    assert_eq!(online.durable_head, Some(6));
     assert_eq!(online.catch_up_examined_commits, 3);
 
     db.upsert_resource(
@@ -563,7 +592,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     .unwrap();
     let online = db.retention_runtime.snapshot().unwrap();
     assert_eq!(online.phase, super::RetentionRuntimePhase::Active);
-    assert_eq!(online.durable_head, Some(5));
+    assert_eq!(online.durable_head, Some(7));
     assert_eq!(online.catch_up_applied_commits, 4);
     assert_eq!(online.catch_up_applied_mutations, 1);
     let active = db.retention_runtime.active_provider().unwrap().unwrap();
@@ -585,7 +614,63 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
             .len(),
         2
     );
+    let reaped = db
+        .reap_retained_artifacts(
+            "tenant",
+            &ArtifactRetentionReapRequest {
+                cutoff: 5_000,
+                after: None,
+                max_artifacts: 1,
+                max_dependencies_per_artifact: 16,
+                deadline_ms: 5_000,
+            },
+        )
+        .unwrap();
+    assert_eq!((reaped.scanned, reaped.reaped), (1, 1));
+    assert_eq!((reaped.deleted_chunks, reaped.expired_claims), (1, 1));
+    assert_eq!(reaped.last_commit_seq, Some(8));
+    assert!(db.is_ready());
+    assert!(db.resource("tenant", "artifact", None).is_err());
+    assert!(db.resource("tenant", "chunk", None).is_err());
+    assert!(db.current_claims("tenant", 0, None, 10).unwrap().is_empty());
+    let worker_metrics = db.metrics().unwrap();
+    assert_eq!(worker_metrics.artifact_retention_runs_total, 1);
+    assert_eq!(worker_metrics.artifact_retention_candidates_total, 1);
+    assert_eq!(worker_metrics.artifact_retention_reaped_total, 1);
+    assert_eq!(worker_metrics.artifact_retention_deleted_chunks_total, 1);
+    assert_eq!(worker_metrics.artifact_retention_expired_claims_total, 1);
+    assert_eq!(worker_metrics.artifact_retention_last_commit_seq, 8);
+    assert_eq!(
+        db.resource("tenant", "artifact", Some(7)).unwrap().version,
+        1
+    );
+    let runtime_after_reap = db.retention_runtime.snapshot().unwrap();
+    assert_eq!(
+        runtime_after_reap.phase,
+        super::RetentionRuntimePhase::Active
+    );
+    assert_eq!(runtime_after_reap.durable_head, Some(8));
+    let active_after_reap = db.retention_runtime.active_provider().unwrap().unwrap();
+    let mut query_budget = ResourceBudget::new(
+        100,
+        64 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(5)),
+    );
+    assert_eq!(
+        active_after_reap
+            .due_artifacts(
+                &TenantId::parse("tenant").unwrap(),
+                6_000,
+                None,
+                10,
+                &mut query_budget,
+            )
+            .unwrap()
+            .len(),
+        1
+    );
 
+    drop(active_after_reap);
     drop(active);
     drop(opened);
     drop(reused);
@@ -595,8 +680,9 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     let recovered = reopened.retention_runtime.snapshot().unwrap();
     assert_eq!(recovered.phase, super::RetentionRuntimePhase::Active);
     assert_eq!(recovered.generation, Some(7));
-    assert_eq!(recovered.durable_head, Some(5));
-    assert_eq!(recovered.catch_up_examined_commits, 4);
+    assert_eq!(recovered.durable_head, Some(8));
+    assert_eq!(recovered.catch_up_examined_commits, 5);
+    assert!(reopened.is_ready());
     let active = reopened
         .retention_runtime
         .active_provider()
@@ -618,7 +704,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
             )
             .unwrap()
             .len(),
-        2
+        1
     );
 }
 
@@ -637,6 +723,17 @@ fn runtime_configuration_rejects_underbudget_and_arithmetic_edges() {
     assert!(config.validate().is_err());
     let config = RetentionRuntimeConfig {
         open_timeout_millis: 0,
+        ..RetentionRuntimeConfig::default()
+    };
+    assert!(config.validate().is_err());
+    let config = RetentionRuntimeConfig {
+        worker_max_encoded_bytes: 65 * 1024 * 1024,
+        worker_operation_memory_hard_bytes: 64 * 1024 * 1024,
+        ..RetentionRuntimeConfig::default()
+    };
+    assert!(config.validate().is_err());
+    let config = RetentionRuntimeConfig {
+        worker_io_budget_bytes: 0,
         ..RetentionRuntimeConfig::default()
     };
     assert!(config.validate().is_err());

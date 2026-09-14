@@ -355,6 +355,54 @@ impl Database {
                 .metrics
                 .memory_ttl_reaper_last_commit_seq
                 .load(Ordering::Relaxed),
+            artifact_retention_runs_total: self
+                .metrics
+                .artifact_retention_runs
+                .load(Ordering::Relaxed),
+            artifact_retention_candidates_total: self
+                .metrics
+                .artifact_retention_candidates
+                .load(Ordering::Relaxed),
+            artifact_retention_reaped_total: self
+                .metrics
+                .artifact_retention_reaped
+                .load(Ordering::Relaxed),
+            artifact_retention_concurrent_skips_total: self
+                .metrics
+                .artifact_retention_concurrent_skips
+                .load(Ordering::Relaxed),
+            artifact_retention_legal_hold_skips_total: self
+                .metrics
+                .artifact_retention_legal_hold_skips
+                .load(Ordering::Relaxed),
+            artifact_retention_dependency_limit_skips_total: self
+                .metrics
+                .artifact_retention_dependency_limit_skips
+                .load(Ordering::Relaxed),
+            artifact_retention_expired_claims_total: self
+                .metrics
+                .artifact_retention_expired_claims
+                .load(Ordering::Relaxed),
+            artifact_retention_deleted_chunks_total: self
+                .metrics
+                .artifact_retention_deleted_chunks
+                .load(Ordering::Relaxed),
+            artifact_retention_deadline_exhausted_total: self
+                .metrics
+                .artifact_retention_deadline_exhausted
+                .load(Ordering::Relaxed),
+            artifact_retention_failures_total: self
+                .metrics
+                .artifact_retention_failures
+                .load(Ordering::Relaxed),
+            artifact_retention_last_cutoff: self
+                .metrics
+                .artifact_retention_last_cutoff
+                .load(Ordering::Relaxed),
+            artifact_retention_last_commit_seq: self
+                .metrics
+                .artifact_retention_last_commit_seq
+                .load(Ordering::Relaxed),
             wal_reclaimed_segments_total: self
                 .metrics
                 .wal_reclaimed_segments

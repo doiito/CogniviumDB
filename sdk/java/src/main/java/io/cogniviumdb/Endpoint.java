@@ -65,6 +65,10 @@ public final class Endpoint {
         return fixed("POST", "/v1/resources/search", false, BodyPolicy.REQUIRED);
     }
 
+    public static Endpoint reapRetainedArtifacts() {
+        return fixed("POST", "/v1/resources/maintenance/reap-retained", false, BodyPolicy.REQUIRED);
+    }
+
     public static Endpoint upsertMemory() {
         return fixed("POST", "/v1/memories", true, BodyPolicy.REQUIRED);
     }

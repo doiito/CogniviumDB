@@ -70,6 +70,10 @@ func SearchResourcesEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/resources/search", false, bodyRequired)
 }
 
+func ReapRetainedArtifactsEndpoint() Endpoint {
+	return fixed(http.MethodPost, "/v1/resources/maintenance/reap-retained", false, bodyRequired)
+}
+
 func UpsertMemoryEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/memories", true, bodyRequired)
 }

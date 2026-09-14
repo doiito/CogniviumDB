@@ -26,6 +26,7 @@ pub enum Action {
     SemanticWrite,
     ResourceRead,
     ResourceWrite,
+    ResourceManage,
     MemoryRead,
     MemoryWrite,
     MemoryManage,
@@ -43,7 +44,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::MetricsRead,
         Self::KnowledgeRead,
         Self::KnowledgeWrite,
@@ -53,6 +54,7 @@ impl Action {
         Self::SemanticWrite,
         Self::ResourceRead,
         Self::ResourceWrite,
+        Self::ResourceManage,
         Self::MemoryRead,
         Self::MemoryWrite,
         Self::MemoryManage,
@@ -84,6 +86,7 @@ impl Action {
             Self::SemanticWrite => "semantic.write",
             Self::ResourceRead => "resource.read",
             Self::ResourceWrite => "resource.write",
+            Self::ResourceManage => "resource.manage",
             Self::MemoryRead => "memory.read",
             Self::MemoryWrite => "memory.write",
             Self::MemoryManage => "memory.manage",
@@ -107,7 +110,7 @@ impl Action {
             Self::KnowledgeRead | Self::KnowledgeWrite => "knowledge",
             Self::SchemaRead | Self::SchemaManage => "schema",
             Self::SemanticRead | Self::SemanticWrite => "semantic",
-            Self::ResourceRead | Self::ResourceWrite => "resource",
+            Self::ResourceRead | Self::ResourceWrite | Self::ResourceManage => "resource",
             Self::MemoryRead | Self::MemoryWrite | Self::MemoryManage => "memory",
             Self::ProvenanceRead | Self::ProvenanceWrite => "provenance",
             Self::ReceiptRead | Self::ReceiptWrite => "receipt",
@@ -432,6 +435,7 @@ action_extractor!(SemanticRead, SemanticRead);
 action_extractor!(SemanticWrite, SemanticWrite);
 action_extractor!(ResourceRead, ResourceRead);
 action_extractor!(ResourceWrite, ResourceWrite);
+action_extractor!(ResourceManage, ResourceManage);
 action_extractor!(MemoryRead, MemoryRead);
 action_extractor!(MemoryWrite, MemoryWrite);
 action_extractor!(MemoryManage, MemoryManage);

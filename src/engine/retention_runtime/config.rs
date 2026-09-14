@@ -8,6 +8,8 @@ use super::super::retention_projection::catch_up::RetentionCatchUpConfig;
 
 const MAX_RETENTION_OPEN_TIMEOUT_MILLIS: u64 = 7 * 24 * 60 * 60 * 1_000;
 const MAX_RETENTION_CATCH_UP_COMMITS: usize = 10_000_000;
+const MAX_RETENTION_WORKER_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
+const MAX_RETENTION_WORKER_IO_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionRuntimeConfig {
@@ -19,6 +21,9 @@ pub struct RetentionRuntimeConfig {
     pub open_candidate_budget: usize,
     pub open_io_budget_bytes: u64,
     pub open_timeout_millis: u64,
+    pub worker_operation_memory_hard_bytes: usize,
+    pub worker_io_budget_bytes: u64,
+    pub worker_max_encoded_bytes: usize,
 }
 
 impl Default for RetentionRuntimeConfig {
@@ -32,6 +37,9 @@ impl Default for RetentionRuntimeConfig {
             open_candidate_budget: 64_250_000,
             open_io_budget_bytes: 8 * 1024 * 1024 * 1024 * 1024,
             open_timeout_millis: 24 * 60 * 60 * 1_000,
+            worker_operation_memory_hard_bytes: 64 * 1024 * 1024,
+            worker_io_budget_bytes: 8 * 1024 * 1024 * 1024,
+            worker_max_encoded_bytes: 64 * 1024 * 1024,
         }
     }
 }
@@ -55,6 +63,12 @@ impl RetentionRuntimeConfig {
             || self.open_io_budget_bytes == 0
             || self.open_timeout_millis == 0
             || self.open_timeout_millis > MAX_RETENTION_OPEN_TIMEOUT_MILLIS
+            || self.worker_operation_memory_hard_bytes == 0
+            || self.worker_operation_memory_hard_bytes > MAX_RETENTION_WORKER_MEMORY_BYTES
+            || self.worker_io_budget_bytes == 0
+            || self.worker_io_budget_bytes > MAX_RETENTION_WORKER_IO_BYTES
+            || self.worker_max_encoded_bytes == 0
+            || self.worker_max_encoded_bytes > self.worker_operation_memory_hard_bytes
         {
             return Err(Error::InvalidInput(
                 "retention runtime limits are invalid or internally inconsistent".into(),

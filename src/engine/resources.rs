@@ -501,7 +501,9 @@ pub(super) fn validate_integration_identity(tenant: &str, idempotency_key: &str)
             "tenant and idempotency key are required; key max is 512 bytes".into(),
         ));
     }
-    if idempotency_key.starts_with(memory_ttl::internal_ttl_idempotency_prefix()) {
+    if idempotency_key.starts_with(memory_ttl::internal_ttl_idempotency_prefix())
+        || idempotency_key.starts_with(artifact_retention::internal_retention_idempotency_prefix())
+    {
         return Err(Error::InvalidInput(
             "idempotency key uses a reserved internal namespace".into(),
         ));

@@ -80,6 +80,16 @@ async fn shared_golden_contract_matches_paths_headers_and_server_errors() {
         memory_ttl_endpoint.requires_idempotency(),
         memory_ttl["requires_idempotency"].as_bool().unwrap()
     );
+    let retention = &golden["artifact_retention_reap_path"];
+    let retention_endpoint = Endpoint::reap_retained_artifacts();
+    assert_eq!(
+        retention_endpoint.path_and_query(),
+        retention["path_and_query"].as_str().unwrap()
+    );
+    assert_eq!(
+        retention_endpoint.requires_idempotency(),
+        retention["requires_idempotency"].as_bool().unwrap()
+    );
 
     let server = &golden["server_error"];
     let body = serde_json::to_vec(&server["body"]).unwrap();
