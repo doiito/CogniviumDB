@@ -47,4 +47,6 @@ resource-governor 29 个非 ignored 测试全部通过。workspace all-target/al
 
 当前机器是 x86_64，块设备链报告 `ROTA=1`，但型号为 Virtual Disk、宿主不独占，而且本消融没有物理读写。它只证明软件选择复杂度和 CPU 开销，不证明真实 HDD seek、吞吐、cold-cache 或端到端 P99 改善。原生 ARM64、两架构格式/E2E、独占物理 HDD queue depth 1/2/4、query+checkpoint/backup 干扰、deadline miss、24h/7d/30d 债务仍是硬门禁。
 
+提交`e8d3bb5`推送后触发GitHub Actions run `34840954128`。`quality-x86-64`、`quality-arm64`和`audit`均在执行任何step前被GitHub账户付款失败或spending limit拒绝，portable互换job随之跳过；该结果不是代码测试失败，但也不能关闭本提交的远端audit或双原生门禁。恢复runner额度后必须在同一提交或包含它的后继提交重新取得实际step结果。
+
 CRC 继续使用跨架构 IEEE 格式、portable authority、运行时 auto/hardware capability 派发与启动自检；Raw/LZ4/Zstandard 继续使用版本化 codec 和父内存准入，默认保持 Raw。本次没有新增手写 SIMD、`io_uring` 或 Direct I/O，也不能用调度 CPU 收益授权这些独立候选。
