@@ -2,7 +2,7 @@
 
 - 状态：Accepted（第二阶段 LocalStorage 固定快照 MVCC/权威复算已实现；continuation 与 Engine 领域复核待完成）
 - 日期：2026-09-14
-- 前置：ADR-0075、0158、0160、0165～0169
+- 前置：ADR-0075、0158、0160、0165～0169；Engine 接入见 ADR-0171
 
 ## 问题
 
