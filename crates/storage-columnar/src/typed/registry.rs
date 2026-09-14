@@ -4,9 +4,11 @@ use std::sync::Arc;
 use cognivium_common::{Result, StableError};
 
 use super::contract::{
-    MAX_TYPED_FIELDS, ProjectedTypedRow, TypedColumnProjector, TypedColumnValue,
-    TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey, invalid,
+    MAX_TYPED_FIELDS, MAX_TYPED_PROJECTED_ROW_BYTES, MAX_TYPED_PROJECTOR_SCRATCH_BYTES,
+    ProjectedTypedRow, TypedColumnProjector, TypedColumnValue, TypedProjectionSchema,
+    TypedProjectionSource, TypedProjectorKey, invalid,
 };
+use crate::{PhysicalRow, RowOperation};
 
 const MAX_PROJECTORS: usize = 1_024;
 const MAX_SCHEMAS: usize = 4_096;
@@ -113,6 +115,137 @@ impl TypedProjectionRegistry {
         }
         *hasher.finalize().as_bytes()
     }
+
+    pub(crate) fn encode_scratch_memory_bound(
+        &self,
+        rows: &[PhysicalRow],
+        maximum_fields: usize,
+        maximum_pack_bytes: usize,
+    ) -> Result<usize> {
+        let mut schemas = BTreeMap::new();
+        let mut projector_scratch = 0_usize;
+        for row in rows {
+            if row.operation == RowOperation::Delete {
+                continue;
+            }
+            let Some(schema) = self.schema_for(&row.type_url, row.schema_version) else {
+                continue;
+            };
+            let projector = self.projectors.get(&schema.projector).ok_or_else(|| {
+                invalid("typed projection schema requires an unavailable projector")
+            })?;
+            let source = TypedProjectionSource {
+                type_url: &row.type_url,
+                schema_version: row.schema_version,
+                payload: &row.payload,
+            };
+            let bound = projector.scratch_memory_bound(source, schema)?;
+            if bound > MAX_TYPED_PROJECTOR_SCRATCH_BYTES {
+                return Err(invalid(
+                    "typed projector scratch bound exceeds its hard limit",
+                ));
+            }
+            projector_scratch = projector_scratch.max(bound);
+            let (_, count) = schemas
+                .entry((schema.schema_id, schema.version))
+                .or_insert_with(|| (schema.clone(), 0_usize));
+            *count = count
+                .checked_add(1)
+                .ok_or_else(|| invalid("typed applicable row count overflows"))?;
+        }
+        if schemas.is_empty() {
+            return Ok(0);
+        }
+        let fields = schemas.values().try_fold(0_usize, |total, (schema, _)| {
+            total
+                .checked_add(schema.fields.len())
+                .ok_or_else(|| invalid("typed scratch field count overflows"))
+        })?;
+        if fields > maximum_fields {
+            return Err(invalid(
+                "typed scratch field count exceeds the row-group limit",
+            ));
+        }
+        // Builders own one enum slot per physical ordinal. The directory-map
+        // charge covers allocator nodes without depending on their layout.
+        let directory_nodes = fields
+            .checked_mul(512)
+            .ok_or_else(|| invalid("typed directory node estimate overflows"))?;
+        let slots = fields
+            .checked_mul(rows.len())
+            .and_then(|count| count.checked_mul(std::mem::size_of::<Option<TypedColumnValue>>()))
+            .and_then(|bytes| bytes.checked_add(directory_nodes))
+            .ok_or_else(|| invalid("typed scratch slot estimate overflows"))?;
+        let presence_bytes = rows.len().div_ceil(8);
+        let mut encoded_upper = 256_usize;
+        let mut string_heap_upper = 0_usize;
+        let mut dictionary_nodes_upper = 0_usize;
+        for (schema, present) in schemas.values() {
+            for field in &schema.fields {
+                let data = match field.kind {
+                    super::TypedValueKind::Boolean => present
+                        .div_ceil(8)
+                        .checked_add(2)
+                        .ok_or_else(|| invalid("typed boolean column estimate overflows"))?,
+                    super::TypedValueKind::SignedInteger
+                    | super::TypedValueKind::UnsignedInteger
+                    | super::TypedValueKind::FiniteFloat
+                    | super::TypedValueKind::TimestampMillis => present
+                        .checked_mul(8)
+                        .and_then(|bytes| bytes.checked_add(16))
+                        .ok_or_else(|| invalid("typed numeric column estimate overflows"))?,
+                    super::TypedValueKind::Utf8String
+                    | super::TypedValueKind::ResourceReference => {
+                        let values = present
+                            .checked_mul(field.max_value_bytes)
+                            .ok_or_else(|| invalid("typed string value estimate overflows"))?;
+                        string_heap_upper = string_heap_upper
+                            .checked_add(values)
+                            .ok_or_else(|| invalid("typed string heap estimate overflows"))?;
+                        dictionary_nodes_upper =
+                            dictionary_nodes_upper.max(present.checked_mul(256).ok_or_else(
+                                || invalid("typed dictionary node estimate overflows"),
+                            )?);
+                        let ordinal_bytes = present
+                            .checked_mul(4)
+                            .ok_or_else(|| invalid("typed ordinal estimate overflows"))?;
+                        let statistic_bytes = field
+                            .max_value_bytes
+                            .checked_mul(2)
+                            .ok_or_else(|| invalid("typed statistic estimate overflows"))?;
+                        present
+                            .checked_add(1)
+                            .and_then(|count| count.checked_mul(8))
+                            .and_then(|bytes| bytes.checked_add(ordinal_bytes))
+                            .and_then(|bytes| bytes.checked_add(values))
+                            .and_then(|bytes| bytes.checked_add(statistic_bytes))
+                            .and_then(|bytes| bytes.checked_add(16))
+                            .ok_or_else(|| invalid("typed string column estimate overflows"))?
+                    }
+                };
+                encoded_upper = encoded_upper
+                    .checked_add(256)
+                    .and_then(|bytes| bytes.checked_add(presence_bytes))
+                    .and_then(|bytes| bytes.checked_add(data))
+                    .ok_or_else(|| invalid("typed pack upper bound overflows"))?;
+            }
+        }
+        let pack_upper = encoded_upper.min(maximum_pack_bytes);
+        let retained_strings = string_heap_upper.min(
+            maximum_pack_bytes
+                .checked_add(MAX_TYPED_PROJECTED_ROW_BYTES)
+                .ok_or_else(|| invalid("typed string retention estimate overflows"))?,
+        );
+        let pack_copies = pack_upper
+            .checked_mul(2)
+            .ok_or_else(|| invalid("typed pack scratch estimate overflows"))?;
+        slots
+            .checked_add(pack_copies)
+            .and_then(|bytes| bytes.checked_add(retained_strings))
+            .and_then(|bytes| bytes.checked_add(dictionary_nodes_upper))
+            .and_then(|bytes| bytes.checked_add(projector_scratch))
+            .ok_or_else(|| invalid("typed encode scratch estimate overflows"))
+    }
 }
 
 fn validate_output(
@@ -146,6 +279,7 @@ const fn ranges_overlap(left_min: u32, left_max: u32, right_min: u32, right_max:
 mod tests {
     use super::*;
     use crate::{TypedField, TypedValueKind};
+    use cognivium_types::{CommitSeq, ResourceId};
 
     #[derive(Debug)]
     struct Projector;
@@ -271,6 +405,27 @@ mod tests {
                 .unwrap_err()
                 .code,
             "INVALID_TYPED_PROJECTION"
+        );
+
+        let rows = [PhysicalRow {
+            resource_id: ResourceId::parse("typed-row").unwrap(),
+            commit_seq: CommitSeq(1),
+            type_url: "type.test".into(),
+            schema_version: 1,
+            operation: RowOperation::Put,
+            payload: b"value".to_vec(),
+        }];
+        assert!(
+            registry
+                .encode_scratch_memory_bound(&rows, 16, 1_000_000)
+                .unwrap()
+                > 0
+        );
+        assert_eq!(
+            TypedProjectionRegistry::new()
+                .encode_scratch_memory_bound(&rows, 16, 1_000_000)
+                .unwrap(),
+            0
         );
     }
 }

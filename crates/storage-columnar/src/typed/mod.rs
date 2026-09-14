@@ -3,6 +3,9 @@ mod encoding;
 mod format;
 mod registry;
 
+pub(crate) use contract::{
+    MAX_TYPED_FIELDS, MAX_TYPED_PROJECTED_ROW_BYTES, MAX_TYPED_PROJECTOR_SCRATCH_BYTES,
+};
 pub(crate) use format::{DecodedProjectionPack, decode_projection_pack, encode_projection_pack};
 
 pub use contract::{

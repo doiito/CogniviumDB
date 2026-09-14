@@ -103,6 +103,7 @@ pub(crate) struct EncodedGroupEntry {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct GroupEncodeUsage {
     pub filter_bytes: usize,
+    pub typed_projection_bytes: usize,
     pub payload_codec: PayloadCodecUsage,
 }
 
@@ -395,6 +396,7 @@ fn prepare_group(
             });
         }
     }
+    let typed_projection_bytes = typed.as_ref().map_or(0, Vec::len);
     if let Some(bytes) = typed {
         columns.push(EncodedColumn {
             column_id: TYPED_PACK_COLUMN_ID,
@@ -410,6 +412,7 @@ fn prepare_group(
         prepare_group_columns(rows, columns, limits)?,
         GroupEncodeUsage {
             filter_bytes,
+            typed_projection_bytes,
             payload_codec,
         },
     ))
@@ -1909,7 +1912,12 @@ mod tests {
         let mut encoder =
             SortedSegmentEncoder::new_with_codecs(limits.clone(), codecs.clone()).unwrap();
         encoder.push(row()).unwrap();
-        let (bytes, _) = encoder.finish().unwrap();
+        let (bytes, stats) = encoder.finish().unwrap();
+        assert!(stats.typed_projection_encoded_bytes > 0);
+        assert!(stats.maximum_typed_projection_scratch_bytes > 0);
+        assert!(
+            stats.maximum_scratch_admitted_bytes > stats.maximum_typed_projection_scratch_bytes
+        );
         assert_eq!(read_u16_at(&bytes, 10).unwrap(), 2);
         assert_eq!(read_u16_at(&bytes, HEADER_LEN + 10).unwrap(), 2);
 

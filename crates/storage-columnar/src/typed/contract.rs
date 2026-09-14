@@ -6,6 +6,9 @@ use cognivium_common::{Result, StableError};
 pub const MAX_TYPED_FIELDS: usize = 256;
 pub const MAX_TYPED_FIELD_NAME_BYTES: usize = 4_096;
 pub const MAX_TYPED_TYPE_URL_BYTES: usize = 4_096;
+pub(crate) const MAX_TYPED_PROJECTED_ROW_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_TYPED_PROJECTOR_SCRATCH_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TYPED_VALUE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TypedProjectorKey {
@@ -214,19 +217,29 @@ impl TypedProjectionSchema {
         }
         let mut previous = 0_u32;
         let mut names = BTreeSet::new();
+        let mut maximum_row_bytes = 0_usize;
         for field in &self.fields {
             if field.field_id == 0
                 || field.field_id <= previous
                 || field.name.trim().is_empty()
                 || field.name.len() > MAX_TYPED_FIELD_NAME_BYTES
                 || field.max_value_bytes == 0
+                || field.max_value_bytes > MAX_TYPED_VALUE_BYTES
                 || !names.insert(field.name.as_str())
             {
                 return Err(invalid(
                     "typed fields must have ordered unique IDs, unique names and valid bounds",
                 ));
             }
+            maximum_row_bytes = maximum_row_bytes
+                .checked_add(field.max_value_bytes)
+                .ok_or_else(|| invalid("typed projected row byte bound overflows"))?;
             previous = field.field_id;
+        }
+        if maximum_row_bytes > MAX_TYPED_PROJECTED_ROW_BYTES {
+            return Err(invalid(
+                "typed projected row byte bound exceeds its hard limit",
+            ));
         }
         Ok(())
     }
@@ -273,6 +286,21 @@ pub struct ProjectedTypedRow {
 
 pub trait TypedColumnProjector: std::fmt::Debug + Send + Sync {
     fn key(&self) -> TypedProjectorKey;
+
+    /// Declares the maximum transient heap used by one `project` call. Calls
+    /// are serial; returned values are accounted separately by the registry.
+    fn scratch_memory_bound(
+        &self,
+        source: TypedProjectionSource<'_>,
+        _: &TypedProjectionSchema,
+    ) -> Result<usize> {
+        source
+            .payload
+            .len()
+            .checked_mul(8)
+            .and_then(|bytes| bytes.checked_add(64 * 1024))
+            .ok_or_else(|| invalid("typed projector scratch bound overflows"))
+    }
 
     /// Values must be emitted in the schema field order. The registry validates
     /// type, nullability and byte limits before returning them to an encoder.

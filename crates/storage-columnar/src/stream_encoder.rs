@@ -10,6 +10,9 @@ use crate::format_v3::{
     EncodedGroupEntry, begin_encoded_segment, encode_group_into, finish_encoded_segment,
     segment_fixed_estimate,
 };
+use crate::typed::{
+    MAX_TYPED_FIELDS, MAX_TYPED_PROJECTED_ROW_BYTES, MAX_TYPED_PROJECTOR_SCRATCH_BYTES,
+};
 use crate::{
     ColumnCodecRegistry, ColumnarLimits, PayloadCodecUsage, PayloadCompression, PhysicalRow,
     PointFilterPolicy,
@@ -20,6 +23,7 @@ const ROW_BUFFER_ESTIMATE: usize = 96;
 const PREVIOUS_KEY_ESTIMATE: usize = 4 * std::mem::size_of::<usize>();
 const FINISH_HASH_BUFFER_BYTES: usize = 128 * 1024;
 const ENCODE_SCRATCH_MULTIPLIER: usize = 8;
+const TYPED_SLOT_MEMORY_BYTES: usize = std::mem::size_of::<Option<crate::TypedColumnValue>>() + 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentEncodeStats {
@@ -32,6 +36,8 @@ pub struct SegmentEncodeStats {
     pub maximum_scratch_admitted_bytes: usize,
     pub filter_encoded_bytes: usize,
     pub maximum_filter_scratch_bytes: usize,
+    pub typed_projection_encoded_bytes: usize,
+    pub maximum_typed_projection_scratch_bytes: usize,
     pub payload_codec: PayloadCodecUsage,
     pub digest: Digest,
     pub crc32: u32,
@@ -60,6 +66,8 @@ pub struct SortedSegmentEncoder<S = Cursor<Vec<u8>>> {
     codecs: Arc<ColumnCodecRegistry>,
     filter_encoded_bytes: usize,
     maximum_filter_scratch_bytes: usize,
+    typed_projection_encoded_bytes: usize,
+    maximum_typed_projection_scratch_bytes: usize,
     payload_codec: PayloadCodecUsage,
     encode_memory: EncodeMemoryPool,
     buffered_reservation: MemoryReservation,
@@ -196,6 +204,8 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             codecs,
             filter_encoded_bytes: 0,
             maximum_filter_scratch_bytes: 0,
+            typed_projection_encoded_bytes: 0,
+            maximum_typed_projection_scratch_bytes: 0,
             payload_codec: PayloadCodecUsage::default(),
             encode_memory,
             buffered_reservation,
@@ -247,6 +257,8 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             maximum_scratch_admitted_bytes: self.maximum_scratch_admitted_bytes,
             filter_encoded_bytes: self.filter_encoded_bytes,
             maximum_filter_scratch_bytes: self.maximum_filter_scratch_bytes,
+            typed_projection_encoded_bytes: self.typed_projection_encoded_bytes,
+            maximum_typed_projection_scratch_bytes: self.maximum_typed_projection_scratch_bytes,
             payload_codec: self.payload_codec,
             digest: finished.digest,
             crc32: finished.crc32,
@@ -372,10 +384,23 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             .row_count
             .checked_sub(group.len())
             .ok_or_else(|| corrupt("row group start underflow"))?;
-        let scratch_bytes = encode_scratch_estimate(self.current_buffered_estimated_bytes)?;
+        let typed_pack_limit = self
+            .limits
+            .max_column_bytes
+            .min(self.limits.max_row_group_bytes);
+        let typed_scratch = self
+            .codecs
+            .typed_projections()
+            .encode_scratch_memory_bound(&group, MAX_TYPED_FIELDS, typed_pack_limit)?;
+        let scratch_bytes = encode_scratch_estimate(self.current_buffered_estimated_bytes)?
+            .checked_add(typed_scratch)
+            .ok_or_else(|| limit("columnar typed scratch estimate overflow"))?;
         let _scratch = self.encode_memory.reserve_scratch(scratch_bytes)?;
         self.maximum_scratch_admitted_bytes =
             self.maximum_scratch_admitted_bytes.max(scratch_bytes);
+        self.maximum_typed_projection_scratch_bytes = self
+            .maximum_typed_projection_scratch_bytes
+            .max(typed_scratch);
         let usage = encode_group_into(
             &mut self.sink,
             &mut self.entries,
@@ -400,6 +425,20 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             self.current_buffered_estimated_bytes
                 .checked_add(scratch)
                 .ok_or_else(|| limit("filter buffer estimate overflow"))?,
+        );
+        self.typed_projection_encoded_bytes = self
+            .typed_projection_encoded_bytes
+            .checked_add(usage.typed_projection_bytes)
+            .ok_or_else(|| limit("typed projection byte count overflow"))?;
+        let typed_assembly_scratch = usage
+            .typed_projection_bytes
+            .checked_mul(2)
+            .ok_or_else(|| limit("typed projection scratch estimate overflow"))?;
+        self.maximum_buffered_estimated_bytes = self.maximum_buffered_estimated_bytes.max(
+            self.current_buffered_estimated_bytes
+                .checked_add(scratch)
+                .and_then(|bytes| bytes.checked_add(typed_assembly_scratch))
+                .ok_or_else(|| limit("extension buffer estimate overflow"))?,
         );
         self.buffered_reservation.shrink(self.group_dynamic_bytes)?;
         self.group_dynamic_bytes = 0;
@@ -453,9 +492,32 @@ pub fn maximum_encode_memory_bytes(limits: &ColumnarLimits) -> Result<usize> {
         .and_then(|bytes| {
             encode_scratch_estimate(limits.max_decoded_row_group_bytes)
                 .ok()
+                .and_then(|scratch| {
+                    maximum_typed_encode_scratch(limits)
+                        .ok()
+                        .and_then(|typed| scratch.checked_add(typed))
+                })
                 .and_then(|scratch| bytes.checked_add(scratch))
         })
         .ok_or_else(|| limit("isolated columnar encode memory limit overflow"))
+}
+
+fn maximum_typed_encode_scratch(limits: &ColumnarLimits) -> Result<usize> {
+    let slots = limits
+        .row_group_rows
+        .checked_mul(MAX_TYPED_FIELDS)
+        .and_then(|count| count.checked_mul(TYPED_SLOT_MEMORY_BYTES))
+        .ok_or_else(|| limit("maximum typed slot estimate overflow"))?;
+    let pack = limits
+        .max_column_bytes
+        .min(limits.max_row_group_bytes)
+        .checked_mul(3)
+        .ok_or_else(|| limit("maximum typed pack estimate overflow"))?;
+    slots
+        .checked_add(pack)
+        .and_then(|bytes| bytes.checked_add(MAX_TYPED_PROJECTED_ROW_BYTES))
+        .and_then(|bytes| bytes.checked_add(MAX_TYPED_PROJECTOR_SCRATCH_BYTES))
+        .ok_or_else(|| limit("maximum typed encode scratch estimate overflow"))
 }
 
 fn state_error() -> StableError {

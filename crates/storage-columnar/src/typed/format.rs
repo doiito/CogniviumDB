@@ -59,6 +59,7 @@ pub(crate) fn encode_projection_pack(
         return Err(limit("typed projection pack limits are invalid"));
     }
     let mut builders = BTreeMap::<FieldKey, FieldBuilder>::new();
+    let mut projected_value_bytes = 0_usize;
     for (row_index, row) in rows.iter().enumerate() {
         if row.operation == RowOperation::Delete {
             continue;
@@ -107,6 +108,19 @@ pub(crate) fn encode_projection_pack(
                 "typed projector returned a different schema digest",
             ));
         }
+        let row_value_bytes = projected
+            .values
+            .iter()
+            .filter_map(Option::as_ref)
+            .try_fold(0_usize, |total, value| {
+                total
+                    .checked_add(value.value_bytes())
+                    .ok_or_else(|| limit("typed projected value bytes overflow"))
+            })?;
+        projected_value_bytes = projected_value_bytes
+            .checked_add(row_value_bytes)
+            .filter(|bytes| *bytes <= max_encoded_bytes)
+            .ok_or_else(|| limit("typed projected values exceed their memory hard limit"))?;
         for (field, value) in schema.fields.iter().zip(projected.values) {
             let key = FieldKey {
                 schema_id: schema.schema_id,
@@ -565,6 +579,12 @@ mod tests {
     #[test]
     fn pack_is_deterministic_and_all_integrity_layers_fail_closed() {
         let rows = vec![row("a", RowOperation::Put, b"alpha")];
+        assert_eq!(
+            encode_projection_pack(&rows, &registry(), 16, 4)
+                .unwrap_err()
+                .code,
+            "TYPED_COLUMN_LIMIT"
+        );
         let first = encode_projection_pack(&rows, &registry(), 16, 1_000_000)
             .unwrap()
             .unwrap();
