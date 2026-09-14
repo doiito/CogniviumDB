@@ -31,18 +31,18 @@ CRC 和页压缩不在本决策中改格式或默认策略。共通 IEEE CRC 已
 
 ### 索引结构与复杂度
 
-authoritative waiter 表继续按单调 ticket 保存等待线程所需的 request、登记时间、deadline 和 admission 状态。另增加四个 class 独立的 `workload -> ticket deque` 调度索引：
+authoritative waiter 表继续按单调 ticket 保存等待线程所需的 request、登记时间、deadline 和 admission 状态。另增加四个 class 独立的 `workload -> ordered ticket set` 调度索引：
 
-- enqueue 同时写 waiter 表并把 ticket 追加到对应 deque，复杂度 `O(log W)`；
-- 每个 deque 保持 ticket FIFO，选择只读其 front；
-- waiter 自身超时、取消或锁故障只从 authoritative 表移除，索引项允许成为 tombstone，避免从 deque 中部线性删除；
-- 选择某 class 时，先从各 workload 队首惰性弹出已不存在、已获准或已过期 ticket；过期的仍在此处精确记一次 timeout；空 deque 随即删除；
+- enqueue 同时写 waiter 表并把 ticket 插入对应有序 set，复杂度 `O(log W + log D)`，`D` 为该 workload 的队列深度；
+- 单调 ticket 的最小值就是 workload FIFO 队首，选择只读 set 的 first；
+- waiter 自身超时、取消或锁故障同时从 authoritative 表和对应 set 精确删除，复杂度 `O(log D)`；不能用 deque 中部线性删除，也不能留下可在设备持续满载时无界累计的 tombstone；
+- 选择某 class 时若观察到已不存在、已获准或已过期的防御性残留，仍同步清理；过期项精确记一次 timeout，空 set 随即删除；
 - 有效 workload 队首经过一次 earliest pass，再通过有序 range 的轮转 pass 选择 eligible 项；一次选择为 `O(W)`，不再扫描其他 class 或同 workload 的深队列；
 - ticket 空间可安全归零时必须同时清空所有惰性索引，防止旧 tombstone 与新 ticket 冲突。
 
-等待线程按自身 absolute deadline 通过 condition variable 醒来并删除 authoritative waiter；若调度线程先清理同一过期项，等待线程观察缺失后返回相同稳定超时。两条路径都在同一 queue mutex 下竞争，只有实际删除者计数，不能双减 queued。已 admission 的 ticket 从调度 deque 弹出，但保留在 authoritative 表直到线程接收 permit；这维持现有线程交接和锁中毒回滚语义。
+等待线程按自身 absolute deadline 通过 condition variable 醒来并删除 authoritative waiter 与索引 ticket；若调度线程先清理同一过期项，等待线程观察缺失后返回相同稳定超时。两条路径都在同一 queue mutex 下竞争，只有实际删除者计数，不能双减 queued。已 admission 的 ticket 从调度 set 删除，但保留在 authoritative 表直到线程接收 permit；这维持现有线程交接和锁中毒回滚语义。
 
-选择过程不分配与排队深度成比例的临时容器。索引自身只增加每个排队 ticket 一个 `u64` 和每个活跃 workload 的有界树/队列开销，受既有 `max_queued_operations` 约束；后续若实测表明 allocator 或树遍历仍主导 CPU，heap/calendar queue 只能在保持本语义 oracle 后独立消融。
+选择过程不分配与排队深度成比例的临时容器。索引自身只增加每个排队 ticket 一个 `u64` 和每个活跃 workload 的有界树开销，且每次离队同步删除，因此严格受既有 `max_queued_operations` 约束；后续若实测表明 allocator 或树遍历仍主导 CPU，heap/calendar queue 只能在保持本语义 oracle 后独立消融。
 
 ### 可观测性与兼容
 
