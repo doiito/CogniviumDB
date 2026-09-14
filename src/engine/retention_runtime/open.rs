@@ -19,7 +19,7 @@ use crate::{Error, Result};
 
 use super::config::RetentionRuntimeConfig;
 
-pub(super) const RETENTION_ARTIFACT_INDEX_ID: &str = "retention";
+pub(in crate::engine) const RETENTION_ARTIFACT_INDEX_ID: &str = "retention";
 
 #[derive(Debug)]
 pub(super) struct OpenedRetentionCandidate {

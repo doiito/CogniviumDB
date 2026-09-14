@@ -120,19 +120,37 @@ impl Database {
                         index_id: record.descriptor.id,
                         generation: record.descriptor.generation,
                     };
-                    let view = self
-                        .artifact_store
-                        .export_view(&key, &binding.manifest_digest)
-                        .map_err(index_error)?;
-                    for (relative, (source, integrity)) in view.files {
-                        add_source(
-                            &mut plan,
-                            format!("index-artifacts/{relative}"),
-                            source,
-                            Some(&integrity),
-                        )?;
-                    }
+                    add_artifact_generation(
+                        &mut plan,
+                        &self.artifact_store,
+                        &key,
+                        &binding.manifest_digest,
+                    )?;
                 }
+            }
+            for record in state
+                .catalog
+                .retention_catalog
+                .records()
+                .map_err(integration_corruption)?
+            {
+                let Some(binding) = &record.artifact else {
+                    continue;
+                };
+                if record.state == RetentionLifecycleState::Reclaimed {
+                    continue;
+                }
+                let key = ArtifactKey {
+                    index_id: IndexId::parse(retention_runtime::RETENTION_ARTIFACT_INDEX_ID)
+                        .map_err(index_error)?,
+                    generation: record.descriptor.generation,
+                };
+                add_artifact_generation(
+                    &mut plan,
+                    &self.artifact_store,
+                    &key,
+                    &binding.manifest_digest,
+                )?;
             }
         }
         drop(artifact_io_scope);
@@ -186,6 +204,26 @@ impl Database {
         )
         .map_err(backup_error)
     }
+}
+
+fn add_artifact_generation(
+    plan: &mut BackupPlan,
+    store: &LocalArtifactStore,
+    key: &ArtifactKey,
+    expected_manifest: &Digest,
+) -> Result<()> {
+    let view = store
+        .export_view(key, expected_manifest)
+        .map_err(index_error)?;
+    for (relative, (source, integrity)) in view.files {
+        add_source(
+            plan,
+            format!("index-artifacts/{relative}"),
+            source,
+            Some(&integrity),
+        )?;
+    }
+    Ok(())
 }
 
 fn add_source(

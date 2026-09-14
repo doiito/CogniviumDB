@@ -736,6 +736,59 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
             .len(),
         1
     );
+
+    let backup_parent = persistent_directory();
+    let backup = backup_parent.path().join("retention-deletion-backup");
+    let backup_manifest = reopened.backup(&backup).unwrap();
+    assert!(
+        backup_manifest
+            .files
+            .keys()
+            .any(|path| path.starts_with("index-artifacts/generations/"))
+    );
+    drop(active);
+    drop(reopened);
+
+    let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
+    let restored_runtime = restored.retention_runtime.snapshot().unwrap();
+    assert_eq!(restored_runtime.phase, super::RetentionRuntimePhase::Active);
+    assert_eq!(restored_runtime.generation, Some(7));
+    assert_eq!(restored_runtime.durable_head, Some(8));
+    assert_eq!(
+        restored.deletion_record("tenant", &deletion_id).unwrap(),
+        deletion
+    );
+    assert!(restored.resource("tenant", "artifact", None).is_err());
+    assert!(restored.resource("tenant", "chunk", None).is_err());
+    assert!(
+        restored
+            .current_claims("tenant", 0, None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    let restored_provider = restored
+        .retention_runtime
+        .active_provider()
+        .unwrap()
+        .unwrap();
+    let mut restored_budget = ResourceBudget::new(
+        100,
+        64 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(5)),
+    );
+    assert_eq!(
+        restored_provider
+            .due_artifacts(
+                &TenantId::parse("tenant").unwrap(),
+                6_000,
+                None,
+                10,
+                &mut restored_budget,
+            )
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use cognivium_index_api::IndexWatermark;
 use cognivium_retention_api::{
     RetentionAuthorityBinding, RetentionCapability, RetentionCapabilitySet, RetentionDescriptor,
     RetentionFormatVersion, RetentionVerificationReport, RetentionWatermark,
@@ -71,6 +72,45 @@ fn ready(generation: u64, target: u64, delta: u64) -> RetentionGenerationRecord 
     record
 }
 
+fn ready_with_artifact(
+    db: &Database,
+    generation: u64,
+    target: u64,
+    delta: u64,
+) -> RetentionGenerationRecord {
+    let mut record = ready(generation, target, delta);
+    let seed = ArtifactManifestSeed {
+        format: FormatVersion { major: 1, minor: 0 },
+        key: ArtifactKey {
+            index_id: IndexId::parse(retention_runtime::RETENTION_ARTIFACT_INDEX_ID).unwrap(),
+            generation: Generation(generation),
+        },
+        provider: record.descriptor.provider.clone(),
+        descriptor_digest: record.descriptor.canonical_digest(),
+        config_digest: record.descriptor.config_digest.clone(),
+        watermark: IndexWatermark {
+            base_seq: CommitSeq(target),
+            delta_seq: CommitSeq(delta),
+            schema_generation: Generation(1),
+            policy_generation: Generation(1),
+        },
+    };
+    let manifest = db
+        .artifact_store
+        .publish(
+            seed,
+            BTreeMap::from([(
+                "fixture.bin".into(),
+                format!("generation-{generation}").into_bytes(),
+            )]),
+        )
+        .unwrap();
+    let binding = record.artifact.as_mut().unwrap();
+    binding.manifest_digest = manifest.manifest_digest;
+    binding.total_bytes = manifest.body.total_bytes;
+    record
+}
+
 fn commit(db: &Database, key: &str, operation: IntegrationOperation) -> ManagedWriteResponse {
     let _guard = db.lock_commit().unwrap();
     db.commit_integration(
@@ -113,7 +153,7 @@ fn durable_catalog_events_survive_checkpoint_tail_restart_and_backup() {
         &db,
         "ready-1",
         IntegrationOperation::PublishRetentionGeneration {
-            generation: ready(1, 1, 1),
+            generation: ready_with_artifact(&db, 1, 1, 1),
         },
     );
     commit(
@@ -168,7 +208,7 @@ fn durable_catalog_events_survive_checkpoint_tail_restart_and_backup() {
         &db,
         "ready-2",
         IntegrationOperation::PublishRetentionGeneration {
-            generation: ready(2, 4, 4),
+            generation: ready_with_artifact(&db, 2, 4, 4),
         },
     );
     commit(
@@ -234,6 +274,28 @@ fn durable_catalog_events_survive_checkpoint_tail_restart_and_backup() {
     drop(reopened);
     let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
     assert_recovered_catalog(&restored);
+}
+
+#[test]
+fn backup_rejects_a_catalog_bound_missing_retention_artifact() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let backup_parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let backup = backup_parent
+        .path()
+        .join("missing-retention-artifact-backup");
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    db.ingest("tenant-a", "base", super::tests::input())
+        .unwrap();
+    commit(
+        &db,
+        "ready-missing",
+        IntegrationOperation::PublishRetentionGeneration {
+            generation: ready(1, 1, 1),
+        },
+    );
+
+    assert!(db.backup(&backup).is_err());
+    assert!(!backup.exists());
 }
 
 #[test]

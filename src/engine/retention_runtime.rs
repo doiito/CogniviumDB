@@ -11,6 +11,7 @@ mod state;
 pub use config::RetentionRuntimeConfig;
 pub use state::{RetentionRuntimePhase, RetentionRuntimeSnapshot};
 
+pub(in crate::engine) use open::RETENTION_ARTIFACT_INDEX_ID;
 pub(super) use open::runtime_error;
 pub(super) use state::{ActiveRetentionRuntime, RetentionCommitSync};
 
