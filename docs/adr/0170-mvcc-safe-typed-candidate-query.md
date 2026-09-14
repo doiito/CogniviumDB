@@ -1,6 +1,6 @@
 # ADR-0170：MVCC 安全的类型化候选查询链
 
-- 状态：Accepted（第一阶段 physical ordinal→ResourceID 与 fallback 补集已实现；LocalStorage MVCC/权威复算待完成）
+- 状态：Accepted（第二阶段 LocalStorage 固定快照 MVCC/权威复算已实现；continuation 与 Engine 领域复核待完成）
 - 日期：2026-09-14
 - 前置：ADR-0075、0158、0160、0165～0169
 
@@ -53,7 +53,7 @@ result = authority_predicate(mvcc_winner(candidates, snapshot))
 
 第二阶段先在具体的 `LocalStorage` capability 上提供固定快照查询，不把 columnar 物理类型反向注入基础 `storage-api` 依赖层。公开入口由 `LocalStorage::typed_snapshot(seq)` 取得持有 Manifest/Run/Base、delta root、codec registry 与共享查询内存池的 `LocalTypedSnapshot`；其 `scan(request)` 在该固定视图内完成，不重新读取当前 generation。Engine 后续通过自己持有的具体 LocalStorage authority repository 接入，并在领域层复核，不依赖向下转型的 trait object。
 
-`TypedSnapshotScanRequest` 明确携带 selection、predicate、physical/unique/result row 上限、候选/物化/结果 byte 上限、point batch rows、绝对 deadline 与可选 source observer。所有调用方上限必须非零且不超过 storage 配置；selection 必须由同一固定 registry 的 schema 构造，predicate algorithm 必须在该 registry 中可用。首版返回单个原子结果，不提供会让调用方误以为已稳定的弱 continuation；带 generation/snapshot/registry/predicate 摘要的分页令牌在第三阶段独立加入。
+`TypedSnapshotScanRequest` 明确携带 selection、predicate、physical/unique/result row 上限、候选/物化/projector/结果 byte 上限、point batch rows、绝对 deadline 与可选 source observer。所有上限必须非零，point batch 与物化上限不得超过 storage 配置，其余上限还受共享 metadata memory 父账户约束；selection 必须由同一固定 registry 的 schema 构造，predicate algorithm 必须在该 registry 中可用。首版返回单个原子结果，不提供会让调用方误以为已稳定的弱 continuation；带 generation/snapshot/registry/predicate 摘要的分页令牌在第三阶段独立加入。
 
 候选收集器在任何 source header I/O 前，按请求 physical 上限一次性准入 `Vec<ResourceId>` slots、最大 ResourceID 内容与排序 ordinal scratch 的同时存活上界。每次 push 仍检查实际 row/byte 计数；source 失败、deadline、allocation 或超限均丢弃整个结果并由 RAII 释放。排序后原地去重，不另建同规模 ID 副本；保留的候选内存直到查询结果完成，避免预算先释放而 allocator 仍持有容量。delta 仅加入 `commit_seq <= snapshot` 的 ID，文件 source 可保守加入未来物理版本，最终 point winner 仍是唯一权威。
 
@@ -102,4 +102,6 @@ CRC32C、BLAKE3、页压缩继续复用共通运行时分派与 portable authori
 
 第一阶段已在 `typed/candidate.rs` 实现：匹配 ordinal 只映射选中 authority header，fallback group 纳入全部 ID，统计已剪枝组不读取 authority metadata；fallback 与 typed match 共用原子 candidate limit，ResourceID 容器和最坏内容在 header I/O 前准入并在结果 drop 后释放。收据分离 typed predicate 与 authority metadata source work。测试覆盖 prune/evaluate/fallback 三组组合、payload 零读取、候选精确边界和拒绝前 header I/O 为零。
 
-LocalStorage 的全 source 补集、排序去重、batch point winner、当前 projector 权威复算、分页 continuation、Engine 领域门禁及持久 HDD 收据仍未实现，因此本 ADR 保持 Accepted。物理 HDD 和原生 ARM64 仍是独立开放门禁。
+第二阶段已以独立 `typed_scan/{contract,candidates,resolve}.rs` 实现 `LocalStorage::typed_snapshot(seq)`：固定 Manifest/delta/registry，按 Manifest proof 分派 eligible typed visitor 与 unavailable 全 authority-ID visitor，加入 snapshot 前 delta 补集，受共享父内存治理地原地排序去重，再分块调用全 source point winner。最终 Put 由当前 projector 重投影、schema/field identity 交叉验证并用当前 predicate algorithm 复算；Delete、无匹配 schema、type/schema switch 和 false winner 均不会让旧匹配复活。候选、point batch scratch、authority materialization、projector scratch/output 和结果同时存活峰值在 I/O 前准入，结果 permit 保留到结果 drop。测试覆盖混合 unbound Base/bound Run/delta、统计剪枝不读 header、更新/删除/type switch、精确 `N/N+1`、deadline、结果超限和成功/失败/drop 内存归零。
+
+分页 continuation、请求级 source-I/O byte 中断、错误路径的结构化部分收据、Engine tenant/ACL/双时态/Claim-Evidence 门禁及持久 HDD 收据仍未实现，因此本 ADR 保持 Accepted。物理 HDD 和原生 ARM64 仍是独立开放门禁。

@@ -274,7 +274,7 @@ impl SnapshotReader for LocalSnapshot {
     }
 }
 
-fn storage_read_receipt(receipt: LazyReadOperationReceipt) -> StorageReadReceipt {
+pub(crate) fn storage_read_receipt(receipt: LazyReadOperationReceipt) -> StorageReadReceipt {
     let lazy = receipt.lazy;
     let codec = lazy.payload_codec;
     StorageReadReceipt {

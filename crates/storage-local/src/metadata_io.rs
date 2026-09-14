@@ -90,7 +90,7 @@ impl MetadataMemoryPool {
         self.rejections.load(Ordering::Relaxed)
     }
 
-    fn reserve(&self, bytes: usize) -> Result<MemoryReservation> {
+    pub(crate) fn reserve(&self, bytes: usize) -> Result<MemoryReservation> {
         self.budget.reserve(bytes).map_err(|_| {
             self.rejections.fetch_add(1, Ordering::Relaxed);
             StableError {

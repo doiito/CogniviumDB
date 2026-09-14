@@ -1,4 +1,4 @@
-use cognivium_common::{MemoryReservation, Result, StableError};
+use cognivium_common::{Deadline, MemoryReservation, Result, StableError};
 use cognivium_types::ResourceId;
 
 use crate::{LazyReadOperationObserver, LazyReadOperationReceipt, SegmentReader};
@@ -27,29 +27,25 @@ pub struct TypedPhysicalCandidateResult {
     _candidate_memory: MemoryReservation,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PhysicalIdVisitReceipt {
+    pub authority: LazyReadOperationReceipt,
+    pub physical_candidates: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhysicalCandidateKind {
+    TypedMatch,
+    Fallback,
+}
+
 pub(crate) fn scan_physical_candidates(
     reader: &SegmentReader,
     request: &TypedPredicateScanRequest,
 ) -> Result<TypedPhysicalCandidateResult> {
     let predicate = reader.scan_typed_physical_predicate(request)?;
-    if predicate.groups.len() != reader.groups.len() {
-        return Err(corrupt("typed predicate group mapping is incomplete"));
-    }
-    let physical_candidates = predicate.groups.iter().try_fold(0usize, |total, group| {
-        let rows = match &group.state {
-            TypedPredicateGroupState::MatchedOrdinals(ordinals) => ordinals.len(),
-            TypedPredicateGroupState::FallbackRequired => group.row_count,
-            TypedPredicateGroupState::PrunedByStatistics => 0,
-        };
-        total
-            .checked_add(rows)
-            .ok_or_else(|| limit("typed physical candidate count overflows"))
-    })?;
-    if physical_candidates > request.max_candidate_rows {
-        return Err(limit(
-            "typed physical candidate and fallback limit exceeded",
-        ));
-    }
+    let physical_candidates =
+        physical_candidate_count(reader, &predicate, request.max_candidate_rows)?;
     let bytes_per_candidate = std::mem::size_of::<ResourceId>()
         .checked_add(reader.limits.max_resource_id_bytes)
         .ok_or_else(|| limit("typed physical candidate size overflows"))?;
@@ -64,10 +60,99 @@ pub(crate) fn scan_physical_candidates(
     resource_ids
         .try_reserve_exact(physical_candidates)
         .map_err(|_| limit("typed physical candidate allocation failed"))?;
+    let (predicate, mut receipt) = visit_typed_candidates(reader, request, predicate, |id, _| {
+        resource_ids.push(id.clone());
+        Ok(())
+    })?;
+    if resource_ids.len() != physical_candidates {
+        return Err(corrupt("typed physical candidate mapping lost rows"));
+    }
+    let retained_bytes = resource_ids.iter().try_fold(
+        resource_ids
+            .capacity()
+            .checked_mul(std::mem::size_of::<ResourceId>())
+            .ok_or_else(|| limit("typed candidate retained capacity overflows"))?,
+        |total, id| {
+            total
+                .checked_add(id.as_str().len())
+                .ok_or_else(|| limit("typed candidate retained bytes overflow"))
+        },
+    )?;
+    if retained_bytes > admitted_bytes {
+        return Err(corrupt(
+            "typed candidate allocation exceeded its admitted memory",
+        ));
+    }
+    candidate_memory
+        .shrink(admitted_bytes - retained_bytes)
+        .map_err(|error| corrupt(error.message))?;
+    receipt.maximum_candidate_admitted_bytes = to_u64(admitted_bytes)?;
+    receipt.retained_candidate_bytes = to_u64(retained_bytes)?;
+    Ok(TypedPhysicalCandidateResult {
+        resource_ids,
+        receipt,
+        _predicate: predicate,
+        _candidate_memory: candidate_memory,
+    })
+}
+
+pub(crate) fn visit_typed_physical_candidates(
+    reader: &SegmentReader,
+    request: &TypedPredicateScanRequest,
+    visitor: &mut dyn FnMut(&ResourceId, PhysicalCandidateKind) -> Result<()>,
+) -> Result<TypedPhysicalCandidateReceipt> {
+    let predicate = reader.scan_typed_physical_predicate(request)?;
+    let (_, receipt) = visit_typed_candidates(reader, request, predicate, visitor)?;
+    Ok(receipt)
+}
+
+pub(crate) fn visit_all_physical_resource_ids(
+    reader: &SegmentReader,
+    max_candidate_rows: usize,
+    deadline: Option<Deadline>,
+    visitor: &mut dyn FnMut(&ResourceId, PhysicalCandidateKind) -> Result<()>,
+) -> Result<PhysicalIdVisitReceipt> {
+    if max_candidate_rows == 0 || reader.row_count() > max_candidate_rows {
+        return Err(limit("physical ResourceID visit exceeds its row limit"));
+    }
+    let authority = LazyReadOperationObserver::new();
+    let mut candidates = 0usize;
+    for group in reader.groups.iter() {
+        if let Some(deadline) = deadline {
+            deadline.check()?;
+        }
+        let rows = reader.lazy_group(group, Some(&authority))?;
+        if rows.len() != group.row_count {
+            return Err(corrupt("authority metadata row count changed"));
+        }
+        for row in rows.iter() {
+            visitor(&row.header().resource_id, PhysicalCandidateKind::Fallback)?;
+            candidates = candidates
+                .checked_add(1)
+                .ok_or_else(|| limit("physical ResourceID count overflows"))?;
+        }
+    }
+    Ok(PhysicalIdVisitReceipt {
+        authority: authority.receipt(),
+        physical_candidates: to_u64(candidates)?,
+    })
+}
+
+fn visit_typed_candidates(
+    reader: &SegmentReader,
+    request: &TypedPredicateScanRequest,
+    predicate: TypedPredicateScanResult,
+    mut visitor: impl FnMut(&ResourceId, PhysicalCandidateKind) -> Result<()>,
+) -> Result<(TypedPredicateScanResult, TypedPhysicalCandidateReceipt)> {
+    let physical_candidates =
+        physical_candidate_count(reader, &predicate, request.max_candidate_rows)?;
     let authority = LazyReadOperationObserver::new();
     let mut matched_candidates = 0usize;
     let mut fallback_candidates = 0usize;
     for (group, mapped) in reader.groups.iter().zip(&predicate.groups) {
+        if let Some(deadline) = request.deadline {
+            deadline.check()?;
+        }
         if mapped.first_row != group.first_row || mapped.row_count != group.row_count {
             return Err(corrupt("typed predicate group identity changed"));
         }
@@ -93,56 +178,63 @@ pub(crate) fn scan_physical_candidates(
                     let row = rows
                         .get(ordinal)
                         .ok_or_else(|| corrupt("typed physical ordinal is outside its group"))?;
-                    resource_ids.push(row.header().resource_id.clone());
+                    visitor(&row.header().resource_id, PhysicalCandidateKind::TypedMatch)?;
                     previous = Some(ordinal);
                     matched_candidates += 1;
                 }
             }
             None => {
-                resource_ids.extend(rows.iter().map(|row| row.header().resource_id.clone()));
+                for row in rows.iter() {
+                    visitor(&row.header().resource_id, PhysicalCandidateKind::Fallback)?;
+                }
                 fallback_candidates = fallback_candidates
                     .checked_add(rows.len())
                     .ok_or_else(|| limit("typed fallback candidate count overflows"))?;
             }
         }
     }
-    if resource_ids.len() != physical_candidates {
+    if matched_candidates
+        .checked_add(fallback_candidates)
+        .is_none_or(|count| count != physical_candidates)
+    {
         return Err(corrupt("typed physical candidate mapping lost rows"));
     }
-    let retained_bytes = resource_ids.iter().try_fold(
-        resource_ids
-            .capacity()
-            .checked_mul(std::mem::size_of::<ResourceId>())
-            .ok_or_else(|| limit("typed candidate retained capacity overflows"))?,
-        |total, id| {
-            total
-                .checked_add(id.as_str().len())
-                .ok_or_else(|| limit("typed candidate retained bytes overflow"))
-        },
-    )?;
-    if retained_bytes > admitted_bytes {
-        return Err(corrupt(
-            "typed candidate allocation exceeded its admitted memory",
-        ));
-    }
-    candidate_memory
-        .shrink(admitted_bytes - retained_bytes)
-        .map_err(|error| corrupt(error.message))?;
     let receipt = TypedPhysicalCandidateReceipt {
         predicate: predicate.receipt,
         authority: authority.receipt(),
         matched_candidates: to_u64(matched_candidates)?,
         fallback_candidates: to_u64(fallback_candidates)?,
         physical_candidates: to_u64(physical_candidates)?,
-        maximum_candidate_admitted_bytes: to_u64(admitted_bytes)?,
-        retained_candidate_bytes: to_u64(retained_bytes)?,
+        maximum_candidate_admitted_bytes: 0,
+        retained_candidate_bytes: 0,
     };
-    Ok(TypedPhysicalCandidateResult {
-        resource_ids,
-        receipt,
-        _predicate: predicate,
-        _candidate_memory: candidate_memory,
-    })
+    Ok((predicate, receipt))
+}
+
+fn physical_candidate_count(
+    reader: &SegmentReader,
+    predicate: &TypedPredicateScanResult,
+    max_candidate_rows: usize,
+) -> Result<usize> {
+    if predicate.groups.len() != reader.groups.len() {
+        return Err(corrupt("typed predicate group mapping is incomplete"));
+    }
+    let physical_candidates = predicate.groups.iter().try_fold(0usize, |total, group| {
+        let rows = match &group.state {
+            TypedPredicateGroupState::MatchedOrdinals(ordinals) => ordinals.len(),
+            TypedPredicateGroupState::FallbackRequired => group.row_count,
+            TypedPredicateGroupState::PrunedByStatistics => 0,
+        };
+        total
+            .checked_add(rows)
+            .ok_or_else(|| limit("typed physical candidate count overflows"))
+    })?;
+    if physical_candidates > max_candidate_rows {
+        return Err(limit(
+            "typed physical candidate and fallback limit exceeded",
+        ));
+    }
+    Ok(physical_candidates)
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {
@@ -160,7 +252,9 @@ fn to_u64(value: usize) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
+    use cognivium_common::Deadline;
     use cognivium_types::{CommitSeq, ResourceId};
 
     use super::*;
@@ -320,5 +414,58 @@ mod tests {
             before.metadata_read_calls
         );
         assert_eq!(reader.cache_usage().unwrap().lazy_decode_memory.used, 0);
+    }
+
+    #[test]
+    fn visitors_preserve_candidate_origin_and_all_id_limits_and_deadline() {
+        let (reader, codecs) = reader();
+        let mut candidates = Vec::new();
+        let receipt = reader
+            .visit_typed_physical_candidates(&request(&codecs, 3), &mut |id, kind| {
+                candidates.push((id.as_str().to_owned(), kind));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            candidates,
+            vec![
+                ("c".into(), PhysicalCandidateKind::TypedMatch),
+                ("e".into(), PhysicalCandidateKind::Fallback),
+                ("f".into(), PhysicalCandidateKind::Fallback),
+            ]
+        );
+        assert_eq!(receipt.physical_candidates, 3);
+
+        let before = reader.lazy_usage().metadata_read_calls;
+        assert_eq!(
+            reader
+                .visit_all_physical_resource_ids(5, None, &mut |_, _| Ok(()))
+                .unwrap_err()
+                .code,
+            "TYPED_PREDICATE_LIMIT"
+        );
+        assert_eq!(reader.lazy_usage().metadata_read_calls, before);
+        let mut all = Vec::new();
+        let receipt = reader
+            .visit_all_physical_resource_ids(6, None, &mut |id, kind| {
+                all.push((id.as_str().to_owned(), kind));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(receipt.physical_candidates, 6);
+        assert!(
+            all.iter()
+                .all(|(_, kind)| *kind == PhysicalCandidateKind::Fallback)
+        );
+        assert_eq!(reader.lazy_usage().payload_read_bytes, 0);
+
+        let expired = request(&codecs, 3).with_deadline(Some(Deadline::after(Duration::ZERO)));
+        assert_eq!(
+            reader
+                .visit_typed_physical_candidates(&expired, &mut |_, _| Ok(()))
+                .unwrap_err()
+                .code,
+            "DEADLINE_EXCEEDED"
+        );
     }
 }

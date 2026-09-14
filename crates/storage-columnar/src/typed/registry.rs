@@ -104,6 +104,43 @@ impl TypedProjectionRegistry {
         }))
     }
 
+    /// Conservative simultaneous scratch and output allocation bound for one
+    /// authority projection. Query coordinators use this before invoking a
+    /// pluggable projector.
+    pub fn project_memory_bound(&self, source: TypedProjectionSource<'_>) -> Result<Option<usize>> {
+        let Some(schema) = self.schema_for(source.type_url, source.schema_version) else {
+            return Ok(None);
+        };
+        let projector = self.projectors.get(&schema.projector).ok_or_else(|| {
+            StableError::new(
+                "INCOMPATIBLE_FORMAT",
+                "typed projection schema requires an unavailable projector",
+            )
+        })?;
+        let scratch = projector.scratch_memory_bound(source, schema)?;
+        if scratch > MAX_TYPED_PROJECTOR_SCRATCH_BYTES {
+            return Err(invalid(
+                "typed projector scratch bound exceeds its hard limit",
+            ));
+        }
+        let output = schema.fields.iter().try_fold(
+            schema
+                .fields
+                .len()
+                .checked_mul(std::mem::size_of::<Option<TypedColumnValue>>())
+                .ok_or_else(|| invalid("typed projection output slots overflow"))?,
+            |bytes, field| {
+                bytes
+                    .checked_add(field.max_value_bytes)
+                    .ok_or_else(|| invalid("typed projection output bound overflows"))
+            },
+        )?;
+        scratch
+            .checked_add(output)
+            .map(Some)
+            .ok_or_else(|| invalid("typed projection memory bound overflows"))
+    }
+
     pub fn digest(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"cognivium.typed-projection-registry.v1\0");
@@ -392,7 +429,28 @@ mod tests {
         );
         assert!(
             registry
+                .project_memory_bound(TypedProjectionSource {
+                    type_url: "type.test",
+                    schema_version: 1,
+                    payload: b"value",
+                })
+                .unwrap()
+                .unwrap()
+                > b"value".len()
+        );
+        assert!(
+            registry
                 .project(TypedProjectionSource {
+                    type_url: "other",
+                    schema_version: 1,
+                    payload: b"value",
+                })
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            registry
+                .project_memory_bound(TypedProjectionSource {
                     type_url: "other",
                     schema_version: 1,
                     payload: b"value",

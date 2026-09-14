@@ -44,15 +44,16 @@ pub use source::{
 };
 pub use stream_encoder::{SegmentEncodeStats, SortedSegmentEncoder, maximum_encode_memory_bytes};
 pub use typed::{
-    EncodedTypedColumn, FiniteF64, ProjectedTypedRow, TypedColumnEncodingLimits, TypedColumnGroup,
-    TypedColumnGroupState, TypedColumnProjector, TypedColumnReadReceipt, TypedColumnReadResult,
-    TypedColumnSelection, TypedColumnStatistics, TypedColumnValue, TypedField,
-    TypedPhysicalCandidateReceipt, TypedPhysicalCandidateResult, TypedPredicate,
-    TypedPredicateAlgorithm, TypedPredicateAlgorithmKey, TypedPredicateBound, TypedPredicateGroup,
-    TypedPredicateGroupState, TypedPredicateOperator, TypedPredicateRegistry,
-    TypedPredicateScanReceipt, TypedPredicateScanRequest, TypedPredicateScanResult,
-    TypedProjectionRegistry, TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey,
-    TypedValueKind, decode_typed_column, encode_typed_column,
+    EncodedTypedColumn, FiniteF64, PhysicalCandidateKind, PhysicalIdVisitReceipt,
+    ProjectedTypedRow, TypedColumnEncodingLimits, TypedColumnGroup, TypedColumnGroupState,
+    TypedColumnProjector, TypedColumnReadReceipt, TypedColumnReadResult, TypedColumnSelection,
+    TypedColumnStatistics, TypedColumnValue, TypedField, TypedPhysicalCandidateReceipt,
+    TypedPhysicalCandidateResult, TypedPredicate, TypedPredicateAlgorithm,
+    TypedPredicateAlgorithmKey, TypedPredicateBound, TypedPredicateGroup, TypedPredicateGroupState,
+    TypedPredicateOperator, TypedPredicateRegistry, TypedPredicateScanReceipt,
+    TypedPredicateScanRequest, TypedPredicateScanResult, TypedProjectionRegistry,
+    TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey, TypedValueKind,
+    decode_typed_column, encode_typed_column,
 };
 
 #[cfg(test)]

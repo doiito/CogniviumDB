@@ -1,6 +1,6 @@
 use cognivium_common::positioned_io::PositionedReadReceipt;
 use cognivium_common::read_observer::{ReadOperationObserver, ReadOperationReceipt};
-use cognivium_common::{MemoryReservation, Result, StableError};
+use cognivium_common::{Deadline, MemoryReservation, Result, StableError};
 
 use crate::column_codec::CODEC_TYPED_STATISTICS;
 use crate::format_v3::TYPED_STATISTICS_COLUMN_ID;
@@ -19,6 +19,7 @@ pub struct TypedPredicateScanRequest {
     pub selection: TypedColumnSelection,
     pub predicate: TypedPredicate,
     pub max_candidate_rows: usize,
+    pub deadline: Option<Deadline>,
 }
 
 impl TypedPredicateScanRequest {
@@ -36,7 +37,13 @@ impl TypedPredicateScanRequest {
             selection,
             predicate,
             max_candidate_rows,
+            deadline: None,
         })
+    }
+
+    pub const fn with_deadline(mut self, deadline: Option<Deadline>) -> Self {
+        self.deadline = deadline;
+        self
     }
 }
 
@@ -118,6 +125,9 @@ pub(crate) fn scan_physical_predicate(
     let mut decode_memory = Vec::new();
     let mut matched_total = 0usize;
     for group in groups {
+        if let Some(deadline) = request.deadline {
+            deadline.check()?;
+        }
         receipt.groups_considered = receipt.groups_considered.saturating_add(1);
         if may_prune_group(
             source,
@@ -173,6 +183,11 @@ pub(crate) fn scan_physical_predicate(
             .try_reserve_exact(values.len().min(remaining))
             .map_err(|_| limit("typed predicate ordinal allocation failed"))?;
         for (ordinal, value) in values.iter().enumerate() {
+            if ordinal % 256 == 0 {
+                if let Some(deadline) = request.deadline {
+                    deadline.check()?;
+                }
+            }
             receipt.rows_tested = receipt.rows_tested.saturating_add(1);
             if codecs
                 .typed_predicates()

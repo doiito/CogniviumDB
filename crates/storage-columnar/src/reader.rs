@@ -557,6 +557,29 @@ impl SegmentReader {
         crate::typed::scan_physical_candidates(self, request)
     }
 
+    pub fn visit_typed_physical_candidates(
+        &self,
+        request: &crate::TypedPredicateScanRequest,
+        visitor: &mut dyn FnMut(
+            &cognivium_types::ResourceId,
+            crate::PhysicalCandidateKind,
+        ) -> Result<()>,
+    ) -> Result<crate::TypedPhysicalCandidateReceipt> {
+        crate::typed::visit_typed_physical_candidates(self, request, visitor)
+    }
+
+    pub fn visit_all_physical_resource_ids(
+        &self,
+        max_candidate_rows: usize,
+        deadline: Option<cognivium_common::Deadline>,
+        visitor: &mut dyn FnMut(
+            &cognivium_types::ResourceId,
+            crate::PhysicalCandidateKind,
+        ) -> Result<()>,
+    ) -> Result<crate::PhysicalIdVisitReceipt> {
+        crate::typed::visit_all_physical_resource_ids(self, max_candidate_rows, deadline, visitor)
+    }
+
     pub fn cursor(&self) -> SegmentCursor {
         SegmentCursor {
             reader: self.clone(),

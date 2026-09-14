@@ -23,6 +23,7 @@ mod snapshot;
 mod source_policy;
 pub use source_policy::RangeSourceMetrics;
 mod transaction;
+mod typed_scan;
 
 #[cfg(test)]
 mod deferred_open_bench;
@@ -57,6 +58,9 @@ pub use output_capacity::{
 use read_view::{FileReadView, PointReadCounters};
 pub use resources::StorageResources;
 use snapshot::LocalSnapshot;
+pub use typed_scan::{
+    LocalTypedSnapshot, TypedSnapshotScanReceipt, TypedSnapshotScanRequest, TypedSnapshotScanResult,
+};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct RunLevelMetrics {
