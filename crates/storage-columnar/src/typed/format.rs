@@ -1,0 +1,602 @@
+use std::collections::BTreeMap;
+
+use cognivium_common::{Result, StableError};
+
+use crate::{PhysicalRow, RowOperation};
+
+use super::{
+    EncodedTypedColumn, TypedColumnEncodingLimits, TypedColumnValue, TypedProjectionRegistry,
+    TypedProjectionSource, TypedValueKind, decode_typed_column, encode_typed_column,
+};
+
+const MAGIC: &[u8; 8] = b"CVTPPK01";
+const FOOTER_MAGIC: &[u8; 8] = b"CVTPPF01";
+const VERSION: u16 = 1;
+const HEADER_BYTES: usize = 64;
+const ENTRY_BYTES: usize = 96;
+const FOOTER_BYTES: usize = 44;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct FieldKey {
+    schema_id: u32,
+    schema_version: u16,
+    field_id: u32,
+}
+
+#[derive(Debug)]
+struct FieldBuilder {
+    generation: u64,
+    schema_digest: [u8; 32],
+    kind: TypedValueKind,
+    values: Vec<Option<TypedColumnValue>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DecodedProjectionColumn {
+    pub schema_id: u32,
+    pub schema_version: u16,
+    pub generation: u64,
+    pub schema_digest: [u8; 32],
+    pub field_id: u32,
+    pub kind: TypedValueKind,
+    pub values: Vec<Option<TypedColumnValue>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DecodedProjectionPack {
+    pub rows: usize,
+    pub schema_set_digest: [u8; 32],
+    pub columns: Vec<DecodedProjectionColumn>,
+}
+
+pub(crate) fn encode_projection_pack(
+    rows: &[PhysicalRow],
+    registry: &TypedProjectionRegistry,
+    max_fields: usize,
+    max_encoded_bytes: usize,
+) -> Result<Option<Vec<u8>>> {
+    if max_fields == 0 {
+        return Err(limit("typed projection pack limits are invalid"));
+    }
+    let mut builders = BTreeMap::<FieldKey, FieldBuilder>::new();
+    for (row_index, row) in rows.iter().enumerate() {
+        if row.operation == RowOperation::Delete {
+            continue;
+        }
+        let Some(schema) = registry.schema_for(&row.type_url, row.schema_version) else {
+            continue;
+        };
+        if builders.is_empty()
+            || !builders.keys().any(|key| {
+                key.schema_id == schema.schema_id && key.schema_version == schema.version
+            })
+        {
+            if builders.len().saturating_add(schema.fields.len()) > max_fields {
+                return Err(limit("typed projection field count exceeds its hard limit"));
+            }
+            for field in &schema.fields {
+                let mut values = Vec::new();
+                values
+                    .try_reserve_exact(rows.len())
+                    .map_err(|_| limit("typed projection row slots allocation failed"))?;
+                values.resize(rows.len(), None);
+                builders.insert(
+                    FieldKey {
+                        schema_id: schema.schema_id,
+                        schema_version: schema.version,
+                        field_id: field.field_id,
+                    },
+                    FieldBuilder {
+                        generation: schema.generation,
+                        schema_digest: schema.digest(),
+                        kind: field.kind,
+                        values,
+                    },
+                );
+            }
+        }
+        let projected = registry
+            .project(TypedProjectionSource {
+                type_url: &row.type_url,
+                schema_version: row.schema_version,
+                payload: &row.payload,
+            })?
+            .ok_or_else(|| corrupt("selected typed schema disappeared during projection"))?;
+        if projected.schema_digest != schema.digest() {
+            return Err(corrupt(
+                "typed projector returned a different schema digest",
+            ));
+        }
+        for (field, value) in schema.fields.iter().zip(projected.values) {
+            let key = FieldKey {
+                schema_id: schema.schema_id,
+                schema_version: schema.version,
+                field_id: field.field_id,
+            };
+            let builder = builders
+                .get_mut(&key)
+                .ok_or_else(|| corrupt("typed projection field builder is missing"))?;
+            builder.values[row_index] = value;
+        }
+    }
+    if builders.is_empty() {
+        return Ok(None);
+    }
+    if max_encoded_bytes < HEADER_BYTES + FOOTER_BYTES {
+        return Err(limit("typed projection pack byte limit is too small"));
+    }
+    let encoding_limits = TypedColumnEncodingLimits {
+        max_rows: rows.len().max(1),
+        max_value_bytes: max_encoded_bytes,
+        max_dictionary_entries: rows.len().max(1),
+        max_dictionary_bytes: max_encoded_bytes,
+        max_encoded_bytes,
+    };
+    let mut columns = Vec::new();
+    columns
+        .try_reserve_exact(builders.len())
+        .map_err(|_| limit("typed encoded column list allocation failed"))?;
+    for (key, builder) in builders {
+        let encoded = encode_typed_column(builder.kind, &builder.values, &encoding_limits)?;
+        columns.push((key, builder, encoded));
+    }
+    encode_pack(rows.len(), columns, max_encoded_bytes).map(Some)
+}
+
+fn encode_pack(
+    rows: usize,
+    columns: Vec<(FieldKey, FieldBuilder, EncodedTypedColumn)>,
+    maximum: usize,
+) -> Result<Vec<u8>> {
+    let directory_bytes = columns
+        .len()
+        .checked_mul(ENTRY_BYTES)
+        .ok_or_else(|| limit("typed pack directory size overflow"))?;
+    let data_start = HEADER_BYTES
+        .checked_add(directory_bytes)
+        .ok_or_else(|| limit("typed pack data offset overflow"))?;
+    let data_bytes = columns.iter().try_fold(0usize, |total, (_, _, column)| {
+        total
+            .checked_add(column.bytes.len())
+            .ok_or_else(|| limit("typed pack data size overflow"))
+    })?;
+    let total = data_start
+        .checked_add(data_bytes)
+        .and_then(|value| value.checked_add(FOOTER_BYTES))
+        .ok_or_else(|| limit("typed pack size overflow"))?;
+    if total > maximum || columns.len() > u32::MAX as usize {
+        return Err(limit("typed pack exceeds its encoded hard limit"));
+    }
+    let schema_set_digest = schema_set_digest(
+        columns
+            .iter()
+            .map(|(key, builder, _)| (key.schema_id, key.schema_version, builder.schema_digest)),
+    );
+    let mut header = [0_u8; HEADER_BYTES];
+    header[..8].copy_from_slice(MAGIC);
+    put_u16(&mut header, 8, VERSION);
+    put_u32(&mut header, 12, to_u32(rows)?);
+    put_u32(&mut header, 16, to_u32(columns.len())?);
+    header[20..52].copy_from_slice(&schema_set_digest);
+    put_u32(&mut header, 52, to_u32(directory_bytes)?);
+    let header_crc = cognivium_common::checksum::hash(&header[..56]);
+    put_u32(&mut header, 56, header_crc);
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(total)
+        .map_err(|_| limit("typed pack output allocation failed"))?;
+    bytes.extend_from_slice(&header);
+    let mut data_offset = data_start;
+    for (key, builder, column) in &columns {
+        let mut entry = [0_u8; ENTRY_BYTES];
+        put_u32(&mut entry, 0, key.schema_id);
+        put_u16(&mut entry, 4, key.schema_version);
+        entry[6] = builder.kind as u8;
+        put_u64(&mut entry, 8, builder.generation);
+        put_u32(&mut entry, 16, key.field_id);
+        entry[24..56].copy_from_slice(&builder.schema_digest);
+        put_u64(&mut entry, 56, to_u64(data_offset)?);
+        put_u64(&mut entry, 64, to_u64(column.bytes.len())?);
+        put_u64(&mut entry, 72, to_u64(column.logical_value_bytes)?);
+        put_u32(&mut entry, 80, column.crc32);
+        put_u32(&mut entry, 84, column.decoded_crc32);
+        entry[88..].copy_from_slice(&column.digest[..8]);
+        bytes.extend_from_slice(&entry);
+        data_offset = data_offset
+            .checked_add(column.bytes.len())
+            .ok_or_else(|| limit("typed pack column offset overflow"))?;
+    }
+    for (_, _, column) in columns {
+        bytes.extend_from_slice(&column.bytes);
+    }
+    let digest = *blake3::hash(&bytes).as_bytes();
+    bytes.extend_from_slice(FOOTER_MAGIC);
+    bytes.extend_from_slice(&digest);
+    let footer_crc = cognivium_common::checksum::hash(&bytes[total - FOOTER_BYTES..]);
+    bytes.extend_from_slice(&footer_crc.to_le_bytes());
+    debug_assert_eq!(bytes.len(), total);
+    Ok(bytes)
+}
+
+pub(crate) fn decode_projection_pack(
+    bytes: &[u8],
+    maximum_rows: usize,
+    maximum_fields: usize,
+    maximum_bytes: usize,
+) -> Result<DecodedProjectionPack> {
+    if bytes.len() < HEADER_BYTES + FOOTER_BYTES || bytes.len() > maximum_bytes {
+        return Err(corrupt("typed projection pack envelope length is invalid"));
+    }
+    let header = &bytes[..HEADER_BYTES];
+    if &header[..8] != MAGIC
+        || read_u16(header, 8)? != VERSION
+        || read_u16(header, 10)? != 0
+        || read_u32(header, 56)? != cognivium_common::checksum::hash(&header[..56])
+        || read_u32(header, 60)? != 0
+    {
+        return Err(corrupt("typed projection pack header is invalid"));
+    }
+    let rows = to_usize(read_u32(header, 12)?.into())?;
+    let count = to_usize(read_u32(header, 16)?.into())?;
+    let expected_schema_set: [u8; 32] = header[20..52].try_into().unwrap();
+    let directory_bytes = to_usize(read_u32(header, 52)?.into())?;
+    if rows == 0
+        || rows > maximum_rows
+        || count == 0
+        || count > maximum_fields
+        || directory_bytes != count.saturating_mul(ENTRY_BYTES)
+    {
+        return Err(corrupt(
+            "typed projection pack counts exceed configured limits",
+        ));
+    }
+    let data_start = HEADER_BYTES
+        .checked_add(directory_bytes)
+        .filter(|start| *start <= bytes.len() - FOOTER_BYTES)
+        .ok_or_else(|| corrupt("typed projection pack directory is truncated"))?;
+    let footer_start = bytes.len() - FOOTER_BYTES;
+    let footer = &bytes[footer_start..];
+    if &footer[..8] != FOOTER_MAGIC
+        || cognivium_common::checksum::hash(&footer[..40]) != read_u32(footer, 40)?
+        || blake3::hash(&bytes[..footer_start]).as_bytes() != &footer[8..40]
+    {
+        return Err(corrupt("typed projection pack footer or digest is invalid"));
+    }
+    let column_limits = TypedColumnEncodingLimits {
+        max_rows: rows,
+        max_value_bytes: maximum_bytes,
+        max_dictionary_entries: rows,
+        max_dictionary_bytes: maximum_bytes,
+        max_encoded_bytes: maximum_bytes,
+    };
+    let mut columns = Vec::new();
+    columns
+        .try_reserve_exact(count)
+        .map_err(|_| limit("typed projection decoded directory allocation failed"))?;
+    let mut expected_offset = data_start;
+    let mut prior = None;
+    let mut schema_identities = BTreeMap::new();
+    let mut schema_entries = Vec::new();
+    schema_entries
+        .try_reserve_exact(count)
+        .map_err(|_| limit("typed schema digest allocation failed"))?;
+    for index in 0..count {
+        let entry = &bytes[HEADER_BYTES + index * ENTRY_BYTES..][..ENTRY_BYTES];
+        let schema_id = read_u32(entry, 0)?;
+        let schema_version = read_u16(entry, 4)?;
+        let kind = TypedValueKind::from_tag(entry[6])?;
+        let generation = read_u64(entry, 8)?;
+        let field_id = read_u32(entry, 16)?;
+        let schema_digest: [u8; 32] = entry[24..56].try_into().unwrap();
+        let offset = to_usize(read_u64(entry, 56)?)?;
+        let length = to_usize(read_u64(entry, 64)?)?;
+        let logical_bytes = to_usize(read_u64(entry, 72)?)?;
+        let crc32 = read_u32(entry, 80)?;
+        let decoded_crc32 = read_u32(entry, 84)?;
+        let digest_prefix = &entry[88..96];
+        let key = (schema_id, schema_version, field_id);
+        if schema_id == 0
+            || schema_version == 0
+            || generation == 0
+            || field_id == 0
+            || entry[7] != 0
+            || entry[20..24] != [0; 4]
+            || prior.is_some_and(|prior| prior >= key)
+            || offset != expected_offset
+        {
+            return Err(corrupt("typed projection directory entry is non-canonical"));
+        }
+        match schema_identities.entry((schema_id, schema_version)) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((generation, schema_digest));
+            }
+            std::collections::btree_map::Entry::Occupied(entry)
+                if *entry.get() != (generation, schema_digest) =>
+            {
+                return Err(corrupt(
+                    "typed projection fields disagree on schema identity",
+                ));
+            }
+            std::collections::btree_map::Entry::Occupied(_) => {}
+        }
+        let end = offset
+            .checked_add(length)
+            .filter(|end| *end <= footer_start)
+            .ok_or_else(|| corrupt("typed projection column range is invalid"))?;
+        let encoded = &bytes[offset..end];
+        let inner_digest_start = encoded
+            .len()
+            .checked_sub(FOOTER_BYTES - 8)
+            .ok_or_else(|| corrupt("typed projection inner footer is truncated"))?;
+        if cognivium_common::checksum::hash(encoded) != crc32
+            || &encoded[inner_digest_start..inner_digest_start + 8] != digest_prefix
+        {
+            return Err(corrupt("typed projection column checksum is invalid"));
+        }
+        let values = decode_typed_column(encoded, &column_limits)?;
+        if values.len() != rows
+            || values
+                .iter()
+                .filter_map(Option::as_ref)
+                .any(|value| value.kind() != kind)
+            || decoded_value_bytes(&values)? != logical_bytes
+            || decoded_crc(encoded)? != decoded_crc32
+        {
+            return Err(corrupt(
+                "typed projection column declarations are inconsistent",
+            ));
+        }
+        columns.push(DecodedProjectionColumn {
+            schema_id,
+            schema_version,
+            generation,
+            schema_digest,
+            field_id,
+            kind,
+            values,
+        });
+        schema_entries.push((schema_id, schema_version, schema_digest));
+        prior = Some(key);
+        expected_offset = end;
+    }
+    if expected_offset != footer_start
+        || schema_set_digest(schema_entries.into_iter()) != expected_schema_set
+    {
+        return Err(corrupt(
+            "typed projection pack coverage or schema digest is invalid",
+        ));
+    }
+    Ok(DecodedProjectionPack {
+        rows,
+        schema_set_digest: expected_schema_set,
+        columns,
+    })
+}
+
+fn schema_set_digest(entries: impl Iterator<Item = (u32, u16, [u8; 32])>) -> [u8; 32] {
+    let mut unique = BTreeMap::new();
+    for (id, version, digest) in entries {
+        unique.insert((id, version), digest);
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"cognivium.typed-projection-pack.schemas.v1\0");
+    hasher.update(&(unique.len() as u32).to_le_bytes());
+    for ((id, version), digest) in unique {
+        hasher.update(&id.to_le_bytes());
+        hasher.update(&version.to_le_bytes());
+        hasher.update(&digest);
+    }
+    *hasher.finalize().as_bytes()
+}
+
+fn decoded_value_bytes(values: &[Option<TypedColumnValue>]) -> Result<usize> {
+    values
+        .iter()
+        .filter_map(Option::as_ref)
+        .try_fold(0usize, |total, value| {
+            total
+                .checked_add(value.value_bytes())
+                .ok_or_else(|| corrupt("typed decoded logical bytes overflow"))
+        })
+}
+
+fn decoded_crc(encoded: &[u8]) -> Result<u32> {
+    // The inner encoding binds this value at a stable header offset. Full
+    // decode above has already recomputed and verified it.
+    read_u32(encoded, 44)
+}
+
+fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
+    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> Result<u16> {
+    bytes
+        .get(offset..offset + 2)
+        .map(|value| u16::from_le_bytes(value.try_into().unwrap()))
+        .ok_or_else(|| corrupt("typed projection integer is truncated"))
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Result<u32> {
+    bytes
+        .get(offset..offset + 4)
+        .map(|value| u32::from_le_bytes(value.try_into().unwrap()))
+        .ok_or_else(|| corrupt("typed projection integer is truncated"))
+}
+
+fn read_u64(bytes: &[u8], offset: usize) -> Result<u64> {
+    bytes
+        .get(offset..offset + 8)
+        .map(|value| u64::from_le_bytes(value.try_into().unwrap()))
+        .ok_or_else(|| corrupt("typed projection integer is truncated"))
+}
+
+fn to_u32(value: usize) -> Result<u32> {
+    u32::try_from(value).map_err(|_| limit("typed projection integer exceeds u32"))
+}
+
+fn to_u64(value: usize) -> Result<u64> {
+    u64::try_from(value).map_err(|_| limit("typed projection integer exceeds u64"))
+}
+
+fn to_usize(value: u64) -> Result<usize> {
+    usize::try_from(value).map_err(|_| corrupt("typed projection integer exceeds address space"))
+}
+
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("TYPED_COLUMN_CORRUPT", message)
+}
+
+fn limit(message: impl Into<String>) -> StableError {
+    StableError::new("TYPED_COLUMN_LIMIT", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cognivium_types::{CommitSeq, ResourceId};
+
+    use super::*;
+    use crate::{TypedColumnProjector, TypedField, TypedProjectionSchema, TypedProjectorKey};
+
+    #[derive(Debug)]
+    struct Projector;
+
+    impl TypedColumnProjector for Projector {
+        fn key(&self) -> TypedProjectorKey {
+            TypedProjectorKey::new(9, 1)
+        }
+
+        fn project(
+            &self,
+            source: TypedProjectionSource<'_>,
+            _: &TypedProjectionSchema,
+            output: &mut Vec<Option<TypedColumnValue>>,
+        ) -> Result<()> {
+            output.push(Some(TypedColumnValue::Utf8String(
+                String::from_utf8(source.payload.to_vec()).unwrap(),
+            )));
+            output.push(Some(TypedColumnValue::UnsignedInteger(
+                source.schema_version.into(),
+            )));
+            Ok(())
+        }
+    }
+
+    fn registry() -> TypedProjectionRegistry {
+        let mut registry = TypedProjectionRegistry::new();
+        registry.register_projector(Arc::new(Projector)).unwrap();
+        registry
+            .register_schema(
+                TypedProjectionSchema::new(
+                    4,
+                    1,
+                    3,
+                    TypedProjectorKey::new(9, 1),
+                    "typed.test",
+                    1,
+                    1,
+                    vec![
+                        TypedField {
+                            field_id: 1,
+                            name: "name".into(),
+                            kind: TypedValueKind::Utf8String,
+                            nullable: false,
+                            max_value_bytes: 32,
+                        },
+                        TypedField {
+                            field_id: 2,
+                            name: "version".into(),
+                            kind: TypedValueKind::UnsignedInteger,
+                            nullable: false,
+                            max_value_bytes: 8,
+                        },
+                    ],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        registry
+    }
+
+    fn row(id: &str, operation: RowOperation, payload: &[u8]) -> PhysicalRow {
+        PhysicalRow {
+            resource_id: ResourceId::parse(id).unwrap(),
+            commit_seq: CommitSeq(1),
+            type_url: "typed.test".into(),
+            schema_version: 1,
+            operation,
+            payload: payload.to_vec(),
+        }
+    }
+
+    #[test]
+    fn mixed_put_delete_rows_keep_physical_ordinal_alignment() {
+        let rows = vec![
+            row("a", RowOperation::Put, b"alpha"),
+            row("b", RowOperation::Delete, b""),
+            row("c", RowOperation::Put, b"gamma"),
+        ];
+        let encoded = encode_projection_pack(&rows, &registry(), 16, 1_000_000)
+            .unwrap()
+            .unwrap();
+        let decoded = decode_projection_pack(&encoded, 10, 16, 1_000_000).unwrap();
+        assert_eq!(decoded.rows, 3);
+        assert_eq!(decoded.columns.len(), 2);
+        assert_eq!(
+            decoded.columns[0].values,
+            vec![
+                Some(TypedColumnValue::Utf8String("alpha".into())),
+                None,
+                Some(TypedColumnValue::Utf8String("gamma".into()))
+            ]
+        );
+    }
+
+    #[test]
+    fn pack_is_deterministic_and_all_integrity_layers_fail_closed() {
+        let rows = vec![row("a", RowOperation::Put, b"alpha")];
+        let first = encode_projection_pack(&rows, &registry(), 16, 1_000_000)
+            .unwrap()
+            .unwrap();
+        let second = encode_projection_pack(&rows, &registry(), 16, 1_000_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first, second);
+        let mut damaged = first;
+        damaged[HEADER_BYTES + ENTRY_BYTES + 8] ^= 1;
+        assert_eq!(
+            decode_projection_pack(&damaged, 10, 16, 1_000_000)
+                .unwrap_err()
+                .code,
+            "TYPED_COLUMN_CORRUPT"
+        );
+
+        let mut non_canonical = second;
+        non_canonical[HEADER_BYTES + 7] = 1;
+        reseal(&mut non_canonical);
+        assert_eq!(
+            decode_projection_pack(&non_canonical, 10, 16, 1_000_000)
+                .unwrap_err()
+                .code,
+            "TYPED_COLUMN_CORRUPT"
+        );
+    }
+
+    fn reseal(bytes: &mut [u8]) {
+        let footer_start = bytes.len() - FOOTER_BYTES;
+        let digest = blake3::hash(&bytes[..footer_start]);
+        bytes[footer_start + 8..footer_start + 40].copy_from_slice(digest.as_bytes());
+        let footer_crc = cognivium_common::checksum::hash(&bytes[footer_start..footer_start + 40]);
+        put_u32(bytes, footer_start + 40, footer_crc);
+    }
+}

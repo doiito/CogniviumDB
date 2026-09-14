@@ -397,7 +397,7 @@ fn minor1_metadata_prefix_length_is_crc_bound_and_shape_verified() {
     }
 
     let mut unsupported = bytes.clone();
-    unsupported[74..76].copy_from_slice(&2u16.to_le_bytes());
+    unsupported[74..76].copy_from_slice(&3u16.to_le_bytes());
     assert_eq!(
         open_deferred(
             Arc::new(CountingSource::new(unsupported.clone())),

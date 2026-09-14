@@ -17,6 +17,7 @@ pub const CODEC_BITMAP: u16 = 5;
 pub const CODEC_U64_OFFSETS: u16 = 6;
 pub const CODEC_PAGED_BYTES: u16 = 7;
 pub const CODEC_MEMBERSHIP: u16 = 8;
+pub const CODEC_TYPED_PROJECTION_PACK: u16 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnCodecCapability {
@@ -83,6 +84,10 @@ impl ColumnCodecRegistry {
             (CODEC_U64_OFFSETS, ColumnCodecCapability::Offset),
             (CODEC_PAGED_BYTES, ColumnCodecCapability::PagedBytes),
             (CODEC_MEMBERSHIP, ColumnCodecCapability::Extension),
+            (
+                CODEC_TYPED_PROJECTION_PACK,
+                ColumnCodecCapability::Extension,
+            ),
         ] {
             registry
                 .register(Arc::new(BuiltinCodec { id, capability }))

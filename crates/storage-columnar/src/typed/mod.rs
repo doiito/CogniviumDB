@@ -1,6 +1,9 @@
 mod contract;
 mod encoding;
+mod format;
 mod registry;
+
+pub(crate) use format::{DecodedProjectionPack, decode_projection_pack, encode_projection_pack};
 
 pub use contract::{
     FiniteF64, ProjectedTypedRow, TypedColumnProjector, TypedColumnValue, TypedField,

@@ -28,9 +28,10 @@ impl TypedProjectionRegistry {
         if self.projectors.len() >= MAX_PROJECTORS {
             return Err(invalid("typed projector registry exceeds its hard limit"));
         }
-        if self.projectors.insert(key, projector).is_some() {
+        if self.projectors.contains_key(&key) {
             return Err(invalid("typed projector identity is already registered"));
         }
+        self.projectors.insert(key, projector);
         Ok(())
     }
 
@@ -40,6 +41,10 @@ impl TypedProjectionRegistry {
         }
         if !self.projectors.contains_key(&schema.projector) {
             return Err(invalid("typed schema references an unregistered projector"));
+        }
+        let key = (schema.schema_id, schema.version);
+        if self.schemas.contains_key(&key) {
+            return Err(invalid("typed schema identity is already registered"));
         }
         if self.schemas.values().any(|current| {
             current.type_url == schema.type_url
@@ -52,10 +57,7 @@ impl TypedProjectionRegistry {
         }) {
             return Err(invalid("typed schema source ranges overlap"));
         }
-        let key = (schema.schema_id, schema.version);
-        if self.schemas.insert(key, Arc::new(schema)).is_some() {
-            return Err(invalid("typed schema identity is already registered"));
-        }
+        self.schemas.insert(key, Arc::new(schema));
         Ok(())
     }
 
@@ -197,6 +199,39 @@ mod tests {
             first.register_schema(schema((2, 3))).unwrap_err().code,
             "INVALID_TYPED_PROJECTION"
         );
+        assert_eq!(first.digest(), digest);
+
+        assert_eq!(
+            first
+                .register_projector(Arc::new(Projector))
+                .unwrap_err()
+                .code,
+            "INVALID_TYPED_PROJECTION"
+        );
+        assert_eq!(first.digest(), digest);
+
+        let duplicate_identity = TypedProjectionSchema::new(
+            1,
+            1,
+            2,
+            TypedProjectorKey::new(7, 1),
+            "different.type",
+            8,
+            8,
+            vec![TypedField {
+                field_id: 1,
+                name: "other".into(),
+                kind: TypedValueKind::Utf8String,
+                nullable: false,
+                max_value_bytes: 16,
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            first.register_schema(duplicate_identity).unwrap_err().code,
+            "INVALID_TYPED_PROJECTION"
+        );
+        assert_eq!(first.digest(), digest);
     }
 
     #[test]

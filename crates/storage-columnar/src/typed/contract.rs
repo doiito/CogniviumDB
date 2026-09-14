@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 use cognivium_common::{Result, StableError};
 
@@ -61,10 +62,6 @@ impl FiniteF64 {
             return Err(invalid("typed floating value must be finite"));
         }
         Ok(Self(value.to_bits()))
-    }
-
-    pub const fn from_bits_unchecked(bits: u64) -> Self {
-        Self(bits)
     }
 
     pub const fn bits(self) -> u64 {
@@ -216,15 +213,17 @@ impl TypedProjectionSchema {
             ));
         }
         let mut previous = 0_u32;
+        let mut names = BTreeSet::new();
         for field in &self.fields {
             if field.field_id == 0
                 || field.field_id <= previous
                 || field.name.trim().is_empty()
                 || field.name.len() > MAX_TYPED_FIELD_NAME_BYTES
                 || field.max_value_bytes == 0
+                || !names.insert(field.name.as_str())
             {
                 return Err(invalid(
-                    "typed fields must have ordered unique IDs and valid bounds",
+                    "typed fields must have ordered unique IDs, unique names and valid bounds",
                 ));
             }
             previous = field.field_id;
@@ -291,4 +290,35 @@ pub(crate) fn invalid(message: impl Into<String>) -> StableError {
 
 pub(crate) fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("TYPED_COLUMN_CORRUPT", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(id: u32, name: &str) -> TypedField {
+        TypedField {
+            field_id: id,
+            name: name.into(),
+            kind: TypedValueKind::Utf8String,
+            nullable: true,
+            max_value_bytes: 32,
+        }
+    }
+
+    #[test]
+    fn schema_rejects_duplicate_names_even_when_ids_are_distinct() {
+        let error = TypedProjectionSchema::new(
+            1,
+            1,
+            1,
+            TypedProjectorKey::new(1, 1),
+            "typed.test",
+            1,
+            1,
+            vec![field(1, "same"), field(2, "same")],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "INVALID_TYPED_PROJECTION");
+    }
 }
