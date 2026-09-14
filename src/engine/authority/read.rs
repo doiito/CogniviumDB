@@ -350,6 +350,15 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
         self.get(tenant, id)?.ok_or(Error::NotFound)
     }
 
+    fn deletion_record(&self, tenant: &str, id: &str) -> Result<DeletionRecord> {
+        let row = self
+            .objects
+            .get_row(&super::super::deletion_ledger::format::key(tenant, id))
+            .map_err(storage_error)?
+            .ok_or(Error::NotFound)?;
+        super::super::deletion_ledger::format::decode(&row, tenant, id)
+    }
+
     fn resources(
         &self,
         tenant: &str,

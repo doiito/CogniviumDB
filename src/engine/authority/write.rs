@@ -128,6 +128,19 @@ pub(in crate::engine) fn append_projection(
             IntegrationOperation::ApplyArtifactRetention { application } => {
                 append_artifact_retention(record, application, seq, authority, mutations)?;
             }
+            IntegrationOperation::ApplyDeletionRevision { application } => {
+                let previous = authority
+                    .deletion_record(&record.tenant_id, &application.record.deletion_id)?;
+                super::super::deletion_ledger::revision::validate_transition(
+                    &record.tenant_id,
+                    seq,
+                    application,
+                    &previous,
+                )?;
+                mutations.push(super::super::deletion_ledger::format::mutation(
+                    &application.record,
+                )?);
+            }
             _ => {}
         },
     }

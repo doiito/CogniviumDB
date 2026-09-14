@@ -32,7 +32,7 @@ Deletion Ledger精确读接口及 C ABI v1.4 operation 16/17 已同步。指标�
 
 ~~~text
 cargo test --workspace --all-targets --all-features
-结果：通过；主库 198 passed、2 ignored，workspace 其余 suite 全通过；需要专用持久介质的性能型用例未冒充执行结果。
+结果：通过；主库 199 passed、2 ignored，workspace 其余 suite 全通过；需要专用持久介质的性能型用例未冒充执行结果。
 
 cargo test -p cogniviumdb --lib \
   engine::retention_runtime::tests::persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second_open
@@ -50,6 +50,8 @@ cargo test -p cogniviumdb --lib \
 - forged Evidence preflight 测试在任何 State/statistics/history 修改前失败；
 - Deletion target digest按Artifact/Chunk/Claim流式生成，乱序、重复、跨tenant及伪造record在mutation前失败；
 - revision 1仅确认logical_visibility，其余六域保持pending且`complete=false`，精确点查跨重启保持同一ID和摘要；
+- 内部durable revision operation在固定Storage head精确读取previous，以expected revision/commit做CAS并复用
+  共通successor内核；测试provider生成的revision 2通过真实WAL、重启和备份恢复且不能回退或替换旧proof；
 - Catalog引用的Retention不可变制品进入同一一致备份；新目录恢复后runtime保持Active、due集合一致，Deletion
   ID/digest/commit/obligations逐字段相同，Artifact/Chunk/Claim不会复活；
 - 同 sequence 两个 Resource tombstone 的索引批次按稳定 ID 顺序完整生成。

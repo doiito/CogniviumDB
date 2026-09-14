@@ -76,6 +76,14 @@ pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
     /// projection uses this to close the exact predecessor before replacement.
     fn resource_version(&self, tenant: &str, id: &str) -> Result<ResourceObject>;
 
+    /// Resolves the latest durable Deletion Ledger revision at this fixed
+    /// snapshot. Implementations must verify physical and logical identity.
+    fn deletion_record(&self, _tenant: &str, _id: &str) -> Result<DeletionRecord> {
+        Err(Error::Conflict(
+            "authority provider does not expose deletion ledger records".into(),
+        ))
+    }
+
     fn resources(
         &self,
         tenant: &str,

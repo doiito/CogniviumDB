@@ -828,6 +828,17 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
         IntegrationOperation::ApplyArtifactRetention { application } => {
             retention::apply(state, &record.tenant_id, record.commit_seq, application)?
         }
+        IntegrationOperation::ApplyDeletionRevision { application } => {
+            deletion_ledger::revision::validate_shape(
+                &record.tenant_id,
+                record.commit_seq,
+                application,
+            )?;
+            (
+                application.record.deletion_id.clone(),
+                application.record.revision,
+            )
+        }
         IntegrationOperation::UpsertMemory { memory }
         | IntegrationOperation::DeleteMemory { memory } => {
             validate_owned(&record.tenant_id, &memory.tenant_id, &memory.id)?;

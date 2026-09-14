@@ -250,6 +250,9 @@ impl DeletionRecord {
                 (DeletionObligationState::Pending, None) => {}
                 (DeletionObligationState::Acknowledged, Some(proof)) => {
                     validate_proof(&self.intent, obligation.domain, proof)?;
+                    if proof.through_commit_seq > self.revision_commit_seq {
+                        return Err(invalid("deletion proof is newer than its durable revision"));
+                    }
                 }
                 _ => {
                     return Err(invalid("deletion obligation state and proof disagree"));
@@ -275,6 +278,98 @@ impl DeletionRecord {
                     && obligation.proof.is_some()
             })
     }
+}
+
+/// Builds one canonical successor by acknowledging exactly one pending domain.
+///
+/// Physical evidence must already have been verified by the domain provider;
+/// this pure kernel enforces the shared durable state-machine invariants.
+pub fn acknowledge_domain(
+    previous: &DeletionRecord,
+    revision_commit_seq: u64,
+    domain: DeletionDomain,
+    proof: DeletionProof,
+) -> Result<DeletionRecord> {
+    previous.validate()?;
+    if domain == DeletionDomain::LogicalVisibility
+        || revision_commit_seq <= previous.revision_commit_seq
+        || proof.through_commit_seq > revision_commit_seq
+    {
+        return Err(invalid("deletion acknowledgement boundary is invalid"));
+    }
+    validate_proof(&previous.intent, domain, &proof)?;
+    let revision = previous
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| invalid("deletion revision exhausted"))?;
+    let mut next = previous.clone();
+    let obligation = next
+        .obligations
+        .iter_mut()
+        .find(|obligation| obligation.domain == domain)
+        .ok_or_else(|| invalid("deletion acknowledgement domain is missing"))?;
+    if obligation.state != DeletionObligationState::Pending || obligation.proof.is_some() {
+        return Err(invalid("deletion acknowledgement domain is not pending"));
+    }
+    obligation.state = DeletionObligationState::Acknowledged;
+    obligation.proof = Some(proof);
+    next.revision = revision;
+    next.revision_commit_seq = revision_commit_seq;
+    validate_successor(previous, &next)?;
+    Ok(next)
+}
+
+/// Validates a single-domain, append-only revision transition.
+pub fn validate_successor(previous: &DeletionRecord, next: &DeletionRecord) -> Result<()> {
+    previous.validate()?;
+    next.validate()?;
+    if next.format_version != previous.format_version
+        || next.deletion_id != previous.deletion_id
+        || next.intent != previous.intent
+        || next.hold != previous.hold
+        || next.revision
+            != previous
+                .revision
+                .checked_add(1)
+                .ok_or_else(|| invalid("deletion revision exhausted"))?
+        || next.revision_commit_seq <= previous.revision_commit_seq
+    {
+        return Err(invalid(
+            "deletion successor identity or sequence is invalid",
+        ));
+    }
+    let mut acknowledgements = 0_u8;
+    for (before, after) in previous.obligations.iter().zip(&next.obligations) {
+        if before.domain != after.domain {
+            return Err(invalid("deletion successor domain order changed"));
+        }
+        match (before.state, after.state) {
+            (DeletionObligationState::Pending, DeletionObligationState::Pending) => {
+                if before != after {
+                    return Err(invalid("pending deletion obligation changed"));
+                }
+            }
+            (DeletionObligationState::Pending, DeletionObligationState::Acknowledged) => {
+                acknowledgements = acknowledgements
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("deletion acknowledgement count overflow"))?;
+            }
+            (DeletionObligationState::Acknowledged, DeletionObligationState::Acknowledged) => {
+                if before != after {
+                    return Err(invalid("acknowledged deletion proof changed"));
+                }
+            }
+            (DeletionObligationState::Acknowledged, DeletionObligationState::Pending) => {
+                return Err(invalid("acknowledged deletion obligation regressed"));
+            }
+        }
+    }
+    if acknowledgements != 1 {
+        return Err(invalid(
+            "deletion successor must acknowledge exactly one domain",
+        ));
+    }
+    Ok(())
 }
 
 pub fn validate_deletion_id(value: &str) -> Result<()> {
@@ -573,5 +668,91 @@ mod tests {
         let mut value = record();
         value.intent.targets.chunks = MAX_DELETION_TARGETS;
         assert!(value.validate().is_err());
+    }
+
+    #[test]
+    fn successor_acknowledges_one_domain_without_mutating_history() {
+        let previous = record();
+        let proof = DeletionProof {
+            kind: DeletionProofKind::CacheEpoch,
+            through_commit_seq: 12,
+            provider: "test.cache.v1".into(),
+            digest: Digest::blake3(b"cache-proof"),
+        };
+        let next = acknowledge_domain(&previous, 13, DeletionDomain::Cache, proof.clone()).unwrap();
+        assert_eq!(next.revision, 2);
+        assert_eq!(next.revision_commit_seq, 13);
+        assert_eq!(previous.revision, 1);
+        assert_eq!(
+            next.obligations
+                .iter()
+                .find(|item| item.domain == DeletionDomain::Cache)
+                .unwrap()
+                .proof
+                .as_ref(),
+            Some(&proof)
+        );
+        assert!(validate_successor(&previous, &next).is_ok());
+        assert!(!next.is_complete());
+    }
+
+    #[test]
+    fn successor_rejects_future_multi_domain_regression_and_identity_drift() {
+        let previous = record();
+        let cache = DeletionProof {
+            kind: DeletionProofKind::CacheEpoch,
+            through_commit_seq: 13,
+            provider: "test.cache.v1".into(),
+            digest: Digest::blake3(b"cache-proof"),
+        };
+        assert!(acknowledge_domain(&previous, 12, DeletionDomain::Cache, cache.clone()).is_err());
+        assert!(
+            acknowledge_domain(
+                &previous,
+                13,
+                DeletionDomain::LogicalVisibility,
+                cache.clone()
+            )
+            .is_err()
+        );
+
+        let next = acknowledge_domain(&previous, 13, DeletionDomain::Cache, cache).unwrap();
+        let mut drifted = next.clone();
+        drifted.intent.artifact.retention_class.push_str("-forged");
+        drifted.deletion_id = deletion_id(&drifted.intent);
+        assert!(validate_successor(&previous, &drifted).is_err());
+
+        let mut multiple = next.clone();
+        let authority = multiple
+            .obligations
+            .iter_mut()
+            .find(|item| item.domain == DeletionDomain::AuthorityStorage)
+            .unwrap();
+        authority.state = DeletionObligationState::Acknowledged;
+        authority.proof = Some(DeletionProof {
+            kind: DeletionProofKind::CompactionCoverage,
+            through_commit_seq: 12,
+            provider: "test.storage.v1".into(),
+            digest: Digest::blake3(b"storage-proof"),
+        });
+        assert!(validate_successor(&previous, &multiple).is_err());
+
+        let mut regressed = next.clone();
+        let logical = regressed.obligations.last_mut().unwrap();
+        logical.state = DeletionObligationState::Pending;
+        logical.proof = None;
+        assert!(validate_successor(&previous, &regressed).is_err());
+
+        let mut future = next;
+        future
+            .obligations
+            .iter_mut()
+            .find(|item| item.domain == DeletionDomain::Cache)
+            .unwrap()
+            .proof
+            .as_mut()
+            .unwrap()
+            .through_commit_seq = 14;
+        assert!(future.validate().is_err());
     }
 }

@@ -15,7 +15,7 @@ struct StoredDeletionRecord {
     record: DeletionRecord,
 }
 
-pub(super) fn key(tenant: &str, deletion_id: &str) -> ResourceId {
+pub(in crate::engine) fn key(tenant: &str, deletion_id: &str) -> ResourceId {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"cognivium.deletion.storage-key.v1\0");
     hash_field(&mut hasher, tenant);
@@ -38,7 +38,11 @@ pub(in crate::engine) fn mutation(record: &DeletionRecord) -> Result<Mutation> {
     })
 }
 
-pub(super) fn decode(row: &SnapshotRow, tenant: &str, deletion_id: &str) -> Result<DeletionRecord> {
+pub(in crate::engine) fn decode(
+    row: &SnapshotRow,
+    tenant: &str,
+    deletion_id: &str,
+) -> Result<DeletionRecord> {
     let stored: StoredDeletionRecord = serde_json::from_slice(&row.payload)
         .map_err(|error| corrupt_message(format!("deletion ledger JSON is invalid: {error}")))?;
     stored.record.validate().map_err(integration_corruption)?;

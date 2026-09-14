@@ -460,6 +460,15 @@ pub struct ArtifactRetentionApplication {
     pub reason: String,
 }
 
+/// Internal-only durable application produced after a domain-specific proof
+/// provider has verified one deletion obligation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeletionRevisionApplication {
+    pub expected_revision: u64,
+    pub expected_revision_commit_seq: u64,
+    pub record: DeletionRecord,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IntegrationOperation {
@@ -471,6 +480,9 @@ pub enum IntegrationOperation {
     },
     ApplyArtifactRetention {
         application: Box<ArtifactRetentionApplication>,
+    },
+    ApplyDeletionRevision {
+        application: Box<DeletionRevisionApplication>,
     },
     UpsertMemory {
         memory: MemoryRecord,

@@ -4,6 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cognivium_common::{Deadline, Digest, ResourceBudget, SharedMemoryBudget};
+use cognivium_deletion_api::{
+    DeletionDomain, DeletionProof, DeletionProofKind, acknowledge_domain,
+};
 use cognivium_external_sort::{DuplicatePolicy, ScratchLimits, ScratchRoot, SortPolicy};
 use cognivium_index_api::{
     ArtifactKey, ArtifactManifestSeed, ArtifactStore, FormatVersion, IndexWatermark,
@@ -42,7 +45,8 @@ use crate::engine::authority::{AuthorityReadSnapshot, AuthorityRepository};
 use crate::engine::retention_projection::profile::profile_authority_retention_sources;
 use crate::engine::{Database, DatabaseConfig};
 use crate::model::{
-    ArtifactRetentionReapRequest, IntegrationOperation, ResourcePayload, ResourceWriteRequest,
+    ArtifactRetentionReapRequest, DeletionRevisionApplication, IntegrationOperation,
+    ResourcePayload, ResourceWriteRequest,
 };
 
 use super::{ActiveRetentionRuntime, RetentionRuntimeConfig};
@@ -651,6 +655,43 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         db.deletion_record("another-tenant", &deletion_id),
         Err(crate::Error::NotFound)
     ));
+    let deletion = acknowledge_domain(
+        &deletion,
+        9,
+        DeletionDomain::Cache,
+        DeletionProof {
+            kind: DeletionProofKind::CacheEpoch,
+            through_commit_seq: 8,
+            provider: "test.cache.v1".into(),
+            digest: Digest::blake3(b"verified test cache epoch"),
+        },
+    )
+    .unwrap();
+    {
+        let _guard = db.lock_commit().unwrap();
+        let committed = db
+            .commit_integration(
+                "tenant",
+                "deletion-revision-test-provider",
+                IntegrationOperation::ApplyDeletionRevision {
+                    application: Box::new(DeletionRevisionApplication {
+                        expected_revision: 1,
+                        expected_revision_commit_seq: 8,
+                        record: deletion.clone(),
+                    }),
+                },
+                "deletion.reconcile.test",
+                "",
+                &deletion_id,
+                deletion.revision,
+            )
+            .unwrap();
+        assert_eq!(committed.commit_seq, 9);
+    }
+    assert_eq!(
+        db.deletion_record("tenant", &deletion_id).unwrap(),
+        deletion
+    );
     assert!(db.is_ready());
     assert!(db.resource("tenant", "artifact", None).is_err());
     assert!(db.resource("tenant", "chunk", None).is_err());
@@ -671,7 +712,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         runtime_after_reap.phase,
         super::RetentionRuntimePhase::Active
     );
-    assert_eq!(runtime_after_reap.durable_head, Some(8));
+    assert_eq!(runtime_after_reap.durable_head, Some(9));
     let active_after_reap = db.retention_runtime.active_provider().unwrap().unwrap();
     let mut query_budget = ResourceBudget::new(
         100,
@@ -702,8 +743,8 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     let recovered = reopened.retention_runtime.snapshot().unwrap();
     assert_eq!(recovered.phase, super::RetentionRuntimePhase::Active);
     assert_eq!(recovered.generation, Some(7));
-    assert_eq!(recovered.durable_head, Some(8));
-    assert_eq!(recovered.catch_up_examined_commits, 5);
+    assert_eq!(recovered.durable_head, Some(9));
+    assert_eq!(recovered.catch_up_examined_commits, 6);
     assert!(reopened.is_ready());
     assert_eq!(
         reopened
@@ -753,7 +794,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     let restored_runtime = restored.retention_runtime.snapshot().unwrap();
     assert_eq!(restored_runtime.phase, super::RetentionRuntimePhase::Active);
     assert_eq!(restored_runtime.generation, Some(7));
-    assert_eq!(restored_runtime.durable_head, Some(8));
+    assert_eq!(restored_runtime.durable_head, Some(9));
     assert_eq!(
         restored.deletion_record("tenant", &deletion_id).unwrap(),
         deletion
