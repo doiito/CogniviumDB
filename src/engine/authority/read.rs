@@ -36,6 +36,10 @@ impl LocalAuthoritySnapshot {
         })
     }
 
+    pub(in crate::engine) fn requires_closure_lookup(&self) -> bool {
+        self.closures.is_some()
+    }
+
     fn read_resource(&self, tenant: &str, id: &str) -> Result<ResourceObject> {
         let object: ResourceObject = self.get(tenant, id)?.ok_or(Error::NotFound)?;
         if object.deleted {
@@ -91,6 +95,42 @@ impl LocalAuthoritySnapshot {
             ));
         }
         Ok(object)
+    }
+
+    pub(in crate::engine) fn decode_typed_resource_candidate(
+        &self,
+        row: &cognivium_storage_api::SnapshotRow,
+        tenant: &str,
+        deadline: Deadline,
+        observer: cognivium_common::read_observer::ReadOperationObserver,
+    ) -> Result<ResourceObject> {
+        self.decode_typed_candidate(row, tenant, deadline, observer)
+    }
+
+    pub(in crate::engine) fn decode_typed_claim_candidate(
+        &self,
+        row: &cognivium_storage_api::SnapshotRow,
+        tenant: &str,
+        deadline: Deadline,
+        observer: cognivium_common::read_observer::ReadOperationObserver,
+    ) -> Result<Claim> {
+        self.decode_typed_candidate(row, tenant, deadline, observer)
+    }
+
+    fn decode_typed_candidate<T: AuthorityObject>(
+        &self,
+        row: &cognivium_storage_api::SnapshotRow,
+        tenant: &str,
+        deadline: Deadline,
+        observer: cognivium_common::read_observer::ReadOperationObserver,
+    ) -> Result<T> {
+        let object = self.decode::<T>(row)?;
+        if object.tenant() != tenant {
+            return Err(corrupt_message(
+                "typed authority candidate violates its tenant predicate",
+            ));
+        }
+        self.close_with_options(object, deadline, observer)
     }
 
     #[allow(dead_code)] // exercised by contract tests before epoch-2 cutover
@@ -153,12 +193,49 @@ impl LocalAuthoritySnapshot {
         Ok(object)
     }
 
-    fn close<T: AuthorityObject>(&self, mut object: T) -> Result<T> {
-        if let Some(closures) = &self.closures
-            && let Some(row) = closures
-                .get_row(&closure_key(&object))
-                .map_err(storage_error)?
-        {
+    fn close<T: AuthorityObject>(&self, object: T) -> Result<T> {
+        let row = self
+            .closures
+            .as_ref()
+            .map(|closures| closures.get_row(&closure_key(&object)))
+            .transpose()
+            .map_err(storage_error)?
+            .flatten();
+        self.apply_closure(object, row.as_ref())
+    }
+
+    fn close_with_options<T: AuthorityObject>(
+        &self,
+        object: T,
+        deadline: Deadline,
+        observer: cognivium_common::read_observer::ReadOperationObserver,
+    ) -> Result<T> {
+        deadline.check().map_err(authority_read_error)?;
+        let row = if let Some(closures) = &self.closures {
+            closures
+                .get_rows_with_options(
+                    std::slice::from_ref(&closure_key(&object)),
+                    PointBatchOptions {
+                        deadline: Some(deadline),
+                        observer: Some(observer),
+                    },
+                )
+                .map_err(authority_read_error)?
+                .into_iter()
+                .next()
+                .flatten()
+        } else {
+            None
+        };
+        self.apply_closure(object, row.as_ref())
+    }
+
+    fn apply_closure<T: AuthorityObject>(
+        &self,
+        mut object: T,
+        row: Option<&cognivium_storage_api::SnapshotRow>,
+    ) -> Result<T> {
+        if let Some(row) = row {
             let closure: Closure = serde_json::from_slice(&row.payload).map_err(json_corruption)?;
             if closure.version != 1
                 || closure.domain != T::DOMAIN

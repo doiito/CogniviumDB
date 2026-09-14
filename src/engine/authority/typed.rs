@@ -11,8 +11,9 @@ use crate::model::{Claim, ClaimStatus, ResourceObject, ResourcePayload, TypedVal
 
 const RESOURCE_PROJECTOR: TypedProjectorKey = TypedProjectorKey::new(1, 1);
 const CLAIM_PROJECTOR: TypedProjectorKey = TypedProjectorKey::new(2, 1);
-const RESOURCE_SCHEMA_ID: u32 = 1;
-const CLAIM_SCHEMA_ID: u32 = 2;
+pub(in crate::engine) const RESOURCE_SCHEMA_ID: u32 = 1;
+pub(in crate::engine) const CLAIM_SCHEMA_ID: u32 = 2;
+pub(in crate::engine) const TENANT_FIELD_ID: u32 = 1;
 const PROJECTION_GENERATION: u64 = 1;
 const MAX_IDENTIFIER: usize = 4_096;
 
@@ -53,7 +54,7 @@ fn resource_schema() -> StableResult<TypedProjectionSchema> {
         1,
         vec![
             field(
-                1,
+                TENANT_FIELD_ID,
                 "tenant",
                 TypedValueKind::Utf8String,
                 false,
@@ -101,7 +102,7 @@ fn claim_schema() -> StableResult<TypedProjectionSchema> {
         1,
         vec![
             field(
-                1,
+                TENANT_FIELD_ID,
                 "tenant",
                 TypedValueKind::Utf8String,
                 false,

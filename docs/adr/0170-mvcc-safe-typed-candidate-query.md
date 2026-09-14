@@ -104,4 +104,4 @@ CRC32C、BLAKE3、页压缩继续复用共通运行时分派与 portable authori
 
 第二阶段已以独立 `typed_scan/{contract,candidates,resolve}.rs` 实现 `LocalStorage::typed_snapshot(seq)`：固定 Manifest/delta/registry，按 Manifest proof 分派 eligible typed visitor 与 unavailable 全 authority-ID visitor，加入 snapshot 前 delta 补集，受共享父内存治理地原地排序去重，再分块调用全 source point winner。最终 Put 由当前 projector 重投影、schema/field identity 交叉验证并用当前 predicate algorithm 复算；Delete、无匹配 schema、type/schema switch 和 false winner 均不会让旧匹配复活。候选、point batch scratch、authority materialization、projector scratch/output 和结果同时存活峰值在 I/O 前准入，结果 permit 保留到结果 drop。测试覆盖混合 unbound Base/bound Run/delta、统计剪枝不读 header、更新/删除/type switch、精确 `N/N+1`、deadline、结果超限和成功/失败/drop 内存归零。
 
-分页 continuation、请求级 source-I/O byte 中断、错误路径的结构化部分收据、Engine tenant/ACL/双时态/Claim-Evidence 门禁及持久 HDD 收据仍未实现，因此本 ADR 保持 Accepted。物理 HDD 和原生 ARM64 仍是独立开放门禁。
+ADR-0171现已把无relationship/no-access-path的Resource/Claim scan接入Engine：锁外执行tenant候选后复用authority identity/closure解码，并重新执行时态、全部谓词与投影门禁；成功trace公开candidate/authority/closure的resident/source/backend证据。分页continuation、请求级source-I/O byte中断、错误路径的结构化部分收据、index失败后二级typed路由、Claim-Evidence关系路径及持久HDD收据仍未实现，因此本ADR保持Accepted。物理HDD和原生ARM64仍是独立开放门禁。

@@ -86,6 +86,10 @@ impl MetadataMemoryPool {
         self.budget.usage()
     }
 
+    pub(crate) fn limit(&self) -> usize {
+        self.budget.usage().limit
+    }
+
     pub(crate) fn rejections(&self) -> u64 {
         self.rejections.load(Ordering::Relaxed)
     }

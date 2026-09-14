@@ -47,6 +47,12 @@ CRC32C、压缩与 projector kernel 继续使用运行时 dispatch 和 portable 
 
 硬门禁包括全 workspace test/Clippy、formal/architecture、单文件 3,000 行、真实 HDD cold/warm 至少 30 对交替样本，以及原生 x86-64/ARM64 同语义测试。tmpfs、WSL 虚拟旋转盘或交叉编译不能关闭物理门禁。
 
+## 已实现切片
+
+无 relationship 且物理计划未选择其他 access path 的 Resource/Claim authority scan 已接入本适配器。Engine 在锁内完成 compile/statistics/plan并捕获固定的对象快照、closure快照和typed snapshot，随后释放state与index锁再执行候选/point/payload I/O；字段selection由snapshot自己的registry生成，物理候选上界和候选collector真实布局也由storage capability提供，不在Engine复制digest或结构尺寸。
+
+适配器只下推tenant等值候选，storage返回的每行仍通过统一authority envelope/canonical key解码及历史closure验证，再执行valid/system time、deleted/status、全部BoundPredicate、投影、稳定排序、SKIP/LIMIT和COUNT。成功trace分开报告typed statistics/value/header、物理/补集/唯一/winner、payload、投影器与admitted/retained内存，并区分candidate、authority和closure的resident/source/backend证据；delta resident命中也进入请求级observer。只有`STORAGE_METADATA_MEMORY`预准入竞争允许从头回退，其他typed limit、deadline、格式、identity、CRC及codec错误失败关闭。
+
 ## 非完成声明
 
-本 ADR 当前只冻结设计。Engine adapter、trace 字段、进程 E2E 和持久 HDD 收据尚未实现；物理 HDD与原生 ARM64认证仍开放。
+当前实现仍只覆盖无relationship且没有其他access path的Resource/Claim scan；index执行失败后的二级typed路由、分页continuation、失败路径partial receipt、独立进程E2E与大基数/大payload门禁仍开放。验证证据见[Engine Typed Authority Scan验证记录](../ENGINE_TYPED_SCAN_VERIFICATION.md)。物理HDD cold/warm 30对与原生x86-64/ARM64认证没有在本切片执行，不能由功能测试或交叉编译替代。

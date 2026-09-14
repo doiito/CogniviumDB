@@ -5,7 +5,7 @@ mod resolve;
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
-use cognivium_storage_columnar::ColumnCodecRegistry;
+use cognivium_storage_columnar::{ColumnCodecRegistry, TypedColumnSelection};
 use cognivium_storage_delta::DeltaSnapshot;
 use cognivium_types::CommitSeq;
 
@@ -30,6 +30,58 @@ pub struct LocalTypedSnapshot {
 impl LocalTypedSnapshot {
     pub const fn sequence(&self) -> CommitSeq {
         self.seq
+    }
+
+    /// Builds a selection from the registry pinned by this snapshot. Callers
+    /// never need to duplicate a schema digest or generation constant.
+    pub fn selection(
+        &self,
+        schema_id: u32,
+        schema_version: u16,
+        field_id: u32,
+    ) -> Result<Option<TypedColumnSelection>> {
+        self.codecs
+            .typed_projections()
+            .schema(schema_id, schema_version)
+            .map(|schema| TypedColumnSelection::from_schema(schema, field_id))
+            .transpose()
+    }
+
+    /// Exact upper bound for physical candidates visible to this immutable
+    /// inventory. It deliberately counts versions, not logical winners.
+    pub fn physical_candidate_upper_bound(&self) -> Result<usize> {
+        self.files
+            .bases
+            .iter()
+            .try_fold(0usize, |rows, reader| rows.checked_add(reader.row_count()))
+            .and_then(|rows| {
+                self.files
+                    .runs
+                    .iter()
+                    .try_fold(rows, |rows, run| rows.checked_add(run.row_count()))
+            })
+            .and_then(|rows| rows.checked_add(self.delta.len()))
+            .ok_or_else(|| {
+                StableError::new(
+                    "TYPED_SCAN_LIMIT",
+                    "typed physical candidate upper bound overflows",
+                )
+            })
+    }
+
+    /// Computes the exact candidate-side admission used by `scan` without
+    /// exposing private collector layout to coordinators.
+    pub fn candidate_admission_bytes(
+        &self,
+        physical_candidates: usize,
+        candidate_id_bytes: usize,
+        point_batch_rows: usize,
+    ) -> Result<usize> {
+        candidates::admission_bytes(physical_candidates, candidate_id_bytes, point_batch_rows)
+    }
+
+    pub fn scan_memory_limit_bytes(&self) -> usize {
+        self.memory.limit()
     }
 
     pub fn scan(&self, request: &TypedSnapshotScanRequest) -> Result<TypedSnapshotScanResult> {

@@ -28,17 +28,11 @@ pub(crate) fn collect(
     memory: &MetadataMemoryPool,
     receipt: &mut TypedSnapshotScanReceipt,
 ) -> Result<CandidateSet> {
-    let admitted_bytes = request
-        .max_physical_candidates
-        .checked_mul(std::mem::size_of::<CandidateEntry>())
-        .and_then(|slots| slots.checked_add(request.max_candidate_id_bytes))
-        .and_then(|bytes| {
-            request
-                .point_batch_rows
-                .checked_mul(std::mem::size_of::<&ResourceId>())
-                .and_then(|scratch| bytes.checked_add(scratch))
-        })
-        .ok_or_else(|| limit("typed candidate admission size overflows"))?;
+    let admitted_bytes = admission_bytes(
+        request.max_physical_candidates,
+        request.max_candidate_id_bytes,
+        request.point_batch_rows,
+    )?;
     let reservation = memory.reserve(admitted_bytes)?;
     let mut collector = Collector {
         entries: Vec::new(),
@@ -157,6 +151,22 @@ pub(crate) fn collect(
         entries: collector.entries,
         _memory: reservation,
     })
+}
+
+pub(crate) fn admission_bytes(
+    physical_candidates: usize,
+    candidate_id_bytes: usize,
+    point_batch_rows: usize,
+) -> Result<usize> {
+    physical_candidates
+        .checked_mul(std::mem::size_of::<CandidateEntry>())
+        .and_then(|slots| slots.checked_add(candidate_id_bytes))
+        .and_then(|bytes| {
+            point_batch_rows
+                .checked_mul(std::mem::size_of::<&ResourceId>())
+                .and_then(|scratch| bytes.checked_add(scratch))
+        })
+        .ok_or_else(|| limit("typed candidate admission size overflows"))
 }
 
 struct Collector {

@@ -20,12 +20,14 @@ mod write;
 pub(in crate::engine) use format::ProjectionSourceDigest as AuthorityProjectionSourceDigest;
 use format::*;
 pub(super) use migration::{MigrationEventShape, migrate, needs_migration, validate_coverage};
-use read::LocalAuthoritySnapshot;
+pub(in crate::engine) use read::LocalAuthoritySnapshot;
 pub(super) use repository::{
     AuthorityClaimVisitor, AuthorityDurableRecordVisitor, AuthorityEvidenceVisitor,
     AuthorityReadSnapshot, AuthorityRepository, AuthorityResourceVisitor,
 };
-pub(super) use typed::register_authority_typed_columns;
+pub(in crate::engine) use typed::{
+    CLAIM_SCHEMA_ID, RESOURCE_SCHEMA_ID, TENANT_FIELD_ID, register_authority_typed_columns,
+};
 pub(super) use write::append_projection;
 
 impl Database {

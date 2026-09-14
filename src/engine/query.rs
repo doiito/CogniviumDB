@@ -3,6 +3,7 @@ use super::*;
 mod access;
 mod relationship_access;
 mod scalar_access;
+mod storage_typed;
 
 use access::*;
 use cognivium_scalar::{OrderedNumber, OrderedScalar};
@@ -111,6 +112,7 @@ impl Database {
             path_frontier_rows: None,
             expanded_edges: None,
             sort_rows: None,
+            storage_typed_scan: None,
             elapsed_micros: None,
             claim_index_generation: claim_index.descriptor().generation.0,
             claim_vector_index_generation: claim_vector_index.descriptor().generation.0,
@@ -143,25 +145,64 @@ impl Database {
         }
         let started = Instant::now();
         let deadline = Duration::from_millis(request.deadline_ms);
-        let execution = execute_bound_query(
-            &state,
+        let limits = QueryExecutionLimits {
+            max_scan_rows: request.max_scan_rows,
+            max_join_build_rows: request.max_join_build_rows,
+            max_path_frontier: request.max_path_frontier,
+            max_expanded_edges: request.max_expanded_edges,
+            max_sort_rows: request.max_sort_rows,
+        };
+        let typed = storage_typed::prepare(
+            &self.storage,
+            &self.config.storage,
+            state.commit_seq,
             tenant,
             &query,
             &physical_plan,
-            QueryExecutionContext {
-                started,
-                deadline,
-                limits: QueryExecutionLimits {
-                    max_scan_rows: request.max_scan_rows,
-                    max_join_build_rows: request.max_join_build_rows,
-                    max_path_frontier: request.max_path_frontier,
-                    max_expanded_edges: request.max_expanded_edges,
-                    max_sort_rows: request.max_sort_rows,
-                },
-                claim_index: claim_index_handle.as_ref(),
-                resource_index: resource_index_handle.as_ref(),
-            },
+            started,
+            deadline,
         )?;
+        let context = QueryExecutionContext {
+            started,
+            deadline,
+            limits,
+            claim_index: claim_index_handle.as_ref(),
+            resource_index: resource_index_handle.as_ref(),
+        };
+        let (execution, storage_trace) = match typed {
+            storage_typed::Preparation::Ready(plan) => {
+                drop(state);
+                match storage_typed::execute(plan, tenant, &query, limits)? {
+                    storage_typed::Attempt::Executed(execution, receipt) => {
+                        (execution, Some(*receipt))
+                    }
+                    storage_typed::Attempt::AdmissionFallback(reason) => {
+                        let state = self.state.read().map_err(lock_error)?;
+                        if state.commit_seq < query.snapshot {
+                            return Err(Error::Conflict(
+                                "query authority state is behind its fixed snapshot".into(),
+                            ));
+                        }
+                        let mut execution =
+                            execute_bound_query(&state, tenant, &query, &physical_plan, context)?;
+                        execution.degraded = true;
+                        execution.degradation_reason = Some(reason.into());
+                        (execution, None)
+                    }
+                }
+            }
+            storage_typed::Preparation::Fallback(reason) => {
+                let mut execution =
+                    execute_bound_query(&state, tenant, &query, &physical_plan, context)?;
+                execution.degraded = true;
+                execution.degradation_reason = Some(reason.into());
+                (execution, None)
+            }
+            storage_typed::Preparation::NotApplicable => (
+                execute_bound_query(&state, tenant, &query, &physical_plan, context)?,
+                None,
+            ),
+        };
         let rows = execution.rows;
         trace.actual_rows = Some(rows.len());
         trace.filtered_rows = Some(execution.scanned_rows.saturating_sub(rows.len()));
@@ -174,6 +215,7 @@ impl Database {
         trace.path_frontier_rows = Some(execution.path_frontier_rows);
         trace.expanded_edges = Some(execution.expanded_edges);
         trace.sort_rows = Some(execution.sort_rows);
+        trace.storage_typed_scan = storage_trace;
         trace.elapsed_micros = Some(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX));
         trace.degraded = execution.degraded;
         trace.degradation_reason = execution.degradation_reason;

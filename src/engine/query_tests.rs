@@ -16,6 +16,26 @@ fn query_request(cypher: &str, valid_time: i64) -> QueryRequest {
     }
 }
 
+#[test]
+fn empty_typed_authority_scan_preserves_count_semantics_and_emits_zero_receipt() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let result = db
+        .query(
+            "tenant-a",
+            &query_request("EXPLAIN ANALYZE MATCH (c:Claim) RETURN COUNT(*) LIMIT 1", 1),
+        )
+        .unwrap();
+    assert_eq!(result.rows, vec![serde_json::json!({"count": 0})]);
+    assert_eq!(result.plan.scanned_rows, Some(0));
+    let trace = result
+        .plan
+        .storage_typed_scan
+        .expect("empty authority inventory still has a typed execution receipt");
+    assert_eq!(trace.physical_candidates, 0);
+    assert_eq!(trace.result_bytes, 0);
+}
+
 fn resource_request(
     number: usize,
     attributes: BTreeMap<String, serde_json::Value>,
@@ -142,6 +162,17 @@ fn temporal_access_path_is_current_tenant_safe_and_restartable() {
         historical.plan.statistics_source,
         StatisticsSource::AuthorityScan
     );
+    let typed = historical
+        .plan
+        .storage_typed_scan
+        .as_ref()
+        .expect("historical authority scan uses the fixed storage snapshot");
+    assert_eq!(typed.matched_winners, 64);
+    assert!(typed.fallback_winners >= 64);
+    assert_eq!(typed.closure_lookups, 64);
+    assert_eq!(typed.closure_source.source_calls, 0);
+    assert_eq!(typed.closure_source.resident_calls, 0);
+    assert!(typed.closure_source.backend.is_some());
     drop(db);
 
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
@@ -179,6 +210,15 @@ fn claim_valid_time_cardinality_matches_authority_without_hiding_scan_work() {
         result.plan.statistics_source,
         StatisticsSource::IncrementalCatalog
     );
+    let typed = result
+        .plan
+        .storage_typed_scan
+        .as_ref()
+        .expect("claim authority scan uses typed tenant candidates");
+    assert_eq!(typed.matched_winners, 32);
+    assert!(typed.physical_candidates > typed.matched_winners);
+    assert!(typed.predicate_evaluations >= typed.matched_winners);
+    assert!(typed.point_resolved_winners >= typed.predicate_evaluations);
     {
         let state = db.state.read().unwrap();
         let claim_index = db.claim_index.read().unwrap();
@@ -221,6 +261,79 @@ fn claim_valid_time_cardinality_matches_authority_without_hiding_scan_work() {
         restarted.plan.statistics_source,
         StatisticsSource::IncrementalCatalog
     );
+}
+
+#[test]
+fn historical_typed_authority_scan_revalidates_closures_updates_and_deletes() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    db.upsert_resource(
+        "tenant-a",
+        "typed-history-create-1",
+        &resource_request(1, BTreeMap::new()),
+    )
+    .unwrap();
+    db.upsert_resource(
+        "tenant-a",
+        "typed-history-create-2",
+        &resource_request(2, BTreeMap::new()),
+    )
+    .unwrap();
+    db.upsert_resource(
+        "tenant-b",
+        "typed-history-cross-tenant",
+        &resource_request(3, BTreeMap::new()),
+    )
+    .unwrap();
+    let historical_sequence = db.metrics().unwrap().commit_seq;
+    db.checkpoint().unwrap();
+
+    let mut update = resource_request(1, BTreeMap::new());
+    update.expected_version = Some(1);
+    if let ResourcePayload::Resource { iri, .. } = &mut update.payload {
+        *iri = "urn:query-access:updated".into();
+    }
+    db.upsert_resource("tenant-a", "typed-history-update", &update)
+        .unwrap();
+    db.delete_resource(
+        "tenant-a",
+        "query-access-002",
+        "typed-history-delete",
+        &DeleteRequest {
+            expected_version: 1,
+            reason: "typed history test".into(),
+        },
+    )
+    .unwrap();
+
+    let historical = db
+        .query(
+            "tenant-a",
+            &query_request(
+                &format!(
+                    "EXPLAIN ANALYZE MATCH (r:Resource) AS OF SYSTEM TIME {historical_sequence} RETURN r.id ORDER BY r.id LIMIT 100"
+                ),
+                1,
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        historical.rows,
+        vec![
+            serde_json::json!({"id": "query-access-001"}),
+            serde_json::json!({"id": "query-access-002"}),
+        ]
+    );
+    let trace = historical
+        .plan
+        .storage_typed_scan
+        .expect("historical query uses the typed authority adapter");
+    assert!(trace.eligible_bases > 0);
+    assert_eq!(trace.matched_winners, 2);
+    assert!(trace.typed_rows_matched >= 2);
+    assert_eq!(trace.closure_lookups, 2);
+    assert!(trace.closure_source.resident_calls + trace.closure_source.source_calls >= 2);
+    assert_eq!(historical.plan.scanned_rows, Some(2));
 }
 
 #[derive(Debug)]

@@ -186,6 +186,12 @@ fn mixed_capability_delta_and_mvcc_winners_match_authority_oracle() {
     let (_directory, storage, codecs) = mixed_storage();
     let before = storage.metadata_memory.usage().used;
     let pinned = storage.typed_snapshot(CommitSeq(11)).unwrap();
+    assert_eq!(pinned.physical_candidate_upper_bound().unwrap(), 11);
+    assert_eq!(
+        pinned.selection(881, 1, 1).unwrap(),
+        Some(request(&codecs, 16).selection)
+    );
+    assert!(pinned.selection(999, 1, 1).unwrap().is_none());
     let result = pinned.scan(&request(&codecs, 16)).unwrap();
     assert_eq!(
         result

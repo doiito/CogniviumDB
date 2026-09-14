@@ -743,6 +743,8 @@ pub struct QueryPlanTrace {
     pub expanded_edges: Option<usize>,
     #[serde(default)]
     pub sort_rows: Option<usize>,
+    #[serde(default)]
+    pub storage_typed_scan: Option<StorageTypedScanTrace>,
     pub elapsed_micros: Option<u64>,
     pub claim_index_generation: u64,
     #[serde(default)]
@@ -751,6 +753,77 @@ pub struct QueryPlanTrace {
     pub index_watermarks: BTreeMap<String, u64>,
     pub degraded: bool,
     pub degradation_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReadBackendTrace {
+    pub calls: u64,
+    pub bytes: u64,
+    pub interrupts: u64,
+    pub short_progress: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReadSourceTrace {
+    pub resident_calls: u64,
+    pub resident_bytes: u64,
+    pub source_calls: u64,
+    pub source_requested_bytes: u64,
+    pub source_completed_bytes: u64,
+    pub source_errors: u64,
+    /// `None` means the backend evidence was unavailable, not measured zero.
+    pub backend: Option<ReadBackendTrace>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StorageTypedScanTrace {
+    pub eligible_bases: u64,
+    pub unavailable_bases: u64,
+    pub eligible_runs: u64,
+    pub unavailable_runs: u64,
+    pub delta_rows_considered: u64,
+    pub groups_considered: u64,
+    pub groups_pruned_by_statistics: u64,
+    pub groups_evaluated: u64,
+    pub groups_requiring_fallback: u64,
+    pub typed_rows_tested: u64,
+    pub typed_rows_matched: u64,
+    pub typed_statistics_read_calls: u64,
+    pub typed_statistics_read_bytes: u64,
+    pub typed_value_read_calls: u64,
+    pub typed_value_read_bytes: u64,
+    pub authority_header_read_calls: u64,
+    pub authority_header_read_bytes: u64,
+    pub physical_candidates: u64,
+    pub fallback_candidates: u64,
+    pub unique_candidates: u64,
+    pub fallback_unique_candidates: u64,
+    pub point_resolved_winners: u64,
+    pub fallback_winners: u64,
+    pub projected_winners: u64,
+    pub predicate_evaluations: u64,
+    pub matched_winners: u64,
+    pub candidate_admitted_bytes: u64,
+    pub candidate_retained_bytes: u64,
+    pub authority_materialized_bytes: u64,
+    pub maximum_projector_memory_bytes: u64,
+    pub result_bytes: u64,
+    pub resolve_admitted_bytes: u64,
+    pub authority_point_batch_calls: u64,
+    pub authority_point_batch_ids: u64,
+    pub authority_point_batch_groups: u64,
+    pub authority_payload_materializations: u64,
+    pub authority_payload_read_pages: u64,
+    pub authority_payload_read_extents: u64,
+    pub authority_payload_extent_cache_hits: u64,
+    pub authority_payload_read_bytes: u64,
+    pub authority_payload_decoded_bytes: u64,
+    pub authority_payload_materialized_bytes: u64,
+    pub authority_payload_errors: u64,
+    pub closure_lookups: u64,
+    pub candidate_source: ReadSourceTrace,
+    pub authority_source: ReadSourceTrace,
+    pub closure_source: ReadSourceTrace,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

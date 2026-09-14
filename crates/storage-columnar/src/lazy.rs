@@ -66,6 +66,12 @@ impl LazyReadOperationObserver {
         }
     }
 
+    /// Records bytes served from a retained in-memory row instead of a byte
+    /// source. This keeps mixed delta/file request receipts complete.
+    pub fn record_resident(&self, bytes: usize) {
+        self.source.record_resident(bytes);
+    }
+
     pub(crate) fn counters(&self) -> &Arc<LazyReadCounters> {
         &self.counters
     }

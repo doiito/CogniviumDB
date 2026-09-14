@@ -193,7 +193,11 @@ impl FileReadView {
                         return Err(corrupt("memtable version overlaps durable file coverage"));
                     }
                     counts.delta_hits = counts.delta_hits.saturating_add(1);
-                    output[index] = Some(LazyPhysicalRow::retained(row));
+                    let retained = LazyPhysicalRow::retained(row);
+                    if let Some(operation) = operation {
+                        operation.record_resident(retained.estimated_materialized_bytes()?);
+                    }
+                    output[index] = Some(retained);
                     routes.push(None);
                     continue;
                 }
