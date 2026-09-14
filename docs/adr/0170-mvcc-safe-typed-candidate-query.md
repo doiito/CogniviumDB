@@ -49,6 +49,18 @@ result = authority_predicate(mvcc_winner(candidates, snapshot))
 
 收据至少报告：eligible/unavailable Base 与 Run 数、delta rows、groups pruned/evaluated/fallback、typed statistics/value calls/bytes、authority header calls/bytes、physical/unique candidate 数、point-resolved winner 数、fallback winner 数、projected/evaluated/matched 数、payload calls/bytes，以及 source/backend/device 分层工作量。错误收据不可伪装成零工作。
 
+### LocalStorage 第二阶段详细合同
+
+第二阶段先在具体的 `LocalStorage` capability 上提供固定快照查询，不把 columnar 物理类型反向注入基础 `storage-api` 依赖层。公开入口由 `LocalStorage::typed_snapshot(seq)` 取得持有 Manifest/Run/Base、delta root、codec registry 与共享查询内存池的 `LocalTypedSnapshot`；其 `scan(request)` 在该固定视图内完成，不重新读取当前 generation。Engine 后续通过自己持有的具体 LocalStorage authority repository 接入，并在领域层复核，不依赖向下转型的 trait object。
+
+`TypedSnapshotScanRequest` 明确携带 selection、predicate、physical/unique/result row 上限、候选/物化/结果 byte 上限、point batch rows、绝对 deadline 与可选 source observer。所有调用方上限必须非零且不超过 storage 配置；selection 必须由同一固定 registry 的 schema 构造，predicate algorithm 必须在该 registry 中可用。首版返回单个原子结果，不提供会让调用方误以为已稳定的弱 continuation；带 generation/snapshot/registry/predicate 摘要的分页令牌在第三阶段独立加入。
+
+候选收集器在任何 source header I/O 前，按请求 physical 上限一次性准入 `Vec<ResourceId>` slots、最大 ResourceID 内容与排序 ordinal scratch 的同时存活上界。每次 push 仍检查实际 row/byte 计数；source 失败、deadline、allocation 或超限均丢弃整个结果并由 RAII 释放。排序后原地去重，不另建同规模 ID 副本；保留的候选内存直到查询结果完成，避免预算先释放而 allocator 仍持有容量。delta 仅加入 `commit_seq <= snapshot` 的 ID，文件 source 可保守加入未来物理版本，最终 point winner 仍是唯一权威。
+
+columnar 增加 visitor 形态而不是要求 LocalStorage 同时持有每个 source 的候选向量：eligible source 访问 typed match/fallback ID，unavailable source 访问全部 authority ID。visitor 收据只描述 source 内物理工作，聚合、排序、去重和最终物化由 LocalStorage 独立计费。point resolver 按已排序的唯一 ID 分块；每个 winner 的 payload 只物化一次，然后以当前 registry `project`，校验 projected schema digest 和目标 field identity，再由当前 predicate registry 复算。Delete、无当前 schema、schema identity 不符或 predicate false 均不返回；projector/registry 错误失败关闭。
+
+第二阶段首个实现提交必须覆盖混合 eligible/unavailable Base/Run 与 delta 的 update/delete/type-switch oracle、候选 `N/N+1` 拒绝、deadline、payload 最终读取、pruned source 不读 header，以及所有成功/失败/drop 路径共享内存归零。配置与收据字段放在独立模块，禁止继续扩大 `snapshot.rs`、`read_view.rs` 或 Engine 单体文件。
+
 ## HDD 与硬件加速设计
 
 authority metadata 是候选映射的窄读取路径，不读取 payload。先按 `file generation + logical offset` 排序，只在同一文件内合并连续 metadata ranges；初始 extent 目标 256 KiB，扫描可在浪费字节、deadline、取消响应和父内存允许时自适应至 1～4 MiB。不同文件的 offset 不比较，单 HDD 默认保持浅队列；解码和谓词计算可以与设备读取流水并行，但不得造成无界 read-ahead。
