@@ -74,6 +74,14 @@ func ReapRetainedArtifactsEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/resources/maintenance/reap-retained", false, bodyRequired)
 }
 
+func GetDeletionRecordEndpoint(id string) (Endpoint, error) {
+	segment, err := encodeComponent(id, maxPathSegmentBytes, "deletion ID")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return fixed(http.MethodGet, "/v1/resources/deletions/"+segment, false, bodyForbidden), nil
+}
+
 func UpsertMemoryEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/memories", true, bodyRequired)
 }

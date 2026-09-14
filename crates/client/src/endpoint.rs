@@ -106,6 +106,15 @@ impl Endpoint {
         )
     }
 
+    pub fn get_deletion_record(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Get,
+            format!("/v1/resources/deletions/{}", encode_path_segment(id)?),
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
     pub fn upsert_memory() -> Self {
         Self::fixed(HttpMethod::Post, "/v1/memories", true, BodyPolicy::Required)
     }

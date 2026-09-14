@@ -90,6 +90,13 @@ async fn shared_golden_contract_matches_paths_headers_and_server_errors() {
         retention_endpoint.requires_idempotency(),
         retention["requires_idempotency"].as_bool().unwrap()
     );
+    let deletion = &golden["deletion_record_path"];
+    let deletion_endpoint =
+        Endpoint::get_deletion_record(deletion["id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        deletion_endpoint.path_and_query(),
+        deletion["path_and_query"].as_str().unwrap()
+    );
 
     let server = &golden["server_error"];
     let body = serde_json::to_vec(&server["body"]).unwrap();

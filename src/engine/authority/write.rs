@@ -165,11 +165,13 @@ fn append_artifact_retention(
 
     // Build in an isolated vector so no caller-visible mutation is appended
     // until every predecessor and relationship has been checked.
-    let expected_mutations = 2_usize.saturating_mul(
-        1_usize
-            .saturating_add(application.chunks.len())
-            .saturating_add(application.claims.len()),
-    );
+    let expected_mutations = 2_usize
+        .saturating_mul(
+            1_usize
+                .saturating_add(application.chunks.len())
+                .saturating_add(application.claims.len()),
+        )
+        .saturating_add(usize::from(application.deletion.is_some()));
     let mut prepared = Vec::new();
     prepared
         .try_reserve_exact(expected_mutations)
@@ -180,6 +182,19 @@ fn append_artifact_retention(
         .map_err(|error| map_missing(error, "Artifact"))?;
     validate_projection_candidate(&artifact, application)?;
     validate_projection_tombstone(&artifact, &application.artifact, seq)?;
+    let mut deletion = application
+        .deletion
+        .as_ref()
+        .map(|_| {
+            super::super::deletion_ledger::retention::InitialRetentionBuilder::new(
+                &record.tenant_id,
+                seq,
+                &application.candidate,
+                &artifact,
+            )
+            .map_err(integration_corruption)
+        })
+        .transpose()?;
     prepared.push(closure_mutation(&artifact, seq)?);
     prepared.push(object_mutation(&application.artifact)?);
 
@@ -197,6 +212,11 @@ fn append_artifact_retention(
             }
         }
         validate_projection_tombstone(&previous, chunk, seq)?;
+        if let Some(builder) = &mut deletion {
+            builder
+                .push_chunk(&previous)
+                .map_err(integration_corruption)?;
+        }
         prepared.push(closure_mutation(&previous, seq)?);
         prepared.push(object_mutation(chunk)?);
     }
@@ -231,6 +251,11 @@ fn append_artifact_retention(
                 "retention projection Evidence proof mismatch",
             ));
         }
+        if let Some(builder) = &mut deletion {
+            builder
+                .push_claim(&previous)
+                .map_err(integration_corruption)?;
+        }
         let mut expected = previous.clone();
         expected.status = ClaimStatus::Expired;
         expected.system_from = seq;
@@ -242,6 +267,15 @@ fn append_artifact_retention(
         }
         prepared.push(closure_mutation(&previous, seq)?);
         prepared.push(object_mutation(&dependency.claim)?);
+    }
+    if let (Some(builder), Some(actual)) = (deletion, &application.deletion) {
+        let expected = builder.finish().map_err(integration_corruption)?;
+        if actual != &expected {
+            return Err(corrupt_message(
+                "retention projection deletion record is not canonical",
+            ));
+        }
+        prepared.push(super::super::deletion_ledger::format::mutation(actual)?);
     }
     mutations.extend(prepared);
     Ok(())

@@ -40,6 +40,12 @@ struct ResourceRead {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DeletionRead {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ResourceDelete {
     id: String,
     expected_version: u64,
@@ -171,6 +177,10 @@ pub(crate) fn execute(
         Operation::ReapRetainedArtifacts => {
             let request = request::<ArtifactRetentionReapRequest>(request_value)?;
             success(database.reap_retained_artifacts(&tenant, &request)?)
+        }
+        Operation::GetDeletionRecord => {
+            let request = request::<DeletionRead>(request_value)?;
+            success(database.deletion_record(&tenant, &request.id)?)
         }
         Operation::DeleteMemory => {
             let request = request::<MemoryDelete>(request_value)?;
@@ -545,6 +555,16 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(retention.code, "RETENTION_RUNTIME_UNAVAILABLE");
+        let deletion_input = serde_json::to_vec(&serde_json::json!({
+            "tenant": "tenant-a",
+            "request": {
+                "id": "deletion:00000000000000000001:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+        }))
+        .unwrap();
+        let deletion =
+            execute(&database, Operation::GetDeletionRecord, &deletion_input).unwrap_err();
+        assert_eq!(deletion.code, "NOT_FOUND");
 
         let events = call(
             &database,

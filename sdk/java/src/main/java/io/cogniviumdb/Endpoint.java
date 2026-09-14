@@ -69,6 +69,10 @@ public final class Endpoint {
         return fixed("POST", "/v1/resources/maintenance/reap-retained", false, BodyPolicy.REQUIRED);
     }
 
+    public static Endpoint getDeletionRecord(String id) throws ClientException {
+        return fixed("GET", "/v1/resources/deletions/" + encode(id, MAX_PATH_SEGMENT_BYTES, "deletion ID"), false, BodyPolicy.FORBIDDEN);
+    }
+
     public static Endpoint upsertMemory() {
         return fixed("POST", "/v1/memories", true, BodyPolicy.REQUIRED);
     }

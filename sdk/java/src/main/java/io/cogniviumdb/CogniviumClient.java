@@ -176,6 +176,10 @@ public final class CogniviumClient implements AutoCloseable {
         return execute(Endpoint.reapRetainedArtifacts(), jsonBody, RequestOptions.defaults());
     }
 
+    public Response getDeletionRecord(String id) throws ClientException, ApiException {
+        return execute(Endpoint.getDeletionRecord(id), (byte[]) null, RequestOptions.defaults());
+    }
+
     public Response deleteMemory(String id, String idempotencyKey, String jsonBody)
             throws ClientException, ApiException {
         return execute(Endpoint.deleteMemory(id), jsonBody, RequestOptions.idempotent(idempotencyKey));

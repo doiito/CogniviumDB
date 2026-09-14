@@ -107,6 +107,7 @@ pub fn router_with_authorizer(
             "/v1/resources/maintenance/reap-retained",
             post(reap_retained_artifacts),
         )
+        .route("/v1/resources/deletions/{id}", get(get_deletion_record))
         .route(
             "/v1/resources/{id}",
             get(get_resource).delete(delete_resource),
@@ -627,6 +628,14 @@ async fn reap_retained_artifacts(
     Ok(Json(
         state.db.reap_retained_artifacts(auth.tenant(), &request)?,
     ))
+}
+
+async fn get_deletion_record(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    auth: ResourceManage,
+) -> Result<Json<DeletionRecord>, ApiError> {
+    Ok(Json(state.db.deletion_record(auth.tenant(), &id)?))
 }
 
 async fn upsert_memory(
@@ -1218,7 +1227,7 @@ mod tests {
                 "{{\"cutoff\":{expiry},\"max_items\":1,\"deadline_ms\":1000}}"
             )))
             .unwrap();
-        let response = app.oneshot(allowed).await.unwrap();
+        let response = app.clone().oneshot(allowed).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 4_096).await.unwrap();
         let response: MemoryTtlReapResponse = serde_json::from_slice(&body).unwrap();
@@ -1261,11 +1270,33 @@ mod tests {
                 now_millis()
             )))
             .unwrap();
-        let response = app.oneshot(allowed).await.unwrap();
+        let response = app.clone().oneshot(allowed).await.unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let body = to_bytes(response.into_body(), 4_096).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["code"], "RETENTION_RUNTIME_UNAVAILABLE");
+
+        let deletion_id = "deletion:00000000000000000001:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let denied = Request::builder()
+            .method("GET")
+            .uri(format!("/v1/resources/deletions/{deletion_id}"))
+            .header("authorization", "Bearer writer-key")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let missing = Request::builder()
+            .method("GET")
+            .uri(format!("/v1/resources/deletions/{deletion_id}"))
+            .header("authorization", "Bearer manager-key")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(missing).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[tokio::test]

@@ -1,0 +1,15 @@
+[package]
+name = "cognivium-deletion-api"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.1"
+license = "Apache-2.0"
+
+[dependencies]
+blake3 = "1.8.5"
+serde = { version = "1.0.229", features = ["derive"] }
+cognivium-common = { path = "../common" }
+cognivium-types = { path = "../types" }
+
+[lints]
+workspace = true

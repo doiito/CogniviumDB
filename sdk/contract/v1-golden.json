@@ -21,6 +21,10 @@
     "path_and_query": "/v1/resources/maintenance/reap-retained",
     "requires_idempotency": false
   },
+  "deletion_record_path": {
+    "id": "deletion:00000000000000000008:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "path_and_query": "/v1/resources/deletions/deletion:00000000000000000008:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
   "server_error": {
     "status": 503,
     "body": {

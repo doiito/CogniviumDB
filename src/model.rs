@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use cognivium_deletion_api::DeletionRecord;
 pub use cognivium_index_catalog::{
     Activation as IndexActivation, GenerationRecord, LifecycleState,
     Reclamation as IndexReclamation,
@@ -452,6 +453,10 @@ pub struct ArtifactRetentionApplication {
     pub artifact: ResourceObject,
     pub chunks: Vec<ResourceObject>,
     pub claims: Vec<ArtifactRetentionClaim>,
+    /// Present for every record produced after the durable deletion-ledger
+    /// cutover. `None` is accepted only while replaying older WAL records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion: Option<DeletionRecord>,
     pub reason: String,
 }
 

@@ -30,6 +30,7 @@ members = [
     "crates/index-graph",
     "crates/index-memory",
     "crates/resource-api",
+    "crates/deletion-api",
     "crates/retention-api",
     "crates/retention-catalog",
     "crates/retention-paged",
@@ -157,6 +158,7 @@ cognivium-index-catalog = { path = "crates/index-catalog" }
 cognivium-index-graph = { path = "crates/index-graph" }
 cognivium-index-memory = { path = "crates/index-memory" }
 cognivium-resource-api = { path = "crates/resource-api" }
+cognivium-deletion-api = { path = "crates/deletion-api" }
 cognivium-retention-api = { path = "crates/retention-api" }
 cognivium-retention-catalog = { path = "crates/retention-catalog" }
 cognivium-retention-paged = { path = "crates/retention-paged" }

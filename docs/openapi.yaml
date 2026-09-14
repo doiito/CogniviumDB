@@ -430,7 +430,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [cutoff, scanned, reaped, concurrent_skips, legal_hold_skips, dependency_limit_skips, expired_claims, deleted_chunks, deadline_exhausted]
+                required: [cutoff, scanned, reaped, concurrent_skips, legal_hold_skips, dependency_limit_skips, expired_claims, deleted_chunks, deletion_ids, deadline_exhausted]
                 properties:
                   cutoff: { type: integer, format: int64 }
                   scanned: { type: integer, minimum: 0 }
@@ -440,6 +440,10 @@ paths:
                   dependency_limit_skips: { type: integer, minimum: 0 }
                   expired_claims: { type: integer, minimum: 0 }
                   deleted_chunks: { type: integer, minimum: 0 }
+                  deletion_ids:
+                    type: array
+                    maxItems: 1000
+                    items: { type: string, pattern: '^deletion:[0-9]{20}:[0-9a-f]{64}$' }
                   last_commit_seq: { type: [integer, "null"], format: int64 }
                   next_after:
                     type: [object, "null"]
@@ -449,6 +453,41 @@ paths:
                   deadline_exhausted: { type: boolean }
         "408": { description: Request deadline exhausted before a safe response boundary }
         "503": { description: Retention runtime unavailable, fenced, stale or resource admission rejected }
+  /v1/resources/deletions/{id}:
+    get:
+      security: [{ bearerAuth: [] }]
+      description: >-
+        Exact tenant-scoped read of one durable deletion-ledger revision. Requires
+        resource.manage. A record is complete only when it has no hold and all seven
+        domain obligations carry acknowledged proofs.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, pattern: '^deletion:[0-9]{20}:[0-9a-f]{64}$' }
+      responses:
+        "200":
+          description: Versioned deletion intent, hold and fail-closed domain obligations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [format_version, deletion_id, revision, revision_commit_seq, intent, obligations]
+                properties:
+                  format_version: { type: integer, enum: [1] }
+                  deletion_id: { type: string }
+                  revision: { type: integer, minimum: 1 }
+                  revision_commit_seq: { type: integer, minimum: 1 }
+                  intent: { type: object }
+                  hold: { type: [object, "null"] }
+                  obligations:
+                    type: array
+                    minItems: 7
+                    maxItems: 7
+                    items: { type: object }
+        "400": { description: Invalid deletion ID }
+        "403": { description: Resource management capability required }
+        "404": { description: Missing or cross-tenant deletion record }
   /v1/memories:
     post:
       security: [{ bearerAuth: [] }]

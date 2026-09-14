@@ -629,6 +629,28 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     assert_eq!((reaped.scanned, reaped.reaped), (1, 1));
     assert_eq!((reaped.deleted_chunks, reaped.expired_claims), (1, 1));
     assert_eq!(reaped.last_commit_seq, Some(8));
+    let deletion_id = reaped.deletion_ids.first().cloned().unwrap();
+    assert_eq!(reaped.deletion_ids.len(), 1);
+    let deletion = db.deletion_record("tenant", &deletion_id).unwrap();
+    assert_eq!(deletion.intent.source_commit_seq, 8);
+    assert_eq!(deletion.intent.targets.artifacts, 1);
+    assert_eq!(deletion.intent.targets.chunks, 1);
+    assert_eq!(deletion.intent.targets.claims, 1);
+    assert_eq!(
+        deletion
+            .obligations
+            .iter()
+            .filter(
+                |item| item.state == cognivium_deletion_api::DeletionObligationState::Acknowledged
+            )
+            .count(),
+        1
+    );
+    assert!(!deletion.is_complete());
+    assert!(matches!(
+        db.deletion_record("another-tenant", &deletion_id),
+        Err(crate::Error::NotFound)
+    ));
     assert!(db.is_ready());
     assert!(db.resource("tenant", "artifact", None).is_err());
     assert!(db.resource("tenant", "chunk", None).is_err());
@@ -683,6 +705,14 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     assert_eq!(recovered.durable_head, Some(8));
     assert_eq!(recovered.catch_up_examined_commits, 5);
     assert!(reopened.is_ready());
+    assert_eq!(
+        reopened
+            .deletion_record("tenant", &deletion_id)
+            .unwrap()
+            .intent
+            .targets,
+        deletion.intent.targets
+    );
     let active = reopened
         .retention_runtime
         .active_provider()

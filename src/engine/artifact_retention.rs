@@ -17,6 +17,7 @@ enum CandidateOutcome {
         response: ManagedWriteResponse,
         chunks: usize,
         claims: usize,
+        deletion_id: String,
     },
     Concurrent,
     LegalHold,
@@ -129,6 +130,13 @@ impl Database {
         let mut dependency_limit_skips = 0_usize;
         let mut expired_claims = 0_usize;
         let mut deleted_chunks = 0_usize;
+        let mut deletion_ids = Vec::new();
+        deletion_ids
+            .try_reserve_exact(candidates.len())
+            .map_err(|_| Error::Backpressure {
+                code: "RETENTION_WORKER_MEMORY".into(),
+                message: "retention deletion ID allocation failed".into(),
+            })?;
         let mut last_commit_seq = None;
         let mut last_processed = None;
         let mut deadline_exhausted = false;
@@ -149,10 +157,12 @@ impl Database {
                     response,
                     chunks,
                     claims,
+                    deletion_id,
                 } => {
                     reaped = reaped.saturating_add(1);
                     deleted_chunks = deleted_chunks.saturating_add(chunks);
                     expired_claims = expired_claims.saturating_add(claims);
+                    deletion_ids.push(deletion_id);
                     last_commit_seq = Some(response.commit_seq);
                 }
                 CandidateOutcome::Concurrent => {
@@ -184,6 +194,7 @@ impl Database {
             dependency_limit_skips,
             expired_claims,
             deleted_chunks,
+            deletion_ids,
             last_commit_seq,
             next_after,
             deadline_exhausted,
@@ -307,6 +318,15 @@ impl Database {
         }
         let chunk_count = application.chunks.len();
         let claim_count = application.claims.len();
+        let deletion_id = application
+            .deletion
+            .as_ref()
+            .ok_or_else(|| Error::Corruption {
+                offset: 0,
+                reason: "new retention transaction has no deletion ledger record".into(),
+            })?
+            .deletion_id
+            .clone();
         let idempotency_key = retention_idempotency_key(tenant, candidate, request.cutoff);
         let response = self.commit_integration(
             tenant,
@@ -323,6 +343,7 @@ impl Database {
             response,
             chunks: chunk_count,
             claims: claim_count,
+            deletion_id,
         })
     }
 
@@ -343,6 +364,17 @@ impl Database {
             .0
             .checked_add(1)
             .ok_or_else(|| Error::Conflict("commit sequence exhausted".into()))?;
+        let identity = ArtifactRetentionIdentity {
+            artifact_id: candidate.artifact_id.as_str().into(),
+            artifact_version: candidate.artifact_version,
+            artifact_system_from: candidate.artifact_system_from.0,
+            retention_until: candidate.retention_until,
+            retention_class: candidate.retention_class.clone(),
+        };
+        let mut deletion = super::deletion_ledger::retention::InitialRetentionBuilder::new(
+            tenant, seq, &identity, &artifact,
+        )
+        .map_err(retention_error)?;
         let artifact_tombstone = resource_tombstone(&artifact, seq)?;
         let mut chunks = Vec::new();
         let mut claims = Vec::new();
@@ -363,6 +395,7 @@ impl Database {
                     {
                         return Ok(None);
                     }
+                    deletion.push_chunk(&chunk).map_err(retention_error)?;
                     chunks.push(resource_tombstone(&chunk, seq)?);
                 }
                 RetentionDependency::Claim(item) => {
@@ -410,6 +443,7 @@ impl Database {
                             });
                         }
                     }
+                    deletion.push_claim(&claim).map_err(retention_error)?;
                     let mut expired = claim;
                     expired.status = ClaimStatus::Expired;
                     expired.system_from = seq;
@@ -422,18 +456,14 @@ impl Database {
                 }
             }
         }
+        let deletion = deletion.finish().map_err(retention_error)?;
         Ok(Some(ArtifactRetentionApplication {
-            candidate: ArtifactRetentionIdentity {
-                artifact_id: candidate.artifact_id.as_str().into(),
-                artifact_version: candidate.artifact_version,
-                artifact_system_from: candidate.artifact_system_from.0,
-                retention_until: candidate.retention_until,
-                retention_class: candidate.retention_class.clone(),
-            },
+            candidate: identity,
             cutoff,
             artifact: artifact_tombstone,
             chunks,
             claims,
+            deletion: Some(deletion),
             reason: "policy_expired".into(),
         }))
     }

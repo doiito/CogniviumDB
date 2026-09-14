@@ -62,6 +62,11 @@ public final class ClientContractTest {
         if (endpoint.requiresIdempotency() != ((Boolean) retention.get("requires_idempotency")).booleanValue()) {
             throw new AssertionError("Artifact retention reaper idempotency contract mismatch");
         }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> deletion = (Map<String, Object>) root.get("deletion_record_path");
+        endpoint = Endpoint.getDeletionRecord((String) deletion.get("id"));
+        equal(deletion.get("path_and_query"), endpoint.pathAndQuery(), "deletion record path");
+        equal("GET", endpoint.method(), "deletion record method");
     }
 
     private static void configurationAndRedaction() throws Exception {

@@ -86,6 +86,7 @@ mod claim_lifecycle;
 #[cfg(test)]
 mod claim_lifecycle_tests;
 mod codec_resources;
+mod deletion_ledger;
 #[cfg(test)]
 mod graph_tests;
 #[cfg(test)]

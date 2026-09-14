@@ -554,6 +554,9 @@ pub struct ArtifactRetentionReapResponse {
     pub dependency_limit_skips: usize,
     pub expired_claims: usize,
     pub deleted_chunks: usize,
+    /// Durable deletion-ledger IDs created by this page, in candidate order.
+    #[serde(default)]
+    pub deletion_ids: Vec<String>,
     pub last_commit_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_after: Option<ArtifactRetentionCursor>,

@@ -223,6 +223,14 @@ func (client *Client) ReapRetainedArtifacts(ctx context.Context, request, destin
 	return client.DoJSON(ctx, ReapRetainedArtifactsEndpoint(), request, destination, RequestOptions{})
 }
 
+func (client *Client) GetDeletionRecord(ctx context.Context, id string, destination any) error {
+	endpoint, err := GetDeletionRecordEndpoint(id)
+	if err != nil {
+		return err
+	}
+	return client.DoJSON(ctx, endpoint, nil, destination, RequestOptions{})
+}
+
 func (client *Client) DeleteMemory(ctx context.Context, id, key string, request, destination any) error {
 	endpoint, err := DeleteMemoryEndpoint(id)
 	if err != nil {

@@ -98,6 +98,13 @@ fn preflight(
         .ok_or_else(|| corrupt_message("retention Artifact predecessor is missing"))?;
     validate_candidate(current_artifact, application)?;
     validate_resource_tombstone(current_artifact, &application.artifact, tenant, seq)?;
+    let mut deletion = super::super::deletion_ledger::retention::InitialRetentionBuilder::new(
+        tenant,
+        seq,
+        &application.candidate,
+        current_artifact,
+    )
+    .map_err(integration_corruption)?;
 
     let mut resource_history = Vec::with_capacity(1_usize.saturating_add(application.chunks.len()));
     resource_history.push(open_resource_history(state, current_artifact)?);
@@ -127,6 +134,9 @@ fn preflight(
             }
         }
         validate_resource_tombstone(current, chunk, tenant, seq)?;
+        deletion
+            .push_chunk(current)
+            .map_err(integration_corruption)?;
         resource_history.push(open_resource_history(state, current)?);
         replace_resource_statistics(&mut statistics, tenant, current, chunk)?;
     }
@@ -142,6 +152,9 @@ fn preflight(
             .ok_or_else(|| corrupt_message(format!("retention Claim {} is missing", next.id)))?;
         validate_claim_expiration(current, next, tenant, seq)?;
         validate_claim_evidence(state, current, dependency, application)?;
+        deletion
+            .push_claim(current)
+            .map_err(integration_corruption)?;
         claim_history.push(open_claim_history(state, current)?);
         statistics
             .replace(
@@ -151,6 +164,15 @@ fn preflight(
                 claim_statistics_document(next).as_ref(),
             )
             .map_err(integration_corruption)?;
+    }
+
+    if let Some(actual) = &application.deletion {
+        let expected = deletion.finish().map_err(integration_corruption)?;
+        if actual != &expected {
+            return Err(corrupt_message(
+                "retention deletion ledger record is not canonical",
+            ));
+        }
     }
 
     Ok(RetentionApplyPlan {
@@ -464,6 +486,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn forged_deletion_record_fails_before_state_change() {
+        let (mut state, mut application) = fixture();
+        application.deletion = Some(deletion_for(&state, &application));
+        application.deletion.as_mut().unwrap().intent.targets.chunks = 9;
+        let statistics = state.catalog.statistics.clone();
+        let resource_versions = state.resource.resource_versions.len();
+        let claim_versions = state.knowledge.claim_versions.len();
+        assert!(matches!(
+            apply(&mut state, "tenant-a", 11, &application),
+            Err(Error::Corruption { .. })
+        ));
+        assert_eq!(state.catalog.statistics, statistics);
+        assert_eq!(state.resource.resource_versions.len(), resource_versions);
+        assert_eq!(state.knowledge.claim_versions.len(), claim_versions);
+        assert!(!state.resource.resources["artifact-a"].deleted);
+    }
+
+    fn deletion_for(state: &State, application: &ArtifactRetentionApplication) -> DeletionRecord {
+        let artifact = &state.resource.resources["artifact-a"];
+        let chunk = &state.resource.resources["chunk-a"];
+        let claim = &state.knowledge.claims["claim-a"];
+        let mut builder = crate::engine::deletion_ledger::retention::InitialRetentionBuilder::new(
+            "tenant-a",
+            11,
+            &application.candidate,
+            artifact,
+        )
+        .unwrap();
+        builder.push_chunk(chunk).unwrap();
+        builder.push_claim(claim).unwrap();
+        builder.finish().unwrap()
+    }
+
     fn fixture() -> (State, ArtifactRetentionApplication) {
         let artifact = ResourceObject {
             id: "artifact-a".into(),
@@ -598,6 +654,7 @@ mod tests {
                 evidence_id: evidence.id,
                 evidence_commit_seq: evidence.commit_seq,
             }],
+            deletion: None,
             reason: "policy_expired".into(),
         };
         (state, application)

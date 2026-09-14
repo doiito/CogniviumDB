@@ -36,6 +36,10 @@ type goldenContract struct {
 		PathAndQuery        string `json:"path_and_query"`
 		RequiresIdempotency bool   `json:"requires_idempotency"`
 	} `json:"artifact_retention_reap_path"`
+	DeletionRecordPath struct {
+		ID           string `json:"id"`
+		PathAndQuery string `json:"path_and_query"`
+	} `json:"deletion_record_path"`
 	ServerError struct {
 		Status int             `json:"status"`
 		Body   json.RawMessage `json:"body"`
@@ -76,6 +80,10 @@ func TestGoldenPathsAndConfiguration(t *testing.T) {
 	}
 	if endpoint := ReapRetainedArtifactsEndpoint(); endpoint.method != golden.ArtifactRetentionReapPath.Method || endpoint.pathAndQuery != golden.ArtifactRetentionReapPath.PathAndQuery || endpoint.requiresIdempotency != golden.ArtifactRetentionReapPath.RequiresIdempotency {
 		t.Fatalf("Artifact retention reaper endpoint: %#v", endpoint)
+	}
+	deletion, err := GetDeletionRecordEndpoint(golden.DeletionRecordPath.ID)
+	if err != nil || deletion.pathAndQuery != golden.DeletionRecordPath.PathAndQuery || deletion.method != http.MethodGet {
+		t.Fatalf("deletion record endpoint: %#v %v", deletion, err)
 	}
 	if _, err := NewClient(Config{BaseURL: "http://example.com", BearerToken: "secret-token", AllowInsecureLoopback: true}); err == nil {
 		t.Fatal("non-loopback HTTP accepted")

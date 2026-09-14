@@ -324,6 +324,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-deletion-api"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-types",
+ "serde",
+]
+
+[[package]]
 name = "cognivium-external-sort"
 version = "0.1.0"
 dependencies = [
@@ -762,6 +772,7 @@ dependencies = [
  "cognivium-backup-local",
  "cognivium-client",
  "cognivium-common",
+ "cognivium-deletion-api",
  "cognivium-external-sort",
  "cognivium-index-ann",
  "cognivium-index-api",

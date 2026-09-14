@@ -216,6 +216,14 @@ impl Client {
         .await
     }
 
+    pub async fn get_deletion_record<Response>(&self, id: &str) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.send_without_body(Endpoint::get_deletion_record(id)?)
+            .await
+    }
+
     pub async fn ack_outbox<Request, Response>(
         &self,
         idempotency_key: impl Into<String>,

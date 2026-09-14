@@ -31,7 +31,7 @@ cargo build --locked --workspace --profile production --offline
 
 ## C ABI v1
 
-冻结 header 位于 `crates/ffi/include/cogniviumdb.h`。ABI 只暴露非零 `uint64_t` handle、稳定 operation/status 数值和带 allocation token 的只读 buffer；Rust struct/allocator/capacity、trait object 与 panic payload不会跨界。`execute_json` 覆盖 query、ingest、GraphRAG、answer verification、Resource、Memory（含search与TTL维护）、Artifact Retention逻辑回收和Outbox的16个operation ID；v1.3只在原有数值尾部追加operation 16，旧1～15数值不变。普通写操作强制envelope携带幂等键；TTL与Retention维护由引擎按候选版本派生内部幂等身份。输入、结果、并发输入、数据库 handle 以及未释放输出的字节数和对象数均有独立硬上限，close/execute 通过 `Arc` 获取语义允许已开始调用完成而拒绝后续调用。
+冻结 header 位于 `crates/ffi/include/cogniviumdb.h`。ABI 只暴露非零 `uint64_t` handle、稳定 operation/status 数值和带 allocation token 的只读 buffer；Rust struct/allocator/capacity、trait object 与 panic payload不会跨界。`execute_json` 覆盖 query、ingest、GraphRAG、answer verification、Resource、Memory（含search与TTL维护）、Artifact Retention逻辑回收、Deletion Ledger精确读和Outbox的17个operation ID；v1.4只在原有数值尾部追加operation 17，旧1～16数值不变。普通写操作强制envelope携带幂等键；TTL与Retention维护由引擎按候选版本派生内部幂等身份。输入、结果、并发输入、数据库 handle 以及未释放输出的字节数和对象数均有独立硬上限，close/execute 通过 `Arc` 获取语义允许已开始调用完成而拒绝后续调用。
 
 `check-client-abi.sh` 验证 Rust 负路径与并发、C11/C++17 header、ABI manifest、共享/静态链接、动态符号 allowlist 及 ASan/UBSan。原生 CI 额外启用 LeakSanitizer。
 
