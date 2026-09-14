@@ -3,7 +3,8 @@ use std::collections::BinaryHeap;
 
 use cognivium_common::{Result, StableError};
 use cognivium_storage_columnar::{
-    LazyPhysicalRow, LazyRowCursor, PhysicalRow, RowHeader, SegmentCursor, SegmentReader,
+    LazyPhysicalRow, LazyReadOperationObserver, LazyRowCursor, PhysicalRow, RowHeader,
+    SegmentCursor, SegmentReader,
 };
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -286,27 +287,34 @@ pub(crate) struct LazyMergeCursor {
 
 impl LazyMergeCursor {
     pub(crate) fn new(readers: &[&SegmentReader], tail: DeltaCursor) -> Result<Self> {
-        Self::new_with_lower(readers, tail, None)
+        Self::new_with_lower(readers, tail, None, None)
     }
 
     pub(crate) fn from_lower_bound(
         readers: &[&SegmentReader],
         tail: DeltaCursor,
         lower: &ResourceId,
+        operation: Option<&LazyReadOperationObserver>,
     ) -> Result<Self> {
-        Self::new_with_lower(readers, tail, Some(lower))
+        Self::new_with_lower(readers, tail, Some(lower), operation)
     }
 
     fn new_with_lower(
         readers: &[&SegmentReader],
         tail: DeltaCursor,
         lower: Option<&ResourceId>,
+        operation: Option<&LazyReadOperationObserver>,
     ) -> Result<Self> {
         let mut sources = readers
             .iter()
             .map(|reader| {
                 LazySourceCursor::Segment(Box::new(match lower {
-                    Some(lower) => reader.lazy_cursor_from(lower),
+                    Some(lower) => match operation {
+                        Some(operation) => {
+                            reader.lazy_cursor_from_observed(lower, operation.clone())
+                        }
+                        None => reader.lazy_cursor_from(lower),
+                    },
                     None => reader.lazy_cursor(),
                 }))
             })

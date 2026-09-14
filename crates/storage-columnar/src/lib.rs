@@ -26,7 +26,9 @@ pub use cognivium_page_codec::{
 };
 pub use column_codec::{ColumnCodec, ColumnCodecCapability, ColumnCodecRegistry};
 pub use encode_memory::{EncodeMemoryPool, EncodeMemoryUsage};
-pub use lazy::{LazyPhysicalRow, LazyReadUsage};
+pub use lazy::{
+    LazyPhysicalRow, LazyReadOperationObserver, LazyReadOperationReceipt, LazyReadUsage,
+};
 pub use model::{
     ColumnarLimits, PayloadCompression, PhysicalRow, PointFilterPolicy, RowHeader, RowOperation,
 };
@@ -340,6 +342,20 @@ mod tests {
         assert_eq!(lazy.payload_read_extents, 1);
         assert!(lazy.payload_read_bytes < lazy.payload_available_bytes);
         assert_eq!(lazy.payload_materialized_bytes, 700);
+
+        let operation = LazyReadOperationObserver::new();
+        let mut observed = reader
+            .lazy_cursor_from_observed(&ResourceId::parse("row-2").unwrap(), operation.clone());
+        let row = observed.next_row().unwrap().unwrap();
+        assert_eq!(row.header().resource_id.as_str(), "row-2");
+        assert_eq!(row.materialize().unwrap().payload, vec![b'c'; 700]);
+        let receipt = operation.receipt();
+        assert_eq!(receipt.lazy.metadata_read_calls, 1);
+        assert_eq!(receipt.lazy.payload_materializations, 1);
+        assert_eq!(receipt.lazy.payload_materialized_bytes, 700);
+        assert!(receipt.lazy.payload_read_pages > 0);
+        assert_eq!(receipt.source.source_calls, 2);
+        assert!(receipt.source.backend.is_none());
     }
 
     #[test]

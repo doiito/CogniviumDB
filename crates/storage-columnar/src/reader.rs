@@ -19,11 +19,14 @@ use crate::cache::{
 use crate::codec::{decode_authority_headers, decode_group, encode, encode_sorted, parse_source};
 use crate::column_codec::ColumnCodecRegistry;
 use crate::format_v3;
-use crate::lazy::{LazyPhysicalRow, LazyReadCounters, LazyReadUsage, PayloadPageReader};
+use crate::lazy::{
+    LazyPhysicalRow, LazyReadCounters, LazyReadOperationObserver, LazyReadScope, LazyReadUsage,
+    PayloadPageReader,
+};
 use crate::model::{ColumnarLimits, GroupMetadata, GroupStorage, PhysicalRow, RowOperation};
 use crate::source::{
     ByteSource, ByteSourceUsage, GovernedSourceBytes, MemoryByteSource, columnar_source_error,
-    read_source_bytes_governed, validate_source_region,
+    read_source_bytes_governed, read_source_bytes_governed_observed, validate_source_region,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -529,6 +532,7 @@ impl SegmentReader {
             group_index: 0,
             rows: Vec::new().into_iter(),
             lower_bound: None,
+            operation: None,
         }
     }
 
@@ -540,6 +544,23 @@ impl SegmentReader {
                 .partition_point(|group| group.max_id.as_str() < lower.as_str()),
             rows: Vec::new().into_iter(),
             lower_bound: Some(lower.clone()),
+            operation: None,
+        }
+    }
+
+    pub fn lazy_cursor_from_observed(
+        &self,
+        lower: &ResourceId,
+        operation: LazyReadOperationObserver,
+    ) -> LazyRowCursor {
+        LazyRowCursor {
+            reader: self.clone(),
+            group_index: self
+                .groups
+                .partition_point(|group| group.max_id.as_str() < lower.as_str()),
+            rows: Vec::new().into_iter(),
+            lower_bound: Some(lower.clone()),
+            operation: Some(operation),
         }
     }
 
@@ -615,10 +636,37 @@ impl SegmentReader {
         )
     }
 
+    fn decode_after_cache_miss_observed(
+        &self,
+        group: &GroupMetadata,
+        observer: &cognivium_common::read_observer::ReadOperationObserver,
+    ) -> Result<SharedDecodedRows> {
+        self.decoded_groups.decode_after_miss(
+            self.cache_key(group),
+            group.decoded_estimated_bytes,
+            || {
+                let block = self.block_observed(group, observer)?;
+                self.decode_block(group, &block)
+            },
+        )
+    }
+
     fn decode_uncached_rows(&self, group: &GroupMetadata) -> Result<SharedDecodedRows> {
         self.decoded_groups
             .decode_transient(group.decoded_estimated_bytes, || {
                 let block = self.block(group)?;
+                self.decode_block(group, &block)
+            })
+    }
+
+    fn decode_uncached_rows_observed(
+        &self,
+        group: &GroupMetadata,
+        observer: &cognivium_common::read_observer::ReadOperationObserver,
+    ) -> Result<SharedDecodedRows> {
+        self.decoded_groups
+            .decode_transient(group.decoded_estimated_bytes, || {
+                let block = self.block_observed(group, observer)?;
                 self.decode_block(group, &block)
             })
     }
@@ -645,6 +693,22 @@ impl SegmentReader {
     }
 
     fn block(&self, group: &GroupMetadata) -> Result<GovernedSourceBytes<'_>> {
+        self.block_inner(group, None)
+    }
+
+    fn block_observed(
+        &self,
+        group: &GroupMetadata,
+        observer: &cognivium_common::read_observer::ReadOperationObserver,
+    ) -> Result<GovernedSourceBytes<'_>> {
+        self.block_inner(group, Some(observer))
+    }
+
+    fn block_inner(
+        &self,
+        group: &GroupMetadata,
+        observer: Option<&cognivium_common::read_observer::ReadOperationObserver>,
+    ) -> Result<GovernedSourceBytes<'_>> {
         let start = self
             .region_start
             .checked_add(
@@ -660,12 +724,21 @@ impl SegmentReader {
             .filter(|end| *end <= self.region_end)
             .ok_or_else(|| corrupt("row group source range is invalid"))?;
         debug_assert_eq!(end - start, group.length as u64);
-        read_source_bytes_governed(
-            self.source.as_ref(),
-            start,
-            group.length,
-            self.decoded_groups.read_memory(),
-        )
+        match observer {
+            Some(observer) => read_source_bytes_governed_observed(
+                self.source.as_ref(),
+                start,
+                group.length,
+                self.decoded_groups.read_memory(),
+                observer,
+            ),
+            None => read_source_bytes_governed(
+                self.source.as_ref(),
+                start,
+                group.length,
+                self.decoded_groups.read_memory(),
+            ),
+        }
         .map_err(columnar_source_error)
     }
 
@@ -694,10 +767,19 @@ impl SegmentReader {
             .saturating_merge(usage);
     }
 
-    fn lazy_group(&self, group: &GroupMetadata) -> Result<Vec<LazyPhysicalRow>> {
+    fn lazy_group(
+        &self,
+        group: &GroupMetadata,
+        operation: Option<&LazyReadOperationObserver>,
+    ) -> Result<Vec<LazyPhysicalRow>> {
         match &group.storage {
             GroupStorage::V2 => {
-                let rows = self.decode_uncached_rows(group)?;
+                let rows = match operation {
+                    Some(operation) => {
+                        self.decode_uncached_rows_observed(group, operation.source())?
+                    }
+                    None => self.decode_uncached_rows(group)?,
+                };
                 Ok((0..rows.len())
                     .map(|index| LazyPhysicalRow::shared(rows.clone(), index))
                     .collect())
@@ -718,10 +800,17 @@ impl SegmentReader {
                     layout,
                     &self.limits,
                     self.decoded_groups.read_memory(),
+                    operation.map(LazyReadOperationObserver::source),
                 )?;
                 self.lazy_counters.record_metadata(1, metadata_bytes);
                 self.lazy_counters
                     .record_payload_available(layout.payload_logical_bytes);
+                if let Some(operation) = operation {
+                    operation.counters().record_metadata(1, metadata_bytes);
+                    operation
+                        .counters()
+                        .record_payload_available(layout.payload_logical_bytes);
+                }
                 let refs = columns.each_ref().map(Vec::as_slice);
                 let (headers, ranges) = decode_authority_headers(
                     refs,
@@ -734,7 +823,7 @@ impl SegmentReader {
                     self.region_start,
                     Arc::clone(&layout.payload_pages),
                     &self.limits,
-                    Arc::clone(&self.lazy_counters),
+                    LazyReadScope::new(Arc::clone(&self.lazy_counters), operation.cloned()),
                     self.codec_registry.page_codec_runtime().clone(),
                     self.decoded_groups.read_memory().clone(),
                 );
@@ -832,6 +921,7 @@ pub struct LazyRowCursor {
     group_index: usize,
     rows: std::vec::IntoIter<LazyPhysicalRow>,
     lower_bound: Option<ResourceId>,
+    operation: Option<LazyReadOperationObserver>,
 }
 
 impl LazyRowCursor {
@@ -851,7 +941,10 @@ impl LazyRowCursor {
             let Some(group) = self.reader.groups.get(self.group_index) else {
                 return Ok(None);
             };
-            self.rows = self.reader.lazy_group(group)?.into_iter();
+            self.rows = self
+                .reader
+                .lazy_group(group, self.operation.as_ref())?
+                .into_iter();
             self.group_index += 1;
         }
     }

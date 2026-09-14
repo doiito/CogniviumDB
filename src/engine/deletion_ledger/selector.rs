@@ -4,8 +4,11 @@ use std::mem::size_of;
 use std::time::Duration;
 
 use cognivium_common::Deadline;
+use cognivium_common::read_observer::ReadOperationObserver;
 use cognivium_deletion_api::{DeletionDomain, DeletionObligationState};
-use cognivium_storage_api::{IdRangePageRequest, SnapshotReader, StorageEngine};
+use cognivium_storage_api::{
+    IdRangePageRequest, PointBatchOptions, SnapshotReader, StorageEngine, StorageReadReceipt,
+};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use super::{format, schedule};
@@ -47,6 +50,7 @@ pub struct DeletionSchedulePage {
     pub candidates: Vec<DeletionScheduleCandidate>,
     pub next_after: Option<DeletionScheduleCursor>,
     pub ledger_validation_bytes: usize,
+    pub read: StorageReadReceipt,
 }
 
 impl Database {
@@ -103,6 +107,7 @@ impl Database {
                 .map_err(storage_error)?;
             (authority_head, snapshot)
         };
+        let read_observer = ReadOperationObserver::new();
         let page = snapshot
             .scan_id_range_page(&IdRangePageRequest {
                 lower_inclusive: lower,
@@ -111,8 +116,10 @@ impl Database {
                 max_rows: request.max_candidates,
                 max_materialized_bytes: request.max_schedule_materialized_bytes,
                 deadline: Some(deadline),
+                observer: Some(read_observer.clone()),
             })
             .map_err(selector_storage_error)?;
+        let mut read = page.read;
         let mut candidates = Vec::new();
         candidates
             .try_reserve_exact(page.rows.len())
@@ -126,7 +133,13 @@ impl Database {
                     "deletion schedule row escaped its domain or due range",
                 ));
             }
-            let ledger = read_ledger(snapshot.as_ref(), &entry.tenant_id, &entry.deletion_id)?;
+            let ledger = read_ledger(
+                snapshot.as_ref(),
+                &entry.tenant_id,
+                &entry.deletion_id,
+                deadline,
+                &read_observer,
+            )?;
             ledger_validation_bytes = ledger_validation_bytes
                 .checked_add(snapshot_row_bytes(&ledger)?)
                 .ok_or_else(|| schedule_limit("deletion ledger validation size overflow"))?;
@@ -163,11 +176,13 @@ impl Database {
                 attempt: entry.attempt,
             });
         }
+        read.operation = read_observer.receipt();
         Ok(DeletionSchedulePage {
             authority_head,
             candidates,
             next_after: page.next_after.map(DeletionScheduleCursor),
             ledger_validation_bytes,
+            read,
         })
     }
 }
@@ -194,10 +209,21 @@ fn read_ledger(
     snapshot: &dyn SnapshotReader,
     tenant_id: &str,
     deletion_id: &str,
+    deadline: Deadline,
+    observer: &ReadOperationObserver,
 ) -> Result<cognivium_storage_api::SnapshotRow> {
-    snapshot
-        .get_row(&format::key(tenant_id, deletion_id))
-        .map_err(storage_error)?
+    let rows = snapshot
+        .get_rows_with_options(
+            &[format::key(tenant_id, deletion_id)],
+            PointBatchOptions {
+                deadline: Some(deadline),
+                observer: Some(observer.clone()),
+            },
+        )
+        .map_err(storage_error)?;
+    rows.into_iter()
+        .next()
+        .flatten()
         .ok_or_else(|| corrupt_message("deletion schedule references a missing ledger record"))
 }
 

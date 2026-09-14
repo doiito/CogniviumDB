@@ -1,5 +1,7 @@
 use cognivium_common::{Deadline, Result, StableError};
-use cognivium_storage_columnar::{LazyPhysicalRow, PhysicalRow, RowOperation, SegmentReader};
+use cognivium_storage_columnar::{
+    LazyPhysicalRow, LazyReadOperationObserver, PhysicalRow, RowOperation, SegmentReader,
+};
 use cognivium_types::CommitSeq;
 use cognivium_types::ResourceId;
 
@@ -163,6 +165,7 @@ pub struct RangeScanOptions<'a> {
     pub max_rows: usize,
     pub max_materialized_bytes: usize,
     pub deadline: Option<Deadline>,
+    pub observer: Option<&'a LazyReadOperationObserver>,
 }
 
 pub fn visit_visible_puts_in_range_readers(
@@ -190,7 +193,12 @@ pub fn visit_visible_puts_in_range_readers(
         deadline.check()?;
     }
     let start = options.after.unwrap_or(options.lower);
-    let mut cursor = LazyMergeCursor::from_lower_bound(readers, delta.cursor_from(start), start)?;
+    let mut cursor = LazyMergeCursor::from_lower_bound(
+        readers,
+        delta.cursor_from(start),
+        start,
+        options.observer,
+    )?;
     let mut output = RangeBatch::new(
         options.after,
         options.max_rows,

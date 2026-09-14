@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use cognivium_common::Deadline;
+use cognivium_common::read_observer::ReadOperationObserver;
 use cognivium_storage_api::{Mutation, MutationBatch, PointBatchOptions, SnapshotRow};
 use cognivium_storage_columnar::{ColumnarLimits, PhysicalRow};
 
@@ -149,10 +150,17 @@ fn point_batch_reads_one_group_metadata_and_one_payload_extent() {
         .iter()
         .map(|(id, _, _)| ResourceId::parse(id).unwrap())
         .collect::<Vec<_>>();
+    let observer = ReadOperationObserver::new();
     let rows = storage
         .snapshot(CommitSeq(1))
         .unwrap()
-        .get_rows(&ids)
+        .get_rows_with_options(
+            &ids,
+            PointBatchOptions {
+                deadline: None,
+                observer: Some(observer.clone()),
+            },
+        )
         .unwrap();
     assert!(rows.iter().all(Option::is_some));
     let after = storage.maintenance_snapshot().unwrap();
@@ -176,6 +184,13 @@ fn point_batch_reads_one_group_metadata_and_one_payload_extent() {
     assert_eq!(
         after.lazy_point_batch_groups - before.lazy_point_batch_groups,
         1
+    );
+    let receipt = observer.receipt();
+    assert_eq!(receipt.source_calls, 2);
+    assert!(receipt.source_completed_bytes > 8 * 4_096);
+    assert_eq!(
+        receipt.backend.unwrap().bytes,
+        receipt.source_completed_bytes
     );
 }
 
@@ -215,6 +230,7 @@ fn point_batch_rows_bytes_and_deadline_fail_before_partial_results() {
                 std::slice::from_ref(&id),
                 PointBatchOptions {
                     deadline: Some(Deadline::after(Duration::ZERO)),
+                    observer: None,
                 },
             )
             .unwrap_err()

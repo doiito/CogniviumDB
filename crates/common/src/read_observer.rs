@@ -1,0 +1,201 @@
+//! Request-owned, concurrency-isolated read work observation.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use serde::Serialize;
+
+use crate::positioned_io::PositionedReadReceipt;
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct ReadOperationReceipt {
+    pub resident_calls: u64,
+    pub resident_bytes: u64,
+    pub source_calls: u64,
+    pub source_requested_bytes: u64,
+    pub source_completed_bytes: u64,
+    pub source_errors: u64,
+    /// `None` means at least one non-resident source did not expose its
+    /// positioned backend work. `Some(default())` is a measured zero.
+    pub backend: Option<PositionedReadReceipt>,
+}
+
+impl Default for ReadOperationReceipt {
+    fn default() -> Self {
+        Self {
+            resident_calls: 0,
+            resident_bytes: 0,
+            source_calls: 0,
+            source_requested_bytes: 0,
+            source_completed_bytes: 0,
+            source_errors: 0,
+            backend: Some(PositionedReadReceipt::default()),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ReadOperationCounters {
+    resident_calls: AtomicU64,
+    resident_bytes: AtomicU64,
+    source_calls: AtomicU64,
+    source_requested_bytes: AtomicU64,
+    source_completed_bytes: AtomicU64,
+    source_errors: AtomicU64,
+    backend_calls: AtomicU64,
+    backend_bytes: AtomicU64,
+    backend_interrupts: AtomicU64,
+    backend_short_progress: AtomicU64,
+    backend_unknown: AtomicBool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ReadOperationObserver {
+    counters: Arc<ReadOperationCounters>,
+}
+
+impl ReadOperationObserver {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record_resident(&self, bytes: usize) {
+        add(&self.counters.resident_calls, 1);
+        add_usize(&self.counters.resident_bytes, bytes);
+    }
+
+    /// Records one complete-range source request. `backend=None` is explicit
+    /// unknown evidence, not a measured zero.
+    pub fn record_source(
+        &self,
+        requested_bytes: usize,
+        completed_bytes: u64,
+        failed: bool,
+        backend: Option<PositionedReadReceipt>,
+    ) {
+        add(&self.counters.source_calls, 1);
+        add_usize(&self.counters.source_requested_bytes, requested_bytes);
+        add(&self.counters.source_completed_bytes, completed_bytes);
+        if failed {
+            add(&self.counters.source_errors, 1);
+        }
+        match backend {
+            Some(receipt) => {
+                add(&self.counters.backend_calls, receipt.backend_calls);
+                add(&self.counters.backend_bytes, receipt.bytes);
+                add(&self.counters.backend_interrupts, receipt.interrupts);
+                add(
+                    &self.counters.backend_short_progress,
+                    receipt.short_progress,
+                );
+            }
+            None => self.counters.backend_unknown.store(true, Ordering::Relaxed),
+        }
+    }
+
+    pub fn receipt(&self) -> ReadOperationReceipt {
+        let backend = (!self.counters.backend_unknown.load(Ordering::Relaxed)).then(|| {
+            PositionedReadReceipt {
+                backend_calls: self.counters.backend_calls.load(Ordering::Relaxed),
+                bytes: self.counters.backend_bytes.load(Ordering::Relaxed),
+                interrupts: self.counters.backend_interrupts.load(Ordering::Relaxed),
+                short_progress: self.counters.backend_short_progress.load(Ordering::Relaxed),
+            }
+        });
+        ReadOperationReceipt {
+            resident_calls: self.counters.resident_calls.load(Ordering::Relaxed),
+            resident_bytes: self.counters.resident_bytes.load(Ordering::Relaxed),
+            source_calls: self.counters.source_calls.load(Ordering::Relaxed),
+            source_requested_bytes: self.counters.source_requested_bytes.load(Ordering::Relaxed),
+            source_completed_bytes: self.counters.source_completed_bytes.load(Ordering::Relaxed),
+            source_errors: self.counters.source_errors.load(Ordering::Relaxed),
+            backend,
+        }
+    }
+}
+
+fn add_usize(counter: &AtomicU64, value: usize) {
+    add(counter, u64::try_from(value).unwrap_or(u64::MAX));
+}
+
+fn add(counter: &AtomicU64, value: u64) {
+    if value == 0 {
+        return;
+    }
+    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        Some(current.saturating_add(value))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn observers_are_isolated_clones_share_and_unknown_is_not_zero() {
+        let first = ReadOperationObserver::new();
+        let clone = first.clone();
+        let second = ReadOperationObserver::new();
+        first.record_resident(7);
+        clone.record_source(
+            11,
+            9,
+            true,
+            Some(PositionedReadReceipt {
+                backend_calls: 3,
+                bytes: 9,
+                interrupts: 1,
+                short_progress: 1,
+            }),
+        );
+        assert_eq!(first.receipt().resident_bytes, 7);
+        assert_eq!(first.receipt().backend.unwrap().backend_calls, 3);
+        assert_eq!(second.receipt(), ReadOperationReceipt::default());
+        second.record_source(5, 5, false, None);
+        assert!(second.receipt().backend.is_none());
+        assert!(first.receipt().backend.is_some());
+    }
+
+    #[test]
+    fn concurrent_request_accounts_never_cross_contaminate() {
+        let first = ReadOperationObserver::new();
+        let second = ReadOperationObserver::new();
+        let first_worker = first.clone();
+        let second_worker = second.clone();
+        let left = thread::spawn(move || {
+            for _ in 0..1_000 {
+                first_worker.record_resident(7);
+                first_worker.record_source(11, 11, false, Some(PositionedReadReceipt::default()));
+            }
+        });
+        let right = thread::spawn(move || {
+            for _ in 0..800 {
+                second_worker.record_resident(13);
+                second_worker.record_source(17, 0, true, None);
+            }
+        });
+        left.join().unwrap();
+        right.join().unwrap();
+        let first = first.receipt();
+        let second = second.receipt();
+        assert_eq!((first.resident_calls, first.resident_bytes), (1_000, 7_000));
+        assert_eq!(
+            (first.source_calls, first.source_completed_bytes),
+            (1_000, 11_000)
+        );
+        assert_eq!(first.source_errors, 0);
+        assert!(first.backend.is_some());
+        assert_eq!(
+            (second.resident_calls, second.resident_bytes),
+            (800, 10_400)
+        );
+        assert_eq!(
+            (second.source_calls, second.source_requested_bytes),
+            (800, 13_600)
+        );
+        assert_eq!(second.source_errors, 800);
+        assert!(second.backend.is_none());
+    }
+}

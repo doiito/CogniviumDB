@@ -1424,6 +1424,7 @@ pub(crate) fn read_lazy_metadata_columns(
     layout: &V3GroupLayout,
     limits: &ColumnarLimits,
     memory: &ReadMemoryPool,
+    observer: Option<&cognivium_common::read_observer::ReadOperationObserver>,
 ) -> Result<[Vec<u8>; AUTHORITY_COLUMN_COUNT - 1]> {
     let mut columns: [Vec<u8>; AUTHORITY_COLUMN_COUNT - 1] = Default::default();
     let locations = &layout.columns[..AUTHORITY_COLUMN_COUNT - 1];
@@ -1444,8 +1445,17 @@ pub(crate) fn read_lazy_metadata_columns(
     let source_start = region_start
         .checked_add(to_u64(extent_start)?)
         .ok_or_else(|| corrupt("v3 authority metadata source offset overflow"))?;
-    let extent = read_source_bytes_governed(source, source_start, extent_len, memory)
-        .map_err(columnar_source_error)?;
+    let extent = match observer {
+        Some(observer) => crate::source::read_source_bytes_governed_observed(
+            source,
+            source_start,
+            extent_len,
+            memory,
+            observer,
+        ),
+        None => read_source_bytes_governed(source, source_start, extent_len, memory),
+    }
+    .map_err(columnar_source_error)?;
     for (index, location) in locations.iter().enumerate() {
         let length = location.range.len();
         if length > limits.max_column_bytes {

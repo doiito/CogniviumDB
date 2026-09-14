@@ -3,6 +3,8 @@ use std::io::{Error, ErrorKind};
 use std::ops::{Deref, Range};
 use std::sync::Arc;
 
+use cognivium_common::positioned_io::PositionedReadReceipt;
+use cognivium_common::read_observer::ReadOperationObserver;
 use cognivium_common::{MemoryReservation, Result, StableError};
 
 use crate::read_memory::ReadMemoryPool;
@@ -21,6 +23,27 @@ pub trait ByteSource: Debug + Send + Sync {
     fn len(&self) -> u64;
 
     fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()>;
+
+    fn read_exact_at_observed(
+        &self,
+        offset: u64,
+        buffer: &mut [u8],
+        observer: &ReadOperationObserver,
+    ) -> std::io::Result<()> {
+        let requested = buffer.len();
+        let result = self.read_exact_at(offset, buffer);
+        observer.record_source(
+            requested,
+            if result.is_ok() {
+                u64::try_from(requested).unwrap_or(u64::MAX)
+            } else {
+                0
+            },
+            result.is_err(),
+            None,
+        );
+        result
+    }
 
     fn resident_slice(&self, _offset: u64, _length: usize) -> Option<&[u8]> {
         None
@@ -85,6 +108,27 @@ impl ByteSource for MemoryByteSource {
 
     fn backend_name(&self) -> &'static str {
         "memory"
+    }
+
+    fn read_exact_at_observed(
+        &self,
+        offset: u64,
+        buffer: &mut [u8],
+        observer: &ReadOperationObserver,
+    ) -> std::io::Result<()> {
+        let requested = buffer.len();
+        let result = self.read_exact_at(offset, buffer);
+        observer.record_source(
+            requested,
+            if result.is_ok() {
+                u64::try_from(requested).unwrap_or(u64::MAX)
+            } else {
+                0
+            },
+            result.is_err(),
+            Some(PositionedReadReceipt::default()),
+        );
+        result
     }
 }
 
@@ -175,6 +219,39 @@ pub(crate) fn read_source_bytes_governed<'a>(
     bytes.resize(length, 0);
     source
         .read_exact_at(offset, &mut bytes)
+        .map_err(source_io_error)?;
+    Ok(GovernedSourceBytes {
+        bytes: SourceBytes::Owned(bytes),
+        _reservation: Some(reservation),
+    })
+}
+
+pub(crate) fn read_source_bytes_governed_observed<'a>(
+    source: &'a dyn ByteSource,
+    offset: u64,
+    length: usize,
+    memory: &ReadMemoryPool,
+    observer: &ReadOperationObserver,
+) -> Result<GovernedSourceBytes<'a>> {
+    validate_source_range(source, offset, length)?;
+    if let Some(bytes) = source.resident_slice(offset, length) {
+        if bytes.len() != length {
+            return Err(corrupt("byte source returned an invalid resident slice"));
+        }
+        observer.record_resident(length);
+        return Ok(GovernedSourceBytes {
+            bytes: SourceBytes::Borrowed(bytes),
+            _reservation: None,
+        });
+    }
+    let reservation = memory.reserve_source(length)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| limit("byte source allocation exceeds the address space"))?;
+    bytes.resize(length, 0);
+    source
+        .read_exact_at_observed(offset, &mut bytes, observer)
         .map_err(source_io_error)?;
     Ok(GovernedSourceBytes {
         bytes: SourceBytes::Owned(bytes),

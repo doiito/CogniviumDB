@@ -9,7 +9,7 @@ use crate::codec::{
     decode_authority_visible_header, decode_authority_visible_headers_batch, decode_visible,
 };
 use crate::format_v3;
-use crate::lazy::{LazyPhysicalRow, PayloadPageReader};
+use crate::lazy::{LazyPhysicalRow, LazyReadOperationObserver, LazyReadScope, PayloadPageReader};
 use crate::model::{GroupMetadata, GroupStorage, PhysicalRow};
 
 impl SegmentReader {
@@ -74,6 +74,26 @@ impl SegmentReader {
         snapshot: CommitSeq,
         deadline: Option<Deadline>,
     ) -> Result<Vec<Option<LazyPhysicalRow>>> {
+        self.visible_lazy_batch_inner(ids, snapshot, deadline, None)
+    }
+
+    pub fn visible_lazy_batch_observed(
+        &self,
+        ids: &[&ResourceId],
+        snapshot: CommitSeq,
+        deadline: Option<Deadline>,
+        operation: LazyReadOperationObserver,
+    ) -> Result<Vec<Option<LazyPhysicalRow>>> {
+        self.visible_lazy_batch_inner(ids, snapshot, deadline, Some(operation))
+    }
+
+    fn visible_lazy_batch_inner(
+        &self,
+        ids: &[&ResourceId],
+        snapshot: CommitSeq,
+        deadline: Option<Deadline>,
+        operation: Option<LazyReadOperationObserver>,
+    ) -> Result<Vec<Option<LazyPhysicalRow>>> {
         if ids.len() > self.limits.max_lazy_materializations_per_batch
             || ids.windows(2).any(|pair| pair[0] >= pair[1])
         {
@@ -113,9 +133,17 @@ impl SegmentReader {
                     StableError::new("COLUMNAR_LIMIT", "point batch allocation failed")
                 })?;
                 for index in start..end {
-                    if output[index].is_none()
-                        && self.filter_may_contain(group, &PointLookup::new(ids[index]))?
-                    {
+                    if output[index].is_some() {
+                        continue;
+                    }
+                    let lookup = PointLookup::new(ids[index]);
+                    let may_contain = match operation.as_ref() {
+                        Some(operation) => {
+                            self.filter_may_contain_observed(group, &lookup, operation.source())?
+                        }
+                        None => self.filter_may_contain(group, &lookup)?,
+                    };
+                    if may_contain {
                         candidates.push((index, ids[index]));
                     }
                 }
@@ -124,13 +152,23 @@ impl SegmentReader {
                 }
                 touched_groups += 1;
                 if self.cache_can_hold_all() {
-                    let rows = self.decode_after_cache_miss(group)?;
+                    let rows = match operation.as_ref() {
+                        Some(operation) => {
+                            self.decode_after_cache_miss_observed(group, operation.source())?
+                        }
+                        None => self.decode_after_cache_miss(group)?,
+                    };
                     fill_candidates_from_decoded(&candidates, snapshot, rows, &mut output);
                     continue;
                 }
                 match &group.storage {
                     GroupStorage::V2 => {
-                        let rows = self.decode_uncached_rows(group)?;
+                        let rows = match operation.as_ref() {
+                            Some(operation) => {
+                                self.decode_uncached_rows_observed(group, operation.source())?
+                            }
+                            None => self.decode_uncached_rows(group)?,
+                        };
                         fill_candidates_from_decoded(&candidates, snapshot, rows, &mut output);
                     }
                     GroupStorage::V3(layout) => {
@@ -140,6 +178,7 @@ impl SegmentReader {
                             &candidates,
                             snapshot,
                             &mut output,
+                            operation.as_ref(),
                         )?;
                     }
                 }
@@ -148,6 +187,11 @@ impl SegmentReader {
         })();
         self.lazy_counters
             .record_point_batch(ids.len(), touched_groups);
+        if let Some(operation) = &operation {
+            operation
+                .counters()
+                .record_point_batch(ids.len(), touched_groups);
+        }
         result
     }
 
@@ -158,6 +202,7 @@ impl SegmentReader {
         candidates: &[(usize, &ResourceId)],
         snapshot: CommitSeq,
         output: &mut [Option<LazyPhysicalRow>],
+        operation: Option<&LazyReadOperationObserver>,
     ) -> Result<()> {
         let metadata_bytes = layout.columns[7]
             .range
@@ -174,10 +219,17 @@ impl SegmentReader {
             layout,
             &self.limits,
             self.decoded_groups.read_memory(),
+            operation.map(LazyReadOperationObserver::source),
         )?;
         self.lazy_counters.record_metadata(1, metadata_bytes);
         self.lazy_counters
             .record_payload_available(layout.payload_logical_bytes);
+        if let Some(operation) = operation {
+            operation.counters().record_metadata(1, metadata_bytes);
+            operation
+                .counters()
+                .record_payload_available(layout.payload_logical_bytes);
+        }
         let refs = columns.each_ref().map(Vec::as_slice);
         let ids = candidates.iter().map(|(_, id)| *id).collect::<Vec<_>>();
         let selected = decode_authority_visible_headers_batch(
@@ -194,7 +246,7 @@ impl SegmentReader {
                 self.region_start,
                 Arc::clone(&layout.payload_pages),
                 &self.limits,
-                Arc::clone(&self.lazy_counters),
+                LazyReadScope::new(Arc::clone(&self.lazy_counters), operation.cloned()),
                 self.codec_registry.page_codec_runtime().clone(),
                 self.decoded_groups.read_memory().clone(),
             )
@@ -232,6 +284,7 @@ impl SegmentReader {
             layout,
             &self.limits,
             self.decoded_groups.read_memory(),
+            None,
         )?;
         self.lazy_counters.record_metadata(1, metadata_bytes);
         self.lazy_counters
@@ -253,7 +306,7 @@ impl SegmentReader {
             self.region_start,
             Arc::clone(&layout.payload_pages),
             &self.limits,
-            Arc::clone(&self.lazy_counters),
+            LazyReadScope::new(Arc::clone(&self.lazy_counters), None),
             self.codec_registry.page_codec_runtime().clone(),
             self.decoded_groups.read_memory().clone(),
         );

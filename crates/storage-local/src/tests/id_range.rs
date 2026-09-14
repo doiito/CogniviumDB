@@ -53,6 +53,7 @@ fn request(
         max_rows,
         max_materialized_bytes: max_bytes,
         deadline: None,
+        observer: None,
     }
 }
 
@@ -121,6 +122,12 @@ fn range_pages_merge_base_runs_delta_and_preserve_old_snapshots() {
         .scan_id_range_page(&request("b", "g", None, 2, 1_000_000))
         .unwrap();
     assert_eq!(ids(&first), vec![("b", 2, 2), ("e", 3, 3)]);
+    assert!(first.read.operation.source_calls > 0);
+    assert!(first.read.operation.source_completed_bytes > 0);
+    assert!(first.read.operation.backend.unwrap().backend_calls > 0);
+    assert_eq!(first.read.work.payload_materializations, 1);
+    assert!(first.read.work.payload_read_extents > 0);
+    assert!(first.read.work.codec.encoded_crc_calls > 0);
     assert_eq!(first.next_after.as_ref().unwrap().as_str(), "e");
     let second = current
         .scan_id_range_page(&request("b", "g", Some("e"), 2, 1_000_000))
@@ -185,4 +192,10 @@ fn range_page_limits_deadline_and_cursor_fail_without_partial_success() {
             .unwrap()),
         vec![("bounded", 1, 7)]
     );
+    let resident = snapshot
+        .scan_id_range_page(&request("bounded", "c", None, 1, estimated))
+        .unwrap();
+    assert_eq!(resident.read.operation.source_calls, 0);
+    assert_eq!(resident.read.operation.backend.unwrap().bytes, 0);
+    assert_eq!(resident.read.work.payload_materializations, 0);
 }

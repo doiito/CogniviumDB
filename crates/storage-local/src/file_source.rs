@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cognivium_common::positioned_io::{PositionedReadReceipt, read_exact_at};
+use cognivium_common::read_observer::ReadOperationObserver;
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_resource_governor::{DeviceIoGovernor, IoOutcome, IoRequest, current_io_context};
 use cognivium_storage_columnar::{ByteSource, ByteSourceUsage};
@@ -51,28 +52,31 @@ impl FileByteSource {
         })
     }
 
-    fn fail(&self, error: Error) -> std::io::Result<()> {
-        increment(&self.read_errors, 1);
-        Err(error)
-    }
-
-    fn record_receipt(&self, receipt: PositionedReadReceipt) {
-        increment(&self.read_bytes, receipt.bytes);
-        increment(&self.backend_calls, receipt.backend_calls);
-        increment(&self.backend_interrupts, receipt.interrupts);
-        increment(&self.backend_short_progress, receipt.short_progress);
-    }
-}
-
-impl ByteSource for FileByteSource {
-    fn len(&self) -> u64 {
-        self.length
-    }
-
-    fn read_exact_at(&self, offset: u64, mut buffer: &mut [u8]) -> std::io::Result<()> {
+    fn read_exact_at_inner(
+        &self,
+        offset: u64,
+        buffer: &mut [u8],
+        observer: Option<&ReadOperationObserver>,
+    ) -> std::io::Result<()> {
         increment(&self.read_calls, 1);
-        let requested = u64::try_from(buffer.len())
+        let requested = buffer.len();
+        let requested_u64 = u64::try_from(requested)
             .map_err(|_| Error::new(ErrorKind::InvalidInput, "file source length overflow"))?;
+        let mut operation = PositionedReadReceipt::default();
+        let result = self.read_chunks(offset, buffer, requested_u64, &mut operation);
+        if let Some(observer) = observer {
+            observer.record_source(requested, operation.bytes, result.is_err(), Some(operation));
+        }
+        result
+    }
+
+    fn read_chunks(
+        &self,
+        offset: u64,
+        mut buffer: &mut [u8],
+        requested: u64,
+        operation: &mut PositionedReadReceipt,
+    ) -> std::io::Result<()> {
         if offset
             .checked_add(requested)
             .is_none_or(|end| end > self.length)
@@ -81,9 +85,6 @@ impl ByteSource for FileByteSource {
                 ErrorKind::UnexpectedEof,
                 "file source range exceeds its fixed length",
             ));
-        }
-        if buffer.is_empty() {
-            return Ok(());
         }
         let mut position = offset;
         while !buffer.is_empty() {
@@ -111,24 +112,55 @@ impl ByteSource for FileByteSource {
                     (receipt, Err(error.into_io_error()))
                 }
             };
+            merge_receipt(operation, receipt);
             self.record_receipt(receipt);
             let outcome = if result.is_ok() {
                 IoOutcome::Success
             } else {
                 IoOutcome::Failed
             };
-            if let Err(error) = permit.finish(receipt.bytes, outcome) {
-                return self.fail(governor_error(error));
-            }
-            if let Err(error) = result {
-                return self.fail(error);
-            }
+            permit
+                .finish(receipt.bytes, outcome)
+                .map_err(governor_error)
+                .or_else(|error| self.fail(error))?;
+            result.or_else(|error| self.fail(error))?;
             position = position.checked_add(chunk_length as u64).ok_or_else(|| {
                 Error::new(ErrorKind::InvalidInput, "file source offset overflow")
             })?;
             buffer = rest;
         }
         Ok(())
+    }
+
+    fn fail(&self, error: Error) -> std::io::Result<()> {
+        increment(&self.read_errors, 1);
+        Err(error)
+    }
+
+    fn record_receipt(&self, receipt: PositionedReadReceipt) {
+        increment(&self.read_bytes, receipt.bytes);
+        increment(&self.backend_calls, receipt.backend_calls);
+        increment(&self.backend_interrupts, receipt.interrupts);
+        increment(&self.backend_short_progress, receipt.short_progress);
+    }
+}
+
+impl ByteSource for FileByteSource {
+    fn len(&self) -> u64 {
+        self.length
+    }
+
+    fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+        self.read_exact_at_inner(offset, buffer, None)
+    }
+
+    fn read_exact_at_observed(
+        &self,
+        offset: u64,
+        buffer: &mut [u8],
+        observer: &ReadOperationObserver,
+    ) -> std::io::Result<()> {
+        self.read_exact_at_inner(offset, buffer, Some(observer))
     }
 
     fn backend_name(&self) -> &'static str {
@@ -145,6 +177,13 @@ impl ByteSource for FileByteSource {
             backend_short_progress: self.backend_short_progress.load(Ordering::Relaxed),
         }
     }
+}
+
+fn merge_receipt(total: &mut PositionedReadReceipt, value: PositionedReadReceipt) {
+    total.backend_calls = total.backend_calls.saturating_add(value.backend_calls);
+    total.bytes = total.bytes.saturating_add(value.bytes);
+    total.interrupts = total.interrupts.saturating_add(value.interrupts);
+    total.short_progress = total.short_progress.saturating_add(value.short_progress);
 }
 
 fn increment(counter: &AtomicU64, amount: u64) {
@@ -275,6 +314,45 @@ mod tests {
     use cognivium_storage_columnar::read_source_bytes;
 
     use super::*;
+
+    #[test]
+    fn observed_file_request_reports_exact_chunked_backend_progress() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("observed.segment");
+        let bytes = vec![0x5a; 8_192];
+        fs::write(&path, &bytes).unwrap();
+        let governor = DeviceIoGovernor::new(cognivium_resource_governor::IoGovernorConfig {
+            max_request_bytes: 1_024,
+            ..Default::default()
+        })
+        .unwrap();
+        let source = FileByteSource::open(&path, governor).unwrap();
+        let success = ReadOperationObserver::new();
+        let mut output = vec![0; 4_096];
+        source
+            .read_exact_at_observed(512, &mut output, &success)
+            .unwrap();
+        assert_eq!(output, bytes[512..4_608]);
+        let receipt = success.receipt();
+        assert_eq!(receipt.source_calls, 1);
+        assert_eq!(receipt.source_requested_bytes, 4_096);
+        assert_eq!(receipt.source_completed_bytes, 4_096);
+        assert_eq!(receipt.backend.unwrap().backend_calls, 4);
+        assert_eq!(receipt.backend.unwrap().bytes, 4_096);
+
+        let failure = ReadOperationObserver::new();
+        assert_eq!(
+            source
+                .read_exact_at_observed(8_000, &mut [0; 512], &failure)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::UnexpectedEof
+        );
+        let receipt = failure.receipt();
+        assert_eq!(receipt.source_errors, 1);
+        assert_eq!(receipt.source_completed_bytes, 0);
+        assert_eq!(receipt.backend.unwrap(), PositionedReadReceipt::default());
+    }
 
     #[test]
     fn positioned_source_is_concurrent_and_pins_the_opened_file() {

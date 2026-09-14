@@ -7,6 +7,7 @@ pub mod ordinal_proof;
 pub mod positioned_io;
 pub mod publication;
 pub mod range_watermark;
+pub mod read_observer;
 pub mod stream_io;
 
 mod memory;

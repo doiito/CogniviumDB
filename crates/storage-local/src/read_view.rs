@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cognivium_common::{Deadline, Result};
-use cognivium_storage_columnar::{LazyPhysicalRow, PhysicalRow, SegmentReader};
+use cognivium_storage_columnar::{
+    LazyPhysicalRow, LazyReadOperationObserver, PhysicalRow, SegmentReader,
+};
 use cognivium_storage_delta::{DeltaSnapshot, ImmutableRun};
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -133,6 +135,7 @@ impl FileReadView {
         snapshot: CommitSeq,
         counters: &PointReadCounters,
         deadline: Option<Deadline>,
+        operation: Option<&LazyReadOperationObserver>,
     ) -> Result<Vec<Option<LazyPhysicalRow>>> {
         let mut counts = PointSourceCounts::default();
         let result = (|| {
@@ -210,9 +213,17 @@ impl FileReadView {
                     continue;
                 }
                 let request = candidates.iter().map(|(_, id)| *id).collect::<Vec<_>>();
-                let selected = run
-                    .reader()
-                    .visible_lazy_batch(&request, snapshot, deadline)?;
+                let selected = match operation {
+                    Some(operation) => run.reader().visible_lazy_batch_observed(
+                        &request,
+                        snapshot,
+                        deadline,
+                        operation.clone(),
+                    )?,
+                    None => run
+                        .reader()
+                        .visible_lazy_batch(&request, snapshot, deadline)?,
+                };
                 for ((index, _), row) in candidates.into_iter().zip(selected) {
                     if row.as_ref().is_some_and(|row| {
                         row.header().commit_seq <= routes[index].unwrap().watermark
@@ -245,7 +256,15 @@ impl FileReadView {
                     continue;
                 }
                 let request = candidates.iter().map(|(_, id)| *id).collect::<Vec<_>>();
-                let selected = base.visible_lazy_batch(&request, snapshot, deadline)?;
+                let selected = match operation {
+                    Some(operation) => base.visible_lazy_batch_observed(
+                        &request,
+                        snapshot,
+                        deadline,
+                        operation.clone(),
+                    )?,
+                    None => base.visible_lazy_batch(&request, snapshot, deadline)?,
+                };
                 for ((index, _), row) in candidates.into_iter().zip(selected) {
                     if row.as_ref().is_some_and(|row| {
                         row.header().commit_seq > routes[index].unwrap().watermark

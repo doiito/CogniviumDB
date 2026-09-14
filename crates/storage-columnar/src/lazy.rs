@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use cognivium_common::read_observer::{ReadOperationObserver, ReadOperationReceipt};
 use cognivium_common::{Deadline, MemoryReservation, Result, Retained, StableError};
 use cognivium_page_codec::{PageCodecDecoderPool, PageCodecRuntime};
 
@@ -10,7 +11,10 @@ use crate::cache::SharedDecodedRows;
 use crate::codec_usage::PayloadCodecUsage;
 use crate::model::{ColumnarLimits, PhysicalRow, RowHeader, V3PayloadPage};
 use crate::read_memory::ReadMemoryPool;
-use crate::source::{ByteSource, columnar_source_error, read_source_bytes_governed};
+use crate::source::{
+    ByteSource, columnar_source_error, read_source_bytes_governed,
+    read_source_bytes_governed_observed,
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LazyReadUsage {
@@ -31,6 +35,46 @@ pub struct LazyReadUsage {
     pub payload_codec: PayloadCodecUsage,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LazyReadOperationReceipt {
+    pub lazy: LazyReadUsage,
+    pub source: ReadOperationReceipt,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LazyReadOperationObserver {
+    counters: Arc<LazyReadCounters>,
+    source: ReadOperationObserver,
+}
+
+impl LazyReadOperationObserver {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn receipt(&self) -> LazyReadOperationReceipt {
+        LazyReadOperationReceipt {
+            lazy: self.counters.usage(),
+            source: self.source.receipt(),
+        }
+    }
+
+    pub fn with_source(source: ReadOperationObserver) -> Self {
+        Self {
+            counters: Arc::default(),
+            source,
+        }
+    }
+
+    pub(crate) fn counters(&self) -> &Arc<LazyReadCounters> {
+        &self.counters
+    }
+
+    pub(crate) fn source(&self) -> &ReadOperationObserver {
+        &self.source
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct LazyReadCounters {
     point_batch_calls: AtomicU64,
@@ -48,6 +92,24 @@ pub(crate) struct LazyReadCounters {
     payload_materialized_bytes: AtomicU64,
     payload_errors: AtomicU64,
     payload_codec: Mutex<PayloadCodecUsage>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LazyReadScope {
+    counters: Arc<LazyReadCounters>,
+    operation: Option<LazyReadOperationObserver>,
+}
+
+impl LazyReadScope {
+    pub(crate) fn new(
+        counters: Arc<LazyReadCounters>,
+        operation: Option<LazyReadOperationObserver>,
+    ) -> Self {
+        Self {
+            counters,
+            operation,
+        }
+    }
 }
 
 impl LazyReadCounters {
@@ -366,7 +428,7 @@ pub(crate) struct PayloadPageReader {
     region_start: u64,
     pages: Arc<[V3PayloadPage]>,
     limits: ColumnarLimits,
-    counters: Arc<LazyReadCounters>,
+    read: LazyReadScope,
     page_codecs: PageCodecRuntime,
     read_memory: ReadMemoryPool,
     cached: Mutex<Option<CachedExtent>>,
@@ -393,7 +455,7 @@ impl PayloadPageReader {
         region_start: u64,
         pages: Arc<[V3PayloadPage]>,
         limits: &ColumnarLimits,
-        counters: Arc<LazyReadCounters>,
+        read: LazyReadScope,
         page_codecs: PageCodecRuntime,
         read_memory: ReadMemoryPool,
     ) -> Arc<Self> {
@@ -402,7 +464,7 @@ impl PayloadPageReader {
             region_start,
             pages,
             limits: limits.clone(),
-            counters,
+            read,
             page_codecs,
             read_memory,
             cached: Mutex::new(None),
@@ -410,10 +472,10 @@ impl PayloadPageReader {
     }
 
     fn materialize(&self, requested: &Range<usize>) -> Result<Vec<u8>> {
-        self.counters.record_materializations(1);
-        self.counters.record_materialized_bytes(requested.len());
+        self.record_materializations(1);
+        self.record_materialized_bytes(requested.len());
         if requested.len() > self.limits.max_payload_bytes {
-            self.counters.record_error();
+            self.record_error();
             return Err(limit("lazy payload exceeds configured maximum"));
         }
         if requested.is_empty() {
@@ -421,7 +483,7 @@ impl PayloadPageReader {
         }
         let result = self.materialize_checked(requested);
         if result.is_err() {
-            self.counters.record_error();
+            self.record_error();
         }
         result
     }
@@ -432,11 +494,11 @@ impl PayloadPageReader {
         deadline: Option<Deadline>,
     ) -> Result<Vec<Vec<u8>>> {
         if requested.len() > self.limits.max_lazy_materializations_per_batch {
-            self.counters.record_error();
+            self.record_error();
             return Err(limit("lazy payload batch exceeds configured row limit"));
         }
-        self.counters.record_materializations(requested.len());
-        self.counters.record_materialized_bytes(
+        self.record_materializations(requested.len());
+        self.record_materialized_bytes(
             requested
                 .iter()
                 .fold(0usize, |bytes, range| bytes.saturating_add(range.len())),
@@ -454,7 +516,7 @@ impl PayloadPageReader {
                 deadline.check()?;
             }
             if range.len() > self.limits.max_payload_bytes {
-                self.counters.record_error();
+                self.record_error();
                 return Err(limit("lazy payload exceeds configured maximum"));
             }
             let result = if range.is_empty() {
@@ -496,7 +558,7 @@ impl PayloadPageReader {
             match result {
                 Ok(payload) => output.push(payload),
                 Err(error) => {
-                    self.counters.record_error();
+                    self.record_error();
                     return Err(error);
                 }
             }
@@ -529,7 +591,7 @@ impl PayloadPageReader {
                 .as_ref()
                 .is_some_and(|extent| extent.contains(page_index))
             {
-                self.counters.record_extent_cache_hit();
+                self.record_extent_cache_hit();
             } else {
                 self.load_extent(cached, page_index, end, deadline)?;
             }
@@ -620,12 +682,21 @@ impl PayloadPageReader {
         drop(cached.take());
         let extent_reservation = self.read_memory.reserve_lazy_extent(decoded_capacity)?;
         let _page_decode = self.read_memory.reserve_lazy_decode(maximum_page_bytes)?;
-        let bytes = read_source_bytes_governed(
-            self.source.as_ref(),
-            source_start,
-            read_bytes,
-            &self.read_memory,
-        )
+        let bytes = match self.read.operation.as_ref() {
+            Some(operation) => read_source_bytes_governed_observed(
+                self.source.as_ref(),
+                source_start,
+                read_bytes,
+                &self.read_memory,
+                operation.source(),
+            ),
+            None => read_source_bytes_governed(
+                self.source.as_ref(),
+                source_start,
+                read_bytes,
+                &self.read_memory,
+            ),
+        }
         .map_err(columnar_source_error)?;
         let mut decoded = Vec::new();
         decoded
@@ -663,15 +734,14 @@ impl PayloadPageReader {
             let page_decoded = match page_decoded {
                 Ok(decoded) => decoded,
                 Err(error) => {
-                    self.counters.record_codec(codec_usage);
+                    self.record_codec(codec_usage);
                     return Err(error);
                 }
             };
             decoded.extend_from_slice(&page_decoded);
         }
-        self.counters.record_codec(codec_usage);
-        self.counters
-            .record_extent(end_page - first_page, bytes.len(), decoded.len());
+        self.record_codec(codec_usage);
+        self.record_extent(end_page - first_page, bytes.len(), decoded.len());
         *cached = Some(CachedExtent {
             first_page,
             end_page,
@@ -680,6 +750,52 @@ impl PayloadPageReader {
             _reservation: extent_reservation,
         });
         Ok(())
+    }
+
+    fn record_materializations(&self, count: usize) {
+        self.read.counters.record_materializations(count);
+        if let Some(operation) = &self.read.operation {
+            operation.counters().record_materializations(count);
+        }
+    }
+
+    fn record_materialized_bytes(&self, bytes: usize) {
+        self.read.counters.record_materialized_bytes(bytes);
+        if let Some(operation) = &self.read.operation {
+            operation.counters().record_materialized_bytes(bytes);
+        }
+    }
+
+    fn record_extent(&self, pages: usize, read_bytes: usize, decoded_bytes: usize) {
+        self.read
+            .counters
+            .record_extent(pages, read_bytes, decoded_bytes);
+        if let Some(operation) = &self.read.operation {
+            operation
+                .counters()
+                .record_extent(pages, read_bytes, decoded_bytes);
+        }
+    }
+
+    fn record_extent_cache_hit(&self) {
+        self.read.counters.record_extent_cache_hit();
+        if let Some(operation) = &self.read.operation {
+            operation.counters().record_extent_cache_hit();
+        }
+    }
+
+    fn record_error(&self) {
+        self.read.counters.record_error();
+        if let Some(operation) = &self.read.operation {
+            operation.counters().record_error();
+        }
+    }
+
+    fn record_codec(&self, usage: PayloadCodecUsage) {
+        self.read.counters.record_codec(usage);
+        if let Some(operation) = &self.read.operation {
+            operation.counters().record_codec(usage);
+        }
     }
 
     fn copy_page_slice(

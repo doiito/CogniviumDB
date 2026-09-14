@@ -201,6 +201,7 @@ mod tests {
                 max_rows: 1,
                 max_materialized_bytes: usize::MAX,
                 deadline: None,
+                observer: None,
             },
             &mut |batch| {
                 ids.extend(batch.iter().map(|row| row.resource_id.as_str().to_owned()));
@@ -223,6 +224,7 @@ mod tests {
                 max_rows: 2,
                 max_materialized_bytes: usize::MAX,
                 deadline: None,
+                observer: None,
             },
             &mut |batch| {
                 ids.extend(batch.iter().map(|row| row.resource_id.as_str().to_owned()));
@@ -243,6 +245,7 @@ mod tests {
                     max_rows: 1,
                     max_materialized_bytes: usize::MAX,
                     deadline: None,
+                    observer: None,
                 },
                 &mut |_| Ok(true),
             )

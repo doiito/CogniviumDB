@@ -2,7 +2,7 @@
 
 - 日期：2026-09-14
 - 设计：ADR-0158
-- 状态：lower-bound cursor、MVCC range merge和LocalStorage bounded page已实现；调度runtime、逐operation I/O receipt、物理HDD与原生ARM64认证未完成
+- 状态：lower-bound cursor、MVCC range merge、LocalStorage bounded page、固定head调度选择和请求级I/O receipt已实现；自动调度worker、物理HDD与原生ARM64认证未完成
 
 ## 实现边界
 

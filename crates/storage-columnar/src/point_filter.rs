@@ -1,4 +1,5 @@
 //! Optional full-key filters: one independently loaded partition per row group.
+use cognivium_common::read_observer::ReadOperationObserver;
 use cognivium_common::{Result, StableError, cache::BoundedCache};
 use cognivium_membership::{Envelope, Fingerprint};
 use cognivium_types::ResourceId;
@@ -118,6 +119,24 @@ impl crate::SegmentReader {
         group: &crate::model::GroupMetadata,
         lookup: &PointLookup<'_>,
     ) -> Result<bool> {
+        self.filter_may_contain_inner(group, lookup, None)
+    }
+
+    pub(super) fn filter_may_contain_observed(
+        &self,
+        group: &crate::model::GroupMetadata,
+        lookup: &PointLookup<'_>,
+        observer: &ReadOperationObserver,
+    ) -> Result<bool> {
+        self.filter_may_contain_inner(group, lookup, Some(observer))
+    }
+
+    fn filter_may_contain_inner(
+        &self,
+        group: &crate::model::GroupMetadata,
+        lookup: &PointLookup<'_>,
+        observer: Option<&ReadOperationObserver>,
+    ) -> Result<bool> {
         if self.limits.point_filter == PointFilterPolicy::Off {
             return Ok(true);
         }
@@ -155,9 +174,13 @@ impl crate::SegmentReader {
             self.filter_counters
                 .read_calls
                 .fetch_add(1, Ordering::Relaxed);
-            self.source
-                .read_exact_at(offset, &mut bytes)
-                .map_err(|_| corrupt("membership partition read failed"))?;
+            match observer {
+                Some(observer) => self
+                    .source
+                    .read_exact_at_observed(offset, &mut bytes, observer),
+                None => self.source.read_exact_at(offset, &mut bytes),
+            }
+            .map_err(|_| corrupt("membership partition read failed"))?;
             self.filter_counters
                 .read_bytes
                 .fetch_add(length as u64, Ordering::Relaxed);

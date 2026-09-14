@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use cognivium_common::read_observer::{ReadOperationObserver, ReadOperationReceipt};
 use cognivium_common::{Deadline, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 use serde::{Deserialize, Serialize};
@@ -58,9 +59,10 @@ pub struct SnapshotRow {
 
 pub type SnapshotBatchVisitor<'a> = dyn FnMut(&[SnapshotRow]) -> Result<bool> + 'a;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct PointBatchOptions {
     pub deadline: Option<Deadline>,
+    pub observer: Option<ReadOperationObserver>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +73,44 @@ pub struct IdRangePageRequest {
     pub max_rows: usize,
     pub max_materialized_bytes: usize,
     pub deadline: Option<Deadline>,
+    pub observer: Option<ReadOperationObserver>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct StorageCodecReadWork {
+    pub encoded_crc_calls: u64,
+    pub encoded_crc_bytes: u64,
+    pub decoded_crc_calls: u64,
+    pub decoded_crc_bytes: u64,
+    pub decode_calls: u64,
+    pub decode_input_bytes: u64,
+    pub decode_output_bytes: u64,
+    pub decode_failures: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct StorageReadWork {
+    pub point_batch_calls: u64,
+    pub point_batch_ids: u64,
+    pub point_batch_groups: u64,
+    pub metadata_read_calls: u64,
+    pub metadata_read_bytes: u64,
+    pub payload_materializations: u64,
+    pub payload_read_pages: u64,
+    pub payload_read_extents: u64,
+    pub payload_extent_cache_hits: u64,
+    pub payload_read_bytes: u64,
+    pub payload_decoded_bytes: u64,
+    pub payload_available_bytes: u64,
+    pub payload_materialized_bytes: u64,
+    pub payload_errors: u64,
+    pub codec: StorageCodecReadWork,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct StorageReadReceipt {
+    pub operation: ReadOperationReceipt,
+    pub work: StorageReadWork,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +119,7 @@ pub struct IdRangePage {
     /// Present when the page is full. Passing it as the next request's
     /// exclusive `after` cursor never repeats a logical resource winner.
     pub next_after: Option<ResourceId>,
+    pub read: StorageReadReceipt,
 }
 
 pub trait SnapshotReader: Send + Sync {
@@ -102,7 +143,11 @@ pub trait SnapshotReader: Send + Sync {
             if let Some(deadline) = options.deadline {
                 deadline.check()?;
             }
-            rows.push(self.get_row(id)?);
+            let row = self.get_row(id);
+            if let Some(observer) = &options.observer {
+                observer.record_source(0, 0, row.is_err(), None);
+            }
+            rows.push(row?);
         }
         Ok(rows)
     }
@@ -214,6 +259,7 @@ mod tests {
                     &ids,
                     PointBatchOptions {
                         deadline: Some(Deadline::after(Duration::ZERO)),
+                        observer: None,
                     },
                 )
                 .unwrap_err()
@@ -229,6 +275,7 @@ mod tests {
                 max_rows: 1,
                 max_materialized_bytes: 1_024,
                 deadline: None,
+                observer: None,
             })
             .unwrap_err();
         assert_eq!(error.code, "UNSUPPORTED_STORAGE_OPERATION");

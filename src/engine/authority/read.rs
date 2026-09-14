@@ -120,6 +120,7 @@ impl LocalAuthoritySnapshot {
                 &keys,
                 PointBatchOptions {
                     deadline: Some(deadline),
+                    observer: None,
                 },
             )
             .map_err(authority_read_error)?;

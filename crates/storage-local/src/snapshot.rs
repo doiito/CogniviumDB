@@ -4,9 +4,11 @@ use crate::read_view::{FileReadView, PointReadCounters};
 use cognivium_common::{Result, StableError};
 use cognivium_storage_api::{
     IdRangePage, IdRangePageRequest, PointBatchOptions, SnapshotBatchVisitor, SnapshotReader,
-    SnapshotRow,
+    SnapshotRow, StorageCodecReadWork, StorageReadReceipt, StorageReadWork,
 };
-use cognivium_storage_columnar::{LazyPhysicalRow, RowOperation};
+use cognivium_storage_columnar::{
+    LazyPhysicalRow, LazyReadOperationObserver, LazyReadOperationReceipt, RowOperation,
+};
 use cognivium_storage_delta::{
     DeltaSnapshot, RangeScanOptions, visit_visible_puts_in_range_readers,
     visit_visible_puts_of_type_readers,
@@ -84,12 +86,17 @@ impl SnapshotReader for LocalSnapshot {
                 input_to_unique[input] = unique_ids.len() - 1;
             }
             self.point.record_batch_unique(ids.len(), unique_ids.len());
+            let operation = options
+                .observer
+                .clone()
+                .map(LazyReadOperationObserver::with_source);
             let lazy = self.files.visible_lazy_batch(
                 &self.delta,
                 &unique_ids,
                 self.seq,
                 &self.point,
                 options.deadline,
+                operation.as_ref(),
             )?;
             let unique_bytes = lazy.iter().try_fold(0usize, |bytes, row| {
                 let row_bytes = row
@@ -227,6 +234,8 @@ impl SnapshotReader for LocalSnapshot {
             .map(Arc::as_ref)
             .chain(self.files.runs.iter().map(|run| run.reader()))
             .collect::<Vec<_>>();
+        let source_observer = request.observer.clone().unwrap_or_default();
+        let operation = LazyReadOperationObserver::with_source(source_observer);
         let mut rows = Vec::new();
         visit_visible_puts_in_range_readers(
             &readers,
@@ -239,6 +248,7 @@ impl SnapshotReader for LocalSnapshot {
                 max_rows: request.max_rows,
                 max_materialized_bytes: request.max_materialized_bytes,
                 deadline: request.deadline,
+                observer: Some(&operation),
             },
             &mut |batch| {
                 rows = batch
@@ -256,7 +266,45 @@ impl SnapshotReader for LocalSnapshot {
         )?;
         let next_after =
             (rows.len() == request.max_rows).then(|| rows.last().unwrap().resource_id.clone());
-        Ok(IdRangePage { rows, next_after })
+        Ok(IdRangePage {
+            rows,
+            next_after,
+            read: storage_read_receipt(operation.receipt()),
+        })
+    }
+}
+
+fn storage_read_receipt(receipt: LazyReadOperationReceipt) -> StorageReadReceipt {
+    let lazy = receipt.lazy;
+    let codec = lazy.payload_codec;
+    StorageReadReceipt {
+        operation: receipt.source,
+        work: StorageReadWork {
+            point_batch_calls: lazy.point_batch_calls,
+            point_batch_ids: lazy.point_batch_ids,
+            point_batch_groups: lazy.point_batch_groups,
+            metadata_read_calls: lazy.metadata_read_calls,
+            metadata_read_bytes: lazy.metadata_read_bytes,
+            payload_materializations: lazy.payload_materializations,
+            payload_read_pages: lazy.payload_read_pages,
+            payload_read_extents: lazy.payload_read_extents,
+            payload_extent_cache_hits: lazy.payload_extent_cache_hits,
+            payload_read_bytes: lazy.payload_read_bytes,
+            payload_decoded_bytes: lazy.payload_decoded_bytes,
+            payload_available_bytes: lazy.payload_available_bytes,
+            payload_materialized_bytes: lazy.payload_materialized_bytes,
+            payload_errors: lazy.payload_errors,
+            codec: StorageCodecReadWork {
+                encoded_crc_calls: codec.encoded_crc_calls,
+                encoded_crc_bytes: codec.encoded_crc_bytes,
+                decoded_crc_calls: codec.decoded_crc_calls,
+                decoded_crc_bytes: codec.decoded_crc_bytes,
+                decode_calls: codec.codec_decode.calls,
+                decode_input_bytes: codec.codec_decode.input_bytes,
+                decode_output_bytes: codec.codec_decode.output_bytes,
+                decode_failures: codec.codec_decode.failures,
+            },
+        },
     }
 }
 
