@@ -2,6 +2,7 @@ use std::mem::size_of;
 
 use cognivium_common::{Result, StableError};
 use cognivium_page_codec::PageCodecRuntime;
+use serde::{Deserialize, Serialize};
 
 use crate::format::{
     DataConfig, DataPlan, MAX_KEY_BYTES, MAX_VALUE_BYTES, RetentionRecord, RetentionTable,
@@ -10,7 +11,8 @@ use crate::format::{
 
 use super::{LocatorScratchConfig, LocatorScratchPlan, plan_locator_scratch};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetentionTableBuildConfig {
     pub data: DataConfig,
     pub tree: TreeConfig,
@@ -41,7 +43,8 @@ impl RetentionTableBuildConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetentionGenerationBuildConfig {
     pub schedule: RetentionTableBuildConfig,
     pub chunk: RetentionTableBuildConfig,

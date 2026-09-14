@@ -1,9 +1,11 @@
 use cognivium_common::Result;
+use serde::{Deserialize, Serialize};
 
 use super::bytes::{Reader, put_i64_ordered, put_ordered_segment};
 use super::{MAX_KEY_BYTES, MAX_STRING_BYTES, corrupt, limit};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub enum RetentionTable {
     Schedule = 1,

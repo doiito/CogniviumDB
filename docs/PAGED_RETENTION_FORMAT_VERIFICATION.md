@@ -1,8 +1,8 @@
 # 分页保留索引格式基础验证记录
 
 - 日期：2026-09-14
-- 设计：ADR-0135～0150
-- 当前范围：四表key/value、data/tree文件流、文件对/代际scrub、有界跨leaf语义查询及相邻data页合并、generation workspace、external-sort构建、磁盘权威投影、类型化原子发布、base+delta Provider、耐久连续追平与Catalog统一WAL恢复
+- 设计：ADR-0135～0151
+- 当前范围：四表key/value、data/tree文件流、文件对/代际scrub、有界跨leaf语义查询及相邻data页合并、generation workspace、external-sort构建、磁盘权威投影、类型化原子发布、base+delta Provider、耐久连续追平与Catalog统一WAL恢复、规范配置与运行时I/O前准入
 - 当前架构：x86-64；原生ARM64仍是开放硬门禁
 
 ## 已实现
@@ -165,6 +165,11 @@
   六类事件。一步Ready和Building→Ready均冻结descriptor/config/target；事件commit与activation/reclamation commit交叉验证。持久工作区测试在
   commit 4完成checkpoint后继续写入WAL tail，覆盖代际切换、回滚、回收和失败，再分别从原库及backup重开得到相同Active、watermark和状态。
   Active在普通commit 4之后仍保持delta watermark 3，证明没有复用通用Index Catalog的自动推进。
+- Paged Provider配置现使用最大64 KiB的版本1规范信封。顶层及全部嵌套结构拒绝未知字段，解码后必须验证并逐字节重编码一致，
+  因而空白、字段重排、尾随输入和未知版本不能形成第二种耐久身份。配置使用命名枚举和十进制整数，不依赖宿主字节序或结构布局；
+  x86-64 golden BLAKE3为`ed62220e38a2e15ca9b677818b622a7759c6e7367a20f230a5c796ae14715e48`，仍须原生ARM64复跑。
+- `plan_paged_retention_open`在artifact store调用前完成规范解码、provider/format/generation/capability/config digest绑定，并通过可扩展
+  `PageCodecRuntime`计算完整open/operation内存计划。未注册codec和描述符漂移均在没有artifact句柄或payload I/O的阶段失败。
 
 固定golden vector覆盖schedule key、record value和Raw完整page BLAKE3；包含前缀、内嵌NUL、同tenant
 deadline次序以及header/payload/footer逐层损坏拒绝。这些字节仍需在原生ARM64复跑并互开后才能关闭
@@ -191,7 +196,7 @@ git diff --check
 - `.tree`批量target分组与同child去重读取；
 - Provider/backend/物理设备receipt到Engine运维面的贯通；
 - Engine authority对未调度父对象、旧Evidence和历史版本/URI/digest真实性的交叉证明；
-- Engine Retention runtime安装/逐提交同步、worker、API/SDK/C ABI、物理artifact backup/restore/E2E；
+- Engine Retention runtime的artifact打开/CAS安装/逐提交同步、worker、API/SDK/C ABI、物理artifact backup/restore/E2E；
 - 持久盘功能profile、独占物理HDD性能与原生ARM64认证。
 
 本记录没有运行性能基准，不能据此声称HDD性能改善。实现复用了现有CRC SIMD自检与codec runtime，

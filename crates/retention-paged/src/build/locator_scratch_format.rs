@@ -1,4 +1,5 @@
 use cognivium_common::{Result, StableError, checksum};
+use serde::{Deserialize, Serialize};
 
 use crate::format::DataPageLocator;
 use crate::format::{DataPlan, MAX_KEY_BYTES, RetentionTable};
@@ -13,7 +14,8 @@ const FOOTER_MAGIC: &[u8; 8] = b"CGRLSF01";
 const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LocatorScratchConfig {
     pub table: RetentionTable,
     pub generation: u64,

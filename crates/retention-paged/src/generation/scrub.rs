@@ -1,6 +1,7 @@
 use cognivium_common::{ResourceBudget, Result, SharedMemoryBudget, StableError};
 use cognivium_index_api::{ArtifactBuildWorkspace, ArtifactRangeSnapshot, scrub_range_artifact};
 use cognivium_page_codec::PageCodecRuntime;
+use serde::{Deserialize, Serialize};
 
 use crate::build::{RetentionGenerationBuildConfig, RetentionTableBuildConfig};
 use crate::format::{
@@ -13,7 +14,8 @@ use super::{
     RETENTION_GENERATION_FILE_COUNT, RetentionGenerationFiles, RetentionRelationshipScrubConfig,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetentionGenerationScrubConfig {
     pub generation: RetentionGenerationBuildConfig,
     /// Per file-pair limits for the sequential physical/semantic pass.

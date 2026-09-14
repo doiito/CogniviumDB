@@ -1,4 +1,5 @@
 use cognivium_common::{Result, checksum};
+use serde::{Deserialize, Serialize};
 
 use super::bytes::{Reader, overwrite_u32, put_u16, put_u32, put_u64};
 use super::{MAX_KEY_BYTES, RetentionTable, corrupt, limit};
@@ -11,7 +12,8 @@ pub(super) const ENTRY_FIXED_BYTES: usize = 44;
 const HEADER_CRC_OFFSET: usize = 68;
 const RESERVED_BYTES: usize = 24;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NodeLimits {
     pub maximum_entries: usize,
     pub maximum_node_bytes: usize,

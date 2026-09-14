@@ -1,4 +1,5 @@
 use cognivium_common::{ResourceBudget, Result, StableError};
+use serde::{Deserialize, Serialize};
 
 use crate::format::{
     DataIndex, DataPageLocator, DataReadSession, MAX_COALESCED_DATA_BYTES,
@@ -7,7 +8,8 @@ use crate::format::{
 
 use super::RetentionRange;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetentionRangeLimits {
     pub maximum_pages: u64,
     pub maximum_records: u64,

@@ -1,5 +1,6 @@
 use cognivium_common::{ResourceBudget, Result, StableError};
 use cognivium_page_codec::PageCodecRuntime;
+use serde::{Deserialize, Serialize};
 
 use crate::build::{RetentionGenerationBuildConfig, RetentionTableBuildConfig};
 use crate::format::{
@@ -11,7 +12,8 @@ use crate::query::{RetentionRange, RetentionRangeCursor, RetentionRangeLimits};
 
 use super::RetentionGenerationFiles;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetentionRelationshipScrubConfig {
     /// Aggregate limit for all relationship-proof tree reads per table.
     pub tree_reads: TreeReadLimits,

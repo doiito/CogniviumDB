@@ -1,3 +1,4 @@
+mod admission;
 mod config;
 mod implementation;
 mod memory;
@@ -6,7 +7,14 @@ mod overlay;
 mod semantics;
 mod table;
 
-pub use config::{PagedRetentionProviderConfig, PagedRetentionQueryLimits};
+#[cfg(test)]
+mod config_tests;
+
+pub use admission::{PagedRetentionOpenPlan, plan_paged_retention_open};
+pub use config::{
+    MAX_PAGED_RETENTION_CONFIG_WIRE_BYTES, PAGED_RETENTION_CONFIG_WIRE_VERSION,
+    PagedRetentionProviderConfig, PagedRetentionQueryLimits,
+};
 pub use implementation::{PagedRetentionProvider, PagedRetentionResources};
 pub use memory::{PagedRetentionMemoryPlan, plan_paged_retention_memory};
 pub use overlay::PagedRetentionOverlayProvider;

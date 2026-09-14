@@ -5,7 +5,7 @@ use cognivium_index_api::ArtifactRangeSnapshot;
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_retention_api::{
     ArtifactRetentionCandidate, ArtifactRetentionCursor, ChunkRetentionDependency,
-    ClaimRetentionDependency, RetentionCapability, RetentionDependency, RetentionDependencyLimits,
+    ClaimRetentionDependency, RetentionDependency, RetentionDependencyLimits,
     RetentionDependencySink, RetentionDependencySummary, RetentionDescriptor,
     RetentionMemoryEstimate, RetentionProvider, RetentionVerificationReport, RetentionWatermark,
     validate_due_page,
@@ -18,6 +18,7 @@ use crate::generation::{
 };
 use crate::query::RetentionRange;
 
+use super::admission::validate_descriptor_config;
 use super::config::{PagedRetentionProviderConfig, contract, limit};
 use super::memory::{PagedRetentionMemoryPlan, plan_paged_retention_memory};
 use super::semantics::{corrupt, finish_dependencies, push_dependency, validate_due_request};
@@ -446,29 +447,20 @@ fn validate_binding(
     artifact: &ArtifactRangeSnapshot,
     config: PagedRetentionProviderConfig,
 ) -> Result<()> {
+    validate_descriptor_config(
+        descriptor,
+        config,
+        &artifact.manifest.body.seed.config_digest,
+    )?;
     let seed = &artifact.manifest.body.seed;
-    let required = [
-        RetentionCapability::DueSchedule,
-        RetentionCapability::ArtifactChunkReverseLookup,
-        RetentionCapability::ArtifactEvidenceReverseLookup,
-        RetentionCapability::EvidenceClaimReverseLookup,
-        RetentionCapability::PersistentGeneration,
-        RetentionCapability::FullArtifactScrub,
-    ];
-    if descriptor.format.major != 1
-        || descriptor.format.minor != 0
-        || descriptor.provider != seed.provider
+    if descriptor.provider != seed.provider
         || descriptor.format.major != seed.format.major
         || descriptor.format.minor != seed.format.minor
         || descriptor.generation != seed.key.generation
-        || descriptor.generation.0 != config.generation.generation()
         || descriptor.config_digest != seed.config_digest
         || descriptor.canonical_digest() != seed.descriptor_digest
         || seed.watermark.base_seq.0 != config.generation.base_seq()
         || seed.watermark.delta_seq != seed.watermark.base_seq
-        || required
-            .iter()
-            .any(|capability| !descriptor.capabilities.capabilities.contains(capability))
     {
         return Err(contract(
             "paged retention descriptor, manifest, capabilities, or watermark disagree",

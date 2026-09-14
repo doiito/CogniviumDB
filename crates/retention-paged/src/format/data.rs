@@ -4,6 +4,7 @@ use std::sync::Arc;
 use cognivium_common::{Result, StableError, checksum};
 use cognivium_index_api::ArtifactFileEmitter;
 use cognivium_page_codec::{PageCodecEncoderPool, PageCodecKey, PageCodecRuntime};
+use serde::{Deserialize, Serialize};
 
 use crate::RetentionRecordSource;
 
@@ -18,7 +19,8 @@ const HEADER_BYTES: usize = 128;
 const HEADER_CRC_OFFSET: usize = 112;
 const RESERVED_BYTES: usize = 12;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DataConfig {
     pub table: RetentionTable,
     pub generation: u64,

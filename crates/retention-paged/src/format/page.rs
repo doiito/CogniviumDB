@@ -1,5 +1,6 @@
 use cognivium_common::{Result, checksum};
 use cognivium_page_codec::{PageCodecDecoderPool, PageCodecEncoderPool, PageCodecKey};
+use serde::{Deserialize, Serialize};
 
 use super::bytes::{Reader, overwrite_u32, put_u16, put_u32, put_u64};
 use super::{RetentionRecord, RetentionTable, corrupt, limit};
@@ -13,7 +14,8 @@ const FOOTER_BYTES: usize = 64;
 const HEADER_CRC_OFFSET: usize = 64;
 const HEADER_RESERVED_BYTES: usize = 28;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PageLimits {
     pub maximum_records: usize,
     pub maximum_decoded_bytes: usize,

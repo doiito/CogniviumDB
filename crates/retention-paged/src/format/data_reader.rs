@@ -3,6 +3,7 @@ use std::sync::Arc;
 use cognivium_common::{ResourceBudget, Result, StableError, checksum};
 use cognivium_index_api::ArtifactByteSource;
 use cognivium_page_codec::{PageCodecDecoderPool, PageCodecRuntime};
+use serde::{Deserialize, Serialize};
 
 use super::{
     DataConfig, DataHeader, DataPageLocator, DecodedPage, corrupt, decode_page,
@@ -13,7 +14,8 @@ const HEADER_BYTES: usize = 128;
 pub const MAX_COALESCED_DATA_PAGES: u16 = 256;
 pub const MAX_COALESCED_DATA_BYTES: u64 = 16 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DataReadLimits {
     pub maximum_read_calls: u64,
     pub maximum_read_bytes: u64,

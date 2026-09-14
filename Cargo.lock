@@ -634,6 +634,7 @@ dependencies = [
  "cognivium-resource-governor",
  "cognivium-retention-api",
  "cognivium-types",
+ "serde",
  "serde_json",
  "tempfile",
 ]
