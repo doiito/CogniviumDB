@@ -1,0 +1,18 @@
+//! Volatile Active Retention runtime.
+//!
+//! Durable lifecycle truth stays in `retention-catalog`; this module owns the
+//! verified artifact handle, reconstructed delta, and atomic process-local
+//! installation only.
+
+mod config;
+mod open;
+mod state;
+
+pub use config::RetentionRuntimeConfig;
+pub use state::{RetentionRuntimePhase, RetentionRuntimeSnapshot};
+
+pub(super) use open::runtime_error;
+pub(super) use state::{ActiveRetentionRuntime, RetentionCommitSync};
+
+#[cfg(test)]
+mod tests;

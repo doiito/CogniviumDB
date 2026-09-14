@@ -154,7 +154,10 @@ impl Database {
         self.publish_prepared_record(prepared, seq);
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
-        if self.synchronize_indexes_after_commit(&state, seq).is_err() {
+        let index_sync_failed = self.synchronize_indexes_after_commit(&state, seq).is_err();
+        drop(state);
+        let retention_sync_failed = !self.synchronize_retention_after_commit(&durable, seq);
+        if index_sync_failed || retention_sync_failed {
             self.metrics.ready.store(false, Ordering::Release);
         }
         match status {
@@ -303,7 +306,10 @@ impl Database {
         self.publish_prepared_record(prepared, seq);
         let mut state = self.state.write().map_err(lock_error)?;
         apply_record(&mut state, record)?;
-        if self.synchronize_indexes_after_commit(&state, seq).is_err() {
+        let index_sync_failed = self.synchronize_indexes_after_commit(&state, seq).is_err();
+        drop(state);
+        let retention_sync_failed = !self.synchronize_retention_after_commit(&durable, seq);
+        if index_sync_failed || retention_sync_failed {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(response)
@@ -472,7 +478,10 @@ impl Database {
         self.publish_prepared_record(prepared, seq);
         let mut state = self.state.write().map_err(lock_error)?;
         apply_management_record(&mut state, record)?;
-        if self.synchronize_indexes_after_commit(&state, seq).is_err() {
+        let index_sync_failed = self.synchronize_indexes_after_commit(&state, seq).is_err();
+        drop(state);
+        let retention_sync_failed = !self.synchronize_retention_after_commit(&durable, seq);
+        if index_sync_failed || retention_sync_failed {
             self.metrics.ready.store(false, Ordering::Release);
         }
         Ok(ManagementResponse {

@@ -28,12 +28,29 @@ pub struct PagedRetentionOverlayProvider {
     delta: Arc<RetentionDeltaStore>,
 }
 
+#[derive(Debug)]
+pub struct PagedRetentionOverlayOpen {
+    pub provider: PagedRetentionOverlayProvider,
+    pub base_verification: RetentionVerificationReport,
+}
+
 impl PagedRetentionOverlayProvider {
     pub fn open(
         base: Arc<PagedRetentionProvider>,
         delta: Arc<RetentionDeltaStore>,
         budget: &mut ResourceBudget,
     ) -> Result<Self> {
+        Ok(Self::open_with_report(base, delta, budget)?.provider)
+    }
+
+    /// Opens and fully verifies an overlay while preserving the base scrub
+    /// receipt. Runtime catalog binding can consume this receipt instead of
+    /// issuing a second full sequential artifact scan.
+    pub fn open_with_report(
+        base: Arc<PagedRetentionProvider>,
+        delta: Arc<RetentionDeltaStore>,
+        budget: &mut ResourceBudget,
+    ) -> Result<PagedRetentionOverlayOpen> {
         let base_watermark = base.watermark();
         if base_watermark.base_seq != base_watermark.delta_seq
             || delta.base_seq() != base_watermark.base_seq
@@ -44,15 +61,18 @@ impl PagedRetentionOverlayProvider {
                 "paged retention base, delta watermark, or parent memory disagree",
             ));
         }
-        let report = base.verify(budget)?;
-        if !report.full_artifact {
+        let base_verification = base.verify(budget)?;
+        if !base_verification.full_artifact {
             return Err(contract(
                 "paged retention base verification is not a full artifact proof",
             ));
         }
         let snapshot = delta.snapshot()?;
         delta.verify_snapshot(&snapshot, budget)?;
-        Ok(Self { base, delta })
+        Ok(PagedRetentionOverlayOpen {
+            provider: Self { base, delta },
+            base_verification,
+        })
     }
 
     pub fn apply(&self, batch: &RetentionDeltaBatch) -> Result<RetentionWatermark> {

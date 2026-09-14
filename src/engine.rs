@@ -48,6 +48,7 @@ use cognivium_recovery_pack_local::{
     RecoveryPackCapacityCounters, RecoveryPackConfig, RecoveryPackNamespaceCounters,
 };
 use cognivium_resource_governor::{IoContext, ResourceGovernor, ResourceGovernorConfig};
+use cognivium_retention_paged::provider::PagedRetentionResources;
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
     canonical_json, compile_context, compile_ontology, compile_projection, compile_shapes,
@@ -113,6 +114,7 @@ mod paged_fulltext_tests;
 mod paged_vector_tests;
 mod persistence;
 mod projection_migration;
+mod projection_sync;
 #[cfg(all(test, feature = "fault-injection"))]
 mod publication_tests;
 mod query;
@@ -128,6 +130,7 @@ mod retention_catalog;
 mod retention_catalog_tests;
 #[allow(dead_code)] // wired into the retention provider publication stage
 mod retention_projection;
+mod retention_runtime;
 pub use recovery::{RecoveryConfig, RecoveryStats};
 mod semantic;
 mod state;
@@ -146,6 +149,9 @@ pub use self::projection_migration::{
 };
 use self::query::*;
 use self::resources::*;
+pub use self::retention_runtime::{
+    RetentionRuntimeConfig, RetentionRuntimePhase, RetentionRuntimeSnapshot,
+};
 use self::semantic::*;
 pub(crate) use self::state::State;
 pub use self::verification::{IndexScrubVerification, VerificationReport};
@@ -166,6 +172,7 @@ pub struct DatabaseConfig {
     pub recovery: RecoveryConfig,
     pub resources: ResourceGovernorConfig,
     pub projection_migration: ProjectionMigrationConfig,
+    pub retention_runtime: RetentionRuntimeConfig,
     pub index_artifact_max_file_bytes: u64,
     pub index_artifact_max_generation_bytes: u64,
     pub index_artifact_emergency_reserve_bytes: u64,
@@ -193,6 +200,7 @@ impl DatabaseConfig {
             recovery: RecoveryConfig::default(),
             resources: ResourceGovernorConfig::default(),
             projection_migration: ProjectionMigrationConfig::default(),
+            retention_runtime: RetentionRuntimeConfig::default(),
             index_artifact_max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
             index_artifact_max_generation_bytes: DEFAULT_MAX_ARTIFACT_GENERATION_BYTES,
             index_artifact_emergency_reserve_bytes: DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES,
@@ -320,6 +328,7 @@ pub struct MetricsSnapshot {
     pub paged_fulltext_query_memory_admissions_total: u64,
     pub paged_fulltext_query_memory_rejections: u64,
     pub paged_fulltext_io: PagedFullTextMetricsSnapshot,
+    pub retention_runtime: RetentionRuntimeSnapshot,
     pub index_generations_reclaimed_total: u64,
     pub index_reclaim_lease_skips_total: u64,
     pub index_artifact_physical_pending_total: u64,
@@ -542,6 +551,7 @@ pub struct Database {
     recovery_pack_namespace: Arc<RecoveryPackNamespaceCounters>,
     resource_governor: ResourceGovernor,
     page_codecs: PageCodecRuntime,
+    retention_runtime: retention_runtime::ActiveRetentionRuntime,
     device_io_runtime: DatabaseRuntime,
     commit_lock: Mutex<()>,
     metrics: Metrics,
@@ -610,6 +620,7 @@ impl Database {
         .map_err(resource_error)?;
         config.storage.validate().map_err(resource_error)?;
         config.recovery.validate()?;
+        config.retention_runtime.validate()?;
         let recovery_proof_memory_limit =
             recovery::RecoveryProofMemory::required_limit(&config.recovery)?;
         index_resources::validate_index_memory_resource_config(&config)?;
@@ -663,12 +674,16 @@ impl Database {
             index_resources::paged_vector_query_memory(&resource_governor, &config)?;
         let paged_fulltext_query_memory =
             index_resources::paged_fulltext_query_memory(&resource_governor, &config)?;
-        let page_codecs = PageCodecRuntime::with_builtins(
-            resource_governor
-                .memory_pool(config.resources.page_codec_session_hard_bytes)
+        let page_codec_memory = resource_governor
+            .memory_pool(config.resources.page_codec_session_hard_bytes)
+            .map_err(resource_error)?;
+        let page_codecs =
+            PageCodecRuntime::with_builtins(page_codec_memory.clone()).map_err(resource_error)?;
+        let retention_runtime = retention_runtime::ActiveRetentionRuntime::new(
+            config.retention_runtime,
+            PagedRetentionResources::new(page_codec_memory, page_codecs.clone())
                 .map_err(resource_error)?,
-        )
-        .map_err(resource_error)?;
+        )?;
         let recovery_pack_namespace = Arc::new(RecoveryPackNamespaceCounters::default());
         let mut proof = recovery::RecoveryProof::new_with_resources(
             &config.recovery,
@@ -823,6 +838,15 @@ impl Database {
             &paged_vector_resources,
             &paged_fulltext_resources,
         )?;
+        // Absence is normal. An invalid or temporarily unavailable Active
+        // generation is retained as an observable runtime error while the
+        // authoritative path remains available; no unverified handle escapes.
+        let _retention_restore = retention_runtime.restore_active(
+            &state.catalog.retention_catalog,
+            CommitSeq(state.commit_seq),
+            &artifact_store,
+            &storage,
+        );
         drop(artifact_io_scope);
         let mut retained_indexes = BTreeMap::new();
         for index in [
@@ -892,6 +916,7 @@ impl Database {
             recovery_pack_namespace,
             resource_governor,
             page_codecs,
+            retention_runtime,
             device_io_runtime: runtime,
             commit_lock: Mutex::new(()),
             metrics,

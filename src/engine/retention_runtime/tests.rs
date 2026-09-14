@@ -1,0 +1,643 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cognivium_common::{Deadline, Digest, ResourceBudget, SharedMemoryBudget};
+use cognivium_external_sort::{DuplicatePolicy, ScratchLimits, ScratchRoot, SortPolicy};
+use cognivium_index_api::{
+    ArtifactKey, ArtifactManifestSeed, ArtifactStore, FormatVersion, IndexWatermark,
+};
+use cognivium_index_artifact_local::LocalArtifactStore;
+use cognivium_page_codec::{PageCodecKey, PageCodecRuntime};
+use cognivium_retention_api::{
+    RetentionAuthorityBinding, RetentionCapability, RetentionCapabilitySet, RetentionDescriptor,
+    RetentionFormatVersion, RetentionProvider, RetentionVerificationReport, RetentionWatermark,
+};
+use cognivium_retention_catalog::{
+    RetentionActivation, RetentionArtifactBinding, RetentionCatalog, RetentionGenerationRecord,
+    RetentionLifecycleState,
+};
+use cognivium_retention_paged::build::{
+    LocatorScratchConfig, LocatorScratchReadLimits, RetentionBuildResources,
+    RetentionExternalGenerationBuildRequest, RetentionExternalGenerationPolicies,
+    RetentionGenerationBuildConfig, RetentionTableBuildConfig, plan_external_retention_generation,
+};
+use cognivium_retention_paged::format::{
+    DataConfig, DataReadLimits, NodeLimits, PageLimits, RetentionTable, TreeConfig, TreeReadLimits,
+};
+use cognivium_retention_paged::generation::{
+    RetentionGenerationScrubConfig, RetentionRelationshipScrubConfig,
+};
+use cognivium_retention_paged::provider::{
+    PagedRetentionProviderConfig, PagedRetentionQueryLimits, PagedRetentionResources,
+};
+use cognivium_retention_paged::publication::{
+    RetentionGenerationPublicationReceipt, RetentionGenerationWorkspaceProducer,
+};
+use cognivium_retention_paged::query::RetentionRangeLimits;
+use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, TenantId};
+
+use crate::engine::authority::{AuthorityReadSnapshot, AuthorityRepository};
+use crate::engine::retention_projection::profile::profile_authority_retention_sources;
+use crate::engine::{Database, DatabaseConfig};
+use crate::model::{IntegrationOperation, ResourcePayload, ResourceWriteRequest};
+
+use super::{ActiveRetentionRuntime, RetentionRuntimeConfig};
+
+#[derive(Debug)]
+struct NeverAuthority;
+
+impl AuthorityRepository for NeverAuthority {
+    fn capture_authority(&self, _: u64, _: u64) -> crate::Result<Box<dyn AuthorityReadSnapshot>> {
+        panic!("authority must not be reached before retention open admission")
+    }
+}
+
+fn persistent_directory() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("cognivium-retention-runtime-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap()
+}
+
+fn table_config(table: RetentionTable, codec: PageCodecKey) -> RetentionTableBuildConfig {
+    let data = DataConfig {
+        table,
+        generation: 7,
+        base_seq: 1,
+        delta_seq: 1,
+        target_decoded_page_bytes: 4 * 1024,
+        codec,
+        page_limits: PageLimits {
+            maximum_records: 64,
+            maximum_decoded_bytes: 8 * 1024,
+            maximum_encoded_bytes: 16 * 1024,
+            maximum_expansion_ratio: 64,
+        },
+        maximum_pages: 1_024,
+        maximum_records: 65_536,
+        maximum_file_bytes: 64 * 1024 * 1024,
+    };
+    RetentionTableBuildConfig {
+        data,
+        tree: TreeConfig {
+            table,
+            generation: 7,
+            base_seq: 1,
+            delta_seq: 1,
+            node_limits: NodeLimits {
+                maximum_entries: 64,
+                maximum_node_bytes: 16 * 1024,
+            },
+            maximum_levels: 16,
+            maximum_nodes: 4_096,
+            maximum_file_bytes: 256 * 1024 * 1024,
+        },
+        scratch: LocatorScratchConfig {
+            table,
+            generation: 7,
+            base_seq: 1,
+            delta_seq: 1,
+            target_block_bytes: 16 * 1024,
+            maximum_block_bytes: 64 * 1024,
+            maximum_locators_per_block: 256,
+            maximum_file_bytes: 256 * 1024 * 1024,
+        },
+    }
+}
+
+fn provider_config(codec: PageCodecKey) -> PagedRetentionProviderConfig {
+    let generation = RetentionGenerationBuildConfig {
+        schedule: table_config(RetentionTable::Schedule, codec),
+        chunk: table_config(RetentionTable::Chunk, codec),
+        evidence: table_config(RetentionTable::Evidence, codec),
+        claim: table_config(RetentionTable::Claim, codec),
+    };
+    let tree_reads = TreeReadLimits {
+        maximum_read_calls: 10_000,
+        maximum_read_bytes: 256 * 1024 * 1024,
+    };
+    let data_reads = DataReadLimits {
+        maximum_read_calls: 10_000,
+        maximum_read_bytes: 256 * 1024 * 1024,
+    };
+    let range = RetentionRangeLimits {
+        maximum_pages: 256,
+        maximum_records: 65_536,
+        maximum_coalesced_pages: 64,
+        maximum_coalesced_bytes: 4 * 1024 * 1024,
+    };
+    PagedRetentionProviderConfig {
+        generation,
+        queries: PagedRetentionQueryLimits {
+            maximum_due_results: 256,
+            maximum_dependencies: 4_096,
+            tree_reads,
+            data_reads,
+            range,
+        },
+        verification: RetentionGenerationScrubConfig {
+            generation,
+            tree_reads,
+            data_reads,
+            artifact_hash_buffer_bytes: 64 * 1024,
+            relationships: RetentionRelationshipScrubConfig {
+                tree_reads,
+                data_reads,
+                range,
+            },
+        },
+    }
+}
+
+fn descriptor(provider_config: &[u8]) -> RetentionDescriptor {
+    RetentionDescriptor {
+        provider: ProviderId::parse("retention.paged").unwrap(),
+        format: RetentionFormatVersion { major: 1, minor: 0 },
+        generation: Generation(7),
+        capabilities: RetentionCapabilitySet {
+            capabilities: BTreeSet::from([
+                RetentionCapability::DueSchedule,
+                RetentionCapability::ArtifactChunkReverseLookup,
+                RetentionCapability::ArtifactEvidenceReverseLookup,
+                RetentionCapability::EvidenceClaimReverseLookup,
+                RetentionCapability::PersistentGeneration,
+                RetentionCapability::FullArtifactScrub,
+            ]),
+        },
+        config_digest: Digest::blake3(provider_config),
+    }
+}
+
+fn active_catalog(codec: PageCodecKey) -> RetentionCatalog {
+    let provider_config = provider_config(codec).encode_canonical().unwrap();
+    let descriptor = descriptor(&provider_config);
+    let record = RetentionGenerationRecord {
+        descriptor,
+        provider_config,
+        state: RetentionLifecycleState::Ready,
+        target_seq: CommitSeq(1),
+        watermark: RetentionWatermark {
+            base_seq: CommitSeq(1),
+            delta_seq: CommitSeq(1),
+        },
+        artifact: Some(RetentionArtifactBinding {
+            manifest_digest: Digest::blake3(b"manifest"),
+            total_bytes: 1,
+            verification: RetentionVerificationReport {
+                checked_artifacts: 1,
+                checked_dependencies: 1,
+                checked_pages: 1,
+                checked_bytes: 1,
+                full_artifact: true,
+            },
+            authority: RetentionAuthorityBinding {
+                head: 1,
+                source_digest: Digest::blake3(b"authority"),
+            },
+            publication_digest: Digest::blake3(b"publication"),
+        }),
+        activated_at: None,
+        retired_at: None,
+        reclaimed_at: None,
+        failure_code: None,
+    };
+    let catalog = RetentionCatalog::default();
+    catalog.publish_ready(record).unwrap();
+    catalog
+        .activate(Generation(7), None, CommitSeq(2), CommitSeq(2))
+        .unwrap();
+    catalog
+}
+
+fn sort_policy() -> SortPolicy {
+    SortPolicy {
+        run_memory_bytes: 64 * 1024,
+        maximum_records_per_run: 2,
+        fan_in: 2,
+        maximum_initial_runs: 16,
+        maximum_merge_passes: 8,
+        duplicate_policy: DuplicatePolicy::Reject,
+        ..SortPolicy::default()
+    }
+}
+
+fn sort_policies() -> RetentionExternalGenerationPolicies {
+    RetentionExternalGenerationPolicies {
+        schedule: sort_policy(),
+        chunk: sort_policy(),
+        evidence: sort_policy(),
+        claim: sort_policy(),
+    }
+}
+
+fn artifact_request(id: &str, retention_until: i64) -> ResourceWriteRequest {
+    ResourceWriteRequest {
+        id: Some(id.into()),
+        payload: ResourcePayload::Artifact {
+            uri: format!("urn:{id}"),
+            content_digest: format!("sha256:{id}00000000"),
+            mime_type: "text/plain".into(),
+            license: None,
+            retention_class: Some("standard".into()),
+            retention_until: Some(retention_until),
+            legal_hold: false,
+        },
+        attributes: BTreeMap::new(),
+        expected_version: None,
+    }
+}
+
+fn runtime(memory: &SharedMemoryBudget) -> ActiveRetentionRuntime {
+    let codecs = PageCodecRuntime::with_builtins(memory.clone()).unwrap();
+    let resources = PagedRetentionResources::new(memory.clone(), codecs).unwrap();
+    ActiveRetentionRuntime::new(RetentionRuntimeConfig::default(), resources).unwrap()
+}
+
+fn commit_catalog(db: &Database, key: &str, operation: IntegrationOperation) -> u64 {
+    let _guard = db.lock_commit().unwrap();
+    db.commit_integration(
+        "system",
+        key,
+        operation,
+        "retention.runtime.test",
+        "",
+        "retention-runtime",
+        1,
+    )
+    .unwrap()
+    .commit_seq
+}
+
+#[test]
+fn no_active_catalog_is_explicitly_unavailable_without_artifact_io() {
+    let root = persistent_directory();
+    let store = LocalArtifactStore::open(root.path().join("artifacts")).unwrap();
+    let memory = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let runtime = runtime(&memory);
+    assert!(
+        runtime
+            .restore_active(
+                &RetentionCatalog::default(),
+                CommitSeq(0),
+                &store,
+                &NeverAuthority,
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        runtime.snapshot().unwrap().phase,
+        super::RetentionRuntimePhase::Unavailable
+    );
+    assert_eq!(store.range_read_snapshot(), Default::default());
+}
+
+#[test]
+fn unavailable_extension_codec_fails_before_artifact_or_authority_io() {
+    let root = persistent_directory();
+    let store = LocalArtifactStore::open(root.path().join("artifacts")).unwrap();
+    let memory = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let runtime = runtime(&memory);
+    let error = runtime
+        .restore_active(
+            &active_catalog(PageCodecKey::new(1_024, 1)),
+            CommitSeq(2),
+            &store,
+            &NeverAuthority,
+        )
+        .unwrap_err();
+    assert!(matches!(error, crate::Error::Corruption { .. }));
+    let snapshot = runtime.snapshot().unwrap();
+    assert_eq!(snapshot.phase, super::RetentionRuntimePhase::Unavailable);
+    assert_eq!(
+        snapshot.last_error_code.as_deref(),
+        Some("RETENTION_RUNTIME_CORRUPTION")
+    );
+    assert_eq!(store.range_read_snapshot(), Default::default());
+    assert_eq!(memory.usage().used, 0);
+}
+
+#[test]
+fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second_open() {
+    let root = persistent_directory();
+    let mut database_config = DatabaseConfig::new(root.path());
+    database_config.index_artifact_emergency_reserve_bytes = 0;
+    let db = Database::open(database_config).unwrap();
+    let artifact = db
+        .upsert_resource(
+            "tenant",
+            "retention-runtime-artifact",
+            &artifact_request("artifact", 5_000),
+        )
+        .unwrap();
+    assert_eq!(artifact.commit_seq, 1);
+
+    let profiled = profile_authority_retention_sources(
+        &db.storage,
+        1,
+        Deadline::after(Duration::from_secs(10)),
+    )
+    .unwrap();
+    let authority = RetentionAuthorityBinding {
+        head: profiled.source_head,
+        source_digest: Digest::from_blake3_bytes(profiled.source_digest),
+    };
+    let configuration = provider_config(PageCodecKey::lz4_fast());
+    let provider_wire = configuration.encode_canonical().unwrap();
+    let descriptor = descriptor(&provider_wire);
+    let seed = ArtifactManifestSeed {
+        format: FormatVersion { major: 1, minor: 0 },
+        key: ArtifactKey {
+            index_id: IndexId::parse("retention").unwrap(),
+            generation: Generation(7),
+        },
+        provider: ProviderId::parse("retention.paged").unwrap(),
+        descriptor_digest: descriptor.canonical_digest(),
+        config_digest: descriptor.config_digest.clone(),
+        watermark: IndexWatermark {
+            base_seq: CommitSeq(1),
+            delta_seq: CommitSeq(1),
+            schema_generation: Generation(1),
+            policy_generation: Generation(1),
+        },
+    };
+
+    let build_memory = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let build_codecs = PageCodecRuntime::with_builtins(build_memory.clone()).unwrap();
+    let build_resources = RetentionBuildResources::new(
+        build_memory.clone(),
+        build_codecs.clone(),
+        LocatorScratchReadLimits {
+            maximum_read_calls: 100_000,
+            maximum_read_bytes: 512 * 1024 * 1024,
+        },
+    )
+    .unwrap();
+    let policies = sort_policies();
+    let generation = configuration.generation;
+    let expected = plan_external_retention_generation(
+        &profiled.tables,
+        policies,
+        generation,
+        &build_resources,
+    )
+    .unwrap();
+    let scratch_path = root.path().join("retention-runtime-scratch");
+    fs::create_dir(&scratch_path).unwrap();
+    let scratch = ScratchRoot::open(
+        &scratch_path,
+        db.resource_governor.device_io().clone(),
+        ScratchLimits::default(),
+    )
+    .unwrap();
+    let scrub_resources = cognivium_retention_paged::generation::RetentionScrubResources::new(
+        build_memory.clone(),
+        build_codecs,
+    )
+    .unwrap();
+    let producer = RetentionGenerationWorkspaceProducer::new(
+        seed.clone(),
+        authority.clone(),
+        RetentionExternalGenerationBuildRequest {
+            sources: profiled.tables,
+            policies,
+            config: generation,
+            expected,
+            emergency_reserve_bytes: 0,
+            deadline: Deadline::after(Duration::from_secs(30)),
+        },
+        build_resources,
+        scratch,
+        scrub_resources,
+        configuration.verification,
+        ResourceBudget::new(
+            100_000,
+            2 * 1024 * 1024 * 1024,
+            Deadline::after(Duration::from_secs(30)),
+        ),
+    )
+    .unwrap();
+    let published = db
+        .artifact_store
+        .publish_workspace(seed, Box::new(producer))
+        .unwrap();
+    let manifest = published.manifest.clone();
+    let receipt = published
+        .output
+        .into_receipt::<RetentionGenerationPublicationReceipt>()
+        .unwrap();
+    assert_eq!(receipt.authority, authority);
+    assert!(receipt.scrub.full_artifact);
+
+    db.upsert_resource(
+        "tenant",
+        "retention-runtime-empty-delta",
+        &ResourceWriteRequest {
+            id: Some("unrelated".into()),
+            payload: ResourcePayload::Entity {
+                canonical_id: "unrelated".into(),
+                entity_type: "test".into(),
+                state: "active".into(),
+                aliases: Vec::new(),
+            },
+            attributes: BTreeMap::new(),
+            expected_version: None,
+        },
+    )
+    .unwrap();
+
+    let ready_record = RetentionGenerationRecord {
+        descriptor,
+        provider_config: provider_wire,
+        state: RetentionLifecycleState::Ready,
+        target_seq: CommitSeq(1),
+        watermark: RetentionWatermark {
+            base_seq: CommitSeq(1),
+            delta_seq: CommitSeq(1),
+        },
+        artifact: Some(RetentionArtifactBinding {
+            manifest_digest: manifest.manifest_digest,
+            total_bytes: manifest.body.total_bytes,
+            verification: RetentionVerificationReport {
+                checked_artifacts: receipt.scrub.checked_artifacts,
+                checked_dependencies: receipt.scrub.checked_dependencies,
+                checked_pages: receipt.scrub.checked_pages,
+                checked_bytes: receipt
+                    .scrub
+                    .sequential_read_bytes
+                    .checked_add(receipt.scrub.relationship_read_bytes)
+                    .unwrap(),
+                full_artifact: receipt.scrub.full_artifact,
+            },
+            authority: receipt.authority,
+            publication_digest: receipt.publication_digest,
+        }),
+        activated_at: None,
+        retired_at: None,
+        reclaimed_at: None,
+        failure_code: None,
+    };
+    let catalog = RetentionCatalog::default();
+    catalog.publish_ready(ready_record.clone()).unwrap();
+    catalog
+        .activate(Generation(7), None, CommitSeq(2), CommitSeq(2))
+        .unwrap();
+
+    let runtime_memory = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let runtime = runtime(&runtime_memory);
+    let opened = runtime
+        .restore_active(&catalog, CommitSeq(2), &db.artifact_store, &db.storage)
+        .unwrap()
+        .unwrap();
+    let mut query_budget = ResourceBudget::new(
+        100,
+        64 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(5)),
+    );
+    let due = opened
+        .due_artifacts(
+            &TenantId::parse("tenant").unwrap(),
+            5_000,
+            None,
+            10,
+            &mut query_budget,
+        )
+        .unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].artifact_id.as_str(), "artifact");
+
+    let snapshot = runtime.snapshot().unwrap();
+    assert_eq!(snapshot.phase, super::RetentionRuntimePhase::Active);
+    assert_eq!(snapshot.generation, Some(7));
+    assert_eq!(snapshot.durable_head, Some(2));
+    assert_eq!(snapshot.catch_up_examined_commits, 1);
+    assert_eq!(snapshot.catch_up_applied_commits, 1);
+    assert_eq!(snapshot.catch_up_applied_mutations, 0);
+    let before_reuse = db.artifact_store.range_read_snapshot();
+    let reused = runtime
+        .restore_active(&catalog, CommitSeq(2), &db.artifact_store, &db.storage)
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&opened, &reused));
+    assert_eq!(db.artifact_store.range_read_snapshot(), before_reuse);
+    assert!(runtime_memory.usage().used > 0);
+
+    assert_eq!(
+        commit_catalog(
+            &db,
+            "publish-retention-7",
+            IntegrationOperation::PublishRetentionGeneration {
+                generation: ready_record,
+            },
+        ),
+        3
+    );
+    assert_eq!(
+        commit_catalog(
+            &db,
+            "activate-retention-7",
+            IntegrationOperation::ActivateRetentionGeneration {
+                activation: RetentionActivation {
+                    previous: None,
+                    current: Generation(7),
+                    commit_seq: CommitSeq(4),
+                    verified_through: CommitSeq(4),
+                },
+            },
+        ),
+        4
+    );
+    let online = db.retention_runtime.snapshot().unwrap();
+    assert_eq!(online.phase, super::RetentionRuntimePhase::Active);
+    assert_eq!(online.generation, Some(7));
+    assert_eq!(online.durable_head, Some(4));
+    assert_eq!(online.catch_up_examined_commits, 3);
+
+    db.upsert_resource(
+        "tenant",
+        "retention-runtime-online-delta",
+        &artifact_request("artifact-2", 6_000),
+    )
+    .unwrap();
+    let online = db.retention_runtime.snapshot().unwrap();
+    assert_eq!(online.phase, super::RetentionRuntimePhase::Active);
+    assert_eq!(online.durable_head, Some(5));
+    assert_eq!(online.catch_up_applied_commits, 4);
+    assert_eq!(online.catch_up_applied_mutations, 1);
+    let active = db.retention_runtime.active_provider().unwrap().unwrap();
+    let mut query_budget = ResourceBudget::new(
+        100,
+        64 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(5)),
+    );
+    assert_eq!(
+        active
+            .due_artifacts(
+                &TenantId::parse("tenant").unwrap(),
+                6_000,
+                None,
+                10,
+                &mut query_budget,
+            )
+            .unwrap()
+            .len(),
+        2
+    );
+
+    drop(active);
+    drop(opened);
+    drop(reused);
+    drop(runtime);
+    drop(db);
+    let reopened = Database::open(DatabaseConfig::new(root.path())).unwrap();
+    let recovered = reopened.retention_runtime.snapshot().unwrap();
+    assert_eq!(recovered.phase, super::RetentionRuntimePhase::Active);
+    assert_eq!(recovered.generation, Some(7));
+    assert_eq!(recovered.durable_head, Some(5));
+    assert_eq!(recovered.catch_up_examined_commits, 4);
+    let active = reopened
+        .retention_runtime
+        .active_provider()
+        .unwrap()
+        .unwrap();
+    let mut query_budget = ResourceBudget::new(
+        100,
+        64 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(5)),
+    );
+    assert_eq!(
+        active
+            .due_artifacts(
+                &TenantId::parse("tenant").unwrap(),
+                6_000,
+                None,
+                10,
+                &mut query_budget,
+            )
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn runtime_configuration_rejects_underbudget_and_arithmetic_edges() {
+    let default = RetentionRuntimeConfig::default();
+    let config = RetentionRuntimeConfig {
+        open_candidate_budget: default.open_candidate_budget - 1,
+        ..default
+    };
+    assert!(config.validate().is_err());
+    let config = RetentionRuntimeConfig {
+        maximum_delta_mutations_per_commit: usize::MAX,
+        ..RetentionRuntimeConfig::default()
+    };
+    assert!(config.validate().is_err());
+    let config = RetentionRuntimeConfig {
+        open_timeout_millis: 0,
+        ..RetentionRuntimeConfig::default()
+    };
+    assert!(config.validate().is_err());
+}

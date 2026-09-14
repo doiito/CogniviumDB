@@ -17,4 +17,4 @@ pub use config::{
 };
 pub use implementation::{PagedRetentionProvider, PagedRetentionResources};
 pub use memory::{PagedRetentionMemoryPlan, plan_paged_retention_memory};
-pub use overlay::PagedRetentionOverlayProvider;
+pub use overlay::{PagedRetentionOverlayOpen, PagedRetentionOverlayProvider};

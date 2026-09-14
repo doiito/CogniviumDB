@@ -1,0 +1,397 @@
+use std::sync::{Arc, RwLock};
+
+use cognivium_index_api::ArtifactStore;
+use cognivium_retention_api::RetentionProvider;
+use cognivium_retention_catalog::{RetentionCatalog, RetentionGenerationRecord};
+use cognivium_retention_paged::provider::{PagedRetentionOverlayProvider, PagedRetentionResources};
+use cognivium_types::{CommitSeq, Generation};
+use serde::Serialize;
+
+use crate::engine::authority::AuthorityRepository;
+use crate::engine::retention_projection::delta::project_delta_batch;
+use crate::model::{DurableRecord, IntegrationOperation};
+use crate::{Error, Result};
+
+use super::config::RetentionRuntimeConfig;
+use super::open::{OpenedRetentionCandidate, open_active_candidate, runtime_error};
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RetentionRuntimePhase {
+    Unavailable,
+    Opening,
+    Active,
+    Fenced,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RetentionRuntimeSnapshot {
+    pub phase: RetentionRuntimePhase,
+    pub generation: Option<u64>,
+    pub durable_head: Option<u64>,
+    pub opening_attempt: Option<u64>,
+    pub last_error_code: Option<String>,
+    pub verified_pages: u64,
+    pub verified_bytes: u64,
+    pub catch_up_examined_commits: u64,
+    pub catch_up_applied_commits: u64,
+    pub catch_up_applied_mutations: u64,
+}
+
+#[derive(Debug)]
+struct InstalledRetention {
+    catalog_record: RetentionGenerationRecord,
+    durable_head: CommitSeq,
+    provider: Arc<PagedRetentionOverlayProvider>,
+    verified_pages: u64,
+    verified_bytes: u64,
+    examined_commits: u64,
+    applied_commits: u64,
+    applied_mutations: u64,
+}
+
+#[derive(Debug)]
+struct OpeningRetention {
+    attempt: u64,
+    generation: Generation,
+}
+
+#[derive(Debug, Default)]
+struct RuntimeState {
+    next_attempt: u64,
+    installed: Option<InstalledRetention>,
+    opening: Option<OpeningRetention>,
+    fenced_code: Option<String>,
+    last_error_code: Option<String>,
+}
+
+/// Process-local Retention runtime with generation-safe, out-of-lock opening.
+/// An in-flight replacement never removes the previous verified handle.
+#[derive(Debug)]
+pub(in crate::engine) struct ActiveRetentionRuntime {
+    config: RetentionRuntimeConfig,
+    resources: PagedRetentionResources,
+    state: RwLock<RuntimeState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) enum RetentionCommitSync {
+    Inactive,
+    Applied,
+    ReopenRequired,
+}
+
+impl ActiveRetentionRuntime {
+    pub(in crate::engine) fn new(
+        config: RetentionRuntimeConfig,
+        resources: PagedRetentionResources,
+    ) -> Result<Self> {
+        config.validate()?;
+        Ok(Self {
+            config,
+            resources,
+            state: RwLock::new(RuntimeState::default()),
+        })
+    }
+
+    pub(in crate::engine) fn restore_active(
+        &self,
+        catalog: &RetentionCatalog,
+        durable_head: CommitSeq,
+        artifact_store: &dyn ArtifactStore,
+        repository: &dyn AuthorityRepository,
+    ) -> Result<Option<Arc<PagedRetentionOverlayProvider>>> {
+        let record = catalog.active().map_err(runtime_error)?;
+        self.restore_active_snapshot(record, durable_head, artifact_store, repository, || {
+            Ok((catalog.active().map_err(runtime_error)?, durable_head))
+        })
+    }
+
+    pub(in crate::engine) fn restore_active_snapshot<F>(
+        &self,
+        record: Option<RetentionGenerationRecord>,
+        durable_head: CommitSeq,
+        artifact_store: &dyn ArtifactStore,
+        repository: &dyn AuthorityRepository,
+        revalidate: F,
+    ) -> Result<Option<Arc<PagedRetentionOverlayProvider>>>
+    where
+        F: FnOnce() -> Result<(Option<RetentionGenerationRecord>, CommitSeq)>,
+    {
+        let Some(record) = record else {
+            let mut state = self.write()?;
+            state.installed = None;
+            state.opening = None;
+            state.last_error_code = None;
+            return Ok(None);
+        };
+        if let Some(provider) = self.current_if_exact(&record, durable_head)? {
+            return Ok(Some(provider));
+        }
+        let attempt = self.begin_open(record.descriptor.generation)?;
+        let candidate = match open_active_candidate(
+            &record,
+            durable_head,
+            artifact_store,
+            repository,
+            &self.resources,
+            self.config,
+        ) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.finish_failure(attempt, &error)?;
+                return Err(error);
+            }
+        };
+        let (current, current_head) = revalidate()?;
+        if current.as_ref() != Some(&candidate.catalog_record)
+            || current_head != candidate.durable_head
+        {
+            let error = Error::Conflict(
+                "retention catalog changed while the runtime generation was opening".into(),
+            );
+            self.finish_failure(attempt, &error)?;
+            return Err(error);
+        }
+        self.install(attempt, candidate).map(Some)
+    }
+
+    pub(in crate::engine) fn synchronize_commit(
+        &self,
+        record: &DurableRecord,
+        active: Option<&RetentionGenerationRecord>,
+        repository: &dyn AuthorityRepository,
+    ) -> Result<RetentionCommitSync> {
+        let commit_seq = CommitSeq(record.commit_seq());
+        let (provider, installed_record) = {
+            let state = self.read()?;
+            if let Some(code) = &state.fenced_code {
+                return Err(Error::RecoveryRequired {
+                    code: code.clone(),
+                    message: "retention runtime is fenced after a durable synchronization failure"
+                        .into(),
+                });
+            }
+            let Some(active) = active else {
+                return Ok(RetentionCommitSync::Inactive);
+            };
+            let Some(installed) = state.installed.as_ref() else {
+                return Ok(if is_generation_switch(record) {
+                    RetentionCommitSync::ReopenRequired
+                } else {
+                    RetentionCommitSync::Inactive
+                });
+            };
+            if installed.catalog_record != *active {
+                return Ok(RetentionCommitSync::ReopenRequired);
+            }
+            let expected_previous = commit_seq
+                .0
+                .checked_sub(1)
+                .ok_or_else(|| Error::Conflict("retention commit sequence underflow".into()))?;
+            if installed.durable_head != CommitSeq(expected_previous)
+                || installed.provider.watermark().delta_seq != CommitSeq(expected_previous)
+            {
+                return Err(Error::RecoveryRequired {
+                    code: "RETENTION_RUNTIME_SEQUENCE".into(),
+                    message: "retention runtime is not at the previous durable commit".into(),
+                });
+            }
+            (installed.provider.clone(), installed.catalog_record.clone())
+        };
+
+        let before = repository.capture_authority(commit_seq.0, commit_seq.0 - 1)?;
+        let after = repository.capture_authority(commit_seq.0, commit_seq.0)?;
+        let batch = project_delta_batch(
+            record,
+            before.as_ref(),
+            after.as_ref(),
+            self.config.maximum_delta_mutations_per_commit,
+        )?;
+        let mutation_count = u64::try_from(batch.mutations.len()).unwrap_or(u64::MAX);
+        provider.delta().apply(&batch).map_err(runtime_error)?;
+
+        let mut state = self.write()?;
+        let Some(installed) = state.installed.as_mut() else {
+            return Err(Error::Conflict(
+                "retention runtime disappeared during commit synchronization".into(),
+            ));
+        };
+        if installed.catalog_record != installed_record
+            || !Arc::ptr_eq(&installed.provider, &provider)
+            || installed.durable_head != CommitSeq(commit_seq.0 - 1)
+        {
+            return Err(Error::Conflict(
+                "retention runtime changed during commit synchronization".into(),
+            ));
+        }
+        installed.durable_head = commit_seq;
+        installed.examined_commits = installed.examined_commits.saturating_add(1);
+        installed.applied_commits = installed.applied_commits.saturating_add(1);
+        installed.applied_mutations = installed.applied_mutations.saturating_add(mutation_count);
+        Ok(RetentionCommitSync::Applied)
+    }
+
+    pub(in crate::engine) fn fence(&self, error: &Error) -> Result<()> {
+        let mut state = self.write()?;
+        state.opening = None;
+        state.fenced_code = Some(error_code(error));
+        state.last_error_code = None;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(in crate::engine) fn active_provider(
+        &self,
+    ) -> Result<Option<Arc<PagedRetentionOverlayProvider>>> {
+        let state = self.read()?;
+        if state.fenced_code.is_some() || state.opening.is_some() {
+            return Ok(None);
+        }
+        Ok(state
+            .installed
+            .as_ref()
+            .map(|installed| installed.provider.clone()))
+    }
+
+    pub(in crate::engine) fn snapshot(&self) -> Result<RetentionRuntimeSnapshot> {
+        let state = self.read()?;
+        let installed = state.installed.as_ref();
+        let phase = if state.fenced_code.is_some() {
+            RetentionRuntimePhase::Fenced
+        } else if state.opening.is_some() {
+            RetentionRuntimePhase::Opening
+        } else if installed.is_some() {
+            RetentionRuntimePhase::Active
+        } else {
+            RetentionRuntimePhase::Unavailable
+        };
+        Ok(RetentionRuntimeSnapshot {
+            phase,
+            generation: installed
+                .map(|value| value.catalog_record.descriptor.generation.0)
+                .or_else(|| state.opening.as_ref().map(|value| value.generation.0)),
+            durable_head: installed.map(|value| value.durable_head.0),
+            opening_attempt: state.opening.as_ref().map(|value| value.attempt),
+            last_error_code: state
+                .fenced_code
+                .clone()
+                .or_else(|| state.last_error_code.clone()),
+            verified_pages: installed.map_or(0, |value| value.verified_pages),
+            verified_bytes: installed.map_or(0, |value| value.verified_bytes),
+            catch_up_examined_commits: installed.map_or(0, |value| value.examined_commits),
+            catch_up_applied_commits: installed.map_or(0, |value| value.applied_commits),
+            catch_up_applied_mutations: installed.map_or(0, |value| value.applied_mutations),
+        })
+    }
+
+    fn current_if_exact(
+        &self,
+        record: &RetentionGenerationRecord,
+        durable_head: CommitSeq,
+    ) -> Result<Option<Arc<PagedRetentionOverlayProvider>>> {
+        let state = self.read()?;
+        if let Some(code) = &state.fenced_code {
+            return Err(Error::RecoveryRequired {
+                code: code.clone(),
+                message: "retention runtime is fenced after a durable synchronization failure"
+                    .into(),
+            });
+        }
+        Ok(state.installed.as_ref().and_then(|installed| {
+            (installed.catalog_record == *record && installed.durable_head == durable_head)
+                .then(|| installed.provider.clone())
+        }))
+    }
+
+    fn begin_open(&self, generation: Generation) -> Result<u64> {
+        let mut state = self.write()?;
+        if let Some(code) = &state.fenced_code {
+            return Err(Error::RecoveryRequired {
+                code: code.clone(),
+                message: "retention runtime is fenced and must be reopened".into(),
+            });
+        }
+        let attempt = state
+            .next_attempt
+            .checked_add(1)
+            .ok_or_else(|| Error::Conflict("retention runtime attempt overflow".into()))?;
+        state.next_attempt = attempt;
+        state.opening = Some(OpeningRetention {
+            attempt,
+            generation,
+        });
+        state.last_error_code = None;
+        Ok(attempt)
+    }
+
+    fn finish_failure(&self, attempt: u64, error: &Error) -> Result<()> {
+        let mut state = self.write()?;
+        if state.opening.as_ref().map(|value| value.attempt) == Some(attempt) {
+            state.opening = None;
+            state.last_error_code = Some(error_code(error));
+        }
+        Ok(())
+    }
+
+    fn install(
+        &self,
+        attempt: u64,
+        candidate: OpenedRetentionCandidate,
+    ) -> Result<Arc<PagedRetentionOverlayProvider>> {
+        let mut state = self.write()?;
+        if state.opening.as_ref().map(|value| value.attempt) != Some(attempt) {
+            return Err(Error::Conflict(
+                "a newer retention runtime open superseded this candidate".into(),
+            ));
+        }
+        let provider = candidate.provider.clone();
+        state.installed = Some(InstalledRetention {
+            catalog_record: candidate.catalog_record,
+            durable_head: candidate.durable_head,
+            provider: candidate.provider,
+            verified_pages: candidate.verification.checked_pages,
+            verified_bytes: candidate.verification.checked_bytes,
+            examined_commits: candidate.catch_up.examined_commits,
+            applied_commits: candidate.catch_up.applied_commits,
+            applied_mutations: candidate.catch_up.applied_mutations,
+        });
+        state.opening = None;
+        state.last_error_code = None;
+        Ok(provider)
+    }
+
+    fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, RuntimeState>> {
+        self.state
+            .read()
+            .map_err(|_| Error::Conflict("retention runtime lock poisoned".into()))
+    }
+
+    fn write(&self) -> Result<std::sync::RwLockWriteGuard<'_, RuntimeState>> {
+        self.state
+            .write()
+            .map_err(|_| Error::Conflict("retention runtime lock poisoned".into()))
+    }
+}
+
+fn is_generation_switch(record: &DurableRecord) -> bool {
+    matches!(
+        record,
+        DurableRecord::Integration(record)
+            if matches!(
+                record.operation,
+                IntegrationOperation::ActivateRetentionGeneration { .. }
+                    | IntegrationOperation::RollbackRetentionGeneration { .. }
+            )
+    )
+}
+
+fn error_code(error: &Error) -> String {
+    match error {
+        Error::Backpressure { code, .. } | Error::RecoveryRequired { code, .. } => code.clone(),
+        Error::DeadlineExceeded => "DEADLINE_EXCEEDED".into(),
+        Error::Corruption { .. } => "RETENTION_RUNTIME_CORRUPTION".into(),
+        Error::Conflict(_) => "RETENTION_RUNTIME_CONFLICT".into(),
+        _ => "RETENTION_RUNTIME_OPEN".into(),
+    }
+}

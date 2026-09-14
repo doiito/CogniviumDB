@@ -128,6 +128,18 @@ fn durable_catalog_events_survive_checkpoint_tail_restart_and_backup() {
             },
         },
     );
+    let runtime_failure = db.metrics().unwrap();
+    assert_eq!(
+        runtime_failure.retention_runtime.phase,
+        RetentionRuntimePhase::Fenced
+    );
+    assert_eq!(
+        runtime_failure.retention_runtime.last_error_code.as_deref(),
+        Some("RETENTION_RUNTIME_CORRUPTION")
+    );
+    assert!(!runtime_failure.ready);
+    drop(db);
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     db.ingest("tenant-a", "unrelated", super::tests::input())
         .unwrap();
     assert_eq!(
@@ -171,6 +183,8 @@ fn durable_catalog_events_survive_checkpoint_tail_restart_and_backup() {
             },
         },
     );
+    drop(db);
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     commit(
         &db,
         "rollback-1",
@@ -183,6 +197,8 @@ fn durable_catalog_events_survive_checkpoint_tail_restart_and_backup() {
             },
         },
     );
+    drop(db);
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     commit(
         &db,
         "reclaim-2",

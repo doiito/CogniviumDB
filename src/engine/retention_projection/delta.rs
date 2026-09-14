@@ -14,7 +14,7 @@ use crate::{Error, Result};
 
 type CanonicalKey = (RetentionTable, Vec<u8>);
 
-pub(super) fn project_delta_batch(
+pub(in crate::engine) fn project_delta_batch(
     record: &DurableRecord,
     before: &dyn AuthorityReadSnapshot,
     after: &dyn AuthorityReadSnapshot,

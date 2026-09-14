@@ -1,6 +1,6 @@
 # ADR-0151：Active Retention运行时装载与规范配置线格式
 
-- 状态：Accepted
+- 状态：Implemented（物理HDD与原生ARM64性能认证仍为发布门禁）
 - 日期：2026-09-14
 - 关联：ADR-0144、ADR-0146～0150
 
@@ -88,3 +88,19 @@ pread/顺序读路径。
 - 不在持有全局Engine写锁时执行全制品HDD scrub；
 - 不把SIMD、io_uring或Direct I/O存在本身当作性能收益证明；
 - 不以tmpfs、单次均值或只有x86-64的结果宣称HDD生产性能完成。
+
+## 实现说明
+
+实现按模块边界拆分为`engine/retention_runtime/{config,open,state}.rs`与独立的
+`engine/projection_sync.rs`。启动恢复从耐久Catalog克隆固定Active记录和head，在Engine状态锁外完成
+配置准入、精确Manifest打开、全制品scrub、连续authority catch-up及二次Catalog/head复核；成功后一次安装
+overlay。`PagedRetentionOverlayProvider::open_with_report`同时返回scrub收据，避免安装阶段为交叉证明再扫一遍
+八文件。
+
+所有六类Engine耐久写入口在统一WAL与权威Storage发布后，先完成既有索引同步，再释放Engine状态锁并调用
+共通Retention同步协调器。普通提交只在已安装代际与Catalog身份完全一致且watermark恰为`commit-1`时投影和
+应用；激活/回滚触发完整两阶段重开。已耐久提交后的任何投影、内存、序号或I/O错误都会fence runtime并关闭
+数据库写就绪，不能继续发布陈旧Retention结果。启动时无Active代际不触发artifact I/O；无法打开的派生代际
+保持Unavailable并保留精确权威读取，只有新的激活/回滚才重试重开。
+
+实现与证据边界见[Active Retention运行时验证记录](../RETENTION_RUNTIME_VERIFICATION.md)。

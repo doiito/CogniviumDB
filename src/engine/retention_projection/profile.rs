@@ -12,9 +12,9 @@ use crate::engine::authority::{AuthorityReadSnapshot, AuthorityRepository};
 
 #[derive(Debug, Clone)]
 pub(in crate::engine) struct ProfiledAuthorityRetentionSources {
-    pub(super) source_head: u64,
-    pub(super) source_digest: [u8; 32],
-    pub(super) tables: RetentionExternalGenerationSources,
+    pub(in crate::engine) source_head: u64,
+    pub(in crate::engine) source_digest: [u8; 32],
+    pub(in crate::engine) tables: RetentionExternalGenerationSources,
 }
 
 pub(in crate::engine) fn profile_authority_retention_sources(
