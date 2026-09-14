@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use cognivium_common::{Deadline, Digest, ResourceBudget, SharedMemoryBudget};
@@ -95,6 +95,52 @@ impl DeletionProofProvider for VerifiedTestCacheEpoch {
                 backend_read_calls: 1,
                 physical_read_bytes: Some(0),
                 physical_read_operations: Some(0),
+                elapsed_micros: 1,
+            },
+        })
+    }
+}
+
+#[derive(Debug)]
+struct BlockingWalRetentionBoundary {
+    entered: Arc<Barrier>,
+    release: Arc<Barrier>,
+}
+
+impl DeletionProofProvider for BlockingWalRetentionBoundary {
+    fn provider_id(&self) -> ProviderId {
+        ProviderId::parse("test.wal.v1").unwrap()
+    }
+
+    fn domain(&self) -> DeletionDomain {
+        DeletionDomain::WalPitr
+    }
+
+    fn proof_kind(&self) -> DeletionProofKind {
+        DeletionProofKind::WalRetentionBoundary
+    }
+
+    fn verify(
+        &self,
+        request: &DeletionProofRequest<'_>,
+    ) -> cognivium_common::Result<DeletionProofEvidence> {
+        self.entered.wait();
+        self.release.wait();
+        Ok(DeletionProofEvidence {
+            deletion_id: request.record.deletion_id.clone(),
+            target_digest: request.record.intent.targets.digest.clone(),
+            proof: DeletionProof {
+                kind: DeletionProofKind::WalRetentionBoundary,
+                through_commit_seq: request.authority_head,
+                provider: "test.wal.v1".into(),
+                digest: Digest::blake3(b"verified test WAL boundary"),
+            },
+            receipt: DeletionProofReceipt {
+                examined_candidates: 1,
+                logical_read_bytes: 64,
+                backend_read_calls: 1,
+                physical_read_bytes: None,
+                physical_read_operations: None,
                 elapsed_micros: 1,
             },
         })
@@ -1084,6 +1130,196 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         )
         .unwrap();
     assert!(retry_row.is_none());
+
+    let hold_request = crate::engine::DeletionHoldRequest {
+        source: "legal.case.v1".into(),
+        reason: "confidential-case-42".into(),
+        expected_revision: 2,
+        expected_revision_commit_seq: 12,
+    };
+    let head_before_hold = restarted.storage.head().unwrap();
+    let mut invalid_hold = hold_request.clone();
+    invalid_hold.reason.clear();
+    assert!(matches!(
+        restarted.establish_deletion_hold("tenant", &second_deletion_id, &invalid_hold),
+        Err(crate::Error::InvalidInput(_))
+    ));
+    assert_eq!(restarted.storage.head().unwrap(), head_before_hold);
+    let mut stale_hold = hold_request.clone();
+    stale_hold.expected_revision_commit_seq = 11;
+    assert!(matches!(
+        restarted.establish_deletion_hold("tenant", &second_deletion_id, &stale_hold),
+        Err(crate::Error::Conflict(_))
+    ));
+    assert_eq!(restarted.storage.head().unwrap(), head_before_hold);
+    let established = restarted
+        .establish_deletion_hold("tenant", &second_deletion_id, &hold_request)
+        .unwrap();
+    assert_eq!(established.commit_seq, 13);
+    let replay = restarted
+        .establish_deletion_hold("tenant", &second_deletion_id, &hold_request)
+        .unwrap();
+    assert_eq!(replay.commit_seq, 13);
+    assert!(replay.idempotent_replay);
+    let held = restarted
+        .deletion_record("tenant", &second_deletion_id)
+        .unwrap();
+    assert_eq!((held.revision, held.revision_commit_seq), (3, 13));
+    assert_eq!(held.hold.as_ref().unwrap().source, "legal.case.v1");
+    assert_eq!(
+        held.hold.as_ref().unwrap().reason_digest,
+        Digest::blake3(b"confidential-case-42")
+    );
+    assert!(
+        !serde_json::to_vec(&held)
+            .unwrap()
+            .windows(b"confidential-case-42".len())
+            .any(|window| window == b"confidential-case-42")
+    );
+    let held_page = restarted
+        .due_deletion_obligations(&crate::engine::DeletionSchedulePageRequest {
+            domain: DeletionDomain::WalPitr,
+            cutoff_millis: 20_000,
+            after: None,
+            max_candidates: 16,
+            max_schedule_materialized_bytes: 64 * 1_024,
+            max_ledger_validation_bytes: 64 * 1_024,
+            deadline_ms: 1_000,
+        })
+        .unwrap();
+    assert!(
+        held_page
+            .candidates
+            .iter()
+            .all(|candidate| candidate.deletion_id != second_deletion_id)
+    );
+
+    let held_backup_parent = persistent_directory();
+    let held_backup = held_backup_parent.path().join("deletion-hold-backup");
+    restarted.backup(&held_backup).unwrap();
+    drop(restarted);
+    let held_restored = Database::open(DatabaseConfig::new(&held_backup)).unwrap();
+    assert_eq!(
+        held_restored
+            .deletion_record("tenant", &second_deletion_id)
+            .unwrap()
+            .hold,
+        held.hold
+    );
+    let release_request = crate::engine::DeletionHoldReleaseRequest {
+        expected_revision: 3,
+        expected_revision_commit_seq: 13,
+    };
+    let released = held_restored
+        .release_deletion_hold("tenant", &second_deletion_id, &release_request)
+        .unwrap();
+    assert_eq!(released.commit_seq, 14);
+    let replay = held_restored
+        .release_deletion_hold("tenant", &second_deletion_id, &release_request)
+        .unwrap();
+    assert_eq!(replay.commit_seq, 14);
+    assert!(replay.idempotent_replay);
+    let released_record = held_restored
+        .deletion_record("tenant", &second_deletion_id)
+        .unwrap();
+    assert_eq!(
+        (
+            released_record.revision,
+            released_record.revision_commit_seq
+        ),
+        (4, 14)
+    );
+    assert!(released_record.hold.is_none());
+    assert_eq!(
+        released_record
+            .obligations
+            .iter()
+            .filter(|obligation| {
+                obligation.state == cognivium_deletion_api::DeletionObligationState::Acknowledged
+            })
+            .count(),
+        2
+    );
+    let released_page = held_restored
+        .due_deletion_obligations(&crate::engine::DeletionSchedulePageRequest {
+            domain: DeletionDomain::WalPitr,
+            cutoff_millis: 20_000,
+            after: None,
+            max_candidates: 16,
+            max_schedule_materialized_bytes: 64 * 1_024,
+            max_ledger_validation_bytes: 64 * 1_024,
+            deadline_ms: 1_000,
+        })
+        .unwrap();
+    assert!(
+        released_page
+            .candidates
+            .iter()
+            .any(|candidate| candidate.deletion_id == second_deletion_id)
+    );
+
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    held_restored
+        .deletion_proofs
+        .register(Arc::new(BlockingWalRetentionBoundary {
+            entered: entered.clone(),
+            release: release.clone(),
+        }))
+        .unwrap();
+    let wal_request = crate::engine::DeletionReconcileRequest {
+        domain: DeletionDomain::WalPitr,
+        provider_id: ProviderId::parse("test.wal.v1").unwrap(),
+        deadline_ms: 5_000,
+        max_candidates: 4,
+        max_logical_read_bytes: 4_096,
+        max_backend_read_calls: 4,
+    };
+    let (racing_hold, stale_proof) = std::thread::scope(|scope| {
+        let proof = scope.spawn(|| {
+            held_restored.reconcile_deletion_domain("tenant", &second_deletion_id, &wal_request)
+        });
+        entered.wait();
+        let hold = held_restored.establish_deletion_hold(
+            "tenant",
+            &second_deletion_id,
+            &crate::engine::DeletionHoldRequest {
+                source: "legal.race.v1".into(),
+                reason: "confidential-race".into(),
+                expected_revision: 4,
+                expected_revision_commit_seq: 14,
+            },
+        );
+        release.wait();
+        (hold, proof.join().unwrap())
+    });
+    assert_eq!(racing_hold.unwrap().commit_seq, 15);
+    assert!(matches!(stale_proof, Err(crate::Error::Conflict(_))));
+    let raced = held_restored
+        .deletion_record("tenant", &second_deletion_id)
+        .unwrap();
+    assert!(raced.hold.is_some());
+    let wal = raced
+        .obligations
+        .iter()
+        .find(|obligation| obligation.domain == DeletionDomain::WalPitr)
+        .unwrap();
+    assert_eq!(
+        wal.state,
+        cognivium_deletion_api::DeletionObligationState::Pending
+    );
+    assert!(wal.proof.is_none());
+    let final_release = held_restored
+        .release_deletion_hold(
+            "tenant",
+            &second_deletion_id,
+            &crate::engine::DeletionHoldReleaseRequest {
+                expected_revision: 5,
+                expected_revision_commit_seq: 15,
+            },
+        )
+        .unwrap();
+    assert_eq!(final_release.commit_seq, 16);
 }
 
 #[test]

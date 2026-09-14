@@ -88,6 +88,7 @@ mod claim_lifecycle;
 mod claim_lifecycle_tests;
 mod codec_resources;
 mod deletion_ledger;
+pub use self::deletion_ledger::hold::{DeletionHoldReleaseRequest, DeletionHoldRequest};
 pub use self::deletion_ledger::reconcile::{DeletionReconcileReceipt, DeletionReconcileRequest};
 pub use self::deletion_ledger::selector::{
     DeletionScheduleCandidate, DeletionScheduleCursor, DeletionSchedulePage,

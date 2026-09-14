@@ -225,7 +225,7 @@ fn provider_error(error: cognivium_common::StableError) -> Error {
     }
 }
 
-fn read_previous(
+pub(super) fn read_previous(
     snapshot: &dyn SnapshotReader,
     tenant: &str,
     deletion_id: &str,

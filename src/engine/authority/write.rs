@@ -137,7 +137,10 @@ pub(in crate::engine) fn append_projection(
                     application,
                     &previous,
                 )?;
-                let mut prepared = Vec::with_capacity(8);
+                // One format record plus the largest currently supported atomic
+                // transition: six schedule removals and six retry removals when
+                // a legal hold is established.
+                let mut prepared = Vec::with_capacity(13);
                 prepared.push(super::super::deletion_ledger::format::mutation(
                     &application.record,
                 )?);

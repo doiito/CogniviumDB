@@ -101,12 +101,22 @@ pub(in crate::engine) fn transition_mutations(
     mutations
         .try_reserve_exact((DeletionDomain::ALL.len() - 1) * 2)
         .map_err(|_| corrupt_message("deletion schedule allocation failed"))?;
+    let establishing_hold = previous.hold.is_none() && next.hold.is_some();
+    let releasing_hold = previous.hold.is_some() && next.hold.is_none();
     for (before, after) in previous.obligations.iter().zip(&next.obligations) {
         if !before.domain.is_physical() || before.state == DeletionObligationState::Acknowledged {
             continue;
         }
         let old = PendingDeletionEntry::from_record(previous, before.domain)?;
-        if after.state == DeletionObligationState::Acknowledged {
+        if establishing_hold {
+            mutations.push(delete(&old)?);
+            mutations.push(super::retry::delete_mutation(next, after.domain)?);
+        } else if releasing_hold {
+            mutations.push(put(&PendingDeletionEntry::from_record(
+                next,
+                after.domain,
+            )?)?);
+        } else if after.state == DeletionObligationState::Acknowledged {
             mutations.push(delete(&old)?);
             mutations.push(super::retry::delete_mutation(next, after.domain)?);
         } else {
@@ -208,7 +218,8 @@ mod tests {
     use cognivium_common::Digest;
     use cognivium_deletion_api::{
         DeletionArtifactIdentity, DeletionProof, DeletionProofKind, DeletionTargetKind,
-        DeletionTargetRef, acknowledge_domain, initial_retention_record, summarize_targets,
+        DeletionTargetRef, acknowledge_domain, establish_hold, initial_retention_record,
+        release_hold, summarize_targets,
     };
 
     use super::*;
@@ -302,6 +313,48 @@ mod tests {
             };
             assert_eq!(decode(&row).unwrap().expected_revision, 2);
         }
+    }
+
+    #[test]
+    fn hold_removes_schedule_and_retry_then_release_restores_only_pending_domains() {
+        let previous = record();
+        let held = establish_hold(&previous, 8, "legal.v1", Digest::blake3(b"reason")).unwrap();
+        let mutations = transition_mutations(&previous, &held).unwrap();
+        assert_eq!(mutations.len(), 12);
+        assert!(
+            mutations
+                .iter()
+                .all(|mutation| mutation.operation == MutationOperation::Delete)
+        );
+        assert_eq!(
+            mutations
+                .iter()
+                .filter(|mutation| mutation.type_url == TYPE_URL)
+                .count(),
+            6
+        );
+        assert_eq!(
+            mutations
+                .iter()
+                .filter(|mutation| {
+                    mutation.type_url == crate::engine::deletion_ledger::retry::TYPE_URL
+                })
+                .count(),
+            6
+        );
+        let released = release_hold(&held, 9).unwrap();
+        let mutations = transition_mutations(&held, &released).unwrap();
+        assert_eq!(mutations.len(), 6);
+        assert!(
+            mutations
+                .iter()
+                .all(|mutation| mutation.operation == MutationOperation::Put)
+        );
+        assert!(
+            mutations
+                .iter()
+                .all(|mutation| mutation.type_url == TYPE_URL)
+        );
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! bounded record to the disk authority and readers resolve it by exact key.
 
 pub(super) mod format;
+pub(super) mod hold;
 pub(super) mod reconcile;
 pub(super) mod retention;
 pub(super) mod retry;

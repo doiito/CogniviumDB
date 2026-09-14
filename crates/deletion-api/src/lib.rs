@@ -313,7 +313,8 @@ pub fn acknowledge_domain(
     proof: DeletionProof,
 ) -> Result<DeletionRecord> {
     previous.validate()?;
-    if domain == DeletionDomain::LogicalVisibility
+    if previous.hold.is_some()
+        || domain == DeletionDomain::LogicalVisibility
         || revision_commit_seq <= previous.revision_commit_seq
         || proof.through_commit_seq > revision_commit_seq
     {
@@ -341,14 +342,64 @@ pub fn acknowledge_domain(
     Ok(next)
 }
 
-/// Validates a single-domain, append-only revision transition.
+/// Builds a revision that freezes every unchanged deletion obligation.
+pub fn establish_hold(
+    previous: &DeletionRecord,
+    revision_commit_seq: u64,
+    source: impl Into<String>,
+    reason_digest: Digest,
+) -> Result<DeletionRecord> {
+    previous.validate()?;
+    let source = source.into();
+    if previous.hold.is_some()
+        || previous.is_complete()
+        || revision_commit_seq <= previous.revision_commit_seq
+        || source.trim() != source
+        || source.is_empty()
+        || source.len() > 256
+        || !valid_digest(&reason_digest)
+    {
+        return Err(invalid("deletion hold establishment is invalid"));
+    }
+    let mut next = previous.clone();
+    next.revision = previous
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| invalid("deletion revision exhausted"))?;
+    next.revision_commit_seq = revision_commit_seq;
+    next.hold = Some(DeletionHold {
+        source,
+        established_at: revision_commit_seq,
+        reason_digest,
+    });
+    validate_successor(previous, &next)?;
+    Ok(next)
+}
+
+/// Builds a revision that releases an existing hold without changing proofs.
+pub fn release_hold(previous: &DeletionRecord, revision_commit_seq: u64) -> Result<DeletionRecord> {
+    previous.validate()?;
+    if previous.hold.is_none() || revision_commit_seq <= previous.revision_commit_seq {
+        return Err(invalid("deletion hold release is invalid"));
+    }
+    let mut next = previous.clone();
+    next.revision = previous
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| invalid("deletion revision exhausted"))?;
+    next.revision_commit_seq = revision_commit_seq;
+    next.hold = None;
+    validate_successor(previous, &next)?;
+    Ok(next)
+}
+
+/// Validates one append-only acknowledgement or legal-hold transition.
 pub fn validate_successor(previous: &DeletionRecord, next: &DeletionRecord) -> Result<()> {
     previous.validate()?;
     next.validate()?;
     if next.format_version != previous.format_version
         || next.deletion_id != previous.deletion_id
         || next.intent != previous.intent
-        || next.hold != previous.hold
         || next.revision
             != previous
                 .revision
@@ -386,10 +437,21 @@ pub fn validate_successor(previous: &DeletionRecord, next: &DeletionRecord) -> R
             }
         }
     }
-    if acknowledgements != 1 {
-        return Err(invalid(
-            "deletion successor must acknowledge exactly one domain",
-        ));
+    match (&previous.hold, &next.hold) {
+        (None, None) if acknowledgements == 1 => {}
+        (None, Some(hold))
+            if acknowledgements == 0
+                && hold.established_at == next.revision_commit_seq
+                && previous
+                    .obligations
+                    .iter()
+                    .any(|item| item.state == DeletionObligationState::Pending) => {}
+        (Some(_), None) if acknowledgements == 0 => {}
+        _ => {
+            return Err(invalid(
+                "deletion successor must contain exactly one acknowledgement or hold transition",
+            ));
+        }
     }
     Ok(())
 }
@@ -708,6 +770,41 @@ mod tests {
         );
         assert!(validate_successor(&previous, &next).is_ok());
         assert!(!next.is_complete());
+    }
+
+    #[test]
+    fn legal_hold_establishes_and_releases_without_changing_obligations() {
+        let previous = record();
+        let held = establish_hold(
+            &previous,
+            13,
+            "legal.case.v1",
+            Digest::blake3(b"confidential reason"),
+        )
+        .unwrap();
+        assert_eq!(held.revision, 2);
+        assert_eq!(held.obligations, previous.obligations);
+        assert_eq!(held.hold.as_ref().unwrap().established_at, 13);
+        assert!(
+            acknowledge_domain(
+                &held,
+                14,
+                DeletionDomain::Cache,
+                DeletionProof {
+                    kind: DeletionProofKind::CacheEpoch,
+                    through_commit_seq: 13,
+                    provider: "cache.v1".into(),
+                    digest: Digest::blake3(b"proof"),
+                },
+            )
+            .is_err()
+        );
+        let released = release_hold(&held, 14).unwrap();
+        assert_eq!(released.revision, 3);
+        assert_eq!(released.obligations, previous.obligations);
+        assert!(released.hold.is_none());
+        assert!(establish_hold(&held, 14, "other", Digest::blake3(b"x")).is_err());
+        assert!(release_hold(&previous, 13).is_err());
     }
 
     #[test]
