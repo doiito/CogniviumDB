@@ -42,7 +42,7 @@ fn forged_all_checksums_cannot_hide_an_authority_key_or_wrong_key_count() {
         });
         let block = encode_group_columns(&rows, columns, &config).unwrap();
         // Encoder recomputes descriptor, block and footer checksums for the forgery.
-        assert!(parse_block(&block, &config, &codecs, 0, 0).is_err());
+        assert!(parse_block(&block, &config, &codecs, 0, 0, None).is_err());
     }
 }
 
@@ -69,7 +69,7 @@ fn unknown_optional_membership_algorithm_is_verified_but_not_used() {
         directory_crc_only: false,
     });
     let block = encode_group_columns(&rows, columns, &config).unwrap();
-    let parsed = parse_block(&block, &config, &codecs, 0, 0).unwrap();
+    let parsed = parse_block(&block, &config, &codecs, 0, 0, None).unwrap();
     assert_eq!(parsed.rows, rows);
     let GroupStorage::V3(layout) = parsed.metadata.storage else {
         unreachable!()

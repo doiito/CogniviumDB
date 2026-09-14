@@ -55,7 +55,7 @@ const REQUIRED_COLUMN_FLAG: u32 = 1 << 1;
 const KNOWN_COLUMN_FLAGS: u32 = PAGED_COLUMN_FLAG | REQUIRED_COLUMN_FLAG;
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
 const GROUP_COALESCE_BYTES: usize = 128 * 1024;
-const TYPED_PACK_COLUMN_ID: u16 = 11;
+pub(crate) const TYPED_PACK_COLUMN_ID: u16 = 11;
 const MAX_TYPED_FIELDS_PER_GROUP: usize = 256;
 mod deferred;
 #[cfg(test)]
@@ -950,7 +950,7 @@ pub(crate) fn parse_source(
         content_hasher.update(&block);
         file_hasher.update(&block);
         file_crc.update(&block);
-        let parsed = parse_block(&block, limits, codecs, offset, first_row)?;
+        let parsed = parse_block(&block, limits, codecs, offset, first_row, Some(memory))?;
         if parsed.metadata.row_count != declared_rows
             || read_u32_at(&block, block.len() - 8)? != declared_crc
         {
@@ -1037,8 +1037,9 @@ pub(crate) fn decode_group(
     codecs: &ColumnCodecRegistry,
     absolute_offset: usize,
     first_row: usize,
+    memory: Option<&ReadMemoryPool>,
 ) -> Result<(GroupMetadata, Vec<PhysicalRow>, PayloadCodecUsage)> {
-    let parsed = parse_block(block, limits, codecs, absolute_offset, first_row)?;
+    let parsed = parse_block(block, limits, codecs, absolute_offset, first_row, memory)?;
     Ok((parsed.metadata, parsed.rows, parsed.payload_codec_usage))
 }
 
@@ -1048,6 +1049,7 @@ fn parse_block(
     codecs: &ColumnCodecRegistry,
     absolute_offset: usize,
     first_row: usize,
+    memory: Option<&ReadMemoryPool>,
 ) -> Result<ParsedBlock> {
     let metadata_prefix_bytes = validate_group_header(block, block.len(), limits)?;
     let row_count = to_usize(read_u32_at(block, 20)?.into())?;
@@ -1171,6 +1173,7 @@ fn parse_block(
     }
 
     let mut typed_pack = None;
+    let mut typed_decode_memory = None;
     for location in &locations[AUTHORITY_COLUMN_COUNT..] {
         let relative = location.range.start - absolute_offset..location.range.end - absolute_offset;
         let bytes = block
@@ -1186,6 +1189,15 @@ fn parse_block(
                     "typed projection pack uses an unsupported codec",
                 ));
             }
+            let decoded_bound = crate::typed::projection_pack_decode_memory_bound(
+                bytes,
+                row_count,
+                MAX_TYPED_FIELDS_PER_GROUP,
+                limits.max_column_bytes,
+            )?;
+            typed_decode_memory = memory
+                .map(|memory| memory.reserve_lazy_decode(decoded_bound))
+                .transpose()?;
             let decoded = crate::typed::decode_projection_pack(
                 bytes,
                 row_count,
@@ -1251,6 +1263,7 @@ fn parse_block(
     if let Some(pack) = typed_pack.as_ref() {
         validate_registered_typed_pack(pack, &rows, codecs)?;
     }
+    drop(typed_decode_memory);
     let membership_digest =
         crate::point_filter::verify(block, absolute_offset, &locations, &rows, codecs)?;
     let actual_min = rows
@@ -1317,6 +1330,7 @@ fn validate_registered_typed_pack(
     codecs: &ColumnCodecRegistry,
 ) -> Result<()> {
     let mut start = 0;
+    let mut validated_schemas = Vec::new();
     while start < pack.columns.len() {
         let first = &pack.columns[start];
         let identity = (first.schema_id, first.schema_version);
@@ -1362,7 +1376,19 @@ fn validate_registered_typed_pack(
                 }
             }
         }
+        validated_schemas.push(identity);
         start = end;
+    }
+    for row in rows.iter().filter(|row| row.operation == RowOperation::Put) {
+        if let Some(schema) = codecs
+            .typed_projections()
+            .schema_for(&row.type_url, row.schema_version)
+            && !validated_schemas.contains(&(schema.schema_id, schema.version))
+        {
+            return Err(corrupt(
+                "typed projection pack omits an applicable registered schema",
+            ));
+        }
     }
     Ok(())
 }
@@ -1834,8 +1860,9 @@ mod tests {
     use super::*;
     use crate::model::RowOperation;
     use crate::{
-        SegmentReader, SortedSegmentEncoder, TypedColumnProjector, TypedColumnValue, TypedField,
-        TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey, TypedValueKind,
+        SegmentReader, SortedSegmentEncoder, TypedColumnGroupState, TypedColumnProjector,
+        TypedColumnSelection, TypedColumnValue, TypedField, TypedProjectionSchema,
+        TypedProjectionSource, TypedProjectorKey, TypedValueKind,
     };
 
     #[derive(Debug)]
@@ -1909,6 +1936,20 @@ mod tests {
     fn minor2_typed_pack_is_emitted_verified_and_optional_to_old_runtime() {
         let limits = ColumnarLimits::default();
         let codecs = typed_codecs();
+        assert_eq!(
+            validate_registered_typed_pack(
+                &crate::typed::DecodedProjectionPack {
+                    rows: 1,
+                    schema_set_digest: [0; 32],
+                    columns: Vec::new(),
+                },
+                &[row()],
+                codecs.as_ref(),
+            )
+            .unwrap_err()
+            .code,
+            "COLUMNAR_CORRUPT"
+        );
         let mut encoder =
             SortedSegmentEncoder::new_with_codecs(limits.clone(), codecs.clone()).unwrap();
         encoder.push(row()).unwrap();
@@ -1921,8 +1962,30 @@ mod tests {
         assert_eq!(read_u16_at(&bytes, 10).unwrap(), 2);
         assert_eq!(read_u16_at(&bytes, HEADER_LEN + 10).unwrap(), 2);
 
+        let selection =
+            TypedColumnSelection::from_schema(codecs.typed_projections().schema(77, 1).unwrap(), 1)
+                .unwrap();
         let reader =
-            SegmentReader::open_with_codec_registry(bytes.clone(), limits.clone(), codecs).unwrap();
+            SegmentReader::open_with_codec_registry(bytes.clone(), limits.clone(), codecs.clone())
+                .unwrap();
+        let projected = reader.read_typed_physical_column(&selection).unwrap();
+        assert_eq!(projected.receipt.groups_considered, 1);
+        assert_eq!(projected.receipt.groups_projected, 1);
+        assert_eq!(projected.receipt.groups_requiring_fallback, 0);
+        assert_eq!(projected.receipt.pack_read_calls, 1);
+        assert!(projected.receipt.maximum_decode_admitted_bytes > 0);
+        assert_eq!(projected.receipt.source.resident_calls, 1);
+        assert_eq!(projected.receipt.source.source_calls, 0);
+        assert_eq!(
+            projected.groups[0].state,
+            TypedColumnGroupState::Projected(vec![Some(TypedColumnValue::UnsignedInteger(32))])
+        );
+        assert_eq!(
+            reader.cache_usage().unwrap().lazy_decode_memory.used as u64,
+            projected.receipt.maximum_decode_admitted_bytes
+        );
+        drop(projected);
+        assert_eq!(reader.cache_usage().unwrap().lazy_decode_memory.used, 0);
         assert_eq!(reader.all_rows().unwrap(), vec![row()]);
         assert!(bytes.windows(8).any(|window| window == b"CVTPPK01"));
 
@@ -1930,6 +1993,25 @@ mod tests {
         // verifies every outer checksum and preserves canonical authority rows.
         let fallback = SegmentReader::open(bytes, limits).unwrap();
         assert_eq!(fallback.all_rows().unwrap(), vec![row()]);
+
+        let mut legacy_encoder = SortedSegmentEncoder::new(ColumnarLimits::default()).unwrap();
+        legacy_encoder.push(row()).unwrap();
+        let (legacy_bytes, _) = legacy_encoder.finish().unwrap();
+        let legacy_reader = SegmentReader::open_with_codec_registry(
+            legacy_bytes,
+            ColumnarLimits::default(),
+            codecs,
+        )
+        .unwrap();
+        let legacy = legacy_reader
+            .read_typed_physical_column(&selection)
+            .unwrap();
+        assert_eq!(legacy.receipt.pack_read_calls, 0);
+        assert_eq!(legacy.receipt.groups_requiring_fallback, 1);
+        assert_eq!(
+            legacy.groups[0].state,
+            TypedColumnGroupState::FallbackRequired
+        );
 
         // A runtime claiming the persisted identity with a different schema
         // must fail closed instead of silently consuming stale projections.
@@ -1964,8 +2046,15 @@ mod tests {
             directory_crc_only: false,
         });
         let block = encode_group_columns(&rows, columns, &limits).unwrap();
-        let parsed =
-            parse_block(&block, &limits, &ColumnCodecRegistry::with_builtins(), 0, 0).unwrap();
+        let parsed = parse_block(
+            &block,
+            &limits,
+            &ColumnCodecRegistry::with_builtins(),
+            0,
+            0,
+            None,
+        )
+        .unwrap();
         assert_eq!(parsed.rows, rows);
         assert_eq!(parsed.metadata.storage.v3_column_count(), Some(10));
 
@@ -1981,9 +2070,16 @@ mod tests {
         });
         let block = encode_group_columns(&rows, columns, &limits).unwrap();
         assert_eq!(
-            parse_block(&block, &limits, &ColumnCodecRegistry::with_builtins(), 0, 0,)
-                .unwrap_err()
-                .code,
+            parse_block(
+                &block,
+                &limits,
+                &ColumnCodecRegistry::with_builtins(),
+                0,
+                0,
+                None,
+            )
+            .unwrap_err()
+            .code,
             "INCOMPATIBLE_FORMAT"
         );
     }
@@ -1997,9 +2093,16 @@ mod tests {
         columns[0].codec_id = CODEC_BITMAP;
         let block = encode_group_columns(&rows, columns, &limits).unwrap();
         assert_eq!(
-            parse_block(&block, &limits, &ColumnCodecRegistry::with_builtins(), 0, 0,)
-                .unwrap_err()
-                .code,
+            parse_block(
+                &block,
+                &limits,
+                &ColumnCodecRegistry::with_builtins(),
+                0,
+                0,
+                None,
+            )
+            .unwrap_err()
+            .code,
             "INCOMPATIBLE_FORMAT"
         );
 
@@ -2023,6 +2126,7 @@ mod tests {
                 &ColumnCodecRegistry::with_builtins(),
                 0,
                 0,
+                None,
             )
             .unwrap_err()
             .code,

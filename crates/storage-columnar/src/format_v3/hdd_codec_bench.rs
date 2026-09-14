@@ -106,7 +106,7 @@ fn persistent_codec_ab() {
                     let started = Instant::now();
                     let bytes = std::fs::read(&path).unwrap();
                     let (_, decoded, read_usage) =
-                        decode_group(&bytes, &limits, &codecs, 0, 0).unwrap();
+                        decode_group(&bytes, &limits, &codecs, 0, 0, None).unwrap();
                     reopen_decode[index].push(u64::try_from(started.elapsed().as_nanos()).unwrap());
                     if let (Some(before), Some(after)) = (before, process_io_counters()) {
                         physical_read_bytes[index] = physical_read_bytes[index].saturating_add(
@@ -261,7 +261,7 @@ fn persistent_probe_policy_ab() {
                         let started = Instant::now();
                         let bytes = std::fs::read(&path).unwrap();
                         let (_, decoded, read_usage) =
-                            decode_group(&bytes, &limits, &codecs, 0, 0).unwrap();
+                            decode_group(&bytes, &limits, &codecs, 0, 0, None).unwrap();
                         reopen_decode[policy]
                             .push(u64::try_from(started.elapsed().as_nanos()).unwrap());
                         if let (Some(before), Some(after)) = (before, process_io_counters()) {

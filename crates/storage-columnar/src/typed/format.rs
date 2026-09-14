@@ -238,6 +238,7 @@ pub(crate) fn decode_projection_pack(
     maximum_fields: usize,
     maximum_bytes: usize,
 ) -> Result<DecodedProjectionPack> {
+    projection_pack_decode_memory_bound(bytes, maximum_rows, maximum_fields, maximum_bytes)?;
     if bytes.len() < HEADER_BYTES + FOOTER_BYTES || bytes.len() > maximum_bytes {
         return Err(corrupt("typed projection pack envelope length is invalid"));
     }
@@ -385,6 +386,69 @@ pub(crate) fn decode_projection_pack(
         schema_set_digest: expected_schema_set,
         columns,
     })
+}
+
+pub(crate) fn projection_pack_decode_memory_bound(
+    bytes: &[u8],
+    maximum_rows: usize,
+    maximum_fields: usize,
+    maximum_bytes: usize,
+) -> Result<usize> {
+    if bytes.len() < HEADER_BYTES + FOOTER_BYTES || bytes.len() > maximum_bytes {
+        return Err(corrupt("typed projection pack envelope length is invalid"));
+    }
+    let header = &bytes[..HEADER_BYTES];
+    if &header[..8] != MAGIC
+        || read_u16(header, 8)? != VERSION
+        || read_u16(header, 10)? != 0
+        || read_u32(header, 56)? != cognivium_common::checksum::hash(&header[..56])
+        || read_u32(header, 60)? != 0
+    {
+        return Err(corrupt("typed projection pack header is invalid"));
+    }
+    let rows = to_usize(read_u32(header, 12)?.into())?;
+    let count = to_usize(read_u32(header, 16)?.into())?;
+    let directory_bytes = to_usize(read_u32(header, 52)?.into())?;
+    let directory_end = HEADER_BYTES
+        .checked_add(directory_bytes)
+        .filter(|end| *end <= bytes.len() - FOOTER_BYTES)
+        .ok_or_else(|| corrupt("typed projection pack directory is truncated"))?;
+    if rows == 0
+        || rows > maximum_rows
+        || count == 0
+        || count > maximum_fields
+        || directory_bytes != count.saturating_mul(ENTRY_BYTES)
+    {
+        return Err(corrupt(
+            "typed projection pack counts exceed configured limits",
+        ));
+    }
+    let mut logical = 0_usize;
+    for index in 0..count {
+        let entry = bytes
+            .get(HEADER_BYTES + index * ENTRY_BYTES..HEADER_BYTES + (index + 1) * ENTRY_BYTES)
+            .ok_or_else(|| corrupt("typed projection directory is truncated"))?;
+        logical = logical
+            .checked_add(to_usize(read_u64(entry, 72)?)?)
+            .ok_or_else(|| limit("typed decoded logical byte estimate overflows"))?;
+    }
+    debug_assert_eq!(directory_end, HEADER_BYTES + count * ENTRY_BYTES);
+    let slots = rows
+        .checked_mul(count)
+        .and_then(|values| values.checked_mul(std::mem::size_of::<Option<TypedColumnValue>>()))
+        .ok_or_else(|| limit("typed decoded value slot estimate overflows"))?;
+    let column_slots = count
+        .checked_mul(std::mem::size_of::<DecodedProjectionColumn>())
+        .ok_or_else(|| limit("typed decoded column slot estimate overflows"))?;
+    slots
+        .checked_add(
+            logical
+                .checked_mul(3)
+                .ok_or_else(|| limit("typed decoded string estimate overflows"))?,
+        )
+        .and_then(|bytes| bytes.checked_add(column_slots))
+        .filter(|bytes| *bytes <= maximum_bytes)
+        .ok_or_else(|| limit("typed decoded pack exceeds its memory hard limit"))
 }
 
 fn schema_set_digest(entries: impl Iterator<Item = (u32, u16, [u8; 32])>) -> [u8; 32] {

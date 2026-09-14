@@ -44,8 +44,9 @@ pub use source::{
 };
 pub use stream_encoder::{SegmentEncodeStats, SortedSegmentEncoder, maximum_encode_memory_bytes};
 pub use typed::{
-    EncodedTypedColumn, FiniteF64, ProjectedTypedRow, TypedColumnEncodingLimits,
-    TypedColumnProjector, TypedColumnValue, TypedField, TypedProjectionRegistry,
+    EncodedTypedColumn, FiniteF64, ProjectedTypedRow, TypedColumnEncodingLimits, TypedColumnGroup,
+    TypedColumnGroupState, TypedColumnProjector, TypedColumnReadReceipt, TypedColumnReadResult,
+    TypedColumnSelection, TypedColumnValue, TypedField, TypedProjectionRegistry,
     TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey, TypedValueKind,
     decode_typed_column, encode_typed_column,
 };

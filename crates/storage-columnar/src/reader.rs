@@ -501,6 +501,23 @@ impl SegmentReader {
         Ok(rows)
     }
 
+    /// Reads one derived typed field at physical row ordinals. Callers must
+    /// still perform cross-source MVCC winner selection before filtering.
+    pub fn read_typed_physical_column(
+        &self,
+        selection: &crate::TypedColumnSelection,
+    ) -> Result<crate::TypedColumnReadResult> {
+        crate::typed::read_physical_column(
+            self.source.as_ref(),
+            self.region_start,
+            &self.groups,
+            &self.limits,
+            self.codec_registry.as_ref(),
+            self.decoded_groups.read_memory(),
+            selection,
+        )
+    }
+
     pub fn cursor(&self) -> SegmentCursor {
         SegmentCursor {
             reader: self.clone(),
@@ -752,6 +769,7 @@ impl SegmentReader {
                 self.codec_registry.as_ref(),
                 group.offset,
                 group.first_row,
+                Some(self.decoded_groups.read_memory()),
             )
             .map(|(_, rows, usage)| {
                 self.record_runtime_payload_codec(usage);
