@@ -1,6 +1,6 @@
 # ADR-0165：可扩展的类型化属性列与 MVCC 安全谓词下推
 
-- 状态：Accepted；portable codec、3.2 typed pack、内建投影与受治理物理列读取已实现；谓词下推、跨 source MVCC 合并、字段级 extent、物理 HDD/双原生认证待完成
+- 状态：Accepted；portable codec、3.2 typed pack v2、内建投影与受治理字段级 extent 读取已实现；谓词下推、跨 source MVCC 合并、物理 HDD/双原生认证待完成
 - 日期：2026-09-14
 - 前置：ADR-0028、0044、0045、0075、0114、0158、0160
 
@@ -102,6 +102,6 @@ projector 超限、codec 不满足合同、CRC 错误、deadline、内存/设备
 
 ## 当前实现边界（2026-09-14）
 
-已落地的 foundation 包括：稳定 projector/schema/field identity 与 registry digest；boolean、signed/unsigned integer、finite float、timestamp、UTF-8/reference 的跨架构 portable 编码；presence、bitpack、排序字典、min/max、encoded/decoded CRC 和强摘要；Resource/Claim 内建 schema；Columnar 3.2 optional typed pack 写入、完整打开校验及旧 reader 权威回退；逐 row-group 的 typed writer scratch 预准入、累计值上限和编码字节观测；单字段物理 ordinal 读取、schema/generation/digest 绑定、旧格式显式 fallback、source receipt 与 retained decode-memory reservation。
+已落地的 foundation 包括：稳定 projector/schema/field identity 与 registry digest；boolean、signed/unsigned integer、finite float、timestamp、UTF-8/reference 的跨架构 portable 编码；presence、bitpack、排序字典、min/max、encoded/decoded CRC 和强摘要；Resource/Claim 内建 schema；Columnar 3.2 optional typed pack 写入、完整打开校验及旧 reader 权威回退；逐 row-group 的 typed writer scratch 预准入、累计值上限和编码字节观测；pack v2 独立 header/directory CRC、单字段 extent 校验和选择性物理读取；schema/generation/digest 绑定、pack v1 整包兼容、旧格式显式 fallback、分层 source receipt 与 retained decode-memory reservation。
 
-这一状态仍不是完整 typed property query。当前读原语为验证整个 pack 后返回一个字段，尚未通过独立可校验目录只读取所选 value extent；也尚未实现 `TypedPredicateRegistry`、统计剪枝、Base/Run/memtable winner-first 合并、LocalStorage 分页接口、Engine authority fallback 复核、Manifest 显式 projection binding、字段页压缩或相关 E2E/性能矩阵。因此需求追踪仍保持 Partial，README 中“完整 typed property 列仍在路线图”保持不变。
+这一状态仍不是完整 typed property query。当前读原语已通过独立可校验目录只读取所选 value extent，并用非 resident source 证明实际 backend bytes 不包含其他 value/footer；目标 extent 损坏 fail closed，未请求 extent 损坏由目标窄读隔离而被完整 `verify()` 捕获。尚未实现 `TypedPredicateRegistry`、统计剪枝、Base/Run/memtable winner-first 合并、LocalStorage 分页接口、Engine authority fallback 复核、Manifest 显式 projection binding、字段页压缩或完整持久盘/双架构性能矩阵。因此需求追踪仍保持 Partial，README 中“完整 typed property 列仍在路线图”保持不变。

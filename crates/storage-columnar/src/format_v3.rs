@@ -1853,17 +1853,110 @@ pub(crate) fn downgrade_to_minor0_fixture(mut bytes: Vec<u8>) -> Result<Vec<u8>>
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::io::{Error, ErrorKind};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
 
+    use cognivium_common::SharedMemoryBudget;
     use cognivium_types::ResourceId;
 
     use super::*;
     use crate::model::RowOperation;
     use crate::{
-        SegmentReader, SortedSegmentEncoder, TypedColumnGroupState, TypedColumnProjector,
-        TypedColumnSelection, TypedColumnValue, TypedField, TypedProjectionSchema,
-        TypedProjectionSource, TypedProjectorKey, TypedValueKind,
+        ByteSource, ByteSourceUsage, ReadCachePool, SegmentReader, SortedSegmentEncoder,
+        TypedColumnGroupState, TypedColumnProjector, TypedColumnSelection, TypedColumnValue,
+        TypedField, TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey,
+        TypedValueKind,
     };
+
+    #[derive(Debug)]
+    struct CountingTypedSource {
+        bytes: Arc<[u8]>,
+        calls: AtomicU64,
+        read_bytes: AtomicU64,
+    }
+
+    impl CountingTypedSource {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self {
+                bytes: Arc::from(bytes),
+                calls: AtomicU64::new(0),
+                read_bytes: AtomicU64::new(0),
+            }
+        }
+    }
+
+    impl ByteSource for CountingTypedSource {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+            let start = usize::try_from(offset)
+                .map_err(|_| Error::new(ErrorKind::InvalidInput, "offset overflow"))?;
+            let end = start
+                .checked_add(buffer.len())
+                .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "range overflow"))?;
+            let source = self
+                .bytes
+                .get(start..end)
+                .ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "short source"))?;
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.read_bytes
+                .fetch_add(buffer.len() as u64, Ordering::Relaxed);
+            buffer.copy_from_slice(source);
+            Ok(())
+        }
+
+        fn backend_name(&self) -> &'static str {
+            "counting-typed-test"
+        }
+
+        fn usage(&self) -> ByteSourceUsage {
+            ByteSourceUsage {
+                read_calls: self.calls.load(Ordering::Relaxed),
+                read_bytes: self.read_bytes.load(Ordering::Relaxed),
+                ..ByteSourceUsage::default()
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct MutableTypedSource {
+        bytes: Mutex<Vec<u8>>,
+    }
+
+    impl MutableTypedSource {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self {
+                bytes: Mutex::new(bytes),
+            }
+        }
+
+        fn flip(&self, offset: usize) {
+            self.bytes.lock().unwrap()[offset] ^= 1;
+        }
+    }
+
+    impl ByteSource for MutableTypedSource {
+        fn len(&self) -> u64 {
+            self.bytes.lock().unwrap().len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+            let start = usize::try_from(offset)
+                .map_err(|_| Error::new(ErrorKind::InvalidInput, "offset overflow"))?;
+            let end = start
+                .checked_add(buffer.len())
+                .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "range overflow"))?;
+            let bytes = self.bytes.lock().unwrap();
+            let source = bytes
+                .get(start..end)
+                .ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "short source"))?;
+            buffer.copy_from_slice(source);
+            Ok(())
+        }
+    }
 
     #[derive(Debug)]
     struct TestTypedProjector;
@@ -1881,6 +1974,9 @@ mod tests {
         ) -> Result<()> {
             output.push(Some(TypedColumnValue::UnsignedInteger(
                 source.payload.len() as u64,
+            )));
+            output.push(Some(TypedColumnValue::Utf8String(
+                String::from_utf8(source.payload.to_vec()).unwrap(),
             )));
             Ok(())
         }
@@ -1903,13 +1999,22 @@ mod tests {
                     "extension.test",
                     1,
                     1,
-                    vec![TypedField {
-                        field_id: 1,
-                        name: "payload_bytes".into(),
-                        kind: TypedValueKind::UnsignedInteger,
-                        nullable: false,
-                        max_value_bytes,
-                    }],
+                    vec![
+                        TypedField {
+                            field_id: 1,
+                            name: "payload_bytes".into(),
+                            kind: TypedValueKind::UnsignedInteger,
+                            nullable: false,
+                            max_value_bytes,
+                        },
+                        TypedField {
+                            field_id: 2,
+                            name: "payload".into(),
+                            kind: TypedValueKind::Utf8String,
+                            nullable: false,
+                            max_value_bytes: 64,
+                        },
+                    ],
                 )
                 .unwrap(),
             )
@@ -1972,9 +2077,14 @@ mod tests {
         assert_eq!(projected.receipt.groups_considered, 1);
         assert_eq!(projected.receipt.groups_projected, 1);
         assert_eq!(projected.receipt.groups_requiring_fallback, 0);
-        assert_eq!(projected.receipt.pack_read_calls, 1);
+        assert_eq!(projected.receipt.pack_read_calls, 3);
+        assert_eq!(projected.receipt.directory_read_calls, 2);
+        assert_eq!(projected.receipt.value_read_calls, 1);
+        assert_eq!(projected.receipt.legacy_full_pack_groups, 0);
+        assert!(projected.receipt.value_read_bytes > 0);
+        assert!(projected.receipt.pack_read_bytes < stats.typed_projection_encoded_bytes as u64);
         assert!(projected.receipt.maximum_decode_admitted_bytes > 0);
-        assert_eq!(projected.receipt.source.resident_calls, 1);
+        assert_eq!(projected.receipt.source.resident_calls, 3);
         assert_eq!(projected.receipt.source.source_calls, 0);
         assert_eq!(
             projected.groups[0].state,
@@ -1988,6 +2098,106 @@ mod tests {
         assert_eq!(reader.cache_usage().unwrap().lazy_decode_memory.used, 0);
         assert_eq!(reader.all_rows().unwrap(), vec![row()]);
         assert!(bytes.windows(8).any(|window| window == b"CVTPPK01"));
+
+        // A non-resident source proves that the narrow read performs exactly
+        // header + directory tail + selected extent backend I/O.
+        let source = Arc::new(CountingTypedSource::new(bytes.clone()));
+        let before = source.usage();
+        let file_reader = SegmentReader::open_source_region_with_cache_and_codecs(
+            source.clone(),
+            0..bytes.len() as u64,
+            limits.clone(),
+            ReadCachePool::from_limits(&limits).unwrap(),
+            codecs.clone(),
+        )
+        .unwrap();
+        let after_open = source.usage();
+        assert!(after_open.read_bytes > before.read_bytes);
+        let file_projection = file_reader.read_typed_physical_column(&selection).unwrap();
+        let after_projection = source.usage();
+        assert_eq!(
+            after_projection.read_calls - after_open.read_calls,
+            file_projection.receipt.pack_read_calls
+        );
+        assert_eq!(
+            after_projection.read_bytes - after_open.read_bytes,
+            file_projection.receipt.pack_read_bytes
+        );
+        assert!(
+            file_projection.receipt.pack_read_bytes < stats.typed_projection_encoded_bytes as u64
+        );
+
+        let directory_bytes = file_projection.receipt.directory_read_bytes as usize;
+        let decode_bytes = file_projection.receipt.maximum_decode_admitted_bytes as usize;
+        drop(file_projection);
+
+        let rejection_source = Arc::new(CountingTypedSource::new(bytes.clone()));
+        let parent_limit = crate::maximum_isolated_columnar_memory_bytes(&limits).unwrap();
+        let parent = SharedMemoryBudget::new(parent_limit);
+        let rejection_reader = SegmentReader::open_source_region_with_cache_and_codecs(
+            rejection_source.clone(),
+            0..bytes.len() as u64,
+            limits.clone(),
+            ReadCachePool::from_limits_with_memory(&limits, parent.clone()).unwrap(),
+            codecs.clone(),
+        )
+        .unwrap();
+        let after_rejection_open = rejection_source.usage();
+        let available = directory_bytes + decode_bytes - 1;
+        let competing = parent.reserve(parent_limit - available).unwrap();
+        let error = rejection_reader
+            .read_typed_physical_column(&selection)
+            .unwrap_err();
+        assert_eq!(error.code, "COLUMNAR_READ_MEMORY");
+        let after_rejection = rejection_source.usage();
+        assert_eq!(
+            after_rejection.read_calls - after_rejection_open.read_calls,
+            2
+        );
+        assert_eq!(
+            after_rejection.read_bytes - after_rejection_open.read_bytes,
+            directory_bytes as u64
+        );
+        drop(competing);
+        assert_eq!(parent.usage().used, 0);
+
+        // Mutating an unrequested extent does not force unrelated field I/O,
+        // while the requested corrupt field and full-file verification fail.
+        let pack_start = bytes
+            .windows(8)
+            .position(|window| window == b"CVTPPK01")
+            .unwrap();
+        let second_entry = pack_start + 64 + 96;
+        let second_offset = read_u64_at(&bytes, second_entry + 56).unwrap() as usize;
+        let mutable_source = Arc::new(MutableTypedSource::new(bytes.clone()));
+        let mutable_reader = SegmentReader::open_source_region_with_cache_and_codecs(
+            mutable_source.clone(),
+            0..bytes.len() as u64,
+            limits.clone(),
+            ReadCachePool::from_limits(&limits).unwrap(),
+            codecs.clone(),
+        )
+        .unwrap();
+        mutable_source.flip(pack_start + second_offset + 8);
+        assert!(
+            mutable_reader
+                .read_typed_physical_column(&selection)
+                .is_ok()
+        );
+        assert_eq!(
+            mutable_reader.verify().unwrap_err().code,
+            "COLUMNAR_CORRUPT"
+        );
+        let payload_selection =
+            TypedColumnSelection::from_schema(codecs.typed_projections().schema(77, 1).unwrap(), 2)
+                .unwrap();
+        assert_eq!(
+            mutable_reader
+                .read_typed_physical_column(&payload_selection)
+                .unwrap_err()
+                .code,
+            "TYPED_COLUMN_CORRUPT"
+        );
 
         // The projection is optional. A reader without its domain schema still
         // verifies every outer checksum and preserves canonical authority rows.

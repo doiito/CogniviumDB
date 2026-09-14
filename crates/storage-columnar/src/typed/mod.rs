@@ -8,7 +8,9 @@ pub(crate) use contract::{
     MAX_TYPED_FIELDS, MAX_TYPED_PROJECTED_ROW_BYTES, MAX_TYPED_PROJECTOR_SCRATCH_BYTES,
 };
 pub(crate) use format::{
-    DecodedProjectionPack, decode_projection_pack, encode_projection_pack,
+    DecodedProjectionPack, HEADER_BYTES, MIN_PACK_BYTES, ProjectionPackVersion,
+    decode_projection_column, decode_projection_directory, decode_projection_pack,
+    encode_projection_pack, projection_column_decode_memory_bound, projection_directory_prefix_len,
     projection_pack_decode_memory_bound,
 };
 pub(crate) use read::read_physical_column;

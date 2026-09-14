@@ -304,6 +304,51 @@ pub(crate) fn read_source_bytes_governed_with_prefix<'a>(
     })
 }
 
+/// Observed variant of a governed prefix read. Only the unread tail is
+/// reported as new source work, including for resident sources.
+pub(crate) fn read_source_bytes_governed_with_prefix_observed<'a>(
+    source: &'a dyn ByteSource,
+    offset: u64,
+    length: usize,
+    prefix: &[u8],
+    memory: &ReadMemoryPool,
+    observer: &ReadOperationObserver,
+) -> Result<GovernedSourceBytes<'a>> {
+    validate_source_range(source, offset, length)?;
+    if prefix.len() > length {
+        return Err(corrupt("byte source prefix exceeds requested range"));
+    }
+    if let Some(bytes) = source.resident_slice(offset, length) {
+        if bytes.len() != length || !bytes.starts_with(prefix) {
+            return Err(corrupt(
+                "byte source returned an inconsistent resident prefix",
+            ));
+        }
+        observer.record_resident(length - prefix.len());
+        return Ok(GovernedSourceBytes {
+            bytes: SourceBytes::Borrowed(bytes),
+            _reservation: None,
+        });
+    }
+    let reservation = memory.reserve_source(length)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| limit("byte source allocation exceeds the address space"))?;
+    bytes.resize(length, 0);
+    bytes[..prefix.len()].copy_from_slice(prefix);
+    let tail_offset = offset
+        .checked_add(u64::try_from(prefix.len()).map_err(|_| limit("byte source prefix overflow"))?)
+        .ok_or_else(|| corrupt("byte source prefix offset overflow"))?;
+    source
+        .read_exact_at_observed(tail_offset, &mut bytes[prefix.len()..], observer)
+        .map_err(source_io_error)?;
+    Ok(GovernedSourceBytes {
+        bytes: SourceBytes::Owned(bytes),
+        _reservation: Some(reservation),
+    })
+}
+
 pub(crate) fn columnar_source_error(error: StableError) -> StableError {
     match error.code.as_str() {
         "BYTE_SOURCE_LIMIT" => StableError::new("COLUMNAR_LIMIT", error.message),
