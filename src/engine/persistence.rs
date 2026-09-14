@@ -839,6 +839,17 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
                 application.record.revision,
             )
         }
+        IntegrationOperation::ApplyDeletionRetry { application } => {
+            deletion_ledger::retry::validate_shape(
+                &record.tenant_id,
+                record.commit_seq,
+                application,
+            )?;
+            (
+                application.deletion_id.clone(),
+                u64::from(application.attempt),
+            )
+        }
         IntegrationOperation::UpsertMemory { memory }
         | IntegrationOperation::DeleteMemory { memory } => {
             validate_owned(&record.tenant_id, &memory.tenant_id, &memory.id)?;

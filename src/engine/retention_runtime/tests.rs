@@ -764,7 +764,8 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     };
     assert!(matches!(
         db.reconcile_deletion_domain("tenant", &deletion_id, &reconcile_request),
-        Err(crate::Error::Conflict(_))
+        Err(crate::Error::Backpressure { code, .. })
+            if code == "DELETION_PROVIDER_UNAVAILABLE"
     ));
     assert_eq!(
         db.deletion_record("tenant", &deletion_id).unwrap(),
@@ -943,6 +944,146 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
             .len(),
         1
     );
+
+    let second_reap = restored
+        .reap_retained_artifacts(
+            "tenant",
+            &ArtifactRetentionReapRequest {
+                cutoff: 6_000,
+                after: None,
+                max_artifacts: 10,
+                max_dependencies_per_artifact: 16,
+                deadline_ms: 5_000,
+            },
+        )
+        .unwrap();
+    let second_deletion_id = second_reap.deletion_ids[0].clone();
+    let sweep_request = crate::engine::DeletionSweepRequest {
+        domain: DeletionDomain::Cache,
+        provider_id: ProviderId::parse("test.cache.v1").unwrap(),
+        cutoff_millis: 6_000,
+        max_acknowledgements: 1,
+        max_retries: 1,
+        max_pages: 8,
+        page_candidates: 4,
+        max_schedule_materialized_bytes: 16 * 1_024,
+        max_validation_bytes: 16 * 1_024,
+        provider_max_candidates: 4,
+        provider_max_logical_read_bytes: 4_096,
+        provider_max_backend_read_calls: 4,
+        retry_base_delay_ms: 1_000,
+        retry_max_delay_ms: 8_000,
+        deadline_ms: 5_000,
+    };
+    let unavailable = std::thread::scope(|scope| {
+        let left = scope.spawn(|| restored.run_deletion_sweep_at(&sweep_request, 10_000));
+        let right = scope.spawn(|| restored.run_deletion_sweep_at(&sweep_request, 10_000));
+        [
+            left.join().unwrap().unwrap(),
+            right.join().unwrap().unwrap(),
+        ]
+    });
+    assert_eq!(
+        unavailable
+            .iter()
+            .map(|receipt| receipt.rescheduled)
+            .sum::<usize>(),
+        1
+    );
+    assert_eq!(
+        unavailable
+            .iter()
+            .map(|receipt| receipt.acknowledged)
+            .sum::<usize>(),
+        0
+    );
+    assert!(
+        unavailable
+            .iter()
+            .any(|receipt| receipt.last_commit_seq == Some(11))
+    );
+    let future_page = restored
+        .due_deletion_obligations(&crate::engine::DeletionSchedulePageRequest {
+            domain: DeletionDomain::Cache,
+            cutoff_millis: 10_000,
+            after: None,
+            max_candidates: 4,
+            max_schedule_materialized_bytes: 16 * 1_024,
+            max_ledger_validation_bytes: 16 * 1_024,
+            deadline_ms: 1_000,
+        })
+        .unwrap();
+    assert!(future_page.candidates.is_empty());
+    let retry_row = restored
+        .storage
+        .snapshot(restored.storage.head().unwrap())
+        .unwrap()
+        .get_row(
+            &crate::engine::deletion_ledger::retry::key(
+                "tenant",
+                &second_deletion_id,
+                DeletionDomain::Cache,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    let retry = crate::engine::deletion_ledger::retry::decode(
+        &retry_row,
+        "tenant",
+        &second_deletion_id,
+        DeletionDomain::Cache,
+    )
+    .unwrap();
+    assert_eq!((retry.attempt, retry.retry_commit_seq), (1, 11));
+    assert!(retry.next_at_millis > 10_000);
+
+    let retry_backup_parent = persistent_directory();
+    let retry_backup = retry_backup_parent.path().join("deletion-retry-backup");
+    restored.backup(&retry_backup).unwrap();
+
+    drop(restored_provider);
+    drop(restored);
+    let restarted = Database::open(DatabaseConfig::new(&retry_backup)).unwrap();
+    let retry_row = restarted
+        .storage
+        .snapshot(restarted.storage.head().unwrap())
+        .unwrap()
+        .get_row(
+            &crate::engine::deletion_ledger::retry::key(
+                "tenant",
+                &second_deletion_id,
+                DeletionDomain::Cache,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(retry_row.is_some());
+    restarted
+        .deletion_proofs
+        .register(Arc::new(VerifiedTestCacheEpoch))
+        .unwrap();
+    let mut due_sweep = sweep_request;
+    due_sweep.cutoff_millis = 20_000;
+    let completed = restarted.run_deletion_sweep_at(&due_sweep, 20_000).unwrap();
+    assert_eq!((completed.acknowledged, completed.rescheduled), (1, 0));
+    assert_eq!(completed.last_commit_seq, Some(12));
+    assert_eq!(completed.provider.physical_read_bytes, Some(0));
+    assert!(completed.selector_read.operation.backend.is_some());
+    let retry_row = restarted
+        .storage
+        .snapshot(restarted.storage.head().unwrap())
+        .unwrap()
+        .get_row(
+            &crate::engine::deletion_ledger::retry::key(
+                "tenant",
+                &second_deletion_id,
+                DeletionDomain::Cache,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(retry_row.is_none());
 }
 
 #[test]

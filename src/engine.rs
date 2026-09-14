@@ -93,6 +93,7 @@ pub use self::deletion_ledger::selector::{
     DeletionScheduleCandidate, DeletionScheduleCursor, DeletionSchedulePage,
     DeletionSchedulePageRequest,
 };
+pub use self::deletion_ledger::worker::{DeletionSweepReceipt, DeletionSweepRequest};
 #[cfg(test)]
 mod graph_tests;
 #[cfg(test)]

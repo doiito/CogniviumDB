@@ -469,6 +469,24 @@ pub struct DeletionRevisionApplication {
     pub record: DeletionRecord,
 }
 
+/// Internal-only durable retry schedule update. This advances no deletion
+/// proof revision and is guarded independently from the immutable intent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeletionRetryApplication {
+    pub deletion_id: String,
+    pub domain: cognivium_deletion_api::DeletionDomain,
+    pub source_commit_seq: u64,
+    pub target_digest: cognivium_common::Digest,
+    pub expected_deletion_revision: u64,
+    pub expected_deletion_revision_commit_seq: u64,
+    pub expected_retry_attempt: Option<u32>,
+    pub expected_retry_commit_seq: Option<u64>,
+    pub attempt: u32,
+    pub next_at_millis: TimestampMillis,
+    pub error_code: String,
+    pub error_digest: cognivium_common::Digest,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IntegrationOperation {
@@ -483,6 +501,9 @@ pub enum IntegrationOperation {
     },
     ApplyDeletionRevision {
         application: Box<DeletionRevisionApplication>,
+    },
+    ApplyDeletionRetry {
+        application: Box<DeletionRetryApplication>,
     },
     UpsertMemory {
         memory: MemoryRecord,

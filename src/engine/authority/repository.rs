@@ -84,6 +84,18 @@ pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
         ))
     }
 
+    /// Returns the current retry overlay for one physical deletion domain.
+    fn deletion_retry(
+        &self,
+        _tenant: &str,
+        _id: &str,
+        _domain: cognivium_deletion_api::DeletionDomain,
+    ) -> Result<Option<deletion_ledger::retry::DeletionRetryState>> {
+        Err(Error::Conflict(
+            "authority provider does not expose deletion retry records".into(),
+        ))
+    }
+
     fn resources(
         &self,
         tenant: &str,

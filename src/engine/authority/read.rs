@@ -360,6 +360,21 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
         super::super::deletion_ledger::format::decode(&row, tenant, id)
     }
 
+    fn deletion_retry(
+        &self,
+        tenant: &str,
+        id: &str,
+        domain: cognivium_deletion_api::DeletionDomain,
+    ) -> Result<Option<super::super::deletion_ledger::retry::DeletionRetryState>> {
+        self.objects
+            .get_row(&super::super::deletion_ledger::retry::key(
+                tenant, id, domain,
+            )?)
+            .map_err(storage_error)?
+            .map(|row| super::super::deletion_ledger::retry::decode(&row, tenant, id, domain))
+            .transpose()
+    }
+
     fn resources(
         &self,
         tenant: &str,

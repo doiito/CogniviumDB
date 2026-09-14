@@ -42,11 +42,13 @@ pub struct DeletionScheduleCandidate {
     pub expected_revision: u64,
     pub expected_revision_commit_seq: u64,
     pub attempt: u32,
+    pub retry_commit_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletionSchedulePage {
     pub authority_head: u64,
+    pub scanned_rows: usize,
     pub candidates: Vec<DeletionScheduleCandidate>,
     pub next_after: Option<DeletionScheduleCursor>,
     pub ledger_validation_bytes: usize,
@@ -120,6 +122,7 @@ impl Database {
             })
             .map_err(selector_storage_error)?;
         let mut read = page.read;
+        let scanned_rows = page.rows.len();
         let mut candidates = Vec::new();
         candidates
             .try_reserve_exact(page.rows.len())
@@ -165,26 +168,92 @@ impl Database {
                     "deletion schedule row disagrees with its fixed-head ledger revision",
                 ));
             }
+            let retry = read_retry(
+                snapshot.as_ref(),
+                &entry.tenant_id,
+                &entry.deletion_id,
+                entry.domain,
+                deadline,
+                &read_observer,
+            )?;
+            if let Some((row, retry)) = retry.as_ref() {
+                ledger_validation_bytes = ledger_validation_bytes
+                    .checked_add(snapshot_row_bytes(row)?)
+                    .ok_or_else(|| schedule_limit("deletion retry validation size overflow"))?;
+                if ledger_validation_bytes > request.max_ledger_validation_bytes {
+                    return Err(schedule_limit(
+                        "deletion ledger and retry validation exceeds the requested byte limit",
+                    ));
+                }
+                if retry.source_commit_seq != record.intent.source_commit_seq
+                    || retry.target_digest != record.intent.targets.digest
+                {
+                    return Err(corrupt_message(
+                        "deletion retry row disagrees with its fixed-head ledger intent",
+                    ));
+                }
+                if retry.next_at_millis > request.cutoff_millis {
+                    continue;
+                }
+            }
+            let next_at_millis = retry
+                .as_ref()
+                .map_or(entry.next_at_millis, |(_, retry)| retry.next_at_millis);
+            let attempt = retry
+                .as_ref()
+                .map_or(entry.attempt, |(_, retry)| retry.attempt);
+            let retry_commit_seq = retry.as_ref().map(|(_, retry)| retry.retry_commit_seq);
             candidates.push(DeletionScheduleCandidate {
                 tenant_id: entry.tenant_id,
                 deletion_id: entry.deletion_id,
                 domain: entry.domain,
-                next_at_millis: entry.next_at_millis,
+                next_at_millis,
                 source_commit_seq: entry.source_commit_seq,
                 expected_revision: entry.expected_revision,
                 expected_revision_commit_seq: entry.expected_revision_commit_seq,
-                attempt: entry.attempt,
+                attempt,
+                retry_commit_seq,
             });
         }
         read.operation = read_observer.receipt();
         Ok(DeletionSchedulePage {
             authority_head,
+            scanned_rows,
             candidates,
             next_after: page.next_after.map(DeletionScheduleCursor),
             ledger_validation_bytes,
             read,
         })
     }
+}
+
+fn read_retry(
+    snapshot: &dyn SnapshotReader,
+    tenant_id: &str,
+    deletion_id: &str,
+    domain: DeletionDomain,
+    deadline: Deadline,
+    observer: &ReadOperationObserver,
+) -> Result<
+    Option<(
+        cognivium_storage_api::SnapshotRow,
+        super::retry::DeletionRetryState,
+    )>,
+> {
+    let rows = snapshot
+        .get_rows_with_options(
+            &[super::retry::key(tenant_id, deletion_id, domain)?],
+            PointBatchOptions {
+                deadline: Some(deadline),
+                observer: Some(observer.clone()),
+            },
+        )
+        .map_err(storage_error)?;
+    let Some(row) = rows.into_iter().next().flatten() else {
+        return Ok(None);
+    };
+    let retry = super::retry::decode(&row, tenant_id, deletion_id, domain)?;
+    Ok(Some((row, retry)))
 }
 
 fn validate_request(request: &DeletionSchedulePageRequest) -> Result<()> {

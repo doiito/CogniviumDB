@@ -137,7 +137,7 @@ pub(in crate::engine) fn append_projection(
                     application,
                     &previous,
                 )?;
-                let mut prepared = Vec::with_capacity(7);
+                let mut prepared = Vec::with_capacity(8);
                 prepared.push(super::super::deletion_ledger::format::mutation(
                     &application.record,
                 )?);
@@ -148,6 +148,27 @@ pub(in crate::engine) fn append_projection(
                     )?,
                 );
                 mutations.extend(prepared);
+            }
+            IntegrationOperation::ApplyDeletionRetry { application } => {
+                let previous =
+                    authority.deletion_record(&record.tenant_id, &application.deletion_id)?;
+                let previous_retry = authority.deletion_retry(
+                    &record.tenant_id,
+                    &application.deletion_id,
+                    application.domain,
+                )?;
+                super::super::deletion_ledger::retry::validate_transition(
+                    &record.tenant_id,
+                    seq,
+                    application,
+                    &previous,
+                    previous_retry.as_ref(),
+                )?;
+                mutations.push(super::super::deletion_ledger::retry::mutation(
+                    &record.tenant_id,
+                    seq,
+                    application,
+                )?);
             }
             _ => {}
         },

@@ -99,7 +99,7 @@ pub(in crate::engine) fn transition_mutations(
     validate_successor(previous, next).map_err(integration_corruption)?;
     let mut mutations = Vec::new();
     mutations
-        .try_reserve_exact(DeletionDomain::ALL.len() - 1)
+        .try_reserve_exact((DeletionDomain::ALL.len() - 1) * 2)
         .map_err(|_| corrupt_message("deletion schedule allocation failed"))?;
     for (before, after) in previous.obligations.iter().zip(&next.obligations) {
         if !before.domain.is_physical() || before.state == DeletionObligationState::Acknowledged {
@@ -108,6 +108,7 @@ pub(in crate::engine) fn transition_mutations(
         let old = PendingDeletionEntry::from_record(previous, before.domain)?;
         if after.state == DeletionObligationState::Acknowledged {
             mutations.push(delete(&old)?);
+            mutations.push(super::retry::delete_mutation(next, after.domain)?);
         } else {
             mutations.push(put(&PendingDeletionEntry::from_record(
                 next,
@@ -182,7 +183,7 @@ fn ordered_i64(value: i64) -> u64 {
     (value as u64) ^ (1_u64 << 63)
 }
 
-fn domain_code(domain: DeletionDomain) -> u8 {
+pub(super) fn domain_code(domain: DeletionDomain) -> u8 {
     match domain {
         DeletionDomain::AuthorityStorage => 1,
         DeletionDomain::WalPitr => 2,
@@ -194,7 +195,7 @@ fn domain_code(domain: DeletionDomain) -> u8 {
     }
 }
 
-fn contextual_digest(context: &[u8], value: &str) -> String {
+pub(super) fn contextual_digest(context: &[u8], value: &str) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(context);
     hasher.update(&(value.len() as u64).to_le_bytes());
@@ -280,13 +281,13 @@ mod tests {
         )
         .unwrap();
         let mutations = transition_mutations(&previous, &next).unwrap();
-        assert_eq!(mutations.len(), 6);
+        assert_eq!(mutations.len(), 7);
         assert_eq!(
             mutations
                 .iter()
                 .filter(|mutation| mutation.operation == MutationOperation::Delete)
                 .count(),
-            1
+            2
         );
         for mutation in mutations
             .iter()

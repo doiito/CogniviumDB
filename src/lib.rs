@@ -22,7 +22,7 @@ pub use device_io::{DatabaseRuntime, DeviceIdentityResolver, FilesystemDeviceIde
 pub use engine::{
     Database, DatabaseConfig, DeletionReconcileReceipt, DeletionReconcileRequest,
     DeletionScheduleCandidate, DeletionScheduleCursor, DeletionSchedulePage,
-    DeletionSchedulePageRequest, RecoveryConfig, RecoveryStats, RetentionRuntimeConfig,
-    RetentionRuntimePhase, RetentionRuntimeSnapshot,
+    DeletionSchedulePageRequest, DeletionSweepReceipt, DeletionSweepRequest, RecoveryConfig,
+    RecoveryStats, RetentionRuntimeConfig, RetentionRuntimePhase, RetentionRuntimeSnapshot,
 };
 pub use error::{Error, Result};

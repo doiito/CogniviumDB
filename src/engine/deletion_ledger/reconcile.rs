@@ -9,6 +9,7 @@ use cognivium_storage_api::{SnapshotReader, StorageEngine};
 use cognivium_types::{CommitSeq, ProviderId, TenantId};
 
 use super::format;
+use super::selector::DeletionScheduleCandidate;
 use crate::engine::persistence::{resource_error, storage_error};
 use crate::engine::{Database, Error, Result, lock_error};
 use crate::model::{DeletionRevisionApplication, IntegrationOperation, ManagedWriteResponse};
@@ -40,11 +41,7 @@ impl Database {
     ) -> Result<DeletionReconcileReceipt> {
         TenantId::parse(tenant).map_err(resource_error)?;
         validate_deletion_id(deletion_id).map_err(resource_error)?;
-        if request.deadline_ms == 0 || request.deadline_ms > 300_000 {
-            return Err(Error::InvalidInput(
-                "deletion reconcile deadline must be between 1 and 300000 ms".into(),
-            ));
-        }
+        validate_request(request)?;
         let deadline = Deadline::after(std::time::Duration::from_millis(request.deadline_ms));
         let (head, previous) = {
             let _commit_guard = self.lock_commit()?;
@@ -77,6 +74,66 @@ impl Database {
             )
             .map_err(provider_error)?;
         self.commit_verified_deletion_proof(tenant, verified)
+    }
+
+    /// Worker-only reconcile boundary that treats one fixed-head selector
+    /// candidate as an expiring capability.
+    pub(super) fn reconcile_deletion_candidate(
+        &self,
+        candidate: &DeletionScheduleCandidate,
+        authority_head: u64,
+        request: &DeletionReconcileRequest,
+    ) -> Result<DeletionReconcileReceipt> {
+        if request.domain != candidate.domain {
+            return Err(Error::InvalidInput(
+                "deletion worker provider domain differs from its candidate".into(),
+            ));
+        }
+        validate_request(request)?;
+        let deadline = Deadline::after(std::time::Duration::from_millis(request.deadline_ms));
+        let previous = {
+            let _commit_guard = self.lock_commit()?;
+            let head = self.state.read().map_err(lock_error)?.commit_seq;
+            if head != authority_head || self.storage.head().map_err(storage_error)?.0 != head {
+                return Err(Error::Conflict(
+                    "deletion worker candidate authority head changed".into(),
+                ));
+            }
+            let snapshot = self
+                .storage
+                .snapshot(CommitSeq(head))
+                .map_err(storage_error)?;
+            let previous = read_previous(
+                snapshot.as_ref(),
+                &candidate.tenant_id,
+                &candidate.deletion_id,
+            )?;
+            if previous.intent.source_commit_seq != candidate.source_commit_seq
+                || previous.revision != candidate.expected_revision
+                || previous.revision_commit_seq != candidate.expected_revision_commit_seq
+            {
+                return Err(Error::Conflict(
+                    "deletion worker candidate ledger predecessor changed".into(),
+                ));
+            }
+            previous
+        };
+        let verified = self
+            .deletion_proofs
+            .verify(
+                request.domain,
+                &request.provider_id,
+                &DeletionProofRequest {
+                    record: &previous,
+                    authority_head,
+                    deadline,
+                    max_candidates: request.max_candidates,
+                    max_logical_read_bytes: request.max_logical_read_bytes,
+                    max_backend_read_calls: request.max_backend_read_calls,
+                },
+            )
+            .map_err(provider_error)?;
+        self.commit_verified_deletion_proof(&candidate.tenant_id, verified)
     }
 
     /// Internal-only commit boundary. A provider performs bounded I/O before
@@ -134,10 +191,28 @@ impl Database {
     }
 }
 
+fn validate_request(request: &DeletionReconcileRequest) -> Result<()> {
+    if request.deadline_ms == 0
+        || request.deadline_ms > 300_000
+        || !request.domain.is_physical()
+        || request.max_candidates == 0
+        || request.max_logical_read_bytes == 0
+        || request.max_backend_read_calls == 0
+    {
+        return Err(Error::InvalidInput(
+            "deletion reconcile domain, deadline, and work limits must be valid and bounded".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn provider_error(error: cognivium_common::StableError) -> Error {
     match error.code.as_str() {
         "DEADLINE_EXCEEDED" => Error::DeadlineExceeded,
-        "DELETION_PROVIDER_UNAVAILABLE" => Error::Conflict(error.message),
+        "DELETION_PROVIDER_UNAVAILABLE" => Error::Backpressure {
+            code: error.code,
+            message: error.message,
+        },
         "INVALID_DELETION_PROVIDER_EVIDENCE" | "INVALID_DELETION_PROVIDER" => Error::Corruption {
             offset: 0,
             reason: format!("deletion proof provider {}: {}", error.code, error.message),
