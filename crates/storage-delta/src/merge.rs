@@ -1,6 +1,7 @@
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Deadline, Result, StableError};
 use cognivium_storage_columnar::{LazyPhysicalRow, PhysicalRow, RowOperation, SegmentReader};
 use cognivium_types::CommitSeq;
+use cognivium_types::ResourceId;
 
 use crate::DeltaSnapshot;
 use crate::cursor::{LazyMergeCursor, PhysicalMergeCursor};
@@ -153,6 +154,79 @@ pub fn visit_visible_puts_of_type_readers(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct RangeScanOptions<'a> {
+    pub lower: &'a ResourceId,
+    pub upper: &'a ResourceId,
+    pub after: Option<&'a ResourceId>,
+    pub snapshot: CommitSeq,
+    pub max_rows: usize,
+    pub max_materialized_bytes: usize,
+    pub deadline: Option<Deadline>,
+}
+
+pub fn visit_visible_puts_in_range_readers(
+    readers: &[&SegmentReader],
+    delta: &DeltaSnapshot,
+    options: RangeScanOptions<'_>,
+    visitor: &mut dyn FnMut(Vec<PhysicalRow>) -> Result<bool>,
+) -> Result<()> {
+    if options.lower >= options.upper
+        || options.max_rows == 0
+        || options.max_materialized_bytes == 0
+        || options
+            .after
+            .is_some_and(|after| after < options.lower || after >= options.upper)
+        || readers
+            .iter()
+            .any(|reader| options.max_rows > reader.max_lazy_materializations_per_batch())
+    {
+        return Err(StableError::new(
+            "INVALID_DELTA_RANGE_SCAN",
+            "range, cursor, and batch size must be valid and bounded",
+        ));
+    }
+    if let Some(deadline) = options.deadline {
+        deadline.check()?;
+    }
+    let start = options.after.unwrap_or(options.lower);
+    let mut cursor = LazyMergeCursor::from_lower_bound(readers, delta.cursor_from(start), start)?;
+    let mut output = RangeBatch::new(
+        options.after,
+        options.max_rows,
+        options.max_materialized_bytes,
+        options.deadline,
+        visitor,
+    );
+    let mut current_id = None;
+    let mut visible = None;
+    while let Some(row) = cursor.next_row()? {
+        if let Some(deadline) = options.deadline {
+            deadline.check()?;
+        }
+        if row.header().resource_id >= *options.upper {
+            break;
+        }
+        if current_id
+            .as_ref()
+            .is_some_and(|id| id != &row.header().resource_id)
+            && output.emit(&mut visible)?
+        {
+            return Ok(());
+        }
+        if current_id.as_ref() != Some(&row.header().resource_id) {
+            current_id = Some(row.header().resource_id.clone());
+        }
+        if row.header().commit_seq <= options.snapshot {
+            visible = Some(row);
+        }
+    }
+    if output.emit(&mut visible)? {
+        return Ok(());
+    }
+    output.finish()
+}
+
 fn can_stream_unique_type(
     readers: &[&SegmentReader],
     delta: &DeltaSnapshot,
@@ -223,4 +297,93 @@ fn emit_visible(
         }
     }
     Ok(false)
+}
+
+struct RangeBatch<'a> {
+    after: Option<&'a ResourceId>,
+    max_rows: usize,
+    max_materialized_bytes: usize,
+    materialized_bytes: usize,
+    deadline: Option<Deadline>,
+    rows: Vec<LazyPhysicalRow>,
+    visitor: &'a mut dyn FnMut(Vec<PhysicalRow>) -> Result<bool>,
+}
+
+impl<'a> RangeBatch<'a> {
+    fn new(
+        after: Option<&'a ResourceId>,
+        max_rows: usize,
+        max_materialized_bytes: usize,
+        deadline: Option<Deadline>,
+        visitor: &'a mut dyn FnMut(Vec<PhysicalRow>) -> Result<bool>,
+    ) -> Self {
+        Self {
+            after,
+            max_rows,
+            max_materialized_bytes,
+            materialized_bytes: 0,
+            deadline,
+            rows: Vec::with_capacity(max_rows.min(65_536)),
+            visitor,
+        }
+    }
+
+    fn emit(&mut self, visible: &mut Option<LazyPhysicalRow>) -> Result<bool> {
+        if let Some(row) = visible.take()
+            && row.header().operation == RowOperation::Put
+            && self
+                .after
+                .is_none_or(|after| row.header().resource_id > *after)
+        {
+            self.materialized_bytes = self
+                .materialized_bytes
+                .checked_add(row.estimated_materialized_bytes()?)
+                .ok_or_else(|| range_limit("range page materialized size overflow"))?;
+            if self.materialized_bytes > self.max_materialized_bytes {
+                return Err(range_limit(
+                    "range page exceeds configured materialized byte limit",
+                ));
+            }
+            self.rows.push(row);
+            if self.rows.len() == self.max_rows {
+                return self.visit();
+            }
+        }
+        Ok(false)
+    }
+
+    fn finish(mut self) -> Result<()> {
+        if !self.rows.is_empty() {
+            let _ = self.visit()?;
+        }
+        Ok(())
+    }
+
+    fn visit(&mut self) -> Result<bool> {
+        let materialized = materialize_range_batch(
+            std::mem::take(&mut self.rows),
+            self.max_materialized_bytes,
+            self.deadline,
+        )?;
+        Ok(!(self.visitor)(materialized)?)
+    }
+}
+
+fn materialize_range_batch(
+    rows: Vec<LazyPhysicalRow>,
+    max_materialized_bytes: usize,
+    deadline: Option<Deadline>,
+) -> Result<Vec<PhysicalRow>> {
+    LazyPhysicalRow::materialize_optional_batch(
+        rows.into_iter().map(Some).collect(),
+        max_materialized_bytes,
+        deadline,
+    )?
+    .into_iter()
+    .map(|row| row.ok_or_else(|| range_limit("range materialization lost a row")))
+    .collect()
+}
+
+fn range_limit(message: impl Into<String>) -> StableError {
+    StableError::new("STORAGE_LIMIT", message)
 }

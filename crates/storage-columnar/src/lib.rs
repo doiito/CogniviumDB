@@ -504,6 +504,63 @@ mod tests {
     }
 
     #[test]
+    fn lower_bound_cursors_preserve_all_boundary_versions_across_groups() {
+        let rows = vec![
+            row("a", 1, "type", RowOperation::Put),
+            row("a", 2, "type", RowOperation::Put),
+            row("b", 1, "type", RowOperation::Put),
+            row("b", 2, "type", RowOperation::Delete),
+            row("b", 3, "type", RowOperation::Put),
+            row("c", 1, "type", RowOperation::Put),
+            row("d", 1, "type", RowOperation::Put),
+        ];
+        let (_, reader) = SegmentReader::build_sorted(rows.clone(), limits()).unwrap();
+        for lower in ["a", "b", "c", "d", "z"] {
+            let expected = rows
+                .iter()
+                .filter(|row| row.resource_id.as_str() >= lower)
+                .cloned()
+                .collect::<Vec<_>>();
+            let id = ResourceId::parse(lower).unwrap();
+            let mut eager = reader.cursor_from(&id);
+            let mut actual = Vec::new();
+            while let Some(row) = eager.next_row().unwrap() {
+                actual.push(row);
+            }
+            assert_eq!(actual, expected);
+
+            let mut lazy = reader.lazy_cursor_from(&id);
+            let mut actual = Vec::new();
+            while let Some(row) = lazy.next_row().unwrap() {
+                actual.push(row.materialize().unwrap());
+            }
+            assert_eq!(actual, expected);
+        }
+
+        let (_, last_group_reader) = SegmentReader::build_sorted(rows, limits()).unwrap();
+        let before = last_group_reader.lazy_usage();
+        let mut last_group = last_group_reader.lazy_cursor_from(&ResourceId::parse("d").unwrap());
+        assert_eq!(
+            last_group
+                .next_row()
+                .unwrap()
+                .unwrap()
+                .materialize()
+                .unwrap()
+                .resource_id
+                .as_str(),
+            "d"
+        );
+        assert!(last_group.next_row().unwrap().is_none());
+        let after = last_group_reader.lazy_usage();
+        assert_eq!(after.metadata_read_calls - before.metadata_read_calls, 1);
+        assert_eq!(
+            after.payload_materializations - before.payload_materializations,
+            1
+        );
+    }
+
+    #[test]
     fn streaming_encoder_is_canonical_bounded_and_terminal_after_failure() {
         let rows = vec![
             row("a", 1, "type.one", RowOperation::Put),

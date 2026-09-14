@@ -18,8 +18,9 @@ pub use cursor::{
 };
 pub use memtable::{DeltaCursor, DeltaLimits, DeltaMemTable, DeltaSnapshot, SharedDeltaRow};
 pub use merge::{
-    visible_puts_of_type, visible_puts_of_type_sources, visible_rows, visible_rows_readers,
-    visible_rows_sources, visit_visible_puts_of_type_readers, visit_visible_puts_of_type_sources,
+    RangeScanOptions, visible_puts_of_type, visible_puts_of_type_sources, visible_rows,
+    visible_rows_readers, visible_rows_sources, visit_visible_puts_in_range_readers,
+    visit_visible_puts_of_type_readers, visit_visible_puts_of_type_sources,
 };
 pub use point::{visible_row, visible_row_readers, visible_row_sources};
 pub use run::{
@@ -133,6 +134,120 @@ mod tests {
         assert_eq!(table.remove_through(CommitSeq(1)).unwrap(), 1);
         assert_eq!(table.len(), 1);
         assert!(table.logical_bytes() > 0);
+    }
+
+    #[test]
+    fn delta_lower_bound_cursor_is_logarithmic_and_keeps_boundary_versions() {
+        let mut table = DeltaMemTable::new(limits(16)).unwrap();
+        table
+            .apply(&[
+                row("a", 1, RowOperation::Put),
+                row("a", 2, RowOperation::Delete),
+                row("b", 1, RowOperation::Put),
+                row("b", 3, RowOperation::Put),
+                row("c", 4, RowOperation::Put),
+            ])
+            .unwrap();
+        let snapshot = table.snapshot();
+        let rows = snapshot
+            .cursor_from(&ResourceId::parse("b").unwrap())
+            .map(|row| (row.resource_id.as_str().to_owned(), row.commit_seq.0))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            vec![("b".into(), 1), ("b".into(), 3), ("c".into(), 4)]
+        );
+        assert_eq!(
+            snapshot
+                .cursor_from(&ResourceId::parse("z").unwrap())
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn lower_bound_range_merge_preserves_mvcc_tombstones_and_exclusive_cursor() {
+        let columnar = limits(32).columnar;
+        let (_, base) = SegmentReader::build_sorted(
+            vec![
+                row("a", 1, RowOperation::Put),
+                row("b", 1, RowOperation::Put),
+                row("c", 1, RowOperation::Put),
+                row("d", 1, RowOperation::Put),
+            ],
+            columnar,
+        )
+        .unwrap();
+        let mut table = DeltaMemTable::new(limits(32)).unwrap();
+        table
+            .apply(&[
+                row("b", 2, RowOperation::Delete),
+                row("c", 2, RowOperation::Put),
+                row("e", 2, RowOperation::Put),
+            ])
+            .unwrap();
+        let snapshot = table.snapshot();
+        let lower = ResourceId::parse("b").unwrap();
+        let upper = ResourceId::parse("e").unwrap();
+        let mut ids = Vec::new();
+        visit_visible_puts_in_range_readers(
+            &[&base],
+            &snapshot,
+            RangeScanOptions {
+                lower: &lower,
+                upper: &upper,
+                after: None,
+                snapshot: CommitSeq(2),
+                max_rows: 1,
+                max_materialized_bytes: usize::MAX,
+                deadline: None,
+            },
+            &mut |batch| {
+                ids.extend(batch.iter().map(|row| row.resource_id.as_str().to_owned()));
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(ids, vec!["c", "d"]);
+
+        ids.clear();
+        let after = ResourceId::parse("c").unwrap();
+        visit_visible_puts_in_range_readers(
+            &[&base],
+            &snapshot,
+            RangeScanOptions {
+                lower: &lower,
+                upper: &upper,
+                after: Some(&after),
+                snapshot: CommitSeq(1),
+                max_rows: 2,
+                max_materialized_bytes: usize::MAX,
+                deadline: None,
+            },
+            &mut |batch| {
+                ids.extend(batch.iter().map(|row| row.resource_id.as_str().to_owned()));
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(ids, vec!["d"]);
+        assert!(
+            visit_visible_puts_in_range_readers(
+                &[&base],
+                &snapshot,
+                RangeScanOptions {
+                    lower: &upper,
+                    upper: &lower,
+                    after: None,
+                    snapshot: CommitSeq(2),
+                    max_rows: 1,
+                    max_materialized_bytes: usize::MAX,
+                    deadline: None,
+                },
+                &mut |_| Ok(true),
+            )
+            .is_err()
+        );
     }
 
     #[test]

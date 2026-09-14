@@ -95,6 +95,12 @@ impl DeltaSnapshot {
         }
     }
 
+    pub fn cursor_from(&self, lower: &ResourceId) -> DeltaCursor {
+        DeltaCursor {
+            rows: self.rows.lower_bound_cursor(&(lower.clone(), CommitSeq(0))),
+        }
+    }
+
     /// Explicit materializing compatibility helpers; production merges use cursor().
     pub fn visible_rows(&self, snapshot: CommitSeq) -> BTreeMap<ResourceId, PhysicalRow> {
         let mut visible = BTreeMap::new();

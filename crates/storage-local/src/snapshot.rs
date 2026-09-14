@@ -2,9 +2,15 @@ use std::sync::Arc;
 
 use crate::read_view::{FileReadView, PointReadCounters};
 use cognivium_common::{Result, StableError};
-use cognivium_storage_api::{PointBatchOptions, SnapshotBatchVisitor, SnapshotReader, SnapshotRow};
+use cognivium_storage_api::{
+    IdRangePage, IdRangePageRequest, PointBatchOptions, SnapshotBatchVisitor, SnapshotReader,
+    SnapshotRow,
+};
 use cognivium_storage_columnar::{LazyPhysicalRow, RowOperation};
-use cognivium_storage_delta::{DeltaSnapshot, visit_visible_puts_of_type_readers};
+use cognivium_storage_delta::{
+    DeltaSnapshot, RangeScanOptions, visit_visible_puts_in_range_readers,
+    visit_visible_puts_of_type_readers,
+};
 use cognivium_types::{CommitSeq, ResourceId};
 
 #[derive(Debug)]
@@ -15,6 +21,8 @@ pub(crate) struct LocalSnapshot {
     pub point: Arc<PointReadCounters>,
     pub max_point_batch_rows: usize,
     pub max_point_batch_materialized_bytes: usize,
+    pub max_range_page_rows: usize,
+    pub max_range_page_materialized_bytes: usize,
 }
 
 impl SnapshotReader for LocalSnapshot {
@@ -192,6 +200,63 @@ impl SnapshotReader for LocalSnapshot {
                 visitor(&projected)
             },
         )
+    }
+
+    fn scan_id_range_page(&self, request: &IdRangePageRequest) -> Result<IdRangePage> {
+        if request.lower_inclusive >= request.upper_exclusive
+            || request.max_rows == 0
+            || request.max_rows > self.max_range_page_rows
+            || request.max_materialized_bytes == 0
+            || request.max_materialized_bytes > self.max_range_page_materialized_bytes
+            || request.after.as_ref().is_some_and(|after| {
+                after < &request.lower_inclusive || after >= &request.upper_exclusive
+            })
+        {
+            return Err(StableError::new(
+                "INVALID_RANGE_PAGE",
+                "range bounds, cursor, row limit, or byte limit are invalid",
+            ));
+        }
+        if let Some(deadline) = request.deadline {
+            deadline.check()?;
+        }
+        let readers = self
+            .files
+            .bases
+            .iter()
+            .map(Arc::as_ref)
+            .chain(self.files.runs.iter().map(|run| run.reader()))
+            .collect::<Vec<_>>();
+        let mut rows = Vec::new();
+        visit_visible_puts_in_range_readers(
+            &readers,
+            &self.delta,
+            RangeScanOptions {
+                lower: &request.lower_inclusive,
+                upper: &request.upper_exclusive,
+                after: request.after.as_ref(),
+                snapshot: self.seq,
+                max_rows: request.max_rows,
+                max_materialized_bytes: request.max_materialized_bytes,
+                deadline: request.deadline,
+            },
+            &mut |batch| {
+                rows = batch
+                    .into_iter()
+                    .map(|row| SnapshotRow {
+                        resource_id: row.resource_id,
+                        commit_seq: row.commit_seq,
+                        type_url: row.type_url,
+                        schema_version: row.schema_version,
+                        payload: row.payload,
+                    })
+                    .collect();
+                Ok(false)
+            },
+        )?;
+        let next_after =
+            (rows.len() == request.max_rows).then(|| rows.last().unwrap().resource_id.clone());
+        Ok(IdRangePage { rows, next_after })
     }
 }
 

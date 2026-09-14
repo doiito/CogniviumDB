@@ -504,6 +504,22 @@ impl SegmentReader {
             cache_decoded_groups: None,
             group_index: 0,
             rows: CursorRows::Empty,
+            lower_bound: None,
+        }
+    }
+
+    /// Starts at the first row whose resource ID is not less than `lower`.
+    /// The first candidate group may begin with older IDs so all versions at
+    /// the boundary remain available to an MVCC merge.
+    pub fn cursor_from(&self, lower: &ResourceId) -> SegmentCursor {
+        SegmentCursor {
+            reader: self.clone(),
+            cache_decoded_groups: None,
+            group_index: self
+                .groups
+                .partition_point(|group| group.max_id.as_str() < lower.as_str()),
+            rows: CursorRows::Empty,
+            lower_bound: Some(lower.clone()),
         }
     }
 
@@ -512,6 +528,18 @@ impl SegmentReader {
             reader: self.clone(),
             group_index: 0,
             rows: Vec::new().into_iter(),
+            lower_bound: None,
+        }
+    }
+
+    pub fn lazy_cursor_from(&self, lower: &ResourceId) -> LazyRowCursor {
+        LazyRowCursor {
+            reader: self.clone(),
+            group_index: self
+                .groups
+                .partition_point(|group| group.max_id.as_str() < lower.as_str()),
+            rows: Vec::new().into_iter(),
+            lower_bound: Some(lower.clone()),
         }
     }
 
@@ -728,6 +756,7 @@ pub struct SegmentCursor {
     cache_decoded_groups: Option<bool>,
     group_index: usize,
     rows: CursorRows,
+    lower_bound: Option<ResourceId>,
 }
 
 #[derive(Debug)]
@@ -747,11 +776,27 @@ impl SegmentCursor {
                 CursorRows::Shared { rows, index } => {
                     if let Some(row) = rows.get(*index) {
                         *index += 1;
+                        if self
+                            .lower_bound
+                            .as_ref()
+                            .is_some_and(|lower| row.resource_id < *lower)
+                        {
+                            continue;
+                        }
+                        self.lower_bound = None;
                         return Ok(Some(row.clone()));
                     }
                 }
                 CursorRows::Owned(rows) => {
                     if let Some(row) = rows.next() {
+                        if self
+                            .lower_bound
+                            .as_ref()
+                            .is_some_and(|lower| row.resource_id < *lower)
+                        {
+                            continue;
+                        }
+                        self.lower_bound = None;
                         return Ok(Some(row));
                     }
                 }
@@ -786,12 +831,21 @@ pub struct LazyRowCursor {
     reader: SegmentReader,
     group_index: usize,
     rows: std::vec::IntoIter<LazyPhysicalRow>,
+    lower_bound: Option<ResourceId>,
 }
 
 impl LazyRowCursor {
     pub fn next_row(&mut self) -> Result<Option<LazyPhysicalRow>> {
         loop {
             if let Some(row) = self.rows.next() {
+                if self
+                    .lower_bound
+                    .as_ref()
+                    .is_some_and(|lower| row.header().resource_id < *lower)
+                {
+                    continue;
+                }
+                self.lower_bound = None;
                 return Ok(Some(row));
             }
             let Some(group) = self.reader.groups.get(self.group_index) else {

@@ -63,6 +63,24 @@ pub struct PointBatchOptions {
     pub deadline: Option<Deadline>,
 }
 
+#[derive(Debug, Clone)]
+pub struct IdRangePageRequest {
+    pub lower_inclusive: ResourceId,
+    pub upper_exclusive: ResourceId,
+    pub after: Option<ResourceId>,
+    pub max_rows: usize,
+    pub max_materialized_bytes: usize,
+    pub deadline: Option<Deadline>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdRangePage {
+    pub rows: Vec<SnapshotRow>,
+    /// Present when the page is full. Passing it as the next request's
+    /// exclusive `after` cursor never repeats a logical resource winner.
+    pub next_after: Option<ResourceId>,
+}
+
 pub trait SnapshotReader: Send + Sync {
     fn get_row(&self, id: &ResourceId) -> Result<Option<SnapshotRow>>;
     fn get(&self, id: &ResourceId) -> Result<Option<Vec<u8>>> {
@@ -106,6 +124,13 @@ pub trait SnapshotReader: Send + Sync {
             Ok(true)
         })?;
         Ok(rows)
+    }
+
+    fn scan_id_range_page(&self, _request: &IdRangePageRequest) -> Result<IdRangePage> {
+        Err(StableError::new(
+            "UNSUPPORTED_STORAGE_OPERATION",
+            "provider does not implement bounded ID range pages",
+        ))
     }
 }
 
@@ -196,5 +221,16 @@ mod tests {
             "DEADLINE_EXCEEDED"
         );
         assert_eq!(reader.calls.load(Ordering::Relaxed), 3);
+        let error = reader
+            .scan_id_range_page(&IdRangePageRequest {
+                lower_inclusive: ResourceId::parse("a").unwrap(),
+                upper_exclusive: ResourceId::parse("z").unwrap(),
+                after: None,
+                max_rows: 1,
+                max_materialized_bytes: 1_024,
+                deadline: None,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "UNSUPPORTED_STORAGE_OPERATION");
     }
 }

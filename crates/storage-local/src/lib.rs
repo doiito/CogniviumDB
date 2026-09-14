@@ -973,6 +973,8 @@ impl StorageEngine for LocalStorage {
             point: self.point.clone(),
             max_point_batch_rows: self.config.max_point_batch_rows,
             max_point_batch_materialized_bytes: self.config.max_point_batch_materialized_bytes,
+            max_range_page_rows: self.config.max_range_page_rows,
+            max_range_page_materialized_bytes: self.config.max_range_page_materialized_bytes,
         }))
     }
 

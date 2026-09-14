@@ -7,6 +7,7 @@ use super::*;
 
 mod deferred_open;
 mod history;
+mod id_range;
 mod inventory;
 mod point;
 mod point_batch;

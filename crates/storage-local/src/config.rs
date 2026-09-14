@@ -9,6 +9,8 @@ pub struct LocalStorageConfig {
     pub max_batch_bytes: usize,
     pub max_point_batch_rows: usize,
     pub max_point_batch_materialized_bytes: usize,
+    pub max_range_page_rows: usize,
+    pub max_range_page_materialized_bytes: usize,
     pub memtable_hard_rows: usize,
     pub memtable_hard_bytes: usize,
     pub memtable_retained_hard_bytes: usize,
@@ -52,6 +54,8 @@ impl Default for LocalStorageConfig {
             max_batch_bytes: 512 * 1024 * 1024,
             max_point_batch_rows: 4_096,
             max_point_batch_materialized_bytes: 256 * 1024 * 1024,
+            max_range_page_rows: 4_096,
+            max_range_page_materialized_bytes: 256 * 1024 * 1024,
             memtable_hard_rows: 1_000_000,
             memtable_hard_bytes: 1024 * 1024 * 1024,
             memtable_retained_hard_bytes: 2 * 1024 * 1024 * 1024,
@@ -98,6 +102,10 @@ impl LocalStorageConfig {
             || self.max_point_batch_rows == 0
             || self.max_point_batch_rows > self.columnar.max_lazy_materializations_per_batch
             || self.max_point_batch_materialized_bytes == 0
+            || self.max_range_page_rows == 0
+            || self.max_range_page_rows > 65_536
+            || self.max_range_page_rows > self.columnar.max_lazy_materializations_per_batch
+            || self.max_range_page_materialized_bytes == 0
             || self.memtable_retained_hard_bytes == 0
             || self.metadata_scan_memory_hard_bytes == 0
             || self.storage_capacity_emergency_reserve_bytes == 0
@@ -270,6 +278,22 @@ mod tests {
         );
         let config = LocalStorageConfig {
             max_point_batch_materialized_bytes: 0,
+            ..LocalStorageConfig::default()
+        };
+        assert_eq!(
+            config.validate().unwrap_err().code,
+            "INVALID_STORAGE_CONFIG"
+        );
+        let config = LocalStorageConfig {
+            max_range_page_rows: 65_537,
+            ..LocalStorageConfig::default()
+        };
+        assert_eq!(
+            config.validate().unwrap_err().code,
+            "INVALID_STORAGE_CONFIG"
+        );
+        let config = LocalStorageConfig {
+            max_range_page_materialized_bytes: 0,
             ..LocalStorageConfig::default()
         };
         assert_eq!(

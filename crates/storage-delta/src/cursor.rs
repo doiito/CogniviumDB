@@ -286,9 +286,30 @@ pub(crate) struct LazyMergeCursor {
 
 impl LazyMergeCursor {
     pub(crate) fn new(readers: &[&SegmentReader], tail: DeltaCursor) -> Result<Self> {
+        Self::new_with_lower(readers, tail, None)
+    }
+
+    pub(crate) fn from_lower_bound(
+        readers: &[&SegmentReader],
+        tail: DeltaCursor,
+        lower: &ResourceId,
+    ) -> Result<Self> {
+        Self::new_with_lower(readers, tail, Some(lower))
+    }
+
+    fn new_with_lower(
+        readers: &[&SegmentReader],
+        tail: DeltaCursor,
+        lower: Option<&ResourceId>,
+    ) -> Result<Self> {
         let mut sources = readers
             .iter()
-            .map(|reader| LazySourceCursor::Segment(Box::new(reader.lazy_cursor())))
+            .map(|reader| {
+                LazySourceCursor::Segment(Box::new(match lower {
+                    Some(lower) => reader.lazy_cursor_from(lower),
+                    None => reader.lazy_cursor(),
+                }))
+            })
             .collect::<Vec<_>>();
         sources.push(LazySourceCursor::Delta(tail));
         let mut cursor = Self {
