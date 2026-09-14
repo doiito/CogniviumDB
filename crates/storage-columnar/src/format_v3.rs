@@ -66,7 +66,11 @@ mod hdd_codec_bench;
 #[cfg(test)]
 mod metadata_bench;
 #[cfg(test)]
+mod typed_bench_support;
+#[cfg(test)]
 mod typed_extent_bench;
+#[cfg(test)]
+mod typed_predicate_bench;
 #[cfg(test)]
 mod writer_bench;
 

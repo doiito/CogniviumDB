@@ -1,6 +1,6 @@
 # ADR-0168：类型化统计制品与物理谓词扫描
 
-- 状态：Accepted，先设计后实现
+- 状态：Implemented（独立统计制品、可扩展 may-match 与有界物理扫描已实现；MVCC 最终查询仍未完成）
 - 日期：2026-09-14
 - 前置：ADR-0044、0075、0165、0166、0167
 
@@ -72,6 +72,14 @@ scalar evaluate 首版以 portable iterator 为 authority。只有在固定宽�
 5. 兼容：旧 Columnar/无 typed/无 stats显式 fallback或保守 evaluate；未知 optional stats不破坏 authority读取。
 6. 资源：stats/value/candidate分别先准入后 I/O/写入，exact boundary、`+1`、source error、algorithm error和drop后归零。
 7. 持久 ext4 30 对 A/B记录统计命中率、value bytes avoided、source/backend calls/bytes和P50/P95/P99；共享虚拟盘不替代独占物理 HDD cold/warm与双原生门禁。
+
+## 实现与性能证据（2026-09-14）
+
+实现按模块落在 `typed/statistics.rs`、`typed/predicate.rs` 和 `typed/scan.rs`，组合层只注册 optional column 并做跨制品核对。统计编解码覆盖全部 scalar kind、空字符串、超长 bound 省略、schema generation 冲突和 golden；`may_match` 的确定性伪随机 oracle 验证任一实际匹配存在时不得剪枝；三组集成用例验证被剪枝组的 value read 为零、候选上限失败原子且 reservation 归零。
+
+[持久 typed statistics pruning A/B](../performance-reports/2026-09-14-typed-statistics-pruning-persistent-x86_64.json) 在 `/dev/sdd1` ext4 上以 release profile 完成 30 对、每臂 128 次交替 warm 样本。64 个 row group 中 62 个被统计剪枝，单次扫描只测试并返回 128 行；相对读取全部组选定列，source bytes 减少 69.51%，source calls 减少 63.54%，wall mean relative change 为 -82.92%（95% bootstrap CI -83.27%～-82.39%）。CRC 运行时选择 x86 PCLMULQDQ。
+
+该环境是 WSL2 virtual disk，warm page cache 下 leaf physical read bytes 为零且 host 非独占，因此证据只关闭持久虚拟盘软件消融门禁，不关闭独占物理 HDD cold/warm、QD 矩阵或原生 ARM64 门禁。
 
 ## 非完成声明
 
