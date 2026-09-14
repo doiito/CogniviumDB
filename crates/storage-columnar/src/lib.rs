@@ -15,6 +15,7 @@ mod read_memory;
 mod reader;
 mod source;
 mod stream_encoder;
+mod typed;
 
 pub use cache::{
     ReadCachePool, RowGroupCachePool, RowGroupCacheUsage, maximum_isolated_columnar_memory_bytes,
@@ -42,6 +43,12 @@ pub use source::{
     validate_source_region,
 };
 pub use stream_encoder::{SegmentEncodeStats, SortedSegmentEncoder, maximum_encode_memory_bytes};
+pub use typed::{
+    EncodedTypedColumn, FiniteF64, ProjectedTypedRow, TypedColumnEncodingLimits,
+    TypedColumnProjector, TypedColumnValue, TypedField, TypedProjectionRegistry,
+    TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey, TypedValueKind,
+    decode_typed_column, encode_typed_column,
+};
 
 #[cfg(test)]
 mod tests {
