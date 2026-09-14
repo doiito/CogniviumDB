@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
 
-use super::{TypedColumnValue, TypedValueKind};
+use super::{TypedColumnStatistics, TypedColumnValue, TypedValueKind};
 use crate::typed::contract::MAX_TYPED_VALUE_BYTES;
 
 const BUILTIN_SCALAR_ID: u32 = 1;
@@ -279,6 +279,11 @@ pub trait TypedPredicateAlgorithm: std::fmt::Debug + Send + Sync {
         predicate: &TypedPredicate,
         value: Option<&TypedColumnValue>,
     ) -> Result<bool>;
+
+    /// Returns false only when the statistics prove that no row can match.
+    fn may_match(&self, _: &TypedPredicate, _: &TypedColumnStatistics) -> Result<bool> {
+        Ok(true)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -317,6 +322,29 @@ impl TypedPredicateRegistry {
         if value.is_some_and(|value| value.kind() != predicate.kind) {
             return Err(invalid("typed predicate candidate kind is invalid"));
         }
+        let algorithm = self.require(predicate)?;
+        algorithm.evaluate(predicate, value)
+    }
+
+    pub fn validate(&self, predicate: &TypedPredicate) -> Result<()> {
+        self.require(predicate).map(|_| ())
+    }
+
+    pub fn may_match(
+        &self,
+        predicate: &TypedPredicate,
+        statistics: &TypedColumnStatistics,
+    ) -> Result<bool> {
+        let algorithm = self.require(predicate)?;
+        statistics.validate()?;
+        if statistics.kind != predicate.kind {
+            return Err(invalid("typed predicate statistics kind is invalid"));
+        }
+        algorithm.may_match(predicate, statistics)
+    }
+
+    fn require(&self, predicate: &TypedPredicate) -> Result<&dyn TypedPredicateAlgorithm> {
+        predicate.validate()?;
         let algorithm = self.algorithms.get(&predicate.algorithm).ok_or_else(|| {
             StableError::new(
                 "INCOMPATIBLE_FORMAT",
@@ -328,7 +356,7 @@ impl TypedPredicateRegistry {
                 "typed predicate algorithm does not support the kind/operator",
             ));
         }
-        algorithm.evaluate(predicate, value)
+        Ok(algorithm.as_ref())
     }
 
     pub fn digest(&self) -> [u8; 32] {
@@ -439,6 +467,74 @@ impl TypedPredicateAlgorithm for ScalarPredicateV1 {
             },
             TypedPredicateOperator::IsNull | TypedPredicateOperator::IsNotNull => unreachable!(),
         }
+    }
+
+    fn may_match(
+        &self,
+        predicate: &TypedPredicate,
+        statistics: &TypedColumnStatistics,
+    ) -> Result<bool> {
+        match predicate.operator {
+            TypedPredicateOperator::IsNull => return Ok(statistics.present < statistics.rows),
+            TypedPredicateOperator::IsNotNull => return Ok(statistics.present > 0),
+            _ if statistics.present == 0 => return Ok(false),
+            _ => {}
+        }
+        let Some(minimum) = statistics.minimum.as_ref() else {
+            return Ok(true);
+        };
+        let Some(maximum) = statistics.maximum.as_ref() else {
+            return Ok(true);
+        };
+        Ok(match predicate.operator {
+            TypedPredicateOperator::Equal => {
+                let target = &predicate.lower().unwrap().value;
+                minimum <= target && target <= maximum
+            }
+            TypedPredicateOperator::LessThan | TypedPredicateOperator::LessOrEqual => {
+                meets_upper(minimum, predicate.upper().unwrap())
+            }
+            TypedPredicateOperator::GreaterThan | TypedPredicateOperator::GreaterOrEqual => {
+                meets_lower(maximum, predicate.lower().unwrap())
+            }
+            TypedPredicateOperator::Between => {
+                meets_lower(maximum, predicate.lower().unwrap())
+                    && meets_upper(minimum, predicate.upper().unwrap())
+            }
+            TypedPredicateOperator::Prefix => {
+                prefix_interval_may_match(minimum, maximum, &predicate.lower().unwrap().value)?
+            }
+            TypedPredicateOperator::IsNull | TypedPredicateOperator::IsNotNull => unreachable!(),
+        })
+    }
+}
+
+fn prefix_interval_may_match(
+    minimum: &TypedColumnValue,
+    maximum: &TypedColumnValue,
+    prefix: &TypedColumnValue,
+) -> Result<bool> {
+    let minimum = typed_string_bytes(minimum)?;
+    let maximum = typed_string_bytes(maximum)?;
+    let prefix = typed_string_bytes(prefix)?;
+    if maximum < prefix {
+        return Ok(false);
+    }
+    let mut upper = prefix.to_vec();
+    let Some(index) = upper.iter().rposition(|byte| *byte != u8::MAX) else {
+        return Ok(true);
+    };
+    upper[index] += 1;
+    upper.truncate(index + 1);
+    Ok(minimum < upper.as_slice())
+}
+
+fn typed_string_bytes(value: &TypedColumnValue) -> Result<&[u8]> {
+    match value {
+        TypedColumnValue::Utf8String(value) | TypedColumnValue::ResourceReference(value) => {
+            Ok(value.as_bytes())
+        }
+        _ => Err(invalid("typed prefix statistics kind is invalid")),
     }
 }
 
@@ -610,6 +706,152 @@ mod tests {
         );
     }
 
+    #[test]
+    fn scalar_statistics_only_prune_disjoint_groups() {
+        let registry = TypedPredicateRegistry::with_builtins();
+        let scalar = TypedPredicateAlgorithmKey::scalar_v1();
+        let statistics = TypedColumnStatistics {
+            kind: TypedValueKind::SignedInteger,
+            rows: 4,
+            present: 3,
+            minimum: Some(TypedColumnValue::SignedInteger(10)),
+            maximum: Some(TypedColumnValue::SignedInteger(20)),
+        };
+        for predicate in [
+            TypedPredicate::equal(scalar, TypedColumnValue::SignedInteger(15)).unwrap(),
+            TypedPredicate::between(
+                scalar,
+                TypedPredicateBound::new(TypedColumnValue::SignedInteger(20), true),
+                TypedPredicateBound::new(TypedColumnValue::SignedInteger(30), true),
+            )
+            .unwrap(),
+            TypedPredicate::is_null(scalar, TypedValueKind::SignedInteger).unwrap(),
+        ] {
+            assert!(registry.may_match(&predicate, &statistics).unwrap());
+        }
+        for predicate in [
+            TypedPredicate::equal(scalar, TypedColumnValue::SignedInteger(9)).unwrap(),
+            TypedPredicate::compare(
+                scalar,
+                TypedPredicateOperator::GreaterThan,
+                TypedColumnValue::SignedInteger(20),
+            )
+            .unwrap(),
+            TypedPredicate::compare(
+                scalar,
+                TypedPredicateOperator::LessThan,
+                TypedColumnValue::SignedInteger(10),
+            )
+            .unwrap(),
+        ] {
+            assert!(!registry.may_match(&predicate, &statistics).unwrap());
+        }
+
+        let strings = TypedColumnStatistics {
+            kind: TypedValueKind::Utf8String,
+            rows: 2,
+            present: 2,
+            minimum: Some(TypedColumnValue::Utf8String("alpha".into())),
+            maximum: Some(TypedColumnValue::Utf8String("omega".into())),
+        };
+        assert!(
+            !registry
+                .may_match(
+                    &TypedPredicate::prefix(scalar, TypedValueKind::Utf8String, "z").unwrap(),
+                    &strings,
+                )
+                .unwrap()
+        );
+        let unavailable = TypedColumnStatistics {
+            minimum: None,
+            maximum: None,
+            ..strings
+        };
+        assert!(
+            registry
+                .may_match(
+                    &TypedPredicate::prefix(scalar, TypedValueKind::Utf8String, "z").unwrap(),
+                    &unavailable,
+                )
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn scalar_statistics_never_prune_an_actual_numeric_match() {
+        let registry = TypedPredicateRegistry::with_builtins();
+        let scalar = TypedPredicateAlgorithmKey::scalar_v1();
+        let mut state = 0x8f31_78ca_4d29_1065_u64;
+        for _ in 0..128 {
+            let mut values = Vec::with_capacity(32);
+            for _ in 0..32 {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                values.push(
+                    (state % 11 != 0).then(|| {
+                        TypedColumnValue::SignedInteger(((state >> 17) % 401) as i64 - 200)
+                    }),
+                );
+            }
+            let present = values.iter().filter_map(Option::as_ref).collect::<Vec<_>>();
+            let statistics = TypedColumnStatistics {
+                kind: TypedValueKind::SignedInteger,
+                rows: values.len(),
+                present: present.len(),
+                minimum: present.iter().min().map(|value| (*value).clone()),
+                maximum: present.iter().max().map(|value| (*value).clone()),
+            };
+            let pivot = ((state >> 29) % 401) as i64 - 200;
+            let lower = pivot.min(pivot.saturating_add(37));
+            let upper = pivot.max(pivot.saturating_add(37));
+            let predicates = [
+                TypedPredicate::equal(scalar, TypedColumnValue::SignedInteger(pivot)).unwrap(),
+                TypedPredicate::compare(
+                    scalar,
+                    TypedPredicateOperator::LessThan,
+                    TypedColumnValue::SignedInteger(pivot),
+                )
+                .unwrap(),
+                TypedPredicate::compare(
+                    scalar,
+                    TypedPredicateOperator::LessOrEqual,
+                    TypedColumnValue::SignedInteger(pivot),
+                )
+                .unwrap(),
+                TypedPredicate::compare(
+                    scalar,
+                    TypedPredicateOperator::GreaterThan,
+                    TypedColumnValue::SignedInteger(pivot),
+                )
+                .unwrap(),
+                TypedPredicate::compare(
+                    scalar,
+                    TypedPredicateOperator::GreaterOrEqual,
+                    TypedColumnValue::SignedInteger(pivot),
+                )
+                .unwrap(),
+                TypedPredicate::between(
+                    scalar,
+                    TypedPredicateBound::new(TypedColumnValue::SignedInteger(lower), true),
+                    TypedPredicateBound::new(TypedColumnValue::SignedInteger(upper), false),
+                )
+                .unwrap(),
+                TypedPredicate::is_null(scalar, TypedValueKind::SignedInteger).unwrap(),
+                TypedPredicate::is_not_null(scalar, TypedValueKind::SignedInteger).unwrap(),
+            ];
+            for predicate in predicates {
+                let actual = values
+                    .iter()
+                    .any(|value| registry.evaluate(&predicate, value.as_ref()).unwrap());
+                assert!(
+                    !actual || registry.may_match(&predicate, &statistics).unwrap(),
+                    "statistics produced a false negative for {predicate:?} and {values:?}"
+                );
+            }
+        }
+    }
+
     #[derive(Debug)]
     struct Never {
         key: TypedPredicateAlgorithmKey,
@@ -675,8 +917,8 @@ mod tests {
         assert_eq!(
             TypedPredicateRegistry::with_builtins().digest(),
             [
-                209, 199, 113, 204, 3, 195, 83, 212, 124, 185, 5, 108, 175, 90, 155, 173,
-                174, 94, 72, 199, 227, 249, 145, 169, 96, 16, 230, 64, 188, 244, 218, 37,
+                209, 199, 113, 204, 3, 195, 83, 212, 124, 185, 5, 108, 175, 90, 155, 173, 174, 94,
+                72, 199, 227, 249, 145, 169, 96, 16, 230, 64, 188, 244, 218, 37,
             ]
         );
     }

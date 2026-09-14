@@ -518,6 +518,23 @@ impl SegmentReader {
         )
     }
 
+    /// Evaluates one typed predicate at physical row ordinals. The result is
+    /// an MVCC merge input and is not final business visibility.
+    pub fn scan_typed_physical_predicate(
+        &self,
+        request: &crate::TypedPredicateScanRequest,
+    ) -> Result<crate::TypedPredicateScanResult> {
+        crate::typed::scan_physical_predicate(
+            self.source.as_ref(),
+            self.region_start,
+            &self.groups,
+            &self.limits,
+            self.codec_registry.as_ref(),
+            self.decoded_groups.read_memory(),
+            request,
+        )
+    }
+
     pub fn cursor(&self) -> SegmentCursor {
         SegmentCursor {
             reader: self.clone(),

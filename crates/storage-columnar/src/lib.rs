@@ -46,10 +46,12 @@ pub use stream_encoder::{SegmentEncodeStats, SortedSegmentEncoder, maximum_encod
 pub use typed::{
     EncodedTypedColumn, FiniteF64, ProjectedTypedRow, TypedColumnEncodingLimits, TypedColumnGroup,
     TypedColumnGroupState, TypedColumnProjector, TypedColumnReadReceipt, TypedColumnReadResult,
-    TypedColumnSelection, TypedColumnValue, TypedField, TypedPredicate, TypedPredicateAlgorithm,
-    TypedPredicateAlgorithmKey, TypedPredicateBound, TypedPredicateOperator,
-    TypedPredicateRegistry, TypedProjectionRegistry, TypedProjectionSchema, TypedProjectionSource,
-    TypedProjectorKey, TypedValueKind, decode_typed_column, encode_typed_column,
+    TypedColumnSelection, TypedColumnStatistics, TypedColumnValue, TypedField, TypedPredicate,
+    TypedPredicateAlgorithm, TypedPredicateAlgorithmKey, TypedPredicateBound, TypedPredicateGroup,
+    TypedPredicateGroupState, TypedPredicateOperator, TypedPredicateRegistry,
+    TypedPredicateScanReceipt, TypedPredicateScanRequest, TypedPredicateScanResult,
+    TypedProjectionRegistry, TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey,
+    TypedValueKind, decode_typed_column, encode_typed_column,
 };
 
 #[cfg(test)]

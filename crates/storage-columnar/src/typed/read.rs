@@ -80,7 +80,25 @@ pub struct TypedColumnReadReceipt {
 pub struct TypedColumnReadResult {
     pub groups: Vec<TypedColumnGroup>,
     pub receipt: TypedColumnReadReceipt,
-    _decode_memory: Vec<MemoryReservation>,
+    pub(crate) _decode_memory: Vec<MemoryReservation>,
+}
+
+pub(crate) fn validate_selection(
+    codecs: &crate::ColumnCodecRegistry,
+    selection: &TypedColumnSelection,
+) -> Result<()> {
+    codecs
+        .typed_projections()
+        .schema(selection.schema_id, selection.schema_version)
+        .filter(|schema| {
+            schema.generation == selection.generation
+                && schema.digest() == selection.schema_digest
+                && schema.fields.iter().any(|field| {
+                    field.field_id == selection.field_id && field.kind == selection.kind
+                })
+        })
+        .map(|_| ())
+        .ok_or_else(|| invalid("typed column selection is not registered by this reader"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -93,18 +111,7 @@ pub(crate) fn read_physical_column(
     memory: &ReadMemoryPool,
     selection: &TypedColumnSelection,
 ) -> Result<TypedColumnReadResult> {
-    let registered = codecs
-        .typed_projections()
-        .schema(selection.schema_id, selection.schema_version)
-        .filter(|schema| {
-            schema.generation == selection.generation
-                && schema.digest() == selection.schema_digest
-                && schema.fields.iter().any(|field| {
-                    field.field_id == selection.field_id && field.kind == selection.kind
-                })
-        })
-        .ok_or_else(|| invalid("typed column selection is not registered by this reader"))?;
-    let _ = registered;
+    validate_selection(codecs, selection)?;
     let observer = ReadOperationObserver::new();
     let mut output = Vec::new();
     output

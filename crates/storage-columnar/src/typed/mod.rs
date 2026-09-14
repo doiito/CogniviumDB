@@ -4,6 +4,8 @@ mod format;
 mod predicate;
 mod read;
 mod registry;
+mod scan;
+mod statistics;
 
 pub(crate) use contract::{
     MAX_TYPED_FIELDS, MAX_TYPED_PROJECTED_ROW_BYTES, MAX_TYPED_PROJECTOR_SCRATCH_BYTES,
@@ -11,10 +13,15 @@ pub(crate) use contract::{
 pub(crate) use format::{
     DecodedProjectionPack, HEADER_BYTES, MIN_PACK_BYTES, ProjectionPackVersion,
     decode_projection_column, decode_projection_directory, decode_projection_pack,
-    encode_projection_pack, projection_column_decode_memory_bound, projection_directory_prefix_len,
-    projection_pack_decode_memory_bound,
+    encode_projection_artifacts, projection_column_decode_memory_bound,
+    projection_directory_prefix_len, projection_pack_decode_memory_bound,
 };
-pub(crate) use read::read_physical_column;
+pub(crate) use read::{read_physical_column, validate_selection};
+pub(crate) use scan::scan_physical_predicate;
+pub(crate) use statistics::{
+    ProjectionStatisticsSource, decode_projection_statistics, encode_projection_statistics,
+    projection_statistics_decode_memory_bound, validate_statistics_against_pack,
+};
 
 pub use contract::{
     FiniteF64, ProjectedTypedRow, TypedColumnProjector, TypedColumnValue, TypedField,
@@ -32,3 +39,8 @@ pub use read::{
     TypedColumnSelection,
 };
 pub use registry::TypedProjectionRegistry;
+pub use scan::{
+    TypedPredicateGroup, TypedPredicateGroupState, TypedPredicateScanReceipt,
+    TypedPredicateScanRequest, TypedPredicateScanResult,
+};
+pub use statistics::TypedColumnStatistics;

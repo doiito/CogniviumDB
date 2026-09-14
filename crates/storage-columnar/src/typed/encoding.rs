@@ -91,6 +91,8 @@ pub fn encode_typed_column(
             encode_strings(kind, values, limits)?
         }
     };
+    let statistics_minimum = minimum.clone();
+    let statistics_maximum = maximum.clone();
     let minimum = minimum.unwrap_or_default();
     let maximum = maximum.unwrap_or_default();
     let body_len = presence
@@ -144,8 +146,8 @@ pub fn encode_typed_column(
         rows: values.len(),
         present,
         logical_value_bytes,
-        minimum: (!minimum.is_empty()).then_some(minimum),
-        maximum: (!maximum.is_empty()).then_some(maximum),
+        minimum: statistics_minimum,
+        maximum: statistics_maximum,
         bytes,
         crc32,
         decoded_crc32,

@@ -6,8 +6,10 @@ use crate::{PhysicalRow, RowOperation};
 
 use super::{
     EncodedTypedColumn, TypedColumnEncodingLimits, TypedColumnValue, TypedProjectionRegistry,
-    TypedProjectionSource, TypedValueKind, decode_typed_column, encode_typed_column,
+    TypedProjectionSource, TypedValueKind, decode_typed_column, encode_projection_statistics,
+    encode_typed_column,
 };
+use crate::typed::ProjectionStatisticsSource;
 
 const MAGIC: &[u8; 8] = b"CVTPPK01";
 const FOOTER_MAGIC: &[u8; 8] = b"CVTPPF01";
@@ -57,6 +59,12 @@ pub(crate) struct DecodedProjectionPack {
     pub columns: Vec<DecodedProjectionColumn>,
 }
 
+#[derive(Debug)]
+pub(crate) struct EncodedProjectionArtifacts {
+    pub pack: Vec<u8>,
+    pub statistics: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProjectionDirectoryEntry {
     pub schema_id: u32,
@@ -81,12 +89,25 @@ pub(crate) struct DecodedProjectionDirectory {
     pub entries: Vec<ProjectionDirectoryEntry>,
 }
 
+#[cfg(test)]
 pub(crate) fn encode_projection_pack(
     rows: &[PhysicalRow],
     registry: &TypedProjectionRegistry,
     max_fields: usize,
     max_encoded_bytes: usize,
 ) -> Result<Option<Vec<u8>>> {
+    Ok(
+        encode_projection_artifacts(rows, registry, max_fields, max_encoded_bytes)?
+            .map(|artifacts| artifacts.pack),
+    )
+}
+
+pub(crate) fn encode_projection_artifacts(
+    rows: &[PhysicalRow],
+    registry: &TypedProjectionRegistry,
+    max_fields: usize,
+    max_encoded_bytes: usize,
+) -> Result<Option<EncodedProjectionArtifacts>> {
     if max_fields == 0 {
         return Err(limit("typed projection pack limits are invalid"));
     }
@@ -193,7 +214,7 @@ fn encode_pack(
     rows: usize,
     columns: Vec<(FieldKey, FieldBuilder, EncodedTypedColumn)>,
     maximum: usize,
-) -> Result<Vec<u8>> {
+) -> Result<EncodedProjectionArtifacts> {
     let directory_bytes = columns
         .len()
         .checked_mul(ENTRY_BYTES)
@@ -218,6 +239,32 @@ fn encode_pack(
             .iter()
             .map(|(key, builder, _)| (key.schema_id, key.schema_version, builder.schema_digest)),
     );
+    let statistics = encode_projection_statistics(
+        rows,
+        schema_set_digest,
+        columns
+            .iter()
+            .map(|(key, builder, column)| ProjectionStatisticsSource {
+                schema_id: key.schema_id,
+                schema_version: key.schema_version,
+                generation: builder.generation,
+                schema_digest: builder.schema_digest,
+                field_id: key.field_id,
+                kind: builder.kind,
+                present: column.present,
+                minimum: column.minimum.as_deref(),
+                maximum: column.maximum.as_deref(),
+            }),
+        maximum,
+    )?;
+    if total
+        .checked_add(statistics.len())
+        .is_none_or(|combined| combined > maximum)
+    {
+        return Err(limit(
+            "typed projection pack and statistics exceed their encoded hard limit",
+        ));
+    }
     let mut directory = Vec::new();
     directory
         .try_reserve_exact(directory_bytes)
@@ -271,7 +318,10 @@ fn encode_pack(
     let footer_crc = cognivium_common::checksum::hash(&bytes[total - FOOTER_BYTES..]);
     bytes.extend_from_slice(&footer_crc.to_le_bytes());
     debug_assert_eq!(bytes.len(), total);
-    Ok(bytes)
+    Ok(EncodedProjectionArtifacts {
+        pack: bytes,
+        statistics,
+    })
 }
 
 pub(crate) fn decode_projection_pack(
@@ -608,7 +658,7 @@ pub(crate) fn projection_pack_decode_memory_bound(
         .ok_or_else(|| limit("typed decoded pack exceeds its memory hard limit"))
 }
 
-fn schema_set_digest(entries: impl Iterator<Item = (u32, u16, [u8; 32])>) -> [u8; 32] {
+pub(crate) fn schema_set_digest(entries: impl Iterator<Item = (u32, u16, [u8; 32])>) -> [u8; 32] {
     let mut unique = BTreeMap::new();
     for (id, version, digest) in entries {
         unique.insert((id, version), digest);

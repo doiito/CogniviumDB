@@ -170,7 +170,7 @@ fn persistent_typed_extent_ab() {
     }
     let (encoded, stats) = encoder.finish().unwrap();
     let (pack_offset, pack_length) = typed_pack_range(&encoded);
-    assert_eq!(stats.typed_projection_encoded_bytes, pack_length);
+    assert!(stats.typed_projection_encoded_bytes > pack_length);
     let mut output = OpenOptions::new()
         .create_new(true)
         .write(true)

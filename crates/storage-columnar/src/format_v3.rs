@@ -13,8 +13,8 @@ use crate::codec::{
 use crate::codec_usage::{PayloadCodecUsage, to_u64 as usage_u64};
 use crate::column_codec::{
     CODEC_BITMAP, CODEC_DELTA_VARINT, CODEC_DICTIONARY, CODEC_PAGED_BYTES, CODEC_RLE,
-    CODEC_TYPED_PROJECTION_PACK, CODEC_U32, CODEC_U64_OFFSETS, ColumnCodecCapability,
-    ColumnCodecRegistry,
+    CODEC_TYPED_PROJECTION_PACK, CODEC_TYPED_STATISTICS, CODEC_U32, CODEC_U64_OFFSETS,
+    ColumnCodecCapability, ColumnCodecRegistry,
 };
 use crate::model::{
     ColumnarLimits, GroupMetadata, GroupStorage, PayloadCompression, PhysicalRow, RowOperation,
@@ -56,6 +56,7 @@ const KNOWN_COLUMN_FLAGS: u32 = PAGED_COLUMN_FLAG | REQUIRED_COLUMN_FLAG;
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
 const GROUP_COALESCE_BYTES: usize = 128 * 1024;
 pub(crate) const TYPED_PACK_COLUMN_ID: u16 = 11;
+pub(crate) const TYPED_STATISTICS_COLUMN_ID: u16 = 12;
 const MAX_TYPED_FIELDS_PER_GROUP: usize = 256;
 mod deferred;
 #[cfg(test)]
@@ -361,11 +362,11 @@ fn prepare_group(
         .saturating_sub(
             BLOCK_HEADER_LEN
                 + BLOCK_FOOTER_LEN
-                + (AUTHORITY_COLUMN_COUNT + 1) * COLUMN_DESCRIPTOR_LEN,
+                + (AUTHORITY_COLUMN_COUNT + 2) * COLUMN_DESCRIPTOR_LEN,
         )
         .min(limits.max_column_bytes);
-    let typed = if limits.max_columns_per_group > AUTHORITY_COLUMN_COUNT {
-        crate::typed::encode_projection_pack(
+    let typed = if limits.max_columns_per_group >= AUTHORITY_COLUMN_COUNT + 2 {
+        crate::typed::encode_projection_artifacts(
             rows,
             codecs.typed_projections(),
             MAX_TYPED_FIELDS_PER_GROUP,
@@ -374,16 +375,20 @@ fn prepare_group(
     } else {
         None
     };
-    if limits.max_columns_per_group > AUTHORITY_COLUMN_COUNT + usize::from(typed.is_some()) {
+    let typed_columns = usize::from(typed.is_some()) * 2;
+    if limits.max_columns_per_group > AUTHORITY_COLUMN_COUNT + typed_columns {
         let available = limits
             .max_row_group_bytes
             .saturating_sub(authority_bytes)
-            .saturating_sub(typed.as_ref().map_or(0, Vec::len))
+            .saturating_sub(
+                typed
+                    .as_ref()
+                    .map_or(0, |typed| typed.pack.len() + typed.statistics.len()),
+            )
             .saturating_sub(
                 BLOCK_HEADER_LEN
                     + BLOCK_FOOTER_LEN
-                    + (AUTHORITY_COLUMN_COUNT + usize::from(typed.is_some()) + 1)
-                        * COLUMN_DESCRIPTOR_LEN,
+                    + (AUTHORITY_COLUMN_COUNT + typed_columns + 1) * COLUMN_DESCRIPTOR_LEN,
             );
         if let Some(bytes) = crate::point_filter::encode(rows, limits, codecs, available)? {
             filter_bytes = bytes.len();
@@ -398,15 +403,26 @@ fn prepare_group(
             });
         }
     }
-    let typed_projection_bytes = typed.as_ref().map_or(0, Vec::len);
-    if let Some(bytes) = typed {
+    let typed_projection_bytes = typed
+        .as_ref()
+        .map_or(0, |typed| typed.pack.len() + typed.statistics.len());
+    if let Some(typed) = typed {
         columns.push(EncodedColumn {
             column_id: TYPED_PACK_COLUMN_ID,
             codec_id: CODEC_TYPED_PROJECTION_PACK,
             flags: 0,
             logical_values: rows.len(),
-            logical_bytes: bytes.len(),
-            bytes,
+            logical_bytes: typed.pack.len(),
+            bytes: typed.pack,
+            directory_crc_only: false,
+        });
+        columns.push(EncodedColumn {
+            column_id: TYPED_STATISTICS_COLUMN_ID,
+            codec_id: CODEC_TYPED_STATISTICS,
+            flags: 0,
+            logical_values: rows.len(),
+            logical_bytes: typed.statistics.len(),
+            bytes: typed.statistics,
             directory_crc_only: false,
         });
     }
@@ -1175,7 +1191,9 @@ fn parse_block(
     }
 
     let mut typed_pack = None;
+    let mut typed_statistics = None;
     let mut typed_decode_memory = None;
+    let mut typed_statistics_memory = None;
     for location in &locations[AUTHORITY_COLUMN_COUNT..] {
         let relative = location.range.start - absolute_offset..location.range.end - absolute_offset;
         let bytes = block
@@ -1210,6 +1228,27 @@ fn parse_block(
                 return Err(corrupt("typed projection pack row count is inconsistent"));
             }
             typed_pack = Some(decoded);
+        } else if location.column_id == TYPED_STATISTICS_COLUMN_ID {
+            if location.codec_id != CODEC_TYPED_STATISTICS {
+                return Err(StableError::new(
+                    "INCOMPATIBLE_FORMAT",
+                    "typed statistics use an unsupported codec",
+                ));
+            }
+            let decoded_bound = crate::typed::projection_statistics_decode_memory_bound(
+                bytes,
+                MAX_TYPED_FIELDS_PER_GROUP,
+                limits.max_column_bytes,
+            )?;
+            typed_statistics_memory = memory
+                .map(|memory| memory.reserve_lazy_decode(decoded_bound))
+                .transpose()?;
+            typed_statistics = Some(crate::typed::decode_projection_statistics(
+                bytes,
+                row_count,
+                MAX_TYPED_FIELDS_PER_GROUP,
+                limits.max_column_bytes,
+            )?);
         }
     }
 
@@ -1264,8 +1303,14 @@ fn parse_block(
     let rows = decode_authority_columns(columns, row_count, limits)?;
     if let Some(pack) = typed_pack.as_ref() {
         validate_registered_typed_pack(pack, &rows, codecs)?;
+        if let Some(statistics) = typed_statistics.as_ref() {
+            crate::typed::validate_statistics_against_pack(statistics, pack)?;
+        }
+    } else if typed_statistics.is_some() {
+        return Err(corrupt("typed statistics exist without a typed value pack"));
     }
     drop(typed_decode_memory);
+    drop(typed_statistics_memory);
     let membership_digest =
         crate::point_filter::verify(block, absolute_offset, &locations, &rows, codecs)?;
     let actual_min = rows
@@ -1867,7 +1912,8 @@ mod tests {
     use crate::{
         ByteSource, ByteSourceUsage, ReadCachePool, SegmentReader, SortedSegmentEncoder,
         TypedColumnGroupState, TypedColumnProjector, TypedColumnSelection, TypedColumnValue,
-        TypedField, TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey,
+        TypedField, TypedPredicate, TypedPredicateAlgorithmKey, TypedPredicateGroupState,
+        TypedPredicateScanRequest, TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey,
         TypedValueKind,
     };
 
@@ -2039,6 +2085,79 @@ mod tests {
         }
     }
 
+    fn typed_row(id: &str, payload_bytes: usize) -> PhysicalRow {
+        PhysicalRow {
+            resource_id: ResourceId::parse(id).unwrap(),
+            commit_seq: CommitSeq(payload_bytes as u64 + 1),
+            type_url: "extension.test".into(),
+            schema_version: 1,
+            operation: RowOperation::Put,
+            payload: vec![b'a'; payload_bytes],
+        }
+    }
+
+    #[test]
+    fn typed_statistics_prune_disjoint_groups_and_candidate_limit_is_atomic() {
+        let limits = ColumnarLimits {
+            row_group_rows: 2,
+            ..ColumnarLimits::default()
+        };
+        let codecs = typed_codecs();
+        let mut encoder =
+            SortedSegmentEncoder::new_with_codecs(limits.clone(), codecs.clone()).unwrap();
+        for (index, payload_bytes) in [0, 1, 2, 3, 4, 5].into_iter().enumerate() {
+            encoder
+                .push(typed_row(&format!("row-{index}"), payload_bytes))
+                .unwrap();
+        }
+        let (bytes, _) = encoder.finish().unwrap();
+        let reader =
+            SegmentReader::open_with_codec_registry(bytes, limits, codecs.clone()).unwrap();
+        let selection =
+            TypedColumnSelection::from_schema(codecs.typed_projections().schema(77, 1).unwrap(), 1)
+                .unwrap();
+        let predicate = TypedPredicate::compare(
+            TypedPredicateAlgorithmKey::scalar_v1(),
+            crate::TypedPredicateOperator::GreaterOrEqual,
+            TypedColumnValue::UnsignedInteger(4),
+        )
+        .unwrap();
+        let request =
+            TypedPredicateScanRequest::new(selection.clone(), predicate.clone(), 2).unwrap();
+        let result = reader.scan_typed_physical_predicate(&request).unwrap();
+        assert_eq!(result.receipt.groups_considered, 3);
+        assert_eq!(result.receipt.groups_pruned_by_statistics, 2);
+        assert_eq!(result.receipt.groups_evaluated, 1);
+        assert_eq!(result.receipt.rows_tested, 2);
+        assert_eq!(result.receipt.rows_matched, 2);
+        assert_eq!(result.receipt.statistics_read_calls, 3);
+        assert_eq!(result.receipt.value.value_read_calls, 1);
+        assert_eq!(
+            result
+                .groups
+                .iter()
+                .map(|group| group.state.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                TypedPredicateGroupState::PrunedByStatistics,
+                TypedPredicateGroupState::PrunedByStatistics,
+                TypedPredicateGroupState::MatchedOrdinals(vec![0, 1]),
+            ]
+        );
+        drop(result);
+        assert_eq!(reader.cache_usage().unwrap().lazy_decode_memory.used, 0);
+
+        let limited = TypedPredicateScanRequest::new(selection, predicate, 1).unwrap();
+        assert_eq!(
+            reader
+                .scan_typed_physical_predicate(&limited)
+                .unwrap_err()
+                .code,
+            "TYPED_PREDICATE_LIMIT"
+        );
+        assert_eq!(reader.cache_usage().unwrap().lazy_decode_memory.used, 0);
+    }
+
     #[test]
     fn minor2_typed_pack_is_emitted_verified_and_optional_to_old_runtime() {
         let limits = ColumnarLimits::default();
@@ -2097,6 +2216,55 @@ mod tests {
             projected.receipt.maximum_decode_admitted_bytes
         );
         drop(projected);
+        assert_eq!(reader.cache_usage().unwrap().lazy_decode_memory.used, 0);
+        let prune_request = TypedPredicateScanRequest::new(
+            selection.clone(),
+            TypedPredicate::equal(
+                TypedPredicateAlgorithmKey::scalar_v1(),
+                TypedColumnValue::UnsignedInteger(99),
+            )
+            .unwrap(),
+            1,
+        )
+        .unwrap();
+        let pruned = reader
+            .scan_typed_physical_predicate(&prune_request)
+            .unwrap();
+        assert_eq!(pruned.receipt.groups_pruned_by_statistics, 1);
+        assert_eq!(pruned.receipt.rows_tested, 0);
+        assert_eq!(pruned.receipt.value.value_read_bytes, 0);
+        assert!(pruned.receipt.statistics_read_bytes > 0);
+        assert_eq!(
+            pruned.groups[0].state,
+            TypedPredicateGroupState::PrunedByStatistics
+        );
+        drop(pruned);
+        assert_eq!(reader.cache_usage().unwrap().lazy_decode_memory.used, 0);
+
+        let match_request = TypedPredicateScanRequest::new(
+            selection.clone(),
+            TypedPredicate::equal(
+                TypedPredicateAlgorithmKey::scalar_v1(),
+                TypedColumnValue::UnsignedInteger(32),
+            )
+            .unwrap(),
+            1,
+        )
+        .unwrap();
+        let matched = reader
+            .scan_typed_physical_predicate(&match_request)
+            .unwrap();
+        assert_eq!(matched.receipt.groups_evaluated, 1);
+        assert_eq!(matched.receipt.rows_tested, 1);
+        assert_eq!(matched.receipt.rows_matched, 1);
+        assert!(matched.receipt.value.value_read_bytes > 0);
+        assert_eq!(matched.receipt.retained_candidate_bytes, 4);
+        assert_eq!(
+            matched.groups[0].state,
+            TypedPredicateGroupState::MatchedOrdinals(vec![0])
+        );
+        assert!(reader.cache_usage().unwrap().lazy_decode_memory.used > 0);
+        drop(matched);
         assert_eq!(reader.cache_usage().unwrap().lazy_decode_memory.used, 0);
         assert_eq!(reader.all_rows().unwrap(), vec![row()]);
         assert!(bytes.windows(8).any(|window| window == b"CVTPPK01"));
@@ -2223,6 +2391,15 @@ mod tests {
         assert_eq!(
             legacy.groups[0].state,
             TypedColumnGroupState::FallbackRequired
+        );
+        let legacy_scan = legacy_reader
+            .scan_typed_physical_predicate(&match_request)
+            .unwrap();
+        assert_eq!(legacy_scan.receipt.groups_requiring_fallback, 1);
+        assert_eq!(legacy_scan.receipt.statistics_read_bytes, 0);
+        assert_eq!(
+            legacy_scan.groups[0].state,
+            TypedPredicateGroupState::FallbackRequired
         );
 
         // A runtime claiming the persisted identity with a different schema
