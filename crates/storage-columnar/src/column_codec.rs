@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 
-use crate::typed::TypedProjectionRegistry;
+use crate::typed::{TypedPredicateRegistry, TypedProjectionRegistry};
 use cognivium_common::{Result, StableError};
 use cognivium_membership::{FilterAlgorithm, FilterRegistry};
 use cognivium_page_codec::{
@@ -47,6 +47,7 @@ pub struct ColumnCodecRegistry {
     filters: FilterRegistry,
     page_codecs: PageCodecRuntime,
     typed_projections: TypedProjectionRegistry,
+    typed_predicates: TypedPredicateRegistry,
 }
 
 impl Default for ColumnCodecRegistry {
@@ -56,6 +57,7 @@ impl Default for ColumnCodecRegistry {
             filters: FilterRegistry::default(),
             page_codecs: PageCodecRuntime::isolated(Arc::new(PageCodecRegistry::new())),
             typed_projections: TypedProjectionRegistry::new(),
+            typed_predicates: TypedPredicateRegistry::new(),
         }
     }
 }
@@ -75,6 +77,7 @@ impl ColumnCodecRegistry {
             ..Self::new()
         };
         registry.filters = FilterRegistry::with_builtins();
+        registry.typed_predicates = TypedPredicateRegistry::with_builtins();
         for (id, capability) in [
             (CODEC_DICTIONARY, ColumnCodecCapability::Dictionary),
             (CODEC_U32, ColumnCodecCapability::FixedWidth),
@@ -130,6 +133,14 @@ impl ColumnCodecRegistry {
 
     pub fn typed_projections_mut(&mut self) -> &mut TypedProjectionRegistry {
         &mut self.typed_projections
+    }
+
+    pub fn typed_predicates(&self) -> &TypedPredicateRegistry {
+        &self.typed_predicates
+    }
+
+    pub fn typed_predicates_mut(&mut self) -> &mut TypedPredicateRegistry {
+        &mut self.typed_predicates
     }
 
     pub fn register(&mut self, codec: Arc<dyn ColumnCodec>) -> Result<()> {

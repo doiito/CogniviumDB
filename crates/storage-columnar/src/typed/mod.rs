@@ -1,6 +1,7 @@
 mod contract;
 mod encoding;
 mod format;
+mod predicate;
 mod read;
 mod registry;
 
@@ -21,6 +22,10 @@ pub use contract::{
 };
 pub use encoding::{
     EncodedTypedColumn, TypedColumnEncodingLimits, decode_typed_column, encode_typed_column,
+};
+pub use predicate::{
+    TypedPredicate, TypedPredicateAlgorithm, TypedPredicateAlgorithmKey, TypedPredicateBound,
+    TypedPredicateOperator, TypedPredicateRegistry,
 };
 pub use read::{
     TypedColumnGroup, TypedColumnGroupState, TypedColumnReadReceipt, TypedColumnReadResult,

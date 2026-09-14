@@ -8,7 +8,7 @@ pub const MAX_TYPED_FIELD_NAME_BYTES: usize = 4_096;
 pub const MAX_TYPED_TYPE_URL_BYTES: usize = 4_096;
 pub(crate) const MAX_TYPED_PROJECTED_ROW_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_TYPED_PROJECTOR_SCRATCH_BYTES: usize = 64 * 1024 * 1024;
-const MAX_TYPED_VALUE_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_TYPED_VALUE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TypedProjectorKey {

@@ -1,6 +1,6 @@
 # ADR-0167：可扩展类型化谓词运行时
 
-- 状态：Accepted，先设计后实现
+- 状态：Implemented（独立 registry、scalar v1、扩展 dispatch 与 golden）；物理列批量执行和 MVCC 集成待完成
 - 日期：2026-09-14
 - 前置：ADR-0010、0014、0075、0165、0166
 
