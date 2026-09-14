@@ -12,7 +12,9 @@ use cognivium_common::{Digest, MemoryUsage, Result, SharedMemoryBudget, StableEr
 use serde::Serialize;
 
 pub use capacity::{DeviceCapacityPermit, DeviceCapacitySnapshot};
-pub use config::{IoGovernorConfig, IoWeights, ResourceGovernorConfig};
+pub use config::{
+    DEFAULT_IO_DEADLINE_SLACK_MILLIS, IoGovernorConfig, IoWeights, ResourceGovernorConfig,
+};
 pub use context::{IoContext, IoContextGuard, current_io_context, current_io_context_or};
 pub use filesystem::{FilesystemCapacity, filesystem_available_bytes, filesystem_capacity};
 pub use io::{

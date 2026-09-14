@@ -5,7 +5,14 @@ const MAX_DEVICE_LABEL_BYTES: usize = 128;
 const MAX_INFLIGHT_OPERATIONS: usize = 1_024;
 const MAX_QUEUED_OPERATIONS: usize = 1_000_000;
 const MAX_WAIT_MILLIS: u64 = 60 * 60 * 1_000;
+const MAX_DEADLINE_SLACK_MILLIS: u64 = 60_000;
 const MAX_WEIGHT_SUM: u32 = 4_096;
+
+pub const DEFAULT_IO_DEADLINE_SLACK_MILLIS: u64 = 5;
+
+const fn default_deadline_slack_millis() -> u64 {
+    DEFAULT_IO_DEADLINE_SLACK_MILLIS
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IoWeights {
@@ -61,6 +68,8 @@ pub struct IoGovernorConfig {
     pub max_request_bytes: u64,
     pub max_queued_operations: usize,
     pub default_wait_millis: u64,
+    #[serde(default = "default_deadline_slack_millis")]
+    pub deadline_slack_millis: u64,
     pub weights: IoWeights,
 }
 
@@ -73,6 +82,7 @@ impl Default for IoGovernorConfig {
             max_request_bytes: 1024 * 1024,
             max_queued_operations: 4_096,
             default_wait_millis: 30_000,
+            deadline_slack_millis: DEFAULT_IO_DEADLINE_SLACK_MILLIS,
             weights: IoWeights::default(),
         }
     }
@@ -96,6 +106,7 @@ impl IoGovernorConfig {
             || self.max_queued_operations > MAX_QUEUED_OPERATIONS
             || self.default_wait_millis == 0
             || self.default_wait_millis > MAX_WAIT_MILLIS
+            || self.deadline_slack_millis > MAX_DEADLINE_SLACK_MILLIS
         {
             return Err(invalid());
         }
@@ -229,6 +240,9 @@ mod tests {
         let mut config = valid.clone();
         config.io.default_wait_millis = 0;
         cases.push(config);
+        let mut config = valid.clone();
+        config.io.deadline_slack_millis = MAX_DEADLINE_SLACK_MILLIS + 1;
+        cases.push(config);
         let mut config = valid;
         config.io.weights.bulk = 0;
         cases.push(config);
@@ -238,5 +252,20 @@ mod tests {
                 "INVALID_RESOURCE_GOVERNOR_CONFIG"
             );
         }
+    }
+
+    #[test]
+    fn legacy_json_uses_the_versioned_deadline_slack_default() {
+        let mut value = serde_json::to_value(IoGovernorConfig::default()).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("deadline_slack_millis");
+        let decoded: IoGovernorConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            decoded.deadline_slack_millis,
+            DEFAULT_IO_DEADLINE_SLACK_MILLIS
+        );
+        decoded.validate().unwrap();
     }
 }

@@ -602,6 +602,7 @@ name = "cognivium-resource-governor"
 version = "0.1.0"
 dependencies = [
  "cognivium-common",
+ "cognivium-testkit",
  "rustix",
  "serde",
  "serde_json",

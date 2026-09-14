@@ -132,6 +132,8 @@ mod cli_tests {
             "17",
             "--device-io-wait-millis",
             "250",
+            "--device-io-deadline-slack-millis",
+            "7",
             "--device-io-commit-weight",
             "7",
             "--device-io-interactive-weight",
@@ -180,6 +182,7 @@ mod cli_tests {
         assert_eq!(resources.io.max_request_bytes, 1_048_576);
         assert_eq!(resources.io.max_queued_operations, 17);
         assert_eq!(resources.io.default_wait_millis, 250);
+        assert_eq!(resources.io.deadline_slack_millis, 7);
         assert_eq!(
             resources.io.weights,
             cogniviumdb::IoWeights {
@@ -576,6 +579,12 @@ struct StorageTuning {
         default_value_t = 30_000
     )]
     device_io_wait_millis: u64,
+    #[arg(
+        long,
+        env = "COGNIVIUM_DEVICE_IO_DEADLINE_SLACK_MILLIS",
+        default_value_t = cogniviumdb::DEFAULT_IO_DEADLINE_SLACK_MILLIS
+    )]
+    device_io_deadline_slack_millis: u64,
     #[arg(long, env = "COGNIVIUM_DEVICE_IO_COMMIT_WEIGHT", default_value_t = 8)]
     device_io_commit_weight: u16,
     #[arg(
@@ -1002,6 +1011,7 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.resources.io.max_request_bytes = tuning.device_io_max_request_bytes;
     config.resources.io.max_queued_operations = tuning.device_io_queued_operations;
     config.resources.io.default_wait_millis = tuning.device_io_wait_millis;
+    config.resources.io.deadline_slack_millis = tuning.device_io_deadline_slack_millis;
     config.resources.io.weights = cogniviumdb::IoWeights {
         commit_recovery: tuning.device_io_commit_weight,
         interactive: tuning.device_io_interactive_weight,

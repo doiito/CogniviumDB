@@ -12,6 +12,7 @@ serde_json = "1.0.151"
 rustix = { version = "1.1.4", features = ["fs"] }
 
 [dev-dependencies]
+cognivium-testkit = { path = "../testkit" }
 tempfile = "3.27.0"
 
 [lints]

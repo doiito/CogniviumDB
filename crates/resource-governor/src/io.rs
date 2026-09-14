@@ -11,6 +11,8 @@ use crate::{DeviceCapacityPermit, DeviceCapacitySnapshot};
 
 mod counters;
 use counters::AtomicIoCounters;
+mod scheduler;
+use scheduler::{Scheduler, select_waiter};
 
 const CLASS_COUNT: usize = 4;
 
@@ -102,6 +104,7 @@ pub struct IoClassSnapshot {
     pub completed_bytes_total: u64,
     pub wait_micros_total: u64,
     pub service_micros_total: u64,
+    pub deadline_promoted_total: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -116,6 +119,7 @@ pub struct DeviceIoSnapshot {
     pub max_inflight_bytes: u64,
     pub max_request_bytes: u64,
     pub max_queued_operations: usize,
+    pub deadline_slack_millis: u64,
     pub capacity: DeviceCapacitySnapshot,
     pub classes: BTreeMap<IoClass, IoClassSnapshot>,
 }
@@ -140,23 +144,11 @@ struct Waiter {
     admitted: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct State {
     next_ticket: u64,
-    schedule_slot: usize,
     waiters: BTreeMap<u64, Waiter>,
-    last_workloads: [Option<WorkloadId>; CLASS_COUNT],
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            next_ticket: 0,
-            schedule_slot: 0,
-            waiters: BTreeMap::new(),
-            last_workloads: [None; CLASS_COUNT],
-        }
-    }
+    scheduler: Scheduler,
 }
 
 #[derive(Debug)]
@@ -261,6 +253,7 @@ impl DeviceIoGovernor {
         if state.next_ticket == u64::MAX {
             if state.waiters.is_empty() && self.0.counters.inflight_operations() == 0 {
                 state.next_ticket = 0;
+                state.scheduler.clear();
             } else {
                 self.0.counters.leave_queue(request.class);
                 return Err(StableError::new(
@@ -280,6 +273,9 @@ impl DeviceIoGovernor {
                 admitted: false,
             },
         );
+        state
+            .scheduler
+            .enqueue(request.class, request.workload, ticket, deadline);
         self.schedule(&mut state);
         loop {
             if !state.waiters.contains_key(&ticket) {
@@ -300,7 +296,7 @@ impl DeviceIoGovernor {
             }
             let remaining = deadline.remaining();
             if remaining.is_zero() {
-                self.remove_timeout(&mut state, ticket, request.class);
+                self.remove_timeout(&mut state, ticket);
                 self.schedule(&mut state);
                 self.0.changed.notify_all();
                 return Err(retryable(
@@ -326,7 +322,7 @@ impl DeviceIoGovernor {
                     .get(&ticket)
                     .is_some_and(|waiter| waiter.admitted)
             {
-                self.remove_timeout(&mut state, ticket, request.class);
+                self.remove_timeout(&mut state, ticket);
                 self.schedule(&mut state);
                 self.0.changed.notify_all();
                 return Err(retryable(
@@ -357,6 +353,7 @@ impl DeviceIoGovernor {
             max_inflight_bytes: self.0.config.max_inflight_bytes,
             max_request_bytes: self.0.config.max_request_bytes,
             max_queued_operations: self.0.config.max_queued_operations,
+            deadline_slack_millis: self.0.config.deadline_slack_millis,
             capacity: self.0.capacity.snapshot()?,
             classes,
         })
@@ -369,23 +366,29 @@ impl DeviceIoGovernor {
         })
     }
 
-    fn remove_timeout(&self, state: &mut State, ticket: u64, class: IoClass) {
-        if state.waiters.remove(&ticket).is_some() {
-            self.0.counters.record_timeout(class);
+    fn remove_timeout(&self, state: &mut State, ticket: u64) {
+        if let Some(waiter) = state.waiters.remove(&ticket) {
+            state.scheduler.remove(
+                waiter.request.class,
+                waiter.request.workload,
+                ticket,
+                &state.waiters,
+            );
+            self.0.counters.record_timeout(waiter.request.class);
         }
     }
 
     fn schedule(&self, state: &mut State) {
-        expire_waiters(state, &self.0.counters);
         let mut changed = false;
         while self
             .0
             .counters
             .has_operation_capacity(self.0.config.max_inflight_operations)
         {
-            let Some(ticket) = select_waiter(state, &self.0.config) else {
+            let Some(selection) = select_waiter(state, &self.0.config, &self.0.counters) else {
                 break;
             };
+            let ticket = selection.ticket;
             let (class, kind, bytes, waited) = {
                 let waiter = state
                     .waiters
@@ -407,8 +410,14 @@ impl DeviceIoGovernor {
                     .admitted = false;
                 break;
             }
+            state
+                .scheduler
+                .complete_admission(selection, &state.waiters);
             self.0.counters.leave_queue(class);
             self.0.counters.record_admission(class, kind, bytes, waited);
+            if selection.deadline_promoted {
+                self.0.counters.record_deadline_promotion(class);
+            }
             changed = true;
         }
         if changed {
@@ -440,6 +449,12 @@ impl DeviceIoGovernor {
         let Some(waiter) = state.waiters.remove(&ticket) else {
             return;
         };
+        state.scheduler.remove(
+            waiter.request.class,
+            waiter.request.workload,
+            ticket,
+            &state.waiters,
+        );
         if waiter.admitted {
             self.0
                 .counters
@@ -480,65 +495,6 @@ impl Drop for IoPermit {
             self.active = false;
         }
     }
-}
-
-fn select_waiter(state: &mut State, config: &IoGovernorConfig) -> Option<u64> {
-    let weights = config.weights.values();
-    let total = config.weights.total();
-    for distance in 0..total {
-        let slot = (state.schedule_slot + distance) % total;
-        let class = class_for_slot(slot, weights);
-        if let Some((ticket, workload)) = select_class_waiter(state, class) {
-            state.schedule_slot = (slot + 1) % total;
-            state.last_workloads[class.index()] = Some(workload);
-            return Some(ticket);
-        }
-    }
-    None
-}
-
-fn expire_waiters(state: &mut State, counters: &AtomicIoCounters) {
-    let expired = state
-        .waiters
-        .iter()
-        .filter(|(_, waiter)| !waiter.admitted && waiter.deadline.remaining().is_zero())
-        .map(|(&ticket, _)| ticket)
-        .collect::<Vec<_>>();
-    for ticket in expired {
-        let Some(waiter) = state.waiters.remove(&ticket) else {
-            continue;
-        };
-        counters.record_timeout(waiter.request.class);
-    }
-}
-
-fn class_for_slot(mut slot: usize, weights: [u16; CLASS_COUNT]) -> IoClass {
-    for class in IoClass::ALL {
-        let width = usize::from(weights[class.index()]);
-        if slot < width {
-            return class;
-        }
-        slot -= width;
-    }
-    IoClass::Bulk
-}
-
-fn select_class_waiter(state: &State, class: IoClass) -> Option<(u64, WorkloadId)> {
-    let mut heads = BTreeMap::<WorkloadId, u64>::new();
-    for (&ticket, waiter) in &state.waiters {
-        if !waiter.admitted && waiter.request.class == class {
-            heads.entry(waiter.request.workload).or_insert(ticket);
-        }
-    }
-    let last = state.last_workloads[class.index()];
-    let selected = last
-        .and_then(|last| {
-            heads
-                .range((std::ops::Bound::Excluded(last), std::ops::Bound::Unbounded))
-                .next()
-        })
-        .or_else(|| heads.first_key_value())?;
-    Some((*selected.1, *selected.0))
 }
 
 fn elapsed_micros(duration: Duration) -> u64 {
@@ -744,21 +700,87 @@ mod tests {
         .into_iter()
         .enumerate()
         {
+            let ticket = ticket as u64;
+            let deadline = Deadline::after(Duration::from_secs(1));
+            state
+                .scheduler
+                .enqueue(item.class, item.workload, ticket, deadline);
             state.waiters.insert(
-                ticket as u64,
+                ticket,
                 Waiter {
                     request: item,
                     queued_at: now,
-                    deadline: Deadline::after(Duration::from_secs(1)),
+                    deadline,
                     admitted: false,
                 },
             );
         }
         for expected in [5, 0, 3, 4, 2] {
-            assert_eq!(select_waiter(&mut state, &cfg), Some(expected));
+            let selected = select_waiter(&mut state, &cfg, &AtomicIoCounters::default()).unwrap();
+            assert_eq!(selected.ticket, expected);
             state.waiters.get_mut(&expected).unwrap().admitted = true;
+            state.scheduler.complete_admission(selected, &state.waiters);
         }
-        assert_eq!(select_waiter(&mut state, &cfg), Some(1));
+        assert_eq!(
+            select_waiter(&mut state, &cfg, &AtomicIoCounters::default())
+                .unwrap()
+                .ticket,
+            1
+        );
+    }
+
+    #[test]
+    fn queued_admission_promotes_an_urgent_workload_and_reports_it() {
+        let governor = DeviceIoGovernor::new(config(1, 100)).unwrap();
+        let held = governor
+            .acquire_default(request(IoClass::Interactive, 99, 100))
+            .unwrap();
+        let (sender, receiver) = mpsc::channel();
+
+        let ordinary_governor = governor.clone();
+        let ordinary_sender = sender.clone();
+        let ordinary = thread::spawn(move || {
+            let permit = ordinary_governor
+                .acquire(
+                    request(IoClass::Interactive, 1, 100),
+                    Deadline::after(Duration::from_secs(10)),
+                )
+                .unwrap();
+            ordinary_sender.send(1).unwrap();
+            permit.finish(100, IoOutcome::Success).unwrap();
+        });
+        while governor.snapshot().unwrap().classes[&IoClass::Interactive].queued != 1 {
+            thread::yield_now();
+        }
+
+        let urgent_governor = governor.clone();
+        let urgent_sender = sender.clone();
+        let urgent = thread::spawn(move || {
+            let permit = urgent_governor
+                .acquire(
+                    request(IoClass::Interactive, 2, 100),
+                    Deadline::after(Duration::from_secs(2)),
+                )
+                .unwrap();
+            urgent_sender.send(2).unwrap();
+            permit.finish(100, IoOutcome::Success).unwrap();
+        });
+        while governor.snapshot().unwrap().classes[&IoClass::Interactive].queued != 2 {
+            thread::yield_now();
+        }
+
+        held.finish(100, IoOutcome::Success).unwrap();
+        assert_eq!(receiver.recv().unwrap(), 2);
+        assert_eq!(receiver.recv().unwrap(), 1);
+        ordinary.join().unwrap();
+        urgent.join().unwrap();
+        let snapshot = governor.snapshot().unwrap();
+        assert_eq!(
+            snapshot.classes[&IoClass::Interactive].deadline_promoted_total,
+            1
+        );
+        assert_eq!(snapshot.classes[&IoClass::Interactive].queued, 0);
+        assert_eq!(snapshot.inflight_operations, 0);
     }
 
     #[test]

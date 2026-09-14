@@ -41,7 +41,7 @@ impl StableError {
 
 pub type Result<T> = std::result::Result<T, StableError>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Deadline {
     expires_at: Instant,
 }
@@ -64,6 +64,16 @@ impl Deadline {
 
     pub fn remaining(self) -> Duration {
         self.expires_at.saturating_duration_since(Instant::now())
+    }
+
+    /// Returns whether this deadline is no later than `earliest + slack`.
+    ///
+    /// This compares monotonic instants directly, so scheduler decisions do not
+    /// drift while iterating over a set of deadlines.
+    pub fn expires_within(self, earliest: Self, slack: Duration) -> bool {
+        self.expires_at
+            .saturating_duration_since(earliest.expires_at)
+            <= slack
     }
 
     pub fn check(self) -> Result<()> {
@@ -206,5 +216,15 @@ mod tests {
         assert_eq!(budget.remaining_io_bytes(), 10);
         budget.consume_io(7).unwrap();
         assert_eq!(budget.remaining_io_bytes(), 3);
+    }
+
+    #[test]
+    fn deadline_windows_compare_stable_monotonic_instants() {
+        let earliest = Deadline::after(Duration::from_secs(1));
+        let nearby = Deadline::after(Duration::from_millis(1_004));
+        let later = Deadline::after(Duration::from_millis(1_020));
+        assert!(earliest < nearby);
+        assert!(nearby.expires_within(earliest, Duration::from_millis(5)));
+        assert!(!later.expires_within(earliest, Duration::from_millis(5)));
     }
 }

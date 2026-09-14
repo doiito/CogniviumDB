@@ -21,6 +21,7 @@ struct AtomicClassCounters {
     completed_bytes_total: AtomicU64,
     wait_micros_total: AtomicU64,
     service_micros_total: AtomicU64,
+    deadline_promoted_total: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -110,6 +111,10 @@ impl AtomicIoCounters {
 
     pub fn record_oversized(&self, class: IoClass) {
         saturating_add(&self.classes[class.index()].oversized_rejected_total, 1);
+    }
+
+    pub fn record_deadline_promotion(&self, class: IoClass) {
+        saturating_add(&self.classes[class.index()].deadline_promoted_total, 1);
     }
 
     pub fn has_operation_capacity(&self, maximum: usize) -> bool {
@@ -224,6 +229,7 @@ impl AtomicIoCounters {
             completed_bytes_total: counters.completed_bytes_total.load(Ordering::Relaxed),
             wait_micros_total: counters.wait_micros_total.load(Ordering::Relaxed),
             service_micros_total: counters.service_micros_total.load(Ordering::Relaxed),
+            deadline_promoted_total: counters.deadline_promoted_total.load(Ordering::Relaxed),
         }
     }
 }
