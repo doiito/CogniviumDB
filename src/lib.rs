@@ -20,7 +20,7 @@ pub use cognivium_storage_local::LocalStorageConfig;
 pub use cognivium_wal::WalConfig;
 pub use device_io::{DatabaseRuntime, DeviceIdentityResolver, FilesystemDeviceIdentityResolver};
 pub use engine::{
-    Database, DatabaseConfig, RecoveryConfig, RecoveryStats, RetentionRuntimeConfig,
-    RetentionRuntimePhase, RetentionRuntimeSnapshot,
+    Database, DatabaseConfig, DeletionReconcileReceipt, DeletionReconcileRequest, RecoveryConfig,
+    RecoveryStats, RetentionRuntimeConfig, RetentionRuntimePhase, RetentionRuntimeSnapshot,
 };
 pub use error::{Error, Result};

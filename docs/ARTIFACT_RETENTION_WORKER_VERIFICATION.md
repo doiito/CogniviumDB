@@ -1,7 +1,7 @@
 # Artifact Retention 原子 worker 验证记录
 
 - 日期：2026-09-14
-- 设计：ADR-0134、ADR-0152～0154
+- 设计：ADR-0134、ADR-0152～0156
 - 状态：核心事务、active runtime worker、Deletion Intent、HTTP/SDK/C ABI 管理面已实现；六个物理域 proof 与物理 HDD/原生 ARM64 发布认证未完成
 
 ## 已验证范围
@@ -52,6 +52,9 @@ cargo test -p cogniviumdb --lib \
 - revision 1仅确认logical_visibility，其余六域保持pending且`complete=false`，精确点查跨重启保持同一ID和摘要；
 - 内部durable revision operation在固定Storage head精确读取previous，以expected revision/commit做CAS并复用
   共通successor内核；测试provider生成的revision 2通过真实WAL、重启和备份恢复且不能回退或替换旧proof；
+- 可扩展proof registry按domain/provider ID路由可信进程内实现，核验proof kind、固定authority head、Deletion
+  ID、target digest、deadline及候选/logical bytes/backend calls硬上限；只有字段私有的verified token可进入
+  Engine reconcile，未知provider在WAL前失败且ledger不变；physical I/O unknown与measured zero分开记录；
 - Catalog引用的Retention不可变制品进入同一一致备份；新目录恢复后runtime保持Active、due集合一致，Deletion
   ID/digest/commit/obligations逐字段相同，Artifact/Chunk/Claim不会复活；
 - 同 sequence 两个 Resource tombstone 的索引批次按稳定 ID 顺序完整生成。
@@ -65,7 +68,7 @@ cold-cache、P95/P99、并发干扰或进程 physical-I/O 计数，本记录不�
 - Retention worker 的独立 CMR/SMR 机械盘 1/4/16 并发、cold/warm cache、fsync、P95/P99 和长稳矩阵；
 - 原生 x86-64 与 ARM64 的同格式 build/open/catch-up/reap/scrub/corruption/backup/E2E；
 - 针对大依赖事务的 WAL/Storage/index 每个故障点与双 worker/backup restore 扩展矩阵；
-- legal-hold、authority/WAL/index/cache/snapshot lease/backup proof provider与可证明物理擦除；
+- legal-hold、authority/WAL/index/cache/snapshot lease/backup实际proof provider、paged pending schedule与可证明物理擦除；
 - backup inventory、备份到期删除确认和restore-before-read deletion manifest仍未实现，不能把“备份携带ledger”
   误报成`backups`域已确认；
 - SIMD CRC、压缩、io_uring、Direct I/O 仍按共通 capability dispatch 和目标 HDD 实测收益决定，不因可用

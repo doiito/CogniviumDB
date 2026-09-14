@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use cognivium_common::{Deadline, Digest, ResourceBudget, SharedMemoryBudget};
 use cognivium_deletion_api::{
-    DeletionDomain, DeletionProof, DeletionProofKind, acknowledge_domain,
+    DeletionDomain, DeletionProof, DeletionProofEvidence, DeletionProofKind, DeletionProofProvider,
+    DeletionProofReceipt, DeletionProofRequest, acknowledge_domain,
 };
 use cognivium_external_sort::{DuplicatePolicy, ScratchLimits, ScratchRoot, SortPolicy};
 use cognivium_index_api::{
@@ -44,10 +45,8 @@ use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, TenantId};
 use crate::engine::authority::{AuthorityReadSnapshot, AuthorityRepository};
 use crate::engine::retention_projection::profile::profile_authority_retention_sources;
 use crate::engine::{Database, DatabaseConfig};
-use crate::model::{
-    ArtifactRetentionReapRequest, DeletionRevisionApplication, IntegrationOperation,
-    ResourcePayload, ResourceWriteRequest,
-};
+use crate::model::IntegrationOperation;
+use crate::model::{ArtifactRetentionReapRequest, ResourcePayload, ResourceWriteRequest};
 
 use super::{ActiveRetentionRuntime, RetentionRuntimeConfig};
 
@@ -57,6 +56,47 @@ struct NeverAuthority;
 impl AuthorityRepository for NeverAuthority {
     fn capture_authority(&self, _: u64, _: u64) -> crate::Result<Box<dyn AuthorityReadSnapshot>> {
         panic!("authority must not be reached before retention open admission")
+    }
+}
+
+#[derive(Debug)]
+struct VerifiedTestCacheEpoch;
+
+impl DeletionProofProvider for VerifiedTestCacheEpoch {
+    fn provider_id(&self) -> ProviderId {
+        ProviderId::parse("test.cache.v1").unwrap()
+    }
+
+    fn domain(&self) -> DeletionDomain {
+        DeletionDomain::Cache
+    }
+
+    fn proof_kind(&self) -> DeletionProofKind {
+        DeletionProofKind::CacheEpoch
+    }
+
+    fn verify(
+        &self,
+        request: &DeletionProofRequest<'_>,
+    ) -> cognivium_common::Result<DeletionProofEvidence> {
+        Ok(DeletionProofEvidence {
+            deletion_id: request.record.deletion_id.clone(),
+            target_digest: request.record.intent.targets.digest.clone(),
+            proof: DeletionProof {
+                kind: DeletionProofKind::CacheEpoch,
+                through_commit_seq: request.authority_head,
+                provider: "test.cache.v1".into(),
+                digest: Digest::blake3(b"verified test cache epoch"),
+            },
+            receipt: DeletionProofReceipt {
+                examined_candidates: 1,
+                logical_read_bytes: 64,
+                backend_read_calls: 1,
+                physical_read_bytes: Some(0),
+                physical_read_operations: Some(0),
+                elapsed_micros: 1,
+            },
+        })
     }
 }
 
@@ -655,39 +695,38 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         db.deletion_record("another-tenant", &deletion_id),
         Err(crate::Error::NotFound)
     ));
-    let deletion = acknowledge_domain(
-        &deletion,
-        9,
-        DeletionDomain::Cache,
-        DeletionProof {
-            kind: DeletionProofKind::CacheEpoch,
-            through_commit_seq: 8,
-            provider: "test.cache.v1".into(),
-            digest: Digest::blake3(b"verified test cache epoch"),
-        },
-    )
-    .unwrap();
-    {
-        let _guard = db.lock_commit().unwrap();
-        let committed = db
-            .commit_integration(
-                "tenant",
-                "deletion-revision-test-provider",
-                IntegrationOperation::ApplyDeletionRevision {
-                    application: Box::new(DeletionRevisionApplication {
-                        expected_revision: 1,
-                        expected_revision_commit_seq: 8,
-                        record: deletion.clone(),
-                    }),
-                },
-                "deletion.reconcile.test",
-                "",
-                &deletion_id,
-                deletion.revision,
-            )
-            .unwrap();
-        assert_eq!(committed.commit_seq, 9);
-    }
+    let provider_id = ProviderId::parse("test.cache.v1").unwrap();
+    let reconcile_request = crate::engine::DeletionReconcileRequest {
+        domain: DeletionDomain::Cache,
+        provider_id: provider_id.clone(),
+        deadline_ms: 1_000,
+        max_candidates: 4,
+        max_logical_read_bytes: 4_096,
+        max_backend_read_calls: 4,
+    };
+    assert!(matches!(
+        db.reconcile_deletion_domain("tenant", &deletion_id, &reconcile_request),
+        Err(crate::Error::Conflict(_))
+    ));
+    assert_eq!(
+        db.deletion_record("tenant", &deletion_id).unwrap(),
+        deletion
+    );
+    db.deletion_proofs
+        .register(Arc::new(VerifiedTestCacheEpoch))
+        .unwrap();
+    let expected_proof = DeletionProof {
+        kind: DeletionProofKind::CacheEpoch,
+        through_commit_seq: 8,
+        provider: "test.cache.v1".into(),
+        digest: Digest::blake3(b"verified test cache epoch"),
+    };
+    let deletion = acknowledge_domain(&deletion, 9, DeletionDomain::Cache, expected_proof).unwrap();
+    let committed = db
+        .reconcile_deletion_domain("tenant", &deletion_id, &reconcile_request)
+        .unwrap();
+    assert_eq!(committed.response.commit_seq, 9);
+    assert_eq!(committed.provider.physical_read_bytes, Some(0));
     assert_eq!(
         db.deletion_record("tenant", &deletion_id).unwrap(),
         deletion

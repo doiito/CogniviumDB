@@ -4,6 +4,12 @@ use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::{ResourceId, TenantId};
 use serde::{Deserialize, Serialize};
 
+mod provider;
+pub use provider::{
+    DeletionProofEvidence, DeletionProofProvider, DeletionProofReceipt, DeletionProofRegistry,
+    DeletionProofRequest, VerifiedDeletionProof,
+};
+
 const TARGET_DIGEST_CONTEXT: &[u8] = b"cognivium.deletion.targets.v1\0";
 const ID_DIGEST_CONTEXT: &[u8] = b"cognivium.deletion.id.v1\0";
 const LOGICAL_PROOF_CONTEXT: &[u8] = b"cognivium.deletion.logical-proof.v1\0";
@@ -168,6 +174,22 @@ impl DeletionDomain {
         Self::Backups,
         Self::LogicalVisibility,
     ];
+
+    pub const fn proof_kind(self) -> DeletionProofKind {
+        match self {
+            Self::AuthorityStorage => DeletionProofKind::CompactionCoverage,
+            Self::WalPitr => DeletionProofKind::WalRetentionBoundary,
+            Self::SecondaryIndexes => DeletionProofKind::IndexWatermark,
+            Self::Cache => DeletionProofKind::CacheEpoch,
+            Self::SnapshotLeases => DeletionProofKind::LeaseFloor,
+            Self::Backups => DeletionProofKind::BackupInventory,
+            Self::LogicalVisibility => DeletionProofKind::LogicalCommit,
+        }
+    }
+
+    pub const fn is_physical(self) -> bool {
+        !matches!(self, Self::LogicalVisibility)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -501,15 +523,7 @@ fn validate_proof(
     {
         return Err(invalid("deletion proof is invalid"));
     }
-    let expected_kind = match domain {
-        DeletionDomain::AuthorityStorage => DeletionProofKind::CompactionCoverage,
-        DeletionDomain::WalPitr => DeletionProofKind::WalRetentionBoundary,
-        DeletionDomain::SecondaryIndexes => DeletionProofKind::IndexWatermark,
-        DeletionDomain::Cache => DeletionProofKind::CacheEpoch,
-        DeletionDomain::SnapshotLeases => DeletionProofKind::LeaseFloor,
-        DeletionDomain::Backups => DeletionProofKind::BackupInventory,
-        DeletionDomain::LogicalVisibility => DeletionProofKind::LogicalCommit,
-    };
+    let expected_kind = domain.proof_kind();
     if proof.kind != expected_kind {
         return Err(invalid("deletion proof kind does not match its domain"));
     }

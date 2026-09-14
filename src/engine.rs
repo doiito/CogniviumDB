@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use cognivium_analyzer_unicode::UnicodeAnalyzer;
 use cognivium_common::{Deadline, Digest, ResourceBudget};
+use cognivium_deletion_api::DeletionProofRegistry;
 use cognivium_index_ann::AnnIndexProvider;
 use cognivium_index_api::{
     AnalyzerRegistry, ArtifactKey, ArtifactManifest, ArtifactManifestSeed, ArtifactOpenMode,
@@ -87,6 +88,7 @@ mod claim_lifecycle;
 mod claim_lifecycle_tests;
 mod codec_resources;
 mod deletion_ledger;
+pub use self::deletion_ledger::reconcile::{DeletionReconcileReceipt, DeletionReconcileRequest};
 #[cfg(test)]
 mod graph_tests;
 #[cfg(test)]
@@ -578,6 +580,7 @@ pub struct Database {
     resource_governor: ResourceGovernor,
     page_codecs: PageCodecRuntime,
     retention_runtime: retention_runtime::ActiveRetentionRuntime,
+    deletion_proofs: DeletionProofRegistry,
     device_io_runtime: DatabaseRuntime,
     commit_lock: Mutex<()>,
     metrics: Metrics,
@@ -949,6 +952,7 @@ impl Database {
             resource_governor,
             page_codecs,
             retention_runtime,
+            deletion_proofs: DeletionProofRegistry::new(),
             device_io_runtime: runtime,
             commit_lock: Mutex::new(()),
             metrics,
