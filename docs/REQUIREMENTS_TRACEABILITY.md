@@ -22,6 +22,8 @@ ADR-0126 对 Range I/O 总账本增加零增量无 CAS 快路、八线程精确�
 
 ADR-0127 将外排序私有的 mount→partition-parent→slave→leaf 解析、设备属性、Linux block stat checked delta 和物理 HDD 通用拒绝条件抽为 testkit 共通模块，并接入 Range A/B。绑定 `9219beb` 的报告从 `8:49` 正确解析到 `sdd`，保存零 leaf physical reads，并因 Virtual model/非独占宿主稳定拒绝认证；32 KiB/1 MiB wall 上界 +1.887%/+1.837% 继续通过软件门禁。模块全部 target 的 ARM64 musl 交叉检查通过，但全 workspace 因本机缺少目标 C sysroot 未完成，物理 HDD/cold/mixed/完整双原生仍为 Partial。
 
+ADR-0164及[Deadline设备I/O调度器验证记录](DEADLINE_IO_SCHEDULER_VERIFICATION.md)扩展“HDD存储与资源约束”“可观测/可复现”和“性能”行：同class现只比较各workload FIFO head，以最早deadline加可配置slack形成eligible窗口并在窗口内轮转；四个class使用严格受当前queue cap约束的ordered ticket索引，正常选择从扫描总waiter的`O(Q log W)`收敛为`O(W)`。snapshot新增slack和每class promotion计数。4,096 waiter的production resident-CPU 30对消融保留两轮回归原型；最终1/64/4,096 workload配对均值分别改善99.35%/99.39%/95.01%。该证据不含设备I/O，环境为非独占x86-64 Virtual Disk，因此原生ARM64、物理HDD queue depth 1/2/4、query+maintenance、deadline miss、cold-cache和长稳仍为Partial，也不授权默认压缩、手写SIMD、Direct I/O或io_uring。
+
 ## 功能验收
 
 | 需求域 | 状态 | 当前证据 | 下一硬门禁 |

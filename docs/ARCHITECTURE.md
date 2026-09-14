@@ -29,6 +29,8 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 
 [ADR-0059](adr/0059-process-resource-governor-and-device-io-admission.md)规定全进程父子 retained-memory 账本和按物理设备共享的 I/O 准入：commit/recovery、交互读取、必要维护和 bulk 采用有界加权轮转，同类 workload 公平；operation、bytes、队列和 deadline 均为硬边界。该层只负责准入与计量，不改变持久格式，也不把软件 source 字节冒充设备 I/O；只有实际持有 RAII reservation 的组件才算接入全局内存治理。
 
+[ADR-0164](adr/0164-deadline-indexed-device-io-scheduler.md)把同class公平细化为两级算法：class仍按非零权重轮转，只在选中class内比较各workload FIFO head；最早deadline加slack形成eligible窗口，窗口内按稳定workload ID轮转。调度状态位于`resource-governor::io::scheduler`，用每class的有序workload表和有序ticket set把正常选择限制为`O(W)`，timeout/cancel精确删索引且总索引项受queue cap约束。Engine、Storage、WAL和索引只传通用`IoContext`/deadline，不依赖调度结构。
+
 [ADR-0124](adr/0124-positioned-io-kernel-and-backend-evidence.md)把 Storage 与 Index artifact 的完整 positioned-read 状态机收口到 `common::positioned_io`：内核只接受已打开文件、checked offset 和借用缓冲，统一处理短进展、`Interrupted`、零进展与 EOF，并在成功和失败时返回 backend call/bytes/retry 收据。领域 adapter 继续拥有路径校验、device governor 分块和稳定错误映射。指标明确分离 source 逻辑调用、backend 尝试、governor request 与 leaf block I/O；当前只启用 buffered positioned read，批量 `io_uring`、Direct I/O 或其他后端必须先通过独占物理 HDD、尾延迟、资源守恒及原生 x86-64/ARM64 门禁。
 
 [ADR-0125](adr/0125-artifact-range-io-process-ledger.md)在 `index-artifact-local::range_metrics` 增加 Store 级共享总账本。所有本地 `GovernedArtifactSource` 在每次 logical call 与共通内核回执处直接累计，source/generation/Provider handle 释放或 fallback 不丢失进程期证据；Engine 只读取嵌套快照，不遍历或 downcast 可扩展 Provider。边界/准入错误与已进入 backend 的失败分离，buffered eager、metadata、publish 和远端自定义 source 明确不混入本地 range data 指标。

@@ -1,6 +1,6 @@
 # ADR-0164：Deadline 感知的索引化设备 I/O 调度器
 
-- 状态：Accepted；实现与物理 HDD 认证待完成
+- 状态：Implemented；物理 HDD 与原生 ARM64 认证待完成
 - 日期：2026-09-14
 - 前置：ADR-0048、0059、0065、0124
 
@@ -63,7 +63,7 @@ authoritative waiter 表继续按单调 ticket 保存等待线程所需的 reque
 ## 验证与硬门禁
 
 1. 确定性模型证明：不同 slack 边界、较近 deadline promotion、窗口内 workload 轮转、同 workload FIFO、class 权重与空 class 跳过、maintenance/bulk 最终服务。
-2. 状态测试证明：队首/中部 timeout、调度与等待线程竞态、tombstone 清理、ticket 归零、queue/operation/byte 计数静止归零、锁损坏 fail closed。
+2. 状态测试证明：队首/中部 timeout、调度与等待线程竞态、索引精确删除、ticket 归零、queue/operation/byte 计数静止归零、锁损坏 fail closed。
 3. 复杂度仪器证明：大量同 workload 深队列不会增加一次选择检查的 waiter 数；大量 workload 时检查数有明确 `O(W)` 上界。基准保留 1/64/4096 workload 和短/深队列的原始样本。
 4. 生产并发测试覆盖不同 class、租户、请求大小、deadline、短读/错误/unwind；任何时刻不越过 operation/byte 硬限额，promotion 计数与模型一致。
 5. x86-64 与 ARM64 都执行 format、clippy、全 workspace、scheduler 并发、HTTP E2E；cross compile/QEMU 只能诊断，不能关闭双原生门禁。
@@ -78,3 +78,13 @@ authoritative waiter 表继续按单调 ticket 保存等待线程所需的 reque
 3. 完成模型、竞态、复杂度、配置兼容和 CLI/metrics 测试，再运行全库静态与功能门禁。
 4. 在仓库所在持久文件系统运行非 tmpfs 软件基准；环境不满足物理 HDD 或 ARM64 时如实保持门禁开放。
 5. 独立提交实现与验证记录；后续 CRC/压缩或 I/O backend 优化分别设计、分别消融。
+
+## 实现结果
+
+设计提交为 `d1aeb5c`，有界索引修订为 `1df3826`，实现提交为 `cca40c6`。调度算法已从 `io.rs` 拆入独立 `io/scheduler.rs`；四个 class 各自维护 `workload -> ordered ticket set`，节点缓存 FIFO head deadline。正常选择只遍历活跃 workload heads；只有最早 head 已过期时才进入清理 pass。等待线程超时、取消和 admission 都在同一 queue mutex 下同步删除索引 ticket，索引项数不会越过当前排队 ticket 数。
+
+同 class 现在以绝对 deadline 的 5 ms 默认窗口形成 eligible 集合，再按 workload ID 轮转；同 workload 仍严格 FIFO，class 加权槽未改变。`--device-io-deadline-slack-millis` / `COGNIVIUM_DEVICE_IO_DEADLINE_SLACK_MILLIS` 可在 0..=60,000 ms 配置，旧 JSON 缺字段时使用 5 ms。snapshot 公开 slack 与每 class 的 `deadline_promoted_total`，配置摘要及同设备 policy 比较自动绑定新字段。
+
+production-profile 软件消融保留三个不可覆盖报告。首个“ordered set + 每次回查 waiter”原型在 4,096 个不同 workload 时回归约 105.18%；缓存 head deadline 但仍每次全量防御清理的中间实现仍回归约 100.30%，两者均被拒绝。最终实现只在最早期限已过期时清理，4,096 waiter 下 1/64/4,096 workload 的配对均值分别改善 99.35%/99.39%/95.01%，95% 区间均不跨零。该矩阵是 resident scheduler CPU，不执行文件或块设备 I/O；报告位于持久 ext4，但设备为非独占 Virtual Disk，因此不构成物理 HDD 或 cold-cache 认证。
+
+resource-governor 29 项通过；workspace all-target/all-feature 测试通过，根库 211 passed、2 ignored；strict Clippy、production workspace build、架构/3,000 行和正式文档检查均通过。当前运行环境是 x86_64；原生 ARM64、物理 HDD query+maintenance、deadline miss/P95/P99、长稳与完整双架构性能门禁继续保持开放。
