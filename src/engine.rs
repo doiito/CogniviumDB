@@ -734,9 +734,10 @@ impl Database {
             recovery_proof_memory.clone(),
         )?
         .with_namespace_counters(recovery_pack_namespace.clone());
-        let column_codecs = Arc::new(ColumnCodecRegistry::with_builtins_and_page_codecs(
-            page_codecs.clone(),
-        ));
+        let mut column_codecs =
+            ColumnCodecRegistry::with_builtins_and_page_codecs(page_codecs.clone());
+        authority::register_authority_typed_columns(&mut column_codecs).map_err(storage_error)?;
+        let column_codecs = Arc::new(column_codecs);
         let storage_resources = StorageResources::new_with_memory_domains(
             resource_governor
                 .memory_pool(config.storage.memtable_retained_hard_bytes)

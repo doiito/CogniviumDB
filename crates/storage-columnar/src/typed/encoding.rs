@@ -83,9 +83,9 @@ pub fn encode_typed_column(
             })?;
     let (data, minimum, maximum) = match kind {
         TypedValueKind::Boolean => encode_booleans(values),
-        TypedValueKind::SignedInteger | TypedValueKind::TimestampMillis => {
-            encode_integers(kind, values)?
-        }
+        TypedValueKind::SignedInteger
+        | TypedValueKind::UnsignedInteger
+        | TypedValueKind::TimestampMillis => encode_integers(kind, values)?,
         TypedValueKind::FiniteFloat => encode_floats(values)?,
         TypedValueKind::Utf8String | TypedValueKind::ResourceReference => {
             encode_strings(kind, values, limits)?
@@ -215,9 +215,9 @@ pub fn decode_typed_column(
     validate_stat_bounds(kind, minimum, maximum, present, limits)?;
     let values = match kind {
         TypedValueKind::Boolean => decode_booleans(presence, rows, present, data)?,
-        TypedValueKind::SignedInteger | TypedValueKind::TimestampMillis => {
-            decode_integers(kind, presence, rows, present, data)?
-        }
+        TypedValueKind::SignedInteger
+        | TypedValueKind::UnsignedInteger
+        | TypedValueKind::TimestampMillis => decode_integers(kind, presence, rows, present, data)?,
         TypedValueKind::FiniteFloat => decode_floats(presence, rows, present, data)?,
         TypedValueKind::Utf8String | TypedValueKind::ResourceReference => {
             decode_strings(kind, presence, rows, present, data, limits)?
@@ -352,6 +352,13 @@ fn encode_integers(
         let value = match (kind, value) {
             (TypedValueKind::SignedInteger, TypedColumnValue::SignedInteger(value))
             | (TypedValueKind::TimestampMillis, TypedColumnValue::TimestampMillis(value)) => *value,
+            (TypedValueKind::UnsignedInteger, TypedColumnValue::UnsignedInteger(value)) => {
+                data.extend_from_slice(&value.to_be_bytes());
+                bounds = Some(bounds.map_or((*value, *value), |(min, max)| {
+                    (min.min(*value), max.max(*value))
+                }));
+                continue;
+            }
             _ => unreachable!("validated typed integer kind"),
         };
         let ordered = ordered_i64(value);
@@ -388,11 +395,12 @@ fn decode_integers(
     for row in 0..rows {
         if present_at(presence, row) {
             let ordered = u64::from_be_bytes(data[cursor..cursor + 8].try_into().unwrap());
-            let value = (ordered ^ (1_u64 << 63)) as i64;
+            let signed = (ordered ^ (1_u64 << 63)) as i64;
             cursor += 8;
             values.push(Some(match kind {
-                TypedValueKind::SignedInteger => TypedColumnValue::SignedInteger(value),
-                TypedValueKind::TimestampMillis => TypedColumnValue::TimestampMillis(value),
+                TypedValueKind::SignedInteger => TypedColumnValue::SignedInteger(signed),
+                TypedValueKind::TimestampMillis => TypedColumnValue::TimestampMillis(signed),
+                TypedValueKind::UnsignedInteger => TypedColumnValue::UnsignedInteger(ordered),
                 _ => unreachable!("typed integer decoder kind"),
             }));
         } else {
@@ -628,6 +636,7 @@ fn validate_stat_bounds(
     let lengths_valid = match kind {
         TypedValueKind::Boolean => minimum.len() == 1 && maximum.len() == 1,
         TypedValueKind::SignedInteger
+        | TypedValueKind::UnsignedInteger
         | TypedValueKind::TimestampMillis
         | TypedValueKind::FiniteFloat => minimum.len() == 8 && maximum.len() == 8,
         TypedValueKind::Utf8String | TypedValueKind::ResourceReference => {
@@ -660,6 +669,7 @@ fn encoded_value(value: &TypedColumnValue) -> Vec<u8> {
         TypedColumnValue::SignedInteger(value) | TypedColumnValue::TimestampMillis(value) => {
             ordered_i64(*value).to_be_bytes().to_vec()
         }
+        TypedColumnValue::UnsignedInteger(value) => value.to_be_bytes().to_vec(),
         TypedColumnValue::FiniteFloat(value) => value.ordered_bits().to_be_bytes().to_vec(),
         TypedColumnValue::Utf8String(value) | TypedColumnValue::ResourceReference(value) => {
             value.as_bytes().to_vec()
@@ -789,6 +799,14 @@ mod tests {
                 Some(TypedColumnValue::TimestampMillis(-1)),
                 None,
                 Some(TypedColumnValue::TimestampMillis(1)),
+            ],
+        );
+        round_trip(
+            TypedValueKind::UnsignedInteger,
+            vec![
+                Some(TypedColumnValue::UnsignedInteger(0)),
+                None,
+                Some(TypedColumnValue::UnsignedInteger(u64::MAX)),
             ],
         );
         round_trip(

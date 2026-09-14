@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 
+use crate::typed::TypedProjectionRegistry;
 use cognivium_common::{Result, StableError};
 use cognivium_membership::{FilterAlgorithm, FilterRegistry};
 use cognivium_page_codec::{
@@ -44,6 +45,7 @@ pub struct ColumnCodecRegistry {
     codecs: BTreeMap<u16, Arc<dyn ColumnCodec>>,
     filters: FilterRegistry,
     page_codecs: PageCodecRuntime,
+    typed_projections: TypedProjectionRegistry,
 }
 
 impl Default for ColumnCodecRegistry {
@@ -52,6 +54,7 @@ impl Default for ColumnCodecRegistry {
             codecs: BTreeMap::new(),
             filters: FilterRegistry::default(),
             page_codecs: PageCodecRuntime::isolated(Arc::new(PageCodecRegistry::new())),
+            typed_projections: TypedProjectionRegistry::new(),
         }
     }
 }
@@ -114,6 +117,14 @@ impl ColumnCodecRegistry {
 
     pub fn page_codec_runtime(&self) -> &PageCodecRuntime {
         &self.page_codecs
+    }
+
+    pub fn typed_projections(&self) -> &TypedProjectionRegistry {
+        &self.typed_projections
+    }
+
+    pub fn typed_projections_mut(&mut self) -> &mut TypedProjectionRegistry {
+        &mut self.typed_projections
     }
 
     pub fn register(&mut self, codec: Arc<dyn ColumnCodec>) -> Result<()> {

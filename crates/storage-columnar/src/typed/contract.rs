@@ -34,6 +34,7 @@ pub enum TypedValueKind {
     TimestampMillis = 4,
     Utf8String = 5,
     ResourceReference = 6,
+    UnsignedInteger = 7,
 }
 
 impl TypedValueKind {
@@ -45,6 +46,7 @@ impl TypedValueKind {
             4 => Ok(Self::TimestampMillis),
             5 => Ok(Self::Utf8String),
             6 => Ok(Self::ResourceReference),
+            7 => Ok(Self::UnsignedInteger),
             _ => Err(corrupt("typed column value kind is unsupported")),
         }
     }
@@ -110,6 +112,7 @@ pub enum TypedColumnValue {
     TimestampMillis(i64),
     Utf8String(String),
     ResourceReference(String),
+    UnsignedInteger(u64),
 }
 
 impl TypedColumnValue {
@@ -121,6 +124,7 @@ impl TypedColumnValue {
             Self::TimestampMillis(_) => TypedValueKind::TimestampMillis,
             Self::Utf8String(_) => TypedValueKind::Utf8String,
             Self::ResourceReference(_) => TypedValueKind::ResourceReference,
+            Self::UnsignedInteger(_) => TypedValueKind::UnsignedInteger,
         }
     }
 
@@ -128,7 +132,10 @@ impl TypedColumnValue {
         match self {
             Self::Utf8String(value) | Self::ResourceReference(value) => value.len(),
             Self::Boolean(_) => 1,
-            Self::SignedInteger(_) | Self::FiniteFloat(_) | Self::TimestampMillis(_) => 8,
+            Self::SignedInteger(_)
+            | Self::FiniteFloat(_)
+            | Self::TimestampMillis(_)
+            | Self::UnsignedInteger(_) => 8,
         }
     }
 }

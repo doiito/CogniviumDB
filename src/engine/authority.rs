@@ -14,6 +14,7 @@ mod read;
 mod repository;
 #[cfg(test)]
 mod tests;
+mod typed;
 mod write;
 
 pub(in crate::engine) use format::ProjectionSourceDigest as AuthorityProjectionSourceDigest;
@@ -24,6 +25,7 @@ pub(super) use repository::{
     AuthorityClaimVisitor, AuthorityDurableRecordVisitor, AuthorityEvidenceVisitor,
     AuthorityReadSnapshot, AuthorityRepository, AuthorityResourceVisitor,
 };
+pub(super) use typed::register_authority_typed_columns;
 pub(super) use write::append_projection;
 
 impl Database {
