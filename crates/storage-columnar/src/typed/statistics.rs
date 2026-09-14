@@ -134,8 +134,11 @@ pub(crate) fn encode_projection_statistics<'a>(
             .is_some_and(|(minimum, maximum)| {
                 minimum.len() <= MAX_BOUND_BYTES && maximum.len() <= MAX_BOUND_BYTES
             });
-        let minimum = keep_bounds.then_some(field.minimum.unwrap());
-        let maximum = keep_bounds.then_some(field.maximum.unwrap());
+        let (minimum, maximum) = if keep_bounds {
+            (field.minimum, field.maximum)
+        } else {
+            (None, None)
+        };
         data_bytes = data_bytes
             .checked_add(minimum.map_or(0, <[u8]>::len))
             .and_then(|bytes| bytes.checked_add(maximum.map_or(0, <[u8]>::len)))
@@ -714,6 +717,18 @@ mod tests {
             decoded.fields[0].statistics.maximum,
             Some(TypedColumnValue::Utf8String(String::new()))
         );
+        validate_statistics_against_pack(&decoded, &pack).unwrap();
+    }
+
+    #[test]
+    fn all_null_column_has_counts_without_bounds() {
+        let values = vec![None, None, None];
+        let (bytes, pack) = artifacts(&values, TypedValueKind::UnsignedInteger);
+        let decoded = decode_projection_statistics(&bytes, 10, 10, 1_000_000).unwrap();
+        assert_eq!(decoded.fields[0].statistics.present, 0);
+        assert_eq!(decoded.fields[0].statistics.null_count(), values.len());
+        assert_eq!(decoded.fields[0].statistics.minimum, None);
+        assert_eq!(decoded.fields[0].statistics.maximum, None);
         validate_statistics_against_pack(&decoded, &pack).unwrap();
     }
 
