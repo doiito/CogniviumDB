@@ -2204,19 +2204,37 @@ mod tests {
         assert_eq!(projected.receipt.groups_considered, 1);
         assert_eq!(projected.receipt.groups_projected, 1);
         assert_eq!(projected.receipt.groups_requiring_fallback, 0);
-        assert_eq!(projected.receipt.pack_read_calls, 3);
-        assert_eq!(projected.receipt.directory_read_calls, 2);
+        assert_eq!(projected.receipt.coalesced_pack_groups, 1);
+        assert_eq!(projected.receipt.fragmented_pack_groups, 0);
+        assert_eq!(projected.receipt.pack_read_calls, 1);
+        assert_eq!(projected.receipt.directory_read_calls, 1);
         assert_eq!(projected.receipt.value_read_calls, 1);
         assert_eq!(projected.receipt.legacy_full_pack_groups, 0);
         assert!(projected.receipt.value_read_bytes > 0);
         assert!(projected.receipt.pack_read_bytes < stats.typed_projection_encoded_bytes as u64);
         assert!(projected.receipt.maximum_decode_admitted_bytes > 0);
-        assert_eq!(projected.receipt.source.resident_calls, 3);
+        assert_eq!(projected.receipt.source.resident_calls, 1);
         assert_eq!(projected.receipt.source.source_calls, 0);
         assert_eq!(
             projected.groups[0].state,
             TypedColumnGroupState::Projected(vec![Some(TypedColumnValue::UnsignedInteger(32))])
         );
+        let mut fragmented_limits = limits.clone();
+        fragmented_limits.payload_page_bytes = 128;
+        fragmented_limits.max_read_extent_bytes = 128;
+        let fragmented_reader = SegmentReader::open_with_codec_registry(
+            bytes.clone(),
+            fragmented_limits,
+            codecs.clone(),
+        )
+        .unwrap();
+        let fragmented = fragmented_reader
+            .read_typed_physical_column(&selection)
+            .unwrap();
+        assert_eq!(fragmented.groups, projected.groups);
+        assert_eq!(fragmented.receipt.coalesced_pack_groups, 0);
+        assert_eq!(fragmented.receipt.fragmented_pack_groups, 1);
+        assert_eq!(fragmented.receipt.pack_read_calls, 3);
         assert_eq!(
             reader.cache_usage().unwrap().lazy_decode_memory.used as u64,
             projected.receipt.maximum_decode_admitted_bytes
@@ -2275,8 +2293,9 @@ mod tests {
         assert_eq!(reader.all_rows().unwrap(), vec![row()]);
         assert!(bytes.windows(8).any(|window| window == b"CVTPPK01"));
 
-        // A non-resident source proves that the narrow read performs exactly
-        // header + directory tail + selected extent backend I/O.
+        // A non-resident source proves that a small pack is fetched by one
+        // governed backend read while retaining logical directory/value
+        // accounting.
         let source = Arc::new(CountingTypedSource::new(bytes.clone()));
         let before = source.usage();
         let file_reader = SegmentReader::open_source_region_with_cache_and_codecs(
@@ -2303,7 +2322,7 @@ mod tests {
             file_projection.receipt.pack_read_bytes < stats.typed_projection_encoded_bytes as u64
         );
 
-        let directory_bytes = file_projection.receipt.directory_read_bytes as usize;
+        let pack_bytes = file_projection.receipt.pack_read_bytes as usize;
         let decode_bytes = file_projection.receipt.maximum_decode_admitted_bytes as usize;
         drop(file_projection);
 
@@ -2319,7 +2338,7 @@ mod tests {
         )
         .unwrap();
         let after_rejection_open = rejection_source.usage();
-        let available = directory_bytes + decode_bytes - 1;
+        let available = pack_bytes + decode_bytes - 1;
         let competing = parent.reserve(parent_limit - available).unwrap();
         let error = rejection_reader
             .read_typed_physical_column(&selection)
@@ -2328,11 +2347,11 @@ mod tests {
         let after_rejection = rejection_source.usage();
         assert_eq!(
             after_rejection.read_calls - after_rejection_open.read_calls,
-            2
+            1
         );
         assert_eq!(
             after_rejection.read_bytes - after_rejection_open.read_bytes,
-            directory_bytes as u64
+            pack_bytes as u64
         );
         drop(competing);
         assert_eq!(parent.usage().used, 0);

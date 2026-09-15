@@ -5,6 +5,7 @@ mod encoding;
 mod format;
 mod predicate;
 mod read;
+mod read_strategy;
 mod registry;
 mod scan;
 mod statistics;

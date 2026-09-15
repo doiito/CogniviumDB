@@ -594,6 +594,13 @@ fn index_failure_routes_to_fixed_paged_typed_authority_before_resident_scan() {
     assert!(typed.pages >= 2);
     assert!(typed.eligible_bases > 0);
     assert_eq!(typed.matched_winners, 300);
+    assert!(typed.typed_pack_coalesced_groups > 0);
+    assert_eq!(typed.typed_pack_fragmented_groups, 0);
+    assert_eq!(
+        typed.typed_pack_read_calls,
+        typed.typed_pack_coalesced_groups
+    );
+    assert!(typed.typed_pack_coalesced_extra_read_bytes > 0);
     assert!(typed.candidate_source.source_calls > 0);
     assert!(typed.authority_point_batch_calls > 0);
     assert!(typed.authority_source.resident_calls + typed.authority_source.source_calls > 0);

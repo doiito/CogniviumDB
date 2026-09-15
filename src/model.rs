@@ -809,6 +809,16 @@ pub struct StorageTypedScanTrace {
     pub typed_statistics_read_bytes: u64,
     pub typed_value_read_calls: u64,
     pub typed_value_read_bytes: u64,
+    #[serde(default)]
+    pub typed_pack_read_calls: u64,
+    #[serde(default)]
+    pub typed_pack_read_bytes: u64,
+    #[serde(default)]
+    pub typed_pack_coalesced_groups: u64,
+    #[serde(default)]
+    pub typed_pack_fragmented_groups: u64,
+    #[serde(default)]
+    pub typed_pack_coalesced_extra_read_bytes: u64,
     pub authority_header_read_calls: u64,
     pub authority_header_read_bytes: u64,
     #[serde(default)]

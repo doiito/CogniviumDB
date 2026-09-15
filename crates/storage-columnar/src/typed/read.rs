@@ -101,6 +101,9 @@ pub struct TypedColumnReadReceipt {
     pub groups_considered: u64,
     pub groups_projected: u64,
     pub groups_requiring_fallback: u64,
+    pub coalesced_pack_groups: u64,
+    pub fragmented_pack_groups: u64,
+    pub coalesced_extra_read_bytes: u64,
     pub pack_read_calls: u64,
     pub pack_read_bytes: u64,
     pub directory_read_calls: u64,
@@ -185,123 +188,155 @@ pub(crate) fn read_physical_column(
                     .map_err(|_| corrupt("typed projection source offset exceeds u64"))?,
             )
             .ok_or_else(|| corrupt("typed projection source offset overflows"))?;
-        let header =
-            read_source_bytes_governed_observed(source, physical, HEADER_BYTES, memory, &observer)
-                .map_err(columnar_source_error)?;
-        record_directory_read(&mut receipt, HEADER_BYTES);
-        let prefix_len = projection_directory_prefix_len(
-            &header,
+        let coalesced = super::read_strategy::read_coalesced_pack(
+            source,
+            physical,
             location.range.len(),
-            group.row_count,
-            super::MAX_TYPED_FIELDS,
-            limits.max_column_bytes,
+            limits,
+            memory,
+            &observer,
         )?;
-        let prefix = read_source_bytes_governed_with_prefix_observed(
-            source, physical, prefix_len, &header, memory, &observer,
-        )
-        .map_err(columnar_source_error)?;
-        record_directory_read(&mut receipt, prefix_len - HEADER_BYTES);
-        drop(header);
-        let directory = decode_projection_directory(
-            &prefix,
-            location.range.len(),
-            group.row_count,
-            super::MAX_TYPED_FIELDS,
-            limits.max_column_bytes,
-        )?;
-        if directory.rows != group.row_count {
-            return Err(corrupt(
-                "typed projection directory row count is inconsistent",
-            ));
-        }
-        let (column, reservation) = match directory.version {
-            ProjectionPackVersion::LegacyV1 => {
-                let bytes = read_source_bytes_governed_with_prefix_observed(
-                    source,
-                    physical,
-                    location.range.len(),
-                    &prefix,
-                    memory,
-                    &observer,
-                )
-                .map_err(columnar_source_error)?;
-                record_legacy_pack_read(
-                    &mut receipt,
-                    location.range.len(),
-                    location.range.len() - prefix_len,
-                );
-                drop(prefix);
-                if cognivium_common::checksum::hash(&bytes) != location.crc32 {
-                    return Err(corrupt("typed projection outer checksum is invalid"));
-                }
-                let decoded_bound = projection_pack_decode_memory_bound(
-                    &bytes,
-                    group.row_count,
-                    super::MAX_TYPED_FIELDS,
-                    limits.max_column_bytes,
-                )?;
-                let reservation = reserve_decode(memory, &mut receipt, decoded_bound)?;
-                let decoded = decode_projection_pack(
-                    &bytes,
-                    group.row_count,
-                    super::MAX_TYPED_FIELDS,
-                    limits.max_column_bytes,
-                )?;
-                let Some(column) = decoded.columns.into_iter().find(|column| {
-                    column.schema_id == selection.schema_id
-                        && column.schema_version == selection.schema_version
-                        && column.field_id == selection.field_id
-                }) else {
-                    push_fallback(&mut output, &mut receipt, group);
-                    continue;
-                };
-                (column, reservation)
+        let (column, reservation) = if let Some(bytes) = coalesced {
+            receipt.coalesced_pack_groups = receipt.coalesced_pack_groups.saturating_add(1);
+            let Some(decoded) = decode_coalesced_pack(
+                &bytes,
+                location,
+                group,
+                limits,
+                memory,
+                &mut receipt,
+                selection,
+            )?
+            else {
+                push_fallback(&mut output, &mut receipt, group);
+                continue;
+            };
+            decoded
+        } else {
+            receipt.fragmented_pack_groups = receipt.fragmented_pack_groups.saturating_add(1);
+            let header = read_source_bytes_governed_observed(
+                source,
+                physical,
+                HEADER_BYTES,
+                memory,
+                &observer,
+            )
+            .map_err(columnar_source_error)?;
+            record_directory_read(&mut receipt, HEADER_BYTES);
+            let prefix_len = projection_directory_prefix_len(
+                &header,
+                location.range.len(),
+                group.row_count,
+                super::MAX_TYPED_FIELDS,
+                limits.max_column_bytes,
+            )?;
+            let prefix = read_source_bytes_governed_with_prefix_observed(
+                source, physical, prefix_len, &header, memory, &observer,
+            )
+            .map_err(columnar_source_error)?;
+            record_directory_read(&mut receipt, prefix_len - HEADER_BYTES);
+            drop(header);
+            let directory = decode_projection_directory(
+                &prefix,
+                location.range.len(),
+                group.row_count,
+                super::MAX_TYPED_FIELDS,
+                limits.max_column_bytes,
+            )?;
+            if directory.rows != group.row_count {
+                return Err(corrupt(
+                    "typed projection directory row count is inconsistent",
+                ));
             }
-            ProjectionPackVersion::SelectiveV2 => {
-                let Some(entry) = directory.entries.iter().find(|entry| {
-                    entry.schema_id == selection.schema_id
-                        && entry.schema_version == selection.schema_version
-                        && entry.field_id == selection.field_id
-                }) else {
-                    push_fallback(&mut output, &mut receipt, group);
-                    continue;
-                };
-                validate_selection_identity(entry, selection)?;
-                let decoded_bound = projection_column_decode_memory_bound(
-                    entry,
-                    directory.rows,
-                    limits.max_column_bytes,
-                )?;
-                let reservation = reserve_decode(memory, &mut receipt, decoded_bound)?;
-                let value_offset = physical
-                    .checked_add(
-                        u64::try_from(entry.offset)
-                            .map_err(|_| corrupt("typed value source offset exceeds u64"))?,
+            match directory.version {
+                ProjectionPackVersion::LegacyV1 => {
+                    let bytes = read_source_bytes_governed_with_prefix_observed(
+                        source,
+                        physical,
+                        location.range.len(),
+                        &prefix,
+                        memory,
+                        &observer,
                     )
-                    .ok_or_else(|| corrupt("typed value source offset overflows"))?;
-                let encoded = read_source_bytes_governed_observed(
-                    source,
-                    value_offset,
-                    entry.length,
-                    memory,
-                    &observer,
-                )
-                .map_err(columnar_source_error)?;
-                receipt.value_read_calls = receipt.value_read_calls.saturating_add(1);
-                receipt.value_read_bytes = receipt
-                    .value_read_bytes
-                    .saturating_add(u64::try_from(entry.length).unwrap_or(u64::MAX));
-                receipt.pack_read_calls = receipt.pack_read_calls.saturating_add(1);
-                receipt.pack_read_bytes = receipt
-                    .pack_read_bytes
-                    .saturating_add(u64::try_from(entry.length).unwrap_or(u64::MAX));
-                let column = decode_projection_column(
-                    entry,
-                    &encoded,
-                    directory.rows,
-                    limits.max_column_bytes,
-                )?;
-                (column, reservation)
+                    .map_err(columnar_source_error)?;
+                    record_legacy_pack_read(
+                        &mut receipt,
+                        location.range.len(),
+                        location.range.len() - prefix_len,
+                    );
+                    drop(prefix);
+                    if cognivium_common::checksum::hash(&bytes) != location.crc32 {
+                        return Err(corrupt("typed projection outer checksum is invalid"));
+                    }
+                    let decoded_bound = projection_pack_decode_memory_bound(
+                        &bytes,
+                        group.row_count,
+                        super::MAX_TYPED_FIELDS,
+                        limits.max_column_bytes,
+                    )?;
+                    let reservation = reserve_decode(memory, &mut receipt, decoded_bound)?;
+                    let decoded = decode_projection_pack(
+                        &bytes,
+                        group.row_count,
+                        super::MAX_TYPED_FIELDS,
+                        limits.max_column_bytes,
+                    )?;
+                    let Some(column) = decoded.columns.into_iter().find(|column| {
+                        column.schema_id == selection.schema_id
+                            && column.schema_version == selection.schema_version
+                            && column.field_id == selection.field_id
+                    }) else {
+                        push_fallback(&mut output, &mut receipt, group);
+                        continue;
+                    };
+                    (column, reservation)
+                }
+                ProjectionPackVersion::SelectiveV2 => {
+                    let Some(entry) = directory.entries.iter().find(|entry| {
+                        entry.schema_id == selection.schema_id
+                            && entry.schema_version == selection.schema_version
+                            && entry.field_id == selection.field_id
+                    }) else {
+                        push_fallback(&mut output, &mut receipt, group);
+                        continue;
+                    };
+                    validate_selection_identity(entry, selection)?;
+                    let decoded_bound = projection_column_decode_memory_bound(
+                        entry,
+                        directory.rows,
+                        limits.max_column_bytes,
+                    )?;
+                    let reservation = reserve_decode(memory, &mut receipt, decoded_bound)?;
+                    let value_offset = physical
+                        .checked_add(
+                            u64::try_from(entry.offset)
+                                .map_err(|_| corrupt("typed value source offset exceeds u64"))?,
+                        )
+                        .ok_or_else(|| corrupt("typed value source offset overflows"))?;
+                    let encoded = read_source_bytes_governed_observed(
+                        source,
+                        value_offset,
+                        entry.length,
+                        memory,
+                        &observer,
+                    )
+                    .map_err(columnar_source_error)?;
+                    receipt.value_read_calls = receipt.value_read_calls.saturating_add(1);
+                    receipt.value_read_bytes = receipt
+                        .value_read_bytes
+                        .saturating_add(u64::try_from(entry.length).unwrap_or(u64::MAX));
+                    receipt.pack_read_calls = receipt.pack_read_calls.saturating_add(1);
+                    receipt.pack_read_bytes = receipt
+                        .pack_read_bytes
+                        .saturating_add(u64::try_from(entry.length).unwrap_or(u64::MAX));
+                    let column = decode_projection_column(
+                        entry,
+                        &encoded,
+                        directory.rows,
+                        limits.max_column_bytes,
+                    )?;
+                    (column, reservation)
+                }
             }
         };
         validate_decoded_column(&column, selection, group.row_count)?;
@@ -322,6 +357,126 @@ pub(crate) fn read_physical_column(
         receipt,
         _decode_memory: decode_memory,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_coalesced_pack(
+    bytes: &[u8],
+    location: &crate::model::V3ColumnLocation,
+    group: &GroupMetadata,
+    limits: &ColumnarLimits,
+    memory: &ReadMemoryPool,
+    receipt: &mut TypedColumnReadReceipt,
+    selection: &TypedColumnSelection,
+) -> Result<Option<(super::format::DecodedProjectionColumn, MemoryReservation)>> {
+    if bytes.len() != location.range.len() {
+        return Err(corrupt("typed projection coalesced read is truncated"));
+    }
+    let header = bytes
+        .get(..HEADER_BYTES)
+        .ok_or_else(|| corrupt("typed projection header is truncated"))?;
+    let prefix_len = projection_directory_prefix_len(
+        header,
+        bytes.len(),
+        group.row_count,
+        super::MAX_TYPED_FIELDS,
+        limits.max_column_bytes,
+    )?;
+    let prefix = bytes
+        .get(..prefix_len)
+        .ok_or_else(|| corrupt("typed projection directory is truncated"))?;
+    let directory = decode_projection_directory(
+        prefix,
+        bytes.len(),
+        group.row_count,
+        super::MAX_TYPED_FIELDS,
+        limits.max_column_bytes,
+    )?;
+    if directory.rows != group.row_count {
+        return Err(corrupt(
+            "typed projection directory row count is inconsistent",
+        ));
+    }
+    receipt.directory_read_calls = receipt.directory_read_calls.saturating_add(1);
+    receipt.directory_read_bytes = receipt
+        .directory_read_bytes
+        .saturating_add(u64::try_from(prefix_len).unwrap_or(u64::MAX));
+    receipt.pack_read_calls = receipt.pack_read_calls.saturating_add(1);
+    receipt.pack_read_bytes = receipt
+        .pack_read_bytes
+        .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+
+    match directory.version {
+        ProjectionPackVersion::LegacyV1 => {
+            if cognivium_common::checksum::hash(bytes) != location.crc32 {
+                return Err(corrupt("typed projection outer checksum is invalid"));
+            }
+            receipt.legacy_full_pack_groups = receipt.legacy_full_pack_groups.saturating_add(1);
+            receipt.legacy_full_pack_bytes = receipt
+                .legacy_full_pack_bytes
+                .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+            let decoded_bound = projection_pack_decode_memory_bound(
+                bytes,
+                group.row_count,
+                super::MAX_TYPED_FIELDS,
+                limits.max_column_bytes,
+            )?;
+            let reservation = reserve_decode(memory, receipt, decoded_bound)?;
+            let decoded = decode_projection_pack(
+                bytes,
+                group.row_count,
+                super::MAX_TYPED_FIELDS,
+                limits.max_column_bytes,
+            )?;
+            Ok(decoded
+                .columns
+                .into_iter()
+                .find(|column| {
+                    column.schema_id == selection.schema_id
+                        && column.schema_version == selection.schema_version
+                        && column.field_id == selection.field_id
+                })
+                .map(|column| (column, reservation)))
+        }
+        ProjectionPackVersion::SelectiveV2 => {
+            let Some(entry) = directory.entries.iter().find(|entry| {
+                entry.schema_id == selection.schema_id
+                    && entry.schema_version == selection.schema_version
+                    && entry.field_id == selection.field_id
+            }) else {
+                receipt.coalesced_extra_read_bytes =
+                    receipt.coalesced_extra_read_bytes.saturating_add(
+                        u64::try_from(bytes.len().saturating_sub(prefix_len)).unwrap_or(u64::MAX),
+                    );
+                return Ok(None);
+            };
+            validate_selection_identity(entry, selection)?;
+            let end = entry
+                .offset
+                .checked_add(entry.length)
+                .ok_or_else(|| corrupt("typed value range overflows"))?;
+            let encoded = bytes
+                .get(entry.offset..end)
+                .ok_or_else(|| corrupt("typed value is outside its coalesced pack"))?;
+            receipt.value_read_calls = receipt.value_read_calls.saturating_add(1);
+            receipt.value_read_bytes = receipt
+                .value_read_bytes
+                .saturating_add(u64::try_from(entry.length).unwrap_or(u64::MAX));
+            let useful = prefix_len.saturating_add(entry.length);
+            receipt.coalesced_extra_read_bytes = receipt.coalesced_extra_read_bytes.saturating_add(
+                u64::try_from(bytes.len().saturating_sub(useful)).unwrap_or(u64::MAX),
+            );
+            let decoded_bound = projection_column_decode_memory_bound(
+                entry,
+                directory.rows,
+                limits.max_column_bytes,
+            )?;
+            let reservation = reserve_decode(memory, receipt, decoded_bound)?;
+            let column =
+                decode_projection_column(entry, encoded, directory.rows, limits.max_column_bytes)?;
+            Ok(Some((column, reservation)))
+        }
+    }
 }
 
 fn record_directory_read(receipt: &mut TypedColumnReadReceipt, bytes: usize) {

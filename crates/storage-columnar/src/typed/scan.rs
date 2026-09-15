@@ -321,6 +321,15 @@ fn merge_column_receipt(target: &mut TypedColumnReadReceipt, source: TypedColumn
     target.groups_requiring_fallback = target
         .groups_requiring_fallback
         .saturating_add(source.groups_requiring_fallback);
+    target.coalesced_pack_groups = target
+        .coalesced_pack_groups
+        .saturating_add(source.coalesced_pack_groups);
+    target.fragmented_pack_groups = target
+        .fragmented_pack_groups
+        .saturating_add(source.fragmented_pack_groups);
+    target.coalesced_extra_read_bytes = target
+        .coalesced_extra_read_bytes
+        .saturating_add(source.coalesced_extra_read_bytes);
     target.pack_read_calls = target
         .pack_read_calls
         .saturating_add(source.pack_read_calls);

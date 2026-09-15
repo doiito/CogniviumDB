@@ -75,6 +75,11 @@ pub struct TypedSnapshotScanReceipt {
     pub typed_statistics_read_bytes: u64,
     pub typed_value_read_calls: u64,
     pub typed_value_read_bytes: u64,
+    pub typed_pack_read_calls: u64,
+    pub typed_pack_read_bytes: u64,
+    pub typed_pack_coalesced_groups: u64,
+    pub typed_pack_fragmented_groups: u64,
+    pub typed_pack_coalesced_extra_read_bytes: u64,
     pub authority_header_read_calls: u64,
     pub authority_header_read_bytes: u64,
     pub cursor_skipped_file_groups: u64,
@@ -135,6 +140,11 @@ impl TypedSnapshotScanReceipt {
             typed_statistics_read_bytes,
             typed_value_read_calls,
             typed_value_read_bytes,
+            typed_pack_read_calls,
+            typed_pack_read_bytes,
+            typed_pack_coalesced_groups,
+            typed_pack_fragmented_groups,
+            typed_pack_coalesced_extra_read_bytes,
             authority_header_read_calls,
             authority_header_read_bytes,
             cursor_skipped_file_groups,
@@ -205,6 +215,21 @@ impl TypedSnapshotScanReceipt {
         self.typed_value_read_bytes = self
             .typed_value_read_bytes
             .saturating_add(predicate.value.value_read_bytes);
+        self.typed_pack_read_calls = self
+            .typed_pack_read_calls
+            .saturating_add(predicate.value.pack_read_calls);
+        self.typed_pack_read_bytes = self
+            .typed_pack_read_bytes
+            .saturating_add(predicate.value.pack_read_bytes);
+        self.typed_pack_coalesced_groups = self
+            .typed_pack_coalesced_groups
+            .saturating_add(predicate.value.coalesced_pack_groups);
+        self.typed_pack_fragmented_groups = self
+            .typed_pack_fragmented_groups
+            .saturating_add(predicate.value.fragmented_pack_groups);
+        self.typed_pack_coalesced_extra_read_bytes = self
+            .typed_pack_coalesced_extra_read_bytes
+            .saturating_add(predicate.value.coalesced_extra_read_bytes);
         self.physical_candidates = self
             .physical_candidates
             .saturating_add(receipt.physical_candidates);
@@ -317,6 +342,11 @@ mod tests {
             pages: 1,
             continuation_pages: 1,
             physical_candidates: 7,
+            typed_pack_read_calls: 4,
+            typed_pack_read_bytes: 400,
+            typed_pack_coalesced_groups: 3,
+            typed_pack_fragmented_groups: 1,
+            typed_pack_coalesced_extra_read_bytes: 40,
             candidate_admitted_bytes: 100,
             result_bytes: 31,
             has_more: true,
@@ -342,6 +372,11 @@ mod tests {
         total.saturating_merge_page(TypedSnapshotScanReceipt {
             pages: 1,
             physical_candidates: 5,
+            typed_pack_read_calls: 6,
+            typed_pack_read_bytes: 600,
+            typed_pack_coalesced_groups: 5,
+            typed_pack_fragmented_groups: 1,
+            typed_pack_coalesced_extra_read_bytes: 60,
             candidate_admitted_bytes: 80,
             result_bytes: 11,
             has_more: false,
@@ -363,6 +398,11 @@ mod tests {
         assert_eq!(total.pages, 2);
         assert_eq!(total.continuation_pages, 1);
         assert_eq!(total.physical_candidates, 12);
+        assert_eq!(total.typed_pack_read_calls, 10);
+        assert_eq!(total.typed_pack_read_bytes, 1_000);
+        assert_eq!(total.typed_pack_coalesced_groups, 8);
+        assert_eq!(total.typed_pack_fragmented_groups, 2);
+        assert_eq!(total.typed_pack_coalesced_extra_read_bytes, 100);
         assert_eq!(total.candidate_admitted_bytes, 100);
         assert_eq!(total.result_bytes, 31);
         assert!(!total.has_more);
