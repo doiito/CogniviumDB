@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cognivium_common::{MemoryReservation, ResourceBudget, Result, StableError};
+use cognivium_graph_analytics_api::{GraphAnalyticsQuery, GraphAnalyticsResponse};
 use cognivium_index_api::memory::{
     INDEX_OWNER_OVERHEAD_V1, IndexMemoryEstimate, artifact_file_map_memory_bytes, checked_add,
     to_usize,
@@ -249,6 +250,19 @@ impl Index for GovernedMutableIndex {
     fn verify(&self) -> Result<()> {
         self.ensure_healthy()?;
         self.inner.verify()
+    }
+
+    fn stale_since(&self) -> Option<cognivium_types::CommitSeq> {
+        self.inner.stale_since()
+    }
+
+    fn graph_analytics(
+        &self,
+        query: &GraphAnalyticsQuery,
+        budget: &mut ResourceBudget,
+    ) -> Result<GraphAnalyticsResponse> {
+        self.ensure_healthy()?;
+        self.inner.graph_analytics(query, budget)
     }
 
     fn scrub(&self, budget: &mut ResourceBudget) -> Result<IndexScrubReport> {

@@ -156,6 +156,7 @@ pub fn router_with_authorizer(
         .route("/v1/events/outbox", get(outbox))
         .route("/v1/events/outbox/ack", post(ack_outbox))
         .route("/v1/query", post(query_language))
+        .route("/v1/graph/analytics", post(graph_analytics))
         .route("/v1/indexes/generations", post(build_index_generation))
         .route("/v1/indexes/health", get(index_health))
         .route("/v1/indexes/maintenance/run", post(run_index_maintenance))
@@ -974,6 +975,14 @@ async fn query_language(
     Ok(response)
 }
 
+async fn graph_analytics(
+    State(state): State<AppState>,
+    auth: KnowledgeRead,
+    Json(request): Json<GraphAnalyticsReadRequest>,
+) -> Result<Json<cognivium_graph_analytics_api::GraphAnalyticsResponse>, ApiError> {
+    Ok(Json(state.db.graph_analytics(auth.tenant(), &request)?))
+}
+
 async fn build_index_generation(
     State(state): State<AppState>,
     auth: IndexManage,
@@ -1118,6 +1127,7 @@ impl IntoResponse for ApiError {
                 (StatusCode::BAD_REQUEST, "INVALID_REQUEST")
             }
             Error::Conflict(_) | Error::AlreadyOpen(_) => (StatusCode::CONFLICT, "CONFLICT"),
+            Error::CodedConflict { code, .. } => (StatusCode::CONFLICT, code.as_str()),
             Error::DeadlineExceeded => (StatusCode::REQUEST_TIMEOUT, "DEADLINE_EXCEEDED"),
             Error::Backpressure { code, .. } => (StatusCode::SERVICE_UNAVAILABLE, code.as_str()),
             Error::RecoveryRequired { code, .. } => {
@@ -1181,6 +1191,28 @@ mod tests {
             ApiKeys::parse("query-key=tenant-a|roles=reader|allow=query.execute").unwrap(),
             1024 * 1024,
         )
+    }
+
+    fn graph_observation(source: &str, destination: &str) -> ObservationInput {
+        ObservationInput {
+            subject: source.into(),
+            predicate: "related".into(),
+            object: TypedValue::Resource(destination.into()),
+            valid_from: 0,
+            valid_to: None,
+            confidence: 0.99,
+            evidence: EvidenceInput {
+                artifact_id: None,
+                artifact_uri: "urn:http:graph-analytics".into(),
+                content_hash: "sha256:http-graph-analytics".into(),
+                locator: "row:1".into(),
+                trust: 0.99,
+            },
+            text: format!("{source} related {destination}"),
+            embedding: Vec::new(),
+            context_hash: None,
+            attributes: BTreeMap::new(),
+        }
     }
 
     #[tokio::test]
@@ -1292,7 +1324,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
         let app = router(
-            db,
+            db.clone(),
             ApiKeys::parse("test-key=tenant-a").unwrap(),
             1024 * 1024,
         );
@@ -1307,6 +1339,90 @@ mod tests {
         );
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         assert!(std::str::from_utf8(&body).unwrap().contains("commitSeq"));
+    }
+
+    #[tokio::test]
+    async fn graph_analytics_build_activate_and_read_work_over_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        for (key, source, destination) in [
+            ("http-graph-a-b", "entity:a", "entity:b"),
+            ("http-graph-b-c", "entity:b", "entity:c"),
+            ("http-graph-c-a", "entity:c", "entity:a"),
+        ] {
+            db.ingest("tenant-a", key, graph_observation(source, destination))
+                .unwrap();
+        }
+        let app = router(
+            db.clone(),
+            ApiKeys::parse(
+                "admin-key=system|roles=operator|allow=index.manage+index.read,reader-key=tenant-a|roles=reader|allow=knowledge.read",
+            )
+            .unwrap(),
+            1024 * 1024,
+        );
+        let build = Request::builder()
+            .method("POST")
+            .uri("/v1/indexes/generations")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer admin-key")
+            .header("idempotency-key", "http-build-analytics")
+            .body(Body::from(
+                r#"{"index_id":"claim-graph-analytics","provider":"builtin.graph.analytics","config":{}}"#,
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(build).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+        let activate = Request::builder()
+            .method("POST")
+            .uri("/v1/indexes/claim-graph-analytics/activate")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer admin-key")
+            .header("idempotency-key", "http-activate-analytics")
+            .body(Body::from(r#"{"generation":2}"#))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(activate).await.unwrap().status(),
+            StatusCode::OK
+        );
+        let query = Request::builder()
+            .method("POST")
+            .uri("/v1/graph/analytics")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer reader-key")
+            .body(Body::from(
+                r#"{"job_id":"pagerank","limit":2,"expected_source_snapshot":3}"#,
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(query).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["result_generation"], 2);
+        assert_eq!(value["metadata"]["source_snapshot"], 3);
+        assert_eq!(value["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(value["next_offset"], 2);
+
+        db.ingest(
+            "tenant-a",
+            "http-graph-c-d",
+            graph_observation("entity:c", "entity:d"),
+        )
+        .unwrap();
+        let stale_query = Request::builder()
+            .method("POST")
+            .uri("/v1/graph/analytics")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer reader-key")
+            .body(Body::from(r#"{"job_id":"pagerank","limit":2}"#))
+            .unwrap();
+        let stale = app.oneshot(stale_query).await.unwrap();
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        let stale_body = to_bytes(stale.into_body(), 1024 * 1024).await.unwrap();
+        let stale_value: serde_json::Value = serde_json::from_slice(&stale_body).unwrap();
+        assert_eq!(stale_value["code"], "GRAPH_ANALYTICS_STALE");
     }
 
     #[tokio::test]

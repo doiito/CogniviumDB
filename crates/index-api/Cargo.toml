@@ -8,6 +8,7 @@ license = "Apache-2.0"
 [dependencies]
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
+cognivium-graph-analytics-api = { path = "../graph-analytics-api" }
 cognivium-scalar = { path = "../scalar" }
 cognivium-types = { path = "../types" }
 serde = { version = "1.0.229", features = ["derive"] }

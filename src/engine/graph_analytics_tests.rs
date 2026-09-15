@@ -1,0 +1,123 @@
+use super::*;
+
+fn input(source: &str, destination: &str) -> ObservationInput {
+    ObservationInput {
+        subject: source.into(),
+        predicate: "related".into(),
+        object: TypedValue::Resource(destination.into()),
+        valid_from: 0,
+        valid_to: None,
+        confidence: 0.99,
+        evidence: EvidenceInput {
+            artifact_id: None,
+            artifact_uri: "urn:analytics:test".into(),
+            content_hash: "sha256:analytics-test".into(),
+            locator: "row:1".into(),
+            trust: 0.99,
+        },
+        text: format!("{source} related {destination}"),
+        embedding: Vec::new(),
+        context_hash: None,
+        attributes: BTreeMap::new(),
+    }
+}
+
+fn read(job_id: &str, expected_source_snapshot: Option<u64>) -> GraphAnalyticsReadRequest {
+    GraphAnalyticsReadRequest {
+        job_id: job_id.into(),
+        offset: 0,
+        limit: 100,
+        expected_source_snapshot,
+    }
+}
+
+#[test]
+fn analytics_generation_invalidates_rebuilds_recovers_and_never_creates_claims() {
+    let directory = tempfile::tempdir().unwrap();
+    let backup_parent = tempfile::tempdir().unwrap();
+    let backup = backup_parent.path().join("analytics-backup");
+    let db = Database::open(test_config::bounded_database_fixture(directory.path())).unwrap();
+    for (key, source, destination) in [
+        ("analytics-a-b", "entity:a", "entity:b"),
+        ("analytics-b-c", "entity:b", "entity:c"),
+        ("analytics-c-a", "entity:c", "entity:a"),
+    ] {
+        db.ingest("tenant-a", key, input(source, destination))
+            .unwrap();
+    }
+    let claims_before = db.metrics().unwrap().claims;
+    let built = db
+        .build_index_generation(
+            "system",
+            "build-analytics-2",
+            &IndexBuildRequest {
+                index_id: "claim-graph-analytics".into(),
+                provider: "builtin.graph.analytics".into(),
+                config: serde_json::json!({}),
+            },
+        )
+        .unwrap();
+    assert_eq!(built.version, 2);
+    db.activate_index_generation(
+        "system",
+        "claim-graph-analytics",
+        "activate-analytics-2",
+        &IndexActivationRequest {
+            generation: 2,
+            expected_active_generation: None,
+        },
+    )
+    .unwrap();
+    let initial = db
+        .graph_analytics("tenant-a", &read("pagerank", Some(3)))
+        .unwrap();
+    assert_eq!(initial.rows.len(), 3);
+    assert_eq!(initial.result_generation, Generation(2));
+    assert_eq!(initial.metadata.source_generation, Generation(1));
+    assert_eq!(db.metrics().unwrap().claims, claims_before);
+
+    db.ingest("tenant-a", "analytics-c-d", input("entity:c", "entity:d"))
+        .unwrap();
+    let stale = db
+        .graph_analytics("tenant-a", &read("pagerank", None))
+        .unwrap_err();
+    assert!(stale.to_string().contains("GRAPH_ANALYTICS_STALE"));
+    let health = db.index_health("system").unwrap();
+    assert!(health.iter().any(|item| {
+        item.index_id == "claim-graph-analytics" && item.status == IndexHealthStatus::RebuildPending
+    }));
+    let maintenance = db.run_index_maintenance("system").unwrap();
+    assert!(maintenance.success);
+    assert_eq!(
+        maintenance.index_id.as_deref(),
+        Some("claim-graph-analytics")
+    );
+    let rebuilt = db
+        .graph_analytics("tenant-a", &read("pagerank", Some(6)))
+        .unwrap();
+    assert_eq!(rebuilt.rows.len(), 4);
+    assert_eq!(rebuilt.result_generation, Generation(3));
+    assert_eq!(db.metrics().unwrap().claims, claims_before + 1);
+
+    db.backup(&backup).unwrap();
+    drop(db);
+    let reopened = Database::open(test_config::bounded_database_fixture(directory.path())).unwrap();
+    assert_eq!(
+        reopened
+            .graph_analytics("tenant-a", &read("pagerank", Some(6)))
+            .unwrap()
+            .rows
+            .len(),
+        4
+    );
+    drop(reopened);
+    let restored = Database::open(test_config::bounded_database_fixture(&backup)).unwrap();
+    assert_eq!(
+        restored
+            .graph_analytics("tenant-a", &read("wcc", Some(6)))
+            .unwrap()
+            .rows
+            .len(),
+        4
+    );
+}

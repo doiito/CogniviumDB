@@ -21,6 +21,8 @@ pub enum Error {
     #[error("conflict: {0}")]
     Conflict(String),
     #[error("{code}: {message}")]
+    CodedConflict { code: String, message: String },
+    #[error("{code}: {message}")]
     Backpressure { code: String, message: String },
     #[error("{code}: {message}")]
     RecoveryRequired { code: String, message: String },

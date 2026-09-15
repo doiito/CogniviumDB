@@ -19,7 +19,11 @@ pub(super) fn sync_indexes(
     let mut failures = Vec::new();
     for ((index_id, generation), index) in indexes.iter() {
         let deltas = match index_id.as_str() {
-            "claim-current" | "claim-fulltext" | "claim-vector" | "claim-graph" => &claims,
+            "claim-current"
+            | "claim-fulltext"
+            | "claim-vector"
+            | "claim-graph"
+            | "claim-graph-analytics" => &claims,
             "resource-current" => &resources,
             "memory-fulltext" | "memory-temporal" => &memories,
             other => {
@@ -33,6 +37,12 @@ pub(super) fn sync_indexes(
                 index_id: index_id.clone(),
                 generation: *generation,
                 reason_code: error.code,
+            });
+        } else if let Some(stale_since) = index.stale_since() {
+            failures.push(IndexSyncFailure {
+                index_id: index_id.clone(),
+                generation: *generation,
+                reason_code: format!("GRAPH_ANALYTICS_STALE_AT_{}", stale_since.0),
             });
         }
     }

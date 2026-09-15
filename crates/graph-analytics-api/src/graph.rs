@@ -1,7 +1,8 @@
 use cognivium_common::{Result, StableError};
 use cognivium_types::{ResourceId, TenantId};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GraphVertex {
     pub tenant: TenantId,
     pub id: ResourceId,
@@ -10,7 +11,7 @@ pub struct GraphVertex {
 /// Immutable dense graph passed across the analytics SPI. Outgoing and incoming
 /// adjacency contain vertex ordinals. Parallel edges are represented by
 /// repeated ordinals and are therefore weighted by multiplicity.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GraphProjection {
     pub vertices: Vec<GraphVertex>,
     pub outgoing_offsets: Vec<u64>,
@@ -42,12 +43,24 @@ impl GraphProjection {
         if self.outgoing_neighbors.len() != self.incoming_neighbors.len() {
             return Err(invalid("incoming and outgoing edge counts differ"));
         }
-        let mut outgoing = self.outgoing_edges().collect::<Result<Vec<(u32, u32)>>>()?;
-        let mut incoming = self.incoming_edges().collect::<Result<Vec<(u32, u32)>>>()?;
-        outgoing.sort_unstable();
-        incoming.sort_unstable();
-        if outgoing != incoming {
-            return Err(invalid("incoming and outgoing adjacency disagree"));
+        for source in 0..vertex_count {
+            let source =
+                u32::try_from(source).map_err(|_| invalid("vertex ordinal exceeds u32"))?;
+            let outgoing = self.outgoing(source)?;
+            let mut cursor = 0;
+            while cursor < outgoing.len() {
+                let destination = outgoing[cursor];
+                let end = outgoing[cursor..]
+                    .partition_point(|value| *value == destination)
+                    .saturating_add(cursor);
+                let incoming = self.incoming(destination)?;
+                let first = incoming.partition_point(|value| *value < source);
+                let last = incoming.partition_point(|value| *value <= source);
+                if end.saturating_sub(cursor) != last.saturating_sub(first) {
+                    return Err(invalid("incoming and outgoing adjacency disagree"));
+                }
+                cursor = end;
+            }
         }
         Ok(())
     }
@@ -66,14 +79,6 @@ impl GraphProjection {
 
     pub fn incoming(&self, ordinal: u32) -> Result<&[u32]> {
         adjacency(&self.incoming_offsets, &self.incoming_neighbors, ordinal)
-    }
-
-    fn outgoing_edges(&self) -> impl Iterator<Item = Result<(u32, u32)>> + '_ {
-        adjacency_edges(&self.outgoing_offsets, &self.outgoing_neighbors, false)
-    }
-
-    fn incoming_edges(&self) -> impl Iterator<Item = Result<(u32, u32)>> + '_ {
-        adjacency_edges(&self.incoming_offsets, &self.incoming_neighbors, true)
     }
 }
 
@@ -121,33 +126,6 @@ fn adjacency<'a>(offsets: &[u64], neighbors: &'a [u32], ordinal: u32) -> Result<
     neighbors
         .get(start..end)
         .ok_or_else(|| invalid("adjacency range is outside the graph"))
-}
-
-fn adjacency_edges<'a>(
-    offsets: &'a [u64],
-    neighbors: &'a [u32],
-    reverse: bool,
-) -> impl Iterator<Item = Result<(u32, u32)>> + 'a {
-    offsets
-        .windows(2)
-        .enumerate()
-        .flat_map(move |(ordinal, pair)| {
-            let start = usize::try_from(pair[0]).unwrap_or(usize::MAX);
-            let end = usize::try_from(pair[1]).unwrap_or(usize::MAX);
-            neighbors
-                .get(start..end)
-                .unwrap_or_default()
-                .iter()
-                .map(move |neighbor| {
-                    let ordinal = u32::try_from(ordinal)
-                        .map_err(|_| invalid("vertex ordinal exceeds u32"))?;
-                    Ok(if reverse {
-                        (*neighbor, ordinal)
-                    } else {
-                        (ordinal, *neighbor)
-                    })
-                })
-        })
 }
 
 fn invalid(message: &str) -> StableError {

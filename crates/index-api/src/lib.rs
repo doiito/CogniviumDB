@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
+use cognivium_graph_analytics_api::{GraphAnalyticsQuery, GraphAnalyticsResponse};
 pub use cognivium_scalar::{OrderedNumber, OrderedScalar, lexical_prefix_upper_bound};
 use cognivium_types::{
     CandidateSet, CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId,
@@ -45,6 +46,7 @@ pub enum QueryCapability {
     VectorKnn,
     VectorRerank,
     GraphExpand,
+    GraphAnalytics,
     Temporal,
     RelationshipSeek,
     NumericRange,
@@ -696,6 +698,23 @@ pub trait Index: Send + Sync + std::fmt::Debug {
     fn search(&self, query: &IndexQuery, budget: &mut ResourceBudget) -> Result<CandidateSet>;
     fn statistics(&self) -> Result<IndexStatistics>;
     fn verify(&self) -> Result<()>;
+
+    /// Returns the first source commit that invalidated a derived generation.
+    /// Authoritative and incrementally maintained indexes return `None`.
+    fn stale_since(&self) -> Option<CommitSeq> {
+        None
+    }
+
+    fn graph_analytics(
+        &self,
+        _query: &GraphAnalyticsQuery,
+        _budget: &mut ResourceBudget,
+    ) -> Result<GraphAnalyticsResponse> {
+        Err(StableError::new(
+            "UNSUPPORTED_CAPABILITY",
+            "index does not support graph analytics",
+        ))
+    }
 
     /// Performs an administrative integrity scan under the caller's shared
     /// deadline and I/O budget. Persistent providers should override this to

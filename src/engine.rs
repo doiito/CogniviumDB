@@ -13,6 +13,7 @@ use uuid::Uuid;
 use cognivium_analyzer_unicode::UnicodeAnalyzer;
 use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_deletion_api::DeletionProofRegistry;
+use cognivium_graph_analytics_api::{GraphAnalyticsQuery, GraphAnalyticsResponse};
 use cognivium_index_ann::AnnIndexProvider;
 use cognivium_index_api::{
     AnalyzerRegistry, ArtifactKey, ArtifactManifest, ArtifactManifestSeed, ArtifactOpenMode,
@@ -31,6 +32,7 @@ use cognivium_index_bm25_paged::{
 };
 use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_graph::GraphIndexProvider;
+use cognivium_index_graph_analytics::GraphAnalyticsIndexProvider;
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_runtime::{GovernedBuildOutput, IndexMemoryRuntime};
 use cognivium_index_scalar::ScalarIndexProvider;
@@ -103,6 +105,8 @@ pub use self::deletion_ledger::selector::{
     DeletionSchedulePageRequest,
 };
 pub use self::deletion_ledger::worker::{DeletionSweepReceipt, DeletionSweepRequest};
+#[cfg(test)]
+mod graph_analytics_tests;
 #[cfg(test)]
 mod graph_tests;
 #[cfg(test)]
@@ -638,6 +642,7 @@ pub struct Database {
     claim_index: RwLock<Arc<dyn MutableIndex>>,
     claim_vector_index: RwLock<Arc<dyn MutableIndex>>,
     claim_graph_index: RwLock<Arc<dyn MutableIndex>>,
+    claim_graph_analytics_index: RwLock<Option<Arc<dyn MutableIndex>>>,
     resource_index: RwLock<Arc<dyn MutableIndex>>,
     memory_fulltext_index: RwLock<Arc<dyn MutableIndex>>,
     memory_temporal_index: RwLock<Arc<dyn MutableIndex>>,
@@ -663,6 +668,7 @@ struct BuiltIndexes {
     claim: Arc<dyn MutableIndex>,
     claim_vector: Arc<dyn MutableIndex>,
     claim_graph: Arc<dyn MutableIndex>,
+    claim_graph_analytics: Option<Arc<dyn MutableIndex>>,
     resource: Arc<dyn MutableIndex>,
     memory_fulltext: Arc<dyn MutableIndex>,
     memory_temporal: Arc<dyn MutableIndex>,
@@ -963,6 +969,12 @@ impl Database {
                 index.clone(),
             );
         }
+        if let Some(index) = &indexes.claim_graph_analytics {
+            retained_indexes.insert(
+                (index.descriptor().id.clone(), index.descriptor().generation),
+                index.clone(),
+            );
+        }
         let metrics = Metrics::default();
         metrics.recoveries.store(1, Ordering::Relaxed);
         metrics
@@ -1025,6 +1037,7 @@ impl Database {
             claim_index: RwLock::new(indexes.claim),
             claim_vector_index: RwLock::new(indexes.claim_vector),
             claim_graph_index: RwLock::new(indexes.claim_graph),
+            claim_graph_analytics_index: RwLock::new(indexes.claim_graph_analytics),
             resource_index: RwLock::new(indexes.resource),
             memory_fulltext_index: RwLock::new(indexes.memory_fulltext),
             memory_temporal_index: RwLock::new(indexes.memory_temporal),

@@ -103,7 +103,12 @@ impl Database {
             .map_err(resource_error)?;
         {
             let state = self.state.read().map_err(lock_error)?;
-            for id in ["claim-fulltext", "claim-vector", "claim-graph"] {
+            for id in [
+                "claim-fulltext",
+                "claim-vector",
+                "claim-graph",
+                "claim-graph-analytics",
+            ] {
                 for record in state
                     .catalog
                     .index_catalog

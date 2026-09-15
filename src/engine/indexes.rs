@@ -11,6 +11,50 @@ use memory::memory_index_delta;
 use sync::sync_indexes;
 
 impl Database {
+    pub fn graph_analytics(
+        &self,
+        tenant: &str,
+        request: &GraphAnalyticsReadRequest,
+    ) -> Result<GraphAnalyticsResponse> {
+        let tenant = TenantId::parse(tenant).map_err(index_error)?;
+        let index = self
+            .claim_graph_analytics_index
+            .read()
+            .map_err(lock_error)?
+            .clone()
+            .ok_or_else(|| Error::Conflict("graph analytics has no active generation".into()))?;
+        let index_id = IndexId::parse("claim-graph-analytics").map_err(index_error)?;
+        let active = self
+            .state
+            .read()
+            .map_err(lock_error)?
+            .catalog
+            .index_catalog
+            .active(&index_id)
+            .map_err(index_error)?
+            .ok_or_else(|| Error::Conflict("graph analytics has no active generation".into()))?;
+        if active.descriptor.generation != index.descriptor().generation {
+            return Err(Error::Conflict(
+                "graph analytics runtime and catalog generations differ".into(),
+            ));
+        }
+        let query = GraphAnalyticsQuery {
+            tenant,
+            job_id: request.job_id.clone(),
+            offset: request.offset,
+            limit: request.limit,
+            expected_source_snapshot: request.expected_source_snapshot.map(CommitSeq),
+        };
+        let mut budget = ResourceBudget::new(
+            usize::try_from(request.limit).unwrap_or(usize::MAX),
+            0,
+            Deadline::after(Duration::from_secs(30)),
+        );
+        index
+            .graph_analytics(&query, &mut budget)
+            .map_err(index_error)
+    }
+
     pub fn build_index_generation(
         &self,
         tenant: &str,
@@ -29,7 +73,24 @@ impl Database {
             .index_registry
             .provider(&provider_id)
             .map_err(index_error)?;
-        let config = serde_json::to_vec(&request.config)?;
+        let mut config_value = request.config.clone();
+        if index_id.as_str() == "claim-graph-analytics" {
+            let source_generation = self
+                .claim_graph_index
+                .read()
+                .map_err(lock_error)?
+                .descriptor()
+                .generation
+                .0;
+            let object = config_value.as_object_mut().ok_or_else(|| {
+                Error::InvalidInput("graph analytics config must be a JSON object".into())
+            })?;
+            object.insert(
+                "source_generation".into(),
+                serde_json::Value::from(source_generation),
+            );
+        }
+        let config = serde_json::to_vec(&config_value)?;
         let config_digest = provider.validate(&config).map_err(index_error)?;
         let state = self.state.read().map_err(lock_error)?;
         let generation = state
@@ -300,6 +361,7 @@ impl Database {
                 | "claim-fulltext"
                 | "claim-vector"
                 | "claim-graph"
+                | "claim-graph-analytics"
                 | "resource-current"
                 | "memory-fulltext"
                 | "memory-temporal"
@@ -478,7 +540,7 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let queue = self.rebuild_queue.lock().map_err(lock_error)?.clone();
-        let runtime = [
+        let mut runtime = vec![
             (
                 "claim-fulltext",
                 self.claim_index.read().map_err(lock_error)?.clone(),
@@ -510,6 +572,14 @@ impl Database {
                     .clone(),
             ),
         ];
+        if let Some(index) = self
+            .claim_graph_analytics_index
+            .read()
+            .map_err(lock_error)?
+            .clone()
+        {
+            runtime.push(("claim-graph-analytics", index));
+        }
         runtime
             .into_iter()
             .map(|(name, runtime)| {
@@ -766,6 +836,12 @@ impl Database {
             "claim-fulltext" => *self.claim_index.write().map_err(lock_error)? = index,
             "claim-vector" => *self.claim_vector_index.write().map_err(lock_error)? = index,
             "claim-graph" => *self.claim_graph_index.write().map_err(lock_error)? = index,
+            "claim-graph-analytics" => {
+                *self
+                    .claim_graph_analytics_index
+                    .write()
+                    .map_err(lock_error)? = Some(index)
+            }
             "resource-current" => *self.resource_index.write().map_err(lock_error)? = index,
             "memory-fulltext" => *self.memory_fulltext_index.write().map_err(lock_error)? = index,
             "memory-temporal" => *self.memory_temporal_index.write().map_err(lock_error)? = index,
@@ -822,6 +898,7 @@ impl Database {
                 "claim-fulltext"
                     | "claim-vector"
                     | "claim-graph"
+                    | "claim-graph-analytics"
                     | "memory-fulltext"
                     | "memory-temporal"
             ) {
@@ -848,7 +925,11 @@ impl Database {
                     next_retry_at: 0,
                 });
         }
+        let mut exact_fallbacks = 0_u64;
         for (index_id, _) in &fallback_indexes {
+            if index_id.as_str() == "claim-graph-analytics" {
+                continue;
+            }
             let fallback = if index_id.as_str().starts_with("memory-") {
                 build_memory_fallback(
                     state,
@@ -860,11 +941,11 @@ impl Database {
                 build_exact_claim_fallback(state, &self.index_registry, &self.index_memory)?
             };
             self.set_active_index(index_id, fallback)?;
+            exact_fallbacks = exact_fallbacks.saturating_add(1);
         }
-        self.metrics.index_exact_fallbacks.fetch_add(
-            u64::try_from(fallback_indexes.len()).unwrap_or(u64::MAX),
-            Ordering::Relaxed,
-        );
+        self.metrics
+            .index_exact_fallbacks
+            .fetch_add(exact_fallbacks, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -966,6 +1047,14 @@ pub(super) fn build_indexes(
     let graph_provider = Arc::new(GraphIndexProvider::new(graph_provider_id.clone()));
     registry
         .register(graph_provider.clone())
+        .map_err(index_error)?;
+    let graph_analytics_provider_id =
+        ProviderId::parse("builtin.graph.analytics").map_err(index_error)?;
+    let graph_analytics_provider = Arc::new(GraphAnalyticsIndexProvider::new(
+        graph_analytics_provider_id.clone(),
+    ));
+    registry
+        .register(graph_analytics_provider.clone())
         .map_err(index_error)?;
     let analyzers = Arc::new(AnalyzerRegistry::default());
     analyzers
@@ -1159,6 +1248,61 @@ pub(super) fn build_indexes(
         .0
     };
 
+    let analytics_id = IndexId::parse("claim-graph-analytics").map_err(index_error)?;
+    let claim_graph_analytics = if let Some(active) = state
+        .catalog
+        .index_catalog
+        .active(&analytics_id)
+        .map_err(index_error)?
+    {
+        validate_index_generation(&active)?;
+        match open_persistent_generation(state, &registry, artifact_store, index_memory, &active) {
+            Ok(index) => {
+                artifact_opens = artifact_opens.saturating_add(1);
+                if let Some(stale_since) = index.stale_since() {
+                    pending_rebuilds.insert(
+                        analytics_id.clone(),
+                        PendingRebuild {
+                            trigger_seq: stale_since.0,
+                            reason_code: format!("GRAPH_ANALYTICS_STALE_AT_{}", stale_since.0),
+                            attempts: 0,
+                            status: IndexHealthStatus::RebuildPending,
+                            next_retry_at: 0,
+                        },
+                    );
+                }
+                Some(index)
+            }
+            Err(error) if is_index_memory_pressure(&error) => return Err(error),
+            Err(_) => {
+                artifact_fallbacks = artifact_fallbacks.saturating_add(1);
+                pending_rebuilds.insert(
+                    analytics_id.clone(),
+                    PendingRebuild {
+                        trigger_seq: state.commit_seq,
+                        reason_code: "INDEX_OPEN_FAILED".into(),
+                        attempts: 0,
+                        status: IndexHealthStatus::RebuildPending,
+                        next_retry_at: 0,
+                    },
+                );
+                let key = ArtifactKey {
+                    index_id: active.descriptor.id,
+                    generation: active.descriptor.generation,
+                };
+                if artifact_store
+                    .quarantine(&key, "startup open or verify failed")
+                    .is_ok()
+                {
+                    artifact_quarantines = artifact_quarantines.saturating_add(1);
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let scalar_provider_id = ProviderId::parse("builtin.scalar").map_err(index_error)?;
     let scalar_provider = Arc::new(ScalarIndexProvider::new(scalar_provider_id.clone()));
     registry
@@ -1262,6 +1406,7 @@ pub(super) fn build_indexes(
         claim: claim_text_index,
         claim_vector: claim_vector_index,
         claim_graph: claim_graph_index,
+        claim_graph_analytics,
         resource: resource_index,
         memory_fulltext,
         memory_temporal,
@@ -1360,7 +1505,7 @@ pub(super) fn catch_up_index(
         return Err(corrupt_message("index watermark exceeds durable head"));
     }
     let mut deltas = match index_id {
-        "claim-fulltext" | "claim-vector" | "claim-graph" => state
+        "claim-fulltext" | "claim-vector" | "claim-graph" | "claim-graph-analytics" => state
             .knowledge
             .claims
             .values()
@@ -1452,7 +1597,11 @@ pub(super) fn build_shadow_index(
     }
     let index_id = descriptor.id.clone();
     let mut deltas = match index_id.as_str() {
-        "claim-current" | "claim-fulltext" | "claim-vector" | "claim-graph" => state
+        "claim-current"
+        | "claim-fulltext"
+        | "claim-vector"
+        | "claim-graph"
+        | "claim-graph-analytics" => state
             .knowledge
             .claims
             .values()
@@ -1606,6 +1755,7 @@ pub(super) fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Resu
         ("claim-fulltext", "builtin.bm25" | "builtin.bm25.paged") => Ok(Domain::Claim),
         ("claim-vector", "builtin.ann" | "builtin.vector.paged-exact") => Ok(Domain::Claim),
         ("claim-graph", "builtin.graph.csr-csc") => Ok(Domain::Claim),
+        ("claim-graph-analytics", "builtin.graph.analytics") => Ok(Domain::Node),
         ("resource-current", "builtin.scalar") => Ok(Domain::Resource),
         ("memory-fulltext", "builtin.memory.hybrid" | "builtin.bm25" | "builtin.bm25.paged") => {
             Ok(Domain::Memory)
@@ -1941,6 +2091,14 @@ pub(super) fn index_error(error: cognivium_common::StableError) -> Error {
             code: error.code,
             message: error.message,
         }
+    } else if matches!(
+        error.code.as_str(),
+        "GRAPH_ANALYTICS_STALE" | "GRAPH_ANALYTICS_SNAPSHOT_MISMATCH"
+    ) {
+        Error::CodedConflict {
+            code: error.code,
+            message: error.message,
+        }
     } else {
         Error::Conflict(format!("index {}: {}", error.code, error.message))
     }
@@ -1969,7 +2127,7 @@ pub(super) fn validate_index_admin(tenant: &str, idempotency_key: &str) -> Resul
 pub(super) fn maintenance_error_code(error: &Error) -> &'static str {
     match error {
         Error::InvalidInput(_) => "INDEX_REBUILD_CONFIG_BLOCKED",
-        Error::Conflict(_) => "INDEX_REBUILD_CONFLICT",
+        Error::Conflict(_) | Error::CodedConflict { .. } => "INDEX_REBUILD_CONFLICT",
         Error::Corruption { .. } | Error::IncompatibleFormat(_) => "INDEX_REBUILD_CORRUPTION",
         Error::Io(_) | Error::Serialization(_) => "INDEX_REBUILD_IO",
         Error::AlreadyOpen(_) => "INDEX_REBUILD_LOCKED",
@@ -2004,6 +2162,11 @@ pub(super) fn validate_index_generation(generation: &GenerationRecord) -> Result
         "claim-graph" => {
             generation.descriptor.provider.as_str() == "builtin.graph.csr-csc"
                 && generation.descriptor.domain == Domain::Claim
+                && generation.artifact.is_some()
+        }
+        "claim-graph-analytics" => {
+            generation.descriptor.provider.as_str() == "builtin.graph.analytics"
+                && generation.descriptor.domain == Domain::Node
                 && generation.artifact.is_some()
         }
         "resource-current" => {

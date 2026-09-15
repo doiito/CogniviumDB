@@ -1,5 +1,5 @@
 use cognivium_common::Digest;
-use cognivium_types::{CommitSeq, Generation, ProviderId};
+use cognivium_types::{CommitSeq, Generation, ProviderId, ResourceId, TenantId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -124,7 +124,7 @@ pub struct Membership {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "values", rename_all = "snake_case")]
 pub enum AnalyticsOutput {
     Scores(Vec<Score>),
     Memberships(Vec<Membership>),
@@ -153,4 +153,40 @@ pub struct ExecutionMetadata {
     pub approximate: bool,
     pub processed_vertices: u64,
     pub processed_edges: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GraphAnalyticsQuery {
+    pub tenant: TenantId,
+    pub job_id: String,
+    pub offset: u64,
+    pub limit: u32,
+    pub expected_source_snapshot: Option<CommitSeq>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AnalyticsResultRow {
+    Score {
+        vertex: ResourceId,
+        value: f64,
+    },
+    Membership {
+        vertex: ResourceId,
+        community: ResourceId,
+    },
+    Similarity {
+        left: ResourceId,
+        right: ResourceId,
+        value: f64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GraphAnalyticsResponse {
+    pub result_generation: Generation,
+    pub metadata: ExecutionMetadata,
+    pub rows: Vec<AnalyticsResultRow>,
+    pub next_offset: Option<u64>,
+    pub stale: bool,
 }

@@ -425,7 +425,9 @@ fn is_generation_switch(record: &DurableRecord) -> bool {
 
 fn error_code(error: &Error) -> String {
     match error {
-        Error::Backpressure { code, .. } | Error::RecoveryRequired { code, .. } => code.clone(),
+        Error::Backpressure { code, .. }
+        | Error::RecoveryRequired { code, .. }
+        | Error::CodedConflict { code, .. } => code.clone(),
         Error::DeadlineExceeded => "DEADLINE_EXCEEDED".into(),
         Error::Corruption { .. } => "RETENTION_RUNTIME_CORRUPTION".into(),
         Error::Conflict(_) => "RETENTION_RUNTIME_CONFLICT".into(),

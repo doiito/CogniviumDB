@@ -830,6 +830,21 @@ pub struct IndexBuildRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphAnalyticsReadRequest {
+    pub job_id: String,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default = "default_graph_analytics_limit")]
+    pub limit: u32,
+    #[serde(default)]
+    pub expected_source_snapshot: Option<u64>,
+}
+
+const fn default_graph_analytics_limit() -> u32 {
+    100
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexActivationRequest {
     pub generation: u64,
     #[serde(default)]

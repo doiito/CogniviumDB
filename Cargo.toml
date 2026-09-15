@@ -31,6 +31,7 @@ members = [
     "crates/index-vector-paged",
     "crates/index-catalog",
     "crates/index-graph",
+    "crates/index-graph-analytics",
     "crates/index-memory",
     "crates/resource-api",
     "crates/deletion-api",
@@ -146,6 +147,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.26.0", features = ["v7", "serde"] }
 cognivium-common = { path = "crates/common" }
+cognivium-graph-analytics-api = { path = "crates/graph-analytics-api" }
 cognivium-external-sort = { path = "crates/external-sort" }
 cognivium-resource-governor = { path = "crates/resource-governor" }
 cognivium-backup-local = { path = "crates/backup-local" }
@@ -164,6 +166,7 @@ cognivium-index-ann = { path = "crates/index-ann" }
 cognivium-index-vector-paged = { path = "crates/index-vector-paged" }
 cognivium-index-catalog = { path = "crates/index-catalog" }
 cognivium-index-graph = { path = "crates/index-graph" }
+cognivium-index-graph-analytics = { path = "crates/index-graph-analytics" }
 cognivium-index-memory = { path = "crates/index-memory" }
 cognivium-resource-api = { path = "crates/resource-api" }
 cognivium-deletion-api = { path = "crates/deletion-api" }

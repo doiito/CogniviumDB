@@ -98,7 +98,7 @@ pub(super) fn scrub_active_indexes(database: &Database) -> Result<IndexScrubAggr
 }
 
 fn freeze_active_indexes(database: &Database) -> Result<Vec<Arc<dyn MutableIndex>>> {
-    Ok(vec![
+    let mut indexes = vec![
         database.claim_index.read().map_err(lock_error)?.clone(),
         database
             .claim_vector_index
@@ -121,7 +121,16 @@ fn freeze_active_indexes(database: &Database) -> Result<Vec<Arc<dyn MutableIndex
             .read()
             .map_err(lock_error)?
             .clone(),
-    ])
+    ];
+    if let Some(index) = database
+        .claim_graph_analytics_index
+        .read()
+        .map_err(lock_error)?
+        .clone()
+    {
+        indexes.push(index);
+    }
+    Ok(indexes)
 }
 
 fn checked_add(left: u64, right: u64, kind: &str) -> Result<u64> {

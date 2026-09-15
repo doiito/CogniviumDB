@@ -71,6 +71,7 @@ impl From<Error> for Failure {
             Error::NotFound => ("NOT_FOUND", false),
             Error::InvalidInput(_) | Error::Serialization(_) => ("INVALID_REQUEST", false),
             Error::Conflict(_) | Error::AlreadyOpen(_) => ("CONFLICT", false),
+            Error::CodedConflict { code, .. } => (code.as_str(), false),
             Error::DeadlineExceeded => ("DEADLINE_EXCEEDED", false),
             Error::Backpressure { code, .. } => (code.as_str(), true),
             Error::RecoveryRequired { code, .. } => (code.as_str(), false),

@@ -403,6 +403,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "cognivium-common",
+ "cognivium-graph-analytics-api",
  "cognivium-scalar",
  "cognivium-types",
  "serde",
@@ -499,6 +500,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-index-graph-analytics"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-graph-analytics-api",
+ "cognivium-graph-analytics-native",
+ "cognivium-index-api",
+ "cognivium-index-artifact-local",
+ "cognivium-page-codec",
+ "cognivium-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cognivium-index-memory"
 version = "0.1.0"
 dependencies = [
@@ -512,6 +529,7 @@ name = "cognivium-index-runtime"
 version = "0.1.0"
 dependencies = [
  "cognivium-common",
+ "cognivium-graph-analytics-api",
  "cognivium-index-api",
  "cognivium-types",
  "serde",
@@ -806,6 +824,7 @@ dependencies = [
  "cognivium-common",
  "cognivium-deletion-api",
  "cognivium-external-sort",
+ "cognivium-graph-analytics-api",
  "cognivium-index-ann",
  "cognivium-index-api",
  "cognivium-index-artifact-local",
@@ -814,6 +833,7 @@ dependencies = [
  "cognivium-index-bm25-paged",
  "cognivium-index-catalog",
  "cognivium-index-graph",
+ "cognivium-index-graph-analytics",
  "cognivium-index-memory",
  "cognivium-index-runtime",
  "cognivium-index-scalar",
