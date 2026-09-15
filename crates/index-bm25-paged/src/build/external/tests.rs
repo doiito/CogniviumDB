@@ -210,14 +210,7 @@ fn chunks_and_multi_pass_merge_are_sorted_verified_and_scratch_bounded() {
     let mut source = source(records, spec.snapshot);
     let mut inner = MemoryWorkspace::default();
     let build_plan = plan(4 * 1024, 2);
-    let mut workspace = TrackedWorkspace::new(
-        &mut inner,
-        build_plan.maximum_scratch_bytes,
-        build_plan.maximum_scratch_entries,
-        build_plan.maximum_final_bytes,
-        build_plan.final_file_count,
-    )
-    .unwrap();
+    let mut workspace = TrackedWorkspace::new(&mut inner, build_plan.workspace_plan()).unwrap();
     let spilled = spill_chunks(
         &mut source,
         &mut workspace,
@@ -302,14 +295,7 @@ fn duplicate_document_across_chunks_fails_during_merge() {
     let mut source = source(records, spec.snapshot);
     let mut inner = MemoryWorkspace::default();
     let build_plan = plan(4 * 1024, 2);
-    let mut workspace = TrackedWorkspace::new(
-        &mut inner,
-        build_plan.maximum_scratch_bytes,
-        build_plan.maximum_scratch_entries,
-        build_plan.maximum_final_bytes,
-        build_plan.final_file_count,
-    )
-    .unwrap();
+    let mut workspace = TrackedWorkspace::new(&mut inner, build_plan.workspace_plan()).unwrap();
     let spilled = spill_chunks(
         &mut source,
         &mut workspace,

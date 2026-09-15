@@ -5,6 +5,7 @@ mod artifact_scrub;
 mod artifact_source;
 mod external_build;
 pub mod memory;
+mod tracked_workspace;
 mod workspace_publish;
 
 pub use artifact_build::{ArtifactBuildSink, ArtifactFileEmitter, ArtifactSetProducer};
@@ -19,6 +20,7 @@ pub use external_build::{
     ExternalPublishedArtifacts, ExternalWorkspaceUsage, IndexBuildMode, IndexDeltaSource,
     ScratchArtifact, ScratchId,
 };
+pub use tracked_workspace::{ArtifactWorkspaceUsage, TrackedArtifactBuildWorkspace};
 pub use workspace_publish::{
     ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
     ArtifactWorkspacePublishedArtifacts, ArtifactWorkspaceReceipt, ArtifactWorkspaceVerification,

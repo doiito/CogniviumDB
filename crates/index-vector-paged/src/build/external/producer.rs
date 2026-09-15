@@ -99,7 +99,7 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
                 "external builder plan is not the provider's frozen source plan",
             ));
         }
-        let mut workspace = TrackedWorkspace::new(workspace);
+        let mut workspace = TrackedWorkspace::new(workspace, plan.workspace_plan())?;
         let spilled = spill_chunks(source, &mut workspace, &self.config, spec, plan)?;
         let spill_runs = u32::try_from(spilled.runs.len())
             .map_err(|_| limit("external spill run count exceeds u32"))?;

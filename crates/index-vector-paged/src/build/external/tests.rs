@@ -219,10 +219,10 @@ fn build(
     run_memory_bytes: u64,
     fan_in: u16,
 ) -> (Vec<u8>, u16, u64, crate::format::DataPlan) {
-    let mut inner = MemoryWorkspace::default();
-    let mut workspace = TrackedWorkspace::new(&mut inner);
-    let mut source = source(records);
     let plan = plan(run_memory_bytes, fan_in);
+    let mut inner = MemoryWorkspace::default();
+    let mut workspace = TrackedWorkspace::new(&mut inner, plan.workspace_plan()).unwrap();
+    let mut source = source(records);
     let spilled = spill_chunks(&mut source, &mut workspace, &config(), spec(), plan).unwrap();
     let source_records = spilled.source_records;
     assert_eq!(spilled.source_bytes, source.shape.maximum_input_bytes);
@@ -465,10 +465,10 @@ fn final_run_cursor_emits_the_buffered_data_artifact_byte_for_byte() {
 
 #[test]
 fn empty_source_creates_no_scratch_run() {
-    let mut inner = MemoryWorkspace::default();
-    let mut workspace = TrackedWorkspace::new(&mut inner);
-    let mut source = source(Vec::new());
     let plan = plan(1024, 4);
+    let mut inner = MemoryWorkspace::default();
+    let mut workspace = TrackedWorkspace::new(&mut inner, plan.workspace_plan()).unwrap();
+    let mut source = source(Vec::new());
     let spilled = spill_chunks(&mut source, &mut workspace, &config(), spec(), plan).unwrap();
     assert!(spilled.runs.is_empty());
     assert!(

@@ -153,13 +153,7 @@ impl PagedExternalBuilder {
                 }
                 Ok((source_shape, plan, spec, projection))
             })?;
-        let mut workspace = TrackedWorkspace::new(
-            workspace,
-            plan.maximum_scratch_bytes,
-            plan.maximum_scratch_entries,
-            plan.maximum_final_bytes,
-            plan.final_file_count,
-        )?;
+        let mut workspace = TrackedWorkspace::new(workspace, plan.workspace_plan())?;
         let spilled = metrics.measure_external_stage(ExternalBuildStage::SourceSpill, || {
             let spilled = spill_chunks(
                 source,
