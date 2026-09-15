@@ -117,6 +117,10 @@ impl RunRecord {
         &self.value
     }
 
+    pub(crate) fn same_identity(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.key == other.key
+    }
+
     pub(crate) fn encoded_bytes(&self) -> Result<usize> {
         RECORD_HEADER_BYTES
             .checked_add(self.key.len())
@@ -228,6 +232,7 @@ impl Ord for RunRecord {
         self.kind
             .cmp(&other.kind)
             .then_with(|| self.key.cmp(&other.key))
+            .then_with(|| self.value.cmp(&other.value))
     }
 }
 

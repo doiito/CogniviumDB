@@ -73,8 +73,21 @@ pub(crate) struct RunEmitter {
     maximum_records: u64,
     maximum_payload_bytes: u64,
     maximum_bytes: u64,
-    records: Option<Vec<RunRecord>>,
+    source: Option<Box<dyn RunRecordSource>>,
     summary: Option<RunSummary>,
+}
+
+pub(crate) trait RunRecordSource: std::fmt::Debug + Send {
+    fn next_record(&mut self) -> Result<Option<RunRecord>>;
+}
+
+#[derive(Debug)]
+struct VecRecordSource(std::vec::IntoIter<RunRecord>);
+
+impl RunRecordSource for VecRecordSource {
+    fn next_record(&mut self) -> Result<Option<RunRecord>> {
+        Ok(self.0.next())
+    }
 }
 
 impl RunEmitter {
@@ -84,13 +97,27 @@ impl RunEmitter {
         let maximum_payload_bytes = records.iter().try_fold(0_u64, |total, record| {
             add(total, record.encoded_bytes()? as u64)
         })?;
+        Self::new(
+            spec,
+            maximum_records,
+            maximum_payload_bytes,
+            Box::new(VecRecordSource(records.into_iter())),
+        )
+    }
+
+    pub(crate) fn new(
+        spec: RunSpec,
+        maximum_records: u64,
+        maximum_payload_bytes: u64,
+        source: Box<dyn RunRecordSource>,
+    ) -> Result<Self> {
         let maximum_bytes = maximum_run_bytes(maximum_records, maximum_payload_bytes)?;
         Ok(Self {
             spec: spec.validate()?,
             maximum_records,
             maximum_payload_bytes,
             maximum_bytes,
-            records: Some(records),
+            source: Some(source),
             summary: None,
         })
     }
@@ -109,15 +136,15 @@ impl ArtifactFileEmitter for RunEmitter {
         if self.summary.is_some() {
             return Err(contract("graph run emitter cannot be consumed twice"));
         }
-        let records = self
-            .records
+        let mut source = self
+            .source
             .take()
             .ok_or_else(|| contract("graph run emitter source is absent"))?;
         self.summary = Some(write_run(
             self.spec,
             self.maximum_records,
             self.maximum_payload_bytes,
-            records,
+            source.as_mut(),
             output,
         )?);
         Ok(())
@@ -128,7 +155,7 @@ fn write_run(
     spec: RunSpec,
     maximum_records: u64,
     maximum_payload_bytes: u64,
-    records: Vec<RunRecord>,
+    source: &mut dyn RunRecordSource,
     output: &mut dyn Write,
 ) -> Result<RunSummary> {
     let spec = spec.validate()?;
@@ -151,7 +178,7 @@ fn write_run(
         page_first: None,
         page_last: None,
     };
-    for record in records {
+    while let Some(record) = source.next_record()? {
         writer.push(record)?;
     }
     writer.finish()
