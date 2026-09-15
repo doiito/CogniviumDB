@@ -7,6 +7,8 @@ members = [
     "crates/resource-governor",
     "crates/membership",
     "crates/graph-topology",
+    "crates/graph-analytics-api",
+    "crates/graph-analytics-native",
     "crates/interval",
     "crates/integer-codec",
     "crates/ordered-statistics",

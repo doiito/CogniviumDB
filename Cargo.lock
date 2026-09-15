@@ -359,6 +359,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-graph-analytics-api"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-types",
+ "serde",
+]
+
+[[package]]
+name = "cognivium-graph-analytics-native"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-graph-analytics-api",
+ "cognivium-types",
+]
+
+[[package]]
 name = "cognivium-graph-topology"
 version = "0.1.0"
 dependencies = [
