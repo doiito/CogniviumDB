@@ -9,8 +9,8 @@ use crate::format_v2::envelope::{FileKind, FileSpec};
 use crate::format_v2::file::{DecodedPageVisitor, PageReadRoute, V2FileReader, V2ReadReceipt};
 use crate::format_v2::page::PageHeader;
 use crate::format_v2::topology::{
-    Direction, TopologyEdge, TopologyRoot, TopologyRoute, decode_data_page, decode_root,
-    topology_fence,
+    Direction, TopologyAdjacencyPage, TopologyEdge, TopologyPageShape, TopologyRoot, TopologyRoute,
+    decode_adjacency_page, decode_data_page, decode_root, topology_fence,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,14 +101,7 @@ impl TopologyRangeReader {
         }
         let range = self.root.route_range(direction, primary);
         let routes = &self.root.routes[range];
-        let physical = routes
-            .iter()
-            .map(|route| PageReadRoute {
-                page_id: route.page_id,
-                offset: route.offset,
-                span_bytes: route.span_bytes,
-            })
-            .collect::<Vec<_>>();
+        let physical = physical_routes(routes);
         let mut visitor = VertexVisitor {
             direction,
             primary,
@@ -142,6 +135,64 @@ impl TopologyRangeReader {
             },
         ))
     }
+
+    pub(crate) fn read_neighbors(
+        &self,
+        direction: Direction,
+        primary: u32,
+        budget: TopologyReadBudget,
+    ) -> Result<(Vec<u32>, TopologyReadReceipt)> {
+        let budget = budget.validate()?;
+        if u64::from(primary) >= self.root.vertices {
+            return Err(corrupt("topology query ordinal exceeds vertex fence"));
+        }
+        let range = self.root.route_range(direction, primary);
+        let routes = &self.root.routes[range];
+        let physical = physical_routes(routes);
+        let mut visitor = NeighborVisitor {
+            direction,
+            primary,
+            vertices: self.root.vertices,
+            page_bytes: self.file.header.spec.page_payload_bytes,
+            integers: &self.integers,
+            routes,
+            next_route: 0,
+            maximum_edges: budget.maximum_edges,
+            neighbors: Vec::new(),
+        };
+        let file = self.file.read_data_routes(
+            self.codecs.clone(),
+            self.extent_bytes,
+            &physical,
+            budget.maximum_pages,
+            budget.maximum_decoded_bytes,
+            &mut visitor,
+        )?;
+        if visitor.next_route != routes.len() {
+            return Err(corrupt(
+                "topology visitor did not consume every selected route",
+            ));
+        }
+        let matched_edges = visitor.neighbors.len() as u64;
+        Ok((
+            visitor.neighbors,
+            TopologyReadReceipt {
+                file,
+                matched_edges,
+            },
+        ))
+    }
+}
+
+fn physical_routes(routes: &[TopologyRoute]) -> Vec<PageReadRoute> {
+    routes
+        .iter()
+        .map(|route| PageReadRoute {
+            page_id: route.page_id,
+            offset: route.offset,
+            span_bytes: route.span_bytes,
+        })
+        .collect()
 }
 
 #[derive(Debug)]
@@ -171,22 +222,14 @@ impl DecodedPageVisitor for VertexVisitor<'_> {
         let last = edges
             .last()
             .ok_or_else(|| corrupt("decoded topology page has no last edge"))?;
-        if header.page_id != route.page_id
-            || header.record_count != route.edge_count
-            || header.first_fence != topology_fence(shape.direction, first.primary, first.neighbor)
-            || header.last_fence != topology_fence(shape.direction, last.primary, last.neighbor)
-            || shape.direction != route.direction
-            || shape.direction != self.direction
-            || shape.continues_from_previous != route.continues_from_previous
-            || shape.continues_to_next != route.continues_to_next
-            || shape.edge_count != route.edge_count
-            || shape.group_count != route.group_count
-            || shape.first_primary != route.first_primary
-            || shape.last_primary != route.last_primary
-            || shape.first_source_record != route.first_source_record
-        {
-            return Err(corrupt("topology data page differs from its root route"));
-        }
+        validate_route_page(
+            header,
+            route,
+            shape,
+            self.direction,
+            first.neighbor,
+            last.neighbor,
+        )?;
         let additional = edges
             .iter()
             .filter(|edge| edge.primary == self.primary)
@@ -208,6 +251,103 @@ impl DecodedPageVisitor for VertexVisitor<'_> {
         self.next_route += 1;
         Ok(())
     }
+}
+
+#[derive(Debug)]
+struct NeighborVisitor<'a> {
+    direction: Direction,
+    primary: u32,
+    vertices: u64,
+    page_bytes: u32,
+    integers: &'a IntegerCodecRegistry,
+    routes: &'a [TopologyRoute],
+    next_route: usize,
+    maximum_edges: u64,
+    neighbors: Vec<u32>,
+}
+
+impl DecodedPageVisitor for NeighborVisitor<'_> {
+    fn visit(&mut self, header: PageHeader, decoded: &[u8]) -> Result<()> {
+        let route = self
+            .routes
+            .get(self.next_route)
+            .ok_or_else(|| corrupt("topology visitor received an unexpected page"))?;
+        let page = decode_adjacency_page(decoded, self.vertices, self.integers, self.page_bytes)?;
+        let first_neighbor = *page
+            .neighbors
+            .first()
+            .ok_or_else(|| corrupt("decoded adjacency page has no first neighbor"))?;
+        let last_neighbor = *page
+            .neighbors
+            .last()
+            .ok_or_else(|| corrupt("decoded adjacency page has no last neighbor"))?;
+        validate_route_page(
+            header,
+            route,
+            page.shape,
+            self.direction,
+            first_neighbor,
+            last_neighbor,
+        )?;
+        self.append_primary(&page)?;
+        self.next_route += 1;
+        Ok(())
+    }
+}
+
+impl NeighborVisitor<'_> {
+    fn append_primary(&mut self, page: &TopologyAdjacencyPage) -> Result<()> {
+        let mut cursor = 0_usize;
+        for (primary, degree) in page.primaries.iter().zip(&page.degrees) {
+            let end = cursor
+                .checked_add(*degree as usize)
+                .ok_or_else(|| corrupt("topology adjacency group range overflow"))?;
+            if *primary == self.primary {
+                let additional = end - cursor;
+                let projected = (self.neighbors.len() as u64)
+                    .checked_add(additional as u64)
+                    .ok_or_else(|| limit("topology neighbor count overflow"))?;
+                if projected > self.maximum_edges {
+                    return Err(limit("topology vertex result exceeds edge budget"));
+                }
+                self.neighbors
+                    .try_reserve(additional)
+                    .map_err(|_| limit("topology neighbor allocation failed"))?;
+                self.neighbors
+                    .extend_from_slice(&page.neighbors[cursor..end]);
+            }
+            cursor = end;
+        }
+        Ok(())
+    }
+}
+
+fn validate_route_page(
+    header: PageHeader,
+    route: &TopologyRoute,
+    shape: TopologyPageShape,
+    direction: Direction,
+    first_neighbor: u32,
+    last_neighbor: u32,
+) -> Result<()> {
+    if header.page_id != route.page_id
+        || header.record_count != route.edge_count
+        || header.first_fence
+            != topology_fence(shape.direction, shape.first_primary, first_neighbor)
+        || header.last_fence != topology_fence(shape.direction, shape.last_primary, last_neighbor)
+        || shape.direction != route.direction
+        || shape.direction != direction
+        || shape.continues_from_previous != route.continues_from_previous
+        || shape.continues_to_next != route.continues_to_next
+        || shape.edge_count != route.edge_count
+        || shape.group_count != route.group_count
+        || shape.first_primary != route.first_primary
+        || shape.last_primary != route.last_primary
+        || shape.first_source_record != route.first_source_record
+    {
+        return Err(corrupt("topology data page differs from its root route"));
+    }
+    Ok(())
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {

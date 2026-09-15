@@ -692,6 +692,12 @@ mod tests {
             }));
             assert_eq!(receipt.matched_edges, u64::from(count));
             assert!(receipt.file.range.backend_reads < receipt.file.range.logical_reads);
+
+            let (neighbors, adjacency_receipt) =
+                range.read_neighbors(direction, primary, budget).unwrap();
+            assert_eq!(neighbors, vec![neighbor; count as usize]);
+            assert_eq!(adjacency_receipt.matched_edges, u64::from(count));
+            assert_eq!(adjacency_receipt.file.records, u64::from(count));
         }
         let (isolated, receipt) = range.read_vertex(Direction::Forward, 2, budget).unwrap();
         assert!(isolated.is_empty());

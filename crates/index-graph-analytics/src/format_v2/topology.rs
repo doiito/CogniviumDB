@@ -53,6 +53,14 @@ pub(crate) struct TopologyPageShape {
     pub(crate) last_source_record: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TopologyAdjacencyPage {
+    pub(crate) shape: TopologyPageShape,
+    pub(crate) primaries: Vec<u32>,
+    pub(crate) degrees: Vec<u32>,
+    pub(crate) neighbors: Vec<u32>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TopologyRoute {
     pub(crate) direction: Direction,
@@ -285,6 +293,72 @@ pub(crate) fn decode_data_page(
     integers: &IntegerCodecRegistry,
     maximum_page_bytes: u32,
 ) -> Result<(TopologyPageShape, Vec<TopologyEdge>)> {
+    let columns = decode_columns(bytes, vertices, integers, maximum_page_bytes)?;
+    let claims = decode_claims(
+        &bytes[columns.claim_start..columns.claim_end],
+        &bytes[columns.restart_offset..],
+        columns.shape.edge_count as usize,
+        &columns.degrees,
+        &columns.neighbors,
+    )?;
+    let mut edges = Vec::new();
+    edges
+        .try_reserve_exact(columns.shape.edge_count as usize)
+        .map_err(|_| limit("topology edge allocation failed"))?;
+    let mut edge = 0_usize;
+    for (group, primary) in columns.primaries.iter().copied().enumerate() {
+        for _ in 0..columns.degrees[group] {
+            edges.push(TopologyEdge {
+                primary,
+                neighbor: columns.neighbors[edge],
+                claim: claims[edge].clone(),
+                source_record_ordinal: columns
+                    .shape
+                    .first_source_record
+                    .checked_add(edge as u64)
+                    .ok_or_else(|| {
+                    corrupt("topology source record ordinal overflow")
+                })?,
+            });
+            edge += 1;
+        }
+    }
+    validate_edges(columns.shape.direction, &edges, vertices)?;
+    Ok((columns.shape, edges))
+}
+
+pub(crate) fn decode_adjacency_page(
+    bytes: &[u8],
+    vertices: u64,
+    integers: &IntegerCodecRegistry,
+    maximum_page_bytes: u32,
+) -> Result<TopologyAdjacencyPage> {
+    let columns = decode_columns(bytes, vertices, integers, maximum_page_bytes)?;
+    Ok(TopologyAdjacencyPage {
+        shape: columns.shape,
+        primaries: columns.primaries,
+        degrees: columns.degrees,
+        neighbors: columns.neighbors,
+    })
+}
+
+#[derive(Debug)]
+struct DecodedTopologyColumns {
+    shape: TopologyPageShape,
+    primaries: Vec<u32>,
+    degrees: Vec<u32>,
+    neighbors: Vec<u32>,
+    claim_start: usize,
+    claim_end: usize,
+    restart_offset: usize,
+}
+
+fn decode_columns(
+    bytes: &[u8],
+    vertices: u64,
+    integers: &IntegerCodecRegistry,
+    maximum_page_bytes: u32,
+) -> Result<DecodedTopologyColumns> {
     if bytes.len() < HEADER_BYTES || bytes.len() > maximum_page_bytes as usize {
         return Err(corrupt("topology data page length is invalid"));
     }
@@ -322,63 +396,69 @@ pub(crate) fn decode_data_page(
     if sections[3].1 != restart_offset || restart_end != bytes.len() || restart_count == 0 {
         return Err(corrupt("topology Claim restart directory is invalid"));
     }
+    let restart_directory = &bytes[restart_offset..];
+    let claim_bytes = sections[3].1 - sections[3].0;
+    let mut previous_restart = None;
+    for entry in restart_directory.chunks_exact(4) {
+        let offset = read_u32(entry, 0)? as usize;
+        if offset >= claim_bytes
+            || previous_restart.is_none() && offset != 0
+            || previous_restart.is_some_and(|previous| previous >= offset)
+        {
+            return Err(corrupt("topology Claim restart offsets are invalid"));
+        }
+        previous_restart = Some(offset);
+    }
+    if claim_bytes == 0 || previous_restart.is_none() {
+        return Err(corrupt("topology Claim restart offsets are invalid"));
+    }
     let key = IntegerCodecKey {
         id: read_u16(bytes, 84)?,
         version: read_u16(bytes, 86)?,
     };
     let limits = integer_limits(edge_count as usize, maximum_page_bytes)?;
     let codec = integers.require(key)?;
-    let primaries = codec
+    let encoded_primaries = codec
         .decode(&bytes[sections[0].0..sections[0].1], &limits)?
         .0;
-    let degrees = codec
+    let encoded_degrees = codec
         .decode(&bytes[sections[1].0..sections[1].1], &limits)?
         .0;
-    let neighbors = codec
+    let encoded_neighbors = codec
         .decode(&bytes[sections[2].0..sections[2].1], &limits)?
         .0;
-    if primaries.len() != group_count as usize
-        || degrees.len() != group_count as usize
-        || neighbors.len() != edge_count as usize
-        || degrees
+    if encoded_primaries.len() != group_count as usize
+        || encoded_degrees.len() != group_count as usize
+        || encoded_neighbors.len() != edge_count as usize
+        || encoded_degrees
             .iter()
             .try_fold(0_u64, |sum, value| sum.checked_add(*value))
             != Some(u64::from(edge_count))
     {
         return Err(corrupt("topology integer columns disagree"));
     }
-    let restart_directory = &bytes[restart_offset..];
-    let claims = decode_claims(
-        &bytes[sections[3].0..sections[3].1],
-        restart_directory,
-        edge_count as usize,
-        &degrees,
-        &neighbors,
-    )?;
     let first_source = read_u64(bytes, 68)?;
     let last_source = read_u64(bytes, 76)?;
     if first_source.checked_add(u64::from(edge_count) - 1) != Some(last_source) {
         return Err(corrupt("topology source record ordinal range is invalid"));
     }
-    let mut edges = Vec::new();
-    edges
-        .try_reserve_exact(edge_count as usize)
-        .map_err(|_| limit("topology edge allocation failed"))?;
-    let mut edge = 0_usize;
-    for (group, primary) in primaries.iter().copied().enumerate() {
-        for _ in 0..degrees[group] {
-            edges.push(TopologyEdge {
-                primary: to_ordinal(primary, vertices)?,
-                neighbor: to_ordinal(neighbors[edge], vertices)?,
-                claim: claims[edge].clone(),
-                source_record_ordinal: first_source
-                    .checked_add(edge as u64)
-                    .ok_or_else(|| corrupt("topology source record ordinal overflow"))?,
-            });
-            edge += 1;
-        }
-    }
-    validate_edges(direction, &edges, vertices)?;
+    let primaries = encoded_primaries
+        .into_iter()
+        .map(|value| to_ordinal(value, vertices))
+        .collect::<Result<Vec<_>>>()?;
+    let degrees = encoded_degrees
+        .into_iter()
+        .map(|value| {
+            u32::try_from(value)
+                .ok()
+                .filter(|value| *value > 0 && *value <= edge_count)
+                .ok_or_else(|| corrupt("topology group degree exceeds page edge count"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let neighbors = encoded_neighbors
+        .into_iter()
+        .map(|value| to_ordinal(value, vertices))
+        .collect::<Result<Vec<_>>>()?;
     let shape = TopologyPageShape {
         direction,
         continues_from_previous: bytes[11] & 1 != 0,
@@ -390,12 +470,34 @@ pub(crate) fn decode_data_page(
         first_source_record: first_source,
         last_source_record: last_source,
     };
-    if shape.first_primary != edges[0].primary
-        || shape.last_primary != edges[edges.len() - 1].primary
+    if shape.first_primary != primaries[0]
+        || shape.last_primary != primaries[primaries.len() - 1]
+        || primaries.windows(2).any(|pair| pair[0] >= pair[1])
     {
         return Err(corrupt("topology primary fence differs from columns"));
     }
-    Ok((shape, edges))
+    let mut cursor = 0_usize;
+    for degree in &degrees {
+        let end = cursor
+            .checked_add(*degree as usize)
+            .ok_or_else(|| corrupt("topology neighbor group range overflow"))?;
+        if neighbors[cursor..end]
+            .windows(2)
+            .any(|pair| pair[0] > pair[1])
+        {
+            return Err(corrupt("topology neighbor column is not ordered"));
+        }
+        cursor = end;
+    }
+    Ok(DecodedTopologyColumns {
+        shape,
+        primaries,
+        degrees,
+        neighbors,
+        claim_start: sections[3].0,
+        claim_end: sections[3].1,
+        restart_offset,
+    })
 }
 
 pub(crate) fn encode_root(root: &TopologyRoot, maximum_root_bytes: u32) -> Result<Vec<u8>> {
@@ -647,8 +749,8 @@ fn decode_claims(
     area: &[u8],
     directory: &[u8],
     count: usize,
-    degrees: &[u64],
-    neighbors: &[u64],
+    degrees: &[u32],
+    neighbors: &[u32],
 ) -> Result<Vec<String>> {
     let restarts = directory
         .chunks_exact(4)
