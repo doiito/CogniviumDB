@@ -7,6 +7,7 @@ use cognivium_graph_analytics_api::{
 use cognivium_types::TenantId;
 
 pub(crate) mod pagerank;
+pub(crate) mod similarity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DiskAlgorithmBudget {
@@ -363,18 +364,21 @@ mod tests {
     use cognivium_common::{Deadline, ResourceBudget};
     use cognivium_graph_analytics_api::{
         AnalyticsOutput, AnalyticsRequest, GraphAnalyticsKernel, GraphProjection, GraphVertex,
-        Membership, PageRankConfig, ResultSinkReceipt, SeedWeight, SimilarityResult,
+        Membership, PageRankConfig, ResultSinkReceipt, SeedWeight, SimilarityMetric,
+        SimilarityPair, SimilarityRequest, SimilarityResult,
     };
     use cognivium_graph_analytics_native::NativeGraphAnalytics;
     use cognivium_types::ResourceId;
 
     use super::pagerank::{IterativeAlgorithmReceipt, PageRankTask, page_rank};
+    use super::similarity::{SimilarityTask, similarity};
     use super::*;
 
     #[derive(Debug, Default)]
     struct ScoreSink {
         active: bool,
         rows: Vec<Score>,
+        similarities: Vec<SimilarityResult>,
         memberships: Vec<Membership>,
     }
 
@@ -397,9 +401,13 @@ mod tests {
             &mut self,
             _job: &str,
             _tenant: &TenantId,
-            _row: SimilarityResult,
+            row: SimilarityResult,
         ) -> Result<()> {
-            Err(corrupt("unexpected similarity"))
+            if !self.active {
+                return Err(corrupt("test similarity sink is inactive"));
+            }
+            self.similarities.push(row);
+            Ok(())
         }
 
         fn emit_membership(
@@ -423,9 +431,9 @@ mod tests {
         fn finish(&mut self) -> Result<ResultSinkReceipt> {
             Ok(ResultSinkReceipt {
                 streams: 1,
-                rows: (self.rows.len() + self.memberships.len()) as u64,
+                rows: (self.rows.len() + self.similarities.len() + self.memberships.len()) as u64,
                 scores: self.rows.len() as u64,
-                similarities: 0,
+                similarities: self.similarities.len() as u64,
                 memberships: self.memberships.len() as u64,
             })
         }
@@ -444,6 +452,22 @@ mod tests {
             outgoing_neighbors: vec![1, 2, 1],
             incoming_offsets: vec![0, 0, 2, 3, 3],
             incoming_neighbors: vec![0, 2, 0],
+        }
+    }
+
+    fn similarity_graph() -> GraphProjection {
+        let tenant = TenantId::parse("tenant-a").unwrap();
+        GraphProjection {
+            vertices: (0..5)
+                .map(|ordinal| GraphVertex {
+                    tenant: tenant.clone(),
+                    id: ResourceId::parse(format!("s{ordinal}")).unwrap(),
+                })
+                .collect(),
+            outgoing_offsets: vec![0, 3, 4, 6, 6, 6],
+            outgoing_neighbors: vec![0, 2, 2, 2, 0, 3],
+            incoming_offsets: vec![0, 2, 2, 5, 6, 6],
+            incoming_neighbors: vec![0, 2, 0, 0, 1, 2],
         }
     }
 
@@ -665,5 +689,138 @@ mod tests {
             .is_err()
         );
         assert!(nonconverged.rows.is_empty());
+    }
+
+    fn oracle_similarities(
+        graph: &GraphProjection,
+        metric: SimilarityMetric,
+        pairs: &[SimilarityPair],
+    ) -> Vec<f64> {
+        let execution = NativeGraphAnalytics::new()
+            .execute(
+                graph,
+                &AnalyticsRequest::Similarity(SimilarityRequest {
+                    metric,
+                    pairs: pairs.to_vec(),
+                }),
+                &mut ResourceBudget::new(10_000, 0, Deadline::after(Duration::from_secs(10))),
+            )
+            .unwrap();
+        let AnalyticsOutput::Similarities(values) = execution.output else {
+            panic!("oracle returned another output kind");
+        };
+        values
+    }
+
+    fn similarity_budget(edges: u64, scratch: u64) -> DiskAlgorithmBudget {
+        DiskAlgorithmBudget {
+            graph: GraphReadBudget {
+                maximum_io_units: 1_024,
+                maximum_decoded_bytes: edges * 4,
+                maximum_edges: edges,
+            },
+            maximum_scratch_bytes: scratch,
+        }
+    }
+
+    #[test]
+    fn disk_similarity_matches_all_memory_oracles_and_original_pair_order() {
+        let graph = similarity_graph();
+        graph.verify().unwrap();
+        let tenant = TenantId::parse("tenant-a").unwrap();
+        let pairs = [
+            SimilarityPair { left: 0, right: 1 },
+            SimilarityPair { left: 1, right: 0 },
+            SimilarityPair { left: 0, right: 4 },
+            SimilarityPair { left: 0, right: 0 },
+        ];
+        for metric in [
+            SimilarityMetric::Jaccard,
+            SimilarityMetric::Cosine,
+            SimilarityMetric::AdamicAdar,
+        ] {
+            let oracle = oracle_similarities(&graph, metric, &pairs);
+            let mut sink = ScoreSink::default();
+            let receipt = similarity(
+                &graph,
+                SimilarityTask {
+                    tenant: &tenant,
+                    range: GraphOrdinalRange::new(0, 4).unwrap(),
+                    job_id: "similarity",
+                    metric,
+                    pairs: &pairs,
+                    maximum_batch_pairs: 2,
+                },
+                &mut sink,
+                similarity_budget(128, 16 * 1024),
+            )
+            .unwrap();
+            assert_eq!(
+                sink.similarities
+                    .iter()
+                    .map(|row| row.value)
+                    .collect::<Vec<_>>(),
+                oracle
+            );
+            assert_eq!(
+                sink.similarities
+                    .iter()
+                    .map(|row| (row.pair_ordinal, row.left, row.right))
+                    .collect::<Vec<_>>(),
+                vec![(0, 0, 1), (1, 1, 0), (2, 0, 4), (3, 0, 0)]
+            );
+            assert_eq!(receipt.output_rows, pairs.len() as u64);
+            assert!(receipt.scratch_peak_bytes <= 16 * 1024);
+        }
+    }
+
+    #[test]
+    fn disk_similarity_exact_minus_one_budgets_fail_before_output() {
+        let graph = graph();
+        let tenant = TenantId::parse("tenant-a").unwrap();
+        let pairs = [SimilarityPair { left: 0, right: 1 }];
+        let task = SimilarityTask {
+            tenant: &tenant,
+            range: GraphOrdinalRange::new(0, 3).unwrap(),
+            job_id: "similarity",
+            metric: SimilarityMetric::AdamicAdar,
+            pairs: &pairs,
+            maximum_batch_pairs: 1,
+        };
+        let mut baseline = ScoreSink::default();
+        let receipt = similarity(
+            &graph,
+            task,
+            &mut baseline,
+            similarity_budget(128, 16 * 1024),
+        )
+        .unwrap();
+
+        let mut graph_rejected = ScoreSink::default();
+        assert!(
+            similarity(
+                &graph,
+                task,
+                &mut graph_rejected,
+                similarity_budget(
+                    receipt.graph.decoded_edges.saturating_sub(1),
+                    receipt.scratch_peak_bytes,
+                ),
+            )
+            .is_err()
+        );
+        assert!(graph_rejected.similarities.is_empty());
+
+        let mut scratch_rejected = ScoreSink::default();
+        assert!(
+            similarity(
+                &graph,
+                task,
+                &mut scratch_rejected,
+                similarity_budget(128, receipt.scratch_peak_bytes - 1),
+            )
+            .is_err()
+        );
+        assert!(scratch_rejected.similarities.is_empty());
     }
 }

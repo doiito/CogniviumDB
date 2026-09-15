@@ -532,7 +532,8 @@ mod tests {
 
     use cognivium_graph_analytics_api::{
         AdjacencySlice, AdjacencyVisitor, CentralityKind, GraphAccess, GraphDirection,
-        GraphOrdinalRange, GraphReadBudget, PageRankConfig, ResultSink,
+        GraphOrdinalRange, GraphReadBudget, PageRankConfig, ResultSink, SimilarityMetric,
+        SimilarityPair,
     };
     use cognivium_index_api::ArtifactFileEmitter;
     use cognivium_page_codec::PageCodecKey;
@@ -872,6 +873,53 @@ mod tests {
             })
             .sum::<f64>();
         assert!((rank_sum - 1.0).abs() <= 1.0e-12);
+        let pairs = [
+            SimilarityPair { left: 0, right: 0 },
+            SimilarityPair { left: 0, right: 1 },
+            SimilarityPair { left: 2, right: 2 },
+        ];
+        let mut similarity_records = Vec::new();
+        let mut append_similarity = |record| {
+            similarity_records.push(record);
+            Ok(())
+        };
+        let mut similarity_sink =
+            StagingResultSink::new(StagingResultKind::Scores, 3, &mut append_similarity).unwrap();
+        let similarity_receipt = super::super::algorithm::similarity::similarity(
+            &range,
+            super::super::algorithm::similarity::SimilarityTask {
+                tenant: &cognivium_types::TenantId::parse("tenant").unwrap(),
+                range: GraphOrdinalRange::new(0, 2).unwrap(),
+                job_id: "similarity",
+                metric: SimilarityMetric::Jaccard,
+                pairs: &pairs,
+                maximum_batch_pairs: 16,
+            },
+            &mut similarity_sink,
+            super::super::algorithm::DiskAlgorithmBudget {
+                graph: GraphReadBudget {
+                    maximum_io_units: 128,
+                    maximum_decoded_bytes: 4 * 1024 * 1024,
+                    maximum_edges: u64::from(count) * 2,
+                },
+                maximum_scratch_bytes: 32 * 1024,
+            },
+        )
+        .unwrap();
+        assert_eq!(similarity_receipt.output_rows, 3);
+        assert_eq!(similarity_sink.finish().unwrap().similarities, 3);
+        drop(similarity_sink);
+        assert_eq!(similarity_records.len(), 3);
+        assert_eq!(
+            similarity_records
+                .iter()
+                .map(|record| {
+                    let fields = record.value_fields().unwrap();
+                    f64::from_bits(u64::from_le_bytes(fields[4].try_into().unwrap()))
+                })
+                .collect::<Vec<_>>(),
+            vec![1.0, 0.0, 0.0]
+        );
         assert_eq!(
             range
                 .neighbors(GraphDirection::Outgoing, graph_range, 0, graph_budget,)

@@ -45,6 +45,14 @@ oracle 的 source-major push 对每个 destination 的到达顺序一致，不�
 residual 均按 ordinal 顺序计算；每轮实际 GraphAccess 收据从同一总预算扣减。未在 `max_iterations` 内收敛、数值非 finite 或任一预算
 耗尽都不打开结果流。PPR seed 必须位于 tenant range，按请求顺序累加重复 seed，再规范化。
 
+Similarity 只接受显式 pair，不产生笛卡尔积。执行前为每个 pair 保留原始 ordinal，将对称无向端点规范化为
+`(min,max)` 并按 `(min,max,pair_ordinal)` 排序；实际读取按可配置且有硬上限的 pair batch 进行。每批端点去重后各执行
+一次 sparse outgoing 与 incoming 扫描，将两个方向合并、排序和去重，因而反向边、自环和多重边都与内存 oracle
+具有同一集合语义。Jaccard/Cosine 用有序双指针交集；Adamic–Adar 先保留本批按 pair 分段的共同邻居，再对去重后的
+共同邻居执行 sparse 双向批读以得到无向度数，最后依共同邻居 ordinal 顺序累加。score、调度 ordinal、batch row
+元数据、邻接 capacity、共同邻居与 offset 全部纳入 scratch 峰值；所有读取、continuation、数值和预算验证完成后才打开
+similarity 结果流，输出恢复原请求的 pair 顺序和端点方向。
+
 ## 门禁
 
 单测覆盖零行流、类型错配、序号缺口、非有限数、负零、tenant 越界、少发/多发、未结束 finish、poison 后重试和计数溢出。
