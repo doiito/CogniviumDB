@@ -20,6 +20,8 @@
 
 三种策略写入完全相同的 IEEE CRC，切换策略或 x64/ARM64 恢复不要求格式迁移；CRC32C 不是可替换选项。Raw 页去重校验不会取消 decoded CRC 验证；压缩页仍分别校验前后字节。自检不能替代文件完整性验证、备份和故障测试。
 
+Contradiction写入口为`POST /v1/knowledge/contradictions`和`POST /v1/knowledge/contradictions/{id}/resolutions`，必须携带`knowledge.write`与Idempotency-Key。调用方应提交两个Claim和关系版本的CAS值，不能用普通Claim transition绕过开放关系；一条Claim仍有其他开放关系时会保持Contested。按Claim读取必须沿返回的exclusive `next_after`分页，单页最多256关系、16 MiB、30秒；默认只返回Open，审计方显式设置`include_resolved=true`。越界cursor、Evidence归属错误、关系/端点身份不一致、storage head漂移或任一后部坏行都整页失败，不返回部分可信结果。当前目录查询复用32 KiB页双CRC、codec、Manifest和设备governor；不要为降低一次窄范围延迟而增加并发随机读或关闭校验。
+
 页压缩通过不可变 `PageCodecRegistry` 注入 Columnar reader/writer；注册身份是稳定非零 `(id,version)`，扩展 ID 从 1024 开始，重复、越界、不可逆空输入或未注册 codec 均拒绝。CLI 开放 `raw`、`adaptive-zstd-level1` 和 `adaptive-lz4-fast`；后两者都是显式候选，不是默认授权。自定义算法是显式库集成能力，不能靠部署时注册使恢复包格式接受新 ID。新增算法必须给出 scratch 上限、跨架构互换和目标介质数据，未通过时不得作为默认值。
 
 HDD 规格见 ADR-0048。32 KiB 页/1 MiB extent 是当前实现起点，不是所有 HDD 的最优值；页和连续读取粒度分别配置。未经实测不提高默认压缩等级或设备队列。性能报告必须标明物理介质/虚拟化、缓存温度及实际读写；当前开发工作盘 ROTA=1/Virtual Disk 不能作为真实机械盘认证。局部 checkpoint 已实现；全进程资源与按盘调度只完成首批接入，不按参考预算表直接声称支持 1 GiB 超内存生产库。

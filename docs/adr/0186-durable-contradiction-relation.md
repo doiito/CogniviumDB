@@ -1,6 +1,6 @@
 # ADR-0186：持久 Contradiction 关系与有界端点目录
 
-- 状态：Accepted；implementation pending
+- 状态：Implemented
 - 日期：2026-09-15
 - 关联：ADR-0015、0123、0158、0160、0185
 
@@ -62,8 +62,10 @@ resolver 必须声明 `reviewer` 或 `policy`、非空 ID；policy 还必须带�
 storage type：
 
 1. `contradiction.relation.v1`：键为 tenant/pair 摘要，Put 新关系版本，支持固定快照精确点查；
-2. `contradiction.endpoint.v1`：每条 Open 关系写两行，键为固定宽 tenant digest、Claim digest、
-   relation digest，payload 保存完整逻辑身份并反向校验。Resolve 删除两行，reopen 再 Put。
+2. `contradiction.endpoint.v1`：每个关系版本写两行，键为固定宽 tenant digest、Claim digest、
+   relation digest，payload 保存完整逻辑身份、peer 与当前 relation system version 并反向校验。同键
+   Put 让当前快照指向当前关系版本，历史快照仍指向当时版本；因此 strict/audit 无需全域扫描，
+   Open-only 查询在读取主关系后按状态过滤。
 
 端点页使用 storage `scan_id_range_page`，必须提供 `max_rows`、`max_materialized_bytes`、deadline 和
 不可跨范围的 continuation。页返回后批量点查 relation 主行，并再次验证 tenant、Claim、relation、
@@ -119,7 +121,7 @@ snapshot 与 Open 状态；任一缺失、重复、伪造或前后不一致整�
    commit/WAL/storage batch，历史区间无缝且统计一致。
 3. storage row/bytes、请求内存、endpoint 页 rows/bytes/deadline/cursor 以及后部坏项均证明零部分提交
    或零部分结果；错误码稳定。
-4. relation/endpoint 每个 header、key、payload、CRC、closure/delete 和摘要身份损坏均失败关闭；
+4. relation/endpoint 每个 header、key、payload、CRC、版本覆盖和摘要身份损坏均失败关闭；
    migration、checkpoint、backup/restore 和独立进程重启覆盖。
 5. Retrieval/verify-answer/HTTP/OpenAPI/三语言 SDK/E2E 验证结构化冲突不会被旧字符串 heuristic 覆盖，
    strict/audit 可取得已解决关系。
