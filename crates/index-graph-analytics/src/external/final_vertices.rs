@@ -46,7 +46,7 @@ pub(crate) fn create_vertex_emitter(
     )
 }
 
-fn create_from_source(
+pub(crate) fn create_from_source(
     source: Arc<dyn ArtifactByteSource>,
     summary: RunSummary,
     expected_vertices: u64,

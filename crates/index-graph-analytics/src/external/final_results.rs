@@ -649,7 +649,9 @@ mod tests {
     use super::*;
     use crate::format_v2::file::V2FileReader;
     use crate::format_v2::results::root::decode_root;
+    use crate::range::query::{ResolvedReadBudget, ResolvedResultReader};
     use crate::range::results::{ResultRangeReader, ResultReadBudget};
+    use crate::range::vertices::{VertexRangeReader, VertexReadBudget};
 
     #[derive(Debug)]
     struct Bytes(Vec<u8>);
@@ -701,6 +703,64 @@ mod tests {
             default_codec: PageCodecKey::lz4_fast(),
             snapshot: 41,
             config_digest: run_spec().config_digest,
+        }
+    }
+
+    fn vertex_reader(count: u32) -> VertexRangeReader {
+        vertex_reader_with_override(count, None)
+    }
+
+    fn vertex_reader_with_override(
+        count: u32,
+        other_tenant_from: Option<u32>,
+    ) -> VertexRangeReader {
+        let records = (0..count)
+            .map(|ordinal| {
+                let tenant = if other_tenant_from.is_some_and(|first| ordinal >= first) {
+                    "tenant-b"
+                } else {
+                    "tenant-a"
+                };
+                RunRecord::vertex_ordinal(tenant, &format!("resource-{ordinal}"), ordinal).unwrap()
+            })
+            .collect();
+        let input = input(records);
+        let runtime = PageCodecRuntime::isolated_with_builtins();
+        let mut emitter = super::super::final_vertices::create_from_source(
+            input.source,
+            input.summary,
+            u64::from(count),
+            &config(),
+            run_spec(),
+            runtime.clone(),
+        )
+        .unwrap();
+        let mut wire = Vec::new();
+        emitter.emit(&mut wire).unwrap();
+        VertexRangeReader::open(
+            Arc::new(Bytes(wire)),
+            file_spec(FileKind::Vertices),
+            runtime,
+            256 * 1024,
+            64 * 1024,
+        )
+        .unwrap()
+        .0
+    }
+
+    fn resolved_budget() -> ResolvedReadBudget {
+        ResolvedReadBudget {
+            results: ResultReadBudget {
+                maximum_pages: 2,
+                maximum_decoded_bytes: 128 * 1024,
+                maximum_decoded_rows: 6_000,
+                maximum_returned_rows: 10,
+            },
+            vertices: VertexReadBudget {
+                maximum_pages: 4,
+                maximum_decoded_bytes: 256 * 1024,
+                maximum_records: 20,
+            },
         }
     }
 
@@ -800,6 +860,30 @@ mod tests {
                 )
                 .is_err()
         );
+        let vertices = vertex_reader(3_000);
+        let resolved = ResolvedResultReader::new(&range, &vertices);
+        let window = resolved
+            .read_scores("rank", "tenant-a", 2_723, 5, resolved_budget())
+            .unwrap();
+        assert_eq!(window.rows.len(), 5);
+        assert_eq!(window.receipt.results.returned_rows, 5);
+        assert!(window.receipt.vertices.matched_records <= 5);
+        assert!(matches!(
+            &window.rows[0],
+            cognivium_graph_analytics_api::AnalyticsResultRow::Score { vertex, .. }
+                if vertex.as_str() == "resource-2723"
+        ));
+        let similarities = resolved
+            .read_similarities("rank", "tenant-a", 0, 2, resolved_budget())
+            .unwrap();
+        assert_eq!(similarities.rows.len(), 2);
+        let mismatched_vertices = vertex_reader_with_override(3_000, Some(2_723));
+        let mismatched = ResolvedResultReader::new(&range, &mismatched_vertices);
+        assert!(
+            mismatched
+                .read_scores("rank", "tenant-a", 2_723, 1, resolved_budget())
+                .is_err()
+        );
     }
 
     #[test]
@@ -861,6 +945,13 @@ mod tests {
         assert_eq!(window.rows.len(), 5);
         assert_eq!(window.next_offset, Some(4_091));
         assert_eq!(window.receipt.file.checked_pages, 2);
+        let vertices = vertex_reader(5_000);
+        let resolved = ResolvedResultReader::new(&range, &vertices);
+        let window = resolved
+            .read_memberships("wcc", "tenant-a", 4_086, 5, resolved_budget())
+            .unwrap();
+        assert_eq!(window.rows.len(), 5);
+        assert_eq!(window.next_offset, Some(4_091));
 
         let mut empty = create_emitter(
             None,
