@@ -8,6 +8,8 @@ mod format_v2;
 mod memory;
 mod model;
 mod paged;
+#[cfg_attr(not(test), allow(dead_code))]
+mod range;
 
 pub use paged::PagedGraphAnalyticsIndexProvider;
 

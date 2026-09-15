@@ -539,6 +539,7 @@ mod tests {
     use super::*;
     use crate::format_v2::file::V2FileReader;
     use crate::format_v2::topology::decode_root;
+    use crate::range::topology::{TopologyRangeReader, TopologyReadBudget};
 
     #[derive(Debug)]
     struct Bytes(Vec<u8>);
@@ -617,11 +618,11 @@ mod tests {
             Some(source(RecordKind::ForwardOrdinal, count)),
             Some(source(RecordKind::ReverseOrdinal, count)),
             u64::from(count),
-            2,
+            3,
             &config,
             run_spec(),
             runtime.clone(),
-            integers,
+            integers.clone(),
         )
         .unwrap();
         assert_eq!(
@@ -630,21 +631,21 @@ mod tests {
         );
         let mut bytes = Vec::new();
         emitter.emit(&mut bytes).unwrap();
-        let reader = V2FileReader::open(
-            Arc::new(Bytes(bytes)),
-            FileSpec {
-                kind: FileKind::Topology,
-                page_payload_bytes: 32 * 1024,
-                default_codec: PageCodecKey::lz4_fast(),
-                snapshot: 23,
-                config_digest: run_spec().config_digest,
-            },
-        )
-        .unwrap();
+        let source: Arc<dyn ArtifactByteSource> = Arc::new(Bytes(bytes));
+        let file_spec = FileSpec {
+            kind: FileKind::Topology,
+            page_payload_bytes: 32 * 1024,
+            default_codec: PageCodecKey::lz4_fast(),
+            snapshot: 23,
+            config_digest: run_spec().config_digest,
+        };
+        let reader = V2FileReader::open(source.clone(), file_spec).unwrap();
         reader.verify_all(runtime.clone(), 256 * 1024).unwrap();
-        let (root, receipt) = reader.read_root(runtime, 256 * 1024, 256 * 1024).unwrap();
+        let (root, receipt) = reader
+            .read_root(runtime.clone(), 256 * 1024, 256 * 1024)
+            .unwrap();
         let root = decode_root(&root, 256 * 1024, reader.header.layout.root_offset).unwrap();
-        assert_eq!(root.vertices, 2);
+        assert_eq!(root.vertices, 3);
         assert_eq!(root.edges, u64::from(count));
         assert!(root.routes.len() > 2);
         for direction in [Direction::Forward, Direction::Reverse] {
@@ -670,6 +671,43 @@ mod tests {
             );
         }
         assert!(receipt.range.backend_reads <= receipt.range.logical_reads);
+
+        let (range, root_receipt) =
+            TopologyRangeReader::open(source, file_spec, runtime, integers, 256 * 1024, 256 * 1024)
+                .unwrap();
+        assert_eq!(range.root(), &root);
+        assert!(root_receipt.checked_pages > 0);
+        let budget = TopologyReadBudget {
+            maximum_pages: 64,
+            maximum_decoded_bytes: 2 * 1024 * 1024,
+            maximum_edges: u64::from(count),
+        };
+        for (direction, primary, neighbor) in
+            [(Direction::Forward, 0, 1), (Direction::Reverse, 1, 0)]
+        {
+            let (edges, receipt) = range.read_vertex(direction, primary, budget).unwrap();
+            assert_eq!(edges.len(), count as usize);
+            assert!(edges.iter().all(|edge| {
+                edge.primary == primary && edge.neighbor == neighbor && !edge.claim.is_empty()
+            }));
+            assert_eq!(receipt.matched_edges, u64::from(count));
+            assert!(receipt.file.range.backend_reads < receipt.file.range.logical_reads);
+        }
+        let (isolated, receipt) = range.read_vertex(Direction::Forward, 2, budget).unwrap();
+        assert!(isolated.is_empty());
+        assert_eq!(receipt.file.range.backend_reads, 0);
+        assert!(
+            range
+                .read_vertex(
+                    Direction::Forward,
+                    0,
+                    TopologyReadBudget {
+                        maximum_edges: u64::from(count) - 1,
+                        ..budget
+                    },
+                )
+                .is_err()
+        );
     }
 
     #[test]
