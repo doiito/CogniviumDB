@@ -36,7 +36,7 @@ storage row 必须通过现有 authority envelope decoder：检查 envelope vers
 
 Engine trace 合并 storage receipt，至少公开 eligible/unavailable source、statistics/value/header、physical/unique/winner/matched、fallback、payload、source/backend/device 和 admitted/retained memory。逻辑 candidate 数不能冒充 leaf I/O。HDD 默认仍使用同文件 offset 聚类、浅队列与有界 point batch；Engine 不并发扇出不同文件来制造深随机队列。
 
-CRC32C、压缩与 projector kernel 继续使用运行时 dispatch 和 portable authority。x86-64/ARM64 SIMD 只优化同一规范结果；异步 I/O 后端必须遵守相同 deadline、取消、预算和收据合同并以真实持久介质 A/B 后才能默认启用。
+CRC-32/ISO-HDLC、压缩与 projector kernel 继续使用运行时 dispatch 和 portable authority。x86-64/ARM64 SIMD 只优化同一规范结果；异步 I/O 后端必须遵守相同 deadline、取消、预算和收据合同并以真实持久介质 A/B 后才能默认启用。
 
 ## 模块与验证
 

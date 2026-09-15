@@ -1,6 +1,6 @@
 # ADR-0172：Engine Typed Authority Scan 的 HDD 认证与加速裁决
 
-- 状态：Accepted，先实现认证工具；物理 HDD 与双原生性能认证保持开放
+- 状态：Implemented harness；物理 HDD 与双原生性能认证保持开放
 - 日期：2026-09-15
 - 关联：ADR-0031、0048、0065、0066、0078、0122、0127、0164、0165～0171
 
@@ -128,3 +128,14 @@ workspace correctness、strict Clippy、架构与正式文档门禁；在可用�
 当前没有独占物理 HDD、可审计 cold-cache 和原生 ARM64 报告，因此 Raw、blocking positioned I/O
 和既有 CRC auto 仍保持现状；LZ4/Zstandard 继续显式选择，`io_uring`、Direct I/O 与新增 SIMD
 不因本 ADR 自动启用。
+
+认证工具已经按上述五个职责模块落地；其中 workload 内再分离确定性 fixture/case，sample 通过
+benchmark-only `EngineQueryStatistics` constructor 复用同一 planner/statistics 与旧 authority
+执行器。入口脚本固定 production profile，非 ignored 单元测试覆盖 codec identity、HDD 声明、
+case/snapshot、percentile/reduction 和不可用进程计数语义。
+
+本机 `/dev-data` ext4 的 256×128 B 最小 smoke 完成三 codec、七 case、每臂 30 样本及全部结果
+oracle。它识别出 671 个物理候选中 655 个为 schema/fallback 补集；LZ4/Zstandard 显著减少
+authority source bytes，但 warm 小数据 wall 仍回退，因此不改变默认。设备为共享 Virtual Disk，
+未提供 leaf/cache/独占声明，报告明确为 persistent regression。完整数据和开放门禁见
+[Engine Typed HDD 验证记录](../ENGINE_TYPED_HDD_VERIFICATION.md)。

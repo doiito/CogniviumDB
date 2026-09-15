@@ -69,15 +69,12 @@ impl Database {
             .delta_seq
             .0
             .min(resource_index.watermark().delta_seq.0);
-        let statistics = EngineQueryStatistics {
-            state: &state,
+        let statistics = EngineQueryStatistics::new(
+            &state,
             tenant,
             index_watermark,
-            access_capabilities: QueryAccessCapabilities::from_indexes(
-                claim_index.as_ref(),
-                resource_index.as_ref(),
-            ),
-        }
+            QueryAccessCapabilities::from_indexes(claim_index.as_ref(), resource_index.as_ref()),
+        )
         .statistics(&query)
         .map_err(query_error)?;
         let physical_plan = BuiltinCostPlanner
@@ -964,6 +961,22 @@ pub(super) struct EngineQueryStatistics<'a> {
     tenant: &'a str,
     index_watermark: u64,
     access_capabilities: QueryAccessCapabilities,
+}
+
+impl<'a> EngineQueryStatistics<'a> {
+    pub(super) fn new(
+        state: &'a State,
+        tenant: &'a str,
+        index_watermark: u64,
+        access_capabilities: QueryAccessCapabilities,
+    ) -> Self {
+        Self {
+            state,
+            tenant,
+            index_watermark,
+            access_capabilities,
+        }
+    }
 }
 
 impl StatisticsProvider for EngineQueryStatistics<'_> {
