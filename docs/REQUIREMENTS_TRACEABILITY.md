@@ -2,6 +2,13 @@
 
 状态：Living document。每个 `Complete` 必须同时有实现、自动化测试和运维边界；只有 SPI 或设计不得标记完成。
 
+ADR-0187及[整数块编码验证](INTEGER_CODEC_VERIFICATION.md)新增独立、可扩展的整数codec/kernel架构：
+128-value FOR-BitPack/Raw64独立块、块级encoded/decoded CRC、容器强摘要、选择性解码、typed v1/v2兼容
+和高熵完整成本回退均已实现。x86-64持久Virtual Disk五分布×30对证明可压缩分布减少46.05%～96.05%
+字节，但portable encode/decode CPU和普遍write+sync收益门禁失败，故默认仍为FixedWidth且Hardware失败关闭。
+该证据不关闭物理HDD cold/warm/mixed、原生ARM64/NEON、跨架构互换或默认启用门禁；也不授权
+Direct I/O或`io_uring`。
+
 ADR-0177 的[Engine Typed 分页验证](ENGINE_TYPED_PAGINATION_VERIFICATION.md)已将固定 storage snapshot
 分页串联到 Resource/Claim authority 查询，COUNT 不保留行，默认顺序用逻辑 ID 全局 Top-N，显式
 排序继续受 `max_sort_rows` 限制；跨页 work 求和、内存峰值、backend unknown 和 continuation trace
