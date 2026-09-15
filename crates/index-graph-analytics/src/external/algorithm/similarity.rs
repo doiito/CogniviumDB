@@ -2,16 +2,14 @@ use std::mem::size_of;
 
 use cognivium_common::Result;
 use cognivium_graph_analytics_api::{
-    AdjacencySlice, AdjacencyVisitor, GraphAccess, GraphDirection, GraphOrdinalRange,
-    GraphReadReceipt, ResultSink, ResultStreamDeclaration, ResultStreamKind, SimilarityMetric,
-    SimilarityPair, SimilarityResult,
+    GraphAccess, GraphDirection, GraphOrdinalRange, GraphReadReceipt, ResultSink,
+    ResultStreamDeclaration, ResultStreamKind, SimilarityMetric, SimilarityPair, SimilarityResult,
 };
 use cognivium_types::TenantId;
 
-use super::{
-    AdjacencyOrder, DiskAlgorithmBudget, DiskAlgorithmReceipt, enforce_graph_budget, invalid,
-    limit, remaining_graph_budget,
-};
+use super::materialized::load_materialized;
+use super::scratch::{add_bytes, bytes, ensure_scratch, vector_bytes};
+use super::{DiskAlgorithmBudget, DiskAlgorithmReceipt, invalid, limit};
 
 const MAXIMUM_BATCH_PAIRS: u32 = 65_536;
 
@@ -41,8 +39,8 @@ pub(crate) fn similarity(
     let mut scores = allocate_scores(pair_count)?;
     let mut schedule = allocate_schedule(pair_count)?;
     let base_bytes = add_bytes(
-        vector_bytes(&scores, size_of::<f64>())?,
-        vector_bytes(&schedule, size_of::<u32>())?,
+        vector_bytes(&scores)?,
+        vector_bytes(&schedule)?,
     )?;
     ensure_scratch(base_bytes, budget.maximum_scratch_bytes)?;
     schedule.sort_unstable_by_key(|ordinal| {
@@ -129,12 +127,14 @@ fn score_set_batch(
     scratch_peak: &mut u64,
 ) -> Result<()> {
     let ordinals = batch_ordinals(task.pairs, batch)?;
-    let ordinal_bytes = vector_bytes(&ordinals, size_of::<u32>())?;
+    let ordinal_bytes = vector_bytes(&ordinals)?;
     let fixed = add_bytes(base_bytes, ordinal_bytes)?;
-    let rows = load_undirected(
+    let rows = load_materialized(
         graph,
         task.range,
         &ordinals,
+        &[GraphDirection::Outgoing, GraphDirection::Incoming],
+        true,
         budget,
         fixed,
         graph_receipt,
@@ -188,18 +188,20 @@ fn score_adamic_batch(
     scratch_peak: &mut u64,
 ) -> Result<()> {
     let ordinals = batch_ordinals(task.pairs, batch)?;
-    let ordinal_bytes = vector_bytes(&ordinals, size_of::<u32>())?;
+    let ordinal_bytes = vector_bytes(&ordinals)?;
     let mut offsets = Vec::new();
     offsets
         .try_reserve_exact(batch.len().saturating_add(1))
         .map_err(|_| limit("Adamic-Adar offset allocation failed"))?;
     offsets.push(0_u64);
-    let offset_bytes = vector_bytes(&offsets, size_of::<u64>())?;
+    let offset_bytes = vector_bytes(&offsets)?;
     let fixed = add_bytes(add_bytes(base_bytes, ordinal_bytes)?, offset_bytes)?;
-    let rows = load_undirected(
+    let rows = load_materialized(
         graph,
         task.range,
         &ordinals,
+        &[GraphDirection::Outgoing, GraphDirection::Incoming],
+        true,
         budget,
         fixed,
         graph_receipt,
@@ -227,19 +229,21 @@ fn score_adamic_batch(
     let mut degree_ordinals = clone_u32(&common, "Adamic-Adar degree ordinal allocation failed")?;
     degree_ordinals.sort_unstable();
     degree_ordinals.dedup();
-    let common_bytes = vector_bytes(&common, size_of::<u32>())?;
-    let offset_bytes = vector_bytes(&offsets, size_of::<u64>())?;
-    let degree_ordinal_bytes = vector_bytes(&degree_ordinals, size_of::<u32>())?;
+    let common_bytes = vector_bytes(&common)?;
+    let offset_bytes = vector_bytes(&offsets)?;
+    let degree_ordinal_bytes = vector_bytes(&degree_ordinals)?;
     let degree_fixed = add_bytes(
         add_bytes(add_bytes(base_bytes, common_bytes)?, offset_bytes)?,
         degree_ordinal_bytes,
     )?;
     ensure_scratch(degree_fixed, budget.maximum_scratch_bytes)?;
     *scratch_peak = (*scratch_peak).max(degree_fixed);
-    let degrees = load_undirected(
+    let degrees = load_materialized(
         graph,
         task.range,
         &degree_ordinals,
+        &[GraphDirection::Outgoing, GraphDirection::Incoming],
+        true,
         budget,
         degree_fixed,
         graph_receipt,
@@ -329,177 +333,6 @@ fn batch_ordinals(pairs: &[SimilarityPair], batch: &[u32]) -> Result<Vec<u32>> {
     Ok(ordinals)
 }
 
-#[derive(Debug)]
-struct NeighborRow {
-    ordinal: u32,
-    neighbors: Vec<u32>,
-}
-
-#[derive(Debug)]
-struct NeighborRows {
-    rows: Vec<NeighborRow>,
-}
-
-impl NeighborRows {
-    fn new(ordinals: &[u32]) -> Result<Self> {
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(ordinals.len())
-            .map_err(|_| limit("similarity neighbor row allocation failed"))?;
-        rows.extend(ordinals.iter().map(|ordinal| NeighborRow {
-            ordinal: *ordinal,
-            neighbors: Vec::new(),
-        }));
-        Ok(Self { rows })
-    }
-
-    fn require(&self, ordinal: u32) -> Result<&[u32]> {
-        let index = self
-            .rows
-            .binary_search_by_key(&ordinal, |row| row.ordinal)
-            .map_err(|_| invalid("similarity endpoint is absent from batch"))?;
-        Ok(&self.rows[index].neighbors)
-    }
-
-    fn resident_bytes(&self) -> Result<u64> {
-        let metadata = bytes(
-            self.rows.capacity(),
-            size_of::<NeighborRow>(),
-            "similarity row metadata overflow",
-        )?;
-        self.rows.iter().try_fold(metadata, |total, row| {
-            add_bytes(
-                total,
-                bytes(
-                    row.neighbors.capacity(),
-                    size_of::<u32>(),
-                    "similarity neighbor capacity overflow",
-                )?,
-            )
-        })
-    }
-}
-
-#[derive(Debug)]
-struct NeighborCollector<'a> {
-    range: GraphOrdinalRange,
-    rows: &'a mut NeighborRows,
-    order: AdjacencyOrder,
-    fixed_bytes: u64,
-    maximum_scratch_bytes: u64,
-    peak_bytes: u64,
-}
-
-impl NeighborCollector<'_> {
-    fn reset_order(&mut self) -> Result<()> {
-        self.order.finish()?;
-        self.order = AdjacencyOrder::default();
-        Ok(())
-    }
-
-    fn finish(&self) -> Result<()> {
-        self.order.finish()
-    }
-
-    fn observe_resident(&mut self) -> Result<()> {
-        let resident = add_bytes(self.fixed_bytes, self.rows.resident_bytes()?)?;
-        ensure_scratch(resident, self.maximum_scratch_bytes)?;
-        self.peak_bytes = self.peak_bytes.max(resident);
-        Ok(())
-    }
-}
-
-impl AdjacencyVisitor for NeighborCollector<'_> {
-    fn visit(&mut self, slice: AdjacencySlice<'_>) -> Result<()> {
-        self.order.observe(self.range, slice)?;
-        let index = self
-            .rows
-            .rows
-            .binary_search_by_key(&slice.primary, |row| row.ordinal)
-            .map_err(|_| invalid("sparse graph access returned an unrequested ordinal"))?;
-        let row = &self.rows.rows[index];
-        let required = row
-            .neighbors
-            .len()
-            .checked_add(slice.neighbors.len())
-            .ok_or_else(|| limit("similarity neighbor length overflow"))?;
-        let prospective = row.neighbors.capacity().max(required);
-        let current = self.rows.resident_bytes()?;
-        let current_row = bytes(
-            row.neighbors.capacity(),
-            size_of::<u32>(),
-            "similarity neighbor capacity overflow",
-        )?;
-        let prospective_row = bytes(
-            prospective,
-            size_of::<u32>(),
-            "similarity neighbor capacity overflow",
-        )?;
-        let projected = add_bytes(
-            self.fixed_bytes,
-            add_bytes(
-                current
-                    .checked_sub(current_row)
-                    .ok_or_else(|| limit("similarity scratch accounting underflow"))?,
-                prospective_row,
-            )?,
-        )?;
-        ensure_scratch(projected, self.maximum_scratch_bytes)?;
-        self.rows.rows[index]
-            .neighbors
-            .try_reserve_exact(slice.neighbors.len())
-            .map_err(|_| limit("similarity neighbor allocation failed"))?;
-        self.rows.rows[index]
-            .neighbors
-            .extend_from_slice(slice.neighbors);
-        self.observe_resident()
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn load_undirected(
-    graph: &dyn GraphAccess,
-    range: GraphOrdinalRange,
-    ordinals: &[u32],
-    budget: DiskAlgorithmBudget,
-    fixed_bytes: u64,
-    graph_receipt: &mut GraphReadReceipt,
-    scratch_peak: &mut u64,
-) -> Result<NeighborRows> {
-    let mut rows = NeighborRows::new(ordinals)?;
-    let initial = add_bytes(fixed_bytes, rows.resident_bytes()?)?;
-    ensure_scratch(initial, budget.maximum_scratch_bytes)?;
-    let collector_peak = {
-        let mut collector = NeighborCollector {
-            range,
-            rows: &mut rows,
-            order: AdjacencyOrder::default(),
-            fixed_bytes,
-            maximum_scratch_bytes: budget.maximum_scratch_bytes,
-            peak_bytes: initial,
-        };
-        for direction in [GraphDirection::Outgoing, GraphDirection::Incoming] {
-            let receipt = graph.scan_neighbors(
-                direction,
-                range,
-                ordinals,
-                remaining_graph_budget(budget.graph, *graph_receipt)?,
-                &mut collector,
-            )?;
-            collector.reset_order()?;
-            *graph_receipt = graph_receipt.checked_add(receipt)?;
-            enforce_graph_budget(budget.graph, *graph_receipt)?;
-        }
-        collector.finish()?;
-        collector.peak_bytes
-    };
-    *scratch_peak = (*scratch_peak).max(collector_peak);
-    for row in &mut rows.rows {
-        row.neighbors.sort_unstable();
-        row.neighbors.dedup();
-    }
-    Ok(rows)
-}
-
 fn intersection_count(left: &[u32], right: &[u32]) -> usize {
     let (mut left_index, mut right_index, mut count) = (0_usize, 0_usize, 0_usize);
     while left_index < left.len() && right_index < right.len() {
@@ -558,7 +391,7 @@ fn append_intersection(
     }
     let actual = add_bytes(
         add_bytes(fixed_bytes, row_bytes)?,
-        vector_bytes(output, size_of::<u32>())?,
+        vector_bytes(output)?,
     )?;
     ensure_scratch(actual, maximum_scratch_bytes)?;
     *scratch_peak = (*scratch_peak).max(actual);
@@ -583,27 +416,4 @@ fn finite(value: f64) -> Result<f64> {
             "similarity produced a non-finite score",
         ))
     }
-}
-
-fn bytes(count: usize, width: usize, message: &str) -> Result<u64> {
-    let value = count
-        .checked_mul(width)
-        .ok_or_else(|| limit(message))?;
-    u64::try_from(value).map_err(|_| limit(message))
-}
-
-fn vector_bytes<T>(values: &Vec<T>, width: usize) -> Result<u64> {
-    bytes(values.capacity(), width, "similarity vector capacity overflow")
-}
-
-fn add_bytes(left: u64, right: u64) -> Result<u64> {
-    left.checked_add(right)
-        .ok_or_else(|| limit("similarity scratch byte count overflow"))
-}
-
-fn ensure_scratch(bytes: u64, maximum: u64) -> Result<()> {
-    if bytes > maximum {
-        return Err(limit("similarity working set exceeds scratch budget"));
-    }
-    Ok(())
 }

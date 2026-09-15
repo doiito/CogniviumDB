@@ -53,6 +53,10 @@ Similarity 只接受显式 pair，不产生笛卡尔积。执行前为每个 pai
 元数据、邻接 capacity、共同邻居与 offset 全部纳入 scratch 峰值；所有读取、continuation、数值和预算验证完成后才打开
 similarity 结果流，输出恢复原请求的 pair 顺序和端点方向。
 
+稀疏邻接物化、continuation/顺序验证、GraphAccess 收据聚合与 capacity 级 scratch 算术是共用算法模块，
+similarity 与后续 frontier/Brandes 不允许各自复制实现。调用方显式选择方向列表以及是否把多重邻接规范化为集合；
+因此 similarity 去重，而 BFS/Brandes 保留多重边。
+
 ## 门禁
 
 单测覆盖零行流、类型错配、序号缺口、非有限数、负零、tenant 越界、少发/多发、未结束 finish、poison 后重试和计数溢出。

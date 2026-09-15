@@ -8,6 +8,8 @@ use cognivium_types::TenantId;
 
 pub(crate) mod pagerank;
 pub(crate) mod similarity;
+mod materialized;
+mod scratch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DiskAlgorithmBudget {
