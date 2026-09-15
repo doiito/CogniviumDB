@@ -64,15 +64,18 @@ codec、encoded length、fence、root 和总量任一不一致都失败。禁止
 | 40 | 4 | logical record count |
 | 44 | 2 | 实际 codec id |
 | 46 | 2 | 实际 codec version |
-| 48 | 32 | first logical fence digest；无 fence 时为零 |
-| 80 | 32 | last logical fence digest；无 fence 时为零 |
+| 48 | 32 | first 可排序 logical fence token；无 fence 时为零 |
+| 80 | 32 | last 可排序 logical fence token；无 fence 时为零 |
 | 112 | 4 | decoded payload CRC |
 | 116 | 4 | encoded payload CRC |
 | 120 | 4 | reserved zero |
 | 124 | 4 | page header CRC；计算时本字段视为零 |
 
-页 payload 必须大于零且不超过文件头 page bound。record count 为零仅允许目录结构页。first fence 不得大于 last
-fence；逻辑模块还要验证相邻页 fence 单调且 tenant fence 不交叉。`next offset` 必须精确等于当前 offset + 128 +
+encoded bytes；最后一页必须恰好抵达 footer，不能留洞、重叠或隐藏尾部字节。
+页 payload 必须大于零且不超过文件头 page bound。record count 为零仅允许目录结构页。fence token 是各逻辑文件从
+canonical memcomparable key 导出的固定 32-byte 可排序前缀，不是哈希；截断 key 的完整值保存在目录记录中并用于最终
+判等。first fence 不得大于 last fence；逻辑模块还要验证相邻页 fence 单调且 tenant fence 不交叉。`next offset`
+必须精确等于当前 offset + 128 + encoded bytes；最后一页必须恰好抵达 footer，不能留洞、重叠或隐藏尾部字节。
 encoded bytes；最后一页必须恰好抵达 footer，不能留洞、重叠或隐藏尾部字节。
 
 ## 固定 footer
