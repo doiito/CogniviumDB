@@ -15,7 +15,7 @@ const PAGE_HEADER_CRC_OFFSET: usize = 124;
 const COMPRESSION_MINIMUM_SAVINGS: usize = 32;
 const MAXIMUM_EXPANSION_RATIO: usize = 65_536;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub(crate) enum PageKind {
     Data = 1,
@@ -115,7 +115,7 @@ impl PageHeader {
             .ok_or_else(|| corrupt("v2 graph page physical range overflow"))?;
         if physical_end > footer_offset
             || (header.next_offset != 0 && header.next_offset != physical_end)
-            || (header.next_offset == 0 && physical_end != footer_offset)
+            || ((physical_end == footer_offset) != (header.next_offset == 0))
         {
             return Err(corrupt("v2 graph page chain is not physically contiguous"));
         }

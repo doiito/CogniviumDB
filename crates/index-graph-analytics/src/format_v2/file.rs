@@ -1,0 +1,593 @@
+use std::fmt::Debug;
+use std::io::{self, Write};
+use std::sync::Arc;
+
+use cognivium_common::{Result, StableError};
+use cognivium_index_api::{ArtifactByteSource, ArtifactFileEmitter};
+use cognivium_page_codec::{PageCodecDecoderPool, PageCodecEncoderPool, PageCodecRuntime};
+
+use super::envelope::{
+    FILE_FOOTER_BYTES, FILE_HEADER_BYTES, FileFooter, FileHeader, FileLayout, FileSpec,
+};
+use super::page::{EncodedPage, PAGE_HEADER_BYTES, PageHeader, PageKind, decode_page};
+use super::{corrupt, limit};
+
+const PAGE_CHAIN_DOMAIN: &[u8] = b"cognivium.graph-analytics.v2-page-chain\0";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DecodedPage {
+    pub(crate) kind: PageKind,
+    pub(crate) record_count: u32,
+    pub(crate) first_fence: [u8; 32],
+    pub(crate) last_fence: [u8; 32],
+    pub(crate) payload: Vec<u8>,
+}
+
+pub(crate) trait DecodedPageSource: Debug {
+    fn next_page(&mut self) -> Result<Option<DecodedPage>>;
+}
+
+pub(crate) trait DecodedPageSourceFactory: Debug + Send + Sync {
+    fn open(&self) -> Result<Box<dyn DecodedPageSource>>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct V2FilePlan {
+    pub(crate) header: FileHeader,
+    pub(crate) file_bytes: u64,
+    pub(crate) root_digest: [u8; 32],
+    page_chain_digest: [u8; 32],
+}
+
+#[derive(Debug)]
+pub(crate) struct V2FileEmitter {
+    factory: Box<dyn DecodedPageSourceFactory>,
+    codecs: PageCodecRuntime,
+    plan: V2FilePlan,
+}
+
+impl V2FileEmitter {
+    pub(crate) fn new(
+        spec: FileSpec,
+        factory: Box<dyn DecodedPageSourceFactory>,
+        codecs: PageCodecRuntime,
+    ) -> Result<Self> {
+        spec.validate()?;
+        codecs.registry().require(spec.default_codec)?;
+        let mut encoders = PageCodecEncoderPool::with_runtime(codecs.clone());
+        encoders.prepare(spec.default_codec, spec.page_payload_bytes as usize)?;
+        let source = factory.open()?;
+        let summary = consume_pages(spec, source, &mut encoders, None)?;
+        let header = FileHeader {
+            spec,
+            layout: summary.layout,
+        };
+        header.encode()?;
+        Ok(Self {
+            factory,
+            codecs,
+            plan: V2FilePlan {
+                header,
+                file_bytes: summary.file_bytes,
+                root_digest: summary.root_digest,
+                page_chain_digest: summary.page_chain_digest,
+            },
+        })
+    }
+
+    pub(crate) const fn plan(&self) -> V2FilePlan {
+        self.plan
+    }
+}
+
+impl ArtifactFileEmitter for V2FileEmitter {
+    fn maximum_bytes(&self) -> u64 {
+        self.plan.file_bytes
+    }
+
+    fn emit(&mut self, output: &mut dyn Write) -> Result<()> {
+        let spec = self.plan.header.spec;
+        let header = self.plan.header.encode()?;
+        write_all(output, &header)?;
+        let mut content = blake3::Hasher::new();
+        content.update(&header);
+        let mut encoders = PageCodecEncoderPool::with_runtime(self.codecs.clone());
+        encoders.prepare(spec.default_codec, spec.page_payload_bytes as usize)?;
+        let source = self.factory.open()?;
+        let observed = consume_pages(spec, source, &mut encoders, Some((output, &mut content)))?;
+        if observed.layout != self.plan.header.layout
+            || observed.file_bytes != self.plan.file_bytes
+            || observed.root_digest != self.plan.root_digest
+            || observed.page_chain_digest != self.plan.page_chain_digest
+        {
+            return Err(contract(
+                "v2 page source changed between planning and serialization",
+            ));
+        }
+        let footer = FileFooter {
+            spec,
+            layout: observed.layout,
+            file_bytes: observed.file_bytes,
+            root_digest: observed.root_digest,
+            content_digest: *content.finalize().as_bytes(),
+        }
+        .encode()?;
+        write_all(output, &footer)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PageScanSummary {
+    layout: FileLayout,
+    file_bytes: u64,
+    root_digest: [u8; 32],
+    page_chain_digest: [u8; 32],
+}
+
+fn consume_pages(
+    spec: FileSpec,
+    mut source: Box<dyn DecodedPageSource>,
+    encoders: &mut PageCodecEncoderPool,
+    mut output: Option<(&mut dyn Write, &mut blake3::Hasher)>,
+) -> Result<PageScanSummary> {
+    let mut current = source
+        .next_page()?
+        .ok_or_else(|| contract("v2 file requires at least one root page"))?;
+    let mut offset = FILE_HEADER_BYTES as u64;
+    let mut page_id = 0_u64;
+    let mut record_count = 0_u64;
+    let mut decoded_bytes = 0_u64;
+    let mut root_offset = None;
+    let mut root_pages = 0_u32;
+    let mut root_decoded_bytes = 0_u64;
+    let mut root_hasher = blake3::Hasher::new();
+    let mut page_chain = blake3::Hasher::new();
+    page_chain.update(PAGE_CHAIN_DOMAIN);
+    let mut previous_kind = current.kind;
+    let mut previous_fence: Option<(PageKind, [u8; 32])> = None;
+
+    loop {
+        let next = source.next_page()?;
+        let terminal = next.is_none();
+        if current.kind < previous_kind {
+            return Err(contract("v2 page kinds are not phase ordered"));
+        }
+        previous_kind = current.kind;
+        if current.first_fence != [0; 32] {
+            if previous_fence
+                .is_some_and(|(kind, fence)| kind == current.kind && current.first_fence < fence)
+            {
+                return Err(contract("v2 page fences regress within one phase"));
+            }
+            previous_fence = Some((current.kind, current.last_fence));
+        } else {
+            previous_fence = None;
+        }
+        if current.kind == PageKind::Root {
+            root_offset.get_or_insert(offset);
+            root_pages = root_pages
+                .checked_add(1)
+                .ok_or_else(|| limit("v2 root page count overflow"))?;
+            root_decoded_bytes = add(root_decoded_bytes, current.payload.len() as u64)?;
+            root_hasher.update(&current.payload);
+        } else if root_offset.is_some() {
+            return Err(contract("v2 non-root page follows the root phase"));
+        }
+        if current.kind == PageKind::Data {
+            record_count = add(record_count, u64::from(current.record_count))?;
+        }
+        decoded_bytes = add(decoded_bytes, current.payload.len() as u64)?;
+        let encoded = EncodedPage::build(
+            spec,
+            current.kind,
+            page_id,
+            offset,
+            terminal,
+            current.record_count,
+            current.first_fence,
+            current.last_fence,
+            &current.payload,
+            encoders,
+        )?;
+        let wire = encoded.wire_bytes(spec)?;
+        page_chain.update(&wire);
+        if let Some((writer, content)) = output.as_mut() {
+            write_all(&mut **writer, &wire)?;
+            content.update(&wire);
+        }
+        offset = add(offset, wire.len() as u64)?;
+        page_id = add(page_id, 1)?;
+        match next {
+            Some(page) => current = page,
+            None => break,
+        }
+    }
+    let root_offset = root_offset.ok_or_else(|| contract("v2 file has no root page"))?;
+    let root_span = offset
+        .checked_sub(root_offset)
+        .ok_or_else(|| contract("v2 root offset exceeds footer offset"))?;
+    let file_bytes = add(offset, FILE_FOOTER_BYTES as u64)?;
+    let root_digest = *root_hasher.finalize().as_bytes();
+    let layout = FileLayout {
+        root_page_count: root_pages,
+        root_offset,
+        root_encoded_span_bytes: root_span,
+        root_decoded_bytes,
+        record_count,
+        page_count: page_id,
+        total_decoded_page_bytes: decoded_bytes,
+    }
+    .validate()?;
+    Ok(PageScanSummary {
+        layout,
+        file_bytes,
+        root_digest,
+        page_chain_digest: *page_chain.finalize().as_bytes(),
+    })
+}
+
+#[derive(Debug)]
+pub(crate) struct V2FileReader {
+    source: Arc<dyn ArtifactByteSource>,
+    pub(crate) header: FileHeader,
+    pub(crate) footer: FileFooter,
+    footer_offset: u64,
+}
+
+impl V2FileReader {
+    pub(crate) fn open(source: Arc<dyn ArtifactByteSource>, expected: FileSpec) -> Result<Self> {
+        expected.validate()?;
+        let file_bytes = source.len();
+        let footer_offset = file_bytes
+            .checked_sub(FILE_FOOTER_BYTES as u64)
+            .ok_or_else(|| corrupt("v2 graph file is shorter than its footer"))?;
+        let header = FileHeader::parse(&read_exact::<FILE_HEADER_BYTES>(&*source, 0)?)?;
+        if header.spec != expected {
+            return Err(corrupt(
+                "v2 graph file specification differs from descriptor",
+            ));
+        }
+        let footer = FileFooter::parse(
+            &read_exact::<FILE_FOOTER_BYTES>(&*source, footer_offset)?,
+            header,
+            file_bytes,
+        )?;
+        let root_end = header
+            .layout
+            .root_offset
+            .checked_add(header.layout.root_encoded_span_bytes)
+            .ok_or_else(|| corrupt("v2 graph root range overflow"))?;
+        if root_end != footer_offset {
+            return Err(corrupt("v2 graph root range does not end at footer"));
+        }
+        Ok(Self {
+            source,
+            header,
+            footer,
+            footer_offset,
+        })
+    }
+
+    pub(crate) fn verify_all(&self, codecs: PageCodecRuntime) -> Result<()> {
+        let header_bytes = read_exact::<FILE_HEADER_BYTES>(&*self.source, 0)?;
+        let mut content = blake3::Hasher::new();
+        content.update(&header_bytes);
+        let mut root = blake3::Hasher::new();
+        let mut decoders = PageCodecDecoderPool::with_runtime(codecs);
+        let mut offset = FILE_HEADER_BYTES as u64;
+        let mut pages = 0_u64;
+        let mut records = 0_u64;
+        let mut decoded_total = 0_u64;
+        let mut root_pages = 0_u32;
+        let mut root_decoded = 0_u64;
+        let mut observed_root_offset = None;
+        let mut previous_kind = PageKind::Data;
+        let mut previous_fence: Option<(PageKind, [u8; 32])> = None;
+
+        while offset < self.footer_offset {
+            let header_bytes = read_exact::<PAGE_HEADER_BYTES>(&*self.source, offset)?;
+            let header = PageHeader::parse(
+                &header_bytes,
+                self.header.spec,
+                pages,
+                offset,
+                self.footer_offset,
+            )?;
+            if header.kind < previous_kind {
+                return Err(corrupt("v2 graph page kinds regress during readback"));
+            }
+            previous_kind = header.kind;
+            if header.first_fence != [0; 32] {
+                if previous_fence
+                    .is_some_and(|(kind, fence)| kind == header.kind && header.first_fence < fence)
+                {
+                    return Err(corrupt("v2 graph page fences regress during readback"));
+                }
+                previous_fence = Some((header.kind, header.last_fence));
+            } else {
+                previous_fence = None;
+            }
+            let payload_offset = add(offset, PAGE_HEADER_BYTES as u64)?;
+            let maximum_encoded = decoders
+                .runtime()
+                .registry()
+                .require(header.codec)?
+                .maximum_encoded_bytes(header.decoded_bytes as usize)?;
+            if header.encoded_bytes as usize > maximum_encoded {
+                return Err(corrupt(
+                    "v2 encoded page exceeds codec bound before payload read",
+                ));
+            }
+            let payload = read_vec(&*self.source, payload_offset, header.encoded_bytes as usize)?;
+            content.update(&header_bytes);
+            content.update(&payload);
+            let decoded = decode_page(header, &payload, self.header.spec, &mut decoders)?;
+            if header.kind == PageKind::Root {
+                observed_root_offset.get_or_insert(offset);
+                root_pages = root_pages
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt("v2 graph root page count overflow"))?;
+                root_decoded = add(root_decoded, decoded.len() as u64)?;
+                root.update(&decoded);
+            } else if observed_root_offset.is_some() {
+                return Err(corrupt(
+                    "v2 graph non-root page follows root during readback",
+                ));
+            }
+            if header.kind == PageKind::Data {
+                records = add(records, u64::from(header.record_count))?;
+            }
+            decoded_total = add(decoded_total, decoded.len() as u64)?;
+            pages = add(pages, 1)?;
+            offset = add(payload_offset, u64::from(header.encoded_bytes))?;
+        }
+        if offset != self.footer_offset
+            || observed_root_offset != Some(self.header.layout.root_offset)
+            || root_pages != self.header.layout.root_page_count
+            || root_decoded != self.header.layout.root_decoded_bytes
+            || pages != self.header.layout.page_count
+            || records != self.header.layout.record_count
+            || decoded_total != self.header.layout.total_decoded_page_bytes
+            || root.finalize().as_bytes() != &self.footer.root_digest
+            || content.finalize().as_bytes() != &self.footer.content_digest
+        {
+            return Err(corrupt("v2 graph full readback summary differs"));
+        }
+        Ok(())
+    }
+}
+
+fn read_exact<const N: usize>(source: &dyn ArtifactByteSource, offset: u64) -> Result<[u8; N]> {
+    let mut output = [0_u8; N];
+    read_into(source, offset, &mut output)?;
+    Ok(output)
+}
+
+fn read_vec(source: &dyn ArtifactByteSource, offset: u64, bytes: usize) -> Result<Vec<u8>> {
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(bytes)
+        .map_err(|_| limit("v2 range allocation failed"))?;
+    output.resize(bytes, 0);
+    read_into(source, offset, &mut output)?;
+    Ok(output)
+}
+
+fn read_into(source: &dyn ArtifactByteSource, offset: u64, output: &mut [u8]) -> Result<()> {
+    let end = offset
+        .checked_add(output.len() as u64)
+        .ok_or_else(|| corrupt("v2 graph range overflow"))?;
+    if end > source.len() {
+        return Err(corrupt("v2 graph range is truncated"));
+    }
+    source.read_exact_at(offset, output).map_err(io_error)
+}
+
+fn write_all(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
+    output.write_all(bytes).map_err(io_error)
+}
+
+fn add(left: u64, right: u64) -> Result<u64> {
+    left.checked_add(right)
+        .ok_or_else(|| limit("v2 graph file byte count overflow"))
+}
+
+fn io_error(error: io::Error) -> StableError {
+    if let Some(stable) = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<StableError>())
+    {
+        stable.clone()
+    } else {
+        StableError::new("GRAPH_ANALYTICS_V2_IO", error.to_string())
+    }
+}
+
+fn contract(message: impl Into<String>) -> StableError {
+    StableError::new("GRAPH_ANALYTICS_V2_SOURCE_CONTRACT", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use cognivium_page_codec::PageCodecKey;
+
+    use super::super::envelope::FileKind;
+    use super::*;
+
+    #[derive(Debug)]
+    struct VecSource {
+        pages: std::vec::IntoIter<DecodedPage>,
+    }
+
+    impl DecodedPageSource for VecSource {
+        fn next_page(&mut self) -> Result<Option<DecodedPage>> {
+            Ok(self.pages.next())
+        }
+    }
+
+    #[derive(Debug)]
+    struct VecFactory(Vec<DecodedPage>);
+
+    impl DecodedPageSourceFactory for VecFactory {
+        fn open(&self) -> Result<Box<dyn DecodedPageSource>> {
+            Ok(Box::new(VecSource {
+                pages: self.0.clone().into_iter(),
+            }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct DriftingFactory {
+        opens: AtomicU64,
+        pages: Vec<DecodedPage>,
+    }
+
+    impl DecodedPageSourceFactory for DriftingFactory {
+        fn open(&self) -> Result<Box<dyn DecodedPageSource>> {
+            let mut pages = self.pages.clone();
+            if self.opens.fetch_add(1, Ordering::Relaxed) > 0 {
+                pages[0].payload[0] ^= 1;
+            }
+            Ok(Box::new(VecSource {
+                pages: pages.into_iter(),
+            }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct Bytes(Vec<u8>);
+
+    impl ArtifactByteSource for Bytes {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+            let start = offset as usize;
+            let end = start + output.len();
+            output.copy_from_slice(
+                self.0
+                    .get(start..end)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?,
+            );
+            Ok(())
+        }
+    }
+
+    fn spec(codec: PageCodecKey) -> FileSpec {
+        FileSpec {
+            kind: FileKind::Scores,
+            page_payload_bytes: 32 * 1024,
+            default_codec: codec,
+            snapshot: 12,
+            config_digest: [8; 32],
+        }
+    }
+
+    fn pages() -> Vec<DecodedPage> {
+        vec![
+            DecodedPage {
+                kind: PageKind::Data,
+                record_count: 100,
+                first_fence: [1; 32],
+                last_fence: [2; 32],
+                payload: vec![17; 28 * 1024],
+            },
+            DecodedPage {
+                kind: PageKind::Directory,
+                record_count: 1,
+                first_fence: [1; 32],
+                last_fence: [2; 32],
+                payload: b"directory".to_vec(),
+            },
+            DecodedPage {
+                kind: PageKind::Root,
+                record_count: 1,
+                first_fence: [0; 32],
+                last_fence: [0; 32],
+                payload: b"bounded-root".to_vec(),
+            },
+        ]
+    }
+
+    #[test]
+    fn planned_stream_emits_and_full_readback_verifies_every_codec() {
+        for codec in [
+            PageCodecKey::raw(),
+            PageCodecKey::lz4_fast(),
+            PageCodecKey::zstd_level1(),
+        ] {
+            let runtime = PageCodecRuntime::isolated_with_builtins();
+            let mut emitter =
+                V2FileEmitter::new(spec(codec), Box::new(VecFactory(pages())), runtime.clone())
+                    .unwrap();
+            let plan = emitter.plan();
+            let mut bytes = Vec::new();
+            emitter.emit(&mut bytes).unwrap();
+            assert_eq!(bytes.len() as u64, plan.file_bytes);
+            assert_eq!(emitter.maximum_bytes(), plan.file_bytes);
+            let reader = V2FileReader::open(Arc::new(Bytes(bytes)), spec(codec)).unwrap();
+            assert_eq!(reader.header.layout.record_count, 100);
+            reader.verify_all(runtime).unwrap();
+        }
+    }
+
+    #[test]
+    fn source_drift_and_final_file_damage_fail_closed() {
+        let runtime = PageCodecRuntime::isolated_with_builtins();
+        let mut drifting = V2FileEmitter::new(
+            spec(PageCodecKey::lz4_fast()),
+            Box::new(DriftingFactory {
+                opens: AtomicU64::new(0),
+                pages: pages(),
+            }),
+            runtime.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            drifting.emit(&mut Vec::new()).unwrap_err().code,
+            "GRAPH_ANALYTICS_V2_SOURCE_CONTRACT"
+        );
+
+        let mut emitter = V2FileEmitter::new(
+            spec(PageCodecKey::raw()),
+            Box::new(VecFactory(pages())),
+            runtime.clone(),
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        emitter.emit(&mut bytes).unwrap();
+        bytes[FILE_HEADER_BYTES + PAGE_HEADER_BYTES] ^= 1;
+        let reader = V2FileReader::open(Arc::new(Bytes(bytes)), spec(PageCodecKey::raw())).unwrap();
+        assert_eq!(
+            reader.verify_all(runtime).unwrap_err().code,
+            "GRAPH_ANALYTICS_V2_CORRUPT"
+        );
+    }
+
+    #[test]
+    fn root_is_required_last_and_kind_order_cannot_regress() {
+        let runtime = PageCodecRuntime::isolated_with_builtins();
+        assert!(
+            V2FileEmitter::new(
+                spec(PageCodecKey::raw()),
+                Box::new(VecFactory(vec![pages().remove(0)])),
+                runtime.clone(),
+            )
+            .is_err()
+        );
+        let mut invalid = pages();
+        invalid.swap(0, 2);
+        assert!(
+            V2FileEmitter::new(
+                spec(PageCodecKey::raw()),
+                Box::new(VecFactory(invalid)),
+                runtime,
+            )
+            .is_err()
+        );
+    }
+}

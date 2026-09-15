@@ -1,5 +1,6 @@
 mod bytes;
 pub(crate) mod envelope;
+pub(crate) mod file;
 pub(crate) mod page;
 
 use cognivium_common::StableError;
