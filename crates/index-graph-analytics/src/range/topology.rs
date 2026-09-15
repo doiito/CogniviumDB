@@ -35,6 +35,16 @@ pub(crate) struct TopologyReadReceipt {
     pub(crate) matched_edges: u64,
 }
 
+pub(crate) trait TopologyAdjacencyVisitor: std::fmt::Debug {
+    fn visit(
+        &mut self,
+        primary: u32,
+        neighbors: &[u32],
+        continues_from_previous: bool,
+        continues_to_next: bool,
+    ) -> Result<()>;
+}
+
 #[derive(Debug)]
 pub(crate) struct TopologyRangeReader {
     file: V2FileReader,
@@ -182,6 +192,56 @@ impl TopologyRangeReader {
             },
         ))
     }
+
+    pub(crate) fn scan_direction(
+        &self,
+        direction: Direction,
+        budget: TopologyReadBudget,
+        visitor: &mut dyn TopologyAdjacencyVisitor,
+    ) -> Result<TopologyReadReceipt> {
+        let budget = budget.validate()?;
+        let start = self
+            .root
+            .routes
+            .partition_point(|route| route.direction < direction);
+        let end = self
+            .root
+            .routes
+            .partition_point(|route| route.direction <= direction);
+        let routes = &self.root.routes[start..end];
+        let physical = physical_routes(routes);
+        let mut pages = DirectionVisitor {
+            direction,
+            vertices: self.root.vertices,
+            page_bytes: self.file.header.spec.page_payload_bytes,
+            integers: &self.integers,
+            routes,
+            next_route: 0,
+            maximum_edges: budget.maximum_edges,
+            visited_edges: 0,
+            visitor,
+        };
+        let file = self.file.read_data_routes(
+            self.codecs.clone(),
+            self.extent_bytes,
+            &physical,
+            budget.maximum_pages,
+            budget.maximum_decoded_bytes,
+            &mut pages,
+        )?;
+        if pages.next_route != routes.len()
+            || pages.visited_edges != file.records
+            || pages.visited_edges != self.root.edges
+        {
+            return Err(corrupt(
+                "topology direction scan differs from root edge total",
+            ));
+        }
+        Ok(TopologyReadReceipt {
+            file,
+            matched_edges: pages.visited_edges,
+        })
+    }
 }
 
 fn physical_routes(routes: &[TopologyRoute]) -> Vec<PageReadRoute> {
@@ -318,6 +378,67 @@ impl NeighborVisitor<'_> {
             }
             cursor = end;
         }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct DirectionVisitor<'a> {
+    direction: Direction,
+    vertices: u64,
+    page_bytes: u32,
+    integers: &'a IntegerCodecRegistry,
+    routes: &'a [TopologyRoute],
+    next_route: usize,
+    maximum_edges: u64,
+    visited_edges: u64,
+    visitor: &'a mut dyn TopologyAdjacencyVisitor,
+}
+
+impl DecodedPageVisitor for DirectionVisitor<'_> {
+    fn visit(&mut self, header: PageHeader, decoded: &[u8]) -> Result<()> {
+        let route = self
+            .routes
+            .get(self.next_route)
+            .ok_or_else(|| corrupt("topology direction scan received an unexpected page"))?;
+        let page = decode_adjacency_page(decoded, self.vertices, self.integers, self.page_bytes)?;
+        let first_neighbor = *page
+            .neighbors
+            .first()
+            .ok_or_else(|| corrupt("decoded adjacency page has no first neighbor"))?;
+        let last_neighbor = *page
+            .neighbors
+            .last()
+            .ok_or_else(|| corrupt("decoded adjacency page has no last neighbor"))?;
+        validate_route_page(
+            header,
+            route,
+            page.shape,
+            self.direction,
+            first_neighbor,
+            last_neighbor,
+        )?;
+        self.visited_edges = self
+            .visited_edges
+            .checked_add(u64::from(page.shape.edge_count))
+            .ok_or_else(|| limit("topology direction scan edge count overflow"))?;
+        if self.visited_edges > self.maximum_edges {
+            return Err(limit("topology direction scan exceeds edge budget"));
+        }
+        let mut cursor = 0_usize;
+        for (group, (primary, degree)) in page.primaries.iter().zip(&page.degrees).enumerate() {
+            let end = cursor
+                .checked_add(*degree as usize)
+                .ok_or_else(|| corrupt("topology adjacency group range overflow"))?;
+            self.visitor.visit(
+                *primary,
+                &page.neighbors[cursor..end],
+                group == 0 && page.shape.continues_from_previous,
+                group + 1 == page.primaries.len() && page.shape.continues_to_next,
+            )?;
+            cursor = end;
+        }
+        self.next_route += 1;
         Ok(())
     }
 }

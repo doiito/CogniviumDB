@@ -539,7 +539,9 @@ mod tests {
     use super::*;
     use crate::format_v2::file::V2FileReader;
     use crate::format_v2::topology::decode_root;
-    use crate::range::topology::{TopologyRangeReader, TopologyReadBudget};
+    use crate::range::topology::{
+        TopologyAdjacencyVisitor, TopologyRangeReader, TopologyReadBudget,
+    };
 
     #[derive(Debug)]
     struct Bytes(Vec<u8>);
@@ -606,6 +608,30 @@ mod tests {
         };
         config.layout.maximum_root_bytes = 256 * 1024;
         config
+    }
+
+    #[derive(Debug, Default)]
+    struct ScanCounter {
+        calls: usize,
+        edges: u64,
+        continued_from: usize,
+        continued_to: usize,
+    }
+
+    impl TopologyAdjacencyVisitor for ScanCounter {
+        fn visit(
+            &mut self,
+            _primary: u32,
+            neighbors: &[u32],
+            continues_from_previous: bool,
+            continues_to_next: bool,
+        ) -> Result<()> {
+            self.calls += 1;
+            self.edges += neighbors.len() as u64;
+            self.continued_from += usize::from(continues_from_previous);
+            self.continued_to += usize::from(continues_to_next);
+            Ok(())
+        }
     }
 
     #[test]
@@ -698,6 +724,15 @@ mod tests {
             assert_eq!(neighbors, vec![neighbor; count as usize]);
             assert_eq!(adjacency_receipt.matched_edges, u64::from(count));
             assert_eq!(adjacency_receipt.file.records, u64::from(count));
+
+            let mut scan = ScanCounter::default();
+            let scan_receipt = range.scan_direction(direction, budget, &mut scan).unwrap();
+            assert_eq!(scan.edges, u64::from(count));
+            assert!(scan.calls > 1);
+            assert_eq!(scan.continued_from, scan.calls - 1);
+            assert_eq!(scan.continued_to, scan.calls - 1);
+            assert_eq!(scan_receipt.file.records, u64::from(count));
+            assert!(scan_receipt.file.range.backend_reads < scan_receipt.file.range.logical_reads);
         }
         let (isolated, receipt) = range.read_vertex(Direction::Forward, 2, budget).unwrap();
         assert!(isolated.is_empty());
