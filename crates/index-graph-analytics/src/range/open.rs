@@ -328,6 +328,7 @@ mod tests {
                         records: 0,
                         pages: 1,
                         root_bytes: 32,
+                        decoded_page_bytes: 32,
                         file_digest: Digest::blake3(bytes),
                         root_digest: Digest::blake3(format!("{name}-root").as_bytes()),
                         content_digest: Digest::blake3(format!("{name}-content").as_bytes()),

@@ -12,9 +12,12 @@ const FILE_ENVELOPE_BYTES: u64 = 1024 * 1024;
 const METADATA_BOUND_BYTES: u64 = 16 * 1024 * 1024;
 const CONTROL_FILE_COUNT: u64 = 2;
 const RESULT_ROW_BOUND_BYTES: u64 = 96;
+const RESULT_RUN_RECORD_BOUND_BYTES: u64 = 4_352;
+const RESULT_RECORD_OWNERSHIP_BYTES: u64 = 128;
 const TOPOLOGY_EDGE_BOUND_BYTES: u64 = 32;
 const MAX_RUN_RECORD_BOUND_BYTES: u64 = 32 * 1024;
 const EXTERNAL_SORT_PHASES: u16 = 5;
+const RESULT_SORT_PHASES: u16 = 2;
 
 pub(crate) fn build_plan(
     config: &PagedAnalyticsConfig,
@@ -145,8 +148,14 @@ fn plan_from(
     let auxiliary_runs = run_count(auxiliary_charge, projection.auxiliary_records, config)?;
     let maximum_runs = primary_runs.max(auxiliary_runs).max(1);
     let pass_depth = merge_depth(primary_runs.max(auxiliary_runs).max(1), policy.fan_in)?;
+    let result_depth = merge_depth_u64(config.analytics.max_result_rows.max(1), policy.fan_in)?;
     let maximum_merge_passes = pass_depth
         .checked_mul(EXTERNAL_SORT_PHASES)
+        .and_then(|passes| {
+            result_depth
+                .checked_mul(RESULT_SORT_PHASES)
+                .and_then(|result| passes.checked_add(result))
+        })
         .map(|passes| passes.max(1))
         .filter(|passes| *passes <= policy.maximum_merge_passes)
         .ok_or_else(|| limit("graph external sort exceeds merge-pass policy"))?;
@@ -156,11 +165,20 @@ fn plan_from(
         auxiliary_charge,
         mul(u64::from(auxiliary_runs.max(1)), 4096)?,
     )?;
+    let result_payload = mul(
+        config.analytics.max_result_rows,
+        RESULT_RUN_RECORD_BOUND_BYTES,
+    )?;
+    let result_set = stream_charge(
+        result_payload,
+        config.analytics.max_result_rows,
+        RESULT_RECORD_OWNERSHIP_BYTES,
+    )?;
     // Peak covers retained primary/vertex/destination/forward runs while the
     // reverse branch owns its input and merge-output run sets, plus both
     // chunk buffers. This is lifetime-based rather than per-stage.
     let maximum_scratch_bytes = add(
-        add(primary_set, mul(auxiliary_set, 5)?)?,
+        add(add(primary_set, mul(auxiliary_set, 5)?)?, result_set)?,
         mul(policy.run_memory_bytes, 2)?,
     )?;
     if maximum_scratch_bytes > policy.maximum_scratch_bytes {
@@ -190,8 +208,16 @@ fn plan_from(
     }
     let maximum_workspace_bytes = add(maximum_scratch_bytes, maximum_final_bytes)?;
     let largest_run_set = primary_runs.max(auxiliary_runs).max(1);
+    let result_levels = u32::from(result_depth)
+        .checked_add(1)
+        .ok_or_else(|| limit("graph result compaction level plan overflow"))?;
+    let result_entries = u32::from(policy.fan_in)
+        .checked_mul(result_levels)
+        .and_then(|entries| entries.checked_mul(2))
+        .ok_or_else(|| limit("graph result compaction entry plan overflow"))?;
     let maximum_scratch_entries = largest_run_set
         .checked_add(largest_run_set.div_ceil(u32::from(policy.fan_in)))
+        .and_then(|value| value.checked_add(result_entries))
         .and_then(|value| value.checked_add(12))
         .ok_or_else(|| limit("graph scratch entry plan overflow"))?;
 
@@ -271,6 +297,17 @@ fn merge_depth(mut runs: u32, fan_in: u16) -> Result<u16> {
         passes = passes
             .checked_add(1)
             .ok_or_else(|| limit("graph merge depth overflow"))?;
+    }
+    Ok(passes)
+}
+
+fn merge_depth_u64(mut runs: u64, fan_in: u16) -> Result<u16> {
+    let mut passes = 0_u16;
+    while runs > 1 {
+        runs = runs.div_ceil(u64::from(fan_in));
+        passes = passes
+            .checked_add(1)
+            .ok_or_else(|| limit("graph result merge depth overflow"))?;
     }
     Ok(passes)
 }

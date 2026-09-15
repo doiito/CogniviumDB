@@ -40,6 +40,7 @@ pub(crate) struct FinalFileControl {
     pub(crate) records: u64,
     pub(crate) pages: u64,
     pub(crate) root_bytes: u64,
+    pub(crate) decoded_page_bytes: u64,
     pub(crate) file_digest: Digest,
     pub(crate) root_digest: Digest,
     pub(crate) content_digest: Digest,
@@ -70,6 +71,7 @@ impl FinalFileControl {
             records: plan.header.layout.record_count,
             pages: plan.header.layout.page_count,
             root_bytes: plan.header.layout.root_decoded_bytes,
+            decoded_page_bytes: plan.header.layout.total_decoded_page_bytes,
             file_digest: file.digest.clone(),
             root_digest: Digest::from_blake3_bytes(plan.root_digest),
             content_digest: Digest::from_blake3_bytes(content_digest),
@@ -84,6 +86,7 @@ impl FinalFileControl {
             || self.bytes == 0
             || self.pages == 0
             || self.root_bytes == 0
+            || self.decoded_page_bytes < self.root_bytes
             || !canonical_blake3(&self.file_digest)
             || !canonical_blake3(&self.root_digest)
             || !canonical_blake3(&self.content_digest)

@@ -45,7 +45,7 @@ impl Default for ExternalPolicy {
             run_memory_bytes: 32 * 1024 * 1024,
             fan_in: 16,
             maximum_runs: 4_096,
-            maximum_merge_passes: 16,
+            maximum_merge_passes: 32,
             maximum_scratch_bytes: 4 * 1024 * 1024 * 1024 * 1024,
             maximum_final_bytes: 2 * 1024 * 1024 * 1024 * 1024,
         }
