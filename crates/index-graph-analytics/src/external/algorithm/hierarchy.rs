@@ -1,11 +1,14 @@
 use cognivium_common::Result;
-use cognivium_graph_analytics_api::{CommunityConfig, GraphReadReceipt};
+use cognivium_graph_analytics_api::{
+    CommunityConfig, GraphAccess, GraphOrdinalRange, GraphReadReceipt,
+};
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ExternalBuildPlan, TrackedArtifactBuildWorkspace,
 };
 use cognivium_page_codec::PageCodecRuntime;
 
 use super::community::{LocalMoveReceipt, local_move};
+use super::refinement::leiden_refine;
 use super::weighted::WeightedLevelAccess;
 use super::{DiskAlgorithmBudget, limit, remaining_graph_budget};
 use crate::external::run::RunSpec;
@@ -154,6 +157,35 @@ pub(crate) fn hierarchical_louvain(
         graph,
         scratch_peak_bytes: scratch_peak,
     })
+}
+
+pub(crate) fn hierarchical_leiden(
+    initial: &dyn WeightedLevelAccess,
+    original: &dyn GraphAccess,
+    range: GraphOrdinalRange,
+    config: CommunityConfig,
+    workspace: &mut TrackedArtifactBuildWorkspace<'_>,
+    plan: &CommunityHierarchyPlan,
+) -> Result<HierarchicalCommunityResult> {
+    let mut result = hierarchical_louvain(initial, config, workspace, plan)?;
+    let (memberships, refinement) = leiden_refine(
+        original,
+        range,
+        &result.memberships,
+        plan.maximum_batch_vertices,
+        DiskAlgorithmBudget {
+            graph: remaining_graph_budget(plan.algorithm.graph, result.graph)?,
+            maximum_scratch_bytes: plan.algorithm.maximum_scratch_bytes,
+        },
+    )?;
+    result.memberships = memberships;
+    result.graph = result.graph.checked_add(refinement.graph)?;
+    result.levels = result
+        .levels
+        .checked_add(1)
+        .ok_or_else(|| limit("Leiden iteration count overflow"))?;
+    result.scratch_peak_bytes = result.scratch_peak_bytes.max(refinement.scratch_peak_bytes);
+    Ok(result)
 }
 
 fn add_mapping_scratch(mapping_bytes: u64, receipt: LocalMoveReceipt) -> Result<u64> {
@@ -395,5 +427,38 @@ mod tests {
         assert!(result.initial_runs > 0);
         assert!(result.graph.backend_reads > 0);
         assert_eq!(workspace.usage().scratch_current_entries, 0);
+
+        let mut leiden_inner = MemoryWorkspace::default();
+        let mut leiden_workspace =
+            TrackedArtifactBuildWorkspace::new(&mut leiden_inner, plan.external.workspace_plan())
+                .unwrap();
+        let leiden = hierarchical_leiden(
+            &initial,
+            &graph,
+            GraphOrdinalRange::new(0, 5).unwrap(),
+            config(),
+            &mut leiden_workspace,
+            &plan,
+        )
+        .unwrap();
+        let leiden_execution = NativeGraphAnalytics::new()
+            .execute(
+                &graph,
+                &AnalyticsRequest::Leiden(config()),
+                &mut ResourceBudget::new(100_000, 0, Deadline::after(Duration::from_secs(10))),
+            )
+            .unwrap();
+        let AnalyticsOutput::Memberships(leiden_expected) = leiden_execution.output else {
+            panic!("native Leiden returned another output kind");
+        };
+        assert_eq!(
+            leiden.memberships,
+            leiden_expected
+                .iter()
+                .map(|membership| membership.community)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(leiden.levels, leiden_execution.iterations);
+        assert_eq!(leiden_workspace.usage().scratch_current_entries, 0);
     }
 }

@@ -11,6 +11,7 @@ mod community;
 mod hierarchy;
 mod materialized;
 pub(crate) mod pagerank;
+mod refinement;
 mod scratch;
 pub(crate) mod similarity;
 pub(crate) mod weighted;
