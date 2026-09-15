@@ -532,7 +532,7 @@ mod tests {
 
     use cognivium_graph_analytics_api::{
         AdjacencySlice, AdjacencyVisitor, CentralityKind, GraphAccess, GraphDirection,
-        GraphOrdinalRange, GraphReadBudget, ResultSink,
+        GraphOrdinalRange, GraphReadBudget, PageRankConfig, ResultSink,
     };
     use cognivium_index_api::ArtifactFileEmitter;
     use cognivium_page_codec::PageCodecKey;
@@ -806,6 +806,48 @@ mod tests {
             let fields = record.value_fields().unwrap();
             u32::from_be_bytes(fields[2].try_into().unwrap()) == 0
         }));
+        let mut rank_records = Vec::new();
+        let mut append_rank = |record| {
+            rank_records.push(record);
+            Ok(())
+        };
+        let mut rank_sink =
+            StagingResultSink::new(StagingResultKind::Scores, 2, &mut append_rank).unwrap();
+        let rank_receipt = super::super::algorithm::pagerank::page_rank(
+            &range,
+            super::super::algorithm::pagerank::PageRankTask {
+                tenant: &cognivium_types::TenantId::parse("tenant").unwrap(),
+                range: graph_range,
+                job_id: "pagerank",
+                config: PageRankConfig {
+                    damping: 0.85,
+                    tolerance: 1.0e-10,
+                    max_iterations: 256,
+                },
+                seeds: None,
+            },
+            &mut rank_sink,
+            super::super::algorithm::DiskAlgorithmBudget {
+                graph: GraphReadBudget {
+                    maximum_io_units: 4_096,
+                    maximum_decoded_bytes: 512 * 1024 * 1024,
+                    maximum_edges: u64::from(count) * 257,
+                },
+                maximum_scratch_bytes: 64,
+            },
+        )
+        .unwrap();
+        assert!(rank_receipt.iterations > 1);
+        assert_eq!(rank_sink.finish().unwrap().scores, 2);
+        drop(rank_sink);
+        let rank_sum = rank_records
+            .iter()
+            .map(|record| {
+                let fields = record.value_fields().unwrap();
+                f64::from_bits(u64::from_le_bytes(fields[2].try_into().unwrap()))
+            })
+            .sum::<f64>();
+        assert!((rank_sum - 1.0).abs() <= 1.0e-12);
         assert_eq!(
             range
                 .neighbors(GraphDirection::Outgoing, graph_range, 0, graph_budget,)

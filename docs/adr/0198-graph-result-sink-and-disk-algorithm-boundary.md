@@ -39,6 +39,12 @@ WCC 为 tenant range 预检并分配一个 `u32` parent vector，单次顺扫 ou
 最后做路径压缩，因此 community 是连通分量内最小 global ordinal，并与内存 oracle/跨架构结果稳定一致。多重边和自环不改变结果，
 但仍计入读取预算。完整 scan 与 continuation 校验成功后才打开 membership 结果流。
 
+PageRank/PPR 使用 restart/rank/next 三个 `f64` vector 和一个 `u64` outdegree vector，scratch 精确按每 tenant vertex 32 bytes 准入。
+先顺扫 outgoing 一次得到 degree；每轮按 destination ordinal 顺扫 incoming，并按 source ordinal 累加 contribution。该顺序与内存
+oracle 的 source-major push 对每个 destination 的到达顺序一致，不能为了并行归约改变持久结果。dangling mass、restart mass 和 L1
+residual 均按 ordinal 顺序计算；每轮实际 GraphAccess 收据从同一总预算扣减。未在 `max_iterations` 内收敛、数值非 finite 或任一预算
+耗尽都不打开结果流。PPR seed 必须位于 tenant range，按请求顺序累加重复 seed，再规范化。
+
 ## 门禁
 
 单测覆盖零行流、类型错配、序号缺口、非有限数、负零、tenant 越界、少发/多发、未结束 finish、poison 后重试和计数溢出。

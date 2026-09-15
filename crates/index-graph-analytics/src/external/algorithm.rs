@@ -6,6 +6,8 @@ use cognivium_graph_analytics_api::{
 };
 use cognivium_types::TenantId;
 
+pub(crate) mod pagerank;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DiskAlgorithmBudget {
     pub(crate) graph: GraphReadBudget,
@@ -13,7 +15,7 @@ pub(crate) struct DiskAlgorithmBudget {
 }
 
 impl DiskAlgorithmBudget {
-    fn validate(self) -> Result<Self> {
+    pub(super) fn validate(self) -> Result<Self> {
         self.graph.validate()?;
         if self.maximum_scratch_bytes == 0 {
             return Err(limit("disk algorithm scratch budget must be non-zero"));
@@ -223,12 +225,16 @@ impl AdjacencyVisitor for WccVisitor<'_> {
 }
 
 #[derive(Debug, Default)]
-struct AdjacencyOrder {
+pub(super) struct AdjacencyOrder {
     prior: Option<(u32, bool)>,
 }
 
 impl AdjacencyOrder {
-    fn observe(&mut self, range: GraphOrdinalRange, slice: AdjacencySlice<'_>) -> Result<()> {
+    pub(super) fn observe(
+        &mut self,
+        range: GraphOrdinalRange,
+        slice: AdjacencySlice<'_>,
+    ) -> Result<()> {
         if !range.contains(slice.primary) {
             return Err(corrupt("adjacency primary leaves tenant range"));
         }
@@ -247,7 +253,7 @@ impl AdjacencyOrder {
         Ok(())
     }
 
-    fn finish(&self) -> Result<()> {
+    pub(super) fn finish(&self) -> Result<()> {
         if self.prior.is_some_and(|(_, continues)| continues) {
             return Err(corrupt("adjacency continuation remains open"));
         }
@@ -255,7 +261,7 @@ impl AdjacencyOrder {
     }
 }
 
-fn local_ordinal(range: GraphOrdinalRange, ordinal: u32) -> Result<usize> {
+pub(super) fn local_ordinal(range: GraphOrdinalRange, ordinal: u32) -> Result<usize> {
     if !range.contains(ordinal) {
         return Err(corrupt("adjacency neighbor leaves tenant range"));
     }
@@ -306,7 +312,7 @@ fn union(parents: &mut [u32], left: usize, right: usize) -> Result<()> {
     Ok(())
 }
 
-fn remaining_graph_budget(
+pub(super) fn remaining_graph_budget(
     budget: GraphReadBudget,
     used: GraphReadReceipt,
 ) -> Result<GraphReadBudget> {
@@ -328,7 +334,7 @@ fn remaining(maximum: u64, used: u64, name: &str) -> Result<u64> {
         .ok_or_else(|| limit(format!("disk algorithm {name} budget exhausted")))
 }
 
-fn enforce_graph_budget(budget: GraphReadBudget, used: GraphReadReceipt) -> Result<()> {
+pub(super) fn enforce_graph_budget(budget: GraphReadBudget, used: GraphReadReceipt) -> Result<()> {
     if used.checked_io_units > budget.maximum_io_units
         || used.decoded_bytes > budget.maximum_decoded_bytes
         || used.decoded_edges > budget.maximum_edges
@@ -338,25 +344,31 @@ fn enforce_graph_budget(budget: GraphReadBudget, used: GraphReadReceipt) -> Resu
     Ok(())
 }
 
-fn invalid(message: impl Into<String>) -> StableError {
+pub(super) fn invalid(message: impl Into<String>) -> StableError {
     StableError::new("INVALID_DISK_GRAPH_ALGORITHM", message)
 }
 
-fn corrupt(message: impl Into<String>) -> StableError {
+pub(super) fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("DISK_GRAPH_ACCESS_CORRUPT", message)
 }
 
-fn limit(message: impl Into<String>) -> StableError {
+pub(super) fn limit(message: impl Into<String>) -> StableError {
     StableError::new("GRAPH_ANALYTICS_LIMIT", message)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use cognivium_common::{Deadline, ResourceBudget};
     use cognivium_graph_analytics_api::{
-        GraphProjection, GraphVertex, Membership, ResultSinkReceipt, SimilarityResult,
+        AnalyticsOutput, AnalyticsRequest, GraphAnalyticsKernel, GraphProjection, GraphVertex,
+        Membership, PageRankConfig, ResultSinkReceipt, SeedWeight, SimilarityResult,
     };
+    use cognivium_graph_analytics_native::NativeGraphAnalytics;
     use cognivium_types::ResourceId;
 
+    use super::pagerank::{IterativeAlgorithmReceipt, PageRankTask, page_rank};
     use super::*;
 
     #[derive(Debug, Default)]
@@ -534,5 +546,124 @@ mod tests {
             .is_err()
         );
         assert!(rejected.memberships.is_empty());
+    }
+
+    fn pagerank_budget(maximum_edges: u64) -> DiskAlgorithmBudget {
+        DiskAlgorithmBudget {
+            graph: GraphReadBudget {
+                maximum_io_units: 1_024,
+                maximum_decoded_bytes: maximum_edges * 4,
+                maximum_edges,
+            },
+            maximum_scratch_bytes: 128,
+        }
+    }
+
+    fn oracle_scores(graph: &GraphProjection, request: AnalyticsRequest) -> (Vec<Score>, u32) {
+        let execution = NativeGraphAnalytics::new()
+            .execute(
+                graph,
+                &request,
+                &mut ResourceBudget::new(10_000, 0, Deadline::after(Duration::from_secs(10))),
+            )
+            .unwrap();
+        let AnalyticsOutput::Scores(scores) = execution.output else {
+            panic!("oracle returned another output kind");
+        };
+        (scores, execution.iterations)
+    }
+
+    #[test]
+    fn pagerank_and_ppr_match_memory_oracle_in_iteration_and_bits() {
+        let graph = graph();
+        let tenant = TenantId::parse("tenant-a").unwrap();
+        let range = GraphOrdinalRange::new(0, 3).unwrap();
+        let config = PageRankConfig {
+            damping: 0.85,
+            tolerance: 1.0e-12,
+            max_iterations: 256,
+        };
+        for seeds in [
+            None,
+            Some(vec![SeedWeight {
+                ordinal: 2,
+                weight: 1.0,
+            }]),
+        ] {
+            let request = match &seeds {
+                None => AnalyticsRequest::PageRank(config),
+                Some(seeds) => AnalyticsRequest::PersonalizedPageRank(
+                    cognivium_graph_analytics_api::PersonalizedPageRankRequest {
+                        config,
+                        seeds: seeds.clone(),
+                    },
+                ),
+            };
+            let (oracle, oracle_iterations) = oracle_scores(&graph, request);
+            let mut sink = ScoreSink::default();
+            let receipt = page_rank(
+                &graph,
+                PageRankTask {
+                    tenant: &tenant,
+                    range,
+                    job_id: "rank",
+                    config,
+                    seeds: seeds.as_deref(),
+                },
+                &mut sink,
+                pagerank_budget(3 * 257),
+            )
+            .unwrap();
+            assert_eq!(receipt.iterations, oracle_iterations);
+            assert_eq!(sink.rows, oracle);
+            assert_eq!(
+                receipt.work.graph.decoded_edges,
+                3 * (u64::from(receipt.iterations) + 1)
+            );
+            assert_eq!(receipt.work.scratch_peak_bytes, 128);
+        }
+    }
+
+    #[test]
+    fn pagerank_budget_and_nonconvergence_fail_before_output() {
+        let graph = graph();
+        let tenant = TenantId::parse("tenant-a").unwrap();
+        let task = PageRankTask {
+            tenant: &tenant,
+            range: GraphOrdinalRange::new(0, 3).unwrap(),
+            job_id: "rank",
+            config: PageRankConfig {
+                damping: 0.85,
+                tolerance: 1.0e-12,
+                max_iterations: 256,
+            },
+            seeds: None,
+        };
+        let mut baseline = ScoreSink::default();
+        let receipt: IterativeAlgorithmReceipt =
+            page_rank(&graph, task, &mut baseline, pagerank_budget(3 * 257)).unwrap();
+        let used = receipt.work.graph.decoded_edges;
+        let mut rejected = ScoreSink::default();
+        assert!(page_rank(&graph, task, &mut rejected, pagerank_budget(used - 1),).is_err());
+        assert!(rejected.rows.is_empty());
+
+        let mut nonconverged = ScoreSink::default();
+        assert!(
+            page_rank(
+                &graph,
+                PageRankTask {
+                    config: PageRankConfig {
+                        max_iterations: 1,
+                        tolerance: f64::MIN_POSITIVE,
+                        ..task.config
+                    },
+                    ..task
+                },
+                &mut nonconverged,
+                pagerank_budget(6),
+            )
+            .is_err()
+        );
+        assert!(nonconverged.rows.is_empty());
     }
 }
