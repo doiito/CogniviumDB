@@ -105,9 +105,9 @@ digest 与 root decoded digest；range open 在 store 已验证全文件强摘�
 
 ## Codec 与 CRC
 
-页 codec 只能来自运行时 page-codec registry。configured codec 不可用时在构建前失败；每页压缩后只有在“encoded payload
-+ 读取/解码成本”通过确定性阈值时才采用压缩，否则写 raw，并在页头记录实际 codec。不得把扩展 codec 的字节冒充内置
-codec identity。
+页 codec 只能来自运行时 page-codec registry。configured codec 不可用时在构建前失败；2.0 的确定性阈值为 compressed
+payload 至少比 raw 少 32 bytes，即 `compressed_bytes + 32 <= decoded_bytes`，否则写 raw，并在页头记录实际 codec。
+该阈值是格式行为，修改必须提升 format minor。不得把扩展 codec 的字节冒充内置 codec identity。
 
 解码顺序固定为：页头 CRC → encoded length/bomb bound → encoded CRC → codec lookup → 有界分配/解压 → decoded length
 → decoded CRC → 逻辑解析。CRC 复用统一的 CRC-32/ISO-HDLC runtime；portable、x86 硬件和 ARM 硬件 backend 必须产生
