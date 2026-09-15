@@ -161,7 +161,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<(AnalyticsConfig, Vec<u8>, Digest)> 
     Ok((config, canonical, digest))
 }
 
-fn validate(config: &AnalyticsConfig) -> Result<()> {
+pub(crate) fn validate(config: &AnalyticsConfig) -> Result<()> {
     if config.source_generation == 0
         || config.max_vertices == 0
         || config.max_vertices > u64::from(u32::MAX)

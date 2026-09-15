@@ -503,6 +503,7 @@ dependencies = [
 name = "cognivium-index-graph-analytics"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "cognivium-common",
  "cognivium-graph-analytics-api",
  "cognivium-graph-analytics-native",

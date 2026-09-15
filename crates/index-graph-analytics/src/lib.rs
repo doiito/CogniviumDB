@@ -1,9 +1,13 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod external;
 mod format;
 mod memory;
 mod model;
+mod paged;
+
+pub use paged::PagedGraphAnalyticsIndexProvider;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
