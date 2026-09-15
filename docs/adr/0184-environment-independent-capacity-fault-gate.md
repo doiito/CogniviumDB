@@ -15,6 +15,10 @@ workspace/all-features 构建会消耗 runner 的同一卷，导致测试在故�
 四分之一作为注入后的剩余 headroom。数据库写入后重新读取可用量，要求它仍大于动态 emergency，再用共享
 device capacity ledger 保留 `available - headroom`：
 
+测试同时把 Columnar 单文件与 Base 目标上限收紧到 16 MiB；这仍远大于单行夹具，却使前置 Storage 输出
+容量准入明确小于动态 headroom。否则默认 16 GiB 单文件安全包络会先触发 Storage 拒绝，无法隔离要验证的
+recovery-pack 拒绝计数。
+
 - reservation 存活时，可见 headroom 严格小于 emergency，checkpoint 必须在 recovery-pack namespace
   mutation 前返回 `DEVICE_CAPACITY`，WAL anchor、业务 head 和指标保持不变；
 - reservation drop 后，真实可用量仍大于 emergency，同一数据库实例 checkpoint 必须成功且所有容量额度
