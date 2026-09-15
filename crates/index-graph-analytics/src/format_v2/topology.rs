@@ -6,8 +6,12 @@ use cognivium_integer_codec::{IntegerCodecKey, IntegerCodecLimits, IntegerCodecR
 use super::{corrupt, limit};
 
 const DATA_MAGIC: &[u8; 8] = b"CGATOPD2";
+const ROOT_MAGIC: &[u8; 8] = b"CGATOPR2";
 const LOGICAL_VERSION: u16 = 1;
 const HEADER_BYTES: usize = 96;
+const ROOT_HEADER_BYTES: usize = 48;
+const ROUTE_ENTRY_BYTES: usize = 48;
+pub(crate) const TOPOLOGY_PROOF_VERSION: u32 = 1;
 const CLAIM_RESTART_INTERVAL: usize = 16;
 const MAXIMUM_CLAIM_BYTES: usize = 4_096;
 
@@ -47,6 +51,46 @@ pub(crate) struct TopologyPageShape {
     pub(crate) last_primary: u32,
     pub(crate) first_source_record: u64,
     pub(crate) last_source_record: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TopologyRoute {
+    pub(crate) direction: Direction,
+    pub(crate) continues_from_previous: bool,
+    pub(crate) continues_to_next: bool,
+    pub(crate) first_primary: u32,
+    pub(crate) last_primary: u32,
+    pub(crate) page_id: u64,
+    pub(crate) offset: u64,
+    pub(crate) span_bytes: u32,
+    pub(crate) edge_count: u32,
+    pub(crate) group_count: u32,
+    pub(crate) first_source_record: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TopologyRoot {
+    pub(crate) vertices: u64,
+    pub(crate) edges: u64,
+    pub(crate) routes: Vec<TopologyRoute>,
+}
+
+impl TopologyRoot {
+    pub(crate) fn route_range(&self, direction: Direction, primary: u32) -> std::ops::Range<usize> {
+        let start = self.routes.partition_point(|route| {
+            route.direction < direction
+                || (route.direction == direction && route.last_primary < primary)
+        });
+        let mut end = start;
+        while self.routes.get(end).is_some_and(|route| {
+            route.direction == direction
+                && route.first_primary <= primary
+                && primary <= route.last_primary
+        }) {
+            end += 1;
+        }
+        start..end
+    }
 }
 
 pub(crate) fn topology_fence(direction: Direction, primary: u32, neighbor: u32) -> [u8; 32] {
@@ -253,6 +297,208 @@ pub(crate) fn decode_data_page(
     Ok((shape, edges))
 }
 
+pub(crate) fn encode_root(root: &TopologyRoot, maximum_root_bytes: u32) -> Result<Vec<u8>> {
+    validate_root(root, None)?;
+    let total = ROOT_HEADER_BYTES
+        .checked_add(
+            root.routes
+                .len()
+                .checked_mul(ROUTE_ENTRY_BYTES)
+                .ok_or_else(|| limit("topology root route bytes overflow"))?,
+        )
+        .filter(|bytes| *bytes <= maximum_root_bytes as usize)
+        .ok_or_else(|| limit("topology root exceeds resident bound"))?;
+    let forward_pages = root
+        .routes
+        .iter()
+        .filter(|route| route.direction == Direction::Forward)
+        .count();
+    let reverse_pages = root.routes.len() - forward_pages;
+    let mut output = vec![0_u8; ROOT_HEADER_BYTES];
+    output
+        .try_reserve_exact(total - ROOT_HEADER_BYTES)
+        .map_err(|_| limit("topology root allocation failed"))?;
+    output[..8].copy_from_slice(ROOT_MAGIC);
+    put_u16(&mut output, 8, LOGICAL_VERSION)?;
+    put_u16(&mut output, 10, ROUTE_ENTRY_BYTES as u16)?;
+    put_u32(&mut output, 12, to_u32(root.routes.len())?)?;
+    put_u64(&mut output, 16, root.vertices)?;
+    put_u64(&mut output, 24, root.edges)?;
+    put_u32(&mut output, 32, to_u32(forward_pages)?)?;
+    put_u32(&mut output, 36, to_u32(reverse_pages)?)?;
+    put_u32(&mut output, 40, TOPOLOGY_PROOF_VERSION)?;
+    for route in &root.routes {
+        let start = output.len();
+        output.resize(start + ROUTE_ENTRY_BYTES, 0);
+        output[start] = route.direction as u8;
+        output[start + 1] =
+            u8::from(route.continues_from_previous) | (u8::from(route.continues_to_next) << 1);
+        put_u32(&mut output, start + 4, route.first_primary)?;
+        put_u32(&mut output, start + 8, route.last_primary)?;
+        put_u64(&mut output, start + 12, route.page_id)?;
+        put_u64(&mut output, start + 20, route.offset)?;
+        put_u32(&mut output, start + 28, route.span_bytes)?;
+        put_u32(&mut output, start + 32, route.edge_count)?;
+        put_u32(&mut output, start + 36, route.group_count)?;
+        put_u64(&mut output, start + 40, route.first_source_record)?;
+    }
+    Ok(output)
+}
+
+pub(crate) fn decode_root(
+    bytes: &[u8],
+    maximum_root_bytes: u32,
+    root_offset: u64,
+) -> Result<TopologyRoot> {
+    if bytes.len() < ROOT_HEADER_BYTES || bytes.len() > maximum_root_bytes as usize {
+        return Err(corrupt("topology root length is invalid"));
+    }
+    if bytes.get(..8) != Some(ROOT_MAGIC)
+        || read_u16(bytes, 8)? != LOGICAL_VERSION
+        || read_u16(bytes, 10)? != ROUTE_ENTRY_BYTES as u16
+        || read_u32(bytes, 40)? != TOPOLOGY_PROOF_VERSION
+        || read_u32(bytes, 44)? != 0
+    {
+        return Err(corrupt("topology root header is incompatible"));
+    }
+    let routes = read_u32(bytes, 12)? as usize;
+    let expected = ROOT_HEADER_BYTES
+        .checked_add(
+            routes
+                .checked_mul(ROUTE_ENTRY_BYTES)
+                .ok_or_else(|| corrupt("topology root route bytes overflow"))?,
+        )
+        .ok_or_else(|| corrupt("topology root length overflow"))?;
+    if expected != bytes.len() {
+        return Err(corrupt("topology root has trailing or truncated bytes"));
+    }
+    let forward_pages = read_u32(bytes, 32)? as usize;
+    let reverse_pages = read_u32(bytes, 36)? as usize;
+    if forward_pages.checked_add(reverse_pages) != Some(routes) {
+        return Err(corrupt("topology root direction page counts differ"));
+    }
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(routes)
+        .map_err(|_| limit("topology root route allocation failed"))?;
+    for entry in bytes[ROOT_HEADER_BYTES..].chunks_exact(ROUTE_ENTRY_BYTES) {
+        if read_u16(entry, 2)? != 0 || entry[1] & !3 != 0 {
+            return Err(corrupt("topology route flags or reserved field is invalid"));
+        }
+        entries.push(TopologyRoute {
+            direction: Direction::parse(entry[0])?,
+            continues_from_previous: entry[1] & 1 != 0,
+            continues_to_next: entry[1] & 2 != 0,
+            first_primary: read_u32(entry, 4)?,
+            last_primary: read_u32(entry, 8)?,
+            page_id: read_u64(entry, 12)?,
+            offset: read_u64(entry, 20)?,
+            span_bytes: read_u32(entry, 28)?,
+            edge_count: read_u32(entry, 32)?,
+            group_count: read_u32(entry, 36)?,
+            first_source_record: read_u64(entry, 40)?,
+        });
+    }
+    if entries[..forward_pages]
+        .iter()
+        .any(|route| route.direction != Direction::Forward)
+        || entries[forward_pages..]
+            .iter()
+            .any(|route| route.direction != Direction::Reverse)
+    {
+        return Err(corrupt("topology root direction partition differs"));
+    }
+    let root = TopologyRoot {
+        vertices: read_u64(bytes, 16)?,
+        edges: read_u64(bytes, 24)?,
+        routes: entries,
+    };
+    validate_root(&root, Some(root_offset))?;
+    Ok(root)
+}
+
+fn validate_root(root: &TopologyRoot, root_offset: Option<u64>) -> Result<()> {
+    if root.vertices > u64::from(u32::MAX) {
+        return Err(corrupt(
+            "topology root vertex count exceeds configured ordinal space",
+        ));
+    }
+    if root.routes.is_empty() {
+        return if root.edges == 0 {
+            Ok(())
+        } else {
+            Err(corrupt("empty topology root has edges"))
+        };
+    }
+    if root.vertices == 0 || root.edges == 0 {
+        return Err(corrupt("topology root vertex or edge totals are invalid"));
+    }
+    let mut prior: Option<&TopologyRoute> = None;
+    let mut direction_edges = [0_u64; 2];
+    for (page, route) in root.routes.iter().enumerate() {
+        if route.page_id != page as u64
+            || route.offset < 128
+            || (page == 0 && route.offset != 128)
+            || route.span_bytes <= 128
+            || route.edge_count == 0
+            || route.group_count == 0
+            || route.group_count > route.edge_count
+            || route.first_primary > route.last_primary
+            || u64::from(route.last_primary) >= root.vertices
+        {
+            return Err(corrupt("topology root route shape is invalid"));
+        }
+        let end = route
+            .offset
+            .checked_add(u64::from(route.span_bytes))
+            .ok_or_else(|| corrupt("topology route physical range overflow"))?;
+        if root_offset.is_some_and(|root| end > root) {
+            return Err(corrupt("topology route crosses root offset"));
+        }
+        let index = usize::from(route.direction as u8 - 1);
+        if route.first_source_record != direction_edges[index] {
+            return Err(corrupt("topology source record route has a gap"));
+        }
+        direction_edges[index] = direction_edges[index]
+            .checked_add(u64::from(route.edge_count))
+            .ok_or_else(|| corrupt("topology direction edge count overflow"))?;
+        if let Some(previous) = prior {
+            let previous_end = previous.offset + u64::from(previous.span_bytes);
+            if route.offset != previous_end || route.direction < previous.direction {
+                return Err(corrupt("topology routes are not physically ordered"));
+            }
+            if route.direction == previous.direction {
+                if previous.continues_to_next != route.continues_from_previous
+                    || (previous.continues_to_next && previous.last_primary != route.first_primary)
+                    || (!previous.continues_to_next && previous.last_primary >= route.first_primary)
+                {
+                    return Err(corrupt("topology continuation chain is invalid"));
+                }
+            } else if previous.direction != Direction::Forward
+                || route.direction != Direction::Reverse
+                || previous.continues_to_next
+                || route.continues_from_previous
+            {
+                return Err(corrupt("topology direction boundary is invalid"));
+            }
+        } else if route.continues_from_previous {
+            return Err(corrupt("first topology route continues from no page"));
+        }
+        prior = Some(route);
+    }
+    if prior.is_some_and(|route| route.continues_to_next)
+        || direction_edges != [root.edges, root.edges]
+        || root_offset.is_some_and(|root| {
+            prior.map(|route| route.offset + u64::from(route.span_bytes)) != Some(root)
+        })
+    {
+        return Err(corrupt(
+            "topology root direction totals or final route differ",
+        ));
+    }
+    Ok(())
+}
+
 fn columns(edges: &[TopologyEdge]) -> Result<(Vec<u64>, Vec<u64>, Vec<u64>)> {
     let mut primaries = Vec::<u64>::new();
     let mut degrees = Vec::<u64>::new();
@@ -379,7 +625,7 @@ fn decode_claims(
 }
 
 fn validate_edges(_direction: Direction, edges: &[TopologyEdge], vertices: u64) -> Result<()> {
-    if edges.is_empty() || vertices == 0 || vertices > u64::from(u32::MAX) + 1 {
+    if edges.is_empty() || vertices == 0 || vertices > u64::from(u32::MAX) {
         return Err(limit("topology edge page or vertex fence is invalid"));
     }
     for (index, edge) in edges.iter().enumerate() {
@@ -608,5 +854,95 @@ mod tests {
                 .1,
             length_first
         );
+    }
+
+    #[test]
+    fn topology_root_proves_both_directions_and_continuation_routes() {
+        let root = TopologyRoot {
+            vertices: 3,
+            edges: 4,
+            routes: vec![
+                TopologyRoute {
+                    direction: Direction::Forward,
+                    continues_from_previous: false,
+                    continues_to_next: true,
+                    first_primary: 0,
+                    last_primary: 0,
+                    page_id: 0,
+                    offset: 128,
+                    span_bytes: 300,
+                    edge_count: 2,
+                    group_count: 1,
+                    first_source_record: 0,
+                },
+                TopologyRoute {
+                    direction: Direction::Forward,
+                    continues_from_previous: true,
+                    continues_to_next: false,
+                    first_primary: 0,
+                    last_primary: 2,
+                    page_id: 1,
+                    offset: 428,
+                    span_bytes: 280,
+                    edge_count: 2,
+                    group_count: 2,
+                    first_source_record: 2,
+                },
+                TopologyRoute {
+                    direction: Direction::Reverse,
+                    continues_from_previous: false,
+                    continues_to_next: true,
+                    first_primary: 1,
+                    last_primary: 1,
+                    page_id: 2,
+                    offset: 708,
+                    span_bytes: 260,
+                    edge_count: 3,
+                    group_count: 1,
+                    first_source_record: 0,
+                },
+                TopologyRoute {
+                    direction: Direction::Reverse,
+                    continues_from_previous: true,
+                    continues_to_next: false,
+                    first_primary: 1,
+                    last_primary: 2,
+                    page_id: 3,
+                    offset: 968,
+                    span_bytes: 240,
+                    edge_count: 1,
+                    group_count: 1,
+                    first_source_record: 3,
+                },
+            ],
+        };
+        let bytes = encode_root(&root, 64 * 1024).unwrap();
+        let decoded = decode_root(&bytes, 64 * 1024, 1_208).unwrap();
+        assert_eq!(decoded, root);
+        assert_eq!(decoded.route_range(Direction::Forward, 0), 0..2);
+        assert_eq!(decoded.route_range(Direction::Reverse, 1), 2..4);
+        // A min/max route can conservatively include an isolated ordinal;
+        // the decoded group directory performs the final membership check.
+        assert_eq!(decoded.route_range(Direction::Forward, 1), 1..2);
+    }
+
+    #[test]
+    fn empty_topology_root_allows_isolated_vertices_but_damage_fails() {
+        let root = TopologyRoot {
+            vertices: 9,
+            edges: 0,
+            routes: Vec::new(),
+        };
+        let bytes = encode_root(&root, 64 * 1024).unwrap();
+        assert_eq!(decode_root(&bytes, 64 * 1024, 128).unwrap(), root);
+
+        let mut invalid = TopologyRoot {
+            vertices: 3,
+            edges: 4,
+            routes: Vec::new(),
+        };
+        assert!(encode_root(&invalid, 64 * 1024).is_err());
+        invalid.edges = 0;
+        assert!(encode_root(&invalid, 64 * 1024).is_ok());
     }
 }
