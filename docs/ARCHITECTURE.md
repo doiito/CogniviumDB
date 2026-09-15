@@ -96,6 +96,7 @@ planner 只排序 borrowed ordinal 并以完整 `ResourceId` 去重，最终按�
 - `index-scalar`：通过 IndexProvider SPI 提供 exact/string-range/numeric-range/prefix/temporal 候选召回；prefix 适配器在 tenant/field typed ordered posting 上做 Unicode lexical range seek，temporal 适配器维护按租户隔离的增广区间树，两者共用稳定 ID/budget/deadline collector，不拥有权限或可见性真相。
 - `index-graph`：通过 IndexProvider SPI 提供 Claim incidence 的持久 CSR/CSC generation、双向 base+delta 展开、半开有效时间/关系类型过滤、资源预算和 artifact 交叉校验。
 - `index-graph-analytics`：将固定Claim authority snapshot按tenant投影为分析图，预计算命名job并发布Node-domain派生generation；制品采用有界Raw/LZ4/Zstandard页、encoded/decoded CRC、文件强摘要，变更只标记stale并进入统一重建队列。
+- `index-graph-analytics` v2：`external`只负责受治理runs/join/磁盘算法/final readback，`format_v2`只负责版本化二进制页与目录，`range`只负责小根打开、tenant/job分页和I/O收据；三者不得反向依赖Engine。
 - `index-catalog`：独立验证 generation 的 building/ready/active/retired/failed 状态机、watermark 门禁、乐观激活与安全回滚。
 - `index-artifact-local`：实现与索引算法解耦的 byte-oriented ArtifactStore；统一生成 manifest，原子发布不可变 generation，打开前校验身份、摘要、长度、目录集合和资源上限；Manifest 与完整 snapshot 使用调用方注入的父级内存子池，clone 共享唯一 charge，资源背压与内容损坏分离，只有不可信或未引用制品进入隔离。
 - `index-runtime`：不依赖 Engine 和具体算法的 Provider 内存管理层；在 create/open/apply 前执行 checked 峰值准入，验证操作后常驻合同，以最后 `Arc` owner 释放计费，并分类统计 build/open/apply、拒绝与合同违规。
