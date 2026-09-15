@@ -106,10 +106,10 @@ fn persistent_typed_pack_coalescing_ab() {
     let path = directory.path().join("narrow.cvseg");
     let coalesced_limits = ColumnarLimits {
         row_group_rows: ROWS,
+        payload_page_bytes: FRAGMENTED_MAX_EXTENT_BYTES,
         ..ColumnarLimits::default()
     };
     let mut fragmented_limits = coalesced_limits.clone();
-    fragmented_limits.payload_page_bytes = FRAGMENTED_MAX_EXTENT_BYTES;
     fragmented_limits.max_read_extent_bytes = FRAGMENTED_MAX_EXTENT_BYTES;
     fragmented_limits.validate().unwrap();
     let codecs = codecs();
