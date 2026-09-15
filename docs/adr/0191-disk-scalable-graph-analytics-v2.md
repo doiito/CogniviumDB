@@ -77,6 +77,8 @@ scratch 峰值按“当前输入 run set + 输出 run + final 共存窗口”计
 
 每个 job 保存算法版本、source identity、config digest、seed、iterations、convergence、approximate、读写/scratch/CRC/codec
 计数。中途 checkpoint 只属于 staging，不可查询。
+加权层 SPI、临时 level run、外排 aggregation 和 Leiden 连通 refinement 的精确合同见
+[ADR-0199](0199-disk-weighted-community-levels.md)。
 
 ## Artifact v2 与 Range Open
 
