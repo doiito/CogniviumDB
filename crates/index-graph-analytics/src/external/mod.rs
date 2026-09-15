@@ -23,6 +23,8 @@ mod profile;
 #[cfg_attr(not(test), allow(dead_code))]
 mod proof;
 #[cfg_attr(not(test), allow(dead_code))]
+mod result_compactor;
+#[cfg_attr(not(test), allow(dead_code))]
 mod result_sink;
 // The record codec is intentionally private until the following run/join
 // slice wires every constructor into the external builder.

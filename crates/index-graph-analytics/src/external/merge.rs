@@ -56,7 +56,7 @@ pub(crate) fn merge_runs(
             if group.len() == 1 {
                 next.push(group[0].clone());
             } else {
-                let output = merge_group(group, workspace, spec)?;
+                let output = merge_run_group(group, workspace, spec)?;
                 update_run_chain(&mut chain, &output);
                 for input in group {
                     workspace.remove_scratch(input.artifact.id)?;
@@ -76,7 +76,7 @@ pub(crate) fn merge_runs(
     }))
 }
 
-fn merge_group(
+pub(crate) fn merge_run_group(
     group: &[SpillRun],
     workspace: &mut TrackedArtifactBuildWorkspace<'_>,
     spec: RunSpec,
