@@ -11,6 +11,7 @@ mod materialized;
 pub(crate) mod pagerank;
 mod scratch;
 pub(crate) mod similarity;
+mod weighted;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DiskAlgorithmBudget {
