@@ -1,5 +1,9 @@
 mod candidates;
+mod continuation;
+#[cfg(test)]
+mod continuation_bench;
 mod contract;
+mod page_candidates;
 mod resolve;
 
 use std::sync::Arc;
@@ -13,7 +17,11 @@ use crate::LocalStorage;
 use crate::metadata_io::MetadataMemoryPool;
 use crate::read_view::{FileReadView, PointReadCounters};
 
-pub use contract::{TypedSnapshotScanReceipt, TypedSnapshotScanRequest, TypedSnapshotScanResult};
+pub use continuation::TypedScanContinuation;
+pub use contract::{
+    TypedSnapshotScanPageResult, TypedSnapshotScanReceipt, TypedSnapshotScanRequest,
+    TypedSnapshotScanResult,
+};
 
 #[derive(Debug)]
 pub struct LocalTypedSnapshot {
@@ -25,6 +33,7 @@ pub struct LocalTypedSnapshot {
     memory: MetadataMemoryPool,
     max_point_batch_rows: usize,
     max_point_batch_materialized_bytes: usize,
+    continuation_binding: continuation::ContinuationBinding,
 }
 
 impl LocalTypedSnapshot {
@@ -80,6 +89,20 @@ impl LocalTypedSnapshot {
         candidates::admission_bytes(physical_candidates, candidate_id_bytes, point_batch_rows)
     }
 
+    /// Exact candidate-side admission for `scan_page`, including its single
+    /// K+1 lookahead slot.
+    pub fn page_candidate_admission_bytes(
+        &self,
+        page_candidates: usize,
+        candidate_id_bytes: usize,
+        point_batch_rows: usize,
+    ) -> Result<usize> {
+        let capacity = page_candidates
+            .checked_add(1)
+            .ok_or_else(|| StableError::new("TYPED_SCAN_LIMIT", "page capacity overflows"))?;
+        candidates::admission_bytes(capacity, candidate_id_bytes, point_batch_rows)
+    }
+
     pub fn scan_memory_limit_bytes(&self) -> usize {
         self.memory.limit()
     }
@@ -92,6 +115,141 @@ impl LocalTypedSnapshot {
         if let Some(deadline) = request.deadline {
             deadline.check()?;
         }
+        let source_filter = self.validate_scan_contract(request)?;
+        let mut receipt = TypedSnapshotScanReceipt::default();
+        let candidates = candidates::collect(
+            &self.files,
+            &self.delta,
+            self.seq,
+            request,
+            &source_filter,
+            &self.memory,
+            &mut receipt,
+        )?;
+        let (rows, result_memory) = resolve::resolve(
+            resolve::ResolveContext {
+                files: &self.files,
+                delta: &self.delta,
+                snapshot: self.seq,
+                point: &self.point,
+                codecs: &self.codecs,
+                request,
+                memory: &self.memory,
+            },
+            &candidates,
+            &mut receipt,
+        )?;
+        Ok(TypedSnapshotScanResult {
+            rows,
+            receipt,
+            _result_memory: result_memory,
+        })
+    }
+
+    /// Returns one bounded ResourceID candidate window and an opaque token
+    /// bound to this exact snapshot, file inventory, registry and query.
+    pub fn scan_page(
+        &self,
+        request: &TypedSnapshotScanRequest,
+        continuation: Option<&TypedScanContinuation>,
+    ) -> Result<TypedSnapshotScanPageResult> {
+        request.validate(
+            self.max_point_batch_rows,
+            self.max_point_batch_materialized_bytes,
+        )?;
+        if let Some(deadline) = request.deadline {
+            deadline.check()?;
+        }
+        if let Some(continuation) = continuation {
+            continuation.validate(&self.continuation_binding, request)?;
+        }
+        let source_filter = self.validate_scan_contract(request)?;
+        let mut receipt = TypedSnapshotScanReceipt::default();
+        let window = page_candidates::collect(
+            page_candidates::CollectContext {
+                files: &self.files,
+                delta: &self.delta,
+                snapshot: self.seq,
+                request,
+                source_filter: &source_filter,
+                after: continuation.map(TypedScanContinuation::after),
+                memory: &self.memory,
+            },
+            &mut receipt,
+        )?;
+        let next_after = if window.has_more {
+            Some(
+                &window
+                    .set
+                    .entries
+                    .last()
+                    .ok_or_else(|| {
+                        StableError::new(
+                            "TYPED_SCAN_CORRUPT",
+                            "typed page reported more candidates without a cursor boundary",
+                        )
+                    })?
+                    .id,
+            )
+        } else {
+            None
+        };
+        let (rows, result_memory) = resolve::resolve(
+            resolve::ResolveContext {
+                files: &self.files,
+                delta: &self.delta,
+                snapshot: self.seq,
+                point: &self.point,
+                codecs: &self.codecs,
+                request,
+                memory: &self.memory,
+            },
+            &window.set,
+            &mut receipt,
+        )?;
+        let next = next_after
+            .map(|after| {
+                TypedScanContinuation::create(
+                    &self.continuation_binding,
+                    request,
+                    after,
+                    &self.memory,
+                )
+            })
+            .transpose()?;
+        receipt.continuation_admitted_bytes = next
+            .as_ref()
+            .map_or(0, |_| TypedScanContinuation::admitted_bytes())
+            .try_into()
+            .map_err(|_| {
+                StableError::new("TYPED_SCAN_LIMIT", "continuation admission exceeds u64")
+            })?;
+        receipt.continuation_retained_bytes = next
+            .as_ref()
+            .map_or(0, TypedScanContinuation::retained_bytes)
+            .try_into()
+            .map_err(|_| {
+                StableError::new("TYPED_SCAN_LIMIT", "continuation retention exceeds u64")
+            })?;
+        receipt.continuation_id_bytes = next
+            .as_ref()
+            .map_or(0, TypedScanContinuation::id_bytes)
+            .try_into()
+            .map_err(|_| {
+                StableError::new("TYPED_SCAN_LIMIT", "continuation ID bytes exceed u64")
+            })?;
+        Ok(TypedSnapshotScanPageResult {
+            rows,
+            receipt,
+            next,
+            _result_memory: result_memory,
+        })
+    }
+
+    fn validate_scan_contract(
+        &self,
+        request: &TypedSnapshotScanRequest,
+    ) -> Result<cognivium_storage_columnar::TypedSourceFilter> {
         let source_filter = self
             .codecs
             .typed_projections()
@@ -138,34 +296,7 @@ impl LocalTypedSnapshot {
         self.codecs
             .typed_predicates()
             .validate(&request.predicate)?;
-        let mut receipt = TypedSnapshotScanReceipt::default();
-        let candidates = candidates::collect(
-            &self.files,
-            &self.delta,
-            self.seq,
-            request,
-            &source_filter,
-            &self.memory,
-            &mut receipt,
-        )?;
-        let (rows, result_memory) = resolve::resolve(
-            resolve::ResolveContext {
-                files: &self.files,
-                delta: &self.delta,
-                snapshot: self.seq,
-                point: &self.point,
-                codecs: &self.codecs,
-                request,
-                memory: &self.memory,
-            },
-            &candidates,
-            &mut receipt,
-        )?;
-        Ok(TypedSnapshotScanResult {
-            rows,
-            receipt,
-            _result_memory: result_memory,
-        })
+        Ok(source_filter)
     }
 }
 
@@ -178,6 +309,11 @@ impl LocalStorage {
                 "snapshot is newer than storage head",
             ));
         }
+        let continuation_binding = continuation::ContinuationBinding::new(
+            seq,
+            &state.file_view.manifest,
+            self.column_codecs.as_ref(),
+        )?;
         Ok(LocalTypedSnapshot {
             seq,
             files: state.file_view.clone(),
@@ -187,6 +323,7 @@ impl LocalStorage {
             memory: self.metadata_memory.clone(),
             max_point_batch_rows: self.config.max_point_batch_rows,
             max_point_batch_materialized_bytes: self.config.max_point_batch_materialized_bytes,
+            continuation_binding,
         })
     }
 }

@@ -1,4 +1,5 @@
 mod candidate;
+mod candidate_range;
 mod contract;
 mod encoding;
 mod format;
@@ -11,6 +12,9 @@ mod statistics;
 pub(crate) use candidate::{
     scan_physical_candidates, visit_all_physical_resource_ids, visit_schema_physical_resource_ids,
     visit_typed_physical_candidates,
+};
+pub(crate) use candidate_range::{
+    visit_schema_physical_resource_ids_after, visit_typed_physical_candidates_after,
 };
 pub(crate) use contract::{
     MAX_TYPED_FIELDS, MAX_TYPED_PROJECTED_ROW_BYTES, MAX_TYPED_PROJECTOR_SCRATCH_BYTES,
@@ -31,6 +35,9 @@ pub(crate) use statistics::{
 pub use candidate::{
     PhysicalCandidateKind, PhysicalIdVisitReceipt, TypedPhysicalCandidateReceipt,
     TypedPhysicalCandidateResult,
+};
+pub use candidate_range::{
+    CandidateVisitControl, PhysicalIdRangeVisitReceipt, TypedPhysicalCandidateRangeReceipt,
 };
 pub use contract::{
     FiniteF64, ProjectedTypedRow, TypedColumnProjector, TypedColumnValue, TypedField,

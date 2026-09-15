@@ -603,6 +603,20 @@ impl SegmentReader {
         crate::typed::visit_typed_physical_candidates(self, request, visitor)
     }
 
+    /// Visits candidates strictly after one ResourceID. The visitor may stop
+    /// at an ID boundary without forcing later row groups to be read.
+    pub fn visit_typed_physical_candidates_after(
+        &self,
+        request: &crate::TypedPredicateScanRequest,
+        after: Option<&cognivium_types::ResourceId>,
+        visitor: &mut dyn FnMut(
+            &cognivium_types::ResourceId,
+            crate::PhysicalCandidateKind,
+        ) -> Result<crate::CandidateVisitControl>,
+    ) -> Result<crate::TypedPhysicalCandidateRangeReceipt> {
+        crate::typed::visit_typed_physical_candidates_after(self, request, after, visitor)
+    }
+
     pub fn visit_all_physical_resource_ids(
         &self,
         max_candidate_rows: usize,
@@ -632,6 +646,27 @@ impl SegmentReader {
             self,
             filter,
             max_candidate_rows,
+            deadline,
+            visitor,
+        )
+    }
+
+    pub fn visit_schema_physical_resource_ids_after(
+        &self,
+        filter: &crate::TypedSourceFilter,
+        max_candidate_rows: usize,
+        after: Option<&cognivium_types::ResourceId>,
+        deadline: Option<cognivium_common::Deadline>,
+        visitor: &mut dyn FnMut(
+            &cognivium_types::ResourceId,
+            crate::PhysicalCandidateKind,
+        ) -> Result<crate::CandidateVisitControl>,
+    ) -> Result<crate::PhysicalIdRangeVisitReceipt> {
+        crate::typed::visit_schema_physical_resource_ids_after(
+            self,
+            filter,
+            max_candidate_rows,
+            after,
             deadline,
             visitor,
         )

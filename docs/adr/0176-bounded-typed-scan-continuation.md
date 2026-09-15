@@ -1,6 +1,6 @@
 # ADR 0176：有界 Typed Scan Continuation 与 HDD 前向读取
 
-- 状态：Accepted，待实现
+- 状态：Accepted；存储层实现完成，物理介质与 Engine/wire continuation 仍开放
 - 日期：2026-09-15
 - 前置：[ADR-0158](0158-storage-lower-bound-range-cursor.md)、[ADR-0160](0160-request-local-storage-read-receipt.md)、[ADR-0170](0170-mvcc-safe-typed-candidate-query.md)、[ADR-0174](0174-verified-resident-source-schema-summary.md)
 
@@ -127,3 +127,16 @@ HTTP wire 不依赖 Columnar 私有 group 类型。
 3. 实现不透明 continuation、Top-K candidate window和LocalStorage串页测试；
 4. 复用 resolve 并补齐资源、故障、持久化和性能收据；
 5. 后续单独设计 Engine 可支持排序集合、wire token与跨语言 cursor，不把存储候选令牌直接暴露。
+
+## 实施记录
+
+- 2026-09-15：Columnar 新增独立的逐 group exclusive range visitor，以已校验 `max_id`
+  `partition_point` 跳过完整前缀，并支持在 ID 边界 K+1 lookahead 后停止；原有原子 visitor 未改变。
+- LocalStorage 新增进程内不透明令牌、Manifest/双 registry/query 摘要绑定、Base/Run/delta 全局
+  K+1 有界归并及 `scan_page`。令牌先按 ResourceID 最大合同准入再缩减为实际 allocation，候选窗口、
+  point scratch、authority、projector、结果与令牌均由同一 metadata 父池约束。
+- 定向测试覆盖后到 source 的更小 ID、重复来源 fallback 合并、Delete 导致的空结果续页、跨维护旧
+  snapshot pin、新 inventory/查询/snapshot 的 I/O 前拒绝、游标组跳过、lookahead 停止及成功/drop
+  归零。全工作区 all-targets/all-features、strict Clippy、production build、正式文档与架构门禁通过。
+- 增加 opt-in 持久文件系统 Raw、adaptive LZ4-fast、adaptive Zstandard level 1 的 30 对交替 A/B；
+  报告必须由非 tmpfs 路径生成，虚拟盘结果仍不能替代物理 HDD cold/warm 与原生双架构认证。

@@ -59,7 +59,8 @@ use read_view::{FileReadView, PointReadCounters};
 pub use resources::StorageResources;
 use snapshot::LocalSnapshot;
 pub use typed_scan::{
-    LocalTypedSnapshot, TypedSnapshotScanReceipt, TypedSnapshotScanRequest, TypedSnapshotScanResult,
+    LocalTypedSnapshot, TypedScanContinuation, TypedSnapshotScanPageResult,
+    TypedSnapshotScanReceipt, TypedSnapshotScanRequest, TypedSnapshotScanResult,
 };
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

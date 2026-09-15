@@ -341,3 +341,145 @@ fn candidate_limit_and_deadline_fail_without_leaking_query_memory() {
     );
     assert_eq!(storage.metadata_memory.usage().used, before_memory);
 }
+
+#[test]
+fn bounded_pages_match_atomic_oracle_and_advance_over_filtered_candidates() {
+    let (_directory, storage, codecs) = mixed_storage();
+    let snapshot = storage.typed_snapshot(CommitSeq(12)).unwrap();
+    let oracle = snapshot
+        .scan(&request(&codecs, 16))
+        .unwrap()
+        .rows
+        .iter()
+        .map(|row| row.resource_id.as_str().to_owned())
+        .collect::<Vec<_>>();
+    let before_memory = storage.metadata_memory.usage().used;
+    let mut paged = request(&codecs, 32);
+    paged.max_unique_candidates = 2;
+    paged.max_result_rows = 2;
+    let mut continuation = None;
+    let mut actual = Vec::new();
+    let mut boundaries = Vec::new();
+    let mut saw_cursor_skip = false;
+    let mut saw_early_stop = false;
+
+    loop {
+        let page = snapshot.scan_page(&paged, continuation.as_ref()).unwrap();
+        actual.extend(
+            page.rows
+                .iter()
+                .map(|row| row.resource_id.as_str().to_owned()),
+        );
+        saw_cursor_skip |= page.receipt.cursor_skipped_file_groups > 0;
+        saw_early_stop |= page.receipt.candidate_source_early_stops > 0;
+        assert_eq!(page.receipt.candidate_window_capacity, 3);
+        assert!(page.receipt.unique_candidates <= 2);
+        assert_eq!(page.receipt.has_more, page.next.is_some());
+        if let Some(next) = &page.next {
+            assert_eq!(next.contract_version(), 1);
+            assert!(page.receipt.continuation_admitted_bytes > 0);
+            assert!(page.receipt.continuation_retained_bytes > 0);
+            assert!(page.receipt.continuation_id_bytes > 0);
+            boundaries.push(next.after().as_str().to_owned());
+        }
+        continuation = page.next.clone();
+        if continuation.is_none() {
+            drop(page);
+            break;
+        }
+        drop(page);
+    }
+
+    assert_eq!(actual, oracle);
+    assert_eq!(boundaries, ["b", "q"]);
+    assert!(saw_cursor_skip);
+    assert!(saw_early_stop);
+    drop(continuation);
+    assert_eq!(storage.metadata_memory.usage().used, before_memory);
+}
+
+#[test]
+fn continuation_rejects_query_and_snapshot_changes_before_file_io() {
+    let (_directory, storage, codecs) = mixed_storage();
+    let snapshot = storage.typed_snapshot(CommitSeq(12)).unwrap();
+    let mut paged = request(&codecs, 32);
+    paged.max_unique_candidates = 1;
+    paged.max_result_rows = 1;
+    let first = snapshot.scan_page(&paged, None).unwrap();
+    let continuation = first.next.clone().unwrap();
+    drop(first);
+
+    let before = snapshot.files.bases[0].lazy_usage().metadata_read_calls;
+    let mut changed = paged.clone();
+    changed.predicate = TypedPredicate::compare(
+        TypedPredicateAlgorithmKey::scalar_v1(),
+        TypedPredicateOperator::GreaterOrEqual,
+        TypedColumnValue::UnsignedInteger(30),
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot
+            .scan_page(&changed, Some(&continuation))
+            .unwrap_err()
+            .code,
+        "INVALID_TYPED_CONTINUATION"
+    );
+    assert_eq!(
+        snapshot.files.bases[0].lazy_usage().metadata_read_calls,
+        before
+    );
+
+    let older = storage.typed_snapshot(CommitSeq(11)).unwrap();
+    let older_before = older.files.bases[0].lazy_usage().metadata_read_calls;
+    assert_eq!(
+        older
+            .scan_page(&paged, Some(&continuation))
+            .unwrap_err()
+            .code,
+        "INVALID_TYPED_CONTINUATION"
+    );
+    assert_eq!(
+        older.files.bases[0].lazy_usage().metadata_read_calls,
+        older_before
+    );
+}
+
+#[test]
+fn pinned_continuation_survives_maintenance_but_rejects_a_new_inventory() {
+    let (_directory, storage, codecs) = mixed_storage();
+    let pinned = storage.typed_snapshot(CommitSeq(12)).unwrap();
+    let mut paged = request(&codecs, 32);
+    paged.max_unique_candidates = 1;
+    paged.max_result_rows = 1;
+    let first = pinned.scan_page(&paged, None).unwrap();
+    assert!(first.rows.is_empty());
+    let continuation = first.next.clone().unwrap();
+    assert_eq!(continuation.after().as_str(), "a");
+    drop(first);
+
+    storage.flush_delta().unwrap();
+    let pinned_next = pinned.scan_page(&paged, Some(&continuation)).unwrap();
+    assert_eq!(
+        pinned_next
+            .rows
+            .iter()
+            .map(|row| row.resource_id.as_str())
+            .collect::<Vec<_>>(),
+        ["b"]
+    );
+    drop(pinned_next);
+
+    let refreshed = storage.typed_snapshot(CommitSeq(12)).unwrap();
+    let before = refreshed.files.bases[0].lazy_usage().metadata_read_calls;
+    assert_eq!(
+        refreshed
+            .scan_page(&paged, Some(&continuation))
+            .unwrap_err()
+            .code,
+        "INVALID_TYPED_CONTINUATION"
+    );
+    assert_eq!(
+        refreshed.files.bases[0].lazy_usage().metadata_read_calls,
+        before
+    );
+}

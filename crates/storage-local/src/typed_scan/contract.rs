@@ -2,7 +2,8 @@ use cognivium_common::read_observer::{ReadOperationObserver, ReadOperationReceip
 use cognivium_common::{Deadline, MemoryReservation, Result, StableError};
 use cognivium_storage_api::{SnapshotRow, StorageReadReceipt};
 use cognivium_storage_columnar::{
-    TypedColumnSelection, TypedPhysicalCandidateReceipt, TypedPredicate,
+    PhysicalIdRangeVisitReceipt, TypedColumnSelection, TypedPhysicalCandidateRangeReceipt,
+    TypedPhysicalCandidateReceipt, TypedPredicate,
 };
 
 #[derive(Debug, Clone)]
@@ -74,6 +75,12 @@ pub struct TypedSnapshotScanReceipt {
     pub typed_value_read_bytes: u64,
     pub authority_header_read_calls: u64,
     pub authority_header_read_bytes: u64,
+    pub cursor_skipped_file_groups: u64,
+    pub cursor_skipped_file_rows: u64,
+    pub cursor_skipped_delta_boundary_versions: u64,
+    pub candidate_lookahead: u64,
+    pub candidate_source_early_stops: u64,
+    pub candidate_window_capacity: u64,
     pub physical_candidates: u64,
     pub fallback_candidates: u64,
     pub unique_candidates: u64,
@@ -89,6 +96,10 @@ pub struct TypedSnapshotScanReceipt {
     pub maximum_projector_memory_bytes: u64,
     pub result_bytes: u64,
     pub resolve_admitted_bytes: u64,
+    pub continuation_admitted_bytes: u64,
+    pub continuation_retained_bytes: u64,
+    pub continuation_id_bytes: u64,
+    pub has_more: bool,
     pub candidate_source: ReadOperationReceipt,
     pub authority: StorageReadReceipt,
 }
@@ -168,6 +179,32 @@ impl TypedSnapshotScanReceipt {
         merge_read(&mut self.candidate_source, receipt.authority.source);
     }
 
+    pub(crate) fn record_typed_range(&mut self, receipt: TypedPhysicalCandidateRangeReceipt) {
+        self.cursor_skipped_file_groups = self
+            .cursor_skipped_file_groups
+            .saturating_add(receipt.cursor_skipped_groups);
+        self.cursor_skipped_file_rows = self
+            .cursor_skipped_file_rows
+            .saturating_add(receipt.cursor_skipped_rows);
+        self.candidate_lookahead = self
+            .candidate_lookahead
+            .saturating_add(receipt.lookahead_candidates);
+        self.record_typed(receipt.candidate);
+    }
+
+    pub(crate) fn record_fallback_range(&mut self, receipt: PhysicalIdRangeVisitReceipt) {
+        self.cursor_skipped_file_groups = self
+            .cursor_skipped_file_groups
+            .saturating_add(receipt.cursor_skipped_groups);
+        self.cursor_skipped_file_rows = self
+            .cursor_skipped_file_rows
+            .saturating_add(receipt.cursor_skipped_rows);
+        self.candidate_lookahead = self
+            .candidate_lookahead
+            .saturating_add(receipt.lookahead_candidates);
+        self.record_fallback_visit(receipt.visit);
+    }
+
     fn record_headers(&mut self, receipt: cognivium_storage_columnar::LazyReadOperationReceipt) {
         self.authority_header_read_calls = self
             .authority_header_read_calls
@@ -182,6 +219,14 @@ impl TypedSnapshotScanReceipt {
 pub struct TypedSnapshotScanResult {
     pub rows: Vec<SnapshotRow>,
     pub receipt: TypedSnapshotScanReceipt,
+    pub(crate) _result_memory: MemoryReservation,
+}
+
+#[derive(Debug)]
+pub struct TypedSnapshotScanPageResult {
+    pub rows: Vec<SnapshotRow>,
+    pub receipt: TypedSnapshotScanReceipt,
+    pub next: Option<super::TypedScanContinuation>,
     pub(crate) _result_memory: MemoryReservation,
 }
 

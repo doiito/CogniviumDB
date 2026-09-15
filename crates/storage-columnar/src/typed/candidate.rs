@@ -391,10 +391,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        ColumnCodecRegistry, ColumnarLimits, PhysicalRow, RowOperation, SortedSegmentEncoder,
-        TypedColumnProjector, TypedColumnSelection, TypedColumnValue, TypedField, TypedPredicate,
-        TypedPredicateAlgorithmKey, TypedPredicateOperator, TypedProjectionSchema,
-        TypedProjectionSource, TypedProjectorKey, TypedValueKind,
+        CandidateVisitControl, ColumnCodecRegistry, ColumnarLimits, PhysicalRow, RowOperation,
+        SortedSegmentEncoder, TypedColumnProjector, TypedColumnSelection, TypedColumnValue,
+        TypedField, TypedPredicate, TypedPredicateAlgorithmKey, TypedPredicateOperator,
+        TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey, TypedValueKind,
     };
 
     #[derive(Debug)]
@@ -640,6 +640,57 @@ mod tests {
                 .code,
             "DEADLINE_EXCEEDED"
         );
+    }
+
+    #[test]
+    fn exclusive_range_visitors_skip_whole_groups_and_stop_on_lookahead() {
+        let (reader, codecs) = reader();
+        let after = ResourceId::parse("b").unwrap();
+        let before = reader.lazy_usage().metadata_read_calls;
+        let mut typed = Vec::new();
+        let typed_receipt = reader
+            .visit_typed_physical_candidates_after(
+                &request(&codecs, 3),
+                Some(&after),
+                &mut |id, kind| {
+                    typed.push((id.as_str().to_owned(), kind));
+                    Ok(CandidateVisitControl::Continue)
+                },
+            )
+            .unwrap();
+        assert_eq!(typed, [("c".into(), PhysicalCandidateKind::TypedMatch)]);
+        assert_eq!(typed_receipt.cursor_skipped_groups, 1);
+        assert_eq!(typed_receipt.cursor_skipped_rows, 2);
+        assert!(typed_receipt.exhausted);
+        assert_eq!(typed_receipt.lookahead_candidates, 0);
+        assert_eq!(typed_receipt.candidate.physical_candidates, 1);
+        assert_eq!(reader.lazy_usage().metadata_read_calls, before + 1);
+
+        let filter = codecs.typed_projections().source_filter(802, 1).unwrap();
+        let mut fallback = Vec::new();
+        let fallback_receipt = reader
+            .visit_schema_physical_resource_ids_after(
+                &filter,
+                3,
+                Some(&after),
+                None,
+                &mut |id, _| {
+                    if id.as_str() == "d" {
+                        Ok(CandidateVisitControl::Stop)
+                    } else {
+                        fallback.push(id.as_str().to_owned());
+                        Ok(CandidateVisitControl::Continue)
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(fallback, ["c"]);
+        assert_eq!(fallback_receipt.cursor_skipped_groups, 1);
+        assert_eq!(fallback_receipt.cursor_skipped_rows, 2);
+        assert_eq!(fallback_receipt.visit.physical_candidates, 1);
+        assert_eq!(fallback_receipt.lookahead_candidates, 1);
+        assert!(!fallback_receipt.exhausted);
+        assert_eq!(fallback_receipt.visit.authority.lazy.metadata_read_calls, 1);
     }
 
     #[test]

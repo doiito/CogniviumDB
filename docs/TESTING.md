@@ -2,6 +2,8 @@
 
 Typed pack v2 字段裁剪门禁设置持久非 tmpfs 的 `COGNIVIUM_TYPED_EXTENT_ROOT` 和尚不存在的 `COGNIVIUM_TYPED_EXTENT_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-storage-columnar format_v3::typed_extent_bench::persistent_typed_extent_ab -- --ignored --exact --nocapture`。它用 30 对交替样本比较完整 pack 读取/全字段 decode 与生产 header+目录+单字段 extent 路径，逐样本核对实际 source calls/bytes，并保存 wall、线程 CPU、进程 I/O 与 paired 区间。warm 虚拟盘结果不替代物理 HDD cold/warm、混合干扰或双原生认证；详见 [Typed Extent 验证](TYPED_EXTENT_VERIFICATION.md)。
 
+Typed 候选续扫门禁设置持久非 tmpfs 的 `COGNIVIUM_TYPED_CONTINUATION_ROOT` 和尚不存在的 `COGNIVIUM_TYPED_CONTINUATION_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-storage-local typed_scan::continuation_bench::persistent_typed_continuation_ab -- --ignored --exact --nocapture`。它对 Raw、adaptive LZ4-fast 与 adaptive Zstandard level 1 各执行 30 对交替 warm 样本，比较原子全量重扫与第二个 128-candidate continuation 页，逐次核对 authority oracle、游标整组跳过、source early-stop、source/process I/O 与 paired wall 区间。虚拟持久盘只认证算法和逻辑 I/O，不替代物理 HDD cold/warm、维护干扰或原生双架构认证；详见 [Typed Continuation 验证](TYPED_SCAN_CONTINUATION_VERIFICATION.md)。
+
 ## 版本化 Agent Memory 联合检索（ADR-0086）
 
 单元/集成测试覆盖旧无 `event_time` 兼容、历史 system interval、TTL 边界、tenant、四种 kind、text any/all、event-time 半开区间、确定性排序、候选预算/deadline、wrong-domain 与可能截断完整回退，以及 `memory-fulltext`/`memory-temporal` 的 commit 水位、BM25/Scalar build/activate/rollback/restart。真实 HTTP E2E 在仓库 `/dev-data/.../target/e2e-tmp` 持久路径验证 current 联合索引、历史 authority scan、重启后持久 generation 和权威 examined 数；Rust/Go/Java/C ABI contract 同步验证 search wire。

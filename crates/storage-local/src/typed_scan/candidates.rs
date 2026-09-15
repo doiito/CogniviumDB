@@ -19,7 +19,7 @@ pub(crate) struct CandidateEntry {
 #[derive(Debug)]
 pub(crate) struct CandidateSet {
     pub entries: Vec<CandidateEntry>,
-    _memory: MemoryReservation,
+    pub(crate) _memory: MemoryReservation,
 }
 
 pub(crate) fn collect(
@@ -145,7 +145,7 @@ pub(crate) fn collect(
         .checked_mul(std::mem::size_of::<CandidateEntry>())
         .and_then(|bytes| {
             collector.entries.iter().try_fold(bytes, |total, entry| {
-                total.checked_add(entry.id.as_str().len())
+                total.checked_add(entry.id.allocation_bytes())
             })
         })
         .ok_or_else(|| limit("typed retained candidate size overflows"))?;
@@ -193,15 +193,19 @@ impl Collector {
         if self.entries.len() == self.maximum_rows {
             return Err(limit("typed physical candidate limit exceeded"));
         }
+        if id.as_str().len() > self.maximum_id_bytes.saturating_sub(self.id_bytes) {
+            return Err(limit("typed candidate ID byte limit exceeded"));
+        }
+        let owned = id.clone();
         let next_bytes = self
             .id_bytes
-            .checked_add(id.as_str().len())
+            .checked_add(owned.allocation_bytes())
             .ok_or_else(|| limit("typed candidate ID bytes overflow"))?;
         if next_bytes > self.maximum_id_bytes {
             return Err(limit("typed candidate ID byte limit exceeded"));
         }
         self.entries.push(CandidateEntry {
-            id: id.clone(),
+            id: owned,
             fallback,
         });
         self.id_bytes = next_bytes;
@@ -213,7 +217,7 @@ fn limit(message: impl Into<String>) -> StableError {
     StableError::new("TYPED_SCAN_LIMIT", message)
 }
 
-fn map_source_limit(error: StableError) -> StableError {
+pub(crate) fn map_source_limit(error: StableError) -> StableError {
     if error.code == "TYPED_PREDICATE_LIMIT" {
         limit(error.message)
     } else {
@@ -221,6 +225,6 @@ fn map_source_limit(error: StableError) -> StableError {
     }
 }
 
-fn to_u64(value: usize) -> Result<u64> {
+pub(crate) fn to_u64(value: usize) -> Result<u64> {
     u64::try_from(value).map_err(|_| limit("typed scan count exceeds u64"))
 }
