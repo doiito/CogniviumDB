@@ -34,6 +34,22 @@
 128-candidate page、30 对交替 A/B。入口拒绝 `/tmp`、`/dev/shm`、tmpfs 和 ramfs，报告 CRC kernel、
 mount、source calls/bytes、process I/O、整组跳过、source early-stop和paired latency区间。
 
-当前尚未在本实现 revision 生成持久盘报告。即使虚拟持久盘通过，也只能证明算法和逻辑 I/O 回归；
-物理 HDD cold/warm、QD/维护干扰及原生 x86-64/ARM64 仍是发布硬门禁。没有证据支持改变默认 codec、
-引入自有 SIMD、`io_uring` 或 Direct I/O。
+实现 revision `8f5271f3e3599743f1ee117c85a97b8a953b8859` 的报告保存在
+[`2026-09-15-typed-continuation-persistent-x86_64.json`](performance-reports/2026-09-15-typed-continuation-persistent-x86_64.json)，
+SHA-256 为 `058b2214122b75d012449cb437f95abe9b246a5e4533f1f7ed457a77e4a59026`。环境为
+`/dev/sdd1` ext4 Virtual Disk、x86-64、warm cache；CRC auto 选择 `x86_pclmulqdq`。
+
+| codec | 原子全扫 source calls/次 | 第二页 calls/次 | 原子 source bytes/次 | 第二页 bytes/次 | paired wall 变化95%区间 |
+|---|---:|---:|---:|---:|---:|
+| Raw | 448 | 19 | 1,409,024 | 47,360 | -95.84% ～ -95.61% |
+| adaptive LZ4-fast | 448 | 19 | 397,874 | 15,761 | -95.78% ～ -95.59% |
+| adaptive Zstandard level 1 | 448 | 19 | 381,670 | 15,134 | -95.57% ～ -94.82% |
+
+每个第二页精确跳过2组/128行并产生1次source early-stop；30样本的process physical read bytes均为0，
+证明数据来自warm page cache。原子基线返回全部4,096行，而续扫返回所需128-candidate窗口，本对照回答的
+是“取得后续页是否仍全量重扫”，不是等工作量的codec microbenchmark。压缩显著减少读字节，但跨codec
+没有配对随机化，不能由本报告改变默认codec。
+
+虚拟持久盘结果只能证明算法、逻辑I/O和warm回归；物理HDD cold/warm、QD/维护干扰及原生
+x86-64/ARM64仍是发布硬门禁。现有硬件CRC已有收益证据；没有证据支持增加自有SIMD、`io_uring`或
+Direct I/O。

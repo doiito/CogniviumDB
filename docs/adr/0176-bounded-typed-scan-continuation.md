@@ -139,4 +139,7 @@ HTTP wire 不依赖 Columnar 私有 group 类型。
   snapshot pin、新 inventory/查询/snapshot 的 I/O 前拒绝、游标组跳过、lookahead 停止及成功/drop
   归零。全工作区 all-targets/all-features、strict Clippy、production build、正式文档与架构门禁通过。
 - 增加 opt-in 持久文件系统 Raw、adaptive LZ4-fast、adaptive Zstandard level 1 的 30 对交替 A/B；
-  报告必须由非 tmpfs 路径生成，虚拟盘结果仍不能替代物理 HDD cold/warm 与原生双架构认证。
+  `/dev/sdd1` ext4 warm 虚拟盘上每种codec均把source calls由448次/操作降至19次，第二页跳过2组/
+  128行；Raw/LZ4/Zstandard source bytes分别由1,409,024/397,874/381,670 B降至
+  47,360/15,761/15,134 B，paired wall区间均显著为负。CRC auto选择`x86_pclmulqdq`；process
+  physical bytes为0，因此该报告仍不能替代物理 HDD cold/warm 与原生双架构认证。
