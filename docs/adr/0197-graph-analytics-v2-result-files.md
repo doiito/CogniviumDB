@@ -62,10 +62,12 @@ vertex fence、job count、tenant-route count和 proof version。随后是 varia
 
 `entry_bytes:u32, row_kind:u8, flags:u8, job_bytes:u16, tenant_bytes:u16, reserved:u16,
 first_row:u32, last_row:u32, logical_route:u64, page_id:u64, offset:u64, span:u32, record_count:u32,
-job bytes, tenant bytes`。
+tenant_first:u32, tenant_last:u32, job bytes, tenant bytes`。固定部分为 60 bytes。tenant ordinal span 放在每条 route 中，
+使 root-only open 后可在读取 data page 前建立可信边界；query 仍须与 `vertices.bin` 的 tenant route 交叉核对，不能把结果 root
+当作身份 authority。
 
-entry_bytes 精确覆盖固定部分和字符串；route 按 canonical key/row 连续，page id/offset/span 与物理 data pages 连续，方向只能在
-key 变化时结束 continuation。同 `(job,tenant,kind)` 的 record count 与页和相等；root 总数与文件 header 一致。root query 用
+entry_bytes 精确覆盖固定部分和字符串；route 按 canonical key/row 连续，page id/offset/span 与物理 data pages 连续，continuation
+只能在相同 key 内出现并必须闭合。同 `(job,tenant,kind)` 的 record count 与页和相等；root 总数与文件 header 一致。root query 用
 canonical key 二分得到连续 page range，不扫描无关 job/tenant。
 
 ## ResultSink 与算法事务
