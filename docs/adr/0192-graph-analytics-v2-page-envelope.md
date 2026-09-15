@@ -113,6 +113,9 @@ payload 至少比 raw 少 32 bytes，即 `compressed_bytes + 32 <= decoded_bytes
 → decoded CRC → 逻辑解析。CRC 复用统一的 CRC-32/ISO-HDLC runtime；portable、x86 硬件和 ARM 硬件 backend 必须产生
 相同值。CRC 用于快速局部损坏检测，BLAKE3 用于强身份和发布绑定，两者不能互相替代。
 
+2.0 同时施加绝对 `decoded_bytes <= page_payload_bytes <= 64 KiB` 和相对 `decoded/encoded <= 65,536`
+膨胀上限；绝对上限是主要内存门禁，相对上限拒绝零长或异常 codec 输出，同时允许高度可压缩但仍只有一个小页的数据。
+
 页规划保存 codec identity 与确切 encoded length，但不保存 encoded payload。写入遍重新编码并验证规划结果，内存只保留
 一个 decoded 页、一个最大 encoded 页、codec session 与有界 root。压缩膨胀、allocator 失败、长度转换或算术溢出均以稳定
 资源错误失败。

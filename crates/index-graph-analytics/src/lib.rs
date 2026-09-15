@@ -3,6 +3,8 @@
 mod config;
 mod external;
 mod format;
+#[cfg_attr(not(test), allow(dead_code))]
+mod format_v2;
 mod memory;
 mod model;
 mod paged;
