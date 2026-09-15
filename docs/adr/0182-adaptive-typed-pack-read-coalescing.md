@@ -1,6 +1,6 @@
 # ADR-0182：Typed Pack 自适应单 extent 读取
 
-- 状态：Accepted
+- 状态：Implemented；64 KiB 策略、完整性隔离、资源/收据门禁和持久虚拟 ext4 因果 A/B 已通过，物理 HDD 与双原生认证开放
 - 日期：2026-09-15
 - 前置：ADR-0165～0171、0181
 

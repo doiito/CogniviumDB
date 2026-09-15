@@ -74,4 +74,5 @@ old/new 配对且没有 leaf block 证据，该波动不能归因于本次常数
 
 - 独占物理 HDD 的 cold/warm/mixed、QD 1/2/4、维护干扰与 leaf-device I/O；
 - 当前提交在原生 Linux x86-64 与 ARM64 上的全 workspace、格式互换、HTTP E2E 和性能矩阵；
-- Engine result-memory 父池、失败 partial receipt、wire continuation、索引失败后二级 typed 路由与长稳。
+- 失败 partial receipt、wire continuation与长稳。Engine result-memory父池已由ADR-0179治理，索引失败后二级
+  typed路由已由[后续验证](INDEX_FAILURE_TYPED_PACK_VERIFICATION.md)关闭本地实现/回归项；其硬件认证仍开放。

@@ -1,6 +1,6 @@
 # ADR-0184：与 Runner 容量无关的容量与持久化门禁
 
-- 状态：Accepted
+- 状态：Implemented（物理 near-full/ENOSPC、物理 HDD、断电与原生 ARM64 门禁仍开放）
 - 日期：2026-09-15
 
 ## 问题
@@ -42,3 +42,12 @@ recovery-pack 拒绝计数。
 恢复包故障、catalog checkpoint/backup 和 epoch-2 迁移单项测试必须独立通过；随后必须在已经生成完整
 all-features 与 production target、同卷可用空间低于生产默认单文件包络的状态下重跑总体验证，证明测试不再
 依赖先清空构建缓存。真实 near-full/ENOSPC、延迟分配、物理 HDD、断电和双原生架构仍是独立发布门禁。
+
+## 实现证据
+
+- `engine::test_config` 提供唯一的 16 MiB Storage 输出夹具配置器，恢复包容量故障、catalog
+  checkpoint/backup 和 epoch-2 旧格式构造路径复用同一配置；生产代码与默认配置无变化。
+- 三项测试在 `/dev/sdd1` ext4 可用空间约 8.7 GiB、明显小于生产默认 16 GiB 单文件包络时独立通过；随后
+  在清理可重建构建缓存后完整 `scripts/verify.sh` 通过，覆盖 production 构建、全功能测试、故障/进程退出、
+  ABI/SDK 和多组真实 HTTP E2E。
+- 物理 near-full/ENOSPC、延迟分配、物理 HDD、断电以及原生 ARM64 证据未在当前 WSL2 虚拟磁盘环境关闭。

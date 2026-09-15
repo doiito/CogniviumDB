@@ -1,6 +1,6 @@
 # ADR-0181：索引故障后的固定快照 Typed Authority 路由
 
-- 状态：Accepted
+- 状态：Implemented；固定快照、分页 typed authority、失败分类和端到端回归已通过，物理 HDD 与双原生认证开放
 - 日期：2026-09-15
 - 前置：ADR-0170、0171、0176、0177、0179
 

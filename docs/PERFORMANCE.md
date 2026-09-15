@@ -2,6 +2,19 @@
 
 最新范围来源预算对照见[ADR-0051 验证记录](RANGE_SOURCE_VERIFICATION.md)：同完整历史下将重叠 Run 16→4，缺失点查实际读取 17→5；同时报告形成文件的额外维护/写入成本和历史点查回归。旧过滤/路由实验的结论保留各自提交及配置语境，不将新夹具冒充同一组历史基准。
 
+## 索引故障后的 Typed Authority 与小 Pack 合并（ADR-0181～0183）
+
+[完整验证记录](INDEX_FAILURE_TYPED_PACK_VERIFICATION.md)保存两轮 4,096 行、三 codec、七 workload、每臂
+30 样本的 Engine production 报告，以及同一 3,220-byte pack 的 30 对同进程因果 A/B。小 pack 合并把
+Engine candidate source calls 从 160 降至 96（-40%）；组件 A/B 每 512 次读取从 1,536 calls 降至
+512（-66.67%），source bytes 增加 126.76%，paired wall 均值改善 4.657%，95% 区间为
+-5.603%～-3.608%。P95 单点因一个长尾样本略升 0.12%，CPU 区间跨零，均如实保留。
+
+报告位于持久 `/dev/sdd1` ext4 而非 tmpfs，CRC auto 选择 `x86_pclmulqdq`；但环境是 warm、非独占
+WSL2 Virtual Disk且没有leaf physical I/O，因此只通过软件回归和因果wall门禁，不构成真实物理HDD或
+原生双架构认证。默认压缩继续为Raw，也不授权扩大64 KiB阈值、增加手写SIMD、启用Direct I/O或
+`io_uring`。
+
 ## 父级治理的索引制品加载（ADR-0080）
 
 [验证记录](INDEX_ARTIFACT_MEMORY_VERIFICATION.md)与[原始 JSON](performance-reports/2026-09-11-index-artifact-load-memory.json)保存 x86-64 production、`/dev/sdd1` ext4 持久路径的 1 文件/64 KiB、64 文件/8 MiB、4,096 文件/56 MiB 三组各 30 次完整 warm open。P50/P95/P99 分别为 0.026/0.042/0.105 ms、3.685/4.026/4.525 ms、45.492/47.341/48.222 ms；每次 governor 完成字节严格等于 Manifest+payload，read syscall 计数固定为 8/134/8,198。

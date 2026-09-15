@@ -1,6 +1,6 @@
 # ADR-0183：Typed Pack 合并读取的同进程因果消融
 
-- 状态：Accepted
+- 状态：Implemented；clean revision 的 30 对同进程持久 ext4 A/B 通过，物理 HDD 与双原生认证开放
 - 日期：2026-09-15
 - 前置：ADR-0182
 

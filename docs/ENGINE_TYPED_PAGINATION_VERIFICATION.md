@@ -67,6 +67,7 @@ typed admission fallback。mixed 数据的 cursor 累计跳过已消费 file gro
 - 独占物理 HDD 的 cold/warm/mixed、QD 1/2/4、维护干扰和 leaf-device I/O；
 - 当前提交在原生 Linux x86-64 与 ARM64 上的完整功能、格式互换、HTTP E2E 和性能；
 - 大 `SKIP`/大投影结果的进程级 Engine result-memory 父池，以及任意排序的受治理外排；
-- 页中故障 partial receipt、wire continuation、索引失败后二级 typed 路由和长期稳定性。
+- 页中故障 partial receipt、wire continuation和长期稳定性。索引失败后二级typed路由及小pack读取合并已由
+  [后续验证](INDEX_FAILURE_TYPED_PACK_VERIFICATION.md)关闭本地实现/回归项，物理HDD与双原生门禁仍开放。
 
 这些项目继续保持发布硬门禁，不能由本机 warm 虚拟盘结果降级。
