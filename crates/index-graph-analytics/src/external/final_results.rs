@@ -649,6 +649,7 @@ mod tests {
     use super::*;
     use crate::format_v2::file::V2FileReader;
     use crate::format_v2::results::root::decode_root;
+    use crate::range::results::{ResultRangeReader, ResultReadBudget};
 
     #[derive(Debug)]
     struct Bytes(Vec<u8>);
@@ -735,8 +736,8 @@ mod tests {
         assert_eq!(emitter.plan().header.layout.record_count, 5_000);
         let mut wire = Vec::new();
         emitter.emit(&mut wire).unwrap();
-        let reader =
-            V2FileReader::open(Arc::new(Bytes(wire)), file_spec(FileKind::Scores)).unwrap();
+        let output: Arc<dyn ArtifactByteSource> = Arc::new(Bytes(wire));
+        let reader = V2FileReader::open(output.clone(), file_spec(FileKind::Scores)).unwrap();
         reader.verify_all(runtime.clone(), 256 * 1024).unwrap();
         let (bytes, _) = reader.read_root(runtime, 256 * 1024, 64 * 1024).unwrap();
         let root = decode_root(
@@ -756,6 +757,49 @@ mod tests {
         );
         assert!(root.routes[0].continues_to_next);
         assert!(root.routes[1].continues_from_previous);
+        let (range, _) = ResultRangeReader::open(
+            output,
+            file_spec(FileKind::Scores),
+            PageCodecRuntime::isolated_with_builtins(),
+            256 * 1024,
+            64 * 1024,
+        )
+        .unwrap();
+        assert_eq!(range.root().vertices, 3_000);
+        let budget = ResultReadBudget {
+            maximum_pages: 2,
+            maximum_decoded_bytes: 128 * 1024,
+            maximum_decoded_rows: 6_000,
+            maximum_returned_rows: 10,
+        };
+        let window = range
+            .read_scores(
+                "rank",
+                "tenant-a",
+                ResultRowKind::VertexScore,
+                2_723,
+                5,
+                budget,
+            )
+            .unwrap();
+        assert_eq!(window.rows.len(), 5);
+        assert_eq!(window.next_offset, Some(2_728));
+        assert_eq!(window.receipt.file.checked_pages, 2);
+        assert!(
+            range
+                .read_scores(
+                    "rank",
+                    "tenant-a",
+                    ResultRowKind::VertexScore,
+                    2_723,
+                    5,
+                    ResultReadBudget {
+                        maximum_pages: 1,
+                        ..budget
+                    },
+                )
+                .is_err()
+        );
     }
 
     #[test]
@@ -779,8 +823,8 @@ mod tests {
         assert_eq!(emitter.plan().header.layout.record_count, 5_000);
         let mut wire = Vec::new();
         emitter.emit(&mut wire).unwrap();
-        let reader =
-            V2FileReader::open(Arc::new(Bytes(wire)), file_spec(FileKind::Memberships)).unwrap();
+        let output: Arc<dyn ArtifactByteSource> = Arc::new(Bytes(wire));
+        let reader = V2FileReader::open(output.clone(), file_spec(FileKind::Memberships)).unwrap();
         let (bytes, _) = reader
             .read_root(runtime.clone(), 256 * 1024, 64 * 1024)
             .unwrap();
@@ -792,6 +836,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(root.routes.len(), 2);
+        let (range, _) = ResultRangeReader::open(
+            output,
+            file_spec(FileKind::Memberships),
+            PageCodecRuntime::isolated_with_builtins(),
+            256 * 1024,
+            64 * 1024,
+        )
+        .unwrap();
+        let window = range
+            .read_memberships(
+                "wcc",
+                "tenant-a",
+                4_086,
+                5,
+                ResultReadBudget {
+                    maximum_pages: 2,
+                    maximum_decoded_bytes: 128 * 1024,
+                    maximum_decoded_rows: 6_000,
+                    maximum_returned_rows: 10,
+                },
+            )
+            .unwrap();
+        assert_eq!(window.rows.len(), 5);
+        assert_eq!(window.next_offset, Some(4_091));
+        assert_eq!(window.receipt.file.checked_pages, 2);
 
         let mut empty = create_emitter(
             None,
