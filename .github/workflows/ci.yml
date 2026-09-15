@@ -22,14 +22,18 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Install required gate tools
-        run: |
-          sudo apt-get install --yes --no-install-recommends ripgrep
-          rg --version
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.94.1
           components: rustfmt,clippy
+      - name: Prove native runner and Rust host architecture
+        env:
+          COGNIVIUM_EXPECTED_NATIVE_ARCH: ${{ matrix.architecture }}
+        run: ./scripts/check-native-architecture.sh
+      - name: Install required gate tools
+        run: |
+          sudo apt-get install --yes --no-install-recommends ripgrep
+          rg --version
       - uses: actions/setup-go@v5
         with:
           go-version: '1.22.x'
@@ -44,9 +48,9 @@ jobs:
       - run: ./scripts/test-gate-tools.sh
       - run: ./scripts/check-architecture.sh
       - run: ./scripts/check-formal-docs.sh
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace --all-targets
-      - run: cargo build --locked --workspace --profile production
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace --all-targets --all-features
+      - run: cargo build --locked --workspace --all-targets --all-features --profile production
       - name: Verify Rust, Go and Java 8 SDK contracts
         run: ./scripts/check-client-sdk.sh
       - name: Verify C ABI headers, symbols, linking and sanitizers
@@ -130,6 +134,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.94.1
+      - name: Prove native consumer and Rust host architecture
+        env:
+          COGNIVIUM_EXPECTED_NATIVE_ARCH: ${{ matrix.target }}
+        run: ./scripts/check-native-architecture.sh
       - uses: Swatinem/rust-cache@v2
       - name: Download peer-architecture backup
         uses: actions/download-artifact@v4

@@ -1,6 +1,6 @@
 # ADR 0175：双原生架构自证与全特性质量门禁
 
-- 状态：Accepted，待实现
+- 状态：Implemented；最终提交的远端原生执行仍受账户额度阻断
 - 日期：2026-09-15
 - 适用平台：Linux x86-64、Linux ARM64
 - 关联决策：[ADR-0031](0031-cross-architecture-performance-and-io-acceleration.md)、[ADR-0038](0038-cross-architecture-backup-interchange-gate.md)、[ADR-0174](0174-verified-resident-source-schema-summary.md)
@@ -82,3 +82,13 @@ CI 推导性能结论。
 3. 接入 producer/consumer 矩阵并将 Rust 质量命令收紧为 all-features；
 4. 更新测试、需求追踪和验证记录；
 5. 推送后检查最终 SHA 的实际远端 job 与 annotation。
+
+## 实现结果
+
+架构自证及其正负合同测试已按上述模块边界实现。`quality` producer 和两个 portable consumer 均在
+编译产品前执行自证；Rust Clippy、test 与 production build 已统一收紧为 workspace、all-targets、
+all-features。本地 x86-64 的正向、ARM64 错配、未知值和缺失值测试通过，locked/offline
+all-targets+all-features 的 test、strict Clippy 和 production build 均通过。
+
+远端原生 job 是否实际执行单独记录在[验证记录](../NATIVE_ARCHITECTURE_GATE_VERIFICATION.md)。平台在
+runner 分配前拒绝 job 时，本 ADR 的源码实现可标记完成，但最终候选的原生运行认证保持开放。

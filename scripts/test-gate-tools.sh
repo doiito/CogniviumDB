@@ -63,4 +63,5 @@ for publication_gate_case in healthy dependency command_failure; do
 done
 unset -f cargo
 python3 ./scripts/check-page-codec-dependency.py --self-test
-echo 'GATE TOOL TEST PASS: only no-match passes; matches, missing tools and scanner failures block'
+./scripts/test-native-architecture.sh
+echo 'GATE TOOL TEST PASS: only no-match passes; matches, missing tools, scanner failures and native architecture mismatch block'
