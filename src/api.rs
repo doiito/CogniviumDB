@@ -27,10 +27,11 @@ pub use authorization::{
     PURPOSE_HEADER, RequestSecurityContext, SharedAuthorizer, WORKSPACE_HEADER,
 };
 use authorization::{
-    AuditRead, DeletionGovern, EventAck, EventRead, IndexManage, IndexRead, KnowledgeRead,
-    KnowledgeWrite, MemoryManage, MemoryRead, MemoryWrite, MetricsRead, ProvenanceRead,
-    ProvenanceWrite, QueryExecute, ReceiptRead, ReceiptWrite, ResourceManage, ResourceRead,
-    ResourceWrite, RetrievalExecute, SchemaManage, SchemaRead, SemanticRead, SemanticWrite,
+    AuditRead, DeletionGovern, EventAck, EventRead, IndexManage, IndexRead, KnowledgeManage,
+    KnowledgeRead, KnowledgeWrite, MemoryManage, MemoryRead, MemoryWrite, MetricsRead,
+    ProvenanceRead, ProvenanceWrite, QueryExecute, ReceiptRead, ReceiptWrite, ResourceManage,
+    ResourceRead, ResourceWrite, RetrievalExecute, SchemaManage, SchemaRead, SemanticRead,
+    SemanticWrite,
 };
 pub use static_keys::ApiKeys;
 
@@ -58,6 +59,10 @@ pub fn router_with_authorizer(
         .route("/health/ready", get(ready))
         .route("/metrics", get(metrics))
         .route("/v1/knowledge/external-observations", post(ingest))
+        .route(
+            "/v1/knowledge/observations/maintenance/reap-expired",
+            post(reap_expired_observations),
+        )
         .route("/v1/knowledge/promotions/{observation_id}", post(promote))
         .route(
             "/v1/knowledge/claims/{claim_id}/transitions",
@@ -263,6 +268,7 @@ async fn ingest(
         ObservationStatus::Committed => StatusCode::CREATED,
         ObservationStatus::ReviewRequired => StatusCode::ACCEPTED,
         ObservationStatus::Rejected => StatusCode::UNPROCESSABLE_ENTITY,
+        ObservationStatus::Expired => StatusCode::GONE,
     };
     Ok((status, Json(response)).into_response())
 }
@@ -297,6 +303,18 @@ async fn promote(
         Json(state.db.promote(tenant, &observation_id, key, &request)?),
     )
         .into_response())
+}
+
+async fn reap_expired_observations(
+    State(state): State<AppState>,
+    auth: KnowledgeManage,
+    Json(request): Json<ObservationQuarantineReapRequest>,
+) -> Result<Json<ObservationQuarantineReapResponse>, ApiError> {
+    Ok(Json(
+        state
+            .db
+            .reap_expired_observations(auth.tenant(), &request)?,
+    ))
 }
 
 async fn transition_claim(
@@ -1525,6 +1543,60 @@ mod tests {
         assert_eq!((response.scanned, response.reaped), (1, 1));
         assert_eq!(db.metrics().unwrap().memory_expiration_entries, 0);
         assert!(db.memories("tenant-a", None).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn observation_ttl_requires_knowledge_manage_before_body_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = DatabaseConfig::new(dir.path());
+        config.observation_quarantine.review_ttl = Some(std::time::Duration::from_secs(1));
+        let db = Arc::new(Database::open(config).unwrap());
+        let wait_target = now_millis() + 1_100;
+        let observation: ObservationInput = serde_json::from_str(
+            r#"{"subject":"e:a","predicate":"p","object":{"type":"string","value":"v"},"confidence":0.7,"evidence":{"artifact_uri":"urn:a","content_hash":"sha256:a","locator":"line:1","trust":0.9}}"#,
+        )
+        .unwrap();
+        let staged = db.ingest("tenant-a", "ttl-http", observation).unwrap();
+        assert_eq!(staged.status, ObservationStatus::ReviewRequired);
+        while now_millis() < wait_target {
+            tokio::task::yield_now().await;
+        }
+        let cutoff = now_millis();
+        let app = router(
+            db.clone(),
+            ApiKeys::parse(
+                "manager-key=tenant-a|allow=knowledge.manage,writer-key=tenant-a|allow=knowledge.write",
+            )
+            .unwrap(),
+            4_096,
+        );
+        let denied = Request::builder()
+            .method("POST")
+            .uri("/v1/knowledge/observations/maintenance/reap-expired")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer writer-key")
+            .body(Body::from("invalid body that must not be parsed"))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let allowed = Request::builder()
+            .method("POST")
+            .uri("/v1/knowledge/observations/maintenance/reap-expired")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer manager-key")
+            .body(Body::from(format!(
+                "{{\"cutoff\":{cutoff},\"max_items\":1}}"
+            )))
+            .unwrap();
+        let response = app.oneshot(allowed).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 16_384).await.unwrap();
+        let response: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(response["scanned"], 1);
+        assert_eq!(response["reaped"], 1);
+        assert_eq!(db.metrics().unwrap().observation_ttl_reaper_reaped_total, 1);
     }
 
     #[tokio::test]

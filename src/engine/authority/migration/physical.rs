@@ -133,6 +133,8 @@ impl PhysicalProjector {
                         "first observation migration version is invalid",
                     ));
                 }
+                observation_quarantine::validate_observation_shape(&value)?;
+                emit_observation_schedule(None, &value, seq, sink)?;
                 emit_object(&value, seq, sink)?;
                 Current::Observation(value)
             }
@@ -151,6 +153,32 @@ impl PhysicalProjector {
                         "observation migration predecessor is invalid",
                     ));
                 }
+                observation_quarantine::validate_observation_shape(&value)?;
+                emit_observation_schedule(Some(previous), &value, seq, sink)?;
+                emit_closure(previous, seq, sink)?;
+                emit_object(&value, seq, sink)?;
+                Current::Observation(value)
+            }
+            (
+                Some(Current::Observation(previous)),
+                MigrationEvent::ObservationExpiration(expiration),
+            ) => {
+                if expiration.tenant_id != previous.tenant_id
+                    || expiration.observation_id != previous.id
+                {
+                    return Err(corrupt_message(
+                        "observation expiration migration identity mismatch",
+                    ));
+                }
+                let value = observation_quarantine::expire_observation(
+                    previous,
+                    expiration.expected_commit_seq,
+                    expiration.expected_status,
+                    expiration.expected_expires_at,
+                    expiration.expected_policy_version,
+                    seq,
+                )?;
+                emit_observation_schedule(Some(previous), &value, seq, sink)?;
                 emit_closure(previous, seq, sink)?;
                 emit_object(&value, seq, sink)?;
                 Current::Observation(value)
@@ -203,6 +231,11 @@ impl PhysicalProjector {
             (None, MigrationEvent::ClaimTransition(_)) => {
                 return Err(corrupt_message(
                     "claim migration transition has no predecessor",
+                ));
+            }
+            (None, MigrationEvent::ObservationExpiration(_)) => {
+                return Err(corrupt_message(
+                    "observation expiration migration has no predecessor",
                 ));
             }
             (Some(Current::Claim(_)), MigrationEvent::Claim(_)) => {
@@ -336,6 +369,26 @@ fn emit_object<T: AuthorityObject>(
     )
 }
 
+fn emit_observation_schedule(
+    previous: Option<&Observation>,
+    next: &Observation,
+    seq: u64,
+    sink: &mut dyn FnMut(SortRecord) -> Result<()>,
+) -> Result<()> {
+    let mut mutations = Vec::with_capacity(2);
+    observation_quarantine::append_schedule_transition(previous, next, &mut mutations)?;
+    for mutation in mutations {
+        emit(
+            HistoryMutation {
+                commit_seq: CommitSeq(seq),
+                mutation,
+            },
+            sink,
+        )?;
+    }
+    Ok(())
+}
+
 fn emit_closure<T: AuthorityObject>(
     value: &T,
     seq: u64,
@@ -405,6 +458,7 @@ fn event_identity(event: &MigrationEvent) -> (&str, &str) {
     match event {
         MigrationEvent::Resource(value) => (&value.tenant_id, &value.id),
         MigrationEvent::Observation(value) => (&value.tenant_id, &value.id),
+        MigrationEvent::ObservationExpiration(value) => (&value.tenant_id, &value.observation_id),
         MigrationEvent::Evidence(value) => (&value.tenant_id, &value.id),
         MigrationEvent::Claim(value) => (&value.tenant_id, &value.id),
         MigrationEvent::ClaimTransition(value) => (&value.tenant_id, &value.claim_id),

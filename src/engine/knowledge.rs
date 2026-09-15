@@ -7,7 +7,11 @@ impl Database {
         idempotency_key: &str,
         input: ObservationInput,
     ) -> Result<IngestResponse> {
-        if tenant.is_empty() || idempotency_key.is_empty() || idempotency_key.len() > 512 {
+        if tenant.is_empty()
+            || idempotency_key.is_empty()
+            || idempotency_key.len() > 512
+            || idempotency_key.starts_with(observation_quarantine::internal_idempotency_prefix())
+        {
             return Err(Error::InvalidInput(
                 "tenant and idempotency key are required; key max is 512 bytes".into(),
             ));
@@ -61,6 +65,11 @@ impl Database {
             ObservationStatus::Committed
         };
         let now = now_millis();
+        let quarantine = observation_quarantine::quarantine_for_status(
+            self.config.observation_quarantine,
+            status,
+            now,
+        )?;
         let seq = self
             .state
             .read()
@@ -109,6 +118,7 @@ impl Database {
             created_at: now,
             commit_seq: seq,
             artifact_ref: artifact_ref.clone(),
+            quarantine,
         };
         let audit = AuditEvent {
             id: resource_id(tenant, "audit"),
@@ -170,6 +180,7 @@ impl Database {
             ObservationStatus::Rejected => {
                 self.metrics.rejected.fetch_add(1, Ordering::Relaxed);
             }
+            ObservationStatus::Expired => unreachable!("new observations cannot be expired"),
         }
         Ok(response)
     }
@@ -184,6 +195,7 @@ impl Database {
         if request.reviewer.trim().is_empty()
             || request.reason.trim().is_empty()
             || idempotency_key.is_empty()
+            || idempotency_key.starts_with(observation_quarantine::internal_idempotency_prefix())
         {
             return Err(Error::InvalidInput(
                 "reviewer, reason and idempotency key are required".into(),
@@ -231,6 +243,7 @@ impl Database {
         observation.status = ObservationStatus::Committed;
         observation.commit_seq = seq;
         observation.idempotency_key = idempotency_key.to_owned();
+        observation.quarantine = None;
         let artifact_ref =
             artifact_evidence::resolve_current(self, tenant, &observation.input.evidence)?;
         artifact_evidence::validate_promotion_binding(&observation, artifact_ref.as_ref())?;
@@ -364,6 +377,7 @@ impl Database {
         request: &ClaimTransitionRequest,
     ) -> Result<ManagementResponse> {
         if idempotency_key.is_empty()
+            || idempotency_key.starts_with(observation_quarantine::internal_idempotency_prefix())
             || request.actor.trim().is_empty()
             || request.reason.trim().is_empty()
         {

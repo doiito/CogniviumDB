@@ -19,10 +19,22 @@ pub(super) struct ClaimTransitionEvent {
     pub(super) superseded_by: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ObservationExpirationEvent {
+    pub(super) tenant_id: String,
+    pub(super) observation_id: String,
+    pub(super) expected_commit_seq: u64,
+    pub(super) expected_status: ObservationStatus,
+    pub(super) expected_expires_at: TimestampMillis,
+    pub(super) expected_policy_version: u32,
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum MigrationEvent {
     Resource(ResourceObject),
     Observation(Observation),
+    ObservationExpiration(ObservationExpirationEvent),
     Evidence(Evidence),
     Claim(Claim),
     ClaimTransition(ClaimTransitionEvent),
@@ -33,7 +45,7 @@ impl MigrationEvent {
     fn kind(&self) -> u8 {
         match self {
             Self::Resource(_) => 1,
-            Self::Observation(_) => 2,
+            Self::Observation(_) | Self::ObservationExpiration(_) => 2,
             Self::Evidence(_) => 3,
             Self::Claim(_) | Self::ClaimTransition(_) => 4,
             Self::Contradiction(_) => 5,
@@ -44,6 +56,7 @@ impl MigrationEvent {
         match self {
             Self::Resource(value) => value.system_from,
             Self::Observation(value) => value.commit_seq,
+            Self::ObservationExpiration(_) => 0,
             Self::Evidence(value) => value.commit_seq,
             Self::Claim(value) => value.system_from,
             Self::ClaimTransition(_) => 0,
@@ -55,6 +68,7 @@ impl MigrationEvent {
         match self {
             Self::Resource(value) => (&value.tenant_id, &value.id),
             Self::Observation(value) => (&value.tenant_id, &value.id),
+            Self::ObservationExpiration(value) => (&value.tenant_id, &value.observation_id),
             Self::Evidence(value) => (&value.tenant_id, &value.id),
             Self::Claim(value) => (&value.tenant_id, &value.id),
             Self::ClaimTransition(value) => (&value.tenant_id, &value.claim_id),
@@ -66,6 +80,7 @@ impl MigrationEvent {
         match self {
             Self::Resource(value) => Ok(serde_json::to_vec(value)?),
             Self::Observation(value) => Ok(serde_json::to_vec(value)?),
+            Self::ObservationExpiration(value) => Ok(serde_json::to_vec(value)?),
             Self::Evidence(value) => Ok(serde_json::to_vec(value)?),
             Self::Claim(value) => Ok(serde_json::to_vec(value)?),
             Self::ClaimTransition(value) => Ok(serde_json::to_vec(value)?),
@@ -77,6 +92,7 @@ impl MigrationEvent {
         let bytes = match self {
             Self::Resource(value) => canonical_body_len(value)?,
             Self::Observation(value) => canonical_body_len(value)?,
+            Self::ObservationExpiration(value) => canonical_body_len(value)?,
             Self::Evidence(value) => canonical_body_len(value)?,
             Self::Claim(value) => canonical_body_len(value)?,
             Self::ClaimTransition(value) => canonical_body_len(value)?,
@@ -179,7 +195,7 @@ pub(super) fn decode(record: &SortRecord) -> Result<(u64, MigrationEvent)> {
     let body = &value[EVENT_HEADER_BYTES..value.len() - EVENT_CRC_BYTES];
     let event = match kind {
         1 => MigrationEvent::Resource(decode_body(body)?),
-        2 => MigrationEvent::Observation(decode_body(body)?),
+        2 => decode_observation_event(body)?,
         3 => MigrationEvent::Evidence(decode_body(body)?),
         4 if body.first() == Some(&b'{') => decode_claim_event(body)?,
         5 => MigrationEvent::Contradiction(decode_body(body)?),
@@ -206,6 +222,19 @@ fn decode_claim_event(body: &[u8]) -> Result<MigrationEvent> {
         ))
     } else {
         Ok(MigrationEvent::Claim(
+            serde_json::from_value(value).map_err(json_corruption)?,
+        ))
+    }
+}
+
+fn decode_observation_event(body: &[u8]) -> Result<MigrationEvent> {
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(json_corruption)?;
+    if value.get("observation_id").is_some() {
+        Ok(MigrationEvent::ObservationExpiration(
+            serde_json::from_value(value).map_err(json_corruption)?,
+        ))
+    } else {
+        Ok(MigrationEvent::Observation(
             serde_json::from_value(value).map_err(json_corruption)?,
         ))
     }
@@ -277,6 +306,23 @@ fn visit_record_events(
             }
         }
         DurableRecord::Management(record) => match &record.operation {
+            ManagementOperation::ExpireObservation {
+                observation_id,
+                expected_commit_seq,
+                expected_status,
+                expected_expires_at,
+                expected_policy_version,
+            } => sink(
+                MigrationEvent::ObservationExpiration(ObservationExpirationEvent {
+                    tenant_id: record.tenant_id.clone(),
+                    observation_id: observation_id.clone(),
+                    expected_commit_seq: *expected_commit_seq,
+                    expected_status: *expected_status,
+                    expected_expires_at: *expected_expires_at,
+                    expected_policy_version: *expected_policy_version,
+                }),
+                seq,
+            )?,
             ManagementOperation::ClaimTransition {
                 claim_id,
                 expected_system_from,

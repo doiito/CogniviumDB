@@ -24,7 +24,8 @@ pub use engine::{
     Database, DatabaseConfig, DeletionGovernanceApproval, DeletionHoldReleaseRequest,
     DeletionHoldRequest, DeletionReconcileReceipt, DeletionReconcileRequest,
     DeletionScheduleCandidate, DeletionScheduleCursor, DeletionSchedulePage,
-    DeletionSchedulePageRequest, DeletionSweepReceipt, DeletionSweepRequest, RecoveryConfig,
-    RecoveryStats, RetentionRuntimeConfig, RetentionRuntimePhase, RetentionRuntimeSnapshot,
+    DeletionSchedulePageRequest, DeletionSweepReceipt, DeletionSweepRequest,
+    ObservationQuarantineConfig, RecoveryConfig, RecoveryStats, RetentionRuntimeConfig,
+    RetentionRuntimePhase, RetentionRuntimeSnapshot,
 };
 pub use error::{Error, Result};

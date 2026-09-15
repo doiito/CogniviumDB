@@ -43,10 +43,11 @@ pub enum Action {
     IndexManage,
     AuditRead,
     DeletionGovern,
+    KnowledgeManage,
 }
 
 impl Action {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::MetricsRead,
         Self::KnowledgeRead,
         Self::KnowledgeWrite,
@@ -72,6 +73,7 @@ impl Action {
         Self::IndexManage,
         Self::AuditRead,
         Self::DeletionGovern,
+        Self::KnowledgeManage,
     ];
 
     pub const fn bit(self) -> u64 {
@@ -105,13 +107,14 @@ impl Action {
             Self::IndexManage => "index.manage",
             Self::AuditRead => "audit.read",
             Self::DeletionGovern => "deletion.govern",
+            Self::KnowledgeManage => "knowledge.manage",
         }
     }
 
     pub const fn resource_domain(self) -> &'static str {
         match self {
             Self::MetricsRead => "metrics",
-            Self::KnowledgeRead | Self::KnowledgeWrite => "knowledge",
+            Self::KnowledgeRead | Self::KnowledgeWrite | Self::KnowledgeManage => "knowledge",
             Self::SchemaRead | Self::SchemaManage => "schema",
             Self::SemanticRead | Self::SemanticWrite => "semantic",
             Self::ResourceRead | Self::ResourceWrite | Self::ResourceManage => "resource",
@@ -443,6 +446,7 @@ macro_rules! action_extractor {
 action_extractor!(MetricsRead, MetricsRead);
 action_extractor!(KnowledgeRead, KnowledgeRead);
 action_extractor!(KnowledgeWrite, KnowledgeWrite);
+action_extractor!(KnowledgeManage, KnowledgeManage);
 action_extractor!(SchemaRead, SchemaRead);
 action_extractor!(SchemaManage, SchemaManage);
 action_extractor!(SemanticRead, SemanticRead);

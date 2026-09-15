@@ -125,7 +125,9 @@ mod memory_ttl;
 mod memory_ttl_bench;
 #[cfg(test)]
 mod memory_ttl_tests;
+mod observation_quarantine;
 mod operations;
+pub use observation_quarantine::ObservationQuarantineConfig;
 #[cfg(test)]
 mod paged_fulltext_tests;
 #[cfg(test)]
@@ -210,6 +212,7 @@ pub struct DatabaseConfig {
     pub max_embedding_dimensions: usize,
     pub auto_promote_confidence: f32,
     pub min_source_trust: f32,
+    pub observation_quarantine: observation_quarantine::ObservationQuarantineConfig,
 }
 
 impl DatabaseConfig {
@@ -237,6 +240,7 @@ impl DatabaseConfig {
             max_embedding_dimensions: 4096,
             auto_promote_confidence: 0.80,
             min_source_trust: 0.60,
+            observation_quarantine: observation_quarantine::ObservationQuarantineConfig::default(),
         }
     }
 }
@@ -278,6 +282,14 @@ pub struct Metrics {
     memory_ttl_reaper_failures: AtomicU64,
     memory_ttl_reaper_last_cutoff: AtomicI64,
     memory_ttl_reaper_last_commit_seq: AtomicU64,
+    observation_ttl_reaper_runs: AtomicU64,
+    observation_ttl_reaper_candidates: AtomicU64,
+    observation_ttl_reaper_reaped: AtomicU64,
+    observation_ttl_reaper_concurrent_skips: AtomicU64,
+    observation_ttl_reaper_deadline_exhausted: AtomicU64,
+    observation_ttl_reaper_failures: AtomicU64,
+    observation_ttl_reaper_last_cutoff: AtomicI64,
+    observation_ttl_reaper_last_commit_seq: AtomicU64,
     artifact_retention_runs: AtomicU64,
     artifact_retention_candidates: AtomicU64,
     artifact_retention_reaped: AtomicU64,
@@ -401,6 +413,14 @@ pub struct MetricsSnapshot {
     pub memory_ttl_reaper_failures_total: u64,
     pub memory_ttl_reaper_last_cutoff: i64,
     pub memory_ttl_reaper_last_commit_seq: u64,
+    pub observation_ttl_reaper_runs_total: u64,
+    pub observation_ttl_reaper_candidates_total: u64,
+    pub observation_ttl_reaper_reaped_total: u64,
+    pub observation_ttl_reaper_concurrent_skips_total: u64,
+    pub observation_ttl_reaper_deadline_exhausted_total: u64,
+    pub observation_ttl_reaper_failures_total: u64,
+    pub observation_ttl_reaper_last_cutoff: i64,
+    pub observation_ttl_reaper_last_commit_seq: u64,
     pub artifact_retention_runs_total: u64,
     pub artifact_retention_candidates_total: u64,
     pub artifact_retention_reaped_total: u64,
@@ -683,6 +703,7 @@ impl Database {
         config.storage.validate().map_err(resource_error)?;
         config.recovery.validate()?;
         config.retention_runtime.validate()?;
+        config.observation_quarantine.validate()?;
         config
             .resources
             .validate_child_memory_limit(
@@ -896,6 +917,7 @@ impl Database {
         .map_err(index_error)?;
         let (state, recovery_stats) =
             proof.restore(&config, &wal, &storage, Some(&projection_migration))?;
+        observation_quarantine::verify_persistent_schedule(&storage, &state)?;
         let artifact_recovery =
             reconcile_reclaimed_artifacts(&state, &artifact_store, None).map_err(index_error)?;
         let paged_vector_resources = PagedVectorResources {

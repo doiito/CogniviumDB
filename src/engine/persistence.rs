@@ -264,6 +264,7 @@ pub(super) fn validate_next_sequence(
 
 pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Result<()> {
     validate_next_sequence(state, record.format_version, record.commit_seq)?;
+    observation_quarantine::validate_observation_shape(&record.observation)?;
     artifact_evidence::validate_record(state, &record)?;
     let claim_ids = record.claim.iter().map(|item| item.id.clone()).collect();
     let response = IngestResponse {
@@ -339,6 +340,37 @@ pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Resu
 pub(super) fn apply_management_record(state: &mut State, record: ManagementRecord) -> Result<()> {
     validate_next_sequence(state, record.format_version, record.commit_seq)?;
     match &record.operation {
+        ManagementOperation::ExpireObservation {
+            observation_id,
+            expected_commit_seq,
+            expected_status,
+            expected_expires_at,
+            expected_policy_version,
+        } => {
+            observation_quarantine::validate_expiration_envelope(&record)?;
+            let previous = state
+                .knowledge
+                .observations
+                .get(observation_id)
+                .filter(|observation| observation.tenant_id == record.tenant_id)
+                .ok_or_else(|| {
+                    corrupt_message(format!(
+                        "observation expiration target {observation_id} does not exist"
+                    ))
+                })?;
+            let next = observation_quarantine::expire_observation(
+                previous,
+                *expected_commit_seq,
+                *expected_status,
+                *expected_expires_at,
+                *expected_policy_version,
+                record.commit_seq,
+            )?;
+            state
+                .knowledge
+                .observations
+                .insert(observation_id.clone(), next);
+        }
         ManagementOperation::ApplyContradiction { .. } => {
             contradiction::apply_durable(state, &record)?;
         }

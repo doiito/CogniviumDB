@@ -12,6 +12,7 @@ ACTION_EXTRACTORS = {
     "MetricsRead",
     "KnowledgeRead",
     "KnowledgeWrite",
+    "KnowledgeManage",
     "SchemaRead",
     "SchemaManage",
     "SemanticRead",

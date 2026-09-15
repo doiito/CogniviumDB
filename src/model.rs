@@ -113,6 +113,15 @@ pub enum ObservationStatus {
     Committed,
     ReviewRequired,
     Rejected,
+    Expired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ObservationQuarantine {
+    pub retention_class: String,
+    pub expires_at: TimestampMillis,
+    pub policy_version: u32,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -146,6 +155,8 @@ pub struct Observation {
     pub commit_seq: u64,
     #[serde(default)]
     pub artifact_ref: Option<ArtifactEvidenceRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine: Option<ObservationQuarantine>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -473,6 +484,74 @@ pub struct PromotionRequest {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ObservationExpiryCursor {
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ObservationQuarantineReapRequest {
+    #[serde(default)]
+    pub cutoff: Option<TimestampMillis>,
+    #[serde(default)]
+    pub after: Option<ObservationExpiryCursor>,
+    #[serde(default = "default_observation_reap_items")]
+    pub max_items: usize,
+    #[serde(default = "default_observation_schedule_bytes")]
+    pub max_schedule_materialized_bytes: usize,
+    #[serde(default = "default_observation_validation_bytes")]
+    pub max_authority_validation_bytes: usize,
+    #[serde(default = "default_observation_reap_deadline_ms")]
+    pub deadline_ms: u64,
+}
+
+impl Default for ObservationQuarantineReapRequest {
+    fn default() -> Self {
+        Self {
+            cutoff: None,
+            after: None,
+            max_items: default_observation_reap_items(),
+            max_schedule_materialized_bytes: default_observation_schedule_bytes(),
+            max_authority_validation_bytes: default_observation_validation_bytes(),
+            deadline_ms: default_observation_reap_deadline_ms(),
+        }
+    }
+}
+
+const fn default_observation_reap_items() -> usize {
+    100
+}
+
+const fn default_observation_schedule_bytes() -> usize {
+    1024 * 1024
+}
+
+const fn default_observation_validation_bytes() -> usize {
+    4 * 1024 * 1024
+}
+
+const fn default_observation_reap_deadline_ms() -> u64 {
+    1_000
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservationQuarantineReapResponse {
+    pub authority_head: u64,
+    pub cutoff: TimestampMillis,
+    pub scanned: usize,
+    pub reaped: usize,
+    pub concurrent_skips: usize,
+    pub last_commit_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<ObservationExpiryCursor>,
+    pub deadline_exhausted: bool,
+    pub authority_validation_bytes: usize,
+    pub read: cognivium_storage_api::StorageReadReceipt,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimTransitionRequest {
     pub expected_system_from: u64,
@@ -520,6 +599,13 @@ pub struct ManagementRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ManagementOperation {
+    ExpireObservation {
+        observation_id: String,
+        expected_commit_seq: u64,
+        expected_status: ObservationStatus,
+        expected_expires_at: TimestampMillis,
+        expected_policy_version: u32,
+    },
     ClaimTransition {
         claim_id: String,
         expected_system_from: u64,

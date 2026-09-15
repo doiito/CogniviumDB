@@ -14,7 +14,7 @@ const MAX_ENTRIES: usize = 4_096;
 const MAX_KEY_BYTES: usize = 512;
 const MAX_ID_BYTES: usize = 128;
 const LEGACY_OWNER_CAPABILITIES: u64 = (1_u64 << 24) - 1;
-const ALL_CAPABILITIES: u64 = (1_u64 << 25) - 1;
+const ALL_CAPABILITIES: u64 = (1_u64 << 26) - 1;
 
 #[derive(Clone)]
 pub struct ApiKeys {
@@ -453,6 +453,7 @@ fn parse_roles(value: &str) -> Result<u64, Error> {
             "auditor" => Action::AuditRead.bit(),
             "operator" => {
                 Action::MetricsRead.bit()
+                    | Action::KnowledgeManage.bit()
                     | Action::ResourceManage.bit()
                     | Action::MemoryManage.bit()
                     | Action::IndexRead.bit()
@@ -713,6 +714,29 @@ mod tests {
                 .authorize(b"explicit-key", &request, current_time_millis())
                 .is_ok()
         );
+        assert_eq!(
+            keys.provider
+                .authorize(b"writer-key", &request, current_time_millis())
+                .unwrap_err()
+                .reason,
+            DenialReason::CapabilityDenied
+        );
+    }
+
+    #[test]
+    fn observation_maintenance_is_operator_or_explicit_but_not_writer_capability() {
+        let keys = ApiKeys::parse(
+            "operator-key=tenant-a|roles=operator,writer-key=tenant-a|roles=writer,explicit-key=tenant-a|allow=knowledge.manage",
+        )
+        .unwrap();
+        let request = context(Action::KnowledgeManage);
+        for key in [b"operator-key".as_slice(), b"explicit-key".as_slice()] {
+            assert!(
+                keys.provider
+                    .authorize(key, &request, current_time_millis())
+                    .is_ok()
+            );
+        }
         assert_eq!(
             keys.provider
                 .authorize(b"writer-key", &request, current_time_millis())

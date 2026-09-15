@@ -58,6 +58,31 @@ mod cli_tests {
     }
 
     #[test]
+    fn observation_quarantine_ttls_are_explicit_and_zero_disables_them() {
+        let cli = Cli::try_parse_from([
+            "cogniviumd",
+            "verify",
+            "--data-dir",
+            "unused",
+            "--observation-review-ttl-millis",
+            "1000",
+            "--observation-rejected-ttl-millis",
+            "0",
+        ])
+        .unwrap();
+        let Command::Verify { data_dir, storage } = cli.command else {
+            panic!("wrong command")
+        };
+        let config = database_config(data_dir, &storage);
+        assert_eq!(
+            config.observation_quarantine.review_ttl,
+            Some(std::time::Duration::from_secs(1))
+        );
+        assert_eq!(config.observation_quarantine.rejected_ttl, None);
+        assert!(config.observation_quarantine.validate().is_ok());
+    }
+
+    #[test]
     fn recovery_proof_cli_budget_is_explicit_and_validated() {
         for (budget, valid) in [
             (63, false),
@@ -477,6 +502,20 @@ impl From<CompressionMode> for PackCompression {
 
 #[derive(Debug, Clone, Args)]
 struct StorageTuning {
+    /// New review-required observations expire after this duration; zero retains indefinitely.
+    #[arg(
+        long,
+        env = "COGNIVIUM_OBSERVATION_REVIEW_TTL_MILLIS",
+        default_value_t = 30_u64 * 24 * 60 * 60 * 1_000
+    )]
+    observation_review_ttl_millis: u64,
+    /// New rejected observations expire after this duration; zero retains indefinitely.
+    #[arg(
+        long,
+        env = "COGNIVIUM_OBSERVATION_REJECTED_TTL_MILLIS",
+        default_value_t = 7_u64 * 24 * 60 * 60 * 1_000
+    )]
+    observation_rejected_ttl_millis: u64,
     #[arg(
         long,
         env = "COGNIVIUM_PROCESS_RETAINED_MEMORY_BYTES",
@@ -916,6 +955,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 crc32_kernel = crc32.backend,
                 crc32_hardware_available = crc32.hardware_available,
                 crc32_fallback_reason = crc32.fallback_reason,
+                observation_review_ttl_millis = storage.observation_review_ttl_millis,
+                observation_rejected_ttl_millis = storage.observation_rejected_ttl_millis,
                 io_backend = "positioned",
                 payload_compression = ?storage.payload_compression,
                 payload_page_bytes = storage.payload_page_bytes,
@@ -1010,6 +1051,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(data_dir);
+    config.observation_quarantine.review_ttl =
+        duration_or_disabled(tuning.observation_review_ttl_millis);
+    config.observation_quarantine.rejected_ttl =
+        duration_or_disabled(tuning.observation_rejected_ttl_millis);
     config.resources.retained_memory_hard_bytes = tuning.process_retained_memory_bytes;
     config.resources.query_result_memory_hard_bytes = tuning.query_result_memory_bytes;
     config.resources.query_wire_memory_hard_bytes = tuning.query_wire_memory_bytes;
@@ -1079,6 +1124,10 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.storage.storage_capacity_emergency_reserve_bytes =
         tuning.storage_capacity_emergency_reserve_bytes;
     config
+}
+
+fn duration_or_disabled(millis: u64) -> Option<std::time::Duration> {
+    (millis != 0).then(|| std::time::Duration::from_millis(millis))
 }
 
 async fn shutdown_signal() {

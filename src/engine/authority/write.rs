@@ -10,6 +10,7 @@ pub(in crate::engine) fn append_projection(
     match record {
         DurableRecord::Knowledge(record) => {
             let observation = &record.observation;
+            observation_quarantine::validate_observation_shape(observation)?;
             if observation.commit_seq != seq || observation.tenant_id.is_empty() {
                 return Err(corrupt_message(
                     "observation projection identity/sequence mismatch",
@@ -28,7 +29,7 @@ pub(in crate::engine) fn append_projection(
                 observation,
                 record.evidence.as_ref(),
             )?;
-            match authority.observation(&observation.tenant_id, &observation.id) {
+            let previous = match authority.observation(&observation.tenant_id, &observation.id) {
                 Ok(previous) => {
                     if previous.commit_seq >= seq
                         || previous.status != ObservationStatus::ReviewRequired
@@ -39,10 +40,16 @@ pub(in crate::engine) fn append_projection(
                         ));
                     }
                     mutations.push(closure_mutation(&previous, seq)?);
+                    Some(previous)
                 }
-                Err(Error::NotFound) => {}
+                Err(Error::NotFound) => None,
                 Err(error) => return Err(error),
-            }
+            };
+            observation_quarantine::append_schedule_transition(
+                previous.as_ref(),
+                observation,
+                mutations,
+            )?;
             mutations.push(object_mutation(observation)?);
             if let Some(evidence) = &record.evidence {
                 if evidence.commit_seq != seq
@@ -73,6 +80,31 @@ pub(in crate::engine) fn append_projection(
             }
         }
         DurableRecord::Management(record) => match &record.operation {
+            ManagementOperation::ExpireObservation {
+                observation_id,
+                expected_commit_seq,
+                expected_status,
+                expected_expires_at,
+                expected_policy_version,
+            } => {
+                observation_quarantine::validate_expiration_envelope(record)?;
+                let previous = authority.observation(&record.tenant_id, observation_id)?;
+                let next = observation_quarantine::expire_observation(
+                    &previous,
+                    *expected_commit_seq,
+                    *expected_status,
+                    *expected_expires_at,
+                    *expected_policy_version,
+                    seq,
+                )?;
+                observation_quarantine::append_schedule_transition(
+                    Some(&previous),
+                    &next,
+                    mutations,
+                )?;
+                mutations.push(closure_mutation(&previous, seq)?);
+                mutations.push(object_mutation(&next)?);
+            }
             ManagementOperation::ApplyContradiction {
                 expected_relation_system_from,
                 relation,

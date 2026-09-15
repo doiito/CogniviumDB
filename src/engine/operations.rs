@@ -424,6 +424,38 @@ impl Database {
                 .metrics
                 .memory_ttl_reaper_last_commit_seq
                 .load(Ordering::Relaxed),
+            observation_ttl_reaper_runs_total: self
+                .metrics
+                .observation_ttl_reaper_runs
+                .load(Ordering::Relaxed),
+            observation_ttl_reaper_candidates_total: self
+                .metrics
+                .observation_ttl_reaper_candidates
+                .load(Ordering::Relaxed),
+            observation_ttl_reaper_reaped_total: self
+                .metrics
+                .observation_ttl_reaper_reaped
+                .load(Ordering::Relaxed),
+            observation_ttl_reaper_concurrent_skips_total: self
+                .metrics
+                .observation_ttl_reaper_concurrent_skips
+                .load(Ordering::Relaxed),
+            observation_ttl_reaper_deadline_exhausted_total: self
+                .metrics
+                .observation_ttl_reaper_deadline_exhausted
+                .load(Ordering::Relaxed),
+            observation_ttl_reaper_failures_total: self
+                .metrics
+                .observation_ttl_reaper_failures
+                .load(Ordering::Relaxed),
+            observation_ttl_reaper_last_cutoff: self
+                .metrics
+                .observation_ttl_reaper_last_cutoff
+                .load(Ordering::Relaxed),
+            observation_ttl_reaper_last_commit_seq: self
+                .metrics
+                .observation_ttl_reaper_last_commit_seq
+                .load(Ordering::Relaxed),
             artifact_retention_runs_total: self
                 .metrics
                 .artifact_retention_runs
@@ -710,6 +742,10 @@ impl Database {
         };
         let index_scrubs = verification::scrub_active_indexes(self)?;
         self.storage.verify_active_files().map_err(storage_error)?;
+        {
+            let state = self.state.read().map_err(lock_error)?;
+            observation_quarantine::verify_persistent_schedule(&self.storage, &state)?;
+        }
         let mut report = recovery::verify_stream(
             &self.config,
             &expected,
