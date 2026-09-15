@@ -786,6 +786,10 @@ pub struct StorageTypedScanTrace {
     pub schema_pruned_file_rows: u64,
     #[serde(default)]
     pub schema_pruned_delta_rows: u64,
+    #[serde(default)]
+    pub schema_summary_pruned_file_groups: u64,
+    #[serde(default)]
+    pub schema_summary_pruned_file_rows: u64,
     pub groups_considered: u64,
     pub groups_pruned_by_statistics: u64,
     pub groups_evaluated: u64,

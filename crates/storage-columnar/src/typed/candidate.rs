@@ -15,6 +15,8 @@ pub struct TypedPhysicalCandidateReceipt {
     pub matched_candidates: u64,
     pub fallback_candidates: u64,
     pub schema_pruned_rows: u64,
+    pub summary_pruned_groups: u64,
+    pub summary_pruned_rows: u64,
     pub physical_candidates: u64,
     pub maximum_candidate_admitted_bytes: u64,
     pub retained_candidate_bytes: u64,
@@ -33,6 +35,8 @@ pub struct PhysicalIdVisitReceipt {
     pub authority: LazyReadOperationReceipt,
     pub physical_candidates: u64,
     pub schema_pruned_rows: u64,
+    pub summary_pruned_groups: u64,
+    pub summary_pruned_rows: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,8 +50,7 @@ pub(crate) fn scan_physical_candidates(
     request: &TypedPredicateScanRequest,
 ) -> Result<TypedPhysicalCandidateResult> {
     let predicate = reader.scan_typed_physical_predicate(request)?;
-    let physical_candidates =
-        physical_candidate_count(reader, &predicate, request.max_candidate_rows)?;
+    let physical_candidates = physical_candidate_count(reader, &predicate, request)?;
     let bytes_per_candidate = std::mem::size_of::<ResourceId>()
         .checked_add(reader.limits.max_resource_id_bytes)
         .ok_or_else(|| limit("typed physical candidate size overflows"))?;
@@ -141,6 +144,8 @@ pub(crate) fn visit_all_physical_resource_ids(
         authority: authority.receipt(),
         physical_candidates: to_u64(candidates)?,
         schema_pruned_rows: 0,
+        summary_pruned_groups: 0,
+        summary_pruned_rows: 0,
     })
 }
 
@@ -151,15 +156,30 @@ pub(crate) fn visit_schema_physical_resource_ids(
     deadline: Option<Deadline>,
     visitor: &mut dyn FnMut(&ResourceId, PhysicalCandidateKind) -> Result<()>,
 ) -> Result<PhysicalIdVisitReceipt> {
-    if max_candidate_rows == 0 || reader.row_count() > max_candidate_rows {
+    let admitted = schema_candidate_upper_bound(reader, filter)?;
+    if max_candidate_rows == 0 || admitted > max_candidate_rows {
         return Err(limit("physical ResourceID visit exceeds its row limit"));
     }
     let authority = LazyReadOperationObserver::new();
     let mut candidates = 0usize;
     let mut schema_pruned_rows = 0usize;
+    let mut summary_pruned_groups = 0usize;
+    let mut summary_pruned_rows = 0usize;
     for group in reader.groups.iter() {
         if let Some(deadline) = deadline {
             deadline.check()?;
+        }
+        if filter.definitely_excluded_by(&group.source_schema_summary) {
+            summary_pruned_groups = summary_pruned_groups
+                .checked_add(1)
+                .ok_or_else(|| limit("summary-pruned group count overflows"))?;
+            summary_pruned_rows = summary_pruned_rows
+                .checked_add(group.row_count)
+                .ok_or_else(|| limit("summary-pruned row count overflows"))?;
+            schema_pruned_rows = schema_pruned_rows
+                .checked_add(group.row_count)
+                .ok_or_else(|| limit("schema-pruned row count overflows"))?;
+            continue;
         }
         let rows = reader.lazy_group(group, Some(&authority))?;
         if rows.len() != group.row_count {
@@ -183,6 +203,8 @@ pub(crate) fn visit_schema_physical_resource_ids(
         authority: authority.receipt(),
         physical_candidates: to_u64(candidates)?,
         schema_pruned_rows: to_u64(schema_pruned_rows)?,
+        summary_pruned_groups: to_u64(summary_pruned_groups)?,
+        summary_pruned_rows: to_u64(summary_pruned_rows)?,
     })
 }
 
@@ -192,12 +214,13 @@ fn visit_typed_candidates(
     predicate: TypedPredicateScanResult,
     mut visitor: impl FnMut(&ResourceId, PhysicalCandidateKind) -> Result<()>,
 ) -> Result<(TypedPredicateScanResult, TypedPhysicalCandidateReceipt)> {
-    let physical_candidates =
-        physical_candidate_count(reader, &predicate, request.max_candidate_rows)?;
+    let physical_candidates = physical_candidate_count(reader, &predicate, request)?;
     let authority = LazyReadOperationObserver::new();
     let mut matched_candidates = 0usize;
     let mut fallback_candidates = 0usize;
     let mut schema_pruned_rows = 0usize;
+    let mut summary_pruned_groups = 0usize;
+    let mut summary_pruned_rows = 0usize;
     for (group, mapped) in reader.groups.iter().zip(&predicate.groups) {
         if let Some(deadline) = request.deadline {
             deadline.check()?;
@@ -211,6 +234,23 @@ fn visit_typed_candidates(
             TypedPredicateGroupState::MatchedOrdinals(ordinals) => Some(ordinals.as_slice()),
             TypedPredicateGroupState::FallbackRequired => None,
         };
+        if selected.is_none()
+            && request
+                .selection
+                .source_filter()
+                .definitely_excluded_by(&group.source_schema_summary)
+        {
+            summary_pruned_groups = summary_pruned_groups
+                .checked_add(1)
+                .ok_or_else(|| limit("summary-pruned group count overflows"))?;
+            summary_pruned_rows = summary_pruned_rows
+                .checked_add(group.row_count)
+                .ok_or_else(|| limit("summary-pruned row count overflows"))?;
+            schema_pruned_rows = schema_pruned_rows
+                .checked_add(group.row_count)
+                .ok_or_else(|| limit("schema-pruned row count overflows"))?;
+            continue;
+        }
         let rows = reader.lazy_group(group, Some(&authority))?;
         if rows.len() != group.row_count {
             return Err(corrupt("authority metadata row count changed"));
@@ -264,6 +304,8 @@ fn visit_typed_candidates(
         matched_candidates: to_u64(matched_candidates)?,
         fallback_candidates: to_u64(fallback_candidates)?,
         schema_pruned_rows: to_u64(schema_pruned_rows)?,
+        summary_pruned_groups: to_u64(summary_pruned_groups)?,
+        summary_pruned_rows: to_u64(summary_pruned_rows)?,
         physical_candidates: to_u64(actual_candidates)?,
         maximum_candidate_admitted_bytes: 0,
         retained_candidate_bytes: 0,
@@ -274,27 +316,57 @@ fn visit_typed_candidates(
 fn physical_candidate_count(
     reader: &SegmentReader,
     predicate: &TypedPredicateScanResult,
-    max_candidate_rows: usize,
+    request: &TypedPredicateScanRequest,
 ) -> Result<usize> {
     if predicate.groups.len() != reader.groups.len() {
         return Err(corrupt("typed predicate group mapping is incomplete"));
     }
-    let physical_candidates = predicate.groups.iter().try_fold(0usize, |total, group| {
-        let rows = match &group.state {
-            TypedPredicateGroupState::MatchedOrdinals(ordinals) => ordinals.len(),
-            TypedPredicateGroupState::FallbackRequired => group.row_count,
-            TypedPredicateGroupState::PrunedByStatistics => 0,
-        };
-        total
-            .checked_add(rows)
-            .ok_or_else(|| limit("typed physical candidate count overflows"))
-    })?;
-    if physical_candidates > max_candidate_rows {
+    let physical_candidates = predicate.groups.iter().zip(reader.groups.iter()).try_fold(
+        0usize,
+        |total, (group, metadata)| {
+            if group.first_row != metadata.first_row || group.row_count != metadata.row_count {
+                return Err(corrupt("typed predicate group identity changed"));
+            }
+            let rows = match &group.state {
+                TypedPredicateGroupState::MatchedOrdinals(ordinals) => ordinals.len(),
+                TypedPredicateGroupState::FallbackRequired
+                    if request
+                        .selection
+                        .source_filter()
+                        .definitely_excluded_by(&metadata.source_schema_summary) =>
+                {
+                    0
+                }
+                TypedPredicateGroupState::FallbackRequired => group.row_count,
+                TypedPredicateGroupState::PrunedByStatistics => 0,
+            };
+            total
+                .checked_add(rows)
+                .ok_or_else(|| limit("typed physical candidate count overflows"))
+        },
+    )?;
+    if physical_candidates > request.max_candidate_rows {
         return Err(limit(
             "typed physical candidate and fallback limit exceeded",
         ));
     }
     Ok(physical_candidates)
+}
+
+fn schema_candidate_upper_bound(
+    reader: &SegmentReader,
+    filter: &super::TypedSourceFilter,
+) -> Result<usize> {
+    reader.groups.iter().try_fold(0usize, |total, group| {
+        let rows = if filter.definitely_excluded_by(&group.source_schema_summary) {
+            0
+        } else {
+            group.row_count
+        };
+        total
+            .checked_add(rows)
+            .ok_or_else(|| limit("physical ResourceID count overflows"))
+    })
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {
@@ -452,32 +524,33 @@ mod tests {
         assert_eq!(result.receipt.matched_candidates, 1);
         assert_eq!(result.receipt.fallback_candidates, 0);
         assert_eq!(result.receipt.schema_pruned_rows, 2);
+        assert_eq!(result.receipt.summary_pruned_groups, 1);
+        assert_eq!(result.receipt.summary_pruned_rows, 2);
         assert_eq!(result.receipt.physical_candidates, 1);
         assert_eq!(
             result.receipt.physical_candidates,
             result.receipt.matched_candidates + result.receipt.fallback_candidates
         );
-        assert_eq!(result.receipt.authority.lazy.metadata_read_calls, 2);
+        assert_eq!(result.receipt.authority.lazy.metadata_read_calls, 1);
         assert_eq!(result.receipt.authority.lazy.payload_read_bytes, 0);
         drop(result);
         assert_eq!(reader.cache_usage().unwrap().lazy_decode_memory.used, 0);
     }
 
     #[test]
-    fn fallback_candidates_share_the_atomic_limit_before_header_io() {
+    fn summary_pruning_reduces_atomic_candidate_admission_before_header_io() {
         let (reader, codecs) = reader();
         let before = reader.lazy_usage();
-        assert_eq!(
-            reader
-                .scan_typed_physical_candidates(&request(&codecs, 2))
-                .unwrap_err()
-                .code,
-            "TYPED_PREDICATE_LIMIT"
-        );
+        let result = reader
+            .scan_typed_physical_candidates(&request(&codecs, 1))
+            .unwrap();
+        assert_eq!(result.receipt.physical_candidates, 1);
+        assert_eq!(result.receipt.summary_pruned_rows, 2);
         assert_eq!(
             reader.lazy_usage().metadata_read_calls,
-            before.metadata_read_calls
+            before.metadata_read_calls + 1
         );
+        drop(result);
         assert_eq!(reader.cache_usage().unwrap().lazy_decode_memory.used, 0);
     }
 
@@ -497,6 +570,8 @@ mod tests {
         );
         assert_eq!(receipt.physical_candidates, 1);
         assert_eq!(receipt.schema_pruned_rows, 2);
+        assert_eq!(receipt.summary_pruned_groups, 1);
+        assert_eq!(receipt.summary_pruned_rows, 2);
 
         let before = reader.lazy_usage().metadata_read_calls;
         assert_eq!(
@@ -542,6 +617,8 @@ mod tests {
         );
         assert_eq!(filtered_receipt.physical_candidates, 4);
         assert_eq!(filtered_receipt.schema_pruned_rows, 2);
+        assert_eq!(filtered_receipt.summary_pruned_groups, 1);
+        assert_eq!(filtered_receipt.summary_pruned_rows, 2);
 
         let before = reader.lazy_usage().metadata_read_calls;
         let mut forged = request(&codecs, 6);
@@ -563,5 +640,84 @@ mod tests {
                 .code,
             "DEADLINE_EXCEEDED"
         );
+    }
+
+    #[test]
+    fn schema_visitor_skips_unrelated_groups_but_never_target_tombstones() {
+        let codecs = codecs();
+        let limits = ColumnarLimits {
+            row_group_rows: 2,
+            ..ColumnarLimits::default()
+        };
+        let mut encoder =
+            SortedSegmentEncoder::new_with_codecs(limits.clone(), codecs.clone()).unwrap();
+        for physical in [
+            row("a", 1, "candidate.other", 1),
+            row("b", 1, "candidate.other", 1),
+            row("c", 1, "candidate.typed", 1),
+            PhysicalRow {
+                resource_id: ResourceId::parse("d").unwrap(),
+                commit_seq: CommitSeq(1),
+                type_url: "candidate.typed".into(),
+                schema_version: 1,
+                operation: RowOperation::Delete,
+                payload: Vec::new(),
+            },
+        ] {
+            encoder.push(physical).unwrap();
+        }
+        let (bytes, _) = encoder.finish().unwrap();
+        let reader =
+            SegmentReader::open_with_codec_registry(bytes, limits, codecs.clone()).unwrap();
+        let filter = codecs.typed_projections().source_filter(802, 1).unwrap();
+        let mut ids = Vec::new();
+        let receipt = reader
+            .visit_schema_physical_resource_ids(&filter, 2, None, &mut |id, _| {
+                ids.push(id.as_str().to_owned());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(ids, ["c", "d"]);
+        assert_eq!(receipt.physical_candidates, 2);
+        assert_eq!(receipt.schema_pruned_rows, 2);
+        assert_eq!(receipt.summary_pruned_groups, 1);
+        assert_eq!(receipt.summary_pruned_rows, 2);
+        assert_eq!(receipt.authority.lazy.metadata_read_calls, 1);
+    }
+
+    #[test]
+    fn unavailable_summary_falls_back_without_false_negative() {
+        let codecs = codecs();
+        let limits = ColumnarLimits {
+            row_group_rows: 64,
+            ..ColumnarLimits::default()
+        };
+        let mut encoder =
+            SortedSegmentEncoder::new_with_codecs(limits.clone(), codecs.clone()).unwrap();
+        for index in 0..=crate::source_schema_summary::MAX_SOURCE_SCHEMA_SUMMARY_TYPES {
+            encoder
+                .push(row(
+                    &format!("id-{index:02}"),
+                    1,
+                    &format!("candidate.other-{index:02}"),
+                    1,
+                ))
+                .unwrap();
+        }
+        let (bytes, _) = encoder.finish().unwrap();
+        let reader =
+            SegmentReader::open_with_codec_registry(bytes, limits, codecs.clone()).unwrap();
+        let filter = codecs.typed_projections().source_filter(802, 1).unwrap();
+        let receipt = reader
+            .visit_schema_physical_resource_ids(&filter, 64, None, &mut |_, _| Ok(()))
+            .unwrap();
+        assert_eq!(receipt.physical_candidates, 0);
+        assert_eq!(receipt.schema_pruned_rows, 33);
+        assert_eq!(receipt.summary_pruned_groups, 0);
+        assert_eq!(receipt.summary_pruned_rows, 0);
+        assert_eq!(receipt.authority.lazy.metadata_read_calls, 1);
+        let integrity = reader.integrity_usage();
+        assert_eq!(integrity.source_schema_summary_available_groups, 0);
+        assert_eq!(integrity.source_schema_summary_unavailable_groups, 1);
     }
 }

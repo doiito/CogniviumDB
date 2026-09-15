@@ -327,6 +327,10 @@ fn deferred_open_rejects_bad_manifest_proof_and_metadata_corruption() {
         legacy.integrity_state(),
         SegmentIntegrityState::FullyVerified
     );
+    let legacy_usage = legacy.integrity_usage();
+    assert_eq!(legacy_usage.source_schema_summary_available_groups, 1);
+    assert_eq!(legacy_usage.source_schema_summary_unavailable_groups, 0);
+    assert!(legacy_usage.source_schema_summary_retained_bytes > 0);
 }
 
 #[test]
@@ -352,6 +356,15 @@ fn minor0_deferred_open_remains_compatible_and_is_accounted_separately() {
     assert_eq!(usage.deferred_open_coalesced_groups, 0);
     assert_eq!(usage.deferred_open_legacy_groups, 2);
     assert!(usage.deferred_open_metadata_bytes > 0);
+    assert_eq!(usage.source_schema_summary_available_groups, 2);
+    assert_eq!(usage.source_schema_summary_unavailable_groups, 0);
+    assert!(usage.source_schema_summary_retained_bytes > 0);
+    assert_eq!(
+        usage.source_schema_summary_retained_bytes,
+        fully_opened
+            .integrity_usage()
+            .source_schema_summary_retained_bytes
+    );
     for group in fully_opened.groups.iter() {
         let start = group.offset as u64;
         let end = start + group.length as u64;

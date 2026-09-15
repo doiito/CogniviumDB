@@ -242,6 +242,7 @@ pub(crate) struct GroupMetadata {
     pub max_id: String,
     pub unique_resource_ids: bool,
     pub homogeneous_put_type: Option<String>,
+    pub source_schema_summary: crate::source_schema_summary::SourceSchemaSummary,
     pub storage: GroupStorage,
 }
 

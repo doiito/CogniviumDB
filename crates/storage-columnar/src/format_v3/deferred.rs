@@ -580,6 +580,8 @@ fn finish_deferred_group(
         .windows(2)
         .all(|pair| pair[0].resource_id != pair[1].resource_id);
     let homogeneous_put_type = homogeneous_put_type_headers(&headers);
+    let source_schema_summary =
+        crate::source_schema_summary::SourceSchemaSummary::from_headers(&headers);
     let first = headers
         .first()
         .map(|row| (row.resource_id.as_str().to_owned(), row.commit_seq))
@@ -611,6 +613,7 @@ fn finish_deferred_group(
             max_id: last.0.clone(),
             unique_resource_ids,
             homogeneous_put_type,
+            source_schema_summary,
             storage: GroupStorage::V3(Arc::new(V3GroupLayout {
                 columns: Arc::from(locations),
                 payload_pages: Arc::from(pages),

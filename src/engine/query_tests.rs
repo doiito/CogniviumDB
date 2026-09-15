@@ -222,6 +222,11 @@ fn claim_valid_time_cardinality_matches_authority_without_hiding_scan_work() {
     );
     assert!(typed.physical_candidates >= typed.matched_winners);
     assert!(typed.schema_pruned_file_rows + typed.schema_pruned_delta_rows > 0);
+    assert!(typed.schema_summary_pruned_file_rows <= typed.schema_pruned_file_rows);
+    assert_eq!(
+        typed.schema_summary_pruned_file_groups == 0,
+        typed.schema_summary_pruned_file_rows == 0
+    );
     assert!(typed.predicate_evaluations >= typed.matched_winners);
     assert!(typed.point_resolved_winners >= typed.predicate_evaluations);
     {

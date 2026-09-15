@@ -565,6 +565,12 @@ impl Database {
             storage_deferred_open_coalesced_groups: storage.deferred_open_coalesced_groups,
             storage_deferred_open_legacy_groups: storage.deferred_open_legacy_groups,
             storage_deferred_open_metadata_bytes: storage.deferred_open_metadata_bytes,
+            storage_source_schema_summary_available_groups: storage
+                .source_schema_summary_available_groups,
+            storage_source_schema_summary_unavailable_groups: storage
+                .source_schema_summary_unavailable_groups,
+            storage_source_schema_summary_retained_bytes: storage
+                .source_schema_summary_retained_bytes,
             storage_source_read_calls: storage.source_read_calls,
             storage_source_read_bytes: storage.source_read_bytes,
             storage_source_read_errors: storage.source_read_errors,

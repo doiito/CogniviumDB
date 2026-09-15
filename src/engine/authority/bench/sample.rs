@@ -142,6 +142,15 @@ fn execute(
                 trace.schema_pruned_file_rows + trace.schema_pruned_delta_rows > 0,
                 "schema-identity workload did not prune any unrelated row"
             );
+            assert!(
+                trace.schema_summary_pruned_file_groups > 0
+                    && trace.schema_summary_pruned_file_rows > 0,
+                "verified group summary did not remove any authority read"
+            );
+            assert!(
+                trace.schema_summary_pruned_file_rows <= trace.schema_pruned_file_rows,
+                "summary-pruned rows are not a subset of file schema pruning"
+            );
         }
         ExecutionArm::AuthorityBaseline => {
             assert!(response.storage_typed_scan.is_none());

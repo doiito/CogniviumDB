@@ -1331,6 +1331,7 @@ fn parse_block(
         return Err(corrupt("v3 row group commit range is inconsistent"));
     }
     let homogeneous_put_type = homogeneous_put_type(&rows);
+    let source_schema_summary = crate::source_schema_summary::SourceSchemaSummary::from_rows(&rows);
     let unique_resource_ids = rows
         .windows(2)
         .all(|pair| pair[0].resource_id != pair[1].resource_id);
@@ -1363,6 +1364,7 @@ fn parse_block(
                 .into(),
             unique_resource_ids,
             homogeneous_put_type,
+            source_schema_summary,
             storage: GroupStorage::V3(Arc::new(V3GroupLayout {
                 columns: Arc::from(locations),
                 payload_pages: Arc::from(pages),

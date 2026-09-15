@@ -60,6 +60,8 @@ pub struct TypedSnapshotScanReceipt {
     pub delta_rows_considered: u64,
     pub schema_pruned_file_rows: u64,
     pub schema_pruned_delta_rows: u64,
+    pub schema_summary_pruned_file_groups: u64,
+    pub schema_summary_pruned_file_rows: u64,
     pub groups_considered: u64,
     pub groups_pruned_by_statistics: u64,
     pub groups_evaluated: u64,
@@ -131,6 +133,12 @@ impl TypedSnapshotScanReceipt {
         self.schema_pruned_file_rows = self
             .schema_pruned_file_rows
             .saturating_add(receipt.schema_pruned_rows);
+        self.schema_summary_pruned_file_groups = self
+            .schema_summary_pruned_file_groups
+            .saturating_add(receipt.summary_pruned_groups);
+        self.schema_summary_pruned_file_rows = self
+            .schema_summary_pruned_file_rows
+            .saturating_add(receipt.summary_pruned_rows);
         self.record_headers(receipt.authority);
         merge_read(&mut self.candidate_source, predicate.statistics_source);
         merge_read(&mut self.candidate_source, predicate.value.source);
@@ -150,6 +158,12 @@ impl TypedSnapshotScanReceipt {
         self.schema_pruned_file_rows = self
             .schema_pruned_file_rows
             .saturating_add(receipt.schema_pruned_rows);
+        self.schema_summary_pruned_file_groups = self
+            .schema_summary_pruned_file_groups
+            .saturating_add(receipt.summary_pruned_groups);
+        self.schema_summary_pruned_file_rows = self
+            .schema_summary_pruned_file_rows
+            .saturating_add(receipt.summary_pruned_rows);
         self.record_headers(receipt.authority);
         merge_read(&mut self.candidate_source, receipt.authority.source);
     }

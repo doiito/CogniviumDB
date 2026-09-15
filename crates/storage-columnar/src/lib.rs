@@ -14,6 +14,7 @@ mod point_filter;
 mod read_memory;
 mod reader;
 mod source;
+mod source_schema_summary;
 mod stream_encoder;
 mod typed;
 

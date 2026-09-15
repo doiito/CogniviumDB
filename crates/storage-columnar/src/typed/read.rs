@@ -47,6 +47,13 @@ impl TypedSourceFilter {
     pub fn accepts(&self, type_url: &str, source_schema: u32) -> bool {
         self.type_url == type_url && (self.schema_min..=self.schema_max).contains(&source_schema)
     }
+
+    pub(crate) fn definitely_excluded_by(
+        &self,
+        summary: &crate::source_schema_summary::SourceSchemaSummary,
+    ) -> bool {
+        summary.definitely_excludes(&self.type_url, self.schema_min, self.schema_max)
+    }
 }
 
 impl TypedColumnSelection {

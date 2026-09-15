@@ -313,6 +313,8 @@ fn trace(
         delta_rows_considered: receipt.delta_rows_considered,
         schema_pruned_file_rows: receipt.schema_pruned_file_rows,
         schema_pruned_delta_rows: receipt.schema_pruned_delta_rows,
+        schema_summary_pruned_file_groups: receipt.schema_summary_pruned_file_groups,
+        schema_summary_pruned_file_rows: receipt.schema_summary_pruned_file_rows,
         groups_considered: receipt.groups_considered,
         groups_pruned_by_statistics: receipt.groups_pruned_by_statistics,
         groups_evaluated: receipt.groups_evaluated,

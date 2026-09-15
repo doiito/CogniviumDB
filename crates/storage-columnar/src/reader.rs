@@ -54,6 +54,9 @@ pub struct SegmentIntegrityUsage {
     pub deferred_open_coalesced_groups: u64,
     pub deferred_open_legacy_groups: u64,
     pub deferred_open_metadata_bytes: u64,
+    pub source_schema_summary_available_groups: u64,
+    pub source_schema_summary_unavailable_groups: u64,
+    pub source_schema_summary_retained_bytes: u64,
 }
 
 #[derive(Debug, Default)]
@@ -67,6 +70,9 @@ struct SegmentIntegrityCounters {
     deferred_open_coalesced_groups: AtomicU64,
     deferred_open_legacy_groups: AtomicU64,
     deferred_open_metadata_bytes: AtomicU64,
+    source_schema_summary_available_groups: AtomicU64,
+    source_schema_summary_unavailable_groups: AtomicU64,
+    source_schema_summary_retained_bytes: AtomicU64,
 }
 
 #[derive(Debug, Clone)]
@@ -298,6 +304,23 @@ impl SegmentReader {
             &parsed.groups,
         ));
         let integrity_counters = Arc::new(SegmentIntegrityCounters::default());
+        for group in &parsed.groups {
+            if group.source_schema_summary.is_available() {
+                integrity_counters
+                    .source_schema_summary_available_groups
+                    .fetch_add(1, Ordering::Relaxed);
+            } else {
+                integrity_counters
+                    .source_schema_summary_unavailable_groups
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            integrity_counters
+                .source_schema_summary_retained_bytes
+                .fetch_add(
+                    u64::try_from(group.source_schema_summary.retained_bytes()).unwrap_or(u64::MAX),
+                    Ordering::Relaxed,
+                );
+        }
         match integrity_state {
             SegmentIntegrityState::FullyVerified => {
                 integrity_counters.full_opens.store(1, Ordering::Relaxed);
@@ -421,6 +444,18 @@ impl SegmentReader {
             deferred_open_metadata_bytes: self
                 .integrity_counters
                 .deferred_open_metadata_bytes
+                .load(Ordering::Relaxed),
+            source_schema_summary_available_groups: self
+                .integrity_counters
+                .source_schema_summary_available_groups
+                .load(Ordering::Relaxed),
+            source_schema_summary_unavailable_groups: self
+                .integrity_counters
+                .source_schema_summary_unavailable_groups
+                .load(Ordering::Relaxed),
+            source_schema_summary_retained_bytes: self
+                .integrity_counters
+                .source_schema_summary_retained_bytes
                 .load(Ordering::Relaxed),
         }
     }

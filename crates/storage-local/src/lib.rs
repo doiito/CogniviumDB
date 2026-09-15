@@ -174,6 +174,9 @@ pub struct StorageMaintenanceSnapshot {
     pub deferred_open_coalesced_groups: u64,
     pub deferred_open_legacy_groups: u64,
     pub deferred_open_metadata_bytes: u64,
+    pub source_schema_summary_available_groups: u64,
+    pub source_schema_summary_unavailable_groups: u64,
+    pub source_schema_summary_retained_bytes: u64,
     pub source_read_calls: u64,
     pub source_read_bytes: u64,
     pub source_read_errors: u64,
@@ -604,6 +607,9 @@ impl LocalStorage {
         let mut deferred_open_coalesced_groups = 0u64;
         let mut deferred_open_legacy_groups = 0u64;
         let mut deferred_open_metadata_bytes = 0u64;
+        let mut source_schema_summary_available_groups = 0u64;
+        let mut source_schema_summary_unavailable_groups = 0u64;
+        let mut source_schema_summary_retained_bytes = 0u64;
         let mut source_read_calls = 0u64;
         let mut source_read_bytes = 0u64;
         let mut source_read_errors = 0u64;
@@ -660,6 +666,12 @@ impl LocalStorage {
                 deferred_open_legacy_groups.saturating_add(integrity.deferred_open_legacy_groups);
             deferred_open_metadata_bytes =
                 deferred_open_metadata_bytes.saturating_add(integrity.deferred_open_metadata_bytes);
+            source_schema_summary_available_groups = source_schema_summary_available_groups
+                .saturating_add(integrity.source_schema_summary_available_groups);
+            source_schema_summary_unavailable_groups = source_schema_summary_unavailable_groups
+                .saturating_add(integrity.source_schema_summary_unavailable_groups);
+            source_schema_summary_retained_bytes = source_schema_summary_retained_bytes
+                .saturating_add(integrity.source_schema_summary_retained_bytes);
             let usage = reader.source_usage();
             filter.accumulate(reader.point_filter_usage());
             source_read_calls = source_read_calls.saturating_add(usage.read_calls);
@@ -832,6 +844,9 @@ impl LocalStorage {
             deferred_open_coalesced_groups,
             deferred_open_legacy_groups,
             deferred_open_metadata_bytes,
+            source_schema_summary_available_groups,
+            source_schema_summary_unavailable_groups,
+            source_schema_summary_retained_bytes,
             source_read_calls,
             source_read_bytes,
             source_read_errors,

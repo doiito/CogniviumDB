@@ -253,6 +253,40 @@ fn mixed_capability_delta_and_mvcc_winners_match_authority_oracle() {
 }
 
 #[test]
+fn unavailable_file_summary_skips_authority_and_flows_through_local_receipt() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = LocalStorageConfig::default();
+    config.columnar.row_group_rows = 2;
+    let old = LocalStorage::open_with_config(directory.path(), config.clone()).unwrap();
+    publish_as(&old, 1, "a", "typed.other", MutationOperation::Put, 20);
+    publish_as(&old, 2, "b", "typed.other", MutationOperation::Delete, 0);
+    old.flush_delta().unwrap();
+    old.checkpoint(CommitSeq(2)).unwrap();
+    drop(old);
+
+    let codecs = codecs();
+    let storage = LocalStorage::open_with_resources(
+        directory.path(),
+        config.clone(),
+        resources(&config, codecs.clone()),
+    )
+    .unwrap();
+    let result = storage
+        .typed_snapshot(CommitSeq(2))
+        .unwrap()
+        .scan(&request(&codecs, 1))
+        .unwrap();
+    assert!(result.rows.is_empty());
+    assert_eq!(result.receipt.unavailable_bases, 1);
+    assert_eq!(result.receipt.physical_candidates, 0);
+    assert_eq!(result.receipt.schema_pruned_file_rows, 2);
+    assert_eq!(result.receipt.schema_summary_pruned_file_groups, 1);
+    assert_eq!(result.receipt.schema_summary_pruned_file_rows, 2);
+    assert_eq!(result.receipt.authority_header_read_calls, 0);
+    assert_eq!(result.receipt.authority_header_read_bytes, 0);
+}
+
+#[test]
 fn candidate_limit_and_deadline_fail_without_leaking_query_memory() {
     let (_directory, storage, codecs) = mixed_storage();
     let snapshot = storage.typed_snapshot(CommitSeq(12)).unwrap();
