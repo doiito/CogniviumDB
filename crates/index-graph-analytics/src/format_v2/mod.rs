@@ -3,6 +3,7 @@ pub(crate) mod envelope;
 mod extent;
 pub(crate) mod file;
 pub(crate) mod page;
+pub(crate) mod vertices;
 
 use cognivium_common::StableError;
 
