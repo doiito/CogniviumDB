@@ -52,6 +52,12 @@ HTTP合同；ABI门禁确认既有编号与C/C++ consumer未受兼容追加影�
 Zstandard、portable/auto CRC、小WAL段和blocked Bloom组合的8轮服务E2E。本机只完成x86-64原生身份
 自证；同提交ARM64 job仍须由原生runner执行，不能从本段推断为通过。
 
+推送提交`e930f385db29d89c4efc2f6aa2a870c9f8420bd8`触发的
+[GitHub Actions run 34979852109](https://github.com/doiito/CogniviumDB/actions/runs/34979852109)中，`audit`、
+`quality-x86-64`和`quality-arm64`均为`steps=[]`，check-run注解明确为账户近期付款失败或spending limit
+需要提高；跨架构consumer因此skipped。这是外部runner未启动，不是产品测试失败，也不能记作原生门禁
+通过。恢复Billing后必须在同一提交上重跑。
+
 关系使用既有page encoded/decoded CRC、强摘要和Raw/LZ4/Zstandard codec。`auto`可在x86-64/ARM64选择
 已自检硬件CRC，`portable`保持逐字节等价回退。没有为小JSON行叠加额外CRC，也没有引入未经目标介质
 收益证明的手写SIMD、`io_uring`或Direct I/O。
