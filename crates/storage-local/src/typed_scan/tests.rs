@@ -162,22 +162,23 @@ fn mixed_storage() -> (tempfile::TempDir, LocalStorage, Arc<ColumnCodecRegistry>
     publish(&old, 1, "a", MutationOperation::Put, 20);
     publish(&old, 2, "b", MutationOperation::Put, 5);
     publish(&old, 3, "q", MutationOperation::Put, 25);
+    publish_as(&old, 4, "r", "typed.other", MutationOperation::Put, 70);
     old.flush_delta().unwrap();
-    old.checkpoint(CommitSeq(3)).unwrap();
+    old.checkpoint(CommitSeq(4)).unwrap();
     drop(old);
 
     let codecs = codecs();
     let injected = resources(&config, codecs.clone());
     let current = LocalStorage::open_with_resources(directory.path(), config, injected).unwrap();
-    publish(&current, 4, "c", MutationOperation::Put, 1);
-    publish(&current, 5, "d", MutationOperation::Put, 2);
-    publish(&current, 6, "y", MutationOperation::Put, 30);
-    publish(&current, 7, "z", MutationOperation::Put, 3);
+    publish(&current, 5, "c", MutationOperation::Put, 1);
+    publish(&current, 6, "d", MutationOperation::Put, 2);
+    publish(&current, 7, "y", MutationOperation::Put, 30);
+    publish(&current, 8, "z", MutationOperation::Put, 3);
     current.flush_delta().unwrap();
-    publish(&current, 8, "a", MutationOperation::Delete, 0);
-    publish(&current, 9, "b", MutationOperation::Put, 40);
-    publish(&current, 10, "e", MutationOperation::Put, 50);
-    publish_as(&current, 11, "q", "typed.other", MutationOperation::Put, 60);
+    publish(&current, 9, "a", MutationOperation::Delete, 0);
+    publish(&current, 10, "b", MutationOperation::Put, 40);
+    publish(&current, 11, "e", MutationOperation::Put, 50);
+    publish_as(&current, 12, "q", "typed.other", MutationOperation::Put, 60);
     (directory, current, codecs)
 }
 
@@ -185,8 +186,8 @@ fn mixed_storage() -> (tempfile::TempDir, LocalStorage, Arc<ColumnCodecRegistry>
 fn mixed_capability_delta_and_mvcc_winners_match_authority_oracle() {
     let (_directory, storage, codecs) = mixed_storage();
     let before = storage.metadata_memory.usage().used;
-    let pinned = storage.typed_snapshot(CommitSeq(11)).unwrap();
-    assert_eq!(pinned.physical_candidate_upper_bound().unwrap(), 11);
+    let pinned = storage.typed_snapshot(CommitSeq(12)).unwrap();
+    assert_eq!(pinned.physical_candidate_upper_bound().unwrap(), 12);
     assert_eq!(
         pinned.selection(881, 1, 1).unwrap(),
         Some(request(&codecs, 16).selection)
@@ -204,16 +205,24 @@ fn mixed_capability_delta_and_mvcc_winners_match_authority_oracle() {
     assert_eq!(result.receipt.unavailable_bases, 1);
     assert_eq!(result.receipt.eligible_runs, 1);
     assert_eq!(result.receipt.delta_rows_considered, 4);
+    assert_eq!(result.receipt.schema_pruned_file_rows, 1);
+    assert_eq!(result.receipt.schema_pruned_delta_rows, 1);
     assert_eq!(result.receipt.groups_pruned_by_statistics, 1);
     assert_eq!(result.receipt.authority_header_read_calls, 3);
     assert_eq!(result.receipt.matched_winners, 3);
+    assert_eq!(result.receipt.physical_candidates, 7);
+    assert_eq!(result.receipt.fallback_candidates, 6);
+    assert_eq!(
+        result.receipt.physical_candidates,
+        result.receipt.typed_rows_matched + result.receipt.fallback_candidates
+    );
     assert!(result.receipt.fallback_winners >= 2);
     assert!(result.receipt.authority.operation.source_completed_bytes > 0);
     assert!(storage.metadata_memory.usage().used > before);
     drop(result);
     assert_eq!(storage.metadata_memory.usage().used, before);
 
-    publish(&storage, 12, "y", MutationOperation::Delete, 0);
+    publish(&storage, 13, "y", MutationOperation::Delete, 0);
     assert_eq!(
         pinned
             .scan(&request(&codecs, 16))
@@ -224,24 +233,29 @@ fn mixed_capability_delta_and_mvcc_winners_match_authority_oracle() {
             .collect::<Vec<_>>(),
         vec!["b", "e", "y"]
     );
+    let after_delete = storage
+        .typed_snapshot(CommitSeq(13))
+        .unwrap()
+        .scan(&request(&codecs, 16))
+        .unwrap();
     assert_eq!(
-        storage
-            .typed_snapshot(CommitSeq(12))
-            .unwrap()
-            .scan(&request(&codecs, 16))
-            .unwrap()
+        after_delete
             .rows
             .iter()
             .map(|row| row.resource_id.as_str())
             .collect::<Vec<_>>(),
         vec!["b", "e"]
     );
+    assert_eq!(after_delete.receipt.schema_pruned_file_rows, 1);
+    assert_eq!(after_delete.receipt.schema_pruned_delta_rows, 1);
+    assert_eq!(after_delete.receipt.physical_candidates, 8);
+    assert_eq!(after_delete.receipt.fallback_candidates, 7);
 }
 
 #[test]
 fn candidate_limit_and_deadline_fail_without_leaking_query_memory() {
     let (_directory, storage, codecs) = mixed_storage();
-    let snapshot = storage.typed_snapshot(CommitSeq(11)).unwrap();
+    let snapshot = storage.typed_snapshot(CommitSeq(12)).unwrap();
     let before_memory = storage.metadata_memory.usage().used;
     let before_headers = snapshot.files.bases[0].lazy_usage().metadata_read_calls;
     assert_eq!(
@@ -254,21 +268,34 @@ fn candidate_limit_and_deadline_fail_without_leaking_query_memory() {
     );
     assert_eq!(storage.metadata_memory.usage().used, before_memory);
 
-    let exact = snapshot.scan(&request(&codecs, 8)).unwrap();
+    let exact = snapshot.scan(&request(&codecs, 7)).unwrap();
     assert_eq!(exact.rows.len(), 3);
     drop(exact);
     assert_eq!(storage.metadata_memory.usage().used, before_memory);
     assert_eq!(
-        snapshot.scan(&request(&codecs, 7)).unwrap_err().code,
+        snapshot.scan(&request(&codecs, 6)).unwrap_err().code,
         "TYPED_SCAN_LIMIT"
     );
     assert_eq!(storage.metadata_memory.usage().used, before_memory);
 
-    let mut result_limited = request(&codecs, 8);
+    let mut result_limited = request(&codecs, 7);
     result_limited.max_result_rows = 2;
     assert_eq!(
         snapshot.scan(&result_limited).unwrap_err().code,
         "TYPED_SCAN_LIMIT"
+    );
+    assert_eq!(storage.metadata_memory.usage().used, before_memory);
+
+    let before_headers = snapshot.files.bases[0].lazy_usage().metadata_read_calls;
+    let mut forged = request(&codecs, 7);
+    forged.selection.schema_digest[0] ^= 1;
+    assert_eq!(
+        snapshot.scan(&forged).unwrap_err().code,
+        "INVALID_TYPED_SCAN"
+    );
+    assert_eq!(
+        snapshot.files.bases[0].lazy_usage().metadata_read_calls,
+        before_headers
     );
     assert_eq!(storage.metadata_memory.usage().used, before_memory);
 

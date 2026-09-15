@@ -52,8 +52,8 @@ pub use typed::{
     TypedPredicateAlgorithmKey, TypedPredicateBound, TypedPredicateGroup, TypedPredicateGroupState,
     TypedPredicateOperator, TypedPredicateRegistry, TypedPredicateScanReceipt,
     TypedPredicateScanRequest, TypedPredicateScanResult, TypedProjectionRegistry,
-    TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey, TypedValueKind,
-    decode_typed_column, encode_typed_column,
+    TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey, TypedSourceFilter,
+    TypedValueKind, decode_typed_column, encode_typed_column,
 };
 
 #[cfg(test)]

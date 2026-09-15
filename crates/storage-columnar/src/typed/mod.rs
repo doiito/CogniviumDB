@@ -9,7 +9,8 @@ mod scan;
 mod statistics;
 
 pub(crate) use candidate::{
-    scan_physical_candidates, visit_all_physical_resource_ids, visit_typed_physical_candidates,
+    scan_physical_candidates, visit_all_physical_resource_ids, visit_schema_physical_resource_ids,
+    visit_typed_physical_candidates,
 };
 pub(crate) use contract::{
     MAX_TYPED_FIELDS, MAX_TYPED_PROJECTED_ROW_BYTES, MAX_TYPED_PROJECTOR_SCRATCH_BYTES,
@@ -44,7 +45,7 @@ pub use predicate::{
 };
 pub use read::{
     TypedColumnGroup, TypedColumnGroupState, TypedColumnReadReceipt, TypedColumnReadResult,
-    TypedColumnSelection,
+    TypedColumnSelection, TypedSourceFilter,
 };
 pub use registry::TypedProjectionRegistry;
 pub use scan::{

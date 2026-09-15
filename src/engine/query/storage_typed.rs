@@ -311,6 +311,8 @@ fn trace(
         eligible_runs: receipt.eligible_runs,
         unavailable_runs: receipt.unavailable_runs,
         delta_rows_considered: receipt.delta_rows_considered,
+        schema_pruned_file_rows: receipt.schema_pruned_file_rows,
+        schema_pruned_delta_rows: receipt.schema_pruned_delta_rows,
         groups_considered: receipt.groups_considered,
         groups_pruned_by_statistics: receipt.groups_pruned_by_statistics,
         groups_evaluated: receipt.groups_evaluated,

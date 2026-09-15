@@ -92,6 +92,20 @@ impl LocalTypedSnapshot {
         if let Some(deadline) = request.deadline {
             deadline.check()?;
         }
+        let source_filter = self
+            .codecs
+            .typed_projections()
+            .source_filter(
+                request.selection.schema_id,
+                request.selection.schema_version,
+            )
+            .filter(|filter| filter == request.selection.source_filter())
+            .ok_or_else(|| {
+                StableError::new(
+                    "INVALID_TYPED_SCAN",
+                    "typed scan source filter is not registered by this snapshot",
+                )
+            })?;
         let schema = self
             .codecs
             .typed_projections()
@@ -130,6 +144,7 @@ impl LocalTypedSnapshot {
             &self.delta,
             self.seq,
             request,
+            &source_filter,
             &self.memory,
             &mut receipt,
         )?;

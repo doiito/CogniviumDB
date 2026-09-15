@@ -580,6 +580,28 @@ impl SegmentReader {
         crate::typed::visit_all_physical_resource_ids(self, max_candidate_rows, deadline, visitor)
     }
 
+    /// Streams only authority IDs whose validated source identity is accepted
+    /// by the registered typed selection. Returned rows remain fallback
+    /// candidates and require cross-source MVCC resolution.
+    pub fn visit_schema_physical_resource_ids(
+        &self,
+        filter: &crate::TypedSourceFilter,
+        max_candidate_rows: usize,
+        deadline: Option<cognivium_common::Deadline>,
+        visitor: &mut dyn FnMut(
+            &cognivium_types::ResourceId,
+            crate::PhysicalCandidateKind,
+        ) -> Result<()>,
+    ) -> Result<crate::PhysicalIdVisitReceipt> {
+        crate::typed::visit_schema_physical_resource_ids(
+            self,
+            filter,
+            max_candidate_rows,
+            deadline,
+            visitor,
+        )
+    }
+
     pub fn cursor(&self) -> SegmentCursor {
         SegmentCursor {
             reader: self.clone(),

@@ -58,6 +58,8 @@ pub struct TypedSnapshotScanReceipt {
     pub eligible_runs: u64,
     pub unavailable_runs: u64,
     pub delta_rows_considered: u64,
+    pub schema_pruned_file_rows: u64,
+    pub schema_pruned_delta_rows: u64,
     pub groups_considered: u64,
     pub groups_pruned_by_statistics: u64,
     pub groups_evaluated: u64,
@@ -126,13 +128,16 @@ impl TypedSnapshotScanReceipt {
         self.fallback_candidates = self
             .fallback_candidates
             .saturating_add(receipt.fallback_candidates);
+        self.schema_pruned_file_rows = self
+            .schema_pruned_file_rows
+            .saturating_add(receipt.schema_pruned_rows);
         self.record_headers(receipt.authority);
         merge_read(&mut self.candidate_source, predicate.statistics_source);
         merge_read(&mut self.candidate_source, predicate.value.source);
         merge_read(&mut self.candidate_source, receipt.authority.source);
     }
 
-    pub(crate) fn record_all(
+    pub(crate) fn record_fallback_visit(
         &mut self,
         receipt: cognivium_storage_columnar::PhysicalIdVisitReceipt,
     ) {
@@ -142,6 +147,9 @@ impl TypedSnapshotScanReceipt {
         self.fallback_candidates = self
             .fallback_candidates
             .saturating_add(receipt.physical_candidates);
+        self.schema_pruned_file_rows = self
+            .schema_pruned_file_rows
+            .saturating_add(receipt.schema_pruned_rows);
         self.record_headers(receipt.authority);
         merge_read(&mut self.candidate_source, receipt.authority.source);
     }

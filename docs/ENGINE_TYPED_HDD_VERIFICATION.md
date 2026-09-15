@@ -1,7 +1,8 @@
 # Engine Typed Authority Scan 持久介质验证记录
 
 日期：2026-09-15
-设计：[ADR-0172](adr/0172-engine-typed-scan-hdd-certification.md)
+设计：[ADR-0172](adr/0172-engine-typed-scan-hdd-certification.md)、
+[ADR-0173](adr/0173-schema-identity-filtered-typed-fallback.md)
 
 ## 已实现门禁
 
@@ -32,21 +33,26 @@ closure resident/source/backend 收据、`/proc/self/io` 差分和可选 leaf bl
 `Virtual Disk`，没有 cache eviction、leaf 声明或独占宿主。因此本轮明确不是物理 HDD、cold-cache
 或原生双架构认证，报告 verdict 为 `persistent_regression_only`。
 
-mixed-current compressible COUNT 的代表性 30 对结果如下。relative change 为
-`typed / authority baseline - 1`；它比较持久 typed 路径和仍常驻内存的旧 authority 执行器，不能
-外推到超内存数据集。
+mixed-current compressible COUNT 在 ADR-0173 前后均执行 30 对交替样本。两次的
+logical data digest 相同；它们比较持久 typed 路径和仍常驻内存的 authority 执行器，
+不能外推到超内存数据集。实现后结果如下：
 
-| codec | Base bytes | authority P50/P95 | typed P50/P95 | paired mean 95% CI | typed authority source |
+| codec | Base bytes | authority P50/P95 | typed P50/P95/P99 | typed P95 相对实现前 | authority source |
 |---|---:|---:|---:|---:|---:|
-| Raw | 550,347 | 15.6/19.0 µs | 655.7/703.8 µs | +4,698% `[+4,269%, +5,152%]` | 16 calls / 571,711 B |
-| LZ4 fast | 192,337 | 17.0/35.0 µs | 727.0/802.9 µs | +4,924% `[+4,368%, +5,509%]` | 16 calls / 183,985 B |
-| Zstandard level 1 | 161,857 | 17.8/34.1 µs | 789.5/1,208.6 µs | +5,115% `[+4,541%, +5,693%]` | 16 calls / 150,377 B |
+| Raw | 550,347 | 11.5/19.8 µs | 338.5/392.4/407.6 µs | -44.3% | 4 calls / 159,513 B |
+| LZ4 fast | 192,350 | 12.6/29.5 µs | 346.3/412.1/465.2 µs | -48.7% | 4 calls / 52,374 B |
+| Zstandard level 1 | 161,770 | 14.6/26.3 µs | 376.1/426.9/434.8 µs | -64.7% | 4 calls / 46,787 B |
 
-三种 codec 的 candidate 层都执行 14 次/65,811 B source read，产生 671 个 physical candidates，
-但只有 17 个目标 tenant winners；其中 655 个是 fallback candidates。压缩把 authority source bytes
-相对 Raw 分别降低约 67.8%/73.7%，在本次 warm 小数据上却没有转化成 wall 收益，Zstandard 尾部
-更差。因此报告拒绝用压缩比或 CRC SIMD 微基准切换默认值，并把“schema 不相关 fallback 过多”
-识别为下一项应先解决的算法瓶颈。
+三种 codec 的 candidate source 仍为 14 次/65,811 B，因为 fallback group 必须先读受校验
+authority header 才能安全分类。但候选从 671 降至 55，fallback 从 655 降至 39，
+unique 候选从 667 降至 51，authority point-batch ID 从 524 降至 12。收据明确记录
+512 个 file 行和 104 个 delta 行由 schema identity 剪枝；39 个目标源 delta 候选仍作为
+fallback，因此 update/delete 的 MVCC 补集没有被破坏。
+
+Raw/LZ4/Zstandard 的 typed P95 相对实现前分别下降 44.3%/48.7%/64.7%，Raw
+authority source bytes 下降 72.1%。然而新路径 P95 仍是本轮内存 baseline 的约 14～21 倍，
+且本机无物理读证据。因此本轮只证明算法与 warm 回归改善，不启用默认 typed
+路由、压缩、新 SIMD、`io_uring` 或 Direct I/O。
 
 ## 已执行验证
 
@@ -57,7 +63,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
   PASS
 COGNIVIUM_AUTHORITY_RECORDS=256 COGNIVIUM_AUTHORITY_PAYLOAD_BYTES=128 \
   ./scripts/bench-engine-typed-hdd.sh
-  production ignored harness PASS; 1,260 measured executions
+  production ignored harness PASS; 1,260 measured executions after schema pruning
 ```
 
 原始 JSON 约 4 MiB，保存在执行机的新报告路径，不纳入源码仓库；正式 runner 必须将原始报告作为
@@ -65,7 +71,7 @@ COGNIVIUM_AUTHORITY_RECORDS=256 COGNIVIUM_AUTHORITY_PAYLOAD_BYTES=128 \
 
 ## 开放项
 
-- 利用可信 authority type/schema 元数据排除与选择 schema 无关的 fallback，并重新执行同矩阵；
+- 设计可校验 group schema-summary，评估能否在读 authority header 前跳过无目标 group；
 - 100k/1m、0.5×/2×/10×/50× memory、128 B/4 KiB/64 KiB、1/4/16/64 source；
 - 独占物理 HDD 的 warm/cold/mixed、queue depth 1/2/4、前台与 checkpoint/compaction/backup 干扰；
 - portable/auto/hardware CRC 分进程对照与 native x86-64/native ARM64 全矩阵；

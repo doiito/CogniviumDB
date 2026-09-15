@@ -1,5 +1,7 @@
 use cognivium_common::{MemoryReservation, Result, StableError};
-use cognivium_storage_columnar::{PhysicalCandidateKind, TypedPredicateScanRequest};
+use cognivium_storage_columnar::{
+    PhysicalCandidateKind, TypedPredicateScanRequest, TypedSourceFilter,
+};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::manifest::TypedProjectionEligibility;
@@ -25,6 +27,7 @@ pub(crate) fn collect(
     delta: &cognivium_storage_delta::DeltaSnapshot,
     snapshot: CommitSeq,
     request: &TypedSnapshotScanRequest,
+    source_filter: &TypedSourceFilter,
     memory: &MetadataMemoryPool,
     receipt: &mut TypedSnapshotScanReceipt,
 ) -> Result<CandidateSet> {
@@ -91,13 +94,14 @@ pub(crate) fn collect(
                     receipt.unavailable_runs = receipt.unavailable_runs.saturating_add(1);
                 }
                 let source = reader
-                    .visit_all_physical_resource_ids(
+                    .visit_schema_physical_resource_ids(
+                        source_filter,
                         remaining.max(1),
                         request.deadline,
                         &mut |id, _| collector.push(id, true),
                     )
                     .map_err(map_source_limit)?;
-                receipt.record_all(source);
+                receipt.record_fallback_visit(source);
             }
         }
     }
@@ -108,9 +112,17 @@ pub(crate) fn collect(
         }
         receipt.delta_rows_considered = receipt.delta_rows_considered.saturating_add(1);
         if row.commit_seq <= snapshot {
-            collector.push(&row.resource_id, true)?;
-            receipt.physical_candidates = receipt.physical_candidates.saturating_add(1);
-            receipt.fallback_candidates = receipt.fallback_candidates.saturating_add(1);
+            if request
+                .selection
+                .accepts_source(&row.type_url, row.schema_version)
+            {
+                collector.push(&row.resource_id, true)?;
+                receipt.physical_candidates = receipt.physical_candidates.saturating_add(1);
+                receipt.fallback_candidates = receipt.fallback_candidates.saturating_add(1);
+            } else {
+                receipt.schema_pruned_delta_rows =
+                    receipt.schema_pruned_delta_rows.saturating_add(1);
+            }
         }
     }
     collector

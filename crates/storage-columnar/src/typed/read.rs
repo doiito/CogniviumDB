@@ -25,6 +25,28 @@ pub struct TypedColumnSelection {
     pub schema_digest: [u8; 32],
     pub field_id: u32,
     pub kind: TypedValueKind,
+    source: TypedSourceFilter,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedSourceFilter {
+    type_url: String,
+    schema_min: u32,
+    schema_max: u32,
+}
+
+impl TypedSourceFilter {
+    pub(crate) fn from_schema(schema: &TypedProjectionSchema) -> Self {
+        Self {
+            type_url: schema.type_url.clone(),
+            schema_min: schema.source_schema_min,
+            schema_max: schema.source_schema_max,
+        }
+    }
+
+    pub fn accepts(&self, type_url: &str, source_schema: u32) -> bool {
+        self.type_url == type_url && (self.schema_min..=self.schema_max).contains(&source_schema)
+    }
 }
 
 impl TypedColumnSelection {
@@ -41,7 +63,16 @@ impl TypedColumnSelection {
             schema_digest: schema.digest(),
             field_id,
             kind: field.kind,
+            source: TypedSourceFilter::from_schema(schema),
         })
+    }
+
+    pub fn accepts_source(&self, type_url: &str, source_schema: u32) -> bool {
+        self.source.accepts(type_url, source_schema)
+    }
+
+    pub fn source_filter(&self) -> &TypedSourceFilter {
+        &self.source
     }
 }
 
@@ -93,6 +124,7 @@ pub(crate) fn validate_selection(
         .filter(|schema| {
             schema.generation == selection.generation
                 && schema.digest() == selection.schema_digest
+                && TypedSourceFilter::from_schema(schema) == selection.source
                 && schema.fields.iter().any(|field| {
                     field.field_id == selection.field_id && field.kind == selection.kind
                 })

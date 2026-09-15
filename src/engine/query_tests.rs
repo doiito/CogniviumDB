@@ -216,7 +216,12 @@ fn claim_valid_time_cardinality_matches_authority_without_hiding_scan_work() {
         .as_ref()
         .expect("claim authority scan uses typed tenant candidates");
     assert_eq!(typed.matched_winners, 32);
-    assert!(typed.physical_candidates > typed.matched_winners);
+    assert_eq!(
+        typed.physical_candidates,
+        typed.typed_rows_matched + typed.fallback_candidates
+    );
+    assert!(typed.physical_candidates >= typed.matched_winners);
+    assert!(typed.schema_pruned_file_rows + typed.schema_pruned_delta_rows > 0);
     assert!(typed.predicate_evaluations >= typed.matched_winners);
     assert!(typed.point_resolved_winners >= typed.predicate_evaluations);
     {

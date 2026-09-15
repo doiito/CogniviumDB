@@ -132,7 +132,16 @@ fn execute(
     match arm {
         ExecutionArm::StorageTyped => {
             assert!(!response.degraded);
-            assert!(response.storage_typed_scan.is_some());
+            let trace = response.storage_typed_scan.as_ref().unwrap();
+            assert_eq!(
+                trace.physical_candidates,
+                trace.typed_rows_matched + trace.fallback_candidates,
+                "typed candidate receipt does not conserve actual rows"
+            );
+            assert!(
+                trace.schema_pruned_file_rows + trace.schema_pruned_delta_rows > 0,
+                "schema-identity workload did not prune any unrelated row"
+            );
         }
         ExecutionArm::AuthorityBaseline => {
             assert!(response.storage_typed_scan.is_none());

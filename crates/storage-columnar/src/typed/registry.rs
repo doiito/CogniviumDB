@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
 
+use super::TypedSourceFilter;
 use super::contract::{
     MAX_TYPED_FIELDS, MAX_TYPED_PROJECTED_ROW_BYTES, MAX_TYPED_PROJECTOR_SCRATCH_BYTES,
     ProjectedTypedRow, TypedColumnProjector, TypedColumnValue, TypedProjectionSchema,
@@ -80,6 +81,14 @@ impl TypedProjectionRegistry {
 
     pub fn schema(&self, id: u32, version: u16) -> Option<&Arc<TypedProjectionSchema>> {
         self.schemas.get(&(id, version))
+    }
+
+    /// Returns an immutable source filter derived from a schema owned by this
+    /// registry. It can be passed to legacy readers without injecting the
+    /// current projection runtime into those readers.
+    pub fn source_filter(&self, id: u32, version: u16) -> Option<TypedSourceFilter> {
+        self.schema(id, version)
+            .map(|schema| TypedSourceFilter::from_schema(schema))
     }
 
     pub fn project(&self, source: TypedProjectionSource<'_>) -> Result<Option<ProjectedTypedRow>> {
