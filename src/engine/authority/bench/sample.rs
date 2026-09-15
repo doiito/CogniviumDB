@@ -133,11 +133,24 @@ fn execute(
         ExecutionArm::StorageTyped => {
             assert!(!response.degraded);
             let trace = response.storage_typed_scan.as_ref().unwrap();
-            assert_eq!(
-                trace.physical_candidates,
-                trace.typed_rows_matched + trace.fallback_candidates,
-                "typed candidate receipt does not conserve actual rows"
+            assert!(
+                trace.physical_candidates
+                    <= trace
+                        .typed_rows_matched
+                        .saturating_add(trace.fallback_candidates),
+                "typed work receipt cannot undercount accepted physical candidates"
             );
+            assert!(trace.pages > 0);
+            assert_eq!(trace.continuation_pages.saturating_add(1), trace.pages);
+            assert!(trace.candidate_window_capacity <= 257);
+            if !case.historical() && config.records.div_ceil(config.tenants) > 256 {
+                assert!(
+                    trace.pages >= 2,
+                    "large current tenant did not cross a page"
+                );
+                assert!(trace.continuation_pages > 0);
+                assert!(trace.candidate_lookahead > 0);
+            }
             assert!(
                 trace.schema_pruned_file_rows + trace.schema_pruned_delta_rows > 0,
                 "schema-identity workload did not prune any unrelated row"

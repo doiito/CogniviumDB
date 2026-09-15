@@ -44,7 +44,7 @@ fn persistent_engine_typed_authority_scan() {
 
     let (certified, reasons) = certification_verdict(&config, &codec_results);
     let result = json!({
-        "schema":"cognivium-engine-typed-authority-hdd-ab-v1",
+        "schema":"cognivium-engine-typed-authority-hdd-ab-v2",
         "implementation_revision":command("git", &["rev-parse", "HEAD"]).unwrap(),
         "implementation_status":config.implementation_status,
         "environment":environment,
@@ -52,9 +52,9 @@ fn persistent_engine_typed_authority_scan() {
         "configuration":config.report(),
         "samples_per_arm":config.samples,
         "alternating_paired_order":true,
-        "timed_scope":"one fixed-snapshot Engine query; typed arm includes candidate, authority point-batch, closure and projection; baseline arm uses the existing in-memory authority executor",
+        "timed_scope":"one fixed-snapshot Engine query; typed arm includes every bounded candidate page, authority point-batch, closure, global result selection and projection; baseline arm uses the existing in-memory authority executor",
         "excluded_scope":"fixture generation, checkpoint, reopen, environment observation, report serialization, cache eviction and maintenance interference",
-        "counter_scope":"typed logical receipt, storage backend receipt, Linux process I/O and leaf block-device stats are independent evidence layers",
+        "counter_scope":"typed logical receipt, storage backend receipt, Linux process I/O and leaf block-device stats are independent evidence layers; predicate work may include decoded K+1 boundary groups while accepted physical candidates exclude stopped lookahead",
         "certification":{
             "requested":config.certify,
             "candidate_codec":config.candidate_codec.map(CodecArm::name),
