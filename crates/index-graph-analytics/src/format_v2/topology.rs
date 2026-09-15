@@ -75,6 +75,107 @@ pub(crate) struct TopologyRoot {
     pub(crate) routes: Vec<TopologyRoute>,
 }
 
+#[derive(Debug)]
+pub(crate) struct TopologyPageSizer<'a> {
+    maximum_page_bytes: usize,
+    integer_codec: IntegerCodecKey,
+    integers: &'a IntegerCodecRegistry,
+    edges: usize,
+    groups: usize,
+    claim_area_bytes: usize,
+    claim_restarts: usize,
+    previous: Option<TopologyEdge>,
+}
+
+impl<'a> TopologyPageSizer<'a> {
+    pub(crate) fn new(
+        maximum_page_bytes: u32,
+        integer_codec: IntegerCodecKey,
+        integers: &'a IntegerCodecRegistry,
+    ) -> Result<Self> {
+        if !(32 * 1024..=64 * 1024).contains(&maximum_page_bytes) {
+            return Err(limit("topology page sizer bound is invalid"));
+        }
+        integers.require(integer_codec)?;
+        Ok(Self {
+            maximum_page_bytes: maximum_page_bytes as usize,
+            integer_codec,
+            integers,
+            edges: 0,
+            groups: 0,
+            claim_area_bytes: 0,
+            claim_restarts: 0,
+            previous: None,
+        })
+    }
+
+    /// Uses codec maximum bounds, so a false result never requires encoding
+    /// the candidate page and retrying it.
+    pub(crate) fn try_push(&mut self, edge: &TopologyEdge, vertices: u64) -> Result<bool> {
+        validate_edge_after(self.previous.as_ref(), edge, vertices)?;
+        let changed_group = self
+            .previous
+            .as_ref()
+            .is_none_or(|previous| previous.primary != edge.primary);
+        let forced_restart = self.edges % CLAIM_RESTART_INTERVAL == 0
+            || self.previous.as_ref().is_none_or(|previous| {
+                previous.primary != edge.primary || previous.neighbor != edge.neighbor
+            });
+        let shared = if forced_restart {
+            0
+        } else {
+            common_prefix(
+                self.previous
+                    .as_ref()
+                    .expect("non-restart has predecessor")
+                    .claim
+                    .as_bytes(),
+                edge.claim.as_bytes(),
+            )
+        };
+        let edges = self
+            .edges
+            .checked_add(1)
+            .ok_or_else(|| limit("topology page edge count overflow"))?;
+        let groups = self
+            .groups
+            .checked_add(usize::from(changed_group))
+            .ok_or_else(|| limit("topology page group count overflow"))?;
+        let claim_area = self
+            .claim_area_bytes
+            .checked_add(4 + edge.claim.len() - shared)
+            .ok_or_else(|| limit("topology Claim area projection overflow"))?;
+        let restarts = self
+            .claim_restarts
+            .checked_add(usize::from(forced_restart))
+            .ok_or_else(|| limit("topology Claim restart projection overflow"))?;
+        let codec = self.integers.require(self.integer_codec)?;
+        let group_bytes = codec.maximum_encoded_bytes(groups)?;
+        let edge_bytes = codec.maximum_encoded_bytes(edges)?;
+        let integer_bytes = group_bytes
+            .checked_mul(2)
+            .and_then(|bytes| bytes.checked_add(edge_bytes))
+            .ok_or_else(|| limit("topology integer projection overflow"))?;
+        let total = HEADER_BYTES
+            .checked_add(integer_bytes)
+            .and_then(|bytes| bytes.checked_add(claim_area))
+            .and_then(|bytes| bytes.checked_add(restarts.checked_mul(4)?))
+            .ok_or_else(|| limit("topology page projection overflow"))?;
+        if total > self.maximum_page_bytes {
+            if self.edges == 0 {
+                return Err(limit("one topology edge cannot fit a decoded page"));
+            }
+            return Ok(false);
+        }
+        self.edges = edges;
+        self.groups = groups;
+        self.claim_area_bytes = claim_area;
+        self.claim_restarts = restarts;
+        self.previous = Some(edge.clone());
+        Ok(true)
+    }
+}
+
 impl TopologyRoot {
     pub(crate) fn route_range(&self, direction: Direction, primary: u32) -> std::ops::Range<usize> {
         let start = self.routes.partition_point(|route| {
@@ -629,26 +730,37 @@ fn validate_edges(_direction: Direction, edges: &[TopologyEdge], vertices: u64) 
         return Err(limit("topology edge page or vertex fence is invalid"));
     }
     for (index, edge) in edges.iter().enumerate() {
-        if edge.claim.is_empty()
-            || edge.claim.len() > MAXIMUM_CLAIM_BYTES
-            || u64::from(edge.primary) >= vertices
-            || u64::from(edge.neighbor) >= vertices
-            || (index > 0
-                && edges[index - 1].source_record_ordinal.checked_add(1)
-                    != Some(edge.source_record_ordinal))
-        {
-            return Err(corrupt("topology edge violates identity or ordinal bounds"));
-        }
-        if index > 0 {
-            let prior = &edges[index - 1];
-            let order = prior
-                .primary
-                .cmp(&edge.primary)
-                .then_with(|| prior.neighbor.cmp(&edge.neighbor))
-                .then_with(|| compare_field(prior.claim.as_bytes(), edge.claim.as_bytes()));
-            if order != Ordering::Less {
-                return Err(corrupt("topology edges are not in strict canonical order"));
-            }
+        let previous = index.checked_sub(1).map(|prior| &edges[prior]);
+        validate_edge_after(previous, edge, vertices)?;
+    }
+    Ok(())
+}
+
+fn validate_edge_after(
+    previous: Option<&TopologyEdge>,
+    edge: &TopologyEdge,
+    vertices: u64,
+) -> Result<()> {
+    if vertices == 0
+        || vertices > u64::from(u32::MAX)
+        || edge.claim.is_empty()
+        || edge.claim.len() > MAXIMUM_CLAIM_BYTES
+        || u64::from(edge.primary) >= vertices
+        || u64::from(edge.neighbor) >= vertices
+        || previous.is_some_and(|prior| {
+            prior.source_record_ordinal.checked_add(1) != Some(edge.source_record_ordinal)
+        })
+    {
+        return Err(corrupt("topology edge violates identity or ordinal bounds"));
+    }
+    if let Some(prior) = previous {
+        let order = prior
+            .primary
+            .cmp(&edge.primary)
+            .then_with(|| prior.neighbor.cmp(&edge.neighbor))
+            .then_with(|| compare_field(prior.claim.as_bytes(), edge.claim.as_bytes()));
+        if order != Ordering::Less {
+            return Err(corrupt("topology edges are not in strict canonical order"));
         }
     }
     Ok(())
@@ -853,6 +965,54 @@ mod tests {
                 .unwrap()
                 .1,
             length_first
+        );
+    }
+
+    #[test]
+    fn page_sizer_accepts_a_safe_prefix_without_reencoding() {
+        let integers = registry();
+        let mut sizer =
+            TopologyPageSizer::new(32 * 1024, IntegerCodecKey::for_bitpack(), &integers).unwrap();
+        let candidates = (0..2_000_u32)
+            .map(|neighbor| TopologyEdge {
+                primary: 0,
+                neighbor,
+                claim: "x".repeat(24),
+                source_record_ordinal: u64::from(neighbor),
+            })
+            .collect::<Vec<_>>();
+        let mut accepted = 0_usize;
+        for edge in &candidates {
+            if !sizer.try_push(edge, 2_001).unwrap() {
+                break;
+            }
+            accepted += 1;
+        }
+        assert!(accepted > 0 && accepted < candidates.len());
+        let encoded = encode_data_page(
+            Direction::Forward,
+            false,
+            true,
+            &candidates[..accepted],
+            2_001,
+            IntegerCodecKey::for_bitpack(),
+            &integers,
+            32 * 1024,
+        )
+        .unwrap();
+        assert!(encoded.len() <= 32 * 1024);
+
+        let invalid = TopologyEdge {
+            primary: 1,
+            neighbor: 1,
+            claim: "x".repeat(MAXIMUM_CLAIM_BYTES + 1),
+            source_record_ordinal: 0,
+        };
+        assert!(
+            TopologyPageSizer::new(32 * 1024, IntegerCodecKey::for_bitpack(), &integers,)
+                .unwrap()
+                .try_push(&invalid, 2)
+                .is_err()
         );
     }
 
