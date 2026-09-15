@@ -135,14 +135,17 @@ impl Database {
         drop(claim_vector_index);
         drop(claim_index);
         if query.explain == ExplainMode::Explain {
-            return self.govern_query_response(QueryResponse {
-                mode: query.explain,
-                snapshot_seq: query.snapshot,
-                valid_time: query.valid_time,
-                rows: Vec::new(),
-                plan: trace,
-                _result_memory: None,
-            });
+            return self.govern_query_response(
+                QueryResponse {
+                    mode: query.explain,
+                    snapshot_seq: query.snapshot,
+                    valid_time: query.valid_time,
+                    rows: Vec::new(),
+                    plan: trace,
+                    _result_memory: None,
+                },
+                None,
+            );
         }
         let started = Instant::now();
         let deadline = Duration::from_millis(request.deadline_ms);
@@ -173,7 +176,13 @@ impl Database {
         let (execution, storage_trace) = match typed {
             storage_typed::Preparation::Ready(plan) => {
                 drop(state);
-                match storage_typed::execute(plan, tenant, &query, limits)? {
+                match storage_typed::execute(
+                    plan,
+                    tenant,
+                    &query,
+                    limits,
+                    &self.query_result_memory,
+                )? {
                     storage_typed::Attempt::Executed(execution, receipt) => {
                         (execution, Some(*receipt))
                     }
@@ -204,6 +213,7 @@ impl Database {
                 None,
             ),
         };
+        let result_memory = execution.result_memory;
         let rows = execution.rows;
         trace.actual_rows = Some(rows.len());
         trace.filtered_rows = Some(execution.scanned_rows.saturating_sub(rows.len()));
@@ -220,20 +230,30 @@ impl Database {
         trace.elapsed_micros = Some(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX));
         trace.degraded = execution.degraded;
         trace.degradation_reason = execution.degradation_reason;
-        self.govern_query_response(QueryResponse {
-            mode: query.explain,
-            snapshot_seq: query.snapshot,
-            valid_time: query.valid_time,
-            rows,
-            plan: trace,
-            _result_memory: None,
-        })
+        self.govern_query_response(
+            QueryResponse {
+                mode: query.explain,
+                snapshot_seq: query.snapshot,
+                valid_time: query.valid_time,
+                rows,
+                plan: trace,
+                _result_memory: None,
+            },
+            result_memory,
+        )
     }
 
-    fn govern_query_response(&self, mut response: QueryResponse) -> Result<QueryResponse> {
+    fn govern_query_response(
+        &self,
+        mut response: QueryResponse,
+        result_memory: Option<result_memory::QueryResultSession>,
+    ) -> Result<QueryResponse> {
         response.plan.result_admitted_bytes = Some(usize::MAX);
         response.plan.result_retained_bytes = Some(usize::MAX);
-        let mut memory = self.query_result_memory.begin()?;
+        let mut memory = match result_memory {
+            Some(memory) => memory,
+            None => self.query_result_memory.begin()?,
+        };
         let retained = memory.admit_response(&response)?;
         response.plan.result_admitted_bytes = Some(memory.bytes());
         response.plan.result_retained_bytes = Some(retained);
@@ -1009,6 +1029,7 @@ impl StatisticsProvider for EngineQueryStatistics<'_> {
 
 pub(super) struct QueryExecution {
     pub(super) rows: Vec<serde_json::Value>,
+    result_memory: Option<result_memory::QueryResultSession>,
     pub(super) scanned_rows: usize,
     pub(super) join_build_rows: usize,
     pub(super) join_probe_rows: usize,
@@ -1149,6 +1170,7 @@ pub(super) fn execute_bound_query(
         )?;
         return Ok(QueryExecution {
             rows,
+            result_memory: None,
             scanned_rows: scanned,
             join_build_rows: 0,
             join_probe_rows: 0,
@@ -1169,6 +1191,7 @@ pub(super) fn execute_bound_query(
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
+        result_memory: None,
         scanned_rows: scanned,
         join_build_rows: 0,
         join_probe_rows: 0,
@@ -1307,6 +1330,7 @@ pub(super) fn try_execute_index_query(
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(IndexAccessAttempt::Executed(QueryExecution {
         rows,
+        result_memory: None,
         scanned_rows,
         join_build_rows: 0,
         join_probe_rows: 0,
@@ -1775,6 +1799,7 @@ pub(super) fn execute_relationship_query(
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
+        result_memory: None,
         scanned_rows,
         join_build_rows,
         join_probe_rows,
@@ -1896,6 +1921,7 @@ pub(super) fn execute_evidence_query(
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
+        result_memory: None,
         scanned_rows,
         join_build_rows,
         join_probe_rows,
@@ -2026,6 +2052,7 @@ pub(super) fn execute_resource_then_claim_relationship(
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
+        result_memory: None,
         scanned_rows,
         join_build_rows,
         join_probe_rows,
@@ -2185,6 +2212,7 @@ pub(super) fn execute_related_query(
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
+        result_memory: None,
         scanned_rows,
         join_build_rows: claims.len(),
         join_probe_rows: 0,

@@ -94,20 +94,18 @@ pub(super) fn execute(
     tenant: &str,
     query: &BoundQuery,
     limits: QueryExecutionLimits,
+    result_memory: &result_memory::QueryResultMemory,
 ) -> Result<Attempt> {
     plan.deadline.check().map_err(typed_error)?;
     let Some(request) = plan.request else {
-        let rows = if query.aggregate_count {
-            vec![("count".into(), serde_json::json!({ "count": 0 }))]
-        } else {
-            Vec::new()
-        };
+        let collector = result::ResultCollector::new(query, limits.max_sort_rows, result_memory)?;
+        let (rows, memory) = collector.into_rows();
         return Ok(Attempt::Executed(
-            finish(rows, 0, query, limits)?,
+            finish(rows, memory, 0, query, limits)?,
             Box::new(empty_trace()),
         ));
     };
-    let mut collector = result::ResultCollector::new(query, limits.max_sort_rows)?;
+    let mut collector = result::ResultCollector::new(query, limits.max_sort_rows, result_memory)?;
     let mut continuation: Option<TypedScanContinuation> = None;
     let mut aggregate = TypedSnapshotScanReceipt::default();
     let mut scanned = 0usize;
@@ -143,7 +141,7 @@ pub(super) fn execute(
                     {
                         continue;
                     }
-                    collector.push(&claim.id, || project_claim(&claim, query))?;
+                    collector.push(&claim.id, query, &claim, || project_claim(&claim, query))?;
                 }
                 EntityKind::Resource => {
                     let resource = plan.authority.decode_typed_resource_candidate(
@@ -163,7 +161,9 @@ pub(super) fn execute(
                     {
                         continue;
                     }
-                    collector.push(&resource.id, || project_resource(&resource, query))?;
+                    collector.push(&resource.id, query, &resource, || {
+                        project_resource(&resource, query)
+                    })?;
                 }
                 EntityKind::Evidence => unreachable!("evidence typed scans are ineligible"),
             }
@@ -175,15 +175,16 @@ pub(super) fn execute(
         continuation = Some(next);
     }
     let trace = trace(aggregate, closure_lookups, closure_reads.receipt());
-    let rows = collector.into_rows();
+    let (rows, memory) = collector.into_rows();
     Ok(Attempt::Executed(
-        finish(rows, scanned, query, limits)?,
+        finish(rows, memory, scanned, query, limits)?,
         Box::new(trace),
     ))
 }
 
 fn finish(
     rows: Vec<(String, serde_json::Value)>,
+    memory: result_memory::QueryResultSession,
     scanned: usize,
     query: &BoundQuery,
     limits: QueryExecutionLimits,
@@ -191,6 +192,7 @@ fn finish(
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
+        result_memory: Some(memory),
         scanned_rows: scanned,
         join_build_rows: 0,
         join_probe_rows: 0,

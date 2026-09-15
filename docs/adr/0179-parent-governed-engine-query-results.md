@@ -115,7 +115,11 @@ panic unwind 和 Top-N 替换均必须守恒。
 由 `QueryResponse` 持有至 direct/HTTP 序列化结束的不可复制 lease。返回边界使用不分配输出 buffer 的
 编码计数器执行保守准入；它只用于在完整 collector 上线前关闭 response 返回后的“零账本”窗口。
 
-本 ADR 仍为“待实现”：projection/sort/Top-N 的增长尚未迁入 `GovernedRows`，物化前
-`ProjectionUpperBound` 与递归 owned-JSON accounting golden 尚未完成，HTTP encoder buffer 仍是独立
-开放内存域。因此不得把当前切片表述为查询全过程或进程 RSS 已受硬上限治理，也不得据此关闭第2至第7项
-验证门禁。
+第二纵向切片已把 HDD typed 分页路径迁入通用 `GovernedRows`：容器上限预先占用父池额度，源对象和
+投影形状生成 `ProjectionUpperBound` 后才允许运行 projection closure，成功结果按递归 owned-JSON
+policy缩账；逻辑 Top-N 替换先完成新行再释放旧行，最终 reservation 随 response 转移。相同合同覆盖
+Claim/Resource、字段/整实体、COUNT、默认逻辑顺序和显式排序的 typed 路径。
+
+本 ADR 仍为“待实现”：index、relationship、evidence、path 与内存 authority fallback 尚未迁入
+`GovernedRows`，跨架构 accounting golden、HTTP encoder buffer 和持久盘性能证据仍是开放门禁。因此
+不得把当前切片表述为查询全过程或进程 RSS 已受硬上限治理，也不得据此关闭第2至第7项验证门禁。

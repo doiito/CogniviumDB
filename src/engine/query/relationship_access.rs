@@ -588,6 +588,7 @@ fn finish_relationship_access(
     let (rows, sort_rows) = finalize_query_rows(rows, query, max_sort_rows)?;
     Ok(QueryExecution {
         rows,
+        result_memory: None,
         scanned_rows: metrics.scanned_rows,
         join_build_rows: metrics.join_build_rows,
         join_probe_rows: metrics.join_probe_rows,
