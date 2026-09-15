@@ -531,14 +531,15 @@ mod tests {
     use std::io;
 
     use cognivium_graph_analytics_api::{
-        AdjacencySlice, AdjacencyVisitor, GraphAccess, GraphDirection, GraphOrdinalRange,
-        GraphReadBudget,
+        AdjacencySlice, AdjacencyVisitor, CentralityKind, GraphAccess, GraphDirection,
+        GraphOrdinalRange, GraphReadBudget, ResultSink,
     };
     use cognivium_index_api::ArtifactFileEmitter;
     use cognivium_page_codec::PageCodecKey;
     use cognivium_types::CommitSeq;
 
     use super::super::record::RunRecord;
+    use super::super::result_sink::{StagingResultKind, StagingResultSink};
     use super::super::run::RunEmitter;
     use super::*;
     use crate::format_v2::file::V2FileReader;
@@ -744,6 +745,39 @@ mod tests {
         assert_eq!(graph_scan.edges, u64::from(count));
         assert_eq!(graph_scan.slices, graph_receipt.adjacency_slices);
         assert_eq!(graph_receipt.matched_edges, u64::from(count));
+        let mut result_records = Vec::new();
+        let mut append = |record| {
+            result_records.push(record);
+            Ok(())
+        };
+        let mut result_sink =
+            StagingResultSink::new(StagingResultKind::Scores, 2, &mut append).unwrap();
+        let algorithm_receipt = super::super::algorithm::degree_centrality(
+            &range,
+            &cognivium_types::TenantId::parse("tenant").unwrap(),
+            graph_range,
+            "degree",
+            CentralityKind::TotalDegree,
+            &mut result_sink,
+            super::super::algorithm::DiskAlgorithmBudget {
+                graph: GraphReadBudget {
+                    maximum_io_units: 128,
+                    maximum_decoded_bytes: 4 * 1024 * 1024,
+                    maximum_edges: u64::from(count) * 2,
+                },
+                maximum_scratch_bytes: 16,
+            },
+        )
+        .unwrap();
+        assert_eq!(algorithm_receipt.output_rows, 2);
+        assert_eq!(result_sink.finish().unwrap().scores, 2);
+        drop(result_sink);
+        assert_eq!(result_records.len(), 2);
+        assert!(result_records.iter().all(|record| {
+            let fields = record.value_fields().unwrap();
+            let bits = u64::from_le_bytes(fields[2].try_into().unwrap());
+            f64::from_bits(bits) == f64::from(count)
+        }));
         assert_eq!(
             range
                 .neighbors(GraphDirection::Outgoing, graph_range, 0, graph_budget,)

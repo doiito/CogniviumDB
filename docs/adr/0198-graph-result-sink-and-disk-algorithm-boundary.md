@@ -30,6 +30,11 @@ length-first canonical key 调度，以便 staging run 与最终 route 都能顺
 外排 aggregation；centrality 的 exact 模式必须在计划阶段证明 frontier/scratch 上界；similarity 只处理显式 pair。所有实现通过
 `GraphAccess` 获取邻接并累计其 I/O 收据，通过 `ResultSink` 顺序发射，不复制存储访问或序列化逻辑。
 
+degree centrality 是首个公共执行骨架：为 tenant range 申请一个经 `maximum_scratch_bytes` 预检的 `u64` degree vector；in/out 各至多
+顺扫相应方向一次，total 顺扫两个方向并在第二遍前按第一遍实际收据扣减剩余 I/O/decoded/edge 预算。continuation slice 累加到同一
+primary，多重边按行计数，未出现在 topology 页的孤点保持 0。完成全部 scan 后才按 global ordinal 顺序开始结果流并逐行发射，
+因此图读取失败不会留下语义上完成的结果流。结果行数必须精确等于 tenant vertex 数。
+
 ## 门禁
 
 单测覆盖零行流、类型错配、序号缺口、非有限数、负零、tenant 越界、少发/多发、未结束 finish、poison 后重试和计数溢出。

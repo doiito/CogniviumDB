@@ -1,4 +1,6 @@
 #[cfg_attr(not(test), allow(dead_code))]
+mod algorithm;
+#[cfg_attr(not(test), allow(dead_code))]
 mod chunk;
 #[cfg_attr(not(test), allow(dead_code))]
 mod final_results;
