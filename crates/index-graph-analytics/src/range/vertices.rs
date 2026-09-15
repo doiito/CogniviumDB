@@ -162,6 +162,54 @@ impl VertexRangeReader {
         })
     }
 
+    pub(crate) fn scan_ordinal_range(
+        &self,
+        first: u32,
+        last: u32,
+        budget: VertexReadBudget,
+        visitor: &mut dyn VertexIdentityVisitor,
+    ) -> Result<VertexReadReceipt> {
+        let budget = budget.validate()?;
+        if first > last || u64::from(last) >= self.root.vertices {
+            return Err(not_found("vertex scan range is outside the root"));
+        }
+        let expected = u64::from(last - first) + 1;
+        if expected > budget.maximum_records {
+            return Err(limit("vertex range scan exceeds record budget"));
+        }
+        let start = self
+            .root
+            .routes
+            .partition_point(|route| route.last_ordinal < first);
+        let end =
+            start + self.root.routes[start..].partition_point(|route| route.first_ordinal <= last);
+        let routes = &self.root.routes[start..end];
+        let physical = routes.iter().copied().map(physical).collect::<Vec<_>>();
+        let mut pages = RangeScanVisitor {
+            routes,
+            next_route: 0,
+            first,
+            last,
+            visited: 0,
+            visitor,
+        };
+        let receipt = self.file.read_data_routes(
+            self.codecs.clone(),
+            self.extent_bytes,
+            &physical,
+            budget.maximum_pages,
+            budget.maximum_decoded_bytes,
+            &mut pages,
+        )?;
+        if pages.next_route != routes.len() || pages.visited != expected {
+            return Err(corrupt("vertex range scan differs from requested span"));
+        }
+        Ok(VertexReadReceipt {
+            file: receipt,
+            matched_records: pages.visited,
+        })
+    }
+
     pub(crate) fn read_identities(
         &self,
         ordinals: &[u32],
@@ -288,6 +336,46 @@ struct ScanVisitor<'a> {
     next_route: usize,
     visited: u64,
     visitor: &'a mut dyn VertexIdentityVisitor,
+}
+
+#[derive(Debug)]
+struct RangeScanVisitor<'a> {
+    routes: &'a [VertexRoute],
+    next_route: usize,
+    first: u32,
+    last: u32,
+    visited: u64,
+    visitor: &'a mut dyn VertexIdentityVisitor,
+}
+
+impl DecodedPageVisitor for RangeScanVisitor<'_> {
+    fn visit(&mut self, header: PageHeader, decoded: &[u8]) -> Result<()> {
+        let route = self
+            .routes
+            .get(self.next_route)
+            .copied()
+            .ok_or_else(|| corrupt("vertex range scan received an unexpected page"))?;
+        validate_header_route(header, route)?;
+        let records = decode_data_page(decoded)?;
+        if records.len() != route.record_count as usize
+            || records.first().map(|record| record.ordinal) != Some(route.first_ordinal)
+            || records.last().map(|record| record.ordinal) != Some(route.last_ordinal)
+        {
+            return Err(corrupt("vertex range page differs from root route"));
+        }
+        for record in records
+            .iter()
+            .filter(|record| (self.first..=self.last).contains(&record.ordinal))
+        {
+            self.visitor.visit(record)?;
+            self.visited = self
+                .visited
+                .checked_add(1)
+                .ok_or_else(|| limit("vertex range matched count overflows"))?;
+        }
+        self.next_route += 1;
+        Ok(())
+    }
 }
 
 impl DecodedPageVisitor for ScanVisitor<'_> {

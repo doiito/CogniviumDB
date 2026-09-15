@@ -5,6 +5,7 @@ use cognivium_graph_analytics_api::{
     CentralityKind, CentralityMode, CommunityConfig, PageRankConfig, SimilarityMetric,
 };
 use cognivium_page_codec::PageCodecKey;
+use cognivium_types::TenantId;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -235,7 +236,7 @@ fn validate_job(job: &JobConfig) -> Result<()> {
 }
 
 fn validate_tenant(value: &str) -> Result<()> {
-    if value.is_empty() || value.len() > 4_096 {
+    if value.is_empty() || value.len() > 4_096 || TenantId::parse(value).is_err() {
         Err(invalid("analytics tenant is invalid"))
     } else {
         Ok(())
