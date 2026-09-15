@@ -3,7 +3,7 @@ mod algorithm;
 #[cfg_attr(not(test), allow(dead_code))]
 mod chunk;
 #[cfg_attr(not(test), allow(dead_code))]
-mod final_control;
+pub(crate) mod final_control;
 #[cfg_attr(not(test), allow(dead_code))]
 mod final_readback;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -39,5 +39,6 @@ mod weighted_level;
 #[cfg_attr(not(test), allow(dead_code))]
 mod weighted_merge;
 
+pub(crate) use final_control::{ArtifactMetadataV2, ChecksumManifestV2};
 pub(crate) use plan::{build_plan, build_profiled_plan};
 pub(crate) use profile::GraphAnalyticsProfiler;

@@ -105,6 +105,8 @@ pub(crate) struct JobControl {
     pub(crate) iterations: u64,
     pub(crate) converged: bool,
     pub(crate) approximate: bool,
+    pub(crate) processed_vertices: u64,
+    pub(crate) processed_edges: u64,
     pub(crate) graph_io_units: u64,
     pub(crate) graph_decoded_bytes: u64,
     pub(crate) graph_decoded_edges: u64,
@@ -122,6 +124,7 @@ impl JobControl {
             || self.algorithm.len() > 64
             || !canonical_blake3(&self.config_digest)
             || !matches!(self.output_file.as_str(), SCORES_FILE | MEMBERSHIPS_FILE)
+            || self.iterations > u64::from(u32::MAX)
             || (!self.converged && self.iterations == 0)
         {
             return Err(corrupt("job control is invalid"));
@@ -706,6 +709,8 @@ mod tests {
                     iterations: 1,
                     converged: true,
                     approximate: false,
+                    processed_vertices: 3,
+                    processed_edges: 2,
                     graph_io_units: 1,
                     graph_decoded_bytes: 32,
                     graph_decoded_edges: 2,
@@ -723,6 +728,8 @@ mod tests {
                     iterations: 1,
                     converged: true,
                     approximate: false,
+                    processed_vertices: 3,
+                    processed_edges: 2,
                     graph_io_units: 2,
                     graph_decoded_bytes: 64,
                     graph_decoded_edges: 4,
