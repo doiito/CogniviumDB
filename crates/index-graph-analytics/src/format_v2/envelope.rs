@@ -25,6 +25,7 @@ pub(crate) enum FileKind {
     Topology = 2,
     Scores = 3,
     Memberships = 4,
+    WeightedLevel = 5,
 }
 
 impl FileKind {
@@ -34,6 +35,7 @@ impl FileKind {
             2 => Ok(Self::Topology),
             3 => Ok(Self::Scores),
             4 => Ok(Self::Memberships),
+            5 => Ok(Self::WeightedLevel),
             _ => Err(incompatible("v2 graph file kind is unknown")),
         }
     }

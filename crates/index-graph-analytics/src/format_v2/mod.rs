@@ -6,6 +6,7 @@ pub(crate) mod page;
 pub(crate) mod results;
 pub(crate) mod topology;
 pub(crate) mod vertices;
+pub(crate) mod weighted;
 
 use cognivium_common::StableError;
 
