@@ -100,6 +100,27 @@ pub(crate) fn resolve_vertex_ordinals(
     Ok((visitor.ordinals, receipt))
 }
 
+pub(crate) fn for_each_tenant_span(
+    vertices: &VertexRangeReader,
+    budget: VertexReadBudget,
+    visit: &mut dyn FnMut(TenantSpan) -> Result<()>,
+) -> Result<VertexReadReceipt> {
+    if vertices.root().vertices == 0 {
+        return Ok(VertexReadReceipt::default());
+    }
+    let mut visitor = SpanVisitor {
+        prior_ordinal: None,
+        current: None,
+        visit,
+    };
+    let receipt = vertices.scan(budget, &mut visitor)?;
+    visitor.finish_current()?;
+    if receipt.matched_records != vertices.root().vertices {
+        return Err(corrupt("tenant span walk differs from vertex root"));
+    }
+    Ok(receipt)
+}
+
 #[derive(Debug)]
 struct CurrentTenant {
     tenant: String,
@@ -192,6 +213,79 @@ struct NameVisitor<'a> {
     tenant: &'a str,
     names: &'a BTreeSet<String>,
     ordinals: BTreeMap<String, u32>,
+}
+
+struct SpanVisitor<'a> {
+    prior_ordinal: Option<u32>,
+    current: Option<CurrentTenant>,
+    visit: &'a mut dyn FnMut(TenantSpan) -> Result<()>,
+}
+
+impl std::fmt::Debug for SpanVisitor<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SpanVisitor")
+            .field("prior_ordinal", &self.prior_ordinal)
+            .field("current", &self.current)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SpanVisitor<'_> {
+    fn finish_current(&mut self) -> Result<()> {
+        let Some(current) = self.current.take() else {
+            return Ok(());
+        };
+        (self.visit)(TenantSpan {
+            tenant: TenantId::parse(&current.tenant)
+                .map_err(|_| corrupt("vertex tenant identity is invalid"))?,
+            range: GraphOrdinalRange::new(current.first, current.last)?,
+        })
+    }
+}
+
+impl VertexIdentityVisitor for SpanVisitor<'_> {
+    fn visit(&mut self, identity: &VertexIdentity) -> Result<()> {
+        let expected = self
+            .prior_ordinal
+            .map(|ordinal| {
+                ordinal
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt("vertex ordinal sequence overflows"))
+            })
+            .transpose()?
+            .unwrap_or(0);
+        if identity.ordinal != expected {
+            return Err(corrupt(
+                "vertex ordinals are not contiguous during span walk",
+            ));
+        }
+        self.prior_ordinal = Some(identity.ordinal);
+        match self.current.as_mut() {
+            Some(current) if current.tenant == identity.tenant => {
+                current.last = identity.ordinal;
+            }
+            Some(current) => {
+                if canonical_cmp(&current.tenant, &identity.tenant) != Ordering::Less {
+                    return Err(corrupt("vertex tenants are not in canonical order"));
+                }
+                self.finish_current()?;
+                self.current = Some(CurrentTenant {
+                    tenant: identity.tenant.clone(),
+                    first: identity.ordinal,
+                    last: identity.ordinal,
+                });
+            }
+            None => {
+                self.current = Some(CurrentTenant {
+                    tenant: identity.tenant.clone(),
+                    first: identity.ordinal,
+                    last: identity.ordinal,
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 impl VertexIdentityVisitor for NameVisitor<'_> {
@@ -441,5 +535,15 @@ mod tests {
         assert_eq!(ordinals["v2"], 2);
         assert_eq!(targeted.matched_records, 2);
         assert_eq!(targeted.file.checked_pages, 1);
+        let mut spans = Vec::new();
+        let walked = for_each_tenant_span(&reader, budget, &mut |span| {
+            spans.push(span);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(walked.matched_records, 3);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].tenant.as_str(), "a");
+        assert_eq!(spans[1].range, GraphOrdinalRange::new(1, 2).unwrap());
     }
 }
