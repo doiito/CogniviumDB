@@ -43,6 +43,7 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
 gate_reject_matches 'architecture violation: unsafe block in a safe foundation crate' \
   -n 'unsafe[[:space:]]*\{' \
   crates/common \
+  crates/integer-codec \
   crates/page-codec \
   crates/membership \
   crates/interval \

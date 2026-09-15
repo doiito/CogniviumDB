@@ -1,6 +1,6 @@
 # ADR-0187：可扩展整数块编码与双架构执行内核
 
-- 状态：Accepted
+- 状态：Implemented（portable 与 typed v2 opt-in；默认 FixedWidth）
 - 日期：2026-09-15
 - 关联：ADR-0043、0066、0067、0076、0078、0124、0165～0178
 
@@ -159,3 +159,12 @@ kernel、runtime、receipt 和 tests/bench 分文件；storage adapter 不复制
 - 不在未验证的 CPU 上执行指令或以编译目标名称宣称 SIMD；
 - 不用 `/tmp`、tmpfs、warm cache 或虚拟设备成绩冒充 HDD；
 - 不因 bit-pack 节省空间就删除 outer CRC、强摘要、generation lease 或 authority 复核。
+
+## 实施裁决
+
+独立 crate、FOR-BitPack v1、Raw64 块回退、注册表、portable kernel、选择性/full verify、双 CRC、强摘要、
+typed v1/v2 兼容和持久盘 A/B 已实现。第一轮 x86-64 持久虚拟盘结果证明可压缩 workload 节省
+46.05%～96.05% bytes，但 portable 完整 encode/decode CPU 未通过门禁，random64 独立容器膨胀
+3.95%，write+sync 配对区间均不能证明稳定收益。因此 `TypedIntegerEncoding::FixedWidth` 保持默认，
+`ForBitpack` 仅显式 opt-in 且高熵列按完整成本回退 v1；`Auto` 如实报告 portable fallback，Hardware
+策略失败关闭。物理 HDD 和原生 ARM64 证据完成前不得改变该裁决。

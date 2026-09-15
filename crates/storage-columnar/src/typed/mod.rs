@@ -47,7 +47,8 @@ pub use contract::{
     TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey, TypedValueKind,
 };
 pub use encoding::{
-    EncodedTypedColumn, TypedColumnEncodingLimits, decode_typed_column, encode_typed_column,
+    EncodedTypedColumn, TypedColumnEncodingLimits, TypedIntegerEncoding, decode_typed_column,
+    encode_typed_column,
 };
 pub use predicate::{
     TypedPredicate, TypedPredicateAlgorithm, TypedPredicateAlgorithmKey, TypedPredicateBound,

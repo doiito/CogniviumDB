@@ -528,6 +528,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-integer-codec"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-testkit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-interval"
 version = "0.1.0"
 
@@ -683,6 +694,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "cognivium-common",
+ "cognivium-integer-codec",
  "cognivium-membership",
  "cognivium-page-codec",
  "cognivium-testkit",

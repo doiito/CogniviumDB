@@ -8,6 +8,7 @@ license = "Apache-2.0"
 [dependencies]
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
+cognivium-integer-codec = { path = "../integer-codec" }
 cognivium-membership = { path = "../membership" }
 cognivium-page-codec = { path = "../page-codec" }
 cognivium-types = { path = "../types" }

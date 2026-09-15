@@ -1,0 +1,18 @@
+[package]
+name = "cognivium-integer-codec"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+
+[dependencies]
+blake3 = "1.8.5"
+cognivium-common = { path = "../common" }
+serde = { version = "1.0.229", features = ["derive"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+cognivium-testkit = { path = "../testkit" }
+serde_json = "1.0.151"

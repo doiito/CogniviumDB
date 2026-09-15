@@ -6,7 +6,8 @@ use super::contract::{FiniteF64, TypedColumnValue, TypedValueKind, corrupt, inva
 
 const MAGIC: &[u8; 8] = b"CVTPCV01";
 const FOOTER_MAGIC: &[u8; 8] = b"CVTPCF01";
-const VERSION: u16 = 1;
+const LEGACY_VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const HEADER_BYTES: usize = 64;
 const FOOTER_BYTES: usize = 44;
 type EncodedParts = (Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
@@ -18,6 +19,14 @@ pub struct TypedColumnEncodingLimits {
     pub max_dictionary_entries: usize,
     pub max_dictionary_bytes: usize,
     pub max_encoded_bytes: usize,
+    pub integer_encoding: TypedIntegerEncoding,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TypedIntegerEncoding {
+    #[default]
+    FixedWidth,
+    ForBitpack,
 }
 
 impl Default for TypedColumnEncodingLimits {
@@ -28,6 +37,7 @@ impl Default for TypedColumnEncodingLimits {
             max_dictionary_entries: 65_536,
             max_dictionary_bytes: 64 * 1024 * 1024,
             max_encoded_bytes: 128 * 1024 * 1024,
+            integer_encoding: TypedIntegerEncoding::FixedWidth,
         }
     }
 }
@@ -81,7 +91,7 @@ pub fn encode_typed_column(
                     .checked_add(value.value_bytes())
                     .ok_or_else(|| limit("typed logical byte count overflow"))
             })?;
-    let (data, minimum, maximum) = match kind {
+    let (mut data, minimum, maximum) = match kind {
         TypedValueKind::Boolean => encode_booleans(values),
         TypedValueKind::SignedInteger
         | TypedValueKind::UnsignedInteger
@@ -91,6 +101,31 @@ pub fn encode_typed_column(
             encode_strings(kind, values, limits)?
         }
     };
+    let mut integer_codec = None;
+    if limits.integer_encoding == TypedIntegerEncoding::ForBitpack
+        && matches!(
+            kind,
+            TypedValueKind::SignedInteger
+                | TypedValueKind::UnsignedInteger
+                | TypedValueKind::TimestampMillis
+        )
+        && !data.is_empty()
+    {
+        let ordered = ordered_integer_values(kind, values);
+        let codec_limits = cognivium_integer_codec::IntegerCodecLimits {
+            max_values: values.len().max(1),
+            max_blocks: values.len().div_ceil(128).max(1),
+            max_encoded_bytes: limits.max_encoded_bytes,
+        };
+        if let Ok(encoded) = cognivium_integer_codec::encode_integer_column(&ordered, &codec_limits)
+        {
+            let required_saving = 64_usize.max(data.len() / 16);
+            if encoded.bytes.len().saturating_add(required_saving) <= data.len() {
+                data = encoded.bytes;
+                integer_codec = Some(cognivium_integer_codec::IntegerCodecKey::for_bitpack());
+            }
+        }
+    }
     let statistics_minimum = minimum.clone();
     let statistics_maximum = maximum.clone();
     let minimum = minimum.unwrap_or_default();
@@ -112,7 +147,15 @@ pub fn encode_typed_column(
     let data_crc32 = cognivium_common::checksum::hash(&data);
     let mut header = [0_u8; HEADER_BYTES];
     header[..8].copy_from_slice(MAGIC);
-    put_u16(&mut header, 8, VERSION);
+    put_u16(
+        &mut header,
+        8,
+        if integer_codec.is_some() {
+            VERSION
+        } else {
+            LEGACY_VERSION
+        },
+    );
     header[10] = kind as u8;
     put_u32(&mut header, 12, to_u32(values.len())?);
     put_u32(&mut header, 16, to_u32(present)?);
@@ -125,6 +168,10 @@ pub fn encode_typed_column(
     put_u32(&mut header, 52, to_u32(maximum.len())?);
     let header_crc = cognivium_common::checksum::hash(&header[..56]);
     put_u32(&mut header, 56, header_crc);
+    if let Some(key) = integer_codec {
+        put_u16(&mut header, 60, key.id);
+        put_u16(&mut header, 62, key.version);
+    }
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(total_len)
@@ -164,15 +211,36 @@ pub fn decode_typed_column(
         return Err(corrupt("typed column envelope length is invalid"));
     }
     let header = &bytes[..HEADER_BYTES];
+    let version = read_u16(header, 8)?;
     if &header[..8] != MAGIC
-        || read_u16(header, 8)? != VERSION
+        || !matches!(version, LEGACY_VERSION | VERSION)
         || header[11] != 0
-        || header[60..].iter().any(|byte| *byte != 0)
         || read_u32(header, 56)? != cognivium_common::checksum::hash(&header[..56])
     {
         return Err(corrupt("typed column header is invalid"));
     }
     let kind = TypedValueKind::from_tag(header[10])?;
+    let integer_codec = if version == VERSION {
+        if !matches!(
+            kind,
+            TypedValueKind::SignedInteger
+                | TypedValueKind::UnsignedInteger
+                | TypedValueKind::TimestampMillis
+        ) {
+            return Err(corrupt(
+                "typed v2 integer codec is attached to a non-integer kind",
+            ));
+        }
+        Some(cognivium_integer_codec::IntegerCodecKey {
+            id: read_u16(header, 60)?,
+            version: read_u16(header, 62)?,
+        })
+    } else {
+        if header[60..].iter().any(|byte| *byte != 0) {
+            return Err(corrupt("typed v1 reserved header bytes are non-zero"));
+        }
+        None
+    };
     let rows = to_usize(read_u32(header, 12)?.into())?;
     let present = to_usize(read_u32(header, 16)?.into())?;
     let presence_len = to_usize(read_u32(header, 20)?.into())?;
@@ -219,11 +287,19 @@ pub fn decode_typed_column(
         TypedValueKind::Boolean => decode_booleans(presence, rows, present, data)?,
         TypedValueKind::SignedInteger
         | TypedValueKind::UnsignedInteger
-        | TypedValueKind::TimestampMillis => decode_integers(kind, presence, rows, present, data)?,
+        | TypedValueKind::TimestampMillis => match integer_codec {
+            Some(key) => decode_compact_integers(kind, present, data, key, limits)?,
+            None => decode_integers(kind, presence, rows, present, data)?,
+        },
         TypedValueKind::FiniteFloat => decode_floats(presence, rows, present, data)?,
         TypedValueKind::Utf8String | TypedValueKind::ResourceReference => {
             decode_strings(kind, presence, rows, present, data, limits)?
         }
+    };
+    let values = if integer_codec.is_some() {
+        restore_integer_presence(values, presence, rows, present)?
+    } else {
+        values
     };
     if values
         .iter()
@@ -334,6 +410,81 @@ fn decode_booleans(
 
 fn ordered_i64(value: i64) -> u64 {
     (value as u64) ^ (1_u64 << 63)
+}
+
+fn ordered_integer_values(kind: TypedValueKind, values: &[Option<TypedColumnValue>]) -> Vec<u64> {
+    values
+        .iter()
+        .filter_map(Option::as_ref)
+        .map(|value| match (kind, value) {
+            (TypedValueKind::SignedInteger, TypedColumnValue::SignedInteger(value))
+            | (TypedValueKind::TimestampMillis, TypedColumnValue::TimestampMillis(value)) => {
+                ordered_i64(*value)
+            }
+            (TypedValueKind::UnsignedInteger, TypedColumnValue::UnsignedInteger(value)) => *value,
+            _ => unreachable!("validated typed integer kind"),
+        })
+        .collect()
+}
+
+fn decode_compact_integers(
+    kind: TypedValueKind,
+    present: usize,
+    data: &[u8],
+    key: cognivium_integer_codec::IntegerCodecKey,
+    limits: &TypedColumnEncodingLimits,
+) -> Result<Vec<Option<TypedColumnValue>>> {
+    let codec_limits = cognivium_integer_codec::IntegerCodecLimits {
+        max_values: present.max(1),
+        max_blocks: present.div_ceil(128).max(1),
+        max_encoded_bytes: limits.max_encoded_bytes,
+    };
+    let registry = cognivium_integer_codec::IntegerCodecRegistry::with_builtins();
+    let (ordered, _) = registry.require(key)?.decode(data, &codec_limits)?;
+    if ordered.len() != present {
+        return Err(corrupt(
+            "typed integer codec value count disagrees with presence",
+        ));
+    }
+    ordered
+        .into_iter()
+        .map(|ordered| {
+            Ok(Some(match kind {
+                TypedValueKind::SignedInteger => {
+                    TypedColumnValue::SignedInteger((ordered ^ (1_u64 << 63)) as i64)
+                }
+                TypedValueKind::TimestampMillis => {
+                    TypedColumnValue::TimestampMillis((ordered ^ (1_u64 << 63)) as i64)
+                }
+                TypedValueKind::UnsignedInteger => TypedColumnValue::UnsignedInteger(ordered),
+                _ => unreachable!("validated typed integer kind"),
+            }))
+        })
+        .collect()
+}
+
+fn restore_integer_presence(
+    packed: Vec<Option<TypedColumnValue>>,
+    presence: &[u8],
+    rows: usize,
+    present: usize,
+) -> Result<Vec<Option<TypedColumnValue>>> {
+    if packed.len() != present || packed.iter().any(Option::is_none) {
+        return Err(corrupt("typed compact integer output is inconsistent"));
+    }
+    let mut packed = packed.into_iter();
+    let mut values = result_slots(rows)?;
+    for row in 0..rows {
+        values.push(if present_at(presence, row) {
+            packed.next().flatten()
+        } else {
+            None
+        });
+    }
+    if packed.next().is_some() {
+        return Err(corrupt("typed compact integer output has trailing values"));
+    }
+    Ok(values)
 }
 
 fn encode_integers(
@@ -773,6 +924,61 @@ mod tests {
         assert_eq!(
             encoded.crc32,
             cognivium_common::checksum::hash(&encoded.bytes)
+        );
+    }
+
+    #[test]
+    fn compressible_integer_columns_use_v2_and_preserve_null_ordinals() {
+        let values = (0..2_048)
+            .map(|index| {
+                (index % 11 != 0)
+                    .then_some(TypedColumnValue::TimestampMillis(1_700_000_000_000 + index))
+            })
+            .collect::<Vec<_>>();
+        let encoded = encode_typed_column(
+            TypedValueKind::TimestampMillis,
+            &values,
+            &TypedColumnEncodingLimits {
+                integer_encoding: TypedIntegerEncoding::ForBitpack,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(read_u16(&encoded.bytes, 8).unwrap(), VERSION);
+        assert_eq!(
+            read_u16(&encoded.bytes, 60).unwrap(),
+            cognivium_integer_codec::CODEC_FOR_BITPACK
+        );
+        assert!(encoded.bytes.len() < values.len() * 8 / 2);
+        assert_eq!(
+            decode_typed_column(&encoded.bytes, &Default::default()).unwrap(),
+            values
+        );
+    }
+
+    #[test]
+    fn high_entropy_integer_column_keeps_legacy_fixed_width() {
+        let values = (0..256)
+            .map(|index| {
+                Some(TypedColumnValue::UnsignedInteger(
+                    (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                ))
+            })
+            .collect::<Vec<_>>();
+        let encoded = encode_typed_column(
+            TypedValueKind::UnsignedInteger,
+            &values,
+            &TypedColumnEncodingLimits {
+                integer_encoding: TypedIntegerEncoding::ForBitpack,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(read_u16(&encoded.bytes, 8).unwrap(), LEGACY_VERSION);
+        assert!(encoded.bytes[60..64].iter().all(|byte| *byte == 0));
+        assert_eq!(
+            decode_typed_column(&encoded.bytes, &Default::default()).unwrap(),
+            values
         );
     }
 

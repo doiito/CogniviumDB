@@ -198,6 +198,7 @@ pub(crate) fn encode_projection_artifacts(
         max_dictionary_entries: rows.len().max(1),
         max_dictionary_bytes: max_encoded_bytes,
         max_encoded_bytes,
+        integer_encoding: super::TypedIntegerEncoding::FixedWidth,
     };
     let mut columns = Vec::new();
     columns
@@ -581,6 +582,7 @@ pub(crate) fn decode_projection_column(
         max_dictionary_entries: rows,
         max_dictionary_bytes: maximum_bytes,
         max_encoded_bytes: maximum_bytes,
+        integer_encoding: super::TypedIntegerEncoding::FixedWidth,
     };
     let values = decode_typed_column(encoded, &column_limits)?;
     if values.len() != rows

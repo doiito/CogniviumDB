@@ -49,7 +49,7 @@ pub use typed::{
     PhysicalIdRangeVisitReceipt, PhysicalIdVisitReceipt, ProjectedTypedRow,
     TypedColumnEncodingLimits, TypedColumnGroup, TypedColumnGroupState, TypedColumnProjector,
     TypedColumnReadReceipt, TypedColumnReadResult, TypedColumnSelection, TypedColumnStatistics,
-    TypedColumnValue, TypedField, TypedPhysicalCandidateRangeReceipt,
+    TypedColumnValue, TypedField, TypedIntegerEncoding, TypedPhysicalCandidateRangeReceipt,
     TypedPhysicalCandidateReceipt, TypedPhysicalCandidateResult, TypedPredicate,
     TypedPredicateAlgorithm, TypedPredicateAlgorithmKey, TypedPredicateBound, TypedPredicateGroup,
     TypedPredicateGroupState, TypedPredicateOperator, TypedPredicateRegistry,
