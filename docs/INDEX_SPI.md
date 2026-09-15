@@ -135,6 +135,8 @@ VectorAlgorithm 通过独立 registry 注入，只负责候选图的 build/open/
 
 知识关系图与 ANN 候选图是两个独立语义域。Claim graph provider 保存 tenant-qualified 原始 edge incidence，声明 `GraphExpand`、同步 delta 和持久 artifact 能力；其他图算法可注册新的 provider ID，但必须保持同一稳定遍历、完整回退、水位和权威复核契约。
 
+图分析另使用`GraphAnalyticsKernel`子SPI和`GraphAnalytics`能力，不把PageRank/PPR、WCC、Louvain/Leiden、centrality或similarity伪装成`GraphExpand`候选。`claim-graph-analytics`将命名job固化为Node-domain派生generation；每份结果保存source snapshot/generation、算法版本、规范配置摘要、seed、实际迭代和近似标志。任何可见Claim边变化只设置`stale_since`并排入统一重建队列，current查询fail closed；算法结果不会绕过staging生成Claim。具体格式、HDD边界和双架构门禁见[ADR-0190](adr/0190-versioned-graph-analytics-generations.md)。
+
 向量 descriptor 固定 dimension、element type、metric 和 embedding generation，维度错误在 bind 阶段失败。缺失 provider 使对应索引 unavailable，主库仍可走精确路径；禁止静默改用语义不同的 provider。
 
 ## 注册与发布门禁

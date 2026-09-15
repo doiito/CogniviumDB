@@ -95,8 +95,10 @@ seed、convergence/approximation 元数据和 degraded/truncated 标志。输出
 - `checksums.bin`：页目录及 encoded/decoded CRC 身份。
 
 数据页从 32--64 KiB 起测，连续构建/扫描按 256 KiB--4 MiB extent 合并。每页保存 codec、压缩前后长度、
-encoded CRC32C 与 decoded CRC32C；manifest 再保存 BLAKE3。打开前验证长度和解压膨胀上限，scrub 必须覆盖全部页。
-Raw/LZ4/低等级 Zstandard 通过既有 page-codec registry 和 CPU capability/self-test 选择；不重复实现 CRC 表或压缩器。
+encoded CRC 与 decoded CRC，并记录校验算法身份；v1 使用统一的 CRC-32/ISO-HDLC kernel，manifest 再保存 BLAKE3。
+打开前验证长度和解压膨胀上限，scrub 必须覆盖全部页。Raw/LZ4/低等级 Zstandard 通过既有 page-codec
+registry 和 CPU capability/self-test 选择；不重复实现 CRC 表或压缩器。未来 CRC32C 只能以新格式/算法身份加入，
+不得把现有 CRC-32 字节静默改义。
 算法迭代的顺序数组保持 cache-friendly；SIMD 仅用于经 profile 证明占主导的向量归一、残差与 dot/popcount 批次，
 必须保留 portable oracle、runtime dispatch、自测和 x86_64/ARM64 对拍。`io_uring`、Direct I/O、mmap 均不是默认：
 只有相同持久数据、结果、缓存预算和 durability 下的 HDD A/B 证明 P95/P99 或吞吐改善，才可作为可替换 I/O backend 启用。
@@ -131,4 +133,3 @@ artifact 双向 producer/consumer、restart/backup E2E 和性能回归。SIMD bu
 实现顺序是技术依赖，不是人员或日历阶段：先冻结 API/格式与 oracle，随后实现稠密图和算法内核，再实现持久 provider，
 最后接入 Engine/API/SDK、代际失效、备份恢复及性能工具。每一步都必须保持 workspace 可构建；未达到上述门禁前，
 traceability 保持 Partial。
-

@@ -91,8 +91,11 @@ planner 只排序 borrowed ordinal 并以完整 `ResourceId` 去重，最终按�
 - `interval`：无数据库依赖的 safe augmented AVL，按 `(start, value)` 排序并缓存 subtree maximum end，提供半开区间点刺访问、visitor 中止和结构校验。
 - `ordered-statistics`：无数据库依赖的可验证带权 AVL；提供原子 batch、prefix/range aggregate 和稳定逻辑序列化，供时间及后续有序统计复用。
 - `graph-topology`：无 Engine/Index SPI 依赖的泛型稠密 ordinal、CSR/CSC 构建、双向 slice 与结构校验 foundation。
+- `graph-analytics-api`：不依赖Engine/文件系统的稳定图分析SPI，定义可验证稠密图、版本化算法请求、执行元数据、分页结果和可替换kernel注册表。
+- `graph-analytics-native`：按PageRank/PPR、WCC、Louvain/Leiden、centrality、similarity拆分的确定性安全Rust内核；deadline、候选预算、数值有限性和portable跨架构语义在此收口。
 - `index-scalar`：通过 IndexProvider SPI 提供 exact/string-range/numeric-range/prefix/temporal 候选召回；prefix 适配器在 tenant/field typed ordered posting 上做 Unicode lexical range seek，temporal 适配器维护按租户隔离的增广区间树，两者共用稳定 ID/budget/deadline collector，不拥有权限或可见性真相。
 - `index-graph`：通过 IndexProvider SPI 提供 Claim incidence 的持久 CSR/CSC generation、双向 base+delta 展开、半开有效时间/关系类型过滤、资源预算和 artifact 交叉校验。
+- `index-graph-analytics`：将固定Claim authority snapshot按tenant投影为分析图，预计算命名job并发布Node-domain派生generation；制品采用有界Raw/LZ4/Zstandard页、encoded/decoded CRC、文件强摘要，变更只标记stale并进入统一重建队列。
 - `index-catalog`：独立验证 generation 的 building/ready/active/retired/failed 状态机、watermark 门禁、乐观激活与安全回滚。
 - `index-artifact-local`：实现与索引算法解耦的 byte-oriented ArtifactStore；统一生成 manifest，原子发布不可变 generation，打开前校验身份、摘要、长度、目录集合和资源上限；Manifest 与完整 snapshot 使用调用方注入的父级内存子池，clone 共享唯一 charge，资源背压与内容损坏分离，只有不可信或未引用制品进入隔离。
 - `index-runtime`：不依赖 Engine 和具体算法的 Provider 内存管理层；在 create/open/apply 前执行 checked 峰值准入，验证操作后常驻合同，以最后 `Arc` owner 释放计费，并分类统计 build/open/apply、拒绝与合同违规。
