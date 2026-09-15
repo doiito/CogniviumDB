@@ -777,6 +777,10 @@ pub struct ReadSourceTrace {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StorageTypedScanTrace {
+    #[serde(default)]
+    pub pages: u64,
+    #[serde(default)]
+    pub continuation_pages: u64,
     pub eligible_bases: u64,
     pub unavailable_bases: u64,
     pub eligible_runs: u64,
@@ -802,6 +806,18 @@ pub struct StorageTypedScanTrace {
     pub typed_value_read_bytes: u64,
     pub authority_header_read_calls: u64,
     pub authority_header_read_bytes: u64,
+    #[serde(default)]
+    pub cursor_skipped_file_groups: u64,
+    #[serde(default)]
+    pub cursor_skipped_file_rows: u64,
+    #[serde(default)]
+    pub cursor_skipped_delta_boundary_versions: u64,
+    #[serde(default)]
+    pub candidate_lookahead: u64,
+    #[serde(default)]
+    pub candidate_source_early_stops: u64,
+    #[serde(default)]
+    pub candidate_window_capacity: u64,
     pub physical_candidates: u64,
     pub fallback_candidates: u64,
     pub unique_candidates: u64,
@@ -817,6 +833,12 @@ pub struct StorageTypedScanTrace {
     pub maximum_projector_memory_bytes: u64,
     pub result_bytes: u64,
     pub resolve_admitted_bytes: u64,
+    #[serde(default)]
+    pub continuation_admitted_bytes: u64,
+    #[serde(default)]
+    pub continuation_retained_bytes: u64,
+    #[serde(default)]
+    pub continuation_id_bytes: u64,
     pub authority_point_batch_calls: u64,
     pub authority_point_batch_ids: u64,
     pub authority_point_batch_groups: u64,

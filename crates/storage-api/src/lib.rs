@@ -107,10 +107,58 @@ pub struct StorageReadWork {
     pub codec: StorageCodecReadWork,
 }
 
+impl StorageReadWork {
+    pub fn saturating_merge(&mut self, other: Self) {
+        macro_rules! add {
+            ($($field:ident),+ $(,)?) => {$(
+                self.$field = self.$field.saturating_add(other.$field);
+            )+};
+        }
+        add!(
+            point_batch_calls,
+            point_batch_ids,
+            point_batch_groups,
+            metadata_read_calls,
+            metadata_read_bytes,
+            payload_materializations,
+            payload_read_pages,
+            payload_read_extents,
+            payload_extent_cache_hits,
+            payload_read_bytes,
+            payload_decoded_bytes,
+            payload_available_bytes,
+            payload_materialized_bytes,
+            payload_errors,
+        );
+        macro_rules! add_codec {
+            ($($field:ident),+ $(,)?) => {$(
+                self.codec.$field = self.codec.$field.saturating_add(other.codec.$field);
+            )+};
+        }
+        add_codec!(
+            encoded_crc_calls,
+            encoded_crc_bytes,
+            decoded_crc_calls,
+            decoded_crc_bytes,
+            decode_calls,
+            decode_input_bytes,
+            decode_output_bytes,
+            decode_failures,
+        );
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct StorageReadReceipt {
     pub operation: ReadOperationReceipt,
     pub work: StorageReadWork,
+}
+
+impl StorageReadReceipt {
+    pub fn saturating_merge(&mut self, other: Self) {
+        self.operation.saturating_merge(other.operation);
+        self.work.saturating_merge(other.work);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,5 +327,36 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error.code, "UNSUPPORTED_STORAGE_OPERATION");
+    }
+
+    #[test]
+    fn storage_read_receipt_merge_includes_codec_work() {
+        let mut total = StorageReadReceipt {
+            work: StorageReadWork {
+                point_batch_calls: u64::MAX,
+                codec: StorageCodecReadWork {
+                    decode_calls: 2,
+                    decode_output_bytes: 7,
+                    ..StorageCodecReadWork::default()
+                },
+                ..StorageReadWork::default()
+            },
+            ..StorageReadReceipt::default()
+        };
+        total.saturating_merge(StorageReadReceipt {
+            work: StorageReadWork {
+                point_batch_calls: 1,
+                codec: StorageCodecReadWork {
+                    decode_calls: 3,
+                    decode_output_bytes: 11,
+                    ..StorageCodecReadWork::default()
+                },
+                ..StorageReadWork::default()
+            },
+            ..StorageReadReceipt::default()
+        });
+        assert_eq!(total.work.point_batch_calls, u64::MAX);
+        assert_eq!(total.work.codec.decode_calls, 5);
+        assert_eq!(total.work.codec.decode_output_bytes, 18);
     }
 }

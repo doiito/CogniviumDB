@@ -1,11 +1,14 @@
 use super::*;
 
+mod plan;
+mod result;
+
 use cognivium_common::read_observer::{ReadOperationObserver, ReadOperationReceipt};
 use cognivium_storage_api::StorageReadReceipt;
 use cognivium_storage_columnar::{TypedColumnValue, TypedPredicate, TypedPredicateAlgorithmKey};
 use cognivium_storage_local::{
-    LocalStorage, LocalStorageConfig, LocalTypedSnapshot, TypedSnapshotScanReceipt,
-    TypedSnapshotScanRequest,
+    LocalStorage, LocalStorageConfig, LocalTypedSnapshot, TypedScanContinuation,
+    TypedSnapshotScanReceipt, TypedSnapshotScanRequest,
 };
 
 use crate::engine::authority::{
@@ -13,8 +16,6 @@ use crate::engine::authority::{
 };
 
 const AUTHORITY_SCHEMA_VERSION: u16 = 1;
-const POINT_BATCH_ROWS: usize = 256;
-
 pub(super) struct Plan {
     authority: LocalAuthoritySnapshot,
     snapshot: LocalTypedSnapshot,
@@ -72,7 +73,7 @@ pub(super) fn prepare(
     let request = if candidates == 0 {
         None
     } else if let Some(request) =
-        request(&snapshot, config, selection, tenant, candidates, deadline)?
+        plan::request(&snapshot, config, selection, tenant, candidates, deadline)?
     {
         Some(request)
     } else {
@@ -85,64 +86,6 @@ pub(super) fn prepare(
         request,
         deadline,
     })))
-}
-
-fn request(
-    snapshot: &LocalTypedSnapshot,
-    config: &LocalStorageConfig,
-    selection: cognivium_storage_columnar::TypedColumnSelection,
-    tenant: &str,
-    candidates: usize,
-    deadline: Deadline,
-) -> Result<Option<TypedSnapshotScanRequest>> {
-    let memory = snapshot.scan_memory_limit_bytes();
-    let candidate_id_bytes = candidates
-        .checked_mul(config.columnar.max_resource_id_bytes)
-        .ok_or_else(query_budget_exceeded)?;
-    let point_batch_rows = candidates
-        .min(config.max_point_batch_rows)
-        .clamp(1, POINT_BATCH_ROWS);
-    let result_slots = candidates
-        .checked_mul(std::mem::size_of::<cognivium_storage_api::SnapshotRow>())
-        .ok_or_else(query_budget_exceeded)?;
-    let authority_bytes = (memory / 3).min(config.max_point_batch_materialized_bytes);
-    let result_bytes = authority_bytes;
-    let projector_bytes = memory / 6;
-    let candidate_admission = snapshot
-        .candidate_admission_bytes(candidates, candidate_id_bytes, point_batch_rows)
-        .map_err(typed_error)?;
-    let resolve_admission = authority_bytes
-        .checked_add(result_bytes)
-        .and_then(|bytes| bytes.checked_add(projector_bytes))
-        .ok_or_else(query_budget_exceeded)?;
-    if candidate_id_bytes == 0
-        || result_slots > result_bytes
-        || authority_bytes == 0
-        || projector_bytes == 0
-        || candidate_admission
-            .checked_add(resolve_admission)
-            .is_none_or(|total| total > memory)
-    {
-        return Ok(None);
-    }
-    Ok(Some(TypedSnapshotScanRequest {
-        selection,
-        predicate: TypedPredicate::equal(
-            TypedPredicateAlgorithmKey::scalar_v1(),
-            TypedColumnValue::Utf8String(tenant.to_owned()),
-        )
-        .map_err(typed_error)?,
-        max_physical_candidates: candidates,
-        max_candidate_id_bytes: candidate_id_bytes,
-        max_unique_candidates: candidates,
-        point_batch_rows,
-        max_authority_materialized_bytes: authority_bytes,
-        max_projector_memory_bytes: projector_bytes,
-        max_result_rows: candidates,
-        max_result_bytes: result_bytes,
-        deadline: Some(deadline),
-        observer: None,
-    }))
 }
 
 pub(super) fn execute(
@@ -163,97 +106,79 @@ pub(super) fn execute(
             Box::new(empty_trace()),
         ));
     };
-    let result = match plan.snapshot.scan(&request) {
-        Ok(result) => result,
-        Err(error) if error.code == "STORAGE_METADATA_MEMORY" => {
-            return Ok(Attempt::AdmissionFallback("STORAGE_TYPED_ADMISSION"));
-        }
-        Err(error) => return Err(typed_error(error)),
-    };
-    let mut rows = Vec::new();
-    let mut count = 0usize;
+    let mut collector = result::ResultCollector::new(query, limits.max_sort_rows)?;
+    let mut continuation: Option<TypedScanContinuation> = None;
+    let mut aggregate = TypedSnapshotScanReceipt::default();
     let mut scanned = 0usize;
     let mut closure_lookups = 0u64;
     let closure_reads = ReadOperationObserver::new();
-    for row in &result.rows {
-        plan.deadline.check().map_err(typed_error)?;
-        consume_query_scan(&mut scanned, limits.max_scan_rows)?;
-        if plan.authority.requires_closure_lookup() {
-            closure_lookups = closure_lookups.saturating_add(1);
-        }
-        match query.entity {
-            EntityKind::Claim => {
-                let claim = plan.authority.decode_typed_claim_candidate(
-                    row,
-                    tenant,
-                    plan.deadline,
-                    closure_reads.clone(),
-                )?;
-                if !claim.visible_at(query.snapshot, query.valid_time)
-                    || !query
-                        .predicates
-                        .iter()
-                        .all(|predicate| claim_predicate_matches(&claim, predicate))
-                {
-                    continue;
-                }
-                push_result(&mut rows, &mut count, claim.id.clone(), query, || {
-                    project_claim(&claim, query)
-                })?;
+    loop {
+        let page = match plan.snapshot.scan_page(&request, continuation.as_ref()) {
+            Ok(result) => result,
+            Err(error) if error.code == "STORAGE_METADATA_MEMORY" => {
+                return Ok(Attempt::AdmissionFallback("STORAGE_TYPED_ADMISSION"));
             }
-            EntityKind::Resource => {
-                let resource = plan.authority.decode_typed_resource_candidate(
-                    row,
-                    tenant,
-                    plan.deadline,
-                    closure_reads.clone(),
-                )?;
-                if resource.system_from > query.snapshot
-                    || resource.system_to.is_some_and(|end| query.snapshot >= end)
-                    || resource.deleted
-                    || !resource_valid_at(&resource, query.valid_time)
-                    || !query
-                        .predicates
-                        .iter()
-                        .all(|predicate| resource_predicate_matches(&resource, predicate))
-                {
-                    continue;
-                }
-                push_result(&mut rows, &mut count, resource.id.clone(), query, || {
-                    project_resource(&resource, query)
-                })?;
+            Err(error) => return Err(typed_error(error)),
+        };
+        for row in &page.rows {
+            plan.deadline.check().map_err(typed_error)?;
+            consume_query_scan(&mut scanned, limits.max_scan_rows)?;
+            if plan.authority.requires_closure_lookup() {
+                closure_lookups = closure_lookups.saturating_add(1);
             }
-            EntityKind::Evidence => unreachable!("evidence typed scans are ineligible"),
+            match query.entity {
+                EntityKind::Claim => {
+                    let claim = plan.authority.decode_typed_claim_candidate(
+                        row,
+                        tenant,
+                        plan.deadline,
+                        closure_reads.clone(),
+                    )?;
+                    if !claim.visible_at(query.snapshot, query.valid_time)
+                        || !query
+                            .predicates
+                            .iter()
+                            .all(|predicate| claim_predicate_matches(&claim, predicate))
+                    {
+                        continue;
+                    }
+                    collector.push(&claim.id, || project_claim(&claim, query))?;
+                }
+                EntityKind::Resource => {
+                    let resource = plan.authority.decode_typed_resource_candidate(
+                        row,
+                        tenant,
+                        plan.deadline,
+                        closure_reads.clone(),
+                    )?;
+                    if resource.system_from > query.snapshot
+                        || resource.system_to.is_some_and(|end| query.snapshot >= end)
+                        || resource.deleted
+                        || !resource_valid_at(&resource, query.valid_time)
+                        || !query
+                            .predicates
+                            .iter()
+                            .all(|predicate| resource_predicate_matches(&resource, predicate))
+                    {
+                        continue;
+                    }
+                    collector.push(&resource.id, || project_resource(&resource, query))?;
+                }
+                EntityKind::Evidence => unreachable!("evidence typed scans are ineligible"),
+            }
         }
+        let next = page.next.clone();
+        aggregate.saturating_merge_page(page.receipt.clone());
+        drop(page);
+        let Some(next) = next else { break };
+        continuation = Some(next);
     }
-    let trace = trace(
-        result.receipt.clone(),
-        closure_lookups,
-        closure_reads.receipt(),
-    );
-    drop(result);
-    if query.aggregate_count {
-        rows.push(("count".into(), serde_json::json!({ "count": count })));
-    }
+    let trace = trace(aggregate, closure_lookups, closure_reads.receipt());
+    let rows = collector.into_rows();
     Ok(Attempt::Executed(
         finish(rows, scanned, query, limits)?,
         Box::new(trace),
     ))
-}
-
-fn push_result(
-    rows: &mut Vec<(String, serde_json::Value)>,
-    count: &mut usize,
-    id: String,
-    query: &BoundQuery,
-    project: impl FnOnce() -> serde_json::Result<serde_json::Value>,
-) -> Result<()> {
-    if query.aggregate_count {
-        *count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-    } else if should_materialize_query_row(query, rows.len()) {
-        rows.push((id, project().map_err(Error::Serialization)?));
-    }
-    Ok(())
 }
 
 fn finish(
@@ -306,6 +231,8 @@ fn trace(
 ) -> StorageTypedScanTrace {
     let authority = receipt.authority;
     StorageTypedScanTrace {
+        pages: receipt.pages,
+        continuation_pages: receipt.continuation_pages,
         eligible_bases: receipt.eligible_bases,
         unavailable_bases: receipt.unavailable_bases,
         eligible_runs: receipt.eligible_runs,
@@ -327,6 +254,12 @@ fn trace(
         typed_value_read_bytes: receipt.typed_value_read_bytes,
         authority_header_read_calls: receipt.authority_header_read_calls,
         authority_header_read_bytes: receipt.authority_header_read_bytes,
+        cursor_skipped_file_groups: receipt.cursor_skipped_file_groups,
+        cursor_skipped_file_rows: receipt.cursor_skipped_file_rows,
+        cursor_skipped_delta_boundary_versions: receipt.cursor_skipped_delta_boundary_versions,
+        candidate_lookahead: receipt.candidate_lookahead,
+        candidate_source_early_stops: receipt.candidate_source_early_stops,
+        candidate_window_capacity: receipt.candidate_window_capacity,
         physical_candidates: receipt.physical_candidates,
         fallback_candidates: receipt.fallback_candidates,
         unique_candidates: receipt.unique_candidates,
@@ -342,6 +275,9 @@ fn trace(
         maximum_projector_memory_bytes: receipt.maximum_projector_memory_bytes,
         result_bytes: receipt.result_bytes,
         resolve_admitted_bytes: receipt.resolve_admitted_bytes,
+        continuation_admitted_bytes: receipt.continuation_admitted_bytes,
+        continuation_retained_bytes: receipt.continuation_retained_bytes,
+        continuation_id_bytes: receipt.continuation_id_bytes,
         authority_point_batch_calls: authority.work.point_batch_calls,
         authority_point_batch_ids: authority.work.point_batch_ids,
         authority_point_batch_groups: authority.work.point_batch_groups,

@@ -346,6 +346,52 @@ fn historical_typed_authority_scan_revalidates_closures_updates_and_deletes() {
     assert_eq!(historical.plan.scanned_rows, Some(2));
 }
 
+#[test]
+fn paged_typed_authority_scan_preserves_global_logical_skip_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for number in 0..300 {
+        db.upsert_resource(
+            "tenant-a",
+            &format!("typed-page-create-{number}"),
+            &resource_request(number, BTreeMap::new()),
+        )
+        .unwrap();
+    }
+    let snapshot = db.metrics().unwrap().commit_seq;
+    db.upsert_resource(
+        "tenant-b",
+        "typed-page-later-write",
+        &resource_request(999, BTreeMap::new()),
+    )
+    .unwrap();
+    let mut request = query_request(
+        &format!(
+            "EXPLAIN ANALYZE MATCH (r:Resource) AS OF SYSTEM TIME {snapshot} RETURN r.id SKIP 271 LIMIT 7"
+        ),
+        1,
+    );
+    request.max_scan_rows = 10_000;
+    request.deadline_ms = 10_000;
+
+    let result = db.query("tenant-a", &request).unwrap();
+    assert_eq!(
+        result.rows,
+        (271..278)
+            .map(|number| serde_json::json!({"id": format!("query-access-{number:03}")}))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(result.plan.scanned_rows, Some(300));
+    let trace = result
+        .plan
+        .storage_typed_scan
+        .expect("historical authority scan uses bounded storage pages");
+    assert!(trace.pages >= 2);
+    assert_eq!(trace.continuation_pages + 1, trace.pages);
+    assert!(trace.candidate_window_capacity <= 257);
+    assert!(trace.cursor_skipped_delta_boundary_versions > 0);
+}
+
 #[derive(Debug)]
 struct FailAfterFirstIndex<'a> {
     inner: &'a dyn Index,

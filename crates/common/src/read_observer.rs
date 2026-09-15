@@ -34,6 +34,32 @@ impl Default for ReadOperationReceipt {
     }
 }
 
+impl ReadOperationReceipt {
+    /// Merges independent request fragments. Unknown backend evidence remains
+    /// unknown instead of being converted to a measured zero.
+    pub fn saturating_merge(&mut self, other: Self) {
+        self.resident_calls = self.resident_calls.saturating_add(other.resident_calls);
+        self.resident_bytes = self.resident_bytes.saturating_add(other.resident_bytes);
+        self.source_calls = self.source_calls.saturating_add(other.source_calls);
+        self.source_requested_bytes = self
+            .source_requested_bytes
+            .saturating_add(other.source_requested_bytes);
+        self.source_completed_bytes = self
+            .source_completed_bytes
+            .saturating_add(other.source_completed_bytes);
+        self.source_errors = self.source_errors.saturating_add(other.source_errors);
+        self.backend = match (self.backend, other.backend) {
+            (Some(left), Some(right)) => Some(PositionedReadReceipt {
+                backend_calls: left.backend_calls.saturating_add(right.backend_calls),
+                bytes: left.bytes.saturating_add(right.bytes),
+                interrupts: left.interrupts.saturating_add(right.interrupts),
+                short_progress: left.short_progress.saturating_add(right.short_progress),
+            }),
+            _ => None,
+        };
+    }
+}
+
 #[derive(Debug, Default)]
 struct ReadOperationCounters {
     resident_calls: AtomicU64,
@@ -197,5 +223,28 @@ mod tests {
         );
         assert_eq!(second.source_errors, 800);
         assert!(second.backend.is_none());
+    }
+
+    #[test]
+    fn receipt_merge_saturates_and_unknown_backend_is_contagious() {
+        let mut receipt = ReadOperationReceipt {
+            resident_calls: u64::MAX,
+            source_calls: 2,
+            backend: Some(PositionedReadReceipt {
+                backend_calls: 3,
+                bytes: 7,
+                ..PositionedReadReceipt::default()
+            }),
+            ..ReadOperationReceipt::default()
+        };
+        receipt.saturating_merge(ReadOperationReceipt {
+            resident_calls: 1,
+            source_calls: 5,
+            backend: None,
+            ..ReadOperationReceipt::default()
+        });
+        assert_eq!(receipt.resident_calls, u64::MAX);
+        assert_eq!(receipt.source_calls, 7);
+        assert!(receipt.backend.is_none());
     }
 }

@@ -54,6 +54,8 @@ impl TypedSnapshotScanRequest {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TypedSnapshotScanReceipt {
+    pub pages: u64,
+    pub continuation_pages: u64,
     pub eligible_bases: u64,
     pub unavailable_bases: u64,
     pub eligible_runs: u64,
@@ -105,6 +107,74 @@ pub struct TypedSnapshotScanReceipt {
 }
 
 impl TypedSnapshotScanReceipt {
+    pub fn saturating_merge_page(&mut self, page: Self) {
+        macro_rules! add {
+            ($($field:ident),+ $(,)?) => {$(
+                self.$field = self.$field.saturating_add(page.$field);
+            )+};
+        }
+        add!(
+            pages,
+            continuation_pages,
+            eligible_bases,
+            unavailable_bases,
+            eligible_runs,
+            unavailable_runs,
+            delta_rows_considered,
+            schema_pruned_file_rows,
+            schema_pruned_delta_rows,
+            schema_summary_pruned_file_groups,
+            schema_summary_pruned_file_rows,
+            groups_considered,
+            groups_pruned_by_statistics,
+            groups_evaluated,
+            groups_requiring_fallback,
+            typed_rows_tested,
+            typed_rows_matched,
+            typed_statistics_read_calls,
+            typed_statistics_read_bytes,
+            typed_value_read_calls,
+            typed_value_read_bytes,
+            authority_header_read_calls,
+            authority_header_read_bytes,
+            cursor_skipped_file_groups,
+            cursor_skipped_file_rows,
+            cursor_skipped_delta_boundary_versions,
+            candidate_lookahead,
+            candidate_source_early_stops,
+            physical_candidates,
+            fallback_candidates,
+            unique_candidates,
+            fallback_unique_candidates,
+            point_resolved_winners,
+            fallback_winners,
+            projected_winners,
+            predicate_evaluations,
+            matched_winners,
+            authority_materialized_bytes,
+        );
+        macro_rules! maximum {
+            ($($field:ident),+ $(,)?) => {$(
+                self.$field = self.$field.max(page.$field);
+            )+};
+        }
+        maximum!(
+            candidate_window_capacity,
+            candidate_admitted_bytes,
+            candidate_retained_bytes,
+            maximum_projector_memory_bytes,
+            result_bytes,
+            resolve_admitted_bytes,
+            continuation_admitted_bytes,
+            continuation_retained_bytes,
+            continuation_id_bytes,
+        );
+        self.has_more = page.has_more;
+        self.candidate_source
+            .saturating_merge(page.candidate_source);
+        self.authority.saturating_merge(page.authority);
+    }
+
     pub(crate) fn record_typed(&mut self, receipt: TypedPhysicalCandidateReceipt) {
         let predicate = receipt.predicate;
         self.groups_considered = self
@@ -231,23 +301,74 @@ pub struct TypedSnapshotScanPageResult {
 }
 
 pub(crate) fn merge_read(target: &mut ReadOperationReceipt, source: ReadOperationReceipt) {
-    target.resident_calls = target.resident_calls.saturating_add(source.resident_calls);
-    target.resident_bytes = target.resident_bytes.saturating_add(source.resident_bytes);
-    target.source_calls = target.source_calls.saturating_add(source.source_calls);
-    target.source_requested_bytes = target
-        .source_requested_bytes
-        .saturating_add(source.source_requested_bytes);
-    target.source_completed_bytes = target
-        .source_completed_bytes
-        .saturating_add(source.source_completed_bytes);
-    target.source_errors = target.source_errors.saturating_add(source.source_errors);
-    target.backend = match (target.backend, source.backend) {
-        (Some(left), Some(right)) => Some(cognivium_common::positioned_io::PositionedReadReceipt {
-            backend_calls: left.backend_calls.saturating_add(right.backend_calls),
-            bytes: left.bytes.saturating_add(right.bytes),
-            interrupts: left.interrupts.saturating_add(right.interrupts),
-            short_progress: left.short_progress.saturating_add(right.short_progress),
-        }),
-        _ => None,
-    };
+    target.saturating_merge(source);
+}
+
+#[cfg(test)]
+mod tests {
+    use cognivium_common::positioned_io::PositionedReadReceipt;
+    use cognivium_storage_api::StorageReadWork;
+
+    use super::*;
+
+    #[test]
+    fn page_receipts_sum_work_preserve_peaks_and_propagate_unknown_io() {
+        let mut total = TypedSnapshotScanReceipt {
+            pages: 1,
+            continuation_pages: 1,
+            physical_candidates: 7,
+            candidate_admitted_bytes: 100,
+            result_bytes: 31,
+            has_more: true,
+            candidate_source: ReadOperationReceipt {
+                source_calls: 2,
+                backend: Some(PositionedReadReceipt {
+                    backend_calls: 2,
+                    bytes: 17,
+                    ..PositionedReadReceipt::default()
+                }),
+                ..ReadOperationReceipt::default()
+            },
+            authority: StorageReadReceipt {
+                work: StorageReadWork {
+                    point_batch_calls: 1,
+                    payload_read_bytes: 23,
+                    ..StorageReadWork::default()
+                },
+                ..StorageReadReceipt::default()
+            },
+            ..TypedSnapshotScanReceipt::default()
+        };
+        total.saturating_merge_page(TypedSnapshotScanReceipt {
+            pages: 1,
+            physical_candidates: 5,
+            candidate_admitted_bytes: 80,
+            result_bytes: 11,
+            has_more: false,
+            candidate_source: ReadOperationReceipt {
+                source_calls: 3,
+                backend: None,
+                ..ReadOperationReceipt::default()
+            },
+            authority: StorageReadReceipt {
+                work: StorageReadWork {
+                    point_batch_calls: 2,
+                    payload_read_bytes: 29,
+                    ..StorageReadWork::default()
+                },
+                ..StorageReadReceipt::default()
+            },
+            ..TypedSnapshotScanReceipt::default()
+        });
+        assert_eq!(total.pages, 2);
+        assert_eq!(total.continuation_pages, 1);
+        assert_eq!(total.physical_candidates, 12);
+        assert_eq!(total.candidate_admitted_bytes, 100);
+        assert_eq!(total.result_bytes, 31);
+        assert!(!total.has_more);
+        assert_eq!(total.candidate_source.source_calls, 5);
+        assert!(total.candidate_source.backend.is_none());
+        assert_eq!(total.authority.work.point_batch_calls, 3);
+        assert_eq!(total.authority.work.payload_read_bytes, 52);
+    }
 }

@@ -238,6 +238,8 @@ impl LocalTypedSnapshot {
             .map_err(|_| {
                 StableError::new("TYPED_SCAN_LIMIT", "continuation ID bytes exceed u64")
             })?;
+        receipt.pages = 1;
+        receipt.continuation_pages = u64::from(next.is_some());
         Ok(TypedSnapshotScanPageResult {
             rows,
             receipt,
