@@ -4,6 +4,8 @@ mod profile;
 // slice wires every constructor into the external builder.
 #[cfg_attr(not(test), allow(dead_code))]
 mod record;
+#[cfg_attr(not(test), allow(dead_code))]
+mod run;
 
 pub(crate) use plan::{build_plan, build_profiled_plan};
 pub(crate) use profile::GraphAnalyticsProfiler;

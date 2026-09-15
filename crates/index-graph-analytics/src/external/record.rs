@@ -203,10 +203,14 @@ impl RunRecord {
     }
 
     pub(crate) fn key_digest(&self) -> Digest {
+        Digest::from_blake3_bytes(self.key_digest_bytes())
+    }
+
+    pub(crate) fn key_digest_bytes(&self) -> [u8; 32] {
         let mut bytes = Vec::with_capacity(self.key.len() + 1);
         bytes.push(self.kind as u8);
         bytes.extend_from_slice(&self.key);
-        Digest::blake3(&bytes)
+        *blake3::hash(&bytes).as_bytes()
     }
 
     fn validate(&self) -> Result<()> {
