@@ -201,9 +201,9 @@ fn plan_from(
     let merge_memory = add(
         mul(
             u64::from(policy.fan_in),
-            add(add(page, largest_record)?, 512)?,
+            add(add(add(extent, page)?, largest_record)?, 512)?,
         )?,
-        add(page, largest_record)?,
+        add(add(extent, page)?, largest_record)?,
     )?;
     let ordinal_memory = add(mul(extent, 3)?, mul(page, 4)?)?;
     let algorithm_memory = add(mul(policy.run_memory_bytes, 3)?, extent)?;

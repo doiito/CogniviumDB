@@ -23,6 +23,7 @@ const FOOTER_CRC_OFFSET: usize = 188;
 pub(crate) struct RunSpec {
     pub(crate) page_payload_bytes: u32,
     pub(crate) maximum_record_bytes: u32,
+    pub(crate) read_extent_bytes: u32,
     pub(crate) snapshot: CommitSeq,
     pub(crate) config_digest: [u8; 32],
 }
@@ -34,9 +35,26 @@ impl RunSpec {
         snapshot: CommitSeq,
         canonical_config: &[u8],
     ) -> Result<Self> {
+        Self::new_with_extent(
+            page_payload_bytes,
+            maximum_record_bytes,
+            256 * 1024,
+            snapshot,
+            canonical_config,
+        )
+    }
+
+    pub(crate) fn new_with_extent(
+        page_payload_bytes: u32,
+        maximum_record_bytes: u32,
+        read_extent_bytes: u32,
+        snapshot: CommitSeq,
+        canonical_config: &[u8],
+    ) -> Result<Self> {
         Self {
             page_payload_bytes,
             maximum_record_bytes,
+            read_extent_bytes,
             snapshot,
             config_digest: *blake3::hash(canonical_config).as_bytes(),
         }
@@ -48,6 +66,8 @@ impl RunSpec {
             || !self.page_payload_bytes.is_power_of_two()
             || self.maximum_record_bytes == 0
             || self.maximum_record_bytes > self.page_payload_bytes
+            || !(256 * 1024..=4 * 1024 * 1024).contains(&self.read_extent_bytes)
+            || self.read_extent_bytes % self.page_payload_bytes != 0
             || self.config_digest == [0; 32]
         {
             return Err(limit("graph run specification is invalid"));
@@ -320,6 +340,8 @@ pub(crate) struct RunReader {
     last_key_digest: [u8; 32],
     payload_hasher: blake3::Hasher,
     previous: Option<RunRecord>,
+    extent_start: u64,
+    extent: Vec<u8>,
     exhausted: bool,
 }
 
@@ -372,6 +394,8 @@ impl RunReader {
             last_key_digest: [0; 32],
             payload_hasher: blake3::Hasher::new(),
             previous: None,
+            extent_start: 0,
+            extent: Vec::new(),
             exhausted: false,
         })
     }
@@ -421,15 +445,14 @@ impl RunReader {
         if self.next_page_offset > self.footer_offset {
             return Err(corrupt("graph run page crosses footer"));
         }
-        let header = read_exact(&self.source, self.next_page_offset, PAGE_HEADER_BYTES)?;
+        let header = self.read_cached(self.next_page_offset, PAGE_HEADER_BYTES)?;
         let parsed = parse_page_header(&header, self.pages, self.next_page_offset)?;
         if parsed.payload_bytes > self.spec.page_payload_bytes
             || parsed.next_offset > self.footer_offset
         {
             return Err(corrupt("graph run page payload crosses footer"));
         }
-        let bytes = read_exact(
-            &self.source,
+        let bytes = self.read_cached(
             add(self.next_page_offset, PAGE_HEADER_BYTES as u64)?,
             parsed.payload_bytes as usize,
         )?;
@@ -453,6 +476,43 @@ impl RunReader {
         });
         self.pages = add(self.pages, 1)?;
         Ok(())
+    }
+
+    fn read_cached(&mut self, offset: u64, bytes: usize) -> Result<Vec<u8>> {
+        let end = offset
+            .checked_add(bytes as u64)
+            .ok_or_else(|| corrupt("graph run extent range overflow"))?;
+        let cached_end = self
+            .extent_start
+            .checked_add(self.extent.len() as u64)
+            .ok_or_else(|| corrupt("graph run cached extent overflow"))?;
+        if offset < self.extent_start || end > cached_end {
+            if end > self.footer_offset {
+                return Err(corrupt("graph run extent crosses footer"));
+            }
+            let available = self
+                .footer_offset
+                .checked_sub(offset)
+                .ok_or_else(|| corrupt("graph run extent offset is invalid"))?;
+            let read_bytes = available.min(u64::from(self.spec.read_extent_bytes));
+            let read_bytes = usize::try_from(read_bytes)
+                .map_err(|_| limit("graph run extent exceeds address space"))?;
+            self.extent = read_exact(&self.source, offset, read_bytes)?;
+            self.extent_start = offset;
+        }
+        let start = usize::try_from(
+            offset
+                .checked_sub(self.extent_start)
+                .ok_or_else(|| corrupt("graph run cached extent start underflow"))?,
+        )
+        .map_err(|_| corrupt("graph run cached extent start exceeds address space"))?;
+        let end = start
+            .checked_add(bytes)
+            .ok_or_else(|| corrupt("graph run cached extent end overflow"))?;
+        self.extent
+            .get(start..end)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| corrupt("graph run cached extent is truncated"))
     }
 
     fn finish_page(&mut self) -> Result<()> {
@@ -508,6 +568,7 @@ fn encode_file_header(spec: RunSpec) -> Result<[u8; FILE_HEADER_BYTES]> {
     put_u32(&mut bytes, 20, spec.maximum_record_bytes)?;
     put_u64(&mut bytes, 24, spec.snapshot.0)?;
     bytes[32..64].copy_from_slice(&spec.config_digest);
+    put_u32(&mut bytes, 64, spec.read_extent_bytes)?;
     seal_crc(&mut bytes, FILE_HEADER_CRC_OFFSET)?;
     Ok(bytes)
 }
@@ -523,7 +584,8 @@ fn parse_file_header(bytes: &[u8], spec: RunSpec) -> Result<()> {
         || read_u32(bytes, 20)? != spec.maximum_record_bytes
         || read_u64(bytes, 24)? != spec.snapshot.0
         || bytes.get(32..64) != Some(spec.config_digest.as_slice())
-        || bytes[64..FILE_HEADER_CRC_OFFSET]
+        || read_u32(bytes, 64)? != spec.read_extent_bytes
+        || bytes[68..FILE_HEADER_CRC_OFFSET]
             .iter()
             .any(|byte| *byte != 0)
     {
@@ -788,6 +850,7 @@ fn corrupt(message: impl Into<String>) -> StableError {
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::super::record::{RecordKind, RunRecord};
     use super::*;
@@ -808,6 +871,30 @@ mod tests {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "range"))?;
             output.copy_from_slice(
                 self.0
+                    .get(start..end)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?,
+            );
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct CountingSource {
+        bytes: Vec<u8>,
+        calls: Arc<AtomicU64>,
+    }
+
+    impl ArtifactByteSource for CountingSource {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let start = offset as usize;
+            let end = start + output.len();
+            output.copy_from_slice(
+                self.bytes
                     .get(start..end)
                     .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?,
             );
@@ -899,5 +986,27 @@ mod tests {
                 .sum();
             assert!(bytes.len() as u64 <= maximum_run_bytes(count as u64, payload).unwrap());
         }
+    }
+
+    #[test]
+    fn hdd_extent_prefetch_keeps_page_validation_but_coalesces_backend_reads() {
+        let expected = records(12_000);
+        let (bytes, summary) = emit(expected.clone());
+        assert!(summary.pages > 10);
+        let calls = Arc::new(AtomicU64::new(0));
+        let source = Arc::new(CountingSource {
+            bytes,
+            calls: calls.clone(),
+        });
+        let mut reader = RunReader::open(source, spec(), &summary).unwrap();
+        let mut observed = 0;
+        while reader.next_record().unwrap().is_some() {
+            observed += 1;
+        }
+        assert_eq!(observed, expected.len());
+        let page_section = summary.file_bytes - FILE_HEADER_BYTES as u64 - FILE_FOOTER_BYTES as u64;
+        let expected_extents = page_section.div_ceil(u64::from(spec().read_extent_bytes));
+        assert!(calls.load(Ordering::Relaxed) <= expected_extents + 3);
+        assert!(calls.load(Ordering::Relaxed) < summary.pages);
     }
 }
