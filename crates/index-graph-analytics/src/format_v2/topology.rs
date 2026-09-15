@@ -1,0 +1,612 @@
+use std::cmp::Ordering;
+
+use cognivium_common::Result;
+use cognivium_integer_codec::{IntegerCodecKey, IntegerCodecLimits, IntegerCodecRegistry};
+
+use super::{corrupt, limit};
+
+const DATA_MAGIC: &[u8; 8] = b"CGATOPD2";
+const LOGICAL_VERSION: u16 = 1;
+const HEADER_BYTES: usize = 96;
+const CLAIM_RESTART_INTERVAL: usize = 16;
+const MAXIMUM_CLAIM_BYTES: usize = 4_096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub(crate) enum Direction {
+    Forward = 1,
+    Reverse = 2,
+}
+
+impl Direction {
+    fn parse(value: u8) -> Result<Self> {
+        match value {
+            1 => Ok(Self::Forward),
+            2 => Ok(Self::Reverse),
+            _ => Err(corrupt("topology direction is unknown")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TopologyEdge {
+    pub(crate) primary: u32,
+    pub(crate) neighbor: u32,
+    pub(crate) claim: String,
+    pub(crate) source_record_ordinal: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TopologyPageShape {
+    pub(crate) direction: Direction,
+    pub(crate) continues_from_previous: bool,
+    pub(crate) continues_to_next: bool,
+    pub(crate) edge_count: u32,
+    pub(crate) group_count: u32,
+    pub(crate) first_primary: u32,
+    pub(crate) last_primary: u32,
+    pub(crate) first_source_record: u64,
+    pub(crate) last_source_record: u64,
+}
+
+pub(crate) fn topology_fence(direction: Direction, primary: u32, neighbor: u32) -> [u8; 32] {
+    let mut output = [0_u8; 32];
+    output[0] = 1;
+    output[1] = direction as u8;
+    output[2..6].copy_from_slice(&primary.to_be_bytes());
+    output[6..10].copy_from_slice(&neighbor.to_be_bytes());
+    output
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_data_page(
+    direction: Direction,
+    continues_from_previous: bool,
+    continues_to_next: bool,
+    edges: &[TopologyEdge],
+    vertices: u64,
+    integer_codec: IntegerCodecKey,
+    integers: &IntegerCodecRegistry,
+    maximum_page_bytes: u32,
+) -> Result<Vec<u8>> {
+    validate_edges(direction, edges, vertices)?;
+    let (primaries, degrees, neighbors) = columns(edges)?;
+    let limits = integer_limits(edges.len().max(primaries.len()), maximum_page_bytes)?;
+    let codec = integers.require(integer_codec)?;
+    let primary = codec.encode(&primaries, &limits)?.bytes;
+    let degree = codec.encode(&degrees, &limits)?.bytes;
+    let neighbor = codec.encode(&neighbors, &limits)?.bytes;
+    let (claim_area, restarts) = encode_claims(edges)?;
+    let restart_bytes = restarts
+        .len()
+        .checked_mul(4)
+        .ok_or_else(|| limit("topology Claim restart bytes overflow"))?;
+    let total = [
+        HEADER_BYTES,
+        primary.len(),
+        degree.len(),
+        neighbor.len(),
+        claim_area.len(),
+        restart_bytes,
+    ]
+    .into_iter()
+    .try_fold(0_usize, |sum, value| sum.checked_add(value))
+    .filter(|bytes| *bytes <= maximum_page_bytes as usize)
+    .ok_or_else(|| limit("topology decoded data page exceeds page bound"))?;
+    let primary_offset = HEADER_BYTES;
+    let degree_offset = primary_offset + primary.len();
+    let neighbor_offset = degree_offset + degree.len();
+    let claim_offset = neighbor_offset + neighbor.len();
+    let restart_offset = claim_offset + claim_area.len();
+    let mut output = vec![0_u8; HEADER_BYTES];
+    output
+        .try_reserve_exact(total - HEADER_BYTES)
+        .map_err(|_| limit("topology data page allocation failed"))?;
+    output[..8].copy_from_slice(DATA_MAGIC);
+    put_u16(&mut output, 8, LOGICAL_VERSION)?;
+    output[10] = direction as u8;
+    output[11] = u8::from(continues_from_previous) | (u8::from(continues_to_next) << 1);
+    put_u32(&mut output, 12, to_u32(edges.len())?)?;
+    put_u32(&mut output, 16, to_u32(primaries.len())?)?;
+    put_u32(&mut output, 20, edges[0].primary)?;
+    put_u32(&mut output, 24, edges[edges.len() - 1].primary)?;
+    put_section(&mut output, 28, primary_offset, primary.len())?;
+    put_section(&mut output, 36, degree_offset, degree.len())?;
+    put_section(&mut output, 44, neighbor_offset, neighbor.len())?;
+    put_section(&mut output, 52, claim_offset, claim_area.len())?;
+    put_u32(&mut output, 60, to_u32(restart_offset)?)?;
+    put_u32(&mut output, 64, to_u32(restarts.len())?)?;
+    put_u64(&mut output, 68, edges[0].source_record_ordinal)?;
+    put_u64(
+        &mut output,
+        76,
+        edges[edges.len() - 1].source_record_ordinal,
+    )?;
+    put_u16(&mut output, 84, integer_codec.id)?;
+    put_u16(&mut output, 86, integer_codec.version)?;
+    output.extend_from_slice(&primary);
+    output.extend_from_slice(&degree);
+    output.extend_from_slice(&neighbor);
+    output.extend_from_slice(&claim_area);
+    for restart in restarts {
+        output.extend_from_slice(&restart.to_le_bytes());
+    }
+    Ok(output)
+}
+
+pub(crate) fn decode_data_page(
+    bytes: &[u8],
+    vertices: u64,
+    integers: &IntegerCodecRegistry,
+    maximum_page_bytes: u32,
+) -> Result<(TopologyPageShape, Vec<TopologyEdge>)> {
+    if bytes.len() < HEADER_BYTES || bytes.len() > maximum_page_bytes as usize {
+        return Err(corrupt("topology data page length is invalid"));
+    }
+    if bytes.get(..8) != Some(DATA_MAGIC)
+        || read_u16(bytes, 8)? != LOGICAL_VERSION
+        || bytes[11] & !3 != 0
+        || bytes[88..96].iter().any(|byte| *byte != 0)
+    {
+        return Err(corrupt("topology data page header is incompatible"));
+    }
+    let direction = Direction::parse(bytes[10])?;
+    let edge_count = read_u32(bytes, 12)?;
+    let group_count = read_u32(bytes, 16)?;
+    if edge_count == 0 || group_count == 0 || group_count > edge_count {
+        return Err(corrupt("topology data page counts are invalid"));
+    }
+    let sections = [
+        section(bytes, 28)?,
+        section(bytes, 36)?,
+        section(bytes, 44)?,
+        section(bytes, 52)?,
+    ];
+    if sections[0].0 != HEADER_BYTES || sections.windows(2).any(|pair| pair[0].1 != pair[1].0) {
+        return Err(corrupt("topology data page sections are not contiguous"));
+    }
+    let restart_offset = read_u32(bytes, 60)? as usize;
+    let restart_count = read_u32(bytes, 64)? as usize;
+    let restart_end = restart_offset
+        .checked_add(
+            restart_count
+                .checked_mul(4)
+                .ok_or_else(|| corrupt("topology restart bytes overflow"))?,
+        )
+        .ok_or_else(|| corrupt("topology restart range overflow"))?;
+    if sections[3].1 != restart_offset || restart_end != bytes.len() || restart_count == 0 {
+        return Err(corrupt("topology Claim restart directory is invalid"));
+    }
+    let key = IntegerCodecKey {
+        id: read_u16(bytes, 84)?,
+        version: read_u16(bytes, 86)?,
+    };
+    let limits = integer_limits(edge_count as usize, maximum_page_bytes)?;
+    let codec = integers.require(key)?;
+    let primaries = codec
+        .decode(&bytes[sections[0].0..sections[0].1], &limits)?
+        .0;
+    let degrees = codec
+        .decode(&bytes[sections[1].0..sections[1].1], &limits)?
+        .0;
+    let neighbors = codec
+        .decode(&bytes[sections[2].0..sections[2].1], &limits)?
+        .0;
+    if primaries.len() != group_count as usize
+        || degrees.len() != group_count as usize
+        || neighbors.len() != edge_count as usize
+        || degrees
+            .iter()
+            .try_fold(0_u64, |sum, value| sum.checked_add(*value))
+            != Some(u64::from(edge_count))
+    {
+        return Err(corrupt("topology integer columns disagree"));
+    }
+    let restart_directory = &bytes[restart_offset..];
+    let claims = decode_claims(
+        &bytes[sections[3].0..sections[3].1],
+        restart_directory,
+        edge_count as usize,
+        &degrees,
+        &neighbors,
+    )?;
+    let first_source = read_u64(bytes, 68)?;
+    let last_source = read_u64(bytes, 76)?;
+    if first_source.checked_add(u64::from(edge_count) - 1) != Some(last_source) {
+        return Err(corrupt("topology source record ordinal range is invalid"));
+    }
+    let mut edges = Vec::new();
+    edges
+        .try_reserve_exact(edge_count as usize)
+        .map_err(|_| limit("topology edge allocation failed"))?;
+    let mut edge = 0_usize;
+    for (group, primary) in primaries.iter().copied().enumerate() {
+        for _ in 0..degrees[group] {
+            edges.push(TopologyEdge {
+                primary: to_ordinal(primary, vertices)?,
+                neighbor: to_ordinal(neighbors[edge], vertices)?,
+                claim: claims[edge].clone(),
+                source_record_ordinal: first_source
+                    .checked_add(edge as u64)
+                    .ok_or_else(|| corrupt("topology source record ordinal overflow"))?,
+            });
+            edge += 1;
+        }
+    }
+    validate_edges(direction, &edges, vertices)?;
+    let shape = TopologyPageShape {
+        direction,
+        continues_from_previous: bytes[11] & 1 != 0,
+        continues_to_next: bytes[11] & 2 != 0,
+        edge_count,
+        group_count,
+        first_primary: read_u32(bytes, 20)?,
+        last_primary: read_u32(bytes, 24)?,
+        first_source_record: first_source,
+        last_source_record: last_source,
+    };
+    if shape.first_primary != edges[0].primary
+        || shape.last_primary != edges[edges.len() - 1].primary
+    {
+        return Err(corrupt("topology primary fence differs from columns"));
+    }
+    Ok((shape, edges))
+}
+
+fn columns(edges: &[TopologyEdge]) -> Result<(Vec<u64>, Vec<u64>, Vec<u64>)> {
+    let mut primaries = Vec::<u64>::new();
+    let mut degrees = Vec::<u64>::new();
+    let mut neighbors = Vec::<u64>::new();
+    for edge in edges {
+        neighbors.push(u64::from(edge.neighbor));
+        if primaries.last() == Some(&u64::from(edge.primary)) {
+            let degree = degrees.last_mut().expect("primary owns degree");
+            *degree = degree
+                .checked_add(1)
+                .ok_or_else(|| limit("topology page degree overflow"))?;
+        } else {
+            primaries.push(u64::from(edge.primary));
+            degrees.push(1_u64);
+        }
+    }
+    Ok((primaries, degrees, neighbors))
+}
+
+fn encode_claims(edges: &[TopologyEdge]) -> Result<(Vec<u8>, Vec<u32>)> {
+    let mut area = Vec::new();
+    let mut restarts = Vec::new();
+    let mut previous = "";
+    for (index, edge) in edges.iter().enumerate() {
+        let forced = index % CLAIM_RESTART_INTERVAL == 0
+            || edges.get(index.wrapping_sub(1)).is_some_and(|prior| {
+                prior.primary != edge.primary || prior.neighbor != edge.neighbor
+            });
+        let shared = if forced {
+            restarts.push(to_u32(area.len())?);
+            0
+        } else {
+            common_prefix(previous.as_bytes(), edge.claim.as_bytes())
+        };
+        let suffix = &edge.claim.as_bytes()[shared..];
+        area.extend_from_slice(&(shared as u16).to_le_bytes());
+        area.extend_from_slice(&(suffix.len() as u16).to_le_bytes());
+        area.extend_from_slice(suffix);
+        previous = &edge.claim;
+    }
+    Ok((area, restarts))
+}
+
+fn decode_claims(
+    area: &[u8],
+    directory: &[u8],
+    count: usize,
+    degrees: &[u64],
+    neighbors: &[u64],
+) -> Result<Vec<String>> {
+    let restarts = directory
+        .chunks_exact(4)
+        .map(|bytes| read_u32(bytes, 0))
+        .collect::<Result<Vec<_>>>()?;
+    if restarts.first() != Some(&0)
+        || restarts.windows(2).any(|pair| pair[0] >= pair[1])
+        || restarts
+            .last()
+            .is_none_or(|offset| *offset as usize >= area.len())
+    {
+        return Err(corrupt("topology Claim restart offsets are invalid"));
+    }
+    let mut group_for_edge = Vec::with_capacity(count);
+    for (group, degree) in degrees.iter().enumerate() {
+        group_for_edge.extend(std::iter::repeat_n(group, *degree as usize));
+    }
+    let mut claims = Vec::with_capacity(count);
+    let mut cursor = 0_usize;
+    let mut restart = 0_usize;
+    let mut previous = Vec::new();
+    for index in 0..count {
+        let group = group_for_edge[index];
+        let changed = index == 0
+            || group_for_edge[index - 1] != group
+            || neighbors[index - 1] != neighbors[index];
+        let forced = index % CLAIM_RESTART_INTERVAL == 0 || changed;
+        if forced {
+            if restarts.get(restart).copied() != Some(cursor as u32) {
+                return Err(corrupt("topology Claim restart does not match record"));
+            }
+            restart += 1;
+        }
+        let shared = read_u16(area, cursor)? as usize;
+        let suffix = read_u16(area, cursor + 2)? as usize;
+        let end = cursor
+            .checked_add(4)
+            .and_then(|value| value.checked_add(suffix))
+            .ok_or_else(|| corrupt("topology Claim record range overflow"))?;
+        if (forced && shared != 0)
+            || shared > previous.len()
+            || shared
+                .checked_add(suffix)
+                .is_none_or(|bytes| bytes > MAXIMUM_CLAIM_BYTES)
+        {
+            return Err(corrupt("topology Claim prefix is invalid"));
+        }
+        let suffix = area
+            .get(cursor + 4..end)
+            .ok_or_else(|| corrupt("topology Claim suffix is truncated"))?;
+        let mut claim = previous[..shared].to_vec();
+        claim.extend_from_slice(suffix);
+        let claim =
+            String::from_utf8(claim).map_err(|_| corrupt("topology ClaimID is not valid UTF-8"))?;
+        if claim.is_empty()
+            || (index > 0
+                && group_for_edge[index - 1] == group
+                && neighbors[index - 1] == neighbors[index]
+                && claims.last().is_some_and(|prior: &String| {
+                    compare_field(prior.as_bytes(), claim.as_bytes()) != Ordering::Less
+                }))
+        {
+            return Err(corrupt("topology ClaimID order is invalid"));
+        }
+        previous = claim.as_bytes().to_vec();
+        claims.push(claim);
+        cursor = end;
+    }
+    if cursor != area.len() || restart != restarts.len() {
+        return Err(corrupt(
+            "topology Claim area or restart directory has trailing data",
+        ));
+    }
+    Ok(claims)
+}
+
+fn validate_edges(_direction: Direction, edges: &[TopologyEdge], vertices: u64) -> Result<()> {
+    if edges.is_empty() || vertices == 0 || vertices > u64::from(u32::MAX) + 1 {
+        return Err(limit("topology edge page or vertex fence is invalid"));
+    }
+    for (index, edge) in edges.iter().enumerate() {
+        if edge.claim.is_empty()
+            || edge.claim.len() > MAXIMUM_CLAIM_BYTES
+            || u64::from(edge.primary) >= vertices
+            || u64::from(edge.neighbor) >= vertices
+            || (index > 0
+                && edges[index - 1].source_record_ordinal.checked_add(1)
+                    != Some(edge.source_record_ordinal))
+        {
+            return Err(corrupt("topology edge violates identity or ordinal bounds"));
+        }
+        if index > 0 {
+            let prior = &edges[index - 1];
+            let order = prior
+                .primary
+                .cmp(&edge.primary)
+                .then_with(|| prior.neighbor.cmp(&edge.neighbor))
+                .then_with(|| compare_field(prior.claim.as_bytes(), edge.claim.as_bytes()));
+            if order != Ordering::Less {
+                return Err(corrupt("topology edges are not in strict canonical order"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn integer_limits(values: usize, maximum_page_bytes: u32) -> Result<IntegerCodecLimits> {
+    Ok(IntegerCodecLimits {
+        max_values: values.max(1),
+        max_blocks: values.max(1).div_ceil(128),
+        max_encoded_bytes: maximum_page_bytes as usize,
+    })
+}
+
+fn section(bytes: &[u8], offset: usize) -> Result<(usize, usize)> {
+    let start = read_u32(bytes, offset)? as usize;
+    let length = read_u32(bytes, offset + 4)? as usize;
+    let end = start
+        .checked_add(length)
+        .filter(|end| *end <= bytes.len())
+        .ok_or_else(|| corrupt("topology section range is invalid"))?;
+    Ok((start, end))
+}
+
+fn put_section(output: &mut [u8], offset: usize, start: usize, bytes: usize) -> Result<()> {
+    put_u32(output, offset, to_u32(start)?)?;
+    put_u32(output, offset + 4, to_u32(bytes)?)
+}
+
+fn common_prefix(left: &[u8], right: &[u8]) -> usize {
+    left.iter().zip(right).take_while(|(a, b)| a == b).count()
+}
+
+fn compare_field(left: &[u8], right: &[u8]) -> Ordering {
+    left.len().cmp(&right.len()).then_with(|| left.cmp(right))
+}
+
+fn to_ordinal(value: u64, vertices: u64) -> Result<u32> {
+    u32::try_from(value)
+        .ok()
+        .filter(|value| u64::from(*value) < vertices)
+        .ok_or_else(|| corrupt("topology integer ordinal exceeds vertex fence"))
+}
+
+fn to_u32(value: usize) -> Result<u32> {
+    u32::try_from(value).map_err(|_| limit("topology value exceeds u32"))
+}
+
+fn put_u16(output: &mut [u8], offset: usize, value: u16) -> Result<()> {
+    put(output, offset, &value.to_le_bytes())
+}
+fn put_u32(output: &mut [u8], offset: usize, value: u32) -> Result<()> {
+    put(output, offset, &value.to_le_bytes())
+}
+fn put_u64(output: &mut [u8], offset: usize, value: u64) -> Result<()> {
+    put(output, offset, &value.to_le_bytes())
+}
+fn put(output: &mut [u8], offset: usize, value: &[u8]) -> Result<()> {
+    output
+        .get_mut(offset..offset.saturating_add(value.len()))
+        .ok_or_else(|| corrupt("topology fixed field is outside header"))?
+        .copy_from_slice(value);
+    Ok(())
+}
+fn read_u16(input: &[u8], offset: usize) -> Result<u16> {
+    Ok(u16::from_le_bytes(read(input, offset)?))
+}
+fn read_u32(input: &[u8], offset: usize) -> Result<u32> {
+    Ok(u32::from_le_bytes(read(input, offset)?))
+}
+fn read_u64(input: &[u8], offset: usize) -> Result<u64> {
+    Ok(u64::from_le_bytes(read(input, offset)?))
+}
+fn read<const N: usize>(input: &[u8], offset: usize) -> Result<[u8; N]> {
+    input
+        .get(offset..offset.saturating_add(N))
+        .ok_or_else(|| corrupt("topology fixed field is truncated"))?
+        .try_into()
+        .map_err(|_| corrupt("topology fixed field width differs"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registry() -> IntegerCodecRegistry {
+        IntegerCodecRegistry::with_builtins()
+    }
+
+    fn edges() -> Vec<TopologyEdge> {
+        vec![
+            TopologyEdge {
+                primary: 0,
+                neighbor: 1,
+                claim: "claim-a".into(),
+                source_record_ordinal: 20,
+            },
+            TopologyEdge {
+                primary: 0,
+                neighbor: 1,
+                claim: "claim-b".into(),
+                source_record_ordinal: 21,
+            },
+            TopologyEdge {
+                primary: 0,
+                neighbor: 2,
+                claim: "claim-c".into(),
+                source_record_ordinal: 22,
+            },
+            TopologyEdge {
+                primary: 2,
+                neighbor: 2,
+                claim: "self".into(),
+                source_record_ordinal: 23,
+            },
+        ]
+    }
+
+    #[test]
+    fn integer_columns_and_claim_restarts_round_trip_multiedges() {
+        for direction in [Direction::Forward, Direction::Reverse] {
+            let bytes = encode_data_page(
+                direction,
+                true,
+                false,
+                &edges(),
+                3,
+                IntegerCodecKey::for_bitpack(),
+                &registry(),
+                32 * 1024,
+            )
+            .unwrap();
+            let (shape, decoded) = decode_data_page(&bytes, 3, &registry(), 32 * 1024).unwrap();
+            assert_eq!(decoded, edges());
+            assert_eq!(shape.direction, direction);
+            assert_eq!(shape.edge_count, 4);
+            assert_eq!(shape.group_count, 2);
+            assert!(shape.continues_from_previous);
+            assert!(topology_fence(direction, 0, 0) < topology_fence(direction, 2, 0));
+        }
+    }
+
+    #[test]
+    fn integer_or_claim_damage_and_bad_order_fail_closed() {
+        let mut bytes = encode_data_page(
+            Direction::Forward,
+            false,
+            false,
+            &edges(),
+            3,
+            IntegerCodecKey::for_bitpack(),
+            &registry(),
+            32 * 1024,
+        )
+        .unwrap();
+        let primary = read_u32(&bytes, 28).unwrap() as usize;
+        bytes[primary] ^= 1;
+        assert!(decode_data_page(&bytes, 3, &registry(), 32 * 1024).is_err());
+
+        let mut invalid = edges();
+        invalid.swap(0, 1);
+        assert!(
+            encode_data_page(
+                Direction::Forward,
+                false,
+                false,
+                &invalid,
+                3,
+                IntegerCodecKey::for_bitpack(),
+                &registry(),
+                32 * 1024,
+            )
+            .is_err()
+        );
+
+        let length_first = vec![
+            TopologyEdge {
+                primary: 0,
+                neighbor: 1,
+                claim: "z".into(),
+                source_record_ordinal: 1,
+            },
+            TopologyEdge {
+                primary: 0,
+                neighbor: 1,
+                claim: "aa".into(),
+                source_record_ordinal: 2,
+            },
+        ];
+        let bytes = encode_data_page(
+            Direction::Forward,
+            false,
+            false,
+            &length_first,
+            2,
+            IntegerCodecKey::for_bitpack(),
+            &registry(),
+            32 * 1024,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_data_page(&bytes, 2, &registry(), 32 * 1024)
+                .unwrap()
+                .1,
+            length_first
+        );
+    }
+}

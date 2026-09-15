@@ -58,7 +58,8 @@ primary column 保存每个 group 的 primary ordinal，degree column 保存该�
 
 Claim area 按 edge 顺序保存 `shared:u16 + suffix:u16 + suffix`，每 16 条 restart；第一条、每个 restart，以及 primary 或
 neighbor 变化后的第一条都强制 `shared=0`。area 后的 restart directory 保存 `u32` area-relative offset。ClaimID 必须非空、
-合法 UTF-8、最多 4,096 bytes；恢复后的 `(primary, neighbor, ClaimID)` 在方向内严格递增。
+合法 UTF-8、最多 4,096 bytes；ClaimID 的 canonical 比较与 external run 相同，先比较 UTF-8 byte length，再比较 bytes。
+恢复后的 `(primary, neighbor, ClaimID)` 在方向内严格递增。
 
 `sum(degree)=edge count=neighbor count=Claim count`。primary 严格递增；neighbor 在同 group 内非递减，重复 neighbor 的
 ClaimID 严格递增。所有 ordinal 小于 vertex fence。source-run record ordinal 跨页连续，用于把最终页与已经证明的 scratch

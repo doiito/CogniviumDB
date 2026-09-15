@@ -510,6 +510,7 @@ dependencies = [
  "cognivium-index-api",
  "cognivium-index-artifact-local",
  "cognivium-index-runtime",
+ "cognivium-integer-codec",
  "cognivium-page-codec",
  "cognivium-testkit",
  "cognivium-types",

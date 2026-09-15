@@ -13,6 +13,7 @@ cognivium-common = { path = "../common" }
 cognivium-graph-analytics-api = { path = "../graph-analytics-api" }
 cognivium-graph-analytics-native = { path = "../graph-analytics-native" }
 cognivium-index-api = { path = "../index-api" }
+cognivium-integer-codec = { path = "../integer-codec" }
 cognivium-page-codec = { path = "../page-codec" }
 cognivium-types = { path = "../types" }
 
