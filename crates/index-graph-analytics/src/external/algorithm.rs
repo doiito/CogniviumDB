@@ -1,10 +1,14 @@
 use cognivium_common::{Result, StableError};
 use cognivium_graph_analytics_api::{
-    AdjacencySlice, AdjacencyVisitor, CentralityKind, GraphAccess, GraphDirection,
+    AdjacencySlice, AdjacencyVisitor, CentralityKind, CommunityConfig, GraphAccess, GraphDirection,
     GraphOrdinalRange, GraphReadBudget, GraphReadReceipt, Membership, ResultSink,
     ResultStreamDeclaration, ResultStreamKind, Score,
 };
+use cognivium_index_api::TrackedArtifactBuildWorkspace;
 use cognivium_types::TenantId;
+
+use self::hierarchy::{CommunityHierarchyPlan, hierarchical_leiden, hierarchical_louvain};
+use self::weighted::OriginalWeightedLevel;
 
 pub(crate) mod centrality;
 mod community;
@@ -37,6 +41,76 @@ pub(crate) struct DiskAlgorithmReceipt {
     pub(crate) graph: GraphReadReceipt,
     pub(crate) output_rows: u64,
     pub(crate) scratch_peak_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiskCommunityKind {
+    Louvain,
+    Leiden,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DiskCommunityReceipt {
+    pub(crate) algorithm: DiskAlgorithmReceipt,
+    pub(crate) levels: u32,
+    pub(crate) local_passes: u64,
+    pub(crate) initial_runs: u64,
+    pub(crate) merge_passes: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn community_memberships(
+    graph: &dyn GraphAccess,
+    tenant: &TenantId,
+    range: GraphOrdinalRange,
+    job_id: &str,
+    kind: DiskCommunityKind,
+    config: CommunityConfig,
+    sink: &mut dyn ResultSink,
+    workspace: &mut TrackedArtifactBuildWorkspace<'_>,
+    plan: &CommunityHierarchyPlan,
+) -> Result<DiskCommunityReceipt> {
+    let initial = OriginalWeightedLevel::new(graph, range)?;
+    let result = match kind {
+        DiskCommunityKind::Louvain => hierarchical_louvain(&initial, config, workspace, plan)?,
+        DiskCommunityKind::Leiden => {
+            hierarchical_leiden(&initial, graph, range, config, workspace, plan)?
+        }
+    };
+    let rows = u64::from(range.last - range.first) + 1;
+    if result.memberships.len() as u64 != rows {
+        return Err(corrupt(
+            "community result row count differs from tenant range",
+        ));
+    }
+    let declaration = ResultStreamDeclaration {
+        job_id: job_id.to_owned(),
+        tenant: tenant.clone(),
+        kind: ResultStreamKind::Membership,
+        tenant_range: range,
+        expected_rows: rows,
+    };
+    sink.begin_stream(&declaration)?;
+    for (local, community) in result.memberships.into_iter().enumerate() {
+        let ordinal = global_ordinal(range.first, local)?;
+        let community = range
+            .first
+            .checked_add(community)
+            .ok_or_else(|| limit("community result ordinal overflow"))?;
+        sink.emit_membership(job_id, tenant, Membership { ordinal, community })?;
+    }
+    sink.end_stream()?;
+    Ok(DiskCommunityReceipt {
+        algorithm: DiskAlgorithmReceipt {
+            graph: result.graph,
+            output_rows: rows,
+            scratch_peak_bytes: result.scratch_peak_bytes,
+        },
+        levels: result.levels,
+        local_passes: result.local_passes,
+        initial_runs: result.initial_runs,
+        merge_passes: result.merge_passes,
+    })
 }
 
 pub(crate) fn degree_centrality(

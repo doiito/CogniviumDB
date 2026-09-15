@@ -228,7 +228,7 @@ mod tests {
     use cognivium_common::{Deadline, Digest, ResourceBudget};
     use cognivium_graph_analytics_api::{
         AnalyticsOutput, AnalyticsRequest, GraphAnalyticsKernel, GraphOrdinalRange,
-        GraphProjection, GraphVertex,
+        GraphProjection, GraphVertex, ResultSink,
     };
     use cognivium_graph_analytics_native::NativeGraphAnalytics;
     use cognivium_index_api::memory::IndexMemoryEstimate;
@@ -240,6 +240,8 @@ mod tests {
 
     use super::super::weighted::OriginalWeightedLevel;
     use super::*;
+    use crate::external::algorithm::{DiskCommunityKind, community_memberships};
+    use crate::external::result_sink::{StagingResultKind, StagingResultSink};
     use crate::format_v2::envelope::FileKind;
 
     #[derive(Debug)]
@@ -396,6 +398,7 @@ mod tests {
 
     #[test]
     fn disk_hierarchy_matches_native_oracle_and_reclaims_all_levels() {
+        let _louvain_output_mode = DiskCommunityKind::Louvain;
         let graph = graph();
         graph.verify().unwrap();
         let initial =
@@ -460,5 +463,30 @@ mod tests {
         );
         assert_eq!(leiden.levels, leiden_execution.iterations);
         assert_eq!(leiden_workspace.usage().scratch_current_entries, 0);
+
+        let mut staged = Vec::new();
+        let mut append = |record| {
+            staged.push(record);
+            Ok(())
+        };
+        let mut sink =
+            StagingResultSink::new(StagingResultKind::Memberships, 6, &mut append).unwrap();
+        let streamed = community_memberships(
+            &graph,
+            &TenantId::parse("tenant").unwrap(),
+            GraphOrdinalRange::new(0, 5).unwrap(),
+            "leiden",
+            DiskCommunityKind::Leiden,
+            config(),
+            &mut sink,
+            &mut leiden_workspace,
+            &plan,
+        )
+        .unwrap();
+        assert_eq!(streamed.algorithm.output_rows, 6);
+        assert_eq!(streamed.levels, leiden_execution.iterations);
+        assert_eq!(sink.finish().unwrap().rows, 6);
+        drop(sink);
+        assert_eq!(staged.len(), 6);
     }
 }
