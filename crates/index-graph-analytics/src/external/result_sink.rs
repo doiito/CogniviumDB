@@ -1,19 +1,120 @@
 use std::cmp::Ordering;
 use std::fmt;
+use std::io::Write;
 
 use cognivium_common::{Result, StableError};
 use cognivium_graph_analytics_api::{
     Membership, ResultSink, ResultSinkReceipt, ResultStreamDeclaration, ResultStreamKind, Score,
     SimilarityResult,
 };
+use cognivium_index_api::ArtifactFileEmitter;
 use cognivium_types::TenantId;
 
 use super::record::{ResultTenantSpan, RunRecord};
+use super::run::{RunSpec, RunSummary, maximum_run_bytes, write_run_with};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StagingResultKind {
     Scores,
     Memberships,
+}
+
+pub(crate) trait ResultStreamProducer: fmt::Debug + Send {
+    fn produce(&mut self, sink: &mut dyn ResultSink) -> Result<()>;
+}
+
+#[derive(Debug)]
+pub(crate) struct ResultRunEmitter {
+    spec: RunSpec,
+    file: StagingResultKind,
+    expected_streams: u64,
+    expected_rows: u64,
+    maximum_payload_bytes: u64,
+    maximum_bytes: u64,
+    producer: Option<Box<dyn ResultStreamProducer>>,
+    summary: Option<RunSummary>,
+    receipt: Option<ResultSinkReceipt>,
+}
+
+impl ResultRunEmitter {
+    pub(crate) fn new(
+        spec: RunSpec,
+        file: StagingResultKind,
+        expected_streams: u64,
+        expected_rows: u64,
+        producer: Box<dyn ResultStreamProducer>,
+    ) -> Result<Self> {
+        let spec = spec.validate()?;
+        if expected_streams == 0 && expected_rows != 0 {
+            return Err(contract("result rows require at least one stream"));
+        }
+        let maximum_payload_bytes = expected_rows
+            .checked_mul(u64::from(spec.maximum_record_bytes))
+            .ok_or_else(|| limit("result staging payload bound overflow"))?;
+        let maximum_bytes = maximum_run_bytes(expected_rows, maximum_payload_bytes)?;
+        Ok(Self {
+            spec,
+            file,
+            expected_streams,
+            expected_rows,
+            maximum_payload_bytes,
+            maximum_bytes,
+            producer: Some(producer),
+            summary: None,
+            receipt: None,
+        })
+    }
+
+    pub(crate) fn summary(&self) -> Option<&RunSummary> {
+        self.summary.as_ref()
+    }
+
+    pub(crate) fn receipt(&self) -> Option<ResultSinkReceipt> {
+        self.receipt
+    }
+}
+
+impl ArtifactFileEmitter for ResultRunEmitter {
+    fn maximum_bytes(&self) -> u64 {
+        self.maximum_bytes
+    }
+
+    fn emit(&mut self, output: &mut dyn Write) -> Result<()> {
+        if self.summary.is_some() || self.receipt.is_some() {
+            return Err(contract("result run emitter cannot be consumed twice"));
+        }
+        let mut producer = self
+            .producer
+            .take()
+            .ok_or_else(|| contract("result run producer is absent"))?;
+        let mut observed_receipt = None;
+        let summary = write_run_with(
+            self.spec,
+            self.expected_rows,
+            self.maximum_payload_bytes,
+            output,
+            |records| {
+                let mut append = |record| records.emit(record);
+                let mut sink =
+                    StagingResultSink::new(self.file, self.expected_rows.max(1), &mut append)?;
+                producer.produce(&mut sink)?;
+                let receipt = sink.finish()?;
+                if receipt.streams != self.expected_streams || receipt.rows != self.expected_rows {
+                    return Err(contract(
+                        "result producer receipt differs from frozen declaration",
+                    ));
+                }
+                observed_receipt = Some(receipt);
+                Ok(())
+            },
+        )?;
+        if summary.records != self.expected_rows {
+            return Err(contract("result run summary differs from producer rows"));
+        }
+        self.summary = Some(summary);
+        self.receipt = observed_receipt;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -305,9 +406,35 @@ fn limit(message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::Arc;
+
     use cognivium_graph_analytics_api::GraphOrdinalRange;
+    use cognivium_index_api::{ArtifactByteSource, ArtifactFileEmitter};
+    use cognivium_types::CommitSeq;
 
     use super::*;
+    use crate::external::run::RunReader;
+
+    #[derive(Debug)]
+    struct Bytes(Vec<u8>);
+
+    impl ArtifactByteSource for Bytes {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+            let start = offset as usize;
+            let end = start + output.len();
+            output.copy_from_slice(
+                self.0
+                    .get(start..end)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?,
+            );
+            Ok(())
+        }
+    }
 
     fn declaration(kind: ResultStreamKind, expected_rows: u64) -> ResultStreamDeclaration {
         ResultStreamDeclaration {
@@ -430,5 +557,49 @@ mod tests {
                 .is_err()
         );
         assert!(nonfinite.finish().is_err());
+    }
+
+    #[derive(Debug)]
+    struct TwoScores;
+
+    impl ResultStreamProducer for TwoScores {
+        fn produce(&mut self, sink: &mut dyn ResultSink) -> Result<()> {
+            let declaration = declaration(ResultStreamKind::VertexScore, 2);
+            sink.begin_stream(&declaration)?;
+            for ordinal in 10..12 {
+                sink.emit_score(
+                    "rank",
+                    &declaration.tenant,
+                    Score {
+                        ordinal,
+                        value: f64::from(ordinal),
+                    },
+                )?;
+            }
+            sink.end_stream()
+        }
+    }
+
+    #[test]
+    fn producer_pushes_directly_into_checked_run_writer() {
+        let spec = RunSpec::new(32 * 1024, 32 * 1024, CommitSeq(8), b"result-run").unwrap();
+        let mut emitter =
+            ResultRunEmitter::new(spec, StagingResultKind::Scores, 1, 2, Box::new(TwoScores))
+                .unwrap();
+        let mut bytes = Vec::new();
+        emitter.emit(&mut bytes).unwrap();
+        assert_eq!(emitter.receipt().unwrap().scores, 2);
+        let summary = emitter.summary().unwrap().clone();
+        let mut reader = RunReader::open(Arc::new(Bytes(bytes)), spec, &summary).unwrap();
+        assert_eq!(
+            reader.next_record().unwrap().unwrap().kind(),
+            super::super::record::RecordKind::ScoreResult
+        );
+        assert_eq!(
+            reader.next_record().unwrap().unwrap().kind(),
+            super::super::record::RecordKind::ScoreResult
+        );
+        assert!(reader.next_record().unwrap().is_none());
+        assert!(emitter.emit(&mut Vec::new()).is_err());
     }
 }

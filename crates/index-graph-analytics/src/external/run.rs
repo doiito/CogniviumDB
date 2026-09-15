@@ -101,6 +101,10 @@ pub(crate) trait RunRecordSource: std::fmt::Debug + Send {
     fn next_record(&mut self) -> Result<Option<RunRecord>>;
 }
 
+pub(crate) trait RunRecordSink {
+    fn emit(&mut self, record: RunRecord) -> Result<()>;
+}
+
 #[derive(Debug)]
 struct VecRecordSource(std::vec::IntoIter<RunRecord>);
 
@@ -178,6 +182,27 @@ fn write_run(
     source: &mut dyn RunRecordSource,
     output: &mut dyn Write,
 ) -> Result<RunSummary> {
+    write_run_with(
+        spec,
+        maximum_records,
+        maximum_payload_bytes,
+        output,
+        |sink| {
+            while let Some(record) = source.next_record()? {
+                sink.emit(record)?;
+            }
+            Ok(())
+        },
+    )
+}
+
+pub(crate) fn write_run_with(
+    spec: RunSpec,
+    maximum_records: u64,
+    maximum_payload_bytes: u64,
+    output: &mut dyn Write,
+    produce: impl FnOnce(&mut dyn RunRecordSink) -> Result<()>,
+) -> Result<RunSummary> {
     let spec = spec.validate()?;
     write_all(output, &encode_file_header(spec)?)?;
     let mut writer = RunWriter {
@@ -198,9 +223,7 @@ fn write_run(
         page_first: None,
         page_last: None,
     };
-    while let Some(record) = source.next_record()? {
-        writer.push(record)?;
-    }
+    produce(&mut writer)?;
     writer.finish()
 }
 
@@ -221,6 +244,12 @@ struct RunWriter<'a> {
     page_records: u32,
     page_first: Option<[u8; 32]>,
     page_last: Option<[u8; 32]>,
+}
+
+impl RunRecordSink for RunWriter<'_> {
+    fn emit(&mut self, record: RunRecord) -> Result<()> {
+        self.push(record)
+    }
 }
 
 impl RunWriter<'_> {
