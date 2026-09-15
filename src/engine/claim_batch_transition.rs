@@ -152,6 +152,7 @@ pub(super) fn validate_online_targets(
         {
             return Err(Error::Conflict("claim is already terminal".into()));
         }
+        contradiction::ensure_claim_transition_is_unblocked(state, &item.claim_id, new_status)?;
         claim_lifecycle::validate_transition(claim.status, new_status, None).map_err(
             |violation| {
                 let message = violation.message(claim.status, new_status);
@@ -213,6 +214,25 @@ pub(super) fn apply_durable(
     reason: &str,
 ) -> Result<()> {
     validate_durable_shape(transitions, new_status, reason)?;
+    let explicit = transitions
+        .iter()
+        .map(|item| ContradictionClaimTransition {
+            claim_id: item.claim_id.clone(),
+            expected_system_from: item.expected_system_from,
+            new_status,
+            superseded_by: None,
+        })
+        .collect::<Vec<_>>();
+    apply_explicit_durable(state, tenant, commit_seq, &explicit, true)
+}
+
+pub(super) fn apply_explicit_durable(
+    state: &mut State,
+    tenant: &str,
+    commit_seq: u64,
+    transitions: &[ContradictionClaimTransition],
+    enforce_open_relation_guard: bool,
+) -> Result<()> {
     let mut planned = Vec::new();
     planned
         .try_reserve_exact(transitions.len())
@@ -237,8 +257,20 @@ pub(super) fn apply_durable(
                 item.claim_id
             )));
         }
-        claim_lifecycle::validate_transition(current.status, new_status, None)
-            .map_err(|violation| corrupt_message(violation.message(current.status, new_status)))?;
+        if enforce_open_relation_guard {
+            contradiction::ensure_claim_transition_is_unblocked(
+                state,
+                &item.claim_id,
+                item.new_status,
+            )
+            .map_err(|error| corrupt_message(error.to_string()))?;
+        }
+        claim_lifecycle::validate_transition(
+            current.status,
+            item.new_status,
+            item.superseded_by.as_deref(),
+        )
+        .map_err(|violation| corrupt_message(violation.message(current.status, item.new_status)))?;
         let history_indices = state
             .knowledge
             .claim_versions
@@ -260,10 +292,10 @@ pub(super) fn apply_durable(
         }
         let before_statistics = claim_statistics_document(&current);
         let mut next = current;
-        next.status = new_status;
+        next.status = item.new_status;
         next.system_from = commit_seq;
         next.system_to = None;
-        next.superseded_by = None;
+        next.superseded_by.clone_from(&item.superseded_by);
         let after_statistics = claim_statistics_document(&next);
         statistics
             .replace(

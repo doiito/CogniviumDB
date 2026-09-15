@@ -7,6 +7,7 @@ use cognivium_types::CommitSeq;
 use super::source::{project_claim, project_evidence, project_resource};
 use crate::engine::authority::AuthorityReadSnapshot;
 use crate::engine::claim_batch_transition;
+use crate::engine::contradiction;
 use crate::engine::persistence::corrupt_message;
 use crate::model::{
     Claim, DurableRecord, IntegrationOperation, ManagementOperation, ResourceObject,
@@ -56,6 +57,23 @@ pub(in crate::engine) fn project_delta_batch(
             (Vec::new(), expected)
         }
         DurableRecord::Management(record) => match &record.operation {
+            ManagementOperation::ApplyContradiction {
+                relation,
+                claim_transitions,
+                ..
+            } => {
+                claim_batch_transition::validate_durable_envelope(record)?;
+                contradiction::validate_durable_envelope(record)?;
+                contradiction_claim_transition_records(
+                    seq,
+                    &record.tenant_id,
+                    relation,
+                    claim_transitions,
+                    before,
+                    after,
+                    maximum_mutations,
+                )?
+            }
             ManagementOperation::ClaimTransition {
                 claim_id,
                 new_status,
@@ -122,6 +140,44 @@ pub(in crate::engine) fn project_delta_batch(
         commit_seq: CommitSeq(seq),
         mutations,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn contradiction_claim_transition_records(
+    seq: u64,
+    tenant: &str,
+    relation: &crate::model::ContradictionRelation,
+    transitions: &[crate::model::ContradictionClaimTransition],
+    before: &dyn AuthorityReadSnapshot,
+    after: &dyn AuthorityReadSnapshot,
+    maximum: usize,
+) -> Result<(Vec<RetentionRecord>, Vec<RetentionRecord>)> {
+    crate::engine::contradiction::validation::validate_claim_transitions(transitions, relation)?;
+    let mut old = Vec::new();
+    let mut new = Vec::new();
+    let mut actual = Vec::new();
+    for transition in transitions {
+        let previous = before.claim(tenant, &transition.claim_id)?;
+        append_bounded(
+            &mut old,
+            claim_records(seq - 1, &previous, maximum)?,
+            maximum,
+        )?;
+        let mut expected = previous;
+        expected.status = transition.new_status;
+        expected.system_from = seq;
+        expected.system_to = None;
+        expected.superseded_by.clone_from(&transition.superseded_by);
+        append_bounded(&mut new, claim_records(seq, &expected, maximum)?, maximum)?;
+        let persisted = after.claim(tenant, &transition.claim_id)?;
+        append_bounded(
+            &mut actual,
+            claim_records(seq, &persisted, maximum)?,
+            maximum,
+        )?;
+    }
+    require_same_projection(&new, &actual, "contradiction Claim transitions")?;
+    Ok((old, new))
 }
 
 #[allow(clippy::too_many_arguments)]

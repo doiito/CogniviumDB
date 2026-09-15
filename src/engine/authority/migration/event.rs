@@ -26,6 +26,7 @@ pub(super) enum MigrationEvent {
     Evidence(Evidence),
     Claim(Claim),
     ClaimTransition(ClaimTransitionEvent),
+    Contradiction(ContradictionRelation),
 }
 
 impl MigrationEvent {
@@ -35,6 +36,7 @@ impl MigrationEvent {
             Self::Observation(_) => 2,
             Self::Evidence(_) => 3,
             Self::Claim(_) | Self::ClaimTransition(_) => 4,
+            Self::Contradiction(_) => 5,
         }
     }
 
@@ -45,6 +47,7 @@ impl MigrationEvent {
             Self::Evidence(value) => value.commit_seq,
             Self::Claim(value) => value.system_from,
             Self::ClaimTransition(_) => 0,
+            Self::Contradiction(value) => value.system_from,
         }
     }
 
@@ -55,6 +58,7 @@ impl MigrationEvent {
             Self::Evidence(value) => (&value.tenant_id, &value.id),
             Self::Claim(value) => (&value.tenant_id, &value.id),
             Self::ClaimTransition(value) => (&value.tenant_id, &value.claim_id),
+            Self::Contradiction(value) => (&value.tenant_id, &value.id),
         }
     }
 
@@ -65,6 +69,7 @@ impl MigrationEvent {
             Self::Evidence(value) => Ok(serde_json::to_vec(value)?),
             Self::Claim(value) => Ok(serde_json::to_vec(value)?),
             Self::ClaimTransition(value) => Ok(serde_json::to_vec(value)?),
+            Self::Contradiction(value) => Ok(serde_json::to_vec(value)?),
         }
     }
 
@@ -75,6 +80,7 @@ impl MigrationEvent {
             Self::Evidence(value) => canonical_body_len(value)?,
             Self::Claim(value) => canonical_body_len(value)?,
             Self::ClaimTransition(value) => canonical_body_len(value)?,
+            Self::Contradiction(value) => canonical_body_len(value)?,
         };
         usize::try_from(bytes).map_err(|_| corrupt_message("migration event body exceeds usize"))
     }
@@ -176,6 +182,7 @@ pub(super) fn decode(record: &SortRecord) -> Result<(u64, MigrationEvent)> {
         2 => MigrationEvent::Observation(decode_body(body)?),
         3 => MigrationEvent::Evidence(decode_body(body)?),
         4 if body.first() == Some(&b'{') => decode_claim_event(body)?,
+        5 => MigrationEvent::Contradiction(decode_body(body)?),
         _ => return Err(corrupt_message("migration event kind is unknown")),
     };
     let (tenant, id) = event.identity();
@@ -306,6 +313,29 @@ fn visit_record_events(
                     )?;
                 }
             }
+            ManagementOperation::ApplyContradiction {
+                relation,
+                claim_transitions,
+                ..
+            } => {
+                contradiction::validate_durable_envelope(record)?;
+                sink(
+                    MigrationEvent::Contradiction(relation.as_ref().clone()),
+                    seq,
+                )?;
+                for transition in claim_transitions {
+                    sink(
+                        MigrationEvent::ClaimTransition(ClaimTransitionEvent {
+                            tenant_id: record.tenant_id.clone(),
+                            claim_id: transition.claim_id.clone(),
+                            expected_system_from: transition.expected_system_from,
+                            new_status: transition.new_status,
+                            superseded_by: transition.superseded_by.clone(),
+                        }),
+                        seq,
+                    )?;
+                }
+            }
             _ => {}
         },
         DurableRecord::Integration(record) => {
@@ -322,6 +352,43 @@ fn visit_record_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn contradiction() -> ContradictionRelation {
+        let left = "claim-a".to_owned();
+        let right = "claim-b".to_owned();
+        ContradictionRelation {
+            id: contradiction::format::relation_id("tenant-a", &left, &right),
+            tenant_id: "tenant-a".into(),
+            left_claim_id: left.clone(),
+            right_claim_id: right.clone(),
+            status: ContradictionStatus::Open,
+            evidence_links: vec![
+                ContradictionEvidenceLink {
+                    claim_id: left.clone(),
+                    evidence_id: "evidence-a".into(),
+                    polarity: ContradictionEvidencePolarity::Support,
+                },
+                ContradictionEvidenceLink {
+                    claim_id: left,
+                    evidence_id: "evidence-b".into(),
+                    polarity: ContradictionEvidencePolarity::Refute,
+                },
+                ContradictionEvidenceLink {
+                    claim_id: right,
+                    evidence_id: "evidence-b".into(),
+                    polarity: ContradictionEvidencePolarity::Support,
+                },
+            ],
+            reason_code: "VALUE_CONFLICT".into(),
+            reason: "sources disagree".into(),
+            created_commit_seq: 7,
+            opened_commit_seq: 7,
+            system_from: 7,
+            system_to: None,
+            resolution: None,
+            resolved_commit_seq: None,
+        }
+    }
 
     #[test]
     fn transition_event_has_an_architecture_stable_golden() {
@@ -423,5 +490,18 @@ mod tests {
             .map(|(_, event)| event.identity().1)
             .collect::<Vec<_>>();
         assert_eq!(ids, ["claim-1", "claim-2"]);
+    }
+
+    #[test]
+    fn contradiction_event_round_trips_with_its_reserved_portable_kind() {
+        let relation = contradiction();
+        let encoded = encode(MigrationEvent::Contradiction(relation.clone()), 7).unwrap();
+        assert_eq!(encoded.key()[0], 5);
+        let (sequence, decoded) = decode(&encoded).unwrap();
+        assert_eq!(sequence, 7);
+        let MigrationEvent::Contradiction(decoded) = decoded else {
+            panic!("decoded the wrong migration event kind");
+        };
+        assert_eq!(decoded, relation);
     }
 }

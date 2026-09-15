@@ -405,6 +405,11 @@ impl Database {
             {
                 return Err(Error::Conflict("claim is already terminal".into()));
             }
+            contradiction::ensure_claim_transition_is_unblocked(
+                &state,
+                claim_id,
+                request.new_status,
+            )?;
             claim_lifecycle::validate_transition(
                 claim.status,
                 request.new_status,

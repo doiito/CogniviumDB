@@ -36,19 +36,69 @@ impl Database {
             .iter()
             .cloned()
             .map(|input| {
-                let supporting: Vec<_> = state
+                let matching = state
                     .knowledge
                     .claim_versions
                     .iter()
                     .filter(|claim| {
                         claim.tenant_id == tenant
-                            && claim.visible_at(state.commit_seq, valid_time)
+                            && claim.system_from <= state.commit_seq
+                            && claim.system_to.is_none_or(|end| state.commit_seq < end)
+                            && claim.valid_from <= valid_time
+                            && claim.valid_to.is_none_or(|end| valid_time < end)
                             && claim.subject == input.subject
                             && claim.predicate == input.predicate
                             && claim.object == input.object
                     })
+                    .collect::<Vec<_>>();
+                let supporting = matching
+                    .iter()
+                    .filter(|claim| {
+                        matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested)
+                    })
                     .map(|claim| claim.id.clone())
-                    .collect();
+                    .collect::<Vec<_>>();
+                let matching_ids = matching
+                    .iter()
+                    .map(|claim| claim.id.as_str())
+                    .collect::<HashSet<_>>();
+                let mut relation_ids = Vec::new();
+                let mut refuting = Vec::new();
+                let mut durable_contradicted = false;
+                let mut durable_contested = false;
+                for relation in state
+                    .knowledge
+                    .contradiction_versions
+                    .iter()
+                    .filter(|relation| {
+                        relation.tenant_id == tenant
+                            && relation.system_from <= state.commit_seq
+                            && relation.system_to.is_none_or(|end| state.commit_seq < end)
+                            && (matching_ids.contains(relation.left_claim_id.as_str())
+                                || matching_ids.contains(relation.right_claim_id.as_str()))
+                    })
+                {
+                    relation_ids.push(relation.id.clone());
+                    let (matched, peer) = if matching_ids.contains(relation.left_claim_id.as_str())
+                    {
+                        (&relation.left_claim_id, &relation.right_claim_id)
+                    } else {
+                        (&relation.right_claim_id, &relation.left_claim_id)
+                    };
+                    refuting.push(peer.clone());
+                    if relation.status == ContradictionStatus::Open {
+                        durable_contested = true;
+                    } else if relation.resolution.as_ref().is_some_and(|resolution| {
+                        resolution.kind == ContradictionResolutionKind::DominantClaim
+                            && resolution.dominant_claim_id.as_deref() != Some(matched.as_str())
+                    }) {
+                        durable_contradicted = true;
+                    }
+                }
+                relation_ids.sort();
+                relation_ids.dedup();
+                refuting.sort();
+                refuting.dedup();
                 let contradicted = state.knowledge.claim_versions.iter().any(|claim| {
                     claim.tenant_id == tenant
                         && claim.visible_at(state.commit_seq, valid_time)
@@ -56,7 +106,11 @@ impl Database {
                         && claim.predicate == input.predicate
                         && claim.object != input.object
                 });
-                let verdict = if !supporting.is_empty() {
+                let verdict = if durable_contradicted {
+                    "contradicted"
+                } else if durable_contested {
+                    "contested"
+                } else if !supporting.is_empty() {
                     "supported"
                 } else if contradicted {
                     "contradicted"
@@ -67,6 +121,8 @@ impl Database {
                     input,
                     verdict: verdict.into(),
                     supporting_claim_ids: supporting,
+                    refuting_claim_ids: refuting,
+                    contradiction_relation_ids: relation_ids,
                 }
             })
             .collect())

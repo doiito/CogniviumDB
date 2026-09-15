@@ -189,10 +189,37 @@ pub(crate) fn retrieve(
     });
     ranked.truncate(request.max_candidates);
 
+    let ranked_ids = ranked
+        .iter()
+        .map(|item| item.claim.id.as_str())
+        .collect::<HashSet<_>>();
+    let mut conflict_relations = state
+        .knowledge
+        .contradiction_versions
+        .iter()
+        .filter(|relation| {
+            relation.tenant_id == tenant
+                && relation.system_from <= snapshot
+                && relation.system_to.is_none_or(|end| snapshot < end)
+                && relation.status == ContradictionStatus::Open
+                && (ranked_ids.contains(relation.left_claim_id.as_str())
+                    || ranked_ids.contains(relation.right_claim_id.as_str()))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    conflict_relations.sort_by(|left, right| left.id.cmp(&right.id));
+    let conflicts_truncated = conflict_relations.len() > 100;
+    conflict_relations.truncate(100);
     let selected_ids: HashSet<_> = ranked
         .iter()
-        .flat_map(|item| item.claim.evidence_ids.iter().cloned())
+        .flat_map(|item| item.claim.evidence_ids.iter())
+        .chain(
+            conflict_relations
+                .iter()
+                .flat_map(|relation| relation.evidence_links.iter().map(|link| &link.evidence_id)),
+        )
         .take(request.max_evidence)
+        .cloned()
         .collect();
     let mut evidence: Vec<_> = selected_ids
         .iter()
@@ -222,8 +249,9 @@ pub(crate) fn retrieve(
         facts: ranked,
         evidence,
         conflicts,
+        conflict_relations,
         missing_evidence,
-        truncated,
+        truncated: truncated || conflicts_truncated,
         degradation,
         trace: RetrievalTrace {
             trace_id: Uuid::now_v7().to_string(),

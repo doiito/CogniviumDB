@@ -44,6 +44,37 @@ public final class Endpoint {
         return fixed("POST", "/v1/knowledge/claims/batch-transitions", true, BodyPolicy.REQUIRED);
     }
 
+    public static Endpoint openContradiction() {
+        return fixed("POST", "/v1/knowledge/contradictions", true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint resolveContradiction(String id) throws ClientException {
+        return fixed("POST", "/v1/knowledge/contradictions/" + encode(id, MAX_PATH_SEGMENT_BYTES, "contradiction ID") + "/resolutions", true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint getContradiction(String id, Long snapshotSeq) throws ClientException {
+        String path = "/v1/knowledge/contradictions/" + encode(id, MAX_PATH_SEGMENT_BYTES, "contradiction ID");
+        if (snapshotSeq != null) {
+            if (snapshotSeq.longValue() < 0L) {
+                throw invalid("snapshot sequence must not be negative");
+            }
+            path += "?snapshot_seq=" + snapshotSeq;
+        }
+        return fixed("GET", path, false, BodyPolicy.FORBIDDEN);
+    }
+
+    public static Endpoint contradictionsForClaim(String claimId, boolean includeResolved, String after, int maxRows) throws ClientException {
+        if (maxRows < 1 || maxRows > 256) {
+            throw invalid("contradiction max_rows must be within 1..256");
+        }
+        String path = "/v1/knowledge/contradictions?claim_id=" + encode(claimId, MAX_QUERY_VALUE_BYTES, "Claim ID")
+            + "&include_resolved=" + includeResolved + "&max_rows=" + maxRows;
+        if (after != null && !after.isEmpty()) {
+            path += "&after=" + encode(after, MAX_QUERY_VALUE_BYTES, "contradiction cursor");
+        }
+        return fixed("GET", path, false, BodyPolicy.FORBIDDEN);
+    }
+
     public static Endpoint query() {
         return fixed("POST", "/v1/query", false, BodyPolicy.REQUIRED);
     }

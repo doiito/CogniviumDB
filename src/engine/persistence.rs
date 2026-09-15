@@ -339,6 +339,9 @@ pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Resu
 pub(super) fn apply_management_record(state: &mut State, record: ManagementRecord) -> Result<()> {
     validate_next_sequence(state, record.format_version, record.commit_seq)?;
     match &record.operation {
+        ManagementOperation::ApplyContradiction { .. } => {
+            contradiction::apply_durable(state, &record)?;
+        }
         ManagementOperation::ClaimBatchTransition {
             transitions,
             new_status,
@@ -371,6 +374,8 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                     offset: 0,
                     reason: format!("transition target {claim_id} does not exist"),
                 })?;
+            contradiction::ensure_claim_transition_is_unblocked(state, claim_id, *new_status)
+                .map_err(|error| corrupt_message(error.to_string()))?;
             if current.system_from != *expected_system_from || current.system_to.is_some() {
                 return Err(Error::Corruption {
                     offset: 0,

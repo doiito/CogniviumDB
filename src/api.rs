@@ -67,6 +67,18 @@ pub fn router_with_authorizer(
             "/v1/knowledge/claims/batch-transitions",
             post(transition_claims_batch),
         )
+        .route(
+            "/v1/knowledge/contradictions",
+            post(open_contradiction).get(contradictions_for_claim),
+        )
+        .route(
+            "/v1/knowledge/contradictions/{relation_id}",
+            get(contradiction_relation),
+        )
+        .route(
+            "/v1/knowledge/contradictions/{relation_id}/resolutions",
+            post(resolve_contradiction),
+        )
         .route("/v1/schema/contexts", post(register_context).get(contexts))
         .route(
             "/v1/schema/shapes",
@@ -328,6 +340,84 @@ async fn transition_claims_batch(
     Ok(Json(
         state.db.transition_claims_batch(tenant, key, &request)?,
     ))
+}
+
+async fn open_contradiction(
+    State(state): State<AppState>,
+    auth: KnowledgeWrite,
+    headers: HeaderMap,
+    Json(request): Json<OpenContradictionRequest>,
+) -> Result<Json<ManagementResponse>, ApiError> {
+    let tenant = auth.tenant();
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.open_contradiction(tenant, key, &request)?))
+}
+
+async fn resolve_contradiction(
+    State(state): State<AppState>,
+    auth: KnowledgeWrite,
+    Path(relation_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<ResolveContradictionRequest>,
+) -> Result<Json<ManagementResponse>, ApiError> {
+    let tenant = auth.tenant();
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.resolve_contradiction(
+        tenant,
+        &relation_id,
+        key,
+        &request,
+    )?))
+}
+
+#[derive(Debug, Deserialize)]
+struct ContradictionQuery {
+    claim_id: String,
+    snapshot_seq: Option<u64>,
+    include_resolved: Option<bool>,
+    after: Option<String>,
+    max_rows: Option<usize>,
+    max_materialized_bytes: Option<usize>,
+    deadline_ms: Option<u64>,
+}
+
+async fn contradictions_for_claim(
+    State(state): State<AppState>,
+    auth: KnowledgeRead,
+    Query(query): Query<ContradictionQuery>,
+) -> Result<Json<ContradictionPage>, ApiError> {
+    let tenant = auth.tenant();
+    Ok(Json(state.db.contradictions_for_claim(
+        tenant,
+        &ContradictionPageRequest {
+            claim_id: query.claim_id,
+            snapshot_seq: query.snapshot_seq,
+            include_resolved: query.include_resolved.unwrap_or(false),
+            after: query.after,
+            max_rows: query.max_rows.unwrap_or(100),
+            max_materialized_bytes: query.max_materialized_bytes.unwrap_or(4 * 1024 * 1024),
+            deadline_ms: query.deadline_ms.unwrap_or(5_000),
+        },
+    )?))
+}
+
+#[derive(Debug, Deserialize)]
+struct ContradictionLookupQuery {
+    snapshot_seq: Option<u64>,
+}
+
+async fn contradiction_relation(
+    State(state): State<AppState>,
+    auth: KnowledgeRead,
+    Path(relation_id): Path<String>,
+    Query(query): Query<ContradictionLookupQuery>,
+) -> Result<Json<ContradictionRelation>, ApiError> {
+    let tenant = auth.tenant();
+    Ok(Json(state.db.contradiction_relation(
+        tenant,
+        &relation_id,
+        query.snapshot_seq,
+    )?))
 }
 
 async fn register_context(
@@ -1705,6 +1795,13 @@ mod tests {
             ("POST", "/v1/knowledge/promotions/observation-1"),
             ("POST", "/v1/knowledge/claims/claim-1/transitions"),
             ("POST", "/v1/knowledge/claims/batch-transitions"),
+            ("POST", "/v1/knowledge/contradictions"),
+            ("GET", "/v1/knowledge/contradictions"),
+            ("GET", "/v1/knowledge/contradictions/relation-1"),
+            (
+                "POST",
+                "/v1/knowledge/contradictions/relation-1/resolutions",
+            ),
             ("POST", "/v1/schema/contexts"),
             ("GET", "/v1/schema/contexts"),
             ("POST", "/v1/schema/shapes"),

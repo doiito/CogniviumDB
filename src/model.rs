@@ -193,6 +193,136 @@ impl Claim {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum ContradictionEvidencePolarity {
+    Support,
+    Refute,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ContradictionEvidenceLink {
+    pub claim_id: String,
+    pub evidence_id: String,
+    pub polarity: ContradictionEvidencePolarity,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ContradictionStatus {
+    Open,
+    Resolved,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ContradictionResolutionKind {
+    DominantClaim,
+    ContextDependent,
+    FalsePositive,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ContradictionResolverKind {
+    Reviewer,
+    Policy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContradictionResolver {
+    pub kind: ContradictionResolverKind,
+    pub id: String,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContradictionResolution {
+    pub kind: ContradictionResolutionKind,
+    #[serde(default)]
+    pub dominant_claim_id: Option<String>,
+    pub resolver: ContradictionResolver,
+    pub reason_code: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContradictionRelation {
+    pub id: String,
+    pub tenant_id: String,
+    pub left_claim_id: String,
+    pub right_claim_id: String,
+    pub status: ContradictionStatus,
+    pub evidence_links: Vec<ContradictionEvidenceLink>,
+    pub reason_code: String,
+    pub reason: String,
+    pub created_commit_seq: u64,
+    pub opened_commit_seq: u64,
+    pub system_from: u64,
+    pub system_to: Option<u64>,
+    #[serde(default)]
+    pub resolution: Option<ContradictionResolution>,
+    #[serde(default)]
+    pub resolved_commit_seq: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContradictionClaimRef {
+    pub claim_id: String,
+    pub expected_system_from: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenContradictionRequest {
+    pub claims: [ContradictionClaimRef; 2],
+    #[serde(default)]
+    pub evidence_links: Vec<ContradictionEvidenceLink>,
+    #[serde(default)]
+    pub expected_relation_system_from: Option<u64>,
+    pub actor: String,
+    pub reason_code: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolveContradictionRequest {
+    pub expected_relation_system_from: u64,
+    pub claims: [ContradictionClaimRef; 2],
+    pub resolution: ContradictionResolution,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContradictionClaimTransition {
+    pub claim_id: String,
+    pub expected_system_from: u64,
+    pub new_status: ClaimStatus,
+    #[serde(default)]
+    pub superseded_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContradictionPageRequest {
+    pub claim_id: String,
+    #[serde(default)]
+    pub snapshot_seq: Option<u64>,
+    #[serde(default)]
+    pub include_resolved: bool,
+    #[serde(default)]
+    pub after: Option<String>,
+    pub max_rows: usize,
+    pub max_materialized_bytes: usize,
+    pub deadline_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ContradictionPage {
+    pub snapshot_seq: u64,
+    pub relations: Vec<ContradictionRelation>,
+    pub next_after: Option<String>,
+    pub read: cognivium_storage_api::StorageReadReceipt,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEvent {
     pub id: String,
@@ -303,6 +433,8 @@ pub struct EvidenceBundle {
     pub facts: Vec<RankedFact>,
     pub evidence: Vec<Evidence>,
     pub conflicts: Vec<String>,
+    #[serde(default)]
+    pub conflict_relations: Vec<ContradictionRelation>,
     pub missing_evidence: Vec<String>,
     pub truncated: bool,
     pub degradation: Vec<String>,
@@ -328,6 +460,10 @@ pub struct VerifyAnswerItem {
     pub input: VerifyClaimInput,
     pub verdict: String,
     pub supporting_claim_ids: Vec<String>,
+    #[serde(default)]
+    pub refuting_claim_ids: Vec<String>,
+    #[serde(default)]
+    pub contradiction_relation_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -395,6 +531,12 @@ pub enum ManagementOperation {
         transitions: Vec<ClaimBatchTransitionItem>,
         new_status: ClaimStatus,
         reason: String,
+    },
+    ApplyContradiction {
+        expected_relation_system_from: Option<u64>,
+        relation: Box<ContradictionRelation>,
+        claim_expectations: [ContradictionClaimRef; 2],
+        claim_transitions: Vec<ContradictionClaimTransition>,
     },
     RegisterContext {
         context: ContextRecord,

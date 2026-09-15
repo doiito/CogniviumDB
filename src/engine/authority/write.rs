@@ -73,6 +73,44 @@ pub(in crate::engine) fn append_projection(
             }
         }
         DurableRecord::Management(record) => match &record.operation {
+            ManagementOperation::ApplyContradiction {
+                expected_relation_system_from,
+                relation,
+                claim_transitions,
+                ..
+            } => {
+                contradiction::validate_durable_envelope(record)?;
+                let previous =
+                    match authority.contradiction_relation(&record.tenant_id, &relation.id) {
+                        Ok(previous) => Some(previous),
+                        Err(Error::NotFound) => None,
+                        Err(error) => return Err(error),
+                    };
+                contradiction::validate_relation_predecessor(
+                    previous.as_ref(),
+                    *expected_relation_system_from,
+                    relation,
+                )?;
+                let mut prepared = Vec::new();
+                prepared
+                    .try_reserve_exact(7)
+                    .map_err(|_| corrupt_message("contradiction projection allocation failed"))?;
+                for transition in claim_transitions {
+                    append_claim_transition(
+                        authority,
+                        &record.tenant_id,
+                        &transition.claim_id,
+                        transition.expected_system_from,
+                        transition.new_status,
+                        transition.superseded_by.as_deref(),
+                        seq,
+                        &mut prepared,
+                    )?;
+                }
+                prepared.push(contradiction::format::relation_mutation(relation)?);
+                prepared.extend(contradiction::format::endpoint_puts(relation)?);
+                mutations.extend(prepared);
+            }
             ManagementOperation::ClaimTransition {
                 claim_id,
                 expected_system_from,

@@ -43,6 +43,49 @@ func BatchTransitionClaimsEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/knowledge/claims/batch-transitions", true, bodyRequired)
 }
 
+func OpenContradictionEndpoint() Endpoint {
+	return fixed(http.MethodPost, "/v1/knowledge/contradictions", true, bodyRequired)
+}
+
+func ResolveContradictionEndpoint(id string) (Endpoint, error) {
+	segment, err := encodeComponent(id, maxPathSegmentBytes, "contradiction ID")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return fixed(http.MethodPost, "/v1/knowledge/contradictions/"+segment+"/resolutions", true, bodyRequired), nil
+}
+
+func GetContradictionEndpoint(id string, snapshotSeq *uint64) (Endpoint, error) {
+	segment, err := encodeComponent(id, maxPathSegmentBytes, "contradiction ID")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	path := "/v1/knowledge/contradictions/" + segment
+	if snapshotSeq != nil {
+		path += fmt.Sprintf("?snapshot_seq=%d", *snapshotSeq)
+	}
+	return fixed(http.MethodGet, path, false, bodyForbidden), nil
+}
+
+func ContradictionsForClaimEndpoint(claimID string, includeResolved bool, after string, maxRows int) (Endpoint, error) {
+	claim, err := encodeComponent(claimID, maxQueryValueBytes, "Claim ID")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	if maxRows < 1 || maxRows > 256 {
+		return Endpoint{}, errors.New("contradiction max_rows must be within 1..256")
+	}
+	path := fmt.Sprintf("/v1/knowledge/contradictions?claim_id=%s&include_resolved=%t&max_rows=%d", claim, includeResolved, maxRows)
+	if after != "" {
+		cursor, err := encodeComponent(after, maxQueryValueBytes, "contradiction cursor")
+		if err != nil {
+			return Endpoint{}, err
+		}
+		path += "&after=" + cursor
+	}
+	return fixed(http.MethodGet, path, false, bodyForbidden), nil
+}
+
 func QueryEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/query", false, bodyRequired)
 }

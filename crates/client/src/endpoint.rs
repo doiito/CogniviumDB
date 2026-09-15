@@ -62,6 +62,68 @@ impl Endpoint {
         )
     }
 
+    pub fn open_contradiction() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/knowledge/contradictions",
+            true,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn resolve_contradiction(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Post,
+            format!(
+                "/v1/knowledge/contradictions/{}/resolutions",
+                encode_path_segment(id)?
+            ),
+            true,
+            BodyPolicy::Required,
+        ))
+    }
+
+    pub fn get_contradiction(id: &str, snapshot_seq: Option<u64>) -> Result<Self, ClientError> {
+        let mut path = format!("/v1/knowledge/contradictions/{}", encode_path_segment(id)?);
+        if let Some(snapshot_seq) = snapshot_seq {
+            path.push_str("?snapshot_seq=");
+            path.push_str(&snapshot_seq.to_string());
+        }
+        Ok(Self::fixed(
+            HttpMethod::Get,
+            path,
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn contradictions_for_claim(
+        claim_id: &str,
+        include_resolved: bool,
+        after: Option<&str>,
+        max_rows: usize,
+    ) -> Result<Self, ClientError> {
+        if max_rows == 0 || max_rows > 256 {
+            return Err(ClientError::InvalidRequest(
+                "contradiction max_rows must be within 1..256".into(),
+            ));
+        }
+        let mut path = format!(
+            "/v1/knowledge/contradictions?claim_id={}&include_resolved={include_resolved}&max_rows={max_rows}",
+            encode_query_value(claim_id)?
+        );
+        if let Some(after) = after {
+            path.push_str("&after=");
+            path.push_str(&encode_query_value(after)?);
+        }
+        Ok(Self::fixed(
+            HttpMethod::Get,
+            path,
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
     pub fn query() -> Self {
         Self::fixed(HttpMethod::Post, "/v1/query", false, BodyPolicy::Required)
     }
@@ -325,6 +387,26 @@ mod tests {
             endpoint.path_and_query(),
             "/v1/events/outbox?consumer=worker%2Fa%20%26%20b&after_seq=3&limit=10"
         );
+        assert_eq!(
+            Endpoint::resolve_contradiction("contradiction:a/b?x")
+                .unwrap()
+                .path_and_query(),
+            "/v1/knowledge/contradictions/contradiction:a%2Fb%3Fx/resolutions"
+        );
+        assert_eq!(
+            Endpoint::get_contradiction("contradiction:a/b", Some(9))
+                .unwrap()
+                .path_and_query(),
+            "/v1/knowledge/contradictions/contradiction:a%2Fb?snapshot_seq=9"
+        );
+        assert_eq!(
+            Endpoint::contradictions_for_claim("claim:a/b", true, Some("system:cursor/a"), 256,)
+                .unwrap()
+                .path_and_query(),
+            "/v1/knowledge/contradictions?claim_id=claim:a%2Fb&include_resolved=true&max_rows=256&after=system:cursor%2Fa"
+        );
+        assert!(Endpoint::contradictions_for_claim("claim:a", false, None, 0).is_err());
+        assert!(Endpoint::contradictions_for_claim("claim:a", false, None, 257).is_err());
     }
 
     #[test]
@@ -333,6 +415,12 @@ mod tests {
         assert!(Endpoint::upsert_resource().requires_idempotency());
         assert!(Endpoint::ack_outbox().requires_idempotency());
         assert!(Endpoint::batch_transition_claims().requires_idempotency());
+        assert!(Endpoint::open_contradiction().requires_idempotency());
+        assert!(
+            Endpoint::resolve_contradiction("relation-1")
+                .unwrap()
+                .requires_idempotency()
+        );
         assert_eq!(
             Endpoint::batch_transition_claims().path_and_query(),
             "/v1/knowledge/claims/batch-transitions"

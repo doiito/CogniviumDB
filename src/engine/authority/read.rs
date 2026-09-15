@@ -420,6 +420,15 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
         self.get(tenant, id)?.ok_or(Error::NotFound)
     }
 
+    fn contradiction_relation(&self, tenant: &str, id: &str) -> Result<ContradictionRelation> {
+        self.objects
+            .get_row(&contradiction::format::relation_key(tenant, id))
+            .map_err(storage_error)?
+            .map(|row| contradiction::format::decode_relation(&row, tenant, id))
+            .transpose()?
+            .ok_or(Error::NotFound)
+    }
+
     fn resource(&self, tenant: &str, id: &str) -> Result<ResourceObject> {
         self.read_resource(tenant, id)
     }

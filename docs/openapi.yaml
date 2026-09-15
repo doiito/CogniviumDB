@@ -210,6 +210,152 @@ paths:
         "404": { description: A target Claim is absent from the tenant }
         "409": { description: A Claim version changed, is terminal or has an illegal lifecycle edge }
         "503": { description: Retryable storage or retention admission backpressure }
+  /v1/knowledge/contradictions:
+    post:
+      summary: Open or reopen one canonical durable Claim contradiction
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [claims, evidence_links, actor, reason_code, reason]
+              properties:
+                claims:
+                  type: array
+                  minItems: 2
+                  maxItems: 2
+                  items:
+                    type: object
+                    required: [claim_id, expected_system_from]
+                    properties:
+                      claim_id: { type: string, minLength: 1, maxLength: 4096 }
+                      expected_system_from: { type: integer, minimum: 1 }
+                evidence_links:
+                  type: array
+                  minItems: 3
+                  maxItems: 64
+                  items:
+                    type: object
+                    required: [claim_id, evidence_id, polarity]
+                    properties:
+                      claim_id: { type: string, minLength: 1, maxLength: 4096 }
+                      evidence_id: { type: string, minLength: 1, maxLength: 4096 }
+                      polarity: { type: string, enum: [support, refute] }
+                expected_relation_system_from: { type: integer, minimum: 1, nullable: true }
+                actor: { type: string, minLength: 1, maxLength: 1024 }
+                reason_code: { type: string, minLength: 1, maxLength: 128 }
+                reason: { type: string, minLength: 1, maxLength: 4096 }
+      responses:
+        "200": { description: Relation and necessary Contested Claim versions committed atomically }
+        "400": { description: Invalid relation, Evidence or resource bounds }
+        "404": { description: Claim or Evidence absent from the tenant }
+        "409": { description: Claim or relation CAS/lifecycle conflict }
+        "503": { description: Retryable storage or retention admission backpressure }
+    get:
+      summary: Page durable contradiction relations adjacent to one Claim
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: claim_id
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 4096 }
+        - in: query
+          name: snapshot_seq
+          schema: { type: integer, minimum: 0 }
+        - in: query
+          name: include_resolved
+          schema: { type: boolean, default: false }
+        - in: query
+          name: after
+          schema: { type: string, maxLength: 4096 }
+        - in: query
+          name: max_rows
+          schema: { type: integer, minimum: 1, maximum: 256, default: 100 }
+        - in: query
+          name: max_materialized_bytes
+          schema: { type: integer, minimum: 1, maximum: 16777216, default: 4194304 }
+        - in: query
+          name: deadline_ms
+          schema: { type: integer, minimum: 1, maximum: 30000, default: 5000 }
+      responses:
+        "200": { description: Bounded relation page with continuation and storage read receipt }
+        "400": { description: Invalid bound, snapshot or continuation }
+        "503": { description: Retryable query memory or storage backpressure }
+  /v1/knowledge/contradictions/{relation_id}:
+    get:
+      summary: Read one durable contradiction at a fixed system snapshot
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: relation_id
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - in: query
+          name: snapshot_seq
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200": { description: Contradiction relation version }
+        "404": { description: Relation absent from tenant or snapshot }
+  /v1/knowledge/contradictions/{relation_id}/resolutions:
+    post:
+      summary: Resolve a durable contradiction and update eligible Claim states atomically
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: relation_id
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_relation_system_from, claims, resolution]
+              properties:
+                expected_relation_system_from: { type: integer, minimum: 1 }
+                claims:
+                  type: array
+                  minItems: 2
+                  maxItems: 2
+                  items:
+                    type: object
+                    required: [claim_id, expected_system_from]
+                    properties:
+                      claim_id: { type: string, minLength: 1, maxLength: 4096 }
+                      expected_system_from: { type: integer, minimum: 1 }
+                resolution:
+                  type: object
+                  required: [kind, resolver, reason_code, reason]
+                  properties:
+                    kind: { type: string, enum: [dominant_claim, context_dependent, false_positive] }
+                    dominant_claim_id: { type: string, maxLength: 4096, nullable: true }
+                    resolver:
+                      type: object
+                      required: [kind, id]
+                      properties:
+                        kind: { type: string, enum: [reviewer, policy] }
+                        id: { type: string, minLength: 1, maxLength: 1024 }
+                        version: { type: string, maxLength: 128, nullable: true }
+                    reason_code: { type: string, minLength: 1, maxLength: 128 }
+                    reason: { type: string, minLength: 1, maxLength: 4096 }
+      responses:
+        "200": { description: Resolution, endpoint directory and eligible Claim versions committed atomically }
+        "400": { description: Invalid resolution shape }
+        "404": { description: Relation absent from tenant }
+        "409": { description: Relation or Claim CAS/lifecycle conflict }
+        "503": { description: Retryable storage or retention admission backpressure }
   /v1/knowledge/claims/current:
     get:
       security: [{ bearerAuth: [] }]

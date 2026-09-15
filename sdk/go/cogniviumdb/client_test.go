@@ -37,6 +37,11 @@ type goldenContract struct {
 		PathAndQuery        string `json:"path_and_query"`
 		RequiresIdempotency bool   `json:"requires_idempotency"`
 	} `json:"claim_batch_transition_path"`
+	ContradictionOpenPath struct {
+		Method              string `json:"method"`
+		PathAndQuery        string `json:"path_and_query"`
+		RequiresIdempotency bool   `json:"requires_idempotency"`
+	} `json:"contradiction_open_path"`
 	ArtifactRetentionReapPath struct {
 		Method              string `json:"method"`
 		PathAndQuery        string `json:"path_and_query"`
@@ -95,6 +100,27 @@ func TestGoldenPathsAndConfiguration(t *testing.T) {
 	}
 	if endpoint := BatchTransitionClaimsEndpoint(); endpoint.method != golden.ClaimBatchTransitionPath.Method || endpoint.pathAndQuery != golden.ClaimBatchTransitionPath.PathAndQuery || endpoint.requiresIdempotency != golden.ClaimBatchTransitionPath.RequiresIdempotency {
 		t.Fatalf("claim batch transition endpoint mismatch: %+v", endpoint)
+	}
+	if endpoint := OpenContradictionEndpoint(); endpoint.method != golden.ContradictionOpenPath.Method || endpoint.pathAndQuery != golden.ContradictionOpenPath.PathAndQuery || endpoint.requiresIdempotency != golden.ContradictionOpenPath.RequiresIdempotency {
+		t.Fatalf("contradiction open endpoint mismatch: %+v", endpoint)
+	}
+	resolution, err := ResolveContradictionEndpoint("contradiction:a/b?x")
+	if err != nil || resolution.pathAndQuery != "/v1/knowledge/contradictions/contradiction:a%2Fb%3Fx/resolutions" || !resolution.requiresIdempotency {
+		t.Fatalf("contradiction resolution endpoint: %#v %v", resolution, err)
+	}
+	lookup, err := GetContradictionEndpoint("contradiction:a/b", &golden.ResourcePath.SnapshotSeq)
+	if err != nil || lookup.pathAndQuery != "/v1/knowledge/contradictions/contradiction:a%2Fb?snapshot_seq=7" {
+		t.Fatalf("contradiction lookup endpoint: %#v %v", lookup, err)
+	}
+	page, err := ContradictionsForClaimEndpoint("claim:a/b", true, "system:cursor/a", 256)
+	if err != nil || page.pathAndQuery != "/v1/knowledge/contradictions?claim_id=claim:a%2Fb&include_resolved=true&max_rows=256&after=system:cursor%2Fa" {
+		t.Fatalf("contradiction page endpoint: %#v %v", page, err)
+	}
+	if _, err := ContradictionsForClaimEndpoint("claim:a", false, "", 0); err == nil {
+		t.Fatal("zero contradiction page bound accepted")
+	}
+	if _, err := ContradictionsForClaimEndpoint("claim:a", false, "", 257); err == nil {
+		t.Fatal("oversized contradiction page bound accepted")
 	}
 	deletion, err := GetDeletionRecordEndpoint(golden.DeletionRecordPath.ID)
 	if err != nil || deletion.pathAndQuery != golden.DeletionRecordPath.PathAndQuery || deletion.method != http.MethodGet {

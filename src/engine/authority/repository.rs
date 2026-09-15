@@ -70,6 +70,10 @@ pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
 
     fn claim(&self, tenant: &str, id: &str) -> Result<Claim>;
 
+    fn contradiction_relation(&self, _tenant: &str, _id: &str) -> Result<ContradictionRelation> {
+        Err(Error::NotFound)
+    }
+
     fn resource(&self, tenant: &str, id: &str) -> Result<ResourceObject>;
 
     /// Returns the latest resource version including a tombstone. Commit

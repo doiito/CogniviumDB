@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 #[cfg(test)]
 use std::fs::OpenOptions;
@@ -90,6 +90,9 @@ mod claim_lifecycle;
 #[cfg(test)]
 mod claim_lifecycle_tests;
 mod codec_resources;
+mod contradiction;
+#[cfg(test)]
+mod contradiction_tests;
 mod deletion_ledger;
 pub use self::deletion_ledger::hold::{
     DeletionGovernanceApproval, DeletionHoldReleaseRequest, DeletionHoldRequest,

@@ -63,6 +63,37 @@ public final class ClientContractTest {
             throw new AssertionError("claim batch transition idempotency contract mismatch");
         }
         @SuppressWarnings("unchecked")
+        Map<String, Object> contradiction = (Map<String, Object>) root.get("contradiction_open_path");
+        endpoint = Endpoint.openContradiction();
+        equal(contradiction.get("method"), endpoint.method(), "contradiction open method");
+        equal(contradiction.get("path_and_query"), endpoint.pathAndQuery(), "contradiction open path");
+        if (endpoint.requiresIdempotency() != ((Boolean) contradiction.get("requires_idempotency")).booleanValue()) {
+            throw new AssertionError("contradiction open idempotency contract mismatch");
+        }
+        endpoint = Endpoint.resolveContradiction("contradiction:a/b?x");
+        equal("/v1/knowledge/contradictions/contradiction:a%2Fb%3Fx/resolutions",
+                endpoint.pathAndQuery(), "contradiction resolution path");
+        if (!endpoint.requiresIdempotency()) {
+            throw new AssertionError("contradiction resolution omitted idempotency requirement");
+        }
+        endpoint = Endpoint.getContradiction("contradiction:a/b", Long.valueOf(7));
+        equal("/v1/knowledge/contradictions/contradiction:a%2Fb?snapshot_seq=7",
+                endpoint.pathAndQuery(), "contradiction lookup path");
+        endpoint = Endpoint.contradictionsForClaim(
+                "claim:a/b", true, "system:cursor/a", 256);
+        equal("/v1/knowledge/contradictions?claim_id=claim:a%2Fb&include_resolved=true&max_rows=256&after=system:cursor%2Fa",
+                endpoint.pathAndQuery(), "contradiction page path");
+        expectClientKind(ClientException.Kind.INVALID_REQUEST, new CheckedAction() {
+            @Override public void run() throws Exception {
+                Endpoint.contradictionsForClaim("claim:a", false, null, 0);
+            }
+        });
+        expectClientKind(ClientException.Kind.INVALID_REQUEST, new CheckedAction() {
+            @Override public void run() throws Exception {
+                Endpoint.contradictionsForClaim("claim:a", false, null, 257);
+            }
+        });
+        @SuppressWarnings("unchecked")
         Map<String, Object> memoryTtl = (Map<String, Object>) root.get("memory_ttl_reap_path");
         endpoint = Endpoint.reapExpiredMemories();
         equal(memoryTtl.get("method"), endpoint.method(), "memory TTL reaper method");

@@ -13,6 +13,7 @@ enum Current {
     Observation(Observation),
     Evidence(Evidence),
     Claim(Claim),
+    Contradiction(ContradictionRelation),
 }
 
 impl Current {
@@ -22,6 +23,7 @@ impl Current {
             Self::Observation(value) => (&value.tenant_id, &value.id),
             Self::Evidence(value) => (&value.tenant_id, &value.id),
             Self::Claim(value) => (&value.tenant_id, &value.id),
+            Self::Contradiction(value) => (&value.tenant_id, &value.id),
         }
     }
 }
@@ -208,6 +210,40 @@ impl PhysicalProjector {
                     "claim migration contains a second create event",
                 ));
             }
+            (None, MigrationEvent::Contradiction(value)) => {
+                contradiction::validation::validate_relation(&value, true)?;
+                if value.status != ContradictionStatus::Open
+                    || value.created_commit_seq != seq
+                    || value.opened_commit_seq != seq
+                {
+                    return Err(corrupt_message(
+                        "first contradiction migration version is invalid",
+                    ));
+                }
+                emit_contradiction(&value, seq, sink)?;
+                Current::Contradiction(value)
+            }
+            (Some(Current::Contradiction(previous)), MigrationEvent::Contradiction(value)) => {
+                contradiction::validation::validate_relation(&value, true)?;
+                if previous.tenant_id != value.tenant_id
+                    || previous.id != value.id
+                    || previous.left_claim_id != value.left_claim_id
+                    || previous.right_claim_id != value.right_claim_id
+                    || previous.created_commit_seq != value.created_commit_seq
+                    || seq <= previous.system_from
+                    || !matches!(
+                        (previous.status, value.status),
+                        (ContradictionStatus::Open, ContradictionStatus::Resolved)
+                            | (ContradictionStatus::Resolved, ContradictionStatus::Open)
+                    )
+                {
+                    return Err(corrupt_message(
+                        "contradiction migration predecessor is invalid",
+                    ));
+                }
+                emit_contradiction(&value, seq, sink)?;
+                Current::Contradiction(value)
+            }
             (Some(current), event) => {
                 let (current_tenant, current_id) = current.identity();
                 let (event_tenant, event_id) = event_identity(&event);
@@ -314,6 +350,30 @@ fn emit_closure<T: AuthorityObject>(
     )
 }
 
+fn emit_contradiction(
+    value: &ContradictionRelation,
+    seq: u64,
+    sink: &mut dyn FnMut(SortRecord) -> Result<()>,
+) -> Result<()> {
+    emit(
+        HistoryMutation {
+            commit_seq: CommitSeq(seq),
+            mutation: contradiction::format::relation_mutation(value)?,
+        },
+        sink,
+    )?;
+    for mutation in contradiction::format::endpoint_puts(value)? {
+        emit(
+            HistoryMutation {
+                commit_seq: CommitSeq(seq),
+                mutation,
+            },
+            sink,
+        )?;
+    }
+    Ok(())
+}
+
 fn emit(row: HistoryMutation, sink: &mut dyn FnMut(SortRecord) -> Result<()>) -> Result<()> {
     let mut key = Vec::new();
     key.try_reserve_exact(
@@ -348,6 +408,7 @@ fn event_identity(event: &MigrationEvent) -> (&str, &str) {
         MigrationEvent::Evidence(value) => (&value.tenant_id, &value.id),
         MigrationEvent::Claim(value) => (&value.tenant_id, &value.id),
         MigrationEvent::ClaimTransition(value) => (&value.tenant_id, &value.claim_id),
+        MigrationEvent::Contradiction(value) => (&value.tenant_id, &value.id),
     }
 }
 
@@ -378,6 +439,55 @@ mod tests {
             observation_id: "observation-1".into(),
             attributes: BTreeMap::new(),
             superseded_by: None,
+        }
+    }
+
+    fn contradiction(status: ContradictionStatus, sequence: u64) -> ContradictionRelation {
+        let left = "claim-a".to_owned();
+        let right = "claim-b".to_owned();
+        let resolution =
+            (status == ContradictionStatus::Resolved).then(|| ContradictionResolution {
+                kind: ContradictionResolutionKind::DominantClaim,
+                dominant_claim_id: Some(left.clone()),
+                resolver: ContradictionResolver {
+                    kind: ContradictionResolverKind::Reviewer,
+                    id: "reviewer".into(),
+                    version: None,
+                },
+                reason_code: "SOURCE_AUTHORITY".into(),
+                reason: "left source prevails".into(),
+            });
+        ContradictionRelation {
+            id: contradiction::format::relation_id("tenant-a", &left, &right),
+            tenant_id: "tenant-a".into(),
+            left_claim_id: left.clone(),
+            right_claim_id: right.clone(),
+            status,
+            evidence_links: vec![
+                ContradictionEvidenceLink {
+                    claim_id: left.clone(),
+                    evidence_id: "evidence-a".into(),
+                    polarity: ContradictionEvidencePolarity::Support,
+                },
+                ContradictionEvidenceLink {
+                    claim_id: left,
+                    evidence_id: "evidence-b".into(),
+                    polarity: ContradictionEvidencePolarity::Refute,
+                },
+                ContradictionEvidenceLink {
+                    claim_id: right,
+                    evidence_id: "evidence-b".into(),
+                    polarity: ContradictionEvidencePolarity::Support,
+                },
+            ],
+            reason_code: "VALUE_CONFLICT".into(),
+            reason: "sources disagree".into(),
+            created_commit_seq: 7,
+            opened_commit_seq: 7,
+            system_from: sequence,
+            system_to: None,
+            resolution,
+            resolved_commit_seq: (status == ContradictionStatus::Resolved).then_some(sequence),
         }
     }
 
@@ -446,5 +556,54 @@ mod tests {
         );
         let decoded = decode_physical(record.clone()).unwrap();
         assert_eq!(decoded.commit_seq, CommitSeq(19));
+    }
+
+    #[test]
+    fn contradiction_versions_emit_primary_and_both_endpoint_rows() {
+        let open = event::encode(
+            MigrationEvent::Contradiction(contradiction(ContradictionStatus::Open, 7)),
+            7,
+        )
+        .unwrap();
+        let resolved = event::encode(
+            MigrationEvent::Contradiction(contradiction(ContradictionStatus::Resolved, 8)),
+            8,
+        )
+        .unwrap();
+        let mut projector = PhysicalProjector::new(8, [0x5a; 32]).unwrap();
+        let mut output = Vec::new();
+        projector
+            .map(&open, &mut |record| {
+                output.push(record);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(output.len(), 3);
+        projector
+            .map(&resolved, &mut |record| {
+                output.push(record);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(output.len(), 6);
+        let decoded = output
+            .into_iter()
+            .map(decode_physical)
+            .collect::<cognivium_common::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            decoded
+                .iter()
+                .filter(|row| row.commit_seq == CommitSeq(7))
+                .count(),
+            3
+        );
+        assert_eq!(
+            decoded
+                .iter()
+                .filter(|row| row.commit_seq == CommitSeq(8))
+                .count(),
+            3
+        );
     }
 }
