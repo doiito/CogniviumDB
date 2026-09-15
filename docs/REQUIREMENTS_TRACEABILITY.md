@@ -2,6 +2,13 @@
 
 状态：Living document。每个 `Complete` 必须同时有实现、自动化测试和运维边界；只有 SPI 或设计不得标记完成。
 
+ADR-0177 的[Engine Typed 分页验证](ENGINE_TYPED_PAGINATION_VERIFICATION.md)已将固定 storage snapshot
+分页串联到 Resource/Claim authority 查询，COUNT 不保留行，默认顺序用逻辑 ID 全局 Top-N，显式
+排序继续受 `max_sort_rows` 限制；跨页 work 求和、内存峰值、backend unknown 和 continuation trace
+均有独立合同。300 行高位 `SKIP` 回归及全量测试通过；4,096 行三 codec×七场景×30 对持久虚拟盘
+报告实际形成2～5页且无 admission fallback。该项仍为 Partial：wire分页、Engine结果父内存、索引失败
+后二级typed路由、物理HDD cold/mixed和当前提交双原生认证尚未完成。
+
 ADR-0057 的[有界恢复对照设计](adr/0057-bounded-recovery-proof-and-streamed-replay.md)新增共通分页摘要表与流式序列化摘要、打开前 visitor、checkpoint 顺扫核对及两遍历史重放，移除生产启动全量 payload 对照/排序；ADR-0058 再实现顺序不可变 recovery pack、WAL v3 anchor、pack+tail 重放/verify/backup、三方交叉证明和安全物理回收。ADR-0080 已治理索引原始 artifact 加载/交接，ADR-0081 继续治理 Provider 解码、构建、增量变更和常驻 handle；Engine State 与其他剩余 owner 仍非全进程有界。此项仍为 Partial：远端归档/PITR/CDC/legal-hold lease、真实 HDD 冷读和双原生完整验证必须单独提供。
 
 前一阶段证据见[有界恢复验证](RECOVERY_STREAM_VERIFICATION.md)；新增 [recovery pack 验证](RECOVERY_PACK_VERIFICATION.md)覆盖 provider/WAL/Engine 故障、28 个独立进程退出点、旧 Manifest 建模分支、备份与三轮各 12 case×30 对持久路径性能报告。最终 x64 warm-cache 虚拟盘结果没有证明 Raw 全面回归；高度可压缩输入下 adaptive 空间约 -97.9% 且部分 case 更快，但不足以更改 Raw 默认。真实 HDD、ARM64 和双向互换仍未完成，CI 付款/额度外部阻塞不降低门禁。

@@ -118,6 +118,15 @@ ADR-0044 增加跨 source/group deferred point、逐 snapshot 随机历史独立
 
 手动 Engine 文件权威诊断：设置 `COGNIVIUM_AUTHORITY_BENCH_ROOT` 为持久目录、`COGNIVIUM_AUTHORITY_BENCH_REPORT` 为该目录内尚不存在的 JSON，执行 `cargo test --locked --offline -p cogniviumdb --lib --profile production engine::authority::bench::persistent_engine_authority -- --ignored --nocapture`。Raw/adaptive × 1-byte/64-MiB cache，1000 Resource、每个两版本、4 KiB 属性，30 个同进程交替批次，每批 64 点；当前/历史结果逐对象与旧内存路径对拍，记录读取字节、物化、P50/P95/P99、批次原始数据、checkpoint/reopen 与 Base 大小。它是 Engine API 而非 HTTP 延迟，不把引入文件 I/O 相对全内存 oracle 的成本描述为加速。
 
+手动 Engine typed 分页介质 A/B：将 `COGNIVIUM_AUTHORITY_BENCH_ROOT` 指向持久非 tmpfs 目录、
+`COGNIVIUM_AUTHORITY_BENCH_REPORT` 指向同 mount 上尚不存在的 JSON，设置
+`COGNIVIUM_AUTHORITY_RECORDS=4096`、`COGNIVIUM_AUTHORITY_TENANTS=8` 后执行
+`./scripts/bench-engine-typed-hdd.sh`。三 codec、七 workload、每臂 30 个交替样本逐次对拍完整结果；
+当前大租户必须形成多页，页链闭合、窗口不超过257，报告保存 continuation/cursor/memory 与四层 I/O
+证据。普通持久虚拟盘运行只算 warm regression；物理认证还必须满足脚本的独占 leaf、介质、cache、
+控制器和写缓存声明，并补齐原生 x86-64/ARM64 门禁。详见
+[Engine Typed 分页验证](ENGINE_TYPED_PAGINATION_VERIFICATION.md)。
+
 手动文件点查 A/B：设置 `COGNIVIUM_POINT_BENCH_ROOT` 为持久盘目录、`COGNIVIUM_POINT_BENCH_REPORT` 为尚不存在的 JSON 路径，运行 `cargo test --locked --offline -p cognivium-storage-local --profile production point_bench::persistent_point_history_ab -- --ignored --nocapture`。使用生产 positioned source，20 个配置各含 30 组交替次序的 eager/planned 对照；每组 128 次 point，逐次与预先生成的完整行对拍。报告包括原始批次纳秒、P50/P95/P99、配对 bootstrap 区间、source/metadata/encoded/decoded bytes、结果及文件摘要和介质环境。每个 reader 集合使用独立 512 MiB 父预算；可缓存 case 报告 resident used/peak，1-byte cache case 在计时后执行完整 transient cursor probe，要求 1,024 行 oracle、peak 非零且 used 回到基线。ADR-0069 后报告还必须保存 source/lazy extent/lazy decode 三个域的 used/peak/limit/rejections，并在 workload 和 probe 返回后断言 used 为零。这个 ignored 测试必须显式执行，普通 CI 的测试总数不能充当其性能证据。
 
 ADR-0069 的单元/集成门禁覆盖：文件 source 额度拒绝早于 `read_exact_at` 且释放竞争额度后可重试；内存 source 不产生重复 charge；v2/v3 open、verify、full-group、lazy metadata 和 payload extent 共用显式 read-memory context；metadata/extent/page scratch 任一拒绝都不安装半成品或污染文件；cache hit 不重复 reserve，extent 替换和最后 lazy owner drop 后归零；source/decoder error 与 unwind 不泄漏。Engine 启动负例要求在创建目录前拒绝不足以容纳一个最大 source block 的父预算。完整证据见 [SOURCE_LAZY_MEMORY_VERIFICATION.md](SOURCE_LAZY_MEMORY_VERIFICATION.md)。

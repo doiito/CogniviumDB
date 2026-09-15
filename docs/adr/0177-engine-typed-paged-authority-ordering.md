@@ -1,6 +1,6 @@
 # ADR 0177：Engine Typed 分页 Authority 与全局结果顺序
 
-- 状态：Accepted，待实现
+- 状态：Implemented；物理 HDD 与双原生认证待完成
 - 日期：2026-09-15
 - 前置：[ADR-0171](0171-engine-authority-typed-scan-adapter.md)、[ADR-0176](0176-bounded-typed-scan-continuation.md)
 
@@ -90,3 +90,12 @@ Engine trace公开page数、带continuation页数、cursor跳过、early-stop、
 - 不把摘要键顺序声明为逻辑结果顺序；
 - 不以无限内存收集或不受治理临时文件规避排序；
 - 不因warm虚拟盘结果启用新SIMD、`io_uring`、Direct I/O或改变codec默认。
+
+## 实现与证据
+
+实现提交 `d89c117` 将页计划和结果选择器从查询编排中拆出，并增加跨页收据/trace；`40ca617` 更新
+持久基准的分页收据合同。300 行高位 `SKIP` 回归、全 workspace 测试、strict Clippy、production
+全目标构建、正式文档和架构门禁均通过。4,096 行、8 租户、三 codec、七场景、每臂 30 样本的
+持久虚拟 ext4 报告验证 2～5 页链、257 候选窗口、31,008 B retained 候选峰值和 305 B token 峰值，
+且所有结果与内存 authority baseline 一致。完整边界及未关闭门禁见
+[Engine Typed 分页验证](../ENGINE_TYPED_PAGINATION_VERIFICATION.md)。
