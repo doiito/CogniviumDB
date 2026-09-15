@@ -8,6 +8,8 @@ mod merge;
 mod ordinal;
 mod plan;
 mod profile;
+#[cfg_attr(not(test), allow(dead_code))]
+mod proof;
 // The record codec is intentionally private until the following run/join
 // slice wires every constructor into the external builder.
 #[cfg_attr(not(test), allow(dead_code))]

@@ -8,11 +8,10 @@ use cognivium_index_api::{
 use super::chunk::SpillRun;
 use super::merge::merge_runs;
 use super::ordinal::VertexOrdinalRun;
+use super::proof::prove_topology;
 use super::record::{RecordKind, RunRecord};
 use super::run::{RunReader, RunRecordSource, RunSpec};
 use super::transform::spill_record_source;
-
-const JOIN_CHAIN_DOMAIN: &[u8] = b"cognivium.graph-analytics.ordinal-join.v2\0";
 
 #[derive(Debug)]
 pub(crate) struct OrdinalEdgeRuns {
@@ -60,12 +59,13 @@ pub(crate) fn build_ordinal_edges(
     }
     let _destination_payload_bytes = destination_spill.payload_bytes;
     let Some(destination) = merge_runs(destination_spill.runs, workspace, spec, plan)? else {
+        let proof_digest = prove_topology(None, None, 0, vertices.vertices, workspace, spec)?;
         return Ok(OrdinalEdgeRuns {
             forward: None,
             reverse: None,
             edges: 0,
             merge_passes: 0,
-            proof_digest: empty_proof(spec),
+            proof_digest,
         });
     };
 
@@ -95,19 +95,20 @@ pub(crate) fn build_ordinal_edges(
         .and_then(|value| value.checked_add(reverse.2))
         .filter(|value| *value <= plan.maximum_merge_passes)
         .ok_or_else(|| limit("ordinal join merge passes exceed frozen plan"))?;
-    let mut proof = blake3::Hasher::new();
-    proof.update(JOIN_CHAIN_DOMAIN);
-    proof.update(&spec.snapshot.0.to_le_bytes());
-    proof.update(&spec.config_digest);
-    proof.update(&edges.to_le_bytes());
-    update_optional_run(&mut proof, forward.1.as_ref());
-    update_optional_run(&mut proof, reverse.1.as_ref());
+    let proof_digest = prove_topology(
+        forward.1.as_ref(),
+        reverse.1.as_ref(),
+        edges,
+        vertices.vertices,
+        workspace,
+        spec,
+    )?;
     Ok(OrdinalEdgeRuns {
         forward: forward.1,
         reverse: reverse.1,
         edges,
         merge_passes: passes,
-        proof_digest: Digest::from_blake3_bytes(*proof.finalize().as_bytes()),
+        proof_digest,
     })
 }
 
@@ -381,36 +382,6 @@ fn compare_field(left: &[u8], right: &[u8]) -> Ordering {
 
 fn text(bytes: &[u8]) -> Result<&str> {
     std::str::from_utf8(bytes).map_err(|_| corrupt("graph join identity is not valid UTF-8"))
-}
-
-fn update_optional_run(hasher: &mut blake3::Hasher, run: Option<&SpillRun>) {
-    match run {
-        Some(run) => {
-            hasher.update(&[1]);
-            update_text(hasher, &run.artifact.digest.algorithm);
-            update_text(hasher, &run.artifact.digest.value);
-            hasher.update(&run.summary.records.to_le_bytes());
-            hasher.update(&run.summary.payload_digest);
-        }
-        None => {
-            hasher.update(&[0]);
-        }
-    }
-}
-
-fn empty_proof(spec: RunSpec) -> Digest {
-    let mut proof = blake3::Hasher::new();
-    proof.update(JOIN_CHAIN_DOMAIN);
-    proof.update(&spec.snapshot.0.to_le_bytes());
-    proof.update(&spec.config_digest);
-    proof.update(&0_u64.to_le_bytes());
-    proof.update(&[0, 0]);
-    Digest::from_blake3_bytes(*proof.finalize().as_bytes())
-}
-
-fn update_text(hasher: &mut blake3::Hasher, value: &str) {
-    hasher.update(&(value.len() as u64).to_le_bytes());
-    hasher.update(value.as_bytes());
 }
 
 fn contract(message: impl Into<String>) -> StableError {
