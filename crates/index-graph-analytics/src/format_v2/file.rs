@@ -268,6 +268,18 @@ pub(crate) struct V2ReadReceipt {
     pub(crate) checked_pages: u64,
     pub(crate) encoded_page_bytes: u64,
     pub(crate) decoded_page_bytes: u64,
+    pub(crate) records: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageReadRoute {
+    pub(crate) page_id: u64,
+    pub(crate) offset: u64,
+    pub(crate) span_bytes: u32,
+}
+
+pub(crate) trait DecodedPageVisitor: Debug {
+    fn visit(&mut self, header: PageHeader, decoded: &[u8]) -> Result<()>;
 }
 
 impl V2FileReader {
@@ -415,6 +427,80 @@ impl V2FileReader {
                 })
                 .ok_or_else(|| corrupt("v2 encoded page metric underflow"))?,
             decoded_page_bytes: decoded_total,
+            records,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn read_data_routes(
+        &self,
+        codecs: PageCodecRuntime,
+        extent_bytes: u32,
+        routes: &[PageReadRoute],
+        maximum_pages: u64,
+        maximum_decoded_bytes: u64,
+        visitor: &mut dyn DecodedPageVisitor,
+    ) -> Result<V2ReadReceipt> {
+        if routes.len() as u64 > maximum_pages {
+            return Err(limit("v2 routed read exceeds page budget"));
+        }
+        validate_read_routes(routes, self.header.layout.root_offset)?;
+        let mut ranges = ExtentReader::new(
+            &*self.source,
+            self.header.layout.root_offset,
+            self.header.spec.page_payload_bytes,
+            extent_bytes,
+        )?;
+        let mut decoders = PageCodecDecoderPool::with_runtime(codecs);
+        let mut encoded_bytes = 0_u64;
+        let mut decoded_bytes = 0_u64;
+        let mut records = 0_u64;
+        for route in routes {
+            let header_bytes = ranges.read(route.offset, PAGE_HEADER_BYTES)?;
+            let header = PageHeader::parse(
+                &header_bytes,
+                self.header.spec,
+                route.page_id,
+                route.offset,
+                self.footer_offset,
+            )?;
+            let observed_span = (PAGE_HEADER_BYTES as u64)
+                .checked_add(u64::from(header.encoded_bytes))
+                .ok_or_else(|| corrupt("v2 routed page span overflow"))?;
+            if header.kind != PageKind::Data
+                || header.first_fence == [0; 32]
+                || header.last_fence == [0; 32]
+                || observed_span != u64::from(route.span_bytes)
+            {
+                return Err(corrupt("v2 routed data page shape differs from root"));
+            }
+            decoded_bytes = add(decoded_bytes, u64::from(header.decoded_bytes))?;
+            if decoded_bytes > maximum_decoded_bytes {
+                return Err(limit("v2 routed read exceeds decoded byte budget"));
+            }
+            let codec = decoders.runtime().registry().require(header.codec)?;
+            if header.encoded_bytes as usize
+                > codec.maximum_encoded_bytes(header.decoded_bytes as usize)?
+            {
+                return Err(corrupt(
+                    "v2 routed page exceeds codec bound before payload read",
+                ));
+            }
+            let payload = ranges.read(
+                add(route.offset, PAGE_HEADER_BYTES as u64)?,
+                header.encoded_bytes as usize,
+            )?;
+            let decoded = decode_page(header, &payload, self.header.spec, &mut decoders)?;
+            visitor.visit(header, &decoded)?;
+            encoded_bytes = add(encoded_bytes, u64::from(header.encoded_bytes))?;
+            records = add(records, u64::from(header.record_count))?;
+        }
+        Ok(V2ReadReceipt {
+            range: ranges.receipt(),
+            checked_pages: routes.len() as u64,
+            encoded_page_bytes: encoded_bytes,
+            decoded_page_bytes: decoded_bytes,
+            records,
         })
     }
 
@@ -503,9 +589,32 @@ impl V2FileReader {
                 checked_pages: u64::from(self.header.layout.root_page_count),
                 encoded_page_bytes: encoded_bytes,
                 decoded_page_bytes: self.header.layout.root_decoded_bytes,
+                records: 0,
             },
         ))
     }
+}
+
+fn validate_read_routes(routes: &[PageReadRoute], root_offset: u64) -> Result<()> {
+    let mut previous: Option<&PageReadRoute> = None;
+    for route in routes {
+        let end = route
+            .offset
+            .checked_add(u64::from(route.span_bytes))
+            .ok_or_else(|| corrupt("v2 routed page physical range overflow"))?;
+        if route.offset < FILE_HEADER_BYTES as u64
+            || route.span_bytes <= PAGE_HEADER_BYTES as u32
+            || end > root_offset
+            || previous.is_some_and(|prior| {
+                prior.page_id.checked_add(1) != Some(route.page_id)
+                    || prior.offset.checked_add(u64::from(prior.span_bytes)) != Some(route.offset)
+            })
+        {
+            return Err(corrupt("v2 routed pages are not a contiguous data range"));
+        }
+        previous = Some(route);
+    }
+    Ok(())
 }
 
 fn read_exact<const N: usize>(source: &dyn ArtifactByteSource, offset: u64) -> Result<[u8; N]> {
@@ -618,6 +727,20 @@ mod tests {
         }
     }
 
+    #[derive(Debug, Default)]
+    struct CollectVisitor {
+        page_ids: Vec<u64>,
+        payloads: Vec<Vec<u8>>,
+    }
+
+    impl DecodedPageVisitor for CollectVisitor {
+        fn visit(&mut self, header: PageHeader, decoded: &[u8]) -> Result<()> {
+            self.page_ids.push(header.page_id);
+            self.payloads.push(decoded.to_vec());
+            Ok(())
+        }
+    }
+
     fn spec(codec: PageCodecKey) -> FileSpec {
         FileSpec {
             kind: FileKind::Scores,
@@ -652,6 +775,26 @@ mod tests {
                 payload: b"bounded-root".to_vec(),
             },
         ]
+    }
+
+    fn routed_pages() -> Vec<DecodedPage> {
+        let mut pages = (0..3_u8)
+            .map(|page| DecodedPage {
+                kind: PageKind::Data,
+                record_count: 2,
+                first_fence: [page + 1; 32],
+                last_fence: [page + 1; 32],
+                payload: vec![page + 11; 24 * 1024],
+            })
+            .collect::<Vec<_>>();
+        pages.push(DecodedPage {
+            kind: PageKind::Root,
+            record_count: 0,
+            first_fence: [0; 32],
+            last_fence: [0; 32],
+            payload: b"routed-root".to_vec(),
+        });
+        pages
     }
 
     #[test]
@@ -708,6 +851,106 @@ mod tests {
         assert_eq!(
             reader.verify_all(runtime, 256 * 1024).unwrap_err().code,
             "GRAPH_ANALYTICS_V2_CORRUPT"
+        );
+    }
+
+    #[test]
+    fn routed_pages_stream_through_one_coalesced_extent_and_hard_budgets() {
+        let runtime = PageCodecRuntime::isolated_with_builtins();
+        let file_spec = spec(PageCodecKey::lz4_fast());
+        let mut emitter = V2FileEmitter::new(
+            file_spec,
+            Box::new(VecFactory(routed_pages())),
+            runtime.clone(),
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        emitter.emit(&mut bytes).unwrap();
+        let footer_offset = bytes.len() as u64 - FILE_FOOTER_BYTES as u64;
+        let mut offset = FILE_HEADER_BYTES as u64;
+        let mut routes = Vec::new();
+        for page_id in 0..3_u64 {
+            let start = offset as usize;
+            let header = PageHeader::parse(
+                &bytes[start..start + PAGE_HEADER_BYTES],
+                file_spec,
+                page_id,
+                offset,
+                footer_offset,
+            )
+            .unwrap();
+            let span_bytes = PAGE_HEADER_BYTES as u32 + header.encoded_bytes;
+            routes.push(PageReadRoute {
+                page_id,
+                offset,
+                span_bytes,
+            });
+            offset += u64::from(span_bytes);
+        }
+        let reader = V2FileReader::open(Arc::new(Bytes(bytes)), file_spec).unwrap();
+        assert_eq!(offset, reader.header.layout.root_offset);
+        let mut visitor = CollectVisitor::default();
+        let receipt = reader
+            .read_data_routes(
+                runtime.clone(),
+                256 * 1024,
+                &routes,
+                3,
+                3 * 24 * 1024,
+                &mut visitor,
+            )
+            .unwrap();
+        assert_eq!(visitor.page_ids, vec![0, 1, 2]);
+        assert_eq!(
+            visitor.payloads,
+            vec![
+                vec![11; 24 * 1024],
+                vec![12; 24 * 1024],
+                vec![13; 24 * 1024]
+            ]
+        );
+        assert_eq!(receipt.checked_pages, 3);
+        assert_eq!(receipt.records, 6);
+        assert_eq!(receipt.decoded_page_bytes, 3 * 24 * 1024);
+        assert!(receipt.range.backend_reads < receipt.range.logical_reads);
+
+        let mut damaged = routes.clone();
+        damaged[1].offset += 1;
+        assert!(
+            reader
+                .read_data_routes(
+                    runtime.clone(),
+                    256 * 1024,
+                    &damaged,
+                    3,
+                    3 * 24 * 1024,
+                    &mut CollectVisitor::default(),
+                )
+                .is_err()
+        );
+        assert!(
+            reader
+                .read_data_routes(
+                    runtime.clone(),
+                    256 * 1024,
+                    &routes,
+                    2,
+                    3 * 24 * 1024,
+                    &mut CollectVisitor::default(),
+                )
+                .is_err()
+        );
+        assert!(
+            reader
+                .read_data_routes(
+                    runtime,
+                    256 * 1024,
+                    &routes,
+                    3,
+                    3 * 24 * 1024 - 1,
+                    &mut CollectVisitor::default(),
+                )
+                .is_err()
         );
     }
 
