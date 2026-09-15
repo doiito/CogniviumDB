@@ -37,11 +37,11 @@ adaptive Zstandard level 1低缓存及portable CRC四种配置全部通过。断
 
 ## 远端状态
 
-本轮设计前的提交 `57daf51` 触发 [GitHub Actions run 34922075661](https://github.com/doiito/CogniviumDB/actions/runs/34922075661)。
+包含本门禁实现的提交 `5734436` 触发
+[GitHub Actions run 34923296006](https://github.com/doiito/CogniviumDB/actions/runs/34923296006)。
 `quality-x86-64`、`quality-arm64` 与 `audit` 均为 `runner_id=0`、`steps=[]`；三个 check annotation
 一致说明近期账户付款失败或 Actions spending limit 需要提高。双向 portable consumer 因上游失败而
-跳过。
+跳过，因此没有任何仓库 step 或新架构自证脚本在远端执行。
 
-这是 runner 分配前的外部账户阻断，不是产品步骤失败，也不能记为任一原生架构通过。包含
-ADR-0175实现的候选推送后必须再次读取 job、runner、steps 与 annotation；账户恢复后还必须在包含
-该实现的同一提交或后继提交取得五个实际成功 job。
+这是 runner 分配前的外部账户阻断，不是产品步骤失败，也不能记为任一原生架构通过。账户恢复后
+必须在包含该实现的同一提交或后继提交取得五个实际成功 job，并核对日志中的两类架构证据。
