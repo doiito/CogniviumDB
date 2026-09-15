@@ -18,6 +18,8 @@ cognivium-types = { path = "../types" }
 [dev-dependencies]
 tempfile = "3.27.0"
 cognivium-index-artifact-local = { path = "../index-artifact-local" }
+cognivium-index-runtime = { path = "../index-runtime" }
+cognivium-testkit = { path = "../testkit" }
 
 [lints]
 workspace = true

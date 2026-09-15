@@ -44,6 +44,12 @@ degree/harmonic/Brandes手算、Jaccard手算、非法参数和deadline。provid
 build/activate、写入stale、health queue、maintenance重建、restart、backup/restore和构建前后Claim数量；HTTP用例
 覆盖system管理身份与tenant读取身份的真实路由。
 
+专项HDD工具`performance::persistent_graph_analytics_codec_profile`默认ignored，只接受显式
+`COGNIVIUM_GRAPH_ANALYTICS_HDD_ROOT`和create-new报告路径，拒绝`/tmp`、`/dev/shm`、tmpfs与ramfs。它以轮换顺序对
+Raw/LZ4/Zstandard分别执行30次受治理build、持久publish后的30次verified eager open、FullArtifact scrub、PageRank页和
+WCC页，记录P50/P95/P99、配对95%区间、artifact字节、runtime peak、进程I/O和结果摘要。1,000边持久工作盘smoke仅证明
+工具可运行且三codec结果摘要相同，不是规模性能证据，也不进入仓库报告。
+
 ## 未关闭门禁
 
 当前builder使用Engine固定State投影和eager artifact open，尚未完成超内存图的磁盘authority external build、分层

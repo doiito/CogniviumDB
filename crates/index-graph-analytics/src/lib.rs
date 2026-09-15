@@ -791,3 +791,6 @@ fn lock_error() -> StableError {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod performance;
