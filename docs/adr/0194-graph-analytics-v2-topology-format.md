@@ -48,7 +48,9 @@ direction forward=1、reverse=2，因此两个阶段整体字节单调；ordinal
 | 64 | 4 | Claim restart count |
 | 68 | 8 | first source-run record ordinal |
 | 76 | 8 | last source-run record ordinal |
-| 84 | 12 | reserved zero |
+| 84 | 2 | integer codec id |
+| 86 | 2 | integer codec version |
+| 88 | 8 | reserved zero |
 
 primary column 保存每个 group 的 primary ordinal，degree column 保存该页中 group slice 的边数，neighbor column 保存每条边
 的 neighbor ordinal。三列均使用可扩展 integer-codec registry 的 versioned representation；2.0 默认内置 FOR+bitpacking，
