@@ -5,9 +5,7 @@ use cognivium_common::Result;
 use super::limit;
 
 pub(super) fn bytes(count: usize, width: usize, message: &str) -> Result<u64> {
-    let value = count
-        .checked_mul(width)
-        .ok_or_else(|| limit(message))?;
+    let value = count.checked_mul(width).ok_or_else(|| limit(message))?;
     u64::try_from(value).map_err(|_| limit(message))
 }
 

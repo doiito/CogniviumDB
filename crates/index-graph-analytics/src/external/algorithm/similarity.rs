@@ -38,10 +38,7 @@ pub(crate) fn similarity(
     )?;
     let mut scores = allocate_scores(pair_count)?;
     let mut schedule = allocate_schedule(pair_count)?;
-    let base_bytes = add_bytes(
-        vector_bytes(&scores)?,
-        vector_bytes(&schedule)?,
-    )?;
+    let base_bytes = add_bytes(vector_bytes(&scores)?, vector_bytes(&schedule)?)?;
     ensure_scratch(base_bytes, budget.maximum_scratch_bytes)?;
     schedule.sort_unstable_by_key(|ordinal| {
         let pair = task.pairs[*ordinal as usize];
@@ -389,10 +386,7 @@ fn append_intersection(
             }
         }
     }
-    let actual = add_bytes(
-        add_bytes(fixed_bytes, row_bytes)?,
-        vector_bytes(output)?,
-    )?;
+    let actual = add_bytes(add_bytes(fixed_bytes, row_bytes)?, vector_bytes(output)?)?;
     ensure_scratch(actual, maximum_scratch_bytes)?;
     *scratch_peak = (*scratch_peak).max(actual);
     Ok(())

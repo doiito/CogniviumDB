@@ -6,10 +6,11 @@ use cognivium_graph_analytics_api::{
 };
 use cognivium_types::TenantId;
 
-pub(crate) mod pagerank;
-pub(crate) mod similarity;
+pub(crate) mod centrality;
 mod materialized;
+pub(crate) mod pagerank;
 mod scratch;
+pub(crate) mod similarity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DiskAlgorithmBudget {
@@ -365,13 +366,14 @@ mod tests {
 
     use cognivium_common::{Deadline, ResourceBudget};
     use cognivium_graph_analytics_api::{
-        AnalyticsOutput, AnalyticsRequest, GraphAnalyticsKernel, GraphProjection, GraphVertex,
-        Membership, PageRankConfig, ResultSinkReceipt, SeedWeight, SimilarityMetric,
+        AnalyticsOutput, AnalyticsRequest, CentralityMode, GraphAnalyticsKernel, GraphProjection,
+        GraphVertex, Membership, PageRankConfig, ResultSinkReceipt, SeedWeight, SimilarityMetric,
         SimilarityPair, SimilarityRequest, SimilarityResult,
     };
     use cognivium_graph_analytics_native::NativeGraphAnalytics;
     use cognivium_types::ResourceId;
 
+    use super::centrality::{CentralityTask, centrality};
     use super::pagerank::{IterativeAlgorithmReceipt, PageRankTask, page_rank};
     use super::similarity::{SimilarityTask, similarity};
     use super::*;
@@ -824,5 +826,75 @@ mod tests {
             .is_err()
         );
         assert!(scratch_rejected.similarities.is_empty());
+    }
+
+    #[test]
+    fn disk_bfs_centralities_match_exact_and_sampled_memory_oracles() {
+        let graph = graph();
+        let tenant = TenantId::parse("tenant-a").unwrap();
+        for (kind, mode, expected_sources) in [
+            (CentralityKind::HarmonicCloseness, CentralityMode::Exact, 4),
+            (CentralityKind::Betweenness, CentralityMode::Exact, 4),
+            (
+                CentralityKind::Betweenness,
+                CentralityMode::Sampled {
+                    sample_count: 2,
+                    seed: 99,
+                },
+                2,
+            ),
+        ] {
+            let (oracle, _) = oracle_scores(&graph, AnalyticsRequest::Centrality { kind, mode });
+            let mut sink = ScoreSink::default();
+            let receipt = centrality(
+                &graph,
+                CentralityTask {
+                    tenant: &tenant,
+                    range: GraphOrdinalRange::new(0, 3).unwrap(),
+                    job_id: "centrality",
+                    kind,
+                    mode,
+                },
+                &mut sink,
+                similarity_budget(256, 64 * 1024),
+            )
+            .unwrap();
+            assert_eq!(sink.rows, oracle);
+            assert_eq!(receipt.sources, expected_sources);
+            assert_eq!(receipt.work.output_rows, 4);
+            assert!(receipt.work.scratch_peak_bytes <= 64 * 1024);
+        }
+    }
+
+    #[test]
+    fn disk_bfs_centrality_scratch_gate_fails_before_output() {
+        let graph = graph();
+        let tenant = TenantId::parse("tenant-a").unwrap();
+        let task = CentralityTask {
+            tenant: &tenant,
+            range: GraphOrdinalRange::new(0, 3).unwrap(),
+            job_id: "centrality",
+            kind: CentralityKind::Betweenness,
+            mode: CentralityMode::Exact,
+        };
+        let mut baseline = ScoreSink::default();
+        let receipt = centrality(
+            &graph,
+            task,
+            &mut baseline,
+            similarity_budget(256, 64 * 1024),
+        )
+        .unwrap();
+        let mut rejected = ScoreSink::default();
+        assert!(
+            centrality(
+                &graph,
+                task,
+                &mut rejected,
+                similarity_budget(256, receipt.work.scratch_peak_bytes - 1),
+            )
+            .is_err()
+        );
+        assert!(rejected.rows.is_empty());
     }
 }

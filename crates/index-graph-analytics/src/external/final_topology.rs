@@ -531,9 +531,9 @@ mod tests {
     use std::io;
 
     use cognivium_graph_analytics_api::{
-        AdjacencySlice, AdjacencyVisitor, CentralityKind, GraphAccess, GraphDirection,
-        GraphOrdinalRange, GraphReadBudget, PageRankConfig, ResultSink, SimilarityMetric,
-        SimilarityPair,
+        AdjacencySlice, AdjacencyVisitor, CentralityKind, CentralityMode, GraphAccess,
+        GraphDirection, GraphOrdinalRange, GraphReadBudget, PageRankConfig, ResultSink,
+        SimilarityMetric, SimilarityPair,
     };
     use cognivium_index_api::ArtifactFileEmitter;
     use cognivium_page_codec::PageCodecKey;
@@ -919,6 +919,46 @@ mod tests {
                 })
                 .collect::<Vec<_>>(),
             vec![1.0, 0.0, 0.0]
+        );
+        let mut harmonic_records = Vec::new();
+        let mut append_harmonic = |record| {
+            harmonic_records.push(record);
+            Ok(())
+        };
+        let mut harmonic_sink =
+            StagingResultSink::new(StagingResultKind::Scores, 3, &mut append_harmonic).unwrap();
+        let harmonic_receipt = super::super::algorithm::centrality::centrality(
+            &range,
+            super::super::algorithm::centrality::CentralityTask {
+                tenant: &cognivium_types::TenantId::parse("tenant").unwrap(),
+                range: GraphOrdinalRange::new(0, 2).unwrap(),
+                job_id: "harmonic",
+                kind: CentralityKind::HarmonicCloseness,
+                mode: CentralityMode::Exact,
+            },
+            &mut harmonic_sink,
+            super::super::algorithm::DiskAlgorithmBudget {
+                graph: GraphReadBudget {
+                    maximum_io_units: 128,
+                    maximum_decoded_bytes: 4 * 1024 * 1024,
+                    maximum_edges: u64::from(count) + 1,
+                },
+                maximum_scratch_bytes: 32 * 1024,
+            },
+        )
+        .unwrap();
+        assert_eq!(harmonic_receipt.sources, 3);
+        assert_eq!(harmonic_sink.finish().unwrap().scores, 3);
+        drop(harmonic_sink);
+        assert_eq!(
+            harmonic_records
+                .iter()
+                .map(|record| {
+                    let fields = record.value_fields().unwrap();
+                    f64::from_bits(u64::from_le_bytes(fields[2].try_into().unwrap()))
+                })
+                .collect::<Vec<_>>(),
+            vec![0.5, 0.0, 0.0]
         );
         assert_eq!(
             range

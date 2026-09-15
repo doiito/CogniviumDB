@@ -296,13 +296,8 @@ impl TopologyRangeReader {
                     .checked_sub(total.file.records)
                     .ok_or_else(|| limit("topology sparse edge budget exhausted"))?,
             };
-            let receipt = self.scan_sparse_routes(
-                direction,
-                ordinals,
-                routes,
-                remaining,
-                visitor,
-            )?;
+            let receipt =
+                self.scan_sparse_routes(direction, ordinals, routes, remaining, visitor)?;
             total.file = total.file.checked_add(receipt.file)?;
             total.matched_edges = total
                 .matched_edges

@@ -57,6 +57,13 @@ similarity 结果流，输出恢复原请求的 pair 顺序和端点方向。
 similarity 与后续 frontier/Brandes 不允许各自复制实现。调用方显式选择方向列表以及是否把多重邻接规范化为集合；
 因此 similarity 去重，而 BFS/Brandes 保留多重边。
 
+Harmonic closeness 和 Brandes betweenness 使用分层有向 BFS。每层保留 frontier 的发现顺序，同时构造一份排序
+ordinal 交给 sparse outgoing 批读；页解码后再按发现顺序消费邻接，既保持 oracle 的队列、path 累加和 tie 顺序，
+又不把 HDD 读取退化为逐顶点随机 I/O。Harmonic 按 ordinal 累加可达距离的倒数。Brandes 保留多重边，依 BFS 遇到顺序
+记录 predecessor，再按 reverse discovery stack 回传 dependency；Sampled 使用固定 splitmix64 无放回 source 顺序和
+`tenant_vertices / sampled_sources` 缩放。Exact 启动前以 tenant vertex arrays、最坏 frontier 邻接、Brandes predecessor 与
+Vec capacity 增长上界证明 scratch；上界超限时不进行任何图读取或结果输出。
+
 ## 门禁
 
 单测覆盖零行流、类型错配、序号缺口、非有限数、负零、tenant 越界、少发/多发、未结束 finish、poison 后重试和计数溢出。
