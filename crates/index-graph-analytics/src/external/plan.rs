@@ -10,6 +10,7 @@ const RUN_RECORD_OWNERSHIP_BYTES: u64 = 200;
 const AUXILIARY_RECORD_OWNERSHIP_BYTES: u64 = 128;
 const FILE_ENVELOPE_BYTES: u64 = 1024 * 1024;
 const METADATA_BOUND_BYTES: u64 = 16 * 1024 * 1024;
+const CONTROL_FILE_COUNT: u64 = 2;
 const RESULT_ROW_BOUND_BYTES: u64 = 96;
 const TOPOLOGY_EDGE_BOUND_BYTES: u64 = 32;
 const MAX_RUN_RECORD_BOUND_BYTES: u64 = 32 * 1024;
@@ -118,11 +119,17 @@ fn plan_from(
     projection: PlanningProjection,
 ) -> Result<ExternalBuildPlan> {
     let policy = config.external;
+    let page = u64::from(config.analytics.page_bytes);
     if projection.primary_record > policy.run_memory_bytes
         || projection.auxiliary_record > policy.run_memory_bytes
         || projection.primary_batch > policy.run_memory_bytes
     {
         return Err(limit("one graph expansion batch exceeds run memory"));
+    }
+    if projection.primary_record > page || projection.auxiliary_record > page {
+        return Err(limit(
+            "one graph run record exceeds the configured page payload",
+        ));
     }
     let primary_charge = stream_charge(
         projection.primary_payload,
@@ -173,7 +180,7 @@ fn plan_from(
         vertex_bytes,
         topology_bytes,
         result_bytes,
-        METADATA_BOUND_BYTES,
+        mul(METADATA_BOUND_BYTES, CONTROL_FILE_COUNT)?,
         mul(FILE_ENVELOPE_BYTES, u64::from(FINAL_FILE_COUNT))?,
     ]
     .into_iter()
@@ -188,7 +195,6 @@ fn plan_from(
         .and_then(|value| value.checked_add(12))
         .ok_or_else(|| limit("graph scratch entry plan overflow"))?;
 
-    let page = u64::from(config.analytics.page_bytes);
     let extent = u64::from(config.layout.maximum_extent_bytes);
     let largest_record = projection
         .primary_record
@@ -378,5 +384,35 @@ mod tests {
             maximum_text_bytes: 0,
         };
         assert!(build_plan(&config, b"config", overflow).is_err());
+    }
+
+    #[test]
+    fn run_record_must_fit_one_crc_and_codec_page_before_build() {
+        let config = PagedAnalyticsConfig::default();
+        let source = source(1, 1_000);
+        let provider = ProviderId::parse("builtin.graph.analytics.paged").unwrap();
+        let digest = Digest::blake3(b"config");
+        let oversized = u64::from(config.analytics.page_bytes) + 1;
+        let projection = ExternalBuildProjection {
+            provider: provider.clone(),
+            config_digest: digest.clone(),
+            source_snapshot: source.snapshot,
+            source_records: 1,
+            source_bytes: 1_000,
+            maximum_primary_records: 3,
+            maximum_primary_payload_bytes: oversized * 3,
+            maximum_primary_record_bytes: oversized,
+            maximum_primary_batch_memory_bytes: oversized * 6,
+            maximum_auxiliary_records: 4,
+            maximum_auxiliary_payload_bytes: oversized * 4,
+            maximum_auxiliary_record_bytes: oversized,
+            projection_digest: Digest::blake3(b"projection"),
+        };
+        assert_eq!(
+            build_profiled_plan(&config, b"config", source, &projection, &provider, &digest,)
+                .unwrap_err()
+                .code,
+            "GRAPH_ANALYTICS_LIMIT"
+        );
     }
 }
