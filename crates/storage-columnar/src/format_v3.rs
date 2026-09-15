@@ -68,6 +68,8 @@ mod metadata_bench;
 #[cfg(test)]
 mod typed_bench_support;
 #[cfg(test)]
+mod typed_coalescing_bench;
+#[cfg(test)]
 mod typed_extent_bench;
 #[cfg(test)]
 mod typed_predicate_bench;

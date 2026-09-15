@@ -9,7 +9,7 @@ use crate::source::{
 
 /// A deliberately small first threshold. Larger extents require physical-HDD
 /// evidence because they trade fewer seeks for extra bytes and memory.
-pub(super) const MAX_COALESCED_TYPED_PACK_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_COALESCED_TYPED_PACK_BYTES: usize = 64 * 1024;
 
 pub(super) fn read_coalesced_pack<'a>(
     source: &'a dyn ByteSource,

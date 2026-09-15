@@ -27,6 +27,8 @@ pub(crate) use format::{
     projection_directory_prefix_len, projection_pack_decode_memory_bound,
 };
 pub(crate) use read::{read_physical_column, validate_selection};
+#[cfg(test)]
+pub(crate) use read_strategy::MAX_COALESCED_TYPED_PACK_BYTES;
 pub(crate) use scan::scan_physical_predicate;
 pub(crate) use statistics::{
     ProjectionStatisticsSource, decode_projection_statistics, encode_projection_statistics,
