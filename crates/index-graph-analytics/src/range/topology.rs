@@ -248,6 +248,70 @@ impl TopologyRangeReader {
         )
     }
 
+    pub(crate) fn scan_sparse(
+        &self,
+        direction: Direction,
+        ordinals: &[u32],
+        budget: TopologyReadBudget,
+        visitor: &mut dyn TopologyAdjacencyVisitor,
+    ) -> Result<TopologyReadReceipt> {
+        let budget = budget.validate()?;
+        if ordinals
+            .iter()
+            .any(|ordinal| u64::from(*ordinal) >= self.root.vertices)
+            || ordinals.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(corrupt(
+                "topology sparse ordinals must be unique, increasing and in range",
+            ));
+        }
+        let mut route_indexes = Vec::new();
+        for ordinal in ordinals {
+            for index in self.root.route_range(direction, *ordinal) {
+                if route_indexes.last().copied() != Some(index) {
+                    route_indexes
+                        .try_reserve_exact(1)
+                        .map_err(|_| limit("topology sparse route allocation failed"))?;
+                    route_indexes.push(index);
+                    if route_indexes.len() as u64 > budget.maximum_pages {
+                        return Err(limit("topology sparse scan exceeds page budget"));
+                    }
+                }
+            }
+        }
+        let mut total = TopologyReadReceipt::default();
+        for run in contiguous_runs(&route_indexes) {
+            let routes = &self.root.routes[run];
+            let remaining = TopologyReadBudget {
+                maximum_pages: budget
+                    .maximum_pages
+                    .checked_sub(total.file.checked_pages)
+                    .ok_or_else(|| limit("topology sparse page budget exhausted"))?,
+                maximum_decoded_bytes: budget
+                    .maximum_decoded_bytes
+                    .checked_sub(total.file.decoded_page_bytes)
+                    .ok_or_else(|| limit("topology sparse byte budget exhausted"))?,
+                maximum_edges: budget
+                    .maximum_edges
+                    .checked_sub(total.file.records)
+                    .ok_or_else(|| limit("topology sparse edge budget exhausted"))?,
+            };
+            let receipt = self.scan_sparse_routes(
+                direction,
+                ordinals,
+                routes,
+                remaining,
+                visitor,
+            )?;
+            total.file = total.file.checked_add(receipt.file)?;
+            total.matched_edges = total
+                .matched_edges
+                .checked_add(receipt.matched_edges)
+                .ok_or_else(|| limit("topology sparse matched edge count overflow"))?;
+        }
+        Ok(total)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn scan_routes(
         &self,
@@ -291,6 +355,61 @@ impl TopologyRangeReader {
             matched_edges: pages.visited_edges,
         })
     }
+
+    fn scan_sparse_routes(
+        &self,
+        direction: Direction,
+        ordinals: &[u32],
+        routes: &[TopologyRoute],
+        budget: TopologyReadBudget,
+        visitor: &mut dyn TopologyAdjacencyVisitor,
+    ) -> Result<TopologyReadReceipt> {
+        let physical = physical_routes(routes);
+        let mut pages = SparseDirectionVisitor {
+            direction,
+            ordinals,
+            vertices: self.root.vertices,
+            page_bytes: self.file.header.spec.page_payload_bytes,
+            integers: &self.integers,
+            routes,
+            next_route: 0,
+            maximum_edges: budget.maximum_edges,
+            decoded_edges: 0,
+            visited_edges: 0,
+            visitor,
+        };
+        let file = self.file.read_data_routes(
+            self.codecs.clone(),
+            self.extent_bytes,
+            &physical,
+            budget.maximum_pages,
+            budget.maximum_decoded_bytes,
+            &mut pages,
+        )?;
+        if pages.next_route != routes.len() || pages.decoded_edges != file.records {
+            return Err(corrupt(
+                "topology sparse scan differs from routed page totals",
+            ));
+        }
+        Ok(TopologyReadReceipt {
+            file,
+            matched_edges: pages.visited_edges,
+        })
+    }
+}
+
+fn contiguous_runs(indexes: &[usize]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut cursor = 0_usize;
+    std::iter::from_fn(move || {
+        let first = *indexes.get(cursor)?;
+        let mut last = first;
+        cursor += 1;
+        while indexes.get(cursor).copied() == last.checked_add(1) {
+            last += 1;
+            cursor += 1;
+        }
+        Some(first..last + 1)
+    })
 }
 
 fn physical_routes(routes: &[TopologyRoute]) -> Vec<PageReadRoute> {
@@ -487,6 +606,75 @@ impl DecodedPageVisitor for DirectionVisitor<'_> {
                     .visited_edges
                     .checked_add(u64::from(*degree))
                     .ok_or_else(|| limit("topology matched range edge count overflow"))?;
+                self.visitor.visit(
+                    *primary,
+                    &page.neighbors[cursor..end],
+                    group == 0 && page.shape.continues_from_previous,
+                    group + 1 == page.primaries.len() && page.shape.continues_to_next,
+                )?;
+            }
+            cursor = end;
+        }
+        self.next_route += 1;
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct SparseDirectionVisitor<'a> {
+    direction: Direction,
+    ordinals: &'a [u32],
+    vertices: u64,
+    page_bytes: u32,
+    integers: &'a IntegerCodecRegistry,
+    routes: &'a [TopologyRoute],
+    next_route: usize,
+    maximum_edges: u64,
+    decoded_edges: u64,
+    visited_edges: u64,
+    visitor: &'a mut dyn TopologyAdjacencyVisitor,
+}
+
+impl DecodedPageVisitor for SparseDirectionVisitor<'_> {
+    fn visit(&mut self, header: PageHeader, decoded: &[u8]) -> Result<()> {
+        let route = self
+            .routes
+            .get(self.next_route)
+            .ok_or_else(|| corrupt("topology sparse scan received an unexpected page"))?;
+        let page = decode_adjacency_page(decoded, self.vertices, self.integers, self.page_bytes)?;
+        let first_neighbor = *page
+            .neighbors
+            .first()
+            .ok_or_else(|| corrupt("decoded adjacency page has no first neighbor"))?;
+        let last_neighbor = *page
+            .neighbors
+            .last()
+            .ok_or_else(|| corrupt("decoded adjacency page has no last neighbor"))?;
+        validate_route_page(
+            header,
+            route,
+            page.shape,
+            self.direction,
+            first_neighbor,
+            last_neighbor,
+        )?;
+        self.decoded_edges = self
+            .decoded_edges
+            .checked_add(u64::from(page.shape.edge_count))
+            .ok_or_else(|| limit("topology sparse decoded edge count overflow"))?;
+        if self.decoded_edges > self.maximum_edges {
+            return Err(limit("topology sparse scan exceeds edge budget"));
+        }
+        let mut cursor = 0_usize;
+        for (group, (primary, degree)) in page.primaries.iter().zip(&page.degrees).enumerate() {
+            let end = cursor
+                .checked_add(*degree as usize)
+                .ok_or_else(|| corrupt("topology sparse adjacency range overflow"))?;
+            if self.ordinals.binary_search(primary).is_ok() {
+                self.visited_edges = self
+                    .visited_edges
+                    .checked_add(u64::from(*degree))
+                    .ok_or_else(|| limit("topology sparse matched edge count overflow"))?;
                 self.visitor.visit(
                     *primary,
                     &page.neighbors[cursor..end],

@@ -65,6 +65,37 @@ impl GraphAccess for TopologyRangeReader {
             receipt: map_receipt(receipt, slices),
         })
     }
+
+    fn scan_neighbors(
+        &self,
+        direction: GraphDirection,
+        range: GraphOrdinalRange,
+        ordinals: &[u32],
+        budget: GraphReadBudget,
+        visitor: &mut dyn AdjacencyVisitor,
+    ) -> Result<GraphReadReceipt> {
+        let budget = budget.validate()?;
+        validate_range(self, range)?;
+        if ordinals.iter().any(|ordinal| !range.contains(*ordinal))
+            || ordinals.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(invalid(
+                "graph neighbor ordinals must be unique, increasing and inside the range",
+            ));
+        }
+        let mut adapter = AccessVisitor {
+            range,
+            slices: 0,
+            visitor,
+        };
+        let receipt = self.scan_sparse(
+            map_direction(direction),
+            ordinals,
+            map_budget(budget),
+            &mut adapter,
+        )?;
+        Ok(map_receipt(receipt, adapter.slices))
+    }
 }
 
 #[derive(Debug)]

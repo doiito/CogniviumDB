@@ -745,6 +745,30 @@ mod tests {
         assert_eq!(graph_scan.edges, u64::from(count));
         assert_eq!(graph_scan.slices, graph_receipt.adjacency_slices);
         assert_eq!(graph_receipt.matched_edges, u64::from(count));
+        let mut sparse_scan = AccessCollect::default();
+        let sparse_receipt = range
+            .scan_neighbors(
+                GraphDirection::Outgoing,
+                GraphOrdinalRange::new(0, 2).unwrap(),
+                &[0, 2],
+                graph_budget,
+                &mut sparse_scan,
+            )
+            .unwrap();
+        assert_eq!(sparse_scan.edges, u64::from(count));
+        assert_eq!(sparse_receipt.matched_edges, u64::from(count));
+        assert!(sparse_receipt.backend_reads < sparse_receipt.checked_io_units);
+        assert!(
+            range
+                .scan_neighbors(
+                    GraphDirection::Outgoing,
+                    GraphOrdinalRange::new(0, 2).unwrap(),
+                    &[0, 0],
+                    graph_budget,
+                    &mut AccessCollect::default(),
+                )
+                .is_err()
+        );
         let mut result_records = Vec::new();
         let mut append = |record| {
             result_records.push(record);

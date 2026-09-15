@@ -108,6 +108,15 @@ pub trait GraphAccess: Debug + Send + Sync {
         ordinal: u32,
         budget: GraphReadBudget,
     ) -> Result<GraphNeighborBatch>;
+
+    fn scan_neighbors(
+        &self,
+        direction: GraphDirection,
+        range: GraphOrdinalRange,
+        ordinals: &[u32],
+        budget: GraphReadBudget,
+        visitor: &mut dyn AdjacencyVisitor,
+    ) -> Result<GraphReadReceipt>;
 }
 
 impl GraphAccess for GraphProjection {
@@ -169,6 +178,36 @@ impl GraphAccess for GraphProjection {
             receipt,
         })
     }
+
+    fn scan_neighbors(
+        &self,
+        direction: GraphDirection,
+        range: GraphOrdinalRange,
+        ordinals: &[u32],
+        budget: GraphReadBudget,
+        visitor: &mut dyn AdjacencyVisitor,
+    ) -> Result<GraphReadReceipt> {
+        let budget = budget.validate()?;
+        validate_range(self, range)?;
+        validate_ordinals(range, ordinals)?;
+        let mut receipt = GraphReadReceipt::default();
+        for primary in ordinals {
+            let neighbors = adjacency(self, direction, *primary)?;
+            validate_neighbors(neighbors, range)?;
+            if neighbors.is_empty() {
+                continue;
+            }
+            charge_neighbors(&mut receipt, neighbors.len(), budget)?;
+            receipt.adjacency_slices = add(receipt.adjacency_slices, 1)?;
+            visitor.visit(AdjacencySlice {
+                primary: *primary,
+                neighbors,
+                continues_from_previous: false,
+                continues_to_next: false,
+            })?;
+        }
+        Ok(receipt)
+    }
 }
 
 fn adjacency(graph: &GraphProjection, direction: GraphDirection, ordinal: u32) -> Result<&[u32]> {
@@ -189,6 +228,17 @@ fn validate_range(graph: &GraphProjection, range: GraphOrdinalRange) -> Result<(
 fn validate_neighbors(neighbors: &[u32], range: GraphOrdinalRange) -> Result<()> {
     if neighbors.iter().any(|neighbor| !range.contains(*neighbor)) {
         return Err(invalid("graph edge crosses the tenant ordinal range"));
+    }
+    Ok(())
+}
+
+fn validate_ordinals(range: GraphOrdinalRange, ordinals: &[u32]) -> Result<()> {
+    if ordinals.iter().any(|ordinal| !range.contains(*ordinal))
+        || ordinals.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err(invalid(
+            "graph neighbor ordinals must be unique, increasing and inside the range",
+        ));
     }
     Ok(())
 }
@@ -294,6 +344,19 @@ mod tests {
                 .neighbors,
             vec![0]
         );
+
+        let mut sparse = Collect::default();
+        let receipt = graph
+            .scan_neighbors(
+                GraphDirection::Outgoing,
+                GraphOrdinalRange::new(0, 3).unwrap(),
+                &[0, 1, 3],
+                budget(1),
+                &mut sparse,
+            )
+            .unwrap();
+        assert_eq!(sparse.0, vec![(0, vec![1])]);
+        assert_eq!(receipt.matched_edges, 1);
     }
 
     #[test]
@@ -323,6 +386,17 @@ mod tests {
                         maximum_decoded_bytes: 3,
                         ..budget(1)
                     },
+                    &mut Collect::default(),
+                )
+                .is_err()
+        );
+        assert!(
+            graph
+                .scan_neighbors(
+                    GraphDirection::Outgoing,
+                    GraphOrdinalRange::new(0, 3).unwrap(),
+                    &[1, 1],
+                    budget(1),
                     &mut Collect::default(),
                 )
                 .is_err()

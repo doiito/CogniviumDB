@@ -24,6 +24,13 @@
 `GraphAccess::scan(direction, range, budget, visitor)` 依 primary 顺序访问整个 range。`neighbors` 是显式受限的随机访问便利方法，
 返回一个 ordinal 的完整有序邻接；不得在全图算法中逐顶点调用它代替顺扫。
 
+`scan_neighbors(direction, range, ordinals, budget, visitor)` 是稀疏批量边界：`ordinals` 必须在 tenant range
+内严格递增且去重，空集合允许零 I/O 返回。它只回调非空邻接，空度数由调用方从请求集合推知；同一
+primary 跨页时仍以 continuation slice 交付。HDD 实现将命中 route 去重并分成连续物理 run，每个 run 只建立一个
+extent reader，因此相邻请求共享页与合并后端 read，同时不会为跨度很大的稀疏请求解码中间所有页。收据的 decoded
+工作包含命中页内未请求的 group，matched 只包含请求
+ordinal。该方法使用借用 slice，不在 SPI 内构造无上限的 `Vec<Vec<u32>>`。
+
 ## 收据与错误
 
 `GraphReadReceipt` 记录 adjacency slices、matched edges、checked I/O units、decoded bytes、backend reads 与 backend bytes，并提供
@@ -45,8 +52,9 @@ ADR-0195 的 extent reader 和 Claim-free integer-column decoder。首尾共享�
 
 ## 性能与门禁
 
-全图或逐租户迭代算法只能使用 `scan`，从而每个方向每轮形成少量连续 HDD extent；`neighbors` 只用于受限 similarity pair、
-frontier 或诊断。接口不承诺并行顺序，算法必须通过显式调度器决定并发，防止多个顺扫在单块 HDD 上互相打散。
+全图或逐租户迭代算法只能使用 `scan`，从而每个方向每轮形成少量连续 HDD extent；`neighbors` 只用于单点
+frontier 或诊断，多 similarity pair 必须先分组去重再使用 `scan_neighbors`。接口不承诺并行顺序，算法必须通过
+显式调度器决定并发，防止多个顺扫在单块 HDD 上互相打散。
 
 合同测试用同一自环、多重边、孤点和双租户图对比内存/HDD 两个实现的 slice 展平结果、degree 和收据；覆盖首尾 range、空度数、
 跨页 continuation、跨 tenant edge 拒绝、三个预算的精确边界和 visitor 中止。x86_64/ARM64 执行相同 API suite；持久磁盘报告
