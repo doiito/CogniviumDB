@@ -48,19 +48,19 @@ impl Database {
         let mut last_commit_seq = None;
         let mut last_processed = None;
         let mut deadline_exhausted = false;
-        for candidate in &page.candidates {
+        let batch_size = super::batch::maximum_batch_size(self.config.storage.max_batch_rows)?;
+        for candidates in page.candidates.chunks(batch_size) {
             if started.elapsed() >= deadline {
                 deadline_exhausted = true;
                 break;
             }
-            match self.expire_observation_candidate(tenant, cutoff, candidate)? {
-                Some(commit_seq) => {
-                    reaped = reaped.saturating_add(1);
-                    last_commit_seq = Some(commit_seq);
-                }
-                None => concurrent_skips = concurrent_skips.saturating_add(1),
+            let outcome = self.expire_observation_candidates(tenant, cutoff, candidates)?;
+            reaped = reaped.saturating_add(outcome.reaped);
+            concurrent_skips = concurrent_skips.saturating_add(outcome.concurrent_skips);
+            if outcome.commit_seq.is_some() {
+                last_commit_seq = outcome.commit_seq;
             }
-            last_processed = Some(candidate.key.clone());
+            last_processed = candidates.last().map(|candidate| candidate.key.clone());
         }
         let next_after = if deadline_exhausted {
             last_processed.or_else(|| {
@@ -108,12 +108,24 @@ impl Database {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn expire_observation_candidate(
         &self,
         tenant: &str,
         cutoff: TimestampMillis,
         candidate: &ExpiryCandidate,
     ) -> Result<Option<u64>> {
+        Ok(self
+            .expire_observation_candidates(tenant, cutoff, std::slice::from_ref(candidate))?
+            .commit_seq)
+    }
+
+    pub(super) fn expire_observation_candidates(
+        &self,
+        tenant: &str,
+        cutoff: TimestampMillis,
+        candidates: &[ExpiryCandidate],
+    ) -> Result<ExpiryBatchOutcome> {
         let _commit_guard = self.lock_commit()?;
         let state = self.state.read().map_err(lock_error)?;
         let head = state.commit_seq;
@@ -124,31 +136,65 @@ impl Database {
         }
         let authority =
             authority::AuthorityRepository::capture_authority(&self.storage, head, head)?;
-        let previous = match authority.observation(tenant, &candidate.observation_id) {
-            Ok(previous) => previous,
-            Err(Error::NotFound) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let matches = previous.commit_seq == candidate.expected_commit_seq
-            && previous.status == candidate.expected_status
-            && previous.quarantine.as_ref().is_some_and(|quarantine| {
-                quarantine.expires_at == candidate.expected_expires_at
-                    && quarantine.policy_version == candidate.expected_policy_version
-                    && quarantine.expires_at <= cutoff
-            });
-        if !matches {
-            return Ok(None);
+        let mut transitions = Vec::new();
+        transitions
+            .try_reserve_exact(candidates.len())
+            .map_err(|_| Error::Backpressure {
+                code: "OBSERVATION_EXPIRY_MEMORY".into(),
+                message: "observation expiry batch allocation failed".into(),
+            })?;
+        let mut concurrent_skips = 0usize;
+        for candidate in candidates {
+            let previous = match authority.observation(tenant, &candidate.observation_id) {
+                Ok(previous) => previous,
+                Err(Error::NotFound) => {
+                    concurrent_skips = concurrent_skips.saturating_add(1);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let matches = previous.commit_seq == candidate.expected_commit_seq
+                && previous.status == candidate.expected_status
+                && previous.quarantine.as_ref().is_some_and(|quarantine| {
+                    quarantine.expires_at == candidate.expected_expires_at
+                        && quarantine.policy_version == candidate.expected_policy_version
+                        && quarantine.expires_at <= cutoff
+                });
+            if matches {
+                transitions.push(ObservationExpiryTransition {
+                    observation_id: candidate.observation_id.clone(),
+                    expected_commit_seq: candidate.expected_commit_seq,
+                    expected_status: candidate.expected_status,
+                    expected_expires_at: candidate.expected_expires_at,
+                    expected_policy_version: candidate.expected_policy_version,
+                });
+            } else {
+                concurrent_skips = concurrent_skips.saturating_add(1);
+            }
         }
+        if transitions.is_empty() {
+            return Ok(ExpiryBatchOutcome {
+                reaped: 0,
+                concurrent_skips,
+                commit_seq: None,
+            });
+        }
+        transitions.sort_by(|left, right| left.observation_id.cmp(&right.observation_id));
+        super::batch::validate_batch_shape(cutoff, &transitions)?;
         let seq = next_sequence(&state)?;
         drop(state);
-        let now = now_millis();
-        let idempotency_key = expiry_idempotency_key(tenant, candidate);
+        let now = now_millis().max(cutoff);
+        let batch_id = super::batch::batch_resource_id(tenant, cutoff, &transitions)?;
+        let idempotency_key = expiry_batch_idempotency_key(tenant, cutoff, &transitions);
         let audit = AuditEvent {
             id: resource_id(tenant, "audit"),
             tenant_id: tenant.into(),
-            action: "knowledge.observation.expire".into(),
+            action: "knowledge.observation.batch_expire".into(),
             subject: "observation-ttl-reaper".into(),
-            object_ids: vec![candidate.observation_id.clone()],
+            object_ids: transitions
+                .iter()
+                .map(|transition| transition.observation_id.clone())
+                .collect(),
             outcome: "expired".into(),
             timestamp: now,
             commit_seq: seq,
@@ -156,8 +202,8 @@ impl Database {
         let outbox = OutboxEvent {
             id: resource_id(tenant, "outbox"),
             tenant_id: tenant.into(),
-            event_type: "observation.expired".into(),
-            aggregate_id: candidate.observation_id.clone(),
+            event_type: "observation.batch_expired".into(),
+            aggregate_id: batch_id,
             commit_seq: seq,
             created_at: now,
         };
@@ -167,12 +213,9 @@ impl Database {
             committed_at: now,
             tenant_id: tenant.into(),
             idempotency_key,
-            operation: ManagementOperation::ExpireObservation {
-                observation_id: candidate.observation_id.clone(),
-                expected_commit_seq: candidate.expected_commit_seq,
-                expected_status: candidate.expected_status,
-                expected_expires_at: candidate.expected_expires_at,
-                expected_policy_version: candidate.expected_policy_version,
+            operation: ManagementOperation::ExpireObservationBatch {
+                cutoff,
+                transitions: transitions.clone(),
             },
             audit: audit.clone(),
             outbox,
@@ -189,8 +232,18 @@ impl Database {
         if index_sync_failed || retention_sync_failed {
             self.metrics.ready.store(false, Ordering::Release);
         }
-        Ok(Some(seq))
+        Ok(ExpiryBatchOutcome {
+            reaped: transitions.len(),
+            concurrent_skips,
+            commit_seq: Some(seq),
+        })
     }
+}
+
+pub(super) struct ExpiryBatchOutcome {
+    pub(super) reaped: usize,
+    pub(super) concurrent_skips: usize,
+    pub(super) commit_seq: Option<u64>,
 }
 
 fn increment(counter: &AtomicU64, value: u64) {
@@ -199,14 +252,34 @@ fn increment(counter: &AtomicU64, value: u64) {
     });
 }
 
-fn expiry_idempotency_key(tenant: &str, candidate: &ExpiryCandidate) -> String {
+fn expiry_batch_idempotency_key(
+    tenant: &str,
+    cutoff: TimestampMillis,
+    transitions: &[ObservationExpiryTransition],
+) -> String {
     let mut hasher = blake3::Hasher::new();
-    for value in [tenant.as_bytes(), candidate.observation_id.as_bytes()] {
-        hasher.update(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_le_bytes());
-        hasher.update(value);
+    hasher.update(b"cognivium.observation.expiry.batch.idempotency.v1\0");
+    hasher.update(
+        &u64::try_from(tenant.len())
+            .unwrap_or(u64::MAX)
+            .to_le_bytes(),
+    );
+    hasher.update(tenant.as_bytes());
+    hasher.update(&cutoff.to_le_bytes());
+    for transition in transitions {
+        let id = transition.observation_id.as_bytes();
+        hasher.update(&u64::try_from(id.len()).unwrap_or(u64::MAX).to_le_bytes());
+        hasher.update(id);
+        hasher.update(&transition.expected_commit_seq.to_le_bytes());
+        hasher.update(&transition.expected_expires_at.to_le_bytes());
+        hasher.update(&transition.expected_policy_version.to_le_bytes());
+        hasher.update(&[match transition.expected_status {
+            ObservationStatus::Committed => 0,
+            ObservationStatus::ReviewRequired => 1,
+            ObservationStatus::Rejected => 2,
+            ObservationStatus::Expired => 3,
+        }]);
     }
-    hasher.update(&candidate.expected_commit_seq.to_le_bytes());
-    hasher.update(&candidate.expected_expires_at.to_le_bytes());
     format!(
         "{INTERNAL_IDEMPOTENCY_PREFIX}{}",
         hasher.finalize().to_hex()

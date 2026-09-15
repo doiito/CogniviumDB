@@ -123,7 +123,7 @@ fn persistent_schedule_pages_expires_and_recovers_without_touching_claims() {
             .delivery
             .outbox
             .iter()
-            .filter(|event| event.event_type == "observation.expired")
+            .filter(|event| event.event_type == "observation.batch_expired")
             .count(),
         2
     );
@@ -168,6 +168,125 @@ fn persistent_schedule_pages_expires_and_recovers_without_touching_claims() {
             .unwrap()
             .len(),
         1
+    );
+}
+
+#[test]
+fn due_page_is_committed_as_one_bounded_atomic_batch() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(short_ttl_config(directory.path())).unwrap();
+    let mut ids = Vec::new();
+    let mut expiry = i64::MIN;
+    for ordinal in 0..3 {
+        let response = db
+            .ingest("tenant", &format!("batch-{ordinal}"), input(0.7, None))
+            .unwrap();
+        let observation = db
+            .state
+            .read()
+            .unwrap()
+            .knowledge
+            .observations
+            .get(&response.external_observation_id)
+            .unwrap()
+            .clone();
+        expiry = expiry.max(observation.quarantine.unwrap().expires_at);
+        ids.push(response.external_observation_id);
+    }
+    wait_until(expiry);
+    let result = db
+        .reap_expired_observations(
+            "tenant",
+            &ObservationQuarantineReapRequest {
+                cutoff: Some(expiry),
+                max_items: 3,
+                ..ObservationQuarantineReapRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (result.scanned, result.reaped, result.concurrent_skips),
+        (3, 3, 0)
+    );
+    assert_eq!(result.last_commit_seq, Some(4));
+    let state = db.state.read().unwrap();
+    assert!(ids.iter().all(|id| {
+        state
+            .knowledge
+            .observations
+            .get(id)
+            .is_some_and(|observation| observation.status == ObservationStatus::Expired)
+    }));
+    let audit = state.delivery.audits.last().unwrap();
+    assert_eq!(audit.action, "knowledge.observation.batch_expire");
+    assert_eq!(audit.object_ids.len(), 3);
+    assert!(audit.object_ids.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(
+        state.delivery.outbox.last().unwrap().event_type,
+        "observation.batch_expired"
+    );
+}
+
+#[test]
+fn stale_member_is_filtered_without_blocking_the_rest_of_the_batch() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(short_ttl_config(directory.path())).unwrap();
+    let first = db.ingest("tenant", "first", input(0.7, None)).unwrap();
+    let second = db.ingest("tenant", "second", input(0.7, None)).unwrap();
+    let expiry = db
+        .state
+        .read()
+        .unwrap()
+        .knowledge
+        .observations
+        .values()
+        .map(|observation| observation.quarantine.as_ref().unwrap().expires_at)
+        .max()
+        .unwrap();
+    wait_until(expiry);
+    let request = ObservationQuarantineReapRequest {
+        cutoff: Some(expiry),
+        max_items: 2,
+        ..ObservationQuarantineReapRequest::default()
+    };
+    let page = db
+        .select_observation_expiry_candidates("tenant", expiry, None, &request)
+        .unwrap();
+    assert_eq!(page.candidates.len(), 2);
+    db.promote(
+        "tenant",
+        &first.external_observation_id,
+        "promote-first",
+        &PromotionRequest {
+            expected_commit_seq: first.commit_seq,
+            reviewer: "reviewer".into(),
+            reason: "accepted".into(),
+        },
+    )
+    .unwrap();
+    let outcome = db
+        .expire_observation_candidates("tenant", expiry, &page.candidates)
+        .unwrap();
+    assert_eq!((outcome.reaped, outcome.concurrent_skips), (1, 1));
+    assert_eq!(outcome.commit_seq, Some(4));
+    let state = db.state.read().unwrap();
+    assert_eq!(
+        state
+            .knowledge
+            .observations
+            .get(&first.external_observation_id)
+            .unwrap()
+            .status,
+        ObservationStatus::Committed
+    );
+    assert_eq!(
+        state
+            .knowledge
+            .observations
+            .get(&second.external_observation_id)
+            .unwrap()
+            .status,
+        ObservationStatus::Expired
     );
 }
 
@@ -342,4 +461,108 @@ fn schedule_payload_and_key_tampering_fail_closed() {
     )
     .unwrap();
     assert!(super::format::decode(&corrupt_key).is_err());
+}
+
+#[test]
+fn batch_validation_is_bounded_and_envelope_tampering_fails_closed() {
+    let transitions = vec![
+        ObservationExpiryTransition {
+            observation_id: "observation-a".into(),
+            expected_commit_seq: 1,
+            expected_status: ObservationStatus::ReviewRequired,
+            expected_expires_at: 10,
+            expected_policy_version: 1,
+        },
+        ObservationExpiryTransition {
+            observation_id: "observation-b".into(),
+            expected_commit_seq: 2,
+            expected_status: ObservationStatus::Rejected,
+            expected_expires_at: 11,
+            expected_policy_version: 1,
+        },
+    ];
+    super::batch::validate_batch_shape(11, &transitions).unwrap();
+    let mut reversed = transitions.clone();
+    reversed.reverse();
+    assert!(super::batch::validate_batch_shape(11, &reversed).is_err());
+    assert!(super::batch::validate_batch_shape(9, &transitions).is_err());
+    assert_eq!(super::batch::maximum_batch_size(770).unwrap(), 256);
+    assert_eq!(super::batch::maximum_batch_size(302).unwrap(), 100);
+    assert!(super::batch::maximum_batch_size(4).is_err());
+
+    let batch_id = super::batch::batch_resource_id("tenant", 11, &transitions).unwrap();
+    let mut record = ManagementRecord {
+        format_version: 1,
+        commit_seq: 3,
+        committed_at: 11,
+        tenant_id: "tenant".into(),
+        idempotency_key: format!("{}fixture", super::internal_idempotency_prefix()),
+        operation: ManagementOperation::ExpireObservationBatch {
+            cutoff: 11,
+            transitions: transitions.clone(),
+        },
+        audit: AuditEvent {
+            id: "audit".into(),
+            tenant_id: "tenant".into(),
+            action: "knowledge.observation.batch_expire".into(),
+            subject: "observation-ttl-reaper".into(),
+            object_ids: vec!["observation-a".into(), "observation-b".into()],
+            outcome: "expired".into(),
+            timestamp: 11,
+            commit_seq: 3,
+        },
+        outbox: OutboxEvent {
+            id: "outbox".into(),
+            tenant_id: "tenant".into(),
+            event_type: "observation.batch_expired".into(),
+            aggregate_id: batch_id,
+            commit_seq: 3,
+            created_at: 11,
+        },
+    };
+    super::batch::validate_batch_envelope(&record).unwrap();
+    record.outbox.event_type = "observation.expired".into();
+    assert!(super::batch::validate_batch_envelope(&record).is_err());
+}
+
+#[test]
+fn batch_state_apply_prevalidates_every_member_before_mutation() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(short_ttl_config(directory.path())).unwrap();
+    db.ingest("tenant", "atomic-a", input(0.7, None)).unwrap();
+    db.ingest("tenant", "atomic-b", input(0.7, None)).unwrap();
+    let mut transitions = db
+        .state
+        .read()
+        .unwrap()
+        .knowledge
+        .observations
+        .values()
+        .map(|observation| ObservationExpiryTransition {
+            observation_id: observation.id.clone(),
+            expected_commit_seq: observation.commit_seq,
+            expected_status: observation.status,
+            expected_expires_at: observation.quarantine.as_ref().unwrap().expires_at,
+            expected_policy_version: observation.quarantine.as_ref().unwrap().policy_version,
+        })
+        .collect::<Vec<_>>();
+    transitions.sort_by(|left, right| left.observation_id.cmp(&right.observation_id));
+    let cutoff = transitions
+        .iter()
+        .map(|transition| transition.expected_expires_at)
+        .max()
+        .unwrap();
+    transitions[1].expected_commit_seq += 1;
+    let mut state = db.state.write().unwrap();
+    assert!(
+        super::batch::apply_expiry_batch(&mut state, "tenant", 3, cutoff, &transitions).is_err()
+    );
+    assert!(
+        state
+            .knowledge
+            .observations
+            .values()
+            .all(|observation| observation.status == ObservationStatus::ReviewRequired)
+    );
+    assert_eq!(state.commit_seq, 2);
 }

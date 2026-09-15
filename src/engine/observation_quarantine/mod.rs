@@ -1,5 +1,6 @@
 //! Durable, HDD-seekable quarantine expiry for staged observations.
 
+mod batch;
 mod format;
 mod policy;
 mod reaper;
@@ -8,6 +9,9 @@ mod verify;
 
 pub use policy::ObservationQuarantineConfig;
 
+pub(in crate::engine) use batch::{
+    apply_expiry_batch, validate_batch_envelope, validate_batch_shape,
+};
 pub(in crate::engine) use format::append_schedule_transition;
 pub(in crate::engine) use policy::{
     expire_observation, quarantine_for_status, validate_expiration_envelope,

@@ -568,6 +568,16 @@ pub struct ClaimBatchTransitionItem {
     pub expected_system_from: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ObservationExpiryTransition {
+    pub observation_id: String,
+    pub expected_commit_seq: u64,
+    pub expected_status: ObservationStatus,
+    pub expected_expires_at: TimestampMillis,
+    pub expected_policy_version: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimBatchTransitionRequest {
     pub items: Vec<ClaimBatchTransitionItem>,
@@ -605,6 +615,10 @@ pub enum ManagementOperation {
         expected_status: ObservationStatus,
         expected_expires_at: TimestampMillis,
         expected_policy_version: u32,
+    },
+    ExpireObservationBatch {
+        cutoff: TimestampMillis,
+        transitions: Vec<ObservationExpiryTransition>,
     },
     ClaimTransition {
         claim_id: String,

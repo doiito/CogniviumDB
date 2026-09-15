@@ -323,6 +323,26 @@ fn visit_record_events(
                 }),
                 seq,
             )?,
+            ManagementOperation::ExpireObservationBatch {
+                cutoff,
+                transitions,
+            } => {
+                observation_quarantine::validate_batch_envelope(record)?;
+                observation_quarantine::validate_batch_shape(*cutoff, transitions)?;
+                for transition in transitions {
+                    sink(
+                        MigrationEvent::ObservationExpiration(ObservationExpirationEvent {
+                            tenant_id: record.tenant_id.clone(),
+                            observation_id: transition.observation_id.clone(),
+                            expected_commit_seq: transition.expected_commit_seq,
+                            expected_status: transition.expected_status,
+                            expected_expires_at: transition.expected_expires_at,
+                            expected_policy_version: transition.expected_policy_version,
+                        }),
+                        seq,
+                    )?;
+                }
+            }
             ManagementOperation::ClaimTransition {
                 claim_id,
                 expected_system_from,

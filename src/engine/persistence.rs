@@ -371,6 +371,19 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                 .observations
                 .insert(observation_id.clone(), next);
         }
+        ManagementOperation::ExpireObservationBatch {
+            cutoff,
+            transitions,
+        } => {
+            observation_quarantine::validate_batch_envelope(&record)?;
+            observation_quarantine::apply_expiry_batch(
+                state,
+                &record.tenant_id,
+                record.commit_seq,
+                *cutoff,
+                transitions,
+            )?;
+        }
         ManagementOperation::ApplyContradiction { .. } => {
             contradiction::apply_durable(state, &record)?;
         }

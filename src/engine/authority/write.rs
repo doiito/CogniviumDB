@@ -105,6 +105,40 @@ pub(in crate::engine) fn append_projection(
                 mutations.push(closure_mutation(&previous, seq)?);
                 mutations.push(object_mutation(&next)?);
             }
+            ManagementOperation::ExpireObservationBatch {
+                cutoff,
+                transitions,
+            } => {
+                observation_quarantine::validate_batch_envelope(record)?;
+                observation_quarantine::validate_batch_shape(*cutoff, transitions)?;
+                let capacity = transitions.len().checked_mul(3).ok_or_else(|| {
+                    corrupt_message("observation expiry mutation count overflows")
+                })?;
+                let mut prepared = Vec::new();
+                prepared.try_reserve_exact(capacity).map_err(|_| {
+                    corrupt_message("observation expiry projection allocation failed")
+                })?;
+                for transition in transitions {
+                    let previous =
+                        authority.observation(&record.tenant_id, &transition.observation_id)?;
+                    let next = observation_quarantine::expire_observation(
+                        &previous,
+                        transition.expected_commit_seq,
+                        transition.expected_status,
+                        transition.expected_expires_at,
+                        transition.expected_policy_version,
+                        seq,
+                    )?;
+                    observation_quarantine::append_schedule_transition(
+                        Some(&previous),
+                        &next,
+                        &mut prepared,
+                    )?;
+                    prepared.push(closure_mutation(&previous, seq)?);
+                    prepared.push(object_mutation(&next)?);
+                }
+                mutations.extend(prepared);
+            }
             ManagementOperation::ApplyContradiction {
                 expected_relation_system_from,
                 relation,
