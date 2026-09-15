@@ -50,6 +50,11 @@ Raw/LZ4/Zstandard分别执行30次受治理build、持久publish后的30次verif
 WCC页，记录P50/P95/P99、配对95%区间、artifact字节、runtime peak、进程I/O和结果摘要。1,000边持久工作盘smoke仅证明
 工具可运行且三codec结果摘要相同，不是规模性能证据，也不进入仓库报告。
 
+首次100,000边release执行在verified eager open阶段被`INDEX_MEMORY_CONTRACT`正确阻断：v1估算没有覆盖短ID图的
+decoded string/vector与job BTree容器开销。修复把v1 open准入提高为artifact ownership、固定余量及4倍decoded bytes的
+保守上界，并增加100,000条短ID的默认回归测试，证明build/publish/open实际ownership不超过受治理合同。失败运行不作为
+性能样本；必须在包含修复的clean revision重新生成create-new报告。
+
 ## 未关闭门禁
 
 当前builder使用Engine固定State投影和eager artifact open，尚未完成超内存图的磁盘authority external build、分层

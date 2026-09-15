@@ -30,7 +30,12 @@ pub(crate) fn open(
     let files = artifact_files_memory_bytes(artifact)?;
     let retained = checked_add(
         16 * 1_048_576,
-        checked_add(files, checked_mul(decoded_bytes, 2)?)?,
+        // JSON-backed v1 temporarily coexists with decoded strings, dense vectors,
+        // BTree job nodes and the retained encoded artifact. Four decoded-byte
+        // equivalents conservatively cover short-ID graphs where container
+        // overhead dominates the textual payload; v2 range-open will replace
+        // this with section-specific bounds.
+        checked_add(files, checked_mul(decoded_bytes, 4)?)?,
     )?;
     IndexMemoryEstimate::new(checked_add(retained, decoded_bytes)?, retained)
 }

@@ -9,6 +9,7 @@ use cognivium_index_api::{
     ArtifactKey, ArtifactManifestSeed, ArtifactStore, DeltaOperation, FormatVersion, GraphEdgeDelta,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
+use cognivium_index_runtime::IndexMemoryRuntime;
 use cognivium_types::{Generation, IndexId, ResourceId, TenantId};
 
 use super::*;
@@ -251,4 +252,71 @@ fn config_and_query_limits_reject_before_work() {
         )
         .unwrap_err();
     assert_eq!(error.code, "BUDGET_EXCEEDED");
+}
+
+#[test]
+fn hundred_thousand_short_ids_remain_inside_governed_open_contract() {
+    const EDGES: usize = 100_000;
+    let provider = provider();
+    let config = serde_json::to_vec(&serde_json::json!({
+        "source_generation": 1,
+        "max_vertices": EDGES,
+        "max_edges": EDGES,
+        "max_result_rows": EDGES * 3,
+        "max_build_millis": 86_400_000_u64,
+        "codec": "raw",
+        "jobs": [
+            {"algorithm":"page_rank","job_id":"pagerank","config":{"damping":0.85,"tolerance":1e-8,"max_iterations":256}},
+            {"algorithm":"weakly_connected_components","job_id":"wcc"},
+            {"algorithm":"centrality","job_id":"degree","kind":"total_degree","mode":"exact"}
+        ]
+    }))
+    .unwrap();
+    let descriptor = descriptor(&provider, &config);
+    let deltas = (0..EDGES)
+        .map(|ordinal| {
+            delta(
+                ordinal as u64 + 1,
+                "tenant-a",
+                &format!("e-{ordinal:06}"),
+                &format!("v-{ordinal:06}"),
+                &format!("v-{:06}", (ordinal + 1) % EDGES),
+            )
+        })
+        .collect::<Vec<_>>();
+    let runtime = IndexMemoryRuntime::isolated(4 * 1024 * 1024 * 1024);
+    let output = runtime
+        .build(&provider, descriptor.clone(), &config, &deltas)
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let store = LocalArtifactStore::open(directory.path()).unwrap();
+    let key = ArtifactKey {
+        index_id: descriptor.id.clone(),
+        generation: descriptor.generation,
+    };
+    let published = output
+        .publish(
+            &store,
+            ArtifactManifestSeed {
+                format: descriptor.format,
+                key: key.clone(),
+                provider: descriptor.provider.clone(),
+                descriptor_digest: descriptor_digest(&descriptor).unwrap(),
+                config_digest: descriptor.config_digest.clone(),
+                watermark: cognivium_index_api::IndexWatermark {
+                    base_seq: CommitSeq(EDGES as u64),
+                    delta_seq: CommitSeq(EDGES as u64),
+                    schema_generation: descriptor.generation,
+                    policy_generation: descriptor.generation,
+                },
+            },
+        )
+        .unwrap();
+    let snapshot = store
+        .open(&key, &published.manifest.manifest_digest)
+        .unwrap();
+    let reopened = runtime
+        .open(&provider, descriptor, &config, snapshot)
+        .unwrap();
+    assert_eq!(reopened.statistics().unwrap().entries, EDGES as u64);
 }
