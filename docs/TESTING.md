@@ -126,6 +126,10 @@ ADR-0044 增加跨 source/group deferred point、逐 snapshot 随机历史独立
 证据。普通持久虚拟盘运行只算 warm regression；物理认证还必须满足脚本的独占 leaf、介质、cache、
 控制器和写缓存声明，并补齐原生 x86-64/ARM64 门禁。详见
 [Engine Typed 分页验证](ENGINE_TYPED_PAGINATION_VERIFICATION.md)。
+同一工具也是 ADR-0178 的 authority key-space 准入回归门禁：Resource v1 的 257-candidate 窗口必须
+报告 33,145 B admitted、31,008 B retained；未知 schema/version 的单元测试必须在 source I/O 前
+回退。与前一 clean report 删除 admitted 字段后的结果、页链和完整 typed trace 必须一致，精确证据见
+[Authority Key-Space 准入验证](AUTHORITY_KEYSPACE_ADMISSION_VERIFICATION.md)。
 
 手动文件点查 A/B：设置 `COGNIVIUM_POINT_BENCH_ROOT` 为持久盘目录、`COGNIVIUM_POINT_BENCH_REPORT` 为尚不存在的 JSON 路径，运行 `cargo test --locked --offline -p cognivium-storage-local --profile production point_bench::persistent_point_history_ab -- --ignored --nocapture`。使用生产 positioned source，20 个配置各含 30 组交替次序的 eager/planned 对照；每组 128 次 point，逐次与预先生成的完整行对拍。报告包括原始批次纳秒、P50/P95/P99、配对 bootstrap 区间、source/metadata/encoded/decoded bytes、结果及文件摘要和介质环境。每个 reader 集合使用独立 512 MiB 父预算；可缓存 case 报告 resident used/peak，1-byte cache case 在计时后执行完整 transient cursor probe，要求 1,024 行 oracle、peak 非零且 used 回到基线。ADR-0069 后报告还必须保存 source/lazy extent/lazy decode 三个域的 used/peak/limit/rejections，并在 workload 和 probe 返回后断言 used 为零。这个 ignored 测试必须显式执行，普通 CI 的测试总数不能充当其性能证据。
 

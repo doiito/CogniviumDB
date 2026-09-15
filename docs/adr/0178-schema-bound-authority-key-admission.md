@@ -1,6 +1,6 @@
 # ADR 0178：Schema 绑定的 Authority Key-Space 准入
 
-- 状态：Accepted，待实现
+- 状态：Implemented
 - 日期：2026-09-15
 - 前置：[ADR-0176](0176-bounded-typed-scan-continuation.md)、
   [ADR-0177](0177-engine-typed-paged-authority-ordering.md)
@@ -67,3 +67,19 @@ collector 仍逐项检查原始 ID 长度、克隆后的实际 allocation 与总
 - 不改变逻辑结果顺序、wire pagination或查询内存其他域；
 - 不用概率分布替代最坏情况准入；
 - 不宣称降低 reservation 等于降低单查询实际 RSS 或设备延迟。
+
+## 实现与证据
+
+实现提交 `c57863dbb931a081d51780666dad8b8a25d1f268` 将 key grammar 与长度公式收敛到同一组常量，
+由 typed schema/version 注册表向 planner 提供只读合同。Resource v1 的规范物理键严格为 89 B；未知
+schema/version 或合同不适配通用格式上限时，在任何 source I/O 前返回既有完整 authority 路由。
+
+干净提交上的持久盘复测覆盖三 codec、七场景、每臂 30 个交替样本。21 个场景的结果摘要、页链、
+候选/authority/closure logical/backend I/O 和除本决策字段外的完整 typed trace 与 ADR-0177 逐项一致；
+`candidate_admitted_bytes` 从 1,062,944 B 降至 33,145 B（-96.88%），实际 retained 保持 31,008 B，
+保守倍率从 34.28x 收敛至 1.069x。跨轮 P50 变化为 -1.76%～+9.03%，共享 warm 虚拟盘且非同轮
+old/new 配对，不能归因于本次计算，也不构成延迟收益或回归判定。
+
+完整命令、哈希、环境边界与开放门禁见
+[Authority Key-Space 准入验证](../AUTHORITY_KEYSPACE_ADMISSION_VERIFICATION.md)。物理 HDD 与当前提交的
+原生 x86-64/ARM64 认证仍未关闭。
