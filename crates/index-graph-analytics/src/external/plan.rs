@@ -238,7 +238,17 @@ fn plan_from(
         add(add(extent, page)?, largest_record)?,
     )?;
     let ordinal_memory = add(mul(extent, 3)?, mul(page, 4)?)?;
-    let algorithm_memory = add(mul(policy.run_memory_bytes, 3)?, extent)?;
+    // Algorithms own heap vectors independently from the artifact workspace.
+    // This deliberately uses the projected graph authority rather than the
+    // run buffer size: PageRank/community need several vertex vectors while
+    // BFS/similarity may materialize bounded adjacency batches.
+    let algorithm_memory = add(
+        add(
+            mul(maximum_vertices, 256)?,
+            mul(projection.accepted_source_records, 32)?,
+        )?,
+        add(mul(policy.run_memory_bytes, 3)?, extent)?,
+    )?;
     let final_memory = add(
         u64::from(config.layout.maximum_root_bytes),
         add(mul(page, 8)?, METADATA_BOUND_BYTES)?,
