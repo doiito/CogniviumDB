@@ -71,5 +71,11 @@ COGNIVIUM_EXPECTED_NATIVE_ARCH=x86-64 ./scripts/check-native-architecture.sh
 优化先按逻辑ID判定是否进入全局Top-N，只有接受/替换行才计算源上界；projection shape每请求只计算一次。
 报告必须同时满足 P95 比值不超过2.0、P95绝对增量不超过每源行250 ns、digest一致及逐样本释放归零。
 
+绑定实现 `4a9efc0a9480789c9e53cf458206623e2bd70169` 的结果为：oracle P50/P95/P99 分别为
+702,700/769,100/930,800 ns，governed 为1,139,900/1,325,200/1,502,300 ns；P95比值1.7231，
+绝对增量136 ns/源行，两项均通过。配对均值相对变化为+63.24%，95% bootstrap区间下/上界为
++58.51%与+68.08%，完整保留安全治理相对无治理oracle的成本。每轮retained为878,272 B，child与process
+peak均为999,584 B，结果digest一致且drop后两级used归零。
+
 该环境当前线程schedstat以约4 ms量子出现大量零值，所以wall是本次细粒度成本的主要指标，原始CPU样本
 仍完整保留而不作插值。报告不含storage I/O且声明`physical_hdd_certified=false`，不能用于声称HDD冷读收益。

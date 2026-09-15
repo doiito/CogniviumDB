@@ -18,10 +18,11 @@ candidate admitted由1,062,944 B降至33,145 B（-96.88%），retained仍为31,0
 ADR-0179 的[Engine 查询结果内存验证](ENGINE_QUERY_RESULT_MEMORY_VERIFICATION.md)以进程 retained-memory
 父池的独立 child 治理最终结果树。typed、authority fallback、index、普通/双向索引 relationship、
 Evidence 和 `RELATED` path 已统一进入先准入后投影的 `QueryRowCollector`；COUNT、全局逻辑 Top-N、
-显式排序、父池竞争、失败守恒和 response 生命周期均有自动化门禁。该项仍为 Partial：持久非 tmpfs
-30 对性能报告和当前提交原生 ARM64 尚未完成；HTTP encoder buffer、查询中间集合与调用方复制是独立
+显式排序、父池竞争、失败守恒和 response 生命周期均有自动化门禁。该项仍为 Partial：当前提交原生
+ARM64 尚未完成；HTTP encoder buffer、查询中间集合与调用方复制是独立
 开放内存域，不能将本项描述为完整进程 RSS 或 HTTP response 上限。x86-64持久ext4的4,096源行、
-两臂各30样本CPU驻留消融已通过P95≤2倍且绝对增量≤250 ns/源行的组合门禁；该报告没有storage I/O，
+两臂各30样本CPU驻留消融的P95比值为1.7231、绝对增量136 ns/源行，已通过P95≤2倍且
+绝对增量≤250 ns/源行的组合门禁；该报告没有storage I/O，
 不冒充物理HDD认证。
 
 ADR-0057 的[有界恢复对照设计](adr/0057-bounded-recovery-proof-and-streamed-replay.md)新增共通分页摘要表与流式序列化摘要、打开前 visitor、checkpoint 顺扫核对及两遍历史重放，移除生产启动全量 payload 对照/排序；ADR-0058 再实现顺序不可变 recovery pack、WAL v3 anchor、pack+tail 重放/verify/backup、三方交叉证明和安全物理回收。ADR-0080 已治理索引原始 artifact 加载/交接，ADR-0081 继续治理 Provider 解码、构建、增量变更和常驻 handle；Engine State 与其他剩余 owner 仍非全进程有界。此项仍为 Partial：远端归档/PITR/CDC/legal-hold lease、真实 HDD 冷读和双原生完整验证必须单独提供。
