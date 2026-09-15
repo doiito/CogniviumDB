@@ -19,6 +19,8 @@ pub(crate) enum RecordKind {
     ReverseOrdinal = 5,
     VertexOrdinal = 6,
     DestinationJoin = 7,
+    ScoreResult = 8,
+    MembershipResult = 9,
 }
 
 impl RecordKind {
@@ -31,8 +33,25 @@ impl RecordKind {
             5 => Ok(Self::ReverseOrdinal),
             6 => Ok(Self::VertexOrdinal),
             7 => Ok(Self::DestinationJoin),
+            8 => Ok(Self::ScoreResult),
+            9 => Ok(Self::MembershipResult),
             _ => Err(corrupt("external graph record kind is unknown")),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResultTenantSpan {
+    pub(crate) first: u32,
+    pub(crate) last: u32,
+}
+
+impl ResultTenantSpan {
+    pub(crate) fn new(first: u32, last: u32) -> Result<Self> {
+        if first > last {
+            return Err(invalid("result tenant ordinal span is reversed"));
+        }
+        Ok(Self { first, last })
     }
 }
 
@@ -137,6 +156,66 @@ impl RunRecord {
                 relationship.as_bytes(),
                 source_ordinal.to_be_bytes().as_slice(),
             ])?,
+        )
+    }
+
+    pub(crate) fn score_result(
+        job: &str,
+        tenant: &str,
+        ordinal: u32,
+        value: f64,
+        span: ResultTenantSpan,
+    ) -> Result<Self> {
+        let kind = [1_u8];
+        let ordinal = ordinal.to_be_bytes();
+        let first = span.first.to_be_bytes();
+        let last = span.last.to_be_bytes();
+        let value = canonical_score(value)?.to_bits().to_le_bytes();
+        Self::new(
+            RecordKind::ScoreResult,
+            encode_key_fields(&[job.as_bytes(), tenant.as_bytes(), &kind, &ordinal])?,
+            encode_value_fields(&[&first, &last, &value])?,
+        )
+    }
+
+    pub(crate) fn similarity_result(
+        job: &str,
+        tenant: &str,
+        pair_ordinal: u32,
+        pair: (u32, u32),
+        value: f64,
+        span: ResultTenantSpan,
+    ) -> Result<Self> {
+        let kind = [2_u8];
+        let ordinal = pair_ordinal.to_be_bytes();
+        let first = span.first.to_be_bytes();
+        let last = span.last.to_be_bytes();
+        let left = pair.0.to_be_bytes();
+        let right = pair.1.to_be_bytes();
+        let value = canonical_score(value)?.to_bits().to_le_bytes();
+        Self::new(
+            RecordKind::ScoreResult,
+            encode_key_fields(&[job.as_bytes(), tenant.as_bytes(), &kind, &ordinal])?,
+            encode_value_fields(&[&first, &last, &left, &right, &value])?,
+        )
+    }
+
+    pub(crate) fn membership_result(
+        job: &str,
+        tenant: &str,
+        ordinal: u32,
+        community: u32,
+        span: ResultTenantSpan,
+    ) -> Result<Self> {
+        let kind = [1_u8];
+        let ordinal = ordinal.to_be_bytes();
+        let first = span.first.to_be_bytes();
+        let last = span.last.to_be_bytes();
+        let community = community.to_be_bytes();
+        Self::new(
+            RecordKind::MembershipResult,
+            encode_key_fields(&[job.as_bytes(), tenant.as_bytes(), &kind, &ordinal])?,
+            encode_value_fields(&[&first, &last, &community])?,
         )
     }
 
@@ -260,6 +339,13 @@ impl RunRecord {
         decode_fields(&self.value, false)?;
         Ok(())
     }
+}
+
+fn canonical_score(value: f64) -> Result<f64> {
+    if !value.is_finite() {
+        return Err(invalid("external result score is not finite"));
+    }
+    Ok(if value == 0.0 { 0.0 } else { value })
 }
 
 impl Ord for RunRecord {
@@ -468,6 +554,25 @@ mod tests {
         );
         assert_ne!(record.key_digest(), Digest::blake3(record.key()));
         assert!(!record.value().is_empty());
+    }
+
+    #[test]
+    fn result_records_are_canonical_typed_and_reject_non_finite_scores() {
+        let span = ResultTenantSpan::new(10, 19).unwrap();
+        let score = RunRecord::score_result("rank", "tenant", 10, -0.0, span).unwrap();
+        let similarity =
+            RunRecord::similarity_result("rank", "tenant", 0, (10, 11), 0.5, span).unwrap();
+        let membership = RunRecord::membership_result("wcc", "tenant", 10, 10, span).unwrap();
+        assert_eq!(score.kind(), RecordKind::ScoreResult);
+        assert_eq!(similarity.kind(), RecordKind::ScoreResult);
+        assert_eq!(membership.kind(), RecordKind::MembershipResult);
+        assert!(score < similarity);
+        assert_eq!(
+            score.value_fields().unwrap()[2],
+            0.0_f64.to_bits().to_le_bytes()
+        );
+        assert!(RunRecord::score_result("rank", "tenant", 10, f64::NAN, span).is_err());
+        assert!(ResultTenantSpan::new(19, 10).is_err());
     }
 
     #[test]

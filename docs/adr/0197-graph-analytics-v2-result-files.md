@@ -79,6 +79,11 @@ canonical key/ordinal、tenant span、配置 job kind与总结果预算，再写
 每个 job/tenant 开始前声明预期 row count 和 ordinal span，完成时精确核对。算法完成只关闭自己的 staging source；六文件
 finalizer 在 topology proof、全部 job completion、两个结果文件 full readback 和 checksum manifest 都成功后一次发布。
 
+staging run 使用现有带页 CRC、记录 CRC、强摘要和固定 extent reader 的 external-run envelope。score 与 membership 使用不同
+record kind；score key 为 `(job,tenant,row_kind,row_ordinal_be)`，membership key 为 `(job,tenant,1,vertex_ordinal_be)`，每个 field
+仍按 length-first canonical 编码。因此 run writer 本身会拒绝跨 job/tenant/kind/ordinal 的顺序回退。value 保存 tenant span 和类型化
+payload；浮点在进入 staging 前即拒绝非有限数并规范化负零，finalizer 解码后再次校验，不能信任 scratch。
+
 ## 查询与 HDD 性能
 
 查询以 `(job_id, tenant, offset, limit)` 从 resident root 找 route，只读取覆盖窗口的连续 score/membership pages。vertex score 与
