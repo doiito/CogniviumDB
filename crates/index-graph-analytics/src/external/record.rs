@@ -21,6 +21,7 @@ pub(crate) enum RecordKind {
     DestinationJoin = 7,
     ScoreResult = 8,
     MembershipResult = 9,
+    WeightedEdge = 10,
 }
 
 impl RecordKind {
@@ -35,6 +36,7 @@ impl RecordKind {
             7 => Ok(Self::DestinationJoin),
             8 => Ok(Self::ScoreResult),
             9 => Ok(Self::MembershipResult),
+            10 => Ok(Self::WeightedEdge),
             _ => Err(corrupt("external graph record kind is unknown")),
         }
     }
@@ -217,6 +219,53 @@ impl RunRecord {
             encode_key_fields(&[job.as_bytes(), tenant.as_bytes(), &kind, &ordinal])?,
             encode_value_fields(&[&first, &last, &community])?,
         )
+    }
+
+    pub(crate) fn weighted_edge(source: u32, destination: u32, weight: u64) -> Result<Self> {
+        if weight == 0 {
+            return Err(invalid("weighted run record weight must be non-zero"));
+        }
+        Self::new(
+            RecordKind::WeightedEdge,
+            encode_key_fields(&[
+                source.to_be_bytes().as_slice(),
+                destination.to_be_bytes().as_slice(),
+            ])?,
+            encode_value_fields(&[weight.to_le_bytes().as_slice()])?,
+        )
+    }
+
+    pub(crate) fn decode_weighted_edge(&self) -> Result<(u32, u32, u64)> {
+        if self.kind != RecordKind::WeightedEdge {
+            return Err(corrupt("run record is not a weighted edge"));
+        }
+        let key = self.key_fields()?;
+        let [source, destination] = key.as_slice() else {
+            return Err(corrupt("weighted run key field count differs"));
+        };
+        let value = self.value_fields()?;
+        let [weight] = value.as_slice() else {
+            return Err(corrupt("weighted run value field count differs"));
+        };
+        let source = u32::from_be_bytes(
+            (*source)
+                .try_into()
+                .map_err(|_| corrupt("weighted run source width differs"))?,
+        );
+        let destination = u32::from_be_bytes(
+            (*destination)
+                .try_into()
+                .map_err(|_| corrupt("weighted run destination width differs"))?,
+        );
+        let weight = u64::from_le_bytes(
+            (*weight)
+                .try_into()
+                .map_err(|_| corrupt("weighted run weight width differs"))?,
+        );
+        if weight == 0 {
+            return Err(corrupt("weighted run record has zero weight"));
+        }
+        Ok((source, destination, weight))
     }
 
     pub(crate) fn kind(&self) -> RecordKind {
@@ -498,6 +547,7 @@ mod tests {
             .unwrap(),
             RunRecord::ordinal_edge(RecordKind::ForwardOrdinal, "tenant", 7, 11, "claim").unwrap(),
             RunRecord::ordinal_edge(RecordKind::ReverseOrdinal, "tenant", 7, 11, "claim").unwrap(),
+            RunRecord::weighted_edge(7, 11, 13).unwrap(),
         ];
         assert!(records.windows(2).all(|pair| pair[0] < pair[1]));
         for record in records {
@@ -554,6 +604,20 @@ mod tests {
         );
         assert_ne!(record.key_digest(), Digest::blake3(record.key()));
         assert!(!record.value().is_empty());
+    }
+
+    #[test]
+    fn weighted_edges_order_by_unsigned_ordinals_and_reject_zero() {
+        let mut records = [
+            RunRecord::weighted_edge(2, 0, 9).unwrap(),
+            RunRecord::weighted_edge(0, u32::MAX, 7).unwrap(),
+            RunRecord::weighted_edge(0, 1, 5).unwrap(),
+        ];
+        records.sort_unstable();
+        assert_eq!(records[0].decode_weighted_edge().unwrap(), (0, 1, 5));
+        assert_eq!(records[1].decode_weighted_edge().unwrap(), (0, u32::MAX, 7));
+        assert_eq!(records[2].decode_weighted_edge().unwrap(), (2, 0, 9));
+        assert!(RunRecord::weighted_edge(0, 0, 0).is_err());
     }
 
     #[test]
