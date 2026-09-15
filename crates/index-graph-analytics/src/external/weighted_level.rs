@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
+use cognivium_index_api::ArtifactByteSource;
 use cognivium_page_codec::PageCodecRuntime;
 
 use crate::format_v2::envelope::{FileKind, FileSpec};
@@ -13,6 +14,8 @@ use crate::format_v2::weighted::{
     encode_root, weighted_fence,
 };
 
+use super::run::{RunReader, RunSpec, RunSummary};
+
 const DATA_HEADER_BYTES: usize = 64;
 const RECORD_BYTES: usize = 16;
 
@@ -22,6 +25,52 @@ pub(crate) trait WeightedRecordSource: std::fmt::Debug + Send {
 
 pub(crate) trait WeightedRecordSourceFactory: std::fmt::Debug + Send + Sync {
     fn open(&self) -> Result<Box<dyn WeightedRecordSource>>;
+}
+
+#[derive(Debug, Clone)]
+struct RunRecordFactory {
+    source: Arc<dyn ArtifactByteSource>,
+    spec: RunSpec,
+    summary: RunSummary,
+}
+
+#[derive(Debug)]
+struct RunRecordAdapter {
+    reader: RunReader,
+}
+
+impl WeightedRecordSourceFactory for RunRecordFactory {
+    fn open(&self) -> Result<Box<dyn WeightedRecordSource>> {
+        Ok(Box::new(RunRecordAdapter {
+            reader: RunReader::open(self.source.clone(), self.spec, &self.summary)?,
+        }))
+    }
+}
+
+impl WeightedRecordSource for RunRecordAdapter {
+    fn next_record(&mut self) -> Result<Option<WeightedLevelRecord>> {
+        let Some(record) = self.reader.next_record()? else {
+            return Ok(None);
+        };
+        let (source, destination, weight) = record.decode_weighted_edge()?;
+        Ok(Some(WeightedLevelRecord {
+            source,
+            destination,
+            weight,
+        }))
+    }
+}
+
+pub(crate) fn weighted_run_factory(
+    source: Arc<dyn ArtifactByteSource>,
+    spec: RunSpec,
+    summary: RunSummary,
+) -> Arc<dyn WeightedRecordSourceFactory> {
+    Arc::new(RunRecordFactory {
+        source,
+        spec,
+        summary,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

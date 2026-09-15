@@ -29,6 +29,8 @@ mod run;
 #[cfg_attr(not(test), allow(dead_code))]
 mod transform;
 #[cfg_attr(not(test), allow(dead_code))]
+mod weighted_aggregate;
+#[cfg_attr(not(test), allow(dead_code))]
 mod weighted_level;
 #[cfg_attr(not(test), allow(dead_code))]
 mod weighted_merge;

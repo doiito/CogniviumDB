@@ -68,7 +68,7 @@ pub(crate) trait WeightedLevelAccess: std::fmt::Debug + Send + Sync {
 }
 
 #[derive(Debug)]
-pub(super) struct OriginalWeightedLevel<'a> {
+pub(crate) struct OriginalWeightedLevel<'a> {
     graph: &'a dyn GraphAccess,
     range: GraphOrdinalRange,
     vertices: u32,
@@ -76,7 +76,7 @@ pub(super) struct OriginalWeightedLevel<'a> {
 }
 
 impl<'a> OriginalWeightedLevel<'a> {
-    pub(super) fn new(graph: &'a dyn GraphAccess, range: GraphOrdinalRange) -> Result<Self> {
+    pub(crate) fn new(graph: &'a dyn GraphAccess, range: GraphOrdinalRange) -> Result<Self> {
         GraphOrdinalRange::new(range.first, range.last)?;
         if u64::from(range.last) >= graph.vertex_count() {
             return Err(invalid("weighted level range exceeds graph vertex count"));
