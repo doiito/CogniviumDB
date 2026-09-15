@@ -1,6 +1,6 @@
 # ADR 0179：父池治理的 Engine Query Result 所有权
 
-- 状态：Accepted，待实现
+- 状态：Implemented，待原生 ARM64 验收
 - 日期：2026-09-15
 - 前置：[ADR-0059](0059-process-resource-governor-and-device-io-admission.md)、
   [ADR-0177](0177-engine-typed-paged-authority-ordering.md)、
@@ -109,7 +109,7 @@ panic unwind 和 Top-N 替换均必须守恒。
 - 不把局部 child limit 相加当作父池容量证明；
 - 不因本实现直接启用新索引、SIMD、`io_uring`、Direct I/O或压缩默认。
 
-## 实施状态（非验收）
+## 实施状态
 
 当前第一纵向切片已经完成服务端 child 配置、启动前验证、父池共享、稳定背压错误、metrics/trace，以及
 由 `QueryResponse` 持有至 direct/HTTP 序列化结束的不可复制 lease。返回边界使用不分配输出 buffer 的
@@ -120,6 +120,13 @@ panic unwind 和 Top-N 替换均必须守恒。
 policy缩账；逻辑 Top-N 替换先完成新行再释放旧行，最终 reservation 随 response 转移。相同合同覆盖
 Claim/Resource、字段/整实体、COUNT、默认逻辑顺序和显式排序的 typed 路径。
 
-本 ADR 仍为“待实现”：index、relationship、evidence、path 与内存 authority fallback 尚未迁入
-`GovernedRows`，跨架构 accounting golden、HTTP encoder buffer 和持久盘性能证据仍是开放门禁。因此
-不得把当前切片表述为查询全过程或进程 RSS 已受硬上限治理，也不得据此关闭第2至第7项验证门禁。
+第三纵向切片以 `QueryRowCollector` 统一了 typed、内存 authority fallback、index、普通 relationship、
+双向 relationship endpoint seek、Evidence 和 `RELATED` path 的最终结果物化。`QueryExecution` 不再允许
+缺少 `QueryResultSession`，源码架构门禁禁止查询执行目录重新出现裸结果 `Vec` 增长。COUNT 在扫描阶段
+不执行 projection；默认顺序只保留全局逻辑 ID 最小的 `skip+limit`；显式排序在 projection 前执行
+`max_sort_rows` 门禁。父池竞争、精确边界、失败回滚、替换原子性和 response drop 后重试均有自动化测试。
+
+因此本 ADR 的 Engine result tree 范围已经实现。x86-64 持久非 tmpfs 30 对 collector 消融已经形成，
+结果 digest、父子峰值及逐样本释放守恒；当前提交尚无原生 ARM64 accounting golden 结果。HTTP encoder buffer、
+join/frontier/access-path 中间集合及调用方复制属于已明确排除的其他内存域，必须分别设计和验收。
+在这些开放项关闭前，不得将本实现描述为完整进程 RSS 上限或完整 HTTP response 内存上限。

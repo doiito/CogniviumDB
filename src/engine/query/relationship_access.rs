@@ -42,6 +42,7 @@ pub(super) fn try_execute_relationship_index(
         limits,
         claim_index,
         resource_index,
+        result_memory,
     } = context;
     let (seek_index, seek_domain) = match access.strategy {
         RelationshipAccessStrategy::ClaimDriven => (resource_index, Domain::Resource),
@@ -114,6 +115,7 @@ pub(super) fn try_execute_relationship_index(
                 limits,
                 started,
                 deadline,
+                result_memory,
             )?
         }
         RelationshipAccessStrategy::ResourceDriven => {
@@ -156,6 +158,7 @@ pub(super) fn try_execute_relationship_index(
                 limits,
                 started,
                 deadline,
+                result_memory,
             )?
         }
     };
@@ -216,7 +219,7 @@ fn claim_drivers<'a>(
         .iter()
         .filter(|predicate| predicate.alias == query.primary_alias)
         .collect();
-    let mut rows = Vec::new();
+    let mut drivers = Vec::new();
     if let Some(ids) = ids {
         for id in ids.iter() {
             query_deadline(started, deadline)?;
@@ -228,7 +231,7 @@ fn claim_drivers<'a>(
                     .iter()
                     .all(|predicate| claim_predicate_matches(claim, predicate))
             {
-                rows.push(claim);
+                drivers.push(claim);
             }
         }
     } else {
@@ -243,12 +246,12 @@ fn claim_drivers<'a>(
                     .iter()
                     .all(|predicate| claim_predicate_matches(claim, predicate))
             {
-                rows.push(claim);
+                drivers.push(claim);
             }
         }
     }
-    rows.sort_by(|left, right| left.id.cmp(&right.id));
-    Ok(DriverAttempt::Rows(rows))
+    drivers.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(DriverAttempt::Rows(drivers))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -295,7 +298,7 @@ fn resource_drivers<'a>(
         .iter()
         .filter(|predicate| predicate.alias == relationship.alias)
         .collect();
-    let mut rows = Vec::new();
+    let mut drivers = Vec::new();
     if let Some(ids) = ids {
         for id in ids.iter() {
             query_deadline(started, deadline)?;
@@ -304,7 +307,7 @@ fn resource_drivers<'a>(
                 && resource.tenant_id == tenant
                 && current_resource_matches(resource, query, &right_predicates)
             {
-                rows.push(resource);
+                drivers.push(resource);
             }
         }
     } else {
@@ -315,12 +318,12 @@ fn resource_drivers<'a>(
             }
             consume_query_scan(scanned_rows, limits.max_scan_rows)?;
             if current_resource_matches(resource, query, &right_predicates) {
-                rows.push(resource);
+                drivers.push(resource);
             }
         }
     }
-    rows.sort_by(|left, right| left.id.cmp(&right.id));
-    Ok(DriverAttempt::Rows(rows))
+    drivers.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(DriverAttempt::Rows(drivers))
 }
 
 fn current_resource_matches(
@@ -351,6 +354,7 @@ fn claim_driven_seek(
     limits: QueryExecutionLimits,
     started: Instant,
     deadline: Duration,
+    result_memory: &result_memory::QueryResultMemory,
 ) -> Result<std::result::Result<QueryExecution, AccessFailure>> {
     let relationship = query.relationship.as_ref().expect("validated relationship");
     let right_predicates: Vec<_> = query
@@ -374,8 +378,8 @@ fn claim_driven_seek(
     let mut seek_candidate_rows = 0_usize;
     let mut join_probe_rows = 0_usize;
     let mut emitted = BTreeSet::new();
-    let mut rows = Vec::new();
-    let mut count = 0_usize;
+    let mut collector =
+        result_memory::QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
     for claim in claims {
         query_deadline(started, deadline)?;
         let identity = match relationship.kind {
@@ -417,20 +421,20 @@ fn claim_driven_seek(
             {
                 continue;
             }
-            count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-            if !query.aggregate_count && should_materialize_query_row(query, rows.len()) {
-                rows.push((
-                    format!("{}\0{}", claim.id, resource.id),
-                    project_relationship_row(claim, resource, query)?,
-                ));
+            if query.aggregate_count {
+                collector.increment_count()?;
+            } else {
+                let logical_id = format!("{}\0{}", claim.id, resource.id);
+                collector.push_pair(&logical_id, claim, resource, || {
+                    project_relationship_row(claim, resource, query)
+                })?;
             }
         }
     }
     candidate_rows_by_path.push(seek_candidate_rows);
     Ok(Ok(finish_relationship_access(
         query,
-        rows,
-        count,
+        collector,
         RelationshipExecutionMetrics {
             scanned_rows,
             join_build_rows,
@@ -455,6 +459,7 @@ fn resource_driven_seek(
     limits: QueryExecutionLimits,
     started: Instant,
     deadline: Duration,
+    result_memory: &result_memory::QueryResultMemory,
 ) -> Result<std::result::Result<QueryExecution, AccessFailure>> {
     let relationship = query.relationship.as_ref().expect("validated relationship");
     let left_predicates: Vec<_> = query
@@ -487,8 +492,8 @@ fn resource_driven_seek(
     let mut seek_candidate_rows = 0_usize;
     let mut join_probe_rows = 0_usize;
     let mut emitted = BTreeSet::new();
-    let mut rows = Vec::new();
-    let mut count = 0_usize;
+    let mut collector =
+        result_memory::QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
     for resource in resources {
         for identity in resource_relationship_identities(resource) {
             query_deadline(started, deadline)?;
@@ -523,12 +528,13 @@ fn resource_driven_seek(
                 {
                     continue;
                 }
-                count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-                if !query.aggregate_count && should_materialize_query_row(query, rows.len()) {
-                    rows.push((
-                        format!("{}\0{}", claim.id, resource.id),
-                        project_relationship_row(claim, resource, query)?,
-                    ));
+                if query.aggregate_count {
+                    collector.increment_count()?;
+                } else {
+                    let logical_id = format!("{}\0{}", claim.id, resource.id);
+                    collector.push_pair(&logical_id, claim, resource, || {
+                        project_relationship_row(claim, resource, query)
+                    })?;
                 }
             }
         }
@@ -536,8 +542,7 @@ fn resource_driven_seek(
     candidate_rows_by_path.push(seek_candidate_rows);
     Ok(Ok(finish_relationship_access(
         query,
-        rows,
-        count,
+        collector,
         RelationshipExecutionMetrics {
             scanned_rows,
             join_build_rows,
@@ -572,14 +577,11 @@ struct RelationshipExecutionMetrics {
 
 fn finish_relationship_access(
     query: &BoundQuery,
-    mut rows: Vec<(String, serde_json::Value)>,
-    count: usize,
+    collector: result_memory::QueryRowCollector,
     metrics: RelationshipExecutionMetrics,
     max_sort_rows: usize,
 ) -> Result<QueryExecution> {
-    if query.aggregate_count {
-        rows.push(("count".into(), serde_json::json!({ "count": count })));
-    }
+    let (rows, result_memory) = collector.finish()?;
     let candidate_rows = metrics
         .candidate_rows_by_path
         .last()
@@ -588,7 +590,7 @@ fn finish_relationship_access(
     let (rows, sort_rows) = finalize_query_rows(rows, query, max_sort_rows)?;
     Ok(QueryExecution {
         rows,
-        result_memory: None,
+        result_memory,
         scanned_rows: metrics.scanned_rows,
         join_build_rows: metrics.join_build_rows,
         join_probe_rows: metrics.join_probe_rows,

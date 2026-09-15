@@ -1,7 +1,8 @@
 use super::*;
 
 mod plan;
-mod result;
+
+use super::result_memory::{QueryResultMemory, QueryResultSession, QueryRowCollector};
 
 use cognivium_common::read_observer::{ReadOperationObserver, ReadOperationReceipt};
 use cognivium_storage_api::StorageReadReceipt;
@@ -94,18 +95,18 @@ pub(super) fn execute(
     tenant: &str,
     query: &BoundQuery,
     limits: QueryExecutionLimits,
-    result_memory: &result_memory::QueryResultMemory,
+    result_memory: &QueryResultMemory,
 ) -> Result<Attempt> {
     plan.deadline.check().map_err(typed_error)?;
     let Some(request) = plan.request else {
-        let collector = result::ResultCollector::new(query, limits.max_sort_rows, result_memory)?;
-        let (rows, memory) = collector.into_rows();
+        let collector = QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
+        let (rows, memory) = collector.finish()?;
         return Ok(Attempt::Executed(
             finish(rows, memory, 0, query, limits)?,
             Box::new(empty_trace()),
         ));
     };
-    let mut collector = result::ResultCollector::new(query, limits.max_sort_rows, result_memory)?;
+    let mut collector = QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
     let mut continuation: Option<TypedScanContinuation> = None;
     let mut aggregate = TypedSnapshotScanReceipt::default();
     let mut scanned = 0usize;
@@ -141,7 +142,9 @@ pub(super) fn execute(
                     {
                         continue;
                     }
-                    collector.push(&claim.id, query, &claim, || project_claim(&claim, query))?;
+                    collector.push_source(&claim.id, &claim, || {
+                        project_claim(&claim, query).map_err(Error::Serialization)
+                    })?;
                 }
                 EntityKind::Resource => {
                     let resource = plan.authority.decode_typed_resource_candidate(
@@ -161,8 +164,8 @@ pub(super) fn execute(
                     {
                         continue;
                     }
-                    collector.push(&resource.id, query, &resource, || {
-                        project_resource(&resource, query)
+                    collector.push_source(&resource.id, &resource, || {
+                        project_resource(&resource, query).map_err(Error::Serialization)
                     })?;
                 }
                 EntityKind::Evidence => unreachable!("evidence typed scans are ineligible"),
@@ -175,7 +178,7 @@ pub(super) fn execute(
         continuation = Some(next);
     }
     let trace = trace(aggregate, closure_lookups, closure_reads.receipt());
-    let (rows, memory) = collector.into_rows();
+    let (rows, memory) = collector.finish()?;
     Ok(Attempt::Executed(
         finish(rows, memory, scanned, query, limits)?,
         Box::new(trace),
@@ -184,7 +187,7 @@ pub(super) fn execute(
 
 fn finish(
     rows: Vec<(String, serde_json::Value)>,
-    memory: result_memory::QueryResultSession,
+    memory: QueryResultSession,
     scanned: usize,
     query: &BoundQuery,
     limits: QueryExecutionLimits,
@@ -192,7 +195,7 @@ fn finish(
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
-        result_memory: Some(memory),
+        result_memory: memory,
         scanned_rows: scanned,
         join_build_rows: 0,
         join_probe_rows: 0,

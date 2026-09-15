@@ -239,6 +239,7 @@ fn authority_baseline(db: &Database, tenant: &str, request: &QueryRequest) -> Me
             },
             claim_index: claim_index.as_ref(),
             resource_index: resource_index.as_ref(),
+            result_memory: &db.query_result_memory,
         },
     )
     .unwrap();

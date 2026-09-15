@@ -15,6 +15,15 @@ grammar和字节公式绑定到typed schema/version；未知合同在I/O前回�
 candidate admitted由1,062,944 B降至33,145 B（-96.88%），retained仍为31,008 B。共享warm虚拟盘
 跨轮P50波动不用于速度结论；物理HDD、当前提交双原生和全进程结果父池仍保持发布硬门禁。
 
+ADR-0179 的[Engine 查询结果内存验证](ENGINE_QUERY_RESULT_MEMORY_VERIFICATION.md)以进程 retained-memory
+父池的独立 child 治理最终结果树。typed、authority fallback、index、普通/双向索引 relationship、
+Evidence 和 `RELATED` path 已统一进入先准入后投影的 `QueryRowCollector`；COUNT、全局逻辑 Top-N、
+显式排序、父池竞争、失败守恒和 response 生命周期均有自动化门禁。该项仍为 Partial：持久非 tmpfs
+30 对性能报告和当前提交原生 ARM64 尚未完成；HTTP encoder buffer、查询中间集合与调用方复制是独立
+开放内存域，不能将本项描述为完整进程 RSS 或 HTTP response 上限。x86-64持久ext4的4,096源行、
+两臂各30样本CPU驻留消融已通过P95≤2倍且绝对增量≤250 ns/源行的组合门禁；该报告没有storage I/O，
+不冒充物理HDD认证。
+
 ADR-0057 的[有界恢复对照设计](adr/0057-bounded-recovery-proof-and-streamed-replay.md)新增共通分页摘要表与流式序列化摘要、打开前 visitor、checkpoint 顺扫核对及两遍历史重放，移除生产启动全量 payload 对照/排序；ADR-0058 再实现顺序不可变 recovery pack、WAL v3 anchor、pack+tail 重放/verify/backup、三方交叉证明和安全物理回收。ADR-0080 已治理索引原始 artifact 加载/交接，ADR-0081 继续治理 Provider 解码、构建、增量变更和常驻 handle；Engine State 与其他剩余 owner 仍非全进程有界。此项仍为 Partial：远端归档/PITR/CDC/legal-hold lease、真实 HDD 冷读和双原生完整验证必须单独提供。
 
 前一阶段证据见[有界恢复验证](RECOVERY_STREAM_VERIFICATION.md)；新增 [recovery pack 验证](RECOVERY_PACK_VERIFICATION.md)覆盖 provider/WAL/Engine 故障、28 个独立进程退出点、旧 Manifest 建模分支、备份与三轮各 12 case×30 对持久路径性能报告。最终 x64 warm-cache 虚拟盘结果没有证明 Raw 全面回归；高度可压缩输入下 adaptive 空间约 -97.9% 且部分 case 更快，但不足以更改 Raw 默认。真实 HDD、ARM64 和双向互换仍未完成，CI 付款/额度外部阻塞不降低门禁。
@@ -41,6 +50,7 @@ ADR-0164及[Deadline设备I/O调度器验证记录](DEADLINE_IO_SCHEDULER_VERIFI
 
 | 需求域 | 状态 | 当前证据 | 下一硬门禁 |
 |---|---|---|---|
+| Engine 查询结果内存 | Partial | ADR-0179：默认256 MiB独立child共享进程父池；不可复制response lease；typed/authority/index/relationship/Evidence/path统一collector；源对象上界先准入、owned JSON递归缩账；COUNT零扫描行、全局逻辑Top-N、显式排序前置上限；配置、精确边界、并发竞争、失败/替换/drop守恒及源码旁路门禁；x86-64持久ext4 4,096源行×30对CPU消融通过组合门禁 | 当前提交原生ARM64 accounting golden与E2E；独立HTTP encoder buffer设计；join/frontier/access candidate等中间集合治理；物理HDD完整查询、cgroup/RSS长稳 |
 | WAL 恢复内存 | Partial | ADR-0111：默认128 MiB、最大1 GiB父级child；reader与frame在payload allocation/read前准入，reservation-owned不可复制frame、fallible payload/collection allocation；Engine proof/replay/verify/backup/checkpoint同域，配置前置失败、父子竞争/拒绝重试/drop守恒；四payload×30对clean x86-64持久warm A/B全部通过，合计401,920次frame admission且峰值精确为reader+单frame | Engine State、完整`Vec<DurableRecord>`及Manifest owner父级治理；超内存/cgroup-RSS；物理HDD cold/warm/多segment/尾修复/混合干扰；当前提交原生x86-64与ARM64功能、格式互换、性能和E2E |
 | 恢复证明内存 | Partial | ADR-0112：proof目录/page及8 KiB borrowed canonical buffer先准入后fallible allocation；prefix/tail与open/checkpoint共享父级child，配置建目录前校验；父池竞争同实例重试、drop两级归零、实时/启动指标；recovery拆为协调/proof/memory三模块；1～262,144 entries×30对持久ext4消融通过绝对/相对wall与线程CPU门禁，首次错误微比例门禁失败证据保留 | Engine State、解码对象/集合、Manifest与cgroup/RSS组合超内存；物理HDD WAL-only/pack+tail cold/warm及混合干扰；当前提交原生x86-64/ARM64功能、互换、E2E与性能 |
 | Engine State 磁盘权威 | Partial | ADR-0113～0122：磁盘权威、受治外排、故障认证与操作级 I/O 收据已实现；块式可扩展 run codec、共享 PageCodecRuntime、Raw/LZ4/Zstandard 自适应准入、分层 CRC/强摘要与候选级 HDD 认证工具已接入生产迁移。干净提交的持久虚拟 ext4 四分布×三臂×30样本保持输出一致，压缩分布 logical scratch write 降低78.43%～95.30%，高熵不增加；wall 有噪声回归且介质为 Virtual Disk，故默认不变且不能声称物理 HDD 认证 | 原生双架构 golden/收据/故障矩阵；完整 Engine 与块设备 physical I/O、独占物理 HDD cold/warm 消融；Evidence/Claim 上层全量切读；其余领域投影；全历史父预算、cgroup 与长稳认证 |

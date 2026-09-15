@@ -53,6 +53,23 @@ pub(super) struct GovernedRows {
     maximum: usize,
 }
 
+pub(super) struct QueryRowCollector {
+    mode: CollectorMode,
+    projection: Option<ProjectionShape>,
+}
+
+enum CollectorMode {
+    Count { count: usize, rows: GovernedRows },
+    LogicalTop { capacity: usize, rows: GovernedRows },
+    Ordered { maximum: usize, rows: GovernedRows },
+}
+
+#[derive(Clone, Copy)]
+struct ProjectionShape {
+    wire_bytes: usize,
+    repetitions: usize,
+}
+
 impl QueryResultMemory {
     pub(in crate::engine) fn new(budget: SharedMemoryBudget) -> Self {
         Self {
@@ -117,7 +134,7 @@ impl QueryResultSession {
         &mut self,
         logical_id: &str,
         upper: ProjectionUpperBound,
-        project: impl FnOnce() -> serde_json::Result<serde_json::Value>,
+        project: impl FnOnce() -> Result<serde_json::Value>,
     ) -> Result<(String, serde_json::Value, usize)> {
         self.grow(upper.bytes)?;
         let mut owned_id = String::new();
@@ -131,7 +148,7 @@ impl QueryResultSession {
             Ok(value) => value,
             Err(error) => {
                 self.shrink(upper.bytes)?;
-                return Err(Error::Serialization(error));
+                return Err(error);
             }
         };
         let retained = governed_row_heap_bytes(&owned_id, &value)?;
@@ -190,17 +207,45 @@ impl QueryResultSession {
 }
 
 impl ProjectionUpperBound {
+    #[cfg(test)]
     pub(super) fn for_source(
         logical_id: &str,
         query: &BoundQuery,
         source: &impl Serialize,
     ) -> Result<Self> {
+        let shape = ProjectionShape::new(query)?;
+        Self::for_source_with_shape(logical_id, shape, source)
+    }
+
+    fn for_source_with_shape(
+        logical_id: &str,
+        shape: ProjectionShape,
+        source: &impl Serialize,
+    ) -> Result<Self> {
         let source_wire = encoded_len(source)?;
-        let shape_wire = encoded_len(&query.output)?;
-        let repetitions = query.output.len().max(1);
+        Self::for_source_wire(logical_id, shape, source_wire)
+    }
+
+    fn for_pair_with_shape(
+        logical_id: &str,
+        shape: ProjectionShape,
+        left: &impl Serialize,
+        right: &impl Serialize,
+    ) -> Result<Self> {
+        let source_wire = encoded_len(left)?
+            .checked_add(encoded_len(right)?)
+            .ok_or_else(memory_size_error)?;
+        Self::for_source_wire(logical_id, shape, source_wire)
+    }
+
+    fn for_source_wire(
+        logical_id: &str,
+        shape: ProjectionShape,
+        source_wire: usize,
+    ) -> Result<Self> {
         let projected_wire = source_wire
-            .checked_mul(repetitions)
-            .and_then(|bytes| bytes.checked_add(shape_wire))
+            .checked_mul(shape.repetitions)
+            .and_then(|bytes| bytes.checked_add(shape.wire_bytes))
             .and_then(|bytes| bytes.checked_add(logical_id.len()))
             .and_then(|bytes| bytes.checked_add(16))
             .ok_or_else(memory_size_error)?;
@@ -211,9 +256,22 @@ impl ProjectionUpperBound {
         Ok(Self { bytes })
     }
 
+    const fn count() -> Self {
+        Self { bytes: 4 * 1024 }
+    }
+
     #[cfg(test)]
     const fn from_bytes(bytes: usize) -> Self {
         Self { bytes }
+    }
+}
+
+impl ProjectionShape {
+    fn new(query: &BoundQuery) -> Result<Self> {
+        Ok(Self {
+            wire_bytes: encoded_len(&query.output)?,
+            repetitions: query.output.len().max(1),
+        })
     }
 }
 
@@ -245,7 +303,7 @@ impl GovernedRows {
         index: usize,
         logical_id: &str,
         upper: ProjectionUpperBound,
-        project: impl FnOnce() -> serde_json::Result<serde_json::Value>,
+        project: impl FnOnce() -> Result<serde_json::Value>,
     ) -> Result<()> {
         if self.rows.len() == self.maximum || index > self.rows.len() {
             return Err(memory_contract("governed result insert exceeds its shape"));
@@ -262,7 +320,7 @@ impl GovernedRows {
         &mut self,
         logical_id: &str,
         upper: ProjectionUpperBound,
-        project: impl FnOnce() -> serde_json::Result<serde_json::Value>,
+        project: impl FnOnce() -> Result<serde_json::Value>,
     ) -> Result<()> {
         let index = self.rows.len();
         self.insert(index, logical_id, upper, project)
@@ -273,7 +331,7 @@ impl GovernedRows {
         index: usize,
         logical_id: &str,
         upper: ProjectionUpperBound,
-        project: impl FnOnce() -> serde_json::Result<serde_json::Value>,
+        project: impl FnOnce() -> Result<serde_json::Value>,
     ) -> Result<()> {
         if self.rows.is_empty() || index >= self.rows.len() {
             return Err(memory_contract(
@@ -325,6 +383,145 @@ impl GovernedRows {
     }
 }
 
+impl QueryRowCollector {
+    pub(super) fn new(
+        query: &BoundQuery,
+        max_sort_rows: usize,
+        result_memory: &QueryResultMemory,
+    ) -> Result<Self> {
+        let (mode, projection) = if query.aggregate_count {
+            (
+                CollectorMode::Count {
+                    count: 0,
+                    rows: GovernedRows::new(result_memory, 1)?,
+                },
+                None,
+            )
+        } else if query.order_by.is_empty() {
+            let capacity = query
+                .skip
+                .checked_add(query.limit)
+                .ok_or_else(memory_size_error)?;
+            (
+                CollectorMode::LogicalTop {
+                    capacity,
+                    rows: GovernedRows::new(result_memory, capacity)?,
+                },
+                Some(ProjectionShape::new(query)?),
+            )
+        } else {
+            (
+                CollectorMode::Ordered {
+                    maximum: max_sort_rows,
+                    rows: GovernedRows::new(result_memory, max_sort_rows)?,
+                },
+                Some(ProjectionShape::new(query)?),
+            )
+        };
+        Ok(Self { mode, projection })
+    }
+
+    pub(super) fn increment_count(&mut self) -> Result<()> {
+        let CollectorMode::Count { count, .. } = &mut self.mode else {
+            return Err(memory_contract("row collector received a count increment"));
+        };
+        *count = count.checked_add(1).ok_or_else(query_counter_overflow)?;
+        Ok(())
+    }
+
+    pub(super) fn push_source<T: Serialize>(
+        &mut self,
+        logical_id: &str,
+        source: &T,
+        project: impl FnOnce() -> Result<serde_json::Value>,
+    ) -> Result<()> {
+        if matches!(&self.mode, CollectorMode::Count { .. }) {
+            return self.increment_count();
+        }
+        let shape = self
+            .projection
+            .ok_or_else(|| memory_contract("row collector has no projection shape"))?;
+        self.push_with_bound(
+            logical_id,
+            || ProjectionUpperBound::for_source_with_shape(logical_id, shape, source),
+            project,
+        )
+    }
+
+    pub(super) fn push_pair<L: Serialize, R: Serialize>(
+        &mut self,
+        logical_id: &str,
+        left: &L,
+        right: &R,
+        project: impl FnOnce() -> Result<serde_json::Value>,
+    ) -> Result<()> {
+        if matches!(&self.mode, CollectorMode::Count { .. }) {
+            return self.increment_count();
+        }
+        let shape = self
+            .projection
+            .ok_or_else(|| memory_contract("row collector has no projection shape"))?;
+        self.push_with_bound(
+            logical_id,
+            || ProjectionUpperBound::for_pair_with_shape(logical_id, shape, left, right),
+            project,
+        )
+    }
+
+    pub(super) fn finish(
+        mut self,
+    ) -> Result<(Vec<(String, serde_json::Value)>, QueryResultSession)> {
+        if let CollectorMode::Count { count, rows } = &mut self.mode {
+            rows.push("count", ProjectionUpperBound::count(), || {
+                Ok(serde_json::json!({ "count": *count }))
+            })?;
+        }
+        Ok(match self.mode {
+            CollectorMode::Count { rows, .. }
+            | CollectorMode::LogicalTop { rows, .. }
+            | CollectorMode::Ordered { rows, .. } => rows.into_parts(),
+        })
+    }
+
+    fn push_with_bound(
+        &mut self,
+        logical_id: &str,
+        upper: impl FnOnce() -> Result<ProjectionUpperBound>,
+        project: impl FnOnce() -> Result<serde_json::Value>,
+    ) -> Result<()> {
+        match &mut self.mode {
+            CollectorMode::Count { .. } => Err(memory_contract(
+                "count collector reached row projection materialization",
+            )),
+            CollectorMode::LogicalTop { capacity, rows } => {
+                if *capacity == 0 {
+                    return Ok(());
+                }
+                match rows.binary_search(logical_id) {
+                    Ok(_) => Err(memory_contract(
+                        "query result collector received a duplicate logical identity",
+                    )),
+                    Err(index) if rows.len() < *capacity => {
+                        rows.insert(index, logical_id, upper()?, project)
+                    }
+                    Err(index) if index < rows.len() => {
+                        rows.replace_last(index, logical_id, upper()?, project)
+                    }
+                    Err(_) => Ok(()),
+                }
+            }
+            CollectorMode::Ordered { maximum, rows } => {
+                if rows.len() == *maximum {
+                    return Err(Error::InvalidInput(
+                        "query execution budget exceeded".into(),
+                    ));
+                }
+                rows.push(logical_id, upper()?, project)
+            }
+        }
+    }
+}
+
 fn memory_error(error: StableError) -> Error {
     Error::Backpressure {
         code: "QUERY_RESULT_MEMORY".into(),
@@ -351,6 +548,10 @@ fn allocation_error() -> Error {
         code: "QUERY_RESULT_MEMORY".into(),
         message: "query result allocation could not be reserved".into(),
     }
+}
+
+fn query_counter_overflow() -> Error {
+    Error::InvalidInput("query execution budget exceeded".into())
 }
 
 fn governed_row_heap_bytes(logical_id: &String, value: &serde_json::Value) -> Result<usize> {
@@ -439,8 +640,27 @@ fn encoded_len(value: &impl serde::Serialize) -> Result<usize> {
 }
 
 #[cfg(test)]
+mod bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CountedSource<'a> {
+        serializations: &'a std::cell::Cell<usize>,
+        value: &'a str,
+    }
+
+    impl Serialize for CountedSource<'_> {
+        fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            self.serializations
+                .set(self.serializations.get().saturating_add(1));
+            serializer.serialize_str(self.value)
+        }
+    }
 
     fn entity_query() -> BoundQuery {
         BoundQuery {
@@ -459,6 +679,30 @@ mod tests {
             skip: 0,
             limit: 1,
         }
+    }
+
+    fn field_query(aggregate_count: bool, ordered: bool) -> BoundQuery {
+        let mut query = entity_query();
+        query.return_entity = false;
+        query.projections = vec!["id".into()];
+        query.output = if aggregate_count {
+            vec![cognivium_query::BoundProjection::Count]
+        } else {
+            vec![cognivium_query::BoundProjection::Field {
+                alias: "r".into(),
+                field: "id".into(),
+            }]
+        };
+        query.aggregate_count = aggregate_count;
+        if ordered {
+            query.order_by = vec![cognivium_query::BoundSortKey {
+                alias: "r".into(),
+                field: "id".into(),
+                direction: cognivium_query::SortDirection::Ascending,
+            }];
+        }
+        query.limit = 3;
+        query
     }
 
     #[test]
@@ -481,6 +725,24 @@ mod tests {
         assert_eq!(snapshot.memory.used, 0);
         assert_eq!(snapshot.admissions, 2);
         assert_eq!(snapshot.rejections, 1);
+    }
+
+    #[test]
+    fn query_child_competes_with_an_independent_parented_owner_and_retries() {
+        let parent = SharedMemoryBudget::new(100);
+        let memory = QueryResultMemory::new(parent.child(100));
+        let competitor_pool = parent.child(100);
+        let competitor = competitor_pool.reserve(60).unwrap();
+        let mut query = memory.begin().unwrap();
+        let error = query.grow(41).unwrap_err();
+        assert!(matches!(error, Error::Backpressure { .. }));
+        assert_eq!(query.bytes(), 0);
+        assert_eq!(parent.usage().used, 60);
+        drop(competitor);
+        query.grow(41).unwrap();
+        assert_eq!(parent.usage().used, 41);
+        drop(query);
+        assert_eq!(parent.usage().used, 0);
     }
 
     #[test]
@@ -588,7 +850,7 @@ mod tests {
         let mut session = memory.begin().unwrap();
         let error = session
             .materialize_row("logical-id", ProjectionUpperBound::from_bytes(1024), || {
-                serde_json::from_str::<serde_json::Value>("{")
+                serde_json::from_str::<serde_json::Value>("{").map_err(Error::Serialization)
             })
             .unwrap_err();
         assert!(matches!(error, Error::Serialization(_)));
@@ -638,6 +900,68 @@ mod tests {
         );
         drop(rows);
         drop(session);
+        assert_eq!(memory.snapshot().memory.used, 0);
+    }
+
+    #[test]
+    fn collector_logical_top_is_global_and_does_not_project_discarded_rows() {
+        let query = field_query(false, false);
+        let memory = QueryResultMemory::new(SharedMemoryBudget::new(1024 * 1024));
+        let mut collector = QueryRowCollector::new(&query, 3, &memory).unwrap();
+        let projected = std::cell::Cell::new(0);
+        let serializations = std::cell::Cell::new(0);
+        for id in ["z", "a", "m", "zz", "x", "b"] {
+            let source = CountedSource {
+                serializations: &serializations,
+                value: id,
+            };
+            collector
+                .push_source(id, &source, || {
+                    projected.set(projected.get() + 1);
+                    Ok(serde_json::json!({"id": id}))
+                })
+                .unwrap();
+        }
+        assert_eq!(projected.get(), 5);
+        assert_eq!(serializations.get(), projected.get());
+        let (rows, session) = collector.finish().unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "m"]
+        );
+        drop(rows);
+        drop(session);
+        assert_eq!(memory.snapshot().memory.used, 0);
+    }
+
+    #[test]
+    fn collector_count_and_ordered_limits_precede_projection() {
+        let count_query = field_query(true, false);
+        let memory = QueryResultMemory::new(SharedMemoryBudget::new(1024 * 1024));
+        let mut count = QueryRowCollector::new(&count_query, 1, &memory).unwrap();
+        count
+            .push_source("a", &"a", || panic!("count must not project"))
+            .unwrap();
+        let (rows, session) = count.finish().unwrap();
+        assert_eq!(rows[0].1, serde_json::json!({"count": 1}));
+        drop(rows);
+        drop(session);
+
+        let ordered_query = field_query(false, true);
+        let mut ordered = QueryRowCollector::new(&ordered_query, 1, &memory).unwrap();
+        ordered
+            .push_source("a", &"a", || Ok(serde_json::json!({"id": "a"})))
+            .unwrap();
+        let mut projected = false;
+        let error = ordered
+            .push_source("b", &"b", || {
+                projected = true;
+                Ok(serde_json::json!({"id": "b"}))
+            })
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidInput(_)));
+        assert!(!projected);
+        drop(ordered);
         assert_eq!(memory.snapshot().memory.used, 0);
     }
 }

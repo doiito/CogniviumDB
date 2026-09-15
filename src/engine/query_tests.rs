@@ -56,6 +56,31 @@ fn query_result_memory_rejects_before_returning_an_unaccounted_response() {
 }
 
 #[test]
+fn concurrent_query_responses_share_the_child_limit_and_retry_after_drop() {
+    let request = query_request("EXPLAIN MATCH (c:Claim) RETURN c.id LIMIT 1", 1);
+    let calibration_directory = tempfile::tempdir().unwrap();
+    let calibration = Database::open(DatabaseConfig::new(calibration_directory.path())).unwrap();
+    let response = calibration.query("tenant-a", &request).unwrap();
+    let exact_limit = response.plan.result_retained_bytes.unwrap();
+    drop(response);
+    drop(calibration);
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = DatabaseConfig::new(directory.path());
+    config.resources.query_result_memory_hard_bytes = exact_limit;
+    let db = Database::open(config).unwrap();
+    let first = db.query("tenant-a", &request).unwrap();
+    assert_eq!(db.metrics().unwrap().query_result_memory.used, exact_limit);
+    let error = db.query("tenant-a", &request).unwrap_err();
+    assert!(matches!(error, Error::Backpressure { ref code, .. } if code == "QUERY_RESULT_MEMORY"));
+    assert_eq!(db.metrics().unwrap().query_result_memory.used, exact_limit);
+    drop(first);
+    assert_eq!(db.metrics().unwrap().query_result_memory.used, 0);
+    let retry = db.query("tenant-a", &request).unwrap();
+    assert_eq!(retry.plan.result_retained_bytes, Some(exact_limit));
+}
+
+#[test]
 fn empty_typed_authority_scan_preserves_count_semantics_and_emits_zero_receipt() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
@@ -578,6 +603,7 @@ fn numeric_range_is_exact_typed_tenant_safe_restartable_and_capability_gated() {
             limits,
             claim_index: claim_index.as_ref(),
             resource_index: resource_index.as_ref(),
+            result_memory: &db.query_result_memory,
         },
     )
     .unwrap();
@@ -596,6 +622,7 @@ fn numeric_range_is_exact_typed_tenant_safe_restartable_and_capability_gated() {
             limits,
             claim_index: claim_index.as_ref(),
             resource_index: &failing,
+            result_memory: &db.query_result_memory,
         },
     )
     .unwrap();
@@ -759,6 +786,7 @@ fn candidate_intersection_matches_authority_and_falls_back_as_a_unit() {
             limits,
             claim_index: claim_index.as_ref(),
             resource_index: resource_index.as_ref(),
+            result_memory: &db.query_result_memory,
         },
     )
     .unwrap();
@@ -777,6 +805,7 @@ fn candidate_intersection_matches_authority_and_falls_back_as_a_unit() {
             limits,
             claim_index: claim_index.as_ref(),
             resource_index: &failing,
+            result_memory: &db.query_result_memory,
         },
     )
     .unwrap();
@@ -978,6 +1007,7 @@ fn relationship_endpoint_seeks_cover_both_directions_canonical_identity_and_fall
             },
             claim_index: claim_index.as_ref(),
             resource_index: &failing_resource,
+            result_memory: &db.query_result_memory,
         },
     )
     .unwrap();

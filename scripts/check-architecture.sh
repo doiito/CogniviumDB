@@ -83,4 +83,7 @@ cargo metadata --offline --no-deps --format-version 1 \
 python3 ./scripts/check-api-authorization.py
 gate_reject_matches 'architecture violation: storage CRC must use the common checksum adapter' \
   -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local crates/recovery-pack-local Cargo.toml
+gate_reject_matches 'architecture violation: engine query results must use QueryRowCollector' \
+  -n 'let[[:space:]]+mut[[:space:]]+rows[[:space:]]*=[[:space:]]*Vec::new\(\)' \
+  src/engine/query.rs src/engine/query
 echo 'ARCHITECTURE PASS: cross-language source size, dependency direction and safe-core boundaries'

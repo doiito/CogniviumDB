@@ -144,7 +144,7 @@ impl Database {
                     plan: trace,
                     _result_memory: None,
                 },
-                None,
+                self.query_result_memory.begin()?,
             );
         }
         let started = Instant::now();
@@ -172,6 +172,7 @@ impl Database {
             limits,
             claim_index: claim_index_handle.as_ref(),
             resource_index: resource_index_handle.as_ref(),
+            result_memory: &self.query_result_memory,
         };
         let (execution, storage_trace) = match typed {
             storage_typed::Preparation::Ready(plan) => {
@@ -246,14 +247,10 @@ impl Database {
     fn govern_query_response(
         &self,
         mut response: QueryResponse,
-        result_memory: Option<result_memory::QueryResultSession>,
+        mut memory: result_memory::QueryResultSession,
     ) -> Result<QueryResponse> {
         response.plan.result_admitted_bytes = Some(usize::MAX);
         response.plan.result_retained_bytes = Some(usize::MAX);
-        let mut memory = match result_memory {
-            Some(memory) => memory,
-            None => self.query_result_memory.begin()?,
-        };
         let retained = memory.admit_response(&response)?;
         response.plan.result_admitted_bytes = Some(memory.bytes());
         response.plan.result_retained_bytes = Some(retained);
@@ -1029,7 +1026,7 @@ impl StatisticsProvider for EngineQueryStatistics<'_> {
 
 pub(super) struct QueryExecution {
     pub(super) rows: Vec<serde_json::Value>,
-    result_memory: Option<result_memory::QueryResultSession>,
+    result_memory: result_memory::QueryResultSession,
     pub(super) scanned_rows: usize,
     pub(super) join_build_rows: usize,
     pub(super) join_probe_rows: usize,
@@ -1059,6 +1056,7 @@ pub(super) struct QueryExecutionContext<'a> {
     pub(super) limits: QueryExecutionLimits,
     pub(super) claim_index: &'a dyn Index,
     pub(super) resource_index: &'a dyn Index,
+    pub(super) result_memory: &'a result_memory::QueryResultMemory,
 }
 
 pub(super) fn execute_bound_query(
@@ -1074,20 +1072,37 @@ pub(super) fn execute_bound_query(
         limits,
         claim_index: _,
         resource_index: _,
+        result_memory,
     } = context;
     if query
         .relationship
         .as_ref()
         .is_some_and(|relationship| relationship.kind == RelationshipKind::Related)
     {
-        return execute_related_query(state, tenant, query, started, deadline, limits);
+        return execute_related_query(
+            state,
+            tenant,
+            query,
+            started,
+            deadline,
+            limits,
+            result_memory,
+        );
     }
     if query
         .relationship
         .as_ref()
         .is_some_and(|relationship| relationship.kind == RelationshipKind::EvidencedBy)
     {
-        return execute_evidence_query(state, tenant, query, started, deadline, limits);
+        return execute_evidence_query(
+            state,
+            tenant,
+            query,
+            started,
+            deadline,
+            limits,
+            result_memory,
+        );
     }
     if query.relationship.is_some() {
         return execute_relationship_query(state, tenant, query, physical_plan, context);
@@ -1100,8 +1115,8 @@ pub(super) fn execute_bound_query(
         }
     }
     let mut scanned = 0_usize;
-    let mut rows = Vec::new();
-    let mut count = 0_usize;
+    let mut collector =
+        result_memory::QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
     match query.entity {
         EntityKind::Claim => {
             for claim in &state.knowledge.claim_versions {
@@ -1118,14 +1133,9 @@ pub(super) fn execute_bound_query(
                 {
                     continue;
                 }
-                if query.aggregate_count {
-                    count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-                } else {
-                    rows.push((
-                        claim.id.clone(),
-                        project_claim(claim, query).map_err(Error::Serialization)?,
-                    ));
-                }
+                collector.push_source(&claim.id, claim, || {
+                    project_claim(claim, query).map_err(Error::Serialization)
+                })?;
             }
         }
         EntityKind::Resource => {
@@ -1146,14 +1156,9 @@ pub(super) fn execute_bound_query(
                 {
                     continue;
                 }
-                if query.aggregate_count {
-                    count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-                } else {
-                    rows.push((
-                        resource.id.clone(),
-                        project_resource(resource, query).map_err(Error::Serialization)?,
-                    ));
-                }
+                collector.push_source(&resource.id, resource, || {
+                    project_resource(resource, query).map_err(Error::Serialization)
+                })?;
             }
         }
         EntityKind::Evidence => {
@@ -1162,36 +1167,11 @@ pub(super) fn execute_bound_query(
             ));
         }
     }
-    if query.aggregate_count {
-        let (rows, sort_rows) = finalize_query_rows(
-            vec![("count".into(), serde_json::json!({ "count": count }))],
-            query,
-            limits.max_sort_rows,
-        )?;
-        return Ok(QueryExecution {
-            rows,
-            result_memory: None,
-            scanned_rows: scanned,
-            join_build_rows: 0,
-            join_probe_rows: 0,
-            path_frontier_rows: 0,
-            expanded_edges: 0,
-            sort_rows,
-            actual_access_operator: Some(match query.entity {
-                EntityKind::Claim => PhysicalOperator::AuthorityClaimScan,
-                EntityKind::Resource => PhysicalOperator::AuthorityResourceScan,
-                EntityKind::Evidence => unreachable!("evidence scan was rejected"),
-            }),
-            candidate_rows: None,
-            candidate_rows_by_path: Vec::new(),
-            degraded: degradation_reason.is_some(),
-            degradation_reason,
-        });
-    }
+    let (rows, result_memory) = collector.finish()?;
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
-        result_memory: None,
+        result_memory,
         scanned_rows: scanned,
         join_build_rows: 0,
         join_probe_rows: 0,
@@ -1228,6 +1208,7 @@ pub(super) fn try_execute_index_query(
         limits,
         claim_index,
         resource_index,
+        result_memory,
     } = context;
     let accesses = &physical_plan.access_paths;
     if accesses.is_empty() || accesses.len() > 3 || query.relationship.is_some() {
@@ -1268,8 +1249,8 @@ pub(super) fn try_execute_index_query(
     let candidates = fetched.ids;
     let candidate_rows = candidates.len();
     let mut scanned_rows = 0_usize;
-    let mut count = 0_usize;
-    let mut rows = Vec::new();
+    let mut collector =
+        result_memory::QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
     for id in candidates.iter() {
         query_deadline(started, deadline)?;
         consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
@@ -1287,14 +1268,9 @@ pub(super) fn try_execute_index_query(
                 {
                     continue;
                 }
-                if query.aggregate_count {
-                    count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-                } else {
-                    rows.push((
-                        claim.id.clone(),
-                        project_claim(claim, query).map_err(Error::Serialization)?,
-                    ));
-                }
+                collector.push_source(&claim.id, claim, || {
+                    project_claim(claim, query).map_err(Error::Serialization)
+                })?;
             }
             EntityKind::Resource => {
                 let Some(resource) = state.resource.resources.get(id.as_str()) else {
@@ -1312,25 +1288,18 @@ pub(super) fn try_execute_index_query(
                 {
                     continue;
                 }
-                if query.aggregate_count {
-                    count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-                } else {
-                    rows.push((
-                        resource.id.clone(),
-                        project_resource(resource, query).map_err(Error::Serialization)?,
-                    ));
-                }
+                collector.push_source(&resource.id, resource, || {
+                    project_resource(resource, query).map_err(Error::Serialization)
+                })?;
             }
             EntityKind::Evidence => unreachable!("evidence index plan was rejected"),
         }
     }
-    if query.aggregate_count {
-        rows.push(("count".into(), serde_json::json!({ "count": count })));
-    }
+    let (rows, result_memory) = collector.finish()?;
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(IndexAccessAttempt::Executed(QueryExecution {
         rows,
-        result_memory: None,
+        result_memory,
         scanned_rows,
         join_build_rows: 0,
         join_probe_rows: 0,
@@ -1584,10 +1553,6 @@ pub(super) fn finalize_query_rows(
     ))
 }
 
-pub(super) fn should_materialize_query_row(query: &BoundQuery, current_rows: usize) -> bool {
-    !query.order_by.is_empty() || current_rows < query.skip.saturating_add(query.limit)
-}
-
 pub(super) fn compare_query_values(
     left: Option<&serde_json::Value>,
     right: Option<&serde_json::Value>,
@@ -1662,13 +1627,20 @@ pub(super) fn execute_relationship_query(
         limits,
         claim_index: _,
         resource_index: _,
+        result_memory,
     } = context;
     if physical_plan
         .operators
         .contains(&PhysicalOperator::ResourceThenClaimAdjacency)
     {
         let mut execution = execute_resource_then_claim_relationship(
-            state, tenant, query, started, deadline, limits,
+            state,
+            tenant,
+            query,
+            started,
+            deadline,
+            limits,
+            result_memory,
         )?;
         execution.actual_access_operator = Some(PhysicalOperator::ResourceThenClaimAdjacency);
         execution.degraded = degradation_reason.is_some();
@@ -1754,8 +1726,8 @@ pub(super) fn execute_relationship_query(
     }
     claims.sort_by(|left, right| left.id.cmp(&right.id));
 
-    let mut rows = Vec::new();
-    let mut count = 0_usize;
+    let mut collector =
+        result_memory::QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
     let mut join_probe_rows = 0_usize;
     for claim in claims {
         query_deadline(started, deadline)?;
@@ -1784,22 +1756,21 @@ pub(super) fn execute_relationship_query(
             .ok_or_else(query_budget_exceeded)?;
         for resource in matches {
             query_deadline(started, deadline)?;
-            count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-            if !query.aggregate_count && should_materialize_query_row(query, rows.len()) {
-                rows.push((
-                    format!("{}\0{}", claim.id, resource.id),
-                    project_relationship_row(claim, resource, query)?,
-                ));
+            if query.aggregate_count {
+                collector.increment_count()?;
+            } else {
+                let logical_id = format!("{}\0{}", claim.id, resource.id);
+                collector.push_pair(&logical_id, claim, *resource, || {
+                    project_relationship_row(claim, resource, query)
+                })?;
             }
         }
     }
-    if query.aggregate_count {
-        rows.push(("count".into(), serde_json::json!({ "count": count })));
-    }
+    let (rows, result_memory) = collector.finish()?;
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
-        result_memory: None,
+        result_memory,
         scanned_rows,
         join_build_rows,
         join_probe_rows,
@@ -1821,6 +1792,7 @@ pub(super) fn execute_evidence_query(
     started: Instant,
     deadline: Duration,
     limits: QueryExecutionLimits,
+    result_memory: &result_memory::QueryResultMemory,
 ) -> Result<QueryExecution> {
     let relationship = query
         .relationship
@@ -1886,8 +1858,8 @@ pub(super) fn execute_evidence_query(
     }
     claims.sort_by(|left, right| left.id.cmp(&right.id));
 
-    let mut rows = Vec::new();
-    let mut count = 0_usize;
+    let mut collector =
+        result_memory::QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
     let mut join_probe_rows = 0_usize;
     for claim in claims {
         let mut evidence_ids = claim.evidence_ids.clone();
@@ -1906,22 +1878,21 @@ pub(super) fn execute_evidence_query(
             if evidence.tenant_id != tenant || !claim.evidence_ids.contains(&evidence.id) {
                 continue;
             }
-            count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-            if !query.aggregate_count && should_materialize_query_row(query, rows.len()) {
-                rows.push((
-                    format!("{}\0{}", claim.id, evidence.id),
-                    project_evidence_row(claim, evidence, query)?,
-                ));
+            if query.aggregate_count {
+                collector.increment_count()?;
+            } else {
+                let logical_id = format!("{}\0{}", claim.id, evidence.id);
+                collector.push_pair(&logical_id, claim, *evidence, || {
+                    project_evidence_row(claim, evidence, query)
+                })?;
             }
         }
     }
-    if query.aggregate_count {
-        rows.push(("count".into(), serde_json::json!({ "count": count })));
-    }
+    let (rows, result_memory) = collector.finish()?;
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
-        result_memory: None,
+        result_memory,
         scanned_rows,
         join_build_rows,
         join_probe_rows,
@@ -1943,6 +1914,7 @@ pub(super) fn execute_resource_then_claim_relationship(
     started: Instant,
     deadline: Duration,
     limits: QueryExecutionLimits,
+    result_memory: &result_memory::QueryResultMemory,
 ) -> Result<QueryExecution> {
     let relationship = query
         .relationship
@@ -2005,8 +1977,8 @@ pub(super) fn execute_resource_then_claim_relationship(
         claims.sort_by(|left, right| left.id.cmp(&right.id));
     }
 
-    let mut rows = Vec::new();
-    let mut count = 0_usize;
+    let mut collector =
+        result_memory::QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
     let mut join_probe_rows = 0_usize;
     let mut emitted = BTreeSet::new();
     for resource in &state.resource.resource_versions {
@@ -2036,23 +2008,22 @@ pub(super) fn execute_resource_then_claim_relationship(
                 if !emitted.insert((claim.id.clone(), resource.id.clone())) {
                     continue;
                 }
-                count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-                if !query.aggregate_count && should_materialize_query_row(query, rows.len()) {
-                    rows.push((
-                        format!("{}\0{}", claim.id, resource.id),
-                        project_relationship_row(claim, resource, query)?,
-                    ));
+                if query.aggregate_count {
+                    collector.increment_count()?;
+                } else {
+                    let logical_id = format!("{}\0{}", claim.id, resource.id);
+                    collector.push_pair(&logical_id, *claim, resource, || {
+                        project_relationship_row(claim, resource, query)
+                    })?;
                 }
             }
         }
     }
-    if query.aggregate_count {
-        rows.push(("count".into(), serde_json::json!({ "count": count })));
-    }
+    let (rows, result_memory) = collector.finish()?;
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
-        result_memory: None,
+        result_memory,
         scanned_rows,
         join_build_rows,
         join_probe_rows,
@@ -2086,6 +2057,7 @@ pub(super) fn execute_related_query(
     started: Instant,
     deadline: Duration,
     limits: QueryExecutionLimits,
+    result_memory: &result_memory::QueryResultMemory,
 ) -> Result<QueryExecution> {
     let relationship = query
         .relationship
@@ -2134,8 +2106,8 @@ pub(super) fn execute_related_query(
         }
     }
 
-    let mut rows = Vec::new();
-    let mut count = 0_usize;
+    let mut collector =
+        result_memory::QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
     let mut expanded_edges = 0_usize;
     let mut path_frontier_rows = 0_usize;
     for (start_index, start_claim) in claims.iter().enumerate() {
@@ -2183,15 +2155,16 @@ pub(super) fn execute_related_query(
                         .iter()
                         .all(|predicate| claim_predicate_matches(claims[neighbor], predicate))
                 {
-                    count = count.checked_add(1).ok_or_else(query_budget_exceeded)?;
-                    if !query.aggregate_count && should_materialize_query_row(query, rows.len()) {
-                        rows.push((
-                            format!(
-                                "{}\0{:03}\0{}",
-                                start_claim.id, next_depth, claims[neighbor].id
-                            ),
-                            project_claim_pair_row(start_claim, claims[neighbor], query)?,
-                        ));
+                    if query.aggregate_count {
+                        collector.increment_count()?;
+                    } else {
+                        let logical_id = format!(
+                            "{}\0{:03}\0{}",
+                            start_claim.id, next_depth, claims[neighbor].id
+                        );
+                        collector.push_pair(&logical_id, start_claim, claims[neighbor], || {
+                            project_claim_pair_row(start_claim, claims[neighbor], query)
+                        })?;
                     }
                 }
                 if next_depth < relationship.max_hops && visited.insert((neighbor, next_depth)) {
@@ -2206,13 +2179,11 @@ pub(super) fn execute_related_query(
             }
         }
     }
-    if query.aggregate_count {
-        rows.push(("count".into(), serde_json::json!({ "count": count })));
-    }
+    let (rows, result_memory) = collector.finish()?;
     let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
     Ok(QueryExecution {
         rows,
-        result_memory: None,
+        result_memory,
         scanned_rows,
         join_build_rows: claims.len(),
         join_probe_rows: 0,

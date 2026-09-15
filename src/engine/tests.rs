@@ -2302,6 +2302,7 @@ fn query_pipeline_enforces_tenant_time_policy_parameters_and_explain() {
         limits,
         claim_index: claim_index.as_ref(),
         resource_index: resource_index.as_ref(),
+        result_memory: &db.query_result_memory,
     };
     let claim_oracle = execute_relationship_query(
         &state,
@@ -2656,6 +2657,7 @@ fn exact_resource_access_path_matches_authority_and_degrades_safely() {
                 limits,
                 claim_index: claim_index.as_ref(),
                 resource_index: index.as_ref(),
+                result_memory: &db.query_result_memory,
             },
         )
         .unwrap();
@@ -2673,6 +2675,7 @@ fn exact_resource_access_path_matches_authority_and_degrades_safely() {
                 limits,
                 claim_index: claim_index.as_ref(),
                 resource_index: index.as_ref(),
+                result_memory: &db.query_result_memory,
             },
         )
         .unwrap();
@@ -2690,6 +2693,7 @@ fn exact_resource_access_path_matches_authority_and_degrades_safely() {
                 limits,
                 claim_index: claim_index.as_ref(),
                 resource_index: &stale_index,
+                result_memory: &db.query_result_memory,
             },
         )
         .unwrap();

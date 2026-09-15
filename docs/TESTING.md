@@ -131,6 +131,22 @@ ADR-0044 增加跨 source/group deferred point、逐 snapshot 随机历史独立
 回退。与前一 clean report 删除 admitted 字段后的结果、页链和完整 typed trace 必须一致，精确证据见
 [Authority Key-Space 准入验证](AUTHORITY_KEYSPACE_ADMISSION_VERIFICATION.md)。
 
+ADR-0179 的 Engine 结果内存门禁覆盖 typed、authority fallback、index、普通/索引 relationship、
+Evidence、`RELATED` path、COUNT 与 EXPLAIN。`engine::query::result_memory::tests` 必须验证先准入后投影、
+exact/1-byte-short、嵌套 JSON、丢弃行零投影、Top-N 替换和所有失败路径释放；
+`engine::query_tests::concurrent_query_responses_share_the_child_limit_and_retry_after_drop`
+必须证明并发 response 共享 child limit 且最后 owner drop 后可重试。架构脚本禁止查询执行目录新增裸结果
+`Vec` 旁路。持久性能必须使用非 tmpfs 路径并至少30对；普通测试和本机 x86-64 结果不能替代持久盘
+报告或原生 ARM64 门禁。详见[Engine 查询结果内存验证](ENGINE_QUERY_RESULT_MEMORY_VERIFICATION.md)。
+
+手动结果 collector 消融：先创建持久非 tmpfs 空目录，将 `COGNIVIUM_QUERY_RESULT_MEMORY_ROOT` 指向该
+目录、`COGNIVIUM_QUERY_RESULT_MEMORY_REPORT` 指向目录内尚不存在的 JSON，然后执行
+`cargo test --locked --offline --profile production -p cogniviumdb engine::query::result_memory::bench::persistent_query_result_memory_governance_ab -- --ignored --exact --nocapture`。
+固定4,096个源行、`SKIP 128 LIMIT 256`，两臂交替各30样本；每轮核对完整结果digest，并保存wall、
+当前线程schedstat、retained/child/process峰值及drop归零。这是CPU驻留collector消融；报告位于持久盘
+不等于发生了物理HDD读取，也不包含HTTP编码、socket或查询中间集合。阻断阈值为 governed/oracle
+P95不超过2倍且P95绝对增量不超过每源行250 ns，两项必须同时满足。
+
 手动文件点查 A/B：设置 `COGNIVIUM_POINT_BENCH_ROOT` 为持久盘目录、`COGNIVIUM_POINT_BENCH_REPORT` 为尚不存在的 JSON 路径，运行 `cargo test --locked --offline -p cognivium-storage-local --profile production point_bench::persistent_point_history_ab -- --ignored --nocapture`。使用生产 positioned source，20 个配置各含 30 组交替次序的 eager/planned 对照；每组 128 次 point，逐次与预先生成的完整行对拍。报告包括原始批次纳秒、P50/P95/P99、配对 bootstrap 区间、source/metadata/encoded/decoded bytes、结果及文件摘要和介质环境。每个 reader 集合使用独立 512 MiB 父预算；可缓存 case 报告 resident used/peak，1-byte cache case 在计时后执行完整 transient cursor probe，要求 1,024 行 oracle、peak 非零且 used 回到基线。ADR-0069 后报告还必须保存 source/lazy extent/lazy decode 三个域的 used/peak/limit/rejections，并在 workload 和 probe 返回后断言 used 为零。这个 ignored 测试必须显式执行，普通 CI 的测试总数不能充当其性能证据。
 
 ADR-0069 的单元/集成门禁覆盖：文件 source 额度拒绝早于 `read_exact_at` 且释放竞争额度后可重试；内存 source 不产生重复 charge；v2/v3 open、verify、full-group、lazy metadata 和 payload extent 共用显式 read-memory context；metadata/extent/page scratch 任一拒绝都不安装半成品或污染文件；cache hit 不重复 reserve，extent 替换和最后 lazy owner drop 后归零；source/decoder error 与 unwind 不泄漏。Engine 启动负例要求在创建目录前拒绝不足以容纳一个最大 source block 的父预算。完整证据见 [SOURCE_LAZY_MEMORY_VERIFICATION.md](SOURCE_LAZY_MEMORY_VERIFICATION.md)。
