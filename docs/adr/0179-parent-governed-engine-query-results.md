@@ -28,9 +28,10 @@ owned allocation 大于 wire bytes，而且 `Database::query` 返回后 response
 打开时从 process retained memory 建立独立 child；所有 Engine 查询共享该 child，因此局部限额可借用，
 并发总量仍受父池裁决。
 
-`QueryRequest` 新增向后兼容默认的 `max_result_bytes`，默认 64 MiB；必须为正且不超过上述服务端 child
-limit。客户端不能提高服务端上限。预算不足返回稳定、可重试的 `QUERY_RESULT_MEMORY`，不降级到另一条
-同样不受治理的执行路径。
+每个请求从该 child 派生同上限的 request scope；客户端不能提高服务端上限。请求现有的 `max_rows`、
+`max_sort_rows` 与实际字节 reservation 共同限制单次查询。预算不足返回稳定、可重试的
+`QUERY_RESULT_MEMORY`，不降级到另一条同样不受治理的执行路径。独立的 wire `max_result_bytes` 将与
+HTTP encoder buffer 治理一并设计，避免先暴露一个只覆盖 Engine tree、容易被误解的参数。
 
 ### 模块化所有权
 
@@ -88,15 +89,14 @@ panic unwind 和 Top-N 替换均必须守恒。
 
 ## 验证门禁
 
-1. 配置 0、超过 process parent、request 0/超过 child 均在数据库目录或 projection 前失败。
+1. 配置 0、超过 process parent 均在数据库目录前失败；request scope 不能超过 child。
 2. Claim/Resource/full entity/字段投影、relationship pair、Evidence、索引、typed、fallback、COUNT、
    EXPLAIN、默认 Top-N 和显式排序全部走同一 collector；禁止生产源码出现新的裸结果增长旁路。
 3. 1-byte-short 边界拒绝且 projection closure 未执行；exact boundary 成功；嵌套 array/object、长字符串、
    Unicode、转义、数字、null和最大输入的 pre-bound不低估实际账本。
 4. 两个并发查询各自可落在 child limit 内但总量超过 parent 时只能一个成功；释放 response 后另一请求
    可重试成功。失败、取消与 unwind 后 child/process used 回到基线。
-5. HTTP/E2E 保持 JSON wire 与错误映射兼容；Rust/Go/Java/C SDK request默认及OpenAPI同步，跨重启无
-   durable格式变化。
+5. HTTP/E2E 保持 JSON wire 与错误映射兼容；跨重启无 durable 格式变化。
 6. 全 workspace test/strict Clippy/production全目标、正式文档与3,000行架构门禁通过；x86-64与ARM64
    原生门禁均必须编译并执行相同 accounting golden。
 7. 持久非tmpfs目录执行至少30对 governed/旧逻辑 oracle：结果digest相同，记录准入开销、P50/P95/P99、
@@ -108,3 +108,14 @@ panic unwind 和 Top-N 替换均必须守恒。
 - 不用序列化长度等同实际内存，也不依赖 allocator OOM 作为限流；
 - 不把局部 child limit 相加当作父池容量证明；
 - 不因本实现直接启用新索引、SIMD、`io_uring`、Direct I/O或压缩默认。
+
+## 实施状态（非验收）
+
+当前第一纵向切片已经完成服务端 child 配置、启动前验证、父池共享、稳定背压错误、metrics/trace，以及
+由 `QueryResponse` 持有至 direct/HTTP 序列化结束的不可复制 lease。返回边界使用不分配输出 buffer 的
+编码计数器执行保守准入；它只用于在完整 collector 上线前关闭 response 返回后的“零账本”窗口。
+
+本 ADR 仍为“待实现”：projection/sort/Top-N 的增长尚未迁入 `GovernedRows`，物化前
+`ProjectionUpperBound` 与递归 owned-JSON accounting golden 尚未完成，HTTP encoder buffer 仍是独立
+开放内存域。因此不得把当前切片表述为查询全过程或进程 RSS 已受硬上限治理，也不得据此关闭第2至第7项
+验证门禁。

@@ -140,6 +140,7 @@ impl Database {
         let recovery_pack_capacity = self.recovery_pack_capacity.snapshot();
         let recovery_pack_namespace = self.recovery_pack_namespace.snapshot();
         let index_provider_memory = self.index_memory.snapshot();
+        let query_result_memory = self.query_result_memory.snapshot();
         let paged_vector_query_memory = self.paged_vector_query_memory.snapshot();
         let paged_vector_io = self.paged_vector_metrics.snapshot();
         let paged_fulltext_query_memory = self.paged_fulltext_query_memory.snapshot();
@@ -249,6 +250,9 @@ impl Database {
             index_provider_apply_memory_admissions_total: index_provider_memory.apply_admissions,
             index_provider_memory_rejections: index_provider_memory.rejections,
             index_provider_memory_contract_violations: index_provider_memory.contract_violations,
+            query_result_memory: query_result_memory.memory,
+            query_result_memory_admissions_total: query_result_memory.admissions,
+            query_result_memory_rejections: query_result_memory.rejections,
             paged_vector_query_memory: paged_vector_query_memory.memory,
             paged_vector_query_memory_admissions_total: paged_vector_query_memory.admissions,
             paged_vector_query_memory_rejections: paged_vector_query_memory.rejections,

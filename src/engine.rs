@@ -344,6 +344,9 @@ pub struct MetricsSnapshot {
     pub index_provider_apply_memory_admissions_total: u64,
     pub index_provider_memory_rejections: u64,
     pub index_provider_memory_contract_violations: u64,
+    pub query_result_memory: cognivium_common::MemoryUsage,
+    pub query_result_memory_admissions_total: u64,
+    pub query_result_memory_rejections: u64,
     pub paged_vector_query_memory: cognivium_common::MemoryUsage,
     pub paged_vector_query_memory_admissions_total: u64,
     pub paged_vector_query_memory_rejections: u64,
@@ -604,6 +607,7 @@ pub struct Database {
     index_registry: Arc<IndexRegistry>,
     artifact_store: LocalArtifactStore,
     index_memory: IndexMemoryRuntime,
+    query_result_memory: query::result_memory::QueryResultMemory,
     paged_vector_query_memory: PagedVectorQueryMemory,
     paged_vector_metrics: PagedVectorMetrics,
     paged_fulltext_query_memory: PagedFullTextQueryMemory,
@@ -716,6 +720,11 @@ impl Database {
         let artifact_load_memory =
             index_resources::artifact_load_memory(&resource_governor, &config)?;
         let index_memory = index_resources::provider_memory(&resource_governor, &config)?;
+        let query_result_memory = query::result_memory::QueryResultMemory::new(
+            resource_governor
+                .memory_pool(config.resources.query_result_memory_hard_bytes)
+                .map_err(resource_error)?,
+        );
         let paged_vector_query_memory =
             index_resources::paged_vector_query_memory(&resource_governor, &config)?;
         let paged_fulltext_query_memory =
@@ -977,6 +986,7 @@ impl Database {
             index_registry: indexes.registry,
             artifact_store,
             index_memory,
+            query_result_memory,
             paged_vector_query_memory,
             paged_vector_metrics,
             paged_fulltext_query_memory,

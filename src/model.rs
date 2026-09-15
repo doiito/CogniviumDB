@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use cognivium_common::MemoryReservation;
 use serde::{Deserialize, Serialize};
 
 pub use cognivium_deletion_api::DeletionRecord;
@@ -744,6 +745,10 @@ pub struct QueryPlanTrace {
     #[serde(default)]
     pub sort_rows: Option<usize>,
     #[serde(default)]
+    pub result_admitted_bytes: Option<usize>,
+    #[serde(default)]
+    pub result_retained_bytes: Option<usize>,
+    #[serde(default)]
     pub storage_typed_scan: Option<StorageTypedScanTrace>,
     pub elapsed_micros: Option<u64>,
     pub claim_index_generation: u64,
@@ -856,13 +861,33 @@ pub struct StorageTypedScanTrace {
     pub closure_source: ReadSourceTrace,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct QueryResponse {
     pub mode: ExplainMode,
     pub snapshot_seq: u64,
     pub valid_time: TimestampMillis,
     pub rows: Vec<serde_json::Value>,
     pub plan: QueryPlanTrace,
+    #[serde(skip)]
+    pub(crate) _result_memory: Option<QueryResultLease>,
+}
+
+#[derive(Debug)]
+pub(crate) struct QueryResultLease {
+    _reservation: MemoryReservation,
+}
+
+impl QueryResultLease {
+    pub(crate) fn new(reservation: MemoryReservation) -> Self {
+        Self {
+            _reservation: reservation,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> usize {
+        self._reservation.bytes()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

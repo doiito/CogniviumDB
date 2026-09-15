@@ -44,6 +44,27 @@ fn invalid_process_memory_fails_before_creating_the_database_directory() {
 }
 
 #[test]
+fn invalid_query_result_memory_fails_before_creating_the_database_directory() {
+    let parent = tempfile::tempdir().unwrap();
+    for (name, hard_bytes) in [
+        ("zero-query-result", 0),
+        (
+            "oversized-query-result",
+            ResourceGovernorConfig::default().retained_memory_hard_bytes + 1,
+        ),
+    ] {
+        let path = parent.path().join(name);
+        let mut config = DatabaseConfig::new(&path);
+        config.resources.query_result_memory_hard_bytes = hard_bytes;
+        assert!(matches!(
+            Database::open(config),
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(!path.exists());
+    }
+}
+
+#[test]
 fn wal_recovery_child_must_fit_process_memory_before_directory_creation() {
     let parent = tempfile::tempdir().unwrap();
     let path = parent.path().join("wal-recovery-must-not-exist");
@@ -71,6 +92,7 @@ fn recovery_proof_child_must_fit_process_memory_before_directory_creation() {
     let required = recovery::RecoveryProofMemory::required_limit(&config.recovery).unwrap();
     config.resources.retained_memory_hard_bytes = required - 1;
     let smaller_child = 64 * 1024 * 1024;
+    config.resources.query_result_memory_hard_bytes = smaller_child;
     config.resources.page_codec_session_hard_bytes = smaller_child;
     config.resources.index_artifact_load_hard_bytes = smaller_child;
     config.resources.index_provider_memory_hard_bytes = smaller_child;

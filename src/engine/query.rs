@@ -2,6 +2,7 @@ use super::*;
 
 mod access;
 mod relationship_access;
+pub(super) mod result_memory;
 mod scalar_access;
 mod storage_typed;
 
@@ -109,6 +110,8 @@ impl Database {
             path_frontier_rows: None,
             expanded_edges: None,
             sort_rows: None,
+            result_admitted_bytes: None,
+            result_retained_bytes: None,
             storage_typed_scan: None,
             elapsed_micros: None,
             claim_index_generation: claim_index.descriptor().generation.0,
@@ -132,12 +135,13 @@ impl Database {
         drop(claim_vector_index);
         drop(claim_index);
         if query.explain == ExplainMode::Explain {
-            return Ok(QueryResponse {
+            return self.govern_query_response(QueryResponse {
                 mode: query.explain,
                 snapshot_seq: query.snapshot,
                 valid_time: query.valid_time,
                 rows: Vec::new(),
                 plan: trace,
+                _result_memory: None,
             });
         }
         let started = Instant::now();
@@ -216,13 +220,25 @@ impl Database {
         trace.elapsed_micros = Some(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX));
         trace.degraded = execution.degraded;
         trace.degradation_reason = execution.degradation_reason;
-        Ok(QueryResponse {
+        self.govern_query_response(QueryResponse {
             mode: query.explain,
             snapshot_seq: query.snapshot,
             valid_time: query.valid_time,
             rows,
             plan: trace,
+            _result_memory: None,
         })
+    }
+
+    fn govern_query_response(&self, mut response: QueryResponse) -> Result<QueryResponse> {
+        response.plan.result_admitted_bytes = Some(usize::MAX);
+        response.plan.result_retained_bytes = Some(usize::MAX);
+        let mut memory = self.query_result_memory.begin()?;
+        let retained = memory.admit_response(&response)?;
+        response.plan.result_admitted_bytes = Some(memory.bytes());
+        response.plan.result_retained_bytes = Some(retained);
+        response._result_memory = Some(memory.finish());
+        Ok(response)
     }
 }
 

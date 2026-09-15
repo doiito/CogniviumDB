@@ -92,6 +92,8 @@ mod cli_tests {
             "unused",
             "--process-retained-memory-bytes",
             "3221225472",
+            "--query-result-memory-bytes",
+            "234881024",
             "--page-codec-session-memory-bytes",
             "402653184",
             "--index-artifact-load-memory-bytes",
@@ -168,6 +170,7 @@ mod cli_tests {
         assert_eq!(config.wal.recovery_memory_hard_bytes, 100_663_296);
         let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
+        assert_eq!(resources.query_result_memory_hard_bytes, 234_881_024);
         assert_eq!(resources.page_codec_session_hard_bytes, 402_653_184);
         assert_eq!(resources.index_artifact_load_hard_bytes, 1_073_741_824);
         assert_eq!(resources.index_provider_memory_hard_bytes, 1_610_612_736);
@@ -477,6 +480,12 @@ struct StorageTuning {
         default_value_t = 4_usize * 1024 * 1024 * 1024
     )]
     process_retained_memory_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_QUERY_RESULT_MEMORY_BYTES",
+        default_value_t = 256_usize * 1024 * 1024
+    )]
+    query_result_memory_bytes: usize,
     #[arg(
         long,
         env = "COGNIVIUM_PAGE_CODEC_SESSION_MEMORY_BYTES",
@@ -993,6 +1002,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(data_dir);
     config.resources.retained_memory_hard_bytes = tuning.process_retained_memory_bytes;
+    config.resources.query_result_memory_hard_bytes = tuning.query_result_memory_bytes;
     config.resources.page_codec_session_hard_bytes = tuning.page_codec_session_memory_bytes;
     config.resources.index_artifact_load_hard_bytes = tuning.index_artifact_load_memory_bytes;
     config.resources.index_provider_memory_hard_bytes = tuning.index_provider_memory_bytes;

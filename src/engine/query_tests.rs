@@ -17,6 +17,45 @@ fn query_request(cypher: &str, valid_time: i64) -> QueryRequest {
 }
 
 #[test]
+fn query_response_owns_parent_governed_memory_until_drop() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let before = db.metrics().unwrap().query_result_memory.used;
+    let response = db
+        .query(
+            "tenant-a",
+            &query_request("EXPLAIN ANALYZE MATCH (c:Claim) RETURN COUNT(*) LIMIT 1", 1),
+        )
+        .unwrap();
+    let retained = response.plan.result_retained_bytes.unwrap();
+    assert!(retained > 0);
+    assert_eq!(response.plan.result_admitted_bytes, Some(retained));
+    let active = db.metrics().unwrap();
+    assert_eq!(active.query_result_memory.used, before + retained);
+    assert!(active.resource_governor.retained_memory.used >= active.query_result_memory.used);
+    drop(response);
+    assert_eq!(db.metrics().unwrap().query_result_memory.used, before);
+}
+
+#[test]
+fn query_result_memory_rejects_before_returning_an_unaccounted_response() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = DatabaseConfig::new(directory.path());
+    config.resources.query_result_memory_hard_bytes = 1;
+    let db = Database::open(config).unwrap();
+    let error = db
+        .query(
+            "tenant-a",
+            &query_request("EXPLAIN MATCH (c:Claim) RETURN c.id LIMIT 1", 1),
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::Backpressure { ref code, .. } if code == "QUERY_RESULT_MEMORY"));
+    let metrics = db.metrics().unwrap();
+    assert_eq!(metrics.query_result_memory.used, 0);
+    assert_eq!(metrics.query_result_memory_rejections, 1);
+}
+
+#[test]
 fn empty_typed_authority_scan_preserves_count_semantics_and_emits_zero_receipt() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
