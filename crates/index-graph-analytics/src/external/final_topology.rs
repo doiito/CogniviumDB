@@ -1,0 +1,725 @@
+use std::cmp::Ordering;
+use std::sync::Arc;
+
+use cognivium_common::{Result, StableError};
+use cognivium_index_api::{
+    ArtifactBuildWorkspace, ArtifactByteSource, TrackedArtifactBuildWorkspace,
+};
+use cognivium_integer_codec::{IntegerCodecKey, IntegerCodecRegistry};
+use cognivium_page_codec::PageCodecRuntime;
+
+use super::chunk::SpillRun;
+use super::join::OrdinalEdgeRuns;
+use super::record::RecordKind;
+use super::run::{RunReader, RunSpec, RunSummary};
+use crate::format_v2::envelope::{FileKind, FileSpec};
+use crate::format_v2::file::{
+    DecodedPage, DecodedPageSource, DecodedPageSourceFactory, PagePlacement, V2FileEmitter,
+};
+use crate::format_v2::page::PageKind;
+use crate::format_v2::topology::{
+    Direction, TopologyEdge, TopologyPageShape, TopologyPageSizer, TopologyRoot, TopologyRoute,
+    encode_data_page, encode_root, topology_fence,
+};
+use crate::paged::PagedAnalyticsConfig;
+
+#[allow(dead_code)]
+pub(crate) fn create_topology_emitter(
+    edges: &OrdinalEdgeRuns,
+    workspace: &TrackedArtifactBuildWorkspace<'_>,
+    vertices: u64,
+    config: &PagedAnalyticsConfig,
+    run_spec: RunSpec,
+    codecs: PageCodecRuntime,
+    integers: Arc<IntegerCodecRegistry>,
+) -> Result<V2FileEmitter> {
+    if edges.forward.is_some() != edges.reverse.is_some()
+        || (edges.edges == 0) != edges.forward.is_none()
+        || (edges.edges > 0 && vertices == 0)
+        || vertices > u64::from(u32::MAX)
+    {
+        return Err(corrupt(
+            "topology run presence, edge count, or vertex fence differs",
+        ));
+    }
+    let forward = open_input(edges.forward.as_ref(), workspace, edges.edges)?;
+    let reverse = open_input(edges.reverse.as_ref(), workspace, edges.edges)?;
+    create_from_sources(
+        forward,
+        reverse,
+        edges.edges,
+        vertices,
+        config,
+        run_spec,
+        codecs,
+        integers,
+    )
+}
+
+#[allow(dead_code)]
+fn open_input(
+    run: Option<&SpillRun>,
+    workspace: &TrackedArtifactBuildWorkspace<'_>,
+    expected_edges: u64,
+) -> Result<Option<RunInput>> {
+    let Some(run) = run else {
+        return Ok(None);
+    };
+    if run.summary.records != expected_edges {
+        return Err(corrupt("topology run count differs before final planning"));
+    }
+    let artifact = workspace.open_scratch(run.artifact.id)?;
+    if artifact.digest != run.artifact.digest || artifact.bytes != run.artifact.bytes {
+        return Err(corrupt(
+            "topology ordinal run identity changed before final planning",
+        ));
+    }
+    Ok(Some(RunInput {
+        source: artifact.source,
+        summary: run.summary.clone(),
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_from_sources(
+    forward: Option<RunInput>,
+    reverse: Option<RunInput>,
+    expected_edges: u64,
+    vertices: u64,
+    config: &PagedAnalyticsConfig,
+    run_spec: RunSpec,
+    codecs: PageCodecRuntime,
+    integers: Arc<IntegerCodecRegistry>,
+) -> Result<V2FileEmitter> {
+    if forward.is_some() != reverse.is_some()
+        || (expected_edges == 0) != forward.is_none()
+        || forward
+            .as_ref()
+            .is_some_and(|input| input.summary.records != expected_edges)
+        || reverse
+            .as_ref()
+            .is_some_and(|input| input.summary.records != expected_edges)
+    {
+        return Err(corrupt("topology final sources disagree with edge count"));
+    }
+    integers.require(IntegerCodecKey::for_bitpack())?;
+    let expected_records = expected_edges
+        .checked_mul(2)
+        .ok_or_else(|| limit("topology final record count overflow"))?;
+    let file_spec = FileSpec {
+        kind: FileKind::Topology,
+        page_payload_bytes: config.analytics.page_bytes,
+        default_codec: config.analytics.codec.key(),
+        snapshot: run_spec.snapshot.0,
+        config_digest: run_spec.config_digest,
+    };
+    let factory = TopologyPageFactory {
+        forward,
+        reverse,
+        run_spec,
+        expected_edges,
+        vertices,
+        maximum_root_bytes: config.layout.maximum_root_bytes,
+        integers,
+    };
+    let emitter = V2FileEmitter::new(file_spec, Box::new(factory), codecs)?;
+    if emitter.plan().header.layout.record_count != expected_records {
+        return Err(corrupt(
+            "final topology plan differs from the two ordinal runs",
+        ));
+    }
+    Ok(emitter)
+}
+
+#[derive(Debug, Clone)]
+struct RunInput {
+    source: Arc<dyn ArtifactByteSource>,
+    summary: RunSummary,
+}
+
+#[derive(Debug)]
+struct TopologyPageFactory {
+    forward: Option<RunInput>,
+    reverse: Option<RunInput>,
+    run_spec: RunSpec,
+    expected_edges: u64,
+    vertices: u64,
+    maximum_root_bytes: u32,
+    integers: Arc<IntegerCodecRegistry>,
+}
+
+impl DecodedPageSourceFactory for TopologyPageFactory {
+    fn open(&self) -> Result<Box<dyn DecodedPageSource>> {
+        let mut readers = Vec::with_capacity(2);
+        if let Some(input) = &self.forward {
+            readers.push(DirectionReader {
+                direction: Direction::Forward,
+                reader: RunReader::open(input.source.clone(), self.run_spec, &input.summary)?,
+            });
+        }
+        if let Some(input) = &self.reverse {
+            readers.push(DirectionReader {
+                direction: Direction::Reverse,
+                reader: RunReader::open(input.source.clone(), self.run_spec, &input.summary)?,
+            });
+        }
+        Ok(Box::new(TopologyPageSource {
+            readers,
+            current: 0,
+            page_bytes: self.run_spec.page_payload_bytes,
+            maximum_root_bytes: self.maximum_root_bytes,
+            expected_edges: self.expected_edges,
+            vertices: self.vertices,
+            integers: self.integers.clone(),
+            seen: [0; 2],
+            previous: None,
+            pending: None,
+            continues_from_previous: false,
+            data_exhausted: false,
+            pending_page: None,
+            routes: Vec::new(),
+            root: None,
+            root_cursor: 0,
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct DirectionReader {
+    direction: Direction,
+    reader: RunReader,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingTopologyPage {
+    shape: TopologyPageShape,
+    first_fence: [u8; 32],
+    last_fence: [u8; 32],
+}
+
+#[derive(Debug)]
+struct TopologyPageSource {
+    readers: Vec<DirectionReader>,
+    current: usize,
+    page_bytes: u32,
+    maximum_root_bytes: u32,
+    expected_edges: u64,
+    vertices: u64,
+    integers: Arc<IntegerCodecRegistry>,
+    seen: [u64; 2],
+    previous: Option<TopologyEdge>,
+    pending: Option<TopologyEdge>,
+    continues_from_previous: bool,
+    data_exhausted: bool,
+    pending_page: Option<PendingTopologyPage>,
+    routes: Vec<TopologyRoute>,
+    root: Option<Vec<u8>>,
+    root_cursor: usize,
+}
+
+impl DecodedPageSource for TopologyPageSource {
+    fn next_page(&mut self) -> Result<Option<DecodedPage>> {
+        if self.pending_page.is_some() {
+            return Err(contract("topology page placement callback was skipped"));
+        }
+        if self.data_exhausted {
+            return self.next_root_page();
+        }
+        loop {
+            let Some(direction) = self.readers.get(self.current).map(|input| input.direction)
+            else {
+                self.data_exhausted = true;
+                return self.next_root_page();
+            };
+            let continues_from_previous = self.continues_from_previous;
+            let mut records = Vec::new();
+            let integers = self.integers.clone();
+            let mut sizer =
+                TopologyPageSizer::new(self.page_bytes, IntegerCodecKey::for_bitpack(), &integers)?;
+            loop {
+                let candidate = match self.pending.take() {
+                    Some(edge) => Some(edge),
+                    None => self.next_edge()?,
+                };
+                let Some(candidate) = candidate else {
+                    if records.is_empty() {
+                        break;
+                    }
+                    return self.build_page(direction, continues_from_previous, false, records);
+                };
+                if !sizer.try_push(&candidate, self.vertices)? {
+                    let continues_to_next = records
+                        .last()
+                        .is_some_and(|edge: &TopologyEdge| edge.primary == candidate.primary);
+                    self.pending = Some(candidate);
+                    self.continues_from_previous = continues_to_next;
+                    return self.build_page(
+                        direction,
+                        continues_from_previous,
+                        continues_to_next,
+                        records,
+                    );
+                }
+                records.push(candidate);
+            }
+        }
+    }
+
+    fn record_placement(&mut self, page: &DecodedPage, placement: PagePlacement) -> Result<()> {
+        if page.kind != PageKind::Data {
+            return Ok(());
+        }
+        let pending = self
+            .pending_page
+            .take()
+            .ok_or_else(|| contract("topology data placement has no page shape"))?;
+        let shape = pending.shape;
+        if page.record_count != shape.edge_count
+            || placement.page_id != self.routes.len() as u64
+            || page.first_fence != pending.first_fence
+            || page.last_fence != pending.last_fence
+        {
+            return Err(contract(
+                "topology page placement differs from planned shape",
+            ));
+        }
+        let projected_root = 48_usize
+            .checked_add(
+                self.routes
+                    .len()
+                    .checked_add(1)
+                    .and_then(|entries| entries.checked_mul(48))
+                    .ok_or_else(|| limit("topology route projection overflow"))?,
+            )
+            .ok_or_else(|| limit("topology root projection overflow"))?;
+        if projected_root > self.maximum_root_bytes as usize {
+            return Err(limit("topology routes exceed maximum root bytes"));
+        }
+        self.routes
+            .try_reserve(1)
+            .map_err(|_| limit("topology route allocation failed"))?;
+        self.routes.push(TopologyRoute {
+            direction: shape.direction,
+            continues_from_previous: shape.continues_from_previous,
+            continues_to_next: shape.continues_to_next,
+            first_primary: shape.first_primary,
+            last_primary: shape.last_primary,
+            page_id: placement.page_id,
+            offset: placement.offset,
+            span_bytes: u32::try_from(placement.span_bytes)
+                .map_err(|_| limit("topology physical page span exceeds u32"))?,
+            edge_count: shape.edge_count,
+            group_count: shape.group_count,
+            first_source_record: shape.first_source_record,
+        });
+        Ok(())
+    }
+}
+
+impl TopologyPageSource {
+    fn next_edge(&mut self) -> Result<Option<TopologyEdge>> {
+        let input = self
+            .readers
+            .get_mut(self.current)
+            .ok_or_else(|| contract("topology direction reader is unavailable"))?;
+        let direction = input.direction;
+        let Some(record) = input.reader.next_record()? else {
+            let index = direction_index(direction);
+            if self.seen[index] != self.expected_edges {
+                return Err(corrupt("topology ordinal run ended before expected count"));
+            }
+            self.current += 1;
+            self.previous = None;
+            self.continues_from_previous = false;
+            return Ok(None);
+        };
+        let expected_kind = match direction {
+            Direction::Forward => RecordKind::ForwardOrdinal,
+            Direction::Reverse => RecordKind::ReverseOrdinal,
+        };
+        if record.kind() != expected_kind {
+            return Err(corrupt(
+                "final topology source contains another record kind",
+            ));
+        }
+        let key = record.key_fields()?;
+        let value = record.value_fields()?;
+        let ([tenant, first, second, claim], [source, destination]) =
+            (key.as_slice(), value.as_slice())
+        else {
+            return Err(corrupt("final topology record field count differs"));
+        };
+        if text(tenant)?.is_empty() || text(claim)?.is_empty() {
+            return Err(corrupt("final topology tenant or Claim identity is empty"));
+        }
+        let source = ordinal(source)?;
+        let destination = ordinal(destination)?;
+        let ordered = match direction {
+            Direction::Forward => (source, destination),
+            Direction::Reverse => (destination, source),
+        };
+        if (ordinal(first)?, ordinal(second)?) != ordered
+            || u64::from(source) >= self.vertices
+            || u64::from(destination) >= self.vertices
+        {
+            return Err(corrupt(
+                "topology key order or ordinal exceeds the vertex fence",
+            ));
+        }
+        let index = direction_index(direction);
+        let source_record_ordinal = self.seen[index];
+        if source_record_ordinal >= self.expected_edges {
+            return Err(corrupt("topology ordinal run exceeds expected count"));
+        }
+        let edge = TopologyEdge {
+            primary: ordered.0,
+            neighbor: ordered.1,
+            claim: text(claim)?.to_owned(),
+            source_record_ordinal,
+        };
+        if self.previous.as_ref().is_some_and(|previous| {
+            previous
+                .primary
+                .cmp(&edge.primary)
+                .then_with(|| previous.neighbor.cmp(&edge.neighbor))
+                .then_with(|| compare_field(previous.claim.as_bytes(), edge.claim.as_bytes()))
+                != Ordering::Less
+        }) {
+            return Err(corrupt(
+                "topology ordinal run is not in strict canonical order",
+            ));
+        }
+        self.seen[index] = source_record_ordinal
+            .checked_add(1)
+            .ok_or_else(|| limit("topology source record ordinal overflow"))?;
+        self.previous = Some(edge.clone());
+        Ok(Some(edge))
+    }
+
+    fn build_page(
+        &mut self,
+        direction: Direction,
+        continues_from_previous: bool,
+        continues_to_next: bool,
+        records: Vec<TopologyEdge>,
+    ) -> Result<Option<DecodedPage>> {
+        let first = records
+            .first()
+            .ok_or_else(|| contract("topology data page has no first record"))?;
+        let last = records
+            .last()
+            .ok_or_else(|| contract("topology data page has no last record"))?;
+        let group_count = 1_usize
+            .checked_add(
+                records
+                    .windows(2)
+                    .filter(|pair| pair[0].primary != pair[1].primary)
+                    .count(),
+            )
+            .ok_or_else(|| limit("topology page group count overflow"))?;
+        let shape = TopologyPageShape {
+            direction,
+            continues_from_previous,
+            continues_to_next,
+            edge_count: u32::try_from(records.len())
+                .map_err(|_| limit("topology page edge count exceeds u32"))?,
+            group_count: u32::try_from(group_count)
+                .map_err(|_| limit("topology page group count exceeds u32"))?,
+            first_primary: first.primary,
+            last_primary: last.primary,
+            first_source_record: first.source_record_ordinal,
+            last_source_record: last.source_record_ordinal,
+        };
+        let first_fence = topology_fence(direction, first.primary, first.neighbor);
+        let last_fence = topology_fence(direction, last.primary, last.neighbor);
+        let payload = encode_data_page(
+            direction,
+            continues_from_previous,
+            continues_to_next,
+            &records,
+            self.vertices,
+            IntegerCodecKey::for_bitpack(),
+            &self.integers,
+            self.page_bytes,
+        )?;
+        self.pending_page = Some(PendingTopologyPage {
+            shape,
+            first_fence,
+            last_fence,
+        });
+        Ok(Some(DecodedPage {
+            kind: PageKind::Data,
+            record_count: shape.edge_count,
+            first_fence,
+            last_fence,
+            payload,
+        }))
+    }
+
+    fn next_root_page(&mut self) -> Result<Option<DecodedPage>> {
+        if self.root.is_none() {
+            if self.pending.is_some()
+                || self.current != self.readers.len()
+                || self.seen != [self.expected_edges; 2]
+            {
+                return Err(corrupt(
+                    "topology root started before both directions completed",
+                ));
+            }
+            self.root = Some(encode_root(
+                &TopologyRoot {
+                    vertices: self.vertices,
+                    edges: self.expected_edges,
+                    routes: self.routes.clone(),
+                },
+                self.maximum_root_bytes,
+            )?);
+        }
+        let root = self.root.as_ref().expect("root initialized");
+        if self.root_cursor == root.len() {
+            return Ok(None);
+        }
+        let end = self
+            .root_cursor
+            .checked_add(self.page_bytes as usize)
+            .ok_or_else(|| limit("topology root page cursor overflow"))?
+            .min(root.len());
+        let payload = root[self.root_cursor..end].to_vec();
+        self.root_cursor = end;
+        Ok(Some(DecodedPage {
+            kind: PageKind::Root,
+            record_count: 0,
+            first_fence: [0; 32],
+            last_fence: [0; 32],
+            payload,
+        }))
+    }
+}
+
+fn direction_index(direction: Direction) -> usize {
+    usize::from(direction as u8 - 1)
+}
+
+fn ordinal(bytes: &[u8]) -> Result<u32> {
+    Ok(u32::from_be_bytes(bytes.try_into().map_err(|_| {
+        corrupt("final topology ordinal width differs")
+    })?))
+}
+
+fn text(bytes: &[u8]) -> Result<&str> {
+    std::str::from_utf8(bytes).map_err(|_| corrupt("final topology identity is not valid UTF-8"))
+}
+
+fn compare_field(left: &[u8], right: &[u8]) -> Ordering {
+    left.len().cmp(&right.len()).then_with(|| left.cmp(right))
+}
+
+fn contract(message: impl Into<String>) -> StableError {
+    StableError::new("GRAPH_ANALYTICS_EXTERNAL_CONTRACT", message)
+}
+
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("GRAPH_ANALYTICS_FINAL_TOPOLOGY", message)
+}
+
+fn limit(message: impl Into<String>) -> StableError {
+    StableError::new("GRAPH_ANALYTICS_LIMIT", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use cognivium_index_api::ArtifactFileEmitter;
+    use cognivium_page_codec::PageCodecKey;
+    use cognivium_types::CommitSeq;
+
+    use super::super::record::RunRecord;
+    use super::super::run::RunEmitter;
+    use super::*;
+    use crate::format_v2::file::V2FileReader;
+    use crate::format_v2::topology::decode_root;
+
+    #[derive(Debug)]
+    struct Bytes(Vec<u8>);
+
+    impl ArtifactByteSource for Bytes {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+            let start = usize::try_from(offset)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset"))?;
+            let end = start
+                .checked_add(output.len())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "range"))?;
+            output.copy_from_slice(
+                self.0
+                    .get(start..end)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?,
+            );
+            Ok(())
+        }
+    }
+
+    fn run_spec() -> RunSpec {
+        RunSpec::new(
+            32 * 1024,
+            32 * 1024,
+            CommitSeq(23),
+            b"topology-final-config",
+        )
+        .unwrap()
+    }
+
+    fn source(kind: RecordKind, count: u32) -> RunInput {
+        let records = (0..count)
+            .map(|ordinal| {
+                RunRecord::ordinal_edge(
+                    kind,
+                    "tenant",
+                    0,
+                    1,
+                    &format!("claim-{ordinal:05}-{}", "x".repeat(120)),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let mut emitter = RunEmitter::from_records(run_spec(), records).unwrap();
+        let mut bytes = Vec::new();
+        emitter.emit(&mut bytes).unwrap();
+        RunInput {
+            source: Arc::new(Bytes(bytes)),
+            summary: emitter.summary().unwrap().clone(),
+        }
+    }
+
+    fn config(codec: PageCodecKey) -> PagedAnalyticsConfig {
+        let mut config = PagedAnalyticsConfig::default();
+        config.analytics.page_bytes = 32 * 1024;
+        config.analytics.codec = if codec == PageCodecKey::raw() {
+            crate::config::CodecChoice::Raw
+        } else {
+            crate::config::CodecChoice::Lz4
+        };
+        config.layout.maximum_root_bytes = 256 * 1024;
+        config
+    }
+
+    #[test]
+    fn both_ordinal_directions_stream_to_continuation_routes_and_verified_root() {
+        let count = 2_000_u32;
+        let runtime = PageCodecRuntime::isolated_with_builtins();
+        let integers = Arc::new(IntegerCodecRegistry::with_builtins());
+        let config = config(PageCodecKey::lz4_fast());
+        let mut emitter = create_from_sources(
+            Some(source(RecordKind::ForwardOrdinal, count)),
+            Some(source(RecordKind::ReverseOrdinal, count)),
+            u64::from(count),
+            2,
+            &config,
+            run_spec(),
+            runtime.clone(),
+            integers,
+        )
+        .unwrap();
+        assert_eq!(
+            emitter.plan().header.layout.record_count,
+            u64::from(count) * 2
+        );
+        let mut bytes = Vec::new();
+        emitter.emit(&mut bytes).unwrap();
+        let reader = V2FileReader::open(
+            Arc::new(Bytes(bytes)),
+            FileSpec {
+                kind: FileKind::Topology,
+                page_payload_bytes: 32 * 1024,
+                default_codec: PageCodecKey::lz4_fast(),
+                snapshot: 23,
+                config_digest: run_spec().config_digest,
+            },
+        )
+        .unwrap();
+        reader.verify_all(runtime.clone(), 256 * 1024).unwrap();
+        let (root, receipt) = reader.read_root(runtime, 256 * 1024, 256 * 1024).unwrap();
+        let root = decode_root(&root, 256 * 1024, reader.header.layout.root_offset).unwrap();
+        assert_eq!(root.vertices, 2);
+        assert_eq!(root.edges, u64::from(count));
+        assert!(root.routes.len() > 2);
+        for direction in [Direction::Forward, Direction::Reverse] {
+            let routes = root
+                .routes
+                .iter()
+                .filter(|route| route.direction == direction)
+                .collect::<Vec<_>>();
+            assert!(routes.len() > 1);
+            assert_eq!(
+                routes
+                    .iter()
+                    .map(|route| u64::from(route.edge_count))
+                    .sum::<u64>(),
+                u64::from(count)
+            );
+            assert!(!routes[0].continues_from_previous);
+            assert!(!routes[routes.len() - 1].continues_to_next);
+            assert!(
+                routes
+                    .windows(2)
+                    .all(|pair| { pair[0].continues_to_next && pair[1].continues_from_previous })
+            );
+        }
+        assert!(receipt.range.backend_reads <= receipt.range.logical_reads);
+    }
+
+    #[test]
+    fn empty_topology_emits_a_root_but_one_sided_input_fails() {
+        let runtime = PageCodecRuntime::isolated_with_builtins();
+        let integers = Arc::new(IntegerCodecRegistry::with_builtins());
+        let config = config(PageCodecKey::raw());
+        let mut emitter = create_from_sources(
+            None,
+            None,
+            0,
+            7,
+            &config,
+            run_spec(),
+            runtime.clone(),
+            integers.clone(),
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        emitter.emit(&mut bytes).unwrap();
+        let reader = V2FileReader::open(
+            Arc::new(Bytes(bytes)),
+            FileSpec {
+                kind: FileKind::Topology,
+                page_payload_bytes: 32 * 1024,
+                default_codec: PageCodecKey::raw(),
+                snapshot: 23,
+                config_digest: run_spec().config_digest,
+            },
+        )
+        .unwrap();
+        let (root, _) = reader
+            .read_root(runtime.clone(), 256 * 1024, 256 * 1024)
+            .unwrap();
+        let root = decode_root(&root, 256 * 1024, reader.header.layout.root_offset).unwrap();
+        assert_eq!(root.edges, 0);
+        assert!(root.routes.is_empty());
+
+        assert!(
+            create_from_sources(
+                Some(source(RecordKind::ForwardOrdinal, 1)),
+                None,
+                1,
+                2,
+                &config,
+                run_spec(),
+                runtime,
+                integers,
+            )
+            .is_err()
+        );
+    }
+}
