@@ -141,6 +141,7 @@ impl Database {
         let recovery_pack_namespace = self.recovery_pack_namespace.snapshot();
         let index_provider_memory = self.index_memory.snapshot();
         let query_result_memory = self.query_result_memory.snapshot();
+        let query_wire_memory = self.query_wire_memory.snapshot();
         let paged_vector_query_memory = self.paged_vector_query_memory.snapshot();
         let paged_vector_io = self.paged_vector_metrics.snapshot();
         let paged_fulltext_query_memory = self.paged_fulltext_query_memory.snapshot();
@@ -253,6 +254,14 @@ impl Database {
             query_result_memory: query_result_memory.memory,
             query_result_memory_admissions_total: query_result_memory.admissions,
             query_result_memory_rejections: query_result_memory.rejections,
+            query_wire_memory: query_wire_memory.memory,
+            query_wire_memory_admissions_total: query_wire_memory.admissions,
+            query_wire_memory_rejections: query_wire_memory.rejections,
+            query_wire_encoded_responses_total: query_wire_memory.encoded_responses,
+            query_wire_encoded_bytes_total: query_wire_memory.encoded_bytes,
+            query_wire_allocation_failures_total: query_wire_memory.allocation_failures,
+            query_wire_serialization_failures_total: query_wire_memory.serialization_failures,
+            query_wire_contract_failures_total: query_wire_memory.contract_failures,
             paged_vector_query_memory: paged_vector_query_memory.memory,
             paged_vector_query_memory_admissions_total: paged_vector_query_memory.admissions,
             paged_vector_query_memory_rejections: paged_vector_query_memory.rejections,

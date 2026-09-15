@@ -11,8 +11,9 @@ pub mod wal;
 
 pub use cognivium_recovery_pack_local::{PackCompression, RecoveryPackConfig};
 pub use cognivium_resource_governor::{
-    DEFAULT_IO_DEADLINE_SLACK_MILLIS, DeviceIdentity, DeviceIoRegistry, DeviceIoRegistrySnapshot,
-    IoClass, IoGovernorConfig, IoWeights, ResourceGovernorConfig,
+    DEFAULT_IO_DEADLINE_SLACK_MILLIS, DEFAULT_QUERY_WIRE_MEMORY_HARD_BYTES, DeviceIdentity,
+    DeviceIoRegistry, DeviceIoRegistrySnapshot, IoClass, IoGovernorConfig, IoWeights,
+    ResourceGovernorConfig,
 };
 pub use cognivium_storage_api::{CheckpointRange, RangeCheckpoint, RangeCheckpointStats};
 pub use cognivium_storage_columnar::PayloadCompression;

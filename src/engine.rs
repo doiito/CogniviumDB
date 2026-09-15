@@ -132,6 +132,7 @@ mod publication_tests;
 mod query;
 #[cfg(test)]
 mod query_tests;
+mod query_wire;
 mod recovery;
 mod recovery_pack;
 #[cfg(test)]
@@ -347,6 +348,14 @@ pub struct MetricsSnapshot {
     pub query_result_memory: cognivium_common::MemoryUsage,
     pub query_result_memory_admissions_total: u64,
     pub query_result_memory_rejections: u64,
+    pub query_wire_memory: cognivium_common::MemoryUsage,
+    pub query_wire_memory_admissions_total: u64,
+    pub query_wire_memory_rejections: u64,
+    pub query_wire_encoded_responses_total: u64,
+    pub query_wire_encoded_bytes_total: u64,
+    pub query_wire_allocation_failures_total: u64,
+    pub query_wire_serialization_failures_total: u64,
+    pub query_wire_contract_failures_total: u64,
     pub paged_vector_query_memory: cognivium_common::MemoryUsage,
     pub paged_vector_query_memory_admissions_total: u64,
     pub paged_vector_query_memory_rejections: u64,
@@ -608,6 +617,7 @@ pub struct Database {
     artifact_store: LocalArtifactStore,
     index_memory: IndexMemoryRuntime,
     query_result_memory: query::result_memory::QueryResultMemory,
+    query_wire_memory: query_wire::QueryWireMemory,
     paged_vector_query_memory: PagedVectorQueryMemory,
     paged_vector_metrics: PagedVectorMetrics,
     paged_fulltext_query_memory: PagedFullTextQueryMemory,
@@ -723,6 +733,11 @@ impl Database {
         let query_result_memory = query::result_memory::QueryResultMemory::new(
             resource_governor
                 .memory_pool(config.resources.query_result_memory_hard_bytes)
+                .map_err(resource_error)?,
+        );
+        let query_wire_memory = query_wire::QueryWireMemory::new(
+            resource_governor
+                .memory_pool(config.resources.query_wire_memory_hard_bytes)
                 .map_err(resource_error)?,
         );
         let paged_vector_query_memory =
@@ -987,6 +1002,7 @@ impl Database {
             artifact_store,
             index_memory,
             query_result_memory,
+            query_wire_memory,
             paged_vector_query_memory,
             paged_vector_metrics,
             paged_fulltext_query_memory,

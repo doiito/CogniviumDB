@@ -10,6 +10,7 @@ const MAX_WEIGHT_SUM: u32 = 4_096;
 
 pub const DEFAULT_IO_DEADLINE_SLACK_MILLIS: u64 = 5;
 pub const DEFAULT_QUERY_RESULT_MEMORY_HARD_BYTES: usize = 256 * 1024 * 1024;
+pub const DEFAULT_QUERY_WIRE_MEMORY_HARD_BYTES: usize = 256 * 1024 * 1024;
 
 const fn default_deadline_slack_millis() -> u64 {
     DEFAULT_IO_DEADLINE_SLACK_MILLIS
@@ -17,6 +18,10 @@ const fn default_deadline_slack_millis() -> u64 {
 
 const fn default_query_result_memory_hard_bytes() -> usize {
     DEFAULT_QUERY_RESULT_MEMORY_HARD_BYTES
+}
+
+const fn default_query_wire_memory_hard_bytes() -> usize {
+    DEFAULT_QUERY_WIRE_MEMORY_HARD_BYTES
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -124,6 +129,8 @@ pub struct ResourceGovernorConfig {
     pub retained_memory_hard_bytes: usize,
     #[serde(default = "default_query_result_memory_hard_bytes")]
     pub query_result_memory_hard_bytes: usize,
+    #[serde(default = "default_query_wire_memory_hard_bytes")]
+    pub query_wire_memory_hard_bytes: usize,
     pub page_codec_session_hard_bytes: usize,
     pub index_artifact_load_hard_bytes: usize,
     pub index_provider_memory_hard_bytes: usize,
@@ -137,6 +144,7 @@ impl Default for ResourceGovernorConfig {
         Self {
             retained_memory_hard_bytes: 4 * 1024 * 1024 * 1024,
             query_result_memory_hard_bytes: DEFAULT_QUERY_RESULT_MEMORY_HARD_BYTES,
+            query_wire_memory_hard_bytes: DEFAULT_QUERY_WIRE_MEMORY_HARD_BYTES,
             page_codec_session_hard_bytes: 512 * 1024 * 1024,
             index_artifact_load_hard_bytes: 1024 * 1024 * 1024 + 8 * 1024 * 1024,
             index_provider_memory_hard_bytes: 2 * 1024 * 1024 * 1024,
@@ -153,6 +161,8 @@ impl ResourceGovernorConfig {
             || self.retained_memory_hard_bytes > isize::MAX as usize
             || self.query_result_memory_hard_bytes == 0
             || self.query_result_memory_hard_bytes > self.retained_memory_hard_bytes
+            || self.query_wire_memory_hard_bytes == 0
+            || self.query_wire_memory_hard_bytes > self.retained_memory_hard_bytes
             || self.page_codec_session_hard_bytes == 0
             || self.page_codec_session_hard_bytes > self.retained_memory_hard_bytes
             || self.index_artifact_load_hard_bytes == 0
@@ -204,6 +214,12 @@ mod tests {
         cases.push(config);
         let mut config = valid.clone();
         config.query_result_memory_hard_bytes = config.retained_memory_hard_bytes + 1;
+        cases.push(config);
+        let mut config = valid.clone();
+        config.query_wire_memory_hard_bytes = 0;
+        cases.push(config);
+        let mut config = valid.clone();
+        config.query_wire_memory_hard_bytes = config.retained_memory_hard_bytes + 1;
         cases.push(config);
         let mut config = valid.clone();
         config.page_codec_session_hard_bytes = 0;
@@ -286,16 +302,24 @@ mod tests {
     }
 
     #[test]
-    fn legacy_resource_json_uses_the_query_result_memory_default() {
+    fn legacy_resource_json_uses_the_query_memory_defaults() {
         let mut value = serde_json::to_value(ResourceGovernorConfig::default()).unwrap();
         value
             .as_object_mut()
             .unwrap()
             .remove("query_result_memory_hard_bytes");
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("query_wire_memory_hard_bytes");
         let decoded: ResourceGovernorConfig = serde_json::from_value(value).unwrap();
         assert_eq!(
             decoded.query_result_memory_hard_bytes,
             DEFAULT_QUERY_RESULT_MEMORY_HARD_BYTES
+        );
+        assert_eq!(
+            decoded.query_wire_memory_hard_bytes,
+            DEFAULT_QUERY_WIRE_MEMORY_HARD_BYTES
         );
         decoded.validate().unwrap();
     }

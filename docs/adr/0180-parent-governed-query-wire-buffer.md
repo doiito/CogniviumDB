@@ -1,6 +1,6 @@
 # ADR 0180：父池治理的查询 Wire Buffer
 
-- 状态：Accepted，待实现
+- 状态：Implemented，双原生与物理环境门禁待关闭
 - 日期：2026-09-15
 - 前置：[ADR-0059](0059-process-resource-governor-and-device-io-admission.md)、
   [ADR-0179](0179-parent-governed-engine-query-results.md)
@@ -58,9 +58,9 @@ pre-admission 和其他并发 owner。wire owner 建立后才 drop `QueryRespons
 ### 可观测性
 
 Database metrics 新增 query-wire child 的 `used/peak/limit`、admissions、rejections、encoded responses、
-encoded bytes、allocation failures 和 contract failures。计数全部低基数，不包含 tenant、查询文本、ID
-或 payload。成功 response 在 body 最后 owner drop 前 `used > 0`，之后回到并发基线；失败路径不增加
-encoded success。
+encoded bytes、allocation failures、serialization failures 和 contract failures。计数全部低基数，不包含
+tenant、查询文本、ID 或 payload。成功 response 在 body 最后 owner drop 前 `used > 0`，之后回到并发
+基线；失败路径不增加 encoded success。
 
 ## 模块边界
 
@@ -91,4 +91,3 @@ encoded success。
 - 不改变查询语义、磁盘格式、分页或索引选择；
 - 不以本实现授权 SIMD、`io_uring`、Direct I/O或压缩默认变更；
 - 不把 child limit 相加当作 process parent 容量证明，也不把策略账本冒充 RSS/cgroup 认证。
-

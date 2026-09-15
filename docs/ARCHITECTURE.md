@@ -99,7 +99,7 @@ planner 只排序 borrowed ordinal 并以完整 `ResourceId` 去重，最终按�
 - `index-bm25-core` / `index-bm25-paged`：前者集中I/O无关且由浮点位模式与artifact golden锁定的配置、文档建模、候选集合、phrase和BM25排序；后者提供独立三文件分页格式、分层按需目录、term连续extent、document metadata点查、版本化页codec/双CRC、合并range读取、独立查询内存子池和有界overlay，并以受治理tagged run、固定fan-in归并、目录外排及流式三文件final实现External构建。分页Provider已进入Claim/Memory通用generation、备份、恢复和fallback生命周期；默认切换及规模/介质认证仍由硬门禁决定。
 - `vector-graph`：VectorAlgorithm 子 SPI 的确定性分层邻接图；构建顺序、level、邻接和 tie-break 固定，tenant 间无入口或边，artifact decoder 使用 checked arithmetic 并在分配前验证最小尺寸。
 - `index-ann`：算法无关的持久向量 provider；固定 dimension/metric/seed，保存独立精确向量表，合并 base ANN 与 delta exact scan 后统一 exact rerank，并以 exact oracle 的 Recall@K 阈值阻止低质量 generation。打开时交叉验证图与向量表的 point count 和逐点向量摘要。
-- `engine`：对外 facade 和单提交器装配根；内部按 knowledge、semantic、resources、indexes、query、persistence、operations、statistics 模块隔离幂等状态、索引水位、门禁、时态读取、checkpoint、备份与校验；query 再按 access session、scalar constraint 规范化和 relationship seek 拆分，statistics 的 typed temporal 与 scalar ordered delta 位于独立子模块；Claim 图 handle 与全文/向量共享 generation、水位、隔离和自愈生命周期。
+- `engine`：对外 facade 和单提交器装配根；内部按 knowledge、semantic、resources、indexes、query、query wire、persistence、operations、statistics 模块隔离幂等状态、索引水位、门禁、时态读取、checkpoint、备份与校验；query 再按 access session、result memory、scalar constraint 规范化和 relationship seek 拆分，query wire独立完成JSON长度计数、父池准入、固定buffer编码和最后body owner计费，statistics 的 typed temporal 与 scalar ordered delta 位于独立子模块；Claim 图 handle 与全文/向量共享 generation、水位、隔离和自愈生命周期。
 - `retrieval`：Unicode 文本词项/中文二元组、精确余弦、RRF 融合、CSR/CSC provider 或确定性权威回退的受预算图扩展、证据打包。
 - `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。
 - `client`：不依赖 Engine/storage/index 的 Rust async HTTP SDK；Transport SPI、版本协商、同 origin、TLS、幂等和有限响应读取保持在客户端边界。

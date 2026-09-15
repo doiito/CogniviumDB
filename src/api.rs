@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::header::{CACHE_CONTROL, WWW_AUTHENTICATE};
+use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -823,9 +824,22 @@ async fn query_language(
     State(state): State<AppState>,
     auth: QueryExecute,
     Json(request): Json<QueryRequest>,
-) -> Result<Json<QueryResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let tenant = auth.tenant();
-    Ok(Json(state.db.query(tenant, &request)?))
+    let bytes = state
+        .db
+        .encode_query_response(state.db.query(tenant, &request)?)?;
+    let length =
+        HeaderValue::from_str(&bytes.len().to_string()).map_err(|error| Error::Corruption {
+            offset: 0,
+            reason: format!("query wire content length is invalid: {error}"),
+        })?;
+    let mut response = Response::new(Body::from(bytes));
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response.headers_mut().insert(CONTENT_LENGTH, length);
+    Ok(response)
 }
 
 async fn build_index_generation(
@@ -1015,6 +1029,127 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use axum::http::Request;
     use tower::ServiceExt;
+
+    const EXPLAIN_QUERY: &str =
+        r#"{"cypher":"EXPLAIN MATCH (c:Claim) RETURN c.id LIMIT 1","valid_time":1}"#;
+
+    fn query_http_request() -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/v1/query")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer query-key")
+            .body(Body::from(EXPLAIN_QUERY))
+            .unwrap()
+    }
+
+    fn query_app(db: Arc<Database>) -> Router {
+        router(
+            db,
+            ApiKeys::parse("query-key=tenant-a|roles=reader|allow=query.execute").unwrap(),
+            1024 * 1024,
+        )
+    }
+
+    #[tokio::test]
+    async fn query_wire_body_is_exact_and_owns_memory_until_last_bytes_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let app = query_app(db.clone());
+        let response = app.oneshot(query_http_request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        assert_eq!(
+            response.headers().get(PROTOCOL_VERSION_HEADER).unwrap(),
+            PROTOCOL_VERSION
+        );
+        let declared_length: usize = response
+            .headers()
+            .get(CONTENT_LENGTH)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let active = db.metrics().unwrap();
+        assert!(active.query_wire_memory.used > 0);
+        assert_eq!(active.query_result_memory.used, 0);
+        assert_eq!(active.query_wire_encoded_responses_total, 1);
+
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert_eq!(bytes.len(), declared_length);
+        let decoded: QueryResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.snapshot_seq, 0);
+        assert_eq!(
+            db.metrics().unwrap().query_wire_memory.used,
+            active.query_wire_memory.used
+        );
+        drop(bytes);
+        assert_eq!(db.metrics().unwrap().query_wire_memory.used, 0);
+    }
+
+    #[tokio::test]
+    async fn query_wire_rejection_releases_engine_result_and_is_retryable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = DatabaseConfig::new(dir.path());
+        config.resources.query_wire_memory_hard_bytes = 1;
+        let db = Arc::new(Database::open(config).unwrap());
+        let response = query_app(db.clone())
+            .oneshot(query_http_request())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(error["code"], "QUERY_WIRE_MEMORY");
+        assert_eq!(error["retryable"], true);
+        let metrics = db.metrics().unwrap();
+        assert_eq!(metrics.query_result_memory.used, 0);
+        assert_eq!(metrics.query_wire_memory.used, 0);
+        assert_eq!(metrics.query_wire_memory_rejections, 1);
+        assert_eq!(metrics.query_wire_encoded_responses_total, 0);
+    }
+
+    #[tokio::test]
+    async fn concurrent_query_bodies_share_limit_and_retry_after_owner_drop() {
+        let calibration_dir = tempfile::tempdir().unwrap();
+        let calibration =
+            Arc::new(Database::open(DatabaseConfig::new(calibration_dir.path())).unwrap());
+        let calibration_response = query_app(calibration.clone())
+            .oneshot(query_http_request())
+            .await
+            .unwrap();
+        assert_eq!(calibration_response.status(), StatusCode::OK);
+        let exact_admission = calibration.metrics().unwrap().query_wire_memory.peak;
+        drop(calibration_response);
+        assert_eq!(calibration.metrics().unwrap().query_wire_memory.used, 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = DatabaseConfig::new(dir.path());
+        config.resources.query_wire_memory_hard_bytes = exact_admission;
+        let db = Arc::new(Database::open(config).unwrap());
+        let app = query_app(db.clone());
+        let first = app.clone().oneshot(query_http_request()).await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let retained = db.metrics().unwrap().query_wire_memory.used;
+        assert!(retained > 0);
+
+        let rejected = app.clone().oneshot(query_http_request()).await.unwrap();
+        assert_eq!(rejected.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let rejected_body = to_bytes(rejected.into_body(), 1024 * 1024).await.unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&rejected_body).unwrap();
+        assert_eq!(error["code"], "QUERY_WIRE_MEMORY");
+        assert_eq!(db.metrics().unwrap().query_wire_memory.used, retained);
+        assert_eq!(db.metrics().unwrap().query_result_memory.used, 0);
+
+        drop(first);
+        assert_eq!(db.metrics().unwrap().query_wire_memory.used, 0);
+        let retry = app.oneshot(query_http_request()).await.unwrap();
+        assert_eq!(retry.status(), StatusCode::OK);
+    }
 
     #[tokio::test]
     async fn authentication_and_ingest_work_end_to_end() {

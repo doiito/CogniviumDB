@@ -3,8 +3,9 @@
 ## 结论
 
 ADR-0179 定义的 Engine result tree 所有权已实现：所有成功的执行路径都必须返回一枚不可复制的
-`QueryResultSession`，最终由 `QueryResponse` 持有对应 lease，直到 direct caller 或 HTTP response
-序列化生命周期结束。该结论不包含 HTTP encoder buffer、socket buffer、调用方复制以及查询中间集合。
+`QueryResultSession`，最终由 `QueryResponse` 持有对应 lease，直到 direct caller drop 或 HTTP wire
+编码完成。HTTP encoder buffer由ADR-0180的独立child继续治理；该结论不包含socket buffer、调用方复制
+以及查询中间集合。
 
 当前发布状态仍为 Partial。x86-64 本地功能门禁与持久非 tmpfs 30 对性能报告已执行；原生 ARM64 仍是
 阻断门禁，不能以交叉编译、模拟器、`/tmp` 或普通单元测试替代。
@@ -55,8 +56,7 @@ COGNIVIUM_EXPECTED_NATIVE_ARCH=x86-64 ./scripts/check-native-architecture.sh
 
 1. 在原生 ARM64 runner 执行相同结构布局 golden、完整测试、production build 和 E2E；本地 x86-64
    结果不能替代该项。
-2. HTTP encoder buffer 必须先形成独立设计，再实现 wire-size 硬上限与生命周期账本。
-3. join build、path frontier、access candidate 等中间集合仍按各自资源域继续治理。
+2. join build、path frontier、access candidate 等中间集合仍按各自资源域继续治理。
 
 性能入口要求 `COGNIVIUM_QUERY_RESULT_MEMORY_ROOT` 与
 `COGNIVIUM_QUERY_RESULT_MEMORY_REPORT` 位于同一持久目录，后者必须尚不存在；精确命令见

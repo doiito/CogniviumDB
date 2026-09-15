@@ -147,6 +147,14 @@ exact/1-byte-short、嵌套 JSON、丢弃行零投影、Top-N 替换和所有失
 不等于发生了物理HDD读取，也不包含HTTP编码、socket或查询中间集合。阻断阈值为 governed/oracle
 P95不超过2倍且P95绝对增量不超过每源行250 ns，两项必须同时满足。
 
+手动query wire消融：先创建持久非tmpfs空目录，将`COGNIVIUM_QUERY_WIRE_MEMORY_ROOT`指向该目录、
+`COGNIVIUM_QUERY_WIRE_MEMORY_REPORT`指向目录内尚不存在的JSON，然后执行
+`cargo test --locked --offline --profile production -p cogniviumdb engine::query_wire::bench::persistent_query_wire_memory_governance_ab -- --ignored --exact --nocapture`。
+固定4,096行query-shaped响应、每行384 B payload，两臂交替各30样本；逐轮核对完整wire digest、
+retained/child/process峰值和最后owner释放归零。阻断阈值为governed/direct P95不超过2.75倍且P95
+绝对增量不超过每个encoded byte 10 ns，两项必须同时满足。数据驻留CPU，持久目录只保存证据报告，
+因此该实验不得表述为HDD I/O或HTTP socket性能。
+
 手动文件点查 A/B：设置 `COGNIVIUM_POINT_BENCH_ROOT` 为持久盘目录、`COGNIVIUM_POINT_BENCH_REPORT` 为尚不存在的 JSON 路径，运行 `cargo test --locked --offline -p cognivium-storage-local --profile production point_bench::persistent_point_history_ab -- --ignored --nocapture`。使用生产 positioned source，20 个配置各含 30 组交替次序的 eager/planned 对照；每组 128 次 point，逐次与预先生成的完整行对拍。报告包括原始批次纳秒、P50/P95/P99、配对 bootstrap 区间、source/metadata/encoded/decoded bytes、结果及文件摘要和介质环境。每个 reader 集合使用独立 512 MiB 父预算；可缓存 case 报告 resident used/peak，1-byte cache case 在计时后执行完整 transient cursor probe，要求 1,024 行 oracle、peak 非零且 used 回到基线。ADR-0069 后报告还必须保存 source/lazy extent/lazy decode 三个域的 used/peak/limit/rejections，并在 workload 和 probe 返回后断言 used 为零。这个 ignored 测试必须显式执行，普通 CI 的测试总数不能充当其性能证据。
 
 ADR-0069 的单元/集成门禁覆盖：文件 source 额度拒绝早于 `read_exact_at` 且释放竞争额度后可重试；内存 source 不产生重复 charge；v2/v3 open、verify、full-group、lazy metadata 和 payload extent 共用显式 read-memory context；metadata/extent/page scratch 任一拒绝都不安装半成品或污染文件；cache hit 不重复 reserve，extent 替换和最后 lazy owner drop 后归零；source/decoder error 与 unwind 不泄漏。Engine 启动负例要求在创建目录前拒绝不足以容纳一个最大 source block 的父预算。完整证据见 [SOURCE_LAZY_MEMORY_VERIFICATION.md](SOURCE_LAZY_MEMORY_VERIFICATION.md)。

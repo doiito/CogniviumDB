@@ -768,6 +768,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "blake3",
+ "bytes",
  "clap",
  "cognivium-analyzer-unicode",
  "cognivium-backup-local",
