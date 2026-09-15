@@ -4,26 +4,31 @@ use cognivium_graph_analytics_api::{
     GraphReadBudget, GraphReadReceipt,
 };
 
+use crate::format_v2::weighted::WeightedLevelRecord;
+use crate::range::weighted::{
+    WeightedRangeReader, WeightedReadBudget as RangeReadBudget, WeightedRecordVisitor,
+};
+
 use super::{
     AdjacencyOrder, corrupt, enforce_graph_budget, invalid, limit, remaining_graph_budget,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct WeightedEdge {
-    pub(super) source: u32,
-    pub(super) destination: u32,
-    pub(super) weight: u64,
+pub(crate) struct WeightedEdge {
+    pub(crate) source: u32,
+    pub(crate) destination: u32,
+    pub(crate) weight: u64,
 }
 
-pub(super) trait WeightedEdgeVisitor: std::fmt::Debug {
+pub(crate) trait WeightedEdgeVisitor: std::fmt::Debug {
     fn visit(&mut self, edge: WeightedEdge) -> Result<()>;
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct WeightedReadReceipt {
-    pub(super) graph: GraphReadReceipt,
-    pub(super) records: u64,
-    pub(super) total_weight: u64,
+pub(crate) struct WeightedReadReceipt {
+    pub(crate) graph: GraphReadReceipt,
+    pub(crate) records: u64,
+    pub(crate) total_weight: u64,
 }
 
 impl WeightedReadReceipt {
@@ -44,7 +49,7 @@ impl WeightedReadReceipt {
     }
 }
 
-pub(super) trait WeightedLevelAccess: std::fmt::Debug + Send + Sync {
+pub(crate) trait WeightedLevelAccess: std::fmt::Debug + Send + Sync {
     fn vertex_count(&self) -> u32;
     fn maximum_records(&self) -> u64;
 
@@ -189,6 +194,101 @@ impl WeightedLevelAccess for OriginalWeightedLevel<'_> {
     ) -> Result<WeightedReadReceipt> {
         let globals = self.global_ordinals(sorted_local_ordinals)?;
         self.execute(Some(&globals), budget, visitor)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct DiskWeightedLevel {
+    reader: WeightedRangeReader,
+}
+
+impl DiskWeightedLevel {
+    pub(crate) const fn new(reader: WeightedRangeReader) -> Self {
+        Self { reader }
+    }
+
+    fn execute(
+        &self,
+        sorted_ordinals: Option<&[u32]>,
+        budget: GraphReadBudget,
+        visitor: &mut dyn WeightedEdgeVisitor,
+    ) -> Result<WeightedReadReceipt> {
+        let budget = budget.validate()?;
+        let range_budget = RangeReadBudget {
+            maximum_pages: budget.maximum_io_units,
+            maximum_decoded_bytes: budget.maximum_decoded_bytes,
+            maximum_records: budget.maximum_edges,
+        };
+        let mut adapter = DiskVisitor { visitor };
+        let receipt = match sorted_ordinals {
+            Some(ordinals) => self
+                .reader
+                .scan_vertices(ordinals, range_budget, &mut adapter)?,
+            None => self.reader.scan(range_budget, &mut adapter)?,
+        };
+        let graph = GraphReadReceipt {
+            adjacency_slices: receipt.adjacency_slices,
+            decoded_edges: receipt.file.records,
+            matched_edges: receipt.matched_records,
+            decoded_bytes: receipt.file.decoded_page_bytes,
+            checked_io_units: receipt.file.checked_pages,
+            backend_reads: receipt.file.range.backend_reads,
+            backend_bytes: receipt.file.range.backend_bytes,
+        };
+        enforce_graph_budget(budget, graph)?;
+        if sorted_ordinals.is_none()
+            && (receipt.matched_records != self.reader.root().records
+                || receipt.matched_weight != self.reader.root().total_weight)
+        {
+            return Err(corrupt("disk weighted full scan differs from root totals"));
+        }
+        Ok(WeightedReadReceipt {
+            graph,
+            records: receipt.matched_records,
+            total_weight: receipt.matched_weight,
+        })
+    }
+}
+
+impl WeightedLevelAccess for DiskWeightedLevel {
+    fn vertex_count(&self) -> u32 {
+        self.reader.root().vertices
+    }
+
+    fn maximum_records(&self) -> u64 {
+        self.reader.root().records
+    }
+
+    fn scan(
+        &self,
+        budget: GraphReadBudget,
+        visitor: &mut dyn WeightedEdgeVisitor,
+    ) -> Result<WeightedReadReceipt> {
+        self.execute(None, budget, visitor)
+    }
+
+    fn scan_vertices(
+        &self,
+        sorted_local_ordinals: &[u32],
+        budget: GraphReadBudget,
+        visitor: &mut dyn WeightedEdgeVisitor,
+    ) -> Result<WeightedReadReceipt> {
+        self.execute(Some(sorted_local_ordinals), budget, visitor)
+    }
+}
+
+#[derive(Debug)]
+struct DiskVisitor<'a> {
+    visitor: &'a mut dyn WeightedEdgeVisitor,
+}
+
+impl WeightedRecordVisitor for DiskVisitor<'_> {
+    fn visit(&mut self, record: WeightedLevelRecord) -> Result<()> {
+        self.visitor.visit(WeightedEdge {
+            source: record.source,
+            destination: record.destination,
+            weight: record.weight,
+        })
     }
 }
 

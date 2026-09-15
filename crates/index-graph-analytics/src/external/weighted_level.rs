@@ -363,13 +363,18 @@ fn limit(message: impl Into<String>) -> StableError {
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use cognivium_index_api::{ArtifactByteSource, ArtifactFileEmitter};
     use cognivium_page_codec::PageCodecKey;
 
     use super::*;
+    use crate::external::algorithm::weighted::{
+        DiskWeightedLevel, WeightedEdge, WeightedEdgeVisitor, WeightedLevelAccess,
+    };
     use crate::format_v2::file::V2FileReader;
     use crate::format_v2::weighted::decode_root;
+    use crate::range::weighted::{WeightedRangeReader, WeightedReadBudget, WeightedRecordVisitor};
 
     #[derive(Debug)]
     struct VecFactory(Vec<WeightedLevelRecord>);
@@ -390,17 +395,41 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct Bytes(Vec<u8>);
+    struct Bytes {
+        data: Vec<u8>,
+        calls: AtomicU64,
+    }
 
     impl ArtifactByteSource for Bytes {
         fn len(&self) -> u64 {
-            self.0.len() as u64
+            self.data.len() as u64
         }
 
         fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
             let start = offset as usize;
             let end = start + output.len();
-            output.copy_from_slice(&self.0[start..end]);
+            output.copy_from_slice(&self.data[start..end]);
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct Collect(Vec<WeightedLevelRecord>);
+
+    impl WeightedRecordVisitor for Collect {
+        fn visit(&mut self, record: WeightedLevelRecord) -> Result<()> {
+            self.0.push(record);
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct EdgeCollect(Vec<WeightedEdge>);
+
+    impl WeightedEdgeVisitor for EdgeCollect {
+        fn visit(&mut self, edge: WeightedEdge) -> Result<()> {
+            self.0.push(edge);
             Ok(())
         }
     }
@@ -440,7 +469,11 @@ mod tests {
         assert!(emitter.plan().header.layout.page_count >= 3);
         let mut bytes = Vec::new();
         emitter.emit(&mut bytes).unwrap();
-        let reader = V2FileReader::open(Arc::new(Bytes(bytes)), file_spec).unwrap();
+        let bytes = Arc::new(Bytes {
+            data: bytes,
+            calls: AtomicU64::new(0),
+        });
+        let reader = V2FileReader::open(bytes.clone(), file_spec).unwrap();
         let receipt = reader.verify_all(runtime.clone(), 256 * 1024).unwrap();
         assert_eq!(receipt.records, 3_000);
         let (root, _) = reader.read_root(runtime, 256 * 1024, 64 * 1024).unwrap();
@@ -450,6 +483,63 @@ mod tests {
         assert_eq!(root.routes.len(), 2);
         assert!(root.routes[0].continues_to_next);
         assert!(root.routes[1].continues_from_previous);
+
+        let (range, opened) = WeightedRangeReader::open_verified(
+            bytes.clone(),
+            file_spec,
+            PageCodecRuntime::isolated_with_builtins(),
+            256 * 1024,
+            64 * 1024,
+        )
+        .unwrap();
+        assert_eq!(range.root(), &root);
+        assert!(opened.checked_pages > root.routes.len() as u64);
+        let calls = bytes.calls.load(Ordering::Relaxed);
+        let exact = WeightedReadBudget {
+            maximum_pages: 2,
+            maximum_decoded_bytes: 2 * 64 + 3_000 * 16,
+            maximum_records: 3_000,
+        };
+        assert!(
+            range
+                .scan(
+                    WeightedReadBudget {
+                        maximum_decoded_bytes: exact.maximum_decoded_bytes - 1,
+                        ..exact
+                    },
+                    &mut Collect::default(),
+                )
+                .is_err()
+        );
+        assert_eq!(bytes.calls.load(Ordering::Relaxed), calls);
+        let mut collect = Collect::default();
+        let scan = range.scan(exact, &mut collect).unwrap();
+        assert_eq!(collect.0.len(), 3_000);
+        assert_eq!(scan.matched_records, 3_000);
+        assert_eq!(scan.matched_weight, expected_weight);
+        assert_eq!(scan.adjacency_slices, 1);
+        assert_eq!(scan.file.checked_pages, 2);
+        let mut sparse = Collect::default();
+        let sparse_scan = range.scan_vertices(&[0], exact, &mut sparse).unwrap();
+        assert_eq!(sparse.0, collect.0);
+        assert_eq!(sparse_scan.matched_records, 3_000);
+        let disk = DiskWeightedLevel::new(range);
+        let mut edges = EdgeCollect::default();
+        let disk_receipt = disk
+            .scan(
+                cognivium_graph_analytics_api::GraphReadBudget {
+                    maximum_io_units: 2,
+                    maximum_decoded_bytes: exact.maximum_decoded_bytes,
+                    maximum_edges: 3_000,
+                },
+                &mut edges,
+            )
+            .unwrap();
+        assert_eq!(disk.vertex_count(), 3_001);
+        assert_eq!(disk.maximum_records(), 3_000);
+        assert_eq!(disk_receipt.records, 3_000);
+        assert_eq!(disk_receipt.total_weight, expected_weight);
+        assert_eq!(disk_receipt.graph.backend_reads, 1);
     }
 
     #[test]
