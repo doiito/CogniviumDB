@@ -1055,6 +1055,9 @@ mod tests {
     async fn query_wire_body_is_exact_and_owns_memory_until_last_bytes_drop() {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let query: QueryRequest = serde_json::from_str(EXPLAIN_QUERY).unwrap();
+        let expected = serde_json::to_vec(&db.query("tenant-a", &query).unwrap()).unwrap();
+        assert_eq!(db.metrics().unwrap().query_result_memory.used, 0);
         let app = query_app(db.clone());
         let response = app.oneshot(query_http_request()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -1081,6 +1084,7 @@ mod tests {
 
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         assert_eq!(bytes.len(), declared_length);
+        assert_eq!(bytes.as_ref(), expected);
         let decoded: QueryResponse = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(decoded.snapshot_seq, 0);
         assert_eq!(

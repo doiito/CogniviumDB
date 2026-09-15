@@ -7,9 +7,10 @@ process retained-memory父池下两个独立child；编码先执行无输出精�
 `2 × encoded_length + 256 B`保守上界预准入，再分配固定buffer并完成第二遍编码。成功buffer与
 reservation由同一个不可复制owner持有，直到HTTP body、frame或收集后的最后`Bytes`释放。
 
-当前状态为Partial：功能、失败原子性、配置和本地x86-64布局门禁已通过定向测试；正式持久30对CPU
-报告尚待绑定实现提交执行，原生ARM64完整门禁也未关闭。该结论不覆盖其他HTTP endpoint、查询中间
-集合、socket/TLS buffer、客户端复制、RSS/cgroup或物理HDD I/O。
+当前状态为Partial：功能、失败原子性、配置、本地原生x86-64、完整workspace/all-targets/all-features、
+production build、持久HTTP E2E和绑定实现提交的持久30对CPU报告已通过；原生ARM64完整门禁仍未关闭。
+该结论不覆盖其他HTTP endpoint、查询中间集合、socket/TLS buffer、客户端复制、RSS/cgroup或物理HDD
+I/O。
 
 ## 实现边界
 
@@ -47,8 +48,17 @@ ignored benchmark固定4,096行query-shaped响应和384 B/行payload，交替执
 只覆盖CPU驻留JSON序列化和连续buffer allocation；数据库查询、storage I/O、HTTP framing、socket/TLS、
 传输、digest及报告I/O均排除，因此即使报告目录位于HDD，也不得把结果表述为HDD性能认证。
 
-执行方式见[测试策略](TESTING.md)。正式报告生成后必须在本节记录实现SHA、环境、P50/P95/P99和裁决，
-不能用脏工作树调试结果代替。
+执行方式见[测试策略](TESTING.md)。正式报告位于
+[`performance-reports/2026-09-15-query-wire-memory/x86-64-persistent-ext4.json`](performance-reports/2026-09-15-query-wire-memory/x86-64-persistent-ext4.json)，
+绑定实现`a5b3afce61ca891cdc7d905c42ca56fd7cdb46e0`。环境为`/dev/sdd1`上的持久ext4，块设备报告
+为非独占Virtual Disk；`physical_hdd_certified=false`。
+
+2,363,635 B wire上，direct P50/P95/P99为880,500/1,585,200/2,347,100 ns，governed为
+1,938,800/3,266,200/3,394,600 ns；P95比值2.0604，按encoded byte向上取整的P95绝对增量为
+1 ns/B，两项均通过2.75倍与10 ns/B组合门禁。governed retained为2,363,891 B，child/process peak
+均为4,727,526 B，所有样本digest一致且drop后两级used归零。配对均值相对变化为+117.04%，95%
+bootstrap区间为+110.95%至+122.36%，与额外一次完整JSON遍历的安全策略一致。schedstat约4 ms量子
+导致大量零样本，故保留原始CPU计数但不据此作细粒度结论。
 
 ## 开放门禁
 
