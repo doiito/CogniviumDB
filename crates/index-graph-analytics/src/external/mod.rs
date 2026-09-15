@@ -28,6 +28,8 @@ mod record;
 mod run;
 #[cfg_attr(not(test), allow(dead_code))]
 mod transform;
+#[cfg_attr(not(test), allow(dead_code))]
+mod weighted_level;
 
 pub(crate) use plan::{build_plan, build_profiled_plan};
 pub(crate) use profile::GraphAnalyticsProfiler;
