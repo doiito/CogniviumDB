@@ -26,6 +26,17 @@ pub(crate) struct DecodedPage {
 
 pub(crate) trait DecodedPageSource: Debug {
     fn next_page(&mut self) -> Result<Option<DecodedPage>>;
+
+    fn record_placement(&mut self, _page: &DecodedPage, _placement: PagePlacement) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PagePlacement {
+    pub(crate) page_id: u64,
+    pub(crate) offset: u64,
+    pub(crate) span_bytes: u64,
 }
 
 pub(crate) trait DecodedPageSourceFactory: Debug + Send + Sync {
@@ -148,8 +159,12 @@ fn consume_pages(
     let mut previous_fence: Option<(PageKind, [u8; 32])> = None;
 
     loop {
-        let next = source.next_page()?;
-        let terminal = next.is_none();
+        let next = if current.kind == PageKind::Root {
+            source.next_page()?
+        } else {
+            None
+        };
+        let terminal = current.kind == PageKind::Root && next.is_none();
         if current.kind < previous_kind {
             return Err(contract("v2 page kinds are not phase ordered"));
         }
@@ -191,16 +206,28 @@ fn consume_pages(
             encoders,
         )?;
         let wire = encoded.wire_bytes(spec)?;
+        let placement = PagePlacement {
+            page_id,
+            offset,
+            span_bytes: wire.len() as u64,
+        };
         page_chain.update(&wire);
         if let Some((writer, content)) = output.as_mut() {
             write_all(&mut **writer, &wire)?;
             content.update(&wire);
         }
+        source.record_placement(&current, placement)?;
         offset = add(offset, wire.len() as u64)?;
         page_id = add(page_id, 1)?;
-        match next {
-            Some(page) => current = page,
-            None => break,
+        if current.kind == PageKind::Root {
+            match next {
+                Some(page) => current = page,
+                None => break,
+            }
+        } else {
+            current = source
+                .next_page()?
+                .ok_or_else(|| contract("v2 data or directory phase ended without a root page"))?;
         }
     }
     let root_offset = root_offset.ok_or_else(|| contract("v2 file has no root page"))?;
