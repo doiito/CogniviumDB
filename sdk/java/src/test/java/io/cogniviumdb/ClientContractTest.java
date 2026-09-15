@@ -55,6 +55,14 @@ public final class ClientContractTest {
             throw new AssertionError("memory search unexpectedly requires idempotency");
         }
         @SuppressWarnings("unchecked")
+        Map<String, Object> claimBatch = (Map<String, Object>) root.get("claim_batch_transition_path");
+        endpoint = Endpoint.batchTransitionClaims();
+        equal(claimBatch.get("method"), endpoint.method(), "claim batch transition method");
+        equal(claimBatch.get("path_and_query"), endpoint.pathAndQuery(), "claim batch transition path");
+        if (endpoint.requiresIdempotency() != ((Boolean) claimBatch.get("requires_idempotency")).booleanValue()) {
+            throw new AssertionError("claim batch transition idempotency contract mismatch");
+        }
+        @SuppressWarnings("unchecked")
         Map<String, Object> memoryTtl = (Map<String, Object>) root.get("memory_ttl_reap_path");
         endpoint = Endpoint.reapExpiredMemories();
         equal(memoryTtl.get("method"), endpoint.method(), "memory TTL reaper method");

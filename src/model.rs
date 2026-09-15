@@ -347,6 +347,20 @@ pub struct ClaimTransitionRequest {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClaimBatchTransitionItem {
+    pub claim_id: String,
+    pub expected_system_from: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimBatchTransitionRequest {
+    pub items: Vec<ClaimBatchTransitionItem>,
+    pub new_status: ClaimStatus,
+    pub actor: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManagementResponse {
     pub commit_seq: u64,
@@ -375,6 +389,11 @@ pub enum ManagementOperation {
         expected_system_from: u64,
         new_status: ClaimStatus,
         superseded_by: Option<String>,
+        reason: String,
+    },
+    ClaimBatchTransition {
+        transitions: Vec<ClaimBatchTransitionItem>,
+        new_status: ClaimStatus,
         reason: String,
     },
     RegisterContext {

@@ -40,6 +40,10 @@ public final class Endpoint {
         return fixed("POST", "/v1/knowledge/verify-answer", false, BodyPolicy.REQUIRED);
     }
 
+    public static Endpoint batchTransitionClaims() {
+        return fixed("POST", "/v1/knowledge/claims/batch-transitions", true, BodyPolicy.REQUIRED);
+    }
+
     public static Endpoint query() {
         return fixed("POST", "/v1/query", false, BodyPolicy.REQUIRED);
     }

@@ -17,9 +17,80 @@ use super::source::{project_claim, project_resource};
 use crate::engine::authority::AuthorityRepository;
 use crate::engine::{Database, DatabaseConfig};
 use crate::model::{
-    Claim, ClaimStatus, ClaimTransitionRequest, ObservationInput, ResourceObject, ResourcePayload,
+    Claim, ClaimBatchTransitionItem, ClaimBatchTransitionRequest, ClaimStatus,
+    ClaimTransitionRequest, ObservationInput, ResourceObject, ResourcePayload,
     ResourceWriteRequest, TypedValue,
 };
+
+#[test]
+fn batch_transition_projects_one_bounded_delta_against_after_authority() {
+    let root = persistent_directory();
+    let db = Database::open(DatabaseConfig::new(root.path())).unwrap();
+    let mut items = Vec::new();
+    for ordinal in 0..2 {
+        let mut input: ObservationInput = crate::engine::tests::input();
+        input.subject = format!("batch-subject-{ordinal}");
+        input.evidence.artifact_uri = format!("urn:batch-retention:{ordinal}");
+        input.evidence.content_hash = format!("sha256:batch-retention-{ordinal}");
+        let response = db
+            .ingest("tenant", &format!("batch-create-{ordinal}"), input)
+            .unwrap();
+        items.push(ClaimBatchTransitionItem {
+            claim_id: response.claim_ids[0].clone(),
+            expected_system_from: response.commit_seq,
+        });
+    }
+    let transitioned = db
+        .transition_claims_batch(
+            "tenant",
+            "batch-retention-transition",
+            &ClaimBatchTransitionRequest {
+                items,
+                new_status: ClaimStatus::Rejected,
+                actor: "retention-test".into(),
+                reason: "verify batch delta".into(),
+            },
+        )
+        .unwrap();
+    let head = CommitSeq(transitioned.commit_seq);
+    let authority = AuthorityRepository::capture_authority(&db.storage, head.0, head.0).unwrap();
+    let mut projected = None;
+    authority
+        .visit_durable_records(
+            CommitSeq(head.0 - 1),
+            head,
+            1,
+            Deadline::after(Duration::from_secs(5)),
+            &mut |record| {
+                let before = AuthorityRepository::capture_authority(
+                    &db.storage,
+                    head.0,
+                    record.commit_seq() - 1,
+                )?;
+                let after = AuthorityRepository::capture_authority(
+                    &db.storage,
+                    head.0,
+                    record.commit_seq(),
+                )?;
+                projected = Some(project_delta_batch(
+                    record,
+                    before.as_ref(),
+                    after.as_ref(),
+                    2,
+                )?);
+                Ok(())
+            },
+        )
+        .unwrap();
+    let projected = projected.unwrap();
+    assert_eq!(projected.commit_seq, head);
+    assert_eq!(projected.mutations.len(), 2);
+    assert!(projected.mutations.iter().all(|mutation| matches!(
+        mutation,
+        RetentionDeltaMutation::Put(RetentionRecord::Claim { value, .. })
+            if !value.eligible_for_expiry && value.claim_system_from == head.0
+    )));
+}
 
 fn persistent_directory() -> tempfile::TempDir {
     tempfile::Builder::new()

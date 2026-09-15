@@ -63,6 +63,10 @@ pub fn router_with_authorizer(
             "/v1/knowledge/claims/{claim_id}/transitions",
             post(transition_claim),
         )
+        .route(
+            "/v1/knowledge/claims/batch-transitions",
+            post(transition_claims_batch),
+        )
         .route("/v1/schema/contexts", post(register_context).get(contexts))
         .route(
             "/v1/schema/shapes",
@@ -303,6 +307,26 @@ async fn transition_claim(
         state
             .db
             .transition_claim(tenant, &claim_id, key, &request)?,
+    ))
+}
+
+async fn transition_claims_batch(
+    State(state): State<AppState>,
+    auth: KnowledgeWrite,
+    headers: HeaderMap,
+    Json(request): Json<ClaimBatchTransitionRequest>,
+) -> Result<Json<ManagementResponse>, ApiError> {
+    let tenant = auth.tenant();
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
+            ApiError::new(Error::InvalidInput(
+                "Idempotency-Key header is required".into(),
+            ))
+        })?;
+    Ok(Json(
+        state.db.transition_claims_batch(tenant, key, &request)?,
     ))
 }
 
@@ -1680,6 +1704,7 @@ mod tests {
             ("POST", "/v1/knowledge/external-observations"),
             ("POST", "/v1/knowledge/promotions/observation-1"),
             ("POST", "/v1/knowledge/claims/claim-1/transitions"),
+            ("POST", "/v1/knowledge/claims/batch-transitions"),
             ("POST", "/v1/schema/contexts"),
             ("GET", "/v1/schema/contexts"),
             ("POST", "/v1/schema/shapes"),

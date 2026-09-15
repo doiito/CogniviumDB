@@ -6,6 +6,7 @@ use cognivium_types::CommitSeq;
 
 use super::source::{project_claim, project_evidence, project_resource};
 use crate::engine::authority::AuthorityReadSnapshot;
+use crate::engine::claim_batch_transition;
 use crate::engine::persistence::corrupt_message;
 use crate::model::{
     Claim, DurableRecord, IntegrationOperation, ManagementOperation, ResourceObject,
@@ -54,30 +55,46 @@ pub(in crate::engine) fn project_delta_batch(
             require_same_projection(&expected, &actual, "knowledge")?;
             (Vec::new(), expected)
         }
-        DurableRecord::Management(record) => {
-            if let ManagementOperation::ClaimTransition {
+        DurableRecord::Management(record) => match &record.operation {
+            ManagementOperation::ClaimTransition {
                 claim_id,
                 new_status,
                 superseded_by,
                 ..
-            } = &record.operation
-            {
-                let previous = before.claim(&record.tenant_id, claim_id)?;
-                let mut next = previous.clone();
-                next.status = *new_status;
-                next.system_from = seq;
-                next.system_to = None;
-                next.superseded_by.clone_from(superseded_by);
-                let persisted = after.claim(&record.tenant_id, claim_id)?;
-                let old = claim_records(seq - 1, &previous, maximum_mutations)?;
-                let new = claim_records(seq, &next, maximum_mutations)?;
-                let actual = claim_records(seq, &persisted, maximum_mutations)?;
-                require_same_projection(&new, &actual, "claim transition")?;
-                (old, new)
-            } else {
-                (Vec::new(), Vec::new())
+            } => claim_transition_records(
+                seq,
+                &record.tenant_id,
+                std::slice::from_ref(claim_id),
+                *new_status,
+                superseded_by.as_deref(),
+                before,
+                after,
+                maximum_mutations,
+            )?,
+            ManagementOperation::ClaimBatchTransition {
+                transitions,
+                new_status,
+                reason,
+            } => {
+                claim_batch_transition::validate_durable_envelope(record)?;
+                claim_batch_transition::validate_durable_shape(transitions, *new_status, reason)?;
+                let claim_ids = transitions
+                    .iter()
+                    .map(|transition| transition.claim_id.clone())
+                    .collect::<Vec<_>>();
+                claim_transition_records(
+                    seq,
+                    &record.tenant_id,
+                    &claim_ids,
+                    *new_status,
+                    None,
+                    before,
+                    after,
+                    maximum_mutations,
+                )?
             }
-        }
+            _ => (Vec::new(), Vec::new()),
+        },
         DurableRecord::Integration(record) => match &record.operation {
             IntegrationOperation::UpsertResource { object }
             | IntegrationOperation::DeleteResource { object } => {
@@ -105,6 +122,44 @@ pub(in crate::engine) fn project_delta_batch(
         commit_seq: CommitSeq(seq),
         mutations,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn claim_transition_records(
+    seq: u64,
+    tenant: &str,
+    claim_ids: &[String],
+    new_status: crate::model::ClaimStatus,
+    superseded_by: Option<&str>,
+    before: &dyn AuthorityReadSnapshot,
+    after: &dyn AuthorityReadSnapshot,
+    maximum: usize,
+) -> Result<(Vec<RetentionRecord>, Vec<RetentionRecord>)> {
+    let mut old = Vec::new();
+    let mut new = Vec::new();
+    let mut actual = Vec::new();
+    for claim_id in claim_ids {
+        let previous = before.claim(tenant, claim_id)?;
+        append_bounded(
+            &mut old,
+            claim_records(seq - 1, &previous, maximum)?,
+            maximum,
+        )?;
+        let mut next = previous;
+        next.status = new_status;
+        next.system_from = seq;
+        next.system_to = None;
+        next.superseded_by = superseded_by.map(str::to_owned);
+        append_bounded(&mut new, claim_records(seq, &next, maximum)?, maximum)?;
+        let persisted = after.claim(tenant, claim_id)?;
+        append_bounded(
+            &mut actual,
+            claim_records(seq, &persisted, maximum)?,
+            maximum,
+        )?;
+    }
+    require_same_projection(&new, &actual, "claim transition")?;
+    Ok((old, new))
 }
 
 fn retention_application_records(

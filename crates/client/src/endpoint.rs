@@ -53,6 +53,15 @@ impl Endpoint {
         )
     }
 
+    pub fn batch_transition_claims() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/knowledge/claims/batch-transitions",
+            true,
+            BodyPolicy::Required,
+        )
+    }
+
     pub fn query() -> Self {
         Self::fixed(HttpMethod::Post, "/v1/query", false, BodyPolicy::Required)
     }
@@ -323,6 +332,11 @@ mod tests {
         assert!(Endpoint::ingest().requires_idempotency());
         assert!(Endpoint::upsert_resource().requires_idempotency());
         assert!(Endpoint::ack_outbox().requires_idempotency());
+        assert!(Endpoint::batch_transition_claims().requires_idempotency());
+        assert_eq!(
+            Endpoint::batch_transition_claims().path_and_query(),
+            "/v1/knowledge/claims/batch-transitions"
+        );
         assert!(!Endpoint::query().requires_idempotency());
         assert!(
             !Endpoint::get_resource("id", None)

@@ -449,6 +449,24 @@ ttl_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'autho
 assert_contains "${ttl_metrics}" '"memory_expiration_entries":0' 'TTL expiry directory'
 assert_contains "${ttl_metrics}" '"memory_ttl_reaper_reaped_total":1' 'TTL metrics'
 
+# Exercise one-commit Claim batch rejection after all fixed-sequence assertions.
+batch_claim_one="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/external-observations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: batch-e2e-create-1' -d '{"subject":"entity:batch-e2e-1","predicate":"state","object":{"type":"string","value":"online"},"valid_from":0,"confidence":0.99,"evidence":{"artifact_uri":"urn:batch:e2e:1","content_hash":"sha256:batch-e2e-1","locator":"line:1","trust":0.99}}')"
+batch_claim_two="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/external-observations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: batch-e2e-create-2' -d '{"subject":"entity:batch-e2e-2","predicate":"state","object":{"type":"string","value":"online"},"valid_from":0,"confidence":0.99,"evidence":{"artifact_uri":"urn:batch:e2e:2","content_hash":"sha256:batch-e2e-2","locator":"line:1","trust":0.99}}')"
+batch_claim_id_one="$(echo "${batch_claim_one}" | sed -n 's/.*"claimIds":\["\([^"]*\)"\].*/\1/p')"
+batch_claim_id_two="$(echo "${batch_claim_two}" | sed -n 's/.*"claimIds":\["\([^"]*\)"\].*/\1/p')"
+batch_claim_seq_one="$(echo "${batch_claim_one}" | sed -n 's/.*"commitSeq":\([0-9]*\).*/\1/p')"
+batch_claim_seq_two="$(echo "${batch_claim_two}" | sed -n 's/.*"commitSeq":\([0-9]*\).*/\1/p')"
+test -n "${batch_claim_id_one}"
+test -n "${batch_claim_id_two}"
+test -n "${batch_claim_seq_one}"
+test -n "${batch_claim_seq_two}"
+batch_transition_body="{\"items\":[{\"claim_id\":\"${batch_claim_id_two}\",\"expected_system_from\":${batch_claim_seq_two}},{\"claim_id\":\"${batch_claim_id_one}\",\"expected_system_from\":${batch_claim_seq_one}}],\"new_status\":\"rejected\",\"actor\":\"e2e-admin\",\"reason\":\"E2E batch lifecycle check\"}"
+batch_transition="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/claims/batch-transitions" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: batch-e2e-reject' -d "${batch_transition_body}")"
+assert_contains "${batch_transition}" '"resource_id":"claim-batch:' 'Claim batch stable identity'
+assert_contains "${batch_transition}" '"idempotent_replay":false' 'Claim batch first commit'
+batch_transition_replay="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/knowledge/claims/batch-transitions" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: batch-e2e-reject' -d "${batch_transition_body}")"
+assert_contains "${batch_transition_replay}" '"idempotent_replay":true' 'Claim batch idempotent replay'
+
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
@@ -461,6 +479,11 @@ server_pid=$!
 wait_for_ready
 if curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-ttl-e2e" -H 'authorization: Bearer integration-key' | grep -q 'ttl-e2e-memory'; then
   echo 'E2E TTL tombstone became visible after restart' >&2
+  exit 1
+fi
+batch_current="$(curl --fail --silent "http://127.0.0.1:${port}/v1/knowledge/claims/current?valid_time=0&limit=100" -H 'authorization: Bearer integration-key')"
+if echo "${batch_current}" | grep -q "${batch_claim_id_one}\|${batch_claim_id_two}"; then
+  echo 'E2E rejected batch Claim became visible after restart' >&2
   exit 1
 fi
 curl --fail --silent "http://127.0.0.1:${port}/v1/events/outbox?after_seq=60" -H 'authorization: Bearer integration-key' | grep -q '"event_type":"memory.expired"'
@@ -481,4 +504,4 @@ fi
 source ./scripts/test-admission-e2e.sh
 source ./scripts/test-source-pressure-e2e.sh
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, version-bound Artifact evidence, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, resources, bounded durable Memory TTL reaping, provenance, receipts, CDC cursor, scalar/eager and paged BM25/paged exact vector/CSR-CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery and pre-WAL admission/backpressure/cancellation/idempotent retry'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, version-bound Artifact evidence, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, atomic Claim batch transitions, resources, bounded durable Memory TTL reaping, provenance, receipts, CDC cursor, scalar/eager and paged BM25/paged exact vector/CSR-CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery and pre-WAL admission/backpressure/cancellation/idempotent retry'

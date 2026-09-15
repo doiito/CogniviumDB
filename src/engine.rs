@@ -83,6 +83,9 @@ mod authority;
 mod backup;
 #[cfg(all(test, feature = "fault-injection"))]
 mod checkpoint_recovery_tests;
+mod claim_batch_transition;
+#[cfg(test)]
+mod claim_batch_transition_tests;
 mod claim_lifecycle;
 #[cfg(test)]
 mod claim_lifecycle_tests;

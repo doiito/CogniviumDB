@@ -172,6 +172,44 @@ paths:
       responses:
         "200": { description: Claim state transitioned atomically }
         "409": { description: Claim version changed or terminal }
+  /v1/knowledge/claims/batch-transitions:
+    post:
+      summary: Atomically reject or expire a bounded set of current Claims
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, new_status, actor, reason]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 64
+                  items:
+                    type: object
+                    required: [claim_id, expected_system_from]
+                    properties:
+                      claim_id: { type: string, minLength: 1, maxLength: 4096 }
+                      expected_system_from: { type: integer, minimum: 1 }
+                new_status:
+                  type: string
+                  enum: [rejected, expired]
+                actor: { type: string, minLength: 1, maxLength: 1024 }
+                reason: { type: string, minLength: 1, maxLength: 4096 }
+      responses:
+        "200": { description: All Claim versions transitioned in one durable commit }
+        "400": { description: Invalid shape or duplicate Claim }
+        "404": { description: A target Claim is absent from the tenant }
+        "409": { description: A Claim version changed, is terminal or has an illegal lifecycle edge }
+        "503": { description: Retryable storage or retention admission backpressure }
   /v1/knowledge/claims/current:
     get:
       security: [{ bearerAuth: [] }]

@@ -21,6 +21,11 @@
     "path_and_query": "/v1/resources/maintenance/reap-retained",
     "requires_idempotency": false
   },
+  "claim_batch_transition_path": {
+    "method": "POST",
+    "path_and_query": "/v1/knowledge/claims/batch-transitions",
+    "requires_idempotency": true
+  },
   "deletion_record_path": {
     "id": "deletion:00000000000000000008:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "path_and_query": "/v1/resources/deletions/deletion:00000000000000000008:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

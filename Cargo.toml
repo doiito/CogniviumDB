@@ -121,6 +121,10 @@ path = "src/bin/cognivium-graph-access-bench.rs"
 name = "cognivium-columnar-storage-bench"
 path = "src/bin/cognivium-columnar-storage-bench.rs"
 
+[[bin]]
+name = "cognivium-claim-batch-bench"
+path = "src/bin/cognivium-claim-batch-bench.rs"
+
 [features]
 default = []
 fault-injection = ["cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection"]

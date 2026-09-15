@@ -72,41 +72,47 @@ pub(in crate::engine) fn append_projection(
                 mutations.push(object_mutation(claim)?);
             }
         }
-        DurableRecord::Management(record) => {
-            if let ManagementOperation::ClaimTransition {
+        DurableRecord::Management(record) => match &record.operation {
+            ManagementOperation::ClaimTransition {
                 claim_id,
                 expected_system_from,
                 new_status,
                 superseded_by,
                 ..
-            } = &record.operation
-            {
-                let current = match authority.claim(&record.tenant_id, claim_id) {
-                    Ok(current) => current,
-                    Err(Error::NotFound) => {
-                        return Err(corrupt_message("claim projection predecessor mismatch"));
-                    }
-                    Err(error) => return Err(error),
-                };
-                if current.system_from != *expected_system_from || current.system_to.is_some() {
-                    return Err(corrupt_message("claim projection predecessor mismatch"));
-                }
-                claim_lifecycle::validate_transition(
-                    current.status,
+            } => {
+                append_claim_transition(
+                    authority,
+                    &record.tenant_id,
+                    claim_id,
+                    *expected_system_from,
                     *new_status,
                     superseded_by.as_deref(),
-                )
-                .map_err(|violation| {
-                    corrupt_message(violation.message(current.status, *new_status))
-                })?;
-                mutations.push(closure_mutation(&current, seq)?);
-                let mut next = current;
-                next.status = *new_status;
-                next.system_from = seq;
-                next.superseded_by.clone_from(superseded_by);
-                mutations.push(object_mutation(&next)?);
+                    seq,
+                    mutations,
+                )?;
             }
-        }
+            ManagementOperation::ClaimBatchTransition {
+                transitions,
+                new_status,
+                reason,
+            } => {
+                claim_batch_transition::validate_durable_envelope(record)?;
+                claim_batch_transition::validate_durable_shape(transitions, *new_status, reason)?;
+                for transition in transitions {
+                    append_claim_transition(
+                        authority,
+                        &record.tenant_id,
+                        &transition.claim_id,
+                        transition.expected_system_from,
+                        *new_status,
+                        None,
+                        seq,
+                        mutations,
+                    )?;
+                }
+            }
+            _ => {}
+        },
         DurableRecord::Integration(record) => match &record.operation {
             IntegrationOperation::UpsertResource { object }
             | IntegrationOperation::DeleteResource { object } => {
@@ -181,6 +187,38 @@ pub(in crate::engine) fn append_projection(
     if let Some(source_digest) = coverage_source {
         mutations.push(coverage_v2_mutation(seq, source_digest)?);
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_claim_transition(
+    authority: &dyn AuthorityReadSnapshot,
+    tenant: &str,
+    claim_id: &str,
+    expected_system_from: u64,
+    new_status: ClaimStatus,
+    superseded_by: Option<&str>,
+    seq: u64,
+    mutations: &mut Vec<Mutation>,
+) -> Result<()> {
+    let current = match authority.claim(tenant, claim_id) {
+        Ok(current) => current,
+        Err(Error::NotFound) => {
+            return Err(corrupt_message("claim projection predecessor mismatch"));
+        }
+        Err(error) => return Err(error),
+    };
+    if current.system_from != expected_system_from || current.system_to.is_some() {
+        return Err(corrupt_message("claim projection predecessor mismatch"));
+    }
+    claim_lifecycle::validate_transition(current.status, new_status, superseded_by)
+        .map_err(|violation| corrupt_message(violation.message(current.status, new_status)))?;
+    mutations.push(closure_mutation(&current, seq)?);
+    let mut next = current;
+    next.status = new_status;
+    next.system_from = seq;
+    next.superseded_by = superseded_by.map(str::to_owned);
+    mutations.push(object_mutation(&next)?);
     Ok(())
 }
 

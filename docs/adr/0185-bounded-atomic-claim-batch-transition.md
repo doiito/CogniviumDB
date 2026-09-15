@@ -1,6 +1,6 @@
 # ADR-0185：有界原子 Claim 批量终态转换
 
-- 状态：Accepted
+- 状态：Implemented；physical HDD/native ARM64 certification pending
 - 日期：2026-09-15
 - 关联：ADR-0015、0123、0137、0156
 
@@ -85,3 +85,17 @@ head、authority、审计、Outbox 和幂等表均不改变。
 - 不把仅有 Claim 数量的限制冒充完整资源治理；
 - 不让 retention 在 commit 后才首次发现确定性的批量上限违规；
 - 不为批次复制第二套生命周期状态机，也不把 HTTP DTO 写入 storage crate。
+
+## 实现与验证结果
+
+实现新增独立 batch transition 模块、tagged durable operation、HTTP/OpenAPI 和 Rust/Go/Java 8
+endpoint helper。在线写入先规范化并完成生命周期、CAS、Evidence 边、storage rows 与长度准入；
+replay 先验证 operation/audit/outbox 完整 envelope，再以统计影子副本、唯一开放历史定位和预留容量
+完成两阶段 apply。authority、retention 与 epoch migration 均消费相同 operation；迁移按 Claim identity
+展开事件，storage 仍以一个 MutationBatch 发布。
+
+x86-64 功能门禁覆盖 1/64/65 项、重复、后部 stale、storage/retention 上限、WAL 与 storage head
+零副作用、重开、HTTP 幂等、retention after-authority 对拍及 migration event 展开。16 Claim 的
+30 对交替顺序持久 ext4 A/B 中，batch 在 30/30 对更快，wall 配对比中位数 0.0543、P95
+0.2211；耐久提交从 16 降到 1，平均 WAL 增长从 14,893 B 降到 3,285 B。设备是 WSL2
+`/dev/sdd1` Virtual Disk，不是物理 HDD；CPU tick 粒度不足，不能据此给出 CPU 改善结论。

@@ -269,27 +269,45 @@ fn visit_record_events(
                 sink(MigrationEvent::Claim(claim.clone()), seq)?;
             }
         }
-        DurableRecord::Management(record) => {
-            if let ManagementOperation::ClaimTransition {
+        DurableRecord::Management(record) => match &record.operation {
+            ManagementOperation::ClaimTransition {
                 claim_id,
                 expected_system_from,
                 new_status,
                 superseded_by,
                 ..
-            } = &record.operation
-            {
-                sink(
-                    MigrationEvent::ClaimTransition(ClaimTransitionEvent {
-                        tenant_id: record.tenant_id.clone(),
-                        claim_id: claim_id.clone(),
-                        expected_system_from: *expected_system_from,
-                        new_status: *new_status,
-                        superseded_by: superseded_by.clone(),
-                    }),
-                    seq,
-                )?;
+            } => sink(
+                MigrationEvent::ClaimTransition(ClaimTransitionEvent {
+                    tenant_id: record.tenant_id.clone(),
+                    claim_id: claim_id.clone(),
+                    expected_system_from: *expected_system_from,
+                    new_status: *new_status,
+                    superseded_by: superseded_by.clone(),
+                }),
+                seq,
+            )?,
+            ManagementOperation::ClaimBatchTransition {
+                transitions,
+                new_status,
+                reason,
+            } => {
+                claim_batch_transition::validate_durable_envelope(record)?;
+                claim_batch_transition::validate_durable_shape(transitions, *new_status, reason)?;
+                for transition in transitions {
+                    sink(
+                        MigrationEvent::ClaimTransition(ClaimTransitionEvent {
+                            tenant_id: record.tenant_id.clone(),
+                            claim_id: transition.claim_id.clone(),
+                            expected_system_from: transition.expected_system_from,
+                            new_status: *new_status,
+                            superseded_by: None,
+                        }),
+                        seq,
+                    )?;
+                }
             }
-        }
+            _ => {}
+        },
         DurableRecord::Integration(record) => {
             if let IntegrationOperation::UpsertResource { object }
             | IntegrationOperation::DeleteResource { object } = &record.operation
@@ -337,5 +355,73 @@ mod tests {
         let (sequence, decoded) = decode(&record).unwrap();
         assert_eq!(sequence, 11);
         assert!(matches!(decoded, MigrationEvent::ClaimTransition(_)));
+    }
+
+    #[test]
+    fn batch_operation_expands_to_independent_identity_sorted_events() {
+        let transitions = vec![
+            ClaimBatchTransitionItem {
+                claim_id: "claim-1".into(),
+                expected_system_from: 1,
+            },
+            ClaimBatchTransitionItem {
+                claim_id: "claim-2".into(),
+                expected_system_from: 2,
+            },
+        ];
+        let aggregate_id = claim_batch_transition::batch_resource_id(
+            "tenant-a",
+            &transitions,
+            ClaimStatus::Rejected,
+        )
+        .unwrap();
+        let record = DurableRecord::Management(Box::new(ManagementRecord {
+            format_version: 1,
+            commit_seq: 3,
+            committed_at: 3,
+            tenant_id: "tenant-a".into(),
+            idempotency_key: "batch-migration".into(),
+            operation: ManagementOperation::ClaimBatchTransition {
+                transitions,
+                new_status: ClaimStatus::Rejected,
+                reason: "migration test".into(),
+            },
+            audit: AuditEvent {
+                id: "audit:batch-migration".into(),
+                tenant_id: "tenant-a".into(),
+                action: "claim.batch_transition".into(),
+                subject: "migration-test".into(),
+                object_ids: vec!["claim-1".into(), "claim-2".into()],
+                outcome: "rejected".into(),
+                timestamp: 3,
+                commit_seq: 3,
+            },
+            outbox: OutboxEvent {
+                id: "outbox:batch-migration".into(),
+                tenant_id: "tenant-a".into(),
+                event_type: "claim.batch_transitioned".into(),
+                aggregate_id,
+                commit_seq: 3,
+                created_at: 3,
+            },
+        }));
+        let mut encoded = Vec::new();
+        encode_record_events(&record, &mut |event| {
+            encoded.push(event);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(encoded.len(), 2);
+        let decoded = encoded
+            .iter()
+            .map(decode)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert!(decoded.iter().all(|(seq, _)| *seq == 3));
+        let ids = decoded
+            .iter()
+            .map(|(_, event)| event.identity().1)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["claim-1", "claim-2"]);
     }
 }

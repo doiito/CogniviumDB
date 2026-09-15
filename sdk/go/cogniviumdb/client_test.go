@@ -32,6 +32,11 @@ type goldenContract struct {
 		PathAndQuery        string `json:"path_and_query"`
 		RequiresIdempotency bool   `json:"requires_idempotency"`
 	} `json:"memory_ttl_reap_path"`
+	ClaimBatchTransitionPath struct {
+		Method              string `json:"method"`
+		PathAndQuery        string `json:"path_and_query"`
+		RequiresIdempotency bool   `json:"requires_idempotency"`
+	} `json:"claim_batch_transition_path"`
 	ArtifactRetentionReapPath struct {
 		Method              string `json:"method"`
 		PathAndQuery        string `json:"path_and_query"`
@@ -87,6 +92,9 @@ func TestGoldenPathsAndConfiguration(t *testing.T) {
 	}
 	if endpoint := ReapRetainedArtifactsEndpoint(); endpoint.method != golden.ArtifactRetentionReapPath.Method || endpoint.pathAndQuery != golden.ArtifactRetentionReapPath.PathAndQuery || endpoint.requiresIdempotency != golden.ArtifactRetentionReapPath.RequiresIdempotency {
 		t.Fatalf("Artifact retention reaper endpoint: %#v", endpoint)
+	}
+	if endpoint := BatchTransitionClaimsEndpoint(); endpoint.method != golden.ClaimBatchTransitionPath.Method || endpoint.pathAndQuery != golden.ClaimBatchTransitionPath.PathAndQuery || endpoint.requiresIdempotency != golden.ClaimBatchTransitionPath.RequiresIdempotency {
+		t.Fatalf("claim batch transition endpoint mismatch: %+v", endpoint)
 	}
 	deletion, err := GetDeletionRecordEndpoint(golden.DeletionRecordPath.ID)
 	if err != nil || deletion.pathAndQuery != golden.DeletionRecordPath.PathAndQuery || deletion.method != http.MethodGet {

@@ -339,6 +339,21 @@ pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Resu
 pub(super) fn apply_management_record(state: &mut State, record: ManagementRecord) -> Result<()> {
     validate_next_sequence(state, record.format_version, record.commit_seq)?;
     match &record.operation {
+        ManagementOperation::ClaimBatchTransition {
+            transitions,
+            new_status,
+            reason,
+        } => {
+            claim_batch_transition::validate_durable_envelope(&record)?;
+            claim_batch_transition::apply_durable(
+                state,
+                &record.tenant_id,
+                record.commit_seq,
+                transitions,
+                *new_status,
+                reason,
+            )?;
+        }
         ManagementOperation::ClaimTransition {
             claim_id,
             expected_system_from,

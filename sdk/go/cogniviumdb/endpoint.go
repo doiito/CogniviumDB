@@ -39,6 +39,10 @@ func VerifyAnswerEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/knowledge/verify-answer", false, bodyRequired)
 }
 
+func BatchTransitionClaimsEndpoint() Endpoint {
+	return fixed(http.MethodPost, "/v1/knowledge/claims/batch-transitions", true, bodyRequired)
+}
+
 func QueryEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/query", false, bodyRequired)
 }

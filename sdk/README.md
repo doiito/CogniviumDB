@@ -2,7 +2,7 @@
 
 本目录提供共享 HTTP/JSON v1 契约的 Go 与 Java 8 客户端；Rust 客户端位于 `crates/client`。三个实现均发送并校验 `X-Cognivium-Protocol-Version: 1`，默认要求 HTTPS、禁止重定向和自动重试，并对请求、响应与 deadline 设置硬上限。仅可通过显式配置对 loopback HTTP 放行。
 
-共同的路径转义、错误 envelope 和未知字段保真样例位于 `contract/v1-golden.json`。写操作 helper 强制调用方提供原始 `Idempotency-Key`；读操作拒绝无意义的幂等键。bearer token、Authorization 和请求正文不会进入 SDK 的字符串表示。
+共同的路径转义、错误 envelope 和未知字段保真样例位于 `contract/v1-golden.json`。Claim批量终态转换已提供三语言endpoint helper，并明确要求原始`Idempotency-Key`；其1..64项请求模型与服务端OpenAPI保持一致。其他写操作 helper 同样强制调用方提供原始幂等键，读操作拒绝无意义的幂等键。bearer token、Authorization 和请求正文不会进入 SDK 的字符串表示。
 
 ## Rust
 
