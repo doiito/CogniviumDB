@@ -1,6 +1,6 @@
 # ADR-0174：校验派生的有界 Row-group Source Schema 摘要
 
-- 状态：Accepted，待实现与持久介质验证
+- 状态：Implemented；物理 HDD 与双原生架构性能认证保持开放
 - 日期：2026-09-15
 - 关联：ADR-0031、ADR-0043、ADR-0084、ADR-0169～0173
 
@@ -123,3 +123,23 @@ source/backend bytes/calls 必须真实减少才算 I/O 收益。新 JSON 字段
 调用数不变。若 production harness 未显示 authority calls/bytes 的确定下降，或 P95/P99、驻留
 metadata、打开延迟违反 ADR-0031 回归阈值，则不将该路径作为默认优化，并根据收据决定回退或
 设计联合持久目录。任何性能结论都必须区分首次打开、warm query、OS cache 和真实物理 HDD。
+
+## 实施证据
+
+实现位于独立的 `storage-columnar::source_schema_summary` 模块；v2、v3 full 与 v3 deferred
+reader 均从各自已验证的 authority 输入构造同一摘要。typed fallback 与 projection-unavailable
+visitor 共用负向判定，candidate admission 同步扣除可证明无关 group。Local/Engine 只聚合
+summary group/row、header I/O 与驻留字节收据。32/33 distinct type、8 KiB、schema 空洞、目标
+tombstone、旧 minor、CRC 损坏、limit/deadline/memory 和固定快照 E2E 均有自动测试。
+
+同规模 `/dev-data` production harness 连续两轮共完成 2,520 个正式测量执行，逐样本 authority
+oracle 与收据硬断言全部通过。mixed-current 每次查询跳过 4 个 group/512 行；candidate source
+从 14 次/65,811 B 降至 10 次/34,901 B，authority header 从 6 次/59,351 B 降至
+2 次/28,441 B。候选、fallback 和 point-batch ID 保持 55、39、12，证明只消除了重复 I/O，
+未删掉 MVCC 补集。
+
+两轮共享 WSL2 Virtual Disk 的 wall P95 在 codec 间和轮次间不稳定，未形成可用于默认切换的
+一致结论；报告没有 cache eviction 或 leaf-device 物理读取证据。因此结果只证明逻辑 I/O
+确定下降，仍标记 `persistent_regression_only`，不关闭物理 HDD、cold cache 或原生 ARM64 门禁。
+原始报告保存在执行机持久工作盘的仓库外路径，摘要见
+[Engine Typed HDD 验证记录](../ENGINE_TYPED_HDD_VERIFICATION.md)。

@@ -230,6 +230,9 @@ impl Fixture {
             "run_files":usage.levels.iter().map(|level| level.runs).sum::<usize>(),
             "memtable_rows":usage.memtable_rows,
             "payload_compression":self.codec.name(),
+            "source_schema_summary_available_groups":usage.source_schema_summary_available_groups,
+            "source_schema_summary_unavailable_groups":usage.source_schema_summary_unavailable_groups,
+            "source_schema_summary_retained_bytes":usage.source_schema_summary_retained_bytes,
         })
     }
 }

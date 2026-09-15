@@ -2,7 +2,8 @@
 
 日期：2026-09-15
 设计：[ADR-0172](adr/0172-engine-typed-scan-hdd-certification.md)、
-[ADR-0173](adr/0173-schema-identity-filtered-typed-fallback.md)
+[ADR-0173](adr/0173-schema-identity-filtered-typed-fallback.md)、
+[ADR-0174](adr/0174-verified-resident-source-schema-summary.md)
 
 ## 已实现门禁
 
@@ -54,6 +55,32 @@ authority source bytes 下降 72.1%。然而新路径 P95 仍是本轮内存 bas
 且本机无物理读证据。因此本轮只证明算法与 warm 回归改善，不启用默认 typed
 路由、压缩、新 SIMD、`io_uring` 或 Direct I/O。
 
+## ADR-0174 整组摘要复测
+
+现有 deferred open 已读取并校验每组 authority 以建立键序、commit、payload ordinal 与
+membership 证明。ADR-0174 没有重复增加磁盘列，而是从这次可信输入生成最多32种类型、8 KiB
+type-url内容的规范驻留摘要。摘要 unavailable 或与目标范围相交时仍走 ADR-0173 header filter；
+目标 `Delete` 与 `Put` 同等参与摘要，因此不会因 typed pack 缺列而复活旧值。首次打开 I/O 不变，
+本优化只针对后续查询的重复 authority 读取。
+
+同配置 production harness 连续执行两轮，每轮仍为1,260个正式测量执行。所有 snapshot、结果
+digest、authority operator、候选守恒以及“summary行是file schema剪枝子集”硬断言通过。
+mixed-current compressible 每个样本的结构化结果在 Raw/LZ4/Zstandard 中完全一致：
+
+| 指标 | ADR-0173 | ADR-0174 | 变化 |
+|---|---:|---:|---:|
+| summary 剪枝 | 不适用 | 4 groups / 512 rows | 新增可验证负向证明 |
+| candidate source | 14 calls / 65,811 B | 10 calls / 34,901 B | calls -28.6%，bytes -47.0% |
+| authority header | 6 calls / 59,351 B | 2 calls / 28,441 B | calls -66.7%，bytes -52.1% |
+| physical / fallback / unique candidates | 55 / 39 / 51 | 55 / 39 / 51 | 不变 |
+| authority point-batch IDs | 12 | 12 | 不变 |
+
+两轮 wall P95（Raw/LZ4/Zstandard）分别为297.1/535.9/489.5 µs和
+495.3/474.8/507.6 µs；其中共享宿主抖动大，未呈现跨 codec、跨轮次一致的 wall 改善。该结果
+不能抵消上表确定的请求/字节下降，也不能作为性能发布认证。当前判断是保留摘要路径和完整
+I/O收据，但默认codec、额外SIMD、`io_uring`与Direct I/O仍不变；在独占物理HDD上根据冷读
+service time与P95/P99再做裁决。
+
 ## 已执行验证
 
 ```text
@@ -63,7 +90,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
   PASS
 COGNIVIUM_AUTHORITY_RECORDS=256 COGNIVIUM_AUTHORITY_PAYLOAD_BYTES=128 \
   ./scripts/bench-engine-typed-hdd.sh
-  production ignored harness PASS; 1,260 measured executions after schema pruning
+  production ignored harness PASS; 1,260 measured executions per report
 ```
 
 原始 JSON 约 4 MiB，保存在执行机的新报告路径，不纳入源码仓库；正式 runner 必须将原始报告作为
@@ -71,7 +98,7 @@ COGNIVIUM_AUTHORITY_RECORDS=256 COGNIVIUM_AUTHORITY_PAYLOAD_BYTES=128 \
 
 ## 开放项
 
-- 设计可校验 group schema-summary，评估能否在读 authority header 前跳过无目标 group；
+- 若首次打开元数据成为实测瓶颈，设计联合ResourceID/order/commit/schema证明的新版分级目录；
 - 100k/1m、0.5×/2×/10×/50× memory、128 B/4 KiB/64 KiB、1/4/16/64 source；
 - 独占物理 HDD 的 warm/cold/mixed、queue depth 1/2/4、前台与 checkpoint/compaction/backup 干扰；
 - portable/auto/hardware CRC 分进程对照与 native x86-64/native ARM64 全矩阵；

@@ -113,3 +113,8 @@ point-batch ID 由 524 降至 12，Raw authority source bytes 降低 72.1%；三
 P95 相对修改前降低 44.3%～64.7%。报告同时证明 warm 小数据 typed P95 仍为内存
 baseline 的约 14～21 倍，且设备是共享 Virtual Disk，因此状态仍是
 `persistent_regression_only`。详细证据见 [Engine Typed HDD 验证记录](../ENGINE_TYPED_HDD_VERIFICATION.md)。
+
+后续 [ADR-0174](0174-verified-resident-source-schema-summary.md) 根据现有打开路径的实际校验边界，
+选择从已验证 header 派生有界驻留摘要，而不是立即增加重复的磁盘列。它已在查询重读 authority
+前跳过确定无关的整组；首次 segment open I/O 不变，未来只有在打开路径成为实测瓶颈时才设计
+联合 ResourceID/order/commit/schema 的新版持久目录。
