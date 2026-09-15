@@ -48,7 +48,7 @@ pub(crate) struct V2FilePlan {
     pub(crate) header: FileHeader,
     pub(crate) file_bytes: u64,
     pub(crate) root_digest: [u8; 32],
-    page_chain_digest: [u8; 32],
+    pub(crate) page_chain_digest: [u8; 32],
 }
 
 #[derive(Debug)]

@@ -3,6 +3,8 @@ mod algorithm;
 #[cfg_attr(not(test), allow(dead_code))]
 mod chunk;
 #[cfg_attr(not(test), allow(dead_code))]
+mod final_control;
+#[cfg_attr(not(test), allow(dead_code))]
 mod final_results;
 #[cfg_attr(not(test), allow(dead_code))]
 mod final_topology;
