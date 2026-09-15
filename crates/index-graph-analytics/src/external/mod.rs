@@ -30,6 +30,8 @@ mod run;
 mod transform;
 #[cfg_attr(not(test), allow(dead_code))]
 mod weighted_level;
+#[cfg_attr(not(test), allow(dead_code))]
+mod weighted_merge;
 
 pub(crate) use plan::{build_plan, build_profiled_plan};
 pub(crate) use profile::GraphAnalyticsProfiler;
