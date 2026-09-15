@@ -25,8 +25,8 @@ ordinal；ordinal 只供同 generation 的 topology/result 文件引用。本文
 tenant 与 ResourceID 都必须非空、合法 UTF-8，单字段最多 4,096 bytes，总 identity 必须能装入一个数据页。identity 编码只
 用于页内前缀压缩和恢复，不作为跨页比较编码；external canonical order 与连续 ordinal 是排序真值。
 
-页封套的 32-byte fence token 使用 `ordinal.to_be_bytes()` 后补 28 个零字节，因此按字节比较保持 ordinal 顺序。它不是
-identity hash，也不参与稳定身份判等。
+页封套的 32-byte fence token 使用 `0x01 || ordinal.to_be_bytes()` 后补 27 个零字节，因此按字节比较保持 ordinal
+顺序，并且 ordinal 0 不会与全零“无 fence”哨兵冲突。它不是 identity hash，也不参与稳定身份判等。
 
 ## 顶点数据页 payload
 

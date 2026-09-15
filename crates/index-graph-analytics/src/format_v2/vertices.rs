@@ -14,6 +14,67 @@ pub(crate) const RESTART_INTERVAL: u16 = 16;
 const MAXIMUM_FIELD_BYTES: usize = 4_096;
 const MAXIMUM_IDENTITY_BYTES: usize = 2 * MAXIMUM_FIELD_BYTES + 4;
 
+#[derive(Debug)]
+pub(crate) struct VertexPageSizer {
+    maximum_page_bytes: usize,
+    records: usize,
+    area_bytes: usize,
+    previous_identity: Vec<u8>,
+}
+
+impl VertexPageSizer {
+    pub(crate) fn new(maximum_page_bytes: u32) -> Result<Self> {
+        if !(32 * 1024..=64 * 1024).contains(&maximum_page_bytes) {
+            return Err(limit("vertex page sizer bound is invalid"));
+        }
+        Ok(Self {
+            maximum_page_bytes: maximum_page_bytes as usize,
+            records: 0,
+            area_bytes: 0,
+            previous_identity: Vec::new(),
+        })
+    }
+
+    /// Returns false without mutation when the record belongs in the next
+    /// page. A first record that cannot fit fails because retry cannot help.
+    pub(crate) fn try_push(&mut self, record: &VertexIdentity) -> Result<bool> {
+        let identity = encode_identity(&record.tenant, &record.vertex)?;
+        let restart = self.records % usize::from(RESTART_INTERVAL) == 0;
+        let shared = if restart {
+            0
+        } else {
+            common_prefix(&self.previous_identity, &identity).min(u16::MAX as usize)
+        };
+        let record_bytes = 4_usize
+            .checked_add(identity.len() - shared)
+            .ok_or_else(|| limit("vertex record size overflow"))?;
+        let records = self
+            .records
+            .checked_add(1)
+            .ok_or_else(|| limit("vertex page record count overflow"))?;
+        let area = self
+            .area_bytes
+            .checked_add(record_bytes)
+            .ok_or_else(|| limit("vertex page record area overflow"))?;
+        let restarts = records.div_ceil(usize::from(RESTART_INTERVAL));
+        let total = DATA_HEADER_BYTES
+            .checked_add(area)
+            .and_then(|bytes| bytes.checked_add(restarts.checked_mul(4)?))
+            .and_then(|bytes| bytes.checked_add(4))
+            .ok_or_else(|| limit("vertex projected page size overflow"))?;
+        if total > self.maximum_page_bytes {
+            if self.records == 0 {
+                return Err(limit("one vertex identity cannot fit a data page"));
+            }
+            return Ok(false);
+        }
+        self.records = records;
+        self.area_bytes = area;
+        self.previous_identity = identity;
+        Ok(true)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VertexIdentity {
     pub(crate) ordinal: u32,
@@ -39,7 +100,8 @@ pub(crate) struct VertexRoot {
 
 pub(crate) fn ordinal_fence(ordinal: u32) -> [u8; 32] {
     let mut fence = [0_u8; 32];
-    fence[..4].copy_from_slice(&ordinal.to_be_bytes());
+    fence[0] = 1;
+    fence[1..5].copy_from_slice(&ordinal.to_be_bytes());
     fence
 }
 

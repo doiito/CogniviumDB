@@ -1,6 +1,8 @@
 #[cfg_attr(not(test), allow(dead_code))]
 mod chunk;
 #[cfg_attr(not(test), allow(dead_code))]
+mod final_vertices;
+#[cfg_attr(not(test), allow(dead_code))]
 mod join;
 #[cfg_attr(not(test), allow(dead_code))]
 mod merge;
