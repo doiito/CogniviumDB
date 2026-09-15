@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
 use cognivium_common::{Digest, Result, StableError};
-use cognivium_index_api::{ArtifactFile, ArtifactFileEmitter, FormatVersion};
+use cognivium_index_api::{
+    ArtifactBuildWorkspace, ArtifactFile, ArtifactFileEmitter, FormatVersion,
+    TrackedArtifactBuildWorkspace,
+};
 use cognivium_types::ProviderId;
 use serde::{Deserialize, Serialize};
 
@@ -220,6 +223,83 @@ impl ArtifactMetadataV2 {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FinalControlReceipt {
+    pub(crate) metadata: ArtifactFile,
+    pub(crate) checksums: ArtifactFile,
+    pub(crate) checked_bytes: u64,
+    pub(crate) verification_digest: Digest,
+}
+
+pub(crate) fn write_control_files(
+    metadata: &ArtifactMetadataV2,
+    workspace: &mut TrackedArtifactBuildWorkspace<'_>,
+) -> Result<FinalControlReceipt> {
+    metadata.validate()?;
+    for name in DATA_FILES {
+        let expected = workspace
+            .final_file(name)
+            .ok_or_else(|| contract("metadata was finalized before all data files"))?;
+        let control = metadata
+            .files
+            .get(name)
+            .ok_or_else(|| contract("metadata data-file control is absent"))?;
+        if control.bytes != expected.bytes || control.file_digest != expected.digest {
+            return Err(contract(
+                "metadata data-file control differs from workspace output",
+            ));
+        }
+    }
+
+    let metadata_bytes = metadata.encode()?;
+    let mut metadata_emitter = ControlBytesEmitter::new(metadata_bytes.clone())?;
+    let metadata_file = workspace.write_final(META_FILE, &mut metadata_emitter)?;
+    let reopened_metadata = read_control(workspace, META_FILE)?;
+    if reopened_metadata != metadata_bytes
+        || ArtifactMetadataV2::decode(&reopened_metadata)? != *metadata
+    {
+        return Err(corrupt("reopened graph metadata differs after write"));
+    }
+
+    let mut inventory = BTreeMap::new();
+    for name in INVENTORY_FILES {
+        inventory.insert(
+            name.to_owned(),
+            workspace
+                .final_file(name)
+                .cloned()
+                .ok_or_else(|| contract("checksum inventory final file is absent"))?,
+        );
+    }
+    let checksums = ChecksumManifestV2::new(
+        metadata.source_snapshot,
+        metadata.config_digest.clone(),
+        metadata.topology_proof_digest.clone(),
+        inventory,
+        &metadata.files,
+    )?;
+    let checksum_bytes = checksums.encode()?;
+    let mut checksum_emitter = ControlBytesEmitter::new(checksum_bytes.clone())?;
+    let checksum_file = workspace.write_final("checksums.bin", &mut checksum_emitter)?;
+    let reopened_checksums = read_control(workspace, "checksums.bin")?;
+    if reopened_checksums != checksum_bytes
+        || ChecksumManifestV2::decode(&reopened_checksums)? != checksums
+    {
+        return Err(corrupt(
+            "reopened graph checksum manifest differs after write",
+        ));
+    }
+
+    Ok(FinalControlReceipt {
+        metadata: metadata_file,
+        checksums: checksum_file,
+        checked_bytes: (metadata_bytes.len() as u64)
+            .checked_add(checksum_bytes.len() as u64)
+            .ok_or_else(|| limit("graph control readback byte count overflows"))?,
+        verification_digest: checksums.body_digest,
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RootChecksum {
@@ -350,6 +430,23 @@ impl ArtifactFileEmitter for ControlBytesEmitter {
     }
 }
 
+fn read_control(workspace: &TrackedArtifactBuildWorkspace<'_>, name: &str) -> Result<Vec<u8>> {
+    let file = workspace.open_final(name)?;
+    let bytes = usize::try_from(file.metadata.bytes)
+        .ok()
+        .filter(|bytes| (1..=MAX_CONTROL_BYTES).contains(bytes))
+        .ok_or_else(|| limit("graph control file exceeds its readback bound"))?;
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(bytes)
+        .map_err(|_| limit("graph control readback allocation failed"))?;
+    output.resize(bytes, 0);
+    file.source
+        .read_exact_at(0, &mut output)
+        .map_err(|error| StableError::new("GRAPH_ANALYTICS_V2_IO", error.to_string()))?;
+    Ok(output)
+}
+
 fn checksum_body(body: &ChecksumBodyV2) -> Result<Digest> {
     let bytes = encode_json(body)?;
     let mut hasher = blake3::Hasher::new();
@@ -425,14 +522,24 @@ fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("GRAPH_ANALYTICS_V2_CONTROL_CORRUPT", message)
 }
 
+fn contract(message: impl Into<String>) -> StableError {
+    StableError::new("GRAPH_ANALYTICS_V2_FINAL_CONTRACT", message)
+}
+
 fn limit(message: impl Into<String>) -> StableError {
     StableError::new("GRAPH_ANALYTICS_LIMIT", message)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::Arc;
+
     use super::*;
     use crate::format_v2::envelope::{FileHeader, FileLayout, FileSpec};
+    use cognivium_index_api::{
+        ArtifactByteSource, ArtifactRangeFile, ArtifactWorkspacePlan, ScratchArtifact, ScratchId,
+    };
     use cognivium_page_codec::PageCodecKey;
 
     fn digest(value: &[u8]) -> Digest {
@@ -444,6 +551,12 @@ mod tests {
             bytes: value.len() as u64,
             digest: digest(value),
         }
+    }
+
+    fn data_bytes(name: &str) -> Vec<u8> {
+        let mut bytes = vec![0_u8; 576];
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+        bytes
     }
 
     fn control(name: &str, records: u64) -> FinalFileControl {
@@ -475,12 +588,91 @@ mod tests {
             name,
             &ArtifactFile {
                 bytes: 576,
-                digest: digest(name.as_bytes()),
+                digest: digest(&data_bytes(name)),
             },
             plan,
             [6; 32],
         )
         .unwrap()
+    }
+
+    #[derive(Debug)]
+    struct Bytes(Vec<u8>);
+
+    impl ArtifactByteSource for Bytes {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+            let start = usize::try_from(offset)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset"))?;
+            let end = start
+                .checked_add(output.len())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "range"))?;
+            output.copy_from_slice(
+                self.0
+                    .get(start..end)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?,
+            );
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct MemoryWorkspace {
+        finals: BTreeMap<String, Vec<u8>>,
+    }
+
+    impl ArtifactBuildWorkspace for MemoryWorkspace {
+        fn write_scratch(
+            &mut self,
+            _emitter: &mut dyn ArtifactFileEmitter,
+        ) -> Result<ScratchArtifact> {
+            Err(contract("scratch is outside control test"))
+        }
+
+        fn open_scratch(&self, _id: ScratchId) -> Result<ScratchArtifact> {
+            Err(contract("scratch is outside control test"))
+        }
+
+        fn remove_scratch(&mut self, _id: ScratchId) -> Result<()> {
+            Err(contract("scratch is outside control test"))
+        }
+
+        fn write_final(
+            &mut self,
+            name: &str,
+            emitter: &mut dyn ArtifactFileEmitter,
+        ) -> Result<ArtifactFile> {
+            let mut bytes = Vec::new();
+            emitter.emit(&mut bytes)?;
+            let file = ArtifactFile {
+                bytes: bytes.len() as u64,
+                digest: digest(&bytes),
+            };
+            self.finals.insert(name.to_owned(), bytes);
+            Ok(file)
+        }
+
+        fn open_final(&self, name: &str) -> Result<ArtifactRangeFile> {
+            let bytes = self
+                .finals
+                .get(name)
+                .cloned()
+                .ok_or_else(|| contract("missing test final"))?;
+            Ok(ArtifactRangeFile::new(file(&bytes), Arc::new(Bytes(bytes))))
+        }
+    }
+
+    fn workspace_plan() -> ArtifactWorkspacePlan {
+        ArtifactWorkspacePlan {
+            maximum_scratch_bytes: 1,
+            maximum_workspace_bytes: 64 * 1024 * 1024,
+            maximum_scratch_entries: 1,
+            maximum_final_bytes: 64 * 1024 * 1024,
+            final_file_count: 6,
+        }
     }
 
     fn metadata() -> ArtifactMetadataV2 {
@@ -604,5 +796,31 @@ mod tests {
         assert_eq!(output, b"control");
         assert_eq!(emitter.maximum_bytes(), 7);
         assert!(ControlBytesEmitter::new(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn control_writer_cross_binds_reopens_and_seals_all_six_files() {
+        let metadata = metadata();
+        let mut inner = MemoryWorkspace::default();
+        let mut workspace =
+            TrackedArtifactBuildWorkspace::new(&mut inner, workspace_plan()).unwrap();
+        for name in DATA_FILES {
+            let mut emitter = ControlBytesEmitter::new(data_bytes(name)).unwrap();
+            workspace.write_final(name, &mut emitter).unwrap();
+        }
+        let receipt = write_control_files(&metadata, &mut workspace).unwrap();
+        assert_eq!(workspace.usage().final_files, 6);
+        assert_eq!(
+            receipt.metadata,
+            workspace.final_file(META_FILE).unwrap().clone()
+        );
+        assert_eq!(
+            receipt.checksums,
+            workspace.final_file("checksums.bin").unwrap().clone()
+        );
+        assert!(receipt.checked_bytes > 0);
+        assert_eq!(receipt.verification_digest.algorithm, "blake3");
+        drop(workspace);
+        assert_eq!(inner.finals.len(), 6);
     }
 }
