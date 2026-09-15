@@ -297,7 +297,8 @@ mod tests {
     use super::super::run::RunEmitter;
     use super::*;
     use crate::format_v2::file::V2FileReader;
-    use crate::format_v2::vertices::decode_root;
+    use crate::format_v2::vertices::{VertexIdentity, decode_root};
+    use crate::range::vertices::{VertexIdentityVisitor, VertexRangeReader, VertexReadBudget};
 
     #[derive(Debug)]
     struct Bytes(Vec<u8>);
@@ -353,6 +354,26 @@ mod tests {
         config
     }
 
+    #[derive(Debug, Default)]
+    struct IdentityScan {
+        records: u64,
+        previous: Option<u32>,
+    }
+
+    impl VertexIdentityVisitor for IdentityScan {
+        fn visit(&mut self, identity: &VertexIdentity) -> Result<()> {
+            if self
+                .previous
+                .is_some_and(|previous| previous.checked_add(1) != Some(identity.ordinal))
+            {
+                return Err(corrupt("test vertex scan ordinal gap"));
+            }
+            self.previous = Some(identity.ordinal);
+            self.records += 1;
+            Ok(())
+        }
+    }
+
     #[test]
     fn ordinal_run_streams_to_routed_vertices_and_verified_root() {
         let count = 5_000;
@@ -371,24 +392,59 @@ mod tests {
         assert_eq!(emitter.plan().header.layout.record_count, u64::from(count));
         let mut bytes = Vec::new();
         emitter.emit(&mut bytes).unwrap();
-        let reader = V2FileReader::open(
-            Arc::new(Bytes(bytes)),
-            FileSpec {
-                kind: FileKind::Vertices,
-                page_payload_bytes: 32 * 1024,
-                default_codec: PageCodecKey::lz4_fast(),
-                snapshot: 22,
-                config_digest: run_spec().config_digest,
-            },
-        )
-        .unwrap();
+        let output: Arc<dyn ArtifactByteSource> = Arc::new(Bytes(bytes));
+        let file_spec = FileSpec {
+            kind: FileKind::Vertices,
+            page_payload_bytes: 32 * 1024,
+            default_codec: PageCodecKey::lz4_fast(),
+            snapshot: 22,
+            config_digest: run_spec().config_digest,
+        };
+        let reader = V2FileReader::open(output.clone(), file_spec).unwrap();
         reader.verify_all(runtime.clone(), 256 * 1024).unwrap();
-        let (root, receipt) = reader.read_root(runtime, 256 * 1024, 64 * 1024).unwrap();
+        let (root, receipt) = reader
+            .read_root(runtime.clone(), 256 * 1024, 64 * 1024)
+            .unwrap();
         let root = decode_root(&root, 64 * 1024, reader.header.layout.root_offset).unwrap();
         assert_eq!(root.vertices, u64::from(count));
         assert!(root.routes.len() > 1);
         assert_eq!(root.route(count - 1), root.routes.last().copied());
         assert!(receipt.range.backend_reads <= receipt.range.logical_reads);
+
+        let (range, root_receipt) =
+            VertexRangeReader::open(output, file_spec, runtime, 256 * 1024, 64 * 1024).unwrap();
+        assert_eq!(range.root(), &root);
+        assert!(root_receipt.checked_pages > 0);
+        let budget = VertexReadBudget {
+            maximum_pages: 64,
+            maximum_decoded_bytes: 8 * 1024 * 1024,
+            maximum_records: u64::from(count),
+        };
+        let (last, lookup_receipt) = range.read_identity(count - 1, budget).unwrap();
+        assert_eq!(last.ordinal, count - 1);
+        assert_eq!(last.tenant, "tenant");
+        assert!(last.vertex.starts_with("resource-04999-"));
+        assert_eq!(lookup_receipt.matched_records, 1);
+
+        let requested = [0, 1, count - 1];
+        let (batch, batch_receipt) = range.read_identities(&requested, budget).unwrap();
+        assert_eq!(
+            batch
+                .iter()
+                .map(|identity| identity.ordinal)
+                .collect::<Vec<_>>(),
+            requested
+        );
+        assert_eq!(batch_receipt.matched_records, requested.len() as u64);
+        assert!(batch_receipt.file.checked_pages < requested.len() as u64);
+
+        let mut scan = IdentityScan::default();
+        let scan_receipt = range.scan(budget, &mut scan).unwrap();
+        assert_eq!(scan.records, u64::from(count));
+        assert_eq!(scan.previous, Some(count - 1));
+        assert!(scan_receipt.file.range.backend_reads < scan_receipt.file.range.logical_reads);
+        assert!(range.read_identity(count, budget).is_err());
+        assert!(range.read_identities(&[1, 1], budget).is_err());
     }
 
     #[test]

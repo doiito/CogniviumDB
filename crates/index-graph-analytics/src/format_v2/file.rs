@@ -271,6 +271,22 @@ pub(crate) struct V2ReadReceipt {
     pub(crate) records: u64,
 }
 
+impl V2ReadReceipt {
+    pub(crate) fn checked_add(self, other: Self) -> Result<Self> {
+        Ok(Self {
+            range: ExtentReadReceipt {
+                logical_reads: add(self.range.logical_reads, other.range.logical_reads)?,
+                backend_reads: add(self.range.backend_reads, other.range.backend_reads)?,
+                backend_bytes: add(self.range.backend_bytes, other.range.backend_bytes)?,
+            },
+            checked_pages: add(self.checked_pages, other.checked_pages)?,
+            encoded_page_bytes: add(self.encoded_page_bytes, other.encoded_page_bytes)?,
+            decoded_page_bytes: add(self.decoded_page_bytes, other.decoded_page_bytes)?,
+            records: add(self.records, other.records)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PageReadRoute {
     pub(crate) page_id: u64,
