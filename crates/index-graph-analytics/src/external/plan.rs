@@ -6,7 +6,7 @@ use cognivium_types::ProviderId;
 use crate::paged::PagedAnalyticsConfig;
 
 const FINAL_FILE_COUNT: u32 = 6;
-const RUN_RECORD_OWNERSHIP_BYTES: u64 = 192;
+const RUN_RECORD_OWNERSHIP_BYTES: u64 = 200;
 const AUXILIARY_RECORD_OWNERSHIP_BYTES: u64 = 128;
 const FILE_ENVELOPE_BYTES: u64 = 1024 * 1024;
 const METADATA_BOUND_BYTES: u64 = 16 * 1024 * 1024;

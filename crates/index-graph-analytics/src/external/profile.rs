@@ -17,6 +17,7 @@ const ORDINAL_RECORD_BYTES: u64 = 64;
 const MAX_ID_BYTES: u64 = 4_096;
 const MAX_RELATIONSHIP_BYTES: u64 = 4_096;
 const PROFILER_FIXED_BYTES: u64 = 32 * 1024;
+const PRIMARY_RECORD_OWNERSHIP_BYTES: u64 = 200;
 
 /// Constant-retained-space proof pass. It deliberately does not count
 /// distinct vertices: two endpoints per accepted source record is the safe
@@ -38,7 +39,7 @@ pub(crate) struct GraphAnalyticsProfiler {
     auxiliary_records: u64,
     auxiliary_payload_bytes: u64,
     auxiliary_record_bytes: u64,
-    digest: blake3::Hasher,
+    digest: ProjectionDigest,
 }
 
 impl GraphAnalyticsProfiler {
@@ -47,11 +48,7 @@ impl GraphAnalyticsProfiler {
         config_digest: Digest,
         config: AnalyticsConfig,
     ) -> Self {
-        let mut digest = blake3::Hasher::new();
-        digest.update(PROJECTION_DOMAIN);
-        update_text(&mut digest, provider.as_str());
-        update_text(&mut digest, &config_digest.algorithm);
-        update_text(&mut digest, &config_digest.value);
+        let digest = ProjectionDigest::new(&provider, &config_digest);
         Self {
             provider,
             config_digest,
@@ -123,7 +120,7 @@ impl GraphAnalyticsProfiler {
         let owned_copy = mul(primary_batch, 2)?;
         self.primary_batch_memory_bytes = self.primary_batch_memory_bytes.max(add(
             add(owned_copy, delta_bytes)?,
-            mul(primary_records, 192)?,
+            mul(primary_records, PRIMARY_RECORD_OWNERSHIP_BYTES)?,
         )?);
 
         // Four derived stream slots per accepted source preserve an explicit
@@ -136,9 +133,35 @@ impl GraphAnalyticsProfiler {
         self.auxiliary_payload_bytes =
             add(self.auxiliary_payload_bytes, mul(joined, edge_streams)?)?;
         self.auxiliary_record_bytes = self.auxiliary_record_bytes.max(joined);
-        update_u64(&mut self.digest, primary_records);
-        update_u64(&mut self.digest, edge_streams);
+        self.digest.update_expansion(primary_records, edge_streams);
         Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ProjectionDigest(blake3::Hasher);
+
+impl ProjectionDigest {
+    pub(crate) fn new(provider: &ProviderId, config_digest: &Digest) -> Self {
+        let mut digest = blake3::Hasher::new();
+        digest.update(PROJECTION_DOMAIN);
+        update_text(&mut digest, provider.as_str());
+        update_text(&mut digest, &config_digest.algorithm);
+        update_text(&mut digest, &config_digest.value);
+        Self(digest)
+    }
+
+    pub(crate) fn update_delta(&mut self, delta: &IndexDelta) {
+        update_delta_digest(&mut self.0, delta);
+    }
+
+    pub(crate) fn update_expansion(&mut self, primary_records: u64, auxiliary_records: u64) {
+        update_u64(&mut self.0, primary_records);
+        update_u64(&mut self.0, auxiliary_records);
+    }
+
+    pub(crate) fn finish(self) -> Digest {
+        Digest::from_blake3_bytes(*self.0.finalize().as_bytes())
     }
 }
 
@@ -176,7 +199,7 @@ impl ExternalBuildProfiler for GraphAnalyticsProfiler {
         self.source_records = add(self.source_records, 1)?;
         let delta_bytes = index_delta_memory_bytes(delta)?;
         self.source_bytes = add(self.source_bytes, delta_bytes)?;
-        update_delta_digest(&mut self.digest, delta);
+        self.digest.update_delta(delta);
         if delta.operation == DeltaOperation::Upsert {
             self.observe_upsert(delta)?;
         }
@@ -206,7 +229,7 @@ impl ExternalBuildProfiler for GraphAnalyticsProfiler {
             maximum_auxiliary_records: self.auxiliary_records,
             maximum_auxiliary_payload_bytes: self.auxiliary_payload_bytes,
             maximum_auxiliary_record_bytes: self.auxiliary_record_bytes,
-            projection_digest: Digest::from_blake3_bytes(*self.digest.finalize().as_bytes()),
+            projection_digest: self.digest.finish(),
         };
         projection.validate(source)?;
         Ok(projection)

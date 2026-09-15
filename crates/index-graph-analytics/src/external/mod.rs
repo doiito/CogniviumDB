@@ -1,3 +1,5 @@
+#[cfg_attr(not(test), allow(dead_code))]
+mod chunk;
 mod plan;
 mod profile;
 // The record codec is intentionally private until the following run/join
