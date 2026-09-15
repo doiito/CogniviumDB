@@ -17,6 +17,7 @@ pub(crate) enum RecordKind {
     EdgeByDestination = 3,
     ForwardOrdinal = 4,
     ReverseOrdinal = 5,
+    VertexOrdinal = 6,
 }
 
 impl RecordKind {
@@ -27,6 +28,7 @@ impl RecordKind {
             3 => Ok(Self::EdgeByDestination),
             4 => Ok(Self::ForwardOrdinal),
             5 => Ok(Self::ReverseOrdinal),
+            6 => Ok(Self::VertexOrdinal),
             _ => Err(corrupt("external graph record kind is unknown")),
         }
     }
@@ -102,6 +104,14 @@ impl RunRecord {
             order,
             encode_key_fields(&[tenant.as_bytes(), ordered[0], ordered[1], claim.as_bytes()])?,
             encode_value_fields(&[source.as_slice(), destination.as_slice()])?,
+        )
+    }
+
+    pub(crate) fn vertex_ordinal(tenant: &str, vertex: &str, ordinal: u32) -> Result<Self> {
+        Self::new(
+            RecordKind::VertexOrdinal,
+            encode_key_fields(&[tenant.as_bytes(), vertex.as_bytes()])?,
+            encode_value_fields(&[ordinal.to_be_bytes().as_slice()])?,
         )
     }
 

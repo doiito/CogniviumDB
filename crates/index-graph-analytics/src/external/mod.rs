@@ -2,6 +2,8 @@
 mod chunk;
 #[cfg_attr(not(test), allow(dead_code))]
 mod merge;
+#[cfg_attr(not(test), allow(dead_code))]
+mod ordinal;
 mod plan;
 mod profile;
 // The record codec is intentionally private until the following run/join
