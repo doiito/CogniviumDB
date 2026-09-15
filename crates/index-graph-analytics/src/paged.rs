@@ -4,10 +4,12 @@ use std::sync::Arc;
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_graph_analytics_api::GraphAnalyticsKernel;
 use cognivium_graph_analytics_native::NativeGraphAnalytics;
+use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
-    ArtifactOpenMode, CapabilitySet, ConsistencyCapability, ExternalBuildPlan,
-    ExternalBuildProfiler, ExternalBuildProjection, ExternalBuildSourceShape, FormatVersion,
-    IndexBuildMode, IndexBuilder, IndexDescriptor, IndexProvider, QueryCapability,
+    ArtifactOpenMode, ArtifactRangeSnapshot, CapabilitySet, ConsistencyCapability,
+    ExternalBuildPlan, ExternalBuildProfiler, ExternalBuildProjection, ExternalBuildSourceShape,
+    FormatVersion, IndexBuildMode, IndexBuilder, IndexDescriptor, IndexProvider, MutableIndex,
+    QueryCapability,
 };
 use cognivium_types::{Domain, ProviderId};
 use serde::{Deserialize, Serialize};
@@ -257,6 +259,28 @@ impl IndexProvider for PagedGraphAnalyticsIndexProvider {
             ),
             None => build_plan(&config, &canonical, source),
         }
+    }
+
+    fn open_range_memory(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        artifact: &ArtifactRangeSnapshot,
+    ) -> Result<IndexMemoryEstimate> {
+        let (config, canonical) = self.validated(descriptor, normalized_config)?;
+        crate::range::index::open_memory(descriptor, &config, &canonical, artifact)
+    }
+
+    fn open_range(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+        artifact: ArtifactRangeSnapshot,
+    ) -> Result<Box<dyn MutableIndex>> {
+        let (config, canonical) = self.validated(&descriptor, normalized_config)?;
+        Ok(Box::new(crate::range::index::open_index(
+            descriptor, config, &canonical, artifact,
+        )?))
     }
 }
 

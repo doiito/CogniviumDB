@@ -1,4 +1,5 @@
 mod access;
+pub(crate) mod index;
 pub(crate) mod open;
 pub(crate) mod query;
 pub(crate) mod results;
