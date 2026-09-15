@@ -530,6 +530,10 @@ fn limit(message: impl Into<String>) -> StableError {
 mod tests {
     use std::io;
 
+    use cognivium_graph_analytics_api::{
+        AdjacencySlice, AdjacencyVisitor, GraphAccess, GraphDirection, GraphOrdinalRange,
+        GraphReadBudget,
+    };
     use cognivium_index_api::ArtifactFileEmitter;
     use cognivium_page_codec::PageCodecKey;
     use cognivium_types::CommitSeq;
@@ -634,6 +638,20 @@ mod tests {
         }
     }
 
+    #[derive(Debug, Default)]
+    struct AccessCollect {
+        edges: u64,
+        slices: u64,
+    }
+
+    impl AdjacencyVisitor for AccessCollect {
+        fn visit(&mut self, slice: AdjacencySlice<'_>) -> Result<()> {
+            self.edges += slice.neighbors.len() as u64;
+            self.slices += 1;
+            Ok(())
+        }
+    }
+
     #[test]
     fn both_ordinal_directions_stream_to_continuation_routes_and_verified_root() {
         let count = 2_000_u32;
@@ -708,6 +726,41 @@ mod tests {
             maximum_decoded_bytes: 2 * 1024 * 1024,
             maximum_edges: u64::from(count),
         };
+        let graph_range = GraphOrdinalRange::new(0, 1).unwrap();
+        let graph_budget = GraphReadBudget {
+            maximum_io_units: 64,
+            maximum_decoded_bytes: 2 * 1024 * 1024,
+            maximum_edges: u64::from(count),
+        };
+        let mut graph_scan = AccessCollect::default();
+        let graph_receipt = range
+            .scan(
+                GraphDirection::Outgoing,
+                graph_range,
+                graph_budget,
+                &mut graph_scan,
+            )
+            .unwrap();
+        assert_eq!(graph_scan.edges, u64::from(count));
+        assert_eq!(graph_scan.slices, graph_receipt.adjacency_slices);
+        assert_eq!(graph_receipt.matched_edges, u64::from(count));
+        assert_eq!(
+            range
+                .neighbors(GraphDirection::Outgoing, graph_range, 0, graph_budget,)
+                .unwrap()
+                .neighbors,
+            vec![1; count as usize]
+        );
+        assert!(
+            range
+                .scan(
+                    GraphDirection::Outgoing,
+                    GraphOrdinalRange::new(0, 0).unwrap(),
+                    graph_budget,
+                    &mut AccessCollect::default(),
+                )
+                .is_err()
+        );
         for (direction, primary, neighbor) in
             [(Direction::Forward, 0, 1), (Direction::Reverse, 1, 0)]
         {

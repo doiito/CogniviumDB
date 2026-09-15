@@ -1,9 +1,14 @@
 #![forbid(unsafe_code)]
 
+mod access;
 mod graph;
 mod model;
 mod registry;
 
+pub use access::{
+    AdjacencySlice, AdjacencyVisitor, GraphAccess, GraphDirection, GraphNeighborBatch,
+    GraphOrdinalRange, GraphReadBudget, GraphReadReceipt,
+};
 pub use graph::{GraphProjection, GraphVertex};
 pub use model::{
     AlgorithmDescriptor, AnalyticsOutput, AnalyticsRequest, AnalyticsResultRow, CentralityKind,
