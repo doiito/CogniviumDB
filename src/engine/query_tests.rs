@@ -469,6 +469,148 @@ struct DescriptorOverrideIndex<'a> {
     descriptor: IndexDescriptor,
 }
 
+#[derive(Debug)]
+struct AlwaysFailIndex {
+    inner: Arc<dyn MutableIndex>,
+    code: &'static str,
+}
+
+impl Index for AlwaysFailIndex {
+    fn descriptor(&self) -> &IndexDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn watermark(&self) -> cognivium_index_api::IndexWatermark {
+        self.inner.watermark()
+    }
+
+    fn search(
+        &self,
+        _query: &IndexQuery,
+        _budget: &mut ResourceBudget,
+    ) -> cognivium_common::Result<cognivium_types::CandidateSet> {
+        Err(cognivium_common::StableError::new(
+            self.code,
+            "index failure routes to fixed storage authority",
+        ))
+    }
+
+    fn statistics(&self) -> cognivium_common::Result<cognivium_index_api::IndexStatistics> {
+        self.inner.statistics()
+    }
+
+    fn verify(&self) -> cognivium_common::Result<()> {
+        self.inner.verify()
+    }
+
+    fn resident_memory_bytes(&self) -> cognivium_common::Result<u64> {
+        self.inner.resident_memory_bytes()
+    }
+}
+
+impl MutableIndex for AlwaysFailIndex {
+    fn apply_memory(
+        &self,
+        deltas: &[IndexDelta],
+    ) -> cognivium_common::Result<cognivium_index_api::memory::IndexMemoryEstimate> {
+        self.inner.apply_memory(deltas)
+    }
+
+    fn apply(
+        &self,
+        deltas: &[IndexDelta],
+    ) -> cognivium_common::Result<cognivium_index_api::IndexWatermark> {
+        self.inner.apply(deltas)
+    }
+
+    fn flush(&self) -> cognivium_common::Result<cognivium_index_api::IndexWatermark> {
+        self.inner.flush()
+    }
+}
+
+#[test]
+fn index_failure_routes_to_fixed_paged_typed_authority_before_resident_scan() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for number in 0..300 {
+        db.upsert_resource(
+            "tenant-a",
+            &format!("typed-index-fallback-{number}"),
+            &resource_request(
+                number,
+                BTreeMap::from([(
+                    "route".into(),
+                    serde_json::json!(if number == 271 { "selected" } else { "other" }),
+                )]),
+            ),
+        )
+        .unwrap();
+    }
+    db.upsert_resource(
+        "tenant-b",
+        "typed-index-fallback-other-tenant",
+        &resource_request(
+            999,
+            BTreeMap::from([("route".into(), serde_json::json!("selected"))]),
+        ),
+    )
+    .unwrap();
+    db.checkpoint().unwrap();
+    let request = query_request(
+        "EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.route = 'selected' RETURN r.id LIMIT 100",
+        1,
+    );
+    let indexed = db.query("tenant-a", &request).unwrap();
+    assert_eq!(
+        indexed.plan.actual_access_operator,
+        Some(PhysicalOperator::ExactIndexLookup)
+    );
+    assert!(indexed.plan.storage_typed_scan.is_none());
+    let expected = indexed.rows.clone();
+    drop(indexed);
+
+    let original = db.resource_index.read().unwrap().clone();
+    *db.resource_index.write().unwrap() = Arc::new(AlwaysFailIndex {
+        inner: original.clone(),
+        code: "INJECTED_INDEX_FAILURE",
+    });
+    let fallback = db.query("tenant-a", &request).unwrap();
+    assert_eq!(fallback.rows, expected);
+    assert_eq!(
+        fallback.plan.actual_access_operator,
+        Some(PhysicalOperator::AuthorityResourceScan)
+    );
+    assert!(fallback.plan.degraded);
+    assert_eq!(
+        fallback.plan.degradation_reason.as_deref(),
+        Some("INDEX_ACCESS_FAILED")
+    );
+    assert_eq!(fallback.plan.scanned_rows, Some(300));
+    let typed = fallback
+        .plan
+        .storage_typed_scan
+        .as_ref()
+        .expect("index failure must use the fixed typed authority route");
+    assert!(typed.pages >= 2);
+    assert!(typed.eligible_bases > 0);
+    assert_eq!(typed.matched_winners, 300);
+    assert!(typed.candidate_source.source_calls > 0);
+    assert!(typed.authority_point_batch_calls > 0);
+    assert!(typed.authority_source.resident_calls + typed.authority_source.source_calls > 0);
+    drop(fallback);
+    assert_eq!(db.metrics().unwrap().query_result_memory.used, 0);
+
+    *db.resource_index.write().unwrap() = Arc::new(AlwaysFailIndex {
+        inner: original,
+        code: "DEADLINE_EXCEEDED",
+    });
+    assert!(matches!(
+        db.query("tenant-a", &request).unwrap_err(),
+        Error::DeadlineExceeded
+    ));
+    assert_eq!(db.metrics().unwrap().query_result_memory.used, 0);
+}
+
 impl Index for DescriptorOverrideIndex<'_> {
     fn descriptor(&self) -> &IndexDescriptor {
         &self.descriptor

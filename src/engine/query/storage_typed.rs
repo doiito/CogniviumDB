@@ -43,12 +43,10 @@ pub(super) fn prepare(
     head: u64,
     tenant: &str,
     query: &BoundQuery,
-    physical: &PhysicalPlan,
     started: Instant,
     timeout: Duration,
 ) -> Result<Preparation> {
     if query.relationship.is_some()
-        || !physical.access_paths.is_empty()
         || !matches!(query.entity, EntityKind::Claim | EntityKind::Resource)
     {
         return Ok(Preparation::NotApplicable);

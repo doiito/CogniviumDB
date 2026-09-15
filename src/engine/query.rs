@@ -1,8 +1,10 @@
 use super::*;
 
 mod access;
+mod authority_scan;
 mod relationship_access;
 pub(super) mod result_memory;
+mod route;
 mod scalar_access;
 mod storage_typed;
 
@@ -156,16 +158,6 @@ impl Database {
             max_expanded_edges: request.max_expanded_edges,
             max_sort_rows: request.max_sort_rows,
         };
-        let typed = storage_typed::prepare(
-            &self.storage,
-            &self.config.storage,
-            state.commit_seq,
-            tenant,
-            &query,
-            &physical_plan,
-            started,
-            deadline,
-        )?;
         let context = QueryExecutionContext {
             started,
             deadline,
@@ -174,46 +166,8 @@ impl Database {
             resource_index: resource_index_handle.as_ref(),
             result_memory: &self.query_result_memory,
         };
-        let (execution, storage_trace) = match typed {
-            storage_typed::Preparation::Ready(plan) => {
-                drop(state);
-                match storage_typed::execute(
-                    plan,
-                    tenant,
-                    &query,
-                    limits,
-                    &self.query_result_memory,
-                )? {
-                    storage_typed::Attempt::Executed(execution, receipt) => {
-                        (execution, Some(*receipt))
-                    }
-                    storage_typed::Attempt::AdmissionFallback(reason) => {
-                        let state = self.state.read().map_err(lock_error)?;
-                        if state.commit_seq < query.snapshot {
-                            return Err(Error::Conflict(
-                                "query authority state is behind its fixed snapshot".into(),
-                            ));
-                        }
-                        let mut execution =
-                            execute_bound_query(&state, tenant, &query, &physical_plan, context)?;
-                        execution.degraded = true;
-                        execution.degradation_reason = Some(reason.into());
-                        (execution, None)
-                    }
-                }
-            }
-            storage_typed::Preparation::Fallback(reason) => {
-                let mut execution =
-                    execute_bound_query(&state, tenant, &query, &physical_plan, context)?;
-                execution.degraded = true;
-                execution.degradation_reason = Some(reason.into());
-                (execution, None)
-            }
-            storage_typed::Preparation::NotApplicable => (
-                execute_bound_query(&state, tenant, &query, &physical_plan, context)?,
-                None,
-            ),
-        };
+        let (execution, storage_trace) =
+            route::execute(self, state, tenant, &query, &physical_plan, context)?;
         let result_memory = execution.result_memory;
         let rows = execution.rows;
         trace.actual_rows = Some(rows.len());
@@ -1107,87 +1061,14 @@ pub(super) fn execute_bound_query(
     if query.relationship.is_some() {
         return execute_relationship_query(state, tenant, query, physical_plan, context);
     }
-    let mut degradation_reason = None;
+    let mut degradation_reason: Option<String> = None;
     if !physical_plan.access_paths.is_empty() {
         match try_execute_index_query(state, tenant, query, physical_plan, context)? {
             IndexAccessAttempt::Executed(execution) => return Ok(execution),
             IndexAccessAttempt::Fallback(reason) => degradation_reason = Some(reason.into()),
         }
     }
-    let mut scanned = 0_usize;
-    let mut collector =
-        result_memory::QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
-    match query.entity {
-        EntityKind::Claim => {
-            for claim in &state.knowledge.claim_versions {
-                query_deadline(started, deadline)?;
-                if claim.tenant_id != tenant {
-                    continue;
-                }
-                consume_query_scan(&mut scanned, limits.max_scan_rows)?;
-                if !claim.visible_at(query.snapshot, query.valid_time)
-                    || !query
-                        .predicates
-                        .iter()
-                        .all(|predicate| claim_predicate_matches(claim, predicate))
-                {
-                    continue;
-                }
-                collector.push_source(&claim.id, claim, || {
-                    project_claim(claim, query).map_err(Error::Serialization)
-                })?;
-            }
-        }
-        EntityKind::Resource => {
-            for resource in &state.resource.resource_versions {
-                query_deadline(started, deadline)?;
-                if resource.tenant_id != tenant {
-                    continue;
-                }
-                consume_query_scan(&mut scanned, limits.max_scan_rows)?;
-                if resource.system_from > query.snapshot
-                    || resource.system_to.is_some_and(|end| query.snapshot >= end)
-                    || resource.deleted
-                    || !resource_valid_at(resource, query.valid_time)
-                    || !query
-                        .predicates
-                        .iter()
-                        .all(|predicate| resource_predicate_matches(resource, predicate))
-                {
-                    continue;
-                }
-                collector.push_source(&resource.id, resource, || {
-                    project_resource(resource, query).map_err(Error::Serialization)
-                })?;
-            }
-        }
-        EntityKind::Evidence => {
-            return Err(Error::InvalidInput(
-                "Evidence requires an EVIDENCED_BY relationship".into(),
-            ));
-        }
-    }
-    let (rows, result_memory) = collector.finish()?;
-    let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
-    Ok(QueryExecution {
-        rows,
-        result_memory,
-        scanned_rows: scanned,
-        join_build_rows: 0,
-        join_probe_rows: 0,
-        path_frontier_rows: 0,
-        expanded_edges: 0,
-        sort_rows,
-        actual_access_operator: Some(match query.entity {
-            EntityKind::Claim => PhysicalOperator::AuthorityClaimScan,
-            EntityKind::Resource => PhysicalOperator::AuthorityResourceScan,
-            EntityKind::Evidence => unreachable!("evidence scan was rejected"),
-        }),
-        candidate_rows: None,
-        candidate_rows_by_path: Vec::new(),
-        degraded: degradation_reason.is_some(),
-        degradation_reason,
-    })
+    authority_scan::execute(state, tenant, query, context, degradation_reason.as_deref())
 }
 
 pub(super) enum IndexAccessAttempt {
