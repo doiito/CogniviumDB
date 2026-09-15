@@ -168,10 +168,12 @@ fn file_authority_survives_cleared_memory_history_and_reopen() {
 }
 
 fn legacy_copy(source: &Path, target: &Path, persisted: u64, conflict: bool) {
-    drop(Database::open(DatabaseConfig::new(target)).unwrap());
+    drop(Database::open(test_config::bounded_database_fixture(target)).unwrap());
     let (_, records) = Wal::open(source).unwrap();
     let (mut wal, _) = Wal::open(target).unwrap();
-    let storage = LocalStorage::open(target).unwrap();
+    let mut storage_config = cognivium_storage_local::LocalStorageConfig::default();
+    test_config::bounded_storage_fixture(&mut storage_config);
+    let storage = LocalStorage::open_with_config(target, storage_config).unwrap();
     for record in records {
         wal.append(&record).unwrap();
         if record.commit_seq() <= persisted {
@@ -296,7 +298,7 @@ fn epoch2_process_exit_at_every_sort_and_reconcile_boundary_recovers() {
         .prefix(".cognivium-migration-fault-source-")
         .tempdir_in(std::env::current_dir().unwrap())
         .unwrap();
-    let source_db = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    let source_db = Database::open(test_config::bounded_database_fixture(source.path())).unwrap();
     let expected_claim = populate(&source_db);
     drop(source_db);
 
@@ -392,7 +394,7 @@ fn epoch2_migration_rebuilds_review_promotion_closure_and_evidence_from_records(
         .tempdir_in(std::env::current_dir().unwrap())
         .unwrap();
     legacy_copy(source.path(), target.path(), 1, false);
-    let mut config = DatabaseConfig::new(target.path());
+    let mut config = test_config::bounded_database_fixture(target.path());
     config.projection_migration.sort_policy.run_memory_bytes = 64 * 1024;
     config
         .projection_migration

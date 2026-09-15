@@ -145,7 +145,8 @@ fn durable_catalog_events_survive_checkpoint_tail_restart_and_backup() {
     let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let backup_parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let backup = backup_parent.path().join("retention-catalog-backup");
-    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let config = test_config::bounded_database_fixture(directory.path());
+    let db = Database::open(config.clone()).unwrap();
     db.ingest("tenant-a", "base", super::tests::input())
         .unwrap();
 
@@ -179,7 +180,7 @@ fn durable_catalog_events_survive_checkpoint_tail_restart_and_backup() {
     );
     assert!(!runtime_failure.ready);
     drop(db);
-    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let db = Database::open(config.clone()).unwrap();
     db.ingest("tenant-a", "unrelated", super::tests::input())
         .unwrap();
     assert_eq!(
@@ -224,7 +225,7 @@ fn durable_catalog_events_survive_checkpoint_tail_restart_and_backup() {
         },
     );
     drop(db);
-    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let db = Database::open(config.clone()).unwrap();
     commit(
         &db,
         "rollback-1",
@@ -238,7 +239,7 @@ fn durable_catalog_events_survive_checkpoint_tail_restart_and_backup() {
         },
     );
     drop(db);
-    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let db = Database::open(config.clone()).unwrap();
     commit(
         &db,
         "reclaim-2",
@@ -269,10 +270,10 @@ fn durable_catalog_events_survive_checkpoint_tail_restart_and_backup() {
     assert_eq!(manifest.commit_seq, 11);
     drop(db);
 
-    let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let reopened = Database::open(config).unwrap();
     assert_recovered_catalog(&reopened);
     drop(reopened);
-    let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
+    let restored = Database::open(test_config::bounded_database_fixture(&backup)).unwrap();
     assert_recovered_catalog(&restored);
 }
 

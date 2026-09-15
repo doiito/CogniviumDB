@@ -644,7 +644,6 @@ fn storage_checkpoint_capacity_rejection_is_retryable_and_keeps_database_ready()
 #[test]
 fn recovery_pack_capacity_rejection_keeps_wal_anchor_and_retries() {
     const MIN_AVAILABLE_BYTES: u64 = 64 * 1024 * 1024;
-    const STORAGE_SEGMENT_BYTES: usize = 16 * 1024 * 1024;
 
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let initial = cognivium_resource_governor::filesystem_capacity(root.path()).unwrap();
@@ -653,12 +652,7 @@ fn recovery_pack_capacity_rejection_keeps_wal_anchor_and_retries() {
     let storage_headroom = recovery_emergency / 2;
     let mut config = DatabaseConfig::new(root.path().join("database"));
     config.storage.storage_capacity_emergency_reserve_bytes = 1;
-    config.storage.columnar.max_segment_bytes = STORAGE_SEGMENT_BYTES;
-    config.storage.columnar.max_cached_row_group_bytes = STORAGE_SEGMENT_BYTES;
-    config.storage.columnar.max_row_group_bytes = STORAGE_SEGMENT_BYTES;
-    config.storage.columnar.max_column_bytes = STORAGE_SEGMENT_BYTES;
-    config.storage.max_base_segment_bytes = STORAGE_SEGMENT_BYTES;
-    config.storage.base_segment_target_bytes = STORAGE_SEGMENT_BYTES / 2;
+    test_config::bounded_storage_fixture(&mut config.storage);
     config.recovery.pack.capacity_emergency_reserve_bytes = recovery_emergency;
     let db = Database::open(config).unwrap();
     db.ingest("tenant-recovery-capacity", "capacity-write", input())

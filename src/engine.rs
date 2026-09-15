@@ -148,6 +148,8 @@ pub use recovery::{RecoveryConfig, RecoveryStats};
 mod semantic;
 mod state;
 #[cfg(test)]
+mod test_config;
+#[cfg(test)]
 mod tests;
 mod verification;
 #[cfg(all(test, feature = "fault-injection"))]
