@@ -209,15 +209,67 @@ impl TopologyRangeReader {
             .routes
             .partition_point(|route| route.direction <= direction);
         let routes = &self.root.routes[start..end];
+        let receipt = self.scan_routes(direction, 0, u32::MAX, routes, budget, visitor)?;
+        if receipt.matched_edges != self.root.edges {
+            return Err(corrupt(
+                "topology direction scan differs from root edge total",
+            ));
+        }
+        Ok(receipt)
+    }
+
+    pub(crate) fn scan_primary_range(
+        &self,
+        direction: Direction,
+        first_primary: u32,
+        last_primary: u32,
+        budget: TopologyReadBudget,
+        visitor: &mut dyn TopologyAdjacencyVisitor,
+    ) -> Result<TopologyReadReceipt> {
+        let budget = budget.validate()?;
+        if first_primary > last_primary || u64::from(last_primary) >= self.root.vertices {
+            return Err(corrupt("topology primary range exceeds vertex fence"));
+        }
+        let start = self.root.routes.partition_point(|route| {
+            route.direction < direction
+                || (route.direction == direction && route.last_primary < first_primary)
+        });
+        let end = start
+            + self.root.routes[start..].partition_point(|route| {
+                route.direction == direction && route.first_primary <= last_primary
+            });
+        self.scan_routes(
+            direction,
+            first_primary,
+            last_primary,
+            &self.root.routes[start..end],
+            budget,
+            visitor,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_routes(
+        &self,
+        direction: Direction,
+        first_primary: u32,
+        last_primary: u32,
+        routes: &[TopologyRoute],
+        budget: TopologyReadBudget,
+        visitor: &mut dyn TopologyAdjacencyVisitor,
+    ) -> Result<TopologyReadReceipt> {
         let physical = physical_routes(routes);
         let mut pages = DirectionVisitor {
             direction,
+            first_primary,
+            last_primary,
             vertices: self.root.vertices,
             page_bytes: self.file.header.spec.page_payload_bytes,
             integers: &self.integers,
             routes,
             next_route: 0,
             maximum_edges: budget.maximum_edges,
+            decoded_edges: 0,
             visited_edges: 0,
             visitor,
         };
@@ -229,12 +281,9 @@ impl TopologyRangeReader {
             budget.maximum_decoded_bytes,
             &mut pages,
         )?;
-        if pages.next_route != routes.len()
-            || pages.visited_edges != file.records
-            || pages.visited_edges != self.root.edges
-        {
+        if pages.next_route != routes.len() || pages.decoded_edges != file.records {
             return Err(corrupt(
-                "topology direction scan differs from root edge total",
+                "topology range scan differs from routed page totals",
             ));
         }
         Ok(TopologyReadReceipt {
@@ -385,12 +434,15 @@ impl NeighborVisitor<'_> {
 #[derive(Debug)]
 struct DirectionVisitor<'a> {
     direction: Direction,
+    first_primary: u32,
+    last_primary: u32,
     vertices: u64,
     page_bytes: u32,
     integers: &'a IntegerCodecRegistry,
     routes: &'a [TopologyRoute],
     next_route: usize,
     maximum_edges: u64,
+    decoded_edges: u64,
     visited_edges: u64,
     visitor: &'a mut dyn TopologyAdjacencyVisitor,
 }
@@ -418,11 +470,11 @@ impl DecodedPageVisitor for DirectionVisitor<'_> {
             first_neighbor,
             last_neighbor,
         )?;
-        self.visited_edges = self
-            .visited_edges
+        self.decoded_edges = self
+            .decoded_edges
             .checked_add(u64::from(page.shape.edge_count))
             .ok_or_else(|| limit("topology direction scan edge count overflow"))?;
-        if self.visited_edges > self.maximum_edges {
+        if self.decoded_edges > self.maximum_edges {
             return Err(limit("topology direction scan exceeds edge budget"));
         }
         let mut cursor = 0_usize;
@@ -430,12 +482,18 @@ impl DecodedPageVisitor for DirectionVisitor<'_> {
             let end = cursor
                 .checked_add(*degree as usize)
                 .ok_or_else(|| corrupt("topology adjacency group range overflow"))?;
-            self.visitor.visit(
-                *primary,
-                &page.neighbors[cursor..end],
-                group == 0 && page.shape.continues_from_previous,
-                group + 1 == page.primaries.len() && page.shape.continues_to_next,
-            )?;
+            if (self.first_primary..=self.last_primary).contains(primary) {
+                self.visited_edges = self
+                    .visited_edges
+                    .checked_add(u64::from(*degree))
+                    .ok_or_else(|| limit("topology matched range edge count overflow"))?;
+                self.visitor.visit(
+                    *primary,
+                    &page.neighbors[cursor..end],
+                    group == 0 && page.shape.continues_from_previous,
+                    group + 1 == page.primaries.len() && page.shape.continues_to_next,
+                )?;
+            }
             cursor = end;
         }
         self.next_route += 1;

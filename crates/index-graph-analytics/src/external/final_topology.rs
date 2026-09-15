@@ -733,10 +733,23 @@ mod tests {
             assert_eq!(scan.continued_to, scan.calls - 1);
             assert_eq!(scan_receipt.file.records, u64::from(count));
             assert!(scan_receipt.file.range.backend_reads < scan_receipt.file.range.logical_reads);
+
+            let mut ranged = ScanCounter::default();
+            let ranged_receipt = range
+                .scan_primary_range(direction, primary, primary, budget, &mut ranged)
+                .unwrap();
+            assert_eq!(ranged.edges, u64::from(count));
+            assert_eq!(ranged_receipt.matched_edges, u64::from(count));
         }
         let (isolated, receipt) = range.read_vertex(Direction::Forward, 2, budget).unwrap();
         assert!(isolated.is_empty());
         assert_eq!(receipt.file.range.backend_reads, 0);
+        let mut isolated_scan = ScanCounter::default();
+        let isolated_receipt = range
+            .scan_primary_range(Direction::Forward, 2, 2, budget, &mut isolated_scan)
+            .unwrap();
+        assert_eq!(isolated_scan.calls, 0);
+        assert_eq!(isolated_receipt.file.range.backend_reads, 0);
         assert!(
             range
                 .read_vertex(
