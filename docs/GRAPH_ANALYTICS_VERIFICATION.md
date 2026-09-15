@@ -53,14 +53,21 @@ WCC页，记录P50/P95/P99、配对95%区间、artifact字节、runtime peak、�
 首次100,000边release执行在verified eager open阶段被`INDEX_MEMORY_CONTRACT`正确阻断：v1估算没有覆盖短ID图的
 decoded string/vector与job BTree容器开销。修复把v1 open准入提高为artifact ownership、固定余量及4倍decoded bytes的
 保守上界，并增加100,000条短ID的默认回归测试，证明build/publish/open实际ownership不超过受治理合同。失败运行不作为
-性能样本；必须在包含修复的clean revision重新生成create-new报告。
+性能样本。
+
+随后在包含修复的clean revision `b323c22a27231c2f07a7bd2277d6649148320e42`完成
+[100,000边×三codec×30样本报告](performance-reports/2026-09-16-graph-analytics-hdd.json)，报告SHA-256为
+`b20e8a5250d6f8b3b518bab0ec82bd81cde6083e6b749475eea6fab8914ed768`。Raw/LZ4/Zstandard制品分别为
+18,218,150/3,936,694/1,421,943 bytes；verified eager-open P95分别为57.500/45.017/43.464 ms，三路结果摘要完全相同，
+CRC auto实际选择`x86_pclmulqdq`。但进程physical read bytes为4,096/0/0，说明open主要命中页缓存；host不独占且并行任务
+造成build长尾，LZ4和Zstandard相对Raw的build均值95%区间上界分别为+13.08%和+16.93%。因此该报告只关闭100k规模、
+受治理ownership、持久发布、warm open、完整scrub和结果一致的软件门禁，不证明物理HDD收益，也不据此改变默认codec。
 
 ## 未关闭门禁
 
 当前builder使用Engine固定State投影和eager artifact open，尚未完成超内存图的磁盘authority external build、分层
-按需目录和range-open；因此不能声明十亿边或低内存HDD规模完成。还需要在`/dev-data`持久文件系统保存至少30样本的
-Raw/LZ4/Zstandard构建、open、scrub、PageRank和社区算法A/B，记录wall/CPU/RSS、受治理峰值、输入/输出/scratch、
-压缩比、页/extent/source、P50/P95/P99和写放大。
+按需目录和range-open；因此不能声明十亿边或低内存HDD规模完成。下一门禁需要external builder的run/merge/source账本，
+并在受控cold/warm和前台干扰下记录CPU/RSS、输入/输出/scratch、页/extent/source、P50/P95/P99和写放大。
 
 本机设备即使报告`ROTA=1`仍是Virtual Disk，不能作为物理HDD认证。物理门禁必须记录实际型号、转速、CMR/SMR、
 文件系统、缓存与cold/warm条件。x86_64与ARM64需在同一提交分别完成原生quality、算法oracle、三codec artifact双向
