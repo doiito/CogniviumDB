@@ -193,7 +193,7 @@ fn expand(delta: &IndexDelta, config: &PagedAnalyticsConfig) -> Result<ExpandedR
     })
 }
 
-fn spill_chunk(
+pub(crate) fn spill_chunk(
     chunk: &mut Vec<RunRecord>,
     workspace: &mut TrackedArtifactBuildWorkspace<'_>,
     spec: RunSpec,

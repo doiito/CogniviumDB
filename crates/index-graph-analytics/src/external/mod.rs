@@ -1,6 +1,8 @@
 #[cfg_attr(not(test), allow(dead_code))]
 mod chunk;
 #[cfg_attr(not(test), allow(dead_code))]
+mod join;
+#[cfg_attr(not(test), allow(dead_code))]
 mod merge;
 #[cfg_attr(not(test), allow(dead_code))]
 mod ordinal;
@@ -12,6 +14,8 @@ mod profile;
 mod record;
 #[cfg_attr(not(test), allow(dead_code))]
 mod run;
+#[cfg_attr(not(test), allow(dead_code))]
+mod transform;
 
 pub(crate) use plan::{build_plan, build_profiled_plan};
 pub(crate) use profile::GraphAnalyticsProfiler;

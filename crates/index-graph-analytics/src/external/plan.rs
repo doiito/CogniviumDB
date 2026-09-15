@@ -136,7 +136,7 @@ fn plan_from(
     )?;
     let primary_runs = run_count(primary_charge, projection.primary_records, config)?;
     let auxiliary_runs = run_count(auxiliary_charge, projection.auxiliary_records, config)?;
-    let maximum_runs = primary_runs.max(1);
+    let maximum_runs = primary_runs.max(auxiliary_runs).max(1);
     let pass_depth = merge_depth(primary_runs.max(auxiliary_runs).max(1), policy.fan_in)?;
     let maximum_merge_passes = pass_depth
         .checked_mul(EXTERNAL_SORT_PHASES)
@@ -149,10 +149,11 @@ fn plan_from(
         auxiliary_charge,
         mul(u64::from(auxiliary_runs.max(1)), 4096)?,
     )?;
-    // Peak covers a retained primary run, all input auxiliary runs, one
-    // auxiliary merge output, and both chunk buffers.
+    // Peak covers retained primary/vertex/destination/forward runs while the
+    // reverse branch owns its input and merge-output run sets, plus both
+    // chunk buffers. This is lifetime-based rather than per-stage.
     let maximum_scratch_bytes = add(
-        add(primary_set, mul(auxiliary_set, 2)?)?,
+        add(primary_set, mul(auxiliary_set, 5)?)?,
         mul(policy.run_memory_bytes, 2)?,
     )?;
     if maximum_scratch_bytes > policy.maximum_scratch_bytes {
