@@ -13,8 +13,18 @@ pub(super) fn request(
     let memory = snapshot.scan_memory_limit_bytes();
     let page_rows = candidates.min(config.max_point_batch_rows).min(PAGE_ROWS);
     let window_rows = page_rows.checked_add(1).ok_or_else(query_budget_exceeded)?;
+    let Some(key_space) =
+        authority_candidate_key_space(selection.schema_id, selection.schema_version)
+    else {
+        return Ok(None);
+    };
+    if key_space.max_resource_id_bytes == 0
+        || key_space.max_resource_id_bytes > config.columnar.max_resource_id_bytes
+    {
+        return Ok(None);
+    }
     let candidate_id_bytes = window_rows
-        .checked_mul(config.columnar.max_resource_id_bytes)
+        .checked_mul(key_space.max_resource_id_bytes)
         .ok_or_else(query_budget_exceeded)?;
     let point_batch_rows = page_rows.max(1);
     let result_slots = page_rows

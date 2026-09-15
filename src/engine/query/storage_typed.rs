@@ -13,6 +13,7 @@ use cognivium_storage_local::{
 
 use crate::engine::authority::{
     CLAIM_SCHEMA_ID, LocalAuthoritySnapshot, RESOURCE_SCHEMA_ID, TENANT_FIELD_ID,
+    authority_candidate_key_space,
 };
 
 const AUTHORITY_SCHEMA_VERSION: u16 = 1;

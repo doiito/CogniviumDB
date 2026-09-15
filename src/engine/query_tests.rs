@@ -389,6 +389,7 @@ fn paged_typed_authority_scan_preserves_global_logical_skip_order() {
     assert!(trace.pages >= 2);
     assert_eq!(trace.continuation_pages + 1, trace.pages);
     assert!(trace.candidate_window_capacity <= 257);
+    assert!(trace.candidate_admitted_bytes < 64 * 1024);
     assert!(trace.cursor_skipped_delta_boundary_versions > 0);
 }
 

@@ -7,6 +7,8 @@ const COVERAGE_V2_BYTES: usize = 88;
 const COVERAGE_V2_CRC_OFFSET: usize = 84;
 const SOURCE_DIGEST_CONTEXT: &[u8] = b"cognivium.projection.source.v2\0";
 const DOMAIN_DIGEST_CONTEXT: &[u8] = b"cognivium.projection.domains.v2\0";
+const OBJECT_KEY_PREFIX: &str = "system:object:1:";
+const IDENTITY_DIGEST_HEX_BYTES: usize = 64;
 const DOMAIN_CONTRACT: &[(&str, &str, u32, &str)] = &[
     ("resource", "cognivium.object.resource.v1", 1, "interval"),
     ("claim", "cognivium.object.claim.v1", 1, "interval"),
@@ -293,11 +295,15 @@ pub(super) fn identity_digest(tenant: &str, id: &str) -> [u8; 32] {
 
 pub(super) fn object_key<T: AuthorityObject>(tenant: &str, id: &str) -> ResourceId {
     ResourceId::parse(format!(
-        "system:object:1:{}:{}",
+        "{OBJECT_KEY_PREFIX}{}:{}",
         T::DOMAIN,
         blake3::Hash::from_bytes(identity_digest(tenant, id)).to_hex()
     ))
     .expect("fixed-size internal object key")
+}
+
+pub(super) const fn object_key_max_bytes<T: AuthorityObject>() -> usize {
+    OBJECT_KEY_PREFIX.len() + T::DOMAIN.len() + 1 + IDENTITY_DIGEST_HEX_BYTES
 }
 
 pub(super) fn closure_key<T: AuthorityObject>(object: &T) -> ResourceId {

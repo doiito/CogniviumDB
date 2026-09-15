@@ -6,7 +6,7 @@ use cognivium_storage_columnar::{
     TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey, TypedValueKind,
 };
 
-use super::format::StoredObject;
+use super::format::{StoredObject, object_key_max_bytes};
 use crate::model::{Claim, ClaimStatus, ResourceObject, ResourcePayload, TypedValue};
 
 const RESOURCE_PROJECTOR: TypedProjectorKey = TypedProjectorKey::new(1, 1);
@@ -16,6 +16,25 @@ pub(in crate::engine) const CLAIM_SCHEMA_ID: u32 = 2;
 pub(in crate::engine) const TENANT_FIELD_ID: u32 = 1;
 const PROJECTION_GENERATION: u64 = 1;
 const MAX_IDENTIFIER: usize = 4_096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) struct AuthorityCandidateKeySpace {
+    pub max_resource_id_bytes: usize,
+}
+
+pub(in crate::engine) const fn authority_candidate_key_space(
+    schema_id: u32,
+    schema_version: u16,
+) -> Option<AuthorityCandidateKeySpace> {
+    let max_resource_id_bytes = match (schema_id, schema_version) {
+        (RESOURCE_SCHEMA_ID, 1) => object_key_max_bytes::<ResourceObject>(),
+        (CLAIM_SCHEMA_ID, 1) => object_key_max_bytes::<Claim>(),
+        _ => return None,
+    };
+    Some(AuthorityCandidateKeySpace {
+        max_resource_id_bytes,
+    })
+}
 
 pub(in crate::engine) fn register_authority_typed_columns(
     codecs: &mut ColumnCodecRegistry,
@@ -300,6 +319,7 @@ fn invalid(message: impl Into<String>) -> StableError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::authority::format::object_key;
 
     #[test]
     fn resource_and_claim_schemas_are_registered_and_deterministic() {
@@ -396,5 +416,22 @@ mod tests {
             projected.values[8],
             Some(TypedColumnValue::Utf8String("verified".into()))
         );
+    }
+
+    #[test]
+    fn candidate_key_spaces_are_schema_version_bound_and_cover_maximum_inputs() {
+        let maximum = "x".repeat(MAX_IDENTIFIER);
+        let resource = object_key::<ResourceObject>(&maximum, &maximum);
+        let claim = object_key::<Claim>(&maximum, &maximum);
+        let resource_space = authority_candidate_key_space(RESOURCE_SCHEMA_ID, 1).unwrap();
+        let claim_space = authority_candidate_key_space(CLAIM_SCHEMA_ID, 1).unwrap();
+        assert_eq!(
+            resource.allocation_bytes(),
+            resource_space.max_resource_id_bytes
+        );
+        assert_eq!(claim.allocation_bytes(), claim_space.max_resource_id_bytes);
+        assert!(resource_space.max_resource_id_bytes < MAX_IDENTIFIER);
+        assert!(authority_candidate_key_space(RESOURCE_SCHEMA_ID, 2).is_none());
+        assert!(authority_candidate_key_space(u32::MAX, 1).is_none());
     }
 }

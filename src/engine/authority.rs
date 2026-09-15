@@ -26,7 +26,8 @@ pub(super) use repository::{
     AuthorityReadSnapshot, AuthorityRepository, AuthorityResourceVisitor,
 };
 pub(in crate::engine) use typed::{
-    CLAIM_SCHEMA_ID, RESOURCE_SCHEMA_ID, TENANT_FIELD_ID, register_authority_typed_columns,
+    CLAIM_SCHEMA_ID, RESOURCE_SCHEMA_ID, TENANT_FIELD_ID, authority_candidate_key_space,
+    register_authority_typed_columns,
 };
 pub(super) use write::append_projection;
 
