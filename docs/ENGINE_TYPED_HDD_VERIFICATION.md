@@ -81,6 +81,12 @@ mixed-current compressible 每个样本的结构化结果在 Raw/LZ4/Zstandard �
 I/O收据，但默认codec、额外SIMD、`io_uring`与Direct I/O仍不变；在独占物理HDD上根据冷读
 service time与P95/P99再做裁决。
 
+提交 `0670efb` 的最终 clean-head artifact 又完整复现结构化 I/O 结果；三种 codec 各有6个
+available、0个 unavailable group，驻留摘要合计448 B。该轮 wall P95 为
+458.6/285.3/317.8 µs，再次显示共享宿主的轮次噪声。本轮约4.1 MiB原始JSON位于仓库外
+`/dev-data/ai-test/project_report/td_agent/cognivium-authority-bench-schema-summary-final-20260915.json`；
+它的 implementation revision、环境、全部1,260个样本和不可认证原因均自包含。
+
 ## 已执行验证
 
 ```text

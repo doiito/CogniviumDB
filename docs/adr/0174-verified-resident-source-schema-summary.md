@@ -143,3 +143,6 @@ oracle 与收据硬断言全部通过。mixed-current 每次查询跳过 4 个 g
 确定下降，仍标记 `persistent_regression_only`，不关闭物理 HDD、cold cache 或原生 ARM64 门禁。
 原始报告保存在执行机持久工作盘的仓库外路径，摘要见
 [Engine Typed HDD 验证记录](../ENGINE_TYPED_HDD_VERIFICATION.md)。
+
+提交 `0670efb` 的 clean-head报告还证明每个codec的6个group摘要全部available、合计驻留448 B；
+0个 unavailable 不代表回退未经测试，33种类型和超8 KiB输入的自动测试会强制回到authority。
