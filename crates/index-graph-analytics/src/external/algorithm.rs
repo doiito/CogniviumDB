@@ -8,6 +8,7 @@ use cognivium_types::TenantId;
 
 pub(crate) mod centrality;
 mod community;
+mod hierarchy;
 mod materialized;
 pub(crate) mod pagerank;
 mod scratch;
