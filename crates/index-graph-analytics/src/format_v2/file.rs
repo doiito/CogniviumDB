@@ -9,6 +9,7 @@ use cognivium_page_codec::{PageCodecDecoderPool, PageCodecEncoderPool, PageCodec
 use super::envelope::{
     FILE_FOOTER_BYTES, FILE_HEADER_BYTES, FileFooter, FileHeader, FileLayout, FileSpec,
 };
+use super::extent::{ExtentReadReceipt, ExtentReader};
 use super::page::{EncodedPage, PAGE_HEADER_BYTES, PageHeader, PageKind, decode_page};
 use super::{corrupt, limit};
 
@@ -234,6 +235,14 @@ pub(crate) struct V2FileReader {
     footer_offset: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct V2ReadReceipt {
+    pub(crate) range: ExtentReadReceipt,
+    pub(crate) checked_pages: u64,
+    pub(crate) encoded_page_bytes: u64,
+    pub(crate) decoded_page_bytes: u64,
+}
+
 impl V2FileReader {
     pub(crate) fn open(source: Arc<dyn ArtifactByteSource>, expected: FileSpec) -> Result<Self> {
         expected.validate()?;
@@ -268,8 +277,21 @@ impl V2FileReader {
         })
     }
 
-    pub(crate) fn verify_all(&self, codecs: PageCodecRuntime) -> Result<()> {
-        let header_bytes = read_exact::<FILE_HEADER_BYTES>(&*self.source, 0)?;
+    pub(crate) fn verify_all(
+        &self,
+        codecs: PageCodecRuntime,
+        extent_bytes: u32,
+    ) -> Result<V2ReadReceipt> {
+        let mut ranges = ExtentReader::new(
+            &*self.source,
+            self.footer_offset,
+            self.header.spec.page_payload_bytes,
+            extent_bytes,
+        )?;
+        let header_bytes = ranges.read(0, FILE_HEADER_BYTES)?;
+        if FileHeader::parse(&header_bytes)? != self.header {
+            return Err(corrupt("v2 graph header changed before full readback"));
+        }
         let mut content = blake3::Hasher::new();
         content.update(&header_bytes);
         let mut root = blake3::Hasher::new();
@@ -285,7 +307,7 @@ impl V2FileReader {
         let mut previous_fence: Option<(PageKind, [u8; 32])> = None;
 
         while offset < self.footer_offset {
-            let header_bytes = read_exact::<PAGE_HEADER_BYTES>(&*self.source, offset)?;
+            let header_bytes = ranges.read(offset, PAGE_HEADER_BYTES)?;
             let header = PageHeader::parse(
                 &header_bytes,
                 self.header.spec,
@@ -318,7 +340,7 @@ impl V2FileReader {
                     "v2 encoded page exceeds codec bound before payload read",
                 ));
             }
-            let payload = read_vec(&*self.source, payload_offset, header.encoded_bytes as usize)?;
+            let payload = ranges.read(payload_offset, header.encoded_bytes as usize)?;
             content.update(&header_bytes);
             content.update(&payload);
             let decoded = decode_page(header, &payload, self.header.spec, &mut decoders)?;
@@ -353,22 +375,114 @@ impl V2FileReader {
         {
             return Err(corrupt("v2 graph full readback summary differs"));
         }
-        Ok(())
+        Ok(V2ReadReceipt {
+            range: ranges.receipt(),
+            checked_pages: pages,
+            encoded_page_bytes: self
+                .footer_offset
+                .checked_sub(FILE_HEADER_BYTES as u64)
+                .and_then(|bytes| {
+                    pages
+                        .checked_mul(PAGE_HEADER_BYTES as u64)
+                        .and_then(|headers| bytes.checked_sub(headers))
+                })
+                .ok_or_else(|| corrupt("v2 encoded page metric underflow"))?,
+            decoded_page_bytes: decoded_total,
+        })
+    }
+
+    pub(crate) fn read_root(
+        &self,
+        codecs: PageCodecRuntime,
+        extent_bytes: u32,
+        maximum_root_bytes: u32,
+    ) -> Result<(Vec<u8>, V2ReadReceipt)> {
+        if !(64 * 1024..=64 * 1024 * 1024).contains(&maximum_root_bytes)
+            || self.header.layout.root_decoded_bytes > u64::from(maximum_root_bytes)
+        {
+            return Err(limit("v2 root exceeds configured resident bound"));
+        }
+        let capacity = usize::try_from(self.header.layout.root_decoded_bytes)
+            .map_err(|_| limit("v2 root size exceeds address space"))?;
+        let mut decoded_root = Vec::new();
+        decoded_root
+            .try_reserve_exact(capacity)
+            .map_err(|_| limit("v2 root allocation failed"))?;
+        let mut ranges = ExtentReader::new(
+            &*self.source,
+            self.footer_offset,
+            self.header.spec.page_payload_bytes,
+            extent_bytes,
+        )?;
+        let mut decoders = PageCodecDecoderPool::with_runtime(codecs);
+        let mut offset = self.header.layout.root_offset;
+        let mut page_id = self
+            .header
+            .layout
+            .page_count
+            .checked_sub(u64::from(self.header.layout.root_page_count))
+            .ok_or_else(|| corrupt("v2 root page id range underflow"))?;
+        let mut encoded_bytes = 0_u64;
+        for _ in 0..self.header.layout.root_page_count {
+            let header_bytes = ranges.read(offset, PAGE_HEADER_BYTES)?;
+            let header = PageHeader::parse(
+                &header_bytes,
+                self.header.spec,
+                page_id,
+                offset,
+                self.footer_offset,
+            )?;
+            if header.kind != PageKind::Root
+                || header.first_fence != [0; 32]
+                || header.last_fence != [0; 32]
+            {
+                return Err(corrupt("v2 root page kind or fence differs"));
+            }
+            let maximum_encoded = decoders
+                .runtime()
+                .registry()
+                .require(header.codec)?
+                .maximum_encoded_bytes(header.decoded_bytes as usize)?;
+            if header.encoded_bytes as usize > maximum_encoded {
+                return Err(corrupt(
+                    "v2 root page exceeds codec bound before payload read",
+                ));
+            }
+            let payload_offset = add(offset, PAGE_HEADER_BYTES as u64)?;
+            let payload = ranges.read(payload_offset, header.encoded_bytes as usize)?;
+            let decoded = decode_page(header, &payload, self.header.spec, &mut decoders)?;
+            if decoded_root
+                .len()
+                .checked_add(decoded.len())
+                .is_none_or(|bytes| bytes > capacity)
+            {
+                return Err(corrupt("v2 root pages exceed declared decoded bytes"));
+            }
+            decoded_root.extend_from_slice(&decoded);
+            encoded_bytes = add(encoded_bytes, u64::from(header.encoded_bytes))?;
+            offset = add(payload_offset, u64::from(header.encoded_bytes))?;
+            page_id = add(page_id, 1)?;
+        }
+        if offset != self.footer_offset
+            || decoded_root.len() != capacity
+            || blake3::hash(&decoded_root).as_bytes() != &self.footer.root_digest
+        {
+            return Err(corrupt("v2 root readback summary differs"));
+        }
+        Ok((
+            decoded_root,
+            V2ReadReceipt {
+                range: ranges.receipt(),
+                checked_pages: u64::from(self.header.layout.root_page_count),
+                encoded_page_bytes: encoded_bytes,
+                decoded_page_bytes: self.header.layout.root_decoded_bytes,
+            },
+        ))
     }
 }
 
 fn read_exact<const N: usize>(source: &dyn ArtifactByteSource, offset: u64) -> Result<[u8; N]> {
     let mut output = [0_u8; N];
-    read_into(source, offset, &mut output)?;
-    Ok(output)
-}
-
-fn read_vec(source: &dyn ArtifactByteSource, offset: u64, bytes: usize) -> Result<Vec<u8>> {
-    let mut output = Vec::new();
-    output
-        .try_reserve_exact(bytes)
-        .map_err(|_| limit("v2 range allocation failed"))?;
-    output.resize(bytes, 0);
     read_into(source, offset, &mut output)?;
     Ok(output)
 }
@@ -531,7 +645,9 @@ mod tests {
             assert_eq!(emitter.maximum_bytes(), plan.file_bytes);
             let reader = V2FileReader::open(Arc::new(Bytes(bytes)), spec(codec)).unwrap();
             assert_eq!(reader.header.layout.record_count, 100);
-            reader.verify_all(runtime).unwrap();
+            let receipt = reader.verify_all(runtime, 256 * 1024).unwrap();
+            assert_eq!(receipt.checked_pages, 3);
+            assert!(receipt.range.backend_reads < receipt.range.logical_reads);
         }
     }
 
@@ -563,9 +679,43 @@ mod tests {
         bytes[FILE_HEADER_BYTES + PAGE_HEADER_BYTES] ^= 1;
         let reader = V2FileReader::open(Arc::new(Bytes(bytes)), spec(PageCodecKey::raw())).unwrap();
         assert_eq!(
-            reader.verify_all(runtime).unwrap_err().code,
+            reader.verify_all(runtime, 256 * 1024).unwrap_err().code,
             "GRAPH_ANALYTICS_V2_CORRUPT"
         );
+    }
+
+    #[test]
+    fn multi_page_root_is_read_with_coalesced_hdd_extents() {
+        let runtime = PageCodecRuntime::isolated_with_builtins();
+        let mut root_pages = (0_u8..10)
+            .map(|value| DecodedPage {
+                kind: PageKind::Root,
+                record_count: 1,
+                first_fence: [0; 32],
+                last_fence: [0; 32],
+                payload: vec![value; 30 * 1024],
+            })
+            .collect::<Vec<_>>();
+        let expected = root_pages
+            .iter()
+            .flat_map(|page| page.payload.iter().copied())
+            .collect::<Vec<_>>();
+        let mut all_pages = pages();
+        all_pages.pop();
+        all_pages.append(&mut root_pages);
+        let mut emitter = V2FileEmitter::new(
+            spec(PageCodecKey::raw()),
+            Box::new(VecFactory(all_pages)),
+            runtime.clone(),
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        emitter.emit(&mut bytes).unwrap();
+        let reader = V2FileReader::open(Arc::new(Bytes(bytes)), spec(PageCodecKey::raw())).unwrap();
+        let (actual, receipt) = reader.read_root(runtime, 256 * 1024, 1024 * 1024).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(receipt.checked_pages, 10);
+        assert!(receipt.range.backend_reads < receipt.checked_pages);
     }
 
     #[test]
