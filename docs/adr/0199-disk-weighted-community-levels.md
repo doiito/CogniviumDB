@@ -40,6 +40,26 @@ checksum adapter 的 runtime dispatch 和 portable 自检，不增加私有 CRC 
 或 mmap；只能在物理 HDD cold/warm 配对测试证明 P95/P99 收益且预算、取消、错误与持久语义不变后，
 以可替换 backend 引入。
 
+### 规范字节布局
+
+临时文件使用 v2 envelope 的独立 `WeightedLevel` kind，不与最终六文件混用。data page decoded payload 由
+64-byte header 和连续 16-byte record 构成；record 固定为 little-endian
+`source:u32, destination:u32, weight:u64`。header 固定 magic/version/header bytes、continuation flags、
+record count、first/last source、first record ordinal 与 page weight sum；其余字节必须为零。页内及跨页 key
+严格递增且唯一，weight 必须非零，ordinal 必须连续。只有相邻页边界 source 相等时才允许
+`continues_to_next/continues_from_previous` 同时为真。
+
+root header 固定 64 bytes，记录 `vertices:u32, route_count:u32, records:u64, total_weight:u64`；随后每个
+48-byte route 保存 continuation flags、first/last source、page id、物理 offset/span、record count、first record
+ordinal 与 page weight sum。route 必须完整、连续地证明所有 data page，root decoded bytes 在读取前受配置硬上限
+约束。空图仍产生显式 root，但没有 data page。
+
+writer 通过可重开 factory 执行 plan/emit 两遍；两遍的 file layout、root digest、page chain 与 content digest
+必须相同，否则发布失败。reader 打开时先绑定完整 `FileSpec`，随后校验 envelope/footer；root route、routed data
+page、decoded/encoded CRC、codec bound、continuation、record ordinal、总记录数和总权重任一不一致均 fail-closed。
+稀疏读取先对请求 ordinal 去重并按 route 排序，使相邻物理页由 extent reader 合并为 HDD 顺序读；回调仍按
+请求 source 过滤，不得把未请求边暴露给算法。
+
 ## local-moving
 
 每层首先顺扫一次计算 `degree:u64[]`、`total_weight:u64` 和完整性摘要，再初始化
