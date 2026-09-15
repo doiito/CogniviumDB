@@ -27,7 +27,7 @@ pub(super) struct WeightedReadReceipt {
 }
 
 impl WeightedReadReceipt {
-    fn checked_add(self, other: Self) -> Result<Self> {
+    pub(super) fn checked_add(self, other: Self) -> Result<Self> {
         Ok(Self {
             graph: self.graph.checked_add(other.graph)?,
             records: add(
@@ -46,6 +46,7 @@ impl WeightedReadReceipt {
 
 pub(super) trait WeightedLevelAccess: std::fmt::Debug + Send + Sync {
     fn vertex_count(&self) -> u32;
+    fn maximum_records(&self) -> u64;
 
     fn scan(
         &self,
@@ -66,6 +67,7 @@ pub(super) struct OriginalWeightedLevel<'a> {
     graph: &'a dyn GraphAccess,
     range: GraphOrdinalRange,
     vertices: u32,
+    maximum_records: u64,
 }
 
 impl<'a> OriginalWeightedLevel<'a> {
@@ -79,10 +81,15 @@ impl<'a> OriginalWeightedLevel<'a> {
             .checked_sub(range.first)
             .and_then(|difference| difference.checked_add(1))
             .ok_or_else(|| limit("weighted level vertex count overflow"))?;
+        let maximum_records = graph
+            .edge_count()
+            .checked_mul(2)
+            .ok_or_else(|| limit("weighted level record bound overflow"))?;
         Ok(Self {
             graph,
             range,
             vertices,
+            maximum_records,
         })
     }
 
@@ -160,6 +167,10 @@ impl<'a> OriginalWeightedLevel<'a> {
 impl WeightedLevelAccess for OriginalWeightedLevel<'_> {
     fn vertex_count(&self) -> u32 {
         self.vertices
+    }
+
+    fn maximum_records(&self) -> u64 {
+        self.maximum_records
     }
 
     fn scan(
@@ -265,6 +276,7 @@ mod tests {
         let level =
             OriginalWeightedLevel::new(&graph, GraphOrdinalRange::new(0, 2).unwrap()).unwrap();
         assert_eq!(level.vertex_count(), 3);
+        assert_eq!(level.maximum_records(), 8);
         let mut all = Collect::default();
         let receipt = level.scan(budget(8), &mut all).unwrap();
         assert_eq!(receipt.records, 8);

@@ -50,6 +50,8 @@ community total 先减后加，与 oracle 相同，不做改变结果的并行�
 
 `degree/community/community_total/original_to_level/order` 全部在读图前计算 capacity 上界并准入。每批邻接与
 候选工作区计入峰值；任意 weight 加法、整数转换、分数或预算溢出都 fail-closed。
+为保持与 `f64` oracle 的整数精确转换，任一 degree 或 total weight 超过 `2^53` 时在 local-moving 前拒绝；
+不允许以静默舍入换取继续执行。
 
 ## aggregation
 

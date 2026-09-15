@@ -7,6 +7,7 @@ use cognivium_graph_analytics_api::{
 use cognivium_types::TenantId;
 
 pub(crate) mod centrality;
+mod community;
 mod materialized;
 pub(crate) mod pagerank;
 mod scratch;
