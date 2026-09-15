@@ -17,8 +17,8 @@ warm-cache P95 仍为 resident authority 的约 7.4～17 倍，说明当前首�
 `typed/read.rs` 增加两种可互换的 SelectiveV2 读取策略：
 
 - 当完整 encoded typed pack 同时不超过 64 KiB、`max_read_extent_bytes` 和 `max_column_bytes` 时，先按
-  完整 pack 大小取得一次 source-memory 准入，再执行一次 positioned read；验证 descriptor 外层
-  CRC 后，从同一不可变 buffer 解析 header、directory 和目标 value entry。
+  完整 pack 大小取得一次 source-memory 准入，再执行一次 positioned read；从同一不可变 buffer 解析
+  header、受校验的 directory 和目标 value entry，并只信任通过独立 extent 校验的目标值。
 - 其他情况保持现有 fragmented 路径：header、directory tail 和目标 value 分别读取，避免为了一个窄列
   放大大 pack 的读取字节或内存。
 - LegacyV1 本来就必须读取完整 pack，继续沿用原路径和兼容字节。
@@ -28,9 +28,11 @@ warm-cache P95 仍为 resident authority 的约 7.4～17 倍，说明当前首�
 
 ## 完整性、资源与收据
 
-单 extent 路径必须先校验完整 pack 的 CRC-32/ISO-HDLC，再解析 directory；entry offset/length、schema、
-generation、field identity、inner encoded/decoded CRC 与解压膨胀上限继续由既有 decoder 复核。任何错误
-失败关闭，不重试 fragmented 路径掩盖损坏。
+SelectiveV2 的单 extent 路径必须校验 directory 自身的 CRC-32/ISO-HDLC，再校验目标 entry 的 offset/length、
+schema、generation、field identity、独立 encoded/decoded CRC 与解压膨胀上限。虽然物理上多取了同一 pack
+里的未请求字节，但这些字节不能扩大逻辑校验域：未请求 extent 损坏仍只由该字段读取或全文件 `verify`
+发现，不能使健康字段不可用。LegacyV1 没有独立 extent 完整性边界，仍校验 descriptor 外层 CRC 后整包解码。
+任何已请求校验域的错误都失败关闭，不重试 fragmented 路径掩盖损坏。
 
 完整 pack buffer 使用现有 `ReadMemoryPool.source` 的父级 reservation，分配和 I/O 均发生在准入之后，函数
 返回前释放。准入失败保持 `COLUMNAR_READ_MEMORY`，由外层既有策略决定是否降级，不可在内部无账本重试。
@@ -51,7 +53,8 @@ generation、field identity、inner encoded/decoded CRC 与解压膨胀上限继
 
 1. 64 KiB、64 KiB+1、`max_read_extent_bytes` 边界精确选择，checked overflow 失败关闭。
 2. coalesced 与 fragmented 的 Raw/LZ4/Zstandard、null/字符串/整数结果逐项一致。
-3. 外层/entry CRC、directory offset、schema identity 损坏均失败，不能回退掩盖。
+3. Legacy 外层 CRC、SelectiveV2 directory/目标 entry CRC、offset 和 schema identity 损坏均失败；未请求
+   entry 损坏不污染健康字段，并由目标字段读取或全文件验证发现。
 4. source 内存不足在第一次 read 前拒绝；成功、错误、deadline 和 unwind 后父子预算归零。
 5. 现有 candidate/LocalStorage/Engine 分页 oracle、全 workspace、Clippy、架构/正式文档门禁通过。
 6. 在同一持久文件系统重跑 ADR-0181 的三 codec×七 workload×30 对；必须降低 source calls，且以字节
