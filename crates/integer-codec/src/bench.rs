@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use cognivium_testkit::benchmark::block_device::{BlockStatSnapshot, LeafBlockTopology};
 use cognivium_testkit::benchmark::{
-    current_thread_schedstat, distribution, paired_change_ci95, process_io_counters,
-    report_from_env, thread_schedstat_delta, thread_schedstat_report, write_report,
+    ThreadSchedstat, current_thread_schedstat, distribution, paired_change_ci95,
+    process_io_counters, report_from_env, thread_schedstat_delta, write_report,
 };
 use serde_json::json;
 
@@ -106,7 +106,7 @@ fn persistent_raw64_for_bitpack_ab() {
             "raw_write_sync":distribution(&write_ns[0]),
             "codec_write_sync":distribution(&write_ns[1]),
             "write_sync_relative_ci95":paired_change_ci95(&write_ns[0], &write_ns[1]),
-            "encode_schedstat":{"raw":thread_schedstat_report(&cpu[0]),"codec":thread_schedstat_report(&cpu[1])},
+            "encode_schedstat":{"raw":compact_cpu_report(&cpu[0]),"codec":compact_cpu_report(&cpu[1])},
         }));
     }
     let device_after = BlockStatSnapshot::capture(&topology).unwrap();
@@ -210,4 +210,12 @@ fn workloads(count: usize) -> Vec<(&'static str, Vec<u64>)> {
         ),
         ("random64", (0..count).map(|_| random()).collect()),
     ]
+}
+
+fn compact_cpu_report(samples: &[ThreadSchedstat]) -> serde_json::Value {
+    json!({
+        "execution":distribution(&samples.iter().map(|value| value.execution_ns).collect::<Vec<_>>()),
+        "run_delay":distribution(&samples.iter().map(|value| value.run_delay_ns).collect::<Vec<_>>()),
+        "timeslices":distribution(&samples.iter().map(|value| value.timeslices).collect::<Vec<_>>()),
+    })
 }
