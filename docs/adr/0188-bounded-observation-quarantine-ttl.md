@@ -1,6 +1,6 @@
 # ADR-0188：有界 ExternalObservation 隔离区 TTL
 
-- 状态：Accepted
+- 状态：Implemented（持久软件门禁通过；物理 HDD 与 ARM64 原生认证开放）
 - 日期：2026-09-15
 - 关联：ADR-0028、0043、0066、0124、0143、0165、0185、0186
 
