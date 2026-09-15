@@ -4,6 +4,7 @@ mod access;
 mod graph;
 mod model;
 mod registry;
+mod sink;
 
 pub use access::{
     AdjacencySlice, AdjacencyVisitor, GraphAccess, GraphDirection, GraphNeighborBatch,
@@ -18,3 +19,6 @@ pub use model::{
     SimilarityRequest,
 };
 pub use registry::{GraphAnalyticsKernel, GraphAnalyticsRegistry};
+pub use sink::{
+    ResultSink, ResultSinkReceipt, ResultStreamDeclaration, ResultStreamKind, SimilarityResult,
+};

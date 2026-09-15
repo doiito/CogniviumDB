@@ -1,0 +1,37 @@
+# ADR-0198：图结果事务 Sink 与磁盘算法边界
+
+- 状态：Accepted（实现进行中）
+- 日期：2026-09-16
+- 关联：ADR-0191、0196、0197
+
+## 决策
+
+`graph-analytics-api` 提供 backend-neutral `ResultSink`。算法只能看到 `GraphAccess`、tenant ordinal range、job identity、资源预算和
+该 sink，不能看到文件、page、codec、workspace 或具体 I/O backend。每个输出流先用 `ResultStreamDeclaration` 声明
+`(job,tenant,kind,tenant_range,expected_rows)`，然后只调用对应的强类型 emit，最后显式结束；全部流结束后取得守恒收据。
+
+vertex score 与 membership 的首行 ordinal 必须等于 tenant range 起点；similarity pair ordinal 从 0 开始。每类行严格递增且无缺口，
+score 必须 finite 并把负零规范化为正零；membership community 以及 similarity 两端必须位于声明 tenant range。job/tenant 必须与
+当前流一致。结束时实际行数必须精确等于声明值，最终 `rows = scores + similarities + memberships`。
+
+## 事务和失败语义
+
+生产实现把 emit 直接送入受治理、带 record/page CRC 与强摘要的顺序 staging run，不保留全量 `AnalyticsOutput`。任何调用顺序、
+预算、边界、编码或 I/O 错误都会 poison sink；poison 后所有 emit/end/finish 都返回原稳定失败，不能跳过坏行继续。未完成流、重复
+finish、来源两遍漂移或收据不守恒均禁止 finalizer 和六文件发布。
+
+内存 oracle 可以实现同一 SPI，但仅用于语义对拍；磁盘 builder 不得因 staging 失败回退为全量内存结果。多个 job/tenant 按
+length-first canonical key 调度，以便 staging run 与最终 route 都能顺序写出。跨 tenant 的全图算法必须分 tenant 独立执行，不能在
+算法结束后再过滤结果。
+
+## 算法边界
+
+磁盘 PageRank/PPR 使用 incoming scan 与有界双缓冲向量；WCC 使用分块 parent/rank；Louvain/Leiden 使用分块 community/degree 与
+外排 aggregation；centrality 的 exact 模式必须在计划阶段证明 frontier/scratch 上界；similarity 只处理显式 pair。所有实现通过
+`GraphAccess` 获取邻接并累计其 I/O 收据，通过 `ResultSink` 顺序发射，不复制存储访问或序列化逻辑。
+
+## 门禁
+
+单测覆盖零行流、类型错配、序号缺口、非有限数、负零、tenant 越界、少发/多发、未结束 finish、poison 后重试和计数溢出。
+集成测试让内存与 HDD `GraphAccess` 对同一 fixture 写入独立 sink，比较 staging/final/query 的规范结果。x86_64 与 ARM64 必须互读
+同一结果 golden；SIMD 只允许改变计算 kernel，不能改变 sink 顺序、浮点持久位或收据。
