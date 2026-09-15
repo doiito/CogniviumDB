@@ -35,6 +35,10 @@ degree centrality 是首个公共执行骨架：为 tenant range 申请一个经
 primary，多重边按行计数，未出现在 topology 页的孤点保持 0。完成全部 scan 后才按 global ordinal 顺序开始结果流并逐行发射，
 因此图读取失败不会留下语义上完成的结果流。结果行数必须精确等于 tenant vertex 数。
 
+WCC 为 tenant range 预检并分配一个 `u32` parent vector，单次顺扫 outgoing adjacency；每次 union 都把较大 root 指向较小 root，
+最后做路径压缩，因此 community 是连通分量内最小 global ordinal，并与内存 oracle/跨架构结果稳定一致。多重边和自环不改变结果，
+但仍计入读取预算。完整 scan 与 continuation 校验成功后才打开 membership 结果流。
+
 ## 门禁
 
 单测覆盖零行流、类型错配、序号缺口、非有限数、负零、tenant 越界、少发/多发、未结束 finish、poison 后重试和计数溢出。

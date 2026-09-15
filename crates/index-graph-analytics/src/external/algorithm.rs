@@ -1,8 +1,8 @@
 use cognivium_common::{Result, StableError};
 use cognivium_graph_analytics_api::{
     AdjacencySlice, AdjacencyVisitor, CentralityKind, GraphAccess, GraphDirection,
-    GraphOrdinalRange, GraphReadBudget, GraphReadReceipt, ResultSink, ResultStreamDeclaration,
-    ResultStreamKind, Score,
+    GraphOrdinalRange, GraphReadBudget, GraphReadReceipt, Membership, ResultSink,
+    ResultStreamDeclaration, ResultStreamKind, Score,
 };
 use cognivium_types::TenantId;
 
@@ -74,7 +74,7 @@ pub(crate) fn degree_centrality(
         let mut visitor = DegreeVisitor {
             range,
             degrees: &mut degrees,
-            prior: None,
+            order: AdjacencyOrder::default(),
         };
         let receipt = graph.scan(
             *direction,
@@ -119,46 +119,191 @@ pub(crate) fn degree_centrality(
     })
 }
 
+pub(crate) fn weakly_connected_components(
+    graph: &dyn GraphAccess,
+    tenant: &TenantId,
+    range: GraphOrdinalRange,
+    job_id: &str,
+    sink: &mut dyn ResultSink,
+    budget: DiskAlgorithmBudget,
+) -> Result<DiskAlgorithmReceipt> {
+    let budget = budget.validate()?;
+    GraphOrdinalRange::new(range.first, range.last)?;
+    if u64::from(range.last) >= graph.vertex_count() {
+        return Err(invalid("WCC range exceeds graph vertex count"));
+    }
+    let rows = u64::from(range.last - range.first) + 1;
+    let scratch_bytes = rows
+        .checked_mul(4)
+        .ok_or_else(|| limit("WCC parent vector byte count overflow"))?;
+    if scratch_bytes > budget.maximum_scratch_bytes {
+        return Err(limit("WCC parent vector exceeds scratch budget"));
+    }
+    let length =
+        usize::try_from(rows).map_err(|_| limit("WCC parent vector exceeds address space"))?;
+    let mut parents = Vec::new();
+    parents
+        .try_reserve_exact(length)
+        .map_err(|_| limit("WCC parent vector allocation failed"))?;
+    for ordinal in 0..length {
+        parents.push(u32::try_from(ordinal).map_err(|_| limit("WCC local ordinal exceeds u32"))?);
+    }
+    let mut visitor = WccVisitor {
+        range,
+        parents: &mut parents,
+        order: AdjacencyOrder::default(),
+    };
+    let graph_receipt = graph.scan(GraphDirection::Outgoing, range, budget.graph, &mut visitor)?;
+    visitor.order.finish()?;
+    enforce_graph_budget(budget.graph, graph_receipt)?;
+
+    let declaration = ResultStreamDeclaration {
+        job_id: job_id.to_owned(),
+        tenant: tenant.clone(),
+        kind: ResultStreamKind::Membership,
+        tenant_range: range,
+        expected_rows: rows,
+    };
+    sink.begin_stream(&declaration)?;
+    for local in 0..length {
+        let root = find(&mut parents, local)?;
+        let ordinal = global_ordinal(range.first, local)?;
+        let community = global_ordinal(range.first, root)?;
+        sink.emit_membership(job_id, tenant, Membership { ordinal, community })?;
+    }
+    sink.end_stream()?;
+    Ok(DiskAlgorithmReceipt {
+        graph: graph_receipt,
+        output_rows: rows,
+        scratch_peak_bytes: scratch_bytes,
+    })
+}
+
 #[derive(Debug)]
 struct DegreeVisitor<'a> {
     range: GraphOrdinalRange,
     degrees: &'a mut [u64],
-    prior: Option<(u32, bool)>,
+    order: AdjacencyOrder,
 }
 
 impl DegreeVisitor<'_> {
     fn finish(&self) -> Result<()> {
-        if self.prior.is_some_and(|(_, continues)| continues) {
-            return Err(corrupt("degree adjacency continuation remains open"));
-        }
-        Ok(())
+        self.order.finish()
     }
 }
 
 impl AdjacencyVisitor for DegreeVisitor<'_> {
     fn visit(&mut self, slice: AdjacencySlice<'_>) -> Result<()> {
-        if !self.range.contains(slice.primary) {
-            return Err(corrupt("degree adjacency primary leaves tenant range"));
-        }
-        if let Some((prior, continues)) = self.prior {
-            if slice.primary == prior {
-                if !continues || !slice.continues_from_previous {
-                    return Err(corrupt("degree adjacency continuation chain is broken"));
-                }
-            } else if slice.primary < prior || continues || slice.continues_from_previous {
-                return Err(corrupt("degree adjacency primary order is invalid"));
-            }
-        } else if slice.continues_from_previous {
-            return Err(corrupt("degree first adjacency starts as continuation"));
-        }
+        self.order.observe(self.range, slice)?;
         let index = usize::try_from(slice.primary - self.range.first)
             .map_err(|_| corrupt("degree primary index exceeds address space"))?;
         self.degrees[index] = self.degrees[index]
             .checked_add(slice.neighbors.len() as u64)
             .ok_or_else(|| limit("degree count overflow"))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct WccVisitor<'a> {
+    range: GraphOrdinalRange,
+    parents: &'a mut [u32],
+    order: AdjacencyOrder,
+}
+
+impl AdjacencyVisitor for WccVisitor<'_> {
+    fn visit(&mut self, slice: AdjacencySlice<'_>) -> Result<()> {
+        self.order.observe(self.range, slice)?;
+        let left = local_ordinal(self.range, slice.primary)?;
+        for neighbor in slice.neighbors {
+            union(self.parents, left, local_ordinal(self.range, *neighbor)?)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct AdjacencyOrder {
+    prior: Option<(u32, bool)>,
+}
+
+impl AdjacencyOrder {
+    fn observe(&mut self, range: GraphOrdinalRange, slice: AdjacencySlice<'_>) -> Result<()> {
+        if !range.contains(slice.primary) {
+            return Err(corrupt("adjacency primary leaves tenant range"));
+        }
+        if let Some((prior, continues)) = self.prior {
+            if slice.primary == prior {
+                if !continues || !slice.continues_from_previous {
+                    return Err(corrupt("adjacency continuation chain is broken"));
+                }
+            } else if slice.primary < prior || continues || slice.continues_from_previous {
+                return Err(corrupt("adjacency primary order is invalid"));
+            }
+        } else if slice.continues_from_previous {
+            return Err(corrupt("first adjacency starts as continuation"));
+        }
         self.prior = Some((slice.primary, slice.continues_to_next));
         Ok(())
     }
+
+    fn finish(&self) -> Result<()> {
+        if self.prior.is_some_and(|(_, continues)| continues) {
+            return Err(corrupt("adjacency continuation remains open"));
+        }
+        Ok(())
+    }
+}
+
+fn local_ordinal(range: GraphOrdinalRange, ordinal: u32) -> Result<usize> {
+    if !range.contains(ordinal) {
+        return Err(corrupt("adjacency neighbor leaves tenant range"));
+    }
+    usize::try_from(ordinal - range.first)
+        .map_err(|_| corrupt("local graph ordinal exceeds address space"))
+}
+
+fn global_ordinal(first: u32, local: usize) -> Result<u32> {
+    first
+        .checked_add(u32::try_from(local).map_err(|_| limit("local ordinal exceeds u32"))?)
+        .ok_or_else(|| limit("global ordinal overflow"))
+}
+
+fn find(parents: &mut [u32], mut value: usize) -> Result<usize> {
+    loop {
+        let parent = usize::try_from(
+            *parents
+                .get(value)
+                .ok_or_else(|| corrupt("WCC parent index is outside vector"))?,
+        )
+        .map_err(|_| corrupt("WCC parent exceeds address space"))?;
+        if parent == value {
+            return Ok(value);
+        }
+        let grandparent = usize::try_from(
+            *parents
+                .get(parent)
+                .ok_or_else(|| corrupt("WCC grandparent index is outside vector"))?,
+        )
+        .map_err(|_| corrupt("WCC grandparent exceeds address space"))?;
+        parents[value] =
+            u32::try_from(grandparent).map_err(|_| corrupt("WCC compressed parent exceeds u32"))?;
+        value = grandparent;
+    }
+}
+
+fn union(parents: &mut [u32], left: usize, right: usize) -> Result<()> {
+    let left = find(parents, left)?;
+    let right = find(parents, right)?;
+    if left != right {
+        let (minimum, maximum) = if left < right {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        parents[maximum] = u32::try_from(minimum).map_err(|_| corrupt("WCC root exceeds u32"))?;
+    }
+    Ok(())
 }
 
 fn remaining_graph_budget(
@@ -218,6 +363,7 @@ mod tests {
     struct ScoreSink {
         active: bool,
         rows: Vec<Score>,
+        memberships: Vec<Membership>,
     }
 
     impl ResultSink for ScoreSink {
@@ -248,9 +394,13 @@ mod tests {
             &mut self,
             _job: &str,
             _tenant: &TenantId,
-            _row: Membership,
+            row: Membership,
         ) -> Result<()> {
-            Err(corrupt("unexpected membership"))
+            if !self.active {
+                return Err(corrupt("test membership sink is inactive"));
+            }
+            self.memberships.push(row);
+            Ok(())
         }
 
         fn end_stream(&mut self) -> Result<()> {
@@ -261,10 +411,10 @@ mod tests {
         fn finish(&mut self) -> Result<ResultSinkReceipt> {
             Ok(ResultSinkReceipt {
                 streams: 1,
-                rows: self.rows.len() as u64,
+                rows: (self.rows.len() + self.memberships.len()) as u64,
                 scores: self.rows.len() as u64,
                 similarities: 0,
-                memberships: 0,
+                memberships: self.memberships.len() as u64,
             })
         }
     }
@@ -347,5 +497,42 @@ mod tests {
             .is_err()
         );
         assert!(sink.rows.is_empty());
+    }
+
+    #[test]
+    fn wcc_matches_minimum_ordinal_oracle_and_hard_scratch_bound() {
+        let mut sink = ScoreSink::default();
+        let receipt = weakly_connected_components(
+            &graph(),
+            &TenantId::parse("tenant-a").unwrap(),
+            GraphOrdinalRange::new(0, 3).unwrap(),
+            "wcc",
+            &mut sink,
+            budget(3, 16),
+        )
+        .unwrap();
+        assert_eq!(
+            sink.memberships
+                .iter()
+                .map(|row| row.community)
+                .collect::<Vec<_>>(),
+            [0, 0, 0, 3]
+        );
+        assert_eq!(receipt.graph.decoded_edges, 3);
+        assert_eq!(receipt.scratch_peak_bytes, 16);
+
+        let mut rejected = ScoreSink::default();
+        assert!(
+            weakly_connected_components(
+                &graph(),
+                &TenantId::parse("tenant-a").unwrap(),
+                GraphOrdinalRange::new(0, 3).unwrap(),
+                "wcc",
+                &mut rejected,
+                budget(3, 15),
+            )
+            .is_err()
+        );
+        assert!(rejected.memberships.is_empty());
     }
 }

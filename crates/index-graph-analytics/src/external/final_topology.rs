@@ -778,6 +778,34 @@ mod tests {
             let bits = u64::from_le_bytes(fields[2].try_into().unwrap());
             f64::from_bits(bits) == f64::from(count)
         }));
+        let mut membership_records = Vec::new();
+        let mut append_membership = |record| {
+            membership_records.push(record);
+            Ok(())
+        };
+        let mut membership_sink =
+            StagingResultSink::new(StagingResultKind::Memberships, 2, &mut append_membership)
+                .unwrap();
+        let wcc_receipt = super::super::algorithm::weakly_connected_components(
+            &range,
+            &cognivium_types::TenantId::parse("tenant").unwrap(),
+            graph_range,
+            "wcc",
+            &mut membership_sink,
+            super::super::algorithm::DiskAlgorithmBudget {
+                graph: graph_budget,
+                maximum_scratch_bytes: 8,
+            },
+        )
+        .unwrap();
+        assert_eq!(wcc_receipt.graph.decoded_edges, u64::from(count));
+        assert_eq!(membership_sink.finish().unwrap().memberships, 2);
+        drop(membership_sink);
+        assert_eq!(membership_records.len(), 2);
+        assert!(membership_records.iter().all(|record| {
+            let fields = record.value_fields().unwrap();
+            u32::from_be_bytes(fields[2].try_into().unwrap()) == 0
+        }));
         assert_eq!(
             range
                 .neighbors(GraphDirection::Outgoing, graph_range, 0, graph_budget,)
