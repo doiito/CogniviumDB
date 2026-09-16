@@ -15,13 +15,13 @@
 - 显式term transition同时fence lineage、旧/新source、旧/新term、installed head、last package digest和seed digest；
 - object-safe `PackageSource`、`PackageSink`、`PackageWriter`扩展接口，后续本地spool和网络provider不重复协议状态机。
 
-## Raw v1包格式与本地spool
+## v1包格式与本地spool
 
 新增独立`replication-local`实现，不把存储语义耦合进协议crate：
 
 - record固定为`CGR1 + commit_seq(u64 BE) + payload_len(u32 BE) + payload`，golden bytes测试固定x86-64/ARM64共享字节序；
 - page最多4 MiB，record与page提交区间均要求严格连续；页采用统一CRC32运行时内核，包payload及canonical manifest采用BLAKE3；
-- `PackageWriter`按页校验、按页顺序写入，不保留整包payload；非Raw codec以稳定错误拒绝，尚未用未验证压缩增加恢复面；
+- `PackageWriter`按页校验、按页顺序写入，不保留整包payload；Raw、adaptive LZ4 fast和adaptive Zstandard level 1映射到共通版本化codec runtime，unknown codec稳定拒绝；
 - manifest序列化与读取均受字节硬上限约束，inventory受entry硬上限约束；payload读写、seek、metadata和sync进入共享设备I/O governor；
 - 发布前按文件系统allocation unit估算并持有容量reservation，保留运维emergency reserve；
 - 私有staging依次完成payload sync、manifest sync、目录sync，再用`RENAME_NOREPLACE`发布并sync父目录；相同摘要并发发布只允许一个winner，loser逐字节验证已发布包后幂等成功；
@@ -114,11 +114,11 @@ previous digest链、无新提交、重启续传、相同seed幂等、陈旧seed
 
 ## 未完成
 
-已完成协议API、来源状态机、本地耐久控制存储、Raw v1 package codec、本地不可变spool、单遍Raw导出器、底层固定WAL范围访问器、
+已完成协议API、来源状态机、本地耐久控制存储、v1三codec package、本地不可变spool、单遍自适应导出器、底层固定WAL范围访问器、
 Engine canonical package来源导出，以及receiver停服generation安装E2E。仍未完成全故障点跨进程认证、网络/HTTP/CLI分发、在线切换、package
 确认回收、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
-buffer额度不能冒充完整进程峰值上限。压缩、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、持久介质、CPU与wall组合门禁证明收益后
-才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
+buffer额度不能冒充完整进程峰值上限。可选压缩已经实现但默认保持Raw；默认切换、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、
+持久物理介质、CPU与wall组合门禁证明收益后才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
 [ADR-0213](adr/0213-offline-replica-generation-installer.md)；installer功能路径以及generation原子发布矩阵已经落地，但source控制文件的完整
 跨进程矩阵、物理HDD规模报告及原生ARM64证据仍是硬门禁，不能把停服异步复制表述为自动高可用。
 
@@ -159,9 +159,10 @@ Engine现提供显式受管seed与服务入口。seed入口要求最终配置为
 目录。复制源和目标都经过同一device governor，不扫描目录、不复制receiver、不并行打散HDD访问；capacity permit随staging持有到发布或清理。
 定向测试证明精确字节、无receiver旁路、读回证明及drop后容量归零。本地层定向测试增至27项。
 
-同层再增加provider-neutral Raw package visitor：在读取source前按最大encoded page取得父内存额度，复用单页buffer，逐页复验descriptor、
-CRC与Raw frame，逐record检查deadline并流式交付borrowed payload，最后交叉证明record count、encoded bytes和完整payload BLAKE3。callback
-错误身份不被包装，少1 B内存拒绝不泄漏额度；该visitor不解释Engine `DurableRecord`，只把借用payload交给上层canonical适配器。
+同层再增加provider-neutral package visitor：在读取source前按最大encoded page、最大decoded page和全部decoder session上界取得父内存额度，
+复用单页encoded buffer，逐页复验descriptor、版本化decode、decoded CRC与Raw frame，逐record检查deadline并流式交付borrowed payload，
+最后交叉证明record count、encoded bytes和完整encoded payload BLAKE3。callback错误身份不被包装，少1 B内存拒绝不泄漏额度；该visitor
+不解释Engine `DurableRecord`，只把借用payload交给上层canonical适配器。
 
 Engine WAL适配器已增加私有generation专用的canonical payload入口：先反序列化并核对record format/逻辑commit，再使用共通borrowed
 buffer writer把同一record重新canonical编码到逐字节比较sink；只有输入没有空白、字段表达或字节差异时才把原payload交给WAL append。
@@ -179,3 +180,12 @@ BLAKE3。持久工作区E2E证明head 1经两个package推进到head 3、旧代�
 unwind或错误后staging均为空、根锁可重新取得、CURRENT仍为head 1且完整只读verify成功，随后无故障重试才能发布head 3。generation store
 自身create/sync/rename/CURRENT replace的完整逐点错误、panic及独立进程exit矩阵已按上节关闭。尚未关闭三批安装、安装后backup/restore、
 source控制文件逐sync跨进程矩阵、真实断电/掉电写缓存、物理HDD规模时延及当前提交原生ARM64证据。
+
+ADR-0214进一步闭合复制压缩链路：来源请求显式选择Raw、adaptive LZ4 fast或adaptive Zstandard level 1；共通版本化probe只对候选页启动
+encoder，编码结果必须至少节省5%且严格小于Raw，否则该页确定性回退Raw。package identity继续覆盖encoded字节与codec descriptor，CRC覆盖
+decoded canonical record流。spool sink、重开`verify`、流式visitor和receiver WAL apply复用同一decoder；source positioned read不提前重复解压。
+本地层30项测试覆盖两种压缩、低熵采用、高熵回退、同包Raw/压缩混合、encoded损坏、Raw兼容入口拒绝、decoder内存少1 B及释放。
+Engine持久目录E2E在同一链中依次导出LZ4与Zstandard package，经冻结计划、私有WAL、正常恢复、generation发布和只读查询推进head 1→3。
+来源端另以Zstandard最后package作为物理备份恢复锚，恢复后完整对账并从该摘要继续导出下一包，证明备份/恢复不会把压缩anchor降级或跳过。
+默认仍为Raw；新增ignored production benchmark固定在非tmpfs持久路径，执行三codec×低熵/混合/高熵、64 MiB、queue-depth 1矩阵。当前尚无
+可关闭门禁的物理HDD或原生ARM64报告，因此不声称端到端性能提升。

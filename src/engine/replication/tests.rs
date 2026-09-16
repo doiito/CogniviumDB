@@ -22,6 +22,7 @@ fn export_through(last_commit_seq: Option<u64>) -> ReplicationExportRequest {
         target_page_bytes: 16 * 1024,
         maximum_pages: 32,
         maximum_payload_bytes: 1024 * 1024,
+        encoding: ReplicationExportEncoding::raw(),
     }
 }
 
@@ -79,15 +80,20 @@ fn source_exports_contiguous_packages_and_resumes_after_restart() {
     let reopened_status = reopened.replication_source_status().unwrap();
     assert_eq!(reopened_status.exported_head, 3);
     assert_eq!(reopened_status.last_package_digest, second.package_digest);
-    reopened
-        .ingest("tenant-a", "next-4", super::super::tests::input())
-        .unwrap();
+    let mut compressible = super::super::tests::input();
+    compressible.text = "source-backup-compressed-anchor-".repeat(1024);
+    reopened.ingest("tenant-a", "next-4", compressible).unwrap();
+    let mut compressed_request = export_through(None);
+    compressed_request.encoding = ReplicationExportEncoding::adaptive_zstd_level1();
     let third = reopened
-        .export_replication_package(export_through(None), deadline())
+        .export_replication_package(compressed_request, deadline())
         .unwrap()
         .unwrap();
     assert_eq!((third.first_commit_seq, third.last_commit_seq), (4, 4));
     assert_eq!(third.previous_package_digest, second.package_digest);
+    assert!(third.pages.iter().any(|page| {
+        page.codec == cognivium_replication_api::ReplicationCodec::AdaptiveZstdLevel1
+    }));
 
     // Repeating enable with the identical seed is safe after the source has
     // advanced; it must not reset durable progress to the backup head.
@@ -351,20 +357,32 @@ fn managed_replica_installs_packages_as_one_verified_generation_and_is_idempoten
         term: 1,
     };
     source.enable_replication_source(source_request).unwrap();
+    let mut compressible = super::super::tests::input();
+    compressible.text = "replication-compressible-payload-".repeat(1024);
     source
-        .ingest("tenant-install", "next-2", super::super::tests::input())
+        .ingest("tenant-install", "next-2", compressible.clone())
         .unwrap();
-    source
-        .export_replication_package(export_through(Some(2)), deadline())
+    let mut lz4 = export_through(Some(2));
+    lz4.encoding = ReplicationExportEncoding::adaptive_lz4_fast();
+    let lz4_package = source
+        .export_replication_package(lz4, deadline())
         .unwrap()
         .unwrap();
+    assert!(lz4_package.pages.iter().any(|page| {
+        page.codec == cognivium_replication_api::ReplicationCodec::AdaptiveLz4Fast
+    }));
     source
-        .ingest("tenant-install", "next-3", super::super::tests::input())
+        .ingest("tenant-install", "next-3", compressible)
         .unwrap();
-    source
-        .export_replication_package(export_through(None), deadline())
+    let mut zstd = export_through(None);
+    zstd.encoding = ReplicationExportEncoding::adaptive_zstd_level1();
+    let zstd_package = source
+        .export_replication_package(zstd, deadline())
         .unwrap()
         .unwrap();
+    assert!(zstd_package.pages.iter().any(|page| {
+        page.codec == cognivium_replication_api::ReplicationCodec::AdaptiveZstdLevel1
+    }));
 
     let replica_parent = persistent_directory();
     let replica_root = replica_parent.path().join("managed-install-replica");

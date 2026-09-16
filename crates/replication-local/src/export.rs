@@ -3,14 +3,18 @@ use std::mem::size_of;
 use cognivium_common::{
     Deadline, Digest, MemoryReservation, Result, SharedMemoryBudget, StableError,
 };
+use cognivium_page_codec::{
+    CompressionProbeKey, PageCodecEncoderPool, PageCodecKey, PageCodecRuntime,
+};
 use cognivium_replication_api::{
     LineageId, MAX_REPLICATION_PAGE_BYTES, MAX_REPLICATION_PAGES, REPLICATION_FORMAT_VERSION,
-    ReplicationBatch, ReplicationPage, SourceId,
+    ReplicationBatch, ReplicationCodec, ReplicationPage, SourceId,
 };
 
 use crate::{
+    codec::codec_key,
     error,
-    format::{append_raw_record, raw_page_descriptor, raw_record_length},
+    format::{append_raw_record, encoded_page_descriptor, raw_record_length},
     publication::StagedPackage,
     store::LocalPackageStore,
 };
@@ -22,6 +26,73 @@ const MANIFEST_ENVELOPE_UPPER_BYTES: u64 = 4096;
 // integer widths. Keep a 2x-class envelope so format additions fail admission
 // before they can consume uncharged manifest memory.
 const MANIFEST_PAGE_UPPER_BYTES: u64 = 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplicationExportEncoding {
+    pub codec: ReplicationCodec,
+    pub compression_probe: CompressionProbeKey,
+    pub minimum_savings_basis_points: u16,
+}
+
+impl Default for ReplicationExportEncoding {
+    fn default() -> Self {
+        Self::raw()
+    }
+}
+
+impl ReplicationExportEncoding {
+    pub const fn raw() -> Self {
+        Self {
+            codec: ReplicationCodec::Raw,
+            compression_probe: CompressionProbeKey::sampled_correlation(),
+            minimum_savings_basis_points: 0,
+        }
+    }
+
+    pub const fn adaptive_lz4_fast() -> Self {
+        Self::adaptive(ReplicationCodec::AdaptiveLz4Fast)
+    }
+
+    pub const fn adaptive_zstd_level1() -> Self {
+        Self::adaptive(ReplicationCodec::AdaptiveZstdLevel1)
+    }
+
+    const fn adaptive(codec: ReplicationCodec) -> Self {
+        Self {
+            codec,
+            compression_probe: CompressionProbeKey::sampled_correlation(),
+            minimum_savings_basis_points: 500,
+        }
+    }
+
+    fn validate(self, runtime: &PageCodecRuntime) -> Result<Self> {
+        if self.minimum_savings_basis_points >= 10_000 {
+            return Err(plan_error(
+                "replication compression minimum savings must be below 100 percent",
+            ));
+        }
+        if self.codec != ReplicationCodec::Raw {
+            runtime
+                .registry()
+                .require(codec_key(self.codec))
+                .map_err(|value| plan_error(value.to_string()))?;
+            runtime
+                .compression_probes()
+                .require(self.compression_probe)
+                .map_err(|value| plan_error(value.to_string()))?;
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplicationExportCodecStats {
+    pub compression_attempts: u64,
+    pub compressed_pages: u64,
+    pub raw_pages: u64,
+    pub decoded_bytes: u64,
+    pub encoded_bytes: u64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawExportPlan {
@@ -47,15 +118,47 @@ impl RawExportPlan {
     }
 
     pub fn memory_upper_bound(&self, maximum_manifest_bytes: u64) -> Result<usize> {
+        self.memory_upper_bound_with_encoding(
+            maximum_manifest_bytes,
+            ReplicationExportEncoding::raw(),
+            &PageCodecRuntime::isolated_with_builtins(),
+        )
+    }
+
+    pub fn memory_upper_bound_with_encoding(
+        &self,
+        maximum_manifest_bytes: u64,
+        encoding: ReplicationExportEncoding,
+        runtime: &PageCodecRuntime,
+    ) -> Result<usize> {
         let page_buffer = self
             .maximum_payload_bytes
             .min(u64::from(MAX_REPLICATION_PAGE_BYTES));
         let page_directory = (self.maximum_pages as u64)
             .checked_mul(size_of::<ReplicationPage>() as u64)
             .ok_or_else(|| plan_error("replication export page memory overflows"))?;
+        let codec_memory = if encoding.codec == ReplicationCodec::Raw {
+            0
+        } else {
+            let page_bytes = usize::try_from(page_buffer)
+                .map_err(|_| plan_error("replication page exceeds the address space"))?;
+            let codec = runtime
+                .registry()
+                .require(codec_key(encoding.codec))
+                .map_err(|value| plan_error(value.to_string()))?;
+            let output = codec.maximum_encoded_bytes(page_bytes)?;
+            let session = codec.encoder_session_memory_bound(page_bytes)?;
+            u64::try_from(
+                output
+                    .checked_add(session)
+                    .ok_or_else(|| plan_error("replication encoder memory bound overflows"))?,
+            )
+            .map_err(|_| plan_error("replication encoder memory exceeds wire width"))?
+        };
         let total = page_buffer
             .checked_add(page_directory)
             .and_then(|value| value.checked_add(maximum_manifest_bytes))
+            .and_then(|value| value.checked_add(codec_memory))
             .ok_or_else(|| plan_error("replication export memory bound overflows"))?;
         usize::try_from(total)
             .map_err(|_| plan_error("replication export memory exceeds the address space"))
@@ -136,6 +239,9 @@ pub struct RawPackageExporter {
     record_count: u64,
     deadline: Deadline,
     poisoned: bool,
+    encoding: ReplicationExportEncoding,
+    encoders: Option<PageCodecEncoderPool>,
+    codec_stats: ReplicationExportCodecStats,
     _memory: MemoryReservation,
 }
 
@@ -146,9 +252,25 @@ impl LocalPackageStore {
         memory: &SharedMemoryBudget,
         deadline: Deadline,
     ) -> Result<RawPackageExporter> {
+        self.begin_export(plan, ReplicationExportEncoding::raw(), memory, deadline)
+    }
+
+    pub fn begin_export(
+        &self,
+        plan: RawExportPlan,
+        encoding: ReplicationExportEncoding,
+        memory: &SharedMemoryBudget,
+        deadline: Deadline,
+    ) -> Result<RawPackageExporter> {
         deadline.check()?;
         plan.validate(self)?;
-        let memory_bytes = plan.memory_upper_bound(self.config.max_manifest_bytes)?;
+        let codec_runtime = PageCodecRuntime::isolated_with_builtins();
+        let encoding = encoding.validate(&codec_runtime)?;
+        let memory_bytes = plan.memory_upper_bound_with_encoding(
+            self.config.max_manifest_bytes,
+            encoding,
+            &codec_runtime,
+        )?;
         let reservation = memory.reserve(memory_bytes)?;
         let mut pages = Vec::new();
         pages
@@ -166,6 +288,24 @@ impl LocalPackageStore {
             self.config.max_manifest_bytes,
         )?;
         let next_commit_seq = plan.first_commit_seq;
+        let encoders = if encoding.codec == ReplicationCodec::Raw {
+            None
+        } else {
+            let page_bytes = usize::try_from(
+                plan.maximum_payload_bytes
+                    .min(u64::from(MAX_REPLICATION_PAGE_BYTES)),
+            )
+            .map_err(|_| plan_error("replication page exceeds the address space"))?;
+            let codec = codec_runtime
+                .registry()
+                .require(codec_key(encoding.codec))?;
+            let session_bytes = codec.encoder_session_memory_bound(page_bytes)?;
+            let local_runtime =
+                PageCodecRuntime::with_builtins(SharedMemoryBudget::new(session_bytes.max(1)))?;
+            let mut encoders = PageCodecEncoderPool::with_runtime(local_runtime);
+            encoders.prepare(codec_key(encoding.codec), page_bytes)?;
+            Some(encoders)
+        };
         Ok(RawPackageExporter {
             plan,
             stage,
@@ -177,6 +317,9 @@ impl LocalPackageStore {
             record_count: 0,
             deadline,
             poisoned: false,
+            encoding,
+            encoders,
+            codec_stats: ReplicationExportCodecStats::default(),
             _memory: reservation,
         })
     }
@@ -199,6 +342,10 @@ impl RawPackageExporter {
 
     pub fn accepted_records(&self) -> u64 {
         self.record_count
+    }
+
+    pub const fn codec_stats(&self) -> ReplicationExportCodecStats {
+        self.codec_stats
     }
 
     pub fn finish(mut self, receipt: RawExportReceipt) -> Result<ReplicationBatch> {
@@ -295,21 +442,80 @@ impl RawPackageExporter {
         }
         let ordinal = u32::try_from(self.pages.len())
             .map_err(|_| plan_error("replication page ordinal overflows"))?;
-        let descriptor = raw_page_descriptor(
+        let compressed = self.encode_current_page()?;
+        let (encoded, codec) = match compressed.as_deref() {
+            Some(encoded) => (encoded, self.encoding.codec),
+            None => (self.page.as_slice(), ReplicationCodec::Raw),
+        };
+        let descriptor = encoded_page_descriptor(
             ordinal,
             self.stage.written_bytes(),
             self.page_first
                 .ok_or_else(|| plan_error("replication page has no first record"))?,
             self.page_last
                 .ok_or_else(|| plan_error("replication page has no last record"))?,
+            encoded,
             &self.page,
+            codec,
         )?;
-        self.stage.write(&self.page)?;
+        self.stage.write(encoded)?;
+        self.codec_stats.decoded_bytes = self
+            .codec_stats
+            .decoded_bytes
+            .checked_add(self.page.len() as u64)
+            .ok_or_else(|| plan_error("replication decoded codec statistics overflow"))?;
+        self.codec_stats.encoded_bytes = self
+            .codec_stats
+            .encoded_bytes
+            .checked_add(encoded.len() as u64)
+            .ok_or_else(|| plan_error("replication encoded codec statistics overflow"))?;
+        if codec == ReplicationCodec::Raw {
+            self.codec_stats.raw_pages = self.codec_stats.raw_pages.saturating_add(1);
+        } else {
+            self.codec_stats.compressed_pages = self.codec_stats.compressed_pages.saturating_add(1);
+        }
         self.pages.push(descriptor);
         self.page.clear();
         self.page_first = None;
         self.page_last = None;
         Ok(())
+    }
+
+    fn encode_current_page(&mut self) -> Result<Option<Vec<u8>>> {
+        if self.encoding.codec == ReplicationCodec::Raw {
+            return Ok(None);
+        }
+        let encoders = self
+            .encoders
+            .as_mut()
+            .ok_or_else(|| plan_error("replication encoder was not prepared"))?;
+        let probe = encoders
+            .runtime()
+            .compression_probe(self.encoding.compression_probe)
+            .ok_or_else(|| plan_error("replication compression probe is unavailable"))?;
+        if !probe.should_attempt(&self.page) {
+            return Ok(None);
+        }
+        self.codec_stats.compression_attempts =
+            self.codec_stats.compression_attempts.saturating_add(1);
+        let key: PageCodecKey = codec_key(self.encoding.codec);
+        let bound = encoders
+            .runtime()
+            .registry()
+            .require(key)?
+            .maximum_encoded_bytes(self.page.len())?;
+        let encoded = encoders.encode(key, &self.page, self.page.len(), bound)?;
+        let retained_basis_points = encoded
+            .len()
+            .checked_mul(10_000)
+            .map(|value| value.div_ceil(self.page.len()))
+            .unwrap_or(usize::MAX);
+        let maximum_retained =
+            10_000usize - usize::from(self.encoding.minimum_savings_basis_points);
+        if encoded.len() >= self.page.len() || retained_basis_points > maximum_retained {
+            return Ok(None);
+        }
+        Ok(Some(encoded))
     }
 }
 

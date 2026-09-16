@@ -117,7 +117,12 @@ impl Database {
         let mut records = CanonicalRecordBuffer::new(&self.replication.export_memory)?;
         let mut exporter = source
             .packages
-            .begin_raw_export(plan, &self.replication.export_memory, deadline)
+            .begin_export(
+                plan,
+                request.encoding,
+                &self.replication.export_memory,
+                deadline,
+            )
             .map_err(replication_error)?;
         let range = cognivium_wal::WalCommitRange::new(first, last).map_err(replication_error)?;
         let inspection = wal::visit_record_range_with_resources_and_context(

@@ -2,7 +2,9 @@ use std::path::Path;
 
 use cognivium_common::{Deadline, SharedMemoryBudget, StableError};
 use cognivium_replication_api::PackageSource;
-use cognivium_replication_local::{VerifiedPackageReceipt, visit_verified_raw_package};
+use cognivium_replication_local::{
+    VerifiedPackageReceipt, package_reader_memory_upper_bound, visit_verified_package,
+};
 use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_wal::{OpenMode, WalConfig, WalRecoveryMemory};
 
@@ -53,9 +55,15 @@ pub(super) fn apply_frozen_plan(
                 "replication decoded page exceeds the installer address space".into(),
             )
         })?;
-    let page_bytes = usize::try_from(plan.summary.maximum_encoded_page_bytes).map_err(|_| {
-        Error::InvalidInput("replication encoded page exceeds the installer address space".into())
-    })?;
+    let page_bytes = plan
+        .batches
+        .iter()
+        .map(package_reader_memory_upper_bound)
+        .collect::<cognivium_common::Result<Vec<_>>>()
+        .map_err(replication_error)?
+        .into_iter()
+        .max()
+        .unwrap_or(0);
     let admitted_bytes = canonical_bytes
         .checked_add(page_bytes)
         .ok_or_else(|| Error::InvalidInput("replication apply memory bound overflows".into()))?;
@@ -177,31 +185,30 @@ fn apply_package(
     expected_commit: &mut u64,
 ) -> Result<VerifiedPackageReceipt> {
     let mut callback_error = None;
-    let result =
-        visit_verified_raw_package(source, batch, memory, deadline, |commit_seq, payload| {
-            if commit_seq != *expected_commit {
-                return Err(StableError::new(
-                    "REPLICATION_APPLY_SEQUENCE",
-                    "replication page record differs from the frozen WAL sequence",
-                ));
-            }
-            if let Err(error) =
-                wal.append_canonical_payload_deferred(commit_seq, payload, canonical_buffer)
-            {
-                callback_error = Some(error);
-                return Err(StableError::new(
-                    "REPLICATION_WAL_APPEND",
-                    "replication WAL append rejected a verified package record",
-                ));
-            }
-            *expected_commit = expected_commit.checked_add(1).ok_or_else(|| {
-                StableError::new(
-                    "REPLICATION_APPLY_SEQUENCE",
-                    "replication WAL sequence overflows",
-                )
-            })?;
-            Ok(())
-        });
+    let result = visit_verified_package(source, batch, memory, deadline, |commit_seq, payload| {
+        if commit_seq != *expected_commit {
+            return Err(StableError::new(
+                "REPLICATION_APPLY_SEQUENCE",
+                "replication page record differs from the frozen WAL sequence",
+            ));
+        }
+        if let Err(error) =
+            wal.append_canonical_payload_deferred(commit_seq, payload, canonical_buffer)
+        {
+            callback_error = Some(error);
+            return Err(StableError::new(
+                "REPLICATION_WAL_APPEND",
+                "replication WAL append rejected a verified package record",
+            ));
+        }
+        *expected_commit = expected_commit.checked_add(1).ok_or_else(|| {
+            StableError::new(
+                "REPLICATION_APPLY_SEQUENCE",
+                "replication WAL sequence overflows",
+            )
+        })?;
+        Ok(())
+    });
     match callback_error {
         Some(error) => Err(error),
         None => result.map_err(replication_error),

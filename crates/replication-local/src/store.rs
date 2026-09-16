@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cognivium_common::{Digest, Result, StableError, stream_io::FileIntegrity};
+use cognivium_common::{Digest, Result, SharedMemoryBudget, StableError, stream_io::FileIntegrity};
 use cognivium_replication_api::{PackageSink, PackageSource, ReplicationBatch};
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext,
@@ -11,8 +11,7 @@ use cognivium_resource_governor::{
 };
 
 use crate::{
-    ReplicationBackupFile, corrupt, error, format::validate_raw_page, io,
-    writer::LocalPackageWriter,
+    ReplicationBackupFile, codec::PageDecoder, corrupt, error, io, writer::LocalPackageWriter,
 };
 
 const PACKAGES_DIRECTORY: &str = "packages";
@@ -25,6 +24,7 @@ pub struct LocalReplicationConfig {
     pub max_manifest_bytes: u64,
     pub max_export_payload_bytes: u64,
     pub max_control_bytes: u64,
+    pub max_codec_memory_bytes: usize,
     pub capacity_emergency_reserve_bytes: u64,
 }
 
@@ -35,6 +35,7 @@ impl Default for LocalReplicationConfig {
             max_manifest_bytes: 8 * 1024 * 1024,
             max_export_payload_bytes: 64 * 1024 * 1024 * 1024,
             max_control_bytes: 64 * 1024,
+            max_codec_memory_bytes: 512 * 1024 * 1024,
             capacity_emergency_reserve_bytes: 1024 * 1024 * 1024,
         }
     }
@@ -45,6 +46,7 @@ impl LocalReplicationConfig {
         if self.max_inventory_entries == 0
             || self.max_manifest_bytes == 0
             || self.max_export_payload_bytes == 0
+            || self.max_codec_memory_bytes == 0
             || !(1024..=1024 * 1024).contains(&self.max_control_bytes)
         {
             return Err(error(
@@ -159,6 +161,8 @@ impl LocalPackageStore {
     }
 
     fn verify_payload(&self, directory: &Path, batch: &ReplicationBatch) -> Result<()> {
+        let codec_memory = SharedMemoryBudget::new(self.config.max_codec_memory_bytes);
+        let mut decoder = PageDecoder::with_builtins(batch, &codec_memory)?;
         let mut payload =
             io::open_regular(&directory.join(PAYLOAD_FILE), &self.governor, self.context)?;
         let length = metadata_operation(&self.governor, self.context, || payload.metadata())
@@ -181,7 +185,7 @@ impl LocalPackageStore {
                 &self.governor,
                 self.context,
             )?;
-            validate_raw_page(page, &buffer)?;
+            decoder.visit(page, &buffer, &mut |_, _| Ok(()))?;
             hasher.update(&buffer);
         }
         if Digest::from_blake3_bytes(*hasher.finalize().as_bytes()) != batch.payload_digest {
@@ -319,7 +323,6 @@ impl PackageSource for LocalPackageStore {
             &self.governor,
             self.context,
         )?;
-        validate_raw_page(page, &output[..length])?;
         Ok(length)
     }
 }

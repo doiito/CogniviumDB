@@ -1,30 +1,21 @@
-use cognivium_common::Result;
+use cognivium_common::{Result, SharedMemoryBudget};
 use cognivium_replication_api::{PackageWriter, ReplicationBatch, ReplicationPage};
 
-use crate::{
-    corrupt, error, format::validate_raw_page, publication::StagedPackage, store::LocalPackageStore,
-};
+use crate::{codec::PageDecoder, corrupt, publication::StagedPackage, store::LocalPackageStore};
 
 #[derive(Debug)]
 pub(crate) struct LocalPackageWriter {
     batch: ReplicationBatch,
     stage: StagedPackage,
     next_page: usize,
+    decoder: PageDecoder,
 }
 
 impl LocalPackageWriter {
     pub(crate) fn begin(store: LocalPackageStore, batch: &ReplicationBatch) -> Result<Self> {
         batch.validate()?;
-        if batch
-            .pages
-            .iter()
-            .any(|page| page.codec != cognivium_replication_api::ReplicationCodec::Raw)
-        {
-            return Err(error(
-                "REPLICATION_CODEC_UNAVAILABLE",
-                "local replication sink currently accepts raw pages only",
-            ));
-        }
+        let codec_memory = SharedMemoryBudget::new(store.config.max_codec_memory_bytes);
+        let decoder = PageDecoder::with_builtins(batch, &codec_memory)?;
         let manifest =
             crate::publication::serialize_manifest(batch, store.config.max_manifest_bytes)?;
         let stage = StagedPackage::create(store, batch.payload_bytes, manifest.len() as u64)?;
@@ -32,6 +23,7 @@ impl LocalPackageWriter {
             batch: batch.clone(),
             stage,
             next_page: 0,
+            decoder,
         })
     }
 
@@ -61,7 +53,7 @@ impl PackageWriter for LocalPackageWriter {
                 "replication page descriptor is out of order or differs",
             ));
         }
-        validate_raw_page(page, encoded)?;
+        self.decoder.visit(page, encoded, &mut |_, _| Ok(()))?;
         self.stage.write(encoded)?;
         self.next_page += 1;
         Ok(())

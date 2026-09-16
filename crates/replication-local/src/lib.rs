@@ -3,6 +3,7 @@
 mod backup;
 mod bounded_json;
 mod capacity;
+mod codec;
 mod control;
 mod export;
 mod faults;
@@ -18,7 +19,10 @@ mod writer;
 
 pub use backup::ReplicationBackupFile;
 pub use control::{LocalSourceControl, SourceControlSession, SourceStateHandle};
-pub use export::{RawExportPlan, RawExportReceipt, RawPackageExporter};
+pub use export::{
+    RawExportPlan, RawExportReceipt, RawPackageExporter, ReplicationExportCodecStats,
+    ReplicationExportEncoding,
+};
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{FaultAction, FaultController, FaultPoint};
 pub use format::{
@@ -31,7 +35,10 @@ pub use generation_manifest::{
 pub use generation_store::{
     GenerationCloneReceipt, GenerationStaging, InstalledGeneration, LocalGenerationStore,
 };
-pub use package_reader::{VerifiedPackageReceipt, visit_verified_raw_package};
+pub use package_reader::{
+    VerifiedPackageReceipt, package_reader_memory_upper_bound, visit_verified_package,
+    visit_verified_raw_package,
+};
 pub use receiver_control::{LocalReceiverControl, ReceiverStateHandle};
 pub use store::{LocalPackageStore, LocalReplicationConfig};
 

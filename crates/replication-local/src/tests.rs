@@ -1,9 +1,11 @@
 use std::{fs, io::Write, time::Duration};
 
 use cognivium_common::{Deadline, Digest, SharedMemoryBudget, stream_io::FileIntegrity};
+use cognivium_page_codec::{PageCodecEncoderPool, PageCodecKey, PageCodecRuntime};
 use cognivium_replication_api::{
     LineageId, PackageSink, PackageSource, REPLICATION_FORMAT_VERSION, ReplicationBatch,
-    ReplicationReceiverState, ReplicationSeed, ReplicationTermTransition, SourceId,
+    ReplicationCodec, ReplicationReceiverState, ReplicationSeed, ReplicationTermTransition,
+    SourceId,
 };
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
@@ -132,6 +134,80 @@ fn governed_package_reader_verifies_streams_and_preserves_callback_errors() {
         .unwrap_err();
     assert_eq!(observed.code, "CALLBACK_SENTINEL");
     assert_eq!(memory.usage().used, 0);
+}
+
+#[test]
+fn compressed_pages_publish_reopen_stream_and_fail_closed_under_exact_memory() {
+    for codec in [
+        ReplicationCodec::AdaptiveLz4Fast,
+        ReplicationCodec::AdaptiveZstdLevel1,
+    ] {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = open_store(root.path(), test_config());
+        let package = compressed_fixture(14, codec);
+        assert!(package.batch.pages[0].encoded_bytes < package.batch.pages[0].decoded_bytes);
+        publish(&store, &package);
+        assert_eq!(
+            store.verify(&package.batch.package_digest).unwrap(),
+            package.batch
+        );
+
+        let required = package_reader_memory_upper_bound(&package.batch).unwrap();
+        let short = SharedMemoryBudget::new(required - 1);
+        assert_eq!(
+            visit_verified_package(&store, &package.batch, &short, test_deadline(), |_, _| Ok(
+                ()
+            ))
+            .unwrap_err()
+            .code,
+            "MEMORY_BUDGET_EXCEEDED"
+        );
+        assert_eq!(short.usage().used, 0);
+
+        let memory = SharedMemoryBudget::new(required);
+        let mut records = Vec::new();
+        let receipt = visit_verified_package(
+            &store,
+            &package.batch,
+            &memory,
+            test_deadline(),
+            |sequence, payload| {
+                records.push((sequence, payload.to_vec()));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(receipt.record_count, 2);
+        assert_eq!(
+            records,
+            vec![(14, vec![7; 32 * 1024]), (15, vec![7; 32 * 1024])]
+        );
+        assert_eq!(memory.usage().used, 0);
+        assert_eq!(
+            visit_verified_raw_package(
+                &store,
+                &package.batch,
+                &SharedMemoryBudget::new(required),
+                test_deadline(),
+                |_, _| Ok(())
+            )
+            .unwrap_err()
+            .code,
+            "REPLICATION_CODEC_UNAVAILABLE"
+        );
+
+        let mut damaged = package.pages[0].clone();
+        let middle = damaged.len() / 2;
+        damaged[middle] ^= 1;
+        let mut writer = store.begin(&package.batch).unwrap();
+        assert_eq!(
+            writer
+                .write_page(&package.batch.pages[0], &damaged)
+                .unwrap_err()
+                .code,
+            "REPLICATION_PACKAGE_CORRUPT"
+        );
+    }
 }
 
 #[test]
@@ -330,6 +406,90 @@ fn raw_exporter_packs_one_pass_pages_publishes_and_releases_memory() {
         .unwrap();
     }
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn adaptive_export_uses_compressed_low_entropy_pages_and_raw_high_entropy_fallback() {
+    for encoding in [
+        ReplicationExportEncoding::adaptive_lz4_fast(),
+        ReplicationExportEncoding::adaptive_zstd_level1(),
+    ] {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = open_store(root.path(), test_config());
+        let low_plan = export_plan(151, 151, 4, 128 * 1024);
+        let runtime = PageCodecRuntime::isolated_with_builtins();
+        let required = low_plan
+            .memory_upper_bound_with_encoding(store.config.max_manifest_bytes, encoding, &runtime)
+            .unwrap();
+        let short = SharedMemoryBudget::new(required - 1);
+        assert_eq!(
+            store
+                .begin_export(low_plan.clone(), encoding, &short, test_deadline())
+                .unwrap_err()
+                .code,
+            "MEMORY_BUDGET_EXCEEDED"
+        );
+        assert_eq!(short.usage().used, 0);
+
+        let memory = SharedMemoryBudget::new(required);
+        let mut exporter = store
+            .begin_export(low_plan, encoding, &memory, test_deadline())
+            .unwrap();
+        exporter.push(151, &[3; 32 * 1024]).unwrap();
+        let stats = exporter.codec_stats();
+        assert_eq!(stats.compression_attempts, 1);
+        assert_eq!(stats.compressed_pages, 1);
+        let compressed = exporter
+            .finish(RawExportReceipt::new(151, 151, 1).unwrap())
+            .unwrap();
+        assert_eq!(compressed.pages.len(), 1);
+        assert_eq!(compressed.pages[0].codec, encoding.codec);
+        assert!(compressed.pages[0].encoded_bytes < compressed.pages[0].decoded_bytes);
+        assert_eq!(memory.usage().used, 0);
+        store.verify(&compressed.package_digest).unwrap();
+
+        let high_plan = export_plan(161, 161, 2, 128 * 1024);
+        let required = high_plan
+            .memory_upper_bound_with_encoding(store.config.max_manifest_bytes, encoding, &runtime)
+            .unwrap();
+        let memory = SharedMemoryBudget::new(required);
+        let mut exporter = store
+            .begin_export(high_plan, encoding, &memory, test_deadline())
+            .unwrap();
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let random = (0..8 * 1024)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect::<Vec<_>>();
+        exporter.push(161, &random).unwrap();
+        let raw = exporter
+            .finish(RawExportReceipt::new(161, 161, 1).unwrap())
+            .unwrap();
+        assert_eq!(raw.pages[0].codec, ReplicationCodec::Raw);
+        store.verify(&raw.package_digest).unwrap();
+
+        let mixed_plan = export_plan(171, 172, 4, 256 * 1024);
+        let required = mixed_plan
+            .memory_upper_bound_with_encoding(store.config.max_manifest_bytes, encoding, &runtime)
+            .unwrap();
+        let memory = SharedMemoryBudget::new(required);
+        let mut exporter = store
+            .begin_export(mixed_plan, encoding, &memory, test_deadline())
+            .unwrap();
+        exporter.push(171, &[9; 32 * 1024]).unwrap();
+        exporter.push(172, &random.repeat(4)).unwrap();
+        let mixed = exporter
+            .finish(RawExportReceipt::new(171, 172, 2).unwrap())
+            .unwrap();
+        assert_eq!(mixed.pages.len(), 2);
+        assert_eq!(mixed.pages[0].codec, encoding.codec);
+        assert_eq!(mixed.pages[1].codec, ReplicationCodec::Raw);
+        store.verify(&mixed.package_digest).unwrap();
+    }
 }
 
 #[test]
@@ -938,6 +1098,66 @@ fn fixture(first: u64) -> Fixture {
     batch.package_digest = batch.canonical_digest();
     batch.validate().unwrap();
     Fixture { batch, pages }
+}
+
+fn compressed_fixture(first: u64, codec: ReplicationCodec) -> Fixture {
+    let raw = encode_raw_page(&[
+        ReplicationRecord {
+            commit_seq: first,
+            payload: vec![7; 32 * 1024],
+        },
+        ReplicationRecord {
+            commit_seq: first + 1,
+            payload: vec![7; 32 * 1024],
+        },
+    ])
+    .unwrap();
+    let key = match codec {
+        ReplicationCodec::AdaptiveLz4Fast => PageCodecKey::lz4_fast(),
+        ReplicationCodec::AdaptiveZstdLevel1 => PageCodecKey::zstd_level1(),
+        ReplicationCodec::Raw => unreachable!(),
+    };
+    let mut encoders =
+        PageCodecEncoderPool::with_runtime(PageCodecRuntime::isolated_with_builtins());
+    let encoded = encoders
+        .encode(
+            key,
+            &raw.bytes,
+            raw.bytes.len(),
+            cognivium_replication_api::MAX_REPLICATION_PAGE_BYTES as usize,
+        )
+        .unwrap();
+    let page = cognivium_replication_api::ReplicationPage {
+        ordinal: 0,
+        first_commit_seq: first,
+        last_commit_seq: first + 1,
+        encoded_offset: 0,
+        encoded_bytes: encoded.len() as u32,
+        decoded_bytes: raw.bytes.len() as u32,
+        codec,
+        decoded_crc32: raw.decoded_crc32,
+    };
+    let mut batch = ReplicationBatch {
+        format_version: REPLICATION_FORMAT_VERSION,
+        lineage_id: LineageId::parse("lineage-compressed").unwrap(),
+        source_id: SourceId::parse("source-compressed").unwrap(),
+        term: 1,
+        seed_digest: Digest::blake3(b"compressed-seed"),
+        first_commit_seq: first,
+        last_commit_seq: first + 1,
+        record_count: 2,
+        previous_package_digest: Digest::blake3(b"compressed-previous"),
+        payload_bytes: encoded.len() as u64,
+        payload_digest: Digest::blake3(&encoded),
+        pages: vec![page],
+        package_digest: Digest::blake3(b"compressed-pending"),
+    };
+    batch.package_digest = batch.canonical_digest();
+    batch.validate().unwrap();
+    Fixture {
+        batch,
+        pages: vec![encoded],
+    }
 }
 
 fn export_plan(

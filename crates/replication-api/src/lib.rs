@@ -149,6 +149,7 @@ impl ReplicationBatch {
                 || page.encoded_bytes > MAX_REPLICATION_PAGE_BYTES
                 || page.decoded_bytes == 0
                 || page.decoded_bytes > MAX_REPLICATION_PAGE_BYTES
+                || (page.codec == ReplicationCodec::Raw && page.encoded_bytes != page.decoded_bytes)
             {
                 return Err(invalid("replication page coverage is invalid"));
             }

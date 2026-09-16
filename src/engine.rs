@@ -106,8 +106,9 @@ pub use self::deletion_ledger::selector::{
 pub use self::deletion_ledger::worker::{DeletionSweepReceipt, DeletionSweepRequest};
 pub use self::replication::{
     ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest, ManagedReplicaSeedReceipt,
-    ManagedReplicaSeedRequest, PackageSource, ReplicationExportRequest, ReplicationInstallConfig,
-    ReplicationInstallPlanSummary, ReplicationSourceEnableRequest, ReplicationSourceStatus,
+    ManagedReplicaSeedRequest, PackageSource, ReplicationExportEncoding, ReplicationExportRequest,
+    ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationSourceEnableRequest,
+    ReplicationSourceStatus,
 };
 #[cfg(test)]
 mod graph_analytics_tests;

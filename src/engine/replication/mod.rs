@@ -21,6 +21,7 @@ mod serialization;
 mod tests;
 mod wal_export;
 
+pub use cognivium_replication_local::ReplicationExportEncoding;
 pub use install::{
     ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest, ManagedReplicaSeedReceipt,
     ManagedReplicaSeedRequest, PackageSource, ReplicationInstallConfig,
@@ -44,6 +45,7 @@ pub struct ReplicationExportRequest {
     pub target_page_bytes: u32,
     pub maximum_pages: usize,
     pub maximum_payload_bytes: u64,
+    pub encoding: ReplicationExportEncoding,
 }
 
 impl Default for ReplicationExportRequest {
@@ -53,6 +55,7 @@ impl Default for ReplicationExportRequest {
             target_page_bytes: 64 * 1024,
             maximum_pages: 65_536,
             maximum_payload_bytes: 4 * 1024 * 1024 * 1024,
+            encoding: ReplicationExportEncoding::raw(),
         }
     }
 }
