@@ -15,10 +15,13 @@ use cognivium_resource_governor::{
 
 use super::*;
 
+mod install;
 mod serialization;
 #[cfg(test)]
 mod tests;
 mod wal_export;
+
+pub use install::{ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest};
 
 const REPLICATION_DIRECTORY: &str = "replication";
 const SOURCE_FILE: &str = "SOURCE.json";
@@ -256,7 +259,9 @@ fn not_configured() -> Error {
 }
 
 fn replication_error(error: StableError) -> Error {
-    if error.retryable {
+    if error.code == "REPLICA_ALREADY_OPEN" {
+        Error::AlreadyOpen(error.message)
+    } else if error.retryable {
         Error::Backpressure {
             code: error.code,
             message: error.message,

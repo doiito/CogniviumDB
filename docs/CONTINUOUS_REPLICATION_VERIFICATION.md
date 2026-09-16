@@ -141,6 +141,13 @@ fence实例。重开只删除未发布的私有staging和`.next`，不按最大h
 两代推进、幂等重发、重开、并发占用、私有残留、错误父代、额外成员、符号链接及数据篡改；本地层共26项通过。Engine package apply、
 database head五向验证和逐故障点独立进程退出矩阵仍待实现。
 
+Engine现提供显式受管seed与服务入口。seed入口要求最终配置为`ReadOnlyReplica`，在创建受管根前先强验证输入备份及其精确Manifest摘要，
+随后用同设备governor在尚不存在的私有`database/`执行单次复制、写后回读、正常生产配置恢复和完整`Database::verify`，最后把备份清单、
+固定恢复控制文件与receiver共同发布为初始generation。相同seed重复初始化幂等，不同seed失败关闭。受管服务入口持有根锁到数据库句柄析构，
+只打开CURRENT指向的generation；内部数据库锁使用existing-only/no-write模式，启动前后各做一次完整generation校验，并把逻辑head与receiver
+交叉核对。定向持久目录测试证明只读查询、verify、锁字节不变、第二服务/installer互斥、重开强校验、输入损坏在根创建前拒绝及冲突seed拒绝。
+普通直目录只读入口保持兼容，不会自动解释为受管根。
+
 同层再增加provider-neutral Raw package visitor：在读取source前按最大encoded page取得父内存额度，复用单页buffer，逐页复验descriptor、
 CRC与Raw frame，逐record检查deadline并流式交付borrowed payload，最后交叉证明record count、encoded bytes和完整payload BLAKE3。callback
 错误身份不被包装，少1 B内存拒绝不泄漏额度。本地层定向测试增至22项；该visitor尚未解释或写入Engine `DurableRecord`。

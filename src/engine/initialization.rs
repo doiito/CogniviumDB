@@ -10,11 +10,27 @@ pub(super) struct DatabaseLock {
     _file: fs::File,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) enum DatabaseLockMode {
+    WritableOwner,
+    ExistingReadOnly,
+}
+
 impl DatabaseLock {
+    #[cfg(test)]
     pub(super) fn acquire(
         data_dir: &Path,
         governor: &DeviceIoGovernor,
         context: IoContext,
+    ) -> Result<Self> {
+        Self::acquire_with_mode(data_dir, governor, context, DatabaseLockMode::WritableOwner)
+    }
+
+    pub(super) fn acquire_with_mode(
+        data_dir: &Path,
+        governor: &DeviceIoGovernor,
+        context: IoContext,
+        mode: DatabaseLockMode,
     ) -> Result<Self> {
         if !fs::symlink_metadata(data_dir)?.file_type().is_dir() {
             return Err(Error::InvalidInput(
@@ -28,10 +44,23 @@ impl DatabaseLock {
                     "database lock must be a regular file".into(),
                 ));
             }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && matches!(mode, DatabaseLockMode::ExistingReadOnly) =>
+            {
+                return Err(Error::IncompatibleFormat(
+                    "managed replica database lock file is absent".into(),
+                ));
+            }
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        let mut file = io::open_lock_file(&path, governor, context)?;
+        let mut file = match mode {
+            DatabaseLockMode::WritableOwner => io::open_lock_file(&path, governor, context)?,
+            DatabaseLockMode::ExistingReadOnly => {
+                io::open_existing_lock_file(&path, governor, context)?
+            }
+        };
         match file.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
@@ -50,14 +79,16 @@ impl DatabaseLock {
                 return Err(Error::Conflict("database lock identity changed".into()));
             }
         }
-        io::truncate(&file, governor, context)?;
-        io::write_all(
-            &mut file,
-            format!("{}\n", std::process::id()).as_bytes(),
-            governor,
-            context,
-        )?;
-        io::sync_file(&file, governor, context)?;
+        if matches!(mode, DatabaseLockMode::WritableOwner) {
+            io::truncate(&file, governor, context)?;
+            io::write_all(
+                &mut file,
+                format!("{}\n", std::process::id()).as_bytes(),
+                governor,
+                context,
+            )?;
+            io::sync_file(&file, governor, context)?;
+        }
         Ok(Self { _file: file })
     }
 }

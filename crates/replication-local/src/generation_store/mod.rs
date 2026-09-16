@@ -140,10 +140,6 @@ impl LocalGenerationStore {
             .join(format!("install-{}", uuid::Uuid::now_v7()));
         io::create_directory(&path, &self.governor, self.context)?;
         let database = path.join("database");
-        if let Err(value) = io::create_directory(&database, &self.governor, self.context) {
-            io::remove_private(&path);
-            return Err(value);
-        }
         Ok(GenerationStaging {
             path,
             database,

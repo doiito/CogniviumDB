@@ -189,3 +189,147 @@ fn read_only_replica_cannot_enable_or_export_source_packages() {
         ));
     }
 }
+
+#[test]
+fn managed_replica_seed_is_verified_immutable_reopenable_and_idempotent() {
+    let source_root = persistent_directory();
+    let backup_parent = persistent_directory();
+    let backup = backup_parent.path().join("managed-seed-backup");
+    let source = Database::open(DatabaseConfig::new(source_root.path())).unwrap();
+    source
+        .ingest("tenant-a", "seed", super::super::tests::input())
+        .unwrap();
+    source.backup(&backup).unwrap();
+    drop(source);
+
+    let replica_parent = persistent_directory();
+    let replica_root = replica_parent.path().join("managed-replica");
+    let mut config = DatabaseConfig::new(&replica_root);
+    config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let request = ManagedReplicaSeedRequest {
+        backup_directory: backup.clone(),
+        lineage_id: LineageId::parse("managed-lineage").unwrap(),
+        source_id: SourceId::parse("managed-source").unwrap(),
+        term: 1,
+    };
+    let receipt = Database::initialize_managed_replica(config.clone(), request.clone()).unwrap();
+    assert_eq!(receipt.installed_head, 1);
+
+    let governor =
+        DeviceIoGovernor::new(cognivium_resource_governor::IoGovernorConfig::default()).unwrap();
+    let store = cognivium_replication_local::LocalGenerationStore::open(
+        &replica_root,
+        governor,
+        config.replication,
+    )
+    .unwrap();
+    let installed = store.current().unwrap().unwrap();
+    assert_eq!(
+        installed.manifest.generation_digest,
+        receipt.generation_digest
+    );
+    assert_eq!(
+        installed.manifest.receiver_state_digest,
+        receipt.receiver_state_digest
+    );
+    assert_eq!(
+        installed.manifest.generation_name().unwrap(),
+        receipt.generation_name
+    );
+    let database_path = installed.path.join("database");
+    let lock_before = std::fs::read(database_path.join("LOCK")).unwrap();
+    drop(store);
+
+    let replica = Database::open_managed_replica(config.clone()).unwrap();
+    assert!(matches!(
+        Database::open_managed_replica(config.clone()),
+        Err(Error::AlreadyOpen(_))
+    ));
+    assert_eq!(replica.verify().unwrap().commit_seq, 1);
+    assert_eq!(
+        replica
+            .current_claims("tenant-a", 1, None, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(replica);
+    assert_eq!(
+        std::fs::read(database_path.join("LOCK")).unwrap(),
+        lock_before
+    );
+
+    let governor =
+        DeviceIoGovernor::new(cognivium_resource_governor::IoGovernorConfig::default()).unwrap();
+    let verified_after_service = cognivium_replication_local::LocalGenerationStore::open(
+        &replica_root,
+        governor,
+        config.replication,
+    )
+    .unwrap();
+    assert_eq!(
+        verified_after_service
+            .current()
+            .unwrap()
+            .unwrap()
+            .manifest
+            .generation_digest,
+        receipt.generation_digest
+    );
+    drop(verified_after_service);
+
+    assert_eq!(
+        Database::initialize_managed_replica(config.clone(), request).unwrap(),
+        receipt
+    );
+    let conflict = Database::initialize_managed_replica(
+        config,
+        ManagedReplicaSeedRequest {
+            backup_directory: backup,
+            lineage_id: LineageId::parse("another-lineage").unwrap(),
+            source_id: SourceId::parse("managed-source").unwrap(),
+            term: 1,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        conflict,
+        Error::CodedConflict { ref code, .. } if code == "REPLICA_SEED_CONFLICT"
+    ));
+}
+
+#[test]
+fn managed_replica_seed_rejects_mode_and_corruption_before_root_mutation() {
+    let source_root = persistent_directory();
+    let backup_parent = persistent_directory();
+    let backup = backup_parent.path().join("managed-invalid-backup");
+    let source = Database::open(DatabaseConfig::new(source_root.path())).unwrap();
+    source
+        .ingest("tenant-a", "seed", super::super::tests::input())
+        .unwrap();
+    source.backup(&backup).unwrap();
+    drop(source);
+
+    let replica_parent = persistent_directory();
+    let replica_root = replica_parent.path().join("managed-invalid-replica");
+    let request = ManagedReplicaSeedRequest {
+        backup_directory: backup.clone(),
+        lineage_id: LineageId::parse("managed-invalid-lineage").unwrap(),
+        source_id: SourceId::parse("managed-invalid-source").unwrap(),
+        term: 1,
+    };
+    assert!(matches!(
+        Database::initialize_managed_replica(DatabaseConfig::new(&replica_root), request.clone()),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(!replica_root.exists());
+
+    std::fs::write(backup.join("FORMAT"), b"corrupt-format").unwrap();
+    let mut config = DatabaseConfig::new(&replica_root);
+    config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    assert!(matches!(
+        Database::initialize_managed_replica(config, request),
+        Err(Error::Corruption { .. })
+    ));
+    assert!(!replica_root.exists());
+}

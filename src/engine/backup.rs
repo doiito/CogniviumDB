@@ -276,7 +276,7 @@ fn add_source(
     )
     .map_err(backup_error)
 }
-fn backup_error(error: StableError) -> Error {
+pub(super) fn backup_error(error: StableError) -> Error {
     if error.code == "BACKUP_EXISTS" {
         Error::Conflict(error.message)
     } else if error.retryable {

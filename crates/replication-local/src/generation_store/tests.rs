@@ -162,6 +162,7 @@ fn staged_generation(
     format: &[u8],
 ) -> GenerationStaging {
     let staging = store.begin_staging().unwrap();
+    fs::create_dir(staging.database_path()).unwrap();
     LocalReceiverControl::initialize(
         staging.path(),
         governor.clone(),

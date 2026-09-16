@@ -92,7 +92,8 @@ COGNIVIUM_ACCESS_MODE=read-only-replica \
 
 `replica-seed` 要求目标不存在，拒绝源/目标嵌套，并复用备份的容量准入、顺序复制、写后回读与完成标记协议。
 Rust Engine API另提供显式source启用、固定WAL范围的canonical Raw package导出、耐久来源进度与重启续传；启用后的物理备份携带来源控制
-文件和最后package恢复锚。不要把仍由主库写入的目录直接交给副本进程；当前服务命令尚不包含package网络分发、receiver generation安装、
+文件和最后package恢复锚，并已提供从强验证备份建立受管初始generation及以根级lease、不可写数据库锁打开CURRENT的接口。不要把仍由主库
+写入的目录直接交给副本进程；当前服务命令尚不包含package网络分发、后续package安装、
 在线切换或主从提升，连续复制仍是Partial。精确边界见[连续复制验证记录](docs/CONTINUOUS_REPLICATION_VERIFICATION.md)。
 
 健康检查：

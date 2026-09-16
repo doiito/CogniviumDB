@@ -38,6 +38,10 @@ generation目录发布后不可修改。`RECEIVER.json`与database物理文件�
 `REPLICA-CURRENT`，不存在根级“最新receiver”第二真相。切换使用固定`REPLICA-CURRENT.next`，完整写入并sync后原子replace，再sync
 副本根。崩溃恢复只接受CURRENT引用且完整验证的旧代或新代，不按最大head扫描猜测活动代。
 
+数据库现有`LOCK`文件是稳定inode，普通可写打开会写入进程号。私有staging恢复可以改写并最终把该文件纳入generation摘要；generation
+发布后，受管只读打开必须采用existing-only/no-write锁模式，只取得内核文件锁，不truncate、不写进程号、不创建文件。根级锁先于数据库锁
+取得，二者持有到服务关闭。普通直目录打开继续使用既有兼容行为，不能把会改写`database/LOCK`的入口用于受管generation。
+
 所有目录和文件必须是real directory/regular file，拒绝符号链接、特殊文件、绝对路径、`.`/`..`、重复成员、前缀冲突和未知根级成员。
 generation名称由内容派生，不能由远端或用户提供路径。
 
@@ -58,6 +62,11 @@ canonical digest；term/source/head/package/seed/revision任一损坏均失败�
 初始generation只能来自完整验证的seed备份。其receiver head等于seed base、last digest等于seed canonical digest、revision为1；
 seed中保存的备份Manifest摘要必须与输入精确字节一致。已有直目录`replica-seed`保持兼容，但不能被误称为受管连续副本；新增显式
 受管初始化入口。
+
+初始化入口把`DatabaseConfig.data_dir`解释为受管根而非数据库目录，且要求最终服务模式为`ReadOnlyReplica`。它先验证输入备份的精确
+Manifest字节，再由同一设备governor把备份一次复制到尚不存在的私有`database/`；随后用目标生产配置进行私有可写恢复、完整verify并关闭
+所有句柄。最终物理文件集合必须来自已验证备份清单加恢复阶段显式创建的固定控制文件，目录盘点只用于拒绝额外成员，不能把扫描所得未知
+文件偷偷纳入权威。重复初始化只有在seed、receiver和初始generation完全相等时才幂等成功。
 
 ### 3. 安装计划与连续性冻结
 
@@ -103,7 +112,8 @@ WAL追加完成后关闭写句柄，以目标生产配置重开私有database，
 不确定时当前进程fence并要求重开；重开只信任CURRENT内容。旧generation至少保留到显式回收，首版不在安装成功路径同步删除。
 
 服务启动新增受管根入口：在持有服务锁期间解析CURRENT、完整验证generation envelope和receiver与database head，然后以
-`ReadOnlyReplica`打开`database/`。普通`--data-dir`行为保持兼容，不把任意目录自动解释成受管副本。
+`ReadOnlyReplica`和existing-only/no-write数据库锁打开`database/`。服务句柄同时拥有根锁、generation路径与数据库句柄，避免路径在
+打开期间重新解析。普通`--data-dir`行为保持兼容，不把任意目录自动解释成受管副本。
 
 ### 6. 模块与复用边界
 

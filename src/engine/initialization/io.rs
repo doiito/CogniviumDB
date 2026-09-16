@@ -33,6 +33,16 @@ pub(super) fn open_lock_file(
     })
 }
 
+pub(super) fn open_existing_lock_file(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<File> {
+    metadata(governor, context, || {
+        OpenOptions::new().read(true).open(path)
+    })
+}
+
 pub(super) fn create_new(
     path: &Path,
     governor: &DeviceIoGovernor,

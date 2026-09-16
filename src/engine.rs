@@ -105,7 +105,8 @@ pub use self::deletion_ledger::selector::{
 };
 pub use self::deletion_ledger::worker::{DeletionSweepReceipt, DeletionSweepRequest};
 pub use self::replication::{
-    ReplicationExportRequest, ReplicationSourceEnableRequest, ReplicationSourceStatus,
+    ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest, ReplicationExportRequest,
+    ReplicationSourceEnableRequest, ReplicationSourceStatus,
 };
 #[cfg(test)]
 mod graph_analytics_tests;
@@ -689,6 +690,8 @@ pub struct Database {
     projection_migration: ProjectionMigrationRuntime,
     replication: replication::ReplicationRuntime,
     _lock: DatabaseLock,
+    // Must be dropped last so the managed-root lease outlives every database handle.
+    _managed_replica: Option<cognivium_replication_local::LocalGenerationStore>,
 }
 
 #[derive(Debug)]
@@ -729,6 +732,15 @@ impl Database {
     }
 
     pub fn open_with_runtime(config: DatabaseConfig, runtime: DatabaseRuntime) -> Result<Self> {
+        Self::open_inner(config, runtime, DatabaseLockMode::WritableOwner, None)
+    }
+
+    fn open_inner(
+        config: DatabaseConfig,
+        runtime: DatabaseRuntime,
+        lock_mode: DatabaseLockMode,
+        managed_replica: Option<cognivium_replication_local::LocalGenerationStore>,
+    ) -> Result<Self> {
         verification::validate_config(&config)?;
         config.wal.validate().map_err(wal::map_error)?;
         cognivium_backup_local::validate_backup_capacity_emergency_reserve_bytes(
@@ -867,10 +879,11 @@ impl Database {
             column_codecs,
             resource_governor.device_io().clone(),
         );
-        let lock = DatabaseLock::acquire(
+        let lock = DatabaseLock::acquire_with_mode(
             &config.data_dir,
             resource_governor.device_io(),
             root_io_context,
+            lock_mode,
         )?;
         let has_format = initialization::format_present(&config.data_dir)?;
         if has_format {
@@ -1114,6 +1127,7 @@ impl Database {
             projection_migration,
             replication,
             _lock: lock,
+            _managed_replica: managed_replica,
         })
     }
 }
