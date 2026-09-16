@@ -15,6 +15,13 @@ pub(crate) fn file_publication_upper_bound(bytes: u64, unit: u64) -> Result<u64>
         .ok_or_else(capacity_overflow)
 }
 
+pub(crate) fn download_growth_upper_bound(payload: u64, ledger: u64, unit: u64) -> Result<u64> {
+    round_up(payload, unit)?
+        .checked_add(round_up(ledger, unit)?.saturating_mul(2))
+        .and_then(|bytes| bytes.checked_add(unit))
+        .ok_or_else(capacity_overflow)
+}
+
 pub(crate) fn generation_clone_upper_bound(
     file_bytes: impl IntoIterator<Item = u64>,
     directories: usize,

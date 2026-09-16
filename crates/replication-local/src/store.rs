@@ -4,7 +4,9 @@ use std::{
 };
 
 use cognivium_common::{Digest, Result, SharedMemoryBudget, StableError, stream_io::FileIntegrity};
-use cognivium_replication_api::{PackageSink, PackageSource, ReplicationBatch};
+use cognivium_replication_api::{
+    PackageSink, PackageSource, ReplicationBatch, ResumablePackageSink,
+};
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext,
     stream_io::{metadata_operation, metadata_result_operation},
@@ -25,6 +27,10 @@ pub struct LocalReplicationConfig {
     pub max_export_payload_bytes: u64,
     pub max_control_bytes: u64,
     pub max_retention_bytes: u64,
+    pub max_download_ledger_bytes: u64,
+    pub max_download_entries: usize,
+    pub max_download_bytes: u64,
+    pub max_download_age_millis: u64,
     pub max_codec_memory_bytes: usize,
     pub capacity_emergency_reserve_bytes: u64,
 }
@@ -37,6 +43,10 @@ impl Default for LocalReplicationConfig {
             max_export_payload_bytes: 64 * 1024 * 1024 * 1024,
             max_control_bytes: 64 * 1024,
             max_retention_bytes: 128 * 1024,
+            max_download_ledger_bytes: 64 * 1024,
+            max_download_entries: 16,
+            max_download_bytes: 128 * 1024 * 1024 * 1024,
+            max_download_age_millis: 7 * 24 * 60 * 60 * 1_000,
             max_codec_memory_bytes: 512 * 1024 * 1024,
             capacity_emergency_reserve_bytes: 1024 * 1024 * 1024,
         }
@@ -51,6 +61,10 @@ impl LocalReplicationConfig {
             || self.max_codec_memory_bytes == 0
             || !(1024..=1024 * 1024).contains(&self.max_control_bytes)
             || !(1024..=16 * 1024 * 1024).contains(&self.max_retention_bytes)
+            || !(1024..=1024 * 1024).contains(&self.max_download_ledger_bytes)
+            || !(1..=1024).contains(&self.max_download_entries)
+            || self.max_download_bytes < 1024
+            || self.max_download_age_millis == 0
         {
             return Err(error(
                 "REPLICATION_CONFIG",
@@ -381,6 +395,18 @@ impl PackageSink for LocalPackageStore {
         batch: &ReplicationBatch,
     ) -> Result<Box<dyn cognivium_replication_api::PackageWriter>> {
         Ok(Box::new(LocalPackageWriter::begin(self.clone(), batch)?))
+    }
+}
+
+impl ResumablePackageSink for LocalPackageStore {
+    fn begin_resumable(
+        &self,
+        batch: &ReplicationBatch,
+    ) -> Result<Box<dyn cognivium_replication_api::PackageWriter>> {
+        Ok(Box::new(crate::download::ResumablePackageWriter::open(
+            self.clone(),
+            batch,
+        )?))
     }
 }
 

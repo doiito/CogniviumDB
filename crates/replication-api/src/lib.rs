@@ -236,6 +236,15 @@ pub trait PackageSink: Send + Sync + std::fmt::Debug {
     fn begin(&self, batch: &ReplicationBatch) -> Result<Box<dyn PackageWriter>>;
 }
 
+/// A package sink that preserves verified page progress across writer reopen.
+///
+/// Implementations must not report a page as verified until both its encoded
+/// bytes and the progress checkpoint are durable. Reopening the same batch must
+/// revalidate durable progress before returning the writer.
+pub trait ResumablePackageSink: Send + Sync + std::fmt::Debug {
+    fn begin_resumable(&self, batch: &ReplicationBatch) -> Result<Box<dyn PackageWriter>>;
+}
+
 pub trait PackageWriter: Send + std::fmt::Debug {
     fn verified_pages(&self) -> u32;
     fn write_page(&mut self, page: &ReplicationPage, encoded: &[u8]) -> Result<()>;

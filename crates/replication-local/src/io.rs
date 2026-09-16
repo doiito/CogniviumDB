@@ -43,6 +43,42 @@ pub(crate) fn create_new_file(
     .map_err(map_governed)
 }
 
+pub(crate) fn create_new_read_write_file(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<File> {
+    metadata_operation(governor, context, || {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+    })
+    .map_err(map_governed)
+}
+
+pub(crate) fn open_read_write_regular(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<File> {
+    metadata_result_operation(governor, context, || {
+        let descriptor = rustix::fs::openat(
+            rustix::fs::CWD,
+            path,
+            rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|value| io_error(std::io::Error::from_raw_os_error(value.raw_os_error())))?;
+        let file = File::from(descriptor);
+        if !file.metadata().map_err(io_error)?.is_file() {
+            return Err(corrupt("replication package member is not a regular file"));
+        }
+        Ok(file)
+    })
+}
+
 pub(crate) fn open_regular(
     path: &Path,
     governor: &DeviceIoGovernor,
@@ -94,6 +130,15 @@ pub(crate) fn truncate_file(
     context: IoContext,
 ) -> Result<()> {
     metadata_operation(governor, context, || file.set_len(0)).map_err(map_governed)
+}
+
+pub(crate) fn truncate_to(
+    file: &File,
+    length: u64,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    metadata_operation(governor, context, || file.set_len(length)).map_err(map_governed)
 }
 
 pub(crate) fn file_integrity(

@@ -67,6 +67,25 @@ queue-depth 1，并完整执行自适应编码、受治理顺序写、payload/Ma
 HDD带宽。报告因此是候选筛选而非默认切换证据；正式裁决仍要求随机或交替arm、至少30对、cold/warm分离、进程CPU与block stat、独占物理
 机械盘、前台干扰和原生x86-64/ARM64。Raw默认、`io_uring`/Direct I/O关闭状态及额外SIMD门禁均不改变。
 
+## 可恢复HTTP镜像暂存
+
+[ADR-0217](adr/0217-crash-resumable-replication-staging.md)的首个生产实现切片已落地。`replication-api`新增与具体存储无关的
+`ResumablePackageSink`能力；HTTP编排只按sink重新证明的`verified_pages`请求剩余页面，不依赖本地目录、sync或ledger格式。
+本地实现以稳定`DOWNLOAD-LOCK`串行化链式下载，并使用由package digest确定的私有目录、canonical manifest、顺序payload和带自身摘要的
+有界ledger。每页在写盘前完成codec、decoded CRC及record coverage验证，随后按payload sync、ledger next write/sync、原子replace、目录sync
+的顺序推进耐久边界。重开逐页顺序重验前缀BLAKE3/CRC/coverage，截断ledger之后的未记账尾部；完整无ledger目录只能经全量重验进入
+finalize-ready，最终以同文件系统no-replace rename发布，不复制第二份payload。
+
+暂存inventory同时限制entry数、预计完整字节、实际现存字节、ledger/manifest大小、最大年龄和设备capacity；只有名称、成员类型、canonical
+manifest及ledger都完整可识别的过期目录才会在持有全局锁时清理。未知项、symlink、special file、时钟回拨和无ledger finalize-ready均不会被
+猜测删除。11个本地针对性测试覆盖中断恢复、未记账尾部、并发锁、账本/前缀损坏、已发布幂等、finalize-ready、LZ4/Zstandard、过期清理、
+总字节门禁、未知项与symlink；production HTTP E2E先耐久写入第一页并释放writer，再从后续页继续，最终逐字节核对已发布payload。
+
+当前验证通过workspace/all-targets/all-features strict Clippy、协议与HTTP测试、本地恢复测试、持久仓库目录上的socket E2E、正式文档及架构门禁。
+尚未关闭逐I/O边界的Error/unwind/独立进程exit矩阵、HTTP短体/重置/503恢复矩阵、64 MiB原子record、物理HDD页尺寸/中断率/前台干扰
+30对消融，以及原生x86-64/ARM64 producer/consumer互换。因此本切片不授权默认压缩、额外SIMD、Direct I/O或`io_uring`，也不把当前
+虚拟持久盘测试表述为物理HDD认证。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，

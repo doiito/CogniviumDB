@@ -3,7 +3,7 @@ use std::{fs, io::Write, time::Duration};
 use cognivium_common::{Deadline, Digest, SharedMemoryBudget, stream_io::FileIntegrity};
 use cognivium_page_codec::{PageCodecEncoderPool, PageCodecKey, PageCodecRuntime};
 use cognivium_replication_api::{
-    LineageId, PackageSink, PackageSource, REPLICATION_FORMAT_VERSION, ReplicaId,
+    LineageId, PackageSink, PackageSource, PackageWriter, REPLICATION_FORMAT_VERSION, ReplicaId,
     ReplicationAcknowledgement, ReplicationBatch, ReplicationCodec, ReplicationReceiverState,
     ReplicationSeed, ReplicationTermTransition, SourceId,
 };
@@ -68,6 +68,306 @@ fn local_store_streams_verifies_reopens_and_republishes_idempotently() {
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("p-"))
         .count();
     assert_eq!(count, 1);
+}
+
+#[test]
+fn resumable_download_revalidates_durable_pages_and_publishes_without_recopy() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let package = fixture(14);
+    let mut first = store.begin_resumable(&package.batch).unwrap();
+    first
+        .write_page(&package.batch.pages[0], &package.pages[0])
+        .unwrap();
+    assert_eq!(first.verified_pages(), 1);
+    assert_eq!(
+        first.progress().persisted_bytes,
+        package.pages[0].len() as u64
+    );
+    drop(first);
+
+    let reopened_store = open_store(root.path(), test_config());
+    let mut resumed = reopened_store.begin_resumable(&package.batch).unwrap();
+    assert_eq!(resumed.verified_pages(), 1);
+    resumed
+        .write_page(&package.batch.pages[1], &package.pages[1])
+        .unwrap();
+    Box::new(resumed).finish().unwrap();
+    assert_eq!(
+        reopened_store
+            .verify(&package.batch.package_digest)
+            .unwrap(),
+        package.batch
+    );
+    assert!(
+        !root
+            .path()
+            .join("downloads")
+            .join(format!("d-{}", package.batch.package_digest.value))
+            .exists()
+    );
+}
+
+#[test]
+fn resumable_download_truncates_unledgered_tail_and_excludes_concurrent_writer() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let package = fixture(24);
+    let mut writer = store.begin_resumable(&package.batch).unwrap();
+    writer
+        .write_page(&package.batch.pages[0], &package.pages[0])
+        .unwrap();
+    assert_eq!(
+        store.begin_resumable(&package.batch).unwrap_err().code,
+        "REPLICATION_DOWNLOAD_BUSY"
+    );
+    drop(writer);
+
+    let payload = root
+        .path()
+        .join("downloads")
+        .join(format!("d-{}", package.batch.package_digest.value))
+        .join("PAYLOAD.bin");
+    let mut file = fs::OpenOptions::new().append(true).open(&payload).unwrap();
+    file.write_all(b"unledgered-tail").unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+
+    let resumed = store.begin_resumable(&package.batch).unwrap();
+    assert_eq!(resumed.verified_pages(), 1);
+    assert_eq!(
+        fs::metadata(payload).unwrap().len(),
+        package.pages[0].len() as u64
+    );
+}
+
+#[test]
+fn resumable_download_rejects_ledger_or_verified_prefix_corruption() {
+    for target in ["LEDGER.json", "PAYLOAD.bin"] {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = open_store(root.path(), test_config());
+        let package = fixture(34);
+        let mut writer = store.begin_resumable(&package.batch).unwrap();
+        writer
+            .write_page(&package.batch.pages[0], &package.pages[0])
+            .unwrap();
+        drop(writer);
+        let path = root
+            .path()
+            .join("downloads")
+            .join(format!("d-{}", package.batch.package_digest.value))
+            .join(target);
+        let mut bytes = fs::read(&path).unwrap();
+        let position = bytes.len() / 2;
+        bytes[position] ^= 1;
+        fs::write(path, bytes).unwrap();
+        assert_eq!(
+            store.begin_resumable(&package.batch).unwrap_err().code,
+            "REPLICATION_PACKAGE_CORRUPT"
+        );
+    }
+}
+
+#[test]
+fn resumable_download_is_idempotent_after_publication() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let package = fixture(37);
+    let mut writer = store.begin_resumable(&package.batch).unwrap();
+    for (page, encoded) in package.batch.pages.iter().zip(&package.pages) {
+        writer.write_page(page, encoded).unwrap();
+    }
+    Box::new(writer).finish().unwrap();
+
+    let writer = store.begin_resumable(&package.batch).unwrap();
+    assert_eq!(
+        writer.progress().verified_pages as usize,
+        package.batch.pages.len()
+    );
+    assert_eq!(
+        writer.progress().persisted_bytes,
+        package.batch.payload_bytes
+    );
+    Box::new(writer).finish().unwrap();
+    assert_eq!(
+        store.verify(&package.batch.package_digest).unwrap(),
+        package.batch
+    );
+    assert!(
+        !root
+            .path()
+            .join("downloads")
+            .join(format!("d-{}", package.batch.package_digest.value))
+            .exists()
+    );
+}
+
+#[test]
+fn resumable_download_recovers_finalize_ready_stage_without_ledger() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let package = fixture(40);
+    let mut writer = store.begin_resumable(&package.batch).unwrap();
+    for (page, encoded) in package.batch.pages.iter().zip(&package.pages) {
+        writer.write_page(page, encoded).unwrap();
+    }
+    drop(writer);
+    let stage = root
+        .path()
+        .join("downloads")
+        .join(format!("d-{}", package.batch.package_digest.value));
+    fs::remove_file(stage.join("LEDGER.json")).unwrap();
+
+    let writer = store.begin_resumable(&package.batch).unwrap();
+    assert_eq!(
+        writer.progress().verified_pages as usize,
+        package.batch.pages.len()
+    );
+    Box::new(writer).finish().unwrap();
+    assert_eq!(
+        store.verify(&package.batch.package_digest).unwrap(),
+        package.batch
+    );
+}
+
+#[test]
+fn resumable_download_reopens_compressed_pages() {
+    for codec in [
+        ReplicationCodec::AdaptiveLz4Fast,
+        ReplicationCodec::AdaptiveZstdLevel1,
+    ] {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = open_store(root.path(), test_config());
+        let package = compressed_fixture(43, codec);
+        let mut writer = store.begin_resumable(&package.batch).unwrap();
+        writer
+            .write_page(&package.batch.pages[0], &package.pages[0])
+            .unwrap();
+        drop(writer);
+
+        let writer = store.begin_resumable(&package.batch).unwrap();
+        assert_eq!(writer.progress().verified_pages, 1);
+        Box::new(writer).finish().unwrap();
+        assert_eq!(
+            store.verify(&package.batch.package_digest).unwrap(),
+            package.batch
+        );
+    }
+}
+
+#[test]
+fn resumable_download_rejects_corrupt_finalize_ready_payload() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let package = fixture(46);
+    let mut writer = store.begin_resumable(&package.batch).unwrap();
+    for (page, encoded) in package.batch.pages.iter().zip(&package.pages) {
+        writer.write_page(page, encoded).unwrap();
+    }
+    drop(writer);
+    let stage = root
+        .path()
+        .join("downloads")
+        .join(format!("d-{}", package.batch.package_digest.value));
+    fs::remove_file(stage.join("LEDGER.json")).unwrap();
+    let payload = stage.join("PAYLOAD.bin");
+    let mut bytes = fs::read(&payload).unwrap();
+    let position = bytes.len() / 2;
+    bytes[position] ^= 1;
+    fs::write(payload, bytes).unwrap();
+
+    assert_eq!(
+        store.begin_resumable(&package.batch).unwrap_err().code,
+        "REPLICATION_PACKAGE_CORRUPT"
+    );
+}
+
+#[test]
+fn resumable_download_removes_only_recognized_expired_stages() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(
+        root.path(),
+        LocalReplicationConfig {
+            max_download_age_millis: 1,
+            ..test_config()
+        },
+    );
+    let expired = fixture(49);
+    let writer = store.begin_resumable(&expired.batch).unwrap();
+    drop(writer);
+    let expired_path = root
+        .path()
+        .join("downloads")
+        .join(format!("d-{}", expired.batch.package_digest.value));
+    assert!(expired_path.exists());
+    std::thread::sleep(Duration::from_millis(5));
+
+    let next = fixture(52);
+    let writer = store.begin_resumable(&next.batch).unwrap();
+    assert!(!expired_path.exists());
+    assert_eq!(writer.verified_pages(), 0);
+}
+
+#[test]
+fn resumable_download_enforces_projected_inventory_bytes() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let first = fixture(55);
+    let manifest = publication::serialize_manifest(&first.batch, 8 * 1024 * 1024).unwrap();
+    let complete_bound = first.batch.payload_bytes + manifest.len() as u64 + 2 * 1024;
+    let store = open_store(
+        root.path(),
+        LocalReplicationConfig {
+            max_download_ledger_bytes: 1024,
+            max_download_bytes: complete_bound,
+            ..test_config()
+        },
+    );
+    let writer = store.begin_resumable(&first.batch).unwrap();
+    drop(writer);
+
+    let second = fixture(58);
+    assert_eq!(
+        store.begin_resumable(&second.batch).unwrap_err().code,
+        "REPLICATION_DOWNLOAD_LIMIT"
+    );
+}
+
+#[test]
+fn resumable_download_namespace_unknown_entries_fail_closed() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let downloads = root.path().join("downloads");
+    fs::create_dir(&downloads).unwrap();
+    fs::write(downloads.join("unexpected"), b"must-not-delete").unwrap();
+
+    assert_eq!(
+        store.begin_resumable(&fixture(61).batch).unwrap_err().code,
+        "REPLICATION_PACKAGE_CORRUPT"
+    );
+    assert_eq!(
+        fs::read(downloads.join("unexpected")).unwrap(),
+        b"must-not-delete"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn resumable_download_namespace_symlinks_fail_closed() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let downloads = root.path().join("downloads");
+    fs::create_dir(&downloads).unwrap();
+    let outside = root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, downloads.join(format!("d-{}", "0".repeat(64)))).unwrap();
+
+    assert_eq!(
+        store.begin_resumable(&fixture(64).batch).unwrap_err().code,
+        "REPLICATION_PACKAGE_CORRUPT"
+    );
+    assert!(outside.exists());
 }
 
 #[test]

@@ -100,7 +100,10 @@ LZ4 fast或adaptive Zstandard level 1并逐页安全回退Raw，encoded BLAKE3�
 owner释放，未知包/页失败关闭，下载成功不产生副本确认。不要把仍由主库
 写入的目录直接交给副本进程；Engine API还提供停服安装入口：先冻结连续package与资源计划，再在容量预准入的私有staging中顺序clone、
 canonical WAL批量追加、正常恢复、完整逻辑/物理复核，并以新不可变generation原子推进CURRENT。当前服务命令尚不包含可恢复HTTP镜像客户端、
-安装CLI、在线切换或主从提升，连续复制仍是Partial。格式、资源与HDD门禁见[ADR-0214](docs/adr/0214-versioned-replication-page-codecs.md)，
+安装CLI、在线切换或主从提升，连续复制仍是Partial。Rust传输库已提供可恢复镜像编排：本地sink以稳定单写者锁、canonical manifest、逐页
+payload sync和自校验ledger保存耐久页边界，重开顺序复验已完成前缀、截断未记账尾部，并在完成时同文件系统rename发布而不重写完整payload；
+暂存数量、总字节、年龄、容量、成员类型与符号链接均失败关闭或按可证明规则清理。格式、资源与HDD门禁见[ADR-0214](docs/adr/0214-versioned-replication-page-codecs.md)和
+[ADR-0217](docs/adr/0217-crash-resumable-replication-staging.md)，
 精确完成边界见[连续复制验证记录](docs/CONTINUOUS_REPLICATION_VERIFICATION.md)。
 
 健康检查：

@@ -5,6 +5,7 @@ mod bounded_json;
 mod capacity;
 mod codec;
 mod control;
+mod download;
 mod export;
 mod faults;
 mod format;
@@ -21,6 +22,7 @@ mod writer;
 
 pub use backup::ReplicationBackupFile;
 pub use control::{LocalSourceControl, SourceControlSession, SourceStateHandle};
+pub use download::{DownloadProgress, ResumablePackageWriter};
 pub use export::{
     RawExportPlan, RawExportReceipt, RawPackageExporter, ReplicationExportCodecStats,
     ReplicationExportEncoding,
