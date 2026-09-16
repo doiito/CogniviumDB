@@ -1,4 +1,4 @@
-use cognivium_common::{Digest, Result, StableError};
+use cognivium_common::{Deadline, Digest, Result, StableError};
 use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     ArtifactBuildWorkspace, DeltaOperation, ExternalBuildPlan, IndexDelta, IndexDeltaSource,
@@ -36,6 +36,7 @@ pub(crate) fn spill_chunks(
     config: &PagedAnalyticsConfig,
     spec: RunSpec,
     plan: ExternalBuildPlan,
+    deadline: Option<Deadline>,
 ) -> Result<SpillResult> {
     let shape = source.shape().validate()?;
     let plan = plan.validate(shape)?;
@@ -60,7 +61,13 @@ pub(crate) fn spill_chunks(
     let mut primary_payload_bytes = 0_u64;
     let mut previous_commit = None;
 
-    while let Some(delta) = source.next()? {
+    loop {
+        if let Some(deadline) = deadline {
+            deadline.check()?;
+        }
+        let Some(delta) = source.next()? else {
+            break;
+        };
         if delta.commit_seq > shape.snapshot
             || previous_commit.is_some_and(|previous| delta.commit_seq < previous)
         {
@@ -118,6 +125,9 @@ pub(crate) fn spill_chunks(
     }
     if !chunk.is_empty() {
         spill_chunk(&mut chunk, workspace, spec, plan, &mut runs)?;
+    }
+    if let Some(deadline) = deadline {
+        deadline.check()?;
     }
     if source_records != shape.maximum_records || source_bytes != shape.maximum_input_bytes {
         return Err(contract("graph source ended before its frozen shape"));
@@ -261,6 +271,7 @@ mod tests {
         ExternalBuildSourceShape, GraphEdgeDelta, ScratchId,
     };
     use cognivium_types::{CommitSeq, ProviderId, ResourceId, TenantId};
+    use std::time::Duration;
 
     use super::super::profile::GraphAnalyticsProfiler;
     use super::super::run::RunReader;
@@ -440,6 +451,7 @@ mod tests {
             &PagedAnalyticsConfig::default(),
             spec(),
             plan,
+            None,
         )
         .unwrap();
         assert!(spilled.runs.len() > 1);
@@ -492,6 +504,7 @@ mod tests {
             &PagedAnalyticsConfig::default(),
             spec(),
             plan,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -516,8 +529,36 @@ mod tests {
                 &PagedAnalyticsConfig::default(),
                 spec(),
                 plan,
+                None,
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn expired_deadline_rejects_before_reading_the_source() {
+        let values = vec![delta(1, "a", Some("b"))];
+        let source_shape = shape(&values);
+        let plan = plan(source_shape, 8 * 1024);
+        let mut source = VecSource {
+            shape: source_shape,
+            projection: None,
+            values: values.into_iter(),
+        };
+        let mut inner = MemoryWorkspace::default();
+        let mut workspace =
+            TrackedArtifactBuildWorkspace::new(&mut inner, plan.workspace_plan()).unwrap();
+        let error = spill_chunks(
+            &mut source,
+            &mut workspace,
+            &PagedAnalyticsConfig::default(),
+            spec(),
+            plan,
+            Some(Deadline::after(Duration::ZERO)),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "DEADLINE_EXCEEDED");
+        assert_eq!(source.values.len(), 1);
+        assert!(!workspace.has_scratch());
     }
 }

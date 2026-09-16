@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use cognivium_common::{Digest, Result, StableError};
+use std::time::Duration;
+
+use cognivium_common::{Deadline, Digest, Result, StableError};
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ExternalBuildPlan, ExternalBuildProjection, ExternalBuildReceipt,
     ExternalIndexBuildOutput, ExternalIndexBuilder, IndexDeltaSource, IndexDescriptor,
@@ -91,13 +93,25 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
         )?;
         let codecs = PageCodecRuntime::isolated_with_builtins();
         let integers = Arc::new(IntegerCodecRegistry::with_builtins());
+        let deadline = Deadline::after(Duration::from_millis(
+            self.config.analytics.max_build_millis,
+        ));
         let mut workspace = TrackedArtifactBuildWorkspace::new(workspace, plan.workspace_plan())?;
 
-        let spilled = spill_chunks(source, &mut workspace, &self.config, primary_spec, plan)?;
+        let spilled = spill_chunks(
+            source,
+            &mut workspace,
+            &self.config,
+            primary_spec,
+            plan,
+            Some(deadline),
+        )?;
+        deadline.check()?;
         validate_projection(&spilled, projection.as_ref())?;
         let spill_runs = u32::try_from(spilled.runs.len())
             .map_err(|_| limit("graph spill run count exceeds u32"))?;
         let merged = merge_runs(spilled.runs, &mut workspace, primary_spec, plan)?;
+        deadline.check()?;
         let source_passes = merged.as_ref().map_or(0, |value| value.passes);
         let source_chain = merged
             .as_ref()
@@ -114,6 +128,7 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
             primary_spec,
             self.config.analytics.max_vertices,
         )?;
+        deadline.check()?;
         let (maximum_auxiliary_records, maximum_auxiliary_payload_bytes) = join_bounds(
             shape.maximum_records.min(self.config.analytics.max_edges),
             shape.maximum_record_bytes,
@@ -131,6 +146,7 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
                 maximum_auxiliary_payload_bytes,
             },
         )?;
+        deadline.check()?;
 
         let mut vertex_emitter = create_vertex_emitter(
             &vertices,
@@ -166,6 +182,7 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
             &self.config,
             codecs.clone(),
         )?;
+        deadline.check()?;
         require_topology_semantic(&topology_final, vertices.vertices, edges.edges)?;
 
         let (vertex_reader, _) = VertexRangeReader::open(
@@ -212,8 +229,10 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
                 codecs: codecs.clone(),
                 maximum_root_bytes: self.config.layout.maximum_root_bytes,
                 extent_bytes: self.config.layout.maximum_extent_bytes,
+                deadline,
             },
         )?;
+        deadline.check()?;
 
         let mut score_emitter = create_score_emitter(
             jobs.scores.as_ref(),
@@ -245,6 +264,7 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
             &self.config,
             codecs,
         )?;
+        deadline.check()?;
         require_result_semantics(
             &score_final,
             &membership_final,

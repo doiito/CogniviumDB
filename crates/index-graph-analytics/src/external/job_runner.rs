@@ -2,10 +2,12 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use cognivium_common::{Digest, Result, StableError};
+use cognivium_common::{Deadline, Digest, Result, StableError};
 use cognivium_graph_analytics_api::{
-    CentralityKind, CentralityMode, GraphReadReceipt, Membership, PageRankConfig, ResultSink,
-    ResultStreamDeclaration, ResultStreamKind, SeedWeight, SimilarityMetric, SimilarityPair,
+    AdjacencyVisitor, CentralityKind, CentralityMode, GraphAccess, GraphDirection,
+    GraphNeighborBatch, GraphOrdinalRange, GraphReadBudget, GraphReadReceipt, Membership,
+    PageRankConfig, ResultSink, ResultStreamDeclaration, ResultStreamKind, SeedWeight,
+    SimilarityMetric, SimilarityPair,
 };
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ExternalBuildPlan, TrackedArtifactBuildWorkspace,
@@ -45,6 +47,7 @@ pub(crate) struct JobExecutionPlan {
     pub(crate) codecs: PageCodecRuntime,
     pub(crate) maximum_root_bytes: u32,
     pub(crate) extent_bytes: u32,
+    pub(crate) deadline: Deadline,
 }
 
 #[derive(Debug)]
@@ -69,11 +72,22 @@ pub(crate) fn execute_jobs(
     let targets = scoped_tenants(&config.jobs);
     let vertex_budget = vertex_budget(vertices, config.page_bytes)?;
     let (catalog, _) = build_tenant_catalog(vertices, &targets, vertex_budget)?;
+    plan.deadline.check()?;
     if catalog.vertices != topology.root().vertices {
         return Err(corrupt(
             "tenant catalog vertex total differs from topology root",
         ));
     }
+    let planned_rows = planned_result_rows(&config.jobs, &catalog, catalog.vertices)?;
+    if planned_rows > config.max_result_rows {
+        return Err(limit(
+            "planned graph job results exceed max_result_rows before execution",
+        ));
+    }
+    let graph = Arc::new(DeadlineGraph {
+        inner: topology.clone(),
+        deadline: plan.deadline,
+    });
     let mut score_runs = ResultRunCompactor::new(
         plan.result_run_spec,
         plan.external.fan_in,
@@ -95,6 +109,7 @@ pub(crate) fn execute_jobs(
     let mut total_rows = 0_u64;
 
     for job in jobs {
+        plan.deadline.check()?;
         let mut accumulator = JobAccumulator::new(job)?;
         match job {
             JobConfig::PersonalizedPageRank { tenant, .. }
@@ -104,7 +119,7 @@ pub(crate) fn execute_jobs(
                     job,
                     span,
                     vertices,
-                    &topology,
+                    &graph,
                     vertex_budget,
                     workspace,
                     &plan,
@@ -119,7 +134,7 @@ pub(crate) fn execute_jobs(
                         job,
                         span,
                         vertices,
-                        &topology,
+                        &graph,
                         vertex_budget,
                         workspace,
                         &plan,
@@ -136,6 +151,12 @@ pub(crate) fn execute_jobs(
             return Err(limit("graph job results exceed max_result_rows"));
         }
         controls.push(accumulator.finish()?);
+    }
+
+    if total_rows != planned_rows {
+        return Err(corrupt(
+            "executed graph job rows differ from the preflight total",
+        ));
     }
 
     let scores = score_runs.finish(workspace)?;
@@ -161,7 +182,7 @@ fn execute_span(
     job: &JobConfig,
     span: TenantSpan,
     vertices: &VertexRangeReader,
-    topology: &Arc<TopologyRangeReader>,
+    topology: &Arc<DeadlineGraph>,
     vertex_budget: VertexReadBudget,
     workspace: &mut TrackedArtifactBuildWorkspace<'_>,
     plan: &JobExecutionPlan,
@@ -172,7 +193,7 @@ fn execute_span(
     let budget = job_budget(
         job,
         &span,
-        topology,
+        topology.inner.as_ref(),
         plan.result_run_spec.page_payload_bytes,
         plan.external,
     )?;
@@ -212,7 +233,7 @@ fn execute_span(
 
 #[allow(clippy::too_many_arguments)]
 fn write_algorithm_run(
-    graph: Arc<TopologyRangeReader>,
+    graph: Arc<DeadlineGraph>,
     span: TenantSpan,
     job_id: &str,
     task: ResolvedTask,
@@ -250,7 +271,7 @@ fn write_algorithm_run(
 
 #[allow(clippy::too_many_arguments)]
 fn write_community_run(
-    graph: &Arc<TopologyRangeReader>,
+    graph: &Arc<DeadlineGraph>,
     span: &TenantSpan,
     job_id: &str,
     kind: DiskCommunityKind,
@@ -311,6 +332,64 @@ fn write_community_run(
 }
 
 #[derive(Debug)]
+struct DeadlineGraph {
+    inner: Arc<TopologyRangeReader>,
+    deadline: Deadline,
+}
+
+impl GraphAccess for DeadlineGraph {
+    fn vertex_count(&self) -> u64 {
+        self.inner.vertex_count()
+    }
+
+    fn edge_count(&self) -> u64 {
+        self.inner.edge_count()
+    }
+
+    fn scan(
+        &self,
+        direction: GraphDirection,
+        range: GraphOrdinalRange,
+        budget: GraphReadBudget,
+        visitor: &mut dyn AdjacencyVisitor,
+    ) -> Result<GraphReadReceipt> {
+        self.deadline.check()?;
+        let receipt = self.inner.scan(direction, range, budget, visitor)?;
+        self.deadline.check()?;
+        Ok(receipt)
+    }
+
+    fn neighbors(
+        &self,
+        direction: GraphDirection,
+        range: GraphOrdinalRange,
+        ordinal: u32,
+        budget: GraphReadBudget,
+    ) -> Result<GraphNeighborBatch> {
+        self.deadline.check()?;
+        let batch = self.inner.neighbors(direction, range, ordinal, budget)?;
+        self.deadline.check()?;
+        Ok(batch)
+    }
+
+    fn scan_neighbors(
+        &self,
+        direction: GraphDirection,
+        range: GraphOrdinalRange,
+        ordinals: &[u32],
+        budget: GraphReadBudget,
+        visitor: &mut dyn AdjacencyVisitor,
+    ) -> Result<GraphReadReceipt> {
+        self.deadline.check()?;
+        let receipt = self
+            .inner
+            .scan_neighbors(direction, range, ordinals, budget, visitor)?;
+        self.deadline.check()?;
+        Ok(receipt)
+    }
+}
+
+#[derive(Debug)]
 struct CommunityProducer {
     tenant: TenantSpan,
     job_id: String,
@@ -349,7 +428,7 @@ impl ResultStreamProducer for CommunityProducer {
 
 #[derive(Debug)]
 struct AlgorithmProducer {
-    graph: Arc<TopologyRangeReader>,
+    graph: Arc<DeadlineGraph>,
     span: TenantSpan,
     job_id: String,
     task: ResolvedTask,
@@ -702,6 +781,25 @@ fn scoped_tenants(jobs: &[JobConfig]) -> BTreeSet<String> {
             _ => None,
         })
         .collect()
+}
+
+fn planned_result_rows(
+    jobs: &[JobConfig],
+    catalog: &super::tenant::TenantCatalog,
+    vertices: u64,
+) -> Result<u64> {
+    jobs.iter().try_fold(0_u64, |total, job| {
+        let rows = match job {
+            JobConfig::PersonalizedPageRank { tenant, .. } => catalog.require(tenant)?.rows(),
+            JobConfig::Similarity { tenant, pairs, .. } => {
+                catalog.require(tenant)?;
+                u64::try_from(pairs.len())
+                    .map_err(|_| limit("similarity result rows exceed u64"))?
+            }
+            _ => vertices,
+        };
+        add(total, rows)
+    })
 }
 
 fn vertex_budget(vertices: &VertexRangeReader, page_bytes: u32) -> Result<VertexReadBudget> {

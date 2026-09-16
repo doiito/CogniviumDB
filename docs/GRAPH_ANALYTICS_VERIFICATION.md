@@ -1,7 +1,7 @@
 # 图分析派生代际验证记录
 
 - 日期：2026-09-16
-- 设计：[ADR-0190](adr/0190-versioned-graph-analytics-generations.md)
+- 设计：[ADR-0190](adr/0190-versioned-graph-analytics-generations.md)、[ADR-0191](adr/0191-disk-scalable-graph-analytics-v2.md)、[ADR-0200](adr/0200-graph-v2-finalization-control-plane.md)、[ADR-0202](adr/0202-bounded-graph-job-execution.md)
 - 状态：持久软件门禁实现；规模性能、物理HDD和当前提交原生ARM64认证开放
 
 ## 已实现范围
@@ -28,6 +28,17 @@ artifact scrub复用通用生命周期。HTTP `/v1/graph/analytics`需要tenant�
 `index.manage`。
 
 ## 当前测试证据
+
+格式 v2 的 paged provider 已接通生产 external build：source 以固定内存 run spill 和固定 fan-in merge 处理，endpoint 在 chunk 与
+merge 两级保持集合语义；vertex ordinal、source/destination join、CSR/CSC 对称证明和四个数据文件均以受治理 scratch 流水线
+生成。PageRank/PPR、WCC、Louvain/Leiden、五类 centrality 与三类 similarity 直接读取重开的 topology range pages；全局作业逐
+tenant span 流式执行，scoped 作业只保留目标 tenant 的命名 ordinal。score/membership staging runs 使用有界在线分层 compaction，
+六个最终文件全部写后重开、逐页校验、语义 root 解码，再由 metadata 与 checksum control 交叉封印；成功返回前 scratch 必须为零。
+
+持久 E2E 的根目录由 `tempdir_in(CARGO_MANIFEST_DIR)` 建在仓库所在 `/dev-data` 文件系统，不使用 `/tmp`/tmpfs。测试实际经过
+LocalArtifactStore 外部 workspace、文件同步与原子 generation 发布、Manifest range reopen，再查询两个 tenant 的 PageRank、WCC、
+Louvain 与 degree；该测试曾捕获并修复单 spill-run 绕过 merge 时的重复 endpoint 缺陷。结果总行数在算法输出前由 vertex root、
+target tenant span 与 similarity pair 数精确预检；source 每条输入和每次算法 GraphAccess 均检查同一个 build deadline。
 
 以下门禁在本提交树执行：
 
@@ -65,9 +76,10 @@ CRC auto实际选择`x86_pclmulqdq`。但进程physical read bytes为4,096/0/0�
 
 ## 未关闭门禁
 
-当前builder使用Engine固定State投影和eager artifact open，尚未完成超内存图的磁盘authority external build、分层
-按需目录和range-open；因此不能声明十亿边或低内存HDD规模完成。下一门禁需要external builder的run/merge/source账本，
-并在受控cold/warm和前台干扰下记录CPU/RSS、输入/输出/scratch、页/extent/source、P50/P95/P99和写放大。
+旧格式 builder 仍使用 Engine 固定 State 投影与 eager artifact open；新格式 v2 已完成磁盘 authority external build、分层 root、
+连续 extent range-open、结果在线 compaction 和完整 control plane，但尚未以十亿边、超 page-cache working set 或受限 cgroup 证明
+低内存规模。下一门禁是在 v2 producer 上完成空图/scoped 全算法发布矩阵、fault/ENOSPC/短写、query+rebuild 干扰和长稳，并在受控
+cold/warm 下记录 CPU/RSS、输入/输出/scratch、页/extent/backend、P50/P95/P99 和写放大。
 
 本机设备即使报告`ROTA=1`仍是Virtual Disk，不能作为物理HDD认证。物理门禁必须记录实际型号、转速、CMR/SMR、
 文件系统、缓存与cold/warm条件。x86_64与ARM64需在同一提交分别完成原生quality、算法oracle、三codec artifact双向
