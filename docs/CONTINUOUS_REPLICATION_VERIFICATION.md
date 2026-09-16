@@ -141,11 +141,18 @@ transfer内存和并发permit均由响应`Bytes`最后一个owner持有。测试
 204、未知package 404、额度少1 B启动拒绝、body clone持有及最后owner归零。守护进程以
 `COGNIVIUM_REPLICATION_TRANSFER_MEMORY_BYTES`与`COGNIVIUM_REPLICATION_TRANSFER_MAX_CONCURRENT_REQUESTS`显式配置。下载不产生ADR-0215确认。
 
+独立`replication-http`客户端现实现固定origin、默认HTTPS、仅显式loopback明文、禁用redirect和有界response读取。它对status、next manifest、204及
+单页响应强制唯一协议头、精确content type/length、no-store、强ETag、package digest、term、ordinal、codec、encoded/decoded长度与decoded CRC，
+并在返回前执行manifest结构/canonical digest/commit连续性验证。socket级测试覆盖完整正向链、重复digest头、错误ETag/content type/page codec、
+307不跟随和凭据Debug脱敏。该crate不把下载成功解释为确认，也不承担本地耐久staging。
+生产Router与严格客户端的持久工作盘socket E2E另以adaptive LZ4导出真实package，逐页核对descriptor及encoded payload与来源spool精确相等，并验证
+status、next和尾端204可互操作。
+
 ## 未完成
 
 已完成协议API、来源状态机、本地耐久控制存储、v1三codec package、本地不可变spool、单遍自适应导出器、底层固定WAL范围访问器、
 Engine canonical package来源导出、receiver停服generation安装E2E、受必需副本全员确认约束的package回收，以及受独立授权/内存/并发治理的
-HTTP来源分发。仍未完成可恢复HTTP镜像客户端/CLI、在线切换、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
+HTTP来源分发及严格HTTP传输客户端。仍未完成带耐久staging ledger的可恢复镜像/CLI、在线切换、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
 buffer额度不能冒充完整进程峰值上限。可选压缩已经实现但默认保持Raw；默认切换、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、
 持久物理介质、CPU与wall组合门禁证明收益后才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
 [ADR-0213](adr/0213-offline-replica-generation-installer.md)；installer功能路径、source控制文件与generation原子发布矩阵已经落地，但

@@ -47,6 +47,7 @@ members = [
     "crates/recovery-pack-local",
     "crates/replication-api",
     "crates/replication-local",
+    "crates/replication-http",
     "crates/client",
     "crates/ffi",
 ]
@@ -206,6 +207,7 @@ cognivium-replication-local = { path = "crates/replication-local" }
 tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
 cognivium-client = { path = "crates/client" }
+cognivium-replication-http = { path = "crates/replication-http" }
 cognivium-testkit = { path = "crates/testkit" }
 
 
