@@ -13,8 +13,9 @@ use cognivium_page_codec::{
     CompressionProbeKey, PageCodecEncoderPool, PageCodecKey, PageCodecRuntime,
 };
 use cognivium_replication_api::{
-    LineageId, PackageSink, PackageWriter, REPLICATION_FORMAT_VERSION, ReplicationBatch,
-    ReplicationCodec, ReplicationPage, SourceId,
+    LineageId, MAX_REPLICATION_PAGE_BYTES, MAX_REPLICATION_RECORD_BYTES, PackageSink,
+    PackageWriter, REPLICATION_FORMAT_VERSION, ReplicationBatch, ReplicationCodec, ReplicationPage,
+    SourceId,
 };
 use cognivium_replication_local::{
     DownloadObserver, DownloadStage, DownloadStageEvent, LocalPackageStore, LocalReplicationConfig,
@@ -119,6 +120,26 @@ struct BenchmarkBatch {
     requested_codec: RequestedCodec,
     dataset: Dataset,
     page_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CaseShape {
+    page_bytes: usize,
+    page_count: usize,
+    decoded_payload_bytes: u64,
+    maximum_atomic_record: bool,
+}
+
+#[derive(Debug)]
+struct CertificationInput<'a> {
+    samples: usize,
+    package_bytes: u64,
+    page_bytes: &'a [u64],
+    codecs: &'a [RequestedCodec],
+    datasets: &'a [Dataset],
+    include_max_record: bool,
+    source_dirty: bool,
+    physical_rejections: &'a [String],
 }
 
 #[derive(Debug, Default)]
@@ -238,6 +259,7 @@ fn persistent_resumable_hdd_paired_matrix() {
     let page_bytes = page_sizes();
     let codecs = requested_codecs();
     let datasets = requested_datasets();
+    let include_max_record = env_bool("COGNIVIUM_REPLICATION_HDD_INCLUDE_MAX_RECORD", true);
     let certification_requested = env_bool("COGNIVIUM_REPLICATION_HDD_CERTIFY", false);
     let host_exclusive = env_bool("COGNIVIUM_REPLICATION_HDD_HOST_EXCLUSIVE", false);
     let cache_protocol = std::env::var("COGNIVIUM_REPLICATION_HDD_CACHE_PROTOCOL").ok();
@@ -251,15 +273,16 @@ fn persistent_resumable_hdd_paired_matrix() {
         cache_protocol: cache_protocol.as_deref(),
     }
     .rejections(&topology);
-    let certification_rejections = certification_rejections(
+    let certification_rejections = certification_rejections(&CertificationInput {
         samples,
         package_bytes,
-        &page_bytes,
-        &codecs,
-        &datasets,
+        page_bytes: &page_bytes,
+        codecs: &codecs,
+        datasets: &datasets,
+        include_max_record,
         source_dirty,
-        &physical_rejections,
-    );
+        physical_rejections: &physical_rejections,
+    });
     if certification_requested {
         assert!(
             certification_rejections.is_empty(),
@@ -274,23 +297,20 @@ fn persistent_resumable_hdd_paired_matrix() {
     ));
     fs::create_dir(&workspace).unwrap();
     let mut cases = Vec::new();
-    for &page_bytes in &page_bytes {
-        assert!(page_bytes >= 16 && package_bytes.is_multiple_of(page_bytes));
-        let page_count = usize::try_from(package_bytes / page_bytes).unwrap();
-        assert!((2..=cognivium_replication_api::MAX_REPLICATION_PAGES).contains(&page_count));
+    for shape in case_shapes(package_bytes, &page_bytes, include_max_record) {
         for &requested_codec in &codecs {
             for &dataset in &datasets {
                 let mut totals = BTreeMap::<Arm, Vec<u64>>::new();
                 let mut raw_samples = Vec::new();
                 for sample in 0..samples {
-                    let sample_offset = sample.checked_mul(page_count).unwrap();
+                    let sample_offset = sample.checked_mul(shape.page_count).unwrap();
                     let first_commit = 1_u64
                         .checked_add(u64::try_from(sample_offset).unwrap())
                         .unwrap();
                     let batch = build_batch(
                         first_commit,
-                        page_bytes as usize,
-                        page_count,
+                        shape.page_bytes,
+                        shape.page_count,
                         requested_codec,
                         dataset,
                     );
@@ -312,9 +332,11 @@ fn persistent_resumable_hdd_paired_matrix() {
                 let resumable = &totals[&Arm::Resumable];
                 let resume_half = &totals[&Arm::ResumeHalf];
                 cases.push(json!({
-                    "page_bytes": page_bytes,
-                    "page_count": page_count,
-                    "decoded_payload_bytes": package_bytes,
+                    "page_bytes": shape.page_bytes,
+                    "page_count": shape.page_count,
+                    "decoded_payload_bytes": shape.decoded_payload_bytes,
+                    "record_payload_bytes": shape.page_bytes - 16,
+                    "maximum_atomic_record": shape.maximum_atomic_record,
                     "requested_codec": requested_codec.name(),
                     "dataset": dataset.name(),
                     "raw_samples": raw_samples,
@@ -347,13 +369,14 @@ fn persistent_resumable_hdd_paired_matrix() {
         "samples_per_case": samples,
         "decoded_package_bytes": package_bytes,
         "page_bytes": page_bytes,
+        "include_maximum_atomic_record": include_max_record,
         "requested_codecs": codecs.iter().map(|value| value.name()).collect::<Vec<_>>(),
         "datasets": datasets.iter().map(|value| value.name()).collect::<Vec<_>>(),
         "leaf_topology": topology,
         "physical_hdd_rejections": physical_rejections,
         "certification_rejections": certification_rejections,
         "cases": cases,
-        "scope": "paired Raw/adaptive-LZ4/adaptive-Zstandard final-sync/resumable/resume-half durability across deterministic entropy classes; candidate unless every physical HDD and native architecture gate is independently satisfied"
+        "scope": "paired Raw/adaptive-LZ4/adaptive-Zstandard final-sync/resumable/resume-half durability across deterministic entropy classes and the maximum atomic WAL record; candidate unless every physical HDD and native architecture gate is independently satisfied"
     });
     write_report(report_file, &report).unwrap();
     fs::remove_dir_all(workspace).unwrap();
@@ -658,39 +681,34 @@ fn process_io_delta(
     })
 }
 
-fn certification_rejections(
-    samples: usize,
-    package_bytes: u64,
-    page_bytes: &[u64],
-    codecs: &[RequestedCodec],
-    datasets: &[Dataset],
-    source_dirty: bool,
-    physical: &[String],
-) -> Vec<String> {
-    let mut reasons = physical.to_vec();
-    if samples < CERTIFICATION_SAMPLES {
+fn certification_rejections(input: &CertificationInput<'_>) -> Vec<String> {
+    let mut reasons = input.physical_rejections.to_vec();
+    if input.samples < CERTIFICATION_SAMPLES {
         reasons.push("certification requires at least 30 paired samples".into());
     }
-    if package_bytes < CERTIFICATION_PACKAGE_BYTES {
+    if input.package_bytes < CERTIFICATION_PACKAGE_BYTES {
         reasons.push("certification requires at least 1 GiB per arm".into());
     }
     let required = parse_page_sizes(DEFAULT_PAGE_BYTES);
-    if !required.iter().all(|size| page_bytes.contains(size)) {
+    if !required.iter().all(|size| input.page_bytes.contains(size)) {
         reasons.push("certification requires the complete page-size matrix".into());
     }
     if !RequestedCodec::ALL
         .iter()
-        .all(|codec| codecs.contains(codec))
+        .all(|codec| input.codecs.contains(codec))
     {
         reasons.push("certification requires the complete codec matrix".into());
     }
     if !Dataset::ALL
         .iter()
-        .all(|dataset| datasets.contains(dataset))
+        .all(|dataset| input.datasets.contains(dataset))
     {
         reasons.push("certification requires the complete entropy matrix".into());
     }
-    if source_dirty {
+    if !input.include_max_record {
+        reasons.push("certification requires the maximum atomic record case".into());
+    }
+    if input.source_dirty {
         reasons.push("certification requires a clean source revision".into());
     }
     reasons
@@ -716,6 +734,44 @@ fn page_sizes() -> Vec<u64> {
         &std::env::var("COGNIVIUM_REPLICATION_HDD_PAGE_BYTES")
             .unwrap_or_else(|_| DEFAULT_PAGE_BYTES.to_owned()),
     )
+}
+
+fn case_shapes(
+    package_bytes: u64,
+    configured_page_bytes: &[u64],
+    include_max_record: bool,
+) -> Vec<CaseShape> {
+    let mut shapes = configured_page_bytes
+        .iter()
+        .map(|&page_bytes| {
+            assert!(page_bytes >= 16 && package_bytes.is_multiple_of(page_bytes));
+            let page_count = usize::try_from(package_bytes / page_bytes).unwrap();
+            assert!((2..=cognivium_replication_api::MAX_REPLICATION_PAGES).contains(&page_count));
+            CaseShape {
+                page_bytes: usize::try_from(page_bytes).unwrap(),
+                page_count,
+                decoded_payload_bytes: package_bytes,
+                maximum_atomic_record: false,
+            }
+        })
+        .collect::<Vec<_>>();
+    if include_max_record {
+        let page_bytes = u64::from(MAX_REPLICATION_PAGE_BYTES);
+        assert_eq!(page_bytes - 16, u64::from(MAX_REPLICATION_RECORD_BYTES));
+        let page_count = usize::try_from(package_bytes.div_ceil(page_bytes))
+            .unwrap()
+            .max(2);
+        assert!(page_count <= cognivium_replication_api::MAX_REPLICATION_PAGES);
+        shapes.push(CaseShape {
+            page_bytes: usize::try_from(page_bytes).unwrap(),
+            page_count,
+            decoded_payload_bytes: page_bytes
+                .checked_mul(u64::try_from(page_count).unwrap())
+                .unwrap(),
+            maximum_atomic_record: true,
+        });
+    }
+    shapes
 }
 
 fn requested_codecs() -> Vec<RequestedCodec> {
@@ -832,27 +888,48 @@ fn stage_name(stage: DownloadStage) -> &'static str {
 fn certification_gate_requires_full_clean_physical_matrix() {
     let complete = parse_page_sizes(DEFAULT_PAGE_BYTES);
     assert!(
-        certification_rejections(
-            CERTIFICATION_SAMPLES,
-            CERTIFICATION_PACKAGE_BYTES,
-            &complete,
-            &RequestedCodec::ALL,
-            &Dataset::ALL,
-            false,
-            &[],
-        )
+        certification_rejections(&CertificationInput {
+            samples: CERTIFICATION_SAMPLES,
+            package_bytes: CERTIFICATION_PACKAGE_BYTES,
+            page_bytes: &complete,
+            codecs: &RequestedCodec::ALL,
+            datasets: &Dataset::ALL,
+            include_max_record: true,
+            source_dirty: false,
+            physical_rejections: &[],
+        })
         .is_empty()
     );
-    let rejected = certification_rejections(
-        CERTIFICATION_SAMPLES - 1,
-        CERTIFICATION_PACKAGE_BYTES - 1,
-        &complete[..complete.len() - 1],
-        &RequestedCodec::ALL[..2],
-        &Dataset::ALL[..2],
-        true,
-        &["not an exclusive physical HDD".into()],
+    let physical = ["not an exclusive physical HDD".into()];
+    let rejected = certification_rejections(&CertificationInput {
+        samples: CERTIFICATION_SAMPLES - 1,
+        package_bytes: CERTIFICATION_PACKAGE_BYTES - 1,
+        page_bytes: &complete[..complete.len() - 1],
+        codecs: &RequestedCodec::ALL[..2],
+        datasets: &Dataset::ALL[..2],
+        include_max_record: false,
+        source_dirty: true,
+        physical_rejections: &physical,
+    });
+    assert_eq!(rejected.len(), 8);
+}
+
+#[test]
+fn maximum_record_shape_is_atomic_and_meets_the_logical_workload() {
+    let shapes = case_shapes(256 * 1024 * 1024, &[64 * 1024], true);
+    assert_eq!(shapes.len(), 2);
+    let maximum = shapes.last().unwrap();
+    assert!(maximum.maximum_atomic_record);
+    assert_eq!(
+        maximum.page_bytes,
+        usize::try_from(MAX_REPLICATION_PAGE_BYTES).unwrap()
     );
-    assert_eq!(rejected.len(), 7);
+    assert_eq!(
+        maximum.page_bytes - 16,
+        usize::try_from(MAX_REPLICATION_RECORD_BYTES).unwrap()
+    );
+    assert!(maximum.decoded_payload_bytes >= 256 * 1024 * 1024);
+    assert!(maximum.page_count >= 2);
 }
 
 #[test]

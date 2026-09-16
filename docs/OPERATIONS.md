@@ -230,7 +230,8 @@ COGNIVIUM_REPLICATION_HDD_PACKAGE_BYTES=268435456 \
 root必须已存在，report父目录必须已存在且与root同一filesystem，report文件必须不存在。默认candidate覆盖16 KiB～16 MiB页、三codec和三熵，逻辑写入量较大；
 只做工具烟测时可分别用`COGNIVIUM_REPLICATION_HDD_PAGE_BYTES`、`COGNIVIUM_REPLICATION_HDD_CODECS`和
 `COGNIVIUM_REPLICATION_HDD_DATASETS`提供逗号分隔子集，但这种报告一定不能认证。允许的codec为`raw`、`adaptive_lz4_fast`、
-`adaptive_zstd_level1`，数据集为`low_entropy`、`mixed`、`high_entropy`。物理认证另需设置
+`adaptive_zstd_level1`，数据集为`low_entropy`、`mixed`、`high_entropy`。默认还运行64 MiB payload最大原子record；仅调试工具时可用
+`COGNIVIUM_REPLICATION_HDD_INCLUDE_MAX_RECORD=false`关闭，但认证会明确拒绝。物理认证另需设置
 `COGNIVIUM_REPLICATION_HDD_CERTIFY=1`、至少30样本、每arm至少1 GiB、`COGNIVIUM_REPLICATION_HDD_HOST_EXCLUSIVE=1`及包含`warm`或`cold`的
 `COGNIVIUM_REPLICATION_HDD_CACHE_PROTOCOL`，并仍需另一原生架构报告与互换验证。任何认证拒绝都不得通过缩小矩阵、改成虚拟盘或删除报告字段绕过。
 

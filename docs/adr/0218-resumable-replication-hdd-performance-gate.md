@@ -6,7 +6,8 @@
 最终payload sync/rename和目录sync；关闭路径不读取时钟，observer panic被隔离且不改变存储结果。第2步已交付同mount三arm交替配对工具、
 原始总wall/线程CPU/process I/O/leaf block delta与阶段分位报告；第3步已接入Raw/adaptive LZ4 fast/adaptive Zstandard level 1与低熵/页内50%混合/高熵的
 跨架构确定性矩阵，逐arm记录probe、编码、实际Raw回退、压缩页数和encoded/decoded比。虚拟持久盘smoke验证九个case与全部认证拒绝；干扰、cold-cache、
-64 MiB单record恢复位置及双架构聚合仍待实现。
+双架构聚合仍待实现。第4步将64 MiB最大原子record作为独立默认case shape接入，使用64 MiB+16 B完整frame、至少两页且不拆record；认证关闭该case
+会fail-closed。25%/50%/75%与payload-sync后ledger推进前的恢复位置、干扰和cold-cache仍待实现。
 
 ## 背景与问题
 

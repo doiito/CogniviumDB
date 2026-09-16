@@ -113,6 +113,11 @@ count/sum/max/P50/P95/P99，报告实际compressed/raw页和encoded/decoded basi
 SHA-256为`b33b2cd2a570447ffa3e1f632cd466803977d3e625e783199d18938d530b73eb`，记录CRC backend为`x86_pclmulqdq`，三个arm的页数、实际codec与
 编码字节完全一致。两次运行仍是1样本、虚拟共享设备、dirty revision，只验证矩阵、硬件身份记录和回退语义，不形成codec性能结论。
 
+第4实现步新增最大原子record case shape。它不把64 MiB payload误标为普通64 MiB页：报告固定`record_payload_bytes=67,108,864`、
+`page_bytes=67,108,880`，按配置逻辑工作量向上取整且至少两页；默认启用，关闭时认证新增拒绝。`/dev-data` production-profile Raw/high-entropy smoke
+以两个完整最大record分别运行final-sync、resumable、resume-half，三个arm都守恒为134,217,760 decoded/encoded bytes和2个Raw页，报告SHA-256为
+`f742300b66fee6674d8968145a192f11de5fee17eb6f7e29fbeed20a556b1a00`。这仍只证明原子边界工具链，不是物理HDD吞吐证据。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，
