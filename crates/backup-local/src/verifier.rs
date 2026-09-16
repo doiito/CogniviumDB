@@ -29,6 +29,16 @@ pub fn verify_with_governor(
     governor: &DeviceIoGovernor,
     context: IoContext,
 ) -> Result<BackupVerification> {
+    verify_with_manifest_and_governor(directory, limits, governor, context)
+        .map(|(_, verification)| verification)
+}
+
+pub fn verify_with_manifest_and_governor(
+    directory: &Path,
+    limits: &BackupLimits,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<(BackupManifest, BackupVerification)> {
     limits.validate()?;
     paths::directory_chain(directory)?;
     let file = paths::regular(&directory.join(MANIFEST))?;
@@ -113,11 +123,12 @@ pub fn verify_with_governor(
             return Err(corrupt("backup file digest mismatch"));
         }
     }
-    Ok(BackupVerification {
+    let verification = BackupVerification {
         valid: true,
         scope: "file-integrity",
         commit_seq: manifest.commit_seq,
         files: manifest.files.len(),
         bytes: total,
-    })
+    };
+    Ok((manifest, verification))
 }

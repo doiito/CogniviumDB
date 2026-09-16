@@ -501,12 +501,20 @@ if [[ -n "${export_backup}" ]]; then
   assert_contains "${exported_verify_output}" '"valid": true' 'exported backup verify'
 fi
 
-# Reopen the final durable generation as a replica. Readiness remains a read
+# Seed a separate generation from the already verified commit-57 physical
+# snapshot and open only that generation as a replica. Readiness remains a read
 # contract while every mutation is rejected before WAL/storage changes.
+replica_source="${test_root}/backup"
+replica_data_dir="${test_root}/replica-generation"
+replica_source_manifest="${backup_output}"
+replica_seed_manifest="$(target/production/cogniviumd replica-seed --source "${replica_source}" --output "${replica_data_dir}")"
+assert_contains "${replica_seed_manifest}" '"format_version": 1' 'replica seed manifest'
+test "${replica_seed_manifest}" = "${replica_source_manifest}"
+cmp "${replica_source}/BACKUP-MANIFEST.json" "${replica_data_dir}/BACKUP-MANIFEST.json"
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   COGNIVIUM_ACCESS_MODE=read-only-replica \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=1 \
-  target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
+  target/production/cogniviumd serve --data-dir "${replica_data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 wait_for_ready
 replica_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
@@ -514,20 +522,20 @@ assert_contains "${replica_metrics}" '"access_mode":"read-only-replica"' 'replic
 assert_contains "${replica_metrics}" '"writable":false' 'replica writable state'
 curl --fail --silent "http://127.0.0.1:${port}/v1/resources/${artifact_id}" \
   -H 'authorization: Bearer integration-key' | grep -q 'urn:e2e:artifact'
-replica_wal_before="$(find "${data_dir}/wal" -type f -print | sort | while IFS= read -r replica_wal_file; do sha256sum "${replica_wal_file}"; done)"
+replica_wal_before="$(find "${replica_data_dir}/wal" -type f -print | sort | while IFS= read -r replica_wal_file; do sha256sum "${replica_wal_file}"; done)"
 replica_write="$(curl --silent --show-error --write-out '\n%{http_code}' -X POST "http://127.0.0.1:${port}/v1/knowledge/external-observations" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: replica-must-not-commit' -d "${payload}")"
 test "${replica_write##*$'\n'}" = "409"
 assert_contains "${replica_write}" '"code":"READ_ONLY_REPLICA"' 'replica write fence'
 assert_contains "${replica_write}" '"retryable":false' 'replica non-retryable fence'
-replica_wal_after="$(find "${data_dir}/wal" -type f -print | sort | while IFS= read -r replica_wal_file; do sha256sum "${replica_wal_file}"; done)"
+replica_wal_after="$(find "${replica_data_dir}/wal" -type f -print | sort | while IFS= read -r replica_wal_file; do sha256sum "${replica_wal_file}"; done)"
 test "${replica_wal_after}" = "${replica_wal_before}"
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
-replica_verify="$(target/production/cogniviumd verify --data-dir "${data_dir}")"
+replica_verify="$(target/production/cogniviumd verify --data-dir "${replica_data_dir}")"
 assert_contains "${replica_verify}" '"valid": true' 'replica fenced generation verify'
 
 source ./scripts/test-admission-e2e.sh
 source ./scripts/test-source-pressure-e2e.sh
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, version-bound Artifact evidence, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, atomic Claim batch transitions, resources, bounded durable Memory TTL reaping, provenance, receipts, CDC cursor, scalar/eager and paged BM25/paged exact vector/CSR-CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery, replica read-only fencing and pre-WAL admission/backpressure/cancellation/idempotent retry'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, version-bound Artifact evidence, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, atomic Claim batch transitions, resources, bounded durable Memory TTL reaping, provenance, receipts, CDC cursor, scalar/eager and paged BM25/paged exact vector/CSR-CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery, verified replica snapshot seed, read-only fencing and pre-WAL admission/backpressure/cancellation/idempotent retry'

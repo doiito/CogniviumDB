@@ -7,6 +7,7 @@ mod faults;
 mod model;
 mod paths;
 mod publisher;
+mod seed;
 mod verifier;
 pub use capacity::BackupCapacityPlan;
 #[cfg(any(test, feature = "fault-injection"))]
@@ -15,7 +16,10 @@ pub use model::{BackupFile, BackupIo, BackupLimits, BackupManifest, BackupPlan, 
 pub use publisher::{publish, publish_with_io};
 #[cfg(any(test, feature = "fault-injection"))]
 pub use publisher::{publish_with_faults, publish_with_faults_and_io};
-pub use verifier::{BackupVerification, verify, verify_with_governor};
+pub use seed::{seed_verified_snapshot, seed_verified_snapshot_with_io};
+pub use verifier::{
+    BackupVerification, verify, verify_with_governor, verify_with_manifest_and_governor,
+};
 
 pub const MANIFEST: &str = "BACKUP-MANIFEST.json";
 pub const DEFAULT_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES: u64 = 1024 * 1024 * 1024;

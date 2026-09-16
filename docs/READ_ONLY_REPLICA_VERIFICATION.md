@@ -1,11 +1,12 @@
 # 只读副本写栅栏验证记录
 
 日期：2026-09-16
-设计：[ADR-0207](adr/0207-read-only-replica-write-fence.md)
+设计：[ADR-0207](adr/0207-read-only-replica-write-fence.md)、[ADR-0208](adr/0208-verified-replica-snapshot-seed.md)
 
 ## 结论
 
-只读副本角色的内核写栅栏、服务配置、可观测性与本地 E2E 已通过。该结论证明一个已经独立复制并验证的
+只读副本角色、初始snapshot seed、服务配置、可观测性与本地 E2E 已通过。该结论证明一个从一致物理备份
+独立复制并验证的
 database generation 可以只读提供服务，且公开提交、checkpoint、索引维护及 HTTP 写入不能推进其 WAL 或
 authority head。它不证明复制传输、自动提升、同步 RPO、故障切换或完整高可用。
 
@@ -19,6 +20,8 @@ authority head。它不证明复制传输、自动提升、同步 RPO、故障�
 - `/health/ready` 对健康副本返回成功；metrics 为 `access_mode=read-only-replica`、`writable=false`。
 - HTTP 写入返回 409、`retryable=false`；E2E 对拒绝前后全部 WAL 文件执行 SHA-256 对照并保持相同。
 - 服务在只读角色下不启动后台索引维护 tick，即使维护间隔为非零。
+- `replica-seed` 完整验证源inventory和文件摘要，拒绝嵌套/已存在/损坏目标；目标文件与manifest逐字节一致，
+  并可再次执行backup verify、Database verify和只读查询。
 
 ## 已执行门禁
 
@@ -39,7 +42,7 @@ cargo build --profile production --locked --bin cogniviumd
   PASS
 
 TMPDIR=<持久ext4目录> COGNIVIUM_E2E_PORT=18137 ./scripts/test-e2e.sh
-  PASS；包含生产进程重启、只读副本查询、写拒绝、WAL字节不变及停止后的完整verify
+  PASS；包含生产进程重启、独立snapshot seed、seed副本查询、写拒绝、WAL字节不变及停止后的完整verify
 ```
 
 E2E 工作目录位于 `/dev/sdd1` 上的 `/dev-data` ext4，不使用 `/tmp` 或 tmpfs。该设备在当前环境中是虚拟块

@@ -211,6 +211,12 @@ Claim 图逻辑索引名为 `claim-graph`。生产环境应显式 build/activate
 是非重试冲突，不能通过重复请求或重启绕过。当前能力只是复制控制面的安全前置条件，不包含 WAL 传输、提升或
 自动故障切换，禁止把同一个仍在变化的主库目录直接作为副本目录打开。
 
+初始副本必须先由一致物理备份执行
+`cogniviumd replica-seed --source <backup> --output <new-generation>`。目标父目录必须存在、generation本身必须不
+存在，且源/目标不能嵌套。命令先完整验证源inventory和BLAKE3，再按冻结manifest顺序复制、复核源摘要、写后
+回读目标、同步文件/目录并发布完成标记，最后再次完整验证目标。命令失败后不要手工补齐或覆盖输出；删除或隔离
+失败目标并换新路径重试。只有命令成功返回的generation才可用`read-only-replica`启动。
+
 Context 与 ShapeSet 都是 tenant-scoped、内容寻址的 durable schema。Context 注册时即编译并保存摘要；处理请求必须携带该 tenant 已注册且 active 的 hash。ShapeSet 注册后默认 inactive，必须带 `expected_active_generation` 执行 CAS 激活。激活后所有匹配 target 的 Resource 写入会在 WAL append 前验证，违规请求不会占用 commit sequence。升级前应先注册新 generation、在影子数据上验证，再激活；保留旧 generation 供审计，当前版本尚未提供 ShapeSet 回滚/回收 API。schema 读取要求 `schema.read`，注册、build 与 activate 要求 `schema.manage`；生产应使用 `schema_admin` 与显式 allow/deny 做职责分离，legacy owner 只用于兼容迁移。
 
 Ontology 与 ProjectionSet 同样按 tenant/generation 隔离。Ontology 激活和回滚使用 `expected_active_generation`；ProjectionSet 必须先在固定 semantic snapshot build，只有零失败的 `ready` generation 能激活。`failed` build 不包含部分 rows。Semantic document 更新关闭旧 canonical、derived 和 typed-row system interval；projection failure 会保留 canonical version 并显式记录失败码。恢复会重新执行 compiler/inference/projection 验证 WAL proof，不能通过手工修改 catalog 跳过状态机。

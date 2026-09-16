@@ -80,15 +80,18 @@ COGNIVIUM_API_KEYS='demo-key=tenant-a' \
   cargo run --release --bin cogniviumd -- serve --data-dir ./data --listen 127.0.0.1:8080
 ```
 
-将已经复制并验证的独立 generation 以只读副本角色启动：
+从一致物理备份生成全新、逐文件校验并耐久发布的副本 generation，再以只读角色启动：
 
 ```bash
+cargo run --release --bin cogniviumd -- replica-seed \
+  --source ./backups/snapshot-1 --output ./replica-generation
 COGNIVIUM_API_KEYS='reader-key=tenant-a|roles=reader|allow=knowledge.read+query.execute' \
 COGNIVIUM_ACCESS_MODE=read-only-replica \
   cargo run --release --bin cogniviumd -- serve --data-dir ./replica-generation --listen 127.0.0.1:8081
 ```
 
-不要把仍由主库写入的目录直接交给副本进程；当前命令不包含复制传输或主从提升。
+`replica-seed` 要求目标不存在，拒绝源/目标嵌套，并复用备份的容量准入、顺序复制、写后回读与完成标记协议。
+不要把仍由主库写入的目录直接交给副本进程；当前命令不包含连续 WAL 传输、在线切换或主从提升。
 
 健康检查：
 

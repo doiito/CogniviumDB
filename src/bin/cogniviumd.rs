@@ -60,6 +60,26 @@ mod cli_tests {
     }
 
     #[test]
+    fn replica_seed_requires_explicit_source_and_new_output() {
+        let command = Cli::try_parse_from([
+            "cogniviumd",
+            "replica-seed",
+            "--source",
+            "backup",
+            "--output",
+            "replica",
+        ])
+        .unwrap()
+        .command;
+        assert!(matches!(
+            command,
+            Command::ReplicaSeed { source, output }
+                if source.as_path() == std::path::Path::new("backup")
+                    && output.as_path() == std::path::Path::new("replica")
+        ));
+    }
+
+    #[test]
     fn verify_index_scrub_limits_reach_validated_database_config() {
         let cli = Cli::try_parse_from([
             "cogniviumd",
@@ -902,6 +922,13 @@ enum Command {
         #[arg(long)]
         directory: PathBuf,
     },
+    /// Copy a verified physical backup into a new durable replica generation.
+    ReplicaSeed {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
     Verify {
         #[arg(long)]
         data_dir: PathBuf,
@@ -1062,6 +1089,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::VerifyBackup { directory } => {
             let report = cognivium_backup_local::verify(&directory, &Default::default())?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::ReplicaSeed { source, output } => {
+            let manifest = cognivium_backup_local::seed_verified_snapshot(
+                &source,
+                &output,
+                &Default::default(),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&manifest)?);
         }
         Command::Verify { data_dir, storage } => {
             let database = Database::open(database_config(data_dir, &storage))?;
