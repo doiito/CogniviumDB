@@ -19,6 +19,7 @@ use crate::error::Error;
 use crate::model::*;
 
 mod authorization;
+mod replication;
 mod static_keys;
 
 pub use authorization::{
@@ -175,6 +176,7 @@ pub fn router_with_authorizer(
         )
         .route("/v1/audit", get(audit))
         .route("/v1/retrieval/graph-rag", post(graph_rag))
+        .merge(replication::routes())
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(CatchPanicLayer::new())
         .layer(TraceLayer::new_for_http())

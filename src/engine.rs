@@ -233,6 +233,8 @@ pub struct DatabaseConfig {
     pub replication: cognivium_replication_local::LocalReplicationConfig,
     pub replication_control_memory_hard_bytes: usize,
     pub replication_export_memory_hard_bytes: usize,
+    pub replication_transfer_memory_hard_bytes: usize,
+    pub replication_transfer_max_concurrent_requests: usize,
     pub replication_install: ReplicationInstallConfig,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
@@ -266,6 +268,8 @@ impl DatabaseConfig {
             replication: cognivium_replication_local::LocalReplicationConfig::default(),
             replication_control_memory_hard_bytes: 1024 * 1024,
             replication_export_memory_hard_bytes: 256 * 1024 * 1024,
+            replication_transfer_memory_hard_bytes: 192 * 1024 * 1024,
+            replication_transfer_max_concurrent_requests: 16,
             replication_install: ReplicationInstallConfig::default(),
             #[cfg(feature = "fault-injection")]
             wal_faults: None,
@@ -791,6 +795,10 @@ impl Database {
             .validate_child_memory_limit(config.replication_export_memory_hard_bytes)
             .map_err(resource_error)?;
         config
+            .resources
+            .validate_child_memory_limit(config.replication_transfer_memory_hard_bytes)
+            .map_err(resource_error)?;
+        config
             .replication_install
             .validate(&config.resources)
             .map_err(resource_error)?;
@@ -808,6 +816,20 @@ impl Database {
             return Err(Error::InvalidInput(
                 "replication control memory cannot hold one atomic source or retention update"
                     .into(),
+            ));
+        }
+        let replication_transfer_required =
+            replication::minimum_transfer_memory_bytes(config.replication)
+                .map_err(resource_error)?;
+        if config.replication_transfer_memory_hard_bytes < replication_transfer_required {
+            return Err(Error::InvalidInput(
+                "replication transfer memory cannot hold one maximum manifest or encoded page"
+                    .into(),
+            ));
+        }
+        if !(1..=1_024).contains(&config.replication_transfer_max_concurrent_requests) {
+            return Err(Error::InvalidInput(
+                "replication transfer concurrency must be between 1 and 1024".into(),
             ));
         }
         config

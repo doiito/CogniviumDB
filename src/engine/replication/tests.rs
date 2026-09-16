@@ -140,6 +140,122 @@ fn source_exports_contiguous_packages_and_resumes_after_restart() {
 }
 
 #[test]
+fn governed_transfer_returns_exact_manifest_and_page_until_last_owner_drops() {
+    let root = persistent_directory();
+    let backup_parent = persistent_directory();
+    let backup = backup_parent.path().join("transfer-seed");
+    let database = Database::open(DatabaseConfig::new(root.path())).unwrap();
+    database
+        .ingest("tenant-a", "seed", super::super::tests::input())
+        .unwrap();
+    database.backup(&backup).unwrap();
+    let initial = database
+        .enable_replication_source(enable_request(backup))
+        .unwrap();
+    database
+        .ingest("tenant-a", "next", super::super::tests::input())
+        .unwrap();
+    let batch = database
+        .export_replication_package(export_through(None), deadline())
+        .unwrap()
+        .unwrap();
+
+    let manifest = database
+        .replication_next_package_transfer(initial.exported_head)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<ReplicationBatch>(&manifest.bytes).unwrap(),
+        batch
+    );
+    assert_eq!(manifest.package_digest, batch.package_digest);
+    let manifest_clone = manifest.bytes.clone();
+    assert!(database.replication_transfer_memory_usage().used > 0);
+    assert_eq!(database.replication_transfer_active_requests(), 1);
+    drop(manifest);
+    assert!(database.replication_transfer_memory_usage().used > 0);
+    drop(manifest_clone);
+    assert_eq!(database.replication_transfer_memory_usage().used, 0);
+    assert_eq!(database.replication_transfer_active_requests(), 0);
+
+    let page = database
+        .replication_page_transfer(batch.package_digest.clone(), 0)
+        .unwrap();
+    let descriptor = &batch.pages[0];
+    let payload = std::fs::read(
+        root.path()
+            .join(REPLICATION_DIRECTORY)
+            .join("packages")
+            .join(format!("p-{}", batch.package_digest.value))
+            .join("PAYLOAD.bin"),
+    )
+    .unwrap();
+    let start = descriptor.encoded_offset as usize;
+    let end = start + descriptor.encoded_bytes as usize;
+    assert_eq!(page.bytes.as_ref(), &payload[start..end]);
+    let page_clone = page.bytes.clone();
+    drop(page);
+    assert!(database.replication_transfer_memory_usage().used > 0);
+    drop(page_clone);
+    assert_eq!(database.replication_transfer_memory_usage().used, 0);
+    assert_eq!(database.replication_transfer_active_requests(), 0);
+}
+
+#[test]
+fn transfer_concurrency_is_held_by_body_owner_and_retries_after_drop() {
+    let root = persistent_directory();
+    let backup_parent = persistent_directory();
+    let backup = backup_parent.path().join("transfer-concurrency-seed");
+    let mut config = DatabaseConfig::new(root.path());
+    config.replication_transfer_max_concurrent_requests = 1;
+    let database = Database::open(config).unwrap();
+    database
+        .ingest("tenant-a", "seed", super::super::tests::input())
+        .unwrap();
+    database.backup(&backup).unwrap();
+    let initial = database
+        .enable_replication_source(enable_request(backup))
+        .unwrap();
+    database
+        .ingest("tenant-a", "next", super::super::tests::input())
+        .unwrap();
+    database
+        .export_replication_package(export_through(None), deadline())
+        .unwrap()
+        .unwrap();
+    let held = database
+        .replication_next_package_transfer(initial.exported_head)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        database.replication_next_package_transfer(initial.exported_head),
+        Err(Error::Backpressure { ref code, .. })
+            if code == "REPLICATION_TRANSFER_CONCURRENCY"
+    ));
+    drop(held);
+    assert!(
+        database
+            .replication_next_package_transfer(initial.exported_head)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn transfer_memory_one_byte_short_is_rejected_before_directory_mutation() {
+    let parent = persistent_directory();
+    let root = parent.path().join("transfer-memory-rejected");
+    let mut config = DatabaseConfig::new(&root);
+    let required = minimum_transfer_memory_bytes(config.replication).unwrap();
+    config.replication_transfer_memory_hard_bytes = required - 1;
+    assert!(matches!(
+        Database::open(config),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(!root.exists());
+}
+
+#[test]
 fn required_replica_acknowledgements_bound_reclamation_across_restart_and_restore() {
     let root = persistent_directory();
     let backup_parent = persistent_directory();

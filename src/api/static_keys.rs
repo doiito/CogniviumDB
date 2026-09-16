@@ -14,7 +14,7 @@ const MAX_ENTRIES: usize = 4_096;
 const MAX_KEY_BYTES: usize = 512;
 const MAX_ID_BYTES: usize = 128;
 const LEGACY_OWNER_CAPABILITIES: u64 = (1_u64 << 24) - 1;
-const ALL_CAPABILITIES: u64 = (1_u64 << 26) - 1;
+const ALL_CAPABILITIES: u64 = (1_u64 << 27) - 1;
 
 #[derive(Clone)]
 pub struct ApiKeys {
@@ -460,6 +460,7 @@ fn parse_roles(value: &str) -> Result<u64, Error> {
                     | Action::IndexManage.bit()
             }
             "deletion_governor" => Action::DeletionGovern.bit(),
+            "replica" => Action::ReplicationRead.bit(),
             "owner" => ALL_CAPABILITIES,
             _ => return Err(invalid("unknown API key role")),
         };
@@ -780,6 +781,31 @@ mod tests {
             assert!(keys.authorize(key, &request, current_time_millis()).is_ok());
         }
         for key in [b"legacy-owner".as_slice(), b"operator-key".as_slice()] {
+            assert_eq!(
+                keys.authorize(key, &request, current_time_millis())
+                    .unwrap_err()
+                    .reason,
+                DenialReason::CapabilityDenied
+            );
+        }
+    }
+
+    #[test]
+    fn replication_read_is_replica_or_explicit_and_not_a_legacy_capability() {
+        let keys = ApiKeys::parse(
+            "legacy-owner=tenant-a,reader-key=tenant-a|roles=reader,writer-key=tenant-a|roles=writer,operator-key=tenant-a|roles=operator,replica-key=tenant-a|roles=replica,explicit-key=tenant-a|allow=replication.read",
+        )
+        .unwrap();
+        let request = context(Action::ReplicationRead);
+        for key in [b"replica-key".as_slice(), b"explicit-key".as_slice()] {
+            assert!(keys.authorize(key, &request, current_time_millis()).is_ok());
+        }
+        for key in [
+            b"legacy-owner".as_slice(),
+            b"reader-key".as_slice(),
+            b"writer-key".as_slice(),
+            b"operator-key".as_slice(),
+        ] {
             assert_eq!(
                 keys.authorize(key, &request, current_time_millis())
                     .unwrap_err()

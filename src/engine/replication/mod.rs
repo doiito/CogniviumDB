@@ -23,6 +23,7 @@ mod retention_ops;
 mod serialization;
 #[cfg(test)]
 mod tests;
+mod transfer;
 mod wal_export;
 
 pub use cognivium_replication_local::ReplicationExportEncoding;
@@ -64,7 +65,7 @@ impl Default for ReplicationExportRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ReplicationSourceStatus {
     pub lineage_id: LineageId,
     pub source_id: SourceId,
@@ -96,6 +97,7 @@ pub(super) struct ReplicationRuntime {
     source: RwLock<Option<SourceComponents>>,
     control_memory: SharedMemoryBudget,
     export_memory: SharedMemoryBudget,
+    transfer_memory: transfer::ReplicationTransferMemory,
     config: LocalReplicationConfig,
     root: PathBuf,
     governor: DeviceIoGovernor,
@@ -113,6 +115,14 @@ impl ReplicationRuntime {
         let export_memory = resources
             .memory_pool(config.replication_export_memory_hard_bytes)
             .map_err(replication_error)?;
+        let transfer_memory = transfer::ReplicationTransferMemory::new(
+            resources
+                .memory_pool(config.replication_transfer_memory_hard_bytes)
+                .map_err(replication_error)?,
+            config.replication_transfer_max_concurrent_requests,
+            config.replication.max_manifest_bytes,
+        )
+        .map_err(replication_error)?;
         let root = config.data_dir.join(REPLICATION_DIRECTORY);
         let governor = resources.device_io().clone();
         // A read-only replica must not reconcile, clean or republish source
@@ -162,6 +172,7 @@ impl ReplicationRuntime {
             source: RwLock::new(source),
             control_memory,
             export_memory,
+            transfer_memory,
             config: config.replication,
             root,
             governor,
@@ -257,6 +268,12 @@ impl ReplicationRuntime {
     }
 }
 
+pub(super) fn minimum_transfer_memory_bytes(
+    config: LocalReplicationConfig,
+) -> std::result::Result<usize, StableError> {
+    transfer::minimum_transfer_memory_bytes(config)
+}
+
 pub(super) struct ReplicationBackupView<'a> {
     _operation: MutexGuard<'a, ()>,
     _source: RwLockReadGuard<'a, Option<SourceComponents>>,
@@ -321,6 +338,10 @@ fn not_configured() -> Error {
 fn replication_error(error: StableError) -> Error {
     if error.code == "REPLICA_ALREADY_OPEN" {
         Error::AlreadyOpen(error.message)
+    } else if error.code == "REPLICATION_PACKAGE_MISSING"
+        || error.code == "REPLICATION_PAGE_MISSING"
+    {
+        Error::NotFound
     } else if error.retryable {
         Error::Backpressure {
             code: error.code,

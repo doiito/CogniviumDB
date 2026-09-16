@@ -168,6 +168,10 @@ mod cli_tests {
             "234881024",
             "--query-wire-memory-bytes",
             "218103808",
+            "--replication-transfer-memory-bytes",
+            "201326592",
+            "--replication-transfer-max-concurrent-requests",
+            "7",
             "--page-codec-session-memory-bytes",
             "402653184",
             "--index-artifact-load-memory-bytes",
@@ -242,6 +246,8 @@ mod cli_tests {
         );
         assert_eq!(config.wal.capacity_emergency_reserve_bytes, 536_870_912);
         assert_eq!(config.wal.recovery_memory_hard_bytes, 100_663_296);
+        assert_eq!(config.replication_transfer_memory_hard_bytes, 201_326_592);
+        assert_eq!(config.replication_transfer_max_concurrent_requests, 7);
         let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
         assert_eq!(resources.query_result_memory_hard_bytes, 234_881_024);
@@ -581,6 +587,18 @@ struct StorageTuning {
         default_value_t = 256_usize * 1024 * 1024
     )]
     query_wire_memory_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_REPLICATION_TRANSFER_MEMORY_BYTES",
+        default_value_t = 192_usize * 1024 * 1024
+    )]
+    replication_transfer_memory_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_REPLICATION_TRANSFER_MAX_CONCURRENT_REQUESTS",
+        default_value_t = 16
+    )]
+    replication_transfer_max_concurrent_requests: usize,
     #[arg(
         long,
         env = "COGNIVIUM_PAGE_CODEC_SESSION_MEMORY_BYTES",
@@ -1148,6 +1166,9 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.resources.retained_memory_hard_bytes = tuning.process_retained_memory_bytes;
     config.resources.query_result_memory_hard_bytes = tuning.query_result_memory_bytes;
     config.resources.query_wire_memory_hard_bytes = tuning.query_wire_memory_bytes;
+    config.replication_transfer_memory_hard_bytes = tuning.replication_transfer_memory_bytes;
+    config.replication_transfer_max_concurrent_requests =
+        tuning.replication_transfer_max_concurrent_requests;
     config.resources.page_codec_session_hard_bytes = tuning.page_codec_session_memory_bytes;
     config.resources.index_artifact_load_hard_bytes = tuning.index_artifact_load_memory_bytes;
     config.resources.index_provider_memory_hard_bytes = tuning.index_provider_memory_bytes;

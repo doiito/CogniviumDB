@@ -44,10 +44,11 @@ pub enum Action {
     AuditRead,
     DeletionGovern,
     KnowledgeManage,
+    ReplicationRead,
 }
 
 impl Action {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::MetricsRead,
         Self::KnowledgeRead,
         Self::KnowledgeWrite,
@@ -74,6 +75,7 @@ impl Action {
         Self::AuditRead,
         Self::DeletionGovern,
         Self::KnowledgeManage,
+        Self::ReplicationRead,
     ];
 
     pub const fn bit(self) -> u64 {
@@ -108,6 +110,7 @@ impl Action {
             Self::AuditRead => "audit.read",
             Self::DeletionGovern => "deletion.govern",
             Self::KnowledgeManage => "knowledge.manage",
+            Self::ReplicationRead => "replication.read",
         }
     }
 
@@ -127,6 +130,7 @@ impl Action {
             Self::IndexRead | Self::IndexManage => "index",
             Self::AuditRead => "audit",
             Self::DeletionGovern => "deletion",
+            Self::ReplicationRead => "replication",
         }
     }
 
@@ -468,6 +472,7 @@ action_extractor!(RetrievalExecute, RetrievalExecute);
 action_extractor!(IndexRead, IndexRead);
 action_extractor!(IndexManage, IndexManage);
 action_extractor!(AuditRead, AuditRead);
+action_extractor!(ReplicationRead, ReplicationRead);
 
 #[derive(Debug, Clone)]
 pub(crate) struct DeletionGovern {

@@ -95,9 +95,11 @@ COGNIVIUM_ACCESS_MODE=read-only-replica \
 `replica-seed` 要求目标不存在，拒绝源/目标嵌套，并复用备份的容量准入、顺序复制、写后回读与完成标记协议。
 Rust Engine API另提供显式source启用、固定WAL范围的canonical package导出、耐久来源进度与重启续传；package可显式选择Raw、adaptive
 LZ4 fast或adaptive Zstandard level 1并逐页安全回退Raw，encoded BLAKE3与decoded CRC/record coverage分层验证，默认仍为Raw；启用后的物理备份携带来源控制
-文件和最后package恢复锚，并已提供从强验证备份建立受管初始generation及以根级lease、不可写数据库锁打开CURRENT的接口。不要把仍由主库
+文件和最后package恢复锚，并已提供从强验证备份建立受管初始generation及以根级lease、不可写数据库锁打开CURRENT的接口。来源服务还提供由独立
+`replication.read` capability保护的status、精确next manifest与单页HTTP分发；manifest/page响应拥有独立硬内存与并发额度，额度持续到响应最后一个
+owner释放，未知包/页失败关闭，下载成功不产生副本确认。不要把仍由主库
 写入的目录直接交给副本进程；Engine API还提供停服安装入口：先冻结连续package与资源计划，再在容量预准入的私有staging中顺序clone、
-canonical WAL批量追加、正常恢复、完整逻辑/物理复核，并以新不可变generation原子推进CURRENT。当前服务命令尚不包含package网络分发、
+canonical WAL批量追加、正常恢复、完整逻辑/物理复核，并以新不可变generation原子推进CURRENT。当前服务命令尚不包含可恢复HTTP镜像客户端、
 安装CLI、在线切换或主从提升，连续复制仍是Partial。格式、资源与HDD门禁见[ADR-0214](docs/adr/0214-versioned-replication-page-codecs.md)，
 精确完成边界见[连续复制验证记录](docs/CONTINUOUS_REPLICATION_VERIFICATION.md)。
 

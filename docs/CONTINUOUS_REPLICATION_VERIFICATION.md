@@ -135,11 +135,17 @@ revision、installed head与package digest；中间head必须从完整验证的�
 继续摘要链。term/source变化保留必需集合但清空旧确认。retention create/replace的11边界已各通过error、panic与独立`exit(86)`，共33项；
 package回收的rename、首次目录sync、remove与二次目录sync四边界也通过相同三类故障，共12项，重开协调后锚始终完整且无私有GC残留。
 
+ADR-0216现完成来源服务端分发切片。新增`replication.read` capability与`replica`角色，legacy owner、reader、writer、operator均不继承；三个只读入口提供
+source status、精确next manifest和单个encoded page。manifest采用两遍计数后固定buffer编码，page按已验证descriptor一次positioned read；独立
+transfer内存和并发permit均由响应`Bytes`最后一个owner持有。测试覆盖鉴权先于非法path解析、显式allow/replica正向、精确manifest/page字节、
+204、未知package 404、额度少1 B启动拒绝、body clone持有及最后owner归零。守护进程以
+`COGNIVIUM_REPLICATION_TRANSFER_MEMORY_BYTES`与`COGNIVIUM_REPLICATION_TRANSFER_MAX_CONCURRENT_REQUESTS`显式配置。下载不产生ADR-0215确认。
+
 ## 未完成
 
 已完成协议API、来源状态机、本地耐久控制存储、v1三codec package、本地不可变spool、单遍自适应导出器、底层固定WAL范围访问器、
-Engine canonical package来源导出、receiver停服generation安装E2E，以及受必需副本全员确认约束的package回收。仍未完成网络/HTTP/CLI
-分发、在线切换、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
+Engine canonical package来源导出、receiver停服generation安装E2E、受必需副本全员确认约束的package回收，以及受独立授权/内存/并发治理的
+HTTP来源分发。仍未完成可恢复HTTP镜像客户端/CLI、在线切换、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
 buffer额度不能冒充完整进程峰值上限。可选压缩已经实现但默认保持Raw；默认切换、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、
 持久物理介质、CPU与wall组合门禁证明收益后才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
 [ADR-0213](adr/0213-offline-replica-generation-installer.md)；installer功能路径、source控制文件与generation原子发布矩阵已经落地，但

@@ -303,6 +303,23 @@ impl LocalPackageStore {
         }
         Ok(batches)
     }
+
+    /// Loads and validates an immutable package manifest without reading its payload.
+    pub fn manifest(&self, package: &Digest) -> Result<ReplicationBatch> {
+        validate_digest(package)?;
+        let directory = self.packages.join(package_name(package));
+        metadata_result_operation(&self.governor, self.context, || match fs::symlink_metadata(
+            &directory,
+        ) {
+            Ok(_) => Ok(()),
+            Err(value) if value.kind() == std::io::ErrorKind::NotFound => Err(error(
+                "REPLICATION_PACKAGE_MISSING",
+                "replication package is absent",
+            )),
+            Err(value) => Err(crate::io_error(value)),
+        })?;
+        self.load_manifest(&directory, Some(package))
+    }
 }
 
 impl PackageSource for LocalPackageStore {
