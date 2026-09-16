@@ -69,6 +69,72 @@ fn local_store_streams_verifies_reopens_and_republishes_idempotently() {
 }
 
 #[test]
+fn governed_package_reader_verifies_streams_and_preserves_callback_errors() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let package = fixture(11);
+    publish(&store, &package);
+    let required = package
+        .batch
+        .pages
+        .iter()
+        .map(|page| page.encoded_bytes as usize)
+        .max()
+        .unwrap();
+    let memory = SharedMemoryBudget::new(required);
+    let mut records = Vec::new();
+    let receipt = visit_verified_raw_package(
+        &store,
+        &package.batch,
+        &memory,
+        test_deadline(),
+        |sequence, payload| {
+            records.push((sequence, payload.to_vec()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        receipt,
+        VerifiedPackageReceipt {
+            first_commit_seq: 11,
+            last_commit_seq: 13,
+            record_count: 3,
+            encoded_bytes: package.batch.payload_bytes,
+        }
+    );
+    assert_eq!(
+        records,
+        vec![
+            (11, b"alpha".to_vec()),
+            (12, b"beta".to_vec()),
+            (13, b"gamma".to_vec())
+        ]
+    );
+    assert_eq!(memory.usage().used, 0);
+
+    let short = SharedMemoryBudget::new(required - 1);
+    assert_eq!(
+        visit_verified_raw_package(&store, &package.batch, &short, test_deadline(), |_, _| Ok(
+            ()
+        ),)
+        .unwrap_err()
+        .code,
+        "MEMORY_BUDGET_EXCEEDED"
+    );
+    assert_eq!(short.usage().used, 0);
+
+    let callback_error = cognivium_common::StableError::new("CALLBACK_SENTINEL", "stop");
+    let observed =
+        visit_verified_raw_package(&store, &package.batch, &memory, test_deadline(), |_, _| {
+            Err(callback_error.clone())
+        })
+        .unwrap_err();
+    assert_eq!(observed.code, "CALLBACK_SENTINEL");
+    assert_eq!(memory.usage().used, 0);
+}
+
+#[test]
 fn corruption_and_incomplete_publication_fail_closed() {
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let store = open_store(root.path(), test_config());

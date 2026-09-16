@@ -8,6 +8,7 @@ mod export;
 mod format;
 mod generation_manifest;
 mod io;
+mod package_reader;
 mod publication;
 mod receiver_control;
 mod store;
@@ -23,6 +24,7 @@ pub use generation_manifest::{
     DATABASE_PREFIX, GENERATION_FORMAT_VERSION, GenerationFile, MAX_GENERATION_FILES,
     MAX_GENERATION_PATH_BYTES, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
 };
+pub use package_reader::{VerifiedPackageReceipt, visit_verified_raw_package};
 pub use receiver_control::{LocalReceiverControl, ReceiverStateHandle};
 pub use store::{LocalPackageStore, LocalReplicationConfig};
 
