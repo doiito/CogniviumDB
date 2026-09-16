@@ -241,11 +241,13 @@ root必须已存在，report父目录必须已存在且与root同一filesystem�
 ```bash
 COGNIVIUM_REPLICATION_HDD_X86_64_REPORT=/evidence/x86/component.json \
 COGNIVIUM_REPLICATION_HDD_ARM64_REPORT=/evidence/arm64/component.json \
+COGNIVIUM_REPLICATION_HDD_X86_TO_ARM64_RECEIPT=/evidence/arm64/consumed-x86.json \
+COGNIVIUM_REPLICATION_HDD_ARM64_TO_X86_RECEIPT=/evidence/x86/consumed-arm64.json \
 COGNIVIUM_REPLICATION_HDD_AGGREGATE_REPORT=/evidence/aggregate.json \
 ./scripts/certify-replication-resumable-hdd.sh
 ```
 
-聚合成功只表示两个原生物理HDD组件及确定性package矩阵一致；输出会保持`production_hdd_certified=false`并列出尚缺的双向制品消费、warm/cold、
+聚合成功表示两个原生物理HDD组件、确定性package矩阵及双向制品消费一致；输出仍保持`production_hdd_certified=false`并列出尚缺的warm/cold、
 query/checkpoint干扰和部署SLO。不得手工删除这些剩余项或将组件通过改名为生产认证。
 
 跨架构制品必须先在producer的持久盘新路径生成，再把fixture目录和control原样复制到另一架构：

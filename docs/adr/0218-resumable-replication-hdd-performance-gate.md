@@ -31,7 +31,9 @@ fixture中的中断状态必须使用生产ledger编码和正常drop形成，不
 任一未知文件、symlink、前缀页数漂移、已发布payload损坏、ledger损坏、codec不可用或回执覆盖都失败关闭。
 
 实现状态：第8步已实现独立producer/consumer fixture、Raw/LZ4/Zstandard确定性页、已发布package验证、真实中断ledger续传、树摘要、clean revision与
-target/kernel/Rust-host原生身份检查，以及create-new消费回执；同架构测试已完整执行生产store、decoder和ledger状态机。双向原生回执接入聚合器仍待完成。
+target/kernel/Rust-host原生身份检查，以及create-new消费回执；同架构测试已完整执行生产store、decoder和ledger状态机。
+第9步已将两向回执纳入聚合：只接受x86-64→ARM64和ARM64→x86-64、同组件clean revision、两个不同fixture树、有效树/package摘要及非零恢复守恒；通过后
+仅移除artifact-consumption缺口，warm/cold、三类干扰和SLO三项仍使生产认证保持false。
 
 ## 背景与问题
 

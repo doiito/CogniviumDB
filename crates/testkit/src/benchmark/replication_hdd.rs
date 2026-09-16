@@ -8,6 +8,10 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 const MAX_REPORT_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_RECEIPT_BYTES: u64 = 2 * 1024 * 1024;
+const INTERCHANGE_PREFIX_PAGES: u64 = 3;
+const INTERCHANGE_RESUMED_PAGES: u64 = 3;
+const INTERCHANGE_RECORDS_PER_PACKAGE: u64 = 6;
 const MIN_SAMPLES: usize = 30;
 const MIN_DECODED_PACKAGE_BYTES: u64 = 1024 * 1024 * 1024;
 const PAGE_BYTES: [u64; 6] = [16_384, 65_536, 262_144, 1_048_576, 4_194_304, 16_777_216];
@@ -34,6 +38,16 @@ pub struct ComponentEvidence {
     packages: BTreeMap<String, Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterchangeReceiptEvidence {
+    pub source_revision: String,
+    pub producer_architecture: String,
+    pub consumer_architecture: String,
+    pub fixture_tree_digest: Value,
+    pub complete_package_digest: Value,
+    pub interrupted_package_digest: Value,
+}
+
 pub fn read_component(path: &Path, expected_architecture: &str) -> io::Result<ComponentEvidence> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > MAX_REPORT_BYTES
@@ -44,6 +58,61 @@ pub fn read_component(path: &Path, expected_architecture: &str) -> io::Result<Co
     let report_digest = blake3::hash(&bytes).to_hex().to_string();
     let report: Value = serde_json::from_slice(&bytes).map_err(invalid)?;
     validate_component(&report, expected_architecture, report_digest)
+}
+
+pub fn read_interchange_receipt(path: &Path) -> io::Result<InterchangeReceiptEvidence> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() > MAX_RECEIPT_BYTES
+    {
+        return Err(invalid(
+            "interchange receipt must be a bounded regular file",
+        ));
+    }
+    let receipt: Value = serde_json::from_slice(&fs::read(path)?).map_err(invalid)?;
+    if require_u64(&receipt, "schema_version")? != 1
+        || require_string(&receipt, "gate")? != "replication_native_artifact_consumption"
+        || require_string(&receipt, "status")? != "consumed_and_resumed"
+        || require_u64(&receipt, "verified_prefix_pages")? != INTERCHANGE_PREFIX_PAGES
+        || require_u64(&receipt, "resumed_pages")? != INTERCHANGE_RESUMED_PAGES
+        || require_u64(&receipt, "resumed_encoded_bytes")? == 0
+        || require_u64(&receipt, "complete_records")? != INTERCHANGE_RECORDS_PER_PACKAGE
+        || require_u64(&receipt, "interrupted_records")? != INTERCHANGE_RECORDS_PER_PACKAGE
+    {
+        return Err(invalid(
+            "interchange receipt identity or coverage is invalid",
+        ));
+    }
+    let source_revision = require_string(&receipt, "source_revision")?.to_owned();
+    validate_revision(&source_revision)?;
+    let fixture_tree_digest = field(&receipt, "input_fixture_tree_digest")?.clone();
+    let complete_package_digest = field(&receipt, "complete_package_digest")?.clone();
+    let interrupted_package_digest = field(&receipt, "interrupted_package_digest")?.clone();
+    validate_digest(&fixture_tree_digest)?;
+    validate_digest(&complete_package_digest)?;
+    validate_digest(&interrupted_package_digest)?;
+    if complete_package_digest == interrupted_package_digest {
+        return Err(invalid(
+            "interchange receipt package digests must be distinct",
+        ));
+    }
+    let producer_architecture = require_string(&receipt, "producer_architecture")?.to_owned();
+    let consumer_architecture = require_string(&receipt, "consumer_architecture")?.to_owned();
+    if !matches!(producer_architecture.as_str(), "x86-64" | "arm64")
+        || !matches!(consumer_architecture.as_str(), "x86-64" | "arm64")
+        || producer_architecture == consumer_architecture
+    {
+        return Err(invalid("interchange receipt architectures are invalid"));
+    }
+    Ok(InterchangeReceiptEvidence {
+        source_revision,
+        producer_architecture,
+        consumer_architecture,
+        fixture_tree_digest,
+        complete_package_digest,
+        interrupted_package_digest,
+    })
 }
 
 pub fn aggregate_components(
@@ -87,6 +156,54 @@ pub fn aggregate_components(
             "configured deployment SLO threshold evaluation"
         ]
     }))
+}
+
+pub fn aggregate_components_with_interchange(
+    x86: &ComponentEvidence,
+    arm64: &ComponentEvidence,
+    x86_to_arm64: &InterchangeReceiptEvidence,
+    arm64_to_x86: &InterchangeReceiptEvidence,
+) -> io::Result<Value> {
+    let mut aggregate = aggregate_components(x86, arm64)?;
+    validate_direction(x86_to_arm64, "x86-64", "arm64", &x86.source_revision)?;
+    validate_direction(arm64_to_x86, "arm64", "x86-64", &x86.source_revision)?;
+    if x86_to_arm64.fixture_tree_digest == arm64_to_x86.fixture_tree_digest {
+        return Err(invalid("interchange directions reused one fixture tree"));
+    }
+    aggregate["artifact_interchange"] = json!({
+        "status":"bidirectional_consumption_passed",
+        "x86_64_to_arm64":receipt_summary(x86_to_arm64),
+        "arm64_to_x86_64":receipt_summary(arm64_to_x86),
+    });
+    aggregate["remaining_gates"] = json!([
+        "separate controlled warm and cold cache reports",
+        "idle QD1, foreground query-read and checkpoint-write interference reports",
+        "configured deployment SLO threshold evaluation"
+    ]);
+    Ok(aggregate)
+}
+
+fn validate_direction(
+    receipt: &InterchangeReceiptEvidence,
+    producer: &str,
+    consumer: &str,
+    source_revision: &str,
+) -> io::Result<()> {
+    if receipt.producer_architecture != producer
+        || receipt.consumer_architecture != consumer
+        || receipt.source_revision != source_revision
+    {
+        return Err(invalid("interchange direction or source revision differs"));
+    }
+    Ok(())
+}
+
+fn receipt_summary(receipt: &InterchangeReceiptEvidence) -> Value {
+    json!({
+        "fixture_tree_digest":receipt.fixture_tree_digest,
+        "complete_package_digest":receipt.complete_package_digest,
+        "interrupted_package_digest":receipt.interrupted_package_digest,
+    })
 }
 
 fn validate_component(
@@ -205,10 +322,7 @@ fn validate_component(
         validate_summary(case, samples_per_case)?;
     }
     let source_revision = require_string(report, "source_revision")?.to_owned();
-    if source_revision.len() != 40 || !source_revision.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(invalid("component source revision is not a full Git SHA-1"));
-    }
+    validate_revision(&source_revision)?;
     let mut matrix_hasher = blake3::Hasher::new();
     for (key, digest) in &packages {
         matrix_hasher.update(key.as_bytes());
@@ -251,6 +365,19 @@ fn validate_digest(value: &Value) -> io::Result<()> {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
         return Err(invalid("component package digest is invalid"));
+    }
+    Ok(())
+}
+
+fn validate_revision(value: &str) -> io::Result<()> {
+    if value.len() != 40
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(invalid(
+            "component source revision is not a lowercase full Git SHA-1",
+        ));
     }
     Ok(())
 }
@@ -322,6 +449,7 @@ fn invalid(error: impl ToString) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::tempdir;
 
     #[test]
     fn complete_dual_native_matrix_passes_only_component_scope() {
@@ -332,6 +460,15 @@ mod tests {
         assert_eq!(aggregate["production_hdd_certified"], false);
         assert_eq!(aggregate["case_count_per_architecture"], 63);
         assert_eq!(aggregate["remaining_gates"].as_array().unwrap().len(), 4);
+        let x86_to_arm = receipt("x86-64", "arm64", b'x');
+        let arm_to_x86 = receipt("arm64", "x86-64", b'y');
+        let aggregate =
+            aggregate_components_with_interchange(&x86, &arm, &x86_to_arm, &arm_to_x86).unwrap();
+        assert_eq!(
+            aggregate["artifact_interchange"]["status"],
+            "bidirectional_consumption_passed"
+        );
+        assert_eq!(aggregate["remaining_gates"].as_array().unwrap().len(), 3);
     }
 
     #[test]
@@ -352,6 +489,37 @@ mod tests {
         arm_report["cases"][0]["raw_samples"][0]["package_digest"]["value"] = json!("b".repeat(64));
         let arm = validate_component(&arm_report, "arm64", "arm".into()).unwrap();
         assert!(aggregate_components(&x86, &arm).is_err());
+
+        let wrong_direction = receipt("arm64", "x86-64", b'x');
+        let reverse = receipt("arm64", "x86-64", b'y');
+        assert!(
+            aggregate_components_with_interchange(&x86, &arm, &wrong_direction, &reverse).is_err()
+        );
+    }
+
+    #[test]
+    fn interchange_receipt_file_is_strict_and_symlink_safe() {
+        let directory = tempdir().unwrap();
+        let receipt_path = directory.path().join("receipt.json");
+        let value = receipt_value("x86-64", "arm64", b'x');
+        fs::write(&receipt_path, serde_json::to_vec(&value).unwrap()).unwrap();
+
+        let receipt = read_interchange_receipt(&receipt_path).unwrap();
+        assert_eq!(receipt.producer_architecture, "x86-64");
+        assert_eq!(receipt.consumer_architecture, "arm64");
+
+        let invalid_path = directory.path().join("invalid.json");
+        let mut invalid_value = value;
+        invalid_value["resumed_pages"] = json!(0);
+        fs::write(&invalid_path, serde_json::to_vec(&invalid_value).unwrap()).unwrap();
+        assert!(read_interchange_receipt(&invalid_path).is_err());
+
+        #[cfg(unix)]
+        {
+            let symlink_path = directory.path().join("receipt-link.json");
+            std::os::unix::fs::symlink(&receipt_path, &symlink_path).unwrap();
+            assert!(read_interchange_receipt(&symlink_path).is_err());
+        }
     }
 
     fn fixture(architecture: &str) -> Value {
@@ -421,6 +589,46 @@ mod tests {
             "samples_per_case":MIN_SAMPLES,
             "decoded_package_bytes":MIN_DECODED_PACKAGE_BYTES,
             "cases":cases,
+        })
+    }
+
+    fn receipt(
+        producer_architecture: &str,
+        consumer_architecture: &str,
+        tree_seed: u8,
+    ) -> InterchangeReceiptEvidence {
+        let digest = |seed| json!({"algorithm":"blake3", "value":blake3::hash(&[seed]).to_hex().to_string()});
+        InterchangeReceiptEvidence {
+            source_revision: "a".repeat(40),
+            producer_architecture: producer_architecture.into(),
+            consumer_architecture: consumer_architecture.into(),
+            fixture_tree_digest: digest(tree_seed),
+            complete_package_digest: digest(tree_seed.wrapping_add(1)),
+            interrupted_package_digest: digest(tree_seed.wrapping_add(2)),
+        }
+    }
+
+    fn receipt_value(
+        producer_architecture: &str,
+        consumer_architecture: &str,
+        tree_seed: u8,
+    ) -> Value {
+        let receipt = receipt(producer_architecture, consumer_architecture, tree_seed);
+        json!({
+            "schema_version": 1,
+            "gate": "replication_native_artifact_consumption",
+            "status": "consumed_and_resumed",
+            "source_revision": receipt.source_revision,
+            "producer_architecture": receipt.producer_architecture,
+            "consumer_architecture": receipt.consumer_architecture,
+            "input_fixture_tree_digest": receipt.fixture_tree_digest,
+            "complete_package_digest": receipt.complete_package_digest,
+            "interrupted_package_digest": receipt.interrupted_package_digest,
+            "verified_prefix_pages": 3,
+            "resumed_pages": 3,
+            "resumed_encoded_bytes": 4096,
+            "complete_records": 6,
+            "interrupted_records": 6,
         })
     }
 }

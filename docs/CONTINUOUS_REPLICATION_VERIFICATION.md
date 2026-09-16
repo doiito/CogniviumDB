@@ -136,7 +136,11 @@ symlink/非普通文件，严格检查schema、benchmark identity、clean revisi
 生产resumable writer持久化另一个六页package的前三页后正常drop，控制清单绑定clean revision、target/kernel/Rust host原生身份、两个manifest和fixture
 树BLAKE3；页recipe轮换Raw、LZ4与Zstandard。consumer先验证完整package并逐record对比确定性oracle，再从对端真实ledger读出三页前缀，只写后三页、发布并
 再次全量访问；receipt绑定输入树、双package digest、前缀、恢复页数与bytes。普通CI同架构往返已通过，复制后单字节损坏和新增symlink均在store打开前失败；
-真正x86-64↔ARM64两向运行及回执聚合仍是开放硬门禁。
+真正x86-64↔ARM64两向运行仍是开放硬门禁；回执聚合实现已经完成，但没有真实双原生证据时不会通过。
+
+第9实现步扩展聚合器，要求同时输入两份组件和两份方向互补的消费回执。回执限制2 MiB且必须为非symlink普通文件，严格验证schema/status、同一clean revision、
+producer/consumer方向、非零前缀/恢复页/bytes/records及三个BLAKE3摘要；两个方向禁止复用同一fixture树。完整合成两向证据通过后只移除artifact缺口，
+方向错误仍失败，输出剩余门禁从四项降为warm/cold、干扰和SLO三项，`production_hdd_certified`继续为false。
 
 ## 固定WAL范围基础
 
