@@ -19,7 +19,9 @@ use cognivium_resource_governor::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ReplicationBackupFile, bounded_json, capacity, corrupt, error, io,
+    ReplicationBackupFile, bounded_json, capacity, corrupt, error,
+    faults::{SourceFaultPoint, SourceHooks},
+    io,
     store::LocalReplicationConfig,
 };
 
@@ -60,6 +62,7 @@ struct ControlStorage {
     context: IoContext,
     config: LocalReplicationConfig,
     memory: SharedMemoryBudget,
+    hooks: SourceHooks,
 }
 
 #[derive(Debug, Clone)]
@@ -89,7 +92,37 @@ impl LocalSourceControl {
         memory: SharedMemoryBudget,
         seed: ReplicationSeed,
     ) -> Result<Self> {
-        let storage = ControlStorage::open(root, governor, config, memory)?;
+        Self::initialize_with_hooks(root, governor, config, memory, seed, SourceHooks::default())
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn initialize_with_faults(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        memory: SharedMemoryBudget,
+        seed: ReplicationSeed,
+        controller: crate::SourceFaultController,
+    ) -> Result<Self> {
+        Self::initialize_with_hooks(
+            root,
+            governor,
+            config,
+            memory,
+            seed,
+            SourceHooks { controller },
+        )
+    }
+
+    fn initialize_with_hooks(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        memory: SharedMemoryBudget,
+        seed: ReplicationSeed,
+        hooks: SourceHooks,
+    ) -> Result<Self> {
+        let storage = ControlStorage::open(root, governor, config, memory, hooks)?;
         let expected = ReplicationSourceState::from_seed(seed)?;
         let handle = if storage.source_exists()? {
             let installed = storage.load_handle()?;
@@ -116,7 +149,28 @@ impl LocalSourceControl {
         config: LocalReplicationConfig,
         memory: SharedMemoryBudget,
     ) -> Result<Self> {
-        let storage = ControlStorage::open(root, governor, config, memory)?;
+        Self::open_with_hooks(root, governor, config, memory, SourceHooks::default())
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_faults(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        memory: SharedMemoryBudget,
+        controller: crate::SourceFaultController,
+    ) -> Result<Self> {
+        Self::open_with_hooks(root, governor, config, memory, SourceHooks { controller })
+    }
+
+    fn open_with_hooks(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        memory: SharedMemoryBudget,
+        hooks: SourceHooks,
+    ) -> Result<Self> {
+        let storage = ControlStorage::open(root, governor, config, memory, hooks)?;
         if !storage.source_exists()? {
             storage.remove_stale_temporary()?;
             return Err(error(
@@ -309,6 +363,7 @@ impl ControlStorage {
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
         memory: SharedMemoryBudget,
+        hooks: SourceHooks,
     ) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         let context = IoContext::maintenance();
@@ -320,6 +375,7 @@ impl ControlStorage {
             context,
             config,
             memory,
+            hooks,
         })
     }
 
@@ -375,8 +431,11 @@ impl ControlStorage {
         let temporary = self.root.join(INITIAL_FILE);
         let mut cleanup = PendingFile::new(temporary.clone());
         let mut file = io::create_new_file(&temporary, &self.governor, self.context)?;
+        self.hooks.hit(SourceFaultPoint::InitialCreated)?;
         io::write_bytes(&mut file, &bytes, &self.governor, self.context)?;
+        self.hooks.hit(SourceFaultPoint::InitialWritten)?;
         io::sync_file(&file, &self.governor, self.context)?;
+        self.hooks.hit(SourceFaultPoint::InitialSynced)?;
         drop(file);
         if !io::rename_no_replace(
             &temporary,
@@ -390,7 +449,14 @@ impl ControlStorage {
             ));
         }
         cleanup.installed = true;
+        self.hooks
+            .hit(SourceFaultPoint::InitialRenamed)
+            .map_err(source_publication_uncertain)?;
         io::sync_directory(&self.root, &self.governor, self.context)
+            .map_err(source_publication_uncertain)?;
+        self.hooks
+            .hit(SourceFaultPoint::InitialRootSynced)
+            .map_err(source_publication_uncertain)
     }
 
     fn publish_replace(
@@ -405,10 +471,22 @@ impl ControlStorage {
         let mut cleanup = PendingFile::new(next.clone());
         let mut file = io::create_new_file(&next, &self.governor, self.context)
             .map_err(PublishFailure::stable)?;
+        self.hooks
+            .hit(SourceFaultPoint::NextCreated)
+            .map_err(PublishFailure::stable)?;
         io::write_bytes(&mut file, &bytes, &self.governor, self.context)
             .map_err(PublishFailure::stable)?;
+        self.hooks
+            .hit(SourceFaultPoint::NextWritten)
+            .map_err(PublishFailure::stable)?;
         io::sync_file(&file, &self.governor, self.context).map_err(PublishFailure::stable)?;
+        self.hooks
+            .hit(SourceFaultPoint::NextSynced)
+            .map_err(PublishFailure::stable)?;
         drop(file);
+        self.hooks
+            .hit(SourceFaultPoint::BeforeReplace)
+            .map_err(PublishFailure::stable)?;
         io::rename_replace(
             &next,
             &self.root.join(SOURCE_FILE),
@@ -417,7 +495,13 @@ impl ControlStorage {
         )
         .map_err(PublishFailure::stable)?;
         cleanup.installed = true;
+        self.hooks
+            .hit(SourceFaultPoint::Replaced)
+            .map_err(PublishFailure::uncertain)?;
         io::sync_directory(&self.root, &self.governor, self.context)
+            .map_err(PublishFailure::uncertain)?;
+        self.hooks
+            .hit(SourceFaultPoint::ReplaceRootSynced)
             .map_err(PublishFailure::uncertain)
     }
 
@@ -523,6 +607,13 @@ fn validate_envelope(envelope: &SourceEnvelope) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn source_publication_uncertain(value: StableError) -> StableError {
+    error(
+        "REPLICATION_CONTROL_PUBLICATION_UNCERTAIN",
+        format!("replication source publication requires reopen: {value}"),
+    )
 }
 
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> StableError {

@@ -101,6 +101,11 @@ path = "src/bin/cognivium-replica-generation-probe.rs"
 required-features = ["fault-injection"]
 
 [[bin]]
+name = "cognivium-source-control-probe"
+path = "src/bin/cognivium-source-control-probe.rs"
+required-features = ["fault-injection"]
+
+[[bin]]
 name = "cognivium-bench"
 path = "src/bin/cognivium-bench.rs"
 

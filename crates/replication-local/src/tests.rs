@@ -827,6 +827,125 @@ fn source_control_reconciles_only_verified_contiguous_spool_packages() {
 }
 
 #[test]
+fn source_control_initial_publication_error_and_unwind_reopen_only_absent_or_complete() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        for point in SourceFaultPoint::INITIAL_PUBLICATION {
+            let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+            let store = open_store(root.path(), test_config());
+            let controller = SourceFaultController::default();
+            controller.arm(point, 1, action).unwrap();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                LocalSourceControl::initialize_with_faults(
+                    root.path(),
+                    store.governor.clone(),
+                    test_config(),
+                    SharedMemoryBudget::new(1024 * 1024),
+                    source_seed(),
+                    controller.clone(),
+                )
+            }));
+            match action {
+                FaultAction::Error => assert!(outcome.unwrap().is_err(), "{point:?}"),
+                FaultAction::Panic => assert!(outcome.is_err(), "{point:?}"),
+                FaultAction::Exit => unreachable!("exit is covered by the process probe"),
+            }
+            assert!(controller.was_triggered(), "{point:?} {action:?}");
+
+            let reopened = LocalSourceControl::open(
+                root.path(),
+                store.governor.clone(),
+                test_config(),
+                SharedMemoryBudget::new(1024 * 1024),
+            );
+            if matches!(
+                point,
+                SourceFaultPoint::InitialRenamed | SourceFaultPoint::InitialRootSynced
+            ) {
+                assert_eq!(reopened.unwrap().state().unwrap().exported_head, 10);
+            } else {
+                assert_eq!(reopened.unwrap_err().code, "REPLICATION_NOT_CONFIGURED");
+            }
+            assert!(!root.path().join("SOURCE.init").exists());
+            assert!(!root.path().join("SOURCE.next").exists());
+        }
+    }
+}
+
+#[test]
+fn source_control_replace_error_and_unwind_reopen_old_or_complete_new_then_reconcile() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        for point in SourceFaultPoint::REPLACE_PUBLICATION {
+            let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+            let store = open_store(root.path(), test_config());
+            let controller = SourceFaultController::default();
+            let control = LocalSourceControl::initialize_with_faults(
+                root.path(),
+                store.governor.clone(),
+                test_config(),
+                SharedMemoryBudget::new(1024 * 1024),
+                source_seed(),
+                controller.clone(),
+            )
+            .unwrap();
+            let package = source_fixture(&control.state().unwrap(), 11, 11);
+            publish(&store, &package);
+            controller.arm(point, 1, action).unwrap();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                control
+                    .begin_operation()
+                    .unwrap()
+                    .record_published(&store, &package.batch)
+            }));
+            match action {
+                FaultAction::Error => assert!(outcome.unwrap().is_err(), "{point:?}"),
+                FaultAction::Panic => assert!(outcome.is_err(), "{point:?}"),
+                FaultAction::Exit => unreachable!("exit is covered by the process probe"),
+            }
+            assert!(controller.was_triggered(), "{point:?} {action:?}");
+            if matches!(action, FaultAction::Error)
+                && matches!(
+                    point,
+                    SourceFaultPoint::Replaced | SourceFaultPoint::ReplaceRootSynced
+                )
+            {
+                assert_eq!(
+                    control.state().unwrap_err().code,
+                    "REPLICATION_CONTROL_RECOVERY_REQUIRED"
+                );
+            }
+            drop(control);
+
+            let reopened = LocalSourceControl::open(
+                root.path(),
+                store.governor.clone(),
+                test_config(),
+                SharedMemoryBudget::new(1024 * 1024),
+            )
+            .unwrap();
+            let expected = if matches!(
+                point,
+                SourceFaultPoint::Replaced | SourceFaultPoint::ReplaceRootSynced
+            ) {
+                11
+            } else {
+                10
+            };
+            assert_eq!(
+                reopened.state().unwrap().exported_head,
+                expected,
+                "{point:?}"
+            );
+            assert!(!root.path().join("SOURCE.next").exists());
+            assert_eq!(
+                reopened.reconcile(&store).unwrap(),
+                u64::from(expected == 10)
+            );
+            assert_eq!(reopened.state().unwrap().exported_head, 11);
+        }
+    }
+}
+
+#[test]
 fn receiver_control_is_immutable_digest_bound_and_reopenable() {
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let config = test_config();

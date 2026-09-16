@@ -107,9 +107,13 @@ device governor。source state常驻内存由不可复制reservation绑定到共
 旧/新状态。replace后的directory sync失败会fence当前runtime并要求reopen，不允许以内存旧状态回退磁盘新状态。
 
 控制存储只通过公开`reconcile`推进package head：先验证state已引用的最后package仍存在，再从本地spool逐包执行manifest、payload、页CRC、
-record framing及BLAKE3完整校验，连续性失败不跳过未来包。新增4个本地控制测试覆盖初始化/推进/term/reopen、旧handle内存生命周期、少1 B
-内存与容量前置拒绝、冲突seed、状态digest篡改、无authority临时清理、已发布包补记、重复对账及未来gap拒绝。进程退出与每个sync边界的
-注入矩阵尚未完成，因此不把当前结果表述为控制存储的最终故障认证。
+record framing及BLAKE3完整校验，连续性失败不跳过未来包。本地控制测试覆盖初始化/推进/term/reopen、旧handle内存生命周期、少1 B
+内存与容量前置拒绝、冲突seed、状态digest篡改、无authority临时清理、已发布包补记、重复对账及未来gap拒绝。
+
+ADR-0212故障认证现覆盖initial create/write/file sync/rename/root sync五点和replace create/write/file sync/replace前/replace后/root sync六点。
+每点分别注入I/O错误与unwind，并在独立probe中执行`exit(86)`，合计33个case。初始化重开只得到未配置或完整seed状态；更新重开只得到
+head 10旧状态或head 11新状态，旧状态随后从已完整验证spool确定性reconcile到head 11。replace后的错误使旧runtime返回
+`REPLICATION_CONTROL_RECOVERY_REQUIRED`；所有重开均清理`SOURCE.init`/`SOURCE.next`，默认依赖图不包含fault controller。
 
 Engine现以独立`engine/replication`模块拥有可选source runtime、控制内存池和导出内存池。显式enable先完整验证seed备份及其精确
 Manifest字节摘要，再在固定head下创建source；普通open不会隐式启用。导出请求不能提供lineage/source/term/previous digest，只能限制
@@ -131,8 +135,8 @@ Engine canonical package来源导出，以及receiver停服generation安装E2E�
 确认回收、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
 buffer额度不能冒充完整进程峰值上限。可选压缩已经实现但默认保持Raw；默认切换、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、
 持久物理介质、CPU与wall组合门禁证明收益后才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
-[ADR-0213](adr/0213-offline-replica-generation-installer.md)；installer功能路径以及generation原子发布矩阵已经落地，但source控制文件的完整
-跨进程矩阵、物理HDD规模报告及原生ARM64证据仍是硬门禁，不能把停服异步复制表述为自动高可用。
+[ADR-0213](adr/0213-offline-replica-generation-installer.md)；installer功能路径、source控制文件与generation原子发布矩阵已经落地，但
+物理HDD规模报告及原生ARM64证据仍是硬门禁，不能把停服异步复制表述为自动高可用。
 
 ADR-0213的receiver authority基础已经开始实现：`ReplicationReceiverState`拆为独立协议模块，新增内部一致性验证、单调revision及覆盖
 seed/source/term/head/last digest/revision的domain-separated canonical digest；batch安装与term推进在revision溢出时保持失败原子性。
@@ -193,7 +197,7 @@ unwind或错误后staging均为空、根锁可重新取得、CURRENT仍为head 1
 自身create/sync/rename/CURRENT replace的完整逐点错误、panic及独立进程exit矩阵已按上节关闭。同一E2E现生成三个连续package，先以
 LZ4+Zstandard两包安装head 1→3，重开只读验证后从新CURRENT续装第三个Raw包到head 4；新旧generation保持不可变，最终目标重复安装不
 复制。head 4副本随后执行物理backup，以普通只读数据库入口恢复并完整verify/查询四条Claim，关闭安装后backup/restore门禁。尚未关闭
-source控制文件逐sync跨进程矩阵、真实断电/掉电写缓存、物理HDD规模时延及当前提交原生ARM64证据。
+真实断电/掉电写缓存、物理HDD规模时延及当前提交原生ARM64证据。
 
 ADR-0214进一步闭合复制压缩链路：来源请求显式选择Raw、adaptive LZ4 fast或adaptive Zstandard level 1；共通版本化probe只对候选页启动
 encoder，编码结果必须至少节省5%且严格小于Raw，否则该页确定性回退Raw。package identity继续覆盖encoded字节与codec descriptor，CRC覆盖

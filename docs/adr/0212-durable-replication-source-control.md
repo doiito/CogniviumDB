@@ -1,6 +1,6 @@
 # ADR-0212：可恢复的复制来源身份与导出进度控制面
 
-状态：Accepted for implementation
+状态：Accepted；来源状态、spool对账、备份恢复与完整发布故障矩阵已实现
 
 ## 背景
 
@@ -43,6 +43,12 @@ metadata、sync和目录sync全部经过caller-owned device governor；JSON有�
 
 状态更新容量按allocation unit计费，并持有到父目录sync完成。内存先按最大envelope取得父预算，再分配/解析。任何资源拒绝发生在
 namespace mutation前；所有临时文件通过RAII清理，错误不能改写旧authority。
+
+仅测试构建在首次初始化的temporary create/write/file sync/no-replace rename/root sync五个边界，以及更新的temporary
+create/write/file sync/replace前/replace后/root sync六个边界提供故障控制器。每一点分别执行返回错误、unwind和绕过析构的独立进程
+`exit(86)`。replace之后的错误会fence当前runtime；unwind会毒化writer mutex；二者都禁止同一实例继续使用不确定resident state。
+重开先读取唯一`SOURCE.json` authority，再删除temporary，因此只能观察未配置、完整旧状态或完整新状态。若观察旧状态，已耐久spool包
+随后通过正常reconcile推进，不能靠故障测试旁路状态机。
 
 ### 3. package先行与spool对账
 

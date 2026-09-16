@@ -24,7 +24,9 @@ pub use export::{
     ReplicationExportEncoding,
 };
 #[cfg(any(test, feature = "fault-injection"))]
-pub use faults::{FaultAction, FaultController, FaultPoint};
+pub use faults::{
+    FaultAction, FaultController, FaultPoint, SourceFaultController, SourceFaultPoint,
+};
 pub use format::{
     EncodedRawPage, ReplicationRecord, encode_raw_page, validate_raw_page, visit_raw_page,
 };
