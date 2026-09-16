@@ -5,10 +5,10 @@
 实现状态（2026-09-16）：第1步阶段observer已接入decode/CRC、append、payload sync、ledger encode/create/write/sync/replace、恢复重验、
 最终payload sync/rename和目录sync；关闭路径不读取时钟，observer panic被隔离且不改变存储结果。第2步已交付同mount三arm交替配对工具、
 原始总wall/线程CPU/process I/O/leaf block delta与阶段分位报告；第3步已接入Raw/adaptive LZ4 fast/adaptive Zstandard level 1与低熵/页内50%混合/高熵的
-跨架构确定性矩阵，逐arm记录probe、编码、实际Raw回退、压缩页数和encoded/decoded比。虚拟持久盘smoke验证九个case与全部认证拒绝；干扰、cold-cache、
-双架构聚合仍待实现。第4步将64 MiB最大原子record作为独立默认case shape接入，使用64 MiB+16 B完整frame、至少两页且不拆record；认证关闭该case
+跨架构确定性矩阵，逐arm记录probe、编码、实际Raw回退、压缩页数和encoded/decoded比。虚拟持久盘smoke验证九个case与全部认证拒绝；干扰与cold-cache
+仍待实现。第4步将64 MiB最大原子record作为独立默认case shape接入，使用64 MiB+16 B完整frame、至少两页且不拆record；认证关闭该case
 会fail-closed。第5步已实现六arm轮换，25%/50%/75%保存请求比例和实际verified页；未记账尾页arm在`PagePayloadSynced`注入错误并保留observer，重开证明
-旧ledger页数、截断与单页重传后发布。干扰、cold-cache和双架构报告聚合仍待实现。
+旧ledger页数、截断与单页重传后发布。干扰与cold-cache仍待实现。
 第6步增加单机原生身份门禁：报告同时规范化编译target、`uname -m`内核和`rustc host`，三者只接受x86-64/ARM64别名且必须完全一致；仿真、交叉
 host、未知架构或人工标签不能产生认证组件。双架构报告聚合仍不得由单机字段替代。
 第7步新增共通严格聚合器和opt-in脚本：输入只能是两个有界、非符号链接的schema v2组件，必须分别为原生x86-64/ARM64、同一clean revision、零本地拒绝、
@@ -34,6 +34,9 @@ fixture中的中断状态必须使用生产ledger编码和正常drop形成，不
 target/kernel/Rust-host原生身份检查，以及create-new消费回执；同架构测试已完整执行生产store、decoder和ledger状态机。
 第9步已将两向回执纳入聚合：只接受x86-64→ARM64和ARM64→x86-64、同组件clean revision、两个不同fixture树、有效树/package摘要及非零恢复守恒；通过后
 仅移除artifact-consumption缺口，warm/cold、三类干扰和SLO三项仍使生产认证保持false。
+
+第10步的运行场景与SLO证据契约由[ADR-0219](0219-replication-hdd-operational-slo-certification.md)定义。它要求每架构分别生成
+`warm/cold × idle_qd1/query_read/checkpoint_write`六份报告，并由显式部署SLO逐条求值；自由文本cache声明或合并干扰平均值不再作为完成证据。
 
 ## 背景与问题
 

@@ -77,6 +77,9 @@ ADR-0218新增可恢复复制的物理HDD精细门禁：16 KiB～16 MiB页、三
 
 聚合器已要求两份互补方向回执与组件同revision、不同fixture树、有效package/tree摘要和非零恢复守恒；通过后只将artifact consumption标为完成。当前环境仍未产生真实双原生回执，且warm/cold、三类干扰与SLO未完成，生产认证继续关闭。
 
+ADR-0219冻结下一门禁的模块与证据契约：基础矩阵只负责广度选型，确定性选择清单绑定当前默认与candidate；每个原生架构必须提供
+`warm/cold × idle/query/checkpoint`六份独立报告。warm执行不计时预读强校验，cold要求独占Linux cache控制收据与实际leaf读；query/checkpoint使用真实数据库路径并保存正确性与逐操作延迟。部署方必须提供无默认放行值的版本化SLO，聚合器逐条保存actual/limit后才能决定生产状态。该契约已设计，执行器、cache控制器与最终求值实现仍为Partial。
+
 ## 功能验收
 
 | 需求域 | 状态 | 当前证据 | 下一硬门禁 |

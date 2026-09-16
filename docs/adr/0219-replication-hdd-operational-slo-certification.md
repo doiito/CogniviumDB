@@ -1,0 +1,138 @@
+# ADR-0219：可恢复复制HDD运行场景与部署SLO认证
+
+状态：Accepted；先冻结证据契约，再实现执行器与聚合器
+
+日期：2026-09-17
+
+## 决策
+
+可恢复复制的生产HDD认证由四类相互绑定的证据组成：
+
+1. x86-64与ARM64各自生成的完整基础矩阵，证明页尺寸、codec、熵分布、六条耐久arm与恢复位置；
+2. 两个方向的原生制品消费回执，证明manifest、payload、codec、CRC与真实中断ledger可跨架构消费；
+3. 每个架构六份独立运行场景报告，覆盖`warm`/`cold`与`idle_qd1`/`foreground_query_read`/
+   `checkpoint_write`的笛卡尔积；
+4. 部署方显式提供的版本化SLO策略，由聚合器逐场景求值。
+
+缺任一文件、文件被覆盖、源码revision不同、设备拓扑不同、场景重复、原始样本不足、正确性收据不守恒或任一SLO失败时，聚合结果固定为
+`production_hdd_certified=false`。认证工具不提供可使未知部署自动通过的默认SLO。
+
+## 为什么不扩展一个自由文本字段
+
+基础矩阵当前保存`cache_state`字符串，但字符串只能说明操作者意图，不能证明页缓存状态。把query与checkpoint写成同一个“有干扰”标签也会掩盖HDD读写切换、
+寻道和fsync尾延迟。因此场景身份进入schema枚举与摘要，六个组合分别使用create-new报告；聚合器不接受别名、未知值或混合平均。
+
+基础矩阵仍负责广度选型，运行场景报告负责验证一个明确候选。这样避免用热缓存速度替代冷读，也避免只对空闲吞吐最优的参数作生产裁决。
+
+## 模块边界
+
+实现拆成四个可复用模块，任何单文件达到约3000行前必须继续按职责拆分：
+
+- `testkit::benchmark::replication_hdd`：有界JSON读取、跨架构基础矩阵验证、场景集合验证、SLO求值和最终聚合；不执行数据库工作负载；
+- `replication-local`基准支持：构建确定性package、运行六条复制arm、保存阶段观测和正确性摘要；不控制系统cache，也不伪造查询或checkpoint；
+- 根包HDD场景执行器：创建真实数据库fixture，并发运行复制arm与真实query/checkpoint路径，保存前台工作负载收据；
+- 独占宿主cache控制器：只执行cache准备并输出逐样本收据。它不计算性能结论，失败后不得继续测量。
+
+执行器通过trait接入cache控制与前台负载，使Linux物理机实现、测试替身和未来平台实现共享证据状态机，但认证只允许策略中列出的生产实现标识。
+
+## 候选选择清单
+
+运行场景开始前，从已经通过的双原生基础聚合生成create-new选择清单。清单至少绑定：
+
+- schema、clean source revision、基础package矩阵BLAKE3与两个组件报告BLAKE3；
+- 页尺寸、请求codec、三种熵类别及权重、最大原子record是否纳入；
+- 每arm逻辑bytes、每case样本数、恢复位置和六条arm全集；
+- 当前生产默认与candidate，防止只报告candidate而没有回归对照；
+- 选择算法版本及确定性tie-break。
+
+基础矩阵只产生候选，不自行授权默认切换。相同输入必须生成逐字节相同的选择清单。运行场景报告若与清单的任一字段不一致则失败关闭。
+
+## cache状态证明
+
+### Warm
+
+每个被测不可变输入先完成一次不计时的全路径读取与强校验，随后立即执行计时读取。报告保存准备读取的内容摘要、bytes、页数、完成时刻和准备前后leaf block
+统计。应用cache预算、进程RSS/cgroup与OS cache声明保持不变。warm不要求零物理读，但必须如实保存物理读；出现读错误或摘要漂移立即终止。
+
+### Cold
+
+物理认证的cold样本只接受独占宿主上的`linux_drop_caches_v1`控制器：先完成相关写入与`syncfs`，关闭被测文件描述符，再成功执行内核page-cache驱逐，最后立即
+开始计时读取。每个样本保存controller版本、有效身份、boot id摘要、单调序号、开始/完成时间、操作结果与目标文件摘要。不得把仅清应用cache、
+`posix_fadvise`提示、换文件名、读取大文件冲刷或容器重启单独作为cold证明。
+
+cold读取还必须观察到与目标输入相符的非零leaf physical read sectors；计数不可用、设备拓扑变化或其他进程污染声明不成立时拒绝认证。驱逐是独占测试主机上的
+全局破坏性操作，脚本必须显式opt-in，普通CI和共享主机不得执行。
+
+## 干扰工作负载
+
+所有前台工作负载与复制root解析到完全相同的leaf集合，使用同一clean revision、原生target/kernel/Rust host和显式设备I/O策略。每个复制arm开始前，前台线程先
+通过ready barrier；arm结束后通过stop barrier收敛并写出收据。没有达到最小有效操作数的样本无效，不得以较短干扰窗口补零。
+
+### `idle_qd1`
+
+不启动前台工作线程，复制自身保持单流queue depth 1。报告仍保存leaf in-flight、block统计和宿主独占声明，用作另外两类干扰的配对基线。
+
+### `foreground_query_read`
+
+使用真实数据库读路径和明显大于应用cache预算的数据集；每次只允许一个未完成查询。查询集合含点查、短范围与需要payload回读的固定比例，全部消费完整结果并与预计算
+oracle摘要比较。保存每次query wall、逻辑结果数、source/page/extent数、物理读bytes、deadline结果及总正确性摘要。任一结果、权限、snapshot或摘要不一致，
+整个场景失败。
+
+### `checkpoint_write`
+
+使用真实事务与checkpoint路径循环写入确定性批次，每次最多一个未完成checkpoint。保存提交范围、WAL head、checkpoint generation、输入/输出/临时bytes、sync与
+rename收据、每次wall和重开后的状态摘要。最后必须重开数据库并与预计算最终状态一致；只写临时文件或用顺序写模拟器不能充当checkpoint证据。
+
+query和checkpoint报告分别求值，不合并成一个“mixed”平均值。后续若增加摄取、备份或compaction干扰，必须分配新的版本化枚举，而不是复用现有含义。
+
+## 运行场景报告
+
+每份schema v1报告只含一个`cache_mode`和一个`interference_mode`，但覆盖选择清单中的当前默认与candidate、三种熵、六条复制arm、至少30个有序原始配对样本和
+每arm至少1 GiB逻辑payload。报告还保存：
+
+- 选择清单、源码、原生架构、CPU/CRC backend、filesystem和完整leaf拓扑摘要；
+- cache逐样本收据与前台工作负载逐操作原始延迟；
+- 复制总wall、恢复打开、重传bytes、各sync阶段P50/P95/P99/max；
+- process I/O、thread schedstat、leaf block checked delta、设备busy与in-flight；
+- candidate相对当前默认的配对变化及bootstrap 95%区间；
+- 所有正确性、cache、平台、物理介质和污染拒绝原因。
+
+同架构六份报告必须场景全集唯一、选择清单和设备拓扑完全相同。跨架构允许设备型号不同，但选择清单、source revision、schema和逻辑package摘要必须相同。
+
+## 部署SLO策略
+
+SLO策略是create-new canonical JSON，包含非空`policy_id`、schema、适用revision或发布系列以及每个架构/场景的显式上限。至少配置：
+
+- 复制总wall P95/P99、恢复打开P99、payload sync P99和单页最大重传bytes；
+- query P95/P99、最小成功QPS、最大deadline/error比率；
+- checkpoint P95/P99、最小完成次数、最大写放大basis points；
+- candidate相对当前默认的P95/P99和线程CPU最大回归basis points；
+- 高熵Raw回退最大wall/CPU回归、低熵与混合最小写入bytes改善；
+- 允许的cache控制器、前台workload版本、文件系统、设备调度器和queue-depth集合。
+
+所有数值必须为有限非负整数并有硬上界；不接受NaN、浮点字符串、负数、缺字段或“无限”。聚合器保存策略BLAKE3、每条比较的actual/limit/direction和失败原因，
+不能只输出一个布尔值。任一架构失败则全局失败；空间节省不能抵消正确性、P99或恢复边界失败。
+
+## 最终聚合状态机
+
+聚合顺序固定为：
+
+1. 验证两个基础组件与双向制品回执；
+2. 验证选择清单确由该基础聚合导出；
+3. 分别验证x86-64、ARM64的六场景集合；
+4. 逐条执行SLO策略并生成完整evaluation；
+5. 仅当所有步骤通过时输出`production_hdd_certified=true`。
+
+输出绑定全部输入文件BLAKE3、策略摘要、聚合环境和生成时间，使用create-new文件。输入必须为有界普通非symlink文件，所有路径互异，输出不得覆盖输入。基础性能数据、
+场景数据或策略发生变化都必须重新聚合，禁止手工编辑剩余门禁数组。
+
+## 实现与验证顺序
+
+1. 实现纯数据契约、严格解析器、场景集合验证和SLO求值器；用完整合成证据及逐字段mutation测试失败关闭；
+2. 抽取现有复制arm执行逻辑为可复用模块，保持基准输出逐字节兼容；
+3. 实现真实query/checkpoint workload driver及正确性收据；先在持久卷做小规模功能/E2E，不形成性能结论；
+4. 实现显式opt-in的独占Linux cold controller和warm准备器，验证权限、顺序、块读及失败中止；
+5. 接入六场景执行脚本和最终聚合器，运行全功能、故障、E2E、长时和资源上界测试；
+6. 最后在两种原生架构的目标物理HDD运行完整证据集。只有这一步和部署SLO全部通过，才允许关闭复制HDD的Partial状态或切换默认codec/I/O后端。
+
+普通CI只验证状态机、schema、确定性、错误路径和小型持久卷E2E。`/tmp`或tmpfs仅可用于不声称介质性能的纯功能单测，永远不能生成物理HDD认证报告。
