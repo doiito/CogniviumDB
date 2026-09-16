@@ -1,0 +1,82 @@
+# ADR-0218：可恢复复制的物理HDD精细性能门禁
+
+状态：Accepted；先实现可复现测量，再裁决默认参数或高级I/O
+
+## 背景与问题
+
+可恢复下载为每页增加payload durability与ledger durability，换取进程退出后最多重传一页。现有复制性能报告只测固定64 KiB页、三次完整package
+publish/verify，且使用共享虚拟持久盘。它不能分离编码、页验证、append、payload sync、ledger发布、冷启动前缀重验和最终rename，也不能据此选择页尺寸、
+默认codec、Direct I/O、`io_uring`或额外SIMD实现。
+
+本ADR只定义测量与发布裁决。它不以理论优势授权生产开关，也不把`/tmp`、tmpfs、warm page cache、交叉编译或模拟架构标签当成通过。
+
+## 基准结构
+
+新增独立的opt-in production-profile resumable benchmark，不扩大全库普通测试时间。benchmark root与报告必须位于调用方指定的同一持久filesystem；
+拒绝`/tmp`、`/dev/shm`、tmpfs、ramfs、覆盖已有报告和未绑定源码revision。工作目录使用唯一私有名称，正常结束后清理，失败时保留路径供诊断。
+
+每个case使用相同logical records生成三条配对arm：
+
+1. `final_sync`：现有不可恢复writer，只在package完成时执行payload与目录耐久化，作为吞吐下界对照，不冒充相同恢复语义；
+2. `resumable`：每页完整执行decode/CRC/coverage、append、payload sync、ledger next write/sync/replace和目录sync；
+3. `resume_half`：写至50%页边界后释放writer，重开顺序重验前缀，再完成剩余页和rename发布。
+
+每条arm必须输出相同manifest、encoded payload摘要、record序列与最终不可变package；顺序随机或交替，不能固定让某arm总是先运行。筛选报告允许3次，
+发布认证每个case至少30个有效配对；报告必须区分candidate与certification，样本不足永远不能标记通过。
+
+## 数据矩阵
+
+- 页目标：16 KiB、64 KiB、256 KiB、1 MiB、4 MiB、16 MiB；另含64 MiB最大原子record，不能拆页；
+- codec：Raw、adaptive LZ4 fast、adaptive Zstandard level 1；压缩arm必须报告实际Raw回退页，不能只按请求codec分类；
+- 数据：低熵、50%混合、高熵，使用固定跨架构generator与seed；
+- package：candidate每arm至少256 MiB，物理HDD certification每arm至少1 GiB；
+- 恢复位置：25%、50%、75%页边界及payload已sync但ledger未推进的一页尾部；
+- 干扰：空闲QD1，以及受控前台query读和checkpoint写；每类单独报告，不能混合平均；
+- cache：warm与受控cold分开。无法证明cache状态时标记unknown并禁止物理HDD结论。
+
+## 精细观测
+
+生产路径提供只读、低基数的阶段observer；关闭observer时必须是零分配、零系统调用快路。每个case记录：
+
+- encode/probe、接收端decode+CRC、append、payload sync、ledger create/write/sync/replace、stage directory sync、恢复重验、最终rename与双父目录sync的count、bytes、
+  wall P50/P95/P99/max；
+- 总wall、当前线程CPU、process read/write syscall与bytes、设备governor logical/metadata/sync收据；
+- Linux leaf block设备的read/write sectors、I/O millis、in-flight与discard前后checked delta；
+- filesystem、mount、allocation unit、kernel、Rust host、CPU capability、实际CRC backend、请求/实际codec、压缩比、重传bytes与恢复页数；
+- leaf设备model、rotational标志、调度器、queue depth、独占声明、虚拟化声明、报告与源码SHA-256。
+
+所有计数使用checked或饱和累计；observer失败不能改变存储状态。wall分位数保存原始样本，统计脚本输出配对ratio、median、P95及bootstrap 95%区间，
+不只输出平均值。
+
+## 参数与算法裁决
+
+默认页尺寸按真实工作负载加权选择，同时满足：恢复重传上界、package吞吐、page-sync P99和前台干扰P99。任何页尺寸若在任一架构出现损坏、进度越界、
+P99超过部署SLO或相对当前默认P95回归超过5%，即拒绝；空间节省不能覆盖尾延迟失败。
+
+CRC继续使用同字节格式的runtime dispatch。新增手写SIMD只有在x86-64与ARM64分别完成portable/现有hardware/candidate三臂30对后才可进入生产：CRC单阶段CPU
+至少改善15%，端到端P95至少改善5%，95%区间不跨零，且高熵/非对齐/短页/64 MiB页golden完全一致；任一架构不通过则保持现状。
+
+codec默认切换要求低熵和混合case的实际写入字节、总wall及P95同时改善，高熵Raw回退的CPU与wall回归上界不超过3%，并在前台干扰下不恶化P99。
+不允许只凭压缩比或warm verify速度切换。
+
+`io_uring`候选必须通过相同文件格式和fault矩阵，只替换I/O执行SPI；相对现有受治理buffered路径，端到端P95与P99至少改善10%，线程CPU不回归3%以上，
+设备写放大不增加，取消、短进展、队列耗尽、sync和进程退出均恢复到相同三态。Direct I/O另需对齐buffer内存治理、尾页处理和读改写证明。未达到阈值时
+代码可保持实验feature，但生产构建和默认配置必须关闭。
+
+## 双原生与硬门禁
+
+x86-64和ARM64必须各自在原生kernel与Rust host上生成报告，并互换消费manifest、ledger和payload。两侧都运行格式、fault、E2E与性能矩阵；交叉编译只证明
+可构建。物理HDD认证要求解析到真实rotational leaf、独占宿主、无未知slave、报告cache策略与干扰源；任何Virtual Disk、网络卷或设备身份不明只产生
+软件candidate证据。
+
+CI硬门禁检查报告schema、源码revision、原始样本数、设备声明、两架构artifact摘要和统计阈值。任何一项缺失、NaN、溢出、报告覆盖或不同mount均失败关闭。
+
+## 实现顺序
+
+1. 先实现可恢复路径阶段observer与零成本关闭测试；
+2. 实现同mount benchmark workspace、原始样本report和candidate脚本；
+3. 在当前持久虚拟盘运行小规模smoke，只验证工具与守恒；
+4. 接入原生x86-64/ARM64报告与互换门禁；
+5. 最后在目标物理HDD执行30对矩阵，再决定页尺寸、codec或高级I/O开关。
+
+在第5步完成前，复制性能状态保持Partial，Raw默认及现有buffered I/O不变。
