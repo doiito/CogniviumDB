@@ -66,6 +66,10 @@ WAL crate新增`WalCommitRange`及四层受治理只读range visitor。它复用
 retention后的reseed、visitor失败透传及WAL逐字节不变。callback仍只能写私有staging；single-pass Raw exporter和Engine一致读屏障尚未实现，
 不得把这一基础访问器描述成完整WAL package导出。
 
+实现提交`956b3feab1c2a3d14a3d7b4864d3a9d271c54669`通过本地全workspace测试、strict Clippy、production全目标构建及文档/架构门禁。
+其[CI run 35057906287](https://github.com/doiito/CogniviumDB/actions/runs/35057906287)的audit、x86-64和ARM64 job再次均为
+`steps=[]`，portable consumer skipped；与前次相同，平台在执行步骤前失败，因此本提交仍无原生ARM64认证。
+
 ## 未完成
 
 已完成协议API、Raw v1 package codec、本地不可变spool和底层固定WAL范围访问器，但不声称已经完成Engine canonical package导出、跨进程断点状态、离线generation安装、
