@@ -8,7 +8,11 @@
 12份报告、每报告36个current/candidate×三熵×六arm case、每case至少30个有序样本、精确选择配置、共同逻辑package矩阵、架构内设备拓扑、
 cache/前台/恢复守恒及空拒绝数组。求值按每case最坏P95/P99和逐样本配对回归执行，输出每条actual/limit/direction。最终聚合入口要求基础组件、
 双向互换、选择清单、规范命名且无额外文件的12报告目录及SLO策略同时通过，才生成`production_hdd_certified=true`；SLO失败保留逐项拒绝。
-真实query/checkpoint执行器与cache控制器尚未实现，因此当前环境没有可供该入口认证的真实场景报告。
+第2实现步已将六条复制arm抽取为`replication-local::hdd_benchmark`的可复用执行内核，统一普通/可恢复写入、
+25%/50%/75%中断、payload已同步但ledger未推进的精确故障、前缀重验、重传计量、最终强校验和阶段事件。
+`HddArmHooks`在arm、恢复、最终校验和收尾边界提供失败关闭的扩展点；hook时间不计入复制耗时，成功清理私有workspace，
+任一错误保留诊断现场。原性能矩阵已改用同一内核，六arm状态机及错误传播回归通过。真实query/checkpoint执行器与
+cache控制器尚未实现，因此当前环境没有可供该入口认证的真实场景报告。
 
 ## 决策
 

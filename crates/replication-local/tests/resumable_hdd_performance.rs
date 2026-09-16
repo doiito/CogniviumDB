@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use cognivium_common::Digest;
@@ -13,16 +12,13 @@ use cognivium_page_codec::{
     CompressionProbeKey, PageCodecEncoderPool, PageCodecKey, PageCodecRuntime,
 };
 use cognivium_replication_api::{
-    LineageId, MAX_REPLICATION_PAGE_BYTES, MAX_REPLICATION_RECORD_BYTES, PackageSink,
-    PackageWriter, REPLICATION_FORMAT_VERSION, ReplicationBatch, ReplicationCodec, ReplicationPage,
-    SourceId,
+    LineageId, MAX_REPLICATION_PAGE_BYTES, MAX_REPLICATION_RECORD_BYTES,
+    REPLICATION_FORMAT_VERSION, ReplicationBatch, ReplicationCodec, ReplicationPage, SourceId,
 };
+use cognivium_replication_local::hdd_benchmark::{HddArm as Arm, NoopHddArmHooks, run_hdd_arm};
 use cognivium_replication_local::{
-    DownloadFaultController, DownloadFaultPoint, DownloadObserver, DownloadStage,
-    DownloadStageEvent, FaultAction, LocalPackageStore, LocalReplicationConfig, ReplicationRecord,
-    encode_raw_page,
+    DownloadStage, DownloadStageEvent, ReplicationRecord, encode_raw_page,
 };
-use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 use cognivium_testkit::benchmark::block_device::{
     BlockStatSnapshot, LeafBlockTopology, PhysicalHddRequirements,
 };
@@ -41,47 +37,6 @@ const DEFAULT_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 const CERTIFICATION_PACKAGE_BYTES: u64 = 1024 * 1024 * 1024;
 const CERTIFICATION_SAMPLES: usize = 30;
 const MINIMUM_COMPRESSION_SAVINGS_BASIS_POINTS: usize = 500;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Arm {
-    FinalSync,
-    Resumable,
-    Resume25,
-    Resume50,
-    Resume75,
-    ResumeUnledgeredTail,
-}
-
-impl Arm {
-    const ALL: [Self; 6] = [
-        Self::FinalSync,
-        Self::Resumable,
-        Self::Resume25,
-        Self::Resume50,
-        Self::Resume75,
-        Self::ResumeUnledgeredTail,
-    ];
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::FinalSync => "final_sync",
-            Self::Resumable => "resumable",
-            Self::Resume25 => "resume_25",
-            Self::Resume50 => "resume_50",
-            Self::Resume75 => "resume_75",
-            Self::ResumeUnledgeredTail => "resume_unledgered_tail",
-        }
-    }
-
-    const fn split_numerator(self) -> Option<usize> {
-        match self {
-            Self::Resume25 => Some(1),
-            Self::Resume50 | Self::ResumeUnledgeredTail => Some(2),
-            Self::Resume75 => Some(3),
-            Self::FinalSync | Self::Resumable => None,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum RequestedCodec {
@@ -211,46 +166,29 @@ struct PageMaterializer {
     metrics: GenerationMetrics,
 }
 
-#[derive(Debug, Default)]
-struct StageObserver(Mutex<BTreeMap<DownloadStage, Vec<DownloadStageEvent>>>);
-
-impl DownloadObserver for StageObserver {
-    fn record(&self, event: DownloadStageEvent) {
-        self.0
-            .lock()
-            .unwrap()
-            .entry(event.stage)
-            .or_default()
-            .push(event);
+fn stage_report(stages: &BTreeMap<DownloadStage, Vec<DownloadStageEvent>>) -> Value {
+    let mut report = serde_json::Map::new();
+    for (stage, events) in stages {
+        let elapsed = events
+            .iter()
+            .map(|event| event.elapsed_nanos)
+            .collect::<Vec<_>>();
+        let bytes = events.iter().try_fold(0_u64, |total, event| {
+            total.checked_add(event.bytes).ok_or("stage bytes overflow")
+        });
+        report.insert(
+            stage_name(*stage).to_owned(),
+            json!({
+                "count": events.len(),
+                "bytes": bytes.expect("stage bytes must not overflow"),
+                "failures": events.iter().filter(|event| !event.success).count(),
+                "latency": compact_distribution(&elapsed),
+                "max_ns": elapsed.iter().max(),
+                "sum_ns": elapsed.iter().try_fold(0_u64, |total, value| total.checked_add(*value)).expect("stage time must not overflow"),
+            }),
+        );
     }
-}
-
-impl StageObserver {
-    fn report(&self) -> Value {
-        let stages = self.0.lock().unwrap();
-        let mut report = serde_json::Map::new();
-        for (stage, events) in stages.iter() {
-            let elapsed = events
-                .iter()
-                .map(|event| event.elapsed_nanos)
-                .collect::<Vec<_>>();
-            let bytes = events.iter().try_fold(0_u64, |total, event| {
-                total.checked_add(event.bytes).ok_or("stage bytes overflow")
-            });
-            report.insert(
-                stage_name(*stage).to_owned(),
-                json!({
-                    "count": events.len(),
-                    "bytes": bytes.expect("stage bytes must not overflow"),
-                    "failures": events.iter().filter(|event| !event.success).count(),
-                    "latency": compact_distribution(&elapsed),
-                    "max_ns": elapsed.iter().max(),
-                    "sum_ns": elapsed.iter().try_fold(0_u64, |total, value| total.checked_add(*value)).expect("stage time must not overflow"),
-                }),
-            );
-        }
-        Value::Object(report)
-    }
+    Value::Object(report)
 }
 
 #[derive(Debug)]
@@ -421,166 +359,44 @@ fn run_arm(
     arm: Arm,
     topology: &LeafBlockTopology,
 ) -> ArmResult {
-    let root = workspace.join(format!("{}-{}", arm.name(), uuid::Uuid::now_v7()));
-    fs::create_dir(&root).unwrap();
-    let store = LocalPackageStore::open(
-        &root,
-        DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap(),
-        LocalReplicationConfig::default(),
-    )
-    .unwrap();
-    let observer = Arc::new(StageObserver::default());
     let process_before = process_io_counters();
     let sched_before = current_thread_schedstat().ok();
     let block_before = BlockStatSnapshot::capture(topology).ok();
-    let started = Instant::now();
     let mut materializer = PageMaterializer::new(batch);
-    let mut recovery_open_ns = None;
-    let mut recovery_verified_pages = None;
-    let mut retransmitted_encoded_bytes = 0_u64;
-    match arm {
-        Arm::FinalSync => {
-            let mut writer = store.begin(&batch.manifest).unwrap();
-            write_range(
-                writer.as_mut(),
-                batch,
-                &mut materializer,
-                0,
-                batch.manifest.pages.len(),
-            );
-            writer.finish().unwrap();
-        }
-        Arm::Resumable => {
-            let mut writer = store
-                .begin_resumable_observed(&batch.manifest, observer.clone())
-                .unwrap();
-            write_range(
-                &mut writer,
-                batch,
-                &mut materializer,
-                0,
-                batch.manifest.pages.len(),
-            );
-            Box::new(writer).finish().unwrap();
-        }
-        Arm::Resume25 | Arm::Resume50 | Arm::Resume75 => {
-            let split = recovery_split(batch.manifest.pages.len(), arm.split_numerator().unwrap());
-            let mut writer = store
-                .begin_resumable_observed(&batch.manifest, observer.clone())
-                .unwrap();
-            write_range(&mut writer, batch, &mut materializer, 0, split);
-            drop(writer);
-            let recovery_started = Instant::now();
-            let mut writer = store
-                .begin_resumable_observed(&batch.manifest, observer.clone())
-                .unwrap();
-            recovery_open_ns = Some(nanos(recovery_started));
-            assert_eq!(writer.verified_pages() as usize, split);
-            recovery_verified_pages = Some(writer.verified_pages());
-            write_range(
-                &mut writer,
-                batch,
-                &mut materializer,
-                split,
-                batch.manifest.pages.len(),
-            );
-            Box::new(writer).finish().unwrap();
-        }
-        Arm::ResumeUnledgeredTail => {
-            let split = recovery_split(batch.manifest.pages.len(), 2);
-            let mut writer = store
-                .begin_resumable_observed(&batch.manifest, observer.clone())
-                .unwrap();
-            write_range(&mut writer, batch, &mut materializer, 0, split);
-            drop(writer);
-
-            let controller = DownloadFaultController::default();
-            controller
-                .arm(DownloadFaultPoint::PagePayloadSynced, 1, FaultAction::Error)
-                .unwrap();
-            let mut writer = store
-                .begin_resumable_observed_with_faults(
-                    &batch.manifest,
-                    observer.clone(),
-                    controller.clone(),
-                )
-                .unwrap();
-            assert_eq!(writer.verified_pages() as usize, split);
-            let descriptor = &batch.manifest.pages[split];
+    let receipt = run_hdd_arm(
+        workspace,
+        &batch.manifest,
+        arm,
+        &mut |descriptor| {
             let page = materializer.materialize(descriptor.first_commit_seq);
-            let error = writer.write_page(descriptor, &page.bytes).unwrap_err();
-            assert_eq!(error.code, "INJECTED_IO_ERROR");
-            assert!(controller.was_triggered());
-            retransmitted_encoded_bytes = u64::from(descriptor.encoded_bytes);
-            drop(writer);
-
-            let recovery_started = Instant::now();
-            let mut writer = store
-                .begin_resumable_observed(&batch.manifest, observer.clone())
-                .unwrap();
-            recovery_open_ns = Some(nanos(recovery_started));
-            assert_eq!(writer.verified_pages() as usize, split);
-            recovery_verified_pages = Some(writer.verified_pages());
-            write_range(
-                &mut writer,
-                batch,
-                &mut materializer,
-                split,
-                batch.manifest.pages.len(),
-            );
-            Box::new(writer).finish().unwrap();
-        }
-    }
-    let total_ns = nanos(started);
+            assert_eq!(page.codec, descriptor.codec);
+            assert_eq!(page.bytes.len(), descriptor.encoded_bytes as usize);
+            assert_eq!(page.decoded_bytes, descriptor.decoded_bytes);
+            assert_eq!(page.decoded_crc32, descriptor.decoded_crc32);
+            Ok(page.bytes)
+        },
+        &mut NoopHddArmHooks,
+    )
+    .unwrap();
     let block_after = BlockStatSnapshot::capture(topology).ok();
     let sched_after = current_thread_schedstat().ok();
     let process_after = process_io_counters();
-    let verify_started = Instant::now();
-    assert_eq!(
-        store.verify(&batch.manifest.package_digest).unwrap(),
-        batch.manifest
-    );
-    let verify_ns = nanos(verify_started);
     let report = json!({
-        "total_ns": total_ns,
-        "verify_ns": verify_ns,
+        "total_ns": receipt.total_ns,
+        "verify_ns": receipt.verify_ns,
         "generation": materializer.metrics.report(),
-        "recovery_open_ns": recovery_open_ns,
-        "recovery_verified_pages": recovery_verified_pages,
+        "recovery_open_ns": receipt.recovery_open_ns,
+        "recovery_verified_pages": receipt.recovery_verified_pages,
         "requested_recovery_percent": arm.split_numerator().map(|value| value * 25),
-        "retransmitted_encoded_bytes": retransmitted_encoded_bytes,
-        "stages": observer.report(),
+        "retransmitted_encoded_bytes": receipt.retransmitted_encoded_bytes,
+        "stages": stage_report(&receipt.stage_events),
         "thread_schedstat": sched_before.zip(sched_after).map(|(before, after)| thread_schedstat_delta(before, after).unwrap()),
         "process_io": process_before.zip(process_after).map(process_io_delta),
         "leaf_block_delta": block_before.zip(block_after).map(|(before, after)| after.checked_delta(&before).unwrap()),
     });
-    drop(store);
-    fs::remove_dir_all(root).unwrap();
-    ArmResult { total_ns, report }
-}
-
-fn recovery_split(page_count: usize, numerator: usize) -> usize {
-    page_count
-        .checked_mul(numerator)
-        .unwrap()
-        .div_ceil(4)
-        .clamp(1, page_count - 1)
-}
-
-fn write_range(
-    writer: &mut dyn PackageWriter,
-    batch: &BenchmarkBatch,
-    materializer: &mut PageMaterializer,
-    start: usize,
-    end: usize,
-) {
-    for descriptor in &batch.manifest.pages[start..end] {
-        let page = materializer.materialize(descriptor.first_commit_seq);
-        assert_eq!(page.codec, descriptor.codec);
-        assert_eq!(page.bytes.len(), descriptor.encoded_bytes as usize);
-        assert_eq!(page.decoded_bytes, descriptor.decoded_bytes);
-        assert_eq!(page.decoded_crc32, descriptor.decoded_crc32);
-        writer.write_page(descriptor, &page.bytes).unwrap();
+    ArmResult {
+        total_ns: receipt.total_ns,
+        report,
     }
 }
 

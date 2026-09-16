@@ -11,6 +11,8 @@ mod faults;
 mod format;
 mod generation_manifest;
 mod generation_store;
+#[cfg(feature = "fault-injection")]
+pub mod hdd_benchmark;
 mod io;
 mod package_reader;
 mod publication;

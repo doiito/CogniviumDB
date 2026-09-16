@@ -151,6 +151,11 @@ producer/consumer方向、非零前缀/恢复页/bytes/records及三个BLAKE3摘
 `{x86-64,arm64}-{warm,cold}-{idle_qd1,foreground_query_read,checkpoint_write}.json`十二个非symlink普通文件，输出必须create-new且位于目录外。
 只有全部证据及SLO通过才清空剩余门禁；这只是认证状态机完成，不能替代尚未生成的真实物理HDD场景证据。
 
+第2实现步将六条复制arm的生产store执行逻辑抽取为`replication-local::hdd_benchmark`。该内核统一中断前缀、
+payload已sync但ledger未推进、重开前缀重验、重传字节、最终package强校验和阶段observer；原HDD矩阵已切换到这一
+共享实现。hook错误原样传播并保留私有workspace，成功路径清理现场，且cache/干扰准备时间不计入复制wall。六arm和
+失败传播单测、原矩阵契约测试及strict Clippy通过。该结果仍不是物理HDD性能结论。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，
