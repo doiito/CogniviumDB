@@ -35,7 +35,21 @@ term升降、精确term transition，以及页序号/覆盖/offset/长度/record
 
 本地存储crate的7个测试覆盖canonical record bytes与解码、流式发布/重开/读取/完整校验、重复发布、两个并发publisher、
 CRC与payload篡改、缺页中止清理、容量拒绝、manifest和inventory硬上限、提交缺口。测试工作区位于仓库所在持久文件系统，
-不以`/tmp`或tmpfs结果充当磁盘证据。crate strict Clippy通过；全workspace、production build、双架构门禁的结果必须在本变更最终提交后另记。
+不以`/tmp`或tmpfs结果充当磁盘证据。实现提交`ace9c652325b5b4bbfc928000569e49564fa744d`通过全workspace/all-features测试、
+workspace/all-targets/all-features strict Clippy、全workspace/all-targets/all-features production build、格式、正式文档和架构门禁。
+这些是本机x86-64结果，不能代替ARM64原生CI。
+
+## 持久盘性能烟测
+
+[原始报告](performance-reports/2026-09-16-replication-local-raw-spool.json)的SHA-256为
+`90a0ece4fcb0ceea043662176cdae57252354879eb837e9bbc5565a0972cd9c6`，绑定上述实现提交。production profile在
+`/dev/sdd1` ext4执行3次64 MiB、1,024×64 KiB Raw包：耐久发布为667.42/584.14/570.82 ms，中位109.56 MiB/s；
+紧接着的完整校验为19.06/18.99/18.68 ms，中位3,371.05 MiB/s。发布包含Raw frame生成、共通CRC、接收端复验、受治理顺序写、
+payload/manifest sync、no-replace rename和父目录sync；完整校验包含逐页CRC/record framing与整包BLAKE3。
+
+设备报告`ROTA=1 Virtual Disk`，共享主机、未清OS缓存；完整校验数字明显是warm-cache CPU/内存路径，不是物理HDD读带宽。
+样本只有3次且没有页尺寸、codec或I/O后端A/B，因此只证明当前Raw路径能在持久卷完成有界耐久工作，不据此启用压缩、
+自定义SIMD、Direct I/O或`io_uring`，也不关闭ARM64与物理HDD门禁。
 
 ## 未完成
 

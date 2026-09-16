@@ -1,0 +1,28 @@
+{
+  "benchmark": "replication_local_raw_spool",
+  "filesystem_type": "ext4",
+  "page_bytes": 65536,
+  "page_count": 1024,
+  "payload_bytes_per_repeat": 67108864,
+  "persistent_root": "/dev-data/ai-test/project_report/td_agent/CogniviumDB/docs/performance-reports",
+  "profile": "production",
+  "publish_mib_per_second_median": 109.56264869202852,
+  "publish_millis": [
+    667.4161760000001,
+    584.140679,
+    570.815379
+  ],
+  "repeats": 3,
+  "schema_version": 1,
+  "scope": "Raw package encode, governed sequential write, file and directory durability, canonical manifest, CRC32 and BLAKE3 verification; warm shared virtual block device, not physical HDD certification",
+  "source_revision": "ace9c652325b5b4bbfc928000569e49564fa744d",
+  "target_arch": "x86_64",
+  "target_os": "linux",
+  "tmpfs": false,
+  "verify_mib_per_second_median": 3371.047098321171,
+  "verify_millis": [
+    19.056399000000003,
+    18.985199,
+    18.684798999999998
+  ]
+}

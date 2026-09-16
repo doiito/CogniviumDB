@@ -722,3 +722,16 @@ v2基准用`/proc/thread-self/schedstat` execution纳秒替代100 Hz进程ticks�
 wall P50 enabled/disabled为619.09/605.71 ms，P95为841.13/702.42 ms（+19.75%），区间上界45.49%。最大3.564 s enabled样本的device service为3.125 s、final为3.132 s；同期schedstat execution为476.29 ms、run delay仅4.30 ms且governor wait为0。所有制品、receipt、workspace及1,941 data/35 metadata/105,558,123 bytes I/O身份仍逐次相同，故该长尾属于permit内耐久I/O service，不是CPU执行或排队等待。
 
 原始证据见[schedstat阶段指标消融报告](performance-reports/2026-09-13-paged-fulltext-build-metrics-schedstat-ablation.json)，SHA-256为`39fc0d77255a7f1f19a29a6f0f3e133acabeeb3e6ff3bcdcd3e364466fb082bc`。当前共享虚拟盘既未通过CPU也未通过wall 1%门禁；不筛除样本、不放宽阈值，后续只在独占指定物理介质和固定电源/频率策略下复测。
+
+### 连续复制Raw本地spool持久盘烟测（ADR-0210）
+
+日期：2026-09-16。原始报告：[replication-local-raw-spool.json](performance-reports/2026-09-16-replication-local-raw-spool.json)，
+SHA-256 `90a0ece4fcb0ceea043662176cdae57252354879eb837e9bbc5565a0972cd9c6`，绑定实现提交
+`ace9c652325b5b4bbfc928000569e49564fa744d`。production profile在持久`/dev/sdd1` ext4执行3个64 MiB包，
+每包1,024×64 KiB页。耐久发布样本为667.42/584.14/570.82 ms，中位109.56 MiB/s；紧接的完整校验为
+19.06/18.99/18.68 ms，中位3,371.05 MiB/s。
+
+发布计时包含Raw frame生成、共通自动CRC内核、接收复验、受治理顺序写、BLAKE3、payload/manifest sync、原子no-replace
+rename和父目录sync。校验读取发生在刚写后的warm cache；设备是共享WSL2、`ROTA=1 Virtual Disk`，所以3.37 GiB/s不解释为
+物理盘读带宽。本轮不是页尺寸、压缩或I/O后端A/B，且只有x86-64三次烟测；它不授权默认压缩、自定义SIMD、Direct I/O或
+`io_uring`，也不关闭物理HDD cold/warm、前台干扰、P99、长稳和原生ARM64门禁。
