@@ -234,6 +234,7 @@ root必须已存在，report父目录必须已存在且与root同一filesystem�
 `COGNIVIUM_REPLICATION_HDD_INCLUDE_MAX_RECORD=false`关闭，但认证会明确拒绝。物理认证另需设置
 `COGNIVIUM_REPLICATION_HDD_CERTIFY=1`、至少30样本、每arm至少1 GiB、`COGNIVIUM_REPLICATION_HDD_HOST_EXCLUSIVE=1`及包含`warm`或`cold`的
 `COGNIVIUM_REPLICATION_HDD_CACHE_PROTOCOL`，并仍需另一原生架构报告与互换验证。任何认证拒绝都不得通过缩小矩阵、改成虚拟盘或删除报告字段绕过。
+认证进程还会比较编译target、`uname -m`与`rustc host`；容器标签、QEMU用户态运行和交叉编译产物都不能替代对应架构的原生kernel与Rust host。
 
 Context 与 ShapeSet 都是 tenant-scoped、内容寻址的 durable schema。Context 注册时即编译并保存摘要；处理请求必须携带该 tenant 已注册且 active 的 hash。ShapeSet 注册后默认 inactive，必须带 `expected_active_generation` 执行 CAS 激活。激活后所有匹配 target 的 Resource 写入会在 WAL append 前验证，违规请求不会占用 commit sequence。升级前应先注册新 generation、在影子数据上验证，再激活；保留旧 generation 供审计，当前版本尚未提供 ShapeSet 回滚/回收 API。schema 读取要求 `schema.read`，注册、build 与 activate 要求 `schema.manage`；生产应使用 `schema_admin` 与显式 allow/deny 做职责分离，legacy owner 只用于兼容迁移。
 

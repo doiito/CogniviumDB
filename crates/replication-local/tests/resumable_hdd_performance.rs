@@ -163,6 +163,7 @@ struct CertificationInput<'a> {
     include_max_record: bool,
     source_dirty: bool,
     physical_rejections: &'a [String],
+    platform_rejections: &'a [String],
 }
 
 #[derive(Debug, Default)]
@@ -290,6 +291,7 @@ fn persistent_resumable_hdd_paired_matrix() {
     let source_dirty = !command("git", &["status", "--porcelain"])
         .unwrap()
         .is_empty();
+    let (native_architecture, platform_rejections) = native_architecture_evidence();
     let topology = LeafBlockTopology::discover(&root).unwrap();
     let physical_rejections = PhysicalHddRequirements {
         host_exclusive,
@@ -305,6 +307,7 @@ fn persistent_resumable_hdd_paired_matrix() {
         include_max_record,
         source_dirty,
         physical_rejections: &physical_rejections,
+        platform_rejections: &platform_rejections,
     });
     if certification_requested {
         assert!(
@@ -387,6 +390,7 @@ fn persistent_resumable_hdd_paired_matrix() {
         "benchmark": "replication_resumable_hdd_paired_matrix",
         "evidence_class": if certification_requested { "native_physical_hdd_component" } else { "candidate" },
         "cross_architecture_status": "external x86-64/ARM64 interchange gate required",
+        "native_architecture": native_architecture,
         "source_revision": source_commit,
         "source_dirty": source_dirty,
         "profile": "production",
@@ -402,6 +406,7 @@ fn persistent_resumable_hdd_paired_matrix() {
         "datasets": datasets.iter().map(|value| value.name()).collect::<Vec<_>>(),
         "leaf_topology": topology,
         "physical_hdd_rejections": physical_rejections,
+        "platform_rejections": platform_rejections,
         "certification_rejections": certification_rejections,
         "cases": cases,
         "scope": "six-arm Raw/adaptive-LZ4/adaptive-Zstandard durability across deterministic entropy classes, 25/50/75 percent reopen, unledgered durable-tail recovery, and the maximum atomic WAL record; candidate unless every physical HDD and native architecture gate is independently satisfied"
@@ -769,6 +774,7 @@ fn process_io_delta(
 
 fn certification_rejections(input: &CertificationInput<'_>) -> Vec<String> {
     let mut reasons = input.physical_rejections.to_vec();
+    reasons.extend_from_slice(input.platform_rejections);
     if input.samples < CERTIFICATION_SAMPLES {
         reasons.push("certification requires at least 30 paired samples".into());
     }
@@ -798,6 +804,49 @@ fn certification_rejections(input: &CertificationInput<'_>) -> Vec<String> {
         reasons.push("certification requires a clean source revision".into());
     }
     reasons
+}
+
+fn native_architecture_evidence() -> (Value, Vec<String>) {
+    let target = std::env::consts::ARCH;
+    let kernel_machine = command("uname", &["-m"]).unwrap();
+    let compiler = command("rustc", &["-vV"]).unwrap();
+    let rust_host = compiler
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .unwrap_or("missing");
+    let target_arch = normalize_architecture(target);
+    let kernel_arch = normalize_architecture(&kernel_machine);
+    let rust_arch = normalize_architecture(rust_host.split('-').next().unwrap_or(""));
+    let mut rejections = Vec::new();
+    if target_arch.is_none() || kernel_arch.is_none() || rust_arch.is_none() {
+        rejections
+            .push("native certification requires supported x86-64 or ARM64 identities".into());
+    } else if target_arch != kernel_arch || target_arch != rust_arch {
+        rejections.push(
+            "native certification requires matching target, kernel and Rust host architectures"
+                .into(),
+        );
+    }
+    (
+        json!({
+            "target": target,
+            "kernel_machine": kernel_machine,
+            "rust_host": rust_host,
+            "normalized_target": target_arch,
+            "normalized_kernel": kernel_arch,
+            "normalized_rust_host": rust_arch,
+            "native": rejections.is_empty(),
+        }),
+        rejections,
+    )
+}
+
+fn normalize_architecture(value: &str) -> Option<&'static str> {
+    match value {
+        "x86_64" | "amd64" => Some("x86-64"),
+        "aarch64" | "arm64" => Some("arm64"),
+        _ => None,
+    }
 }
 
 fn validate_persistent_root(root: &Path, report_parent: &Path) {
@@ -983,6 +1032,7 @@ fn certification_gate_requires_full_clean_physical_matrix() {
             include_max_record: true,
             source_dirty: false,
             physical_rejections: &[],
+            platform_rejections: &[],
         })
         .is_empty()
     );
@@ -996,8 +1046,18 @@ fn certification_gate_requires_full_clean_physical_matrix() {
         include_max_record: false,
         source_dirty: true,
         physical_rejections: &physical,
+        platform_rejections: &["not native".into()],
     });
-    assert_eq!(rejected.len(), 8);
+    assert_eq!(rejected.len(), 9);
+}
+
+#[test]
+fn native_architecture_identity_is_strict_and_alias_aware() {
+    assert_eq!(normalize_architecture("x86_64"), Some("x86-64"));
+    assert_eq!(normalize_architecture("amd64"), Some("x86-64"));
+    assert_eq!(normalize_architecture("aarch64"), Some("arm64"));
+    assert_eq!(normalize_architecture("arm64"), Some("arm64"));
+    assert_eq!(normalize_architecture("riscv64"), None);
 }
 
 #[test]

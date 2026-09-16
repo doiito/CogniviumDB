@@ -123,6 +123,10 @@ SHA-256为`b33b2cd2a570447ffa3e1f632cd466803977d3e625e783199d18938d530b73eb`，�
 报告SHA-256为`b1277d106ae83102e568f305b0da4dbd9ec02e1baeef0893a08f829e9a6b00a8`。该故障是同进程error边界性能测量；独立进程
 exit(86)的25点崩溃恢复正确性仍由既有进程矩阵覆盖。单样本Virtual Disk结果只验证状态与计数，不用于尾延迟结论。
 
+第6实现步关闭“只看编译目标即可声称原生”的漏洞：性能报告新增`native_architecture`，分别保存target、kernel machine、Rust host及三者规范化值；认证只接受
+`x86_64/amd64`或`aarch64/arm64`，并要求三者归一后完全相同。未知架构、交叉host、仿真内核或字段缺失进入`platform_rejections`，即使物理盘条件满足也失败。
+别名与未知值单测通过；该本机检查仍不替代另一架构独立生成、互换消费和双报告聚合。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，

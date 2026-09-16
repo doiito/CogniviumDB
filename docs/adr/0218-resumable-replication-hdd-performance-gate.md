@@ -9,6 +9,8 @@
 双架构聚合仍待实现。第4步将64 MiB最大原子record作为独立默认case shape接入，使用64 MiB+16 B完整frame、至少两页且不拆record；认证关闭该case
 会fail-closed。第5步已实现六arm轮换，25%/50%/75%保存请求比例和实际verified页；未记账尾页arm在`PagePayloadSynced`注入错误并保留observer，重开证明
 旧ledger页数、截断与单页重传后发布。干扰、cold-cache和双架构报告聚合仍待实现。
+第6步增加单机原生身份门禁：报告同时规范化编译target、`uname -m`内核和`rustc host`，三者只接受x86-64/ARM64别名且必须完全一致；仿真、交叉
+host、未知架构或人工标签不能产生认证组件。双架构报告聚合仍不得由单机字段替代。
 
 ## 背景与问题
 
