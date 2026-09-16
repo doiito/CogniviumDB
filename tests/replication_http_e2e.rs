@@ -1,10 +1,18 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::Response;
 use cognivium_common::Deadline;
 use cognivium_replication_api::{LineageId, PackageWriter, SourceId};
-use cognivium_replication_http::{ReplicationHttpClient, ReplicationHttpConfig};
+use cognivium_replication_http::{
+    ReplicationHttpClient, ReplicationHttpConfig, ReplicationMirrorError,
+};
 use cognivium_replication_local::{LocalPackageStore, LocalReplicationConfig};
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 use cogniviumdb::api::{ApiKeys, router};
@@ -38,6 +46,38 @@ fn observation(text: &str) -> ObservationInput {
         embedding: vec![1.0, 0.0],
         context_hash: None,
         attributes: BTreeMap::new(),
+    }
+}
+
+async fn inject_replication_page_failures(
+    State(attempt): State<Arc<AtomicUsize>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !request.uri().path().ends_with("/pages/1") {
+        return next.run(request).await;
+    }
+    match attempt.fetch_add(1, Ordering::SeqCst) {
+        0 => Response::builder()
+            .status(StatusCode::SERVICE_UNAVAILABLE)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"code":"SOURCE_BUSY","retryable":true,"trace_id":"injected-503"}"#,
+            ))
+            .unwrap(),
+        1 => {
+            let response = next.run(request).await;
+            let (parts, _) = response.into_parts();
+            Response::from_parts(parts, Body::from(vec![0_u8]))
+        }
+        2 => Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"code":"REPLICATION_PACKAGE_MISSING","retryable":false,"trace_id":"injected-404"}"#,
+            ))
+            .unwrap(),
+        _ => next.run(request).await,
     }
 }
 
@@ -99,11 +139,16 @@ async fn production_server_and_strict_client_transfer_exact_package() {
     )
     .unwrap();
 
+    let page_attempt = Arc::new(AtomicUsize::new(0));
     let app = router(
         Arc::new(database),
         ApiKeys::parse("replica-secret=tenant-a|roles=replica").unwrap(),
         1024 * 1024,
-    );
+    )
+    .layer(axum::middleware::from_fn_with_state(
+        page_attempt.clone(),
+        inject_replication_page_failures,
+    ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -111,6 +156,7 @@ async fn production_server_and_strict_client_transfer_exact_package() {
     });
     let config = ReplicationHttpConfig::builder(format!("http://{address}"), "replica-secret")
         .allow_insecure_loopback(true)
+        .request_timeout(Duration::from_secs(2))
         .build()
         .unwrap();
     let client = ReplicationHttpClient::new(config).unwrap();
@@ -136,6 +182,21 @@ async fn production_server_and_strict_client_transfer_exact_package() {
 
     let status = client.source_status().await.unwrap();
     assert_eq!(status.exported_head, expected.last_commit_seq);
+    for injected in 0..3 {
+        let error = client
+            .mirror_next(&replica_store, source.exported_head)
+            .await
+            .unwrap_err();
+        match (injected, &error) {
+            (0, ReplicationMirrorError::Http(error)) => assert!(error.retryable()),
+            (1, ReplicationMirrorError::Http(error)) => assert!(error.retryable()),
+            (2, ReplicationMirrorError::Http(error)) => assert!(!error.retryable()),
+            _ => panic!("unexpected injected failure {injected}: {error:?}"),
+        }
+        let resumed = replica_store.begin_resumable(&expected).unwrap();
+        assert_eq!(resumed.verified_pages(), 1);
+        drop(resumed);
+    }
     let transferred = client
         .mirror_next(&replica_store, source.exported_head)
         .await

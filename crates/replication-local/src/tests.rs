@@ -440,6 +440,43 @@ fn resumable_download_error_and_unwind_recover_at_every_durable_boundary() {
 }
 
 #[test]
+fn resumable_download_preserves_maximum_atomic_wal_record() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let encoded = encode_raw_page(&[ReplicationRecord {
+        commit_seq: 77,
+        payload: vec![0x5a; cognivium_replication_api::MAX_REPLICATION_RECORD_BYTES as usize],
+    }])
+    .unwrap();
+    let page = encoded.descriptor(0, 0).unwrap();
+    let mut batch = ReplicationBatch {
+        format_version: REPLICATION_FORMAT_VERSION,
+        lineage_id: LineageId::parse("lineage-max-record").unwrap(),
+        source_id: SourceId::parse("source-max-record").unwrap(),
+        term: 1,
+        seed_digest: Digest::blake3(b"max-record-seed"),
+        first_commit_seq: 77,
+        last_commit_seq: 77,
+        record_count: 1,
+        previous_package_digest: Digest::blake3(b"max-record-previous"),
+        payload_bytes: encoded.bytes.len() as u64,
+        payload_digest: Digest::blake3(&encoded.bytes),
+        pages: vec![page],
+        package_digest: Digest::blake3(b"max-record-pending"),
+    };
+    batch.package_digest = batch.canonical_digest();
+    batch.validate().unwrap();
+
+    let mut writer = store.begin_resumable(&batch).unwrap();
+    writer.write_page(&batch.pages[0], &encoded.bytes).unwrap();
+    drop(writer);
+    let writer = store.begin_resumable(&batch).unwrap();
+    assert_eq!(writer.verified_pages(), 1);
+    Box::new(writer).finish().unwrap();
+    assert_eq!(store.verify(&batch.package_digest).unwrap(), batch);
+}
+
+#[test]
 fn governed_package_reader_verifies_streams_and_preserves_callback_errors() {
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let store = open_store(root.path(), test_config());
