@@ -573,7 +573,7 @@ mod tests {
     use cognivium_types::{CommitSeq, Domain, IndexId, ResourceId, TenantId};
 
     use super::*;
-    use crate::config::JobConfig;
+    use crate::config::{JobConfig, NamedPair, NamedWeight};
     use crate::paged::PagedGraphAnalyticsIndexProvider;
 
     #[derive(Debug)]
@@ -626,6 +626,15 @@ mod tests {
                 job_id: "rank".into(),
                 config: Default::default(),
             },
+            JobConfig::PersonalizedPageRank {
+                job_id: "ppr".into(),
+                tenant: "tenant-a".into(),
+                config: Default::default(),
+                seeds: vec![NamedWeight {
+                    vertex: "a".into(),
+                    weight: 1.0,
+                }],
+            },
             JobConfig::WeaklyConnectedComponents {
                 job_id: "wcc".into(),
             },
@@ -633,10 +642,23 @@ mod tests {
                 job_id: "community".into(),
                 config: Default::default(),
             },
+            JobConfig::Leiden {
+                job_id: "leiden".into(),
+                config: Default::default(),
+            },
             JobConfig::Centrality {
                 job_id: "degree".into(),
                 kind: CentralityKind::TotalDegree,
                 mode: CentralityMode::Exact,
+            },
+            JobConfig::Similarity {
+                job_id: "similarity".into(),
+                tenant: "tenant-b".into(),
+                metric: cognivium_graph_analytics_api::SimilarityMetric::Jaccard,
+                pairs: vec![NamedPair {
+                    left: "x".into(),
+                    right: "y".into(),
+                }],
             },
         ];
         config.external.run_memory_bytes = 4 * 1024 * 1024;
@@ -729,7 +751,10 @@ mod tests {
             ("rank", "tenant-a", 2),
             ("wcc", "tenant-a", 2),
             ("community", "tenant-b", 2),
+            ("leiden", "tenant-a", 2),
             ("degree", "tenant-b", 2),
+            ("ppr", "tenant-a", 2),
+            ("similarity", "tenant-b", 1),
         ] {
             let response = index
                 .graph_analytics(
@@ -749,5 +774,207 @@ mod tests {
                 .unwrap();
             assert_eq!(response.rows.len(), rows);
         }
+    }
+
+    #[test]
+    fn empty_external_build_publishes_complete_verified_generation() {
+        let provider = PagedGraphAnalyticsIndexProvider::default();
+        let mut config = PagedAnalyticsConfig::default();
+        config.analytics.max_vertices = 1;
+        config.analytics.max_edges = 1;
+        config.analytics.max_result_rows = 1;
+        config.analytics.jobs = vec![JobConfig::WeaklyConnectedComponents {
+            job_id: "wcc".into(),
+        }];
+        config.external.run_memory_bytes = 4 * 1024 * 1024;
+        config.external.fan_in = 2;
+        config.external.maximum_runs = 128;
+        config.external.maximum_scratch_bytes = 256 * 1024 * 1024;
+        config.external.maximum_final_bytes = 128 * 1024 * 1024;
+        let requested = serde_json::to_vec(&config).unwrap();
+        let canonical = provider.normalize_config(&requested).unwrap();
+        let descriptor = IndexDescriptor {
+            id: IndexId::parse("paged-graph-empty-e2e").unwrap(),
+            provider: provider.provider_id(),
+            domain: Domain::Node,
+            capabilities: CapabilitySet {
+                queries: std::collections::BTreeSet::from([QueryCapability::GraphAnalytics]),
+                consistency: ConsistencyCapability::EventuallyConsistent,
+                supports_pre_filter: true,
+                supports_delete: true,
+            },
+            format: FormatVersion { major: 2, minor: 0 },
+            generation: Generation(1),
+            config_digest: provider.validate(&canonical).unwrap(),
+        };
+        let shape = cognivium_index_api::ExternalBuildSourceShape {
+            snapshot: CommitSeq(9),
+            maximum_records: 0,
+            maximum_input_bytes: 0,
+            maximum_record_bytes: 0,
+            maximum_text_bytes: 0,
+        };
+        let mut source = VecSource {
+            shape,
+            values: Vec::new().into_iter(),
+        };
+        let key = ArtifactKey {
+            index_id: descriptor.id.clone(),
+            generation: descriptor.generation,
+        };
+        let watermark = IndexWatermark {
+            base_seq: shape.snapshot,
+            delta_seq: shape.snapshot,
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        };
+        let seed = ArtifactManifestSeed {
+            format: descriptor.format,
+            key: key.clone(),
+            provider: descriptor.provider.clone(),
+            descriptor_digest: descriptor_digest(&descriptor).unwrap(),
+            config_digest: descriptor.config_digest.clone(),
+            watermark,
+        };
+        let directory = tempfile::Builder::new()
+            .prefix("paged-graph-empty-external-")
+            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        let runtime = IndexMemoryRuntime::isolated(512 * 1024 * 1024);
+        let published = runtime
+            .build_external_and_publish(
+                &provider,
+                descriptor.clone(),
+                &canonical,
+                &store,
+                seed,
+                &mut source,
+            )
+            .unwrap();
+        let receipt = &published.output.receipt;
+        assert_eq!(receipt.source_records, 0);
+        assert_eq!(receipt.source_bytes, 0);
+        assert_eq!(receipt.output_records, 0);
+        assert_eq!(receipt.spill_runs, 0);
+        assert_eq!(receipt.merge_passes, 0);
+        assert_eq!(receipt.final_file_count, 6);
+        assert_eq!(published.output.verification.checked_files, 6);
+        assert_eq!(
+            published
+                .manifest
+                .body
+                .files
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec![
+                "analytics.meta.json",
+                "checksums.bin",
+                "memberships.bin",
+                "scores.bin",
+                "topology.bin",
+                "vertices.bin",
+            ]
+        );
+
+        let snapshot = store
+            .open_range(&key, &published.manifest.manifest_digest)
+            .unwrap();
+        let index = provider
+            .open_range(descriptor, &canonical, snapshot)
+            .unwrap();
+        index.verify().unwrap();
+        assert_eq!(index.statistics().unwrap().entries, 0);
+    }
+
+    #[test]
+    fn missing_scoped_tenant_fails_without_publishing_generation() {
+        let provider = PagedGraphAnalyticsIndexProvider::default();
+        let mut config = PagedAnalyticsConfig::default();
+        config.analytics.max_vertices = 2;
+        config.analytics.max_edges = 2;
+        config.analytics.max_result_rows = 2;
+        config.analytics.jobs = vec![JobConfig::PersonalizedPageRank {
+            job_id: "ppr".into(),
+            tenant: "tenant-b".into(),
+            config: Default::default(),
+            seeds: vec![NamedWeight {
+                vertex: "ghost".into(),
+                weight: 1.0,
+            }],
+        }];
+        config.external.run_memory_bytes = 4 * 1024 * 1024;
+        config.external.fan_in = 2;
+        config.external.maximum_runs = 128;
+        config.external.maximum_scratch_bytes = 256 * 1024 * 1024;
+        config.external.maximum_final_bytes = 128 * 1024 * 1024;
+        let requested = serde_json::to_vec(&config).unwrap();
+        let canonical = provider.normalize_config(&requested).unwrap();
+        let descriptor = IndexDescriptor {
+            id: IndexId::parse("paged-graph-missing-tenant-e2e").unwrap(),
+            provider: provider.provider_id(),
+            domain: Domain::Node,
+            capabilities: CapabilitySet {
+                queries: std::collections::BTreeSet::from([QueryCapability::GraphAnalytics]),
+                consistency: ConsistencyCapability::EventuallyConsistent,
+                supports_pre_filter: true,
+                supports_delete: true,
+            },
+            format: FormatVersion { major: 2, minor: 0 },
+            generation: Generation(1),
+            config_digest: provider.validate(&canonical).unwrap(),
+        };
+        let values = vec![delta("tenant-a", "a-a", "a", "a")];
+        let source_bytes = index_delta_memory_bytes(&values[0]).unwrap();
+        let shape = cognivium_index_api::ExternalBuildSourceShape {
+            snapshot: CommitSeq(9),
+            maximum_records: 1,
+            maximum_input_bytes: source_bytes,
+            maximum_record_bytes: source_bytes,
+            maximum_text_bytes: 0,
+        };
+        let mut source = VecSource {
+            shape,
+            values: values.into_iter(),
+        };
+        let key = ArtifactKey {
+            index_id: descriptor.id.clone(),
+            generation: descriptor.generation,
+        };
+        let watermark = IndexWatermark {
+            base_seq: shape.snapshot,
+            delta_seq: shape.snapshot,
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        };
+        let seed = ArtifactManifestSeed {
+            format: descriptor.format,
+            key: key.clone(),
+            provider: descriptor.provider.clone(),
+            descriptor_digest: descriptor_digest(&descriptor).unwrap(),
+            config_digest: descriptor.config_digest.clone(),
+            watermark,
+        };
+        let directory = tempfile::Builder::new()
+            .prefix("paged-graph-missing-tenant-")
+            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .unwrap();
+        let store = LocalArtifactStore::open(directory.path()).unwrap();
+        let runtime = IndexMemoryRuntime::isolated(512 * 1024 * 1024);
+        let error = runtime
+            .build_external_and_publish(
+                &provider,
+                descriptor,
+                &canonical,
+                &store,
+                seed,
+                &mut source,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "INVALID_GRAPH_ANALYTICS_JOB");
+        assert!(!store.contains(&key).unwrap());
+        assert_eq!(runtime.snapshot().external_build.successful_builds, 0);
+        assert_eq!(runtime.snapshot().external_build.rejected_builds, 1);
     }
 }
