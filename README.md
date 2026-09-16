@@ -12,7 +12,7 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0207](docs/adr/0207-read-only-replica-write-fence.md)提供显式只读副本角色：数据库内核在任何提交、checkpoint或维护发布前统一失败关闭，verify、backup和磁盘权威快照使用独立一致读屏障；服务仍可报告读取ready，同时以metrics中的`access_mode`与`writable`区分角色。只读模式不会初始化空目录，HTTP写入返回稳定、非重试的`READ_ONLY_REPLICA`。这只是异步复制的安全前置条件，snapshot/WAL传输、连续性与term fence、在线generation切换、提升和failover仍是开放门禁。
 
-[ADR-0215](docs/adr/0215-replica-acknowledgement-and-package-reclamation.md)为连续复制补充耐久的必需副本集合与安全回收：确认同时绑定副本身份、lineage/source/term/seed、receiver revision、安装head和package摘要，只有全部必需副本确认后才形成最小回收水位；当前source锚始终保留，旧包通过私有GC rename、目录同步、删除和二次同步回收。控制authority受父内存、设备容量和I/O治理，随备份恢复；term变化会清空旧确认。双副本不同进度、重启、备份恢复和控制文件33项发布故障已自动验证；网络认证、在线generation切换、提升隔离、回收过程退出矩阵、物理HDD和原生ARM64仍是开放硬门禁。
+[ADR-0215](docs/adr/0215-replica-acknowledgement-and-package-reclamation.md)为连续复制补充耐久的必需副本集合与安全回收：确认同时绑定副本身份、lineage/source/term/seed、receiver revision、安装head和package摘要，只有全部必需副本确认后才形成最小回收水位；当前source锚始终保留，旧包通过私有GC rename、目录同步、删除和二次同步回收。控制authority受父内存、设备容量和I/O治理，随备份恢复；term变化会清空旧确认。双副本不同进度、重启、备份恢复、控制文件33项与回收12项故障已自动验证；网络认证、在线generation切换、提升隔离、物理HDD和原生ARM64仍是开放硬门禁。
 
 [ADR-0179](docs/adr/0179-parent-governed-engine-query-results.md)以共享进程父池治理 Engine 最终结果树：typed、authority fallback、index、relationship、Evidence 与有界路径统一使用先准入后投影的 collector，COUNT 零行驻留，默认顺序只保留全局 `skip+limit`，显式排序先受 `max_sort_rows` 约束；不可复制的 lease 随 response 保留到最后 owner。源码门禁禁止查询目录重新引入裸结果 `Vec` 旁路。x86-64持久ext4的4,096源行×30对CPU消融通过组合门禁；查询中间集合、调用方复制或零storage-I/O报告仍不能冒充已治理内存/HDD认证，原生ARM64仍是发布硬门禁。边界与证据见[Engine 查询结果内存验证](docs/ENGINE_QUERY_RESULT_MEMORY_VERIFICATION.md)。
 

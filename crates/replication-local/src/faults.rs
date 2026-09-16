@@ -122,6 +122,29 @@ impl RetentionFaultPoint {
 #[cfg(any(test, feature = "fault-injection"))]
 pub type RetentionFaultController = cognivium_testkit::fault::FaultController<RetentionFaultPoint>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReclamationFaultPoint {
+    Renamed,
+    RenameDirectorySynced,
+    Removed,
+    RemoveDirectorySynced,
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+impl ReclamationFaultPoint {
+    pub const PUBLICATION: [Self; 4] = [
+        Self::Renamed,
+        Self::RenameDirectorySynced,
+        Self::Removed,
+        Self::RemoveDirectorySynced,
+    ];
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub type ReclamationFaultController =
+    cognivium_testkit::fault::FaultController<ReclamationFaultPoint>;
+
 #[derive(Debug, Default)]
 pub(crate) struct Hooks {
     #[cfg(any(test, feature = "fault-injection"))]
@@ -162,6 +185,22 @@ pub(crate) struct RetentionHooks {
 
 impl RetentionHooks {
     pub(crate) fn hit(&self, _point: RetentionFaultPoint) -> Result<()> {
+        #[cfg(any(test, feature = "fault-injection"))]
+        self.controller
+            .hit(_point)
+            .map_err(|error| StableError::new("INJECTED_IO_ERROR", error.to_string()))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ReclamationHooks {
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub(crate) controller: ReclamationFaultController,
+}
+
+impl ReclamationHooks {
+    pub(crate) fn hit(&self, _point: ReclamationFaultPoint) -> Result<()> {
         #[cfg(any(test, feature = "fault-injection"))]
         self.controller
             .hit(_point)

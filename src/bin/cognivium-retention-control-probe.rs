@@ -4,11 +4,13 @@ use std::path::PathBuf;
 use clap::{Parser, ValueEnum};
 use cognivium_common::{Digest, SharedMemoryBudget};
 use cognivium_replication_api::{
-    LineageId, ReplicaId, ReplicationSeed, ReplicationSourceState, SourceId,
+    LineageId, PackageSink, REPLICATION_FORMAT_VERSION, ReplicaId, ReplicationBatch,
+    ReplicationSeed, ReplicationSourceState, SourceId,
 };
 use cognivium_replication_local::{
-    FaultAction, LocalReplicationConfig, LocalRetentionControl, RetentionFaultController,
-    RetentionFaultPoint,
+    FaultAction, LocalPackageStore, LocalReplicationConfig, LocalRetentionControl,
+    ReclamationFaultController, ReclamationFaultPoint, ReplicationRecord, RetentionFaultController,
+    RetentionFaultPoint, encode_raw_page,
 };
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
@@ -17,6 +19,9 @@ enum Mode {
     Seed,
     InitialCrash,
     ReplaceCrash,
+    PrepareReclaim,
+    ReclaimCrash,
+    VerifyReclaim,
     Verify,
 }
 
@@ -58,6 +63,52 @@ fn source() -> ReplicationSourceState {
         backup_manifest_digest: Digest::blake3(b"retention-process-seed"),
     })
     .expect("valid source")
+}
+
+fn package(source: &ReplicationSourceState, commit_seq: u64) -> (ReplicationBatch, Vec<u8>) {
+    let encoded = encode_raw_page(&[ReplicationRecord {
+        commit_seq,
+        payload: format!("retention-process-{commit_seq}").into_bytes(),
+    }])
+    .expect("valid package page");
+    let mut batch = ReplicationBatch {
+        format_version: REPLICATION_FORMAT_VERSION,
+        lineage_id: source.seed.lineage_id.clone(),
+        source_id: source.source_id.clone(),
+        term: source.term,
+        seed_digest: source.seed.canonical_digest(),
+        first_commit_seq: commit_seq,
+        last_commit_seq: commit_seq,
+        record_count: 1,
+        previous_package_digest: source.last_package_digest.clone(),
+        payload_bytes: encoded.bytes.len() as u64,
+        payload_digest: Digest::blake3(&encoded.bytes),
+        pages: vec![encoded.descriptor(0, 0).expect("valid page descriptor")],
+        package_digest: Digest::blake3(b"retention-process-pending"),
+    };
+    batch.package_digest = batch.canonical_digest();
+    (batch, encoded.bytes)
+}
+
+fn package_chain() -> (ReplicationSourceState, Vec<(ReplicationBatch, Vec<u8>)>) {
+    let mut source = source();
+    let first = package(&source, 11);
+    source
+        .install(&first.0)
+        .expect("install first source package");
+    let second = package(&source, 12);
+    source
+        .install(&second.0)
+        .expect("install second source package");
+    (source, vec![first, second])
+}
+
+fn publish(store: &LocalPackageStore, batch: &ReplicationBatch, bytes: &[u8]) {
+    let mut writer = store.begin(batch).expect("package writer");
+    writer
+        .write_page(&batch.pages[0], bytes)
+        .expect("package page");
+    writer.finish().expect("package publication");
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -103,6 +154,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             controller.arm(point, 1, FaultAction::Exit)?;
             control.register(&source, ReplicaId::parse("required-replica")?)?;
             return Err("armed retention replacement process exit was not reached".into());
+        }
+        Mode::PrepareReclaim => {
+            let store = LocalPackageStore::open(&args.directory, governor(), config())?;
+            let (_, packages) = package_chain();
+            for (batch, bytes) in &packages {
+                publish(&store, batch, bytes);
+            }
+        }
+        Mode::ReclaimCrash => {
+            let point: ReclamationFaultPoint =
+                serde_json::from_value(serde_json::Value::String(args.point))?;
+            let controller = ReclamationFaultController::default();
+            controller.arm(point, 1, FaultAction::Exit)?;
+            let store = LocalPackageStore::open(&args.directory, governor(), config())?;
+            let (source, _) = package_chain();
+            store.reclaim_through_with_faults(&source, 11, controller)?;
+            return Err("armed package reclamation process exit was not reached".into());
+        }
+        Mode::VerifyReclaim => {
+            let store = LocalPackageStore::open(&args.directory, governor(), config())?;
+            let (_, packages) = package_chain();
+            let first = store.verify(&packages[0].0.package_digest).is_ok();
+            let second = store.verify(&packages[1].0.package_digest).is_ok();
+            let private = std::fs::read_dir(args.directory.join("packages"))?.any(|entry| {
+                entry
+                    .ok()
+                    .and_then(|entry| entry.file_name().into_string().ok())
+                    .is_some_and(|name| name.starts_with(".gc-"))
+            });
+            println!(
+                "{}",
+                serde_json::json!({"first": first, "second": second, "private": private})
+            );
         }
         Mode::Verify => {
             let opened = LocalRetentionControl::open(

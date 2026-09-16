@@ -1158,6 +1158,69 @@ fn retention_publication_error_and_unwind_reopen_only_old_or_complete_new() {
 }
 
 #[test]
+fn package_reclamation_error_and_unwind_keep_anchor_and_reconcile_private_gc() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        for point in ReclamationFaultPoint::PUBLICATION {
+            let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+            let config = test_config();
+            let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+            let store = LocalPackageStore::open(root.path(), governor.clone(), config).unwrap();
+            let control = LocalSourceControl::initialize(
+                root.path(),
+                governor.clone(),
+                config,
+                SharedMemoryBudget::new(config.source_state_update_memory_upper_bound().unwrap()),
+                source_seed(),
+            )
+            .unwrap();
+            let first = source_fixture(&control.state().unwrap(), 11, 11);
+            publish(&store, &first);
+            control
+                .begin_operation()
+                .unwrap()
+                .record_published(&store, &first.batch)
+                .unwrap();
+            let second = source_fixture(&control.state().unwrap(), 12, 12);
+            publish(&store, &second);
+            control
+                .begin_operation()
+                .unwrap()
+                .record_published(&store, &second.batch)
+                .unwrap();
+            let source = control.state().unwrap();
+            let controller = ReclamationFaultController::default();
+            controller.arm(point, 1, action).unwrap();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.reclaim_through_with_faults(&source, 11, controller.clone())
+            }));
+            match action {
+                FaultAction::Error => assert!(outcome.unwrap().is_err(), "{point:?}"),
+                FaultAction::Panic => assert!(outcome.is_err(), "{point:?}"),
+                FaultAction::Exit => unreachable!("exit uses the process probe"),
+            }
+            assert!(controller.was_triggered(), "{point:?} {action:?}");
+            drop(store);
+            let reopened = LocalPackageStore::open(root.path(), governor, config).unwrap();
+            assert_eq!(
+                reopened.verify(&second.batch.package_digest).unwrap(),
+                second.batch,
+                "source anchor {point:?} {action:?}"
+            );
+            assert!(
+                fs::read_dir(root.path().join("packages"))
+                    .unwrap()
+                    .all(|entry| !entry
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".gc-")),
+                "private GC {point:?} {action:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn source_control_initial_publication_error_and_unwind_reopen_only_absent_or_complete() {
     for action in [FaultAction::Error, FaultAction::Panic] {
         for point in SourceFaultPoint::INITIAL_PUBLICATION {

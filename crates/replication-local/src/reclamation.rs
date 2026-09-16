@@ -4,7 +4,12 @@ use cognivium_common::{Digest, Result};
 use cognivium_replication_api::{ReplicationSourceState, SourceId};
 use cognivium_resource_governor::stream_io::metadata_result_operation;
 
-use crate::{LocalPackageStore, corrupt, error, io, store::package_name};
+use crate::{
+    LocalPackageStore, corrupt, error,
+    faults::{ReclamationFaultPoint, ReclamationHooks},
+    io,
+    store::package_name,
+};
 
 const GC_PREFIX: &str = ".gc-";
 
@@ -67,6 +72,25 @@ impl LocalPackageStore {
         source: &ReplicationSourceState,
         floor: u64,
     ) -> Result<PackageReclamationReceipt> {
+        self.reclaim_through_with_hooks(source, floor, &ReclamationHooks::default())
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn reclaim_through_with_faults(
+        &self,
+        source: &ReplicationSourceState,
+        floor: u64,
+        controller: crate::ReclamationFaultController,
+    ) -> Result<PackageReclamationReceipt> {
+        self.reclaim_through_with_hooks(source, floor, &ReclamationHooks { controller })
+    }
+
+    fn reclaim_through_with_hooks(
+        &self,
+        source: &ReplicationSourceState,
+        floor: u64,
+        hooks: &ReclamationHooks,
+    ) -> Result<PackageReclamationReceipt> {
         source.validate()?;
         if floor > source.exported_head {
             return Err(error(
@@ -102,9 +126,13 @@ impl LocalPackageStore {
                 uuid::Uuid::now_v7()
             ));
             io::rename_replace(&source_path, &private, &self.governor, self.context)?;
+            hooks.hit(ReclamationFaultPoint::Renamed)?;
             io::sync_directory(&self.packages, &self.governor, self.context)?;
+            hooks.hit(ReclamationFaultPoint::RenameDirectorySynced)?;
             io::remove_directory_all(&private, &self.governor, self.context)?;
+            hooks.hit(ReclamationFaultPoint::Removed)?;
             io::sync_directory(&self.packages, &self.governor, self.context)?;
+            hooks.hit(ReclamationFaultPoint::RemoveDirectorySynced)?;
             receipt.packages = receipt.packages.checked_add(1).ok_or_else(|| {
                 error(
                     "REPLICATION_RECLAIM_LIMIT",
