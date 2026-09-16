@@ -94,6 +94,17 @@ append/sync、ledger encode/create/write/sync/replace、恢复重验、最终syn
 事件；开启后使用纳秒饱和计数记录bytes与成功状态。测试验证中断重开能观测`RecoveryVerify`且各append bytes总和等于manifest payload，另以首次
 回调panic证明观测故障不会改变package发布。加入observer后25点独立exit矩阵与production网络故障E2E再次全部通过。
 
+第2实现步新增`scripts/bench-replication-resumable-hdd.sh`及独立production-profile配对工具。工具要求root/report绝对路径且同一持久filesystem，
+create-new报告、交替arm顺序，并保存总wall原始样本、线程schedstat、process I/O、leaf block-stat差值及聚合阶段P50/P95/P99；认证模式硬拒绝少于
+30对、每arm少于1 GiB、缺少完整页矩阵、dirty revision、非独占/非旋转/虚拟设备或未声明cache协议，单机报告仍明确要求外部双架构互换门禁。
+
+[Raw candidate报告](../performance-reports/2026-09-16-replication-resumable-hdd-candidate.json)的SHA-256为
+`fad87469d27696c0742deef2bb5ba273fb2970c50bd47e7778ee377f546b6a21`。它在`/dev/sdd1` ext4仅运行1个4 MiB样本：64 KiB页的
+final-sync/resumable/resume-half分别为168.84/7208.15/5358.10 ms，1 MiB页为145.41/750.71/811.37 ms；64 KiB resumable的
+payload-sync/ledger-sync/stage-dir-sync P95分别为81.60/62.16/63.01 ms，1 MiB为64.41/62.92/81.28 ms。设备被解析为`ROTA=1 Virtual Disk`，
+非独占且cache未知，报告还明确记录1样本、4 MiB、页矩阵不全和dirty revision七项认证拒绝；block delta也受到共享设备其他I/O污染。因此这些数值只证明
+工具能暴露每页多次durability的成本方向，不能用于选默认页、宣称HDD吞吐或启用`io_uring`/Direct I/O/SIMD。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，

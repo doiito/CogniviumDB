@@ -3,7 +3,8 @@
 状态：Accepted；先实现可复现测量，再裁决默认参数或高级I/O
 
 实现状态（2026-09-16）：第1步阶段observer已接入decode/CRC、append、payload sync、ledger encode/create/write/sync/replace、恢复重验、
-最终payload sync/rename和目录sync；关闭路径不读取时钟，observer panic被隔离且不改变存储结果。配对benchmark与物理报告仍未实现完成。
+最终payload sync/rename和目录sync；关闭路径不读取时钟，observer panic被隔离且不改变存储结果。第2步已交付Raw的同mount三arm交替配对工具、
+原始总wall/线程CPU/process I/O/leaf block delta与阶段分位报告，并用虚拟持久盘smoke验证认证拒绝。三codec/三熵、干扰、cold-cache与双架构聚合仍待实现。
 
 ## 背景与问题
 
