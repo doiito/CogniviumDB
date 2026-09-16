@@ -22,7 +22,9 @@ mod writer;
 
 pub use backup::ReplicationBackupFile;
 pub use control::{LocalSourceControl, SourceControlSession, SourceStateHandle};
-pub use download::{DownloadProgress, ResumablePackageWriter};
+pub use download::{
+    DownloadObserver, DownloadProgress, DownloadStage, DownloadStageEvent, ResumablePackageWriter,
+};
 pub use export::{
     RawExportPlan, RawExportReceipt, RawPackageExporter, ReplicationExportCodecStats,
     ReplicationExportEncoding,

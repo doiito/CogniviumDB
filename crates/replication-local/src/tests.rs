@@ -476,6 +476,99 @@ fn resumable_download_preserves_maximum_atomic_wal_record() {
     assert_eq!(store.verify(&batch.package_digest).unwrap(), batch);
 }
 
+#[derive(Debug, Default)]
+struct RecordingDownloadObserver {
+    events: std::sync::Mutex<Vec<DownloadStageEvent>>,
+}
+
+impl DownloadObserver for RecordingDownloadObserver {
+    fn record(&self, event: DownloadStageEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+}
+
+#[test]
+fn resumable_download_observer_reports_stages_and_cannot_own_correctness() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let package = fixture(80);
+    let observer = std::sync::Arc::new(RecordingDownloadObserver::default());
+    let mut writer = store
+        .begin_resumable_observed(&package.batch, observer.clone())
+        .unwrap();
+    writer
+        .write_page(&package.batch.pages[0], &package.pages[0])
+        .unwrap();
+    drop(writer);
+    let mut writer = store
+        .begin_resumable_observed(&package.batch, observer.clone())
+        .unwrap();
+    writer
+        .write_page(&package.batch.pages[1], &package.pages[1])
+        .unwrap();
+    Box::new(writer).finish().unwrap();
+
+    let events = observer.events.lock().unwrap();
+    assert!(events.iter().all(|event| event.success));
+    for stage in [
+        DownloadStage::DecodeAndCrc,
+        DownloadStage::PayloadAppend,
+        DownloadStage::PayloadSync,
+        DownloadStage::LedgerEncode,
+        DownloadStage::LedgerCreate,
+        DownloadStage::LedgerWrite,
+        DownloadStage::LedgerSync,
+        DownloadStage::LedgerReplace,
+        DownloadStage::RecoveryVerify,
+        DownloadStage::FinalPayloadSync,
+        DownloadStage::FinalRename,
+        DownloadStage::StageDirectorySync,
+        DownloadStage::PackagesDirectorySync,
+        DownloadStage::DownloadsDirectorySync,
+    ] {
+        assert!(events.iter().any(|event| event.stage == stage), "{stage:?}");
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.stage == DownloadStage::PayloadAppend)
+            .map(|event| event.bytes)
+            .sum::<u64>(),
+        package.batch.payload_bytes
+    );
+}
+
+#[derive(Debug, Default)]
+struct PanickingDownloadObserver(std::sync::atomic::AtomicBool);
+
+impl DownloadObserver for PanickingDownloadObserver {
+    fn record(&self, _event: DownloadStageEvent) {
+        if !self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            panic!("injected observer panic");
+        }
+    }
+}
+
+#[test]
+fn resumable_download_observer_panic_is_isolated() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let package = fixture(83);
+    let observer = std::sync::Arc::new(PanickingDownloadObserver::default());
+    let mut writer = store
+        .begin_resumable_observed(&package.batch, observer.clone())
+        .unwrap();
+    for (page, bytes) in package.batch.pages.iter().zip(&package.pages) {
+        writer.write_page(page, bytes).unwrap();
+    }
+    Box::new(writer).finish().unwrap();
+    assert!(observer.0.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(
+        store.verify(&package.batch.package_digest).unwrap(),
+        package.batch
+    );
+}
+
 #[test]
 fn governed_package_reader_verifies_streams_and_preserves_callback_errors() {
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();

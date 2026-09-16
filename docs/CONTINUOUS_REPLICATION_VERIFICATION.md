@@ -89,6 +89,11 @@ Error与panic后重开，并在独立进程执行`exit(86)`绕过Drop后重开�
 全页重验与发布。尚未关闭独立的TCP连接reset、物理HDD页尺寸/中断率/前台干扰30对消融，以及原生x86-64/ARM64 producer/consumer互换。
 因此本切片不授权默认压缩、额外SIMD、Direct I/O或`io_uring`，也不把当前虚拟持久盘测试表述为物理HDD认证。
 
+[ADR-0218](adr/0218-resumable-replication-hdd-performance-gate.md)的第1实现步已增加可选低基数阶段observer，覆盖接收端decode/CRC、payload
+append/sync、ledger encode/create/write/sync/replace、恢复重验、最终sync/rename及父目录sync。关闭observer时直接执行原操作，不读取时钟或分配
+事件；开启后使用纳秒饱和计数记录bytes与成功状态。测试验证中断重开能观测`RecoveryVerify`且各append bytes总和等于manifest payload，另以首次
+回调panic证明观测故障不会改变package发布。加入observer后25点独立exit矩阵与production网络故障E2E再次全部通过。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，

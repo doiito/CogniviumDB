@@ -2,6 +2,9 @@
 
 状态：Accepted；先实现可复现测量，再裁决默认参数或高级I/O
 
+实现状态（2026-09-16）：第1步阶段observer已接入decode/CRC、append、payload sync、ledger encode/create/write/sync/replace、恢复重验、
+最终payload sync/rename和目录sync；关闭路径不读取时钟，observer panic被隔离且不改变存储结果。配对benchmark与物理报告仍未实现完成。
+
 ## 背景与问题
 
 可恢复下载为每页增加payload durability与ledger durability，换取进程退出后最多重传一页。现有复制性能报告只测固定64 KiB页、三次完整package

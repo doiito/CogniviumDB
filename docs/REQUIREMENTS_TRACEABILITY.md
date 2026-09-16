@@ -69,7 +69,7 @@ ADR-0127 将外排序私有的 mount→partition-parent→slave→leaf 解析、
 
 ADR-0164及[Deadline设备I/O调度器验证记录](DEADLINE_IO_SCHEDULER_VERIFICATION.md)扩展“HDD存储与资源约束”“可观测/可复现”和“性能”行：同class现只比较各workload FIFO head，以最早deadline加可配置slack形成eligible窗口并在窗口内轮转；四个class使用严格受当前queue cap约束的ordered ticket索引，正常选择从扫描总waiter的`O(Q log W)`收敛为`O(W)`。snapshot新增slack和每class promotion计数。4,096 waiter的production resident-CPU 30对消融保留两轮回归原型；最终1/64/4,096 workload配对均值分别改善99.35%/99.39%/95.01%。该证据不含设备I/O，环境为非独占x86-64 Virtual Disk，因此原生ARM64、物理HDD queue depth 1/2/4、query+maintenance、deadline miss、cold-cache和长稳仍为Partial，也不授权默认压缩、手写SIMD、Direct I/O或io_uring。
 
-ADR-0218新增可恢复复制的物理HDD精细门禁：16 KiB～16 MiB页、三codec/三熵、final-sync/resumable/resume-half配对arm，分离decode/CRC、append、payload sync、ledger发布、恢复重验与最终rename；candidate允许3次但认证要求每case至少30对、1 GiB、真实rotational leaf、cache与干扰声明，以及原生x86-64/ARM64互换。额外SIMD、默认codec、Direct I/O与io_uring均有端到端P95/P99、CPU、写放大和故障恢复阈值，工具与物理报告完成前不授权生产开关。
+ADR-0218新增可恢复复制的物理HDD精细门禁：16 KiB～16 MiB页、三codec/三熵、final-sync/resumable/resume-half配对arm，分离decode/CRC、append、payload sync、ledger发布、恢复重验与最终rename；阶段observer已实现零时钟关闭快路、纳秒/bytes/成功事件和panic隔离，并通过恢复、exit与网络E2E回归。candidate允许3次但认证要求每case至少30对、1 GiB、真实rotational leaf、cache与干扰声明，以及原生x86-64/ARM64互换。额外SIMD、默认codec、Direct I/O与io_uring均有端到端P95/P99、CPU、写放大和故障恢复阈值，配对工具与物理报告完成前不授权生产开关。
 
 ## 功能验收
 

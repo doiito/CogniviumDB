@@ -16,9 +16,13 @@ use crate::{capacity, corrupt, error, io, publication};
 
 mod ledger;
 mod lock;
+mod metrics;
+
+pub use metrics::{DownloadObserver, DownloadStage, DownloadStageEvent};
 
 use ledger::DownloadProgress as LedgerProgress;
 use lock::DownloadLock;
+use metrics::DownloadInstrumentation;
 
 pub(super) const LOCK_FILE: &str = "DOWNLOAD-LOCK";
 const DOWNLOADS_DIRECTORY: &str = "downloads";
@@ -48,6 +52,7 @@ pub struct ResumablePackageWriter {
     installed: bool,
     finished: bool,
     hooks: DownloadHooks,
+    instrumentation: DownloadInstrumentation,
     _lock: DownloadLock,
     _capacity: Option<DeviceCapacityPermit>,
 }
@@ -57,25 +62,49 @@ impl LocalPackageStore {
         ResumablePackageWriter::open(self.clone(), batch)
     }
 
+    pub fn begin_resumable_observed(
+        &self,
+        batch: &ReplicationBatch,
+        observer: std::sync::Arc<dyn DownloadObserver>,
+    ) -> Result<ResumablePackageWriter> {
+        ResumablePackageWriter::open_with(
+            self.clone(),
+            batch,
+            DownloadHooks::default(),
+            DownloadInstrumentation::observed(observer),
+        )
+    }
+
     #[cfg(any(test, feature = "fault-injection"))]
     pub fn begin_resumable_with_faults(
         &self,
         batch: &ReplicationBatch,
         controller: crate::DownloadFaultController,
     ) -> Result<ResumablePackageWriter> {
-        ResumablePackageWriter::open_with_hooks(self.clone(), batch, DownloadHooks { controller })
+        ResumablePackageWriter::open_with(
+            self.clone(),
+            batch,
+            DownloadHooks { controller },
+            DownloadInstrumentation::disabled(),
+        )
     }
 }
 
 impl ResumablePackageWriter {
     pub(crate) fn open(store: LocalPackageStore, batch: &ReplicationBatch) -> Result<Self> {
-        Self::open_with_hooks(store, batch, DownloadHooks::default())
+        Self::open_with(
+            store,
+            batch,
+            DownloadHooks::default(),
+            DownloadInstrumentation::disabled(),
+        )
     }
 
-    fn open_with_hooks(
+    fn open_with(
         store: LocalPackageStore,
         batch: &ReplicationBatch,
         hooks: DownloadHooks,
+        instrumentation: DownloadInstrumentation,
     ) -> Result<Self> {
         batch.validate()?;
         let downloads = ensure_download_namespace(&store)?;
@@ -121,6 +150,7 @@ impl ResumablePackageWriter {
                 installed: true,
                 finished: false,
                 hooks,
+                instrumentation,
                 _lock: lock,
                 _capacity: None,
             });
@@ -136,7 +166,10 @@ impl ResumablePackageWriter {
                 batch,
                 &manifest,
                 &manifest_digest,
-                &hooks,
+                DownloadServices {
+                    hooks: &hooks,
+                    instrumentation: &instrumentation,
+                },
             )?;
         }
         io::require_real_directory(&staging, &store.governor, store.context)?;
@@ -187,6 +220,7 @@ impl ResumablePackageWriter {
                 &manifest_digest,
                 payload_length,
                 &hooks,
+                &instrumentation,
             )?
         };
         validate_progress(batch, &manifest_digest, &progress)?;
@@ -208,7 +242,11 @@ impl ResumablePackageWriter {
         let codec_memory =
             cognivium_common::SharedMemoryBudget::new(store.config.max_codec_memory_bytes);
         let mut decoder = PageDecoder::with_builtins(batch, &codec_memory)?;
-        let payload_hasher = reverify_prefix(&store, &mut payload, batch, &progress, &mut decoder)?;
+        let payload_hasher = instrumentation.measure(
+            DownloadStage::RecoveryVerify,
+            progress.persisted_bytes,
+            || reverify_prefix(&store, &mut payload, batch, &progress, &mut decoder),
+        )?;
         payload
             .seek(SeekFrom::Start(progress.persisted_bytes))
             .map_err(crate::io_error)?;
@@ -226,6 +264,7 @@ impl ResumablePackageWriter {
             installed: false,
             finished: false,
             hooks,
+            instrumentation,
             _lock: lock,
             _capacity: Some(capacity),
         })
@@ -268,17 +307,24 @@ impl ResumablePackageWriter {
                 "replication download page differs from its next manifest descriptor",
             ));
         }
-        self.decoder.visit(page, encoded, &mut |_, _| Ok(()))?;
+        let instrumentation = self.instrumentation.clone();
+        instrumentation.measure(DownloadStage::DecodeAndCrc, encoded.len() as u64, || {
+            self.decoder.visit(page, encoded, &mut |_, _| Ok(()))
+        })?;
         let result = (|| {
-            io::write_bytes(
-                &mut self.payload,
-                encoded,
-                &self.store.governor,
-                self.store.context,
-            )?;
+            instrumentation.measure(DownloadStage::PayloadAppend, encoded.len() as u64, || {
+                io::write_bytes(
+                    &mut self.payload,
+                    encoded,
+                    &self.store.governor,
+                    self.store.context,
+                )
+            })?;
             self.hooks.hit(DownloadFaultPoint::PagePayloadWritten)?;
             self.payload_hasher.update(encoded);
-            io::sync_file(&self.payload, &self.store.governor, self.store.context)?;
+            instrumentation.measure(DownloadStage::PayloadSync, encoded.len() as u64, || {
+                io::sync_file(&self.payload, &self.store.governor, self.store.context)
+            })?;
             self.hooks.hit(DownloadFaultPoint::PagePayloadSynced)?;
             let mut next = self.progress.clone();
             next.verified_pages = next
@@ -298,6 +344,7 @@ impl ResumablePackageWriter {
                 &next,
                 LedgerPublish::Page,
                 &self.hooks,
+                &instrumentation,
             )?;
             self.progress = next;
             Ok(())
@@ -322,7 +369,11 @@ impl ResumablePackageWriter {
                 "replication download is missing one or more verified pages",
             ));
         }
-        io::sync_file(&self.payload, &self.store.governor, self.store.context)?;
+        self.instrumentation.measure(
+            DownloadStage::FinalPayloadSync,
+            self.progress.persisted_bytes,
+            || io::sync_file(&self.payload, &self.store.governor, self.store.context),
+        )?;
         self.hooks.hit(DownloadFaultPoint::FinalPayloadSynced)?;
         io::remove_file(
             &self.staging.join(LEDGER_FILE),
@@ -330,17 +381,26 @@ impl ResumablePackageWriter {
             self.store.context,
         )?;
         self.hooks.hit(DownloadFaultPoint::FinalLedgerRemoved)?;
-        io::sync_directory(&self.staging, &self.store.governor, self.store.context)?;
+        self.instrumentation
+            .measure(DownloadStage::StageDirectorySync, 0, || {
+                io::sync_directory(&self.staging, &self.store.governor, self.store.context)
+            })?;
         self.hooks.hit(DownloadFaultPoint::FinalStageSynced)?;
         let final_path = self
             .store
             .packages
             .join(package_name(&self.batch.package_digest));
-        if !io::rename_no_replace(
-            &self.staging,
-            &final_path,
-            &self.store.governor,
-            self.store.context,
+        if !self.instrumentation.measure(
+            DownloadStage::FinalRename,
+            self.progress.persisted_bytes,
+            || {
+                io::rename_no_replace(
+                    &self.staging,
+                    &final_path,
+                    &self.store.governor,
+                    self.store.context,
+                )
+            },
         )? {
             let installed = self.store.verify(&self.batch.package_digest)?;
             if installed != self.batch {
@@ -352,13 +412,19 @@ impl ResumablePackageWriter {
         } else {
             self.hooks.hit(DownloadFaultPoint::FinalRenamed)?;
         }
-        io::sync_directory(
-            &self.store.packages,
-            &self.store.governor,
-            self.store.context,
-        )?;
+        self.instrumentation
+            .measure(DownloadStage::PackagesDirectorySync, 0, || {
+                io::sync_directory(
+                    &self.store.packages,
+                    &self.store.governor,
+                    self.store.context,
+                )
+            })?;
         self.hooks.hit(DownloadFaultPoint::FinalPackagesSynced)?;
-        io::sync_directory(&self.downloads, &self.store.governor, self.store.context)?;
+        self.instrumentation
+            .measure(DownloadStage::DownloadsDirectorySync, 0, || {
+                io::sync_directory(&self.downloads, &self.store.governor, self.store.context)
+            })?;
         self.hooks.hit(DownloadFaultPoint::FinalDownloadsSynced)?;
         self.finished = true;
         Ok(())
@@ -394,6 +460,12 @@ fn ensure_download_namespace(store: &LocalPackageStore) -> Result<PathBuf> {
 struct DownloadInventory {
     total_bytes: u64,
     stages: std::collections::BTreeMap<PathBuf, u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DownloadServices<'a> {
+    hooks: &'a DownloadHooks,
+    instrumentation: &'a DownloadInstrumentation,
 }
 
 fn reconcile_namespace(store: &LocalPackageStore, downloads: &Path) -> Result<DownloadInventory> {
@@ -608,8 +680,10 @@ fn create_initial_stage(
     batch: &ReplicationBatch,
     manifest: &[u8],
     manifest_digest: &Digest,
-    hooks: &DownloadHooks,
+    services: DownloadServices<'_>,
 ) -> Result<()> {
+    let hooks = services.hooks;
+    let instrumentation = services.instrumentation;
     let _capacity = reserve_initial_capacity(store, batch, manifest.len() as u64)?;
     let initial = downloads.join(format!("{INITIAL_PREFIX}{}", uuid::Uuid::now_v7()));
     io::create_directory(&initial, &store.governor, store.context)?;
@@ -645,7 +719,14 @@ fn create_initial_stage(
             manifest_digest.clone(),
             now_millis()?,
         );
-        publish_ledger(store, &initial, &progress, LedgerPublish::Initial, hooks)?;
+        publish_ledger(
+            store,
+            &initial,
+            &progress,
+            LedgerPublish::Initial,
+            hooks,
+            instrumentation,
+        )?;
         io::sync_directory(&initial, &store.governor, store.context)?;
         if !io::rename_no_replace(&initial, staging, &store.governor, store.context)? {
             return Err(error(
@@ -757,6 +838,7 @@ fn recover_finalize_ready(
     manifest_digest: &Digest,
     payload_length: u64,
     hooks: &DownloadHooks,
+    instrumentation: &DownloadInstrumentation,
 ) -> Result<LedgerProgress> {
     if payload_length != batch.payload_bytes {
         return Err(corrupt(
@@ -772,7 +854,14 @@ fn recover_finalize_ready(
         created_at_millis: now_millis()?,
         updated_at_millis: now_millis()?,
     };
-    publish_ledger(store, staging, &progress, LedgerPublish::Recovery, hooks)?;
+    publish_ledger(
+        store,
+        staging,
+        &progress,
+        LedgerPublish::Recovery,
+        hooks,
+        instrumentation,
+    )?;
     Ok(progress)
 }
 
@@ -789,27 +878,36 @@ fn publish_ledger(
     progress: &LedgerProgress,
     mode: LedgerPublish,
     hooks: &DownloadHooks,
+    instrumentation: &DownloadInstrumentation,
 ) -> Result<()> {
     let replace = matches!(mode, LedgerPublish::Page);
-    let bytes = ledger::encode(progress, store.config.max_download_ledger_bytes)?;
+    let bytes = instrumentation.measure(DownloadStage::LedgerEncode, 0, || {
+        ledger::encode(progress, store.config.max_download_ledger_bytes)
+    })?;
     let path = if replace {
         staging.join(NEXT_LEDGER_FILE)
     } else {
         staging.join(LEDGER_FILE)
     };
-    let mut file = io::create_new_file(&path, &store.governor, store.context)?;
+    let mut file = instrumentation.measure(DownloadStage::LedgerCreate, 0, || {
+        io::create_new_file(&path, &store.governor, store.context)
+    })?;
     match mode {
         LedgerPublish::Initial => hooks.hit(DownloadFaultPoint::InitialLedgerCreated)?,
         LedgerPublish::Page => hooks.hit(DownloadFaultPoint::PageLedgerCreated)?,
         LedgerPublish::Recovery => {}
     }
-    io::write_bytes(&mut file, &bytes, &store.governor, store.context)?;
+    instrumentation.measure(DownloadStage::LedgerWrite, bytes.len() as u64, || {
+        io::write_bytes(&mut file, &bytes, &store.governor, store.context)
+    })?;
     match mode {
         LedgerPublish::Initial => hooks.hit(DownloadFaultPoint::InitialLedgerWritten)?,
         LedgerPublish::Page => hooks.hit(DownloadFaultPoint::PageLedgerWritten)?,
         LedgerPublish::Recovery => {}
     }
-    io::sync_file(&file, &store.governor, store.context)?;
+    instrumentation.measure(DownloadStage::LedgerSync, bytes.len() as u64, || {
+        io::sync_file(&file, &store.governor, store.context)
+    })?;
     match mode {
         LedgerPublish::Initial => hooks.hit(DownloadFaultPoint::InitialLedgerSynced)?,
         LedgerPublish::Page => hooks.hit(DownloadFaultPoint::PageLedgerSynced)?,
@@ -817,15 +915,19 @@ fn publish_ledger(
     }
     drop(file);
     if replace {
-        io::rename_replace(
-            &path,
-            &staging.join(LEDGER_FILE),
-            &store.governor,
-            store.context,
-        )?;
+        instrumentation.measure(DownloadStage::LedgerReplace, bytes.len() as u64, || {
+            io::rename_replace(
+                &path,
+                &staging.join(LEDGER_FILE),
+                &store.governor,
+                store.context,
+            )
+        })?;
         hooks.hit(DownloadFaultPoint::PageLedgerReplaced)?;
     }
-    io::sync_directory(staging, &store.governor, store.context)?;
+    instrumentation.measure(DownloadStage::StageDirectorySync, 0, || {
+        io::sync_directory(staging, &store.governor, store.context)
+    })?;
     match mode {
         LedgerPublish::Initial => hooks.hit(DownloadFaultPoint::InitialLedgerDirectorySynced),
         LedgerPublish::Page => hooks.hit(DownloadFaultPoint::PageDirectorySynced),
