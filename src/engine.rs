@@ -104,6 +104,9 @@ pub use self::deletion_ledger::selector::{
     DeletionSchedulePageRequest,
 };
 pub use self::deletion_ledger::worker::{DeletionSweepReceipt, DeletionSweepRequest};
+pub use self::replication::{
+    ReplicationExportRequest, ReplicationSourceEnableRequest, ReplicationSourceStatus,
+};
 #[cfg(test)]
 mod graph_analytics_tests;
 #[cfg(test)]
@@ -148,6 +151,7 @@ mod query_wire;
 mod read_only_tests;
 mod recovery;
 mod recovery_pack;
+mod replication;
 #[cfg(test)]
 mod resource_governor_tests;
 mod resources;
@@ -223,6 +227,9 @@ pub struct DatabaseConfig {
     /// Absolute wall-clock deadline for all active index scrubs in one verify.
     pub index_scrub_timeout_millis: u64,
     pub backup_capacity_emergency_reserve_bytes: u64,
+    pub replication: cognivium_replication_local::LocalReplicationConfig,
+    pub replication_control_memory_hard_bytes: usize,
+    pub replication_export_memory_hard_bytes: usize,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
     #[cfg(feature = "fault-injection")]
@@ -252,6 +259,9 @@ impl DatabaseConfig {
             index_scrub_timeout_millis: DEFAULT_INDEX_SCRUB_TIMEOUT_MILLIS,
             backup_capacity_emergency_reserve_bytes:
                 cognivium_backup_local::DEFAULT_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES,
+            replication: cognivium_replication_local::LocalReplicationConfig::default(),
+            replication_control_memory_hard_bytes: 1024 * 1024,
+            replication_export_memory_hard_bytes: 256 * 1024 * 1024,
             #[cfg(feature = "fault-injection")]
             wal_faults: None,
             #[cfg(feature = "fault-injection")]
@@ -677,6 +687,7 @@ pub struct Database {
     rebuild_queue: Mutex<BTreeMap<IndexId, PendingRebuild>>,
     storage: LocalStorage,
     projection_migration: ProjectionMigrationRuntime,
+    replication: replication::ReplicationRuntime,
     _lock: DatabaseLock,
 }
 
@@ -754,6 +765,25 @@ impl Database {
             .resources
             .validate_child_memory_limit(recovery_proof_memory_limit)
             .map_err(resource_error)?;
+        config.replication.validate().map_err(resource_error)?;
+        config
+            .resources
+            .validate_child_memory_limit(config.replication_control_memory_hard_bytes)
+            .map_err(resource_error)?;
+        config
+            .resources
+            .validate_child_memory_limit(config.replication_export_memory_hard_bytes)
+            .map_err(resource_error)?;
+        if config.replication_control_memory_hard_bytes
+            < config
+                .replication
+                .source_state_update_memory_upper_bound()
+                .map_err(resource_error)?
+        {
+            return Err(Error::InvalidInput(
+                "replication control memory cannot hold one atomic state update".into(),
+            ));
+        }
         config
             .projection_migration
             .validate(&config.resources)
@@ -949,6 +979,8 @@ impl Database {
         .map_err(index_error)?;
         let (state, recovery_stats) =
             proof.restore(&config, &wal, &storage, Some(&projection_migration))?;
+        let replication =
+            replication::ReplicationRuntime::open(&config, &resource_governor, wal_snapshot.head)?;
         observation_quarantine::verify_persistent_schedule(&storage, &state)?;
         let artifact_recovery =
             reconcile_reclaimed_artifacts(&state, &artifact_store, None).map_err(index_error)?;
@@ -1080,6 +1112,7 @@ impl Database {
             rebuild_queue: Mutex::new(indexes.pending_rebuilds),
             storage,
             projection_migration,
+            replication,
             _lock: lock,
         })
     }

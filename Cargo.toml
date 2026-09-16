@@ -184,6 +184,8 @@ cognivium-page-codec = { path = "crates/page-codec" }
 cognivium-storage-local = { path = "crates/storage-local" }
 cognivium-wal = { path = "crates/wal" }
 cognivium-recovery-pack-local = { path = "crates/recovery-pack-local" }
+cognivium-replication-api = { path = "crates/replication-api" }
+cognivium-replication-local = { path = "crates/replication-local" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

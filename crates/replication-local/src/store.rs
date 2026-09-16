@@ -3,14 +3,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cognivium_common::{Digest, Result, StableError};
+use cognivium_common::{Digest, Result, StableError, stream_io::FileIntegrity};
 use cognivium_replication_api::{PackageSink, PackageSource, ReplicationBatch};
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext,
     stream_io::{metadata_operation, metadata_result_operation},
 };
 
-use crate::{corrupt, error, format::validate_raw_page, io, writer::LocalPackageWriter};
+use crate::{
+    ReplicationBackupFile, corrupt, error, format::validate_raw_page, io,
+    writer::LocalPackageWriter,
+};
 
 const PACKAGES_DIRECTORY: &str = "packages";
 const MANIFEST_FILE: &str = "MANIFEST.json";
@@ -38,7 +41,7 @@ impl Default for LocalReplicationConfig {
 }
 
 impl LocalReplicationConfig {
-    pub(crate) fn validate(self) -> Result<Self> {
+    pub fn validate(self) -> Result<Self> {
         if self.max_inventory_entries == 0
             || self.max_manifest_bytes == 0
             || self.max_export_payload_bytes == 0
@@ -114,7 +117,44 @@ impl LocalPackageStore {
     pub fn verify(&self, package: &Digest) -> Result<ReplicationBatch> {
         validate_digest(package)?;
         let directory = self.packages.join(package_name(package));
-        let batch = self.load_manifest(&directory, Some(package))?;
+        let (batch, _) = self.load_manifest_document(&directory, Some(package))?;
+        self.verify_payload(&directory, &batch)?;
+        Ok(batch)
+    }
+
+    /// Return the exact, fully verified files required to prove and resume
+    /// from the last source package after a physical database restore.
+    pub fn backup_anchor(&self, package: &Digest) -> Result<Vec<ReplicationBackupFile>> {
+        validate_digest(package)?;
+        let name = package_name(package);
+        let directory = self.packages.join(&name);
+        let (batch, manifest_bytes) = self.load_manifest_document(&directory, Some(package))?;
+        self.verify_payload(&directory, &batch)?;
+        Ok(vec![
+            ReplicationBackupFile::new(
+                PathBuf::from(PACKAGES_DIRECTORY)
+                    .join(&name)
+                    .join(MANIFEST_FILE),
+                directory.join(MANIFEST_FILE),
+                FileIntegrity {
+                    bytes: manifest_bytes.len() as u64,
+                    digest: Digest::blake3(&manifest_bytes),
+                },
+            ),
+            ReplicationBackupFile::new(
+                PathBuf::from(PACKAGES_DIRECTORY)
+                    .join(name)
+                    .join(PAYLOAD_FILE),
+                directory.join(PAYLOAD_FILE),
+                FileIntegrity {
+                    bytes: batch.payload_bytes,
+                    digest: batch.payload_digest,
+                },
+            ),
+        ])
+    }
+
+    fn verify_payload(&self, directory: &Path, batch: &ReplicationBatch) -> Result<()> {
         let mut payload =
             io::open_regular(&directory.join(PAYLOAD_FILE), &self.governor, self.context)?;
         let length = metadata_operation(&self.governor, self.context, || payload.metadata())
@@ -143,7 +183,7 @@ impl LocalPackageStore {
         if Digest::from_blake3_bytes(*hasher.finalize().as_bytes()) != batch.payload_digest {
             return Err(corrupt("replication payload BLAKE3 mismatch"));
         }
-        Ok(batch)
+        Ok(())
     }
 
     pub(crate) fn load_manifest(
@@ -151,6 +191,15 @@ impl LocalPackageStore {
         directory: &Path,
         expected: Option<&Digest>,
     ) -> Result<ReplicationBatch> {
+        self.load_manifest_document(directory, expected)
+            .map(|(batch, _)| batch)
+    }
+
+    fn load_manifest_document(
+        &self,
+        directory: &Path,
+        expected: Option<&Digest>,
+    ) -> Result<(ReplicationBatch, Vec<u8>)> {
         io::require_real_directory(directory, &self.governor, self.context)?;
         let bytes = io::read_bounded(
             &directory.join(MANIFEST_FILE),
@@ -170,7 +219,7 @@ impl LocalPackageStore {
                 "replication package directory is not bound to its manifest digest",
             ));
         }
-        Ok(batch)
+        Ok((batch, bytes))
     }
 
     fn inventory(&self) -> Result<Vec<ReplicationBatch>> {

@@ -66,14 +66,21 @@ source进度的不可变write-ahead authority，相同冻结范围重复执行�
 Engine增加独立`replication`模块和可选source runtime；普通`Database::open`只探测并验证已有控制目录，不创建。显式enable必须持有
 一致读屏障，要求seed base等于当前durable head，并验证提供的初始备份Manifest字节摘要及commit完全匹配；创建成功前不开放导出。
 
-首次seed备份在source identity出现前生成，因此没有摘要环。启用后的后续物理备份把`replication/SOURCE.json`作为普通强摘要文件纳入
-固定集合；restore只恢复已有身份，不自动提升term或source。缺少控制文件的旧备份保持可读，但复制API返回稳定的
+首次seed备份在source identity出现前生成，因此没有摘要环。启用后的后续物理备份在同一个source operation lease下冻结并纳入：
+
+- `replication/SOURCE.json`；
+- 若`exported_head > seed.base_commit_seq`，该状态引用的最后一个不可变package的`MANIFEST.json`与`PAYLOAD.bin`。
+
+最后package是恢复锚而不是完整历史归档：它证明恢复后的source state没有领先于spool，并允许从`exported_head + 1`继续产生摘要链；更旧
+package能否继续下载由独立保留/副本确认策略负责。备份前必须完整重验锚package与state中的head/digest一致，不能靠目录扫描猜文件。
+restore只恢复已有身份，不自动提升term或source。缺少控制文件的旧备份保持可读，但复制API返回稳定的
 `REPLICATION_NOT_CONFIGURED`。只读副本不得启用source导出。
 
 ### 5. 并发、取消与性能
 
-source runtime互斥覆盖spool对账、WAL导出和state推进；Engine commit lock固定head并阻止同期retention越过范围。锁顺序固定为
-source runtime→Engine consistent-read/commit gate→WAL只读资源，禁止反向获取。callback只写私有staging，完整WAL回执成功前不公开。
+source runtime operation lease覆盖启用、spool对账、WAL导出、state推进和备份source文件复制；Engine commit lock固定head并阻止同期
+retention越过范围。锁顺序固定为source operation→source配置读/写锁→本地控制session（若需要）→Engine
+consistent-read/commit gate→WAL只读资源，禁止反向获取。callback只写私有staging，完整WAL回执成功前不公开。
 
 控制状态只有数KiB，不能用SIMD、压缩、Direct I/O或`io_uring`增加复杂度；其成本主要是file/directory sync。性能门禁在持久介质上
 分别报告package写入与state fsync，并对不同batch大小测量前台提交等待和复制lag。CRC继续由共通runtime在x86-64/ARM64选择已自检内核；
@@ -90,7 +97,7 @@ crates/replication-local
 ├── publication.rs        # package publication only
 └── store.rs              # immutable spool source/sink
 
-src/replication
+src/engine/replication
 ├── mod.rs                # Engine-facing types and error mapping
 └── wal_export.rs         # source mutex, barrier, reconciliation and canonical export
 ```

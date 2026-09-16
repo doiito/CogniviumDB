@@ -5,7 +5,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use cognivium_common::{Digest, MemoryReservation, Result, SharedMemoryBudget, StableError};
+use cognivium_common::{
+    Digest, MemoryReservation, Result, SharedMemoryBudget, StableError, stream_io::FileIntegrity,
+};
 use cognivium_replication_api::{
     BatchAdmission, PackageSource, ReplicationBatch, ReplicationSeed, ReplicationSourceState,
     ReplicationTermTransition,
@@ -16,7 +18,10 @@ use cognivium_resource_governor::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{bounded_json, capacity, corrupt, error, io, store::LocalReplicationConfig};
+use crate::{
+    ReplicationBackupFile, bounded_json, capacity, corrupt, error, io,
+    store::LocalReplicationConfig,
+};
 
 const SOURCE_FILE: &str = "SOURCE.json";
 const NEXT_FILE: &str = "SOURCE.next";
@@ -62,6 +67,12 @@ pub struct LocalSourceControl {
     storage: ControlStorage,
     operation: Arc<Mutex<()>>,
     runtime: Arc<Mutex<ControlRuntime>>,
+}
+
+#[derive(Debug)]
+pub struct SourceControlSession<'a> {
+    control: &'a LocalSourceControl,
+    _operation: std::sync::MutexGuard<'a, ()>,
 }
 
 #[derive(Debug)]
@@ -124,6 +135,32 @@ impl LocalSourceControl {
         Ok(runtime.state.clone())
     }
 
+    pub fn begin_operation(&self) -> Result<SourceControlSession<'_>> {
+        Ok(SourceControlSession {
+            control: self,
+            _operation: self.operation.lock().map_err(lock_error)?,
+        })
+    }
+
+    /// Re-read and validate the durable authority before it is copied by a
+    /// database backup. The returned proof binds the exact source bytes.
+    pub fn backup_file(&self) -> Result<ReplicationBackupFile> {
+        let _operation = self.operation.lock().map_err(lock_error)?;
+        let (durable, integrity) = self.storage.load_handle_with_integrity()?;
+        let runtime = self.runtime.lock().map_err(lock_error)?;
+        runtime.ensure_healthy()?;
+        if *durable != *runtime.state {
+            return Err(corrupt(
+                "durable replication source state differs from its resident authority",
+            ));
+        }
+        Ok(ReplicationBackupFile::new(
+            SOURCE_FILE,
+            self.storage.root.join(SOURCE_FILE),
+            integrity,
+        ))
+    }
+
     fn install_locked(&self, batch: &ReplicationBatch) -> Result<BatchAdmission> {
         let mut runtime = self.runtime.lock().map_err(lock_error)?;
         runtime.ensure_healthy()?;
@@ -158,40 +195,7 @@ impl LocalSourceControl {
 
     /// Reconcile durable source progress from the immutable local spool.
     pub fn reconcile(&self, packages: &crate::LocalPackageStore) -> Result<u64> {
-        let _operation = self.operation.lock().map_err(lock_error)?;
-        let initial = self.state()?;
-        if initial.exported_head > initial.seed.base_commit_seq {
-            let package = packages.verify(&initial.last_package_digest)?;
-            if package.last_commit_seq != initial.exported_head
-                || package.package_digest != initial.last_package_digest
-            {
-                return Err(corrupt(
-                    "replication source state is ahead of its immutable spool",
-                ));
-            }
-        }
-        drop(initial);
-        let mut installed = 0u64;
-        loop {
-            let head = self.state()?.exported_head;
-            let Some(candidate) = packages.next_batch(head)? else {
-                return Ok(installed);
-            };
-            let verified = packages.verify(&candidate.package_digest)?;
-            if verified != candidate {
-                return Err(corrupt(
-                    "replication spool manifest changed during source reconciliation",
-                ));
-            }
-            if self.install_locked(&verified)? == BatchAdmission::Install {
-                installed = installed.checked_add(1).ok_or_else(|| {
-                    error(
-                        "REPLICATION_CONTROL_LIMIT",
-                        "replication reconciliation count overflows",
-                    )
-                })?;
-            }
-        }
+        self.begin_operation()?.reconcile(packages)
     }
 
     pub fn root(&self) -> &Path {
@@ -207,6 +211,82 @@ impl LocalSourceControl {
                 recovery_required: false,
             })),
         }
+    }
+}
+
+impl SourceControlSession<'_> {
+    pub fn state(&self) -> Result<SourceStateHandle> {
+        self.control.state()
+    }
+
+    pub fn reconcile(&self, packages: &crate::LocalPackageStore) -> Result<u64> {
+        self.reconcile_through(packages, u64::MAX)
+    }
+
+    pub fn reconcile_through(
+        &self,
+        packages: &crate::LocalPackageStore,
+        maximum_head: u64,
+    ) -> Result<u64> {
+        let initial = self.control.state()?;
+        if initial.exported_head > maximum_head {
+            return Err(error(
+                "REPLICATION_SOURCE_AHEAD",
+                "replication source progress exceeds the allowed durable head",
+            ));
+        }
+        if initial.exported_head > initial.seed.base_commit_seq {
+            let package = packages.verify(&initial.last_package_digest)?;
+            if package.last_commit_seq != initial.exported_head
+                || package.package_digest != initial.last_package_digest
+            {
+                return Err(corrupt(
+                    "replication source state is ahead of its immutable spool",
+                ));
+            }
+        }
+        drop(initial);
+        let mut installed = 0u64;
+        loop {
+            let head = self.control.state()?.exported_head;
+            let Some(candidate) = packages.next_batch(head)? else {
+                return Ok(installed);
+            };
+            if candidate.last_commit_seq > maximum_head {
+                return Err(error(
+                    "REPLICATION_SOURCE_AHEAD",
+                    "replication spool package exceeds the allowed durable head",
+                ));
+            }
+            let verified = packages.verify(&candidate.package_digest)?;
+            if verified != candidate {
+                return Err(corrupt(
+                    "replication spool manifest changed during source reconciliation",
+                ));
+            }
+            if self.control.install_locked(&verified)? == BatchAdmission::Install {
+                installed = installed.checked_add(1).ok_or_else(|| {
+                    error(
+                        "REPLICATION_CONTROL_LIMIT",
+                        "replication reconciliation count overflows",
+                    )
+                })?;
+            }
+        }
+    }
+
+    pub fn record_published(
+        &self,
+        packages: &crate::LocalPackageStore,
+        batch: &ReplicationBatch,
+    ) -> Result<BatchAdmission> {
+        let verified = packages.verify(&batch.package_digest)?;
+        if &verified != batch {
+            return Err(corrupt(
+                "published replication package differs from its source receipt",
+            ));
+        }
+        self.control.install_locked(&verified)
     }
 }
 
@@ -259,6 +339,10 @@ impl ControlStorage {
     }
 
     fn load_handle(&self) -> Result<SourceStateHandle> {
+        self.load_handle_with_integrity().map(|(handle, _)| handle)
+    }
+
+    fn load_handle_with_integrity(&self) -> Result<(SourceStateHandle, FileIntegrity)> {
         let reservation = self
             .memory
             .reserve(self.config.source_state_memory_upper_bound()?)?;
@@ -272,10 +356,17 @@ impl ControlStorage {
         let envelope: SourceEnvelope = serde_json::from_slice(&bytes)
             .map_err(|value| corrupt(format!("replication source control is invalid: {value}")))?;
         validate_envelope(&envelope)?;
-        Ok(SourceStateHandle(Arc::new(ResidentSourceState {
-            state: envelope.state,
-            _memory: reservation,
-        })))
+        let integrity = FileIntegrity {
+            bytes: bytes.len() as u64,
+            digest: Digest::blake3(&bytes),
+        };
+        Ok((
+            SourceStateHandle(Arc::new(ResidentSourceState {
+                state: envelope.state,
+                _memory: reservation,
+            })),
+            integrity,
+        ))
     }
 
     fn publish_initial(&self, state: &SourceStateHandle) -> Result<()> {

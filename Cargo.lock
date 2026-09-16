@@ -870,6 +870,8 @@ dependencies = [
  "cognivium-page-codec",
  "cognivium-query",
  "cognivium-recovery-pack-local",
+ "cognivium-replication-api",
+ "cognivium-replication-local",
  "cognivium-resource-api",
  "cognivium-resource-governor",
  "cognivium-retention-api",

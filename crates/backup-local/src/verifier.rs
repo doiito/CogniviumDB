@@ -1,5 +1,5 @@
 use crate::{BackupLimits, BackupManifest, MANIFEST, corrupt, io_error, limit, paths};
-use cognivium_common::{Result, stream_io::blake3_read_exact};
+use cognivium_common::{Digest, Result, stream_io::blake3_read_exact};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::GovernedReader};
 use serde::Serialize;
 use std::{collections::BTreeSet, fs, io::Read, path::Path};
@@ -11,6 +11,7 @@ pub struct BackupVerification {
     pub commit_seq: u64,
     pub files: usize,
     pub bytes: u64,
+    pub manifest_digest: Digest,
 }
 
 /// File integrity only; never opens, repairs, syncs or writes the database.
@@ -54,6 +55,7 @@ pub fn verify_with_manifest_and_governor(
     if bytes.len() != length as usize {
         return Err(corrupt("backup manifest length changed"));
     }
+    let manifest_digest = Digest::blake3(&bytes);
     let manifest: BackupManifest =
         serde_json::from_slice(&bytes).map_err(|e| corrupt(e.to_string()))?;
     let total = manifest.validate(limits)?;
@@ -129,6 +131,7 @@ pub fn verify_with_manifest_and_governor(
         commit_seq: manifest.commit_seq,
         files: manifest.files.len(),
         bytes: total,
+        manifest_digest,
     };
     Ok((manifest, verification))
 }

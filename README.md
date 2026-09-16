@@ -91,7 +91,9 @@ COGNIVIUM_ACCESS_MODE=read-only-replica \
 ```
 
 `replica-seed` 要求目标不存在，拒绝源/目标嵌套，并复用备份的容量准入、顺序复制、写后回读与完成标记协议。
-不要把仍由主库写入的目录直接交给副本进程；当前命令不包含连续 WAL 传输、在线切换或主从提升。
+Rust Engine API另提供显式source启用、固定WAL范围的canonical Raw package导出、耐久来源进度与重启续传；启用后的物理备份携带来源控制
+文件和最后package恢复锚。不要把仍由主库写入的目录直接交给副本进程；当前服务命令尚不包含package网络分发、receiver generation安装、
+在线切换或主从提升，连续复制仍是Partial。精确边界见[连续复制验证记录](docs/CONTINUOUS_REPLICATION_VERIFICATION.md)。
 
 健康检查：
 

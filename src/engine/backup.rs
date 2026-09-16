@@ -30,6 +30,7 @@ impl Database {
         let destination_io = self
             .device_io_runtime
             .acquire_existing_directory(output_parent, &self.config.resources.io)?;
+        let replication_backup = self.replication.backup_view()?;
         let _commit_guard = self.lock_consistent_read()?;
         let backup_io = BackupIo::new(
             self.resource_governor.device_io().clone(),
@@ -96,6 +97,17 @@ impl Database {
                 format!("base/{name}"),
                 source.clone(),
                 Some(proof),
+            )?;
+        }
+        for file in &replication_backup.files {
+            add_source(
+                &mut plan,
+                Path::new("replication")
+                    .join(&file.relative_path)
+                    .to_string_lossy()
+                    .into_owned(),
+                file.source.clone(),
+                Some(&file.integrity),
             )?;
         }
         let artifact_io_scope = cognivium_resource_governor::IoContext::bulk()
@@ -194,6 +206,7 @@ impl Database {
             // outside the unwind so test-mode panics cannot poison source locks.
             drop(storage_backup);
             drop(_commit_guard);
+            drop(replication_backup);
             return match result {
                 Ok(result) => result.map_err(backup_error),
                 Err(payload) => std::panic::resume_unwind(payload),

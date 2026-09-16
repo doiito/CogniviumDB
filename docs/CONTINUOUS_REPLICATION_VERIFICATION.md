@@ -74,14 +74,13 @@ staging，同时增量计算payload BLAKE3；只有WAL调用方提供的精确�
 清理私有staging并释放内存和容量。测试覆盖多页打包/读回、顺序与page limit poison、少1 B内存拒绝、不完整回执、过期deadline、
 大于4 MiB record单页，以及原有并发幂等、损坏和容量路径。
 
-导出器仍是Engine-neutral组件；callback只能写私有staging。Engine一致读屏障、复制身份持久状态及DurableRecord canonical adapter尚未实现，
-不得把本组件描述成活动数据库的完整WAL package导出。
+导出器本身保持Engine-neutral；callback只能写私有staging。活动数据库连接层的实现与边界见下节。
 
 实现提交`956b3feab1c2a3d14a3d7b4864d3a9d271c54669`通过本地全workspace测试、strict Clippy、production全目标构建及文档/架构门禁。
 其[CI run 35057906287](https://github.com/doiito/CogniviumDB/actions/runs/35057906287)的audit、x86-64和ARM64 job再次均为
 `steps=[]`，portable consumer skipped；与前次相同，平台在执行步骤前失败，因此本提交仍无原生ARM64认证。
 
-## 未完成
+## Engine来源导出与备份恢复
 
 ADR-0212先交付provider-neutral `ReplicationSourceState`：初始化将seed head/digest固定为链根；batch推进复用完整package校验，并严格
 约束lineage/source/term/seed、`head+1`和previous digest；重复最后一包不增加revision。显式term transition必须精确fence当前
@@ -100,6 +99,23 @@ record framing及BLAKE3完整校验，连续性失败不跳过未来包。新增
 内存与容量前置拒绝、冲突seed、状态digest篡改、无authority临时清理、已发布包补记、重复对账及未来gap拒绝。进程退出与每个sync边界的
 注入矩阵尚未完成，因此不把当前结果表述为控制存储的最终故障认证。
 
-已完成协议API、来源状态机与本地耐久控制存储、Raw v1 package codec、本地不可变spool、单遍Raw导出器和底层固定WAL范围访问器，但不声称已经完成Engine canonical package导出、全故障点跨进程认证、离线generation安装、
-HTTP/CLI或E2E。压缩、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、持久介质、CPU与wall组合门禁证明收益后才可启用。
-高可用需求继续保持Partial；下一步接入固定WAL范围源并实现receiver的离线generation installer。
+Engine现以独立`engine/replication`模块拥有可选source runtime、控制内存池和导出内存池。显式enable先完整验证seed备份及其精确
+Manifest字节摘要，再在固定head下创建source；普通open不会隐式启用。导出请求不能提供lineage/source/term/previous digest，只能限制
+目标head、页数和payload；runtime从耐久state派生身份，固定并同步WAL head，以受治理range visitor解码`DurableRecord`，在复用buffer中
+canonical JSON编码并单遍推入Raw exporter，只有完整coverage回执成功后才推进source state。
+
+运行时锁序统一为source operation、配置锁、本地控制session、Engine一致读屏障和WAL资源。当前实现为保证WAL retention与current tail不漂移，
+在整个扫描、package发布和state sync期间持有一致读屏障；这是明确的前台写等待成本，不以“异步”名义隐藏，后续只有在独立namespace lease
+能证明固定WAL文件生命周期后才能缩短屏障。
+
+后续物理备份在同一source operation和一致读屏障中加入经完整重验的`SOURCE.json`，并在source已前移时加入最后package的manifest与
+payload恢复锚。恢复锚不是完整package历史归档，但能证明state没有领先spool并从下一commit续接摘要链。持久目录测试覆盖两次分批导出、
+previous digest链、无新提交、重启续传、相同seed幂等、陈旧seed拒绝、只读拒绝，以及带source锚备份后恢复并继续导出。
+
+## 未完成
+
+已完成协议API、来源状态机、本地耐久控制存储、Raw v1 package codec、本地不可变spool、单遍Raw导出器、底层固定WAL范围访问器和
+Engine canonical package来源导出。仍未完成全故障点跨进程认证、网络/HTTP/CLI分发、receiver离线generation安装与在线切换、package
+确认回收、promotion/failover fencing执行和复制E2E。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
+buffer额度不能冒充完整进程峰值上限。压缩、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、持久介质、CPU与wall组合门禁证明收益后
+才可启用。高可用需求继续保持Partial；下一步设计并实现receiver generation installer。

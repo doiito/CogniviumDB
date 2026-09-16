@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod backup;
 mod bounded_json;
 mod capacity;
 mod control;
@@ -10,7 +11,8 @@ mod publication;
 mod store;
 mod writer;
 
-pub use control::{LocalSourceControl, SourceStateHandle};
+pub use backup::ReplicationBackupFile;
+pub use control::{LocalSourceControl, SourceControlSession, SourceStateHandle};
 pub use export::{RawExportPlan, RawExportReceipt, RawPackageExporter};
 pub use format::{
     EncodedRawPage, ReplicationRecord, encode_raw_page, validate_raw_page, visit_raw_page,

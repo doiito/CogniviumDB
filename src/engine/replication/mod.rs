@@ -1,0 +1,278 @@
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard},
+};
+
+use cognivium_common::{Deadline, Digest, SharedMemoryBudget, StableError};
+use cognivium_replication_api::{LineageId, ReplicationBatch, ReplicationSeed, SourceId};
+use cognivium_replication_local::{
+    LocalPackageStore, LocalReplicationConfig, LocalSourceControl, SourceStateHandle,
+};
+use cognivium_resource_governor::{
+    DeviceIoGovernor, IoContext, ResourceGovernor, stream_io::metadata_result_operation,
+};
+
+use super::*;
+
+mod serialization;
+#[cfg(test)]
+mod tests;
+mod wal_export;
+
+const REPLICATION_DIRECTORY: &str = "replication";
+const SOURCE_FILE: &str = "SOURCE.json";
+
+#[derive(Debug, Clone)]
+pub struct ReplicationSourceEnableRequest {
+    pub backup_directory: PathBuf,
+    pub lineage_id: LineageId,
+    pub source_id: SourceId,
+    pub term: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplicationExportRequest {
+    pub last_commit_seq: Option<u64>,
+    pub target_page_bytes: u32,
+    pub maximum_pages: usize,
+    pub maximum_payload_bytes: u64,
+}
+
+impl Default for ReplicationExportRequest {
+    fn default() -> Self {
+        Self {
+            last_commit_seq: None,
+            target_page_bytes: 64 * 1024,
+            maximum_pages: 65_536,
+            maximum_payload_bytes: 4 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplicationSourceStatus {
+    pub lineage_id: LineageId,
+    pub source_id: SourceId,
+    pub term: u64,
+    pub seed_base_commit_seq: u64,
+    pub exported_head: u64,
+    pub last_package_digest: Digest,
+    pub revision: u64,
+}
+
+#[derive(Debug)]
+struct SourceComponents {
+    control: LocalSourceControl,
+    packages: LocalPackageStore,
+}
+
+#[derive(Debug)]
+pub(super) struct ReplicationRuntime {
+    operation: Mutex<()>,
+    source: RwLock<Option<SourceComponents>>,
+    control_memory: SharedMemoryBudget,
+    export_memory: SharedMemoryBudget,
+    config: LocalReplicationConfig,
+    root: PathBuf,
+    governor: DeviceIoGovernor,
+}
+
+impl ReplicationRuntime {
+    pub(super) fn open(
+        config: &DatabaseConfig,
+        resources: &ResourceGovernor,
+        durable_head: u64,
+    ) -> Result<Self> {
+        let control_memory = resources
+            .memory_pool(config.replication_control_memory_hard_bytes)
+            .map_err(replication_error)?;
+        let export_memory = resources
+            .memory_pool(config.replication_export_memory_hard_bytes)
+            .map_err(replication_error)?;
+        let root = config.data_dir.join(REPLICATION_DIRECTORY);
+        let governor = resources.device_io().clone();
+        let source = if source_present(&root, &governor)? {
+            let packages = LocalPackageStore::open(&root, governor.clone(), config.replication)
+                .map_err(replication_error)?;
+            let control = LocalSourceControl::open(
+                &root,
+                governor.clone(),
+                config.replication,
+                control_memory.clone(),
+            )
+            .map_err(replication_error)?;
+            let session = control.begin_operation().map_err(replication_error)?;
+            session
+                .reconcile_through(&packages, durable_head)
+                .map_err(replication_error)?;
+            let state = session.state().map_err(replication_error)?;
+            validate_source_head(&state, durable_head)?;
+            drop(state);
+            drop(session);
+            Some(SourceComponents { control, packages })
+        } else {
+            None
+        };
+        Ok(Self {
+            operation: Mutex::new(()),
+            source: RwLock::new(source),
+            control_memory,
+            export_memory,
+            config: config.replication,
+            root,
+            governor,
+        })
+    }
+
+    fn begin_operation(&self) -> Result<MutexGuard<'_, ()>> {
+        self.operation.lock().map_err(lock_error)
+    }
+
+    pub(super) fn backup_view(&self) -> Result<ReplicationBackupView<'_>> {
+        let operation = self.begin_operation()?;
+        let source = self.source.read().map_err(lock_error)?;
+        let mut files = Vec::new();
+        if let Some(components) = source.as_ref() {
+            let state = components.control.state().map_err(replication_error)?;
+            files.push(
+                components
+                    .control
+                    .backup_file()
+                    .map_err(replication_error)?,
+            );
+            if state.exported_head > state.seed.base_commit_seq {
+                files.extend(
+                    components
+                        .packages
+                        .backup_anchor(&state.last_package_digest)
+                        .map_err(replication_error)?,
+                );
+            }
+        }
+        Ok(ReplicationBackupView {
+            _operation: operation,
+            _source: source,
+            files,
+        })
+    }
+
+    /// The caller holds the runtime operation lease and must acquire `source`
+    /// before the database commit barrier. Export and backup use the same
+    /// outer-to-inner order, preventing lock-order inversion.
+    fn initialize_locked(
+        &self,
+        source: &mut Option<SourceComponents>,
+        seed: ReplicationSeed,
+        durable_head: u64,
+    ) -> Result<ReplicationSourceStatus> {
+        if let Some(existing) = source.as_ref() {
+            let state = existing.control.state().map_err(replication_error)?;
+            if state.seed != seed {
+                return Err(Error::CodedConflict {
+                    code: "REPLICATION_SOURCE_CONFLICT".into(),
+                    message: "database already has another replication source identity".into(),
+                });
+            }
+            return Ok(status(&state));
+        }
+        if seed.base_commit_seq != durable_head {
+            return Err(Error::CodedConflict {
+                code: "REPLICATION_SEED_HEAD".into(),
+                message: "replication seed backup is not at the current durable head".into(),
+            });
+        }
+        let packages = LocalPackageStore::open(&self.root, self.governor.clone(), self.config)
+            .map_err(replication_error)?;
+        let control = LocalSourceControl::initialize(
+            &self.root,
+            self.governor.clone(),
+            self.config,
+            self.control_memory.clone(),
+            seed,
+        )
+        .map_err(replication_error)?;
+        let state = control.state().map_err(replication_error)?;
+        let result = status(&state);
+        drop(state);
+        *source = Some(SourceComponents { control, packages });
+        Ok(result)
+    }
+
+    fn status(&self) -> Result<ReplicationSourceStatus> {
+        let source = self.source.read().map_err(lock_error)?;
+        let source = source.as_ref().ok_or_else(not_configured)?;
+        let state = source.control.state().map_err(replication_error)?;
+        Ok(status(&state))
+    }
+}
+
+pub(super) struct ReplicationBackupView<'a> {
+    _operation: MutexGuard<'a, ()>,
+    _source: RwLockReadGuard<'a, Option<SourceComponents>>,
+    pub(super) files: Vec<cognivium_replication_local::ReplicationBackupFile>,
+}
+
+fn source_present(root: &std::path::Path, governor: &DeviceIoGovernor) -> Result<bool> {
+    metadata_result_operation(
+        governor,
+        IoContext::commit_recovery(),
+        || match fs::symlink_metadata(root.join(SOURCE_FILE)) {
+            Ok(_) => Ok(true),
+            Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(value) => Err(StableError::new("REPLICATION_IO", value.to_string())),
+        },
+    )
+    .map_err(replication_error)
+}
+
+fn validate_source_head(state: &SourceStateHandle, durable_head: u64) -> Result<()> {
+    if state.seed.base_commit_seq > durable_head || state.exported_head > durable_head {
+        Err(corrupt_message(
+            "replication source state exceeds the database durable head",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn status(state: &SourceStateHandle) -> ReplicationSourceStatus {
+    ReplicationSourceStatus {
+        lineage_id: state.seed.lineage_id.clone(),
+        source_id: state.source_id.clone(),
+        term: state.term,
+        seed_base_commit_seq: state.seed.base_commit_seq,
+        exported_head: state.exported_head,
+        last_package_digest: state.last_package_digest.clone(),
+        revision: state.revision,
+    }
+}
+
+fn not_configured() -> Error {
+    Error::CodedConflict {
+        code: "REPLICATION_NOT_CONFIGURED".into(),
+        message: "replication source is not configured".into(),
+    }
+}
+
+fn replication_error(error: StableError) -> Error {
+    if error.retryable {
+        Error::Backpressure {
+            code: error.code,
+            message: error.message,
+        }
+    } else if error.code.contains("CORRUPT") || error.code == "REPLICATION_SOURCE_AHEAD" {
+        corrupt_message(format!("{}: {}", error.code, error.message))
+    } else if error.code.contains("CONFLICT")
+        || error.code.contains("CONTINUITY")
+        || error.code.contains("TERM")
+        || error.code == "REPLICATION_NOT_CONFIGURED"
+    {
+        Error::CodedConflict {
+            code: error.code,
+            message: error.message,
+        }
+    } else {
+        Error::InvalidInput(format!("{}: {}", error.code, error.message))
+    }
+}
