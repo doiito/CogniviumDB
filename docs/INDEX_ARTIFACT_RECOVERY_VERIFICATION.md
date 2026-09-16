@@ -47,3 +47,8 @@ production HTTP E2E 使用仓库所在`/dev/sdd1` ext4持久文件系统完成�
 
 ARM64必须由原生runner实际执行，交叉编译或模拟不能替代。远端账户付款/消费额度阻断若仍发生，只记录外部阻断，
 不得宣称ARM64或双向制品消费通过。
+
+实现提交`e71717610667eccdfe32d28a74cb97a87ded01dc`对应的
+[GitHub Actions run 35053520296](https://github.com/doiito/CogniviumDB/actions/runs/35053520296)中，`audit`、
+`quality-x86-64`和`quality-arm64`均在runner分配前结束且`steps=[]`；三个annotation明确为账户付款失败或spending
+limit不足，portable consumer跳过。因此这是外部计费阻断而非产品步骤失败，ARM64状态保持Partial。

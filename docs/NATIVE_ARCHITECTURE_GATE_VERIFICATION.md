@@ -74,3 +74,9 @@ x86-64/ARM64认证，产品step也没有在该run中失败。
 [GitHub Actions run 35049767107](https://github.com/doiito/CogniviumDB/actions/runs/35049767107)。三个上游job仍为
 `steps=[]`，ARM64 annotation确认相同付款/spending limit阻断，portable consumer跳过。故ADR-0208在本地
 x86-64与持久ext4的结果不能关闭双原生门禁。
+
+目录绑定索引制品恢复提交`e71717610667eccdfe32d28a74cb97a87ded01dc`触发
+[GitHub Actions run 35053520296](https://github.com/doiito/CogniviumDB/actions/runs/35053520296)。`audit`、
+`quality-x86-64`和`quality-arm64`仍全部为`steps=[]`，三个check annotation均说明近期账户付款失败或spending
+limit需要提高；portable consumer因此跳过。没有产品命令被执行，本地workspace、strict Clippy、production构建和
+持久ext4 E2E结果不替代该提交的ARM64原生认证。
