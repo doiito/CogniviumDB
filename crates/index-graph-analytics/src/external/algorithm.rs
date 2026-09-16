@@ -7,7 +7,8 @@ use cognivium_graph_analytics_api::{
 use cognivium_index_api::TrackedArtifactBuildWorkspace;
 use cognivium_types::TenantId;
 
-use self::hierarchy::{CommunityHierarchyPlan, hierarchical_leiden, hierarchical_louvain};
+pub(crate) use self::hierarchy::CommunityHierarchyPlan;
+use self::hierarchy::{hierarchical_leiden, hierarchical_louvain};
 use self::weighted::OriginalWeightedLevel;
 
 pub(crate) mod centrality;
@@ -58,18 +59,20 @@ pub(crate) struct DiskCommunityReceipt {
     pub(crate) merge_passes: u64,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn community_memberships(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CommunityMembershipOutput {
+    pub(crate) memberships: Vec<u32>,
+    pub(crate) receipt: DiskCommunityReceipt,
+}
+
+pub(crate) fn compute_community_memberships(
     graph: &dyn GraphAccess,
-    tenant: &TenantId,
     range: GraphOrdinalRange,
-    job_id: &str,
     kind: DiskCommunityKind,
     config: CommunityConfig,
-    sink: &mut dyn ResultSink,
     workspace: &mut TrackedArtifactBuildWorkspace<'_>,
     plan: &CommunityHierarchyPlan,
-) -> Result<DiskCommunityReceipt> {
+) -> Result<CommunityMembershipOutput> {
     let initial = OriginalWeightedLevel::new(graph, range)?;
     let result = match kind {
         DiskCommunityKind::Louvain => hierarchical_louvain(&initial, config, workspace, plan)?,
@@ -83,6 +86,43 @@ pub(crate) fn community_memberships(
             "community result row count differs from tenant range",
         ));
     }
+    let mut memberships = result.memberships;
+    for community in &mut memberships {
+        *community = range
+            .first
+            .checked_add(*community)
+            .ok_or_else(|| limit("community result ordinal overflow"))?;
+    }
+    Ok(CommunityMembershipOutput {
+        memberships,
+        receipt: DiskCommunityReceipt {
+            algorithm: DiskAlgorithmReceipt {
+                graph: result.graph,
+                output_rows: rows,
+                scratch_peak_bytes: result.scratch_peak_bytes,
+            },
+            levels: result.levels,
+            local_passes: result.local_passes,
+            initial_runs: result.initial_runs,
+            merge_passes: result.merge_passes,
+        },
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn community_memberships(
+    graph: &dyn GraphAccess,
+    tenant: &TenantId,
+    range: GraphOrdinalRange,
+    job_id: &str,
+    kind: DiskCommunityKind,
+    config: CommunityConfig,
+    sink: &mut dyn ResultSink,
+    workspace: &mut TrackedArtifactBuildWorkspace<'_>,
+    plan: &CommunityHierarchyPlan,
+) -> Result<DiskCommunityReceipt> {
+    let output = compute_community_memberships(graph, range, kind, config, workspace, plan)?;
+    let rows = u64::from(range.last - range.first) + 1;
     let declaration = ResultStreamDeclaration {
         job_id: job_id.to_owned(),
         tenant: tenant.clone(),
@@ -91,26 +131,12 @@ pub(crate) fn community_memberships(
         expected_rows: rows,
     };
     sink.begin_stream(&declaration)?;
-    for (local, community) in result.memberships.into_iter().enumerate() {
+    for (local, community) in output.memberships.into_iter().enumerate() {
         let ordinal = global_ordinal(range.first, local)?;
-        let community = range
-            .first
-            .checked_add(community)
-            .ok_or_else(|| limit("community result ordinal overflow"))?;
         sink.emit_membership(job_id, tenant, Membership { ordinal, community })?;
     }
     sink.end_stream()?;
-    Ok(DiskCommunityReceipt {
-        algorithm: DiskAlgorithmReceipt {
-            graph: result.graph,
-            output_rows: rows,
-            scratch_peak_bytes: result.scratch_peak_bytes,
-        },
-        levels: result.levels,
-        local_passes: result.local_passes,
-        initial_runs: result.initial_runs,
-        merge_passes: result.merge_passes,
-    })
+    Ok(output.receipt)
 }
 
 pub(crate) fn degree_centrality(
