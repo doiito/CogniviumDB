@@ -83,6 +83,12 @@ staging，同时增量计算payload BLAKE3；只有WAL调用方提供的精确�
 
 ## 未完成
 
-已完成协议API、Raw v1 package codec、本地不可变spool、单遍Raw导出器和底层固定WAL范围访问器，但不声称已经完成Engine canonical package导出、跨进程断点状态、离线generation安装、
+ADR-0212先交付provider-neutral `ReplicationSourceState`：初始化将seed head/digest固定为链根；batch推进复用完整package校验，并严格
+约束lineage/source/term/seed、`head+1`和previous digest；重复最后一包不增加revision。显式term transition必须精确fence当前
+source/term/head/digest/seed，新term严格增加且不改变package链。domain-separated canonical digest覆盖seed digest、当前source/term、
+exported head、last package digest和revision。2个新增测试覆盖连续两包、重复幂等、内部状态篡改、五类package分叉及term transition重放拒绝。
+该层不执行文件I/O，也不声称状态已经跨进程耐久。
+
+已完成协议API、来源纯状态机、Raw v1 package codec、本地不可变spool、单遍Raw导出器和底层固定WAL范围访问器，但不声称已经完成Engine canonical package导出、跨进程断点状态、离线generation安装、
 HTTP/CLI或E2E。压缩、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、持久介质、CPU与wall组合门禁证明收益后才可启用。
 高可用需求继续保持Partial；下一步接入固定WAL范围源并实现receiver的离线generation installer。

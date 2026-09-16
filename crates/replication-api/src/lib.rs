@@ -3,6 +3,10 @@
 use cognivium_common::{Digest, Result, StableError};
 use serde::{Deserialize, Serialize};
 
+mod source_state;
+
+pub use source_state::ReplicationSourceState;
+
 pub const REPLICATION_FORMAT_VERSION: u16 = 1;
 pub const MAX_REPLICATION_PAGES: usize = 1_048_576;
 pub const MAX_REPLICATION_RECORD_BYTES: u32 = 64 * 1024 * 1024;

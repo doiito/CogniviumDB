@@ -10,6 +10,111 @@ fn seed() -> ReplicationSeed {
     }
 }
 
+#[test]
+fn source_state_is_contiguous_idempotent_and_digest_bound() {
+    let mut state = ReplicationSourceState::from_seed(seed()).unwrap();
+    let initial = state.canonical_digest();
+    assert_eq!(state.exported_head, 10);
+    assert_eq!(state.revision, 1);
+
+    let first = batch_for_source(&state, 11, 13);
+    assert_eq!(state.install(&first).unwrap(), BatchAdmission::Install);
+    assert_eq!(state.exported_head, 13);
+    assert_eq!(state.revision, 2);
+    assert_ne!(state.canonical_digest(), initial);
+    assert_eq!(
+        state.install(&first).unwrap(),
+        BatchAdmission::AlreadyInstalled
+    );
+    assert_eq!(state.revision, 2);
+
+    let second = batch_for_source(&state, 14, 14);
+    state.install(&second).unwrap();
+    assert_eq!(state.exported_head, 14);
+    assert_eq!(state.revision, 3);
+
+    for mutation in 0..5 {
+        let mut changed = state.clone();
+        match mutation {
+            0 => changed.exported_head = 9,
+            1 => changed.revision = 0,
+            2 => changed.term = 0,
+            3 => changed.last_package_digest.value = "g".repeat(64),
+            4 => changed.seed.source_id = SourceId::parse("another-source").unwrap(),
+            _ => unreachable!(),
+        }
+        assert!(changed.validate().is_err(), "mutation={mutation}");
+    }
+}
+
+#[test]
+fn source_state_rejects_forks_and_requires_exact_term_transition() {
+    let mut state = ReplicationSourceState::from_seed(seed()).unwrap();
+    let package = batch_for_source(&state, 11, 11);
+    state.install(&package).unwrap();
+
+    for mutation in 0..5 {
+        let mut fork = batch_for_source(&state, 12, 12);
+        match mutation {
+            0 => fork.first_commit_seq = 13,
+            1 => fork.previous_package_digest = state.seed.canonical_digest(),
+            2 => fork.term += 1,
+            3 => fork.source_id = SourceId::parse("wrong-source").unwrap(),
+            4 => fork.seed_digest = Digest::blake3(b"wrong-seed"),
+            _ => unreachable!(),
+        }
+        fork.package_digest = fork.canonical_digest();
+        assert!(state.admit(&fork).is_err(), "mutation={mutation}");
+    }
+
+    let transition = ReplicationTermTransition {
+        lineage_id: state.seed.lineage_id.clone(),
+        previous_source_id: state.source_id.clone(),
+        next_source_id: SourceId::parse("primary-b").unwrap(),
+        previous_term: state.term,
+        next_term: state.term + 1,
+        installed_head: state.exported_head,
+        last_package_digest: state.last_package_digest.clone(),
+        seed_digest: state.seed.canonical_digest(),
+    };
+    state.advance_term(&transition).unwrap();
+    assert_eq!(state.source_id.as_str(), "primary-b");
+    assert_eq!(state.term, 8);
+    assert_eq!(state.revision, 3);
+    assert!(state.advance_term(&transition).is_err());
+}
+
+fn batch_for_source(state: &ReplicationSourceState, first: u64, last: u64) -> ReplicationBatch {
+    let records = last - first + 1;
+    let payload = vec![0x5a; records as usize];
+    let mut value = ReplicationBatch {
+        format_version: REPLICATION_FORMAT_VERSION,
+        lineage_id: state.seed.lineage_id.clone(),
+        source_id: state.source_id.clone(),
+        term: state.term,
+        seed_digest: state.seed.canonical_digest(),
+        first_commit_seq: first,
+        last_commit_seq: last,
+        record_count: records,
+        previous_package_digest: state.last_package_digest.clone(),
+        payload_bytes: payload.len() as u64,
+        payload_digest: Digest::blake3(&payload),
+        pages: vec![ReplicationPage {
+            ordinal: 0,
+            first_commit_seq: first,
+            last_commit_seq: last,
+            encoded_offset: 0,
+            encoded_bytes: payload.len() as u32,
+            decoded_bytes: payload.len() as u32,
+            codec: ReplicationCodec::Raw,
+            decoded_crc32: 0,
+        }],
+        package_digest: Digest::blake3(b"pending"),
+    };
+    value.package_digest = value.canonical_digest();
+    value
+}
+
 fn batch(state: &ReplicationReceiverState, first: u64, last: u64) -> ReplicationBatch {
     let record_count = last - first + 1;
     let mut value = ReplicationBatch {
