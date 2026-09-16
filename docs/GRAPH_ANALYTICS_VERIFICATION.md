@@ -59,7 +59,8 @@ Engine现同时注册V1 eager与V2 paged provider，并按provider identity在�
 V2通过正式管理API执行authority profile、External build、六文件发布、activate和range query；新写入触发stale后由统一maintenance
 构建并激活下一代，restart与backup restore均重新走Manifest绑定和verified range-open。查询新增默认2 GiB、最大256 GiB的显式
 `maximum_io_bytes`，在首个读取前预演；预演按`min(limit, remaining rows)`计算，避免3行结果因100行请求上限被误拒绝。1-byte预算
-失败后同一代际仍可查询。V1完整生命周期回归保留，HTTP E2E改为实际构建V2而非组件旁路。
+失败后同一代际仍可查询。`Database::verify`对active V2返回六文件FullArtifact及全data-page计数，backup按Catalog复制并强校验
+未回收代际。V1完整生命周期回归保留，HTTP E2E改为实际构建V2而非组件旁路。
 
 以下门禁在本提交树执行：
 

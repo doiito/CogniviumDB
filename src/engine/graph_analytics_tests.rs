@@ -210,6 +210,18 @@ fn paged_analytics_external_generation_activates_rebuilds_and_restores() {
         .unwrap();
     assert_eq!(initial.rows.len(), 3);
     assert_eq!(initial.result_generation, Generation(2));
+    let verification = db.verify().unwrap();
+    let scrub = verification
+        .index_scrubs
+        .iter()
+        .find(|scrub| scrub.provider.as_str() == "builtin.graph.analytics.paged")
+        .unwrap();
+    assert_eq!(scrub.integrity.checked_files, 6);
+    assert_eq!(
+        scrub.integrity.depth,
+        cognivium_index_api::IndexIntegrityDepth::FullArtifact
+    );
+    assert!(scrub.integrity.checked_pages > 4);
 
     db.ingest(
         "tenant-a",

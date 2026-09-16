@@ -26,6 +26,7 @@ V1配置把`source_generation`放在根对象；V2为保持external/layout模块
    pass与emit pass继续独立，不收集全量delta。正式Runtime执行容量、内存、workspace、final readback与Manifest发布合同。
 5. activate/query/stale/rebuild/restart/backup/restore复用provider-neutral现有路径。V2 open必须经`ArtifactStore::open_range`与
    `IndexMemoryRuntime::open_range`；任何打开/校验失败继续quarantine并进入rebuild，不允许回退旧分析值。
+   `Database::verify`必须冻结active V2句柄并返回六文件`FullArtifact`证明；backup按Catalog复制并强校验全部未回收代际。
 6. 查询请求增加显式`maximum_io_bytes`，默认2 GiB、允许1 byte～256 GiB，并在任何provider读取前校验；旧V1查询不消费I/O额度，
    V2的结果页、vertex映射与extent读取共用该硬上限，不能继续使用只适合eager provider的零I/O预算。Provider以
    `min(request limit, total rows - offset)`规划结果/identity上界，避免小结果被未使用的page limit虚假拒绝；仍按每个可能extent的
