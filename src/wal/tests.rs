@@ -26,3 +26,48 @@ fn wal_record_decoder_cross_checks_every_physical_ordinal_not_only_last_head() {
         assert!(Wal::open(directory.path()).is_err(), "{sequences:?}");
     }
 }
+
+#[test]
+fn decoded_range_visit_is_exact_cross_segment_and_preserves_callback_errors() {
+    let source = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let mut config = crate::DatabaseConfig::new(source.path());
+    config.wal.segment_bytes = 1024;
+    let wal_config = config.wal.clone();
+    let db = crate::Database::open(config).unwrap();
+    for ordinal in 1..=6 {
+        let request = serde_json::from_value(serde_json::json!({
+            "id": format!("fixture-{ordinal}"),
+            "payload": {
+                "kind": "resource",
+                "iri": format!("urn:fixture:{ordinal}"),
+                "scope": "decoded-range"
+            }
+        }))
+        .unwrap();
+        db.upsert_resource("tenant", &format!("write-{ordinal}"), &request)
+            .unwrap();
+    }
+    drop(db);
+
+    let range = cognivium_wal::WalCommitRange::new(2, 5).unwrap();
+    let mut visited = Vec::new();
+    let inspection = visit_record_range(source.path(), &wal_config, range, |record| {
+        visited.push(record.commit_seq());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(visited, vec![2, 3, 4, 5]);
+    assert_eq!(inspection.first_commit_seq, 2);
+    assert_eq!(inspection.last_commit_seq, 5);
+    assert_eq!(inspection.record_count, 4);
+    assert!(inspection.wal.manifest.sealed.len() >= 2);
+
+    let error = visit_record_range(source.path(), &wal_config, range, |record| {
+        if record.commit_seq() == 3 {
+            return Err(Error::InvalidInput("stop decoded range".into()));
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(matches!(error, Error::InvalidInput(message) if message == "stop decoded range"));
+}

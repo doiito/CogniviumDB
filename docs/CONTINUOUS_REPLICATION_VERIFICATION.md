@@ -62,8 +62,10 @@ payload/manifest sync、no-replace rename和父目录sync；完整校验包含�
 协议测试固定最大合法descriptor与再多1 B拒绝，Raw encoder测试拒绝超过WAL记录域的payload。
 
 WAL crate新增`WalCommitRange`及四层受治理只读range visitor。它复用完整namespace/manifest/segment digest/frame CRC/physical ordinal
-扫描，只把闭区间交给callback，并在完整扫描后验证retention anchor、固定head和精确coverage回执。3个测试覆盖跨segment过滤、未来范围、
-retention后的reseed、visitor失败透传及WAL逐字节不变。
+扫描，只把闭区间交给callback，并在完整扫描后验证retention anchor、固定head和精确coverage回执。Engine WAL facade提供对应四层
+`DurableRecord`解码range visitor，在交付前额外交叉核对物理frame序号与逻辑record序号，并原样保留业务callback错误。底层3个测试覆盖
+跨segment过滤、未来范围、retention后的reseed、visitor失败透传及WAL逐字节不变；facade测试再以持久工作区覆盖跨segment精确交付和callback
+错误身份。
 
 `replication-local`随后按本ADR交付独立`RawPackageExporter`。计划在任何staging前校验范围、term、摘要、目标页、page/payload/manifest
 上限并一次性取得父内存额度；运行时只保留一个Raw页和已预留的页目录，超过目标的合法大record保持单页原子。每页直接写入私有

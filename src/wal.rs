@@ -13,6 +13,8 @@ mod streaming;
 #[cfg(test)]
 mod tests;
 pub use streaming::{
+    visit_record_range, visit_record_range_with_governor,
+    visit_record_range_with_governor_and_context, visit_record_range_with_resources_and_context,
     visit_records, visit_records_with_governor, visit_records_with_governor_and_context,
     visit_records_with_resources_and_context,
 };

@@ -184,6 +184,73 @@ pub fn visit_records_with_resources_and_context(
     })
 }
 
+/// Read and decode one closed commit range while the underlying WAL scanner
+/// validates the complete externally pinned namespace.
+pub fn visit_record_range(
+    database_dir: &Path,
+    config: &WalConfig,
+    range: cognivium_wal::WalCommitRange,
+    visitor: impl FnMut(DurableRecord) -> Result<()>,
+) -> Result<cognivium_wal::WalRangeInspection> {
+    decoded_visit(visitor, |callback| {
+        cognivium_wal::visit_range(database_dir, config, range, callback)
+    })
+}
+
+pub fn visit_record_range_with_governor(
+    database_dir: &Path,
+    config: &WalConfig,
+    device_io: &DeviceIoGovernor,
+    range: cognivium_wal::WalCommitRange,
+    visitor: impl FnMut(DurableRecord) -> Result<()>,
+) -> Result<cognivium_wal::WalRangeInspection> {
+    decoded_visit(visitor, |callback| {
+        cognivium_wal::visit_range_with_governor(database_dir, config, device_io, range, callback)
+    })
+}
+
+pub fn visit_record_range_with_governor_and_context(
+    database_dir: &Path,
+    config: &WalConfig,
+    device_io: &DeviceIoGovernor,
+    context: IoContext,
+    range: cognivium_wal::WalCommitRange,
+    visitor: impl FnMut(DurableRecord) -> Result<()>,
+) -> Result<cognivium_wal::WalRangeInspection> {
+    decoded_visit(visitor, |callback| {
+        cognivium_wal::visit_range_with_governor_and_context(
+            database_dir,
+            config,
+            device_io,
+            context,
+            range,
+            callback,
+        )
+    })
+}
+
+pub fn visit_record_range_with_resources_and_context(
+    database_dir: &Path,
+    config: &WalConfig,
+    device_io: &DeviceIoGovernor,
+    recovery_memory: &cognivium_wal::WalRecoveryMemory,
+    context: IoContext,
+    range: cognivium_wal::WalCommitRange,
+    visitor: impl FnMut(DurableRecord) -> Result<()>,
+) -> Result<cognivium_wal::WalRangeInspection> {
+    decoded_visit(visitor, |callback| {
+        cognivium_wal::visit_range_with_resources_and_context(
+            database_dir,
+            config,
+            device_io,
+            recovery_memory,
+            context,
+            range,
+            callback,
+        )
+    })
+}
+
 fn decoded_visit<T>(
     mut visitor: impl FnMut(DurableRecord) -> Result<()>,
     run: impl FnOnce(&mut dyn FnMut(RecoveredFrame) -> ProviderResult<()>) -> ProviderResult<T>,
