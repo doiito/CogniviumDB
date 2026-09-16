@@ -142,6 +142,11 @@ symlink/非普通文件，严格检查schema、benchmark identity、clean revisi
 producer/consumer方向、非零前缀/恢复页/bytes/records及三个BLAKE3摘要；两个方向禁止复用同一fixture树。完整合成两向证据通过后只移除artifact缺口，
 方向错误仍失败，输出剩余门禁从四项降为warm/cold、干扰和SLO三项，`production_hdd_certified`继续为false。
 
+[ADR-0219](adr/0219-replication-hdd-operational-slo-certification.md)第1实现步新增独立运行场景契约与SLO求值器。选择清单绑定基础矩阵、current/candidate配置、
+三熵、六arm、样本和逻辑bytes；每架构必须提供warm/cold×idle/query/checkpoint六份不同报告。完整合成的12报告×36 case×30 sample正向求值通过；cold零物理读、
+配置或逻辑package矩阵漂移、重复场景、revision漂移、缺SLO场景和symlink均失败关闭。阈值按每case最坏P95/P99、最小前台操作数、最大写放大及current/candidate
+逐样本配对回归求值，并保存每条actual/limit。该纯契约通过不代表真实场景已运行，最终生产认证仍为false。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，

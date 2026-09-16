@@ -4,6 +4,11 @@
 
 日期：2026-09-17
 
+实现状态：第1实现步已新增独立`replication_hdd_operational`契约模块。它有界读取非symlink的选择清单、场景报告与SLO策略，严格验证两个架构的
+12份报告、每报告36个current/candidate×三熵×六arm case、每case至少30个有序样本、精确选择配置、共同逻辑package矩阵、架构内设备拓扑、
+cache/前台/恢复守恒及空拒绝数组。求值按每case最坏P95/P99和逐样本配对回归执行，输出每条actual/limit/direction；即使运行SLO全部通过，
+本阶段输出仍固定`production_hdd_certified=false`，等待与基础组件及双向互换回执最终合并。真实query/checkpoint执行器与cache控制器尚未实现。
+
 ## 决策
 
 可恢复复制的生产HDD认证由四类相互绑定的证据组成：
