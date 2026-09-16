@@ -24,6 +24,7 @@ pub struct LocalReplicationConfig {
     pub max_manifest_bytes: u64,
     pub max_export_payload_bytes: u64,
     pub max_control_bytes: u64,
+    pub max_retention_bytes: u64,
     pub max_codec_memory_bytes: usize,
     pub capacity_emergency_reserve_bytes: u64,
 }
@@ -35,6 +36,7 @@ impl Default for LocalReplicationConfig {
             max_manifest_bytes: 8 * 1024 * 1024,
             max_export_payload_bytes: 64 * 1024 * 1024 * 1024,
             max_control_bytes: 64 * 1024,
+            max_retention_bytes: 128 * 1024,
             max_codec_memory_bytes: 512 * 1024 * 1024,
             capacity_emergency_reserve_bytes: 1024 * 1024 * 1024,
         }
@@ -48,6 +50,7 @@ impl LocalReplicationConfig {
             || self.max_export_payload_bytes == 0
             || self.max_codec_memory_bytes == 0
             || !(1024..=1024 * 1024).contains(&self.max_control_bytes)
+            || !(1024..=16 * 1024 * 1024).contains(&self.max_retention_bytes)
         {
             return Err(error(
                 "REPLICATION_CONFIG",
@@ -79,6 +82,32 @@ impl LocalReplicationConfig {
             .checked_mul(2)
             .ok_or_else(|| error("REPLICATION_CONFIG", "source state update memory overflows"))
     }
+
+    pub fn retention_state_memory_upper_bound(&self) -> Result<usize> {
+        let bytes = self.max_retention_bytes.checked_mul(3).ok_or_else(|| {
+            error(
+                "REPLICATION_CONFIG",
+                "retention state memory bound overflows",
+            )
+        })?;
+        usize::try_from(bytes).map_err(|_| {
+            error(
+                "REPLICATION_CONFIG",
+                "retention state exceeds the address space",
+            )
+        })
+    }
+
+    pub fn retention_state_update_memory_upper_bound(&self) -> Result<usize> {
+        self.retention_state_memory_upper_bound()?
+            .checked_mul(2)
+            .ok_or_else(|| {
+                error(
+                    "REPLICATION_CONFIG",
+                    "retention state update memory overflows",
+                )
+            })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -107,13 +136,15 @@ impl LocalPackageStore {
             Err(value) => return Err(value),
         }
         io::require_real_directory(&packages, &governor, context)?;
-        Ok(Self {
+        let store = Self {
             root,
             packages,
             governor,
             context,
             config: config.validate()?,
-        })
+        };
+        store.reconcile_private_gc()?;
+        Ok(store)
     }
 
     pub fn root(&self) -> &Path {
@@ -230,7 +261,7 @@ impl LocalPackageStore {
         Ok((batch, bytes))
     }
 
-    fn inventory(&self) -> Result<Vec<ReplicationBatch>> {
+    pub(crate) fn inventory(&self) -> Result<Vec<ReplicationBatch>> {
         let entries = metadata_result_operation(&self.governor, self.context, || {
             let mut paths = Vec::new();
             for entry in fs::read_dir(&self.packages).map_err(crate::io_error)? {
@@ -254,7 +285,7 @@ impl LocalPackageStore {
             let Some(name) = name.to_str() else {
                 return Err(corrupt("replication package entry name is not UTF-8"));
             };
-            if name.starts_with(".stage-") {
+            if name.starts_with(".stage-") || name.starts_with(".gc-") {
                 continue;
             }
             if !name.starts_with("p-") || !file_type.is_dir() || file_type.is_symlink() {

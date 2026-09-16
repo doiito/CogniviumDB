@@ -128,11 +128,17 @@ canonical JSON编码并单遍推入Raw exporter，只有完整coverage回执成�
 payload恢复锚。恢复锚不是完整package历史归档，但能证明state没有领先spool并从下一commit续接摘要链。持久目录测试覆盖两次分批导出、
 previous digest链、无新提交、重启续传、相同seed幂等、陈旧seed拒绝、只读拒绝，以及带source锚备份后恢复并继续导出。
 
+ADR-0215又增加最多128个必需副本的耐久确认集合。确认不是裸head，而是同时绑定replica、lineage、source、term、seed、receiver
+revision、installed head与package digest；中间head必须从完整验证的本地不可变package取得证明。只有非空集合全部确认才形成最小回收
+水位。Engine在同一source operation下保留当前锚，将已确认旧包逐个rename到私有GC名称并同步目录，再删除和二次同步；重开只协调
+`.gc-*`残留。双副本不同进度E2E已覆盖未完全确认拒绝、最小水位、旧包回收、重启、带`RETENTION.json`与当前锚的备份恢复，以及恢复后
+继续摘要链。term/source变化保留必需集合但清空旧确认。retention create/replace的11边界已各通过error、panic与独立`exit(86)`，共33项。
+
 ## 未完成
 
 已完成协议API、来源状态机、本地耐久控制存储、v1三codec package、本地不可变spool、单遍自适应导出器、底层固定WAL范围访问器、
-Engine canonical package来源导出，以及receiver停服generation安装E2E。仍未完成全故障点跨进程认证、网络/HTTP/CLI分发、在线切换、package
-确认回收、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
+Engine canonical package来源导出、receiver停服generation安装E2E，以及受必需副本全员确认约束的package回收。仍未完成回收四边界的
+独立进程故障认证、网络/HTTP/CLI分发、在线切换、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
 buffer额度不能冒充完整进程峰值上限。可选压缩已经实现但默认保持Raw；默认切换、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、
 持久物理介质、CPU与wall组合门禁证明收益后才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
 [ADR-0213](adr/0213-offline-replica-generation-installer.md)；installer功能路径、source控制文件与generation原子发布矩阵已经落地，但

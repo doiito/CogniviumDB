@@ -256,6 +256,14 @@ pub(crate) fn remove_file(
     metadata_operation(governor, context, || fs::remove_file(path)).map_err(map_governed)
 }
 
+pub(crate) fn remove_directory_all(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    metadata_operation(governor, context, || fs::remove_dir_all(path)).map_err(map_governed)
+}
+
 pub(crate) fn path_exists(
     path: &Path,
     governor: &DeviceIoGovernor,

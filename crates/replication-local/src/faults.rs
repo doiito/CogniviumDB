@@ -83,6 +83,45 @@ impl SourceFaultPoint {
 #[cfg(any(test, feature = "fault-injection"))]
 pub type SourceFaultController = cognivium_testkit::fault::FaultController<SourceFaultPoint>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetentionFaultPoint {
+    InitialCreated,
+    InitialWritten,
+    InitialSynced,
+    InitialRenamed,
+    InitialRootSynced,
+    NextCreated,
+    NextWritten,
+    NextSynced,
+    BeforeReplace,
+    Replaced,
+    ReplaceRootSynced,
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+impl RetentionFaultPoint {
+    pub const INITIAL_PUBLICATION: [Self; 5] = [
+        Self::InitialCreated,
+        Self::InitialWritten,
+        Self::InitialSynced,
+        Self::InitialRenamed,
+        Self::InitialRootSynced,
+    ];
+
+    pub const REPLACE_PUBLICATION: [Self; 6] = [
+        Self::NextCreated,
+        Self::NextWritten,
+        Self::NextSynced,
+        Self::BeforeReplace,
+        Self::Replaced,
+        Self::ReplaceRootSynced,
+    ];
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub type RetentionFaultController = cognivium_testkit::fault::FaultController<RetentionFaultPoint>;
+
 #[derive(Debug, Default)]
 pub(crate) struct Hooks {
     #[cfg(any(test, feature = "fault-injection"))]
@@ -107,6 +146,22 @@ pub(crate) struct SourceHooks {
 
 impl SourceHooks {
     pub(crate) fn hit(&self, _point: SourceFaultPoint) -> Result<()> {
+        #[cfg(any(test, feature = "fault-injection"))]
+        self.controller
+            .hit(_point)
+            .map_err(|error| StableError::new("INJECTED_IO_ERROR", error.to_string()))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RetentionHooks {
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub(crate) controller: RetentionFaultController,
+}
+
+impl RetentionHooks {
+    pub(crate) fn hit(&self, _point: RetentionFaultPoint) -> Result<()> {
         #[cfg(any(test, feature = "fault-injection"))]
         self.controller
             .hit(_point)

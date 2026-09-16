@@ -140,6 +140,109 @@ fn source_exports_contiguous_packages_and_resumes_after_restart() {
 }
 
 #[test]
+fn required_replica_acknowledgements_bound_reclamation_across_restart_and_restore() {
+    let root = persistent_directory();
+    let backup_parent = persistent_directory();
+    let seed_backup = backup_parent.path().join("retention-seed");
+    let database = Database::open(DatabaseConfig::new(root.path())).unwrap();
+    database
+        .ingest("tenant-a", "seed", super::super::tests::input())
+        .unwrap();
+    database.backup(&seed_backup).unwrap();
+    database
+        .enable_replication_source(enable_request(seed_backup))
+        .unwrap();
+    database
+        .ingest("tenant-a", "commit-2", super::super::tests::input())
+        .unwrap();
+    database
+        .ingest("tenant-a", "commit-3", super::super::tests::input())
+        .unwrap();
+    let first = database
+        .export_replication_package(export_through(Some(2)), deadline())
+        .unwrap()
+        .unwrap();
+    let second = database
+        .export_replication_package(export_through(Some(3)), deadline())
+        .unwrap()
+        .unwrap();
+    let replica_a = ReplicaId::parse("replica-a").unwrap();
+    let replica_b = ReplicaId::parse("replica-b").unwrap();
+    database
+        .register_replication_replica(replica_a.clone())
+        .unwrap();
+    let registered = database
+        .register_replication_replica(replica_b.clone())
+        .unwrap();
+    assert_eq!(registered.required_replicas, 2);
+    database
+        .acknowledge_replication_replica(package_ack(&second, replica_a, 3))
+        .unwrap();
+    assert!(matches!(
+        database.reclaim_replication_packages(),
+        Err(Error::CodedConflict { ref code, .. }) if code == "REPLICATION_ACK_INCOMPLETE"
+    ));
+    let ready = database
+        .acknowledge_replication_replica(package_ack(&first, replica_b, 2))
+        .unwrap();
+    assert_eq!(ready.reclamation_floor, Some(2));
+    let reclaimed = database.reclaim_replication_packages().unwrap();
+    assert_eq!(reclaimed.floor, 2);
+    assert_eq!(reclaimed.packages, 1);
+    let packages = root.path().join(REPLICATION_DIRECTORY).join("packages");
+    assert!(
+        !packages
+            .join(format!("p-{}", first.package_digest.value))
+            .exists()
+    );
+    assert!(
+        packages
+            .join(format!("p-{}", second.package_digest.value))
+            .exists()
+    );
+
+    drop(database);
+    let reopened = Database::open(DatabaseConfig::new(root.path())).unwrap();
+    let status = reopened.replication_retention_status().unwrap();
+    assert_eq!(status.required_replicas, 2);
+    assert_eq!(status.acknowledged_replicas, 2);
+    assert_eq!(status.reclamation_floor, Some(2));
+    let restore_parent = persistent_directory();
+    let restore = restore_parent.path().join("retained-source-backup");
+    reopened.backup(&restore).unwrap();
+    assert!(
+        restore
+            .join(REPLICATION_DIRECTORY)
+            .join("RETENTION.json")
+            .is_file()
+    );
+    assert!(
+        restore
+            .join(REPLICATION_DIRECTORY)
+            .join("packages")
+            .join(format!("p-{}", second.package_digest.value))
+            .is_dir()
+    );
+    drop(reopened);
+    let restored = Database::open(DatabaseConfig::new(&restore)).unwrap();
+    assert_eq!(
+        restored
+            .replication_retention_status()
+            .unwrap()
+            .reclamation_floor,
+        Some(2)
+    );
+    restored
+        .ingest("tenant-a", "commit-4", super::super::tests::input())
+        .unwrap();
+    let third = restored
+        .export_replication_package(export_through(None), deadline())
+        .unwrap()
+        .unwrap();
+    assert_eq!(third.previous_package_digest, second.package_digest);
+}
+
+#[test]
 fn source_enable_requires_a_backup_at_the_current_head() {
     let root = persistent_directory();
     let backup_parent = persistent_directory();
@@ -161,6 +264,23 @@ fn source_enable_requires_a_backup_at_the_current_head() {
         Error::CodedConflict { ref code, .. } if code == "REPLICATION_SEED_HEAD"
     ));
     assert!(!root.path().join(REPLICATION_DIRECTORY).exists());
+}
+
+fn package_ack(
+    batch: &ReplicationBatch,
+    replica_id: ReplicaId,
+    receiver_revision: u64,
+) -> ReplicationAcknowledgement {
+    ReplicationAcknowledgement {
+        replica_id,
+        lineage_id: batch.lineage_id.clone(),
+        source_id: batch.source_id.clone(),
+        term: batch.term,
+        seed_digest: batch.seed_digest.clone(),
+        installed_head: batch.last_commit_seq,
+        last_package_digest: batch.package_digest.clone(),
+        receiver_revision,
+    }
 }
 
 #[test]

@@ -14,6 +14,8 @@ mod io;
 mod package_reader;
 mod publication;
 mod receiver_control;
+mod reclamation;
+mod retention;
 mod store;
 mod writer;
 
@@ -25,7 +27,8 @@ pub use export::{
 };
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{
-    FaultAction, FaultController, FaultPoint, SourceFaultController, SourceFaultPoint,
+    FaultAction, FaultController, FaultPoint, RetentionFaultController, RetentionFaultPoint,
+    SourceFaultController, SourceFaultPoint,
 };
 pub use format::{
     EncodedRawPage, ReplicationRecord, encode_raw_page, validate_raw_page, visit_raw_page,
@@ -42,6 +45,8 @@ pub use package_reader::{
     visit_verified_raw_package,
 };
 pub use receiver_control::{LocalReceiverControl, ReceiverStateHandle};
+pub use reclamation::PackageReclamationReceipt;
+pub use retention::{LocalRetentionControl, RETENTION_FILE, RetentionStateHandle};
 pub use store::{LocalPackageStore, LocalReplicationConfig};
 
 #[cfg(test)]

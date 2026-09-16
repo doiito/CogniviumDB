@@ -18,6 +18,7 @@ for name in [
     "cognivium-checkpoint-recovery-probe",
     "cognivium-replica-generation-probe",
     "cognivium-source-control-probe",
+    "cognivium-retention-control-probe",
 ]:
     probe = next(t for t in root["targets"] if t["name"] == name)
     assert probe.get("required-features") == ["fault-injection"], f"{name} must require the explicit fault feature"

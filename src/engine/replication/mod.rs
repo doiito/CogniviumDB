@@ -5,9 +5,12 @@ use std::{
 };
 
 use cognivium_common::{Deadline, Digest, SharedMemoryBudget, StableError};
-use cognivium_replication_api::{LineageId, ReplicationBatch, ReplicationSeed, SourceId};
+use cognivium_replication_api::{
+    LineageId, ReplicaId, ReplicationAcknowledgement, ReplicationBatch, ReplicationSeed, SourceId,
+};
 use cognivium_replication_local::{
-    LocalPackageStore, LocalReplicationConfig, LocalSourceControl, SourceStateHandle,
+    LocalPackageStore, LocalReplicationConfig, LocalRetentionControl, LocalSourceControl,
+    PackageReclamationReceipt, SourceStateHandle,
 };
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext, ResourceGovernor, stream_io::metadata_result_operation,
@@ -16,6 +19,7 @@ use cognivium_resource_governor::{
 use super::*;
 
 mod install;
+mod retention_ops;
 mod serialization;
 #[cfg(test)]
 mod tests;
@@ -71,10 +75,19 @@ pub struct ReplicationSourceStatus {
     pub revision: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplicationRetentionStatus {
+    pub required_replicas: usize,
+    pub acknowledged_replicas: usize,
+    pub reclamation_floor: Option<u64>,
+    pub revision: u64,
+}
+
 #[derive(Debug)]
 struct SourceComponents {
     control: LocalSourceControl,
     packages: LocalPackageStore,
+    retention: Option<LocalRetentionControl>,
 }
 
 #[derive(Debug)]
@@ -120,9 +133,27 @@ impl ReplicationRuntime {
                 .map_err(replication_error)?;
             let state = session.state().map_err(replication_error)?;
             validate_source_head(&state, durable_head)?;
+            let retention = if retention_present(&root, &governor)? {
+                Some(
+                    LocalRetentionControl::open(
+                        &root,
+                        governor.clone(),
+                        config.replication,
+                        control_memory.clone(),
+                        &state,
+                    )
+                    .map_err(replication_error)?,
+                )
+            } else {
+                None
+            };
             drop(state);
             drop(session);
-            Some(SourceComponents { control, packages })
+            Some(SourceComponents {
+                control,
+                packages,
+                retention,
+            })
         } else {
             None
         };
@@ -160,6 +191,9 @@ impl ReplicationRuntime {
                         .backup_anchor(&state.last_package_digest)
                         .map_err(replication_error)?,
                 );
+            }
+            if let Some(retention) = &components.retention {
+                files.push(retention.backup_file().map_err(replication_error)?);
             }
         }
         Ok(ReplicationBackupView {
@@ -207,7 +241,11 @@ impl ReplicationRuntime {
         let state = control.state().map_err(replication_error)?;
         let result = status(&state);
         drop(state);
-        *source = Some(SourceComponents { control, packages });
+        *source = Some(SourceComponents {
+            control,
+            packages,
+            retention: None,
+        });
         Ok(result)
     }
 
@@ -230,6 +268,19 @@ fn source_present(root: &std::path::Path, governor: &DeviceIoGovernor) -> Result
         governor,
         IoContext::commit_recovery(),
         || match fs::symlink_metadata(root.join(SOURCE_FILE)) {
+            Ok(_) => Ok(true),
+            Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(value) => Err(StableError::new("REPLICATION_IO", value.to_string())),
+        },
+    )
+    .map_err(replication_error)
+}
+
+fn retention_present(root: &std::path::Path, governor: &DeviceIoGovernor) -> Result<bool> {
+    metadata_result_operation(
+        governor,
+        IoContext::commit_recovery(),
+        || match fs::symlink_metadata(root.join(cognivium_replication_local::RETENTION_FILE)) {
             Ok(_) => Ok(true),
             Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(value) => Err(StableError::new("REPLICATION_IO", value.to_string())),
@@ -280,6 +331,9 @@ fn replication_error(error: StableError) -> Error {
     } else if error.code.contains("CONFLICT")
         || error.code.contains("CONTINUITY")
         || error.code.contains("TERM")
+        || error.code.starts_with("REPLICATION_ACK")
+        || error.code.starts_with("REPLICATION_REPLICA")
+        || error.code.starts_with("REPLICATION_RETENTION")
         || error.code == "REPLICATION_NOT_CONFIGURED"
         || error.code.starts_with("REPLICA_")
     {

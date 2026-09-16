@@ -4,9 +4,13 @@ use cognivium_common::{Digest, Result, StableError};
 use serde::{Deserialize, Serialize};
 
 mod receiver_state;
+mod retention_state;
 mod source_state;
 
 pub use receiver_state::ReplicationReceiverState;
+pub use retention_state::{
+    ReplicationAcknowledgement, ReplicationRetentionState, RetentionAdmission,
+};
 pub use source_state::ReplicationSourceState;
 
 pub const REPLICATION_FORMAT_VERSION: u16 = 1;
@@ -42,6 +46,7 @@ macro_rules! replication_id {
 }
 
 replication_id!(LineageId, "replication lineage");
+replication_id!(ReplicaId, "replica identity");
 replication_id!(SourceId, "replication source");
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -107,8 +107,8 @@ pub use self::deletion_ledger::worker::{DeletionSweepReceipt, DeletionSweepReque
 pub use self::replication::{
     ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest, ManagedReplicaSeedReceipt,
     ManagedReplicaSeedRequest, PackageSource, ReplicationExportEncoding, ReplicationExportRequest,
-    ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationSourceEnableRequest,
-    ReplicationSourceStatus,
+    ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationRetentionStatus,
+    ReplicationSourceEnableRequest, ReplicationSourceStatus,
 };
 #[cfg(test)]
 mod graph_analytics_tests;
@@ -794,14 +794,20 @@ impl Database {
             .replication_install
             .validate(&config.resources)
             .map_err(resource_error)?;
-        if config.replication_control_memory_hard_bytes
-            < config
-                .replication
-                .source_state_update_memory_upper_bound()
-                .map_err(resource_error)?
-        {
+        let replication_control_required = config
+            .replication
+            .source_state_update_memory_upper_bound()
+            .map_err(resource_error)?
+            .max(
+                config
+                    .replication
+                    .retention_state_update_memory_upper_bound()
+                    .map_err(resource_error)?,
+            );
+        if config.replication_control_memory_hard_bytes < replication_control_required {
             return Err(Error::InvalidInput(
-                "replication control memory cannot hold one atomic state update".into(),
+                "replication control memory cannot hold one atomic source or retention update"
+                    .into(),
             ));
         }
         config

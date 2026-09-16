@@ -3,9 +3,9 @@ use std::{fs, io::Write, time::Duration};
 use cognivium_common::{Deadline, Digest, SharedMemoryBudget, stream_io::FileIntegrity};
 use cognivium_page_codec::{PageCodecEncoderPool, PageCodecKey, PageCodecRuntime};
 use cognivium_replication_api::{
-    LineageId, PackageSink, PackageSource, REPLICATION_FORMAT_VERSION, ReplicationBatch,
-    ReplicationCodec, ReplicationReceiverState, ReplicationSeed, ReplicationTermTransition,
-    SourceId,
+    LineageId, PackageSink, PackageSource, REPLICATION_FORMAT_VERSION, ReplicaId,
+    ReplicationAcknowledgement, ReplicationBatch, ReplicationCodec, ReplicationReceiverState,
+    ReplicationSeed, ReplicationTermTransition, SourceId,
 };
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
@@ -827,6 +827,337 @@ fn source_control_reconciles_only_verified_contiguous_spool_packages() {
 }
 
 #[test]
+fn retention_requires_every_replica_and_reclaims_only_verified_non_anchor_packages() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let config = test_config();
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let memory =
+        SharedMemoryBudget::new(config.retention_state_update_memory_upper_bound().unwrap());
+    let store = LocalPackageStore::open(root.path(), governor.clone(), config).unwrap();
+    let control = LocalSourceControl::initialize(
+        root.path(),
+        governor.clone(),
+        config,
+        SharedMemoryBudget::new(config.source_state_update_memory_upper_bound().unwrap()),
+        source_seed(),
+    )
+    .unwrap();
+    let first = source_fixture(&control.state().unwrap(), 11, 12);
+    publish(&store, &first);
+    control
+        .begin_operation()
+        .unwrap()
+        .record_published(&store, &first.batch)
+        .unwrap();
+    let second = source_fixture(&control.state().unwrap(), 13, 14);
+    publish(&store, &second);
+    control
+        .begin_operation()
+        .unwrap()
+        .record_published(&store, &second.batch)
+        .unwrap();
+    let source = control.state().unwrap();
+    let retention = LocalRetentionControl::initialize(
+        root.path(),
+        governor.clone(),
+        config,
+        memory.clone(),
+        &source,
+    )
+    .unwrap();
+    let replica_a = ReplicaId::parse("replica-a").unwrap();
+    let replica_b = ReplicaId::parse("replica-b").unwrap();
+    retention.register(&source, replica_a.clone()).unwrap();
+    retention.register(&source, replica_b.clone()).unwrap();
+    let latest = acknowledgement(
+        &source,
+        replica_a,
+        14,
+        second.batch.package_digest.clone(),
+        3,
+    );
+    retention
+        .acknowledge(&source, latest, &second.batch.package_digest)
+        .unwrap();
+    assert_eq!(
+        retention.state().unwrap().reclamation_floor().unwrap(),
+        None
+    );
+    let lagging = acknowledgement(
+        &source,
+        replica_b,
+        12,
+        first.batch.package_digest.clone(),
+        2,
+    );
+    let proof = store.authoritative_digest(&source, 12).unwrap();
+    retention.acknowledge(&source, lagging, &proof).unwrap();
+    assert_eq!(
+        retention.state().unwrap().reclamation_floor().unwrap(),
+        Some(12)
+    );
+    let receipt = store.reclaim_through(&source, 12).unwrap();
+    assert_eq!(receipt.packages, 1);
+    assert_eq!(receipt.payload_bytes, first.batch.payload_bytes);
+    assert!(store.verify(&first.batch.package_digest).is_err());
+    assert_eq!(
+        store.verify(&second.batch.package_digest).unwrap(),
+        second.batch
+    );
+    assert!(store.next_batch(12).unwrap().is_some());
+    let latest = acknowledgement(
+        &source,
+        ReplicaId::parse("replica-b").unwrap(),
+        14,
+        second.batch.package_digest.clone(),
+        4,
+    );
+    retention
+        .acknowledge(&source, latest, &second.batch.package_digest)
+        .unwrap();
+    assert_eq!(
+        store.reclaim_through(&source, 14).unwrap().packages,
+        0,
+        "the current source anchor must never be reclaimed"
+    );
+    let backup = retention.backup_file().unwrap();
+    assert_eq!(backup.relative_path, std::path::Path::new("RETENTION.json"));
+    drop(retention);
+    let reopened =
+        LocalRetentionControl::open(root.path(), governor, config, memory, &source).unwrap();
+    assert_eq!(
+        reopened.state().unwrap().reclamation_floor().unwrap(),
+        Some(14)
+    );
+}
+
+#[test]
+fn retention_rejects_unproved_acknowledgements_and_cleans_private_gc() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let config = test_config();
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let store = LocalPackageStore::open(root.path(), governor.clone(), config).unwrap();
+    let source =
+        cognivium_replication_api::ReplicationSourceState::from_seed(source_seed()).unwrap();
+    let memory =
+        SharedMemoryBudget::new(config.retention_state_update_memory_upper_bound().unwrap());
+    let retention =
+        LocalRetentionControl::initialize(root.path(), governor.clone(), config, memory, &source)
+            .unwrap();
+    let replica = ReplicaId::parse("replica").unwrap();
+    retention.register(&source, replica.clone()).unwrap();
+    let unknown = acknowledgement(
+        &source,
+        ReplicaId::parse("unknown").unwrap(),
+        10,
+        source.seed.canonical_digest(),
+        1,
+    );
+    assert_eq!(
+        retention
+            .acknowledge(&source, unknown, &source.seed.canonical_digest())
+            .unwrap_err()
+            .code,
+        "REPLICATION_REPLICA_UNKNOWN"
+    );
+    let future = acknowledgement(&source, replica, 11, Digest::blake3(b"invented"), 2);
+    assert_eq!(
+        retention
+            .acknowledge(&source, future, &Digest::blake3(b"invented"))
+            .unwrap_err()
+            .code,
+        "REPLICATION_ACK_PROOF"
+    );
+    let private = root.path().join("packages/.gc-orphan");
+    fs::create_dir(&private).unwrap();
+    fs::write(private.join("partial"), b"orphan").unwrap();
+    drop(store);
+    let reopened = LocalPackageStore::open(root.path(), governor, config).unwrap();
+    assert!(!private.exists());
+    assert!(reopened.next_batch(10).unwrap().is_none());
+}
+
+#[test]
+fn retention_rejects_memory_capacity_and_tampering_before_use() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let config = test_config();
+    let source =
+        cognivium_replication_api::ReplicationSourceState::from_seed(source_seed()).unwrap();
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let required = config.retention_state_memory_upper_bound().unwrap();
+    let short = SharedMemoryBudget::new(required - 1);
+    assert_eq!(
+        LocalRetentionControl::initialize(
+            root.path(),
+            governor.clone(),
+            config,
+            short.clone(),
+            &source,
+        )
+        .unwrap_err()
+        .code,
+        "MEMORY_BUDGET_EXCEEDED"
+    );
+    assert!(!root.path().join("RETENTION.json").exists());
+    assert_eq!(short.usage().used, 0);
+
+    let capacity_root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let capacity_config = LocalReplicationConfig {
+        capacity_emergency_reserve_bytes: u64::MAX,
+        ..config
+    };
+    assert_eq!(
+        LocalRetentionControl::initialize(
+            capacity_root.path(),
+            governor.clone(),
+            capacity_config,
+            SharedMemoryBudget::new(required),
+            &source,
+        )
+        .unwrap_err()
+        .code,
+        "DEVICE_CAPACITY"
+    );
+    assert!(!capacity_root.path().join("RETENTION.json").exists());
+
+    let control = LocalRetentionControl::initialize(
+        root.path(),
+        governor.clone(),
+        config,
+        SharedMemoryBudget::new(required),
+        &source,
+    )
+    .unwrap();
+    drop(control);
+    let path = root.path().join("RETENTION.json");
+    let mut envelope: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    envelope["state"]["revision"] = serde_json::json!(99);
+    fs::write(&path, serde_json::to_vec_pretty(&envelope).unwrap()).unwrap();
+    assert_eq!(
+        LocalRetentionControl::open(
+            root.path(),
+            governor,
+            config,
+            SharedMemoryBudget::new(required),
+            &source,
+        )
+        .unwrap_err()
+        .code,
+        "REPLICATION_PACKAGE_CORRUPT"
+    );
+}
+
+#[test]
+fn retention_publication_error_and_unwind_reopen_only_old_or_complete_new() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        for point in RetentionFaultPoint::INITIAL_PUBLICATION {
+            let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+            let config = test_config();
+            let source =
+                cognivium_replication_api::ReplicationSourceState::from_seed(source_seed())
+                    .unwrap();
+            let controller = RetentionFaultController::default();
+            controller.arm(point, 1, action).unwrap();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                LocalRetentionControl::initialize_with_faults(
+                    root.path(),
+                    DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap(),
+                    config,
+                    SharedMemoryBudget::new(
+                        config.retention_state_update_memory_upper_bound().unwrap(),
+                    ),
+                    &source,
+                    controller.clone(),
+                )
+            }));
+            match action {
+                FaultAction::Error => assert!(outcome.unwrap().is_err(), "{point:?}"),
+                FaultAction::Panic => assert!(outcome.is_err(), "{point:?}"),
+                FaultAction::Exit => unreachable!("exit uses the process probe"),
+            }
+            assert!(controller.was_triggered(), "{point:?} {action:?}");
+            let reopened = LocalRetentionControl::open(
+                root.path(),
+                DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap(),
+                config,
+                SharedMemoryBudget::new(
+                    config.retention_state_update_memory_upper_bound().unwrap(),
+                ),
+                &source,
+            );
+            if matches!(
+                point,
+                RetentionFaultPoint::InitialRenamed | RetentionFaultPoint::InitialRootSynced
+            ) {
+                assert_eq!(reopened.unwrap().state().unwrap().replicas.len(), 0);
+            } else {
+                assert_eq!(
+                    reopened.unwrap_err().code,
+                    "REPLICATION_RETENTION_NOT_CONFIGURED"
+                );
+            }
+            assert!(!root.path().join("RETENTION.init").exists());
+            assert!(!root.path().join("RETENTION.next").exists());
+        }
+
+        for point in RetentionFaultPoint::REPLACE_PUBLICATION {
+            let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+            let config = test_config();
+            let source =
+                cognivium_replication_api::ReplicationSourceState::from_seed(source_seed())
+                    .unwrap();
+            let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+            let memory = SharedMemoryBudget::new(
+                config.retention_state_update_memory_upper_bound().unwrap(),
+            );
+            LocalRetentionControl::initialize(
+                root.path(),
+                governor.clone(),
+                config,
+                memory.clone(),
+                &source,
+            )
+            .unwrap();
+            let controller = RetentionFaultController::default();
+            let control = LocalRetentionControl::open_with_faults(
+                root.path(),
+                governor.clone(),
+                config,
+                memory.clone(),
+                &source,
+                controller.clone(),
+            )
+            .unwrap();
+            controller.arm(point, 1, action).unwrap();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                control.register(&source, ReplicaId::parse("replica").unwrap())
+            }));
+            match action {
+                FaultAction::Error => assert!(outcome.unwrap().is_err(), "{point:?}"),
+                FaultAction::Panic => assert!(outcome.is_err(), "{point:?}"),
+                FaultAction::Exit => unreachable!("exit uses the process probe"),
+            }
+            assert!(controller.was_triggered(), "{point:?} {action:?}");
+            drop(control);
+            let reopened =
+                LocalRetentionControl::open(root.path(), governor, config, memory, &source)
+                    .unwrap();
+            let expected = usize::from(matches!(
+                point,
+                RetentionFaultPoint::Replaced | RetentionFaultPoint::ReplaceRootSynced
+            ));
+            assert_eq!(
+                reopened.state().unwrap().replicas.len(),
+                expected,
+                "{point:?}"
+            );
+            assert!(!root.path().join("RETENTION.next").exists());
+        }
+    }
+}
+
+#[test]
 fn source_control_initial_publication_error_and_unwind_reopen_only_absent_or_complete() {
     for action in [FaultAction::Error, FaultAction::Panic] {
         for point in SourceFaultPoint::INITIAL_PUBLICATION {
@@ -1306,6 +1637,25 @@ fn source_seed() -> ReplicationSeed {
         term: 3,
         base_commit_seq: 10,
         backup_manifest_digest: Digest::blake3(b"control-backup"),
+    }
+}
+
+fn acknowledgement(
+    source: &cognivium_replication_api::ReplicationSourceState,
+    replica_id: ReplicaId,
+    installed_head: u64,
+    last_package_digest: Digest,
+    receiver_revision: u64,
+) -> ReplicationAcknowledgement {
+    ReplicationAcknowledgement {
+        replica_id,
+        lineage_id: source.seed.lineage_id.clone(),
+        source_id: source.source_id.clone(),
+        term: source.term,
+        seed_digest: source.seed.canonical_digest(),
+        installed_head,
+        last_package_digest,
+        receiver_revision,
     }
 }
 
