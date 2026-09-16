@@ -205,6 +205,18 @@ fn manifest_serialization_is_bounded_before_staging() {
     );
 }
 
+#[test]
+fn raw_page_rejects_one_byte_beyond_the_wal_record_domain() {
+    let record = ReplicationRecord {
+        commit_seq: 1,
+        payload: vec![0u8; cognivium_replication_api::MAX_REPLICATION_RECORD_BYTES as usize + 1],
+    };
+    assert_eq!(
+        encode_raw_page(&[record]).unwrap_err().code,
+        "REPLICATION_FORMAT_LIMIT"
+    );
+}
+
 #[derive(Debug)]
 struct Fixture {
     batch: ReplicationBatch,

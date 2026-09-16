@@ -1,5 +1,7 @@
 use cognivium_common::{Result, StableError, checksum};
-use cognivium_replication_api::{MAX_REPLICATION_PAGE_BYTES, ReplicationCodec, ReplicationPage};
+use cognivium_replication_api::{
+    MAX_REPLICATION_PAGE_BYTES, MAX_REPLICATION_RECORD_BYTES, ReplicationCodec, ReplicationPage,
+};
 
 use crate::corrupt;
 
@@ -56,7 +58,11 @@ pub fn encode_raw_page(records: &[ReplicationRecord]) -> Result<EncodedRawPage> 
             .ok_or_else(|| limit("replication record sequence overflows"))?;
         let payload_length = u32::try_from(record.payload.len())
             .map_err(|_| limit("replication record payload exceeds u32"))?;
-        let _ = payload_length;
+        if payload_length > MAX_REPLICATION_RECORD_BYTES {
+            return Err(limit(
+                "replication record exceeds the WAL-compatible payload limit",
+            ));
+        }
         length = length
             .checked_add(RECORD_HEADER_BYTES)
             .and_then(|value| value.checked_add(record.payload.len()))

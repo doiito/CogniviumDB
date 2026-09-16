@@ -112,6 +112,23 @@ fn page_and_package_shape_tampering_fails_closed() {
 }
 
 #[test]
+fn page_limit_covers_the_complete_wal_record_domain() {
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let mut valid = batch(&state, 11, 11);
+    valid.payload_bytes = u64::from(MAX_REPLICATION_PAGE_BYTES);
+    valid.pages[0].encoded_bytes = MAX_REPLICATION_PAGE_BYTES;
+    valid.pages[0].decoded_bytes = MAX_REPLICATION_PAGE_BYTES;
+    valid.package_digest = valid.canonical_digest();
+    valid.validate().unwrap();
+
+    valid.payload_bytes += 1;
+    valid.pages[0].encoded_bytes += 1;
+    valid.pages[0].decoded_bytes += 1;
+    valid.package_digest = valid.canonical_digest();
+    assert_eq!(valid.validate().unwrap_err().code, "INVALID_REPLICATION");
+}
+
+#[test]
 fn term_transition_fences_exact_installed_state_and_changes_source() {
     let mut state = ReplicationReceiverState::from_seed(seed()).unwrap();
     let first = batch(&state, 11, 12);

@@ -55,8 +55,19 @@ payload/manifest sync、no-replace rename和父目录sync；完整校验包含�
 样本只有3次且没有页尺寸、codec或I/O后端A/B，因此只证明当前Raw路径能在持久卷完成有界耐久工作，不据此启用压缩、
 自定义SIMD、Direct I/O或`io_uring`，也不关闭ARM64与物理HDD门禁。
 
+## 固定WAL范围基础
+
+[ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，
+复制page上限现为`64 MiB + 16 B Raw record header`，普通page仍可采用64 KiB目标；大record独占一页且不拆分commit。
+协议测试固定最大合法descriptor与再多1 B拒绝，Raw encoder测试拒绝超过WAL记录域的payload。
+
+WAL crate新增`WalCommitRange`及四层受治理只读range visitor。它复用完整namespace/manifest/segment digest/frame CRC/physical ordinal
+扫描，只把闭区间交给callback，并在完整扫描后验证retention anchor、固定head和精确coverage回执。3个测试覆盖跨segment过滤、未来范围、
+retention后的reseed、visitor失败透传及WAL逐字节不变。callback仍只能写私有staging；single-pass Raw exporter和Engine一致读屏障尚未实现，
+不得把这一基础访问器描述成完整WAL package导出。
+
 ## 未完成
 
-已完成协议API、Raw v1 package codec和本地不可变spool，但不声称已经完成WAL范围导出、跨进程断点状态、离线generation安装、
+已完成协议API、Raw v1 package codec、本地不可变spool和底层固定WAL范围访问器，但不声称已经完成Engine canonical package导出、跨进程断点状态、离线generation安装、
 HTTP/CLI或E2E。压缩、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、持久介质、CPU与wall组合门禁证明收益后才可启用。
 高可用需求继续保持Partial；下一步接入固定WAL范围源并实现receiver的离线generation installer。

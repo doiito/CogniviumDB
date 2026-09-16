@@ -10,6 +10,7 @@ mod fault_matrix;
 mod frame_oracle;
 mod frame_performance;
 mod legacy;
+mod range_visit;
 mod retention;
 mod streaming;
 mod validation;

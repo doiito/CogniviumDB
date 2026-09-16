@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 pub const REPLICATION_FORMAT_VERSION: u16 = 1;
 pub const MAX_REPLICATION_PAGES: usize = 1_048_576;
-pub const MAX_REPLICATION_PAGE_BYTES: u32 = 4 * 1024 * 1024;
+pub const MAX_REPLICATION_RECORD_BYTES: u32 = 64 * 1024 * 1024;
+pub const MAX_REPLICATION_PAGE_BYTES: u32 = MAX_REPLICATION_RECORD_BYTES + 16;
 
 macro_rules! replication_id {
     ($name:ident, $label:literal) => {

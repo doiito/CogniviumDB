@@ -19,6 +19,7 @@ mod frame;
 mod manifest;
 mod model;
 mod namespace;
+mod range_visit;
 mod reclaim;
 mod recovery;
 mod recovery_memory;
@@ -36,6 +37,10 @@ pub use model::{
     WalRetentionAnchor, WalRetentionPublication,
 };
 pub use namespace::WalNamespaceSnapshot;
+pub use range_visit::{
+    WalCommitRange, WalRangeInspection, visit_range, visit_range_with_governor,
+    visit_range_with_governor_and_context, visit_range_with_resources_and_context,
+};
 pub use recovery_memory::{WalRecoveryMemory, WalRecoveryMemorySnapshot};
 
 #[derive(Debug)]
