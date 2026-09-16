@@ -132,6 +132,12 @@ symlink/非普通文件，严格检查schema、benchmark identity、clean revisi
 每case至少30个有序原始sample及六个唯一arm；未记账尾页必须且只有它报告重传。双报告必须源码、形状及每个确定性package digest完全相同。
 完整63×30×6合成报告正向聚合通过，dirty、错误架构、缺case和单digest漂移均失败关闭。聚合证明仍明确列出四项剩余门禁并保持生产认证为false。
 
+第8实现步新增`portable_interchange`生产者/消费者和`scripts/run-replication-native-interchange.sh`。producer使用生产store发布一个六页package，并以
+生产resumable writer持久化另一个六页package的前三页后正常drop，控制清单绑定clean revision、target/kernel/Rust host原生身份、两个manifest和fixture
+树BLAKE3；页recipe轮换Raw、LZ4与Zstandard。consumer先验证完整package并逐record对比确定性oracle，再从对端真实ledger读出三页前缀，只写后三页、发布并
+再次全量访问；receipt绑定输入树、双package digest、前缀、恢复页数与bytes。普通CI同架构往返已通过，复制后单字节损坏和新增symlink均在store打开前失败；
+真正x86-64↔ARM64两向运行及回执聚合仍是开放硬门禁。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，

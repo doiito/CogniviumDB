@@ -73,6 +73,8 @@ ADR-0218新增可恢复复制的物理HDD精细门禁：16 KiB～16 MiB页、三
 
 双原生聚合器现严格验证两个有界非symlink报告的clean revision、互补原生身份、空拒绝、完整63×30×6矩阵和逐sample package digest等价，输入及矩阵以BLAKE3绑定并create-new输出。聚合状态仅为组件通过，双向artifact实际消费、独立warm/cold、idle/query/checkpoint三类干扰和部署SLO缺失时固定拒绝`production_hdd_certified`。
 
+跨架构artifact协议现以生产store生成已发布package和真实中断ledger，控制清单绑定原生身份、clean revision、两个manifest及树摘要；consumer在打开store前验证树，随后逐record消费完整package、从对端ledger的三页前缀只续传后三页并再次全量验证，create-new回执保存恢复守恒。同架构状态机回归已通过，双原生两向回执尚未取得且尚未接入聚合器，因此生产认证仍关闭。
+
 ## 功能验收
 
 | 需求域 | 状态 | 当前证据 | 下一硬门禁 |

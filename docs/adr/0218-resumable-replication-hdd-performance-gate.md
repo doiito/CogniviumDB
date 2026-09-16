@@ -30,6 +30,9 @@ create-new持久文件并绑定两个输入及package矩阵BLAKE3。当前聚合
 fixture中的中断状态必须使用生产ledger编码和正常drop形成，不允许测试伪造JSON；复制后consumer不得依赖producer进程、绝对路径、native endian、CPU backend或外部数据库。
 任一未知文件、symlink、前缀页数漂移、已发布payload损坏、ledger损坏、codec不可用或回执覆盖都失败关闭。
 
+实现状态：第8步已实现独立producer/consumer fixture、Raw/LZ4/Zstandard确定性页、已发布package验证、真实中断ledger续传、树摘要、clean revision与
+target/kernel/Rust-host原生身份检查，以及create-new消费回执；同架构测试已完整执行生产store、decoder和ledger状态机。双向原生回执接入聚合器仍待完成。
+
 ## 背景与问题
 
 可恢复下载为每页增加payload durability与ledger durability，换取进程退出后最多重传一页。现有复制性能报告只测固定64 KiB页、三次完整package

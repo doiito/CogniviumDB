@@ -248,6 +248,23 @@ COGNIVIUM_REPLICATION_HDD_AGGREGATE_REPORT=/evidence/aggregate.json \
 聚合成功只表示两个原生物理HDD组件及确定性package矩阵一致；输出会保持`production_hdd_certified=false`并列出尚缺的双向制品消费、warm/cold、
 query/checkpoint干扰和部署SLO。不得手工删除这些剩余项或将组件通过改名为生产认证。
 
+跨架构制品必须先在producer的持久盘新路径生成，再把fixture目录和control原样复制到另一架构：
+
+```bash
+COGNIVIUM_REPLICATION_INTERCHANGE_ROOT=/evidence/x86/fixture \
+COGNIVIUM_REPLICATION_INTERCHANGE_CONTROL=/evidence/x86/control.json \
+./scripts/run-replication-native-interchange.sh produce
+
+COGNIVIUM_REPLICATION_INTERCHANGE_ROOT=/evidence/copied-x86/fixture \
+COGNIVIUM_REPLICATION_INTERCHANGE_CONTROL=/evidence/copied-x86/control.json \
+COGNIVIUM_REPLICATION_INTERCHANGE_SOURCE_ARCH=x86-64 \
+COGNIVIUM_REPLICATION_INTERCHANGE_RECEIPT=/evidence/arm64/consumed-x86.json \
+./scripts/run-replication-native-interchange.sh consume
+```
+
+反向在ARM64 produce、x86-64 consume重复一次。producer和consumer都要求clean且相同revision、真实原生kernel/Rust host；输入root/control不得是symlink，
+receipt必须不存在。复制工具必须保留文件内容，复制后禁止手工打开或改写ledger；树摘要不一致会在store打开前拒绝。
+
 Context 与 ShapeSet 都是 tenant-scoped、内容寻址的 durable schema。Context 注册时即编译并保存摘要；处理请求必须携带该 tenant 已注册且 active 的 hash。ShapeSet 注册后默认 inactive，必须带 `expected_active_generation` 执行 CAS 激活。激活后所有匹配 target 的 Resource 写入会在 WAL append 前验证，违规请求不会占用 commit sequence。升级前应先注册新 generation、在影子数据上验证，再激活；保留旧 generation 供审计，当前版本尚未提供 ShapeSet 回滚/回收 API。schema 读取要求 `schema.read`，注册、build 与 activate 要求 `schema.manage`；生产应使用 `schema_admin` 与显式 allow/deny 做职责分离，legacy owner 只用于兼容迁移。
 
 Ontology 与 ProjectionSet 同样按 tenant/generation 隔离。Ontology 激活和回滚使用 `expected_active_generation`；ProjectionSet 必须先在固定 semantic snapshot build，只有零失败的 `ready` generation 能激活。`failed` build 不包含部分 rows。Semantic document 更新关闭旧 canonical、derived 和 typed-row system interval；projection failure 会保留 canonical version 并显式记录失败码。恢复会重新执行 compiler/inference/projection 验证 WAL proof，不能通过手工修改 catalog 跳过状态机。
