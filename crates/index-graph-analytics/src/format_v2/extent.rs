@@ -1,6 +1,6 @@
 use std::io;
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Result, StableError, io_errors::stable_io_error as map_io_error};
 use cognivium_index_api::ArtifactByteSource;
 
 use super::{corrupt, limit};
@@ -174,14 +174,7 @@ fn limit_error(message: impl Into<String>) -> StableError {
 }
 
 fn io_error(error: io::Error) -> StableError {
-    if let Some(stable) = error
-        .get_ref()
-        .and_then(|source| source.downcast_ref::<StableError>())
-    {
-        stable.clone()
-    } else {
-        StableError::new("GRAPH_ANALYTICS_V2_IO", error.to_string())
-    }
+    map_io_error("GRAPH_ANALYTICS_V2_IO", error)
 }
 
 #[cfg(test)]

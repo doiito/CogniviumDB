@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
-use cognivium_common::{Digest, Result, StableError};
+use cognivium_common::{Digest, Result, StableError, io_errors::stable_io_error as map_io_error};
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactFile, ArtifactFileEmitter, FormatVersion,
     TrackedArtifactBuildWorkspace,
@@ -432,7 +432,7 @@ impl ArtifactFileEmitter for ControlBytesEmitter {
     fn emit(&mut self, output: &mut dyn Write) -> Result<()> {
         output
             .write_all(&self.bytes)
-            .map_err(|error| StableError::new("GRAPH_ANALYTICS_V2_IO", error.to_string()))
+            .map_err(|error| map_io_error("GRAPH_ANALYTICS_V2_IO", error))
     }
 }
 
@@ -449,7 +449,7 @@ fn read_control(workspace: &TrackedArtifactBuildWorkspace<'_>, name: &str) -> Re
     output.resize(bytes, 0);
     file.source
         .read_exact_at(0, &mut output)
-        .map_err(|error| StableError::new("GRAPH_ANALYTICS_V2_IO", error.to_string()))?;
+        .map_err(|error| map_io_error("GRAPH_ANALYTICS_V2_IO", error))?;
     Ok(output)
 }
 

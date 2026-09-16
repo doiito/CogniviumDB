@@ -21,6 +21,29 @@ struct BytesEmitter {
     maximum: u64,
 }
 
+#[derive(Debug)]
+struct PartialFailureEmitter {
+    prefix: Vec<u8>,
+    maximum: u64,
+}
+
+impl ArtifactFileEmitter for PartialFailureEmitter {
+    fn maximum_bytes(&self) -> u64 {
+        self.maximum
+    }
+
+    fn emit(&mut self, output: &mut dyn Write) -> Result<()> {
+        output
+            .write_all(&self.prefix)
+            .map_err(|error| StableError::new("TEST_EMIT", error.to_string()))?;
+        Err(StableError {
+            code: "TEST_ENOSPC".into(),
+            message: "injected device full after a committed write prefix".into(),
+            retryable: true,
+        })
+    }
+}
+
 impl ArtifactFileEmitter for BytesEmitter {
     fn maximum_bytes(&self) -> u64 {
         self.maximum
@@ -52,6 +75,8 @@ impl IndexDeltaSource for VecSource {
 #[derive(Debug, Clone, Copy)]
 enum BuilderMode {
     Success,
+    ScratchPartialFailure,
+    FinalPartialFailure,
     LeaveScratch,
     StopEarly,
     BadReceipt,
@@ -126,6 +151,13 @@ impl ExternalIndexBuilder for TestBuilder {
             panic!("injected external builder panic");
         }
         let shape = source.shape();
+        if matches!(self.0, BuilderMode::ScratchPartialFailure) {
+            workspace.write_scratch(&mut PartialFailureEmitter {
+                prefix: b"partial-run".to_vec(),
+                maximum: 16,
+            })?;
+            unreachable!("partial scratch failure must stop the builder");
+        }
         let run = workspace.write_scratch(&mut BytesEmitter {
             bytes: b"sorted-run".to_vec(),
             maximum: 16,
@@ -158,6 +190,16 @@ impl ExternalIndexBuilder for TestBuilder {
                 },
             )?;
             unreachable!("bounded writer must reject an emitter overrun");
+        }
+        if matches!(self.0, BuilderMode::FinalPartialFailure) {
+            workspace.write_final(
+                "data.bin",
+                &mut PartialFailureEmitter {
+                    prefix: b"partial".to_vec(),
+                    maximum: 16,
+                },
+            )?;
+            unreachable!("partial final failure must stop the builder");
         }
         let data = workspace.write_final(
             "data.bin",
@@ -435,6 +477,8 @@ fn builder_contract_failures_never_publish_or_leave_staging() {
         (11, BuilderMode::StopEarly),
         (12, BuilderMode::BadReceipt),
         (13, BuilderMode::EmitterOverrun),
+        (15, BuilderMode::ScratchPartialFailure),
+        (16, BuilderMode::FinalPartialFailure),
     ] {
         let root = tempfile::tempdir().unwrap();
         let store = LocalArtifactStore::open(root.path()).unwrap();
@@ -455,6 +499,40 @@ fn builder_contract_failures_never_publish_or_leave_staging() {
             fs::read_dir(root.path().join("generations"))
                 .unwrap()
                 .count(),
+            0
+        );
+    }
+}
+
+#[test]
+fn partial_scratch_and_final_enospc_never_publish_or_leak_capacity() {
+    for (generation, mode) in [
+        (40, BuilderMode::ScratchPartialFailure),
+        (41, BuilderMode::FinalPartialFailure),
+    ] {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        let seed = seed(generation);
+        let mut source = source(vec![delta(7, "a"), delta(7, "b")]);
+        let error = store
+            .publish_external(
+                seed.clone(),
+                &mut source,
+                plan(),
+                Box::new(TestBuilder(mode)),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "TEST_ENOSPC");
+        assert!(error.retryable);
+        assert!(!store.contains(&seed.key).unwrap());
+        assert_eq!(
+            std::fs::read_dir(root.path().join("generations"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(
+            store.device_io.snapshot().unwrap().capacity.reserved_bytes,
             0
         );
     }

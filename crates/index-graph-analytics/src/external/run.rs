@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use cognivium_common::{Result, StableError, checksum};
+use cognivium_common::{Result, StableError, checksum, io_errors::stable_io_error as map_io_error};
 use cognivium_index_api::{ArtifactByteSource, ArtifactFileEmitter};
 use cognivium_types::CommitSeq;
 
@@ -782,14 +782,14 @@ fn read_exact(source: &Arc<dyn ArtifactByteSource>, offset: u64, bytes: usize) -
     let mut output = vec![0; bytes];
     source
         .read_exact_at(offset, &mut output)
-        .map_err(|error| StableError::new("GRAPH_ANALYTICS_EXTERNAL_IO", error.to_string()))?;
+        .map_err(|error| map_io_error("GRAPH_ANALYTICS_EXTERNAL_IO", error))?;
     Ok(output)
 }
 
 fn write_all(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
     output
         .write_all(bytes)
-        .map_err(|error| StableError::new("GRAPH_ANALYTICS_EXTERNAL_IO", error.to_string()))
+        .map_err(|error| map_io_error("GRAPH_ANALYTICS_EXTERNAL_IO", error))
 }
 
 fn put_u16(bytes: &mut [u8], offset: usize, value: u16) -> Result<()> {

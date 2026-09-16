@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cognivium_common::{Digest, Result, StableError};
+use cognivium_common::{Digest, Result, StableError, io_errors::stable_io_error as map_io_error};
 use cognivium_index_api::{
     ArtifactFile, ArtifactKey, ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed,
     ArtifactQuarantineReceipt, ArtifactRangeSnapshot, ArtifactSnapshot, ArtifactStore,
@@ -589,13 +589,7 @@ fn validate_digest(digest: &Digest) -> Result<()> {
 }
 
 fn io_error(value: std::io::Error) -> StableError {
-    if let Some(stable) = value
-        .get_ref()
-        .and_then(|source| source.downcast_ref::<StableError>())
-    {
-        return stable.clone();
-    }
-    error("ARTIFACT_IO", value.to_string())
+    map_io_error("ARTIFACT_IO", value)
 }
 
 fn json_error(value: serde_json::Error) -> StableError {

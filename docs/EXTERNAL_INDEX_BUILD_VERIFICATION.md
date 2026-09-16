@@ -41,6 +41,7 @@ Production候选档至少100,000条、64维、30样本；更小输入必须标�
 - scratch累计写入不小于单任务峰值，`scratch_remove_calls == scratch_write_calls`，scratch read error为零，工作目录结束时没有staging或scratch；
 - Runtime operation memory、query memory和device capacity `reserved_bytes`在每个样本后均为零；peak不超过冻结plan和配置；
 - 每次容量拒绝、Provider/Store错误和unwind的正确性由常规故障测试负责；性能测试不通过吞掉错误继续收集幸存样本。
+- 软件故障矩阵已覆盖scratch/final写入非空前缀后的可重试ENOSPC、1-byte short progress、后续失败只计已提交字节、partial staging清理、generation不可见和capacity permit归零；Linux ENOSPC/EDQUOT经过Provider、governor与Store时保持`DEVICE_CAPACITY_IO`。真实near-full、延迟分配写回和断电仍需受控设备验证。
 
 ## 性能判定
 

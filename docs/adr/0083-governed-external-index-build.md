@@ -16,7 +16,7 @@
 
 ## 实施状态
 
-`index-api/external_build.rs` 已实现向后兼容的Buffered/External模式、source shape/cursor、checked plan/receipt、不透明scratch identity、workspace及consume-once builder SPI；`IndexProvider` 默认仍为Buffered且未实现扩展时稳定返回unsupported。本地ArtifactStore已实现同设备staging、受治理顺序读写、文件/entry/声明上界、scratch所有权、final同步、Manifest原子发布、逐I/O故障和unwind清理；`index-runtime` 已在任何Provider或Store变更前校验绑定、预留零retained的build峰值，并复核发布receipt。合同测试覆盖空源唯一shape、plan边界、receipt全部资源超报、object-safe source、scratch重开/删除、final重复名、提前停止、伪造receipt、写入越界、panic与每个发布边界。全工作区测试、Clippy、架构和正式文档检查已通过。
+`index-api/external_build.rs` 已实现向后兼容的Buffered/External模式、source shape/cursor、checked plan/receipt、不透明scratch identity、workspace及consume-once builder SPI；`IndexProvider` 默认仍为Buffered且未实现扩展时稳定返回unsupported。本地ArtifactStore已实现同设备staging、受治理顺序读写、文件/entry/声明上界、scratch所有权、final同步、Manifest原子发布、逐I/O故障和unwind清理；`index-runtime` 已在任何Provider或Store变更前校验绑定、预留零retained的build峰值，并复核发布receipt。合同测试覆盖空源唯一shape、plan边界、receipt全部资源超报、object-safe source、scratch重开/删除、final重复名、提前停止、伪造receipt、写入越界、panic与每个发布边界。ADR-0204进一步以共通错误适配保留ENOSPC/EDQUOT可重试语义，并覆盖scratch/final写入非空前缀后的失败清理及任意short progress精确计账。全工作区测试、Clippy、架构和正式文档检查已通过。
 
 分页向量独立模块已实现run v1、受内存阈值约束的chunk稳定排序/同键winner、多轮固定fan-in最小堆归并、最终tombstone消除和builder侧scratch精确账本。reader按文件头/尾各一次、每页固定prefix一次加剩余header/payload连续extent一次读取；测试锁定`2 + 2×pages`调用数、固定跨架构digest、最大ID、多页、全部完整性层损坏、不同chunk/fan-in相同最终字节和空输入零scratch。最终data格式层已把记录来源抽象为只保留当前记录的严格有序cursor，并把tenant location改为流式sink；原BTreeMap入口仅作为两遍cursor兼容包装，三种最终codec下与独立owned cursor逐字节一致。最终归并写run时同步生成常数级data plan，避免事后增加第三遍HDD扫描；layout遍用hash-only writer真实执行codec，final emitter第二遍复核完整data与tenant-location摘要和全部统计，三种codec均与Buffered data逐字节一致，伪造layout摘要失败关闭。全工作区测试通过。
 

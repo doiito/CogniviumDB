@@ -1,7 +1,7 @@
 //! Format-neutral, bounded synchronous I/O helpers.
 use std::io::{self, IoSlice, Read, Seek, SeekFrom, Write};
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Result, StableError, io_errors::stable_io_error as map_io_error};
 
 use crate::{DeviceIoGovernor, IoContext, IoOutcome, IoRequest};
 
@@ -456,7 +456,7 @@ fn iovec_window<'a>(buffers: &'a [IoSlice<'a>], mut bytes: usize) -> Vec<IoSlice
 }
 
 fn io_error(error: io::Error) -> StableError {
-    StableError::new("IO_ERROR", error.to_string())
+    map_io_error("IO_ERROR", error)
 }
 
 fn stable_io_error(error: StableError) -> io::Error {
@@ -744,6 +744,15 @@ mod tests {
             .unwrap_err(),
             expected
         );
+        #[cfg(target_os = "linux")]
+        {
+            let full = metadata_operation(&governor, IoContext::maintenance(), || {
+                Err::<(), _>(io::Error::from_raw_os_error(28))
+            })
+            .unwrap_err();
+            assert_eq!(full.code, "DEVICE_CAPACITY_IO");
+            assert!(full.retryable);
+        }
 
         let snapshot = governor.snapshot().unwrap();
         assert_eq!(

@@ -2,7 +2,7 @@ use std::fmt::Debug;
 use std::io::{self, Write};
 use std::sync::Arc;
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Result, StableError, io_errors::stable_io_error as map_io_error};
 use cognivium_index_api::{ArtifactByteSource, ArtifactFileEmitter};
 use cognivium_page_codec::{PageCodecDecoderPool, PageCodecEncoderPool, PageCodecRuntime};
 
@@ -659,14 +659,7 @@ fn add(left: u64, right: u64) -> Result<u64> {
 }
 
 fn io_error(error: io::Error) -> StableError {
-    if let Some(stable) = error
-        .get_ref()
-        .and_then(|source| source.downcast_ref::<StableError>())
-    {
-        stable.clone()
-    } else {
-        StableError::new("GRAPH_ANALYTICS_V2_IO", error.to_string())
-    }
+    map_io_error("GRAPH_ANALYTICS_V2_IO", error)
 }
 
 fn contract(message: impl Into<String>) -> StableError {
@@ -1025,5 +1018,26 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn graph_v2_writer_preserves_retryable_device_capacity_error() {
+        #[derive(Debug)]
+        struct FullDevice;
+
+        impl Write for FullDevice {
+            fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+                Err(io::Error::from_raw_os_error(28))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let error = write_all(&mut FullDevice, b"page").unwrap_err();
+        assert_eq!(error.code, "DEVICE_CAPACITY_IO");
+        assert!(error.retryable);
     }
 }

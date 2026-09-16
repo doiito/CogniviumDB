@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use cognivium_common::{Digest, Result, StableError};
+use cognivium_common::{Digest, Result, StableError, io_errors::stable_io_error as map_io_error};
 use cognivium_index_api::{
     ArtifactFile, ArtifactRangeSnapshot, IndexDescriptor, descriptor_digest,
 };
@@ -221,7 +221,7 @@ fn canonical_cmp(left: &str, right: &str) -> std::cmp::Ordering {
 }
 
 fn io_error(error: std::io::Error) -> StableError {
-    StableError::new("GRAPH_ANALYTICS_V2_IO", error.to_string())
+    map_io_error("GRAPH_ANALYTICS_V2_IO", error)
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {
