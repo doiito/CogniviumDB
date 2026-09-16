@@ -1,0 +1,61 @@
+# 只读副本写栅栏验证记录
+
+日期：2026-09-16
+设计：[ADR-0207](adr/0207-read-only-replica-write-fence.md)
+
+## 结论
+
+只读副本角色的内核写栅栏、服务配置、可观测性与本地 E2E 已通过。该结论证明一个已经独立复制并验证的
+database generation 可以只读提供服务，且公开提交、checkpoint、索引维护及 HTTP 写入不能推进其 WAL 或
+authority head。它不证明复制传输、自动提升、同步 RPO、故障切换或完整高可用。
+
+## 正确性与故障边界
+
+- 空目录以 `ReadOnlyReplica` 打开时，在创建目录项、LOCK 或 WAL 前失败，目录保持空。
+- 默认 `ReadWrite` 行为不变；只读实例可执行查询、完整 verify 和一致 backup。
+- 写准入在 commit gate 取得互斥锁前后检查，WAL append 另有第二道相同角色检查。
+- ingest、checkpoint、空 rebuild queue 的 maintenance 均返回 `READ_ONLY_REPLICA`；拒绝前后 commit head、
+  current WAL bytes、segment ID 和可见 Claim 数不变。
+- `/health/ready` 对健康副本返回成功；metrics 为 `access_mode=read-only-replica`、`writable=false`。
+- HTTP 写入返回 409、`retryable=false`；E2E 对拒绝前后全部 WAL 文件执行 SHA-256 对照并保持相同。
+- 服务在只读角色下不启动后台索引维护 tick，即使维护间隔为非零。
+
+## 已执行门禁
+
+```text
+cargo test --workspace --all-features
+  PASS；根库 283 passed / 5 ignored；workspace crate、fault-injection、独立进程退出与 doc tests 全部通过
+
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+  PASS
+
+./scripts/check-formal-docs.sh
+  PASS
+
+./scripts/check-architecture.sh
+  PASS；单文件上限、依赖方向、安全核心与 API 授权结构通过
+
+cargo build --profile production --locked --bin cogniviumd
+  PASS
+
+TMPDIR=<持久ext4目录> COGNIVIUM_E2E_PORT=18137 ./scripts/test-e2e.sh
+  PASS；包含生产进程重启、只读副本查询、写拒绝、WAL字节不变及停止后的完整verify
+```
+
+E2E 工作目录位于 `/dev/sdd1` 上的 `/dev-data` ext4，不使用 `/tmp` 或 tmpfs。该设备在当前环境中是虚拟块
+设备，因此此结果只证明持久文件系统功能闭环，不作为物理 HDD cold/warm 性能认证。
+
+## 性能判断
+
+普通查询路径没有新增原子操作、分配、系统调用或磁盘读取；角色判断只位于写准入和只读实例启动控制面。
+因此本轮不声称查询吞吐提升，也不需要以虚拟盘微基准决定算法默认。复制 generation 切换、lease 与传输加入后，
+必须重新测量前台 P99、打开验证成本、滞后和回收干扰。
+
+## 保持开放的硬门禁
+
+1. 初始 snapshot、连续 WAL shipping、断点续传、认证与限速；
+2. database/source identity、term 和 fencing token、提交连续性、重复包与乱序包；
+3. 在线 generation 切换、旧查询 lease、回收、最大滞后与 stale-read 声明；
+4. 人工提升、旧主隔离、双主防护以及故障矩阵；
+5. 当前提交在原生 x86-64 与 ARM64 runner 的相同测试、生产构建和 E2E；
+6. 24小时、7天和30天长稳，以及指定物理 HDD 的混合负载认证。

@@ -5,7 +5,9 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use cognivium_storage_columnar::PointFilterPolicy;
 use cogniviumdb::api::{self, ApiKeys};
-use cogniviumdb::{Database, DatabaseConfig, PackCompression, PayloadCompression};
+use cogniviumdb::{
+    Database, DatabaseAccessMode, DatabaseConfig, PackCompression, PayloadCompression,
+};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -31,6 +33,31 @@ struct Cli {
 mod cli_tests {
     use super::*;
     use cognivium_common::checksum::Crc32Mode;
+
+    #[test]
+    fn serve_access_mode_is_explicit_and_defaults_to_writer() {
+        let parse = |extra: &[&str]| {
+            let mut args = vec![
+                "cogniviumd",
+                "serve",
+                "--data-dir",
+                "unused",
+                "--api-keys",
+                "key=tenant",
+            ];
+            args.extend_from_slice(extra);
+            Cli::try_parse_from(args).unwrap().command
+        };
+        let mode = |command| match command {
+            Command::Serve { access_mode, .. } => access_mode,
+            _ => unreachable!(),
+        };
+        assert!(matches!(mode(parse(&[])), AccessMode::ReadWrite));
+        assert!(matches!(
+            mode(parse(&["--access-mode", "read-only-replica"])),
+            AccessMode::ReadOnlyReplica
+        ));
+    }
 
     #[test]
     fn verify_index_scrub_limits_reach_validated_database_config() {
@@ -819,6 +846,21 @@ enum PointFilterMode {
     BlockedBloom12,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum AccessMode {
+    ReadWrite,
+    ReadOnlyReplica,
+}
+
+impl From<AccessMode> for DatabaseAccessMode {
+    fn from(value: AccessMode) -> Self {
+        match value {
+            AccessMode::ReadWrite => Self::ReadWrite,
+            AccessMode::ReadOnlyReplica => Self::ReadOnlyReplica,
+        }
+    }
+}
+
 impl From<PointFilterMode> for PointFilterPolicy {
     fn from(value: PointFilterMode) -> Self {
         match value {
@@ -845,6 +887,13 @@ enum Command {
             default_value_t = 1_000
         )]
         index_maintenance_interval_ms: u64,
+        #[arg(
+            long,
+            env = "COGNIVIUM_ACCESS_MODE",
+            value_enum,
+            default_value = "read-write"
+        )]
+        access_mode: AccessMode,
         #[command(flatten)]
         storage: StorageTuning,
     },
@@ -908,6 +957,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             api_keys,
             max_body_bytes,
             index_maintenance_interval_ms,
+            access_mode,
             storage,
         } => {
             let parsed_api_keys = ApiKeys::parse(&api_keys)?;
@@ -920,10 +970,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "legacy API key entries grant owner compatibility capabilities"
                 );
             }
-            let config = database_config(data_dir, &storage);
+            let mut config = database_config(data_dir, &storage);
+            config.access_mode = access_mode.into();
             let database = Arc::new(Database::open(config)?);
             let listener = tokio::net::TcpListener::bind(listen).await?;
-            let maintenance = (index_maintenance_interval_ms > 0).then(|| {
+            let maintenance = (index_maintenance_interval_ms > 0
+                && database.is_writable())
+                .then(|| {
                 let database = database.clone();
                 tokio::spawn(async move {
                     let mut interval = tokio::time::interval(std::time::Duration::from_millis(
@@ -957,6 +1010,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 crc32_fallback_reason = crc32.fallback_reason,
                 observation_review_ttl_millis = storage.observation_review_ttl_millis,
                 observation_rejected_ttl_millis = storage.observation_rejected_ttl_millis,
+                access_mode = ?access_mode,
+                writable = database.is_writable(),
                 io_backend = "positioned",
                 payload_compression = ?storage.payload_compression,
                 payload_page_bytes = storage.payload_page_bytes,

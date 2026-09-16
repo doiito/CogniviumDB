@@ -21,10 +21,10 @@ pub use cognivium_storage_local::LocalStorageConfig;
 pub use cognivium_wal::WalConfig;
 pub use device_io::{DatabaseRuntime, DeviceIdentityResolver, FilesystemDeviceIdentityResolver};
 pub use engine::{
-    Database, DatabaseConfig, DeletionGovernanceApproval, DeletionHoldReleaseRequest,
-    DeletionHoldRequest, DeletionReconcileReceipt, DeletionReconcileRequest,
-    DeletionScheduleCandidate, DeletionScheduleCursor, DeletionSchedulePage,
-    DeletionSchedulePageRequest, DeletionSweepReceipt, DeletionSweepRequest,
+    Database, DatabaseAccessMode, DatabaseConfig, DeletionGovernanceApproval,
+    DeletionHoldReleaseRequest, DeletionHoldRequest, DeletionReconcileReceipt,
+    DeletionReconcileRequest, DeletionScheduleCandidate, DeletionScheduleCursor,
+    DeletionSchedulePage, DeletionSchedulePageRequest, DeletionSweepReceipt, DeletionSweepRequest,
     ObservationQuarantineConfig, RecoveryConfig, RecoveryStats, RetentionRuntimeConfig,
     RetentionRuntimePhase, RetentionRuntimeSnapshot,
 };

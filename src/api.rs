@@ -1342,6 +1342,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_only_replica_keeps_reads_ready_and_rejects_http_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let primary = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+        primary
+            .ingest("tenant-a", "seed", graph_observation("e:a", "e:b"))
+            .unwrap();
+        drop(primary);
+
+        let mut config = DatabaseConfig::new(dir.path());
+        config.access_mode = crate::engine::DatabaseAccessMode::ReadOnlyReplica;
+        let db = Arc::new(Database::open(config).unwrap());
+        let app = router(
+            db.clone(),
+            ApiKeys::parse("test-key=tenant-a").unwrap(),
+            1024 * 1024,
+        );
+
+        let ready = Request::builder()
+            .uri("/health/ready")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(ready).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let write = Request::builder()
+            .method("POST")
+            .uri("/v1/knowledge/external-observations")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-key")
+            .header("idempotency-key", "must-not-commit")
+            .body(Body::from(
+                r#"{"subject":"e:a","predicate":"p","object":{"type":"string","value":"v"},"confidence":0.9,"evidence":{"artifact_uri":"urn:a","content_hash":"sha256:a","locator":"line:1","trust":0.9}}"#,
+            ))
+            .unwrap();
+        let response = app.oneshot(write).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(error["code"], "READ_ONLY_REPLICA");
+        assert_eq!(error["retryable"], false);
+        assert_eq!(db.metrics().unwrap().commit_seq, 1);
+    }
+
+    #[tokio::test]
     async fn graph_analytics_build_activate_and_read_work_over_http() {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());

@@ -208,6 +208,8 @@ impl Database {
         let projection_scratch_limits = self.projection_migration.scratch().limits();
         let projection_reconciliation = self.projection_migration.reconciliation();
         Ok(MetricsSnapshot {
+            access_mode: self.config.access_mode,
+            writable: self.config.access_mode.writable(),
             commit_seq: state.commit_seq,
             observations: state.knowledge.observations.len(),
             claims: state.knowledge.claims.len(),
@@ -733,8 +735,12 @@ impl Database {
             && self.wal_health.is_healthy()
     }
 
+    pub fn is_writable(&self) -> bool {
+        self.is_ready() && self.config.access_mode.writable()
+    }
+
     pub fn verify(&self) -> Result<VerificationReport> {
-        let _commit_guard = self.lock_commit()?;
+        let _commit_guard = self.lock_consistent_read()?;
         let (expected, recovery_memory) = {
             let wal = self.wal.lock().map_err(lock_error)?;
             wal.sync()?;

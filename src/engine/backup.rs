@@ -30,7 +30,7 @@ impl Database {
         let destination_io = self
             .device_io_runtime
             .acquire_existing_directory(output_parent, &self.config.resources.io)?;
-        let _commit_guard = self.lock_commit()?;
+        let _commit_guard = self.lock_consistent_read()?;
         let backup_io = BackupIo::new(
             self.resource_governor.device_io().clone(),
             destination_io,

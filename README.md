@@ -10,6 +10,8 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0175](docs/adr/0175-native-dual-architecture-quality-gate.md)把 x86-64/ARM64 门禁收紧为作业内核架构与Rust host双重自证，并让两个原生producer和两个跨架构backup consumer都失败关闭；[ADR-0205](docs/adr/0205-graph-v2-native-cross-architecture-artifact-gate.md)再让两端独立生成Graph Analytics V2六文件产物，要求Manifest逐字节确定并由对端执行全页语义scrub和七类查询。Clippy、test和production build统一显式覆盖workspace/all-targets/all-features。交叉编译、标签模拟和本地x86结果不能替代原生ARM64，远端账户阻断也不能记为通过；证据见[双原生架构门禁验证记录](docs/NATIVE_ARCHITECTURE_GATE_VERIFICATION.md)。
 
+[ADR-0207](docs/adr/0207-read-only-replica-write-fence.md)提供显式只读副本角色：数据库内核在任何提交、checkpoint或维护发布前统一失败关闭，verify、backup和磁盘权威快照使用独立一致读屏障；服务仍可报告读取ready，同时以metrics中的`access_mode`与`writable`区分角色。只读模式不会初始化空目录，HTTP写入返回稳定、非重试的`READ_ONLY_REPLICA`。这只是异步复制的安全前置条件，snapshot/WAL传输、连续性与term fence、在线generation切换、提升和failover仍是开放门禁。
+
 [ADR-0179](docs/adr/0179-parent-governed-engine-query-results.md)以共享进程父池治理 Engine 最终结果树：typed、authority fallback、index、relationship、Evidence 与有界路径统一使用先准入后投影的 collector，COUNT 零行驻留，默认顺序只保留全局 `skip+limit`，显式排序先受 `max_sort_rows` 约束；不可复制的 lease 随 response 保留到最后 owner。源码门禁禁止查询目录重新引入裸结果 `Vec` 旁路。x86-64持久ext4的4,096源行×30对CPU消融通过组合门禁；查询中间集合、调用方复制或零storage-I/O报告仍不能冒充已治理内存/HDD认证，原生ARM64仍是发布硬门禁。边界与证据见[Engine 查询结果内存验证](docs/ENGINE_QUERY_RESULT_MEMORY_VERIFICATION.md)。
 
 [ADR-0180](docs/adr/0180-parent-governed-query-wire-buffer.md)已实现查询HTTP wire buffer的独立父池子域、精确计数后按两倍容量上界预准入的固定buffer编码，以及与最后body/bytes owner绑定的额度生命周期。配置、CLI、低额度503、并发响应竞争、精确header/字节、失败守恒和低基数指标均有自动化门禁；x86-64持久ext4的4,096行×30对CPU消融以P95 2.0604倍与1 ns/encoded-byte通过组合门禁。socket/TLS buffer、其他HTTP endpoint、客户端复制及原生ARM64认证仍不属于该结论。边界与证据见[查询 Wire 内存验证](docs/QUERY_WIRE_MEMORY_VERIFICATION.md)。
@@ -77,6 +79,16 @@ cargo build --release
 COGNIVIUM_API_KEYS='demo-key=tenant-a' \
   cargo run --release --bin cogniviumd -- serve --data-dir ./data --listen 127.0.0.1:8080
 ```
+
+将已经复制并验证的独立 generation 以只读副本角色启动：
+
+```bash
+COGNIVIUM_API_KEYS='reader-key=tenant-a|roles=reader|allow=knowledge.read+query.execute' \
+COGNIVIUM_ACCESS_MODE=read-only-replica \
+  cargo run --release --bin cogniviumd -- serve --data-dir ./replica-generation --listen 127.0.0.1:8081
+```
+
+不要把仍由主库写入的目录直接交给副本进程；当前命令不包含复制传输或主从提升。
 
 健康检查：
 

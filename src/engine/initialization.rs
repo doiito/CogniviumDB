@@ -70,6 +70,22 @@ pub(super) fn create_data_directory(
     io::create_directory_all(path, governor, context)
 }
 
+pub(super) fn require_existing_replica_directory(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Error::InvalidInput("read-only replica requires an existing database directory".into())
+        } else {
+            error.into()
+        }
+    })?;
+    if !metadata.file_type().is_dir() || !format_present(path)? {
+        return Err(Error::InvalidInput(
+            "read-only replica requires an existing formatted database".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn initialize_directory(
     path: &Path,
     governor: &DeviceIoGovernor,

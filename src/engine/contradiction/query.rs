@@ -172,7 +172,7 @@ impl Database {
         &self,
         requested: Option<u64>,
     ) -> Result<(u64, u64, Box<dyn cognivium_storage_api::SnapshotReader>)> {
-        let _commit_guard = self.lock_commit()?;
+        let _commit_guard = self.lock_consistent_read()?;
         let head = self.state.read().map_err(lock_error)?.commit_seq;
         if self.storage.head().map_err(storage_error)?.0 != head {
             return Err(Error::Conflict(

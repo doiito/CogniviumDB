@@ -144,6 +144,8 @@ mod query;
 #[cfg(test)]
 mod query_tests;
 mod query_wire;
+#[cfg(test)]
+mod read_only_tests;
 mod recovery;
 mod recovery_pack;
 #[cfg(test)]
@@ -190,9 +192,23 @@ pub const MAX_INDEX_SCRUB_TIMEOUT_MILLIS: u64 = 7 * 24 * 60 * 60 * 1_000;
 type IndexGenerationKey = (IndexId, Generation);
 type RetainedIndexHandles = BTreeMap<IndexGenerationKey, Arc<dyn MutableIndex>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DatabaseAccessMode {
+    ReadWrite,
+    ReadOnlyReplica,
+}
+
+impl DatabaseAccessMode {
+    pub const fn writable(self) -> bool {
+        matches!(self, Self::ReadWrite)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DatabaseConfig {
     pub data_dir: PathBuf,
+    pub access_mode: DatabaseAccessMode,
     pub storage: LocalStorageConfig,
     pub wal: cognivium_wal::WalConfig,
     pub recovery: RecoveryConfig,
@@ -222,6 +238,7 @@ impl DatabaseConfig {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
+            access_mode: DatabaseAccessMode::ReadWrite,
             storage: LocalStorageConfig::default(),
             wal: cognivium_wal::WalConfig::default(),
             recovery: RecoveryConfig::default(),
@@ -316,6 +333,8 @@ pub struct Metrics {
 
 #[derive(Debug, Serialize)]
 pub struct MetricsSnapshot {
+    pub access_mode: DatabaseAccessMode,
+    pub writable: bool,
     pub commit_seq: u64,
     pub observations: usize,
     pub claims: usize,
@@ -741,10 +760,18 @@ impl Database {
             .map_err(resource_error)?;
         codec_resources::validate_columnar_read_memory_resource_config(&config)?;
         codec_resources::validate_page_codec_resource_config(&config)?;
-        let bootstrap_io =
-            runtime.acquire_target_directory(&config.data_dir, &config.resources.io)?;
+        if !config.access_mode.writable() {
+            require_existing_replica_directory(&config.data_dir)?;
+        }
+        let bootstrap_io = if config.access_mode.writable() {
+            runtime.acquire_target_directory(&config.data_dir, &config.resources.io)?
+        } else {
+            runtime.acquire_existing_directory(&config.data_dir, &config.resources.io)?
+        };
         let root_io_context = IoContext::commit_recovery();
-        create_data_directory(&config.data_dir, &bootstrap_io, root_io_context)?;
+        if config.access_mode.writable() {
+            create_data_directory(&config.data_dir, &bootstrap_io, root_io_context)?;
+        }
         let device_io =
             runtime.acquire_existing_directory(&config.data_dir, &config.resources.io)?;
         let resource_governor =

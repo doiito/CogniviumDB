@@ -3,10 +3,30 @@ use super::*;
 
 impl Database {
     pub(super) fn lock_commit(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        self.ensure_writable()?;
+        self.ensure_commit_ready()?;
+        let guard = self.commit_lock.lock().map_err(lock_error)?;
+        self.ensure_writable()?;
+        self.ensure_commit_ready()?;
+        Ok(guard)
+    }
+
+    pub(super) fn lock_consistent_read(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
         self.ensure_commit_ready()?;
         let guard = self.commit_lock.lock().map_err(lock_error)?;
         self.ensure_commit_ready()?;
         Ok(guard)
+    }
+
+    fn ensure_writable(&self) -> Result<()> {
+        if self.config.access_mode.writable() {
+            Ok(())
+        } else {
+            Err(Error::CodedConflict {
+                code: "READ_ONLY_REPLICA".into(),
+                message: "database is opened as a read-only replica".into(),
+            })
+        }
     }
 
     fn ensure_commit_ready(&self) -> Result<()> {
@@ -22,6 +42,7 @@ impl Database {
     }
 
     pub(super) fn append_wal_record(&self, record: &DurableRecord) -> Result<()> {
+        self.ensure_writable()?;
         self.wal_health.ensure_healthy().map_err(wal::map_error)?;
         let result = self.wal.lock().map_err(lock_error)?.append(record);
         if !self.wal_health.is_healthy()

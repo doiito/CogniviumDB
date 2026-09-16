@@ -205,6 +205,12 @@ Claim 图逻辑索引名为 `claim-graph`。生产环境应显式 build/activate
 
 持久全文/向量 delta 超限后，已确认写入仍保留在权威存储，失败 channel 会立即切到精确 oracle 并进入 rebuild queue。用 system 身份读取 `GET /v1/indexes/health` 检查实际 runtime/catalog generation、reason 和 retry 时间；`POST /v1/indexes/maintenance/run` 可执行一个有界任务。服务默认每 1,000ms 调度一次，可用 `COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0` 禁用自动 tick 以配合人工维护窗口。持续 `blocked` 表示 provider config 与当前数据不兼容，需要构建显式新配置；不要反复重启规避。
 
+只读副本 generation 必须是已经存在且完成验证的数据库目录。以
+`COGNIVIUM_ACCESS_MODE=read-only-replica` 启动后，内核拒绝所有提交、checkpoint 和维护发布，服务不会启动
+索引维护 tick；`/health/ready` 只表示可读，是否可写必须查看 metrics 的 `writable`。`READ_ONLY_REPLICA`
+是非重试冲突，不能通过重复请求或重启绕过。当前能力只是复制控制面的安全前置条件，不包含 WAL 传输、提升或
+自动故障切换，禁止把同一个仍在变化的主库目录直接作为副本目录打开。
+
 Context 与 ShapeSet 都是 tenant-scoped、内容寻址的 durable schema。Context 注册时即编译并保存摘要；处理请求必须携带该 tenant 已注册且 active 的 hash。ShapeSet 注册后默认 inactive，必须带 `expected_active_generation` 执行 CAS 激活。激活后所有匹配 target 的 Resource 写入会在 WAL append 前验证，违规请求不会占用 commit sequence。升级前应先注册新 generation、在影子数据上验证，再激活；保留旧 generation 供审计，当前版本尚未提供 ShapeSet 回滚/回收 API。schema 读取要求 `schema.read`，注册、build 与 activate 要求 `schema.manage`；生产应使用 `schema_admin` 与显式 allow/deny 做职责分离，legacy owner 只用于兼容迁移。
 
 Ontology 与 ProjectionSet 同样按 tenant/generation 隔离。Ontology 激活和回滚使用 `expected_active_generation`；ProjectionSet 必须先在固定 semantic snapshot build，只有零失败的 `ready` generation 能激活。`failed` build 不包含部分 rows。Semantic document 更新关闭旧 canonical、derived 和 typed-row system interval；projection failure 会保留 canonical version 并显式记录失败码。恢复会重新执行 compiler/inference/projection 验证 WAL proof，不能通过手工修改 catalog 跳过状态机。

@@ -96,7 +96,7 @@ impl Database {
             .map_err(schedule_resource_error)?;
 
         let (authority_head, snapshot) = {
-            let _commit_guard = self.lock_commit()?;
+            let _commit_guard = self.lock_consistent_read()?;
             let authority_head = self.state.read().map_err(lock_error)?.commit_seq;
             if self.storage.head().map_err(storage_error)?.0 != authority_head {
                 return Err(Error::Conflict(
