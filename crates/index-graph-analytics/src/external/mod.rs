@@ -23,6 +23,7 @@ mod merge;
 #[cfg_attr(not(test), allow(dead_code))]
 mod ordinal;
 mod plan;
+mod producer;
 mod profile;
 #[cfg_attr(not(test), allow(dead_code))]
 mod proof;
@@ -49,4 +50,5 @@ mod weighted_merge;
 
 pub(crate) use final_control::{ArtifactMetadataV2, ChecksumManifestV2};
 pub(crate) use plan::{build_plan, build_profiled_plan};
+pub(crate) use producer::PagedExternalBuilder;
 pub(crate) use profile::GraphAnalyticsProfiler;

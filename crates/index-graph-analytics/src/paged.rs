@@ -8,14 +8,16 @@ use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
     ArtifactOpenMode, ArtifactRangeSnapshot, CapabilitySet, ConsistencyCapability,
     ExternalBuildPlan, ExternalBuildProfiler, ExternalBuildProjection, ExternalBuildSourceShape,
-    FormatVersion, IndexBuildMode, IndexBuilder, IndexDescriptor, IndexProvider, MutableIndex,
-    QueryCapability,
+    ExternalIndexBuilder, FormatVersion, IndexBuildMode, IndexBuilder, IndexDescriptor,
+    IndexProvider, MutableIndex, QueryCapability,
 };
 use cognivium_types::{Domain, ProviderId};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AnalyticsConfig, validate as validate_analytics};
-use crate::external::{GraphAnalyticsProfiler, build_plan, build_profiled_plan};
+use crate::external::{
+    GraphAnalyticsProfiler, PagedExternalBuilder, build_plan, build_profiled_plan,
+};
 use crate::model::validation_request;
 
 pub const PAGED_GRAPH_ANALYTICS_PROVIDER: &str = "builtin.graph.analytics.paged";
@@ -259,6 +261,18 @@ impl IndexProvider for PagedGraphAnalyticsIndexProvider {
             ),
             None => build_plan(&config, &canonical, source),
         }
+    }
+
+    fn create_external(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+        plan: ExternalBuildPlan,
+    ) -> Result<Box<dyn ExternalIndexBuilder>> {
+        let (config, canonical) = self.validated(&descriptor, normalized_config)?;
+        Ok(Box::new(PagedExternalBuilder::new(
+            descriptor, config, &canonical, plan,
+        )))
     }
 
     fn open_range_memory(

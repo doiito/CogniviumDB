@@ -209,6 +209,10 @@ pub(crate) fn spill_chunk(
             return Err(corrupt("graph source contains duplicate claim identity"));
         }
     }
+    // A single spill run may bypass merge_runs, so endpoint set semantics
+    // must already hold at the chunk boundary. Non-endpoint duplicates were
+    // rejected above and therefore cannot be silently collapsed here.
+    chunk.dedup();
     let records = std::mem::take(chunk);
     let mut emitter = RunEmitter::from_records(spec, records)?;
     let artifact = workspace.write_scratch(&mut emitter)?;
