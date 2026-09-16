@@ -18,6 +18,7 @@ pub struct ReplicationInstallConfig {
     pub maximum_encoded_bytes: u64,
     pub maximum_decoded_bytes: u64,
     pub plan_memory_hard_bytes: usize,
+    pub apply_memory_hard_bytes: usize,
 }
 
 impl Default for ReplicationInstallConfig {
@@ -29,6 +30,7 @@ impl Default for ReplicationInstallConfig {
             maximum_encoded_bytes: 256 * 1024 * 1024 * 1024,
             maximum_decoded_bytes: 512 * 1024 * 1024 * 1024,
             plan_memory_hard_bytes: 256 * 1024 * 1024,
+            apply_memory_hard_bytes: 256 * 1024 * 1024,
         }
     }
 }
@@ -37,6 +39,7 @@ impl ReplicationInstallConfig {
     pub fn validate(self, resources: &ResourceGovernorConfig) -> cognivium_common::Result<Self> {
         self.validate_shape()?;
         resources.validate_child_memory_limit(self.plan_memory_hard_bytes)?;
+        resources.validate_child_memory_limit(self.apply_memory_hard_bytes)?;
         Ok(self)
     }
 
@@ -49,6 +52,7 @@ impl ReplicationInstallConfig {
             || self.maximum_encoded_bytes == 0
             || self.maximum_decoded_bytes == 0
             || self.plan_memory_hard_bytes == 0
+            || self.apply_memory_hard_bytes == 0
         {
             return Err(StableError::new(
                 "REPLICATION_INSTALL_CONFIG",
@@ -69,17 +73,11 @@ pub struct ReplicationInstallPlanSummary {
     pub encoded_bytes: u64,
     pub decoded_bytes: u64,
     pub maximum_encoded_page_bytes: u32,
+    pub maximum_decoded_page_bytes: u32,
     pub plan_digest: Digest,
 }
 
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "consumed by the private WAL apply integration step"
-    )
-)]
 pub(super) struct FrozenInstallPlan {
     pub(super) batches: Vec<ReplicationBatch>,
     pub(super) final_receiver: ReplicationReceiverState,
@@ -167,6 +165,7 @@ struct PlanTotals {
     encoded_bytes: u64,
     decoded_bytes: u64,
     maximum_encoded_page_bytes: u32,
+    maximum_decoded_page_bytes: u32,
 }
 
 impl PlanTotals {
@@ -185,6 +184,8 @@ impl PlanTotals {
             )?;
             self.maximum_encoded_page_bytes =
                 self.maximum_encoded_page_bytes.max(page.encoded_bytes);
+            self.maximum_decoded_page_bytes =
+                self.maximum_decoded_page_bytes.max(page.decoded_bytes);
         }
         if self.records > limits.maximum_records
             || self.pages > limits.maximum_pages
@@ -215,6 +216,7 @@ impl PlanTotals {
         hasher.update(&self.encoded_bytes.to_be_bytes());
         hasher.update(&self.decoded_bytes.to_be_bytes());
         hasher.update(&self.maximum_encoded_page_bytes.to_be_bytes());
+        hasher.update(&self.maximum_decoded_page_bytes.to_be_bytes());
         for batch in batches {
             update_digest(&mut hasher, &batch.package_digest)?;
         }
@@ -228,6 +230,7 @@ impl PlanTotals {
             encoded_bytes: self.encoded_bytes,
             decoded_bytes: self.decoded_bytes,
             maximum_encoded_page_bytes: self.maximum_encoded_page_bytes,
+            maximum_decoded_page_bytes: self.maximum_decoded_page_bytes,
             plan_digest: Digest::from_blake3_bytes(*hasher.finalize().as_bytes()),
         })
     }
@@ -345,9 +348,10 @@ mod tests {
         assert_eq!(plan.summary.encoded_bytes, 192);
         assert_eq!(plan.summary.decoded_bytes, 384);
         assert_eq!(plan.summary.maximum_encoded_page_bytes, 64);
+        assert_eq!(plan.summary.maximum_decoded_page_bytes, 128);
         assert_eq!(
             plan.summary.plan_digest.value,
-            "40b09fd9db560d79acdb7ab6db8f9f70088be2cda9067077119fd0c981c85c07"
+            "c392d010e3d21f43c554955b4df44e3053447ea76070495a64ea168b3c57ba09"
         );
         assert_eq!(memory.usage().used, per_batch * 3);
         drop(plan);
@@ -525,6 +529,14 @@ mod tests {
         );
         let config = ReplicationInstallConfig {
             plan_memory_hard_bytes: resources.retained_memory_hard_bytes + 1,
+            ..ReplicationInstallConfig::default()
+        };
+        assert_eq!(
+            config.validate(&resources).unwrap_err().code,
+            "RESOURCE_GOVERNOR_CONFIG"
+        );
+        let config = ReplicationInstallConfig {
+            apply_memory_hard_bytes: resources.retained_memory_hard_bytes + 1,
             ..ReplicationInstallConfig::default()
         };
         assert_eq!(

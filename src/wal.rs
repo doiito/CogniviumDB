@@ -171,13 +171,6 @@ impl Wal {
     /// Offline replication only: validate that `payload` is the exact
     /// canonical encoding of one durable record before appending those same
     /// bytes. Normal mutations must continue through the Engine commit path.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called by the ADR-0213 private-generation installer in the next integration step"
-        )
-    )]
     pub(crate) fn append_canonical_payload(
         &mut self,
         commit_seq: u64,

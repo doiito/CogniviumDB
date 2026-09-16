@@ -101,6 +101,10 @@ emergency reserve一次性准入；capacity permit持有到generation完成发�
 - WAL增加“已验证canonical payload”内部入口，直接追加原字节，避免反序列化后重新序列化产生另一种持久表达；
 - package之间保持连续，全部append后sync；失败只污染私有staging，绝不推进CURRENT或旧receiver。
 
+执行前按计划中的最大encoded页与最大decoded页checked求和，并一次性持有父资源池reservation；canonical比较buffer在整个追加阶段复用，
+页buffer使用由该预留额度担保的局部硬上限并逐package释放。因此内存少1 B、WAL起始head不一致或deadline已过期均在读取首个package页和
+追加首条记录之前失败。每包返回record/encoded coverage，最终累计回执、WAL head、计划目标与最终receiver必须完全一致后才能sync并进入恢复。
+
 禁止通过正常业务API重放package，因为它会重新执行授权、幂等键入口和序号分配，无法证明与来源WAL是同一事务历史。
 
 ### 5. 正常恢复、强验证与发布
