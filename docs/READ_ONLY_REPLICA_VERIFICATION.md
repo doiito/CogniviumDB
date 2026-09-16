@@ -59,3 +59,8 @@ E2E 工作目录位于 `/dev/sdd1` 上的 `/dev-data` ext4，不使用 `/tmp` �
 4. 人工提升、旧主隔离、双主防护以及故障矩阵；
 5. 当前提交在原生 x86-64 与 ARM64 runner 的相同测试、生产构建和 E2E；
 6. 24小时、7天和30天长稳，以及指定物理 HDD 的混合负载认证。
+
+提交`517d6a32afed10947ef5d38f23b065c7e7862d57`对应的远端
+[run 35048133211](https://github.com/doiito/CogniviumDB/actions/runs/35048133211)在runner分配前被账户付款/
+spending limit阻断；x86-64、ARM64和audit job均为`steps=[]`。这不是产品测试失败，也没有提供任何新的原生
+架构证据，所以第5项继续保持开放。

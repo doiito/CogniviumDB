@@ -63,3 +63,9 @@ ADR-0205加入后，还必须核对两个quality上传的`graph-v2-portable-*`�
 [GitHub Actions run 35044294917](https://github.com/doiito/CogniviumDB/actions/runs/35044294917)。该run的
 `quality-x86-64`、`quality-arm64`和`audit`仍全部为`steps=[]`，检查注释逐字说明近期账户付款失败或spending limit
 需要提高；portable consumer因三个上游失败而跳过。故本run没有执行Graph V2 producer、上传或consumer，也没有改变Partial结论。
+
+只读副本写栅栏提交`517d6a32afed10947ef5d38f23b065c7e7862d57`触发
+[GitHub Actions run 35048133211](https://github.com/doiito/CogniviumDB/actions/runs/35048133211)。
+`quality-x86-64`、`quality-arm64`与`audit`再次全部为`steps=[]`，三个annotation仍明确为账户付款失败或spending
+limit；portable consumer跳过。因此本地通过的副本合同、全工作区回归和持久ext4 E2E不能替代当前提交的原生
+x86-64/ARM64认证，产品step也没有在该run中失败。
