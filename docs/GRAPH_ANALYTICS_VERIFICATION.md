@@ -1,7 +1,7 @@
 # 图分析派生代际验证记录
 
 - 日期：2026-09-16
-- 设计：[ADR-0190](adr/0190-versioned-graph-analytics-generations.md)、[ADR-0191](adr/0191-disk-scalable-graph-analytics-v2.md)、[ADR-0200](adr/0200-graph-v2-finalization-control-plane.md)、[ADR-0202](adr/0202-bounded-graph-job-execution.md)、[ADR-0203](adr/0203-graph-v2-full-semantic-scrub.md)
+- 设计：[ADR-0190](adr/0190-versioned-graph-analytics-generations.md)、[ADR-0191](adr/0191-disk-scalable-graph-analytics-v2.md)、[ADR-0200](adr/0200-graph-v2-finalization-control-plane.md)、[ADR-0202](adr/0202-bounded-graph-job-execution.md)、[ADR-0203](adr/0203-graph-v2-full-semantic-scrub.md)、[ADR-0205](adr/0205-graph-v2-native-cross-architecture-artifact-gate.md)
 - 状态：持久软件门禁实现；规模性能、物理HDD和当前提交原生ARM64认证开放
 
 ## 已实现范围
@@ -47,6 +47,11 @@ membership 全页语义解码；无 I/O 的 extent 预演与实际 backend-byte 
 不可见且 store/runtime 预留归零。通用 LocalArtifactStore 外部 workspace 套件另覆盖 scratch write/open/remove、file/directory sync、
 rename 与 parent sync 各阶段注入失败，均不暴露部分代际。共通 writer 套件还覆盖scratch/final已写入非空前缀后的ENOSPC与任意
 short progress；图run/page/control、governor和Store统一保留可重试`DEVICE_CAPACITY_IO`，partial staging被清理且设备预留归零。
+
+双原生 CI 现由 x86-64/ARM64 quality job 各自通过正式 External/LocalArtifactStore 路径生成固定的Graph V2六文件fixture；
+对端consumer先要求两个独立producer的Manifest digest完全相同，再从来源制品执行verified range-open、七类job查询与六文件
+FullArtifact scrub。locator只提供descriptor/config/key/digest，不能绕过Store和Provider校验。当前本机x86 producer及模拟标签的
+consumer控制流已通过，但模拟不是ARM64生成证据；远端两个native producer/consumer尚未实际成功，状态保持Partial。
 
 以下门禁在本提交树执行：
 

@@ -113,6 +113,15 @@ jobs:
           path: ${{ runner.temp }}/cognivium-portable-backup
           if-no-files-found: error
           retention-days: 1
+      - name: Produce deterministic graph v2 artifact
+        run: ./scripts/test-graph-v2-portability.sh produce "${{ runner.temp }}/graph-v2-portable"
+      - name: Upload graph v2 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: graph-v2-portable-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/graph-v2-portable
+          if-no-files-found: error
+          retention-days: 1
 
   portable-backup-interchange:
     name: portable-${{ matrix.source }}-to-${{ matrix.target }}
@@ -144,6 +153,18 @@ jobs:
         with:
           name: portable-backup-${{ matrix.source }}
           path: ${{ runner.temp }}/peer-backup
+      - name: Download peer-architecture graph v2 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: graph-v2-portable-${{ matrix.source }}
+          path: ${{ runner.temp }}/peer-graph-v2
+      - name: Download local-architecture graph v2 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: graph-v2-portable-${{ matrix.target }}
+          path: ${{ runner.temp }}/local-graph-v2
+      - name: Verify deterministic peer graph v2 artifact
+        run: ./scripts/test-graph-v2-portability.sh consume "${{ runner.temp }}/peer-graph-v2" "${{ runner.temp }}/local-graph-v2" "${{ matrix.source }}"
       - run: cargo build --locked --profile production --bin cogniviumd
       - name: Verify and query peer-architecture backup
         env:

@@ -1,7 +1,7 @@
 # 双原生架构质量门禁验证记录
 
 日期：2026-09-15  
-设计：[ADR-0175](adr/0175-native-dual-architecture-quality-gate.md)
+设计：[ADR-0175](adr/0175-native-dual-architecture-quality-gate.md)、[ADR-0205](adr/0205-graph-v2-native-cross-architecture-artifact-gate.md)
 
 ## 门禁结构
 
@@ -9,6 +9,12 @@
 workspace/all-targets/all-features 的 strict Clippy、test 与 production build。两侧还执行相同 SDK、
 C ABI、故障、默认/压缩/portable CRC HTTP E2E并各自产生备份。两个下游 consumer 在读取对端制品前
 再次证明目标原生架构。交叉编译或模拟器结果不满足本门禁。
+
+ADR-0205 在同一 DAG 中增加 Graph Analytics V2 专项 producer/consumer。两个 quality job 分别通过正式 external
+workspace 与 LocalArtifactStore 产生固定输入的六文件分页 generation；两个对端 consumer 要求本架构与来源架构的
+Manifest digest 相同，再执行 Manifest/文件强摘要验证、四数据文件全页语义 scrub，以及 PageRank、PPR、WCC、
+Louvain、Leiden、degree 和 similarity 查询。consumer 显式使用 portable CRC backend，但 producer 的字节格式不得依赖
+x86 PCLMULQDQ 或 ARM CRC runtime dispatch。
 
 ## 本地验证
 
@@ -31,6 +37,11 @@ Finished production profile; exit 0
 `check-formal-docs.sh`、`check-architecture.sh`、shell syntax 与 `git diff --check` 同时通过。该本地结果只
 证明 x86-64 host 和通用构建合同，不证明 ARM64 原生执行。
 
+Graph V2 producer 已在仓库所在 `/dev-data` 持久文件系统通过；本地随后复制同一已校验 generation、仅把非权威 locator
+的 producer 标签改为 ARM64，用它验证 consumer 的digest比较、正式range-open、七类查询与FullArtifact scrub路径。这个
+模拟只验证门禁控制流，既不证明ARM64生成字节，也不是物理HDD性能证据；真正的架构确定性只能由远端两个原生producer
+生成的独立制品互认关闭。
+
 独立 HTTP E2E 在修正过期的 Manifest v5 测试断言为当前 v6 合同后，默认、adaptive LZ4 fast低缓存、
 adaptive Zstandard level 1低缓存及portable CRC四种配置全部通过。断言修正不放宽备份、WAL不变性或
 恢复检查。
@@ -45,3 +56,5 @@ adaptive Zstandard level 1低缓存及portable CRC四种配置全部通过。断
 
 这是 runner 分配前的外部账户阻断，不是产品步骤失败，也不能记为任一原生架构通过。账户恢复后
 必须在包含该实现的同一提交或后继提交取得五个实际成功 job，并核对日志中的两类架构证据。
+ADR-0205加入后，还必须核对两个quality上传的`graph-v2-portable-*`产物及两个对端consumer的digest、scrub和查询日志；
+门禁代码已落地但远端未运行期间，Graph V2与产品总体双原生状态继续保持Partial。
