@@ -13,4 +13,5 @@ cargo test --locked --features fault-injection --offline --test wal_process
 cargo test --locked --features fault-injection --offline --test backup_process
 cargo test --locked --workspace --lib --features fault-injection --offline checkpoint_recovery_tests
 cargo test --locked --features fault-injection --offline --test checkpoint_recovery_process
-echo 'PUBLICATION FAULT PASS: storage, recovery pack and WAL state machines, admission, HTTP, process recovery and kernel locks'
+cargo test --locked --features fault-injection --offline --test replica_generation_process
+echo 'PUBLICATION FAULT PASS: storage, recovery pack, WAL and replica generation state machines, admission, HTTP, process recovery and kernel locks'

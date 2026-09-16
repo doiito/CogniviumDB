@@ -119,8 +119,8 @@ Engine canonical package来源导出，以及receiver停服generation安装E2E�
 确认回收、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
 buffer额度不能冒充完整进程峰值上限。压缩、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、持久介质、CPU与wall组合门禁证明收益后
 才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
-[ADR-0213](adr/0213-offline-replica-generation-installer.md)；installer功能路径已经落地，但完整故障注入矩阵、物理HDD规模报告及原生ARM64证据
-仍是硬门禁，不能把停服异步复制表述为自动高可用。
+[ADR-0213](adr/0213-offline-replica-generation-installer.md)；installer功能路径以及generation原子发布矩阵已经落地，但source控制文件的完整
+跨进程矩阵、物理HDD规模报告及原生ARM64证据仍是硬门禁，不能把停服异步复制表述为自动高可用。
 
 ADR-0213的receiver authority基础已经开始实现：`ReplicationReceiverState`拆为独立协议模块，新增内部一致性验证、单调revision及覆盖
 seed/source/term/head/last digest/revision的domain-separated canonical digest；batch安装与term推进在revision溢出时保持失败原子性。
@@ -136,10 +136,16 @@ generation纯模型随后在本地层独立交付：Manifest绑定父代、完�
 generation store现已按模块拆成根控制、锁、目录盘点及测试：`REPLICA-LOCK`使用稳定inode的内核独占锁；初始化与重开验证固定根格式，
 只允许受限根成员和内容寻址generation目录。每次安装只获得私有`staging/install-*` capability，发布前以受治理顺序读取逐文件复核长度与
 BLAKE3、解析`RECEIVER.json`并与manifest receiver逐字段相等，拒绝遗漏、额外文件、符号链接、特殊文件和路径替换。全部成员与目录逐层
-sync后，以no-replace安装不可变generation，再将有界固定格式的`REPLICA-CURRENT.next`同步并原子replace；replace后根目录sync失败会
-fence实例。重开只删除未发布的私有staging和`.next`，不按最大head猜测活动代，也不自动激活孤儿generation。持久工作区定向测试覆盖
+sync后，以no-replace安装不可变generation，再将有界固定格式的`REPLICA-CURRENT.next`同步并原子replace；replace调用前即保守
+fence实例，只有根目录sync完整成功才解除。重开只删除未发布的私有staging和`.next`，不按最大head猜测活动代，也不自动激活孤儿generation。持久工作区定向测试覆盖
 两代推进、幂等重发、重开、并发占用、私有残留、错误父代、额外成员、符号链接、数据篡改、clone读回及容量少1 B在staging创建前拒绝；
-本地层共27项通过。逐故障点独立进程退出矩阵仍待实现。
+本地层共28项通过。
+
+generation发布故障门禁覆盖Manifest create/write/sync、成员与目录sync、generation rename、`generations/` sync、CURRENT temporary
+create/write/sync、replace前、replace后与根目录sync共13个边界。单元矩阵在每一点分别注入I/O错误与unwind；独立probe矩阵在仓库所在
+持久文件系统逐点执行`exit(86)`，绕过Rust析构后由新进程重开。合计39个确定性故障case均只观察到完整旧CURRENT或完整新CURRENT，
+完整Manifest/receiver/逐文件BLAKE3与database fixture交叉验证通过，私有staging收敛为空；replace之后的错误或unwind还断言旧实例返回
+`REPLICA_REOPEN_REQUIRED`。故障控制器和probe只存在于显式`fault-injection`构建，默认生产依赖图不携带它们。
 
 Engine现提供显式受管seed与服务入口。seed入口要求最终配置为`ReadOnlyReplica`，在创建受管根前先强验证输入备份及其精确Manifest摘要，
 随后用同设备governor在尚不存在的私有`database/`执行单次复制、写后回读、正常生产配置恢复和完整`Database::verify`，最后把备份清单、
@@ -171,4 +177,5 @@ BLAKE3。持久工作区E2E证明head 1经两个package推进到head 3、旧代�
 安装模块10项定向测试还覆盖断链、缺包、目标落在package内部、无进展source、deadline、非canonical record、错误WAL起点及内存少1 B。
 同一E2E在fault-injection构建中逐次注入header partial、frame written、final sync前和memory install错误，并注入payload partial panic；每次
 unwind或错误后staging均为空、根锁可重新取得、CURRENT仍为head 1且完整只读verify成功，随后无故障重试才能发布head 3。generation store
-自身create/sync/rename/CURRENT replace的完整逐点错误、panic及独立进程exit矩阵仍未关闭。
+自身create/sync/rename/CURRENT replace的完整逐点错误、panic及独立进程exit矩阵已按上节关闭。尚未关闭三批安装、安装后backup/restore、
+source控制文件逐sync跨进程矩阵、真实断电/掉电写缓存、物理HDD规模时延及当前提交原生ARM64证据。

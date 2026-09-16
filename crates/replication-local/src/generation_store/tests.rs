@@ -5,7 +5,8 @@ use cognivium_replication_api::{LineageId, ReplicationReceiverState, Replication
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
 use crate::{
-    GenerationFile, LocalReceiverControl, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
+    FaultAction, FaultController, FaultPoint, GenerationFile, LocalReceiverControl,
+    RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
 };
 
 use super::*;
@@ -195,6 +196,83 @@ fn generation_store_clones_current_once_with_readback_and_capacity_lifetime() {
     assert!(governor.snapshot().unwrap().capacity.reserved_bytes > 0);
     drop(staging);
     assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+}
+
+#[test]
+fn generation_publication_fault_matrix_reopens_only_complete_old_or_new_current() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        for point in FaultPoint::GENERATION_PUBLICATION {
+            let temporary = persistent_test_directory();
+            let config = test_config();
+            let governor = governor();
+            let mut initial_store =
+                LocalGenerationStore::initialize(temporary.path(), governor.clone(), config)
+                    .unwrap();
+            let first_state = ReplicationReceiverState::from_seed(seed()).unwrap();
+            let first_staging = staged_generation(
+                &initial_store,
+                &governor,
+                config,
+                &first_state,
+                b"fault-old",
+            );
+            let first_manifest = manifest_for(&first_staging, None, first_state);
+            let first = initial_store
+                .publish(first_staging, &first_manifest)
+                .unwrap();
+            drop(initial_store);
+
+            let controller = FaultController::default();
+            controller.arm(point, 1, action).unwrap();
+            let mut store = LocalGenerationStore::open_with_faults(
+                temporary.path(),
+                governor.clone(),
+                config,
+                controller.clone(),
+            )
+            .unwrap();
+            let mut next_state = first.manifest.receiver.clone();
+            next_state.installed_head += 1;
+            next_state.last_package_digest = Digest::blake3(b"fault-next-package");
+            next_state.revision += 1;
+            let next_staging =
+                staged_generation(&store, &governor, config, &next_state, b"fault-new");
+            let next_manifest = manifest_for(
+                &next_staging,
+                Some(first.manifest.generation_digest.clone()),
+                next_state,
+            );
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.publish(next_staging, &next_manifest)
+            }));
+            match action {
+                FaultAction::Error => assert!(outcome.unwrap().is_err(), "{point:?}"),
+                FaultAction::Panic => assert!(outcome.is_err(), "{point:?}"),
+                FaultAction::Exit => unreachable!("exit is exercised by process probes"),
+            }
+            assert!(controller.was_triggered(), "{point:?} {action:?}");
+            if matches!(
+                point,
+                FaultPoint::CurrentReplaced | FaultPoint::RootDirectorySynced
+            ) {
+                assert_eq!(store.current().unwrap_err().code, "REPLICA_REOPEN_REQUIRED");
+            }
+            drop(store);
+
+            let reopened = LocalGenerationStore::open(temporary.path(), governor, config).unwrap();
+            let current = reopened.current().unwrap().unwrap();
+            let expected = if matches!(
+                point,
+                FaultPoint::CurrentReplaced | FaultPoint::RootDirectorySynced
+            ) {
+                &next_manifest.generation_digest
+            } else {
+                &first.manifest.generation_digest
+            };
+            assert_eq!(&current.manifest.generation_digest, expected, "{point:?}");
+            assert_eq!(fs::read_dir(&reopened.staging).unwrap().count(), 0);
+        }
+    }
 }
 
 fn staged_generation(

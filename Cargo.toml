@@ -96,6 +96,11 @@ path = "src/bin/cognivium-checkpoint-recovery-probe.rs"
 required-features = ["fault-injection"]
 
 [[bin]]
+name = "cognivium-replica-generation-probe"
+path = "src/bin/cognivium-replica-generation-probe.rs"
+required-features = ["fault-injection"]
+
+[[bin]]
 name = "cognivium-bench"
 path = "src/bin/cognivium-bench.rs"
 
@@ -133,7 +138,7 @@ path = "src/bin/cognivium-claim-batch-bench.rs"
 
 [features]
 default = []
-fault-injection = ["cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection"]
+fault-injection = ["cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection", "cognivium-replication-local/fault-injection"]
 
 [dependencies]
 axum = "0.8.9"

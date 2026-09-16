@@ -10,7 +10,9 @@ use cognivium_resource_governor::{
 };
 
 use crate::{
-    ReplicaGenerationManifest, bounded_json, capacity, corrupt, error, io,
+    ReplicaGenerationManifest, bounded_json, capacity, corrupt, error,
+    faults::{FaultPoint, Hooks},
+    io,
     store::LocalReplicationConfig,
 };
 
@@ -51,6 +53,7 @@ pub struct LocalGenerationStore {
     config: LocalReplicationConfig,
     _lock: ReplicaRootLock,
     publication_healthy: bool,
+    hooks: Hooks,
 }
 
 #[derive(Debug)]
@@ -69,6 +72,25 @@ impl LocalGenerationStore {
         root: impl AsRef<Path>,
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
+    ) -> Result<Self> {
+        Self::initialize_with_hooks(root, governor, config, Hooks::default())
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn initialize_with_faults(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        controller: crate::FaultController,
+    ) -> Result<Self> {
+        Self::initialize_with_hooks(root, governor, config, Hooks { controller })
+    }
+
+    fn initialize_with_hooks(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        hooks: Hooks,
     ) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         let context = IoContext::maintenance();
@@ -90,6 +112,7 @@ impl LocalGenerationStore {
             config,
             _lock: root_lock,
             publication_healthy: true,
+            hooks,
         };
         store.recover_private_namespaces()?;
         store.validate_root()?;
@@ -101,6 +124,25 @@ impl LocalGenerationStore {
         root: impl AsRef<Path>,
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
+    ) -> Result<Self> {
+        Self::open_with_hooks(root, governor, config, Hooks::default())
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_faults(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        controller: crate::FaultController,
+    ) -> Result<Self> {
+        Self::open_with_hooks(root, governor, config, Hooks { controller })
+    }
+
+    fn open_with_hooks(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        hooks: Hooks,
     ) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         let context = IoContext::maintenance();
@@ -127,6 +169,7 @@ impl LocalGenerationStore {
             config,
             _lock: root_lock,
             publication_healthy: true,
+            hooks,
         };
         store.recover_private_namespaces()?;
         store.validate_root()?;
@@ -217,7 +260,9 @@ impl LocalGenerationStore {
         let final_path = self.generations.join(&name);
         if io::rename_no_replace(&staging.path, &final_path, &self.governor, self.context)? {
             staging.installed = true;
+            self.hooks.hit(FaultPoint::GenerationRenamed)?;
             io::sync_directory(&self.generations, &self.governor, self.context)?;
+            self.hooks.hit(FaultPoint::GenerationsDirectorySynced)?;
         } else {
             let existing = self.load_generation(&name)?;
             if existing.manifest != *manifest {
@@ -273,8 +318,11 @@ impl LocalGenerationStore {
             })?;
         let path = root.join(GENERATION_FILE);
         let mut file = io::create_new_file(&path, &self.governor, self.context)?;
+        self.hooks.hit(FaultPoint::GenerationManifestCreated)?;
         io::write_bytes(&mut file, &bytes, &self.governor, self.context)?;
-        io::sync_file(&file, &self.governor, self.context)
+        self.hooks.hit(FaultPoint::GenerationManifestWritten)?;
+        io::sync_file(&file, &self.governor, self.context)?;
+        self.hooks.hit(FaultPoint::GenerationManifestSynced)
     }
 
     fn sync_generation_files(
@@ -290,9 +338,11 @@ impl LocalGenerationStore {
                 self.context,
             )?;
             io::sync_file(&file, &self.governor, self.context)?;
+            self.hooks.hit(FaultPoint::GenerationMemberSynced)?;
         }
         for directory in &verified.directories_deepest_first {
             io::sync_directory(directory, &self.governor, self.context)?;
+            self.hooks.hit(FaultPoint::GenerationDirectorySynced)?;
         }
         Ok(())
     }
@@ -306,25 +356,33 @@ impl LocalGenerationStore {
         }
         let mut pending = PendingFile::new(next.clone());
         let mut file = io::create_new_file(&next, &self.governor, self.context)?;
+        self.hooks.hit(FaultPoint::CurrentNextCreated)?;
         io::write_bytes(&mut file, &bytes, &self.governor, self.context)?;
+        self.hooks.hit(FaultPoint::CurrentNextWritten)?;
         io::sync_file(&file, &self.governor, self.context)?;
+        self.hooks.hit(FaultPoint::CurrentNextSynced)?;
         drop(file);
-        io::rename_replace(
-            &next,
-            &self.root.join(CURRENT_FILE),
-            &self.governor,
-            self.context,
-        )?;
-        pending.installed = true;
-        if let Err(value) = io::sync_directory(&self.root, &self.governor, self.context) {
+        self.hooks.hit(FaultPoint::BeforeCurrentReplace)?;
+        // From this point through root sync, visibility durability is unknown
+        // after any error or unwind. Fence this instance before the syscall.
+        self.publication_healthy = false;
+        let publication = (|| {
+            io::rename_replace(
+                &next,
+                &self.root.join(CURRENT_FILE),
+                &self.governor,
+                self.context,
+            )?;
+            pending.installed = true;
+            self.hooks.hit(FaultPoint::CurrentReplaced)?;
+            io::sync_directory(&self.root, &self.governor, self.context)?;
+            self.hooks.hit(FaultPoint::RootDirectorySynced)
+        })();
+        if let Err(value) = publication {
             self.publication_healthy = false;
-            return Err(error(
-                "REPLICA_PUBLICATION_UNCERTAIN",
-                format!(
-                    "replica current was replaced but root synchronization failed; reopen required: {value}"
-                ),
-            ));
+            return Err(publication_uncertain(value));
         }
+        self.publication_healthy = true;
         Ok(())
     }
 
@@ -472,6 +530,13 @@ fn validate_parent(
             "replica generation parent or installed head does not extend current",
         )),
     }
+}
+
+fn publication_uncertain(value: cognivium_common::StableError) -> cognivium_common::StableError {
+    error(
+        "REPLICA_PUBLICATION_UNCERTAIN",
+        format!("replica current replacement durability is uncertain; reopen required: {value}"),
+    )
 }
 
 fn ensure_directory(

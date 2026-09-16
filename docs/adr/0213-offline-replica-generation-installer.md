@@ -1,6 +1,6 @@
 # ADR-0213：停服副本的不可变 generation 安装与原子推进
 
-状态：Accepted for implementation
+状态：Accepted；停服安装主路径与generation发布故障门禁已实现
 
 ## 背景
 
@@ -120,6 +120,11 @@ WAL追加完成后关闭写句柄，以目标生产配置重开私有database，
 
 步骤5后、步骤6前崩溃只留下未引用的完整generation；重开验证后可按相同计划幂等复用，不能自动选为CURRENT。步骤6的directory sync结果
 不确定时当前进程fence并要求重开；重开只信任CURRENT内容。旧generation至少保留到显式回收，首版不在安装成功路径同步删除。
+
+generation store在Manifest create/write/sync、成员与目录sync、generation rename、`generations/` sync、CURRENT temporary
+create/write/sync、replace前、replace后及根目录sync共13个边界提供仅测试构建可见的故障控制器。每个边界必须执行I/O错误、unwind与绕过
+析构的独立进程`exit(86)`三类门禁。replace调用前实例进入保守fence；只有根目录sync及其故障钩子均成功后才解除，因此错误或unwind不能让
+同一实例基于不确定可见性继续工作。重开清理私有staging和CURRENT temporary，但不删除完整孤儿generation，也不按最大head自动提升。
 
 服务启动新增受管根入口：在持有服务锁期间解析CURRENT、完整验证generation envelope和receiver与database head，然后以
 `ReadOnlyReplica`和existing-only/no-write数据库锁打开`database/`。服务句柄同时拥有根锁、generation路径与数据库句柄，避免路径在
