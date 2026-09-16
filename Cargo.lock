@@ -640,6 +640,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-replication-api"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "serde",
+]
+
+[[package]]
 name = "cognivium-resource-api"
 version = "0.1.0"
 dependencies = [

@@ -45,6 +45,7 @@ members = [
     "crates/wal",
     "crates/backup-local",
     "crates/recovery-pack-local",
+    "crates/replication-api",
     "crates/client",
     "crates/ffi",
 ]
