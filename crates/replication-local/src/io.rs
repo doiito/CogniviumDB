@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -156,10 +156,6 @@ pub(crate) fn rename_no_replace(
 
 pub(crate) fn remove_private(path: &Path) {
     let _ = fs::remove_dir_all(path);
-}
-
-pub(crate) fn flush(file: &mut File) -> Result<()> {
-    file.flush().map_err(io_error)
 }
 
 fn map_governed(value: StableError) -> StableError {

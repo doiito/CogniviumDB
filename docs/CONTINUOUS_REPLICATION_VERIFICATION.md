@@ -33,7 +33,7 @@
 协议crate的5个单元测试覆盖确定性摘要、字段绑定、连续多包、重复包、gap/overlap、摘要链、错source/lineage/seed、
 term升降、精确term transition，以及页序号/覆盖/offset/长度/record count/payload digest篡改。
 
-本地存储crate的7个测试覆盖canonical record bytes与解码、流式发布/重开/读取/完整校验、重复发布、两个并发publisher、
+本地存储crate的13个测试覆盖canonical record bytes与解码、流式发布/重开/读取/完整校验、重复发布、两个并发publisher、
 CRC与payload篡改、缺页中止清理、容量拒绝、manifest和inventory硬上限、提交缺口。测试工作区位于仓库所在持久文件系统，
 不以`/tmp`或tmpfs结果充当磁盘证据。实现提交`ace9c652325b5b4bbfc928000569e49564fa744d`通过全workspace/all-features测试、
 workspace/all-targets/all-features strict Clippy、全workspace/all-targets/all-features production build、格式、正式文档和架构门禁。
@@ -63,8 +63,17 @@ payload/manifest sync、no-replace rename和父目录sync；完整校验包含�
 
 WAL crate新增`WalCommitRange`及四层受治理只读range visitor。它复用完整namespace/manifest/segment digest/frame CRC/physical ordinal
 扫描，只把闭区间交给callback，并在完整扫描后验证retention anchor、固定head和精确coverage回执。3个测试覆盖跨segment过滤、未来范围、
-retention后的reseed、visitor失败透传及WAL逐字节不变。callback仍只能写私有staging；single-pass Raw exporter和Engine一致读屏障尚未实现，
-不得把这一基础访问器描述成完整WAL package导出。
+retention后的reseed、visitor失败透传及WAL逐字节不变。
+
+`replication-local`随后按本ADR交付独立`RawPackageExporter`。计划在任何staging前校验范围、term、摘要、目标页、page/payload/manifest
+上限并一次性取得父内存额度；运行时只保留一个Raw页和已预留的页目录，超过目标的合法大record保持单页原子。每页直接写入私有
+staging，同时增量计算payload BLAKE3；只有WAL调用方提供的精确范围回执与已接收记录完全一致，才派生manifest/package digest并通过
+与接收writer共享的durable no-replace发布器公开。sequence、page、payload、deadline、内存或回执失败均保持namespace不可见，RAII
+清理私有staging并释放内存和容量。测试覆盖多页打包/读回、顺序与page limit poison、少1 B内存拒绝、不完整回执、过期deadline、
+大于4 MiB record单页，以及原有并发幂等、损坏和容量路径。
+
+导出器仍是Engine-neutral组件；callback只能写私有staging。Engine一致读屏障、复制身份持久状态及DurableRecord canonical adapter尚未实现，
+不得把本组件描述成活动数据库的完整WAL package导出。
 
 实现提交`956b3feab1c2a3d14a3d7b4864d3a9d271c54669`通过本地全workspace测试、strict Clippy、production全目标构建及文档/架构门禁。
 其[CI run 35057906287](https://github.com/doiito/CogniviumDB/actions/runs/35057906287)的audit、x86-64和ARM64 job再次均为
@@ -72,6 +81,6 @@ retention后的reseed、visitor失败透传及WAL逐字节不变。callback仍�
 
 ## 未完成
 
-已完成协议API、Raw v1 package codec、本地不可变spool和底层固定WAL范围访问器，但不声称已经完成Engine canonical package导出、跨进程断点状态、离线generation安装、
+已完成协议API、Raw v1 package codec、本地不可变spool、单遍Raw导出器和底层固定WAL范围访问器，但不声称已经完成Engine canonical package导出、跨进程断点状态、离线generation安装、
 HTTP/CLI或E2E。压缩、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、持久介质、CPU与wall组合门禁证明收益后才可启用。
 高可用需求继续保持Partial；下一步接入固定WAL范围源并实现receiver的离线generation installer。

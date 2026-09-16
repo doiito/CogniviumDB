@@ -1,6 +1,6 @@
-use std::{fs, io::Write};
+use std::{fs, io::Write, time::Duration};
 
-use cognivium_common::Digest;
+use cognivium_common::{Deadline, Digest, SharedMemoryBudget};
 use cognivium_replication_api::{
     LineageId, PackageSink, PackageSource, REPLICATION_FORMAT_VERSION, ReplicationBatch, SourceId,
 };
@@ -217,6 +217,191 @@ fn raw_page_rejects_one_byte_beyond_the_wal_record_domain() {
     );
 }
 
+#[test]
+fn raw_exporter_packs_one_pass_pages_publishes_and_releases_memory() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let plan = export_plan(101, 105, 8, 128 * 1024);
+    let memory_bytes = plan
+        .memory_upper_bound(store.config.max_manifest_bytes)
+        .unwrap();
+    let memory = SharedMemoryBudget::new(memory_bytes);
+    let mut exporter = store
+        .begin_raw_export(plan, &memory, test_deadline())
+        .unwrap();
+    let expected: Vec<_> = (101..=105)
+        .map(|sequence| (sequence, vec![sequence as u8; 8_000]))
+        .collect();
+    for (sequence, payload) in &expected {
+        exporter.push(*sequence, payload).unwrap();
+    }
+    assert_eq!(exporter.accepted_records(), 5);
+    let batch = exporter
+        .finish(RawExportReceipt::new(101, 105, 5).unwrap())
+        .unwrap();
+    assert_eq!(memory.usage().used, 0);
+    assert_eq!(batch.pages.len(), 3);
+    assert_eq!(
+        batch
+            .pages
+            .iter()
+            .map(|page| (page.first_commit_seq, page.last_commit_seq))
+            .collect::<Vec<_>>(),
+        vec![(101, 102), (103, 104), (105, 105)]
+    );
+    assert_eq!(store.verify(&batch.package_digest).unwrap(), batch);
+    let mut actual = Vec::new();
+    for page in &batch.pages {
+        let mut encoded = vec![0u8; page.encoded_bytes as usize];
+        store
+            .read_page(&batch.package_digest, page.ordinal, &mut encoded)
+            .unwrap();
+        visit_raw_page(page, &encoded, |sequence, payload| {
+            actual.push((sequence, payload.to_vec()));
+            Ok(())
+        })
+        .unwrap();
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn raw_exporter_is_poisoned_by_sequence_or_page_limit_and_cleans_every_reservation() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let plan = export_plan(201, 203, 1, 128 * 1024);
+    let memory_bytes = plan
+        .memory_upper_bound(store.config.max_manifest_bytes)
+        .unwrap();
+    let memory = SharedMemoryBudget::new(memory_bytes);
+    let mut exporter = store
+        .begin_raw_export(plan, &memory, test_deadline())
+        .unwrap();
+    assert_eq!(
+        exporter.push(202, b"out-of-order").unwrap_err().code,
+        "REPLICATION_EXPORT_SEQUENCE"
+    );
+    assert_eq!(
+        exporter.push(201, b"cannot-retry").unwrap_err().code,
+        "REPLICATION_EXPORT_POISONED"
+    );
+    drop(exporter);
+    assert_eq!(memory.usage().used, 0);
+    assert_eq!(
+        store.governor.snapshot().unwrap().capacity.reserved_bytes,
+        0
+    );
+    assert_eq!(
+        fs::read_dir(root.path().join("packages")).unwrap().count(),
+        0
+    );
+
+    let plan = export_plan(211, 213, 1, 128 * 1024);
+    let memory = SharedMemoryBudget::new(
+        plan.memory_upper_bound(store.config.max_manifest_bytes)
+            .unwrap(),
+    );
+    let mut exporter = store
+        .begin_raw_export(plan, &memory, test_deadline())
+        .unwrap();
+    exporter.push(211, &[1; 9_000]).unwrap();
+    exporter.push(212, &[2; 9_000]).unwrap();
+    assert_eq!(
+        exporter.push(213, &[3; 9_000]).unwrap_err().code,
+        "REPLICATION_EXPORT_PAGE_LIMIT"
+    );
+    drop(exporter);
+    assert_eq!(memory.usage().used, 0);
+    assert_eq!(
+        fs::read_dir(root.path().join("packages")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn raw_exporter_rejects_memory_and_incomplete_receipt_before_visibility() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let plan = export_plan(301, 303, 3, 128 * 1024);
+    let required = plan
+        .memory_upper_bound(store.config.max_manifest_bytes)
+        .unwrap();
+    let short = SharedMemoryBudget::new(required - 1);
+    assert_eq!(
+        store
+            .begin_raw_export(plan.clone(), &short, test_deadline())
+            .unwrap_err()
+            .code,
+        "MEMORY_BUDGET_EXCEEDED"
+    );
+    assert_eq!(
+        fs::read_dir(root.path().join("packages")).unwrap().count(),
+        0
+    );
+
+    let memory = SharedMemoryBudget::new(required);
+    let mut exporter = store
+        .begin_raw_export(plan, &memory, test_deadline())
+        .unwrap();
+    exporter.push(301, b"first").unwrap();
+    exporter.push(302, b"second").unwrap();
+    assert_eq!(
+        exporter
+            .finish(RawExportReceipt::new(301, 303, 3).unwrap())
+            .unwrap_err()
+            .code,
+        "REPLICATION_EXPORT_COVERAGE"
+    );
+    assert_eq!(memory.usage().used, 0);
+    assert_eq!(
+        fs::read_dir(root.path().join("packages")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn raw_exporter_rejects_expired_deadline_before_staging() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let plan = export_plan(351, 351, 1, 128 * 1024);
+    let memory = SharedMemoryBudget::new(
+        plan.memory_upper_bound(store.config.max_manifest_bytes)
+            .unwrap(),
+    );
+    assert!(
+        store
+            .begin_raw_export(plan, &memory, Deadline::after(Duration::ZERO))
+            .is_err()
+    );
+    assert_eq!(memory.usage().used, 0);
+    assert_eq!(
+        fs::read_dir(root.path().join("packages")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn raw_exporter_keeps_oversize_record_atomic_in_one_page() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = open_store(root.path(), test_config());
+    let payload = vec![0x5a; 4 * 1024 * 1024 + 1];
+    let plan = export_plan(401, 401, 1, payload.len() as u64 + 16);
+    let memory = SharedMemoryBudget::new(
+        plan.memory_upper_bound(store.config.max_manifest_bytes)
+            .unwrap(),
+    );
+    let mut exporter = store
+        .begin_raw_export(plan, &memory, test_deadline())
+        .unwrap();
+    exporter.push(401, &payload).unwrap();
+    let batch = exporter
+        .finish(RawExportReceipt::new(401, 401, 1).unwrap())
+        .unwrap();
+    assert_eq!(batch.pages.len(), 1);
+    assert_eq!(batch.pages[0].encoded_bytes as usize, payload.len() + 16);
+    assert_eq!(memory.usage().used, 0);
+}
+
 #[derive(Debug)]
 struct Fixture {
     batch: ReplicationBatch,
@@ -266,6 +451,30 @@ fn fixture(first: u64) -> Fixture {
     batch.package_digest = batch.canonical_digest();
     batch.validate().unwrap();
     Fixture { batch, pages }
+}
+
+fn export_plan(
+    first: u64,
+    last: u64,
+    maximum_pages: usize,
+    maximum_payload_bytes: u64,
+) -> RawExportPlan {
+    RawExportPlan {
+        lineage_id: LineageId::parse("lineage-export").unwrap(),
+        source_id: SourceId::parse("source-export").unwrap(),
+        term: 3,
+        seed_digest: Digest::blake3(b"export-seed"),
+        first_commit_seq: first,
+        last_commit_seq: last,
+        previous_package_digest: Digest::blake3(b"export-previous"),
+        target_page_bytes: 16 * 1024,
+        maximum_pages,
+        maximum_payload_bytes,
+    }
+}
+
+fn test_deadline() -> Deadline {
+    Deadline::after(Duration::from_secs(30))
 }
 
 fn publish(store: &LocalPackageStore, fixture: &Fixture) {

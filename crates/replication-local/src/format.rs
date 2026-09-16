@@ -6,7 +6,7 @@ use cognivium_replication_api::{
 use crate::corrupt;
 
 const RECORD_MAGIC: [u8; 4] = *b"CGR1";
-const RECORD_HEADER_BYTES: usize = 16;
+pub(crate) const RECORD_HEADER_BYTES: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplicationRecord {
@@ -24,18 +24,15 @@ pub struct EncodedRawPage {
 
 impl EncodedRawPage {
     pub fn descriptor(&self, ordinal: u32, encoded_offset: u64) -> Result<ReplicationPage> {
-        let length = u32::try_from(self.bytes.len())
-            .map_err(|_| limit("replication page exceeds the addressable format"))?;
-        Ok(ReplicationPage {
+        let descriptor = raw_page_descriptor(
             ordinal,
-            first_commit_seq: self.first_commit_seq,
-            last_commit_seq: self.last_commit_seq,
             encoded_offset,
-            encoded_bytes: length,
-            decoded_bytes: length,
-            codec: ReplicationCodec::Raw,
-            decoded_crc32: self.decoded_crc32,
-        })
+            self.first_commit_seq,
+            self.last_commit_seq,
+            &self.bytes,
+        )?;
+        debug_assert_eq!(descriptor.decoded_crc32, self.decoded_crc32);
+        Ok(descriptor)
     }
 }
 
@@ -56,13 +53,7 @@ pub fn encode_raw_page(records: &[ReplicationRecord]) -> Result<EncodedRawPage> 
         expected = expected
             .checked_add(1)
             .ok_or_else(|| limit("replication record sequence overflows"))?;
-        let payload_length = u32::try_from(record.payload.len())
-            .map_err(|_| limit("replication record payload exceeds u32"))?;
-        if payload_length > MAX_REPLICATION_RECORD_BYTES {
-            return Err(limit(
-                "replication record exceeds the WAL-compatible payload limit",
-            ));
-        }
+        raw_record_length(record.payload.len())?;
         length = length
             .checked_add(RECORD_HEADER_BYTES)
             .and_then(|value| value.checked_add(record.payload.len()))
@@ -78,16 +69,65 @@ pub fn encode_raw_page(records: &[ReplicationRecord]) -> Result<EncodedRawPage> 
         .try_reserve_exact(length)
         .map_err(|_| limit("replication page allocation failed"))?;
     for record in records {
-        bytes.extend_from_slice(&RECORD_MAGIC);
-        bytes.extend_from_slice(&record.commit_seq.to_be_bytes());
-        bytes.extend_from_slice(&(record.payload.len() as u32).to_be_bytes());
-        bytes.extend_from_slice(&record.payload);
+        append_raw_record(&mut bytes, record.commit_seq, &record.payload)?;
     }
     Ok(EncodedRawPage {
         first_commit_seq: first,
         last_commit_seq: last,
         decoded_crc32: checksum::hash(&bytes),
         bytes,
+    })
+}
+
+pub(crate) fn raw_record_length(payload_length: usize) -> Result<usize> {
+    let payload_length = u32::try_from(payload_length)
+        .map_err(|_| limit("replication record payload exceeds u32"))?;
+    if payload_length > MAX_REPLICATION_RECORD_BYTES {
+        return Err(limit(
+            "replication record exceeds the WAL-compatible payload limit",
+        ));
+    }
+    RECORD_HEADER_BYTES
+        .checked_add(payload_length as usize)
+        .ok_or_else(|| limit("replication record byte count overflows"))
+}
+
+pub(crate) fn append_raw_record(
+    output: &mut Vec<u8>,
+    commit_seq: u64,
+    payload: &[u8],
+) -> Result<()> {
+    let length = raw_record_length(payload.len())?;
+    output
+        .try_reserve_exact(length)
+        .map_err(|_| limit("replication page allocation failed"))?;
+    output.extend_from_slice(&RECORD_MAGIC);
+    output.extend_from_slice(&commit_seq.to_be_bytes());
+    output.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    output.extend_from_slice(payload);
+    Ok(())
+}
+
+pub(crate) fn raw_page_descriptor(
+    ordinal: u32,
+    encoded_offset: u64,
+    first_commit_seq: u64,
+    last_commit_seq: u64,
+    bytes: &[u8],
+) -> Result<ReplicationPage> {
+    let length = u32::try_from(bytes.len())
+        .ok()
+        .filter(|length| *length != 0 && *length <= MAX_REPLICATION_PAGE_BYTES)
+        .ok_or_else(|| limit("replication page exceeds the format limit"))?;
+    Ok(ReplicationPage {
+        ordinal,
+        first_commit_seq,
+        last_commit_seq,
+        encoded_offset,
+        encoded_bytes: length,
+        decoded_bytes: length,
+        codec: ReplicationCodec::Raw,
+        decoded_crc32: checksum::hash(bytes),
     })
 }
 

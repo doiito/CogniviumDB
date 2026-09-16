@@ -20,6 +20,7 @@ const PAYLOAD_FILE: &str = "PAYLOAD.bin";
 pub struct LocalReplicationConfig {
     pub max_inventory_entries: usize,
     pub max_manifest_bytes: u64,
+    pub max_export_payload_bytes: u64,
     pub capacity_emergency_reserve_bytes: u64,
 }
 
@@ -28,6 +29,7 @@ impl Default for LocalReplicationConfig {
         Self {
             max_inventory_entries: 100_000,
             max_manifest_bytes: 8 * 1024 * 1024,
+            max_export_payload_bytes: 64 * 1024 * 1024 * 1024,
             capacity_emergency_reserve_bytes: 1024 * 1024 * 1024,
         }
     }
@@ -35,10 +37,13 @@ impl Default for LocalReplicationConfig {
 
 impl LocalReplicationConfig {
     fn validate(self) -> Result<Self> {
-        if self.max_inventory_entries == 0 || self.max_manifest_bytes == 0 {
+        if self.max_inventory_entries == 0
+            || self.max_manifest_bytes == 0
+            || self.max_export_payload_bytes == 0
+        {
             return Err(error(
                 "REPLICATION_CONFIG",
-                "replication inventory and manifest limits must be nonzero",
+                "replication inventory, manifest and export limits must be nonzero",
             ));
         }
         Ok(self)
