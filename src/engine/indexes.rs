@@ -1,6 +1,7 @@
 use super::*;
 
 mod external_source;
+mod graph_analytics;
 mod memory;
 mod sync;
 
@@ -16,6 +17,11 @@ impl Database {
         tenant: &str,
         request: &GraphAnalyticsReadRequest,
     ) -> Result<GraphAnalyticsResponse> {
+        if request.maximum_io_bytes == 0 || request.maximum_io_bytes > 256 * 1024 * 1024 * 1024 {
+            return Err(Error::InvalidInput(
+                "graph analytics maximum_io_bytes must be within 1 byte..256 GiB".into(),
+            ));
+        }
         let tenant = TenantId::parse(tenant).map_err(index_error)?;
         let index = self
             .claim_graph_analytics_index
@@ -47,7 +53,7 @@ impl Database {
         };
         let mut budget = ResourceBudget::new(
             usize::try_from(request.limit).unwrap_or(usize::MAX),
-            0,
+            request.maximum_io_bytes,
             Deadline::after(Duration::from_secs(30)),
         );
         index
@@ -82,13 +88,11 @@ impl Database {
                 .descriptor()
                 .generation
                 .0;
-            let object = config_value.as_object_mut().ok_or_else(|| {
-                Error::InvalidInput("graph analytics config must be a JSON object".into())
-            })?;
-            object.insert(
-                "source_generation".into(),
-                serde_json::Value::from(source_generation),
-            );
+            graph_analytics::bind_source_generation(
+                &mut config_value,
+                &provider_id,
+                source_generation,
+            )?;
         }
         let config = serde_json::to_vec(&config_value)?;
         let config_digest = provider.validate(&config).map_err(index_error)?;
@@ -1048,14 +1052,7 @@ pub(super) fn build_indexes(
     registry
         .register(graph_provider.clone())
         .map_err(index_error)?;
-    let graph_analytics_provider_id =
-        ProviderId::parse("builtin.graph.analytics").map_err(index_error)?;
-    let graph_analytics_provider = Arc::new(GraphAnalyticsIndexProvider::new(
-        graph_analytics_provider_id.clone(),
-    ));
-    registry
-        .register(graph_analytics_provider.clone())
-        .map_err(index_error)?;
+    graph_analytics::register(&registry).map_err(index_error)?;
     let analyzers = Arc::new(AnalyzerRegistry::default());
     analyzers
         .register(Arc::new(
@@ -1755,7 +1752,7 @@ pub(super) fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Resu
         ("claim-fulltext", "builtin.bm25" | "builtin.bm25.paged") => Ok(Domain::Claim),
         ("claim-vector", "builtin.ann" | "builtin.vector.paged-exact") => Ok(Domain::Claim),
         ("claim-graph", "builtin.graph.csr-csc") => Ok(Domain::Claim),
-        ("claim-graph-analytics", "builtin.graph.analytics") => Ok(Domain::Node),
+        ("claim-graph-analytics", _) if graph_analytics::supports(provider_id) => Ok(Domain::Node),
         ("resource-current", "builtin.scalar") => Ok(Domain::Resource),
         ("memory-fulltext", "builtin.memory.hybrid" | "builtin.bm25" | "builtin.bm25.paged") => {
             Ok(Domain::Memory)
@@ -2165,7 +2162,7 @@ pub(super) fn validate_index_generation(generation: &GenerationRecord) -> Result
                 && generation.artifact.is_some()
         }
         "claim-graph-analytics" => {
-            generation.descriptor.provider.as_str() == "builtin.graph.analytics"
+            graph_analytics::supports(&generation.descriptor.provider)
                 && generation.descriptor.domain == Domain::Node
                 && generation.artifact.is_some()
         }

@@ -157,6 +157,7 @@ paths:
                 job_id: { type: string, minLength: 1, maxLength: 128 }
                 offset: { type: integer, format: int64, minimum: 0, default: 0 }
                 limit: { type: integer, minimum: 1, maximum: 100000, default: 100 }
+                maximum_io_bytes: { type: integer, format: int64, minimum: 1, maximum: 274877906944, default: 2147483648 }
                 expected_source_snapshot: { type: [integer, "null"], format: int64, minimum: 0 }
       responses:
         "200": { description: Versioned score, membership or similarity rows plus algorithm and source metadata }
@@ -957,7 +958,7 @@ paths:
                   enum: [claim-current, claim-fulltext, claim-vector, claim-graph, claim-graph-analytics, resource-current, memory-fulltext, memory-temporal]
                 provider:
                   type: string
-                  enum: [builtin.memory.hybrid, builtin.bm25, builtin.ann, builtin.vector.paged-exact, builtin.graph.csr-csc, builtin.graph.analytics, builtin.scalar]
+                  enum: [builtin.memory.hybrid, builtin.bm25, builtin.ann, builtin.vector.paged-exact, builtin.graph.csr-csc, builtin.graph.analytics, builtin.graph.analytics.paged, builtin.scalar]
                 config: { type: object, additionalProperties: true }
       responses:
         "201": { description: Generation built at a fixed snapshot, artifact-published when persistent, reopened, verified and published ready }

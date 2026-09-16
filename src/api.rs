@@ -1368,7 +1368,7 @@ mod tests {
             .header("authorization", "Bearer admin-key")
             .header("idempotency-key", "http-build-analytics")
             .body(Body::from(
-                r#"{"index_id":"claim-graph-analytics","provider":"builtin.graph.analytics","config":{}}"#,
+                r#"{"index_id":"claim-graph-analytics","provider":"builtin.graph.analytics.paged","config":{"analytics":{"max_vertices":100,"max_edges":100,"max_result_rows":100},"external":{"run_memory_bytes":4194304,"fan_in":2,"maximum_runs":128,"maximum_scratch_bytes":268435456,"maximum_final_bytes":134217728}}}"#,
             ))
             .unwrap();
         assert_eq!(

@@ -1,7 +1,7 @@
 # 图分析派生代际验证记录
 
 - 日期：2026-09-16
-- 设计：[ADR-0190](adr/0190-versioned-graph-analytics-generations.md)、[ADR-0191](adr/0191-disk-scalable-graph-analytics-v2.md)、[ADR-0200](adr/0200-graph-v2-finalization-control-plane.md)、[ADR-0202](adr/0202-bounded-graph-job-execution.md)、[ADR-0203](adr/0203-graph-v2-full-semantic-scrub.md)、[ADR-0205](adr/0205-graph-v2-native-cross-architecture-artifact-gate.md)
+- 设计：[ADR-0190](adr/0190-versioned-graph-analytics-generations.md)、[ADR-0191](adr/0191-disk-scalable-graph-analytics-v2.md)、[ADR-0200](adr/0200-graph-v2-finalization-control-plane.md)、[ADR-0202](adr/0202-bounded-graph-job-execution.md)、[ADR-0203](adr/0203-graph-v2-full-semantic-scrub.md)、[ADR-0205](adr/0205-graph-v2-native-cross-architecture-artifact-gate.md)、[ADR-0206](adr/0206-engine-graph-v2-lifecycle-integration.md)
 - 状态：持久软件门禁实现；规模性能、物理HDD和当前提交原生ARM64认证开放
 
 ## 已实现范围
@@ -55,6 +55,12 @@ consumer控制流已通过，但模拟不是ARM64生成证据；远端两个nati
 提交`3cbc93577a6a5a8eea0af8900966f584b17ce780`对应的远端run `35044294917`在runner分配前被账户付款/额度
 阻断，x86-64、ARM64和audit均为`steps=[]`，consumer被跳过；因此不能从该run取得独立ARM64 fixture或互认证据。
 
+Engine现同时注册V1 eager与V2 paged provider，并按provider identity在正确配置层覆盖当前Claim图`source_generation`。
+V2通过正式管理API执行authority profile、External build、六文件发布、activate和range query；新写入触发stale后由统一maintenance
+构建并激活下一代，restart与backup restore均重新走Manifest绑定和verified range-open。查询新增默认2 GiB、最大256 GiB的显式
+`maximum_io_bytes`，在首个读取前预演；预演按`min(limit, remaining rows)`计算，避免3行结果因100行请求上限被误拒绝。1-byte预算
+失败后同一代际仍可查询。V1完整生命周期回归保留，HTTP E2E改为实际构建V2而非组件旁路。
+
 以下门禁在本提交树执行：
 
 ```text
@@ -92,7 +98,7 @@ CRC auto实际选择`x86_pclmulqdq`。但进程physical read bytes为4,096/0/0�
 ## 未关闭门禁
 
 旧格式 builder 仍使用 Engine 固定 State 投影与 eager artifact open；新格式 v2 已完成磁盘 authority external build、分层 root、
-连续 extent range-open、结果在线 compaction 和完整 control plane，但尚未以十亿边、超 page-cache working set 或受限 cgroup 证明
+连续 extent range-open、结果在线 compaction、完整 control plane和Engine代际生命周期，但尚未以十亿边、超 page-cache working set或受限cgroup证明
 低内存规模。空图完整代际、scoped 作业成功、scoped tenant 缺失不发布、容量预拒绝、软件mid-write ENOSPC/short-write和通用
 workspace I/O 阶段故障均已进入门禁；下一门禁是受控真实near-full/延迟分配写回、query+rebuild干扰和长稳，并在cold/warm下记录
 CPU/RSS、输入/输出/scratch、页/extent/backend、P50/P95/P99和写放大。

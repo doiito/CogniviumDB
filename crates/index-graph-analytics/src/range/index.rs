@@ -208,11 +208,15 @@ impl PagedGraphAnalyticsIndex {
             })
     }
 
-    fn query_budget(&self, limit: u32) -> Result<(ResolvedReadBudget, u64)> {
-        let result_pages = u64::from(limit)
+    fn query_budget(
+        &self,
+        returned_row_bound: u32,
+        requested_limit: u32,
+    ) -> Result<(ResolvedReadBudget, u64)> {
+        let result_pages = u64::from(returned_row_bound)
             .checked_add(2)
             .ok_or_else(|| limit_error("query result page bound overflows"))?;
-        let vertex_records = u64::from(limit)
+        let vertex_records = u64::from(returned_row_bound)
             .checked_mul(2)
             .map(|value| value.max(1))
             .ok_or_else(|| limit_error("query identity bound overflows"))?;
@@ -234,7 +238,7 @@ impl PagedGraphAnalyticsIndex {
                     maximum_pages: result_pages,
                     maximum_decoded_bytes: decoded_result,
                     maximum_decoded_rows: self.config.analytics.max_result_rows,
-                    maximum_returned_rows: u64::from(limit),
+                    maximum_returned_rows: u64::from(requested_limit),
                 },
                 vertices: VertexReadBudget {
                     maximum_pages: vertex_pages,
@@ -386,7 +390,19 @@ impl Index for PagedGraphAnalyticsIndex {
                 "query offset is beyond the result set",
             ));
         }
-        let (read_budget, maximum_io) = self.query_budget(query.limit)?;
+        if query.offset == total_rows {
+            return Ok(GraphAnalyticsResponse {
+                result_generation: self.descriptor.generation,
+                metadata: self.response_metadata(configured, control)?,
+                rows: Vec::new(),
+                next_offset: None,
+                stale: false,
+            });
+        }
+        let returned_row_bound =
+            u32::try_from(u64::from(query.limit).min(total_rows.saturating_sub(query.offset)))
+                .map_err(|_| limit_error("query returned-row bound exceeds u32"))?;
+        let (read_budget, maximum_io) = self.query_budget(returned_row_bound, query.limit)?;
         budget.consume_candidates(query.limit as usize)?;
         budget.ensure_io(maximum_io)?;
         let reader = match configured {
@@ -964,11 +980,7 @@ mod tests {
             index.resident_memory_bytes().unwrap(),
             estimate.retained_bytes
         );
-        let mut query_budget = ResourceBudget::new(
-            10,
-            1024 * 1024 * 1024,
-            Deadline::after(Duration::from_secs(1)),
-        );
+        let mut query_budget = ResourceBudget::new(10, 0, Deadline::after(Duration::from_secs(1)));
         let response = index
             .graph_analytics(
                 &GraphAnalyticsQuery {

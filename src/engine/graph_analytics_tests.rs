@@ -27,8 +27,26 @@ fn read(job_id: &str, expected_source_snapshot: Option<u64>) -> GraphAnalyticsRe
         job_id: job_id.into(),
         offset: 0,
         limit: 100,
+        maximum_io_bytes: 64 * 1024 * 1024,
         expected_source_snapshot,
     }
+}
+
+fn paged_config() -> serde_json::Value {
+    serde_json::json!({
+        "analytics": {
+            "max_vertices": 100,
+            "max_edges": 100,
+            "max_result_rows": 100
+        },
+        "external": {
+            "run_memory_bytes": 4 * 1024 * 1024,
+            "fan_in": 2,
+            "maximum_runs": 128,
+            "maximum_scratch_bytes": 256 * 1024 * 1024,
+            "maximum_final_bytes": 128 * 1024 * 1024
+        }
+    })
 }
 
 #[test]
@@ -98,6 +116,124 @@ fn analytics_generation_invalidates_rebuilds_recovers_and_never_creates_claims()
     assert_eq!(rebuilt.rows.len(), 4);
     assert_eq!(rebuilt.result_generation, Generation(3));
     assert_eq!(db.metrics().unwrap().claims, claims_before + 1);
+
+    db.backup(&backup).unwrap();
+    drop(db);
+    let reopened = Database::open(test_config::bounded_database_fixture(directory.path())).unwrap();
+    assert_eq!(
+        reopened
+            .graph_analytics("tenant-a", &read("pagerank", Some(6)))
+            .unwrap()
+            .rows
+            .len(),
+        4
+    );
+    drop(reopened);
+    let restored = Database::open(test_config::bounded_database_fixture(&backup)).unwrap();
+    assert_eq!(
+        restored
+            .graph_analytics("tenant-a", &read("wcc", Some(6)))
+            .unwrap()
+            .rows
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn paged_analytics_external_generation_activates_rebuilds_and_restores() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let backup_parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let backup = backup_parent.path().join("paged-analytics-backup");
+    let db = Database::open(test_config::bounded_database_fixture(directory.path())).unwrap();
+    for (key, source, destination) in [
+        ("paged-analytics-a-b", "entity:a", "entity:b"),
+        ("paged-analytics-b-c", "entity:b", "entity:c"),
+        ("paged-analytics-c-a", "entity:c", "entity:a"),
+    ] {
+        db.ingest("tenant-a", key, input(source, destination))
+            .unwrap();
+    }
+
+    let built = db
+        .build_index_generation(
+            "system",
+            "build-paged-analytics-2",
+            &IndexBuildRequest {
+                index_id: "claim-graph-analytics".into(),
+                provider: "builtin.graph.analytics.paged".into(),
+                config: paged_config(),
+            },
+        )
+        .unwrap();
+    assert_eq!(built.version, 2);
+    let build_metrics = db.metrics().unwrap();
+    assert_eq!(
+        build_metrics.index_provider_external_profile_admissions_total,
+        1
+    );
+    assert_eq!(
+        build_metrics.index_provider_external_build_admissions_total,
+        1
+    );
+    assert_eq!(build_metrics.index_external_build.successful_builds, 1);
+    assert_eq!(build_metrics.index_external_build.source_records_total, 3);
+    assert_eq!(build_metrics.index_external_build.output_records_total, 3);
+    assert_eq!(build_metrics.index_external_build.final_files_total, 6);
+
+    db.activate_index_generation(
+        "system",
+        "claim-graph-analytics",
+        "activate-paged-analytics-2",
+        &IndexActivationRequest {
+            generation: 2,
+            expected_active_generation: None,
+        },
+    )
+    .unwrap();
+    let mut insufficient_io = read("pagerank", Some(3));
+    insufficient_io.maximum_io_bytes = 1;
+    assert!(
+        db.graph_analytics("tenant-a", &insufficient_io)
+            .unwrap_err()
+            .to_string()
+            .contains("BUDGET_EXCEEDED")
+    );
+    let mut invalid_io = read("pagerank", Some(3));
+    invalid_io.maximum_io_bytes = 0;
+    assert!(matches!(
+        db.graph_analytics("tenant-a", &invalid_io),
+        Err(Error::InvalidInput(_))
+    ));
+    let initial = db
+        .graph_analytics("tenant-a", &read("pagerank", Some(3)))
+        .unwrap();
+    assert_eq!(initial.rows.len(), 3);
+    assert_eq!(initial.result_generation, Generation(2));
+
+    db.ingest(
+        "tenant-a",
+        "paged-analytics-c-d",
+        input("entity:c", "entity:d"),
+    )
+    .unwrap();
+    assert!(
+        db.graph_analytics("tenant-a", &read("pagerank", None))
+            .unwrap_err()
+            .to_string()
+            .contains("GRAPH_ANALYTICS_STALE")
+    );
+    let maintenance = db.run_index_maintenance("system").unwrap();
+    assert!(maintenance.success);
+    assert_eq!(
+        maintenance.index_id.as_deref(),
+        Some("claim-graph-analytics")
+    );
+    let rebuilt = db
+        .graph_analytics("tenant-a", &read("pagerank", Some(6)))
+        .unwrap();
+    assert_eq!(rebuilt.rows.len(), 4);
+    assert_eq!(rebuilt.result_generation, Generation(3));
 
     db.backup(&backup).unwrap();
     drop(db);

@@ -32,7 +32,6 @@ use cognivium_index_bm25_paged::{
 };
 use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_graph::GraphIndexProvider;
-use cognivium_index_graph_analytics::GraphAnalyticsIndexProvider;
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_runtime::{GovernedBuildOutput, IndexMemoryRuntime};
 use cognivium_index_scalar::ScalarIndexProvider;

@@ -836,12 +836,18 @@ pub struct GraphAnalyticsReadRequest {
     pub offset: u64,
     #[serde(default = "default_graph_analytics_limit")]
     pub limit: u32,
+    #[serde(default = "default_graph_analytics_io_bytes")]
+    pub maximum_io_bytes: u64,
     #[serde(default)]
     pub expected_source_snapshot: Option<u64>,
 }
 
 const fn default_graph_analytics_limit() -> u32 {
     100
+}
+
+const fn default_graph_analytics_io_bytes() -> u64 {
+    2 * 1024 * 1024 * 1024
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

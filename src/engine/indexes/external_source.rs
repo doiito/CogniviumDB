@@ -39,7 +39,11 @@ impl<'a> EngineExternalDeltaSource<'a> {
     ) -> CommonResult<Self> {
         let snapshot = CommitSeq(state.commit_seq);
         let (shape, cursor) = match index_id.as_str() {
-            "claim-current" | "claim-fulltext" | "claim-vector" | "claim-graph" => (
+            "claim-current"
+            | "claim-fulltext"
+            | "claim-vector"
+            | "claim-graph"
+            | "claim-graph-analytics" => (
                 claim_shape(state, snapshot, profiler.as_deref_mut())?,
                 SourceCursor::Claims(state.knowledge.claims.values()),
             ),
