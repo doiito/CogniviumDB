@@ -105,6 +105,14 @@ payload-sync/ledger-sync/stage-dir-sync P95分别为81.60/62.16/63.01 ms，1 MiB
 非独占且cache未知，报告还明确记录1样本、4 MiB、页矩阵不全和dirty revision七项认证拒绝；block delta也受到共享设备其他I/O污染。因此这些数值只证明
 工具能暴露每页多次durability的成本方向，不能用于选默认页、宣称HDD吞吐或启用`io_uring`/Direct I/O/SIMD。
 
+第3实现步把工具schema升级为v2：每个页尺寸同时覆盖Raw、adaptive LZ4 fast、adaptive Zstandard level 1以及低熵、页内50%混合、高熵；manifest
+预生成后不在内存保留整个package，各arm以同一跨架构确定性recipe流式重建并逐页核对codec、长度和CRC声明。probe、raw encode、codec encode只保留
+count/sum/max/P50/P95/P99，报告实际compressed/raw页和encoded/decoded basis points；认证缺任一codec或熵类别都会新增拒绝。`/dev-data` production-profile
+1 MiB初始矩阵及256 KiB最终流式回归均完成9个case、每case3个arm：Raw三类均为10,000 bp；1 MiB矩阵中LZ4低熵/混合/高熵分别为
+45/5,043/10,000 bp，Zstandard分别为7/5,006/10,000 bp，两种adaptive codec的高熵页均16/16回退Raw。最终流式报告的
+SHA-256为`b33b2cd2a570447ffa3e1f632cd466803977d3e625e783199d18938d530b73eb`，记录CRC backend为`x86_pclmulqdq`，三个arm的页数、实际codec与
+编码字节完全一致。两次运行仍是1样本、虚拟共享设备、dirty revision，只验证矩阵、硬件身份记录和回退语义，不形成codec性能结论。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，
