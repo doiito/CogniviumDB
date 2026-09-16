@@ -67,3 +67,7 @@ E2E 工作目录位于 `/dev/sdd1` 上的 `/dev-data` ext4，不使用 `/tmp` �
 [run 35048133211](https://github.com/doiito/CogniviumDB/actions/runs/35048133211)在runner分配前被账户付款/
 spending limit阻断；x86-64、ARM64和audit job均为`steps=[]`。这不是产品测试失败，也没有提供任何新的原生
 架构证据，所以第5项继续保持开放。
+
+加入初始snapshot seed的提交`73aee3f5c961a5af81805350a5ab99cc123704eb`对应远端
+[run 35049767107](https://github.com/doiito/CogniviumDB/actions/runs/35049767107)；x86-64、ARM64和audit仍在
+执行任何step前被相同账户限制阻断，portable consumer跳过，结论不变。

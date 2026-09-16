@@ -69,3 +69,8 @@ ADR-0205加入后，还必须核对两个quality上传的`graph-v2-portable-*`�
 `quality-x86-64`、`quality-arm64`与`audit`再次全部为`steps=[]`，三个annotation仍明确为账户付款失败或spending
 limit；portable consumer跳过。因此本地通过的副本合同、全工作区回归和持久ext4 E2E不能替代当前提交的原生
 x86-64/ARM64认证，产品step也没有在该run中失败。
+
+初始snapshot seed提交`73aee3f5c961a5af81805350a5ab99cc123704eb`触发
+[GitHub Actions run 35049767107](https://github.com/doiito/CogniviumDB/actions/runs/35049767107)。三个上游job仍为
+`steps=[]`，ARM64 annotation确认相同付款/spending limit阻断，portable consumer跳过。故ADR-0208在本地
+x86-64与持久ext4的结果不能关闭双原生门禁。
