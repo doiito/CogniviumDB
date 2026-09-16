@@ -71,3 +71,47 @@ fn decoded_range_visit_is_exact_cross_segment_and_preserves_callback_errors() {
     .unwrap_err();
     assert!(matches!(error, Error::InvalidInput(message) if message == "stop decoded range"));
 }
+
+#[test]
+fn offline_canonical_append_preserves_exact_source_bytes_and_rejects_variants() {
+    let source = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let db = crate::Database::open(crate::DatabaseConfig::new(source.path())).unwrap();
+    let request = serde_json::from_str(
+        r#"{"id":"canonical","payload":{"kind":"resource","iri":"urn:canonical","scope":"test"}}"#,
+    )
+    .unwrap();
+    db.upsert_resource("tenant", "canonical", &request).unwrap();
+    drop(db);
+    let record = verify_database(source.path()).unwrap().remove(0);
+    let canonical = serde_json::to_vec(&record).unwrap();
+
+    let target = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let (mut wal, recovered) = Wal::open(target.path()).unwrap();
+    assert!(recovered.is_empty());
+    let mut scratch = vec![0_u8; 64 * 1024];
+    wal.append_canonical_payload(1, &canonical, &mut scratch)
+        .unwrap();
+    assert_eq!(wal.snapshot().head, 1);
+
+    let pretty = serde_json::to_vec_pretty(&record).unwrap();
+    assert!(
+        matches!(
+            wal.append_canonical_payload(2, &pretty, &mut scratch),
+            Err(Error::Corruption { .. })
+        ),
+        "noncanonical JSON must not be normalized into WAL"
+    );
+    let mut wrong_sequence = serde_json::to_value(&record).unwrap();
+    wrong_sequence["commit_seq"] = serde_json::json!(2);
+    let wrong_sequence = serde_json::to_vec(&wrong_sequence).unwrap();
+    assert!(matches!(
+        wal.append_canonical_payload(3, &wrong_sequence, &mut scratch),
+        Err(Error::Corruption { .. })
+    ));
+    assert_eq!(wal.snapshot().head, 1);
+    drop(wal);
+
+    let recovered = verify_database(target.path()).unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].commit_seq(), 1);
+}

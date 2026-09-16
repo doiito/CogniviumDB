@@ -135,3 +135,8 @@ generation纯模型随后在本地层独立交付：Manifest绑定父代、完�
 同层再增加provider-neutral Raw package visitor：在读取source前按最大encoded page取得父内存额度，复用单页buffer，逐页复验descriptor、
 CRC与Raw frame，逐record检查deadline并流式交付borrowed payload，最后交叉证明record count、encoded bytes和完整payload BLAKE3。callback
 错误身份不被包装，少1 B内存拒绝不泄漏额度。本地层定向测试增至22项；该visitor尚未解释或写入Engine `DurableRecord`。
+
+Engine WAL适配器已增加私有generation专用的canonical payload入口：先反序列化并核对record format/逻辑commit，再使用共通borrowed
+buffer writer把同一record重新canonical编码到逐字节比较sink；只有输入没有空白、字段表达或字节差异时才把原payload交给WAL append。
+测试证明非canonical pretty JSON和逻辑/物理序号不一致都不会推进WAL head，成功路径恢复出同一record。该入口尚待generation installer
+调用，当前以显式dead-code expectation标记，不能通过普通业务API访问，也不能据此宣称package安装已交付。

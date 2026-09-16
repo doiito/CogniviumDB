@@ -1,5 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
 
+use cognivium_common::stream_io::BorrowedBufWriter;
 use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_wal::{
     OpenMode, RecoveredFrame, SegmentedWal, WalConfig, WalHealth, WalRecoveryMemory,
@@ -164,6 +168,50 @@ impl Wal {
             .map_err(map_error)
     }
 
+    /// Offline replication only: validate that `payload` is the exact
+    /// canonical encoding of one durable record before appending those same
+    /// bytes. Normal mutations must continue through the Engine commit path.
+    #[expect(
+        dead_code,
+        reason = "called by the ADR-0213 private-generation installer in the next integration step"
+    )]
+    pub(crate) fn append_canonical_payload(
+        &mut self,
+        commit_seq: u64,
+        payload: &[u8],
+        canonical_buffer: &mut [u8],
+    ) -> Result<()> {
+        self.health().ensure_healthy().map_err(map_error)?;
+        if canonical_buffer.is_empty() {
+            return Err(Error::InvalidInput(
+                "canonical WAL comparison buffer must be nonempty".into(),
+            ));
+        }
+        let record: DurableRecord =
+            serde_json::from_slice(payload).map_err(|error| Error::Corruption {
+                offset: 0,
+                reason: format!("replication package has an invalid durable record: {error}"),
+            })?;
+        if record.commit_seq() != commit_seq || record.format_version() != 1 {
+            return Err(Error::Corruption {
+                offset: 0,
+                reason: "replication durable record sequence or format differs".into(),
+            });
+        }
+        let comparator = CanonicalComparator::new(payload);
+        let mut writer = BorrowedBufWriter::new(comparator, canonical_buffer).map_err(Error::Io)?;
+        serde_json::to_writer(&mut writer, &record).map_err(|error| Error::Corruption {
+            offset: 0,
+            reason: format!("replication durable record is not canonical: {error}"),
+        })?;
+        let comparator = writer.finish().map_err(|error| Error::Corruption {
+            offset: 0,
+            reason: format!("replication durable record comparison failed: {error}"),
+        })?;
+        comparator.finish()?;
+        self.inner.append(commit_seq, payload).map_err(map_error)
+    }
+
     pub fn sync(&self) -> Result<()> {
         self.inner.sync().map_err(map_error)
     }
@@ -236,6 +284,53 @@ impl Wal {
         );
         files.push(current);
         Ok(files)
+    }
+}
+
+#[derive(Debug)]
+struct CanonicalComparator<'a> {
+    expected: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> CanonicalComparator<'a> {
+    fn new(expected: &'a [u8]) -> Self {
+        Self {
+            expected,
+            offset: 0,
+        }
+    }
+
+    fn finish(self) -> Result<()> {
+        if self.offset == self.expected.len() {
+            Ok(())
+        } else {
+            Err(Error::Corruption {
+                offset: 0,
+                reason: "replication durable record canonical bytes are truncated".into(),
+            })
+        }
+    }
+}
+
+impl Write for CanonicalComparator<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let end = self
+            .offset
+            .checked_add(bytes.len())
+            .filter(|end| *end <= self.expected.len())
+            .ok_or_else(|| io::Error::other("canonical bytes exceed package record"))?;
+        if self.expected[self.offset..end] != *bytes {
+            return Err(io::Error::other(
+                "canonical bytes differ from package record",
+            ));
+        }
+        self.offset = end;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
