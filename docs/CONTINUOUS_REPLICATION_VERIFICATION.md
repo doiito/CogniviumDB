@@ -39,6 +39,10 @@ CRC与payload篡改、缺页中止清理、容量拒绝、manifest和inventory�
 workspace/all-targets/all-features strict Clippy、全workspace/all-targets/all-features production build、格式、正式文档和架构门禁。
 这些是本机x86-64结果，不能代替ARM64原生CI。
 
+远端提交`66ac7ed1323083fe7f0cbe098821423d4dda4a9f`触发的[CI run 35056607287](https://github.com/doiito/CogniviumDB/actions/runs/35056607287)
+中，audit、quality-x86-64、quality-arm64均在执行任何step前因账户付款失败或消费上限被平台拒绝，三个job的`steps=[]`；
+双向portable consumer随之skipped。这是runner/billing阻塞，不是通过或代码测试失败，不能用本地结果替代原生ARM64门禁。
+
 ## 持久盘性能烟测
 
 [原始报告](performance-reports/2026-09-16-replication-local-raw-spool.json)的SHA-256为
