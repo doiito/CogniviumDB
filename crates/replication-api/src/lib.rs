@@ -3,8 +3,10 @@
 use cognivium_common::{Digest, Result, StableError};
 use serde::{Deserialize, Serialize};
 
+mod receiver_state;
 mod source_state;
 
+pub use receiver_state::ReplicationReceiverState;
 pub use source_state::ReplicationSourceState;
 
 pub const REPLICATION_FORMAT_VERSION: u16 = 1;
@@ -202,16 +204,6 @@ impl ReplicationBatch {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct ReplicationReceiverState {
-    pub seed: ReplicationSeed,
-    pub source_id: SourceId,
-    pub installed_head: u64,
-    pub term: u64,
-    pub last_package_digest: Digest,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 pub struct ReplicationTermTransition {
     pub lineage_id: LineageId,
     pub previous_source_id: SourceId,
@@ -227,90 +219,6 @@ pub struct ReplicationTermTransition {
 pub enum BatchAdmission {
     Install,
     AlreadyInstalled,
-}
-
-impl ReplicationReceiverState {
-    pub fn from_seed(seed: ReplicationSeed) -> Result<Self> {
-        seed.validate()?;
-        let digest = seed.canonical_digest();
-        Ok(Self {
-            installed_head: seed.base_commit_seq,
-            term: seed.term,
-            last_package_digest: digest,
-            source_id: seed.source_id.clone(),
-            seed,
-        })
-    }
-
-    pub fn admit(&self, batch: &ReplicationBatch) -> Result<BatchAdmission> {
-        self.seed.validate()?;
-        batch.validate()?;
-        if batch.lineage_id != self.seed.lineage_id
-            || batch.source_id != self.source_id
-            || batch.seed_digest != self.seed.canonical_digest()
-        {
-            return Err(conflict(
-                "REPLICA_SOURCE_MISMATCH",
-                "replication source or seed differs",
-            ));
-        }
-        if batch.term != self.term {
-            let code = if batch.term < self.term {
-                "REPLICA_TERM_STALE"
-            } else {
-                "REPLICA_TERM_TRANSITION_REQUIRED"
-            };
-            return Err(conflict(code, "replication term is not the installed term"));
-        }
-        if batch.last_commit_seq == self.installed_head
-            && batch.package_digest == self.last_package_digest
-        {
-            return Ok(BatchAdmission::AlreadyInstalled);
-        }
-        let expected_first = self
-            .installed_head
-            .checked_add(1)
-            .ok_or_else(|| invalid("installed replication head is exhausted"))?;
-        if batch.first_commit_seq != expected_first
-            || batch.previous_package_digest != self.last_package_digest
-        {
-            return Err(conflict(
-                "REPLICA_CONTINUITY",
-                "replication batch has a gap, overlap or digest-chain mismatch",
-            ));
-        }
-        Ok(BatchAdmission::Install)
-    }
-
-    pub fn advance_term(&mut self, transition: &ReplicationTermTransition) -> Result<()> {
-        validate_digest(&transition.last_package_digest, "term transition package")?;
-        validate_digest(&transition.seed_digest, "term transition seed")?;
-        if transition.lineage_id != self.seed.lineage_id
-            || transition.previous_source_id != self.source_id
-            || transition.previous_term != self.term
-            || transition.next_term <= transition.previous_term
-            || transition.installed_head != self.installed_head
-            || transition.last_package_digest != self.last_package_digest
-            || transition.seed_digest != self.seed.canonical_digest()
-        {
-            return Err(conflict(
-                "REPLICA_TERM_TRANSITION",
-                "replication term transition does not fence the installed state",
-            ));
-        }
-        self.source_id = transition.next_source_id.clone();
-        self.term = transition.next_term;
-        Ok(())
-    }
-
-    pub fn install(&mut self, batch: &ReplicationBatch) -> Result<BatchAdmission> {
-        let admission = self.admit(batch)?;
-        if admission == BatchAdmission::Install {
-            self.installed_head = batch.last_commit_seq;
-            self.last_package_digest = batch.package_digest.clone();
-        }
-        Ok(admission)
-    }
 }
 
 pub trait PackageSource: Send + Sync + std::fmt::Debug {

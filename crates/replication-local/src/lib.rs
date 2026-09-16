@@ -8,6 +8,7 @@ mod export;
 mod format;
 mod io;
 mod publication;
+mod receiver_control;
 mod store;
 mod writer;
 
@@ -17,6 +18,7 @@ pub use export::{RawExportPlan, RawExportReceipt, RawPackageExporter};
 pub use format::{
     EncodedRawPage, ReplicationRecord, encode_raw_page, validate_raw_page, visit_raw_page,
 };
+pub use receiver_control::{LocalReceiverControl, ReceiverStateHandle};
 pub use store::{LocalPackageStore, LocalReplicationConfig};
 
 #[cfg(test)]

@@ -55,7 +55,7 @@ impl LocalReplicationConfig {
         Ok(self)
     }
 
-    pub fn source_state_memory_upper_bound(&self) -> Result<usize> {
+    pub fn control_state_memory_upper_bound(&self) -> Result<usize> {
         let bytes = self
             .max_control_bytes
             .checked_mul(3)
@@ -66,6 +66,10 @@ impl LocalReplicationConfig {
                 "source state exceeds the address space",
             )
         })
+    }
+
+    pub fn source_state_memory_upper_bound(&self) -> Result<usize> {
+        self.control_state_memory_upper_bound()
     }
 
     pub fn source_state_update_memory_upper_bound(&self) -> Result<usize> {

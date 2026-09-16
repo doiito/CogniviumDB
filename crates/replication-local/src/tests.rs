@@ -3,7 +3,7 @@ use std::{fs, io::Write, time::Duration};
 use cognivium_common::{Deadline, Digest, SharedMemoryBudget};
 use cognivium_replication_api::{
     LineageId, PackageSink, PackageSource, REPLICATION_FORMAT_VERSION, ReplicationBatch,
-    ReplicationSeed, ReplicationTermTransition, SourceId,
+    ReplicationReceiverState, ReplicationSeed, ReplicationTermTransition, SourceId,
 };
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
@@ -598,6 +598,129 @@ fn source_control_reconciles_only_verified_contiguous_spool_packages() {
         "REPLICA_CONTINUITY"
     );
     assert_eq!(control.state().unwrap().exported_head, 13);
+}
+
+#[test]
+fn receiver_control_is_immutable_digest_bound_and_reopenable() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let config = test_config();
+    let resident = config.control_state_memory_upper_bound().unwrap();
+    let memory = SharedMemoryBudget::new(resident * 2);
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let state = ReplicationReceiverState::from_seed(source_seed()).unwrap();
+    let control = LocalReceiverControl::initialize(
+        root.path(),
+        governor.clone(),
+        config,
+        memory.clone(),
+        state.clone(),
+    )
+    .unwrap();
+    assert_eq!(*control.state(), state);
+    assert_eq!(memory.usage().used, resident);
+    let backup = control.backup_file().unwrap();
+    assert_eq!(backup.relative_path, std::path::Path::new("RECEIVER.json"));
+    assert_eq!(
+        backup.integrity.digest,
+        Digest::blake3(&fs::read(&backup.source).unwrap())
+    );
+
+    let pinned = control.state();
+    drop(control);
+    assert_eq!(memory.usage().used, resident);
+    drop(pinned);
+    assert_eq!(memory.usage().used, 0);
+
+    let reopened =
+        LocalReceiverControl::open(root.path(), governor, config, memory.clone()).unwrap();
+    assert_eq!(*reopened.state(), state);
+    drop(reopened);
+    assert_eq!(memory.usage().used, 0);
+}
+
+#[test]
+fn receiver_control_rejects_conflicts_tampering_memory_and_capacity() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let config = test_config();
+    let required = config.control_state_memory_upper_bound().unwrap();
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let state = ReplicationReceiverState::from_seed(source_seed()).unwrap();
+    let short = SharedMemoryBudget::new(required - 1);
+    assert_eq!(
+        LocalReceiverControl::initialize(
+            root.path(),
+            governor.clone(),
+            config,
+            short.clone(),
+            state.clone(),
+        )
+        .unwrap_err()
+        .code,
+        "MEMORY_BUDGET_EXCEEDED"
+    );
+    assert!(!root.path().join("RECEIVER.json").exists());
+    assert_eq!(short.usage().used, 0);
+
+    let capacity_root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let capacity_config = LocalReplicationConfig {
+        capacity_emergency_reserve_bytes: u64::MAX,
+        ..config
+    };
+    let capacity_memory =
+        SharedMemoryBudget::new(capacity_config.control_state_memory_upper_bound().unwrap());
+    assert_eq!(
+        LocalReceiverControl::initialize(
+            capacity_root.path(),
+            governor.clone(),
+            capacity_config,
+            capacity_memory,
+            state.clone(),
+        )
+        .unwrap_err()
+        .code,
+        "DEVICE_CAPACITY"
+    );
+    assert!(!capacity_root.path().join("RECEIVER.json").exists());
+
+    let memory = SharedMemoryBudget::new(required * 2);
+    let control = LocalReceiverControl::initialize(
+        root.path(),
+        governor.clone(),
+        config,
+        memory.clone(),
+        state.clone(),
+    )
+    .unwrap();
+    let mut conflicting = state;
+    conflicting.source_id = SourceId::parse("source-b").unwrap();
+    conflicting.term += 1;
+    conflicting.revision += 1;
+    assert_eq!(
+        LocalReceiverControl::initialize(
+            root.path(),
+            governor.clone(),
+            config,
+            memory.clone(),
+            conflicting,
+        )
+        .unwrap_err()
+        .code,
+        "REPLICA_RECEIVER_CONFLICT"
+    );
+    drop(control);
+    assert_eq!(memory.usage().used, 0);
+
+    let receiver = root.path().join("RECEIVER.json");
+    let mut envelope: serde_json::Value =
+        serde_json::from_slice(&fs::read(&receiver).unwrap()).unwrap();
+    envelope["state"]["revision"] = serde_json::json!(99);
+    fs::write(&receiver, serde_json::to_vec_pretty(&envelope).unwrap()).unwrap();
+    assert_eq!(
+        LocalReceiverControl::open(root.path(), governor, config, memory)
+            .unwrap_err()
+            .code,
+        "REPLICATION_PACKAGE_CORRUPT"
+    );
 }
 
 #[derive(Debug)]

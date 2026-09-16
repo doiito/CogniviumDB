@@ -190,15 +190,48 @@ fn identity_and_digest_are_deterministic_and_field_bound() {
 #[test]
 fn receiver_accepts_only_contiguous_chained_idempotent_batches() {
     let mut state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let initial_digest = state.canonical_digest();
+    assert_eq!(state.revision, 1);
     let first = batch(&state, 11, 13);
     assert_eq!(state.install(&first).unwrap(), BatchAdmission::Install);
+    assert_eq!(state.revision, 2);
+    assert_ne!(state.canonical_digest(), initial_digest);
     assert_eq!(
         state.install(&first).unwrap(),
         BatchAdmission::AlreadyInstalled
     );
+    assert_eq!(state.revision, 2);
     let second = batch(&state, 14, 14);
     assert_eq!(state.install(&second).unwrap(), BatchAdmission::Install);
     assert_eq!(state.installed_head, 14);
+    assert_eq!(state.revision, 3);
+}
+
+#[test]
+fn receiver_state_validation_and_revision_overflow_are_failure_atomic() {
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    for mutation in 0..5 {
+        let mut changed = state.clone();
+        match mutation {
+            0 => changed.installed_head = 9,
+            1 => changed.revision = 0,
+            2 => changed.term = 0,
+            3 => changed.last_package_digest.value = "g".repeat(64),
+            4 => changed.seed.source_id = SourceId::parse("another-source").unwrap(),
+            _ => unreachable!(),
+        }
+        assert!(changed.validate().is_err(), "mutation={mutation}");
+    }
+
+    let mut exhausted = state;
+    exhausted.revision = u64::MAX;
+    let before = exhausted.clone();
+    let next = batch(&exhausted, 11, 11);
+    assert_eq!(
+        exhausted.install(&next).unwrap_err().code,
+        "INVALID_REPLICATION"
+    );
+    assert_eq!(exhausted, before);
 }
 
 #[test]
@@ -286,6 +319,7 @@ fn term_transition_fences_exact_installed_state_and_changes_source() {
     state.advance_term(&transition).unwrap();
     assert_eq!(state.term, 8);
     assert_eq!(state.source_id.as_str(), "primary-b");
+    assert_eq!(state.revision, 3);
 
     let next = batch(&state, 13, 13);
     assert_eq!(state.admit(&next).unwrap(), BatchAdmission::Install);

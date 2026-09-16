@@ -120,3 +120,9 @@ Engine canonical package来源导出。仍未完成全故障点跨进程认证�
 buffer额度不能冒充完整进程峰值上限。压缩、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、持久介质、CPU与wall组合门禁证明收益后
 才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
 [ADR-0213](adr/0213-offline-replica-generation-installer.md)，实现与故障/性能证据仍待后续门禁，不能把设计状态表述为已交付。
+
+ADR-0213的receiver authority基础已经开始实现：`ReplicationReceiverState`拆为独立协议模块，新增内部一致性验证、单调revision及覆盖
+seed/source/term/head/last digest/revision的domain-separated canonical digest；batch安装与term推进在revision溢出时保持失败原子性。
+本地层新增不可变`RECEIVER.json` envelope，使用有界JSON、父内存、device governor、allocation-unit容量准入、create-new、file sync、
+no-replace安装与directory sync；重开和备份视图重新读取精确耐久字节并交叉核对resident state。协议10项、本地层19项定向测试通过，
+但generation manifest/store、CURRENT发布、package apply和跨进程故障矩阵仍未实现，因此不能称为receiver installer已完成。
