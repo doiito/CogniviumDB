@@ -1,0 +1,28 @@
+#![forbid(unsafe_code)]
+
+mod format;
+mod io;
+mod store;
+mod writer;
+
+pub use format::{
+    EncodedRawPage, ReplicationRecord, encode_raw_page, validate_raw_page, visit_raw_page,
+};
+pub use store::{LocalPackageStore, LocalReplicationConfig};
+
+#[cfg(test)]
+mod tests;
+
+use cognivium_common::StableError;
+
+fn error(code: &str, message: impl Into<String>) -> StableError {
+    StableError::new(code, message)
+}
+
+fn io_error(value: std::io::Error) -> StableError {
+    error("REPLICATION_IO", value.to_string())
+}
+
+fn corrupt(message: impl Into<String>) -> StableError {
+    error("REPLICATION_PACKAGE_CORRUPT", message)
+}

@@ -649,6 +649,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-replication-local"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-replication-api",
+ "cognivium-resource-governor",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "cognivium-resource-api"
 version = "0.1.0"
 dependencies = [

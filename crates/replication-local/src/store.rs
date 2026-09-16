@@ -1,0 +1,301 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use cognivium_common::{Digest, Result, StableError};
+use cognivium_replication_api::{PackageSink, PackageSource, ReplicationBatch};
+use cognivium_resource_governor::{
+    DeviceIoGovernor, IoContext,
+    stream_io::{metadata_operation, metadata_result_operation},
+};
+
+use crate::{corrupt, error, format::validate_raw_page, io, writer::LocalPackageWriter};
+
+const PACKAGES_DIRECTORY: &str = "packages";
+const MANIFEST_FILE: &str = "MANIFEST.json";
+const PAYLOAD_FILE: &str = "PAYLOAD.bin";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalReplicationConfig {
+    pub max_inventory_entries: usize,
+    pub max_manifest_bytes: u64,
+    pub capacity_emergency_reserve_bytes: u64,
+}
+
+impl Default for LocalReplicationConfig {
+    fn default() -> Self {
+        Self {
+            max_inventory_entries: 100_000,
+            max_manifest_bytes: 8 * 1024 * 1024,
+            capacity_emergency_reserve_bytes: 1024 * 1024 * 1024,
+        }
+    }
+}
+
+impl LocalReplicationConfig {
+    fn validate(self) -> Result<Self> {
+        if self.max_inventory_entries == 0 || self.max_manifest_bytes == 0 {
+            return Err(error(
+                "REPLICATION_CONFIG",
+                "replication inventory and manifest limits must be nonzero",
+            ));
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalPackageStore {
+    pub(crate) root: PathBuf,
+    pub(crate) packages: PathBuf,
+    pub(crate) governor: DeviceIoGovernor,
+    pub(crate) context: IoContext,
+    pub(crate) config: LocalReplicationConfig,
+}
+
+impl LocalPackageStore {
+    pub fn open(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+    ) -> Result<Self> {
+        let root = root.as_ref().to_path_buf();
+        let context = IoContext::maintenance();
+        io::create_directories(&root, &governor, context)?;
+        require_directory(&root, &governor, context)?;
+        let packages = root.join(PACKAGES_DIRECTORY);
+        match io::create_directory(&packages, &governor, context) {
+            Ok(()) => io::sync_directory(&root, &governor, context)?,
+            Err(value) if value.code == "REPLICATION_IO" && packages.is_dir() => {}
+            Err(value) => return Err(value),
+        }
+        require_directory(&packages, &governor, context)?;
+        Ok(Self {
+            root,
+            packages,
+            governor,
+            context,
+            config: config.validate()?,
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn verify(&self, package: &Digest) -> Result<ReplicationBatch> {
+        validate_digest(package)?;
+        let directory = self.packages.join(package_name(package));
+        let batch = self.load_manifest(&directory, Some(package))?;
+        let mut payload =
+            io::open_regular(&directory.join(PAYLOAD_FILE), &self.governor, self.context)?;
+        let length = metadata_operation(&self.governor, self.context, || payload.metadata())
+            .map_err(map_governed)?
+            .len();
+        if length != batch.payload_bytes {
+            return Err(corrupt(
+                "replication payload length disagrees with manifest",
+            ));
+        }
+        let mut hasher = blake3::Hasher::new();
+        let mut buffer = Vec::new();
+        for page in &batch.pages {
+            let length = page.encoded_bytes as usize;
+            buffer.resize(length, 0);
+            io::read_bytes_at(
+                &mut payload,
+                page.encoded_offset,
+                &mut buffer,
+                &self.governor,
+                self.context,
+            )?;
+            validate_raw_page(page, &buffer)?;
+            hasher.update(&buffer);
+        }
+        if Digest::from_blake3_bytes(*hasher.finalize().as_bytes()) != batch.payload_digest {
+            return Err(corrupt("replication payload BLAKE3 mismatch"));
+        }
+        Ok(batch)
+    }
+
+    pub(crate) fn load_manifest(
+        &self,
+        directory: &Path,
+        expected: Option<&Digest>,
+    ) -> Result<ReplicationBatch> {
+        require_directory(directory, &self.governor, self.context)?;
+        let bytes = io::read_bounded(
+            &directory.join(MANIFEST_FILE),
+            self.config.max_manifest_bytes,
+            &self.governor,
+            self.context,
+        )?;
+        let batch: ReplicationBatch = serde_json::from_slice(&bytes)
+            .map_err(|value| corrupt(format!("replication manifest is invalid: {value}")))?;
+        batch.validate()?;
+        if expected.is_some_and(|digest| digest != &batch.package_digest)
+            || directory.file_name().and_then(|value| value.to_str())
+                != Some(package_name(&batch.package_digest).as_str())
+        {
+            return Err(corrupt(
+                "replication package directory is not bound to its manifest digest",
+            ));
+        }
+        Ok(batch)
+    }
+
+    fn inventory(&self) -> Result<Vec<ReplicationBatch>> {
+        let entries = metadata_result_operation(&self.governor, self.context, || {
+            let mut paths = Vec::new();
+            for entry in fs::read_dir(&self.packages).map_err(crate::io_error)? {
+                let entry = entry.map_err(crate::io_error)?;
+                paths.push((
+                    entry.file_name(),
+                    entry.path(),
+                    entry.file_type().map_err(crate::io_error)?,
+                ));
+                if paths.len() > self.config.max_inventory_entries {
+                    return Err(error(
+                        "REPLICATION_INVENTORY_LIMIT",
+                        "replication package inventory exceeds its configured bound",
+                    ));
+                }
+            }
+            Ok(paths)
+        })?;
+        let mut batches = Vec::new();
+        for (name, path, file_type) in entries {
+            let Some(name) = name.to_str() else {
+                return Err(corrupt("replication package entry name is not UTF-8"));
+            };
+            if name.starts_with(".stage-") {
+                continue;
+            }
+            if !name.starts_with("p-") || !file_type.is_dir() || file_type.is_symlink() {
+                return Err(corrupt(
+                    "replication package inventory contains an invalid entry",
+                ));
+            }
+            batches.push(self.load_manifest(&path, None)?);
+        }
+        batches.sort_by_key(|batch| batch.first_commit_seq);
+        for pair in batches.windows(2) {
+            if pair[0].first_commit_seq == pair[1].first_commit_seq {
+                return Err(corrupt("replication inventory has duplicate commit starts"));
+            }
+        }
+        Ok(batches)
+    }
+}
+
+impl PackageSource for LocalPackageStore {
+    fn next_batch(&self, after_commit_seq: u64) -> Result<Option<ReplicationBatch>> {
+        let expected = after_commit_seq
+            .checked_add(1)
+            .ok_or_else(|| error("REPLICA_CONTINUITY", "replication head is exhausted"))?;
+        let inventory = self.inventory()?;
+        if let Some(batch) = inventory
+            .iter()
+            .find(|batch| batch.first_commit_seq == expected)
+        {
+            return Ok(Some(batch.clone()));
+        }
+        if inventory
+            .iter()
+            .any(|batch| batch.first_commit_seq > expected)
+        {
+            return Err(error(
+                "REPLICA_CONTINUITY",
+                "replication package inventory has a commit gap",
+            ));
+        }
+        Ok(None)
+    }
+
+    fn read_page(&self, package: &Digest, ordinal: u32, output: &mut [u8]) -> Result<usize> {
+        validate_digest(package)?;
+        let directory = self.packages.join(package_name(package));
+        let batch = self.load_manifest(&directory, Some(package))?;
+        let page = batch
+            .pages
+            .get(ordinal as usize)
+            .filter(|page| page.ordinal == ordinal)
+            .ok_or_else(|| error("REPLICATION_PAGE_MISSING", "replication page is absent"))?;
+        let length = page.encoded_bytes as usize;
+        if output.len() < length {
+            return Err(error(
+                "REPLICATION_BUFFER_LIMIT",
+                "replication page output buffer is too small",
+            ));
+        }
+        let mut payload =
+            io::open_regular(&directory.join(PAYLOAD_FILE), &self.governor, self.context)?;
+        io::read_bytes_at(
+            &mut payload,
+            page.encoded_offset,
+            &mut output[..length],
+            &self.governor,
+            self.context,
+        )?;
+        validate_raw_page(page, &output[..length])?;
+        Ok(length)
+    }
+}
+
+impl PackageSink for LocalPackageStore {
+    fn begin(
+        &self,
+        batch: &ReplicationBatch,
+    ) -> Result<Box<dyn cognivium_replication_api::PackageWriter>> {
+        Ok(Box::new(LocalPackageWriter::begin(self.clone(), batch)?))
+    }
+}
+
+pub(crate) fn package_name(digest: &Digest) -> String {
+    format!("p-{}", digest.value)
+}
+
+pub(crate) fn manifest_file() -> &'static str {
+    MANIFEST_FILE
+}
+
+pub(crate) fn payload_file() -> &'static str {
+    PAYLOAD_FILE
+}
+
+fn validate_digest(digest: &Digest) -> Result<()> {
+    if digest.algorithm != "blake3"
+        || digest.value.len() != 64
+        || !digest
+            .value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        Err(error(
+            "INVALID_REPLICATION",
+            "replication package digest is invalid",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn require_directory(path: &Path, governor: &DeviceIoGovernor, context: IoContext) -> Result<()> {
+    metadata_result_operation(governor, context, || {
+        let metadata = fs::symlink_metadata(path).map_err(crate::io_error)?;
+        if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() {
+            Ok(())
+        } else {
+            Err(corrupt("replication store path is not a real directory"))
+        }
+    })
+}
+
+fn map_governed(value: StableError) -> StableError {
+    if value.code == "IO_ERROR" {
+        error("REPLICATION_IO", value.message)
+    } else {
+        value
+    }
+}
