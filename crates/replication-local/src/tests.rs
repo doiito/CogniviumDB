@@ -2,7 +2,8 @@ use std::{fs, io::Write, time::Duration};
 
 use cognivium_common::{Deadline, Digest, SharedMemoryBudget};
 use cognivium_replication_api::{
-    LineageId, PackageSink, PackageSource, REPLICATION_FORMAT_VERSION, ReplicationBatch, SourceId,
+    LineageId, PackageSink, PackageSource, REPLICATION_FORMAT_VERSION, ReplicationBatch,
+    ReplicationSeed, ReplicationTermTransition, SourceId,
 };
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
@@ -402,6 +403,203 @@ fn raw_exporter_keeps_oversize_record_atomic_in_one_page() {
     assert_eq!(memory.usage().used, 0);
 }
 
+#[test]
+fn source_control_initializes_advances_reopens_and_retains_old_handle_charge() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let config = test_config();
+    let resident = config.source_state_memory_upper_bound().unwrap();
+    let memory = SharedMemoryBudget::new(config.source_state_update_memory_upper_bound().unwrap());
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let control = LocalSourceControl::initialize(
+        root.path(),
+        governor.clone(),
+        config,
+        memory.clone(),
+        source_seed(),
+    )
+    .unwrap();
+    assert_eq!(memory.usage().used, resident);
+    let old = control.state().unwrap();
+    let store =
+        LocalPackageStore::open(root.path().join("spool"), governor.clone(), config).unwrap();
+    let package = source_fixture(&old, 11, 13);
+    publish(&store, &package);
+    assert_eq!(control.reconcile(&store).unwrap(), 1);
+    assert_eq!(control.state().unwrap().exported_head, 13);
+    assert_eq!(memory.usage().used, resident * 2);
+    drop(old);
+    assert_eq!(memory.usage().used, resident);
+    assert_eq!(control.reconcile(&store).unwrap(), 0);
+
+    let current = control.state().unwrap();
+    let transition = ReplicationTermTransition {
+        lineage_id: current.seed.lineage_id.clone(),
+        previous_source_id: current.source_id.clone(),
+        next_source_id: SourceId::parse("source-b").unwrap(),
+        previous_term: current.term,
+        next_term: current.term + 1,
+        installed_head: current.exported_head,
+        last_package_digest: current.last_package_digest.clone(),
+        seed_digest: current.seed.canonical_digest(),
+    };
+    drop(current);
+    control.advance_term(&transition).unwrap();
+    assert_eq!(control.state().unwrap().source_id.as_str(), "source-b");
+    drop(control);
+    assert_eq!(memory.usage().used, 0);
+
+    let reopened = LocalSourceControl::open(root.path(), governor, config, memory.clone()).unwrap();
+    let state = reopened.state().unwrap();
+    assert_eq!(state.exported_head, 13);
+    assert_eq!(state.term, 4);
+    assert_eq!(state.revision, 3);
+    drop(state);
+    drop(reopened);
+    assert_eq!(memory.usage().used, 0);
+}
+
+#[test]
+fn source_control_rejects_memory_capacity_conflicts_and_tampering() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let config = test_config();
+    let required = config.source_state_memory_upper_bound().unwrap();
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let short = SharedMemoryBudget::new(required - 1);
+    assert_eq!(
+        LocalSourceControl::initialize(
+            root.path(),
+            governor.clone(),
+            config,
+            short.clone(),
+            source_seed(),
+        )
+        .unwrap_err()
+        .code,
+        "MEMORY_BUDGET_EXCEEDED"
+    );
+    assert!(!root.path().join("SOURCE.json").exists());
+    assert_eq!(short.usage().used, 0);
+
+    let capacity_root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let capacity_config = LocalReplicationConfig {
+        capacity_emergency_reserve_bytes: u64::MAX,
+        ..config
+    };
+    let capacity_memory = SharedMemoryBudget::new(
+        capacity_config
+            .source_state_update_memory_upper_bound()
+            .unwrap(),
+    );
+    assert_eq!(
+        LocalSourceControl::initialize(
+            capacity_root.path(),
+            governor.clone(),
+            capacity_config,
+            capacity_memory,
+            source_seed(),
+        )
+        .unwrap_err()
+        .code,
+        "DEVICE_CAPACITY"
+    );
+    assert!(!capacity_root.path().join("SOURCE.json").exists());
+
+    let memory = SharedMemoryBudget::new(config.source_state_update_memory_upper_bound().unwrap());
+    let control = LocalSourceControl::initialize(
+        root.path(),
+        governor.clone(),
+        config,
+        memory.clone(),
+        source_seed(),
+    )
+    .unwrap();
+    assert_eq!(
+        LocalSourceControl::initialize(
+            root.path(),
+            governor.clone(),
+            config,
+            memory.clone(),
+            ReplicationSeed {
+                lineage_id: LineageId::parse("other-lineage").unwrap(),
+                ..source_seed()
+            },
+        )
+        .unwrap_err()
+        .code,
+        "REPLICATION_SOURCE_CONFLICT"
+    );
+    drop(control);
+    assert_eq!(memory.usage().used, 0);
+
+    fs::write(root.path().join("SOURCE.next"), b"incomplete").unwrap();
+    let reopened =
+        LocalSourceControl::open(root.path(), governor.clone(), config, memory.clone()).unwrap();
+    assert!(!root.path().join("SOURCE.next").exists());
+    drop(reopened);
+    let source_path = root.path().join("SOURCE.json");
+    let mut envelope: serde_json::Value =
+        serde_json::from_slice(&fs::read(&source_path).unwrap()).unwrap();
+    envelope["state"]["revision"] = serde_json::json!(99);
+    fs::write(&source_path, serde_json::to_vec_pretty(&envelope).unwrap()).unwrap();
+    assert_eq!(
+        LocalSourceControl::open(root.path(), governor, config, memory)
+            .unwrap_err()
+            .code,
+        "REPLICATION_PACKAGE_CORRUPT"
+    );
+}
+
+#[test]
+fn source_control_missing_authority_discards_stale_next_without_enabling() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    fs::write(root.path().join("SOURCE.next"), b"not-authority").unwrap();
+    fs::write(root.path().join("SOURCE.init"), b"not-authority").unwrap();
+    let config = test_config();
+    let memory = SharedMemoryBudget::new(config.source_state_update_memory_upper_bound().unwrap());
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    assert_eq!(
+        LocalSourceControl::open(root.path(), governor, config, memory)
+            .unwrap_err()
+            .code,
+        "REPLICATION_NOT_CONFIGURED"
+    );
+    assert!(!root.path().join("SOURCE.next").exists());
+    assert!(!root.path().join("SOURCE.init").exists());
+}
+
+#[test]
+fn source_control_reconciles_only_verified_contiguous_spool_packages() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let control_root = root.path().join("control");
+    let spool_root = root.path().join("spool");
+    fs::create_dir(&control_root).unwrap();
+    let config = test_config();
+    let memory = SharedMemoryBudget::new(config.source_state_update_memory_upper_bound().unwrap());
+    let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+    let control = LocalSourceControl::initialize(
+        &control_root,
+        governor.clone(),
+        config,
+        memory,
+        source_seed(),
+    )
+    .unwrap();
+    let store = LocalPackageStore::open(&spool_root, governor, config).unwrap();
+    let first = source_fixture(&control.state().unwrap(), 11, 13);
+    publish(&store, &first);
+    assert_eq!(control.reconcile(&store).unwrap(), 1);
+    assert_eq!(control.state().unwrap().exported_head, 13);
+    assert_eq!(control.reconcile(&store).unwrap(), 0);
+
+    let future = source_fixture(&control.state().unwrap(), 15, 15);
+    publish(&store, &future);
+    assert_eq!(
+        control.reconcile(&store).unwrap_err().code,
+        "REPLICA_CONTINUITY"
+    );
+    assert_eq!(control.state().unwrap().exported_head, 13);
+}
+
 #[derive(Debug)]
 struct Fixture {
     batch: ReplicationBatch,
@@ -470,6 +668,52 @@ fn export_plan(
         target_page_bytes: 16 * 1024,
         maximum_pages,
         maximum_payload_bytes,
+    }
+}
+
+fn source_seed() -> ReplicationSeed {
+    ReplicationSeed {
+        lineage_id: LineageId::parse("lineage-control").unwrap(),
+        source_id: SourceId::parse("source-a").unwrap(),
+        term: 3,
+        base_commit_seq: 10,
+        backup_manifest_digest: Digest::blake3(b"control-backup"),
+    }
+}
+
+fn source_fixture(
+    state: &cognivium_replication_api::ReplicationSourceState,
+    first: u64,
+    last: u64,
+) -> Fixture {
+    let records = (first..=last)
+        .map(|commit_seq| ReplicationRecord {
+            commit_seq,
+            payload: commit_seq.to_be_bytes().to_vec(),
+        })
+        .collect::<Vec<_>>();
+    let encoded = encode_raw_page(&records).unwrap();
+    let descriptor = encoded.descriptor(0, 0).unwrap();
+    let payload_digest = Digest::blake3(&encoded.bytes);
+    let mut batch = ReplicationBatch {
+        format_version: REPLICATION_FORMAT_VERSION,
+        lineage_id: state.seed.lineage_id.clone(),
+        source_id: state.source_id.clone(),
+        term: state.term,
+        seed_digest: state.seed.canonical_digest(),
+        first_commit_seq: first,
+        last_commit_seq: last,
+        record_count: last - first + 1,
+        previous_package_digest: state.last_package_digest.clone(),
+        payload_bytes: encoded.bytes.len() as u64,
+        payload_digest,
+        pages: vec![descriptor],
+        package_digest: Digest::blake3(b"pending-source-fixture"),
+    };
+    batch.package_digest = batch.canonical_digest();
+    Fixture {
+        batch,
+        pages: vec![encoded.bytes],
     }
 }
 

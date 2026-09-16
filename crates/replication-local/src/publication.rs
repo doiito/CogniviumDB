@@ -1,8 +1,4 @@
-use std::{
-    fs::File,
-    io::{self as std_io, Write},
-    path::PathBuf,
-};
+use std::{fs::File, path::PathBuf};
 
 use cognivium_common::{Digest, Result};
 use cognivium_replication_api::ReplicationBatch;
@@ -11,7 +7,7 @@ use cognivium_resource_governor::{
 };
 
 use crate::{
-    corrupt, error, io,
+    bounded_json, capacity, corrupt, error, io,
     store::{LocalPackageStore, manifest_file, package_name, payload_file},
 };
 
@@ -43,7 +39,7 @@ impl StagedPackage {
         let filesystem = metadata_result_operation(&store.governor, store.context, || {
             filesystem_capacity(&store.packages)
         })?;
-        let requested = capacity_upper_bound(
+        let requested = capacity::package_upper_bound(
             maximum_payload_bytes,
             maximum_manifest_bytes,
             filesystem.allocation_unit_bytes,
@@ -185,66 +181,12 @@ impl Drop for StagedPackage {
 }
 
 pub(crate) fn serialize_manifest(batch: &ReplicationBatch, maximum: u64) -> Result<Vec<u8>> {
-    let maximum = usize::try_from(maximum).unwrap_or(usize::MAX);
-    let mut writer = BoundedBuffer {
-        bytes: Vec::new(),
-        remaining: maximum,
-    };
-    serde_json::to_writer_pretty(&mut writer, batch).map_err(|value| {
+    bounded_json::serialize(batch, maximum).map_err(|value| {
         let code = if value.is_io() {
             "REPLICATION_MANIFEST_LIMIT"
         } else {
             "REPLICATION_MANIFEST_WRITE"
         };
         error(code, value.to_string())
-    })?;
-    Ok(writer.bytes)
-}
-
-struct BoundedBuffer {
-    bytes: Vec<u8>,
-    remaining: usize,
-}
-
-impl Write for BoundedBuffer {
-    fn write(&mut self, bytes: &[u8]) -> std_io::Result<usize> {
-        if bytes.len() > self.remaining {
-            return Err(std_io::Error::other("replication manifest byte limit"));
-        }
-        self.bytes
-            .try_reserve_exact(bytes.len())
-            .map_err(|_| std_io::Error::other("replication manifest allocation failed"))?;
-        self.bytes.extend_from_slice(bytes);
-        self.remaining -= bytes.len();
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std_io::Result<()> {
-        Ok(())
-    }
-}
-
-fn capacity_upper_bound(payload: u64, manifest: u64, unit: u64) -> Result<u64> {
-    if unit == 0 {
-        return Err(error(
-            "REPLICATION_CAPACITY_LIMIT",
-            "filesystem allocation unit must be nonzero",
-        ));
-    }
-    round_up(payload, unit)?
-        .checked_add(round_up(manifest, unit)?)
-        .and_then(|bytes| bytes.checked_add(unit.saturating_mul(2)))
-        .ok_or_else(|| {
-            error(
-                "REPLICATION_CAPACITY_LIMIT",
-                "replication package capacity upper bound overflows",
-            )
-        })
-}
-
-fn round_up(bytes: u64, unit: u64) -> Result<u64> {
-    bytes
-        .checked_add(unit - 1)
-        .map(|value| value / unit * unit)
-        .ok_or_else(|| error("REPLICATION_CAPACITY_LIMIT", "capacity rounding overflows"))
+    })
 }

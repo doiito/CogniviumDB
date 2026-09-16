@@ -21,6 +21,7 @@ pub struct LocalReplicationConfig {
     pub max_inventory_entries: usize,
     pub max_manifest_bytes: u64,
     pub max_export_payload_bytes: u64,
+    pub max_control_bytes: u64,
     pub capacity_emergency_reserve_bytes: u64,
 }
 
@@ -30,23 +31,44 @@ impl Default for LocalReplicationConfig {
             max_inventory_entries: 100_000,
             max_manifest_bytes: 8 * 1024 * 1024,
             max_export_payload_bytes: 64 * 1024 * 1024 * 1024,
+            max_control_bytes: 64 * 1024,
             capacity_emergency_reserve_bytes: 1024 * 1024 * 1024,
         }
     }
 }
 
 impl LocalReplicationConfig {
-    fn validate(self) -> Result<Self> {
+    pub(crate) fn validate(self) -> Result<Self> {
         if self.max_inventory_entries == 0
             || self.max_manifest_bytes == 0
             || self.max_export_payload_bytes == 0
+            || !(1024..=1024 * 1024).contains(&self.max_control_bytes)
         {
             return Err(error(
                 "REPLICATION_CONFIG",
-                "replication inventory, manifest and export limits must be nonzero",
+                "replication inventory, manifest, export or control limits are invalid",
             ));
         }
         Ok(self)
+    }
+
+    pub fn source_state_memory_upper_bound(&self) -> Result<usize> {
+        let bytes = self
+            .max_control_bytes
+            .checked_mul(3)
+            .ok_or_else(|| error("REPLICATION_CONFIG", "source state memory bound overflows"))?;
+        usize::try_from(bytes).map_err(|_| {
+            error(
+                "REPLICATION_CONFIG",
+                "source state exceeds the address space",
+            )
+        })
+    }
+
+    pub fn source_state_update_memory_upper_bound(&self) -> Result<usize> {
+        self.source_state_memory_upper_bound()?
+            .checked_mul(2)
+            .ok_or_else(|| error("REPLICATION_CONFIG", "source state update memory overflows"))
     }
 }
 
@@ -68,14 +90,14 @@ impl LocalPackageStore {
         let root = root.as_ref().to_path_buf();
         let context = IoContext::maintenance();
         io::create_directories(&root, &governor, context)?;
-        require_directory(&root, &governor, context)?;
+        io::require_real_directory(&root, &governor, context)?;
         let packages = root.join(PACKAGES_DIRECTORY);
         match io::create_directory(&packages, &governor, context) {
             Ok(()) => io::sync_directory(&root, &governor, context)?,
             Err(value) if value.code == "REPLICATION_IO" && packages.is_dir() => {}
             Err(value) => return Err(value),
         }
-        require_directory(&packages, &governor, context)?;
+        io::require_real_directory(&packages, &governor, context)?;
         Ok(Self {
             root,
             packages,
@@ -129,10 +151,11 @@ impl LocalPackageStore {
         directory: &Path,
         expected: Option<&Digest>,
     ) -> Result<ReplicationBatch> {
-        require_directory(directory, &self.governor, self.context)?;
+        io::require_real_directory(directory, &self.governor, self.context)?;
         let bytes = io::read_bounded(
             &directory.join(MANIFEST_FILE),
             self.config.max_manifest_bytes,
+            "manifest",
             &self.governor,
             self.context,
         )?;
@@ -284,17 +307,6 @@ fn validate_digest(digest: &Digest) -> Result<()> {
     } else {
         Ok(())
     }
-}
-
-fn require_directory(path: &Path, governor: &DeviceIoGovernor, context: IoContext) -> Result<()> {
-    metadata_result_operation(governor, context, || {
-        let metadata = fs::symlink_metadata(path).map_err(crate::io_error)?;
-        if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() {
-            Ok(())
-        } else {
-            Err(corrupt("replication store path is not a real directory"))
-        }
-    })
 }
 
 fn map_governed(value: StableError) -> StableError {

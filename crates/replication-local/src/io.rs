@@ -88,6 +88,7 @@ pub(crate) fn read_bytes_at(
 pub(crate) fn read_bounded(
     path: &Path,
     maximum: u64,
+    kind: &str,
     governor: &DeviceIoGovernor,
     context: IoContext,
 ) -> Result<Vec<u8>> {
@@ -96,21 +97,23 @@ pub(crate) fn read_bounded(
         .map_err(map_governed)?
         .len();
     if length > maximum {
-        return Err(corrupt("replication manifest exceeds the configured limit"));
+        return Err(corrupt(format!(
+            "replication {kind} exceeds the configured limit"
+        )));
     }
     let length = usize::try_from(length)
-        .map_err(|_| corrupt("replication manifest exceeds the address space"))?;
+        .map_err(|_| corrupt(format!("replication {kind} exceeds the address space")))?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(length)
-        .map_err(|_| corrupt("replication manifest allocation failed"))?;
+        .map_err(|_| corrupt(format!("replication {kind} allocation failed")))?;
     bytes.resize(length, 0);
     read_exact(&mut file, &mut bytes, governor, context).map_err(map_governed)?;
     let mut extra = [0u8; 1];
     let mut reader = GovernedReader::new(file, governor.clone(), context);
     let read = reader.read(&mut extra).map_err(io_error)?;
     if read != 0 {
-        return Err(corrupt("replication manifest grew while being read"));
+        return Err(corrupt(format!("replication {kind} grew while being read")));
     }
     Ok(bytes)
 }
@@ -150,6 +153,50 @@ pub(crate) fn rename_no_replace(
             Err(value) => Err(io_error(std::io::Error::from_raw_os_error(
                 value.raw_os_error(),
             ))),
+        }
+    })
+}
+
+pub(crate) fn rename_replace(
+    source: &Path,
+    target: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    metadata_operation(governor, context, || fs::rename(source, target)).map_err(map_governed)
+}
+
+pub(crate) fn remove_file(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    metadata_operation(governor, context, || fs::remove_file(path)).map_err(map_governed)
+}
+
+pub(crate) fn path_exists(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<bool> {
+    metadata_result_operation(governor, context, || match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(value) => Err(io_error(value)),
+    })
+}
+
+pub(crate) fn require_real_directory(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    metadata_result_operation(governor, context, || {
+        let metadata = fs::symlink_metadata(path).map_err(io_error)?;
+        if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() {
+            Ok(())
+        } else {
+            Err(corrupt("replication path is not a real directory"))
         }
     })
 }

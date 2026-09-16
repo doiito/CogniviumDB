@@ -33,7 +33,7 @@
 协议crate的5个单元测试覆盖确定性摘要、字段绑定、连续多包、重复包、gap/overlap、摘要链、错source/lineage/seed、
 term升降、精确term transition，以及页序号/覆盖/offset/长度/record count/payload digest篡改。
 
-本地存储crate的13个测试覆盖canonical record bytes与解码、流式发布/重开/读取/完整校验、重复发布、两个并发publisher、
+本地存储crate当前17个测试覆盖canonical record bytes与解码、流式发布/重开/读取/完整校验、重复发布、两个并发publisher、
 CRC与payload篡改、缺页中止清理、容量拒绝、manifest和inventory硬上限、提交缺口。测试工作区位于仓库所在持久文件系统，
 不以`/tmp`或tmpfs结果充当磁盘证据。实现提交`ace9c652325b5b4bbfc928000569e49564fa744d`通过全workspace/all-features测试、
 workspace/all-targets/all-features strict Clippy、全workspace/all-targets/all-features production build、格式、正式文档和架构门禁。
@@ -86,9 +86,20 @@ staging，同时增量计算payload BLAKE3；只有WAL调用方提供的精确�
 ADR-0212先交付provider-neutral `ReplicationSourceState`：初始化将seed head/digest固定为链根；batch推进复用完整package校验，并严格
 约束lineage/source/term/seed、`head+1`和previous digest；重复最后一包不增加revision。显式term transition必须精确fence当前
 source/term/head/digest/seed，新term严格增加且不改变package链。domain-separated canonical digest覆盖seed digest、当前source/term、
-exported head、last package digest和revision。2个新增测试覆盖连续两包、重复幂等、内部状态篡改、五类package分叉及term transition重放拒绝。
-该层不执行文件I/O，也不声称状态已经跨进程耐久。
+exported head、last package digest和revision。3个新增测试覆盖连续两包、重复幂等、内部状态篡改、五类package分叉、term transition重放拒绝及revision溢出。
+纯状态机另有revision溢出失败原子性测试，确认head、digest、source和term均不发生部分修改。
 
-已完成协议API、来源纯状态机、Raw v1 package codec、本地不可变spool、单遍Raw导出器和底层固定WAL范围访问器，但不声称已经完成Engine canonical package导出、跨进程断点状态、离线generation安装、
+`replication-local`随后交付独立`LocalSourceControl`：有界`SOURCE.json` envelope以source canonical digest自校验，初始化使用固定私有
+`SOURCE.init`、file sync、no-replace安装及directory sync；更新使用固定`SOURCE.next`、原子replace和directory sync。固定临时名避免
+崩溃残留无界增长，且没有最终authority时绝不把temporary提升为已配置。文件metadata、读写、sync与容量观察/准入均进入caller-owned
+device governor。source state常驻内存由不可复制reservation绑定到共享handle；旧handle仍存活时旧额度不会伪装释放，更新需要同时容纳
+旧/新状态。replace后的directory sync失败会fence当前runtime并要求reopen，不允许以内存旧状态回退磁盘新状态。
+
+控制存储只通过公开`reconcile`推进package head：先验证state已引用的最后package仍存在，再从本地spool逐包执行manifest、payload、页CRC、
+record framing及BLAKE3完整校验，连续性失败不跳过未来包。新增4个本地控制测试覆盖初始化/推进/term/reopen、旧handle内存生命周期、少1 B
+内存与容量前置拒绝、冲突seed、状态digest篡改、无authority临时清理、已发布包补记、重复对账及未来gap拒绝。进程退出与每个sync边界的
+注入矩阵尚未完成，因此不把当前结果表述为控制存储的最终故障认证。
+
+已完成协议API、来源状态机与本地耐久控制存储、Raw v1 package codec、本地不可变spool、单遍Raw导出器和底层固定WAL范围访问器，但不声称已经完成Engine canonical package导出、全故障点跨进程认证、离线generation安装、
 HTTP/CLI或E2E。压缩、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、持久介质、CPU与wall组合门禁证明收益后才可启用。
 高可用需求继续保持Partial；下一步接入固定WAL范围源并实现receiver的离线generation installer。

@@ -92,12 +92,13 @@ impl ReplicationSourceState {
     pub fn install(&mut self, batch: &ReplicationBatch) -> Result<BatchAdmission> {
         let admission = self.admit(batch)?;
         if admission == BatchAdmission::Install {
-            self.exported_head = batch.last_commit_seq;
-            self.last_package_digest = batch.package_digest.clone();
-            self.revision = self
+            let next_revision = self
                 .revision
                 .checked_add(1)
                 .ok_or_else(|| invalid("replication source revision overflows"))?;
+            self.exported_head = batch.last_commit_seq;
+            self.last_package_digest = batch.package_digest.clone();
+            self.revision = next_revision;
         }
         Ok(admission)
     }

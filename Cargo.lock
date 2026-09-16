@@ -657,6 +657,7 @@ dependencies = [
  "cognivium-replication-api",
  "cognivium-resource-governor",
  "rustix",
+ "serde",
  "serde_json",
  "tempfile",
  "uuid",

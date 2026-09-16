@@ -84,6 +84,35 @@ fn source_state_rejects_forks_and_requires_exact_term_transition() {
     assert!(state.advance_term(&transition).is_err());
 }
 
+#[test]
+fn source_state_revision_overflow_is_failure_atomic() {
+    let mut state = ReplicationSourceState::from_seed(seed()).unwrap();
+    state.revision = u64::MAX;
+    let before = state.clone();
+    let package = batch_for_source(&state, 11, 11);
+    assert_eq!(
+        state.install(&package).unwrap_err().code,
+        "INVALID_REPLICATION"
+    );
+    assert_eq!(state, before);
+
+    let transition = ReplicationTermTransition {
+        lineage_id: state.seed.lineage_id.clone(),
+        previous_source_id: state.source_id.clone(),
+        next_source_id: SourceId::parse("primary-overflow").unwrap(),
+        previous_term: state.term,
+        next_term: state.term + 1,
+        installed_head: state.exported_head,
+        last_package_digest: state.last_package_digest.clone(),
+        seed_digest: state.seed.canonical_digest(),
+    };
+    assert_eq!(
+        state.advance_term(&transition).unwrap_err().code,
+        "INVALID_REPLICATION"
+    );
+    assert_eq!(state, before);
+}
+
 fn batch_for_source(state: &ReplicationSourceState, first: u64, last: u64) -> ReplicationBatch {
     let records = last - first + 1;
     let payload = vec![0x5a; records as usize];
