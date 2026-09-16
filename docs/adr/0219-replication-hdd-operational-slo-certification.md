@@ -45,6 +45,32 @@ cache控制器尚未实现，因此当前环境没有可供该入口认证的真
 
 执行器通过trait接入cache控制与前台负载，使Linux物理机实现、测试替身和未来平台实现共享证据状态机，但认证只允许策略中列出的生产实现标识。
 
+### 执行器细节设计
+
+执行器是显式`hdd-benchmark`构建能力，不进入默认生产依赖图。它分为三个小模块，禁止在集成测试文件中重新实现业务逻辑：
+
+- `hdd_benchmark::cache`：`CacheController`SPI及warm/cold生产实现，只负责计时区间外的cache准备和收据；
+- `hdd_benchmark::foreground`：`ForegroundWorkload`SPI、单worker生命周期与query/checkpoint真实数据库实现；
+- `hdd_benchmark::scenario`：组合选择清单、cache、前台负载和六arm执行内核，只它可以生成场景报告。
+
+`CacheController::prepare`接收排序、去重、不可变的规范文件清单和预期长度/摘要，返回controller ID、单调序号、已处理bytes、
+准备前后leaf sector计数、boot ID摘要和完整性摘要。所有文件必须是同一被测根下的普通非symlink文件，打开后通过metadata再校验路径替换。
+warm使用固定大小受治buffer顺序读并校验摘要。cold先对持有的目标文件执行写回和文件系统sync，关闭全部目标FD，再由独占Linux宿主控制器执行一次
+全局page-cache驱逐。cold实现必须同时持有显式opt-in token、进程级独占锁和宿主独占声明；缺权限、容器、锁冲突、boot ID变化、拓扑变化、
+`syncfs`或驱逐失败均在计时前终止。不允许自动提权，不允许回退到`fadvise`或大文件冲刷并仍声称cold。
+
+`ForegroundWorkload::start`只能创建一个worker；worker必须在ready barrier确认数据库、oracle和首个操作已准备后，复制arm才开始计时。
+`finish`发出stop，等待worker完整收尾并返回有界逐操作延迟、操作数、错误、deadline miss、工作量收据及顺序敏感的正确性摘要。
+worker panic、超时、零进展、结果不一致或收尾失败使整个sample无效并保留workspace。`Drop`只做有界取消，不伪造成功收据。
+
+query fixture使用受治写入路径生成明显大于应用cache预算的固定数据集，然后checkpoint并重开。一个迭代严格串行运行点查、短范围和payload回读三类
+真实query，完整消费结果并将结果数、稳定行摘要、snapshot和访问计数编入oracle。checkpoint fixture在每轮先通过正常事务API写入固定批次，
+再调用真实`Database::checkpoint`；收据绑定commit范围、WAL head、checkpoint generation/manifest摘要、物理字节差分和耗时。stop后drop句柄、重开数据库并
+核对最终head与所有写入的确定性摘要。两种fixture与复制root必须位于同一leaf集合，但namespace不得重叠。
+
+场景组合器的固定顺序为：校验选择清单与fixture→cache准备→启动前台并等待ready→运行单一复制arm→停止并验证前台→采集进程/线程/块设备差分
+→写入sample。不论中间何处失败，都不写入`scenario_completed`报告；只允许单独的create-new拒绝诊断文件。
+
 ## 候选选择清单
 
 运行场景开始前，从已经通过的双原生基础聚合生成create-new选择清单。清单至少绑定：
