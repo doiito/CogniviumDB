@@ -25,13 +25,6 @@ pub(super) struct WalApplyReceipt {
 
 /// Appends a frozen package plan only to an externally locked private database.
 /// The caller owns namespace isolation; this function never publishes a generation.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "called by the generation installer integration step"
-    )
-)]
 #[expect(
     clippy::too_many_arguments,
     reason = "capability-style I/O and memory dependencies are intentionally explicit"
@@ -161,7 +154,8 @@ fn apply_package(
                     "replication page record differs from the frozen WAL sequence",
                 ));
             }
-            if let Err(error) = wal.append_canonical_payload(commit_seq, payload, canonical_buffer)
+            if let Err(error) =
+                wal.append_canonical_payload_deferred(commit_seq, payload, canonical_buffer)
             {
                 callback_error = Some(error);
                 return Err(StableError::new(

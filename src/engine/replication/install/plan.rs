@@ -19,6 +19,7 @@ pub struct ReplicationInstallConfig {
     pub maximum_decoded_bytes: u64,
     pub plan_memory_hard_bytes: usize,
     pub apply_memory_hard_bytes: usize,
+    pub generation_growth_reserve_bytes: u64,
 }
 
 impl Default for ReplicationInstallConfig {
@@ -31,6 +32,7 @@ impl Default for ReplicationInstallConfig {
             maximum_decoded_bytes: 512 * 1024 * 1024 * 1024,
             plan_memory_hard_bytes: 256 * 1024 * 1024,
             apply_memory_hard_bytes: 256 * 1024 * 1024,
+            generation_growth_reserve_bytes: 8 * 1024 * 1024 * 1024,
         }
     }
 }
@@ -53,6 +55,7 @@ impl ReplicationInstallConfig {
             || self.maximum_decoded_bytes == 0
             || self.plan_memory_hard_bytes == 0
             || self.apply_memory_hard_bytes == 0
+            || self.generation_growth_reserve_bytes == 0
         {
             return Err(StableError::new(
                 "REPLICATION_INSTALL_CONFIG",
@@ -85,13 +88,6 @@ pub(super) struct FrozenInstallPlan {
     _memory: MemoryReservation,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "consumed by the next private WAL apply integration step"
-    )
-)]
 pub(super) fn freeze(
     source: &dyn PackageSource,
     initial: &ReplicationReceiverState,
@@ -534,6 +530,14 @@ mod tests {
         assert_eq!(
             config.validate(&resources).unwrap_err().code,
             "RESOURCE_GOVERNOR_CONFIG"
+        );
+        let config = ReplicationInstallConfig {
+            generation_growth_reserve_bytes: 0,
+            ..ReplicationInstallConfig::default()
+        };
+        assert_eq!(
+            config.validate(&resources).unwrap_err().code,
+            "REPLICATION_INSTALL_CONFIG"
         );
         let config = ReplicationInstallConfig {
             apply_memory_hard_bytes: resources.retained_memory_hard_bytes + 1,

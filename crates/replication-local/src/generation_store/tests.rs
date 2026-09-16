@@ -166,13 +166,27 @@ fn generation_store_clones_current_once_with_readback_and_capacity_lifetime() {
     let manifest = manifest_for(&initial, None, state);
     let installed = store.publish(initial, &manifest).unwrap();
 
-    let mut staging = store.begin_staging().unwrap();
+    let staging_before = fs::read_dir(&store.staging).unwrap().count();
+    assert_eq!(
+        store
+            .begin_clone_staging(&installed, u64::MAX)
+            .unwrap_err()
+            .code,
+        "REPLICATION_CAPACITY_LIMIT"
+    );
+    assert_eq!(
+        fs::read_dir(&store.staging).unwrap().count(),
+        staging_before
+    );
+
+    let mut staging = store.begin_clone_staging(&installed, 4096).unwrap();
     assert!(!staging.database_path().exists());
     let receipt = store
-        .clone_current_database(&mut staging, &installed)
+        .clone_current_database_with_growth(&mut staging, &installed, 4096)
         .unwrap();
     assert_eq!((receipt.files, receipt.bytes), (1, 15));
     assert!(receipt.directories >= 1);
+    assert_eq!(receipt.growth_reserve_bytes, 4096);
     assert_eq!(
         fs::read(staging.database_path().join("FORMAT")).unwrap(),
         b"physical-format"

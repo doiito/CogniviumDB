@@ -32,6 +32,17 @@ pub(crate) fn generation_clone_upper_bound(
     files.checked_add(directories).ok_or_else(capacity_overflow)
 }
 
+pub(crate) fn generation_clone_with_growth_upper_bound(
+    file_bytes: impl IntoIterator<Item = u64>,
+    directories: usize,
+    growth_reserve_bytes: u64,
+    unit: u64,
+) -> Result<u64> {
+    generation_clone_upper_bound(file_bytes, directories, unit)?
+        .checked_add(round_up(growth_reserve_bytes, unit)?)
+        .ok_or_else(capacity_overflow)
+}
+
 fn round_up(bytes: u64, unit: u64) -> Result<u64> {
     if unit == 0 {
         return Err(error(

@@ -138,9 +138,9 @@ crates/replication-local/
 └── package_reader.rs       # bounded verified page/frame visitor
 
 src/engine/replication/install/
-├── mod.rs                  # public stopped-installer request/receipt
+├── mod.rs                  # public stopped-installer request/receipt and SPI
+├── advance.rs              # root lease, clone/apply/recover/publish orchestration
 ├── plan.rs                 # frozen package/resource plan
-├── clone.rs                # Engine物理视图与本地clone适配
 ├── wal_apply.rs            # canonical DurableRecord/WAL adapter
 └── verify.rs               # normal recovery, physical view and head proof
 ```
@@ -151,6 +151,8 @@ src/engine/replication/install/
 ### 7. HDD、压缩与跨架构门禁
 
 首版安装按物理路径顺序执行单次generation复制、顺序package读取和顺序WAL追加，默认queue depth 1，避免同一HDD上的并发随机寻道。
+普通事务WAL继续逐frame同步；隔离staging使用显式deferred-sync入口，跨segment轮转仍同步被封存文件，最后一次sync成功且完整恢复验证后才允许发布，
+从而把HDD稳定写屏障从逐record降到逐segment加最终屏障，任一失败则丢弃整个私有namespace。
 恢复阶段已有随机读取必须单独计量。package压缩只通过版本化codec registry；解压前预准入encoded/decoded/session上限。CRC复用共通runtime，
 x86-64与ARM64硬件路径必须与portable结果逐字节一致。
 

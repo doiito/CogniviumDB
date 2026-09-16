@@ -114,13 +114,13 @@ previous digest链、无新提交、重启续传、相同seed幂等、陈旧seed
 
 ## 未完成
 
-已完成协议API、来源状态机、本地耐久控制存储、Raw v1 package codec、本地不可变spool、单遍Raw导出器、底层固定WAL范围访问器和
-Engine canonical package来源导出。仍未完成全故障点跨进程认证、网络/HTTP/CLI分发、receiver离线generation安装与在线切换、package
-确认回收、promotion/failover fencing执行和复制E2E。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
+已完成协议API、来源状态机、本地耐久控制存储、Raw v1 package codec、本地不可变spool、单遍Raw导出器、底层固定WAL范围访问器、
+Engine canonical package来源导出，以及receiver停服generation安装E2E。仍未完成全故障点跨进程认证、网络/HTTP/CLI分发、在线切换、package
+确认回收、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
 buffer额度不能冒充完整进程峰值上限。压缩、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、持久介质、CPU与wall组合门禁证明收益后
 才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
-[ADR-0213](adr/0213-offline-replica-generation-installer.md)；其中generation store已经落地，但完整installer及其故障/性能证据仍待后续门禁，
-不能把设计状态表述为已交付。
+[ADR-0213](adr/0213-offline-replica-generation-installer.md)；installer功能路径已经落地，但完整故障注入矩阵、物理HDD规模报告及原生ARM64证据
+仍是硬门禁，不能把停服异步复制表述为自动高可用。
 
 ADR-0213的receiver authority基础已经开始实现：`ReplicationReceiverState`拆为独立协议模块，新增内部一致性验证、单调revision及覆盖
 seed/source/term/head/last digest/revision的domain-separated canonical digest；batch安装与term推进在revision溢出时保持失败原子性。
@@ -138,8 +138,8 @@ generation store现已按模块拆成根控制、锁、目录盘点及测试：`
 BLAKE3、解析`RECEIVER.json`并与manifest receiver逐字段相等，拒绝遗漏、额外文件、符号链接、特殊文件和路径替换。全部成员与目录逐层
 sync后，以no-replace安装不可变generation，再将有界固定格式的`REPLICA-CURRENT.next`同步并原子replace；replace后根目录sync失败会
 fence实例。重开只删除未发布的私有staging和`.next`，不按最大head猜测活动代，也不自动激活孤儿generation。持久工作区定向测试覆盖
-两代推进、幂等重发、重开、并发占用、私有残留、错误父代、额外成员、符号链接及数据篡改；本地层共26项通过。Engine package apply、
-database head五向验证和逐故障点独立进程退出矩阵仍待实现。
+两代推进、幂等重发、重开、并发占用、私有残留、错误父代、额外成员、符号链接、数据篡改、clone读回及容量少1 B在staging创建前拒绝；
+本地层共27项通过。逐故障点独立进程退出矩阵仍待实现。
 
 Engine现提供显式受管seed与服务入口。seed入口要求最终配置为`ReadOnlyReplica`，在创建受管根前先强验证输入备份及其精确Manifest摘要，
 随后用同设备governor在尚不存在的私有`database/`执行单次复制、写后回读、正常生产配置恢复和完整`Database::verify`，最后把备份清单、
@@ -155,9 +155,17 @@ Engine现提供显式受管seed与服务入口。seed入口要求最终配置为
 
 同层再增加provider-neutral Raw package visitor：在读取source前按最大encoded page取得父内存额度，复用单页buffer，逐页复验descriptor、
 CRC与Raw frame，逐record检查deadline并流式交付borrowed payload，最后交叉证明record count、encoded bytes和完整payload BLAKE3。callback
-错误身份不被包装，少1 B内存拒绝不泄漏额度。本地层定向测试增至22项；该visitor尚未解释或写入Engine `DurableRecord`。
+错误身份不被包装，少1 B内存拒绝不泄漏额度；该visitor不解释Engine `DurableRecord`，只把借用payload交给上层canonical适配器。
 
 Engine WAL适配器已增加私有generation专用的canonical payload入口：先反序列化并核对record format/逻辑commit，再使用共通borrowed
 buffer writer把同一record重新canonical编码到逐字节比较sink；只有输入没有空白、字段表达或字节差异时才把原payload交给WAL append。
-测试证明非canonical pretty JSON和逻辑/物理序号不一致都不会推进WAL head，成功路径恢复出同一record。该入口尚待generation installer
-调用，当前以显式dead-code expectation标记，不能通过普通业务API访问，也不能据此宣称package安装已交付。
+测试证明非canonical pretty JSON和逻辑/物理序号不一致都不会推进WAL head，成功路径恢复出同一record。安装器现使用隔离namespace专用的
+deferred-sync路径：普通事务仍逐frame同步，离线追加只在segment轮转和最终完成时同步；最终sync、正常数据库恢复、完整verify及provider权威
+物理视图逐文件哈希全部成功后才可发布。
+
+安装主流程现持有根独占lease，先以existing-only/no-write锁验证CURRENT逻辑head，再冻结完整package列表、最终receiver、累计工作量与
+跨架构golden计划摘要。计划内存和执行内存分别受父池硬上限；最大encoded页与最大decoded页在首个磁盘写入前一次性预留。WAL和恢复增长使用
+显式`generation_growth_reserve_bytes`，其最低WAL边界在staging前验证；本地clone容量permit在创建私有namespace前取得并持有到发布。
+恢复后的文件集合复用正常备份的WAL/storage/index/retention/replication provider清单，不扫描目录吸收未知文件，并重新读取每个成员的长度与
+BLAKE3。持久工作区E2E证明head 1经两个package推进到head 3、旧代保留、新代查询/verify、活动服务排斥installer以及重复目标幂等不复制。
+安装模块10项定向测试还覆盖断链、缺包、目标落在package内部、无进展source、deadline、非canonical record、错误WAL起点及内存少1 B。

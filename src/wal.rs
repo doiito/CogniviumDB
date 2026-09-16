@@ -171,6 +171,7 @@ impl Wal {
     /// Offline replication only: validate that `payload` is the exact
     /// canonical encoding of one durable record before appending those same
     /// bytes. Normal mutations must continue through the Engine commit path.
+    #[cfg(test)]
     pub(crate) fn append_canonical_payload(
         &mut self,
         commit_seq: u64,
@@ -178,34 +179,24 @@ impl Wal {
         canonical_buffer: &mut [u8],
     ) -> Result<()> {
         self.health().ensure_healthy().map_err(map_error)?;
-        if canonical_buffer.is_empty() {
-            return Err(Error::InvalidInput(
-                "canonical WAL comparison buffer must be nonempty".into(),
-            ));
-        }
-        let record: DurableRecord =
-            serde_json::from_slice(payload).map_err(|error| Error::Corruption {
-                offset: 0,
-                reason: format!("replication package has an invalid durable record: {error}"),
-            })?;
-        if record.commit_seq() != commit_seq || record.format_version() != 1 {
-            return Err(Error::Corruption {
-                offset: 0,
-                reason: "replication durable record sequence or format differs".into(),
-            });
-        }
-        let comparator = CanonicalComparator::new(payload);
-        let mut writer = BorrowedBufWriter::new(comparator, canonical_buffer).map_err(Error::Io)?;
-        serde_json::to_writer(&mut writer, &record).map_err(|error| Error::Corruption {
-            offset: 0,
-            reason: format!("replication durable record is not canonical: {error}"),
-        })?;
-        let comparator = writer.finish().map_err(|error| Error::Corruption {
-            offset: 0,
-            reason: format!("replication durable record comparison failed: {error}"),
-        })?;
-        comparator.finish()?;
+        validate_canonical_payload(commit_seq, payload, canonical_buffer)?;
         self.inner.append(commit_seq, payload).map_err(map_error)
+    }
+
+    /// Same byte-for-byte validation as `append_canonical_payload`, with
+    /// durability deferred to one explicit final `sync`. Only isolated staging
+    /// namespaces may call this path.
+    pub(crate) fn append_canonical_payload_deferred(
+        &mut self,
+        commit_seq: u64,
+        payload: &[u8],
+        canonical_buffer: &mut [u8],
+    ) -> Result<()> {
+        self.health().ensure_healthy().map_err(map_error)?;
+        validate_canonical_payload(commit_seq, payload, canonical_buffer)?;
+        self.inner
+            .append_offline_deferred(commit_seq, payload)
+            .map_err(map_error)
     }
 
     pub fn sync(&self) -> Result<()> {
@@ -281,6 +272,40 @@ impl Wal {
         files.push(current);
         Ok(files)
     }
+}
+
+fn validate_canonical_payload(
+    commit_seq: u64,
+    payload: &[u8],
+    canonical_buffer: &mut [u8],
+) -> Result<()> {
+    if canonical_buffer.is_empty() {
+        return Err(Error::InvalidInput(
+            "canonical WAL comparison buffer must be nonempty".into(),
+        ));
+    }
+    let record: DurableRecord =
+        serde_json::from_slice(payload).map_err(|error| Error::Corruption {
+            offset: 0,
+            reason: format!("replication package has an invalid durable record: {error}"),
+        })?;
+    if record.commit_seq() != commit_seq || record.format_version() != 1 {
+        return Err(Error::Corruption {
+            offset: 0,
+            reason: "replication durable record sequence or format differs".into(),
+        });
+    }
+    let comparator = CanonicalComparator::new(payload);
+    let mut writer = BorrowedBufWriter::new(comparator, canonical_buffer).map_err(Error::Io)?;
+    serde_json::to_writer(&mut writer, &record).map_err(|error| Error::Corruption {
+        offset: 0,
+        reason: format!("replication durable record is not canonical: {error}"),
+    })?;
+    let comparator = writer.finish().map_err(|error| Error::Corruption {
+        offset: 0,
+        reason: format!("replication durable record comparison failed: {error}"),
+    })?;
+    comparator.finish()
 }
 
 #[derive(Debug)]

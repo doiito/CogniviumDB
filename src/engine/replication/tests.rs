@@ -333,3 +333,135 @@ fn managed_replica_seed_rejects_mode_and_corruption_before_root_mutation() {
     ));
     assert!(!replica_root.exists());
 }
+
+#[test]
+fn managed_replica_installs_packages_as_one_verified_generation_and_is_idempotent() {
+    let source_root = persistent_directory();
+    let backup_parent = persistent_directory();
+    let backup = backup_parent.path().join("managed-install-seed");
+    let source = Database::open(DatabaseConfig::new(source_root.path())).unwrap();
+    source
+        .ingest("tenant-install", "seed", super::super::tests::input())
+        .unwrap();
+    source.backup(&backup).unwrap();
+    let source_request = ReplicationSourceEnableRequest {
+        backup_directory: backup.clone(),
+        lineage_id: LineageId::parse("managed-install-lineage").unwrap(),
+        source_id: SourceId::parse("managed-install-source").unwrap(),
+        term: 1,
+    };
+    source.enable_replication_source(source_request).unwrap();
+    source
+        .ingest("tenant-install", "next-2", super::super::tests::input())
+        .unwrap();
+    source
+        .export_replication_package(export_through(Some(2)), deadline())
+        .unwrap()
+        .unwrap();
+    source
+        .ingest("tenant-install", "next-3", super::super::tests::input())
+        .unwrap();
+    source
+        .export_replication_package(export_through(None), deadline())
+        .unwrap()
+        .unwrap();
+
+    let replica_parent = persistent_directory();
+    let replica_root = replica_parent.path().join("managed-install-replica");
+    let mut replica_config = DatabaseConfig::new(&replica_root);
+    replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let seed = Database::initialize_managed_replica(
+        replica_config.clone(),
+        ManagedReplicaSeedRequest {
+            backup_directory: backup,
+            lineage_id: LineageId::parse("managed-install-lineage").unwrap(),
+            source_id: SourceId::parse("managed-install-source").unwrap(),
+            term: 1,
+        },
+    )
+    .unwrap();
+    let package_io =
+        DeviceIoGovernor::new(cognivium_resource_governor::IoGovernorConfig::default()).unwrap();
+    let packages = cognivium_replication_local::LocalPackageStore::open(
+        source_root.path().join(REPLICATION_DIRECTORY),
+        package_io,
+        replica_config.replication,
+    )
+    .unwrap();
+
+    let mut insufficient = replica_config.clone();
+    insufficient
+        .replication_install
+        .generation_growth_reserve_bytes = 1;
+    assert!(matches!(
+        Database::install_managed_replica(
+            insufficient,
+            ManagedReplicaInstallRequest {
+                source: &packages,
+                target_head: 3,
+                deadline: deadline(),
+            },
+        ),
+        Err(Error::Backpressure { ref code, .. }) if code == "REPLICA_GENERATION_GROWTH"
+    ));
+    assert_eq!(
+        std::fs::read_dir(replica_root.join("staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+
+    let installed = Database::install_managed_replica(
+        replica_config.clone(),
+        ManagedReplicaInstallRequest {
+            source: &packages,
+            target_head: 3,
+            deadline: deadline(),
+        },
+    )
+    .unwrap();
+    assert_eq!(installed.previous_head, 1);
+    assert_eq!(installed.installed_head, 3);
+    assert_eq!(installed.packages, 2);
+    assert_eq!(installed.records, 2);
+    assert!(installed.cloned_files > 0);
+    assert!(installed.cloned_bytes > 0);
+    assert_ne!(installed.generation_digest, seed.generation_digest);
+
+    let replica = Database::open_managed_replica(replica_config.clone()).unwrap();
+    assert_eq!(replica.verify().unwrap().commit_seq, 3);
+    assert_eq!(
+        replica
+            .current_claims("tenant-install", 3, None, 10)
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(matches!(
+        Database::install_managed_replica(
+            replica_config.clone(),
+            ManagedReplicaInstallRequest {
+                source: &packages,
+                target_head: 3,
+                deadline: deadline(),
+            },
+        ),
+        Err(Error::AlreadyOpen(_))
+    ));
+    drop(replica);
+
+    let repeated = Database::install_managed_replica(
+        replica_config,
+        ManagedReplicaInstallRequest {
+            source: &packages,
+            target_head: 3,
+            deadline: deadline(),
+        },
+    )
+    .unwrap();
+    assert_eq!(repeated.generation_digest, installed.generation_digest);
+    assert_eq!(repeated.generation_name, installed.generation_name);
+    assert_eq!(repeated.packages, 0);
+    assert_eq!(repeated.cloned_files, 0);
+    drop(source);
+}

@@ -180,6 +180,12 @@ impl BackupPlan {
         self.sources.insert(relative, source);
         Ok(())
     }
+
+    /// Authoritative, canonical-order source inventory. Consumers may verify
+    /// or bind the pinned snapshot but cannot mutate its membership.
+    pub fn sources(&self) -> &BTreeMap<String, BackupSource> {
+        &self.sources
+    }
 }
 
 pub(crate) fn validate_name(name: &str, limits: &BackupLimits) -> Result<()> {

@@ -9,6 +9,18 @@ use cognivium_resource_governor::{
 
 impl SegmentedWal {
     pub fn append(&mut self, commit_seq: u64, payload: &[u8]) -> Result<()> {
+        self.append_inner(commit_seq, payload, true)
+    }
+
+    /// Private-namespace bulk loading only. Frames become recoverable in memory
+    /// immediately but are not durable until `sync` or a segment rotation.
+    /// The caller must discard the entire namespace on any failure.
+    #[doc(hidden)]
+    pub fn append_offline_deferred(&mut self, commit_seq: u64, payload: &[u8]) -> Result<()> {
+        self.append_inner(commit_seq, payload, false)
+    }
+
+    fn append_inner(&mut self, commit_seq: u64, payload: &[u8], sync_frame: bool) -> Result<()> {
         self.health.ensure_healthy()?;
         let expected = recovery::next_head(self.last_seq)?;
         if commit_seq != expected {
@@ -72,10 +84,12 @@ impl SegmentedWal {
                 context,
             )?;
             self.hooks.hit(FaultPoint::FrameWritten)?;
-            attempt.at(PublicationPhase::DataSync);
-            self.hooks.hit(FaultPoint::BeforeDataSync)?;
-            metadata_operation(&self.device_io, context, || self.file.sync_data())?;
-            self.hooks.hit(FaultPoint::DataSynced)?;
+            if sync_frame {
+                attempt.at(PublicationPhase::DataSync);
+                self.hooks.hit(FaultPoint::BeforeDataSync)?;
+                metadata_operation(&self.device_io, context, || self.file.sync_data())?;
+                self.hooks.hit(FaultPoint::DataSynced)?;
+            }
             attempt.at(PublicationPhase::MemoryInstall);
             self.hooks.hit(FaultPoint::BeforeInstall)?;
             self.valid_len = next_len;

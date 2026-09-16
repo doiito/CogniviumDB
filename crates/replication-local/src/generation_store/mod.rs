@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cognivium_common::Result;
+use cognivium_common::{Digest, Result};
 use cognivium_resource_governor::{
     DeviceCapacityPermit, DeviceIoGovernor, IoContext, filesystem_capacity,
     stream_io::metadata_result_operation,
@@ -59,6 +59,8 @@ pub struct GenerationStaging {
     database: PathBuf,
     staging_parent: PathBuf,
     _capacity: Option<DeviceCapacityPermit>,
+    clone_source_digest: Option<Digest>,
+    clone_growth_reserve_bytes: Option<u64>,
     installed: bool,
 }
 
@@ -137,6 +139,13 @@ impl LocalGenerationStore {
     }
 
     pub fn begin_staging(&self) -> Result<GenerationStaging> {
+        self.begin_staging_with_capacity(None)
+    }
+
+    fn begin_staging_with_capacity(
+        &self,
+        capacity: Option<DeviceCapacityPermit>,
+    ) -> Result<GenerationStaging> {
         self.require_healthy()?;
         let path = self
             .staging
@@ -147,7 +156,9 @@ impl LocalGenerationStore {
             path,
             database,
             staging_parent: self.staging.clone(),
-            _capacity: None,
+            _capacity: capacity,
+            clone_source_digest: None,
+            clone_growth_reserve_bytes: None,
             installed: false,
         })
     }

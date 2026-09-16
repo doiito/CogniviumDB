@@ -27,8 +27,10 @@ pub use engine::{
     DeletionHoldReleaseRequest, DeletionHoldRequest, DeletionReconcileReceipt,
     DeletionReconcileRequest, DeletionScheduleCandidate, DeletionScheduleCursor,
     DeletionSchedulePage, DeletionSchedulePageRequest, DeletionSweepReceipt, DeletionSweepRequest,
-    ObservationQuarantineConfig, RecoveryConfig, RecoveryStats, ReplicationExportRequest,
-    ReplicationSourceEnableRequest, ReplicationSourceStatus, RetentionRuntimeConfig,
-    RetentionRuntimePhase, RetentionRuntimeSnapshot,
+    ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest, ManagedReplicaSeedReceipt,
+    ManagedReplicaSeedRequest, ObservationQuarantineConfig, PackageSource, RecoveryConfig,
+    RecoveryStats, ReplicationExportRequest, ReplicationInstallConfig,
+    ReplicationInstallPlanSummary, ReplicationSourceEnableRequest, ReplicationSourceStatus,
+    RetentionRuntimeConfig, RetentionRuntimePhase, RetentionRuntimeSnapshot,
 };
 pub use error::{Error, Result};

@@ -200,6 +200,32 @@ fn wal_capacity_competes_with_shared_device_owner_and_retry_releases_exactly() {
 }
 
 #[test]
+fn offline_deferred_append_recovers_across_rotation_after_final_sync() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let config = WalConfig {
+        segment_bytes: 1024,
+        capacity_emergency_reserve_bytes: 1,
+        ..Default::default()
+    };
+    let (mut wal, recovered) =
+        SegmentedWal::open_with_config(directory.path(), config.clone(), OpenMode::InitializeEmpty)
+            .unwrap();
+    assert!(recovered.is_empty());
+    for sequence in 1..=5 {
+        wal.append_offline_deferred(sequence, &vec![u8::try_from(sequence).unwrap(); 600])
+            .unwrap();
+    }
+    assert_eq!(wal.head(), 5);
+    wal.sync().unwrap();
+    drop(wal);
+
+    let inspection = inspect(directory.path(), &config).unwrap();
+    assert_eq!(inspection.recovered_head, 5);
+    assert_eq!(inspection.frames.len(), 5);
+    assert!(inspection.manifest.sealed.len() >= 2);
+}
+
+#[test]
 fn wal_rotation_capacity_includes_manifest_and_metadata_envelope() {
     let directory = tempfile::tempdir().unwrap();
     let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();

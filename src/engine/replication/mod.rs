@@ -22,7 +22,8 @@ mod tests;
 mod wal_export;
 
 pub use install::{
-    ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest, ReplicationInstallConfig,
+    ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest, ManagedReplicaSeedReceipt,
+    ManagedReplicaSeedRequest, PackageSource, ReplicationInstallConfig,
     ReplicationInstallPlanSummary,
 };
 
@@ -98,7 +99,9 @@ impl ReplicationRuntime {
             .map_err(replication_error)?;
         let root = config.data_dir.join(REPLICATION_DIRECTORY);
         let governor = resources.device_io().clone();
-        let source = if source_present(&root, &governor)? {
+        // A read-only replica must not reconcile, clean or republish source
+        // control files embedded in its immutable generation.
+        let source = if config.access_mode.writable() && source_present(&root, &governor)? {
             let packages = LocalPackageStore::open(&root, governor.clone(), config.replication)
                 .map_err(replication_error)?;
             let control = LocalSourceControl::open(

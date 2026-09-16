@@ -192,7 +192,10 @@ fn generation_files_from_backup(
     Ok(files)
 }
 
-fn file_integrity(path: &std::path::Path, governor: &DeviceIoGovernor) -> Result<FileIntegrity> {
+pub(super) fn file_integrity(
+    path: &std::path::Path,
+    governor: &DeviceIoGovernor,
+) -> Result<FileIntegrity> {
     let (file, bytes) = metadata_result_operation(governor, IoContext::maintenance(), || {
         let named = fs::symlink_metadata(path).map_err(replication_io)?;
         if !named.file_type().is_file() || named.file_type().is_symlink() {
