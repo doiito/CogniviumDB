@@ -250,6 +250,24 @@ COGNIVIUM_REPLICATION_HDD_AGGREGATE_REPORT=/evidence/aggregate.json \
 聚合成功表示两个原生物理HDD组件、确定性package矩阵及双向制品消费一致；输出仍保持`production_hdd_certified=false`并列出尚缺的warm/cold、
 query/checkpoint干扰和部署SLO。不得手工删除这些剩余项或将组件通过改名为生产认证。
 
+六类运行场景在两个架构均生成后，将十二份报告按
+`{x86-64,arm64}-{warm,cold}-{idle_qd1,foreground_query_read,checkpoint_write}.json`放入只含这些文件的证据目录，再执行最终聚合：
+
+```bash
+COGNIVIUM_REPLICATION_HDD_X86_64_REPORT=/evidence/x86/component.json \
+COGNIVIUM_REPLICATION_HDD_ARM64_REPORT=/evidence/arm64/component.json \
+COGNIVIUM_REPLICATION_HDD_X86_TO_ARM64_RECEIPT=/evidence/arm64/consumed-x86.json \
+COGNIVIUM_REPLICATION_HDD_ARM64_TO_X86_RECEIPT=/evidence/x86/consumed-arm64.json \
+COGNIVIUM_REPLICATION_HDD_SELECTION=/evidence/selection.json \
+COGNIVIUM_REPLICATION_HDD_OPERATIONAL_REPORT_DIR=/evidence/scenarios \
+COGNIVIUM_REPLICATION_HDD_SLO_POLICY=/evidence/deployment-slo.json \
+COGNIVIUM_REPLICATION_HDD_PRODUCTION_REPORT=/evidence/production-certification.json \
+./scripts/certify-replication-production-hdd.sh
+```
+
+全部输入和目录必须为绝对、非symlink路径，输出必须不存在且位于场景目录外。该命令不会生成或补写缺失场景；任一报告、身份、矩阵、cache收据、正确性收据或SLO
+不满足时失败关闭或生成明确的SLO拒绝状态。
+
 跨架构制品必须先在producer的持久盘新路径生成，再把fixture目录和control原样复制到另一架构：
 
 ```bash

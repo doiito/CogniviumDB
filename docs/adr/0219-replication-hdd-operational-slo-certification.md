@@ -6,8 +6,9 @@
 
 实现状态：第1实现步已新增独立`replication_hdd_operational`契约模块。它有界读取非symlink的选择清单、场景报告与SLO策略，严格验证两个架构的
 12份报告、每报告36个current/candidate×三熵×六arm case、每case至少30个有序样本、精确选择配置、共同逻辑package矩阵、架构内设备拓扑、
-cache/前台/恢复守恒及空拒绝数组。求值按每case最坏P95/P99和逐样本配对回归执行，输出每条actual/limit/direction；即使运行SLO全部通过，
-本阶段输出仍固定`production_hdd_certified=false`，等待与基础组件及双向互换回执最终合并。真实query/checkpoint执行器与cache控制器尚未实现。
+cache/前台/恢复守恒及空拒绝数组。求值按每case最坏P95/P99和逐样本配对回归执行，输出每条actual/limit/direction。最终聚合入口要求基础组件、
+双向互换、选择清单、规范命名且无额外文件的12报告目录及SLO策略同时通过，才生成`production_hdd_certified=true`；SLO失败保留逐项拒绝。
+真实query/checkpoint执行器与cache控制器尚未实现，因此当前环境没有可供该入口认证的真实场景报告。
 
 ## 决策
 

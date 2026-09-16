@@ -105,6 +105,7 @@ struct SelectionWire {
 pub struct SelectionEvidence {
     source_revision: String,
     digest: String,
+    base_package_matrix_digest: String,
     current: CandidateConfiguration,
     candidate: CandidateConfiguration,
     samples_per_case: usize,
@@ -166,12 +167,25 @@ struct OperationalCase {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct NativeArchitecture {
+    native: bool,
+    normalized_target: String,
+    normalized_kernel: String,
+    normalized_rust_host: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct OperationalWire {
     schema_version: u16,
     gate: String,
     status: String,
+    evidence_class: String,
     source_revision: String,
+    source_dirty: bool,
     architecture: String,
+    native_architecture: NativeArchitecture,
+    host_exclusive: bool,
     selection_digest: String,
     topology_digest: String,
     logical_package_matrix_digest: String,
@@ -229,6 +243,7 @@ pub fn read_selection(path: &Path) -> io::Result<SelectionEvidence> {
     Ok(SelectionEvidence {
         source_revision: wire.source_revision.clone(),
         digest,
+        base_package_matrix_digest: wire.base_package_matrix_digest,
         current: wire.current,
         candidate: wire.candidate,
         samples_per_case: wire.samples_per_case,
@@ -283,6 +298,47 @@ pub fn evaluate_operational_slo(
     }))
 }
 
+pub fn finalize_production_hdd_certification(
+    mut base: Value,
+    selection: &SelectionEvidence,
+    reports: &[OperationalEvidence],
+    policy: &SloPolicy,
+) -> io::Result<Value> {
+    let expected_remaining = json!([
+        "separate controlled warm and cold cache reports",
+        "idle QD1, foreground query-read and checkpoint-write interference reports",
+        "configured deployment SLO threshold evaluation"
+    ]);
+    if base["schema_version"] != 1
+        || base["gate"] != "replication_resumable_hdd_dual_native"
+        || base["status"] != "dual_native_component_passed"
+        || base["production_hdd_certified"] != false
+        || base["artifact_interchange"]["status"] != "bidirectional_consumption_passed"
+        || base["source_revision"] != selection.source_revision
+        || base["package_matrix_digest"] != selection.base_package_matrix_digest
+        || base["remaining_gates"] != expected_remaining
+    {
+        return Err(invalid(
+            "base aggregate is incomplete or differs from the selection manifest",
+        ));
+    }
+    let operational = evaluate_operational_slo(selection, reports, policy)?;
+    let passed = operational["operational_slo_passed"] == true;
+    base["operational_slo"] = operational;
+    base["production_hdd_certified"] = json!(passed);
+    base["status"] = json!(if passed {
+        "production_hdd_certified"
+    } else {
+        "operational_slo_rejected"
+    });
+    base["remaining_gates"] = if passed {
+        json!([])
+    } else {
+        json!(["configured deployment SLO threshold evaluation"])
+    };
+    Ok(base)
+}
+
 fn validate_selection(wire: &SelectionWire) -> io::Result<()> {
     if wire.schema_version != 1
         || wire.gate != "replication_hdd_candidate_selection"
@@ -322,6 +378,9 @@ fn validate_operational(wire: &OperationalWire) -> io::Result<()> {
     if wire.schema_version != 1
         || wire.gate != "replication_hdd_operational_scenario"
         || wire.status != "scenario_completed"
+        || wire.evidence_class != "native_physical_hdd_operational"
+        || wire.source_dirty
+        || !wire.host_exclusive
         || !wire.physical_rejections.is_empty()
         || !wire.platform_rejections.is_empty()
         || !wire.correctness_rejections.is_empty()
@@ -332,6 +391,15 @@ fn validate_operational(wire: &OperationalWire) -> io::Result<()> {
     }
     validate_revision(&wire.source_revision)?;
     validate_architecture(&wire.architecture)?;
+    if !wire.native_architecture.native
+        || wire.native_architecture.normalized_target != wire.architecture
+        || wire.native_architecture.normalized_kernel != wire.architecture
+        || wire.native_architecture.normalized_rust_host != wire.architecture
+    {
+        return Err(invalid(
+            "operational report is not native on its declared architecture",
+        ));
+    }
     validate_hex_digest(&wire.selection_digest)?;
     validate_hex_digest(&wire.topology_digest)?;
     validate_hex_digest(&wire.logical_package_matrix_digest)?;
@@ -874,6 +942,15 @@ mod tests {
         assert_eq!(evaluation["operational_slo_passed"], true);
         assert_eq!(evaluation["production_hdd_certified"], false);
         assert_eq!(evaluation["reports"].as_array().unwrap().len(), 12);
+        let certification = finalize_production_hdd_certification(
+            base_aggregate(&selection),
+            &selection,
+            &reports,
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(certification["production_hdd_certified"], true);
+        assert_eq!(certification["remaining_gates"], json!([]));
 
         let mut rejecting_policy = policy_value();
         rejecting_policy["scenario_limits"][0]["replication_total_p95_ns"] = json!(800);
@@ -882,6 +959,14 @@ mod tests {
         let evaluation = evaluate_operational_slo(&selection, &reports, &rejecting_policy).unwrap();
         assert_eq!(evaluation["operational_slo_passed"], false);
         assert_eq!(evaluation["status"], "operational_slo_rejected");
+        let certification = finalize_production_hdd_certification(
+            base_aggregate(&selection),
+            &selection,
+            &reports,
+            &rejecting_policy,
+        )
+        .unwrap();
+        assert_eq!(certification["production_hdd_certified"], false);
     }
 
     #[test]
@@ -900,6 +985,17 @@ mod tests {
         let mut bad_report = bad_report;
         bad_report["cases"][0]["samples"][0]["cache"]["physical_read_sectors"] = json!(0);
         let path = write_json(directory.path(), "bad-cold.json", bad_report);
+        assert!(read_operational_report(&path).is_err());
+
+        let mut nonnative = report_value(
+            "x86-64",
+            CacheMode::Warm,
+            InterferenceMode::IdleQd1,
+            &selection.digest,
+            "a",
+        );
+        nonnative["native_architecture"]["native"] = json!(false);
+        let path = write_json(directory.path(), "nonnative.json", nonnative);
         assert!(read_operational_report(&path).is_err());
 
         let policy_path = write_json(directory.path(), "policy.json", policy_value());
@@ -1044,8 +1140,14 @@ mod tests {
         }
         json!({
             "schema_version":1,"gate":"replication_hdd_operational_scenario",
-            "status":"scenario_completed","source_revision":"a".repeat(40),
+            "status":"scenario_completed","evidence_class":"native_physical_hdd_operational",
+            "source_revision":"a".repeat(40),"source_dirty":false,
             "architecture":architecture,"selection_digest":selection_digest,
+            "native_architecture":{
+                "native":true,"normalized_target":architecture,
+                "normalized_kernel":architecture,"normalized_rust_host":architecture
+            },
+            "host_exclusive":true,
             "topology_digest":topology_seed.repeat(64),
             "logical_package_matrix_digest":"f".repeat(64),
             "cache_mode":cache.name(),"interference_mode":interference.name(),
@@ -1077,6 +1179,23 @@ mod tests {
             "schema_version":1,"gate":"replication_hdd_deployment_slo","policy_id":"test-policy",
             "allowed_cache_controllers":["warm_verified_preread_v1","linux_drop_caches_v1"],
             "scenario_limits":limits
+        })
+    }
+
+    fn base_aggregate(selection: &SelectionEvidence) -> Value {
+        json!({
+            "schema_version":1,
+            "gate":"replication_resumable_hdd_dual_native",
+            "status":"dual_native_component_passed",
+            "source_revision":selection.source_revision,
+            "package_matrix_digest":selection.base_package_matrix_digest,
+            "artifact_interchange":{"status":"bidirectional_consumption_passed"},
+            "production_hdd_certified":false,
+            "remaining_gates":[
+                "separate controlled warm and cold cache reports",
+                "idle QD1, foreground query-read and checkpoint-write interference reports",
+                "configured deployment SLO threshold evaluation"
+            ]
         })
     }
 

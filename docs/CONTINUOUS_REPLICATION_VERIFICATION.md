@@ -147,6 +147,10 @@ producer/consumer方向、非零前缀/恢复页/bytes/records及三个BLAKE3摘
 配置或逻辑package矩阵漂移、重复场景、revision漂移、缺SLO场景和symlink均失败关闭。阈值按每case最坏P95/P99、最小前台操作数、最大写放大及current/candidate
 逐样本配对回归求值，并保存每条actual/limit。该纯契约通过不代表真实场景已运行，最终生产认证仍为false。
 
+最终聚合测试与`scripts/certify-replication-production-hdd.sh`现已串联基础组件、双向互换、选择清单、12场景目录和SLO策略。场景目录只能包含
+`{x86-64,arm64}-{warm,cold}-{idle_qd1,foreground_query_read,checkpoint_write}.json`十二个非symlink普通文件，输出必须create-new且位于目录外。
+只有全部证据及SLO通过才清空剩余门禁；这只是认证状态机完成，不能替代尚未生成的真实物理HDD场景证据。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，
