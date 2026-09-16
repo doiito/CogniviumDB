@@ -16,6 +16,20 @@ host、未知架构或人工标签不能产生认证组件。双架构报告聚�
 create-new持久文件并绑定两个输入及package矩阵BLAKE3。当前聚合状态只能是`dual_native_component_passed`，双向制品消费、独立warm/cold、三类干扰和部署SLO
 完成前固定`production_hdd_certified=false`。
 
+## 双向制品互换协议
+
+性能报告中的相同package digest只证明确定性生成等价，不证明一侧实际消费另一侧的文件。互换门禁因此使用独立的create-new fixture目录、控制清单和消费回执：
+
+1. producer在其原生架构生成两个不同package：一个完成原子发布，另一个只持久化前缀页及ledger后正常释放writer；fixture不得包含控制清单以外的旁路数据；
+2. 控制清单绑定schema、producer原生target/kernel/Rust host、clean source revision、两个完整manifest、确定性数据recipe、已验证前缀页数和整个fixture树摘要；
+3. 将fixture逐字节复制到另一原生架构。consumer先只读验证已发布package的manifest、encoded payload、逐页codec/CRC和records，再打开中断package；打开时
+   `verified_pages`必须等于producer清单，随后只生成缺失后缀、完成发布并再次执行完整验证；
+4. consumer以create-new文件输出回执，绑定producer/consumer身份、输入树摘要、恢复前缀、重传bytes、两个最终package digest及验证后的record范围；不得修改控制清单；
+5. x86-64→ARM64与ARM64→x86-64两条方向都必须成功，聚合器校验四个独立路径、相同clean revision、互补身份以及回执对控制清单和组件报告的交叉绑定。
+
+fixture中的中断状态必须使用生产ledger编码和正常drop形成，不允许测试伪造JSON；复制后consumer不得依赖producer进程、绝对路径、native endian、CPU backend或外部数据库。
+任一未知文件、symlink、前缀页数漂移、已发布payload损坏、ledger损坏、codec不可用或回执覆盖都失败关闭。
+
 ## 背景与问题
 
 可恢复下载为每页增加payload durability与ledger durability，换取进程退出后最多重传一页。现有复制性能报告只测固定64 KiB页、三次完整package
