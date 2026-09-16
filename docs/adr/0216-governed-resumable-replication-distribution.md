@@ -1,6 +1,6 @@
 # ADR-0216：受治理、可恢复的复制包分发
 
-状态：Accepted；服务端分发切片已实现，客户端可恢复镜像仍按本设计实现与认证
+状态：Accepted；服务端与严格传输客户端已实现，耐久镜像按ADR-0217实现与认证
 
 ## 背景
 
@@ -58,6 +58,9 @@ bucket 带宽限制在读盘前准入，并按实际发送字节结算。
 进程退出后的 staging ledger 必须由 package digest、page ordinal、已持久字节和前缀摘要绑定，并在恢复时重新验证已完成页；不能相信一个裸页计数。
 下载临时状态有数量、磁盘容量和年龄上限，清理只处理带私有 owner marker 的命名空间。客户端限制重定向、跨 origin、响应大小、header重复、
 content-length漂移和超时；凭证及 page 内容不得进入 Debug/trace。
+
+该本地状态机的确定性命名空间、稳定单写者锁、ledger v1、逐页sync顺序、finalize-ready协调和故障门禁由
+[ADR-0217](0217-crash-resumable-replication-staging.md)细化；网络crate不得自行实现第二套磁盘协议。
 
 ### 5. 确认与回收
 
