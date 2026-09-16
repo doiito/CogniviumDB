@@ -371,6 +371,75 @@ fn resumable_download_namespace_symlinks_fail_closed() {
 }
 
 #[test]
+fn resumable_download_error_and_unwind_recover_at_every_durable_boundary() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        for point in DownloadFaultPoint::INITIAL {
+            let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+            let store = open_store(root.path(), test_config());
+            let package = fixture(67);
+            let controller = DownloadFaultController::default();
+            controller.arm(point, 1, action).unwrap();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.begin_resumable_with_faults(&package.batch, controller.clone())
+            }));
+            match action {
+                FaultAction::Error => assert!(outcome.unwrap().is_err(), "{point:?}"),
+                FaultAction::Panic => assert!(outcome.is_err(), "{point:?}"),
+                FaultAction::Exit => unreachable!("exit uses the process probe"),
+            }
+            assert!(controller.was_triggered(), "{point:?} {action:?}");
+            complete_resumable(&store, &package);
+        }
+
+        for point in DownloadFaultPoint::PAGE {
+            let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+            let store = open_store(root.path(), test_config());
+            let package = fixture(70);
+            let controller = DownloadFaultController::default();
+            let mut writer = store
+                .begin_resumable_with_faults(&package.batch, controller.clone())
+                .unwrap();
+            controller.arm(point, 1, action).unwrap();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                writer.write_page(&package.batch.pages[0], &package.pages[0])
+            }));
+            match action {
+                FaultAction::Error => assert!(outcome.unwrap().is_err(), "{point:?}"),
+                FaultAction::Panic => assert!(outcome.is_err(), "{point:?}"),
+                FaultAction::Exit => unreachable!("exit uses the process probe"),
+            }
+            assert!(controller.was_triggered(), "{point:?} {action:?}");
+            drop(writer);
+            complete_resumable(&store, &package);
+        }
+
+        for point in DownloadFaultPoint::FINAL {
+            let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+            let store = open_store(root.path(), test_config());
+            let package = fixture(73);
+            let controller = DownloadFaultController::default();
+            let mut writer = store
+                .begin_resumable_with_faults(&package.batch, controller.clone())
+                .unwrap();
+            for (page, bytes) in package.batch.pages.iter().zip(&package.pages) {
+                writer.write_page(page, bytes).unwrap();
+            }
+            controller.arm(point, 1, action).unwrap();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Box::new(writer).finish()
+            }));
+            match action {
+                FaultAction::Error => assert!(outcome.unwrap().is_err(), "{point:?}"),
+                FaultAction::Panic => assert!(outcome.is_err(), "{point:?}"),
+                FaultAction::Exit => unreachable!("exit uses the process probe"),
+            }
+            assert!(controller.was_triggered(), "{point:?} {action:?}");
+            complete_resumable(&store, &package);
+        }
+    }
+}
+
+#[test]
 fn governed_package_reader_verifies_streams_and_preserves_callback_errors() {
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let store = open_store(root.path(), test_config());
@@ -2079,6 +2148,23 @@ fn publish(store: &LocalPackageStore, fixture: &Fixture) {
         writer.write_page(page, encoded).unwrap();
     }
     writer.finish().unwrap();
+}
+
+fn complete_resumable(store: &LocalPackageStore, fixture: &Fixture) {
+    let mut writer = store.begin_resumable(&fixture.batch).unwrap();
+    let verified = writer.verified_pages() as usize;
+    assert!(verified <= fixture.batch.pages.len());
+    for (page, encoded) in fixture.batch.pages[verified..]
+        .iter()
+        .zip(&fixture.pages[verified..])
+    {
+        writer.write_page(page, encoded).unwrap();
+    }
+    Box::new(writer).finish().unwrap();
+    assert_eq!(
+        store.verify(&fixture.batch.package_digest).unwrap(),
+        fixture.batch
+    );
 }
 
 fn open_store(

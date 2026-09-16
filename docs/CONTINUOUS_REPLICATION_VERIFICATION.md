@@ -82,9 +82,11 @@ manifest及ledger都完整可识别的过期目录才会在持有全局锁时清
 总字节门禁、未知项与symlink；production HTTP E2E先耐久写入第一页并释放writer，再从后续页继续，最终逐字节核对已发布payload。
 
 当前验证通过workspace/all-targets/all-features strict Clippy、协议与HTTP测试、本地恢复测试、持久仓库目录上的socket E2E、正式文档及架构门禁。
-尚未关闭逐I/O边界的Error/unwind/独立进程exit矩阵、HTTP短体/重置/503恢复矩阵、64 MiB原子record、物理HDD页尺寸/中断率/前台干扰
-30对消融，以及原生x86-64/ARM64 producer/consumer互换。因此本切片不授权默认压缩、额外SIMD、Direct I/O或`io_uring`，也不把当前
-虚拟持久盘测试表述为物理HDD认证。
+25个耐久边界分别覆盖初始目录/manifest/payload/ledger/rename、页payload/ledger replace以及最终删除ledger/rename/双目录sync；每点均执行
+Error与panic后重开，并在独立进程执行`exit(86)`绕过Drop后重开，合计75个case均只恢复为可续传、finalize-ready或已发布状态，随后补齐并
+完整验证不可变package。尚未关闭HTTP短体/重置/503恢复矩阵、64 MiB原子record、物理HDD页尺寸/中断率/前台干扰30对消融，以及原生
+x86-64/ARM64 producer/consumer互换。因此本切片不授权默认压缩、额外SIMD、Direct I/O或`io_uring`，也不把当前虚拟持久盘测试表述为
+物理HDD认证。
 
 ## 固定WAL范围基础
 

@@ -2,6 +2,9 @@
 
 状态：Accepted；按本设计实现与故障认证
 
+实现状态（2026-09-16）：可恢复sink、HTTP剩余页编排、暂存治理和25个耐久边界的Error/panic/独立exit共75-case已交付；HTTP传输故障矩阵、
+64 MiB原子record、物理HDD 30对性能矩阵和原生双架构互换仍是发布硬门禁。
+
 ## 背景
 
 ADR-0216 已交付受治理来源 HTTP 接口和严格传输客户端，但现有本地 `PackageWriter` 是进程内事务：随机 `.stage-*` 在 Drop 时删除，

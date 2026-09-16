@@ -145,6 +145,74 @@ impl ReclamationFaultPoint {
 pub type ReclamationFaultController =
     cognivium_testkit::fault::FaultController<ReclamationFaultPoint>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadFaultPoint {
+    InitialDirectoryCreated,
+    InitialManifestCreated,
+    InitialManifestWritten,
+    InitialManifestSynced,
+    InitialPayloadCreated,
+    InitialPayloadSynced,
+    InitialLedgerCreated,
+    InitialLedgerWritten,
+    InitialLedgerSynced,
+    InitialLedgerDirectorySynced,
+    InitialRenamed,
+    InitialDownloadsSynced,
+    PagePayloadWritten,
+    PagePayloadSynced,
+    PageLedgerCreated,
+    PageLedgerWritten,
+    PageLedgerSynced,
+    PageLedgerReplaced,
+    PageDirectorySynced,
+    FinalPayloadSynced,
+    FinalLedgerRemoved,
+    FinalStageSynced,
+    FinalRenamed,
+    FinalPackagesSynced,
+    FinalDownloadsSynced,
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+impl DownloadFaultPoint {
+    pub const INITIAL: [Self; 12] = [
+        Self::InitialDirectoryCreated,
+        Self::InitialManifestCreated,
+        Self::InitialManifestWritten,
+        Self::InitialManifestSynced,
+        Self::InitialPayloadCreated,
+        Self::InitialPayloadSynced,
+        Self::InitialLedgerCreated,
+        Self::InitialLedgerWritten,
+        Self::InitialLedgerSynced,
+        Self::InitialLedgerDirectorySynced,
+        Self::InitialRenamed,
+        Self::InitialDownloadsSynced,
+    ];
+    pub const PAGE: [Self; 7] = [
+        Self::PagePayloadWritten,
+        Self::PagePayloadSynced,
+        Self::PageLedgerCreated,
+        Self::PageLedgerWritten,
+        Self::PageLedgerSynced,
+        Self::PageLedgerReplaced,
+        Self::PageDirectorySynced,
+    ];
+    pub const FINAL: [Self; 6] = [
+        Self::FinalPayloadSynced,
+        Self::FinalLedgerRemoved,
+        Self::FinalStageSynced,
+        Self::FinalRenamed,
+        Self::FinalPackagesSynced,
+        Self::FinalDownloadsSynced,
+    ];
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub type DownloadFaultController = cognivium_testkit::fault::FaultController<DownloadFaultPoint>;
+
 #[derive(Debug, Default)]
 pub(crate) struct Hooks {
     #[cfg(any(test, feature = "fault-injection"))]
@@ -201,6 +269,22 @@ pub(crate) struct ReclamationHooks {
 
 impl ReclamationHooks {
     pub(crate) fn hit(&self, _point: ReclamationFaultPoint) -> Result<()> {
+        #[cfg(any(test, feature = "fault-injection"))]
+        self.controller
+            .hit(_point)
+            .map_err(|error| StableError::new("INJECTED_IO_ERROR", error.to_string()))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DownloadHooks {
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub(crate) controller: DownloadFaultController,
+}
+
+impl DownloadHooks {
+    pub(crate) fn hit(&self, _point: DownloadFaultPoint) -> Result<()> {
         #[cfg(any(test, feature = "fault-injection"))]
         self.controller
             .hit(_point)
