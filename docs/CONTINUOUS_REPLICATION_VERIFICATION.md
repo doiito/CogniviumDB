@@ -55,6 +55,18 @@ payload/manifest sync、no-replace rename和父目录sync；完整校验包含�
 样本只有3次且没有页尺寸、codec或I/O后端A/B，因此只证明当前Raw路径能在持久卷完成有界耐久工作，不据此启用压缩、
 自定义SIMD、Direct I/O或`io_uring`，也不关闭ARM64与物理HDD门禁。
 
+ADR-0214实现提交`e092467`随后运行三codec筛选矩阵，原始报告为
+[2026-09-16-replication-codec-persistent-ab.json](performance-reports/2026-09-16-replication-codec-persistent-ab.json)，SHA-256为
+`7b61e256af8e3a5e8ef1e1e32cae159bdd149cb2f42d2b02b16aec1b1904bee8`。每个case为3次64 MiB、1,024×64 KiB、单线程
+queue-depth 1，并完整执行自适应编码、受治理顺序写、payload/Manifest与目录sync以及重开强验证。低熵Raw/LZ4/Zstandard的实际encoded
+中值分别为64 MiB、299 KiB、48 KiB，publish中值为873.70/164.82/139.14 ms；混合分布分别为64/32.15/32.02 MiB和
+1079.13/630.36/597.85 ms。高熵两种adaptive均100%逐页回退Raw且维持64 MiB，但publish中值为841.58/910.00/1124.38 ms，
+相对Raw约回归8.1%/33.6%。这说明空间选择和失败回退正确，也说明probe/执行顺序/共享主机噪声必须纳入端到端裁决。
+
+该设备仍是`ROTA=1 Virtual Disk`；case按固定顺序执行、仅3样本、未清OS cache，verify约18.61～27.97 ms主要是warm路径，不能解释为
+HDD带宽。报告因此是候选筛选而非默认切换证据；正式裁决仍要求随机或交替arm、至少30对、cold/warm分离、进程CPU与block stat、独占物理
+机械盘、前台干扰和原生x86-64/ARM64。Raw默认、`io_uring`/Direct I/O关闭状态及额外SIMD门禁均不改变。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，
