@@ -383,6 +383,13 @@ fn managed_replica_installs_packages_as_one_verified_generation_and_is_idempoten
     assert!(zstd_package.pages.iter().any(|page| {
         page.codec == cognivium_replication_api::ReplicationCodec::AdaptiveZstdLevel1
     }));
+    source
+        .ingest("tenant-install", "next-4", super::super::tests::input())
+        .unwrap();
+    source
+        .export_replication_package(export_through(None), deadline())
+        .unwrap()
+        .unwrap();
 
     let replica_parent = persistent_directory();
     let replica_root = replica_parent.path().join("managed-install-replica");
@@ -540,17 +547,58 @@ fn managed_replica_installs_packages_as_one_verified_generation_and_is_idempoten
     ));
     drop(replica);
 
-    let repeated = Database::install_managed_replica(
-        replica_config,
+    let resumed = Database::install_managed_replica(
+        replica_config.clone(),
         ManagedReplicaInstallRequest {
             source: &packages,
-            target_head: 3,
+            target_head: 4,
             deadline: deadline(),
         },
     )
     .unwrap();
-    assert_eq!(repeated.generation_digest, installed.generation_digest);
-    assert_eq!(repeated.generation_name, installed.generation_name);
+    assert_eq!(resumed.previous_head, 3);
+    assert_eq!(resumed.installed_head, 4);
+    assert_eq!(resumed.packages, 1);
+    assert_eq!(resumed.records, 1);
+    assert_ne!(resumed.generation_digest, installed.generation_digest);
+
+    let replica = Database::open_managed_replica(replica_config.clone()).unwrap();
+    assert_eq!(replica.verify().unwrap().commit_seq, 4);
+    assert_eq!(
+        replica
+            .current_claims("tenant-install", 4, None, 10)
+            .unwrap()
+            .len(),
+        4
+    );
+    let restored_parent = persistent_directory();
+    let restored_path = restored_parent.path().join("installed-replica-backup");
+    replica.backup(&restored_path).unwrap();
+    drop(replica);
+    let mut restored_config = DatabaseConfig::new(&restored_path);
+    restored_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let restored = Database::open(restored_config).unwrap();
+    assert_eq!(restored.verify().unwrap().commit_seq, 4);
+    assert_eq!(
+        restored
+            .current_claims("tenant-install", 4, None, 10)
+            .unwrap()
+            .len(),
+        4
+    );
+    drop(restored);
+
+    let repeated = Database::install_managed_replica(
+        replica_config,
+        ManagedReplicaInstallRequest {
+            source: &packages,
+            target_head: 4,
+            deadline: deadline(),
+        },
+    )
+    .unwrap();
+    assert_eq!(repeated.generation_digest, resumed.generation_digest);
+    assert_eq!(repeated.generation_name, resumed.generation_name);
     assert_eq!(repeated.packages, 0);
     assert_eq!(repeated.cloned_files, 0);
     drop(source);

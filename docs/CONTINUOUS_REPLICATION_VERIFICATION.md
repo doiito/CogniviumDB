@@ -190,7 +190,9 @@ BLAKE3。持久工作区E2E证明head 1经两个package推进到head 3、旧代�
 安装模块10项定向测试还覆盖断链、缺包、目标落在package内部、无进展source、deadline、非canonical record、错误WAL起点及内存少1 B。
 同一E2E在fault-injection构建中逐次注入header partial、frame written、final sync前和memory install错误，并注入payload partial panic；每次
 unwind或错误后staging均为空、根锁可重新取得、CURRENT仍为head 1且完整只读verify成功，随后无故障重试才能发布head 3。generation store
-自身create/sync/rename/CURRENT replace的完整逐点错误、panic及独立进程exit矩阵已按上节关闭。尚未关闭三批安装、安装后backup/restore、
+自身create/sync/rename/CURRENT replace的完整逐点错误、panic及独立进程exit矩阵已按上节关闭。同一E2E现生成三个连续package，先以
+LZ4+Zstandard两包安装head 1→3，重开只读验证后从新CURRENT续装第三个Raw包到head 4；新旧generation保持不可变，最终目标重复安装不
+复制。head 4副本随后执行物理backup，以普通只读数据库入口恢复并完整verify/查询四条Claim，关闭安装后backup/restore门禁。尚未关闭
 source控制文件逐sync跨进程矩阵、真实断电/掉电写缓存、物理HDD规模时延及当前提交原生ARM64证据。
 
 ADR-0214进一步闭合复制压缩链路：来源请求显式选择Raw、adaptive LZ4 fast或adaptive Zstandard level 1；共通版本化probe只对候选页启动
