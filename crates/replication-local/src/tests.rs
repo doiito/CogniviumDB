@@ -1,6 +1,6 @@
 use std::{fs, io::Write, time::Duration};
 
-use cognivium_common::{Deadline, Digest, SharedMemoryBudget};
+use cognivium_common::{Deadline, Digest, SharedMemoryBudget, stream_io::FileIntegrity};
 use cognivium_replication_api::{
     LineageId, PackageSink, PackageSource, REPLICATION_FORMAT_VERSION, ReplicationBatch,
     ReplicationReceiverState, ReplicationSeed, ReplicationTermTransition, SourceId,
@@ -723,6 +723,106 @@ fn receiver_control_rejects_conflicts_tampering_memory_and_capacity() {
     );
 }
 
+#[test]
+fn generation_manifest_is_canonical_sorted_and_cross_architecture_stable() {
+    let receiver = ReplicationReceiverState::from_seed(source_seed()).unwrap();
+    let files = vec![
+        generation_file("database/wal/MANIFEST.json", b"wal-manifest"),
+        generation_file(RECEIVER_CONTROL_PATH, b"receiver"),
+        generation_file("database/FORMAT", b"format"),
+    ];
+    let manifest = ReplicaGenerationManifest::new(None, receiver, files).unwrap();
+    manifest.validate().unwrap();
+    assert_eq!(
+        manifest
+            .files
+            .iter()
+            .map(|file| file.relative_path.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            RECEIVER_CONTROL_PATH,
+            "database/FORMAT",
+            "database/wal/MANIFEST.json"
+        ]
+    );
+    assert_eq!(manifest.file_count, 3);
+    assert_eq!(manifest.total_bytes, 26);
+    assert_eq!(
+        manifest.generation_name().unwrap(),
+        format!(
+            "g-00000000000000000010-{}",
+            &manifest.generation_digest.value[..16]
+        )
+    );
+    assert_eq!(
+        manifest.generation_digest.value,
+        "cc33aea94eb750d6d03c33140e2fdb36450db09f858827fa1b26a530a2d139dd"
+    );
+
+    let reordered = ReplicaGenerationManifest::new(
+        None,
+        manifest.receiver.clone(),
+        manifest.files.iter().cloned().rev().collect(),
+    )
+    .unwrap();
+    assert_eq!(reordered, manifest);
+}
+
+#[test]
+fn generation_manifest_rejects_path_conflicts_totals_and_field_tampering() {
+    let receiver = ReplicationReceiverState::from_seed(source_seed()).unwrap();
+    for path in [
+        "",
+        "/database/FORMAT",
+        "database/../FORMAT",
+        "database\\FORMAT",
+        "GENERATION.json",
+        "database//FORMAT",
+    ] {
+        assert!(
+            GenerationFile::new(
+                path,
+                FileIntegrity {
+                    bytes: 1,
+                    digest: Digest::blake3(b"x"),
+                }
+            )
+            .is_err(),
+            "path={path}"
+        );
+    }
+    let conflict = vec![
+        generation_file(RECEIVER_CONTROL_PATH, b"receiver"),
+        generation_file("database/a", b"a"),
+        generation_file("database/a/b", b"b"),
+    ];
+    assert!(ReplicaGenerationManifest::new(None, receiver.clone(), conflict).is_err());
+
+    let base = ReplicaGenerationManifest::new(
+        Some(Digest::blake3(b"parent")),
+        receiver,
+        vec![
+            generation_file(RECEIVER_CONTROL_PATH, b"receiver"),
+            generation_file("database/FORMAT", b"format"),
+        ],
+    )
+    .unwrap();
+    for mutation in 0..7 {
+        let mut changed = base.clone();
+        match mutation {
+            0 => changed.format_version += 1,
+            1 => changed.receiver.revision += 1,
+            2 => changed.receiver_state_digest = Digest::blake3(b"wrong-state"),
+            3 => changed.file_count += 1,
+            4 => changed.total_bytes += 1,
+            5 => changed.files[0].digest = Digest::blake3(b"wrong-file"),
+            6 => changed.generation_digest = Digest::blake3(b"wrong-generation"),
+            _ => unreachable!(),
+        }
+        assert!(changed.validate().is_err(), "mutation={mutation}");
+    }
+}
+
 #[derive(Debug)]
 struct Fixture {
     batch: ReplicationBatch,
@@ -802,6 +902,17 @@ fn source_seed() -> ReplicationSeed {
         base_commit_seq: 10,
         backup_manifest_digest: Digest::blake3(b"control-backup"),
     }
+}
+
+fn generation_file(path: &str, bytes: &[u8]) -> GenerationFile {
+    GenerationFile::new(
+        path,
+        FileIntegrity {
+            bytes: bytes.len() as u64,
+            digest: Digest::blake3(bytes),
+        },
+    )
+    .unwrap()
 }
 
 fn source_fixture(

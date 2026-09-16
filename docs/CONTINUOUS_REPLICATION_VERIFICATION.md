@@ -126,3 +126,8 @@ seed/source/term/head/last digest/revision的domain-separated canonical digest�
 本地层新增不可变`RECEIVER.json` envelope，使用有界JSON、父内存、device governor、allocation-unit容量准入、create-new、file sync、
 no-replace安装与directory sync；重开和备份视图重新读取精确耐久字节并交叉核对resident state。协议10项、本地层19项定向测试通过，
 但generation manifest/store、CURRENT发布、package apply和跨进程故障矩阵仍未实现，因此不能称为receiver installer已完成。
+
+generation纯模型随后在本地层独立交付：Manifest绑定父代、完整receiver及其canonical digest、严格排序的`RECEIVER.json`与
+`database/`文件清单、逐文件长度/BLAKE3、文件数、总字节和generation digest；名称只由installed head及digest前缀派生。路径拒绝
+绝对路径、反斜线、控制字符、空/点组件、未知顶层及文件前缀冲突，计数与总字节全部checked。固定golden digest用于x86-64/ARM64
+互认；本地层定向测试增至21项。该模型尚未拥有目录I/O或CURRENT发布能力。

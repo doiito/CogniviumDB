@@ -6,6 +6,7 @@ mod capacity;
 mod control;
 mod export;
 mod format;
+mod generation_manifest;
 mod io;
 mod publication;
 mod receiver_control;
@@ -17,6 +18,10 @@ pub use control::{LocalSourceControl, SourceControlSession, SourceStateHandle};
 pub use export::{RawExportPlan, RawExportReceipt, RawPackageExporter};
 pub use format::{
     EncodedRawPage, ReplicationRecord, encode_raw_page, validate_raw_page, visit_raw_page,
+};
+pub use generation_manifest::{
+    DATABASE_PREFIX, GENERATION_FORMAT_VERSION, GenerationFile, MAX_GENERATION_FILES,
+    MAX_GENERATION_PATH_BYTES, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
 };
 pub use receiver_control::{LocalReceiverControl, ReceiverStateHandle};
 pub use store::{LocalPackageStore, LocalReplicationConfig};
