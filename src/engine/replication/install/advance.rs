@@ -9,7 +9,7 @@ use cognivium_resource_governor::ResourceGovernor;
 use super::super::*;
 use super::plan::{ReplicationInstallPlanSummary, freeze};
 use super::verify::freeze_generation_files;
-use super::wal_apply::apply_frozen_plan;
+use super::wal_apply::{WalApplyOptions, apply_frozen_plan};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ManagedReplicaInstallRequest<'a> {
@@ -141,6 +141,10 @@ impl Database {
             config.wal.clone(),
             root_io.clone(),
             recovery_memory,
+            WalApplyOptions {
+                #[cfg(feature = "fault-injection")]
+                faults: config.wal_faults.clone(),
+            },
             &apply_memory,
             request.deadline,
         )?;

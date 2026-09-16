@@ -169,3 +169,6 @@ deferred-sync路径：普通事务仍逐frame同步，离线追加只在segment�
 恢复后的文件集合复用正常备份的WAL/storage/index/retention/replication provider清单，不扫描目录吸收未知文件，并重新读取每个成员的长度与
 BLAKE3。持久工作区E2E证明head 1经两个package推进到head 3、旧代保留、新代查询/verify、活动服务排斥installer以及重复目标幂等不复制。
 安装模块10项定向测试还覆盖断链、缺包、目标落在package内部、无进展source、deadline、非canonical record、错误WAL起点及内存少1 B。
+同一E2E在fault-injection构建中逐次注入header partial、frame written、final sync前和memory install错误，并注入payload partial panic；每次
+unwind或错误后staging均为空、根锁可重新取得、CURRENT仍为head 1且完整只读verify成功，随后无故障重试才能发布head 3。generation store
+自身create/sync/rename/CURRENT replace的完整逐点错误、panic及独立进程exit矩阵仍未关闭。

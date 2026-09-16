@@ -411,6 +411,78 @@ fn managed_replica_installs_packages_as_one_verified_generation_and_is_idempoten
         0
     );
 
+    #[cfg(feature = "fault-injection")]
+    for point in [
+        cognivium_wal::FaultPoint::HeaderPartial,
+        cognivium_wal::FaultPoint::FrameWritten,
+        cognivium_wal::FaultPoint::BeforeDataSync,
+        cognivium_wal::FaultPoint::Installed,
+    ] {
+        let controller = cognivium_wal::FaultController::default();
+        controller
+            .arm(point, 1, cognivium_wal::FaultAction::Error)
+            .unwrap();
+        let mut faulted = replica_config.clone();
+        faulted.wal_faults = Some(controller.clone());
+        assert!(
+            Database::install_managed_replica(
+                faulted,
+                ManagedReplicaInstallRequest {
+                    source: &packages,
+                    target_head: 3,
+                    deadline: deadline(),
+                },
+            )
+            .is_err(),
+            "fault point {point:?} must abort the private generation"
+        );
+        assert!(controller.was_triggered(), "fault point {point:?}");
+        assert_eq!(
+            std::fs::read_dir(replica_root.join("staging"))
+                .unwrap()
+                .count(),
+            0
+        );
+        let unchanged = Database::open_managed_replica(replica_config.clone()).unwrap();
+        assert_eq!(unchanged.verify().unwrap().commit_seq, 1);
+        drop(unchanged);
+    }
+
+    #[cfg(feature = "fault-injection")]
+    {
+        let controller = cognivium_wal::FaultController::default();
+        controller
+            .arm(
+                cognivium_wal::FaultPoint::PayloadPartial,
+                1,
+                cognivium_wal::FaultAction::Panic,
+            )
+            .unwrap();
+        let mut faulted = replica_config.clone();
+        faulted.wal_faults = Some(controller.clone());
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Database::install_managed_replica(
+                faulted,
+                ManagedReplicaInstallRequest {
+                    source: &packages,
+                    target_head: 3,
+                    deadline: deadline(),
+                },
+            )
+        }));
+        assert!(unwind.is_err());
+        assert!(controller.was_triggered());
+        assert_eq!(
+            std::fs::read_dir(replica_root.join("staging"))
+                .unwrap()
+                .count(),
+            0
+        );
+        let unchanged = Database::open_managed_replica(replica_config.clone()).unwrap();
+        assert_eq!(unchanged.verify().unwrap().commit_seq, 1);
+        drop(unchanged);
+    }
+
     let installed = Database::install_managed_replica(
         replica_config.clone(),
         ManagedReplicaInstallRequest {

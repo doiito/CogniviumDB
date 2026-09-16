@@ -23,6 +23,12 @@ pub(super) struct WalApplyReceipt {
     pub(super) apply_memory_peak_bytes: usize,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(super) struct WalApplyOptions {
+    #[cfg(feature = "fault-injection")]
+    pub(super) faults: Option<cognivium_wal::FaultController>,
+}
+
 /// Appends a frozen package plan only to an externally locked private database.
 /// The caller owns namespace isolation; this function never publishes a generation.
 #[expect(
@@ -36,6 +42,7 @@ pub(super) fn apply_frozen_plan(
     wal_config: WalConfig,
     device_io: DeviceIoGovernor,
     recovery_memory: WalRecoveryMemory,
+    options: WalApplyOptions,
     apply_memory: &SharedMemoryBudget,
     deadline: Deadline,
 ) -> Result<WalApplyReceipt> {
@@ -64,6 +71,28 @@ pub(super) fn apply_frozen_plan(
         .map_err(|_| allocation_error("canonical record comparison buffer allocation failed"))?;
     canonical_buffer.resize(canonical_bytes, 0);
 
+    #[cfg(feature = "fault-injection")]
+    let mut wal = if let Some(controller) = options.faults {
+        Wal::open_with_visitor_faults_and_resources(
+            database_dir,
+            wal_config,
+            OpenMode::Existing,
+            controller,
+            device_io,
+            recovery_memory,
+            |_| Ok(()),
+        )?
+    } else {
+        Wal::open_with_visitor_and_resources(
+            database_dir,
+            wal_config,
+            OpenMode::Existing,
+            device_io,
+            recovery_memory,
+            |_| Ok(()),
+        )?
+    };
+    #[cfg(not(feature = "fault-injection"))]
     let mut wal = Wal::open_with_visitor_and_resources(
         database_dir,
         wal_config,
@@ -72,6 +101,8 @@ pub(super) fn apply_frozen_plan(
         recovery_memory,
         |_| Ok(()),
     )?;
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = options;
     let observed_start = wal.snapshot().head;
     if observed_start != plan.summary.start_head {
         return Err(Error::Corruption {
@@ -290,6 +321,7 @@ mod tests {
             WalConfig::default(),
             device_io(),
             WalRecoveryMemory::standalone(cognivium_wal::DEFAULT_RECOVERY_MEMORY_HARD_BYTES),
+            WalApplyOptions::default(),
             &apply_memory,
             deadline(),
         )
@@ -337,6 +369,7 @@ mod tests {
                 WalConfig::default(),
                 device_io(),
                 WalRecoveryMemory::standalone(cognivium_wal::DEFAULT_RECOVERY_MEMORY_HARD_BYTES),
+                WalApplyOptions::default(),
                 &apply_memory,
                 deadline(),
             ),
@@ -371,6 +404,7 @@ mod tests {
             WalConfig::default(),
             device_io(),
             WalRecoveryMemory::standalone(cognivium_wal::DEFAULT_RECOVERY_MEMORY_HARD_BYTES),
+            WalApplyOptions::default(),
             &short,
             deadline(),
         )
@@ -392,6 +426,7 @@ mod tests {
                 WalConfig::default(),
                 device_io(),
                 WalRecoveryMemory::standalone(cognivium_wal::DEFAULT_RECOVERY_MEMORY_HARD_BYTES),
+                WalApplyOptions::default(),
                 &memory,
                 deadline(),
             ),
@@ -424,6 +459,7 @@ mod tests {
             WalConfig::default(),
             device_io(),
             WalRecoveryMemory::standalone(cognivium_wal::DEFAULT_RECOVERY_MEMORY_HARD_BYTES),
+            WalApplyOptions::default(),
             &apply_memory,
             deadline(),
         )
