@@ -22,11 +22,17 @@ publish/verify，且使用共享虚拟持久盘。它不能分离编码、页验
 新增独立的opt-in production-profile resumable benchmark，不扩大全库普通测试时间。benchmark root与报告必须位于调用方指定的同一持久filesystem；
 拒绝`/tmp`、`/dev/shm`、tmpfs、ramfs、覆盖已有报告和未绑定源码revision。工作目录使用唯一私有名称，正常结束后清理，失败时保留路径供诊断。
 
-每个case使用相同logical records生成三条配对arm：
+每个case使用相同logical records生成六条配对arm：
 
 1. `final_sync`：现有不可恢复writer，只在package完成时执行payload与目录耐久化，作为吞吐下界对照，不冒充相同恢复语义；
 2. `resumable`：每页完整执行decode/CRC/coverage、append、payload sync、ledger next write/sync/replace和目录sync；
-3. `resume_half`：写至50%页边界后释放writer，重开顺序重验前缀，再完成剩余页和rename发布。
+3. `resume_25`、`resume_50`、`resume_75`：分别写至25%/50%/75%页边界后释放writer，重开顺序重验前缀，再完成剩余页和rename发布；
+4. `resume_unledgered_tail`：先写至50%稳定前缀，再在下一页`payload sync`完成而ledger尚未创建的精确故障点返回注入错误；释放不健康writer后重开，必须证明
+   verified page保持旧值、未记账尾部被截断且只重传该页一次，再完成发布。该arm必须使用同时携带observer与fault controller的test-only入口，不能因注入而丢失
+   decode/CRC、append和payload-sync观测。
+
+比例位置按页数整数计算；candidate页数过少时可出现相同实际split，但报告必须保存请求比例与实际页号。物理认证的每个case页数必须足以形成三个严格递增split，
+否则拒绝。六条arm在每个样本中整体轮换，不能只轮换前三条而让故障arm固定处于热缓存尾部。
 
 每条arm必须输出相同manifest、encoded payload摘要、record序列与最终不可变package；顺序随机或交替，不能固定让某arm总是先运行。筛选报告允许3次，
 发布认证每个case至少30个有效配对；报告必须区分candidate与certification，样本不足永远不能标记通过。
@@ -37,7 +43,7 @@ publish/verify，且使用共享虚拟持久盘。它不能分离编码、页验
 - codec：Raw、adaptive LZ4 fast、adaptive Zstandard level 1；压缩arm必须报告实际Raw回退页，不能只按请求codec分类；
 - 数据：低熵、50%混合、高熵，使用固定跨架构generator与seed；
 - package：candidate每arm至少256 MiB，物理HDD certification每arm至少1 GiB；
-- 恢复位置：25%、50%、75%页边界及payload已sync但ledger未推进的一页尾部；
+- 恢复位置：25%、50%、75%页边界及payload已sync但ledger未推进的一页尾部，按上述六arm协议独立保留原始样本；
 - 干扰：空闲QD1，以及受控前台query读和checkpoint写；每类单独报告，不能混合平均；
 - cache：warm与受控cold分开。无法证明cache状态时标记unknown并禁止物理HDD结论。
 
