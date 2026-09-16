@@ -118,4 +118,5 @@ previous digest链、无新提交、重启续传、相同seed幂等、陈旧seed
 Engine canonical package来源导出。仍未完成全故障点跨进程认证、网络/HTTP/CLI分发、receiver离线generation安装与在线切换、package
 确认回收、promotion/failover fencing执行和复制E2E。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
 buffer额度不能冒充完整进程峰值上限。压缩、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、持久介质、CPU与wall组合门禁证明收益后
-才可启用。高可用需求继续保持Partial；下一步设计并实现receiver generation installer。
+才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
+[ADR-0213](adr/0213-offline-replica-generation-installer.md)，实现与故障/性能证据仍待后续门禁，不能把设计状态表述为已交付。
