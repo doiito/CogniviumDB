@@ -230,7 +230,14 @@ fn migration_fault_config(
     controller
         .arm(point, 1, cognivium_external_sort::FaultAction::Exit)
         .unwrap();
-    let mut config = DatabaseConfig::new(path);
+    let mut config = migration_test_config(path);
+    config.projection_migration.scratch_fault_controller = Some(controller);
+    config
+}
+
+#[cfg(feature = "fault-injection")]
+fn migration_test_config(path: &Path) -> DatabaseConfig {
+    let mut config = test_config::bounded_database_fixture(path);
     config.projection_migration.sort_policy.run_memory_bytes = 64 * 1024;
     config
         .projection_migration
@@ -238,7 +245,6 @@ fn migration_fault_config(
         .maximum_records_per_run = 1;
     config.projection_migration.sort_policy.fan_in = 2;
     config.projection_migration.sort_policy.io_buffer_bytes = 4 * 1024;
-    config.projection_migration.scratch_fault_controller = Some(controller);
     config
 }
 
@@ -324,7 +330,7 @@ fn epoch2_process_exit_at_every_sort_and_reconcile_boundary_recovers() {
             .unwrap();
         assert_eq!(status.code(), Some(86), "{mode}[{index}]");
 
-        let db = Database::open(DatabaseConfig::new(target.path())).unwrap();
+        let db = Database::open(migration_test_config(target.path())).unwrap();
         assert_history(&db, &expected_claim);
         assert!(!needs_migration(&db.storage, 5).unwrap());
         assert!(
