@@ -127,6 +127,11 @@ exit(86)的25点崩溃恢复正确性仍由既有进程矩阵覆盖。单样本V
 `x86_64/amd64`或`aarch64/arm64`，并要求三者归一后完全相同。未知架构、交叉host、仿真内核或字段缺失进入`platform_rejections`，即使物理盘条件满足也失败。
 别名与未知值单测通过；该本机检查仍不替代另一架构独立生成、互换消费和双报告聚合。
 
+第7实现步新增`cognivium_testkit::benchmark::replication_hdd`共通验证器和`scripts/certify-replication-resumable-hdd.sh`。验证器限制单报告512 MiB、拒绝
+symlink/非普通文件，严格检查schema、benchmark identity、clean revision、三组空拒绝、原生身份、页/codec/熵全集、最大record、至少1 GiB、63个唯一case、
+每case至少30个有序原始sample及六个唯一arm；未记账尾页必须且只有它报告重传。双报告必须源码、形状及每个确定性package digest完全相同。
+完整63×30×6合成报告正向聚合通过，dirty、错误架构、缺case和单digest漂移均失败关闭。聚合证明仍明确列出四项剩余门禁并保持生产认证为false。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，

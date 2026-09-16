@@ -71,6 +71,8 @@ ADR-0164及[Deadline设备I/O调度器验证记录](DEADLINE_IO_SCHEDULER_VERIFI
 
 ADR-0218新增可恢复复制的物理HDD精细门禁：16 KiB～16 MiB页、三codec/三熵、六条轮换durability arm，分离decode/CRC、append、payload sync、ledger发布、恢复重验与最终rename；25%/50%/75%重开及payload已sync但ledger未推进的精确故障arm都保存实际verified页和重传bytes。阶段observer已实现零时钟关闭快路、纳秒/bytes/成功事件和panic隔离，并通过恢复、exit与网络E2E回归。配对工具保存总wall原始样本、线程CPU、process I/O、leaf block delta、CRC backend与阶段分位，拒绝tmpfs/跨mount/覆盖报告及不完整认证声明；schema v2流式重建确定性Raw/LZ4/Zstandard×低/混合/高熵页，记录probe/编码、实际回退和压缩比，不缓存GiB package。64 MiB最大原子record以64 MiB+16 B frame独立默认case运行且不得拆分。认证另要求编译target、原生kernel与Rust host规范化后一致，未知或仿真身份进入platform拒绝。所有Virtual Disk smoke均只验证工具与守恒，不能冒充HDD结论。认证要求每case至少30对、1 GiB、真实rotational leaf、cache与干扰声明，以及原生x86-64/ARM64互换。额外SIMD、默认codec、Direct I/O与io_uring均有端到端P95/P99、CPU、写放大和故障恢复阈值；干扰、cold-cache及物理双架构报告完成前不授权生产开关。
 
+双原生聚合器现严格验证两个有界非symlink报告的clean revision、互补原生身份、空拒绝、完整63×30×6矩阵和逐sample package digest等价，输入及矩阵以BLAKE3绑定并create-new输出。聚合状态仅为组件通过，双向artifact实际消费、独立warm/cold、idle/query/checkpoint三类干扰和部署SLO缺失时固定拒绝`production_hdd_certified`。
+
 ## 功能验收
 
 | 需求域 | 状态 | 当前证据 | 下一硬门禁 |

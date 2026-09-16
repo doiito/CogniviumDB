@@ -1,5 +1,6 @@
 //! Shared, non-production reporting for opt-in CPU/component experiments.
 pub mod block_device;
+pub mod replication_hdd;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};

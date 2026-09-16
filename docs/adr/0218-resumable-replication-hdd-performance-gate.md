@@ -11,6 +11,10 @@
 旧ledger页数、截断与单页重传后发布。干扰、cold-cache和双架构报告聚合仍待实现。
 第6步增加单机原生身份门禁：报告同时规范化编译target、`uname -m`内核和`rustc host`，三者只接受x86-64/ARM64别名且必须完全一致；仿真、交叉
 host、未知架构或人工标签不能产生认证组件。双架构报告聚合仍不得由单机字段替代。
+第7步新增共通严格聚合器和opt-in脚本：输入只能是两个有界、非符号链接的schema v2组件，必须分别为原生x86-64/ARM64、同一clean revision、零本地拒绝、
+完整63 case×至少30 sample×6 arm；聚合逐case/sample比较内容寻址package digest，并拒绝重复case、arm缺失、零时长、错误重传语义或矩阵差异。输出使用
+create-new持久文件并绑定两个输入及package矩阵BLAKE3。当前聚合状态只能是`dual_native_component_passed`，双向制品消费、独立warm/cold、三类干扰和部署SLO
+完成前固定`production_hdd_certified=false`。
 
 ## 背景与问题
 
