@@ -1,0 +1,170 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use cognivium_common::Result;
+use cognivium_resource_governor::{
+    DeviceIoGovernor, IoContext, stream_io::metadata_result_operation,
+};
+
+use crate::{
+    ReplicaGenerationManifest, corrupt, error, io, receiver_control::verify_state_at,
+    store::LocalReplicationConfig,
+};
+
+use super::GENERATION_FILE;
+
+#[derive(Debug)]
+pub(super) struct VerifiedInventory {
+    pub(super) directories_deepest_first: Vec<PathBuf>,
+}
+
+#[derive(Debug)]
+struct EnumeratedInventory {
+    files: Vec<(String, PathBuf)>,
+    directories: Vec<PathBuf>,
+}
+
+pub(super) fn verify(
+    root: &Path,
+    manifest: &ReplicaGenerationManifest,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<VerifiedInventory> {
+    manifest.validate()?;
+    io::require_real_directory(root, governor, context)?;
+    let mut inventory = enumerate(root, governor, context, config)?;
+    if inventory.files.len() != manifest.files.len() {
+        return Err(corrupt(
+            "replica generation inventory differs from its manifest",
+        ));
+    }
+    for (path, expected) in inventory.files.iter().zip(&manifest.files) {
+        if path.0 != expected.relative_path {
+            return Err(corrupt(
+                "replica generation inventory path differs from its manifest",
+            ));
+        }
+        let actual = io::file_integrity(&path.1, governor, context)?;
+        if actual.bytes != expected.bytes || actual.digest != expected.digest {
+            return Err(corrupt(format!(
+                "replica generation file integrity differs: {}",
+                expected.relative_path
+            )));
+        }
+    }
+    let receiver = verify_state_at(root, governor, context, config, &manifest.receiver)?;
+    let expected_receiver = manifest
+        .files
+        .iter()
+        .find(|file| file.relative_path == crate::RECEIVER_CONTROL_PATH)
+        .ok_or_else(|| corrupt("replica generation receiver member is absent"))?;
+    if receiver.bytes != expected_receiver.bytes || receiver.digest != expected_receiver.digest {
+        return Err(corrupt(
+            "replica receiver envelope integrity differs from its generation manifest",
+        ));
+    }
+    inventory
+        .directories
+        .sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+    Ok(VerifiedInventory {
+        directories_deepest_first: inventory.directories,
+    })
+}
+
+fn enumerate(
+    root: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<EnumeratedInventory> {
+    metadata_result_operation(governor, context, || {
+        let mut files = Vec::new();
+        let mut directories = vec![root.to_path_buf()];
+        let mut entries_seen = 0usize;
+        let mut saw_database = false;
+        let mut stack = vec![("database".to_owned(), root.join("database"))];
+
+        for entry in fs::read_dir(root).map_err(crate::io_error)? {
+            let entry = entry.map_err(crate::io_error)?;
+            count(&mut entries_seen, config.max_inventory_entries)?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| corrupt("replica generation root entry is not UTF-8"))?;
+            let kind = entry.file_type().map_err(crate::io_error)?;
+            match name.as_str() {
+                GENERATION_FILE if kind.is_file() && !kind.is_symlink() => {}
+                crate::RECEIVER_CONTROL_PATH if kind.is_file() && !kind.is_symlink() => {
+                    files.push((name, entry.path()));
+                }
+                "database" if kind.is_dir() && !kind.is_symlink() => {
+                    saw_database = true;
+                    directories.push(entry.path());
+                }
+                _ => {
+                    return Err(corrupt(
+                        "replica generation contains an unknown or special root entry",
+                    ));
+                }
+            }
+        }
+        if !saw_database {
+            return Err(corrupt("replica generation database directory is absent"));
+        }
+
+        while let Some((relative, directory)) = stack.pop() {
+            for entry in fs::read_dir(&directory).map_err(crate::io_error)? {
+                let entry = entry.map_err(crate::io_error)?;
+                count(&mut entries_seen, config.max_inventory_entries)?;
+                let name = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| corrupt("replica generation database entry is not UTF-8"))?;
+                if name.is_empty()
+                    || name == "."
+                    || name == ".."
+                    || name.contains('\\')
+                    || name.bytes().any(|byte| byte.is_ascii_control())
+                {
+                    return Err(corrupt("replica generation database path is invalid"));
+                }
+                let child_relative = format!("{relative}/{name}");
+                if child_relative.len() > crate::MAX_GENERATION_PATH_BYTES {
+                    return Err(corrupt("replica generation database path is too long"));
+                }
+                let kind = entry.file_type().map_err(crate::io_error)?;
+                if kind.is_file() && !kind.is_symlink() {
+                    files.push((child_relative, entry.path()));
+                } else if kind.is_dir() && !kind.is_symlink() {
+                    directories.push(entry.path());
+                    stack.push((child_relative, entry.path()));
+                } else {
+                    return Err(corrupt(
+                        "replica generation contains a symbolic link or special member",
+                    ));
+                }
+            }
+        }
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(EnumeratedInventory { files, directories })
+    })
+}
+
+fn count(value: &mut usize, maximum: usize) -> Result<()> {
+    *value = value
+        .checked_add(1)
+        .ok_or_else(|| inventory_limit("replica generation inventory count overflows"))?;
+    if *value > maximum {
+        return Err(inventory_limit(
+            "replica generation inventory exceeds its configured limit",
+        ));
+    }
+    Ok(())
+}
+
+fn inventory_limit(message: impl Into<String>) -> cognivium_common::StableError {
+    error("REPLICATION_INVENTORY_LIMIT", message)
+}

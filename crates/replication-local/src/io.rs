@@ -4,6 +4,7 @@ use std::{
     path::Path,
 };
 
+use cognivium_common::stream_io::{FileIntegrity, blake3_read_exact};
 use cognivium_common::{Result, StableError};
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext,
@@ -60,6 +61,52 @@ pub(crate) fn open_regular(
         }
         Ok(file)
     })
+}
+
+pub(crate) fn open_lock_file(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<File> {
+    metadata_result_operation(governor, context, || {
+        let descriptor = rustix::fs::openat(
+            rustix::fs::CWD,
+            path,
+            rustix::fs::OFlags::RDWR
+                | rustix::fs::OFlags::CREATE
+                | rustix::fs::OFlags::CLOEXEC
+                | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        )
+        .map_err(|value| io_error(std::io::Error::from_raw_os_error(value.raw_os_error())))?;
+        let file = File::from(descriptor);
+        if !file.metadata().map_err(io_error)?.is_file() {
+            return Err(corrupt("replication lock is not a regular file"));
+        }
+        Ok(file)
+    })
+}
+
+pub(crate) fn truncate_file(
+    file: &File,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    metadata_operation(governor, context, || file.set_len(0)).map_err(map_governed)
+}
+
+pub(crate) fn file_integrity(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<FileIntegrity> {
+    let file = open_regular(path, governor, context)?;
+    let bytes = metadata_operation(governor, context, || file.metadata())
+        .map_err(map_governed)?
+        .len();
+    let mut reader = GovernedReader::new(file, governor.clone(), context);
+    let digest = blake3_read_exact(&mut reader, bytes).map_err(io_error)?;
+    Ok(FileIntegrity { bytes, digest })
 }
 
 pub(crate) fn write_bytes(

@@ -142,6 +142,7 @@ impl ReplicaGenerationManifest {
         let mut total_bytes = 0_u64;
         let mut previous: Option<&str> = None;
         let mut receiver_count = 0_u8;
+        let mut database_count = 0_u64;
         let mut paths = BTreeSet::new();
         for file in &self.files {
             file.validate()?;
@@ -160,13 +161,16 @@ impl ReplicaGenerationManifest {
             receiver_count = receiver_count
                 .checked_add(u8::from(file.relative_path == RECEIVER_CONTROL_PATH))
                 .ok_or_else(|| corrupt("replica receiver file count overflows"))?;
+            database_count = database_count
+                .checked_add(u64::from(file.relative_path.starts_with(DATABASE_PREFIX)))
+                .ok_or_else(|| corrupt("replica database file count overflows"))?;
             total_bytes = total_bytes
                 .checked_add(file.bytes)
                 .ok_or_else(|| limit("generation total bytes overflow"))?;
             previous = Some(&file.relative_path);
             paths.insert(file.relative_path.as_str());
         }
-        if receiver_count != 1 || total_bytes != self.total_bytes {
+        if receiver_count != 1 || database_count == 0 || total_bytes != self.total_bytes {
             return Err(corrupt(
                 "replica generation receiver or byte totals disagree",
             ));

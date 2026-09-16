@@ -1,0 +1,620 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use cognivium_common::Result;
+use cognivium_resource_governor::{
+    DeviceCapacityPermit, DeviceIoGovernor, IoContext, filesystem_capacity,
+    stream_io::metadata_result_operation,
+};
+
+use crate::{
+    ReplicaGenerationManifest, bounded_json, capacity, corrupt, error, io,
+    store::LocalReplicationConfig,
+};
+
+mod inventory;
+mod lock;
+#[cfg(test)]
+mod tests;
+
+use inventory::VerifiedInventory;
+use lock::ReplicaRootLock;
+
+const FORMAT_FILE: &str = "REPLICA-FORMAT";
+const FORMAT_INITIAL_FILE: &str = "REPLICA-FORMAT.init";
+const FORMAT_CONTENT: &[u8] = b"cognivium-replica-generation-store\nformat-version=1\n";
+pub(super) const LOCK_FILE: &str = "REPLICA-LOCK";
+const CURRENT_FILE: &str = "REPLICA-CURRENT";
+const CURRENT_NEXT_FILE: &str = "REPLICA-CURRENT.next";
+const GENERATIONS_DIRECTORY: &str = "generations";
+const STAGING_DIRECTORY: &str = "staging";
+pub(super) const GENERATION_FILE: &str = "GENERATION.json";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledGeneration {
+    pub path: PathBuf,
+    pub manifest: ReplicaGenerationManifest,
+}
+
+/// Exclusive authority over one managed, offline replica root.
+#[derive(Debug)]
+pub struct LocalGenerationStore {
+    root: PathBuf,
+    generations: PathBuf,
+    staging: PathBuf,
+    governor: DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+    _lock: ReplicaRootLock,
+    publication_healthy: bool,
+}
+
+#[derive(Debug)]
+pub struct GenerationStaging {
+    path: PathBuf,
+    database: PathBuf,
+    staging_parent: PathBuf,
+    installed: bool,
+}
+
+impl LocalGenerationStore {
+    pub fn initialize(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+    ) -> Result<Self> {
+        let root = root.as_ref().to_path_buf();
+        let context = IoContext::maintenance();
+        let config = config.validate()?;
+        io::create_directories(&root, &governor, context)?;
+        io::require_real_directory(&root, &governor, context)?;
+        let root_lock = ReplicaRootLock::acquire(&root, &governor, context)?;
+        let generations = root.join(GENERATIONS_DIRECTORY);
+        let staging = root.join(STAGING_DIRECTORY);
+        ensure_directory(&generations, &root, &governor, context)?;
+        ensure_directory(&staging, &root, &governor, context)?;
+        publish_format(&root, &governor, context, config)?;
+        let mut store = Self {
+            root,
+            generations,
+            staging,
+            governor,
+            context,
+            config,
+            _lock: root_lock,
+            publication_healthy: true,
+        };
+        store.recover_private_namespaces()?;
+        store.validate_root()?;
+        let _ = store.current()?;
+        Ok(store)
+    }
+
+    pub fn open(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+    ) -> Result<Self> {
+        let root = root.as_ref().to_path_buf();
+        let context = IoContext::maintenance();
+        let config = config.validate()?;
+        io::require_real_directory(&root, &governor, context)?;
+        let root_lock = ReplicaRootLock::acquire(&root, &governor, context)?;
+        validate_exact_file(
+            &root.join(FORMAT_FILE),
+            FORMAT_CONTENT,
+            config.max_control_bytes,
+            &governor,
+            context,
+        )?;
+        let generations = root.join(GENERATIONS_DIRECTORY);
+        let staging = root.join(STAGING_DIRECTORY);
+        io::require_real_directory(&generations, &governor, context)?;
+        io::require_real_directory(&staging, &governor, context)?;
+        let mut store = Self {
+            root,
+            generations,
+            staging,
+            governor,
+            context,
+            config,
+            _lock: root_lock,
+            publication_healthy: true,
+        };
+        store.recover_private_namespaces()?;
+        store.validate_root()?;
+        let _ = store.current()?;
+        Ok(store)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn begin_staging(&self) -> Result<GenerationStaging> {
+        self.require_healthy()?;
+        let path = self
+            .staging
+            .join(format!("install-{}", uuid::Uuid::now_v7()));
+        io::create_directory(&path, &self.governor, self.context)?;
+        let database = path.join("database");
+        if let Err(value) = io::create_directory(&database, &self.governor, self.context) {
+            io::remove_private(&path);
+            return Err(value);
+        }
+        Ok(GenerationStaging {
+            path,
+            database,
+            staging_parent: self.staging.clone(),
+            installed: false,
+        })
+    }
+
+    pub fn current(&self) -> Result<Option<InstalledGeneration>> {
+        self.require_healthy()?;
+        let path = self.root.join(CURRENT_FILE);
+        if !io::path_exists(&path, &self.governor, self.context)? {
+            return Ok(None);
+        }
+        let bytes = io::read_bounded(
+            &path,
+            self.config.max_control_bytes,
+            "replica current",
+            &self.governor,
+            self.context,
+        )?;
+        let name = parse_current(&bytes)?;
+        self.load_generation(&name)
+            .map(Some)
+            .map_err(|value| corrupt(format!("replica current generation is invalid: {value}")))
+    }
+
+    pub fn publish(
+        &mut self,
+        mut staging: GenerationStaging,
+        manifest: &ReplicaGenerationManifest,
+    ) -> Result<InstalledGeneration> {
+        self.require_healthy()?;
+        staging.require_owner(&self.staging)?;
+        manifest.validate()?;
+        let name = manifest.generation_name()?;
+        let current = self.current()?;
+        if let Some(current) = &current
+            && current.manifest.generation_digest == manifest.generation_digest
+        {
+            if current.manifest != *manifest {
+                return Err(corrupt(
+                    "replica generation digest collides with another manifest",
+                ));
+            }
+            return Ok(current.clone());
+        }
+        validate_parent(current.as_ref(), manifest)?;
+        let _capacity = self.reserve_publication_capacity()?;
+        self.write_manifest(&staging.path, manifest)?;
+        let verified = inventory::verify(
+            &staging.path,
+            manifest,
+            &self.governor,
+            self.context,
+            self.config,
+        )?;
+        self.sync_generation_files(&staging.path, manifest, &verified)?;
+
+        let final_path = self.generations.join(&name);
+        if io::rename_no_replace(&staging.path, &final_path, &self.governor, self.context)? {
+            staging.installed = true;
+            io::sync_directory(&self.generations, &self.governor, self.context)?;
+        } else {
+            let existing = self.load_generation(&name)?;
+            if existing.manifest != *manifest {
+                return Err(corrupt(
+                    "replica generation name collides with different durable content",
+                ));
+            }
+            io::remove_private(&staging.path);
+            staging.installed = true;
+        }
+        // Reopen through the final namespace after every file and directory
+        // sync. This is the target readback proof and precedes visibility.
+        let installed = self.load_generation(&name)?;
+        if installed.manifest != *manifest {
+            return Err(corrupt(
+                "installed replica generation differs before current publication",
+            ));
+        }
+        self.publish_current(&name)?;
+        Ok(installed)
+    }
+
+    fn load_generation(&self, name: &str) -> Result<InstalledGeneration> {
+        validate_generation_name(name)?;
+        let path = self.generations.join(name);
+        io::require_real_directory(&path, &self.governor, self.context)?;
+        let bytes = io::read_bounded(
+            &path.join(GENERATION_FILE),
+            self.config.max_manifest_bytes,
+            "generation manifest",
+            &self.governor,
+            self.context,
+        )?;
+        let manifest: ReplicaGenerationManifest = serde_json::from_slice(&bytes)
+            .map_err(|value| corrupt(format!("replica generation manifest is invalid: {value}")))?;
+        manifest.validate()?;
+        if manifest.generation_name()? != name {
+            return Err(corrupt(
+                "replica generation directory is not bound to its manifest",
+            ));
+        }
+        inventory::verify(&path, &manifest, &self.governor, self.context, self.config)?;
+        Ok(InstalledGeneration { path, manifest })
+    }
+
+    fn write_manifest(&self, root: &Path, manifest: &ReplicaGenerationManifest) -> Result<()> {
+        let bytes =
+            bounded_json::serialize(manifest, self.config.max_manifest_bytes).map_err(|value| {
+                error(
+                    "REPLICA_GENERATION_WRITE",
+                    format!("replica generation serialization failed: {value}"),
+                )
+            })?;
+        let path = root.join(GENERATION_FILE);
+        let mut file = io::create_new_file(&path, &self.governor, self.context)?;
+        io::write_bytes(&mut file, &bytes, &self.governor, self.context)?;
+        io::sync_file(&file, &self.governor, self.context)
+    }
+
+    fn sync_generation_files(
+        &self,
+        root: &Path,
+        manifest: &ReplicaGenerationManifest,
+        verified: &VerifiedInventory,
+    ) -> Result<()> {
+        for member in &manifest.files {
+            let file = io::open_regular(
+                &root.join(&member.relative_path),
+                &self.governor,
+                self.context,
+            )?;
+            io::sync_file(&file, &self.governor, self.context)?;
+        }
+        for directory in &verified.directories_deepest_first {
+            io::sync_directory(directory, &self.governor, self.context)?;
+        }
+        Ok(())
+    }
+
+    fn publish_current(&mut self, name: &str) -> Result<()> {
+        let bytes = encode_current(name)?;
+        let next = self.root.join(CURRENT_NEXT_FILE);
+        if io::path_exists(&next, &self.governor, self.context)? {
+            io::remove_file(&next, &self.governor, self.context)?;
+            io::sync_directory(&self.root, &self.governor, self.context)?;
+        }
+        let mut pending = PendingFile::new(next.clone());
+        let mut file = io::create_new_file(&next, &self.governor, self.context)?;
+        io::write_bytes(&mut file, &bytes, &self.governor, self.context)?;
+        io::sync_file(&file, &self.governor, self.context)?;
+        drop(file);
+        io::rename_replace(
+            &next,
+            &self.root.join(CURRENT_FILE),
+            &self.governor,
+            self.context,
+        )?;
+        pending.installed = true;
+        if let Err(value) = io::sync_directory(&self.root, &self.governor, self.context) {
+            self.publication_healthy = false;
+            return Err(error(
+                "REPLICA_PUBLICATION_UNCERTAIN",
+                format!(
+                    "replica current was replaced but root synchronization failed; reopen required: {value}"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn reserve_publication_capacity(&self) -> Result<DeviceCapacityPermit> {
+        let filesystem = metadata_result_operation(&self.governor, self.context, || {
+            filesystem_capacity(&self.root)
+        })?;
+        let manifest = capacity::file_publication_upper_bound(
+            self.config.max_manifest_bytes,
+            filesystem.allocation_unit_bytes,
+        )?;
+        let current = capacity::file_publication_upper_bound(
+            self.config.max_control_bytes,
+            filesystem.allocation_unit_bytes,
+        )?;
+        let requested = manifest.checked_add(current).ok_or_else(|| {
+            error(
+                "REPLICATION_CAPACITY_LIMIT",
+                "replica generation publication capacity overflows",
+            )
+        })?;
+        self.governor.reserve_capacity(
+            filesystem.available_bytes,
+            requested,
+            self.config.capacity_emergency_reserve_bytes,
+        )
+    }
+
+    fn recover_private_namespaces(&mut self) -> Result<()> {
+        let next = self.root.join(CURRENT_NEXT_FILE);
+        if io::path_exists(&next, &self.governor, self.context)? {
+            io::remove_file(&next, &self.governor, self.context)?;
+            io::sync_directory(&self.root, &self.governor, self.context)?;
+        }
+        let entries = read_directory(&self.staging, &self.governor, self.context)?;
+        for (name, path, kind) in entries {
+            if !name.starts_with("install-") || !kind.is_dir() || kind.is_symlink() {
+                return Err(corrupt(
+                    "replica staging contains an unknown or special entry",
+                ));
+            }
+            io::remove_private(&path);
+        }
+        if !is_directory_empty(&self.staging, &self.governor, self.context)? {
+            return Err(corrupt(
+                "replica staging cleanup did not reach an empty state",
+            ));
+        }
+        io::sync_directory(&self.staging, &self.governor, self.context)
+    }
+
+    fn validate_root(&self) -> Result<()> {
+        let entries = read_directory(&self.root, &self.governor, self.context)?;
+        if entries.len() > self.config.max_inventory_entries {
+            return Err(error(
+                "REPLICATION_INVENTORY_LIMIT",
+                "replica root inventory exceeds its configured limit",
+            ));
+        }
+        for (name, _, kind) in entries {
+            let valid = match name.as_str() {
+                FORMAT_FILE | LOCK_FILE | CURRENT_FILE => kind.is_file() && !kind.is_symlink(),
+                GENERATIONS_DIRECTORY | STAGING_DIRECTORY => kind.is_dir() && !kind.is_symlink(),
+                _ => false,
+            };
+            if !valid {
+                return Err(corrupt(
+                    "replica root contains an unknown, symbolic or special entry",
+                ));
+            }
+        }
+        let generations = read_directory(&self.generations, &self.governor, self.context)?;
+        if generations.len() > self.config.max_inventory_entries {
+            return Err(error(
+                "REPLICATION_INVENTORY_LIMIT",
+                "replica generation namespace exceeds its configured limit",
+            ));
+        }
+        for (name, _, kind) in generations {
+            if validate_generation_name(&name).is_err() || !kind.is_dir() || kind.is_symlink() {
+                return Err(corrupt(
+                    "replica generation namespace contains an invalid or special entry",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn require_healthy(&self) -> Result<()> {
+        if self.publication_healthy {
+            Ok(())
+        } else {
+            Err(error(
+                "REPLICA_REOPEN_REQUIRED",
+                "replica publication result is uncertain and must be reopened",
+            ))
+        }
+    }
+}
+
+impl GenerationStaging {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn database_path(&self) -> &Path {
+        &self.database
+    }
+
+    fn require_owner(&self, expected: &Path) -> Result<()> {
+        if self.staging_parent == expected && self.path.parent() == Some(expected) {
+            Ok(())
+        } else {
+            Err(error(
+                "REPLICA_STAGING_OWNER",
+                "replica staging capability belongs to another root",
+            ))
+        }
+    }
+}
+
+impl Drop for GenerationStaging {
+    fn drop(&mut self) {
+        if !self.installed {
+            io::remove_private(&self.path);
+        }
+    }
+}
+
+fn validate_parent(
+    current: Option<&InstalledGeneration>,
+    next: &ReplicaGenerationManifest,
+) -> Result<()> {
+    match current {
+        None if next.parent_generation_digest.is_none() => Ok(()),
+        Some(current)
+            if next.parent_generation_digest.as_ref()
+                == Some(&current.manifest.generation_digest)
+                && next.receiver.installed_head > current.manifest.receiver.installed_head =>
+        {
+            Ok(())
+        }
+        _ => Err(error(
+            "REPLICA_GENERATION_CONFLICT",
+            "replica generation parent or installed head does not extend current",
+        )),
+    }
+}
+
+fn ensure_directory(
+    path: &Path,
+    parent: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    if io::path_exists(path, governor, context)? {
+        return io::require_real_directory(path, governor, context);
+    }
+    io::create_directory(path, governor, context)?;
+    io::sync_directory(parent, governor, context)
+}
+
+fn publish_format(
+    root: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<()> {
+    let final_path = root.join(FORMAT_FILE);
+    if io::path_exists(&final_path, governor, context)? {
+        return validate_exact_file(
+            &final_path,
+            FORMAT_CONTENT,
+            config.max_control_bytes,
+            governor,
+            context,
+        );
+    }
+    let initial = root.join(FORMAT_INITIAL_FILE);
+    if io::path_exists(&initial, governor, context)? {
+        io::remove_file(&initial, governor, context)?;
+    }
+    let mut file = io::create_new_file(&initial, governor, context)?;
+    io::write_bytes(&mut file, FORMAT_CONTENT, governor, context)?;
+    io::sync_file(&file, governor, context)?;
+    drop(file);
+    if !io::rename_no_replace(&initial, &final_path, governor, context)? {
+        io::remove_file(&initial, governor, context)?;
+    }
+    io::sync_directory(root, governor, context)?;
+    validate_exact_file(
+        &final_path,
+        FORMAT_CONTENT,
+        config.max_control_bytes,
+        governor,
+        context,
+    )
+}
+
+fn validate_exact_file(
+    path: &Path,
+    expected: &[u8],
+    maximum: u64,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    let actual = io::read_bounded(path, maximum, "replica format", governor, context)?;
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(corrupt("replica root format is invalid"))
+    }
+}
+
+fn encode_current(name: &str) -> Result<Vec<u8>> {
+    validate_generation_name(name)?;
+    Ok(format!("format-version=1\ngeneration={name}\n").into_bytes())
+}
+
+fn parse_current(bytes: &[u8]) -> Result<String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| corrupt("replica current is not valid restricted ASCII"))?;
+    let Some(name) = text
+        .strip_prefix("format-version=1\ngeneration=")
+        .and_then(|value| value.strip_suffix('\n'))
+    else {
+        return Err(corrupt("replica current format is invalid"));
+    };
+    validate_generation_name(name)?;
+    Ok(name.to_owned())
+}
+
+fn validate_generation_name(name: &str) -> Result<()> {
+    let bytes = name.as_bytes();
+    let valid = bytes.len() == 39
+        && bytes.starts_with(b"g-")
+        && bytes[2..22].iter().all(u8::is_ascii_digit)
+        && bytes[22] == b'-'
+        && bytes[23..]
+            .iter()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase());
+    if valid {
+        Ok(())
+    } else {
+        Err(corrupt("replica generation name is invalid"))
+    }
+}
+
+fn read_directory(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<Vec<(String, PathBuf, fs::FileType)>> {
+    metadata_result_operation(governor, context, || {
+        fs::read_dir(path)
+            .map_err(crate::io_error)?
+            .map(|entry| {
+                let entry = entry.map_err(crate::io_error)?;
+                let name = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| corrupt("replica directory entry is not UTF-8"))?;
+                let kind = entry.file_type().map_err(crate::io_error)?;
+                Ok((name, entry.path(), kind))
+            })
+            .collect()
+    })
+}
+
+fn is_directory_empty(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<bool> {
+    metadata_result_operation(governor, context, || {
+        Ok(fs::read_dir(path)
+            .map_err(crate::io_error)?
+            .next()
+            .is_none())
+    })
+}
+
+#[derive(Debug)]
+struct PendingFile {
+    path: PathBuf,
+    installed: bool,
+}
+
+impl PendingFile {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            installed: false,
+        }
+    }
+}
+
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        if !self.installed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}

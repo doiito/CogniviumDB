@@ -257,6 +257,34 @@ fn load_handle_at(
     ))
 }
 
+pub(crate) fn verify_state_at(
+    root: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+    expected: &ReplicationReceiverState,
+) -> Result<FileIntegrity> {
+    let bytes = io::read_bounded(
+        &root.join(RECEIVER_FILE),
+        config.max_control_bytes,
+        "receiver control",
+        governor,
+        context,
+    )?;
+    let envelope: ReceiverEnvelope = serde_json::from_slice(&bytes)
+        .map_err(|value| corrupt(format!("replica receiver control is invalid: {value}")))?;
+    validate_envelope(&envelope)?;
+    if &envelope.state != expected {
+        return Err(corrupt(
+            "replica generation receiver differs from its manifest authority",
+        ));
+    }
+    Ok(FileIntegrity {
+        bytes: bytes.len() as u64,
+        digest: Digest::blake3(&bytes),
+    })
+}
+
 fn validate_envelope(envelope: &ReceiverEnvelope) -> Result<()> {
     envelope.state.validate()?;
     if envelope.format_version != RECEIVER_FORMAT_VERSION

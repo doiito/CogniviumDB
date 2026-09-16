@@ -1,0 +1,241 @@
+use std::{fs, path::Path};
+
+use cognivium_common::{Digest, SharedMemoryBudget, stream_io::FileIntegrity};
+use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
+use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
+
+use crate::{
+    GenerationFile, LocalReceiverControl, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
+};
+
+use super::*;
+
+#[test]
+fn generation_store_publishes_reopens_and_advances_immutable_current() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    assert!(store.current().unwrap().is_none());
+
+    let first_state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let first_staging = staged_generation(&store, &governor, config, &first_state, b"first");
+    let first_manifest = manifest_for(&first_staging, None, first_state);
+    let first = store.publish(first_staging, &first_manifest).unwrap();
+    assert_eq!(store.current().unwrap().unwrap(), first);
+
+    let duplicate = staged_generation(
+        &store,
+        &governor,
+        config,
+        &first.manifest.receiver,
+        b"first",
+    );
+    assert_eq!(store.publish(duplicate, &first.manifest).unwrap(), first);
+    assert_eq!(fs::read_dir(&store.staging).unwrap().count(), 0);
+
+    let mut second_state = first.manifest.receiver.clone();
+    second_state.installed_head += 1;
+    second_state.last_package_digest = Digest::blake3(b"package-11");
+    second_state.revision += 1;
+    second_state.validate().unwrap();
+    let second_staging = staged_generation(&store, &governor, config, &second_state, b"second");
+    let second_manifest = manifest_for(
+        &second_staging,
+        Some(first.manifest.generation_digest.clone()),
+        second_state,
+    );
+    let second = store.publish(second_staging, &second_manifest).unwrap();
+    assert_eq!(store.current().unwrap().unwrap(), second);
+    assert!(first.path.is_dir(), "old generation must remain immutable");
+    drop(store);
+
+    let reopened = LocalGenerationStore::open(temporary.path(), governor, config).unwrap();
+    assert_eq!(reopened.current().unwrap().unwrap(), second);
+}
+
+#[test]
+fn generation_store_excludes_concurrent_owner_and_discards_stale_private_state() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    assert_eq!(
+        LocalGenerationStore::open(temporary.path(), governor.clone(), config)
+            .unwrap_err()
+            .code,
+        "REPLICA_ALREADY_OPEN"
+    );
+    drop(store);
+
+    fs::write(
+        temporary.path().join(CURRENT_NEXT_FILE),
+        b"format-version=1\ngeneration=g-00000000000000000010-0000000000000000\n",
+    )
+    .unwrap();
+    let stale = temporary
+        .path()
+        .join(STAGING_DIRECTORY)
+        .join("install-stale");
+    fs::create_dir(&stale).unwrap();
+    fs::write(stale.join("partial"), b"not durable").unwrap();
+    let reopened = LocalGenerationStore::open(temporary.path(), governor, config).unwrap();
+    assert!(!temporary.path().join(CURRENT_NEXT_FILE).exists());
+    assert_eq!(fs::read_dir(&reopened.staging).unwrap().count(), 0);
+}
+
+#[test]
+fn generation_store_rejects_tampering_unknown_members_and_wrong_parent() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+
+    let staged = staged_generation(&store, &governor, config, &state, b"first");
+    fs::write(staged.database_path().join("unknown"), b"extra").unwrap();
+    let manifest = manifest_for_members(
+        &staged,
+        None,
+        state.clone(),
+        &[RECEIVER_CONTROL_PATH, "database/FORMAT"],
+    );
+    assert_eq!(
+        store.publish(staged, &manifest).unwrap_err().code,
+        "REPLICATION_PACKAGE_CORRUPT"
+    );
+
+    let wrong_parent = staged_generation(&store, &governor, config, &state, b"first");
+    let manifest = manifest_for(
+        &wrong_parent,
+        Some(Digest::blake3(b"not-current")),
+        state.clone(),
+    );
+    assert_eq!(
+        store.publish(wrong_parent, &manifest).unwrap_err().code,
+        "REPLICA_GENERATION_CONFLICT"
+    );
+
+    let valid = staged_generation(&store, &governor, config, &state, b"first");
+    let manifest = manifest_for(&valid, None, state);
+    let installed = store.publish(valid, &manifest).unwrap();
+    fs::write(installed.path.join("database/FORMAT"), b"tampered").unwrap();
+    assert_eq!(
+        store.current().unwrap_err().code,
+        "REPLICATION_PACKAGE_CORRUPT"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn generation_store_rejects_symbolic_database_members() {
+    use std::os::unix::fs::symlink;
+
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let staged = staged_generation(&store, &governor, config, &state, b"first");
+    symlink("FORMAT", staged.database_path().join("linked")).unwrap();
+    let manifest = manifest_for_members(
+        &staged,
+        None,
+        state,
+        &[RECEIVER_CONTROL_PATH, "database/FORMAT"],
+    );
+    assert_eq!(
+        store.publish(staged, &manifest).unwrap_err().code,
+        "REPLICATION_PACKAGE_CORRUPT"
+    );
+}
+
+fn staged_generation(
+    store: &LocalGenerationStore,
+    governor: &DeviceIoGovernor,
+    config: LocalReplicationConfig,
+    state: &ReplicationReceiverState,
+    format: &[u8],
+) -> GenerationStaging {
+    let staging = store.begin_staging().unwrap();
+    LocalReceiverControl::initialize(
+        staging.path(),
+        governor.clone(),
+        config,
+        SharedMemoryBudget::new(1024 * 1024),
+        state.clone(),
+    )
+    .unwrap();
+    fs::write(staging.database_path().join("FORMAT"), format).unwrap();
+    staging
+}
+
+fn manifest_for(
+    staging: &GenerationStaging,
+    parent: Option<Digest>,
+    state: ReplicationReceiverState,
+) -> ReplicaGenerationManifest {
+    manifest_for_members(
+        staging,
+        parent,
+        state,
+        &[RECEIVER_CONTROL_PATH, "database/FORMAT"],
+    )
+}
+
+fn manifest_for_members(
+    staging: &GenerationStaging,
+    parent: Option<Digest>,
+    state: ReplicationReceiverState,
+    members: &[&str],
+) -> ReplicaGenerationManifest {
+    let files = members
+        .iter()
+        .map(|relative| {
+            let bytes = fs::read(staging.path().join(relative)).unwrap();
+            GenerationFile::new(
+                *relative,
+                FileIntegrity {
+                    bytes: bytes.len() as u64,
+                    digest: Digest::blake3(&bytes),
+                },
+            )
+            .unwrap()
+        })
+        .collect();
+    ReplicaGenerationManifest::new(parent, state, files).unwrap()
+}
+
+fn seed() -> ReplicationSeed {
+    ReplicationSeed {
+        lineage_id: LineageId::parse("generation-store-lineage").unwrap(),
+        source_id: SourceId::parse("generation-store-source").unwrap(),
+        term: 1,
+        base_commit_seq: 10,
+        backup_manifest_digest: Digest::blake3(b"generation-store-seed"),
+    }
+}
+
+fn governor() -> DeviceIoGovernor {
+    DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap()
+}
+
+fn test_config() -> LocalReplicationConfig {
+    LocalReplicationConfig {
+        capacity_emergency_reserve_bytes: 0,
+        ..LocalReplicationConfig::default()
+    }
+}
+
+fn persistent_test_directory() -> tempfile::TempDir {
+    tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target-test-data"))
+        .or_else(|_| {
+            fs::create_dir_all(Path::new(env!("CARGO_MANIFEST_DIR")).join("target-test-data"))?;
+            tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target-test-data"))
+        })
+        .unwrap()
+}

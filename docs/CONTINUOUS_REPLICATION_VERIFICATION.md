@@ -119,18 +119,27 @@ Engine canonical package来源导出。仍未完成全故障点跨进程认证�
 确认回收、promotion/failover fencing执行和复制E2E。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
 buffer额度不能冒充完整进程峰值上限。压缩、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、持久介质、CPU与wall组合门禁证明收益后
 才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
-[ADR-0213](adr/0213-offline-replica-generation-installer.md)，实现与故障/性能证据仍待后续门禁，不能把设计状态表述为已交付。
+[ADR-0213](adr/0213-offline-replica-generation-installer.md)；其中generation store已经落地，但完整installer及其故障/性能证据仍待后续门禁，
+不能把设计状态表述为已交付。
 
 ADR-0213的receiver authority基础已经开始实现：`ReplicationReceiverState`拆为独立协议模块，新增内部一致性验证、单调revision及覆盖
 seed/source/term/head/last digest/revision的domain-separated canonical digest；batch安装与term推进在revision溢出时保持失败原子性。
 本地层新增不可变`RECEIVER.json` envelope，使用有界JSON、父内存、device governor、allocation-unit容量准入、create-new、file sync、
-no-replace安装与directory sync；重开和备份视图重新读取精确耐久字节并交叉核对resident state。协议10项、本地层19项定向测试通过，
-但generation manifest/store、CURRENT发布、package apply和跨进程故障矩阵仍未实现，因此不能称为receiver installer已完成。
+no-replace安装与directory sync；重开和备份视图重新读取精确耐久字节并交叉核对resident state。协议10项及本地层定向门禁持续通过，
+但package apply和跨进程全故障矩阵仍未实现，因此不能称为receiver installer已完成。
 
 generation纯模型随后在本地层独立交付：Manifest绑定父代、完整receiver及其canonical digest、严格排序的`RECEIVER.json`与
 `database/`文件清单、逐文件长度/BLAKE3、文件数、总字节和generation digest；名称只由installed head及digest前缀派生。路径拒绝
 绝对路径、反斜线、控制字符、空/点组件、未知顶层及文件前缀冲突，计数与总字节全部checked。固定golden digest用于x86-64/ARM64
-互认；本地层定向测试增至21项。该模型尚未拥有目录I/O或CURRENT发布能力。
+互认。
+
+generation store现已按模块拆成根控制、锁、目录盘点及测试：`REPLICA-LOCK`使用稳定inode的内核独占锁；初始化与重开验证固定根格式，
+只允许受限根成员和内容寻址generation目录。每次安装只获得私有`staging/install-*` capability，发布前以受治理顺序读取逐文件复核长度与
+BLAKE3、解析`RECEIVER.json`并与manifest receiver逐字段相等，拒绝遗漏、额外文件、符号链接、特殊文件和路径替换。全部成员与目录逐层
+sync后，以no-replace安装不可变generation，再将有界固定格式的`REPLICA-CURRENT.next`同步并原子replace；replace后根目录sync失败会
+fence实例。重开只删除未发布的私有staging和`.next`，不按最大head猜测活动代，也不自动激活孤儿generation。持久工作区定向测试覆盖
+两代推进、幂等重发、重开、并发占用、私有残留、错误父代、额外成员、符号链接及数据篡改；本地层共26项通过。Engine package apply、
+database head五向验证和逐故障点独立进程退出矩阵仍待实现。
 
 同层再增加provider-neutral Raw package visitor：在读取source前按最大encoded page取得父内存额度，复用单页buffer，逐页复验descriptor、
 CRC与Raw frame，逐record检查deadline并流式交付borrowed payload，最后交叉证明record count、encoded bytes和完整payload BLAKE3。callback
