@@ -106,7 +106,8 @@ pub use self::deletion_ledger::selector::{
 pub use self::deletion_ledger::worker::{DeletionSweepReceipt, DeletionSweepRequest};
 pub use self::replication::{
     ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest, ReplicationExportRequest,
-    ReplicationSourceEnableRequest, ReplicationSourceStatus,
+    ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationSourceEnableRequest,
+    ReplicationSourceStatus,
 };
 #[cfg(test)]
 mod graph_analytics_tests;
@@ -231,6 +232,7 @@ pub struct DatabaseConfig {
     pub replication: cognivium_replication_local::LocalReplicationConfig,
     pub replication_control_memory_hard_bytes: usize,
     pub replication_export_memory_hard_bytes: usize,
+    pub replication_install: ReplicationInstallConfig,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
     #[cfg(feature = "fault-injection")]
@@ -263,6 +265,7 @@ impl DatabaseConfig {
             replication: cognivium_replication_local::LocalReplicationConfig::default(),
             replication_control_memory_hard_bytes: 1024 * 1024,
             replication_export_memory_hard_bytes: 256 * 1024 * 1024,
+            replication_install: ReplicationInstallConfig::default(),
             #[cfg(feature = "fault-injection")]
             wal_faults: None,
             #[cfg(feature = "fault-injection")]
@@ -785,6 +788,10 @@ impl Database {
         config
             .resources
             .validate_child_memory_limit(config.replication_export_memory_hard_bytes)
+            .map_err(resource_error)?;
+        config
+            .replication_install
+            .validate(&config.resources)
             .map_err(resource_error)?;
         if config.replication_control_memory_hard_bytes
             < config

@@ -21,7 +21,10 @@ mod serialization;
 mod tests;
 mod wal_export;
 
-pub use install::{ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest};
+pub use install::{
+    ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest, ReplicationInstallConfig,
+    ReplicationInstallPlanSummary,
+};
 
 const REPLICATION_DIRECTORY: &str = "replication";
 const SOURCE_FILE: &str = "SOURCE.json";
@@ -272,6 +275,7 @@ fn replication_error(error: StableError) -> Error {
         || error.code.contains("CONTINUITY")
         || error.code.contains("TERM")
         || error.code == "REPLICATION_NOT_CONFIGURED"
+        || error.code.starts_with("REPLICA_")
     {
         Error::CodedConflict {
             code: error.code,

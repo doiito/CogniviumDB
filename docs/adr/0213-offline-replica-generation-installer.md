@@ -81,6 +81,12 @@ Manifest字节，再由同一设备governor把备份一次复制到尚不存在�
 package清单有配置硬上限；累计记录、页、payload、decoded bytes、generation文件数与路径字节全部checked计算。资源不足必须在私有namespace
 创建前拒绝。安装过程中不再次读取“当前下一包”改变计划，避免远端inventory变化引入非确定输入。
 
+计划器持有每个`ReplicationBatch`的独占快照以及同生命周期的父内存reservation；每批按固定控制开销和页描述符上界计费，少1 B即在
+建立staging前失败，错误退出和plan析构必须归还全部额度。package数量、record、page、encoded及decoded累计量分别受
+`ReplicationInstallConfig`硬上限约束。计划摘要使用固定大端整数、domain separation、按顺序的package digest与最终receiver digest，
+不得混入指针宽度、主机字节序、路径或时间；x86-64与ARM64必须命中同一golden digest。目标等于当前head时形成不访问source的空计划，
+目标落在package内部、source提前结束或返回不推进head的package均在任何磁盘写入前失败。
+
 ### 4. 单次物理复制与WAL追加
 
 当前generation由其已验证文件清单而不是目录扫描提供复制源。文件按规范路径和物理大小排序，大文件使用受治理顺序copy；每个源文件在
