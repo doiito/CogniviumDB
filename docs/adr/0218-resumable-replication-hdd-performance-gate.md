@@ -7,7 +7,8 @@
 原始总wall/线程CPU/process I/O/leaf block delta与阶段分位报告；第3步已接入Raw/adaptive LZ4 fast/adaptive Zstandard level 1与低熵/页内50%混合/高熵的
 跨架构确定性矩阵，逐arm记录probe、编码、实际Raw回退、压缩页数和encoded/decoded比。虚拟持久盘smoke验证九个case与全部认证拒绝；干扰、cold-cache、
 双架构聚合仍待实现。第4步将64 MiB最大原子record作为独立默认case shape接入，使用64 MiB+16 B完整frame、至少两页且不拆record；认证关闭该case
-会fail-closed。25%/50%/75%与payload-sync后ledger推进前的恢复位置、干扰和cold-cache仍待实现。
+会fail-closed。第5步已实现六arm轮换，25%/50%/75%保存请求比例和实际verified页；未记账尾页arm在`PagePayloadSynced`注入错误并保留observer，重开证明
+旧ledger页数、截断与单页重传后发布。干扰、cold-cache和双架构报告聚合仍待实现。
 
 ## 背景与问题
 

@@ -88,6 +88,21 @@ impl LocalPackageStore {
             DownloadInstrumentation::disabled(),
         )
     }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn begin_resumable_observed_with_faults(
+        &self,
+        batch: &ReplicationBatch,
+        observer: std::sync::Arc<dyn DownloadObserver>,
+        controller: crate::DownloadFaultController,
+    ) -> Result<ResumablePackageWriter> {
+        ResumablePackageWriter::open_with(
+            self.clone(),
+            batch,
+            DownloadHooks { controller },
+            DownloadInstrumentation::observed(observer),
+        )
+    }
 }
 
 impl ResumablePackageWriter {

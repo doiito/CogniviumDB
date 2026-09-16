@@ -118,6 +118,11 @@ SHA-256为`b33b2cd2a570447ffa3e1f632cd466803977d3e625e783199d18938d530b73eb`，�
 以两个完整最大record分别运行final-sync、resumable、resume-half，三个arm都守恒为134,217,760 decoded/encoded bytes和2个Raw页，报告SHA-256为
 `f742300b66fee6674d8968145a192f11de5fee17eb6f7e29fbeed20a556b1a00`。这仍只证明原子边界工具链，不是物理HDD吞吐证据。
 
+第5实现步把配对轮换扩为六arm。4页production-profile smoke中，`resume_25/50/75`重开分别只承认1/2/3页且最终各生成4页；
+`resume_unledgered_tail`在第3页payload sync后、ledger创建前注入错误，observer记录5次payload sync，重开仍只承认2页，报告恰好65,536 B重传并最终发布。
+报告SHA-256为`b1277d106ae83102e568f305b0da4dbd9ec02e1baeef0893a08f829e9a6b00a8`。该故障是同进程error边界性能测量；独立进程
+exit(86)的25点崩溃恢复正确性仍由既有进程矩阵覆盖。单样本Virtual Disk结果只验证状态与计数，不用于尾延迟结论。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，

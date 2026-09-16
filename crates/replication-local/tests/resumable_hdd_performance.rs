@@ -18,8 +18,9 @@ use cognivium_replication_api::{
     SourceId,
 };
 use cognivium_replication_local::{
-    DownloadObserver, DownloadStage, DownloadStageEvent, LocalPackageStore, LocalReplicationConfig,
-    ReplicationRecord, encode_raw_page,
+    DownloadFaultController, DownloadFaultPoint, DownloadObserver, DownloadStage,
+    DownloadStageEvent, FaultAction, LocalPackageStore, LocalReplicationConfig, ReplicationRecord,
+    encode_raw_page,
 };
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 use cognivium_testkit::benchmark::block_device::{
@@ -45,17 +46,39 @@ const MINIMUM_COMPRESSION_SAVINGS_BASIS_POINTS: usize = 500;
 enum Arm {
     FinalSync,
     Resumable,
-    ResumeHalf,
+    Resume25,
+    Resume50,
+    Resume75,
+    ResumeUnledgeredTail,
 }
 
 impl Arm {
-    const ALL: [Self; 3] = [Self::FinalSync, Self::Resumable, Self::ResumeHalf];
+    const ALL: [Self; 6] = [
+        Self::FinalSync,
+        Self::Resumable,
+        Self::Resume25,
+        Self::Resume50,
+        Self::Resume75,
+        Self::ResumeUnledgeredTail,
+    ];
 
     const fn name(self) -> &'static str {
         match self {
             Self::FinalSync => "final_sync",
             Self::Resumable => "resumable",
-            Self::ResumeHalf => "resume_half",
+            Self::Resume25 => "resume_25",
+            Self::Resume50 => "resume_50",
+            Self::Resume75 => "resume_75",
+            Self::ResumeUnledgeredTail => "resume_unledgered_tail",
+        }
+    }
+
+    const fn split_numerator(self) -> Option<usize> {
+        match self {
+            Self::Resume25 => Some(1),
+            Self::Resume50 | Self::ResumeUnledgeredTail => Some(2),
+            Self::Resume75 => Some(3),
+            Self::FinalSync | Self::Resumable => None,
         }
     }
 }
@@ -330,7 +353,6 @@ fn persistent_resumable_hdd_paired_matrix() {
                 }
                 let final_sync = &totals[&Arm::FinalSync];
                 let resumable = &totals[&Arm::Resumable];
-                let resume_half = &totals[&Arm::ResumeHalf];
                 cases.push(json!({
                     "page_bytes": shape.page_bytes,
                     "page_count": shape.page_count,
@@ -343,9 +365,15 @@ fn persistent_resumable_hdd_paired_matrix() {
                     "summary": {
                         "final_sync": distribution(final_sync),
                         "resumable": distribution(resumable),
-                        "resume_half": distribution(resume_half),
+                        "resume_25": distribution(&totals[&Arm::Resume25]),
+                        "resume_50": distribution(&totals[&Arm::Resume50]),
+                        "resume_75": distribution(&totals[&Arm::Resume75]),
+                        "resume_unledgered_tail": distribution(&totals[&Arm::ResumeUnledgeredTail]),
                         "resumable_vs_final_sync": paired_change_ci95(final_sync, resumable),
-                        "resume_half_vs_resumable": paired_change_ci95(resumable, resume_half),
+                        "resume_25_vs_resumable": paired_change_ci95(resumable, &totals[&Arm::Resume25]),
+                        "resume_50_vs_resumable": paired_change_ci95(resumable, &totals[&Arm::Resume50]),
+                        "resume_75_vs_resumable": paired_change_ci95(resumable, &totals[&Arm::Resume75]),
+                        "resume_unledgered_tail_vs_resumable": paired_change_ci95(resumable, &totals[&Arm::ResumeUnledgeredTail]),
                     }
                 }));
             }
@@ -376,7 +404,7 @@ fn persistent_resumable_hdd_paired_matrix() {
         "physical_hdd_rejections": physical_rejections,
         "certification_rejections": certification_rejections,
         "cases": cases,
-        "scope": "paired Raw/adaptive-LZ4/adaptive-Zstandard final-sync/resumable/resume-half durability across deterministic entropy classes and the maximum atomic WAL record; candidate unless every physical HDD and native architecture gate is independently satisfied"
+        "scope": "six-arm Raw/adaptive-LZ4/adaptive-Zstandard durability across deterministic entropy classes, 25/50/75 percent reopen, unledgered durable-tail recovery, and the maximum atomic WAL record; candidate unless every physical HDD and native architecture gate is independently satisfied"
     });
     write_report(report_file, &report).unwrap();
     fs::remove_dir_all(workspace).unwrap();
@@ -403,6 +431,8 @@ fn run_arm(
     let started = Instant::now();
     let mut materializer = PageMaterializer::new(batch);
     let mut recovery_open_ns = None;
+    let mut recovery_verified_pages = None;
+    let mut retransmitted_encoded_bytes = 0_u64;
     match arm {
         Arm::FinalSync => {
             let mut writer = store.begin(&batch.manifest).unwrap();
@@ -428,8 +458,8 @@ fn run_arm(
             );
             Box::new(writer).finish().unwrap();
         }
-        Arm::ResumeHalf => {
-            let split = batch.manifest.pages.len() / 2;
+        Arm::Resume25 | Arm::Resume50 | Arm::Resume75 => {
+            let split = recovery_split(batch.manifest.pages.len(), arm.split_numerator().unwrap());
             let mut writer = store
                 .begin_resumable_observed(&batch.manifest, observer.clone())
                 .unwrap();
@@ -441,6 +471,51 @@ fn run_arm(
                 .unwrap();
             recovery_open_ns = Some(nanos(recovery_started));
             assert_eq!(writer.verified_pages() as usize, split);
+            recovery_verified_pages = Some(writer.verified_pages());
+            write_range(
+                &mut writer,
+                batch,
+                &mut materializer,
+                split,
+                batch.manifest.pages.len(),
+            );
+            Box::new(writer).finish().unwrap();
+        }
+        Arm::ResumeUnledgeredTail => {
+            let split = recovery_split(batch.manifest.pages.len(), 2);
+            let mut writer = store
+                .begin_resumable_observed(&batch.manifest, observer.clone())
+                .unwrap();
+            write_range(&mut writer, batch, &mut materializer, 0, split);
+            drop(writer);
+
+            let controller = DownloadFaultController::default();
+            controller
+                .arm(DownloadFaultPoint::PagePayloadSynced, 1, FaultAction::Error)
+                .unwrap();
+            let mut writer = store
+                .begin_resumable_observed_with_faults(
+                    &batch.manifest,
+                    observer.clone(),
+                    controller.clone(),
+                )
+                .unwrap();
+            assert_eq!(writer.verified_pages() as usize, split);
+            let descriptor = &batch.manifest.pages[split];
+            let page = materializer.materialize(descriptor.first_commit_seq);
+            let error = writer.write_page(descriptor, &page.bytes).unwrap_err();
+            assert_eq!(error.code, "INJECTED_IO_ERROR");
+            assert!(controller.was_triggered());
+            retransmitted_encoded_bytes = u64::from(descriptor.encoded_bytes);
+            drop(writer);
+
+            let recovery_started = Instant::now();
+            let mut writer = store
+                .begin_resumable_observed(&batch.manifest, observer.clone())
+                .unwrap();
+            recovery_open_ns = Some(nanos(recovery_started));
+            assert_eq!(writer.verified_pages() as usize, split);
+            recovery_verified_pages = Some(writer.verified_pages());
             write_range(
                 &mut writer,
                 batch,
@@ -466,6 +541,9 @@ fn run_arm(
         "verify_ns": verify_ns,
         "generation": materializer.metrics.report(),
         "recovery_open_ns": recovery_open_ns,
+        "recovery_verified_pages": recovery_verified_pages,
+        "requested_recovery_percent": arm.split_numerator().map(|value| value * 25),
+        "retransmitted_encoded_bytes": retransmitted_encoded_bytes,
         "stages": observer.report(),
         "thread_schedstat": sched_before.zip(sched_after).map(|(before, after)| thread_schedstat_delta(before, after).unwrap()),
         "process_io": process_before.zip(process_after).map(process_io_delta),
@@ -474,6 +552,14 @@ fn run_arm(
     drop(store);
     fs::remove_dir_all(root).unwrap();
     ArmResult { total_ns, report }
+}
+
+fn recovery_split(page_count: usize, numerator: usize) -> usize {
+    page_count
+        .checked_mul(numerator)
+        .unwrap()
+        .div_ceil(4)
+        .clamp(1, page_count - 1)
 }
 
 fn write_range(
