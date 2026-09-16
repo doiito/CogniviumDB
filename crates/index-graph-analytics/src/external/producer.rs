@@ -593,6 +593,21 @@ mod tests {
         }
     }
 
+    #[derive(Debug)]
+    struct NeverReadSource {
+        shape: cognivium_index_api::ExternalBuildSourceShape,
+    }
+
+    impl IndexDeltaSource for NeverReadSource {
+        fn shape(&self) -> cognivium_index_api::ExternalBuildSourceShape {
+            self.shape
+        }
+
+        fn next(&mut self) -> Result<Option<IndexDelta>> {
+            panic!("capacity admission must reject before consuming the graph source")
+        }
+    }
+
     fn delta(tenant: &str, claim: &str, source: &str, destination: &str) -> IndexDelta {
         IndexDelta {
             commit_seq: CommitSeq(9),
@@ -988,6 +1003,90 @@ mod tests {
         assert_eq!(error.code, "INVALID_GRAPH_ANALYTICS_JOB");
         assert!(!store.contains(&key).unwrap());
         assert_eq!(runtime.snapshot().external_build.successful_builds, 0);
+        assert_eq!(runtime.snapshot().external_build.rejected_builds, 1);
+    }
+
+    #[test]
+    fn device_capacity_rejects_graph_plan_before_source_or_staging() {
+        let provider = PagedGraphAnalyticsIndexProvider::default();
+        let mut config = PagedAnalyticsConfig::default();
+        config.analytics.max_vertices = 2;
+        config.analytics.max_edges = 2;
+        config.analytics.max_result_rows = 2;
+        config.analytics.jobs = vec![JobConfig::WeaklyConnectedComponents {
+            job_id: "wcc".into(),
+        }];
+        config.external.run_memory_bytes = 4 * 1024 * 1024;
+        config.external.fan_in = 2;
+        config.external.maximum_runs = 128;
+        config.external.maximum_scratch_bytes = 256 * 1024 * 1024;
+        config.external.maximum_final_bytes = 128 * 1024 * 1024;
+        let requested = serde_json::to_vec(&config).unwrap();
+        let canonical = provider.normalize_config(&requested).unwrap();
+        let descriptor = IndexDescriptor {
+            id: IndexId::parse("paged-graph-capacity-e2e").unwrap(),
+            provider: provider.provider_id(),
+            domain: Domain::Node,
+            capabilities: CapabilitySet {
+                queries: std::collections::BTreeSet::from([QueryCapability::GraphAnalytics]),
+                consistency: ConsistencyCapability::EventuallyConsistent,
+                supports_pre_filter: true,
+                supports_delete: true,
+            },
+            format: FormatVersion { major: 2, minor: 0 },
+            generation: Generation(1),
+            config_digest: provider.validate(&canonical).unwrap(),
+        };
+        let shape = cognivium_index_api::ExternalBuildSourceShape {
+            snapshot: CommitSeq(9),
+            maximum_records: 1,
+            maximum_input_bytes: 4 * 1024,
+            maximum_record_bytes: 4 * 1024,
+            maximum_text_bytes: 0,
+        };
+        let mut source = NeverReadSource { shape };
+        let key = ArtifactKey {
+            index_id: descriptor.id.clone(),
+            generation: descriptor.generation,
+        };
+        let watermark = IndexWatermark {
+            base_seq: shape.snapshot,
+            delta_seq: shape.snapshot,
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        };
+        let seed = ArtifactManifestSeed {
+            format: descriptor.format,
+            key: key.clone(),
+            provider: descriptor.provider.clone(),
+            descriptor_digest: descriptor_digest(&descriptor).unwrap(),
+            config_digest: descriptor.config_digest.clone(),
+            watermark,
+        };
+        let directory = tempfile::Builder::new()
+            .prefix("paged-graph-capacity-")
+            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .unwrap();
+        let store = LocalArtifactStore::open(directory.path())
+            .unwrap()
+            .with_capacity_emergency_reserve_bytes(u64::MAX);
+        let runtime = IndexMemoryRuntime::isolated(512 * 1024 * 1024);
+        let error = runtime
+            .build_external_and_publish(
+                &provider,
+                descriptor,
+                &canonical,
+                &store,
+                seed,
+                &mut source,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "DEVICE_CAPACITY");
+        assert!(error.retryable);
+        assert!(!store.contains(&key).unwrap());
+        assert_eq!(store.capacity_snapshot().external_admissions, 0);
+        assert_eq!(store.capacity_snapshot().rejections, 1);
+        assert_eq!(runtime.snapshot().memory.used, 0);
         assert_eq!(runtime.snapshot().external_build.rejected_builds, 1);
     }
 }

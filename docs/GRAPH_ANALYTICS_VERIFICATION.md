@@ -43,6 +43,9 @@ Louvain/Leiden、degree 与 similarity。独立空图 E2E 证明零 source/run/m
 结果总行数在算法输出前由 vertex root、target tenant span 与 similarity pair 数精确预检；source 每条输入和每次算法 GraphAccess
 均检查同一个 build deadline。持久非空 E2E 还执行六文件 FullArtifact scrub，覆盖 vertex identity、CSR/CSC、score/similarity 与
 membership 全页语义解码；无 I/O 的 extent 预演与实际 backend-byte 收据精确守恒，exact-minus-one 在首个 scrub read 前拒绝。
+图级容量 E2E 使用不可读取的 source 证明冻结 workspace plan 在设备容量不足时先于 staging 和首条 authority 记录拒绝，generation
+不可见且 store/runtime 预留归零。通用 LocalArtifactStore 外部 workspace 套件另覆盖 scratch write/open/remove、file/directory sync、
+rename 与 parent sync 各阶段注入失败，均不暴露部分代际。
 
 以下门禁在本提交树执行：
 
@@ -82,9 +85,9 @@ CRC auto实际选择`x86_pclmulqdq`。但进程physical read bytes为4,096/0/0�
 
 旧格式 builder 仍使用 Engine 固定 State 投影与 eager artifact open；新格式 v2 已完成磁盘 authority external build、分层 root、
 连续 extent range-open、结果在线 compaction 和完整 control plane，但尚未以十亿边、超 page-cache working set 或受限 cgroup 证明
-低内存规模。空图完整代际、scoped 作业成功以及 scoped tenant 缺失不发布已进入持久 E2E；下一门禁是在 v2 producer 上完成
-fault/ENOSPC/短写、query+rebuild 干扰和长稳，并在受控 cold/warm 下记录 CPU/RSS、输入/输出/scratch、页/extent/backend、
-P50/P95/P99 和写放大。
+低内存规模。空图完整代际、scoped 作业成功、scoped tenant 缺失不发布、容量预拒绝和通用 workspace I/O 阶段故障均已进入门禁；
+下一门禁是在 v2 producer 上完成真实 mid-write ENOSPC/short-write、query+rebuild 干扰和长稳，并在受控 cold/warm 下记录
+CPU/RSS、输入/输出/scratch、页/extent/backend、P50/P95/P99 和写放大。
 
 本机设备即使报告`ROTA=1`仍是Virtual Disk，不能作为物理HDD认证。物理门禁必须记录实际型号、转速、CMR/SMR、
 文件系统、缓存与cold/warm条件。x86_64与ARM64需在同一提交分别完成原生quality、算法oracle、三codec artifact双向
