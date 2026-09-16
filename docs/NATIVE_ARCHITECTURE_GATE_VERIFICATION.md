@@ -58,3 +58,8 @@ adaptive Zstandard level 1低缓存及portable CRC四种配置全部通过。断
 必须在包含该实现的同一提交或后继提交取得五个实际成功 job，并核对日志中的两类架构证据。
 ADR-0205加入后，还必须核对两个quality上传的`graph-v2-portable-*`产物及两个对端consumer的digest、scrub和查询日志；
 门禁代码已落地但远端未运行期间，Graph V2与产品总体双原生状态继续保持Partial。
+
+包含ADR-0205实现的提交`3cbc93577a6a5a8eea0af8900966f584b17ce780`触发
+[GitHub Actions run 35044294917](https://github.com/doiito/CogniviumDB/actions/runs/35044294917)。该run的
+`quality-x86-64`、`quality-arm64`和`audit`仍全部为`steps=[]`，检查注释逐字说明近期账户付款失败或spending limit
+需要提高；portable consumer因三个上游失败而跳过。故本run没有执行Graph V2 producer、上传或consumer，也没有改变Partial结论。

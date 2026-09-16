@@ -52,6 +52,8 @@ short progress；图run/page/control、governor和Store统一保留可重试`DEV
 对端consumer先要求两个独立producer的Manifest digest完全相同，再从来源制品执行verified range-open、七类job查询与六文件
 FullArtifact scrub。locator只提供descriptor/config/key/digest，不能绕过Store和Provider校验。当前本机x86 producer及模拟标签的
 consumer控制流已通过，但模拟不是ARM64生成证据；远端两个native producer/consumer尚未实际成功，状态保持Partial。
+提交`3cbc93577a6a5a8eea0af8900966f584b17ce780`对应的远端run `35044294917`在runner分配前被账户付款/额度
+阻断，x86-64、ARM64和audit均为`steps=[]`，consumer被跳过；因此不能从该run取得独立ARM64 fixture或互认证据。
 
 以下门禁在本提交树执行：
 
