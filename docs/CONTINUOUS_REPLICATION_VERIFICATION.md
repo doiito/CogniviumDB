@@ -148,6 +148,11 @@ Engine现提供显式受管seed与服务入口。seed入口要求最终配置为
 交叉核对。定向持久目录测试证明只读查询、verify、锁字节不变、第二服务/installer互斥、重开强校验、输入损坏在根创建前拒绝及冲突seed拒绝。
 普通直目录只读入口保持兼容，不会自动解释为受管根。
 
+本地generation store进一步增加manifest驱动的私有数据库clone：只接受当前已完整验证的generation，先按allocation unit、全部文件和目录
+一次性取得设备容量permit，再从规范清单派生父目录并按路径顺序执行source hash、单次copy、file sync和target readback hash，最后逆序sync
+目录。复制源和目标都经过同一device governor，不扫描目录、不复制receiver、不并行打散HDD访问；capacity permit随staging持有到发布或清理。
+定向测试证明精确字节、无receiver旁路、读回证明及drop后容量归零。本地层定向测试增至27项。
+
 同层再增加provider-neutral Raw package visitor：在读取source前按最大encoded page取得父内存额度，复用单页buffer，逐页复验descriptor、
 CRC与Raw frame，逐record检查deadline并流式交付borrowed payload，最后交叉证明record count、encoded bytes和完整payload BLAKE3。callback
 错误身份不被包装，少1 B内存拒绝不泄漏额度。本地层定向测试增至22项；该visitor尚未解释或写入Engine `DurableRecord`。

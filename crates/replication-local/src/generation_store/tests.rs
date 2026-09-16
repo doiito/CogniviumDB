@@ -154,6 +154,35 @@ fn generation_store_rejects_symbolic_database_members() {
     );
 }
 
+#[test]
+fn generation_store_clones_current_once_with_readback_and_capacity_lifetime() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let initial = staged_generation(&store, &governor, config, &state, b"physical-format");
+    let manifest = manifest_for(&initial, None, state);
+    let installed = store.publish(initial, &manifest).unwrap();
+
+    let mut staging = store.begin_staging().unwrap();
+    assert!(!staging.database_path().exists());
+    let receipt = store
+        .clone_current_database(&mut staging, &installed)
+        .unwrap();
+    assert_eq!((receipt.files, receipt.bytes), (1, 15));
+    assert!(receipt.directories >= 1);
+    assert_eq!(
+        fs::read(staging.database_path().join("FORMAT")).unwrap(),
+        b"physical-format"
+    );
+    assert!(!staging.path().join(RECEIVER_CONTROL_PATH).exists());
+    assert!(governor.snapshot().unwrap().capacity.reserved_bytes > 0);
+    drop(staging);
+    assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+}
+
 fn staged_generation(
     store: &LocalGenerationStore,
     governor: &DeviceIoGovernor,

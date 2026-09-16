@@ -14,11 +14,13 @@ use crate::{
     store::LocalReplicationConfig,
 };
 
+mod clone;
 mod inventory;
 mod lock;
 #[cfg(test)]
 mod tests;
 
+pub use clone::GenerationCloneReceipt;
 use inventory::VerifiedInventory;
 use lock::ReplicaRootLock;
 
@@ -56,6 +58,7 @@ pub struct GenerationStaging {
     path: PathBuf,
     database: PathBuf,
     staging_parent: PathBuf,
+    _capacity: Option<DeviceCapacityPermit>,
     installed: bool,
 }
 
@@ -144,6 +147,7 @@ impl LocalGenerationStore {
             path,
             database,
             staging_parent: self.staging.clone(),
+            _capacity: None,
             installed: false,
         })
     }

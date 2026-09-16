@@ -4,12 +4,13 @@ use std::{
     path::Path,
 };
 
-use cognivium_common::stream_io::{FileIntegrity, blake3_read_exact};
+use cognivium_common::stream_io::{FileIntegrity, blake3_copy_exact, blake3_read_exact};
 use cognivium_common::{Result, StableError};
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext,
     stream_io::{
-        GovernedReader, metadata_operation, metadata_result_operation, read_exact, write_all,
+        GovernedReader, GovernedWriter, metadata_operation, metadata_result_operation, read_exact,
+        write_all,
     },
 };
 
@@ -107,6 +108,40 @@ pub(crate) fn file_integrity(
     let mut reader = GovernedReader::new(file, governor.clone(), context);
     let digest = blake3_read_exact(&mut reader, bytes).map_err(io_error)?;
     Ok(FileIntegrity { bytes, digest })
+}
+
+pub(crate) fn copy_file_exact(
+    source: &Path,
+    target: &Path,
+    expected: &FileIntegrity,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    let target_path = target.to_path_buf();
+    let source = open_regular(source, governor, context)?;
+    let length = metadata_operation(governor, context, || source.metadata())
+        .map_err(map_governed)?
+        .len();
+    if length != expected.bytes {
+        return Err(corrupt("replica clone source length differs from manifest"));
+    }
+    let target = create_new_file(&target_path, governor, context)?;
+    let mut reader = GovernedReader::new(source, governor.clone(), context);
+    let mut writer = GovernedWriter::new(target, governor.clone(), context);
+    let copied = blake3_copy_exact(&mut reader, &mut writer, expected.bytes).map_err(io_error)?;
+    let target = writer.into_inner();
+    if copied != *expected {
+        return Err(corrupt("replica clone source digest differs from manifest"));
+    }
+    sync_file(&target, governor, context)?;
+    drop(target);
+    let readback = file_integrity(&target_path, governor, context)?;
+    if readback != *expected {
+        return Err(corrupt(
+            "replica clone target readback differs from manifest",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn write_bytes(

@@ -124,13 +124,13 @@ crates/replication-api/
 crates/replication-local/
 ├── receiver_control.rs     # bounded RECEIVER envelope
 ├── generation_manifest.rs  # provider-neutral generation identity/inventory
-├── generation_store.rs     # root lock, staging, no-replace install, CURRENT
+├── generation_store/       # root lock, manifest-driven clone, install, CURRENT
 └── package_reader.rs       # bounded verified page/frame visitor
 
 src/engine/replication/install/
 ├── mod.rs                  # public stopped-installer request/receipt
 ├── plan.rs                 # frozen package/resource plan
-├── clone.rs                # manifest-driven one-copy generation clone
+├── clone.rs                # Engine物理视图与本地clone适配
 ├── wal_apply.rs            # canonical DurableRecord/WAL adapter
 └── verify.rs               # normal recovery, physical view and head proof
 ```

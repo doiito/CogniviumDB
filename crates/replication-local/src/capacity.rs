@@ -15,6 +15,23 @@ pub(crate) fn file_publication_upper_bound(bytes: u64, unit: u64) -> Result<u64>
         .ok_or_else(capacity_overflow)
 }
 
+pub(crate) fn generation_clone_upper_bound(
+    file_bytes: impl IntoIterator<Item = u64>,
+    directories: usize,
+    unit: u64,
+) -> Result<u64> {
+    let files = file_bytes.into_iter().try_fold(0_u64, |total, bytes| {
+        total
+            .checked_add(round_up(bytes, unit)?)
+            .ok_or_else(capacity_overflow)
+    })?;
+    let directories = u64::try_from(directories)
+        .map_err(|_| capacity_overflow())?
+        .checked_mul(unit)
+        .ok_or_else(capacity_overflow)?;
+    files.checked_add(directories).ok_or_else(capacity_overflow)
+}
+
 fn round_up(bytes: u64, unit: u64) -> Result<u64> {
     if unit == 0 {
         return Err(error(
