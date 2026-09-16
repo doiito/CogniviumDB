@@ -1,10 +1,12 @@
 use super::*;
 
+mod artifact_open;
 mod external_source;
 mod graph_analytics;
 mod memory;
 mod sync;
 
+use artifact_open::{PersistentOpenFailure, open_persistent_generation};
 use external_source::EngineExternalDeltaSource;
 pub(in crate::engine) use memory::MemoryIndexAttempt;
 pub(in crate::engine) use memory::build_memory_fallback;
@@ -800,17 +802,21 @@ impl Database {
                         .fetch_add(1, Ordering::Relaxed);
                     return Ok(index);
                 }
-                Err(error) if is_index_memory_pressure(&error) => return Err(error),
-                Err(error) => {
+                Err(failure) if failure.is_memory_pressure() => {
+                    return Err(failure.into_error());
+                }
+                Err(failure) => {
                     self.metrics
                         .index_artifact_fallbacks
                         .fetch_add(1, Ordering::Relaxed);
-                    let key = ArtifactKey {
-                        index_id: generation.descriptor.id.clone(),
-                        generation: generation.descriptor.generation,
-                    };
-                    self.quarantine_artifact(&key, "activation open or verify failed");
-                    return Err(error);
+                    if failure.should_quarantine() {
+                        let key = ArtifactKey {
+                            index_id: generation.descriptor.id.clone(),
+                            generation: generation.descriptor.generation,
+                        };
+                        self.quarantine_artifact(&key, "activation artifact verification failed");
+                    }
+                    return Err(failure.into_error());
                 }
             }
         }
@@ -1145,28 +1151,33 @@ pub(super) fn build_indexes(
                 *target = index;
                 artifact_opens = artifact_opens.saturating_add(1);
             }
-            Err(error) if is_index_memory_pressure(&error) => return Err(error),
-            Err(_) => {
+            Err(failure) if failure.is_memory_pressure() => {
+                return Err(failure.into_error());
+            }
+            Err(failure) => {
                 artifact_fallbacks = artifact_fallbacks.saturating_add(1);
+                let reason_code = failure.reason_code().to_owned();
                 pending_rebuilds.insert(
                     id.clone(),
                     PendingRebuild {
                         trigger_seq: state.commit_seq,
-                        reason_code: "INDEX_OPEN_FAILED".into(),
+                        reason_code,
                         attempts: 0,
                         status: IndexHealthStatus::RebuildPending,
                         next_retry_at: 0,
                     },
                 );
-                let key = ArtifactKey {
-                    index_id: active.descriptor.id.clone(),
-                    generation: active.descriptor.generation,
-                };
-                if artifact_store
-                    .quarantine(&key, "startup open or verify failed")
-                    .is_ok()
-                {
-                    artifact_quarantines = artifact_quarantines.saturating_add(1);
+                if failure.should_quarantine() {
+                    let key = ArtifactKey {
+                        index_id: active.descriptor.id.clone(),
+                        generation: active.descriptor.generation,
+                    };
+                    if artifact_store
+                        .quarantine(&key, "startup artifact verification failed")
+                        .is_ok()
+                    {
+                        artifact_quarantines = artifact_quarantines.saturating_add(1);
+                    }
                 }
             }
         }
@@ -1197,28 +1208,33 @@ pub(super) fn build_indexes(
                 artifact_opens = artifact_opens.saturating_add(1);
                 index
             }
-            Err(error) if is_index_memory_pressure(&error) => return Err(error),
-            Err(_) => {
+            Err(failure) if failure.is_memory_pressure() => {
+                return Err(failure.into_error());
+            }
+            Err(failure) => {
                 artifact_fallbacks = artifact_fallbacks.saturating_add(1);
+                let reason_code = failure.reason_code().to_owned();
                 pending_rebuilds.insert(
                     graph_id.clone(),
                     PendingRebuild {
                         trigger_seq: state.commit_seq,
-                        reason_code: "INDEX_OPEN_FAILED".into(),
+                        reason_code,
                         attempts: 0,
                         status: IndexHealthStatus::RebuildPending,
                         next_retry_at: 0,
                     },
                 );
-                let key = ArtifactKey {
-                    index_id: active.descriptor.id.clone(),
-                    generation: active.descriptor.generation,
-                };
-                if artifact_store
-                    .quarantine(&key, "startup open or verify failed")
-                    .is_ok()
-                {
-                    artifact_quarantines = artifact_quarantines.saturating_add(1);
+                if failure.should_quarantine() {
+                    let key = ArtifactKey {
+                        index_id: active.descriptor.id.clone(),
+                        generation: active.descriptor.generation,
+                    };
+                    if artifact_store
+                        .quarantine(&key, "startup artifact verification failed")
+                        .is_ok()
+                    {
+                        artifact_quarantines = artifact_quarantines.saturating_add(1);
+                    }
                 }
                 build_shadow_index(
                     state,
@@ -1270,28 +1286,33 @@ pub(super) fn build_indexes(
                 }
                 Some(index)
             }
-            Err(error) if is_index_memory_pressure(&error) => return Err(error),
-            Err(_) => {
+            Err(failure) if failure.is_memory_pressure() => {
+                return Err(failure.into_error());
+            }
+            Err(failure) => {
                 artifact_fallbacks = artifact_fallbacks.saturating_add(1);
+                let reason_code = failure.reason_code().to_owned();
                 pending_rebuilds.insert(
                     analytics_id.clone(),
                     PendingRebuild {
                         trigger_seq: state.commit_seq,
-                        reason_code: "INDEX_OPEN_FAILED".into(),
+                        reason_code,
                         attempts: 0,
                         status: IndexHealthStatus::RebuildPending,
                         next_retry_at: 0,
                     },
                 );
-                let key = ArtifactKey {
-                    index_id: active.descriptor.id,
-                    generation: active.descriptor.generation,
-                };
-                if artifact_store
-                    .quarantine(&key, "startup open or verify failed")
-                    .is_ok()
-                {
-                    artifact_quarantines = artifact_quarantines.saturating_add(1);
+                if failure.should_quarantine() {
+                    let key = ArtifactKey {
+                        index_id: active.descriptor.id,
+                        generation: active.descriptor.generation,
+                    };
+                    if artifact_store
+                        .quarantine(&key, "startup artifact verification failed")
+                        .is_ok()
+                    {
+                        artifact_quarantines = artifact_quarantines.saturating_add(1);
+                    }
                 }
                 None
             }
@@ -1362,6 +1383,7 @@ pub(super) fn build_indexes(
             .into_non_persistent()
             .map(|(index, _)| index)
             .map_err(index_error)
+            .map_err(PersistentOpenFailure::Artifact)
         };
         match loaded {
             Ok(index) => {
@@ -1370,26 +1392,29 @@ pub(super) fn build_indexes(
                     artifact_opens = artifact_opens.saturating_add(1);
                 }
             }
-            Err(error) if is_index_memory_pressure(&error) => return Err(error),
-            Err(_) => {
+            Err(failure) if failure.is_memory_pressure() => {
+                return Err(failure.into_error());
+            }
+            Err(failure) => {
                 artifact_fallbacks = artifact_fallbacks.saturating_add(1);
+                let reason_code = failure.reason_code().to_owned();
                 pending_rebuilds.insert(
                     id.clone(),
                     PendingRebuild {
                         trigger_seq: state.commit_seq,
-                        reason_code: "INDEX_OPEN_FAILED".into(),
+                        reason_code,
                         attempts: 0,
                         status: IndexHealthStatus::RebuildPending,
                         next_retry_at: 0,
                     },
                 );
-                if active.artifact.is_some() {
+                if active.artifact.is_some() && failure.should_quarantine() {
                     let key = ArtifactKey {
                         index_id: active.descriptor.id,
                         generation: active.descriptor.generation,
                     };
                     if artifact_store
-                        .quarantine(&key, "startup open or verify failed")
+                        .quarantine(&key, "startup artifact verification failed")
                         .is_ok()
                     {
                         artifact_quarantines = artifact_quarantines.saturating_add(1);
@@ -1412,164 +1437,6 @@ pub(super) fn build_indexes(
         artifact_quarantines,
         pending_rebuilds,
     })
-}
-
-pub(super) fn open_persistent_generation(
-    state: &State,
-    registry: &IndexRegistry,
-    artifact_store: &dyn ArtifactStore,
-    index_memory: &IndexMemoryRuntime,
-    generation: &GenerationRecord,
-) -> Result<Arc<dyn MutableIndex>> {
-    let binding = generation
-        .artifact
-        .as_ref()
-        .ok_or_else(|| Error::Conflict("persistent generation has no artifact binding".into()))?;
-    if binding.watermark.base_seq > CommitSeq(state.commit_seq) {
-        return Err(corrupt_message(
-            "index artifact base watermark exceeds durable head",
-        ));
-    }
-    let key = ArtifactKey {
-        index_id: generation.descriptor.id.clone(),
-        generation: generation.descriptor.generation,
-    };
-    let provider = registry
-        .provider(&generation.descriptor.provider)
-        .map_err(index_error)?;
-    let index = match provider.artifact_open_mode() {
-        ArtifactOpenMode::Eager => {
-            let artifact = artifact_store
-                .open(&key, &binding.manifest_digest)
-                .map_err(index_error)?;
-            validate_artifact_catalog_binding(&artifact.manifest, binding)?;
-            index_memory
-                .open(
-                    provider.as_ref(),
-                    generation.descriptor.clone(),
-                    &generation.provider_config,
-                    artifact,
-                )
-                .map_err(index_error)?
-        }
-        ArtifactOpenMode::VerifiedRange => {
-            let artifact = artifact_store
-                .open_range(&key, &binding.manifest_digest)
-                .map_err(index_error)?;
-            validate_artifact_catalog_binding(&artifact.manifest, binding)?;
-            index_memory
-                .open_range(
-                    provider.as_ref(),
-                    generation.descriptor.clone(),
-                    &generation.provider_config,
-                    artifact,
-                )
-                .map_err(index_error)?
-        }
-    };
-    catch_up_index(state, generation.descriptor.id.as_str(), index.as_ref())?;
-    index.verify().map_err(index_error)?;
-    if index.watermark().delta_seq < generation.watermark.delta_seq {
-        return Err(corrupt_message(
-            "recovered index watermark is behind durable catalog",
-        ));
-    }
-    Ok(index)
-}
-
-fn validate_artifact_catalog_binding(
-    manifest: &ArtifactManifest,
-    binding: &GenerationArtifact,
-) -> Result<()> {
-    if manifest.body.seed.watermark != binding.watermark
-        || manifest.body.total_bytes != binding.total_bytes
-    {
-        Err(corrupt_message(
-            "catalog and artifact manifest binding disagree",
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-pub(super) fn catch_up_index(
-    state: &State,
-    index_id: &str,
-    index: &dyn MutableIndex,
-) -> Result<()> {
-    let base_seq = index.watermark().delta_seq.0;
-    if base_seq > state.commit_seq {
-        return Err(corrupt_message("index watermark exceeds durable head"));
-    }
-    let mut deltas = match index_id {
-        "claim-fulltext" | "claim-vector" | "claim-graph" | "claim-graph-analytics" => state
-            .knowledge
-            .claims
-            .values()
-            .filter(|claim| claim.system_from > base_seq)
-            .map(|claim| {
-                let operation =
-                    if matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested) {
-                        DeltaOperation::Upsert
-                    } else {
-                        DeltaOperation::Delete
-                    };
-                let mut delta = claim_index_delta(claim, claim.system_from, operation)?;
-                delta.prior_vector_presence =
-                    Some(claim_vector_presence_at(state, &claim.id, base_seq));
-                Ok(delta)
-            })
-            .collect::<Result<Vec<_>>>()?,
-        "resource-current" => state
-            .resource
-            .resources
-            .values()
-            .filter(|object| object.system_from > base_seq)
-            .map(|object| {
-                resource_index_delta(
-                    object,
-                    object.system_from,
-                    if object.deleted {
-                        DeltaOperation::Delete
-                    } else {
-                        DeltaOperation::Upsert
-                    },
-                )
-            })
-            .collect::<Result<Vec<_>>>()?,
-        "memory-fulltext" | "memory-temporal" => state
-            .resource
-            .memories
-            .values()
-            .filter(|memory| memory.system_from > base_seq)
-            .map(|memory| {
-                memory_index_delta(
-                    memory,
-                    memory.system_from,
-                    if memory.deleted {
-                        DeltaOperation::Delete
-                    } else {
-                        DeltaOperation::Upsert
-                    },
-                )
-            })
-            .collect::<Result<Vec<_>>>()?,
-        _ => Vec::new(),
-    };
-    deltas.sort_by(|left, right| {
-        left.commit_seq
-            .cmp(&right.commit_seq)
-            .then_with(|| left.resource_id.cmp(&right.resource_id))
-    });
-    for delta in deltas {
-        index.apply(&[delta]).map_err(index_error)?;
-    }
-    if index.watermark().delta_seq < CommitSeq(state.commit_seq) {
-        index
-            .apply(&[noop_index_delta(state.commit_seq)?])
-            .map_err(index_error)?;
-    }
-    Ok(())
 }
 
 pub(super) fn build_shadow_index(

@@ -501,12 +501,13 @@ if [[ -n "${export_backup}" ]]; then
   assert_contains "${exported_verify_output}" '"valid": true' 'exported backup verify'
 fi
 
-# Seed a separate generation from the already verified commit-57 physical
-# snapshot and open only that generation as a replica. Readiness remains a read
-# contract while every mutation is rejected before WAL/storage changes.
-replica_source="${test_root}/backup"
+# Publish and verify the final long-flow head, then seed a separate generation
+# from that snapshot and open only the seed as a replica. This catches lifecycle
+# drift where a catalog-bound artifact disappears after restart or maintenance.
+replica_source="${test_root}/replica-source"
 replica_data_dir="${test_root}/replica-generation"
-replica_source_manifest="${backup_output}"
+replica_source_manifest="$(target/production/cogniviumd backup --data-dir "${data_dir}" --output "${replica_source}")"
+target/production/cogniviumd verify-backup --directory "${replica_source}" >/dev/null
 replica_seed_manifest="$(target/production/cogniviumd replica-seed --source "${replica_source}" --output "${replica_data_dir}")"
 assert_contains "${replica_seed_manifest}" '"format_version": 1' 'replica seed manifest'
 test "${replica_seed_manifest}" = "${replica_source_manifest}"

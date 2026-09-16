@@ -217,9 +217,21 @@ fn add_artifact_generation(
     key: &ArtifactKey,
     expected_manifest: &Digest,
 ) -> Result<()> {
-    let view = store
-        .export_view(key, expected_manifest)
-        .map_err(index_error)?;
+    let view = store.export_view(key, expected_manifest).map_err(|error| {
+        let code = error.code.clone();
+        let retryable = error.retryable;
+        let message = format!(
+            "index {} generation {} artifact export failed: {}",
+            key.index_id.as_str(),
+            key.generation.0,
+            error.message
+        );
+        index_error(StableError {
+            code,
+            message,
+            retryable,
+        })
+    })?;
     for (relative, (source, integrity)) in view.files {
         add_source(
             plan,

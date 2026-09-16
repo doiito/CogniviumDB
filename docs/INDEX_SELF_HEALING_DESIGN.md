@@ -2,6 +2,9 @@
 
 状态：Approved for implementation
 
+补充决策：[ADR-0209](adr/0209-catalog-bound-index-artifact-recovery.md)规定启动恢复必须区分不可变制品静态校验与
+可变增量追平。追平的容量或资源失败只进入精确降级和重建队列，不得移动仍被耐久目录绑定的原始制品。
+
 ## 问题与目标
 
 持久全文和向量 generation 使用有界 delta overlay。当前写事务在 WAL 和权威存储提交后，如果某个派生索引因 overlay 上限、维度变化或结构错误无法应用 delta，只能把全库 readiness 置失败。该行为把可重建派生状态误当作事实损坏，且没有自动恢复路径。
@@ -18,6 +21,7 @@
 6. 同一 logical index 最多存在一个 pending rebuild；更晚的失败只提高 trigger watermark。
 7. background maintenance 不绕过公开状态机、资源上限或 system 管理权限。
 8. backpressure 只在精确 fallback 也无法维持预算、rebuild debt 超限或磁盘安全水位不足时拒绝新写，并返回稳定原因与 retry-after。
+9. Active/Ready/Retired generation 的健康制品不会因启动 catch-up 失败被隔离；备份看到的目录绑定与文件集合保持一致。
 
 ## 模块边界
 
@@ -114,5 +118,5 @@ CAS 冲突表示人工操作已改变 active generation。runner 重新评估：
 - 配置不兼容进入 blocked，不 busy-loop；
 - 并发 reader/write/maintenance 只观察完整 handle；
 - HTTP E2E 覆盖低 overlay 配置→超限→degraded→manual tick→healthy；
+- 重建后继续写到再次超过 overlay、重启、精确降级、最终备份、restore 和只读副本 seed 全链路成功；
 - 维护任务在固定数据规模下记录 build time、前台 P99 和峰值内存。
-

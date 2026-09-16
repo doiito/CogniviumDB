@@ -1832,6 +1832,122 @@ fn delta_limit_degrades_to_exact_and_maintenance_rebuilds() {
 }
 
 #[test]
+fn restart_catch_up_limit_preserves_catalog_bound_artifact_and_backup() {
+    let directory = tempfile::tempdir().unwrap();
+    let backup_parent = tempfile::tempdir().unwrap();
+    let backup = backup_parent.path().join("backup");
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    db.ingest("tenant-a", "restart-limit-base", input())
+        .unwrap();
+    db.build_index_generation(
+        "system",
+        "restart-limit-build-2",
+        &IndexBuildRequest {
+            index_id: "claim-fulltext".into(),
+            provider: "builtin.bm25".into(),
+            config: serde_json::json!({"max_overlay_documents": 1}),
+        },
+    )
+    .unwrap();
+    db.activate_index_generation(
+        "system",
+        "claim-fulltext",
+        "restart-limit-activate-2",
+        &IndexActivationRequest {
+            generation: 2,
+            expected_active_generation: None,
+        },
+    )
+    .unwrap();
+
+    for number in 1..=2 {
+        let mut delta = input();
+        delta.subject = format!("entity:restart-before-{number}");
+        delta.object = TypedValue::Resource(format!("entity:target-before-{number}"));
+        delta.text = format!("restart catch up before rebuild {number}");
+        db.ingest("tenant-a", &format!("restart-limit-before-{number}"), delta)
+            .unwrap();
+    }
+    let maintenance = db.run_index_maintenance("system").unwrap();
+    assert!(maintenance.success);
+    assert_eq!(maintenance.current_generation, Some(3));
+
+    for number in 1..=2 {
+        let mut delta = input();
+        delta.subject = format!("entity:restart-after-{number}");
+        delta.object = TypedValue::Resource(format!("entity:target-after-{number}"));
+        delta.text = format!("restart catch up after rebuild {number}");
+        db.ingest("tenant-a", &format!("restart-limit-after-{number}"), delta)
+            .unwrap();
+    }
+    assert_eq!(
+        db.index_health("system")
+            .unwrap()
+            .into_iter()
+            .find(|record| record.index_id == "claim-fulltext")
+            .unwrap()
+            .reason_code
+            .as_deref(),
+        Some("INDEX_DELTA_LIMIT")
+    );
+    drop(db);
+
+    let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let health = reopened
+        .index_health("system")
+        .unwrap()
+        .into_iter()
+        .find(|record| record.index_id == "claim-fulltext")
+        .unwrap();
+    assert_eq!(health.status, IndexHealthStatus::RebuildPending);
+    assert_eq!(health.catalog_generation, Some(3));
+    assert_eq!(health.runtime_generation, 1);
+    assert_eq!(health.reason_code.as_deref(), Some("INDEX_DELTA_LIMIT"));
+    assert_eq!(
+        reopened.metrics().unwrap().index_artifact_quarantines_total,
+        0
+    );
+    let manifest = reopened.backup(&backup).unwrap();
+    assert!(manifest.files.keys().any(|path| {
+        path.starts_with("index-artifacts/generations/")
+            && path.contains("-g-00000000000000000003/")
+    }));
+    drop(reopened);
+
+    let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
+    let restored_health = restored
+        .index_health("system")
+        .unwrap()
+        .into_iter()
+        .find(|record| record.index_id == "claim-fulltext")
+        .unwrap();
+    assert_eq!(restored_health.catalog_generation, Some(3));
+    assert_eq!(
+        restored_health.reason_code.as_deref(),
+        Some("INDEX_DELTA_LIMIT")
+    );
+    assert!(
+        restored
+            .retrieve(
+                "tenant-a",
+                &RetrievalRequest {
+                    query: "restart catch up after rebuild 2".into(),
+                    query_vector: Vec::new(),
+                    max_hops: 1,
+                    max_candidates: 10,
+                    max_evidence: 10,
+                    valid_time: Some(1),
+                    snapshot_seq: None,
+                },
+            )
+            .unwrap()
+            .facts
+            .iter()
+            .any(|fact| fact.claim.subject == "entity:restart-after-2")
+    );
+}
+
+#[test]
 fn query_pipeline_enforces_tenant_time_policy_parameters_and_explain() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
