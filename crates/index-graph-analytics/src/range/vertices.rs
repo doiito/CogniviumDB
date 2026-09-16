@@ -5,8 +5,9 @@ use cognivium_index_api::ArtifactByteSource;
 use cognivium_page_codec::PageCodecRuntime;
 
 use crate::format_v2::envelope::{FileKind, FileSpec};
+use crate::format_v2::extent::ExtentReadPlanner;
 use crate::format_v2::file::{DecodedPageVisitor, PageReadRoute, V2FileReader, V2ReadReceipt};
-use crate::format_v2::page::PageHeader;
+use crate::format_v2::page::{PAGE_HEADER_BYTES, PageHeader};
 use crate::format_v2::vertices::{
     VertexIdentity, VertexRoot, VertexRoute, decode_data_page, decode_root, lookup_data_page,
     ordinal_fence,
@@ -83,6 +84,40 @@ impl VertexRangeReader {
 
     pub(crate) fn root(&self) -> &VertexRoot {
         &self.root
+    }
+
+    pub(crate) fn verify_data_pages(&self) -> Result<V2ReadReceipt> {
+        let mut visitor = VerifyVertexVisitor;
+        let receipt = self.scan(
+            VertexReadBudget {
+                maximum_pages: (self.root.routes.len() as u64).max(1),
+                maximum_decoded_bytes: self.file.header.layout.total_decoded_page_bytes.max(1),
+                maximum_records: self.root.vertices.max(1),
+            },
+            &mut visitor,
+        )?;
+        Ok(receipt.file)
+    }
+
+    pub(crate) fn planned_data_backend_bytes(&self) -> Result<u64> {
+        let mut planner = ExtentReadPlanner::new(
+            self.file.header.layout.root_offset,
+            self.file.header.spec.page_payload_bytes,
+            self.extent_bytes,
+        )?;
+        for route in &self.root.routes {
+            planner.read(route.offset, PAGE_HEADER_BYTES)?;
+            let payload_bytes = usize::try_from(route.span_bytes)
+                .ok()
+                .and_then(|bytes| bytes.checked_sub(PAGE_HEADER_BYTES))
+                .ok_or_else(|| corrupt("vertex route span is shorter than its header"))?;
+            let payload_offset = route
+                .offset
+                .checked_add(PAGE_HEADER_BYTES as u64)
+                .ok_or_else(|| corrupt("vertex route payload offset overflows"))?;
+            planner.read(payload_offset, payload_bytes)?;
+        }
+        Ok(planner.receipt().backend_bytes)
     }
 
     pub(crate) fn read_identity(
@@ -316,6 +351,15 @@ struct LookupVisitor {
     route: VertexRoute,
     ordinal: u32,
     identity: Option<VertexIdentity>,
+}
+
+#[derive(Debug)]
+struct VerifyVertexVisitor;
+
+impl VertexIdentityVisitor for VerifyVertexVisitor {
+    fn visit(&mut self, _identity: &VertexIdentity) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl DecodedPageVisitor for LookupVisitor {

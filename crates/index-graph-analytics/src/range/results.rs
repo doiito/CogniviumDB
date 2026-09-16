@@ -5,8 +5,9 @@ use cognivium_index_api::ArtifactByteSource;
 use cognivium_page_codec::PageCodecRuntime;
 
 use crate::format_v2::envelope::{FileKind, FileSpec};
+use crate::format_v2::extent::ExtentReadPlanner;
 use crate::format_v2::file::{DecodedPageVisitor, PageReadRoute, V2FileReader, V2ReadReceipt};
-use crate::format_v2::page::PageHeader;
+use crate::format_v2::page::{PAGE_HEADER_BYTES, PageHeader};
 use crate::format_v2::results::memberships::{MembershipRow, decode_membership_page};
 use crate::format_v2::results::result_fence;
 use crate::format_v2::results::root::{
@@ -99,6 +100,78 @@ impl ResultRangeReader {
 
     pub(crate) fn root(&self) -> &ResultRoot {
         &self.root
+    }
+
+    pub(crate) fn verify_data_pages(&self) -> Result<V2ReadReceipt> {
+        let budget = ResultReadBudget {
+            maximum_pages: (self.root.routes.len() as u64).max(1),
+            maximum_decoded_bytes: self.file.header.layout.total_decoded_page_bytes.max(1),
+            maximum_decoded_rows: self.file.header.layout.record_count.max(1),
+            maximum_returned_rows: 1,
+        };
+        let receipt = match self.root.file {
+            ResultFileKind::Scores => {
+                let mut visitor = ScoreVisitor {
+                    routes: &self.root.routes,
+                    next_route: 0,
+                    skip: 0,
+                    take: 0,
+                    rows: Vec::new(),
+                    maximum_page_bytes: self.file.header.spec.page_payload_bytes,
+                };
+                let receipt = self.read_routes(&self.root.routes, budget, &mut visitor)?;
+                if visitor.next_route != self.root.routes.len() || !visitor.rows.is_empty() {
+                    return Err(corrupt("score semantic scrub did not consume every route"));
+                }
+                receipt
+            }
+            ResultFileKind::Memberships => {
+                let mut visitor = MembershipVisitor {
+                    routes: &self.root.routes,
+                    next_route: 0,
+                    skip: 0,
+                    take: 0,
+                    rows: Vec::new(),
+                    maximum_page_bytes: self.file.header.spec.page_payload_bytes,
+                };
+                let receipt = self.read_routes(&self.root.routes, budget, &mut visitor)?;
+                if visitor.next_route != self.root.routes.len() || !visitor.rows.is_empty() {
+                    return Err(corrupt(
+                        "membership semantic scrub did not consume every route",
+                    ));
+                }
+                receipt
+            }
+        };
+        if receipt.checked_pages != self.root.routes.len() as u64
+            || receipt.records != self.file.header.layout.record_count
+        {
+            return Err(corrupt(
+                "result semantic scrub differs from root route totals",
+            ));
+        }
+        Ok(receipt)
+    }
+
+    pub(crate) fn planned_data_backend_bytes(&self) -> Result<u64> {
+        let mut planner = ExtentReadPlanner::new(
+            self.file.header.layout.root_offset,
+            self.file.header.spec.page_payload_bytes,
+            self.extent_bytes,
+        )?;
+        for route in &self.root.routes {
+            planner.read(route.offset, PAGE_HEADER_BYTES)?;
+            let payload_bytes = usize::try_from(route.span_bytes)
+                .ok()
+                .and_then(|bytes| bytes.checked_sub(PAGE_HEADER_BYTES))
+                .ok_or_else(|| corrupt("result route span is shorter than its header"))?;
+            let payload_offset = route
+                .offset
+                .checked_add(PAGE_HEADER_BYTES as u64)
+                .ok_or_else(|| corrupt("result route payload offset overflows"))?;
+            planner.read(payload_offset, payload_bytes)?;
+        }
+        Ok(planner.receipt().backend_bytes)
     }
 
     pub(crate) fn read_scores(

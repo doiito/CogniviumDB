@@ -22,6 +22,62 @@ pub(crate) struct ExtentReader<'a> {
     receipt: ExtentReadReceipt,
 }
 
+#[derive(Debug)]
+pub(crate) struct ExtentReadPlanner {
+    limit: u64,
+    extent_bytes: u32,
+    cached: Option<(u64, u64)>,
+    receipt: ExtentReadReceipt,
+}
+
+impl ExtentReadPlanner {
+    pub(crate) fn new(limit: u64, page_bytes: u32, extent_bytes: u32) -> Result<Self> {
+        validate_spec(page_bytes, extent_bytes)?;
+        Ok(Self {
+            limit,
+            extent_bytes,
+            cached: None,
+            receipt: ExtentReadReceipt::default(),
+        })
+    }
+
+    pub(crate) fn read(&mut self, offset: u64, bytes: usize) -> Result<()> {
+        self.receipt.logical_reads = add(self.receipt.logical_reads, 1)?;
+        if bytes > self.extent_bytes as usize {
+            return Err(limit("one planned v2 logical read exceeds extent capacity"));
+        }
+        let end = offset
+            .checked_add(bytes as u64)
+            .ok_or_else(|| corrupt("planned v2 extent logical range overflow"))?;
+        let cached = self
+            .cached
+            .is_some_and(|(start, cached_end)| offset >= start && end <= cached_end);
+        if !cached {
+            if end > self.limit {
+                return Err(corrupt(
+                    "planned v2 extent logical range crosses file limit",
+                ));
+            }
+            let read_bytes = self
+                .limit
+                .checked_sub(offset)
+                .ok_or_else(|| corrupt("planned v2 extent offset exceeds file limit"))?
+                .min(u64::from(self.extent_bytes));
+            let cached_end = offset
+                .checked_add(read_bytes)
+                .ok_or_else(|| corrupt("planned v2 cached extent range overflow"))?;
+            self.cached = Some((offset, cached_end));
+            self.receipt.backend_reads = add(self.receipt.backend_reads, 1)?;
+            self.receipt.backend_bytes = add(self.receipt.backend_bytes, read_bytes)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) const fn receipt(&self) -> ExtentReadReceipt {
+        self.receipt
+    }
+}
+
 impl<'a> ExtentReader<'a> {
     pub(crate) fn new(
         source: &'a dyn ArtifactByteSource,
@@ -29,13 +85,10 @@ impl<'a> ExtentReader<'a> {
         page_bytes: u32,
         extent_bytes: u32,
     ) -> Result<Self> {
-        if limit > source.len()
-            || !(32 * 1024..=64 * 1024).contains(&page_bytes)
-            || !(256 * 1024..=4 * 1024 * 1024).contains(&extent_bytes)
-            || extent_bytes % page_bytes != 0
-        {
-            return Err(limit_error("v2 extent reader specification is invalid"));
+        if limit > source.len() {
+            return Err(limit_error("v2 extent reader limit exceeds its source"));
         }
+        validate_spec(page_bytes, extent_bytes)?;
         Ok(Self {
             source,
             limit,
@@ -101,6 +154,16 @@ impl<'a> ExtentReader<'a> {
     }
 }
 
+fn validate_spec(page_bytes: u32, extent_bytes: u32) -> Result<()> {
+    if !(32 * 1024..=64 * 1024).contains(&page_bytes)
+        || !(256 * 1024..=4 * 1024 * 1024).contains(&extent_bytes)
+        || extent_bytes % page_bytes != 0
+    {
+        return Err(limit_error("v2 extent reader specification is invalid"));
+    }
+    Ok(())
+}
+
 fn add(left: u64, right: u64) -> Result<u64> {
     left.checked_add(right)
         .ok_or_else(|| limit("v2 extent metric overflow"))
@@ -164,5 +227,11 @@ mod tests {
         assert_eq!(reader.receipt().backend_reads, 1);
         assert_eq!(reader.receipt().logical_reads, 3);
         assert_eq!(reader.receipt().backend_bytes, 256 * 1024);
+
+        let mut planner = ExtentReadPlanner::new(1024 * 1024, 32 * 1024, 256 * 1024).unwrap();
+        planner.read(128, 128).unwrap();
+        planner.read(256, 32 * 1024).unwrap();
+        planner.read(40 * 1024, 32 * 1024).unwrap();
+        assert_eq!(planner.receipt(), reader.receipt());
     }
 }

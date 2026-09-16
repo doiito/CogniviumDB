@@ -1,7 +1,7 @@
 # 图分析派生代际验证记录
 
 - 日期：2026-09-16
-- 设计：[ADR-0190](adr/0190-versioned-graph-analytics-generations.md)、[ADR-0191](adr/0191-disk-scalable-graph-analytics-v2.md)、[ADR-0200](adr/0200-graph-v2-finalization-control-plane.md)、[ADR-0202](adr/0202-bounded-graph-job-execution.md)
+- 设计：[ADR-0190](adr/0190-versioned-graph-analytics-generations.md)、[ADR-0191](adr/0191-disk-scalable-graph-analytics-v2.md)、[ADR-0200](adr/0200-graph-v2-finalization-control-plane.md)、[ADR-0202](adr/0202-bounded-graph-job-execution.md)、[ADR-0203](adr/0203-graph-v2-full-semantic-scrub.md)
 - 状态：持久软件门禁实现；规模性能、物理HDD和当前提交原生ARM64认证开放
 
 ## 已实现范围
@@ -20,7 +20,8 @@ Node行，不进入Claim写路径。
 持久artifact包含metadata、顶点、拓扑、score/similarity、membership和checksum inventory六个文件。四个数据文件按
 16 KiB--1 MiB有界页编码，支持Raw、LZ4和Zstandard level 1；每页先校验encoded CRC，解压后再校验decoded CRC，
 文件另有CRC与BLAKE3，统一manifest再绑定descriptor/config/watermark。解压前检查声明长度、页数、页上限和1,024倍
-膨胀界。分页读取只保留请求页，不复制tenant全部结果；verify/scrub遍历现有制品缓冲，不复制全文件。
+膨胀界。分页读取只保留请求页，不复制tenant全部结果；verify只检查resident root交叉绑定，FullArtifact scrub则先验证Manifest与六个
+完整文件摘要，再以查询同源decoder顺序解码四个数据文件的全部data route，不复制全文件或全图。
 
 任一非Noop Claim edge delta设置`stale_since`；Engine把它合并进既有rebuild queue。stale current查询返回稳定错误，
 maintenance从新固定snapshot构建并CAS激活。generation build/activate/rollback/reclaim、restart、backup/restore和完整
@@ -40,7 +41,8 @@ LocalArtifactStore 外部 workspace、文件同步与原子 generation 发布、
 Louvain/Leiden、degree 与 similarity。独立空图 E2E 证明零 source/run/merge 仍发布并重开六文件完整代际；缺失 scoped tenant E2E
 证明在 staging 已开始后仍失败关闭且 generation 不可见。该组测试曾捕获并修复单 spill-run 绕过 merge 时的重复 endpoint 缺陷。
 结果总行数在算法输出前由 vertex root、target tenant span 与 similarity pair 数精确预检；source 每条输入和每次算法 GraphAccess
-均检查同一个 build deadline。
+均检查同一个 build deadline。持久非空 E2E 还执行六文件 FullArtifact scrub，覆盖 vertex identity、CSR/CSC、score/similarity 与
+membership 全页语义解码；无 I/O 的 extent 预演与实际 backend-byte 收据精确守恒，exact-minus-one 在首个 scrub read 前拒绝。
 
 以下门禁在本提交树执行：
 

@@ -566,7 +566,8 @@ mod tests {
     use cognivium_index_api::memory::index_delta_memory_bytes;
     use cognivium_index_api::{
         ArtifactKey, ArtifactManifestSeed, ArtifactStore, CapabilitySet, ConsistencyCapability,
-        DeltaOperation, FormatVersion, GraphEdgeDelta, IndexDelta, IndexProvider, QueryCapability,
+        DeltaOperation, FormatVersion, GraphEdgeDelta, IndexDelta, IndexIntegrityDepth,
+        IndexProvider, QueryCapability,
     };
     use cognivium_index_artifact_local::LocalArtifactStore;
     use cognivium_index_runtime::IndexMemoryRuntime;
@@ -774,6 +775,18 @@ mod tests {
                 .unwrap();
             assert_eq!(response.rows.len(), rows);
         }
+        let artifact_bytes = index.statistics().unwrap().bytes;
+        let mut scrub_budget = ResourceBudget::new(
+            1,
+            1024 * 1024 * 1024,
+            Deadline::after(Duration::from_secs(10)),
+        );
+        let scrub = index.scrub(&mut scrub_budget).unwrap();
+        assert_eq!(scrub.depth, IndexIntegrityDepth::FullArtifact);
+        assert_eq!(scrub.checked_files, 6);
+        assert_eq!(scrub.checked_entries, 4);
+        assert_eq!(scrub.checked_bytes, artifact_bytes);
+        assert!(scrub.checked_pages > 4);
     }
 
     #[test]

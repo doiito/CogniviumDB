@@ -6,8 +6,9 @@ use cognivium_integer_codec::IntegerCodecRegistry;
 use cognivium_page_codec::PageCodecRuntime;
 
 use crate::format_v2::envelope::{FileKind, FileSpec};
+use crate::format_v2::extent::ExtentReadPlanner;
 use crate::format_v2::file::{DecodedPageVisitor, PageReadRoute, V2FileReader, V2ReadReceipt};
-use crate::format_v2::page::PageHeader;
+use crate::format_v2::page::{PAGE_HEADER_BYTES, PageHeader};
 use crate::format_v2::topology::{
     Direction, TopologyAdjacencyPage, TopologyEdge, TopologyPageShape, TopologyRoot, TopologyRoute,
     decode_adjacency_page, decode_data_page, decode_root, topology_fence,
@@ -97,6 +98,66 @@ impl TopologyRangeReader {
 
     pub(crate) fn root(&self) -> &TopologyRoot {
         &self.root
+    }
+
+    pub(crate) fn verify_data_pages(&self) -> Result<V2ReadReceipt> {
+        let budget = TopologyReadBudget {
+            maximum_pages: (self.root.routes.len() as u64).max(1),
+            maximum_decoded_bytes: self.file.header.layout.total_decoded_page_bytes.max(1),
+            maximum_edges: self.root.edges.max(1),
+        };
+        let mut visitor = VerifyTopologyVisitor;
+        let forward = self.scan_direction(Direction::Forward, budget, &mut visitor)?;
+        let reverse = self.scan_direction(Direction::Reverse, budget, &mut visitor)?;
+        let receipt = forward.file.checked_add(reverse.file)?;
+        let expected_records = self
+            .root
+            .edges
+            .checked_mul(2)
+            .ok_or_else(|| corrupt("topology semantic record total overflows"))?;
+        if receipt.checked_pages != self.root.routes.len() as u64
+            || receipt.records != expected_records
+        {
+            return Err(corrupt(
+                "topology semantic scrub differs from root route totals",
+            ));
+        }
+        Ok(receipt)
+    }
+
+    pub(crate) fn planned_data_backend_bytes(&self) -> Result<u64> {
+        let mut total = 0_u64;
+        for direction in [Direction::Forward, Direction::Reverse] {
+            let start = self
+                .root
+                .routes
+                .partition_point(|route| route.direction < direction);
+            let end = self
+                .root
+                .routes
+                .partition_point(|route| route.direction <= direction);
+            let mut planner = ExtentReadPlanner::new(
+                self.file.header.layout.root_offset,
+                self.file.header.spec.page_payload_bytes,
+                self.extent_bytes,
+            )?;
+            for route in &self.root.routes[start..end] {
+                planner.read(route.offset, PAGE_HEADER_BYTES)?;
+                let payload_bytes = usize::try_from(route.span_bytes)
+                    .ok()
+                    .and_then(|bytes| bytes.checked_sub(PAGE_HEADER_BYTES))
+                    .ok_or_else(|| corrupt("topology route span is shorter than its header"))?;
+                let payload_offset = route
+                    .offset
+                    .checked_add(PAGE_HEADER_BYTES as u64)
+                    .ok_or_else(|| corrupt("topology route payload offset overflows"))?;
+                planner.read(payload_offset, payload_bytes)?;
+            }
+            total = total
+                .checked_add(planner.receipt().backend_bytes)
+                .ok_or_else(|| limit("topology planned backend bytes overflow"))?;
+        }
+        Ok(total)
     }
 
     pub(crate) fn read_vertex(
@@ -416,6 +477,21 @@ fn physical_routes(routes: &[TopologyRoute]) -> Vec<PageReadRoute> {
             span_bytes: route.span_bytes,
         })
         .collect()
+}
+
+#[derive(Debug)]
+struct VerifyTopologyVisitor;
+
+impl TopologyAdjacencyVisitor for VerifyTopologyVisitor {
+    fn visit(
+        &mut self,
+        _primary: u32,
+        _neighbors: &[u32],
+        _continues_from_previous: bool,
+        _continues_to_next: bool,
+    ) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug)]

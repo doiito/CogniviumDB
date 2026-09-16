@@ -23,6 +23,7 @@ use super::vertices::{VertexRangeReader, VertexReadBudget};
 use crate::config::JobConfig;
 use crate::external::final_control::JobControl;
 use crate::format_v2::envelope::{FileKind, FileSpec};
+use crate::format_v2::file::V2ReadReceipt;
 use crate::model::{algorithm, job_seed as configured_seed};
 use crate::paged::PagedAnalyticsConfig;
 use crate::{MEMBERSHIPS_FILE, SCORES_FILE, TOPOLOGY_FILE, VERTICES_FILE};
@@ -244,6 +245,80 @@ impl PagedGraphAnalyticsIndex {
             backend,
         ))
     }
+
+    fn semantic_scrub_backend_bytes(&self) -> Result<u64> {
+        let mut total = self.vertices.planned_data_backend_bytes()?;
+        for bytes in [
+            self.topology.planned_data_backend_bytes()?,
+            self.scores.planned_data_backend_bytes()?,
+            self.memberships.planned_data_backend_bytes()?,
+        ] {
+            total = total
+                .checked_add(bytes)
+                .ok_or_else(|| limit_error("semantic scrub backend byte plan overflows"))?;
+        }
+        Ok(total)
+    }
+
+    fn scrub_data_pages(&self, budget: &mut ResourceBudget) -> Result<(u64, u64)> {
+        let mut checked_pages = 0_u64;
+        let mut backend_bytes = 0_u64;
+        budget.check_deadline()?;
+        consume_scrub_receipt(
+            self.vertices.verify_data_pages()?,
+            budget,
+            &mut checked_pages,
+            &mut backend_bytes,
+        )?;
+        budget.check_deadline()?;
+        consume_scrub_receipt(
+            self.topology.verify_data_pages()?,
+            budget,
+            &mut checked_pages,
+            &mut backend_bytes,
+        )?;
+        budget.check_deadline()?;
+        consume_scrub_receipt(
+            self.scores.verify_data_pages()?,
+            budget,
+            &mut checked_pages,
+            &mut backend_bytes,
+        )?;
+        budget.check_deadline()?;
+        consume_scrub_receipt(
+            self.memberships.verify_data_pages()?,
+            budget,
+            &mut checked_pages,
+            &mut backend_bytes,
+        )?;
+        let expected_pages = (self.vertices.root().routes.len() as u64)
+            .checked_add(self.topology.root().routes.len() as u64)
+            .and_then(|pages| pages.checked_add(self.scores.root().routes.len() as u64))
+            .and_then(|pages| pages.checked_add(self.memberships.root().routes.len() as u64))
+            .ok_or_else(|| corrupt("semantic scrub expected page count overflows"))?;
+        if checked_pages != expected_pages {
+            return Err(corrupt(
+                "semantic scrub checked-page total differs from all data roots",
+            ));
+        }
+        Ok((checked_pages, backend_bytes))
+    }
+}
+
+fn consume_scrub_receipt(
+    receipt: V2ReadReceipt,
+    budget: &mut ResourceBudget,
+    checked_pages: &mut u64,
+    backend_bytes: &mut u64,
+) -> Result<()> {
+    budget.consume_io(receipt.range.backend_bytes)?;
+    *checked_pages = checked_pages
+        .checked_add(receipt.checked_pages)
+        .ok_or_else(|| corrupt("semantic scrub page count overflows"))?;
+    *backend_bytes = backend_bytes
+        .checked_add(receipt.range.backend_bytes)
+        .ok_or_else(|| corrupt("semantic scrub backend bytes overflow"))?;
+    Ok(())
 }
 
 impl Index for PagedGraphAnalyticsIndex {
@@ -388,12 +463,27 @@ impl Index for PagedGraphAnalyticsIndex {
     }
 
     fn scrub(&self, budget: &mut ResourceBudget) -> Result<IndexScrubReport> {
+        let semantic_plan = self.semantic_scrub_backend_bytes()?;
+        let complete_plan = self
+            .artifact
+            .manifest
+            .body
+            .total_bytes
+            .checked_add(semantic_plan)
+            .ok_or_else(|| limit_error("full semantic scrub I/O plan overflows"))?;
+        budget.ensure_io(complete_plan)?;
         let report = scrub_range_artifact(
             &self.artifact,
             budget,
             self.config.layout.maximum_extent_bytes as usize,
         )?;
         self.verify()?;
+        let (_, semantic_backend_bytes) = self.scrub_data_pages(budget)?;
+        if semantic_backend_bytes != semantic_plan {
+            return Err(corrupt(
+                "semantic scrub backend reads differ from their frozen extent plan",
+            ));
+        }
         let pages = self
             .controls
             .metadata
@@ -901,5 +991,32 @@ mod tests {
         assert_eq!(scrub.depth, IndexIntegrityDepth::FullArtifact);
         assert_eq!(scrub.checked_files, 6);
         assert_eq!(scrub.checked_bytes, bytes);
+    }
+
+    #[test]
+    fn full_semantic_scrub_preflights_exact_io_plan_before_reads() {
+        let (_, canonical, descriptor, artifact) = fixture();
+        let (config, _, _) = parse_paged(&canonical).unwrap();
+        let artifact_bytes = artifact.manifest.body.total_bytes;
+        let index = open_index(descriptor, config, &canonical, artifact).unwrap();
+        let required = artifact_bytes
+            .checked_add(index.semantic_scrub_backend_bytes().unwrap())
+            .unwrap();
+        let mut rejected =
+            ResourceBudget::new(1, required - 1, Deadline::after(Duration::from_secs(1)));
+        let remaining = rejected.remaining_io_bytes();
+        assert_eq!(
+            index.scrub(&mut rejected).unwrap_err().code,
+            "BUDGET_EXCEEDED"
+        );
+        assert_eq!(rejected.remaining_io_bytes(), remaining);
+
+        let mut admitted =
+            ResourceBudget::new(1, required, Deadline::after(Duration::from_secs(1)));
+        assert_eq!(
+            index.scrub(&mut admitted).unwrap().depth,
+            IndexIntegrityDepth::FullArtifact
+        );
+        assert_eq!(admitted.remaining_io_bytes(), 0);
     }
 }
