@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,7 +16,8 @@ use cogniviumdb::engine::{
 };
 use cogniviumdb::model::{EvidenceInput, ObservationInput, TypedValue};
 use cogniviumdb::{
-    ManagedReplicaInstallRequest, ManagedReplicaSeedRequest, ReplicationExportRequest,
+    GenerationIntegrityPolicy, IntegrityAlgorithmKey, ManagedReplicaInstallRequest,
+    ManagedReplicaSeedRequest, ReplicationExportRequest, ReplicationGenerationFormat,
     ReplicationSourceEnableRequest,
 };
 
@@ -56,6 +57,52 @@ impl Drop for Server {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+fn start_scrub_server(
+    replica: &Path,
+    address: &str,
+    scrub_interval_millis: u64,
+    refresh_interval_millis: u64,
+) -> Server {
+    Server(
+        Command::new(env!("CARGO_BIN_EXE_cogniviumd"))
+            .args([
+                "serve",
+                "--data-dir",
+                replica.to_str().unwrap(),
+                "--listen",
+                address,
+                "--api-keys",
+                "online-secret=tenant",
+                "--access-mode",
+                "read-only-replica",
+                "--managed-replica",
+                "--generation-format",
+                "merkle-v1",
+                "--generation-merkle-leaf-bytes",
+                "65536",
+                "--generation-merkle-minimum-payload-bytes",
+                "1",
+                "--replica-scrub",
+                "--replica-scrub-payload-bytes",
+                "65536",
+                "--replica-scrub-leaves",
+                "1",
+                "--replica-scrub-interval-ms",
+                &scrub_interval_millis.to_string(),
+                "--replica-scrub-failure-backoff-ms",
+                "1000",
+                "--replica-refresh-interval-ms",
+                &refresh_interval_millis.to_string(),
+                "--replica-reclaim-interval-ms",
+                "0",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    )
 }
 
 struct LeaseProcess(Child);
@@ -146,6 +193,73 @@ fn wait_for_absent(path: &Path) {
         );
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+fn cursor_path(replica: &Path) -> PathBuf {
+    replica.join("maintenance/scrub/SCRUB-CURSOR.json")
+}
+
+fn read_cursor(replica: &Path) -> Option<serde_json::Value> {
+    serde_json::from_slice(&fs::read(cursor_path(replica)).ok()?).ok()
+}
+
+fn wait_for_cursor<F>(replica: &Path, description: &str, predicate: F) -> serde_json::Value
+where
+    F: Fn(&serde_json::Value) -> bool,
+{
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(cursor) = read_cursor(replica)
+            && predicate(&cursor)
+        {
+            return cursor;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "scrub cursor did not reach {description}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn cursor_revision(cursor: &serde_json::Value) -> u64 {
+    cursor["revision"].as_u64().unwrap()
+}
+
+fn wait_for_ready_status(address: &str, expected: u16) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if request(address, "GET", "/health/ready", "", "")
+            .is_some_and(|(status, _)| status == expected)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "server did not expose readiness status {expected}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn corrupt_cursor_file(generation: &Path, cursor: &serde_json::Value) {
+    let relative = cursor["relative_path"].as_str().unwrap();
+    let next_leaf = cursor["next_leaf"].as_u64().unwrap();
+    let leaf_bytes = cursor["file_mode"]["leaf_bytes"].as_u64().unwrap();
+    let offset = next_leaf.checked_mul(leaf_bytes).unwrap();
+    let path = generation.join(relative);
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    let mut byte = [0_u8; 1];
+    file.read_exact(&mut byte).unwrap();
+    byte[0] ^= 0x5a;
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    file.write_all(&byte).unwrap();
+    file.sync_all().unwrap();
 }
 
 #[test]
@@ -286,4 +400,128 @@ fn real_server_switches_online_after_concurrent_generation_install() {
     .unwrap();
     assert_eq!(status, 409);
     assert_eq!(error["code"], "READ_ONLY_REPLICA");
+}
+
+#[test]
+fn real_server_scrub_resumes_detects_damage_and_recovers_on_verified_refresh() {
+    let temporary = tempfile::Builder::new()
+        .prefix("replica-scrub-online-")
+        .tempdir_in(persistent_parent())
+        .unwrap();
+    let source_path = temporary.path().join("source");
+    let backup_path = temporary.path().join("backup");
+    let replica_path = temporary.path().join("replica");
+
+    let source = Database::open(DatabaseConfig::new(&source_path)).unwrap();
+    let mut large = observation(10);
+    let large_text = "persistent-merkle-payload-".repeat(16 * 1024);
+    large.object = TypedValue::String(large_text.clone());
+    large.text = large_text.clone();
+    large.evidence.content_hash = cognivium_common::Digest::blake3(large_text.as_bytes()).value;
+    source.ingest("tenant", "seed-large", large).unwrap();
+    source.backup(&backup_path).unwrap();
+    source
+        .enable_replication_source(ReplicationSourceEnableRequest {
+            backup_directory: backup_path.clone(),
+            lineage_id: LineageId::parse("scrub-process-lineage").unwrap(),
+            source_id: SourceId::parse("scrub-process-source").unwrap(),
+            term: 1,
+        })
+        .unwrap();
+    source.ingest("tenant", "next", observation(11)).unwrap();
+    source
+        .export_replication_package(
+            ReplicationExportRequest {
+                last_commit_seq: None,
+                target_page_bytes: 16 * 1024,
+                maximum_pages: 128,
+                maximum_payload_bytes: 4 * 1024 * 1024,
+                encoding: ReplicationExportEncoding::raw(),
+            },
+            Deadline::after(Duration::from_secs(30)),
+        )
+        .unwrap()
+        .unwrap();
+
+    let mut replica_config = DatabaseConfig::new(&replica_path);
+    replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    replica_config.replication_generation.format = ReplicationGenerationFormat::V2(
+        GenerationIntegrityPolicy::merkle_v1(
+            IntegrityAlgorithmKey::blake3_binary_v1(),
+            64 * 1024,
+            Vec::new(),
+            1,
+            64 * 1024 * 1024,
+        )
+        .unwrap(),
+    );
+    let seed = Database::initialize_managed_replica(
+        replica_config.clone(),
+        ManagedReplicaSeedRequest {
+            backup_directory: backup_path,
+            lineage_id: LineageId::parse("scrub-process-lineage").unwrap(),
+            source_id: SourceId::parse("scrub-process-source").unwrap(),
+            term: 1,
+        },
+    )
+    .unwrap();
+    let first_generation = replica_path.join("generations").join(seed.generation_name);
+
+    let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = reserved.local_addr().unwrap().to_string();
+    drop(reserved);
+
+    let server = start_scrub_server(&replica_path, &address, 1_000, 300_000);
+    wait_for_head(&address, 1);
+    let before_restart = wait_for_cursor(&replica_path, "revision three", |cursor| {
+        cursor_revision(cursor) >= 3
+    });
+    let before_restart_revision = cursor_revision(&before_restart);
+    drop(server);
+
+    let server = start_scrub_server(&replica_path, &address, 1_000, 300_000);
+    wait_for_head(&address, 1);
+    let resumed = wait_for_cursor(&replica_path, "post-restart progress", |cursor| {
+        cursor_revision(cursor) > before_restart_revision
+    });
+    assert!(cursor_revision(&resumed) > before_restart_revision);
+    let vulnerable = wait_for_cursor(&replica_path, "unverified Merkle leaf", |cursor| {
+        let mode = &cursor["file_mode"];
+        mode["mode"] == "merkle"
+            && mode["leaf_count"]
+                .as_u64()
+                .is_some_and(|count| count > cursor["next_leaf"].as_u64().unwrap_or(count))
+    });
+    drop(server);
+
+    // A longer first scrub interval makes the ordering deterministic: the
+    // daemon opens the old active generation, the installer publishes a fully
+    // verified successor, and only then is the old generation damaged.
+    let mut server = start_scrub_server(&replica_path, &address, 10_000, 20_000);
+    wait_for_head(&address, 1);
+    let packages = LocalPackageStore::open(
+        source_path.join("replication"),
+        DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap(),
+        replica_config.replication,
+    )
+    .unwrap();
+    let installed = Database::install_managed_replica(
+        replica_config,
+        ManagedReplicaInstallRequest {
+            source: &packages,
+            target_head: 2,
+            deadline: Deadline::after(Duration::from_secs(30)),
+        },
+    )
+    .unwrap();
+    assert_eq!(installed.installed_head, 2);
+    corrupt_cursor_file(&first_generation, &vulnerable);
+
+    wait_for_ready_status(&address, 503);
+    wait_for_head(&address, 2);
+    let installed_digest = serde_json::to_value(&installed.generation_digest).unwrap();
+    wait_for_cursor(&replica_path, "new generation binding", |cursor| {
+        cursor["generation_digest"] == installed_digest
+    });
+    assert!(server.0.try_wait().unwrap().is_none());
 }

@@ -148,6 +148,8 @@ Engine不得把“耐久CURRENT已变化”直接当作取消依据；只有服�
 
 性能测试只在`/dev-data`持久文件系统做功能与production-profile账本验证；物理HDD认证必须使用独占设备、冷/暖交替至少30对。比较一次性full scrub、保持session的渐进scrub和故意每批重开sidecar三臂，报告payload/sidecar logical、backend与leaf-device bytes、seek、wall、线程CPU、P50/P95/P99、前台查询尾延迟、内存峰值和cursor写放大。
 
+daemon进程E2E必须使用真实`cogniviumd`、HTTP readiness和持久测试目录：以受支持的64 KiB最小叶和单叶批次先观察V2 Merkle cursor跨多个批次推进，强制结束并重启服务后要求revision继续；再预发布一个已完整验证但尚未被活动路由切换的新CURRENT，破坏旧活动代尚未覆盖的Merkle payload，要求scrub把readiness降为503；最后由正常refresh切换新代、恢复200，并在后续批次把cursor绑定到新generation digest。测试不得以内存内调度器调用、伪造ready变量或`/tmp`目录替代该进程证据。
+
 物理HDD与原生x86-64/ARM64门禁通过前，`enabled`保持false；本决策不授权SIMD、Direct I/O、`io_uring`或sidecar压缩。
 
 ## 10. 不采用
@@ -166,4 +168,4 @@ Engine不得把“耐久CURRENT已变化”直接当作取消依据；只有服�
 
 本地generation层已经实现严格连续的叶区间证明、绑定generation/Manifest/tree身份的摘要游标、`next`文件原子替换、数据库共享lease、同一文件跨批驻留的sidecar索引与payload句柄，以及受治理的payload/metadata计数。Engine层实现默认关闭的显式配置、独立control/tree父资源child、活动代读栅栏、健康快照及有界批次；daemon按成功间隔或失败退避调度，内容损坏会拉低查询readiness，而普通资源退避不会误下线。覆盖测试证明进程内多批推进、重开续扫、未来叶损坏不推进耐久游标、Flat/sidecar工作单元超限零payload读取拒绝、cursor篡改失败关闭，以及refresh后旧scrub lease阻止回收、下一批重绑定新代后才允许删除。
 
-cursor发布六个耐久边界的Error、panic/unwind和独立进程Exit矩阵已经自动验证，恢复只接受旧revision或完整新revision，并能继续推进。它仍不等于生产门禁已经放行：daemon进程E2E、双原生架构互换，以及物理HDD至少30对性能与前台尾延迟证据仍是启用前硬门禁；在这些证据完成前默认策略保持关闭。
+cursor发布六个耐久边界的Error、panic/unwind和独立进程Exit矩阵已经自动验证，恢复只接受旧revision或完整新revision，并能继续推进。真实daemon E2E也已证明强杀重启续扫、旧活动代损坏关闭readiness、已完整验证的新CURRENT经正常refresh恢复服务，以及cursor随后重绑定新代。它仍不等于生产门禁已经放行：双原生架构互换及物理HDD至少30对性能与前台尾延迟证据仍是启用前硬门禁；在这些证据完成前默认策略保持关闭。

@@ -15,10 +15,10 @@
 - Engine复制E2E覆盖V2 seed、在线serve、advance、refresh、渐进批次、状态快照，以及旧scrub session独立阻止回收；新活动代首批重绑定后旧代才能回收。
 - CLI测试覆盖默认关闭与所有内存、payload、leaf、file、sidecar、deadline、interval及failure-backoff参数传递。
 - cursor发布故障矩阵覆盖`next`创建、写入、文件sync、replace前、replace后和目录sync后六个边界；每个边界分别执行返回Error、panic/unwind和独立测试进程Exit=86。重开只接受旧revision或完整新revision，清除私有`.next`后还能成功提交下一批。
+- 真实`cogniviumd`进程E2E在仓库持久测试目录构建V2 Merkle副本：观察cursor推进后强杀并重启，revision继续；预发布完整验证的新CURRENT后破坏旧活动代未覆盖叶，HTTP readiness先返回503，正常refresh随后切换新代并恢复200，cursor再绑定新generation digest。
 
 ## 未关闭门禁
 
-- daemon真实进程的调度、readiness损坏隔离、refresh恢复和重启续扫E2E；
 - 原生x86-64与ARM64分别生产、互换并消费generation/cursor固定fixture；
 - 独占物理HDD上至少30对交替样本，对比一次性full scrub、保持session的渐进scrub和故意每批重开sidecar，同时报告前台查询P50/P95/P99、物理读取、seek、CPU、内存与cursor写放大。
 
