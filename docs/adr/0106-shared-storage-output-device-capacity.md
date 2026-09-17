@@ -51,6 +51,8 @@ file_request = round_up(maximum_bytes, allocation_unit)
 
 两个 envelope 对应 temporary name 与 no-replace final hard-link 同时存在的窗口；hard-link不重复计算文件payload。Manifest guard在共享账本中仍被占用，因此每次file request自动同时保留最终Manifest和紧急余量。
 
+`maximum_bytes`必须来自将要创建的文件角色，而不是取更宽的通用格式上限：Base使用`max_base_segment_bytes`，Run使用该Run生产路径的完整编码上界。角色上界仍覆盖页、列目录、过滤器、CRC和压缩回退；不得用当前少量输入的实测长度缩小。否则把默认16 GiB通用Columnar上限误用于默认1 GiB Base，会在仍可安全写入Base时产生确定性的假性`DEVICE_CAPACITY`。
+
 `OutputAdmission`不可复制并拥有 file permit。`record_staged_file`只借用它完成“实际编码长度不超过maximum”和逻辑inventory推进；permit必须继续持有到 staged file flush/sync、hard-link、temporary unlink、目录sync、受限reopen、CRC/强摘要/shape验证和Manifest binding完成。之后释放完整file permit；已同步final文件的实际分配由下一次新鲜`f_bavail`接管。
 
 该逐文件交接避免整次checkpoint按全部最大段预留，也避免不安全的`consume/shrink`。permit持有期间实际文件与reservation会保守重复计量，可能降低并发但不会超配。不得在file sync之前释放，也不得用逻辑写入字节替代新鲜文件系统观测。
@@ -118,6 +120,6 @@ x86-64和ARM64必须执行相同公式、故障、E2E、格式互换与原生性
 
 ## 实施记录
 
-实现按上述顺序完成，独立容量模块没有扩大 `lifecycle.rs` 的算法职责；所有 Base/Run 生产调用点均持有线性 file admission到binding完成。clean实现提交上的持久虚拟ext4 A/B覆盖1/16/128输出、30对×128次，568,320次共享容量准入全部释放；governed P95 wall/CPU为1.039～1.202/1.040～1.210 µs，相对raw最高1.323/1.324倍，通过50 µs与4倍门槛。原始数据与限制见[Storage输出设备容量验证记录](../STORAGE_OUTPUT_DEVICE_CAPACITY_VERIFICATION.md)。
+实现按上述顺序完成，独立容量模块没有扩大 `lifecycle.rs` 的算法职责；所有 Base/Run 生产调用点均持有线性 file admission到binding完成。后续全workspace near-full复核发现Base checkpoint曾错误复用通用Columnar文件上界，现已拆出Base角色计划并用精确边界测试及真实query/checkpoint fixture证明不会把16 GiB通用上限误报为1 GiB Base需求。clean实现提交上的持久虚拟ext4 A/B覆盖1/16/128输出、30对×128次，568,320次共享容量准入全部释放；governed P95 wall/CPU为1.039～1.202/1.040～1.210 µs，相对raw最高1.323/1.324倍，通过50 µs与4倍门槛。原始数据与限制见[Storage输出设备容量验证记录](../STORAGE_OUTPUT_DEVICE_CAPACITY_VERIFICATION.md)。
 
 该实施不改变本ADR的物理HDD、native ARM64、真实ENOSPC/断电和完整输出I/O硬门禁，也没有据此启用新的SIMD、压缩默认、Direct I/O或`io_uring`。

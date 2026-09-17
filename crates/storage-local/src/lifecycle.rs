@@ -479,7 +479,18 @@ pub(crate) fn maximum_output_bytes(
     output_files: usize,
     config: &LocalStorageConfig,
 ) -> Result<u64> {
-    let maximum_file = usize_to_u64(config.columnar.max_segment_bytes)?
+    maximum_output_bytes_for(output_files, config.columnar.max_segment_bytes)
+}
+
+pub(crate) fn maximum_base_output_bytes(
+    output_files: usize,
+    config: &LocalStorageConfig,
+) -> Result<u64> {
+    maximum_output_bytes_for(output_files, config.max_base_segment_bytes)
+}
+
+fn maximum_output_bytes_for(output_files: usize, maximum_file_bytes: usize) -> Result<u64> {
+    let maximum_file = usize_to_u64(maximum_file_bytes)?
         .checked_add(1_024)
         .ok_or_else(|| limit("storage output file limit overflow"))?;
     maximum_file

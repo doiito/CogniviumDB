@@ -30,6 +30,8 @@ round_up(max_manifest_bytes, allocation_unit) + 1 × 64 KiB
 round_up(maximum_file_bytes, allocation_unit) + 2 × 64 KiB
 ```
 
+`maximum_file_bytes`按文件角色选择：Base使用`max_base_segment_bytes`，其他Run使用其生产路径的完整编码上界。near-full workspace复核曾捕获Base误用16 GiB通用Columnar上限、从而在默认1 GiB Base仍可写时假性拒绝；角色计划拆分后，公式精确测试和真实query/checkpoint fixture均通过。该修正没有用当前输入长度、压缩率或可用空间反推上界。
+
 两个文件 namespace 包络覆盖 temporary name 与 no-replace final hard-link 共存窗口。Manifest guard 与操作同寿命；文件 permit 跨越 staged write/sync、link、unlink、目录同步、受限重开、CRC/强摘要/shape 校验和 binding。完整 permit 释放后，下一文件的新鲜 `f_bavail` 接管已经物化的真实占用，因此无需一次预留全部最大分段，也不根据逻辑写入比例做不安全的缩减。
 
 `--storage-capacity-emergency-reserve-bytes` / `COGNIVIUM_STORAGE_CAPACITY_EMERGENCY_RESERVE_BYTES` 默认 1 GiB且不得为零。容量不足返回可重试 `DEVICE_CAPACITY`；显式维护直接背压，WAL 已耐久后的可选自动 freeze 失败保留已提交状态并记录错误，释放竞争额度后可重试维护。

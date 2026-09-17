@@ -98,7 +98,7 @@ impl SegmentAccumulator {
     ) -> Result<()> {
         if self.encoder.is_none() {
             let admission = context.inventory.admit_file(
-                lifecycle::maximum_output_bytes(1, context.config)?,
+                lifecycle::maximum_base_output_bytes(1, context.config)?,
                 context.config,
             )?;
             self.encoder = Some(new_encoder(context, ordinal)?);

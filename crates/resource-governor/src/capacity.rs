@@ -50,7 +50,10 @@ impl DeviceCapacityGovernor {
             state.snapshot.rejections = state.snapshot.rejections.saturating_add(1);
             return Err(retryable(
                 "DEVICE_CAPACITY",
-                "device free space is below admitted task reservations and emergency reserve",
+                format!(
+                    "device free space is below admitted task reservations and emergency reserve: available={available_bytes}, requested={requested_bytes}, already_reserved={}, emergency_reserve={emergency_reserve_bytes}",
+                    state.snapshot.reserved_bytes
+                ),
             ));
         }
         state.snapshot.reserved_bytes = state
@@ -113,7 +116,7 @@ impl Drop for DeviceCapacityPermit {
     }
 }
 
-fn retryable(code: &'static str, message: &'static str) -> StableError {
+fn retryable(code: &'static str, message: impl Into<String>) -> StableError {
     StableError {
         code: code.into(),
         message: message.into(),
@@ -137,10 +140,12 @@ mod tests {
         let first = governor.reserve(1_000, 400, 100).unwrap();
         let second = governor.reserve(1_000, 500, 100).unwrap();
         assert_eq!(governor.snapshot().unwrap().reserved_bytes, 900);
-        assert_eq!(
-            governor.reserve(1_000, 1, 100).unwrap_err().code,
-            "DEVICE_CAPACITY"
-        );
+        let error = governor.reserve(1_000, 1, 100).unwrap_err();
+        assert_eq!(error.code, "DEVICE_CAPACITY");
+        assert!(error.message.contains("available=1000"));
+        assert!(error.message.contains("requested=1"));
+        assert!(error.message.contains("already_reserved=900"));
+        assert!(error.message.contains("emergency_reserve=100"));
         drop(first);
         assert_eq!(governor.snapshot().unwrap().reserved_bytes, 500);
         drop(second);

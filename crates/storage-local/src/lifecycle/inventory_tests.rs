@@ -79,6 +79,24 @@ fn manifest_guard_and_file_capacity_share_one_ledger_and_release_for_retry() {
 }
 
 #[test]
+fn base_output_capacity_uses_the_base_role_limit() {
+    let config = LocalStorageConfig::default();
+    assert!(config.columnar.max_segment_bytes > config.max_base_segment_bytes);
+    assert_eq!(
+        maximum_output_bytes(1, &config).unwrap(),
+        u64::try_from(config.columnar.max_segment_bytes).unwrap() + 1_024
+    );
+    assert_eq!(
+        maximum_base_output_bytes(1, &config).unwrap(),
+        u64::try_from(config.max_base_segment_bytes).unwrap() + 1_024
+    );
+    assert_eq!(
+        maximum_base_output_bytes(2, &config).unwrap(),
+        2 * (u64::try_from(config.max_base_segment_bytes).unwrap() + 1_024)
+    );
+}
+
+#[test]
 fn inventory_folds_root_quarantine_and_staged_generation_once() {
     let fixture = Fixture::new();
     fs::create_dir(fixture.directory.path().join(QUARANTINE_NAME)).unwrap();
