@@ -28,8 +28,8 @@ current/candidate先后，保证每轮36个case完整且相邻配对；每个sam
 第9实现步新增严格生产输入层：版本化运行清单必须精确声明current/candidate×三熵六个互异package目录并绑定选择清单摘要；每个目录只允许
 `MANIFEST.json`与`PAYLOAD.bin`两个普通文件。装载器有界读取、拒绝symlink/逃逸/额外成员和打开竞态，复核package强摘要、payload摘要、逻辑总量、
 页目标的原子record例外、所选codec及可压缩数据确实命中所选压缩路径，并生成规范逻辑package矩阵BLAKE3。环境证明同时要求package根与执行workspace的
-mount major:minor和已证明物理拓扑一致，避免用其他高速介质喂数或落目标。六包正向、额外成员、symlink及codec漂移回归已覆盖。生产CLI、超cache查询fixture
-生成和双原生物理盘运行仍未完成，因而不改变认证状态。
+mount major:minor和已证明物理拓扑一致，避免用其他高速介质喂数或落目标。六包正向、额外成员、symlink及codec漂移回归已覆盖。生产CLI与确定性六包生成器
+已完成；超cache查询fixture生成和双原生物理盘运行仍未完成，因而不改变认证状态。
 普通`final_sync` writer也已与可恢复writer共用observer契约：decode/CRC、payload append、精确payload file sync、manifest sync、
 staging directory sync、rename和packages directory sync分别计时，observer panic仍被隔离。因此六条arm都有非空阶段收据，不再用总发布耗时伪装payload sync。
 

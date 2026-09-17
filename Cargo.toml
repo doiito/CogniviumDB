@@ -157,6 +157,11 @@ name = "cognivium-replication-hdd-operational"
 path = "src/bin/cognivium-replication-hdd-operational.rs"
 required-features = ["hdd-benchmark"]
 
+[[bin]]
+name = "cognivium-replication-hdd-fixture"
+path = "src/bin/cognivium-replication-hdd-fixture.rs"
+required-features = ["hdd-benchmark"]
+
 [features]
 default = []
 fault-injection = ["cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection", "cognivium-replication-local/fault-injection"]

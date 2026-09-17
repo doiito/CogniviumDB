@@ -6,6 +6,7 @@ mod file_input;
 pub mod foreground;
 pub mod input;
 pub mod matrix;
+pub mod package_fixture;
 pub mod report;
 pub mod runner;
 pub mod scenario;

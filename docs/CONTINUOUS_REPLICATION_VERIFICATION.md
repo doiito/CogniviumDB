@@ -166,7 +166,7 @@ cold在此基础上要求显式全局驱逐token、宿主独占声明、非symli
 报告有512 MiB硬上界并在持久卷同目录原子create-new发布。报告还保留cache boot/content摘要、线程run-delay/timeslice、进程读写量，以及
 query的结果/source/page/extent和checkpoint提交范围，严格读取器逐工作负载复核守恒。36×30合成矩阵已通过独立严格读取器，缺case、bytes漂移和重复输出
 均失败关闭。完整矩阵协调器按轮次旋转arm/熵顺序并交替current/candidate先后，每个sample重新打开强绑定的持久package；checkpoint session键跨sample
-单调，第二次运行回归已通过。尚待生产CLI、逻辑package/超cache查询fixture生成和双原生物理盘运行。
+单调，第二次运行回归已通过。生产CLI和逻辑package生成已在后续步骤完成；尚待超cache查询fixture生成和双原生物理盘运行。
 平台证据现由共享探测器而非报告参数生成：保存原始target/kernel machine/Rust host及规范身份，并自动发现filesystem、mount major:minor和递归leaf设备。
 topology使用规范JSON的BLAKE3绑定；严格读取器重新计算摘要，要求设备严格排序、字段有界、明确rotational和非虚拟型号。cross-compiled身份、摘要篡改、以及将
 型号改成Virtual Disk后同步重算摘要的mutation均失败。cold/warm leaf sector采样路径也修正为`/sys/class/block/<leaf>/stat`。这只关闭证据伪造路径，
@@ -174,12 +174,17 @@ topology使用规范JSON的BLAKE3绑定；严格读取器重新计算摘要，�
 严格生产输入层现要求版本化运行清单精确列出current/candidate×三熵六个唯一package目录并绑定选择摘要。目录只允许manifest和payload两个普通文件；有界读取、
 symlink/路径逃逸/额外成员/打开竞态、package与payload摘要、逻辑bytes、页边界、codec及可压缩数据实际命中均失败关闭。生成的规范package矩阵摘要进入报告计划，
 所有输入根和执行workspace还必须与已证明物理拓扑具有相同mount major:minor，禁止跨NVMe或tmpfs喂数。小型正向、额外成员、symlink和codec漂移测试通过；功能
-fixture使用临时目录但不产出性能报告。生产CLI和真实双架构物理HDD六场景运行仍未完成。
+fixture使用临时目录但不产出性能报告。真实双架构物理HDD六场景运行仍未完成。
 第10实现步新增单场景生产CLI与库级编排器。入口严格区分warm/cold和idle/query/checkpoint，cold强制精确授权、root/初始namespace及绝对独占锁；query从同盘
 既有数据库以只读副本模式完成verify并预捕获逐查询oracle，checkpoint使用同盘真实事务与checkpoint工作线程。选择、六包、环境、cache、前台、矩阵及create-new
 报告现由一条失败关闭路径串联；所有性能相关根和输出父目录必须匹配已证明mount。共通有界JSON/普通文件/相对路径工具消除了两个输入装载器的重复安全逻辑。
 专项19测试、全workspace strict Clippy、CLI production能力构建和help合同通过；运行方式见[物理HDD运行手册](REPLICATION_HDD_OPERATIONAL_RUNBOOK.md)。当前宿主
 仍是虚拟设备，未实际生成报告，因此双原生物理HDD与部署SLO门禁继续开放。
+第11实现步新增`cognivium-replication-hdd-fixture packages`及库级确定性六包生成器。它只接受正式选择清单，复用生产`RawPackageExporter`和codec/probe注册表，
+不复制压缩或CRC算法；正式导出目标页上限同步到格式最大合法页。生成前按六倍逻辑bytes、manifest与1 GiB emergency reserve做容量准入，workspace与输出必须是同一
+持久mount，`/tmp`、tmpfs、symlink和已存在输出失败关闭。六包逐个经store强校验，以同盘hard-link组装并由严格输入装载器重开，最后整树Linux no-replace rename
+和父目录sync一次公开。缩小规模两轮的六摘要逐项相同，Raw/adaptive实际命中、短尾frame重平衡、精确decoded bytes、最大页边界和重复输出拒绝测试通过；正式CLI
+固定采用选择清单至少1 GiB，不提供缩小参数。当前没有在虚拟宿主生成正式输入，超cache query fixture仍是下一开放项。
 原普通`final_sync`基线现也以相同observer精确记录decode/CRC、append、payload sync、manifest sync、目录sync和rename；六arm均有非空阶段证据。
 
 ## 固定WAL范围基础

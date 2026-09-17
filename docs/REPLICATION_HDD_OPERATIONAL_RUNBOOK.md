@@ -14,8 +14,24 @@
 
 ```bash
 cargo build --profile production --features hdd-benchmark \
+  --bin cognivium-replication-hdd-fixture \
   --bin cognivium-replication-hdd-operational
 ```
+
+## 生成六包输入
+
+输出根必须不存在，workspace和输出父目录必须位于同一持久mount。正式命令直接采用选择清单的逻辑bytes、current/candidate页和codec，不提供缩小认证规模的参数：
+
+```bash
+target/production/cognivium-replication-hdd-fixture packages \
+  --selection /hdd/cert/selection.json \
+  --workspace /hdd/cert/fixture-workspace \
+  --output-root /hdd/cert/packages \
+  --deadline-seconds 21600
+```
+
+成功回执列出六包的实际encoded bytes、页数、压缩页数和package摘要。生成器先由生产store逐包强校验，再用后续场景相同的严格输入装载器重开整个矩阵，最后一次性
+发布输出根。命令失败时不得手工移动私有staging充当完成输入；检查原因和残留容量后，可继续使用仍不存在的输出根重试。
 
 ## 六包输入清单
 

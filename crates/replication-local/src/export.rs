@@ -20,7 +20,7 @@ use crate::{
 };
 
 const MIN_TARGET_PAGE_BYTES: u32 = 16 * 1024;
-const MAX_TARGET_PAGE_BYTES: u32 = 4 * 1024 * 1024;
+const MAX_TARGET_PAGE_BYTES: u32 = MAX_REPLICATION_PAGE_BYTES;
 const MANIFEST_ENVELOPE_UPPER_BYTES: u64 = 4096;
 // A page entry currently serializes well below this bound even at maximum
 // integer widths. Keep a 2x-class envelope so format additions fail admission
@@ -548,5 +548,37 @@ fn allocation_error(message: &str) -> StableError {
         code: "MEMORY_ALLOCATION_FAILED".into(),
         message: message.into(),
         retryable: true,
+    }
+}
+
+#[cfg(test)]
+mod target_page_tests {
+    use super::*;
+    use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
+
+    #[test]
+    fn target_page_limit_matches_the_replication_format_limit() {
+        let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = LocalPackageStore::open(
+            directory.path(),
+            DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap(),
+            crate::LocalReplicationConfig::default(),
+        )
+        .unwrap();
+        let mut plan = RawExportPlan {
+            lineage_id: LineageId::parse("maximum-page-lineage").unwrap(),
+            source_id: SourceId::parse("maximum-page-source").unwrap(),
+            term: 1,
+            seed_digest: Digest::blake3(b"maximum-page-seed"),
+            first_commit_seq: 1,
+            last_commit_seq: 2,
+            previous_package_digest: Digest::blake3(b"maximum-page-previous"),
+            target_page_bytes: MAX_REPLICATION_PAGE_BYTES,
+            maximum_pages: 2,
+            maximum_payload_bytes: u64::from(MAX_REPLICATION_PAGE_BYTES) * 2,
+        };
+        assert!(plan.validate(&store).is_ok());
+        plan.target_page_bytes = MAX_REPLICATION_PAGE_BYTES + 1;
+        assert!(plan.validate(&store).is_err());
     }
 }
