@@ -507,7 +507,7 @@ mod tests {
             Deadline::after(Duration::ZERO),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("DEADLINE_EXCEEDED"));
+        assert!(matches!(error, Error::DeadlineExceeded));
         assert_eq!(source.calls.load(Ordering::Relaxed), 0);
         assert_eq!(memory.usage().used, 0);
     }

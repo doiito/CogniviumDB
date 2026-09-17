@@ -103,6 +103,7 @@ fn oversized_flat_unit_is_rejected_before_payload_io_or_cursor_advance() {
     let mut session = fixture.begin(GenerationScrubConfig {
         maximum_payload_bytes_per_batch: 1,
         maximum_leaves_per_batch: 1,
+        ..GenerationScrubConfig::default()
     });
     let before = fixture.governor.snapshot().unwrap();
     let revision = session.cursor.revision;
@@ -111,6 +112,73 @@ fn oversized_flat_unit_is_rejected_before_payload_io_or_cursor_advance() {
 
     assert_eq!(failure.code, "REPLICA_SCRUB_FLAT_UNIT_TOO_LARGE");
     assert_eq!(session.cursor.revision, revision);
+    let after = fixture.governor.snapshot().unwrap();
+    let before_maintenance = &before.classes[&cognivium_resource_governor::IoClass::Maintenance];
+    let after_maintenance = &after.classes[&cognivium_resource_governor::IoClass::Maintenance];
+    assert_eq!(
+        after_maintenance.data_admitted_total,
+        before_maintenance.data_admitted_total
+    );
+    assert_eq!(
+        after_maintenance.completed_bytes_total,
+        before_maintenance.completed_bytes_total
+    );
+}
+
+#[test]
+fn expired_batch_deadline_rejects_before_io_or_cursor_advance() {
+    let fixture = Fixture::new();
+    let mut session = fixture.begin(one_leaf_config());
+    let revision = session.cursor.revision;
+    let before = fixture.governor.snapshot().unwrap();
+
+    let failure = session
+        .run_batch(Deadline::after(Duration::ZERO))
+        .unwrap_err();
+
+    assert_eq!(failure.code, "DEADLINE_EXCEEDED");
+    assert_eq!(session.cursor.revision, revision);
+    let after = fixture.governor.snapshot().unwrap();
+    let before_maintenance = &before.classes[&cognivium_resource_governor::IoClass::Maintenance];
+    let after_maintenance = &after.classes[&cognivium_resource_governor::IoClass::Maintenance];
+    assert_eq!(
+        after_maintenance.data_admitted_total,
+        before_maintenance.data_admitted_total
+    );
+    assert_eq!(
+        after_maintenance.metadata_admitted_total,
+        before_maintenance.metadata_admitted_total
+    );
+}
+
+#[test]
+fn oversized_sidecar_is_rejected_before_sidecar_or_payload_io() {
+    let fixture = Fixture::new();
+    let payload_file = fixture
+        .current
+        .manifest
+        .files
+        .iter()
+        .find(|file| file.relative_path == PAYLOAD_PATH)
+        .unwrap();
+    let sidecar_bytes = payload_file.merkle.as_ref().unwrap().sidecar_bytes;
+    let mut session = fixture.begin(GenerationScrubConfig {
+        maximum_payload_bytes_per_batch: u64::from(MINIMUM_LEAF_BYTES),
+        maximum_leaves_per_batch: 1,
+        maximum_sidecar_bytes_per_open: sidecar_bytes - 1,
+        ..GenerationScrubConfig::default()
+    });
+    session.run_batch(deadline()).unwrap();
+    session.run_batch(deadline()).unwrap();
+    let revision = session.cursor.revision;
+    let before = fixture.governor.snapshot().unwrap();
+
+    let failure = session.run_batch(deadline()).unwrap_err();
+
+    assert_eq!(failure.code, "REPLICA_SCRUB_SIDECAR_TOO_LARGE");
+    assert_eq!(session.cursor.revision, revision);
+    assert!(session.resident_tree.is_none());
+    assert!(session.resident_payload.is_none());
     let after = fixture.governor.snapshot().unwrap();
     let before_maintenance = &before.classes[&cognivium_resource_governor::IoClass::Maintenance];
     let after_maintenance = &after.classes[&cognivium_resource_governor::IoClass::Maintenance];
@@ -255,6 +323,7 @@ fn one_leaf_config() -> GenerationScrubConfig {
     GenerationScrubConfig {
         maximum_payload_bytes_per_batch: u64::from(MINIMUM_LEAF_BYTES),
         maximum_leaves_per_batch: 1,
+        ..GenerationScrubConfig::default()
     }
 }
 

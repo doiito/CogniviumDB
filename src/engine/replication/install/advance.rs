@@ -262,6 +262,7 @@ fn verify_current_database(
         runtime.clone(),
         DatabaseLockMode::ExistingReadOnly,
         None,
+        None,
     )?;
     let verification = database.verify()?;
     if verification.commit_seq != current.manifest.receiver.installed_head {

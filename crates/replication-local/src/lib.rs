@@ -80,7 +80,7 @@ fn error(code: &str, message: impl Into<String>) -> StableError {
 }
 
 fn io_error(value: std::io::Error) -> StableError {
-    error("REPLICATION_IO", value.to_string())
+    cognivium_common::io_errors::stable_io_error("REPLICATION_IO", value)
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {

@@ -6,9 +6,14 @@ use cognivium_replication_local::{
     GenerationReclamationReceipt, InstalledGeneration, LocalGenerationReader, LocalGenerationStore,
 };
 use cognivium_resource_governor::ResourceGovernor;
+use cognivium_resource_governor::ResourceGovernorSnapshot;
 
 use super::super::*;
 use super::generation::ManagedGenerationRuntime;
+use super::scrub::{
+    ManagedReplicaScrubReceipt, ManagedReplicaScrubStatus, ManagedReplicaScrubber,
+    ReplicationScrubConfig,
+};
 
 #[derive(Debug, Clone)]
 pub struct ManagedReplicaQueryLease {
@@ -59,8 +64,10 @@ struct ActiveGeneration {
 pub struct ManagedReplicaService {
     config: DatabaseConfig,
     runtime: DatabaseRuntime,
+    resources: ResourceGovernor,
     reader: Arc<LocalGenerationReader>,
     active: RwLock<ActiveGeneration>,
+    scrubber: ManagedReplicaScrubber,
 }
 
 impl ManagedReplicaService {
@@ -77,10 +84,18 @@ impl ManagedReplicaService {
         let root_io = runtime.acquire_existing_directory(&config.data_dir, &config.resources.io)?;
         let resources = ResourceGovernor::with_device_io(config.resources.clone(), root_io.clone())
             .map_err(resource_error)?;
+        let integrity_registry = runtime.integrity_tree_registry();
         let generation_runtime = ManagedGenerationRuntime::new(
             &config.replication_generation,
             &resources,
-            runtime.integrity_tree_registry(),
+            integrity_registry.clone(),
+        )?;
+        let scrubber = ManagedReplicaScrubber::new(
+            config.replication_scrub,
+            config.replication,
+            &config.replication_generation,
+            &resources,
+            integrity_registry,
         )?;
         let reader = Arc::new(generation_runtime.open_reader(
             &config.data_dir,
@@ -98,6 +113,7 @@ impl ManagedReplicaService {
             runtime.clone(),
             &installed,
             Some(reader.clone()),
+            Some(resources.clone()),
         )?);
         let current = reader
             .current_name()
@@ -114,11 +130,13 @@ impl ManagedReplicaService {
         Ok(Self {
             config,
             runtime,
+            resources,
             reader,
             active: RwLock::new(ActiveGeneration {
                 installed,
                 database,
             }),
+            scrubber,
         })
     }
 
@@ -129,6 +147,26 @@ impl ManagedReplicaService {
             generation_digest: active.installed.manifest.generation_digest.clone(),
             installed_head: active.installed.manifest.receiver.installed_head,
         })
+    }
+
+    pub fn scrub_config(&self) -> ReplicationScrubConfig {
+        self.scrubber.config()
+    }
+
+    pub fn scrub_status(&self) -> Result<ManagedReplicaScrubStatus> {
+        self.scrubber.status()
+    }
+
+    pub fn resource_snapshot(&self) -> Result<ResourceGovernorSnapshot> {
+        self.resources.snapshot().map_err(resource_error)
+    }
+
+    /// Executes one bounded scrub unit while holding the active-generation
+    /// read fence. Refresh can publish concurrently, but route activation and
+    /// old-generation reclamation cannot overtake this proof.
+    pub fn run_scrub_batch(&self) -> Result<ManagedReplicaScrubReceipt> {
+        let active = self.active.read().map_err(|_| lock_poisoned("read"))?;
+        self.scrubber.run_batch(&self.reader, &active.installed)
     }
 
     pub fn refresh(&self) -> Result<ManagedReplicaRefreshReceipt> {
@@ -174,6 +212,7 @@ impl ManagedReplicaService {
             self.runtime.clone(),
             candidate,
             Some(self.reader.clone()),
+            Some(self.resources.clone()),
         )?);
         let current_name = self
             .reader

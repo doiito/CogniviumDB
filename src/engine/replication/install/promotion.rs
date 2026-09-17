@@ -103,7 +103,7 @@ fn promote_inner(
         Error::IncompatibleFormat("managed replica has no current generation".into())
     })?;
     let source_database =
-        Database::open_managed_generation(config.clone(), runtime.clone(), &current, None)?;
+        Database::open_managed_generation(config.clone(), runtime.clone(), &current, None, None)?;
     let source_verification = source_database.verify()?;
     if source_verification.commit_seq != current.manifest.receiver.installed_head {
         return Err(corrupt_message(

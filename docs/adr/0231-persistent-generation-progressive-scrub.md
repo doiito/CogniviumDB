@@ -1,6 +1,6 @@
 # ADR-0231：受治理的持久Generation渐进Scrub
 
-- 状态：Accepted；本地证明与持久游标已实现，Engine编排实施中
+- 状态：Accepted；核心实现完成，生产认证门禁开放
 - 日期：2026-09-17
 - 关联：ADR-0047、0175、0223、0224、0225、0227、0228、0229、0230
 
@@ -103,7 +103,7 @@ cursor不是签名，不能抵抗有权限重写cursor和Manifest的攻击者。
 
 同一文件的多个批次复用resident sidecar，不重复读取或验证完整sidecar。session切换文件时先释放旧tree内存再准入新tree；进程重启只重新打开当前文件一次。默认顺序访问，不为每叶随机读取父路径；seek只发生在恢复cursor或切换文件时，并进入metadata账本。
 
-批次同时受以下硬上限约束：payload bytes、leaf count、文件数、sidecar open bytes、父内存、I/O governor等待、deadline和cursor control bytes。计划及全部内存准入发生在payload读取前。若剩余预算不足一个Merkle叶，零payload I/O返回稳定backpressure；Flat文件大于批次bytes上限时明确返回`REPLICA_SCRUB_FLAT_UNIT_TOO_LARGE`，不越界也不假装有进展。
+批次同时受以下硬上限约束：payload bytes、leaf count、文件数、sidecar open bytes、父内存、I/O governor等待、deadline和cursor control bytes。计划及全部内存准入发生在payload读取前；sidecar与payload的每个受治理分块读取或seek前都检查同一个单调deadline，并在打开、metadata与CPU验证边界后复核。同步内核调用一旦进入不能由该协作式deadline中断，因此底层单次请求还必须受device request bytes上限约束。若剩余预算不足一个Merkle叶，零payload I/O返回稳定backpressure；Flat文件大于批次bytes上限时明确返回`REPLICA_SCRUB_FLAT_UNIT_TOO_LARGE`，不越界也不假装有进展。
 
 ## 7. 并发、切换与回收
 
@@ -122,7 +122,7 @@ Engine不得把“耐久CURRENT已变化”直接当作取消依据；只有服�
 
 - `enabled`默认false；
 - `control_memory_hard_bytes`和`maximum_tree_memory_bytes`必须能从进程父资源创建child；
-- `maximum_payload_bytes_per_batch`、`maximum_leaves_per_batch`和`maximum_files_per_batch`非零；
+- `maximum_payload_bytes_per_batch`和`maximum_leaves_per_batch`非零；V1批次回执只表达一个文件单元，因此`maximum_files_per_batch`必须精确为1，未来只有在引入受内存治理的多单元回执后才能放宽；
 - `batch_deadline_millis`、`interval_millis`和失败退避有明确上下限；
 - `maximum_control_bytes`和cursor容量reserve非零且checked。
 
@@ -162,6 +162,6 @@ Engine不得把“耐久CURRENT已变化”直接当作取消依据；只有服�
 
 ## 11. 当前实现证据
 
-本地generation层已经实现严格连续的叶区间证明、绑定generation/Manifest/tree身份的摘要游标、`next`文件原子替换、数据库共享lease、同一文件跨批驻留的sidecar索引与payload句柄，以及受治理的payload/metadata计数。覆盖测试证明进程内多批推进、重开续扫、未来叶损坏不推进耐久游标、Flat工作单元超限零payload读取拒绝和cursor篡改失败关闭。
+本地generation层已经实现严格连续的叶区间证明、绑定generation/Manifest/tree身份的摘要游标、`next`文件原子替换、数据库共享lease、同一文件跨批驻留的sidecar索引与payload句柄，以及受治理的payload/metadata计数。Engine层实现默认关闭的显式配置、独立control/tree父资源child、活动代读栅栏、健康快照及有界批次；daemon按成功间隔或失败退避调度，内容损坏会拉低查询readiness，而普通资源退避不会误下线。覆盖测试证明进程内多批推进、重开续扫、未来叶损坏不推进耐久游标、Flat/sidecar工作单元超限零payload读取拒绝、cursor篡改失败关闭，以及refresh后旧scrub lease阻止回收、下一批重绑定新代后才允许删除。
 
-这不等于生产门禁已经放行。Engine活动代编排、daemon调度、完整cursor发布故障矩阵、双原生架构互换，以及物理HDD至少30对性能证据仍是启用前硬门禁；在这些证据完成前默认策略保持关闭。
+这不等于生产门禁已经放行。完整cursor发布Error/panic/独立进程Exit矩阵、daemon进程E2E、双原生架构互换，以及物理HDD至少30对性能与前台尾延迟证据仍是启用前硬门禁；在这些证据完成前默认策略保持关闭。

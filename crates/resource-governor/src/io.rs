@@ -176,6 +176,12 @@ impl DeviceIoGovernor {
         &self.0.config
     }
 
+    /// Returns whether both handles charge the exact same scheduling and
+    /// capacity domain rather than merely carrying equivalent configuration.
+    pub fn shares_domain(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn acquire_default(&self, request: IoRequest) -> Result<IoPermit> {
         self.acquire(
             request,
@@ -541,6 +547,15 @@ mod tests {
 
     fn request(class: IoClass, workload: u64, bytes: u64) -> IoRequest {
         IoRequest::new(class, WorkloadId(workload), bytes)
+    }
+
+    #[test]
+    fn scheduling_domain_identity_distinguishes_clone_from_equal_config() {
+        let first = DeviceIoGovernor::new(config(1, 100)).unwrap();
+        let clone = first.clone();
+        let independent = DeviceIoGovernor::new(config(1, 100)).unwrap();
+        assert!(first.shares_domain(&clone));
+        assert!(!first.shares_domain(&independent));
     }
 
     #[test]

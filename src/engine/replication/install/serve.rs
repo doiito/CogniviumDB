@@ -39,8 +39,13 @@ impl Database {
             .ok_or_else(|| {
                 Error::IncompatibleFormat("managed replica has no current generation".into())
             })?;
-        let database =
-            Self::open_managed_generation(config, runtime, &expected, Some(reader.clone()))?;
+        let database = Self::open_managed_generation(
+            config,
+            runtime,
+            &expected,
+            Some(reader.clone()),
+            Some(resources),
+        )?;
         let reopened = reader
             .current_name()
             .map_err(replication_error)?
@@ -63,6 +68,7 @@ impl Database {
         runtime: DatabaseRuntime,
         expected: &InstalledGeneration,
         root_lease: Option<Arc<LocalGenerationReader>>,
+        resources: Option<ResourceGovernor>,
     ) -> Result<Self> {
         config.data_dir = expected.path.join("database");
         let database = Self::open_inner(
@@ -70,6 +76,7 @@ impl Database {
             runtime,
             DatabaseLockMode::ExistingReadOnly,
             root_lease,
+            resources,
         )?;
         let verification = database.verify()?;
         if verification.commit_seq != expected.manifest.receiver.installed_head {

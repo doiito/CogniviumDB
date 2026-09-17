@@ -620,6 +620,13 @@ fn managed_replica_online_refresh_pins_old_queries_while_installer_advances_curr
     .unwrap();
 
     let service = ManagedReplicaService::open(config.clone()).unwrap();
+    let scrub_status = service.scrub_status().unwrap();
+    assert!(!scrub_status.enabled);
+    assert!(scrub_status.healthy);
+    assert!(matches!(
+        service.run_scrub_batch(),
+        Err(Error::CodedConflict { ref code, .. }) if code == "REPLICA_SCRUB_DISABLED"
+    ));
     let old_lease = service.acquire().unwrap();
     assert_eq!(old_lease.installed_head(), 1);
     assert!(matches!(

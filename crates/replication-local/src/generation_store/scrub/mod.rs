@@ -6,7 +6,8 @@ use std::{
 };
 
 use cognivium_common::{
-    Deadline, Digest, MemoryReservation, Result, SharedMemoryBudget, stream_io::blake3_read_exact,
+    Deadline, Digest, MemoryReservation, Result, SharedMemoryBudget,
+    stream_io::{DeadlineReader, blake3_read_exact},
 };
 use cognivium_resource_governor::{IoClass, stream_io::GovernedReader};
 use serde::Serialize;
@@ -33,6 +34,8 @@ use storage::ScrubStorage;
 pub struct GenerationScrubConfig {
     pub maximum_payload_bytes_per_batch: u64,
     pub maximum_leaves_per_batch: u64,
+    pub maximum_files_per_batch: u64,
+    pub maximum_sidecar_bytes_per_open: u64,
 }
 
 impl Default for GenerationScrubConfig {
@@ -40,16 +43,22 @@ impl Default for GenerationScrubConfig {
         Self {
             maximum_payload_bytes_per_batch: 64 * 1024 * 1024,
             maximum_leaves_per_batch: 1024,
+            maximum_files_per_batch: 1,
+            maximum_sidecar_bytes_per_open: 64 * 1024 * 1024,
         }
     }
 }
 
 impl GenerationScrubConfig {
     pub fn validate(self) -> Result<Self> {
-        if self.maximum_payload_bytes_per_batch == 0 || self.maximum_leaves_per_batch == 0 {
+        if self.maximum_payload_bytes_per_batch == 0
+            || self.maximum_leaves_per_batch == 0
+            || self.maximum_files_per_batch != 1
+            || self.maximum_sidecar_bytes_per_open == 0
+        {
             return Err(error(
                 "REPLICA_SCRUB_CONFIG",
-                "generation scrub payload and leaf limits must be nonzero",
+                "generation scrub payload, leaf and sidecar limits must be nonzero and the v1 batch must contain exactly one file unit",
             ));
         }
         Ok(self)
@@ -137,6 +146,28 @@ impl LocalGenerationReader {
             expected_generation_digest,
             scrub_config,
             control_memory,
+            self.integrity_runtime.clone(),
+        )
+    }
+
+    /// Starts a scrub with a caller-owned integrity runtime. Online services
+    /// use this entry point to isolate scrub tree memory from activation and
+    /// installation memory while retaining the injected algorithm registry.
+    pub fn begin_progressive_scrub_with_runtime(
+        self: &Arc<Self>,
+        expected_generation_name: &str,
+        expected_generation_digest: &Digest,
+        scrub_config: GenerationScrubConfig,
+        control_memory: SharedMemoryBudget,
+        integrity_runtime: GenerationIntegrityRuntime,
+    ) -> Result<GenerationScrubSession> {
+        begin(
+            self,
+            expected_generation_name,
+            expected_generation_digest,
+            scrub_config,
+            control_memory,
+            Some(integrity_runtime),
         )
     }
 }
@@ -147,6 +178,7 @@ fn begin(
     expected_generation_digest: &Digest,
     scrub_config: GenerationScrubConfig,
     control_memory: SharedMemoryBudget,
+    integrity_runtime: Option<GenerationIntegrityRuntime>,
 ) -> Result<GenerationScrubSession> {
     let scrub_config = scrub_config.validate()?;
     let generation = load_generation_manifest(
@@ -209,7 +241,7 @@ fn begin(
         governor: reader.governor.clone(),
         context: reader.context,
         scrub_config,
-        integrity_runtime: reader.integrity_runtime.clone(),
+        integrity_runtime,
         storage,
         cursor,
         resident_tree: None,
@@ -242,10 +274,11 @@ impl GenerationScrubSession {
                 let path = self.generation.path.join(&relative_path);
                 let (file, identity) =
                     open_frozen(&path, self.cursor.file_bytes, &self.governor, self.context)?;
-                let mut reader = GovernedReader::new(file, self.governor.clone(), self.context);
+                let reader = GovernedReader::new(file, self.governor.clone(), self.context);
+                let mut reader = DeadlineReader::new(reader, deadline);
                 let digest = blake3_read_exact(&mut reader, self.cursor.file_bytes)
                     .map_err(crate::io_error)?;
-                let file = reader.into_inner();
+                let file = reader.into_inner().into_inner();
                 verify_frozen(&path, &file, identity, &self.governor, self.context)?;
                 deadline.check()?;
                 let mut next = self.cursor.clone();
@@ -262,8 +295,8 @@ impl GenerationScrubSession {
                 leaf_count,
                 ..
             } => {
-                let sidecar_bytes = self.ensure_resident_tree(file_ordinal)?;
-                self.ensure_resident_payload(file_ordinal)?;
+                let sidecar_bytes = self.ensure_resident_tree(file_ordinal, deadline)?;
+                self.ensure_resident_payload(file_ordinal, deadline)?;
                 let first = self.cursor.next_leaf;
                 let (end, maximum_bytes) = leaf_batch_end(
                     first,
@@ -284,8 +317,9 @@ impl GenerationScrubSession {
                     &self.governor,
                     self.context,
                 )?;
-                let mut payload =
+                let payload =
                     GovernedReader::new(&mut resident.file, self.governor.clone(), self.context);
+                let mut payload = DeadlineReader::new(payload, deadline);
                 let proof = self
                     .resident_tree
                     .as_ref()
@@ -294,7 +328,7 @@ impl GenerationScrubSession {
                     .index
                     .verify_leaf_range(&mut payload, first..end, maximum_bytes)
                     .map_err(map_integrity_error)?;
-                let _ = payload.into_inner();
+                let _ = payload.into_inner().into_inner();
                 verify_frozen(
                     &resident.path,
                     &resident.file,
@@ -351,7 +385,7 @@ impl GenerationScrubSession {
         })
     }
 
-    fn ensure_resident_tree(&mut self, ordinal: u64) -> Result<u64> {
+    fn ensure_resident_tree(&mut self, ordinal: u64, deadline: Deadline) -> Result<u64> {
         if self
             .resident_tree
             .as_ref()
@@ -373,19 +407,26 @@ impl GenerationScrubSession {
             .as_ref()
             .ok_or_else(|| error("REPLICA_SCRUB_STATE", "scrub file has no Merkle tree"))?;
         let sidecar_bytes = envelope.sidecar_bytes;
-        let opened = integrity::open_tree(
+        if sidecar_bytes > self.scrub_config.maximum_sidecar_bytes_per_open {
+            return Err(error(
+                "REPLICA_SCRUB_SIDECAR_TOO_LARGE",
+                "generation scrub sidecar exceeds its per-open byte limit",
+            ));
+        }
+        let opened = integrity::open_tree_with_deadline(
             &self.generation.path,
             index,
             envelope,
             self.integrity_runtime.as_ref(),
             &self.governor,
             self.context,
+            deadline,
         )?;
         self.resident_tree = Some(ResidentTree { ordinal, opened });
         Ok(sidecar_bytes)
     }
 
-    fn ensure_resident_payload(&mut self, ordinal: u64) -> Result<()> {
+    fn ensure_resident_payload(&mut self, ordinal: u64, deadline: Deadline) -> Result<()> {
         if self
             .resident_payload
             .as_ref()
@@ -393,10 +434,12 @@ impl GenerationScrubSession {
         {
             return Ok(());
         }
+        deadline.check()?;
         self.resident_payload = None;
         let path = self.generation.path.join(&self.cursor.relative_path);
         let (file, identity) =
             open_frozen(&path, self.cursor.file_bytes, &self.governor, self.context)?;
+        deadline.check()?;
         self.resident_payload = Some(ResidentPayload {
             ordinal,
             path,
@@ -468,7 +511,7 @@ fn now_millis() -> Result<u64> {
 
 fn map_integrity_error(value: cognivium_common::StableError) -> cognivium_common::StableError {
     match value.code.as_str() {
-        "MEMORY_BUDGET_EXCEEDED" | "MEMORY_SIZE_OVERFLOW" => value,
+        "MEMORY_BUDGET_EXCEEDED" | "MEMORY_SIZE_OVERFLOW" | "DEADLINE_EXCEEDED" => value,
         "INTEGRITY_TREE_IO" => error("REPLICATION_IO", value.message),
         "INTEGRITY_TREE_LIMIT" => error("REPLICA_SCRUB_LIMIT", value.message),
         "INTEGRITY_TREE_ALGORITHM_UNAVAILABLE" => value,

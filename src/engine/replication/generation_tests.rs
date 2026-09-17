@@ -145,7 +145,10 @@ fn managed_replica_v2_merkle_seed_advance_and_serve_are_end_to_end() {
 
     let replica_parent = persistent_directory();
     let replica_root = replica_parent.path().join("generation-v2-replica");
-    let config = v2_merkle_config(replica_root.clone());
+    let mut config = v2_merkle_config(replica_root.clone());
+    config.replication_scrub.enabled = true;
+    config.replication_scrub.maximum_payload_bytes_per_batch = u64::from(MINIMUM_LEAF_BYTES);
+    config.replication_scrub.maximum_leaves_per_batch = 1;
     let seeded =
         Database::initialize_managed_replica(config.clone(), seed_request(backup.clone())).unwrap();
     assert_eq!(seeded.generation.format_version, GENERATION_FORMAT_V2);
@@ -173,6 +176,29 @@ fn managed_replica_v2_merkle_seed_advance_and_serve_are_end_to_end() {
     assert!(Database::open_managed_replica(missing_integrity_runtime).is_err());
 
     let service = ManagedReplicaService::open(config.clone()).unwrap();
+    assert!(service.scrub_config().enabled);
+    assert!(service.scrub_status().unwrap().healthy);
+    let seeded_scrub = service.run_scrub_batch().unwrap();
+    assert_eq!(seeded_scrub.generation_digest, seeded.generation_digest);
+    let scrub_status = service.scrub_status().unwrap();
+    assert!(scrub_status.healthy);
+    assert_eq!(scrub_status.consecutive_failures, 0);
+    assert_eq!(
+        scrub_status
+            .last_receipt
+            .as_ref()
+            .unwrap()
+            .generation_digest,
+        seeded.generation_digest
+    );
+    let database_resources = service
+        .acquire()
+        .unwrap()
+        .database()
+        .metrics()
+        .unwrap()
+        .resource_governor;
+    assert_eq!(service.resource_snapshot().unwrap(), database_resources);
     let old_lease = service.acquire().unwrap();
     assert_eq!(old_lease.installed_head(), 1);
 
@@ -212,6 +238,21 @@ fn managed_replica_v2_merkle_seed_advance_and_serve_are_end_to_end() {
             .len(),
         2
     );
+    drop(lease);
+    drop(old_lease);
+
+    // The scrub session remains bound to the previously active generation
+    // until the next batch, independently of query leases.
+    let held = service.reclaim_retired(8).unwrap();
+    assert_eq!(held.retired_candidates, 1);
+    assert_eq!(held.reclaimed_generations, 0);
+    assert_eq!(held.lease_skips, 1);
+
+    let active_scrub = service.run_scrub_batch().unwrap();
+    assert_eq!(active_scrub.generation_digest, advanced.generation_digest);
+    let reclaimed = service.reclaim_retired(8).unwrap();
+    assert_eq!(reclaimed.reclaimed_generations, 1);
+    assert_eq!(reclaimed.lease_skips, 0);
 }
 
 #[test]

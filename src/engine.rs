@@ -107,10 +107,11 @@ pub use self::deletion_ledger::worker::{DeletionSweepReceipt, DeletionSweepReque
 pub use self::replication::{
     GenerationReclamationReceipt, ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt,
     ManagedReplicaInstallRequest, ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest,
-    ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt,
-    ManagedReplicaSeedRequest, ManagedReplicaService, PackageSource, ReplicationExportEncoding,
-    ReplicationExportRequest, ReplicationGenerationConfig, ReplicationGenerationFormat,
-    ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationRetentionStatus,
+    ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaScrubReceipt,
+    ManagedReplicaScrubStatus, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
+    ManagedReplicaService, PackageSource, ReplicationExportEncoding, ReplicationExportRequest,
+    ReplicationGenerationConfig, ReplicationGenerationFormat, ReplicationInstallConfig,
+    ReplicationInstallPlanSummary, ReplicationRetentionStatus, ReplicationScrubConfig,
     ReplicationSourceEnableRequest, ReplicationSourceStatus,
 };
 #[cfg(test)]
@@ -240,6 +241,7 @@ pub struct DatabaseConfig {
     pub replication_transfer_max_concurrent_requests: usize,
     pub replication_install: ReplicationInstallConfig,
     pub replication_generation: ReplicationGenerationConfig,
+    pub replication_scrub: ReplicationScrubConfig,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
     #[cfg(feature = "fault-injection")]
@@ -276,6 +278,7 @@ impl DatabaseConfig {
             replication_transfer_max_concurrent_requests: 16,
             replication_install: ReplicationInstallConfig::default(),
             replication_generation: ReplicationGenerationConfig::default(),
+            replication_scrub: ReplicationScrubConfig::default(),
             #[cfg(feature = "fault-injection")]
             wal_faults: None,
             #[cfg(feature = "fault-injection")]
@@ -745,7 +748,7 @@ impl Database {
     }
 
     pub fn open_with_runtime(config: DatabaseConfig, runtime: DatabaseRuntime) -> Result<Self> {
-        Self::open_inner(config, runtime, DatabaseLockMode::WritableOwner, None)
+        Self::open_inner(config, runtime, DatabaseLockMode::WritableOwner, None, None)
     }
 
     fn open_inner(
@@ -753,6 +756,7 @@ impl Database {
         runtime: DatabaseRuntime,
         lock_mode: DatabaseLockMode,
         managed_replica: Option<Arc<cognivium_replication_local::LocalGenerationReader>>,
+        injected_resources: Option<ResourceGovernor>,
     ) -> Result<Self> {
         verification::validate_config(&config)?;
         config.wal.validate().map_err(wal::map_error)?;
@@ -811,6 +815,10 @@ impl Database {
             .replication_generation
             .validate(&config.resources, &runtime.integrity_tree_registry())
             .map_err(resource_error)?;
+        config
+            .replication_scrub
+            .validate(&config.resources, config.replication)
+            .map_err(resource_error)?;
         let replication_control_required = config
             .replication
             .source_state_update_memory_upper_bound()
@@ -861,9 +869,21 @@ impl Database {
         }
         let device_io =
             runtime.acquire_existing_directory(&config.data_dir, &config.resources.io)?;
-        let resource_governor =
-            ResourceGovernor::with_device_io(config.resources.clone(), device_io)
-                .map_err(resource_error)?;
+        let resource_governor = match injected_resources {
+            Some(resources)
+                if resources.config() == &config.resources
+                    && resources.device_io().shares_domain(&device_io) =>
+            {
+                resources
+            }
+            Some(_) => {
+                return Err(Error::InvalidInput(
+                    "injected resource governor differs from the database device or policy".into(),
+                ));
+            }
+            None => ResourceGovernor::with_device_io(config.resources.clone(), device_io)
+                .map_err(resource_error)?,
+        };
         let wal_recovery_memory = cognivium_wal::WalRecoveryMemory::from_budget(
             resource_governor
                 .memory_pool(config.wal.recovery_memory_hard_bytes)

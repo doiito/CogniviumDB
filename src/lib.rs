@@ -39,11 +39,12 @@ pub use engine::{
     DeletionSchedulePage, DeletionSchedulePageRequest, DeletionSweepReceipt, DeletionSweepRequest,
     GenerationReclamationReceipt, ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt,
     ManagedReplicaInstallRequest, ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt,
-    ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest, ManagedReplicaService,
-    ObservationQuarantineConfig, PackageSource, RecoveryConfig, RecoveryStats,
-    ReplicationExportRequest, ReplicationGenerationConfig, ReplicationGenerationFormat,
-    ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationRetentionStatus,
-    ReplicationSourceEnableRequest, ReplicationSourceStatus, RetentionRuntimeConfig,
-    RetentionRuntimePhase, RetentionRuntimeSnapshot,
+    ManagedReplicaScrubReceipt, ManagedReplicaScrubStatus, ManagedReplicaSeedReceipt,
+    ManagedReplicaSeedRequest, ManagedReplicaService, ObservationQuarantineConfig, PackageSource,
+    RecoveryConfig, RecoveryStats, ReplicationExportRequest, ReplicationGenerationConfig,
+    ReplicationGenerationFormat, ReplicationInstallConfig, ReplicationInstallPlanSummary,
+    ReplicationRetentionStatus, ReplicationScrubConfig, ReplicationSourceEnableRequest,
+    ReplicationSourceStatus, RetentionRuntimeConfig, RetentionRuntimePhase,
+    RetentionRuntimeSnapshot,
 };
 pub use error::{Error, Result};

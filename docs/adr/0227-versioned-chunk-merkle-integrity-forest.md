@@ -1,6 +1,6 @@
 # ADR-0227：版本化分块 Merkle 完整性森林
 
-- 状态：Partial implementation；通用内核、generation v2验证、store builder及Engine显式接入已实现，外排、持久scrub与认证证据仍开放
+- 状态：Partial implementation；通用内核、generation V2与持久渐进scrub已实现，外排接入及生产认证证据仍开放
 - 日期：2026-09-17
 - 关联：ADR-0048、0066、0124、0175、0208、0225、0226、0228
 
@@ -152,7 +152,7 @@ builder峰值由两个payload buffer、sidecar buffer、算法session和每层�
 
 ### 7.3 渐进scrub
 
-scrub cursor持久绑定generation digest、文件ordinal、tree root、next leaf和已完成prefix accumulator。每批处理连续叶并在同一设备governor下限制bytes、wall time和前台干扰；只有覆盖全部叶并最终归约root后才发布`FullPayloadProof`。generation改变、sidecar改变或cursor摘要损坏时丢弃cursor并从该文件起点重做，不能跨root续用。
+scrub cursor持久绑定generation digest、文件ordinal、tree root、next leaf和已完成prefix accumulator。每批处理连续叶并在同一设备governor下限制bytes、wall time和前台干扰；只有覆盖全部叶后才发布独立的渐进覆盖完成记录，不能把跨批证明冒充一次调用中重算完整文件摘要的`FullPayloadProof`。generation改变、sidecar改变或cursor摘要损坏时从新活动代起点重做，不能跨root续用。
 
 ## 8. CRC、压缩与安全边界
 
@@ -192,4 +192,4 @@ scrub cursor持久绑定generation digest、文件ordinal、tree root、next lea
 
 自动测试覆盖空文件、每个leaf边界、五叶奇数层、精确资源少1字节拒绝、短读/短写/Interrupted、外层摘要重签后的header/node损坏、sidecar每一个bit的独立失败关闭、payload/长度损坏、范围预算、差异区间上限、算法缺失/重复/保留ID及root/file/sidecar固定golden。当前resident reader与builder受sidecar硬上限约束；超出上限明确拒绝，尚未实现设计中的层文件外排路径。验证边界见[分块完整性树验证记录](../INTEGRITY_TREE_VERIFICATION.md)。
 
-副本generation v2已经完成兼容wire、精确sidecar namespace、注入算法注册表、父内存准入、受治理完整proof、发布读回和v1/v2链，并完成store边界的单次扫描builder、容量permit与staging capability；Engine也已统一接入seed、advance、serve、online refresh和promotion，详见[ADR-0228](0228-replica-generation-v2-integrity-integration.md)、[ADR-0229](0229-generation-v2-one-pass-build-admission.md)和[ADR-0230](0230-engine-generation-v2-writer-integration.md)。持久渐进scrub按[ADR-0231](0231-persistent-generation-progressive-scrub.md)推进；认证门禁完成前仍不改变默认production generation语义。
+副本generation V2已经完成兼容wire、精确sidecar namespace、注入算法注册表、父内存准入、受治理完整proof、发布读回和V1/V2链，并完成store边界的单次扫描builder、容量permit与staging capability；Engine也已统一接入seed、advance、serve、online refresh和promotion，详见[ADR-0228](0228-replica-generation-v2-integrity-integration.md)、[ADR-0229](0229-generation-v2-one-pass-build-admission.md)和[ADR-0230](0230-engine-generation-v2-writer-integration.md)。[ADR-0231](0231-persistent-generation-progressive-scrub.md)的持久游标、本地session、活动代协调、独立资源与daemon调度也已实现；物理HDD、双原生架构和完整故障矩阵通过前仍不改变默认production generation与scrub策略。

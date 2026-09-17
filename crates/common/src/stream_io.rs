@@ -1,10 +1,53 @@
 //! Provider-neutral bounded streaming integrity and complete vectored writes.
-use crate::Digest;
-use std::io::{self, IoSlice, Read, Write};
+use crate::{Deadline, Digest, StableError};
+use std::io::{self, IoSlice, Read, Seek, SeekFrom, Write};
 mod borrowed_buffer;
 pub use borrowed_buffer::BorrowedBufWriter;
 #[cfg(test)]
 mod copy_tests;
+
+/// Checks one monotonic deadline before every delegated read or seek.
+///
+/// Place this outside a reader that already caps individual backend requests;
+/// expiration is then observed between those bounded requests without a
+/// hidden thread, timer or cancellation mechanism.
+#[derive(Debug)]
+pub struct DeadlineReader<R> {
+    inner: R,
+    deadline: Deadline,
+}
+
+impl<R> DeadlineReader<R> {
+    pub const fn new(inner: R, deadline: Deadline) -> Self {
+        Self { inner, deadline }
+    }
+
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+
+    fn check(&self) -> io::Result<()> {
+        self.deadline.check().map_err(deadline_io_error)
+    }
+}
+
+fn deadline_io_error(error: StableError) -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, error)
+}
+
+impl<R: Read> Read for DeadlineReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.check()?;
+        self.inner.read(buffer)
+    }
+}
+
+impl<R: Seek> Seek for DeadlineReader<R> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.check()?;
+        self.inner.seek(position)
+    }
+}
 
 /// Hash-only serialization sink: never retains serialized payload bytes.
 #[derive(Debug, Default)]
@@ -209,6 +252,35 @@ pub fn write_all_vectored(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deadline_reader_preserves_stable_expiration_before_io() {
+        let mut expired = DeadlineReader::new(
+            io::Cursor::new(b"payload".to_vec()),
+            Deadline::after(std::time::Duration::ZERO),
+        );
+        let error = expired.read(&mut [0_u8; 1]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<StableError>())
+                .unwrap()
+                .code,
+            "DEADLINE_EXCEEDED"
+        );
+
+        let mut live = DeadlineReader::new(
+            io::Cursor::new(b"payload".to_vec()),
+            Deadline::after(std::time::Duration::from_secs(1)),
+        );
+        let mut byte = [0_u8; 1];
+        live.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'p']);
+        live.seek(SeekFrom::Start(6)).unwrap();
+        live.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'd']);
+    }
     #[test]
     fn digest_writer_matches_complete_bytes_across_chunks_and_overflow() {
         for len in [0, 1, 63, 64, 65, 1024, 65536, 65537] {

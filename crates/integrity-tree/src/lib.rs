@@ -103,7 +103,7 @@ fn limit(message: impl Into<String>) -> StableError {
 }
 
 fn io_error(error: std::io::Error) -> StableError {
-    StableError::new("INTEGRITY_TREE_IO", error.to_string())
+    cognivium_common::io_errors::stable_io_error("INTEGRITY_TREE_IO", error)
 }
 
 #[cfg(test)]

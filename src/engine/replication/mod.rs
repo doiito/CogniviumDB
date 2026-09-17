@@ -34,9 +34,10 @@ pub use cognivium_replication_local::ReplicationExportEncoding;
 pub use install::{
     GenerationReclamationReceipt, ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt,
     ManagedReplicaInstallRequest, ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest,
-    ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt,
-    ManagedReplicaSeedRequest, ManagedReplicaService, PackageSource, ReplicationGenerationConfig,
-    ReplicationGenerationFormat, ReplicationInstallConfig, ReplicationInstallPlanSummary,
+    ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaScrubReceipt,
+    ManagedReplicaScrubStatus, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
+    ManagedReplicaService, PackageSource, ReplicationGenerationConfig, ReplicationGenerationFormat,
+    ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationScrubConfig,
 };
 
 const REPLICATION_DIRECTORY: &str = "replication";
@@ -455,7 +456,9 @@ fn not_configured() -> Error {
 }
 
 fn replication_error(error: StableError) -> Error {
-    if error.code == "REPLICA_ALREADY_OPEN" || error.code == "REPLICA_SERVICE_ALREADY_OPEN" {
+    if error.code == "DEADLINE_EXCEEDED" {
+        Error::DeadlineExceeded
+    } else if error.code == "REPLICA_ALREADY_OPEN" || error.code == "REPLICA_SERVICE_ALREADY_OPEN" {
         Error::AlreadyOpen(error.message)
     } else if error.code == "REPLICATION_PACKAGE_MISSING"
         || error.code == "REPLICATION_PAGE_MISSING"

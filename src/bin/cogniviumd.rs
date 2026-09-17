@@ -17,8 +17,11 @@ use tracing_subscriber::EnvFilter;
 mod generation_options;
 #[path = "cogniviumd/managed_replica.rs"]
 mod managed_replica;
+#[path = "cogniviumd/scrub_options.rs"]
+mod scrub_options;
 
 use generation_options::GenerationOptions;
+use scrub_options::ScrubOptions;
 
 fn parse_replica_reclaim_interval(value: &str) -> Result<u64, String> {
     let value = value
@@ -170,6 +173,59 @@ mod cli_tests {
             )
         ));
         assert_eq!(config.replication_generation.memory_hard_bytes, 33_554_432);
+        assert!(!config.replication_scrub.enabled);
+    }
+
+    #[test]
+    fn managed_replica_scrub_is_explicit_and_all_limits_reach_config() {
+        let Command::Serve {
+            data_dir, storage, ..
+        } = Cli::try_parse_from([
+            "cogniviumd",
+            "serve",
+            "--data-dir",
+            "unused",
+            "--api-keys",
+            "key=tenant",
+            "--access-mode",
+            "read-only-replica",
+            "--managed-replica",
+            "--replica-scrub",
+            "--replica-scrub-control-memory-bytes",
+            "2097152",
+            "--replica-scrub-tree-memory-bytes",
+            "33554432",
+            "--replica-scrub-payload-bytes",
+            "8388608",
+            "--replica-scrub-leaves",
+            "32",
+            "--replica-scrub-files",
+            "1",
+            "--replica-scrub-sidecar-bytes",
+            "16777216",
+            "--replica-scrub-deadline-ms",
+            "5000",
+            "--replica-scrub-interval-ms",
+            "60000",
+            "--replica-scrub-failure-backoff-ms",
+            "120000",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("wrong command")
+        };
+        let config = database_config(data_dir, &storage).replication_scrub;
+        assert!(config.enabled);
+        assert_eq!(config.control_memory_hard_bytes, 2_097_152);
+        assert_eq!(config.maximum_tree_memory_bytes, 33_554_432);
+        assert_eq!(config.maximum_payload_bytes_per_batch, 8_388_608);
+        assert_eq!(config.maximum_leaves_per_batch, 32);
+        assert_eq!(config.maximum_files_per_batch, 1);
+        assert_eq!(config.maximum_sidecar_bytes_per_open, 16_777_216);
+        assert_eq!(config.batch_deadline_millis, 5_000);
+        assert_eq!(config.interval_millis, 60_000);
+        assert_eq!(config.failure_backoff_millis, 120_000);
     }
 
     #[test]
@@ -670,6 +726,8 @@ impl From<CompressionMode> for PackCompression {
 struct StorageTuning {
     #[command(flatten)]
     generation: GenerationOptions,
+    #[command(flatten)]
+    replication_scrub: ScrubOptions,
     /// New review-required observations expire after this duration; zero retains indefinitely.
     #[arg(
         long,
@@ -1164,6 +1222,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if managed_replica && !matches!(access_mode, AccessMode::ReadOnlyReplica) {
                 return Err("--managed-replica requires --access-mode read-only-replica".into());
             }
+            if config.replication_scrub.enabled && !managed_replica {
+                return Err("--replica-scrub requires --managed-replica".into());
+            }
+            let replica_scrub_config = config.replication_scrub;
             let replica_service = if managed_replica {
                 Some(Arc::new(ManagedReplicaService::open(config.clone())?))
             } else {
@@ -1239,6 +1301,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 replica_refresh_interval_ms,
                 replica_reclaim_interval_ms,
                 replica_reclaim_max_generations,
+                replica_scrub_enabled = replica_scrub_config.enabled,
+                replica_scrub_payload_bytes = replica_scrub_config
+                    .maximum_payload_bytes_per_batch,
+                replica_scrub_leaves = replica_scrub_config.maximum_leaves_per_batch,
+                replica_scrub_files = replica_scrub_config.maximum_files_per_batch,
+                replica_scrub_interval_ms = replica_scrub_config.interval_millis,
+                replica_scrub_failure_backoff_ms = replica_scrub_config.failure_backoff_millis,
                 writable = database.is_writable(),
                 io_backend = "positioned",
                 payload_compression = ?storage.payload_compression,
@@ -1346,6 +1415,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(data_dir);
     tuning.generation.apply(&mut config);
+    tuning.replication_scrub.apply(&mut config);
     config.observation_quarantine.review_ttl =
         duration_or_disabled(tuning.observation_review_ttl_millis);
     config.observation_quarantine.rejected_ttl =

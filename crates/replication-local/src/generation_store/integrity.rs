@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use cognivium_common::{MemoryReservation, Result, StableError};
+use cognivium_common::{
+    Deadline, MemoryReservation, Result, StableError, stream_io::DeadlineReader,
+};
 use cognivium_integrity_tree::{TreeEnvelope, TreeIndex};
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext,
@@ -88,6 +90,40 @@ pub(super) fn open_tree(
     governor: &DeviceIoGovernor,
     context: IoContext,
 ) -> Result<OpenedTree> {
+    open_tree_bounded(root, ordinal, envelope, runtime, governor, context, None)
+}
+
+pub(super) fn open_tree_with_deadline(
+    root: &Path,
+    ordinal: usize,
+    envelope: &TreeEnvelope,
+    runtime: Option<&GenerationIntegrityRuntime>,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    deadline: Deadline,
+) -> Result<OpenedTree> {
+    open_tree_bounded(
+        root,
+        ordinal,
+        envelope,
+        runtime,
+        governor,
+        context,
+        Some(deadline),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_tree_bounded(
+    root: &Path,
+    ordinal: usize,
+    envelope: &TreeEnvelope,
+    runtime: Option<&GenerationIntegrityRuntime>,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    deadline: Option<Deadline>,
+) -> Result<OpenedTree> {
+    check_deadline(deadline)?;
     let runtime = runtime.ok_or_else(|| {
         StableError::new(
             "REPLICA_INTEGRITY_RUNTIME_REQUIRED",
@@ -111,6 +147,7 @@ pub(super) fn open_tree(
         governor,
         context,
         Some(reservation),
+        deadline,
     )
 }
 
@@ -122,7 +159,9 @@ fn open_tree_admitted(
     governor: &DeviceIoGovernor,
     context: IoContext,
 ) -> Result<OpenedTree> {
-    open_tree_with_reservation(root, ordinal, envelope, runtime, governor, context, None)
+    open_tree_with_reservation(
+        root, ordinal, envelope, runtime, governor, context, None, None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -134,7 +173,9 @@ fn open_tree_with_reservation(
     governor: &DeviceIoGovernor,
     context: IoContext,
     reservation: Option<MemoryReservation>,
+    deadline: Option<Deadline>,
 ) -> Result<OpenedTree> {
+    check_deadline(deadline)?;
     let sidecar_path = absolute_sidecar_path(root, ordinal)?;
     let sidecar = io::open_regular(&sidecar_path, governor, context)?;
     let sidecar_length = metadata_operation(governor, context, || sidecar.metadata())
@@ -146,23 +187,43 @@ fn open_tree_with_reservation(
             relative_sidecar_path(ordinal)?
         )));
     }
+    check_deadline(deadline)?;
     let mut sidecar_reader = GovernedReader::new(sidecar, governor.clone(), context);
-    let index = TreeIndex::open(
-        &mut sidecar_reader,
-        envelope.clone(),
-        runtime.registry(),
-        runtime.limits(),
-    )
-    .map_err(map_integrity_error)?;
+    let index = if let Some(deadline) = deadline {
+        let mut sidecar_reader = DeadlineReader::new(sidecar_reader, deadline);
+        TreeIndex::open(
+            &mut sidecar_reader,
+            envelope.clone(),
+            runtime.registry(),
+            runtime.limits(),
+        )
+        .map_err(map_integrity_error)?
+    } else {
+        TreeIndex::open(
+            &mut sidecar_reader,
+            envelope.clone(),
+            runtime.registry(),
+            runtime.limits(),
+        )
+        .map_err(map_integrity_error)?
+    };
+    check_deadline(deadline)?;
     Ok(OpenedTree {
         index,
         _reservation: reservation,
     })
 }
 
+fn check_deadline(deadline: Option<Deadline>) -> Result<()> {
+    if let Some(deadline) = deadline {
+        deadline.check()?;
+    }
+    Ok(())
+}
+
 fn map_integrity_error(value: StableError) -> StableError {
     match value.code.as_str() {
-        "MEMORY_BUDGET_EXCEEDED" | "MEMORY_SIZE_OVERFLOW" => value,
+        "MEMORY_BUDGET_EXCEEDED" | "MEMORY_SIZE_OVERFLOW" | "DEADLINE_EXCEEDED" => value,
         "INTEGRITY_TREE_IO" => StableError::new("REPLICATION_IO", value.message),
         "INTEGRITY_TREE_LIMIT" => StableError::new("REPLICA_GENERATION_LIMIT", value.message),
         "INTEGRITY_TREE_ALGORITHM_UNAVAILABLE" => value,
